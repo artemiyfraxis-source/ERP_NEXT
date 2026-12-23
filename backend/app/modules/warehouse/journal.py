@@ -11,15 +11,16 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time
 from decimal import Decimal
 from typing import Protocol
 
-from app.shared.clock import as_utc
+from app.shared.clock import as_utc, shop_midnight, written_day
 
 from .domain import WriteOffEntry
 
 
+LEGACY_MIDNIGHT_UTC = time(21)  # 00:00 of the zone the ERP ran in before 22.12.2026 (UTC+3, no summer time)
 JOURNAL_LIMIT = 400  # STOCK05_LOG_LIMIT_: the rest is reached by narrowing the search
 # The same movement already sits in warehouse_writeoffs: listing the audit event too would double it.
 MIRRORED_BY_WRITEOFFS = frozenset({
@@ -336,6 +337,17 @@ def _event_row(event: JournalEvent) -> JournalRow:
     )
 
 
+def writeoff_moment(kind: str, occurred_at: datetime) -> datetime:
+    """When a write-off row happened, as a screen shows it. A row carried over from the sheets often had a DATE only and was
+    stored at midnight of the zone the ERP ran in before 22.12.2026 — exactly 21:00 UTC, 22:00 or 23:00 of the PREVIOUS
+    shop day. Such a row is its written date, 00:00 shop time; a row with a real time, and every row the ERP wrote
+    itself, stay the moment they are."""
+    if (kind != "legacy" or occurred_at.tzinfo is None or occurred_at.utcoffset() is None
+            or as_utc(occurred_at).time() != LEGACY_MIDNIGHT_UTC):
+        return occurred_at
+    return shop_midnight(written_day(occurred_at))
+
+
 def _writeoff_row(entry: WriteOffEntry) -> JournalRow:
     """stock05Log_ СПИСАНИЕ branch: «−КОЛ-ВО ЕД · ОСНОВАНИЕ · НАЗНАЧЕНИЕ · проведено / ждёт проводки»."""
     sign = "+" if entry.kind == "return" else "−"
@@ -343,7 +355,7 @@ def _writeoff_row(entry: WriteOffEntry) -> JournalRow:
              + (f" · {entry.purpose}" if entry.purpose else "")
              + (" · проведено" if entry.posted else " · ждёт проводки"))
     return JournalRow(
-        occurred_at=entry.occurred_at, kind=WRITEOFF_KIND_LABELS.get(entry.kind, entry.kind),
+        occurred_at=writeoff_moment(entry.kind, entry.occurred_at), kind=WRITEOFF_KIND_LABELS.get(entry.kind, entry.kind),
         lot=entry.grn + (f" / {entry.package}" if entry.package else ""), name=entry.name, event=event,
         who=entry.author or entry.actor_name, warehouse=entry.warehouse,
     )

@@ -521,6 +521,26 @@ describe("RequestsPage", () => {
     expect(JSON.parse(String(init?.body)).project).toBe("614К.1"); // RQ-07: the fallback names its project
   });
 
+  it("«Из расчёта»: a calculation of printed marks only says what was left out next to «Позиций не найдено»", async () => {
+    const note = "расходник маркиратора — в заявку не идёт: 1 строка (Маркировка кабеля)";
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/requests/schema") return json(schema);
+      if (path === "/api/requests/import/parse") return json({ project: "", items: [], warnings: [note] });
+      if (isList(path)) return page([]);
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    render(<RequestsPage principal={principal} view="create" />);
+    await screen.findByRole("button", { name: "Оформить" });
+    fireEvent.click(screen.getByRole("button", { name: "Из расчёта" }));
+    fireEvent.change(screen.getByPlaceholderText(/Вставьте сюда диапазон листа ЗКП/), {
+      target: { value: "Тип\tОбозначение\tНа проект\tБез НДС\nДр\tМаркировка кабеля\t2\t10" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Распознать" }));
+    expect(await screen.findByText("Позиций не найдено")).toBeInTheDocument();
+    expect(screen.getByText(`Предупреждение: ${note}`)).toBeInTheDocument();
+  });
+
   it("«Из расчёта»: an empty план. дата is marked in its cell and «1 200,50» goes as a number (RQ-05/RQ-06)", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const path = String(input);

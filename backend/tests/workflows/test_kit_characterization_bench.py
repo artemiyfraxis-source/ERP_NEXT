@@ -7,6 +7,7 @@ themselves (fixtures removed) on its 1 MHz grid, refuse what is not proven and p
 import cmath
 import math
 from collections import Counter
+from datetime import timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -427,7 +428,7 @@ def connected(env, view, subject):
              "fixtures": [{"instrument_id": fa}]}), {cable1: 1, (fa, "A"): 1, (fa, "B"): 1})
 
 
-@pytest.mark.parametrize("then", ["again", "repeat", "stop"])
+@pytest.mark.parametrize("then", ["again", "repeat", "stop", "another object", "close without restoring"])
 @pytest.mark.parametrize("failure", FAILURES)
 @pytest.mark.parametrize("subject", ["fixture", "piece", "piece on a fixture"])
 def test_a_kit_connection_is_counted_once(env, subject, failure, then):
@@ -449,10 +450,16 @@ def test_a_kit_connection_is_counted_once(env, subject, failure, then):
     # Nobody has decided anything: nothing is counted, and the session does not take the piece for mounted.
     assert delta() == {} and labels(env, view)[1]["characterization"].get("mounted") == before
     heal(env)
-    if then == "stop":
-        post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
+    if then in ("stop", "close without restoring"):
+        path, more = ("/abort", {"drop_calibration": True}) if then == "stop" else ("/release-unrestored", {})
+        post(env, session_path(view, path), {"version": view["session"]["version"], **more})
         env["stub"].drive()
         assert state(env)["session"] is None
+    elif then == "another object":   # a female SHORT straight on the cable of port 1: one connection of its own
+        view = sweep(env, view, direct(GAMMA[("SHORT", "female")]), {"standard_id": env["pieces"][("SHORT", "female")]})
+        assert not view["session"]["error"], view["session"]["error"]
+        cable1 = next(iter(once))
+        once = {**once, cable1: once[cable1] + 1}
     else:
         view = sweep(env, view, network, body) if then == "again" else retry(env, view)
         env["stub"].drive()
@@ -527,6 +534,188 @@ def test_a_reading_that_refuses_before_the_sweep_does_not_lose_the_connection(en
     now = ends(env)
     sweep(env, view, network, body)
     assert {key: value - now[key] for key, value in ends(env).items() if value != now[key]} == once
+
+
+@pytest.mark.parametrize("refusal", ["unread", "unstable"])
+def test_a_kit_sweep_the_judge_refused_was_a_connection(env, refusal):
+    """A file that came broken says nothing about the joint: the piece stays, one connection. «Неустойчивое исключение оснастки» is
+    about the joint: the piece is screwed on again."""
+    view = open_kit_session(env)
+    (network, body), once = connected(env, view, "piece on a fixture")
+    fa, broken = str(env["ids"]["fa"]), lambda f: (0.02, 1e-14, 1e-14, 0.02)
+    view = sweep(env, view, broken if refusal == "unstable" else fixture_networks()["fa"], {"fixture_id": fa})
+    view = sweep(env, view, direct(GAMMA[("OPEN", "female")]), {"standard_id": env["pieces"][("OPEN", "female")]})
+    start = ends(env)
+    env["stub"].corrupt = int(refusal == "unread")
+    view = sweep(env, view, None if refusal == "unread" else network, body)
+    assert view["session"]["state"] == "ready" and view["session"]["error"] and view["calibration"]["valid"]
+    view = sweep(env, view, network, body)
+    if refusal == "unread":
+        assert not view["session"]["error"] and len(labels(env, view)[1]["characterization"]["captures"]) == 3
+    else:
+        assert "Неустойчивое исключение оснастки" in view["session"]["error"]
+        once = {**once, (fa, "B"): once[(fa, "B")] + 1}   # the fixture has stayed on its cable, the piece has not
+    assert {key: value - start[key] for key, value in ends(env).items() if value != start[key]} == once
+
+
+@pytest.mark.parametrize("refused", ["another piece", "the same piece", "a calibration"])
+def test_a_refused_capture_of_another_piece_takes_the_fixture_off_its_cable(env, refused):
+    """The fixture stays on the cable between two pieces — unless a piece without it was screwed on in between: refused, its «Снять»
+    left no trace, and the fixture passed for mounted (review of #1623). A refusal about the same piece changes nothing."""
+    view, networks = open_kit_session(env), fixture_networks()
+    fa = str(env["ids"]["fa"])
+    view = sweep(env, view, networks["fa"], {"fixture_id": fa})
+    male = {"standard_id": env["pieces"][("OPEN", "male")], "fixtures": [{"instrument_id": fa}]}
+    view = sweep(env, view, through(networks["fa"], GAMMA[("OPEN", "male")]), male)
+    assert not view["session"]["error"], view["session"]["error"]
+    start = ends(env)
+    body = {"another piece": {"standard_id": env["pieces"][("OPEN", "female")]}, "the same piece": male, "a calibration": {}}[refused]
+    path = "/steps/calibration" if refused == "a calibration" else "/characterization/captures"
+    post(env, session_path(view, path), {"version": 1, **body}, 409)   # from an old page
+    view = sweep(env, view, through(networks["fa"], GAMMA[("OPEN", "male")]), male)
+    assert not view["session"]["error"], view["session"]["error"]
+    delta = {key: value - start[key] for key, value in ends(env).items() if value != start[key]}
+    if refused == "the same piece":
+        assert delta == {(fa, "B"): 1}
+    else:
+        cable1 = next(key for key in delta if key[0] != fa)
+        assert delta == {cable1: 1, (fa, "A"): 1, (fa, "B"): 1}
+
+
+@pytest.mark.parametrize("then", ["again", "repeat"])
+@pytest.mark.parametrize("refused", ["another piece", "a calibration"])
+@pytest.mark.parametrize("stood", [False, True], ids=["fixture put on for it", "fixture stood already"])
+@pytest.mark.parametrize("failure", ["sweep unsent", "sweep hung"])
+def test_a_lost_piece_taken_off_by_a_refusal_comes_back_with_its_fixture(env, failure, stood, refused, then):
+    """The piece on the fixture is lost, another one goes straight on the cable and is refused: the lost connection is counted as it was,
+    and the next one screws the fixture on again — «Повторить» too, whose step was planned with the fixture in its place."""
+    view, networks = open_kit_session(env), fixture_networks()
+    fa, male = str(env["ids"]["fa"]), through(networks["fa"], GAMMA[("OPEN", "male")])
+    view = sweep(env, view, networks["fa"], {"fixture_id": fa})
+    if not stood:   # a piece straight on the cable takes it off
+        view = sweep(env, view, direct(GAMMA[("OPEN", "female")]), {"standard_id": env["pieces"][("OPEN", "female")]})
+    body = {"standard_id": env["pieces"][("OPEN", "male")], "fixtures": [{"instrument_id": fa}]}
+    start = ends(env)
+    delta = lambda: {key: value - start[key] for key, value in ends(env).items() if value != start[key]}  # noqa: E731
+    fail(env, *(FAILURES[failure][:2]), times=FAILURES[failure][2])
+    view = sweep(env, view, male, body)
+    heal(env)
+    other = {"standard_id": env["pieces"][("SHORT", "female")]} if refused == "another piece" else {}
+    path = "/characterization/captures" if refused == "another piece" else "/steps/calibration"
+    post(env, session_path(view, path), {"version": 1, **other}, 409)   # from an old page
+    env["stub"].network = male
+    if then == "repeat":
+        retry(env, state(env))
+        env["stub"].drive()
+    else:
+        sweep(env, state(env), male, body)
+    view = state(env)
+    assert view["session"]["state"] == "ready" and not view["session"]["error"], view["session"]["error"]
+    cable1 = next(key for key in delta() if key[0] != fa)
+    first = 0 if stood else 1   # the joint of the cable was made for the lost connection only when the fixture was put on for it
+    assert delta() == {cable1: first + 1, (fa, "A"): first + 1, (fa, "B"): 2}
+    # Accepted, it stays on its cable: the next piece mates the fixture alone.
+    view = sweep(env, view, through(networks["fa"], GAMMA[("SHORT", "male")]), {**body, "standard_id": env["pieces"][("SHORT", "male")]})
+    assert not view["session"]["error"], view["session"]["error"]
+    assert delta() == {cable1: first + 1, (fa, "A"): first + 1, (fa, "B"): 3}
+
+
+def test_a_piece_refused_for_its_fixture_has_worn_the_cable(env):
+    """«Сначала снимите оснастку»: the piece comes off with it — at once, and once. An old page books nothing: the piece stays."""
+    view = open_kit_session(env)
+    start, (cable1, _cable2) = ends(env), ((c["instrument_id"], c["end"]) for c in labels(env, view)[1]["cables"])
+    male = {"standard_id": env["pieces"][("OPEN", "male")], "fixtures": [{"instrument_id": str(env["ids"]["fa"])}]}
+    post(env, session_path(view, "/characterization/captures"), {"version": 1, **male}, 409)
+    assert ends(env) == start
+    for _ in range(2):
+        assert sweep(env, view, None, male, 422)["detail"]["code"] == "no_fixture_file"
+    assert {key: value - start[key] for key, value in ends(env).items() if value != start[key]} == {cable1: 1}
+
+
+@pytest.mark.parametrize("subject, stood, port1, port2", [
+    ("OPEN female", False, 1, 0), ("THRU female", False, 1, 1), ("fixture", False, 1, 1), ("OPEN male", False, 1, 0),
+    ("OPEN male", True, 0, 0), ("fixture", True, 0, 0)])
+def test_a_refused_piece_wears_the_cables_as_its_sweep_would(env, subject, stood, port1, port2):
+    """The calibration is over with the piece on: the ends of the cables by the same rule as an accepted «Снять» — a fixture that stands
+    on its cable already is not put on again."""
+    view, fa = open_kit_session(env), str(env["ids"]["fa"])
+    view = sweep(env, view, fixture_networks()["fa"], {"fixture_id": fa})
+    if not stood:   # a pass takes the fixture off both cables
+        view = sweep(env, view, piece_network("THRU", "female", fixture_networks()), {"standard_id": env["pieces"][("THRU", "female")]})
+    kind, _, gender = subject.partition(" ")
+    body = {"fixture_id": fa} if kind == "fixture" else {"standard_id": env["pieces"][(kind, gender)],
+                                                         "fixtures": [{"instrument_id": fa}] if gender == "male" else []}
+    start, cables = ends(env), [(c["instrument_id"], c["end"]) for c in labels(env, view)[1]["cables"]]
+    env["clock"].now += timedelta(hours=4, minutes=5)
+    for _ in range(2):
+        assert act(env, view, "/characterization/captures", body, 409)["detail"]["code"] == "calibration_expired"
+    now = ends(env)
+    assert [now[cable] - start[cable] for cable in cables] == [port1, port2]
+
+
+@pytest.mark.parametrize("sweep_result", ["accepted", "lost"])
+def test_a_refusal_from_an_old_page_while_the_sweep_runs_takes_the_fixture_off(env, sweep_result):
+    view, networks = open_kit_session(env), fixture_networks()
+    fa = str(env["ids"]["fa"])
+    view = sweep(env, view, networks["fa"], {"fixture_id": fa})
+    body = {"standard_id": env["pieces"][("OPEN", "male")], "fixtures": [{"instrument_id": fa}]}
+    if sweep_result == "lost":
+        fail(env, "capture", HUNG, times=1)
+    env["stub"].network = through(networks["fa"], GAMMA[("OPEN", "male")])
+    act(env, view, "/characterization/captures", body)
+    post(env, session_path(view, "/characterization/captures"), {"version": 1, "standard_id": env["pieces"][("SHORT", "female")]}, 409)
+    env["stub"].drive()
+    heal(env)
+    start = ends(env)
+    view = sweep(env, state(env), through(networks["fa"], GAMMA[("OPEN", "male")]), body)
+    assert not view["session"]["error"], view["session"]["error"]
+    delta = {key: value - start[key] for key, value in ends(env).items() if value != start[key]}
+    lost = int(sweep_result == "lost")   # counted now, when the operator has decided
+    cable1 = next(key for key in delta if key[0] != fa)
+    assert delta == {cable1: 1, (fa, "A"): 1, (fa, "B"): 1 + lost}
+
+
+@pytest.mark.parametrize("other", ["turned", "the other fixture"])
+def test_the_same_piece_through_another_fixture_is_another_connection(env, other):
+    """Never sent; the operator turns the fixture, or takes the other one, and presses «Снять» on the same piece again."""
+    view, networks = open_kit_session(env), fixture_networks()
+    for key in ("fa", "fb"):
+        view = sweep(env, view, networks[key], {"fixture_id": str(env["ids"][key])})
+    view = sweep(env, view, direct(GAMMA[("SHORT", "female")]), {"standard_id": env["pieces"][("SHORT", "female")]})
+    fa, fb, piece = str(env["ids"]["fa"]), str(env["ids"]["fb"]), {"standard_id": env["pieces"][("OPEN", "male")]}
+    start = ends(env)
+    fail(env, "capture", NOT_SENT, times=3)
+    view = sweep(env, view, through(networks["fa"], GAMMA[("OPEN", "male")]), {**piece, "fixtures": [{"instrument_id": fa}]})
+    heal(env)
+    turned = other == "turned"
+    view = sweep(env, view, through(networks["fa" if turned else "fb"], GAMMA[("OPEN", "male")]), {**piece, "fixtures": [
+        {"instrument_id": fa, "reversed": True} if turned else {"instrument_id": fb}]})
+    delta = {key: value - start[key] for key, value in ends(env).items() if value != start[key]}
+    cable1 = next(key for key in delta if key[0] not in (fa, fb))
+    fixtures = {(fa, "A"): 2, (fa, "B"): 2} if turned else {(fa, "A"): 1, (fa, "B"): 1, (fb, "A"): 1, (fb, "B"): 1}
+    assert delta == {cable1: 2, **fixtures}
+
+
+def test_the_fixture_that_stays_on_its_cable_is_not_mated_again_when_the_other_one_is_turned(env):
+    """The pass between two fixtures, never sent; the second fixture is turned and «Снять» pressed: another connection, counted
+    after the first one — so the session knows that the first fixture is on its cable already."""
+    view, networks = open_kit_session(env), fixture_networks()
+    for key in ("fa", "fb"):
+        view = sweep(env, view, networks[key], {"fixture_id": str(env["ids"][key])})
+    # A piece straight on the cable: both fixtures are off.
+    view = sweep(env, view, direct(GAMMA[("OPEN", "female")]), {"standard_id": env["pieces"][("OPEN", "female")]})
+    fa, fb = str(env["ids"]["fa"]), str(env["ids"]["fb"])
+    cable1, cable2 = ((c["instrument_id"], c["end"]) for c in labels(env, view)[1]["cables"])
+    network, start = piece_network("THRU", "male", networks), ends(env)
+    body = lambda turned: {"standard_id": env["pieces"][("THRU", "male")],  # noqa: E731
+                           "fixtures": [{"instrument_id": fa}, {"instrument_id": fb, "reversed": turned}]}
+    fail(env, "capture", NOT_SENT, times=3)
+    view = sweep(env, view, network, body(False))
+    heal(env)
+    view = sweep(env, view, network, body(True))
+    assert not view["session"]["error"], view["session"]["error"]
+    assert {key: value - start[key] for key, value in ends(env).items() if value != start[key]} == {
+        cable1: 1, (fa, "A"): 1, (fa, "B"): 2, (fb, "A"): 2, (fb, "B"): 2, cable2: 2}
 
 
 def test_a_kit_session_stopped_between_two_steps_counts_the_piece_on_the_cable(env):

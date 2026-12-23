@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, production_overview_principal, production_quality_principal
 from .api import production_uow_factory
@@ -25,7 +25,7 @@ router = APIRouter(prefix="/api/production", tags=["production"])
 # The access gate comes before the unit of work in every signature: a refused caller gets 401/403, never 503.
 Factory = Annotated[Callable, Depends(production_uow_factory)]
 Editor = Annotated[Principal, Depends(production_quality_principal)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 CONFLICT = "Сочленения изменены другим пользователем — обновите карточку"
 BATCH_MISMATCH = "Этот замер уже записан с другим составом сочленений"
 

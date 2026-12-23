@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -12,12 +13,36 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, SessionTransaction, mapped_column
 from sqlalchemy.orm.exc import StaleDataError
 
+from .clock import SHOP_TZ, shop_wall
 from .events import AuditEvent, OutboxMessage
 from .identity import Actor
 
 
 class Base(DeclarativeBase):
     pass
+
+
+def shop_zone_session(dbapi_connection, _record) -> None:
+    """The session zone is the shop zone, set on every new PostgreSQL connection: it reads naive values written into
+    timestamptz (a verification date) and hands timestamptz back in it, so neither may depend on the server's
+    `postgresql.conf` (initdb wrote the host zone there) nor on a `PGTZ` left in the container — libpq applies that after
+    the startup options. Autocommit, so a later rollback of the first transaction cannot undo it."""
+    autocommit = dbapi_connection.autocommit
+    dbapi_connection.autocommit = True
+    try:
+        with dbapi_connection.cursor() as cursor:
+            cursor.execute("SELECT set_config('TimeZone', %s, false)", (SHOP_TZ.key,))
+    finally:
+        dbapi_connection.autocommit = autocommit
+
+
+def wall_stamp_of(moment: str) -> Callable[[Any], datetime | None]:
+    """Column default of an issued document's stamp (0271): the shop wall clock of the row's own `moment` at insert (none —
+    not issued), so no writer can forget it. A row is stamped once — the default never runs on update."""
+    def stamp(context: Any) -> datetime | None:
+        value = context.get_current_parameters().get(moment)
+        return shop_wall(value) if value is not None else None
+    return stamp
 
 
 class AuditEventRow(Base):

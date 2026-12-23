@@ -261,7 +261,8 @@ describe("ревью 1495", () => {
     const S2 = form(D2, GEN_RULES_1217_);
     const distinct = { ...S2, endpoints: S2.endpoints.map((e, i) => ({ ...e, solderStrip: String(4 + i) })) };
     // Предупреждение «Пробные образцы» (правила 5) — новое в окне перевода, к «вне операций» отношения не имеет.
-    expect(makeGen(D2, distinct).rulesDiff_().filter((r) => !/^Пробные образцы/.test(r.after))).toEqual([]);
+    // Правила 7: перевод меняет ещё буквы концов — одной строкой.
+    expect(makeGen(D2, distinct).rulesDiff_().filter((r) => !/^Пробные образцы/.test(r.after))).toEqual([expect.objectContaining({ what: "Буквы концов провода в подписях", before: "А и В", after: "А и Б", path: "endLetters" })]);
   });
 
   it("концы на разных ПФ (ветви) в одну операцию не сливаются", () => {

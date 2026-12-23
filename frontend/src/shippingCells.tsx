@@ -1,12 +1,12 @@
 import { type ProjectForecast, type Shipment } from "./api";
 import { formatDate } from "./format";
-import { isoDay } from "./Gantt";
 import { daysUntil } from "./productionGraph";
+import { shopToday } from "./serverTime";
 
 /* Общие мелочи списков отправок: срок, просрочка, проекты отправки и решение «Упаковывать». */
 
 const ACTIVE = ["Новая", "Собрана", "Упакована"];
-const today = () => isoDay(new Date());
+const today = () => shopToday();
 
 /** Срок прошёл, а груз ещё не уехал. */
 export function overdue(shipment: Shipment) {

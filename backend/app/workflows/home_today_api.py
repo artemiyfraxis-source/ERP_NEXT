@@ -31,6 +31,7 @@ from app.modules.procurement.api import procurement_purposes
 from app.modules.procurement.today import build_today, order_followups
 from app.modules.production.api import production_read_uow_factory, shipped_task_ids, techcards_uow_factory
 from app.modules.production.infrastructure import ProductionInstrumentRow
+from app.modules.production.instrument_validity import due_day
 from app.modules.production.plan import (
     PROJECT_TERMINALS, kit_key_from_purpose, kit_stage_key, summarize_journal, work_days_left,
 )
@@ -46,7 +47,7 @@ from app.modules.shipping.domain import (
 from app.modules.shipping.infrastructure import ShipmentLineRow, ShipmentRow
 from app.modules.techcards.etk_derive import open_warnings
 from app.modules.techcards.project_cards import TechcardStatus
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import shop_day, shop_now
 from app.shared.http_auth import Principal, authenticated_principal, section_allowed
 from app.shared.project_number import normalize_project_number
 from app.workflows import project_kitset
@@ -179,7 +180,7 @@ def _day(value: Any) -> date | None:
     if value is None:
         return None
     if isinstance(value, datetime):
-        return (value.astimezone(MOSCOW) if value.tzinfo else value).date()
+        return shop_day(value)
     return value
 
 
@@ -412,9 +413,9 @@ def _instruments(session: Session, today: date) -> dict:
         item.verification_due.is_not(None),
     ).order_by(item.verification_due)).all()
     limit = today + timedelta(days=VERIFICATION_SOON_DAYS)
-    soon = [row for row in rows if (_day(row.verification_due) or date.max) <= limit]
+    soon = [row for row in rows if due_day(row.verification_due) <= limit]
     return _row("instruments_due", G_QC, "Отдать на поверку", INSTRUMENTS, "references", "Отдать",
-                count=len(soon), date_value=_earliest(_day(row.verification_due) for row in soon),
+                count=len(soon), date_value=_earliest(due_day(row.verification_due) for row in soon),
                 date_label="поверка до", hint=_first(f"{row.inventory_number} {row.name}" for row in soon),
                 params={"tab": "ob_measuring"}, today=today,
                 items=[_item(row.name, "references", {"tab": "ob_measuring", "si": row.inventory_number},
@@ -849,7 +850,7 @@ class _Groups:
 def today_rows(
     request: Request,
     principal: Annotated[Principal, Depends(authenticated_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """«Мои дела»: строки по правам человека (правка раздела, где дело делают), в порядке групп экрана. Быстрая часть:
     её перечитывают цифры меню на любом экране, поэтому долгое — «Снабжение», «Цех», «Проекты», «Техкарты» — отдельно."""
@@ -887,7 +888,7 @@ def today_rows(
 def today_project_rows(
     request: Request,
     principal: Annotated[Principal, Depends(authenticated_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """Долгие строки, только для открытой главной: «Снабжение» — по правке «Снабжения», «Цех» — «Производства»,
     «Проекты» и «Техкарты» — «Проектов» и «Техкарт»; без них — пусто и без чтения базы."""

@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from app.modules.references.application import UnitOfWork as ReferencesUnitOfWork, coax_dia_rows
 from app.modules.references.domain import CABLE_TABS, TERMINAL_TABS, MATERIAL_TABS, TechOperationTab
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, projects_edit_principal, projects_view_principal
 from app.shared.stored_files import decode_upload, file_response
 
@@ -158,7 +158,7 @@ def create_harness_component(
     payload: TemplatePayload,
     factory: Annotated[Factory, Depends(techcards_uow_factory)],
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """Новый шаблон компонента — его версия 1. Код — переданный или первый артикул модели; такой шаблон уже есть —
     с тем же содержимым возвращается он, с другим — 409 (публикуйте его новую версию). Модель не шаблон v3–v5 — 422."""
@@ -174,7 +174,7 @@ def publish_harness_component(
     template_id: UUID, payload: VersionPayload,
     factory: Annotated[Factory, Depends(techcards_uow_factory)],
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """Следующая версия шаблона (N+1), сделанная на версии `base_revision`: она не последняя — 409 «Шаблон уже изменил
     <кто> — версия N». То же содержимое, что у последней, — она и возвращается, новой версии нет. Чертежи, где шаблон

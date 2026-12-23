@@ -17,19 +17,20 @@ describe("shipment display order", () => {
   });
 
   it("breaks day ties by creation instant then id, independent of timestamp spelling", () => {
-    const rows = [shipment("a", "2026-11-01T10:00:00+03:00", "2026-11-15"),
-      shipment("b", "2026-11-01T07:00:00Z", "2026-11-15"), shipment("c", "2026-11-01T11:00:00", "2026-11-15")];
+    const rows = [shipment("a", "2026-11-01T08:00:00+01:00", "2026-11-15"),
+      shipment("b", "2026-11-01T07:00:00Z", "2026-11-15"), shipment("c", "2026-11-01T09:00:00", "2026-11-15")];
     expect(rows.sort(compareShipments).map((row) => row.id)).toEqual(["c", "b", "a"]);
   });
 
-  it("uses Moscow day near midnight, including offsetless SQLite timestamps", () => {
-    expect(shipmentCreatedDay("2026-11-01T21:15:00Z")).toBe("2026-11-02");
+  it("uses the shop day near midnight, including offsetless SQLite timestamps", () => {
+    expect(shipmentCreatedDay("2026-11-01T23:15:00Z")).toBe("2026-11-02");
+    expect(shipmentCreatedDay("2026-11-01T22:15:00Z")).toBe("2026-11-01");
     expect(shipmentCreatedDay("2026-11-01T23:15:00-04:00")).toBe("2026-11-02");
     expect(shipmentCreatedDay("2026-11-01T00:15:00")).toBe("2026-11-01");
   });
 
   it("preserves the server's microsecond creation order before the id tie-breaker", () => {
-    const rows = [shipment("z", "2026-11-01T10:00:00.000100+03:00", "2026-11-15"),
+    const rows = [shipment("z", "2026-11-01T08:00:00.000100+01:00", "2026-11-15"),
       shipment("a", "2026-11-01T07:00:00.000900Z", "2026-11-15")];
     expect(rows.sort(compareShipments).map((row) => row.id)).toEqual(["a", "z"]);
   });

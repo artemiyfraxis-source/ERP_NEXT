@@ -9,7 +9,7 @@ import { kitsetsApi, type KitsetBom, type Principal, type ProjectTechcard } from
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000031", version: 1, project: "P-31", item_index: "КБ1", product_name: "Жгут",
   source_calculation: "", deadline: null, status: "Черновик", revision: 0, document: null, manual_operation_keys: [],
-  created_at: "2026-12-18T10:00:00+03:00", updated_at: "2026-12-18T10:00:00+03:00", issued_at: null,
+  created_at: "2026-12-18T10:00:00+01:00", updated_at: "2026-12-18T10:00:00+01:00", issued_at: null,
 };
 const kit: KitsetBom = {
   project: "P-31", index: "КБ1", name: "Жгут", run: "1", part_qty: "1", calc_source: "", calc_ops: [],

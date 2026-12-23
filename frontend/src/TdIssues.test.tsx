@@ -18,7 +18,7 @@ function issue(over: Partial<TdIssue> = {}): TdIssue {
     designations: { vtd: "ФРАК.60185.00001", mk: "", ke: "", ok: "", ok_tk: "", vm: "", vo: "" },
     signatories: { developer: person("Иванов И.И.", "Технолог"), checker: person("Петров П.П."), normcontrol: person("Сидоров С.С."), approver: person(), agreed_vp: person() },
     notice_no: "", reason: "", workshop: "Цех электромонтажа", site: "ЖУК",
-    created_at: "2026-10-01T10:00:00+03:00", created_by: "u", approved_at: null, annulled_at: null, ...over,
+    created_at: "2026-10-01T10:00:00+02:00", created_by: "u", approved_at: null, annulled_at: null, ...over,
   };
 }
 
@@ -46,7 +46,7 @@ beforeEach(() => vi.clearAllMocks());
 afterEach(() => { vi.restoreAllMocks(); setRightsPrincipal(null); });
 
 it("lists issues with the column labels and dates as dd.mm.yyyy", async () => {
-  mount([issue({ status: "active", status_label: "действует", approved_at: "2026-10-05T12:00:00+03:00", change_no: 1 })]);
+  mount([issue({ status: "active", status_label: "действует", approved_at: "2026-10-04T23:30:00+02:00", approved_local: "2026-10-05T00:30:00", change_no: 1 })]);
   expect(await screen.findByText("ФРАК.60185.00001")).toBeInTheDocument();
   for (const head of ["Обозначение", "Изм.", "Литера", "Статус", "Ревизия ЭТК", "Утверждён"]) expect(screen.getByRole("columnheader", { name: head })).toBeInTheDocument();
   expect(screen.getByText("действует")).toBeInTheDocument();
@@ -66,7 +66,7 @@ it("a draft ETK gets no «Новый выпуск»: the kit is issued from an i
 });
 
 it("after annulling the only issue the panel offers a notice to issue the kit again", async () => {
-  mount([issue({ status: "annulled", status_label: "аннулирован", approved_at: "2026-10-05T12:00:00+03:00" })]);
+  mount([issue({ status: "annulled", status_label: "аннулирован", approved_at: "2026-10-05T12:00:00+02:00" })]);
   expect(await screen.findByText(/Действующего комплекта ТД нет/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Оформить извещение" }));
   const dialog = await screen.findByRole("dialog", { name: "Извещение об изменении" });
@@ -110,7 +110,7 @@ it("annulling a never-approved draft tells which change number comes next; an ap
 });
 
 it("annulling a draft after an approved issue does not speak of a never-released kit", async () => {
-  mount([issue({ id: "i2", change_no: 1 }), issue({ status: "annulled", status_label: "аннулирован", approved_at: "2026-10-05T12:00:00+03:00" })]);
+  mount([issue({ id: "i2", change_no: 1 }), issue({ status: "annulled", status_label: "аннулирован", approved_at: "2026-10-05T12:00:00+02:00" })]);
   fireEvent.click(await screen.findByRole("button", { name: "Аннулировать" }));
   const dialog = await screen.findByRole("dialog", { name: "Аннулировать выпуск" });
   expect(within(dialog).getByText(/в лист регистрации изменений не попадёт/)).toBeInTheDocument();

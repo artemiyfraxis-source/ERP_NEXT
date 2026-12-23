@@ -3,6 +3,7 @@ import { SuggestInput } from "./SuggestInput";
 import { warehouseApi, type WarehouseBulkResult, type WarehouseItemTypes, type WarehouseJournal, type WarehouseRackLayout, type WarehouseReferenceEdit } from "./api";
 import { decodeStockTable, stockTableBytes, stockTableEdits, stockTableText } from "./warehouseTable";
 import { countLabel } from "./format";
+import { formatServerDateTime, shopToday } from "./serverTime";
 
 const errorText = (reason: unknown, fallback: string) => reason instanceof Error ? reason.message : fallback;
 const ROWS = ["строку", "строки", "строк"] as const;
@@ -129,7 +130,7 @@ export function StockJournalPanel({ onClose, initialQuery = "" }: { onClose: () 
       <div className="table-wrap"><table className="grid compact" aria-label="События склада">
         <thead><tr><th>Когда</th><th>Что</th><th>ГРН / №</th><th>Наименование</th><th>Подробно</th><th>Склад</th><th>Кто</th></tr></thead>
         <tbody>{rows.map((row, index) => <tr key={index}>
-          <td className="num">{new Date(row.occurred_at).toLocaleString("ru-RU")}</td><td>{row.kind}</td><td>{row.lot}</td>
+          <td className="num">{formatServerDateTime(row.occurred_at)}</td><td>{row.kind}</td><td>{row.lot}</td>
           <td>{row.name}</td><td className="text">{row.event}</td><td>{row.warehouse}</td><td>{row.who}</td>
         </tr>)}</tbody>
       </table></div>
@@ -144,10 +145,8 @@ export async function downloadStockTable() {
   const blob = new Blob([stockTableBytes(stockTableText(rows))], { type: "text/csv;charset=utf-16le" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
-  const today = new Date();
-  const two = (value: number) => String(value).padStart(2, "0");
   link.href = url;
-  link.download = `Склад ${today.getFullYear()}-${two(today.getMonth() + 1)}-${two(today.getDate())}.csv`;
+  link.download = `Склад ${shopToday()}.csv`;
   document.body.appendChild(link);
   link.click();
   link.remove();

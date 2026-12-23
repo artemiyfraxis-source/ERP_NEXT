@@ -41,7 +41,7 @@ from app.modules.purchasing.infrastructure import DocumentFileRow, UpdDocumentRo
 from app.modules.warehouse import scan_benchmark
 from app.modules.warehouse.reference_fields import item_types
 from app.modules.warehouse.scan_recognition import llm_config as warehouse_llm_config
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.doc_reader import pages as doc_pages
 from app.shared.doc_reader import reader as doc_reader
 from app.shared.doc_reader.transport import LlmConfig, LlmError, llm_config as config_of
@@ -93,7 +93,7 @@ Reader = Callable[[bytes, str, str, LlmConfig], tuple[upd_parse.ParsedDoc, str]]
 
 
 def parse_document(purchasing: Callable, document_id: str, config: LlmConfig, actor: Actor = PARSER_ACTOR,
-                   now: Callable[[], datetime] = moscow_now, reader: Reader | None = None) -> str:
+                   now: Callable[[], datetime] = shop_now, reader: Reader | None = None) -> str:
     """Claim → read → write. Returns the verdict, «skipped» (not queued / taken by another process) or «error»."""
     uow = purchasing()
     with uow:
@@ -331,7 +331,7 @@ def main(argv: list[str] | None = None) -> int:
             uow = purchasing()
             with uow:
                 try:
-                    upd_pdf.queue_parse(uow, document_id, PARSER_ACTOR, moscow_now())
+                    upd_pdf.queue_parse(uow, document_id, PARSER_ACTOR, shop_now())
                     uow.commit()
                 except upd_pdf.UpdError as error:
                     print(f"{number}. {document_id}: {error}")

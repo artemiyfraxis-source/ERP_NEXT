@@ -16,6 +16,7 @@ from app.modules.techcards.project_cards import ProjectTechcard
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow
+from tests.factories import browser_moment
 from tests.production.test_autoplan_api import (  # noqa: F401 — фикстура client
     ANNA, BORIS, MASTER, NOW, apply, client, issue, launch, preview, tasks_of,
 )
@@ -98,7 +99,7 @@ def board(http, **params) -> dict:
 def assign(http, operator: UUID, items: list[dict], requested_start: str | None = None):
     return http.post("/api/production/board/assign", json={
         "operator_id": str(operator), "items": items,
-        **({"requested_start": requested_start} if requested_start else {}),
+        **({"requested_start": browser_moment(requested_start)} if requested_start else {}),
     })
 
 

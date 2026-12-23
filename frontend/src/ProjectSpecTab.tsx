@@ -14,7 +14,7 @@ import { plural } from "./format";
 import { useLatestSearch } from "./useLatestSearch";
 import { message } from "./projectsShared";
 import { ProjectWindow } from "./ProjectWindow";
-import { formatServerClock } from "./serverTime";
+import { formatServerClock, shopNow, shopToday } from "./serverTime";
 import { projectSpecApi, specSaves, type StaleKitRequest } from "./projectSpecApi";
 import { useFormDraft } from "./formDrafts";
 import { ExcludedMark, exclusionText } from "./ProjectSostavTab";
@@ -87,12 +87,14 @@ function lotBase(lot: KitsetLot | null) {
 }
 
 /** Карточка называет и заявки, где ждут строки маркировки: `marks` — сколько их, `old_quantities` — старые ли ещё и
- *  другие количества. Ключей нет — причина одна, старое количество. */
-type CardStaleKit = StaleKitRequest & { marks?: number; old_quantities?: boolean };
+ *  другие количества, `only_marks` — кроме них в заявке ничего нет (пересчёт её опустошил бы, сервер откажет). Ключей
+ *  нет — причина одна, старое количество. */
+type CardStaleKit = StaleKitRequest & { marks?: number; old_quantities?: boolean; only_marks?: boolean };
 
 function staleReason(kit: CardStaleKit): string {
+  if (kit.only_marks) return ": в наборе только маркировка — расходник маркиратора, набирать нечего. Отмените заявку в «Комплектации».";
   const marks = kit.marks
-    ? `в наборе ${kit.marks} ${plural(kit.marks, ["строка", "строки", "строк"])} маркировки — расходник маркиратора, пересчёт уберёт их.` : "";
+    ? `в наборе ${kit.marks} ${plural(kit.marks, ["строка", "строки", "строк"])} маркировки — расходник маркиратора, пересчёт уберёт ${plural(kit.marks, ["её", "их", "их"])}.` : "";
   if (marks && !kit.old_quantities) return `: ${marks}`;
   return ` осталась со старым количеством — правка спецификации её не меняет.${marks ? ` Ещё ${marks}` : ""}`;
 }
@@ -308,7 +310,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
       version.current = Math.max(version.current, res.version ?? 0);
       if (!job.lot) setFailure(rowKey, null);
       if (res.kits?.length) setStaleKits((current) => ({ ...current, ...Object.fromEntries(res.kits.map((kit) => [kit.index, kit])) }));
-      setAutosave(`сохранено ${formatServerClock(new Date())}`);
+      setAutosave(`сохранено ${formatServerClock(shopNow())}`);
       if (job.lot) await reload();  // резерв под выбранный ГРН уже стоит: ячейка покажет его
       return "";
     } catch (reason) {
@@ -477,7 +479,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
     </div>)}</div>}
     {kits.map((kit) => <div key={kit.index} className="warning-inline" role="status">
       Заявка на комплектацию {kit.no} ({kit.status}) по {kit.index}{staleReason(kit)}{" "}
-      {kit.resizable
+      {kit.only_marks ? null : kit.resizable
         ? <button type="button" className="secondary small" disabled={Boolean(recounting)} onClick={() => void recount(kit)}>
           {recounting === kit.index ? "Пересчитываю…" : `Пересчитать заявку ${kit.no}`}
         </button>
@@ -579,7 +581,7 @@ export function LotPicker({ project, component, batch, current, close, pick }: {
 export function IssueKitWindow({ project, deadline: projectDeadline, close, done }: {
   project: string; deadline?: string | null; close: () => void; done: (text: string, reserveError: string) => void;
 }) {
-  const today = localDay(new Date());
+  const today = shopToday();
   const [deadline, setDeadline] = useState(projectDeadline && projectDeadline >= today ? projectDeadline : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -662,6 +664,4 @@ export function IssueKitWindow({ project, deadline: projectDeadline, close, done
   </ProjectWindow>;
 }
 
-function localDay(date: Date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
+

@@ -18,7 +18,7 @@ from app.modules.procurement.application import UnitOfWork as ProcurementUnitOfW
 from app.modules.requests.application import UnitOfWork as RequestsUnitOfWork
 from app.modules.shipping.application import UnitOfWork as ShippingUnitOfWork
 from app.modules.techcards.application import UnitOfWork as TechcardsUnitOfWork
-from app.shared.clock import moscow_now, moscow_today
+from app.shared.clock import shop_now, shop_today
 from app.shared.http_auth import Principal, production_edit_principal, production_overview_principal, section_allowed
 from app.workflows import project_kitset as stage_flow
 from app.workflows import stage_cascade
@@ -175,7 +175,7 @@ def _processed(outputs) -> dict[UUID, Decimal]:
 @router.get("")
 def production_plan(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    today: Annotated[date, Depends(moscow_today)],
+    today: Annotated[date, Depends(shop_today)],
     production_uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     techcards_uow_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_factory)],
     fulfillment_uow_factory: Annotated[Callable[[], FulfillmentUnitOfWork] | None, Depends(fulfillment_factory)],
@@ -357,7 +357,7 @@ def _retry_on_conflict(write: Callable[[], T]) -> T:
 def save_project_snapshot(
     payload: PlanProjectsSnapshotPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_factory)],
 ) -> dict:
     """Снимок реестра проектов (только сид демо-стенда и тесты; экраны ERP его не вызывают). Заменяет весь реестр —
@@ -442,7 +442,7 @@ def kb_progress(
 def save_kb_progress(
     payload: KbProgressPayload, request: Request,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     factory = production_factory(request)
     try:
@@ -461,7 +461,7 @@ def save_kb_progress(
 def save_plan_event(
     payload: PlanEventPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_factory)],
     techcards_uow_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_factory)],
     fulfillment_uow_factory: Annotated[Callable[[], FulfillmentUnitOfWork] | None, Depends(fulfillment_factory)],

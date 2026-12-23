@@ -23,7 +23,7 @@ from app.modules.techcards.infrastructure import (
 )
 from app.modules.techcards.project_cards import TechcardStatus
 from app.modules.techcards.td_issues_infrastructure import TdIssueRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.workflows import etk_refresh  # registers the normal transactional refresh hook
 
 
@@ -144,7 +144,7 @@ def plan_rewrites(
 ) -> list[tuple[Any, dict[str, Any]]]:
     skipped_ids = skipped_ids or set()
     patches: list[tuple[Any, dict[str, Any]]] = []
-    now = moscow_now()
+    now = shop_now()
     for model, columns in LIVE_COLUMNS:
         counts = report.tables[model.__tablename__] = TableCount()
         if model.__tablename__ == "equipment_measuring_units":

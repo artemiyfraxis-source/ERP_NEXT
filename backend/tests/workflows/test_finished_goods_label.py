@@ -20,7 +20,7 @@ from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork, Fi
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.modules.warehouse.label_jobs import LabelJobRow
 from app.modules.warehouse.labels.layout import GrnLabelData
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from app.workflows.finished_goods_label import act_label_data
@@ -42,7 +42,7 @@ def labels():
     app.dependency_overrides[authenticated_principal] = lambda: Principal(
         actor=STOREKEEPER, email="sklad@example.test", roles=frozenset({"foreman"}), permissions={"warehouse": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     good = FinishedGood.create(
         project="533К.12", item_index="КБ1", customer="Заказчик", article="", name="CCW-0,2 жгут", ordered=Decimal(1000), unit="шт",
     )
@@ -65,7 +65,7 @@ def labels():
         acts = uow.goods.acts([good.id])[good.id]
     yield TestClient(app), sessions, acts
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.shipping_uow_factory, app.state.warehouse_uow_factory
     engine.dispose()
 

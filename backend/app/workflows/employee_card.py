@@ -32,7 +32,7 @@ from app.modules.production.launchable import route_from_document
 from app.modules.production.plan import normalize_project_number, project_from_purpose
 from app.modules.requests.domain import RequestStatus, project_reference_valid
 from app.modules.techcards.project_cards import TechcardStatus
-from app.shared.clock import MOSCOW, as_utc
+from app.shared.clock import SHOP_TZ, as_utc
 from app.workflows.project_registry import PlanSnapshotProjectRegistry
 
 # Как и у трека проекта: у модулей нет выборки «по человеку», фильтр идёт после чтения (limit=10_000 у `kitset_facts`).
@@ -61,8 +61,8 @@ def _text(value: str | None) -> str | None:
 
 
 def _local(now: datetime) -> datetime:
-    """«Сейчас» в Москве; время без пояса (тесты, SQLite) считаем московским."""
-    return now.astimezone(MOSCOW) if now.tzinfo is not None else now.replace(tzinfo=MOSCOW)
+    """«Сейчас» по времени цеха; время без пояса (тесты, SQLite) — уже время цеха."""
+    return now.astimezone(SHOP_TZ) if now.tzinfo is not None else now.replace(tzinfo=SHOP_TZ)
 
 
 def _month_bounds(now: datetime) -> tuple[datetime, datetime]:

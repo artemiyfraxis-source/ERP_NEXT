@@ -1,7 +1,7 @@
 /* Числа и даты на экранах — по-русски (skill erp-screens §2, аудит дизайна 10.10, Общ-8): 01.10.2026, 01.10.2026 14:30,
    01.10; 12 345,5 — разряды узким неразрывным пробелом, дробь через запятую; никогда ISO 2026-10-01 и 12345.5. */
 
-import { formatServerDateTime, formatServerMoment, parseServerTime } from "./serverTime";
+import { formatServerDateTime, formatServerMoment, parseServerTime, recordedDay } from "./serverTime";
 
 const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ISO_MOMENT = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/;
@@ -14,7 +14,7 @@ export const NBSP = " ";
 /** Пустое значение в таблице и карточке. */
 export const EMPTY = "—";
 
-/** «2026-10-01» → «01.10.2026»; момент → «01.10.2026 14:30» по часам смотрящего (наивная строка сервера — Москва).
+/** «2026-10-01» → «01.10.2026»; момент → «01.10.2026 14:30» по часам цеха (наивная строка сервера — время цеха).
  *  Иное — как есть. Календарный день в поле-моменте показывайте через `formatDay`. */
 export function formatDate(value: string | null | undefined): string {
   if (!value) return "";
@@ -26,15 +26,22 @@ export function formatDate(value: string | null | undefined): string {
 /** То же, что `formatDate`: день — без времени, момент — с временем. Имя для мест, где время важно. */
 export const formatDateTime = formatDate;
 
-/** Момент коротко по часам смотрящего: «01.10 14:30»; пусто — пустая строка. */
+/** Момент коротко по часам цеха: «01.10 14:30»; пусто — пустая строка. */
 export function formatMoment(value: string | null | undefined): string {
   return value ? formatServerMoment(value) : "";
 }
 
-/** Только день: «2026-10-01T00:00:00+03:00» → «01.10.2026»; не ISO — как есть, пусто — пустая строка. */
+/** Только день: «2026-10-01T00:00:00+01:00» → «01.10.2026» (день, как он записан в строке); не ISO — как есть, пусто —
+ *  пустая строка. */
 export function formatDay(value: string | null | undefined): string {
   const match = String(value ?? "").match(ISO_DAY_PREFIX);
   return match ? `${match[3]}.${match[2]}.${match[1]}` : String(value ?? "");
+}
+
+/** Дата, которую сервер хранит моментом (дата и срок поверки СИ: прежняя полночь UTC+3, полночь или полдень цеха),
+ *  — «09.12.2026» записанного дня на любом сервере и ПК (serverTime.recordedDay); не дата — как есть. */
+export function formatRecordedDay(value: string | null | undefined): string {
+  return formatDay(recordedDay(value) || value);
 }
 
 /** День без года: «2026-10-01…» → «01.10»; не ISO — как есть. */

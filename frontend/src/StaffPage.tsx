@@ -7,7 +7,7 @@ import { RowActionMenu } from "./RowActionMenu";
 import { StatusChip } from "./StatusChip";
 import { SuggestInput } from "./SuggestInput";
 import { NBSP, countLabel, formatDate } from "./format";
-import { formatServerClock, formatServerMoment, parseServerTime, viewerDay } from "./serverTime";
+import { formatServerClock, formatServerMoment, parseServerTime, shopNow, viewerDay } from "./serverTime";
 
 /** ID-8 «Сотрудники» (SUPPLYMAP Staff.gs portalStaffGet/portalStaffSave): the administrator creates and
  *  edits employees and keeps the department list. The PIN (6–8 digits) and the optional password are set here and
@@ -50,13 +50,13 @@ function draftProblem(draft: Draft): string {
 type LoginLock = NonNullable<Employee["login_locks"]>[number];
 /** How much is closed: every device there is, all new ones, some of those people sign in on, only signatures and approvals. */
 const lockWeight = (lock: LoginLock) => lock.everywhere ? 3 : lock.sign_in === false ? 0 : lock.new_devices ? 2 : 1;
-/** «до 14:32», tomorrow and later «до 23.12 14:32» — the end of a sign-in lock, by the viewer's clock. */
-const lockTime = (iso: string) => viewerDay(iso) === viewerDay(Date.now()) ? formatServerClock(iso) : formatServerMoment(iso);
+/** «до 14:32», tomorrow and later «до 23.12 14:32» — the end of a sign-in lock, by the shop's clock. */
+const lockTime = (iso: string) => viewerDay(iso) === viewerDay(shopNow()) ? formatServerClock(iso) : formatServerMoment(iso);
 /** What is still closed now (the list may be read a while ago), the most of it first. A version that knew no devices
  *  answered only when the sign-in opens. */
 const locksNow = (user: Employee): LoginLock[] =>
   (user.login_locks ?? (user.login_locked_until ? [{ what: "вход", until: user.login_locked_until, new_devices: false, everywhere: true }] : []))
-    .filter((lock) => (parseServerTime(lock.until)?.getTime() ?? 0) > Date.now())
+    .filter((lock) => (parseServerTime(lock.until)?.getTime() ?? 0) > shopNow().getTime())
     .sort((left, right) => lockWeight(right) - lockWeight(left) || right.until.localeCompare(left.until));
 const lockPlace = (lock: LoginLock) => lock.everywhere ? "везде" : lock.sign_in === false ? "" : lock.new_devices ? "на новых устройствах"
   : `на ${countLabel(lock.devices ?? 1, ["устройстве", "устройствах", "устройствах"])}`;

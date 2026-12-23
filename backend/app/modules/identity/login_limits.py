@@ -318,6 +318,7 @@ def _client_limit(counters: dict[str, Throttle], now: datetime) -> int:
 def refuse_closed(uow: UnitOfWork, attempt: Attempt, now: datetime) -> None:
     """Raises while this account or this address is closed. The refusal of a closure the journal does not have yet writes
     it (and commits)."""
+    now = as_utc(now)  # a pause is time that passes: the shop's wall clock is moved twice a year
     counters = uow.identity.throttles((attempt.key, attempt.client_key, GLOBAL_KEY))
     closure = _closure(attempt, counters, now)
     if closure is None:
@@ -342,6 +343,7 @@ def record_miss(uow: UnitOfWork, attempt: Attempt, now: datetime, *, reason: str
     """A wrong attempt: counted, journalled, closes what it has to close; at a threshold the administrators are told.
     Commits. The order keeps attempts from waiting for each other in a circle: the counters of this one (account,
     address), then those of others that are due to go — without waiting for any — and the overall ones last."""
+    now = as_utc(now)
     counters = uow.identity
     series = counters.add_failure(attempt.key, now, attempt.limit.memory, from_last=True)
     if attempt.client_key != UNKNOWN_CLIENT:

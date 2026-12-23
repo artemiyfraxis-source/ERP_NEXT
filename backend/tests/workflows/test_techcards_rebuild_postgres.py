@@ -1,0 +1,224 @@
+"""Rebuilding ISSUED techcards while people sign their ТД sets (app/workflows/techcards_rebuild.py) — on PostgreSQL, where two
+transactions really run at once. A set being sent for signature stops the write of a card of its project; one sent during the write
+waits for it. Without the lock the command took such a set back to a draft and said «записана». Skipped without
+ERP_TEST_POSTGRES_URL."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from decimal import Decimal
+import os
+from pathlib import Path
+from threading import Event
+import time
+from types import SimpleNamespace
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm.exc import StaleDataError
+from sqlalchemy.pool import NullPool
+from sqlalchemy.schema import CreateSchema, DropSchema
+
+from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
+from app.modules.techcards.infrastructure import ProjectTechcardRow, SqlAlchemyTechcardsUnitOfWork
+from app.modules.techcards.kitset_infrastructure import KitsetRow
+from app.modules.techcards.kitsets import KitComponent
+from app.modules.techcards.td_issues import TdIssue, TdIssueInput, create_issue, move_issue
+from app.workflows import techcards_rebuild as tool
+from tests.workflows.test_td_auto import _staff
+from tests.workflows.test_techcards_rebuild import (
+    BLACK, KIT, NOW, ONE, RED, Run, fill, issue, patch, replay, roll_back, stored, two_wires, with_form,
+)
+
+WIRES = tuple(KitComponent(wire["art"], type="Провод", name=wire["name"], per_unit=Decimal("0.3")) for wire in (RED, BLACK))
+
+
+@pytest.fixture(scope="module")
+def database():
+    """A schema of its own in the test database, made once: the tables take seconds."""
+    raw = os.environ.get("ERP_TEST_POSTGRES_URL")
+    if raw is None:
+        pytest.skip("ERP_TEST_POSTGRES_URL is not set (the signature lock is not verified on PostgreSQL)")
+    url = make_url(raw)
+    if url.drivername not in {"postgresql", "postgresql+psycopg"} or url.host not in {"localhost", "127.0.0.1", "::1"} \
+            or url.database != "erp_stock_test" or url.query:
+        pytest.fail("The test requires PostgreSQL on loopback, database erp_stock_test, no URL options")
+    url = url.set(drivername="postgresql+psycopg")
+    schema = f"erp_rebuild_{uuid4().hex}"
+    options = {"connect_timeout": 5, "application_name": schema, "options": "-cstatement_timeout=20000 -clock_timeout=15000"}
+    admin = create_engine(url, poolclass=NullPool, connect_args=options)
+    engine = create_engine(url, poolclass=NullPool, connect_args={**options, "options": f"{options['options']} -csearch_path={schema}"})
+    with admin.begin() as connection:
+        connection.execute(CreateSchema(schema))
+    try:
+        fill(engine)
+        sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+        _staff(sessions)  # the signers are known: a set can really be sent for signature
+        yield SimpleNamespace(engine=engine, sessions=sessions, name=schema, techcards=lambda: SqlAlchemyTechcardsUnitOfWork(sessions),
+                              references=lambda: SqlAlchemyReferencesUnitOfWork(sessions))
+    finally:
+        engine.dispose()
+        with admin.begin() as connection:
+            connection.execute(DropSchema(schema, cascade=True))
+        admin.dispose()
+
+
+@pytest.fixture()
+def shop(database):
+    """The same shop without a card: with them go their revisions and ТД sets."""
+    with database.sessions() as session:
+        session.execute(text(f"TRUNCATE {ProjectTechcardRow.__tablename__}, {KitsetRow.__tablename__} CASCADE"))
+        session.commit()
+    return database
+
+
+def _recipe() -> dict[str, Any]:
+    return with_form(two_wires())
+
+
+def _issued(shop, item: str = "КБ1") -> None:
+    issue(shop, _recipe(), item, components=(*WIRES, *KIT[1:]))
+
+
+def _change(shop, item: str = "КБ1") -> TdIssue:
+    """A change of the ТД set the technologist opened by hand, ready to be sent for signature."""
+    card = stored(shop, item)
+    with shop.techcards() as uow:
+        was = uow.td_issues.active_for_card(card.id)
+    value = TdIssueInput(litera=was.litera, method_code=was.method_code, signatories=was.signatories, notice_no=f"ИИ-7-{item}",
+                         reason="по замечанию ОТК", workshop=was.workshop, site=was.site)
+    return _as_stored(shop, create_issue(shop.techcards(), card.id, value, was.snapshot, "Технолог", NOW))
+
+
+def _as_stored(shop, change: TdIssue) -> TdIssue:
+    with shop.techcards() as uow:
+        return uow.td_issues.get(change.id)
+
+
+def _somebody_waits(shop) -> None:
+    """Until one of this test's transactions stands before a lock of the other."""
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        with shop.sessions() as session:
+            if session.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE application_name = :name AND wait_event_type = 'Lock'"),
+                              {"name": shop.name[:63]}):
+                return
+        time.sleep(0.02)
+    pytest.fail("nobody waits: the two transactions did not meet")
+
+
+class _Pause(SqlAlchemyTechcardsUnitOfWork):
+    """Written, not committed yet: nobody else sees it, and who needs its rows waits."""
+
+    def __init__(self, sessions, written: Event, go_on: Event):
+        super().__init__(sessions)
+        self.written, self.go_on = written, go_on
+
+    def commit(self) -> None:
+        self.session.flush()
+        self.written.set()
+        assert self.go_on.wait(15)
+        super().commit()
+
+
+@pytest.fixture()
+def paused(monkeypatch):
+    """The first card written stops after the last check, before it is saved: → (it has come there, let it go on)."""
+    checked, go_on = Event(), Event()
+    keep = tool._keep
+
+    def slow(path: Path, line: str) -> None:
+        keep(path, line)
+        if not checked.is_set():
+            checked.set()
+            assert go_on.wait(15)
+    monkeypatch.setattr(tool, "_keep", slow)
+    return checked, go_on
+
+
+def _press(shop, old: Path) -> Run:
+    return patch(shop, "press", ONE, tool.Writing("правила", old))
+
+
+def _rebuild(shop, old: Path) -> Run:
+    """The form gives the card back with another norm of one operation."""
+    recipe = _recipe()
+    recipe["ops"][2]["tOp"] = "9"
+    return replay(shop, lambda _issued_recipe: recipe, ONE, tool.Writing("правила", old))
+
+
+def _return(shop, old: Path) -> Run:
+    return roll_back(shop, old, ONE, tool.Writing("назад"))
+
+
+WAYS = {"patch": _press, "replay": _rebuild, "rollback": _return}
+
+
+@pytest.mark.parametrize("way", list(WAYS))
+def test_a_set_being_sent_for_signature_stops_the_write_and_stays_sent(shop, tmp_path, way):
+    """The plan of the card still saw a draft; the write waits for the signer and sees the set sent."""
+    _issued(shop)
+    old = tmp_path / "old.jsonl"
+    if way == "rollback":
+        assert _press(shop, old)[1] == 0
+    card, change = stored(shop), _change(shop)
+    sent, go_on = Event(), Event()
+    with ThreadPoolExecutor(2) as pool:
+        sending = pool.submit(move_issue, _Pause(shop.sessions, sent, go_on), change.id, change.version, "signing", NOW)
+        assert sent.wait(15)
+        running = pool.submit(WAYS[way], shop, old)
+        _somebody_waits(shop)
+        go_on.set()
+        sending.result(20)
+        said, code = running.result(20)
+    assert code == 1 and "── 100К. КБ1 · НЕ ЗАПИСАНА: держит: ТД на подписи — КБ1" in said and "Записано: 0 из 1" in said, said
+    assert _as_stored(shop, change) == replace(change, status="signing", version=change.version + 1)
+    after = stored(shop)
+    assert (after.version, after.revision, after.inputs) == (card.version, card.revision, card.inputs)
+    assert way == "rollback" or not old.exists()  # nothing was written, nothing to return
+
+
+@pytest.mark.parametrize("item", ["КБ1", "КБ2"])
+def test_a_set_sent_while_the_card_is_written_waits_for_it(shop, tmp_path, paused, item):
+    """The card's own set carries the new revision then: the signer is told to look again (the API answers 409). The set of another
+    card of the project is simply sent."""
+    _issued(shop)
+    _issued(shop, "КБ2")
+    change = _change(shop, item)
+    checked, go_on = paused
+    with ThreadPoolExecutor(2) as pool:
+        running = pool.submit(_press, shop, tmp_path / "old.jsonl")
+        assert checked.wait(15)
+        sending = pool.submit(move_issue, shop.techcards(), change.id, change.version, "signing", NOW)
+        _somebody_waits(shop)
+        go_on.set()
+        said, code = running.result(20)
+        refused = sending.exception(20)
+    assert code == 0 and "записана ревизия 2" in said and stored(shop).revision == 2, said
+    after = _as_stored(shop, change)
+    if item == "КБ1":
+        assert isinstance(refused, StaleDataError) and (after.status, after.etk_revision) == ("draft", 2)
+    else:
+        assert refused is None and after == replace(change, status="signing", version=change.version + 1)
+
+
+def test_two_runs_on_one_card_make_one_revision_and_one_line_of_the_rollback(shop, tmp_path, paused):
+    """Both planned the card on the same revision; the second waits for the project and finds the card saved."""
+    _issued(shop)
+    checked, go_on = paused
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(_press, shop, tmp_path / "1.jsonl")
+        assert checked.wait(15)
+        second = pool.submit(_press, shop, tmp_path / "2.jsonl")
+        _somebody_waits(shop)
+        go_on.set()
+        assert first.result(20)[1] == 0
+        said, code = second.result(20)
+    assert code == 1 and "── 100К. КБ1 · НЕ ЗАПИСАНА: карту изменили одновременно с этой записью" in said, said
+    assert stored(shop).revision == 2 and not (tmp_path / "2.jsonl").exists()
+    assert _return(shop, tmp_path / "1.jsonl")[1] == 0

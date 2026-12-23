@@ -19,7 +19,7 @@ function server(marked: ReturnType<typeof label>[] = []) {
     const url = String(input);
     const body = init?.body ? JSON.parse(String(init.body)) : null;
     calls.push({ url, body });
-    if (url.startsWith("/api/production/marking/outside?")) return json({ rows: marked.map((row) => ({ ...row, actor: "Мастер", at: "2026-11-20T10:00:00+03:00", comment: "" })) });
+    if (url.startsWith("/api/production/marking/outside?")) return json({ rows: marked.map((row) => ({ ...row, actor: "Мастер", at: "2026-11-20T10:00:00+01:00", comment: "" })) });
     const tasks: number[] = body.task_ids.length ? [Number(String(body.task_ids[0]).slice(5))] : [0, 1];
     const rows = tasks.flatMap((task) => body.serials.map((serial: number) => {
       const done = marked.some((row) => row.task_id === `task-${task}` && row.serial === serial);

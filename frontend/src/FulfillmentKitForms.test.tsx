@@ -18,19 +18,19 @@ const line = (id: string, extra: Partial<FulfillmentLine> & Record<string, unkno
   returned_good: "0", defective_returned: "0", defective_missing: "0", consumed: "0", lot: null, ...extra,
 });
 const bound = (id: string, extra: Partial<FulfillmentLine> = {}) => line(id, { reserved: "4", lot, ...extra });
-const absent = (id: string) => line(id, { absent_at: "2026-12-05T10:00:00+03:00", absent_by: "Кладовщик" });
+const absent = (id: string) => line(id, { absent_at: "2026-12-05T10:00:00+01:00", absent_by: "Кладовщик" });
 
 let seq = 0;
 const kit = (project: string, kb: string, status: string, lines: FulfillmentLine[], extra: Partial<FulfillmentRequest> = {}): FulfillmentRequest => {
   seq += 1;
   return {
-    id: `r-${seq}`, number: `REQ.26.${String(seq).padStart(7, "0")}`, version: seq, created_at: "2026-12-01T10:00:00+03:00", requester: "Мастер",
+    id: `r-${seq}`, number: `REQ.26.${String(seq).padStart(7, "0")}`, version: seq, created_at: "2026-12-01T10:00:00+01:00", requester: "Мастер",
     purpose: `${project} · ${kb} · Жгут`, project, deadline: null, status, kind: "main", handout_location: null, return_location: null,
     fully_reserved: false, lines, ...extra,
   };
 };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-const NOW = new Date(2026, 11, 7, 12, 0);
+const NOW = new Date("2026-12-07T12:00:00+01:00");
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -172,23 +172,22 @@ it("«+ Заявка» opens in a window, takes «5,5» as 5.5, names the item f
   fireEvent.click(await screen.findByRole("button", { name: "+ Заявка" }));
   const dialog = await screen.findByRole("dialog", { name: "Новая заявка на комплектацию" });
   const form = within(dialog).getByRole("form", { name: "Новая заявка на комплектацию" });
-  // Имя первым, артикул вторым; два артикула — две строки списка.
-  const options = within(within(form).getByRole("listbox")).getAllByRole("option").map((option) => option.textContent ?? "");
-  expect(options[0]).toMatch(/^Разъём · CON-1 — доступно 10\s*шт$/);
-  expect(options).toHaveLength(2);
-  fireEvent.click(within(form).getByRole("option", { name: /^Разъём · CON-1/ }));
-  const qty = within(form).getByLabelText("Кол-во");
+  // Таблица по местам: место, позиция, артикул, доступно, сколько; два артикула — две строки.
+  const stock = within(form).getByRole("table", { name: "Наименования на складе" });
+  const rows = within(stock).getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell").slice(0, 4).map((cell) => cell.textContent?.replace(/\s/g, " ")));
+  expect(rows).toEqual([["1A1", "Разъём", "CON-1", "10 шт"], ["1A2", "Разъём (другой)", "CON-2", "5 шт"]]);
+  const qty = within(form).getByLabelText("Сколько: Разъём");
   fireEvent.change(qty, { target: { value: "5,5" } });
   expect(qty).toHaveValue("5,5");
-  expect(within(form).getByRole("button", { name: "Добавить" })).toBeEnabled();
+  expect(within(form).getByRole("button", { name: "Добавить: Разъём" })).toBeEnabled();
   fireEvent.change(qty, { target: { value: "12,5" } });
-  fireEvent.click(within(form).getByRole("button", { name: "Добавить" }));
+  fireEvent.click(within(form).getByRole("button", { name: "Добавить: Разъём" }));
   // Не хватает — положительным числом, не «−2,5».
   expect(within(form).getByText(/^Не хватает на складе: Разъём — 2,5\s*шт/)).toBeInTheDocument();
   expect(within(form).queryByText(/−/)).not.toBeInTheDocument();
   fireEvent.change(within(form).getByLabelText("Назначение"), { target: { value: "Тест 999К.1 / КБ7" } });
   fireEvent.change(within(form).getByLabelText("Дедлайн"), { target: { value: "2026-12-20" } });
-  fireEvent.click(within(form).getByRole("button", { name: "Оформить заявку" }));
+  fireEvent.click(within(form).getByRole("button", { name: "Оформить заявку (1 поз.)" }));
   await waitFor(() => expect(created).toHaveLength(1));
   expect(created[0]).toMatchObject({
     lines: [
@@ -260,7 +259,7 @@ it("the archive lives in the address; a cancelled request waits for nothing and 
 it("the archive opens again after a reload (`&archive=1`)", async () => {
   tableOn();
   window.history.replaceState({}, "", "/?section=kitting&archive=1");
-  serve([kit("621К.2", "КБ1", "Готово", [bound("1", { issued: "4", reserved: "0" })], { at_closed: "2026-12-01T10:00:00+03:00" })]);
+  serve([kit("621К.2", "КБ1", "Готово", [bound("1", { issued: "4", reserved: "0" })], { at_closed: "2026-12-01T10:00:00+01:00" })]);
   render(<FulfillmentPage principal={principal} mode="all" />);
   expect(await screen.findByRole("button", { name: "Активные" })).toBeInTheDocument();
 });

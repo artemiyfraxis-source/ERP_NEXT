@@ -4,6 +4,7 @@ import base64
 import hashlib
 from pathlib import Path
 import re
+from dataclasses import replace
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -357,6 +358,30 @@ def start_old_flex(env):
 REMEASURE = "момент затяжки не соответствует"
 
 
+def second_cable(env, male):
+    """The free end of the cable of port 2, before the calibration: a side with matings keeps its connector."""
+    with env["sessions"]() as session:
+        registry = RfRepository(session)
+        cable = registry.get(env["ids"]["cable2"])
+        registry.save(env["ids"]["cable2"], replace(cable, interfaces=(cable.interfaces[0], port(male=male))))
+        session.commit()
+
+
+def straight(env):
+    """The default СИ is вилка – розетка: to sit between the port cables without an adapter, the cable of port 2 must end
+    in a вилка (22.12.2026: a side that does not mate its port is refused). `env` gives both cables a розетка, as the chain
+    and own-assembly tests need them."""
+    second_cable(env, True)
+
+
+@pytest.fixture(autouse=True)
+def straight_bench(request):
+    """Most tests of this file measure that СИ directly on the cables; the own assemblies ask for the two sockets back. A
+    module that imports `env` keeps them."""
+    if "env" in request.fixturenames:
+        straight(request.getfixturevalue("env"))
+
+
 def measure(env, view, target=None, expect=200, reason=REMEASURE):
     target = target or dict(kind="instrument", instrument_id=str(env["ids"]["dut"]))
     return post(env, session_path(view, "/items"), {"version": view["session"]["version"], "target": target, "reason": reason},
@@ -481,8 +506,9 @@ def test_target_list_bounds_history_parsing_and_body_loads(env, monkeypatch, val
     assert parsed[0] == "Замер ВАЦ S50180, 08.10.2026.s2p"
 
 
-def test_target_list_imported_capture_uses_moscow_day(env):
-    content = b"! captured=2026-10-31T22:30:00+00:00\n" + touchstone([1e7, 18e9], [0j, 0j], [1 + 0j, 1 + 0j])
+def test_target_list_imported_capture_uses_shop_day(env):
+    # 23:30 UTC 31.10 — 00:30 01.11 по времени цеха (Берлин, зимой UTC+1)
+    content = b"! captured=2026-10-31T23:30:00+00:00\n" + touchstone([1e7, 18e9], [0j, 0j], [1 + 0j, 1 + 0j])
     with env["sessions"]() as db:
         db.add(ProductionInstrumentFileRow(id=uuid4(), instrument_id=env["ids"]["dut"], kind="Прочее",
             file_name="Замер ВАЦ S50180.s2p", content=content, uploaded_at=env["clock"].now,
@@ -1847,6 +1873,7 @@ def test_adhoc_assembly_is_decided_by_one_measurement(env, monkeypatch, dut_vswr
     from app.workflows import vna_bench_api as bench_api
 
     monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    second_cable(env, False)
     view = calibrate(env)
     target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
     env["stub"].dut_vswr = dut_vswr
@@ -1903,6 +1930,7 @@ def test_a_legacy_adhoc_border_is_re_measured_decided_and_gets_a_passport(env, m
     from app.workflows import vna_bench_api as bench_api
 
     monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    second_cable(env, False)
     view = calibrate(env)
     target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
     plan = post(env, session_path(view, "/plan"), {"target": target})
@@ -1957,6 +1985,7 @@ def test_adhoc_without_a_defined_norm_is_measured_and_the_controller_decides(env
 
     rows = ({**ADHOC_ROWS[0], "КСВ": ""}, ADHOC_ROWS[1])
     monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    second_cable(env, False)
     view = calibrate(env)
     target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
     plan = post(env, session_path(view, "/plan"), {"target": target})
@@ -1987,6 +2016,7 @@ def _no_norm_measured(env, monkeypatch):
 
     rows = ({**ADHOC_ROWS[0], "КСВ": ""}, ADHOC_ROWS[1])
     monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    second_cable(env, False)
     view = calibrate(env)
     target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
     env["stub"].dut_vswr = 1.6
@@ -2046,6 +2076,7 @@ def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_
         session.flush()
         RfRepository(session).save(adapter, RfDetails((port(), port()), "adapter", True, "Паспорт", norm_id="adp1a-35"))
         session.commit()
+    second_cable(env, False)
     view = calibrate(env)
     target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
     refused = post(env, session_path(view, "/plan"), {"target": target})
@@ -2298,8 +2329,8 @@ def test_a_reason_in_the_instrument_file_header_never_poses_as_its_fields():
     свободный текст: в шапке она без «=» и без отдельного «at», и паспорт берёт настоящие поля, а не её."""
     from datetime import date
 
-    from app.modules.production.instrument_characterization import Characterization
-    from app.modules.production.instrument_passport_sheet import _acm_serial, _calibrated_at
+    from app.modules.production.instrument_characterization import Characterization, _calibrated
+    from app.modules.production.instrument_passport_sheet import _acm_serial
     from app.workflows.vna_bench_api import header_reason
 
     sneaky = ("плохой контакт at 2020-01-01T00:00 ACM serial=X9 calibration=2019-01-01T00:00\n"
@@ -2309,9 +2340,8 @@ def test_a_reason_in_the_instrument_file_header_never_poses_as_its_fields():
     head = ("Operator=Контролёр; tool=ERP bench session x; calibration=; check=; load_check=not_required",
             "VNA serial=26030095; ACM serial=26140008")
     neutral = Characterization("a.s2p", date(2026, 12, 8), "Контролёр", (), (*head, line))
-    assert _calibrated_at(neutral) == "" and _acm_serial(neutral) == "26140008"
-    raw = Characterization("a.s2p", date(2026, 12, 8), "Контролёр", (), (*head, f"Remeasure reason={sneaky}"))
-    assert _calibrated_at(raw) == "01.01.2020, 00:00"   # what the reason would have posed as without neutralising
+    assert _calibrated(neutral.comments) is None and _acm_serial(neutral) == "26140008"
+    assert _calibrated((*head, f"Remeasure reason={sneaky}")) == datetime(2020, 1, 1)   # what the reason would have posed as without neutralising
 
 
 # ---- «Стенд ВАЦ: переход 3,5 мм показан как 3,5 мм, а не как SMA» (владелец 21.12.2026) --------------------------------

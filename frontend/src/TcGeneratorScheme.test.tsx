@@ -15,7 +15,7 @@ import type { KitsetBom, ProjectTechcard } from "./api";
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000041", version: 1, project: "621К.2", item_index: "КБ1", product_name: "Жгут интерфейсный 300мм",
   source_calculation: "", deadline: null, status: "Черновик", revision: 0, document: null, manual_operation_keys: [],
-  created_at: "2026-10-14T10:00:00+03:00", updated_at: "2026-10-14T10:00:00+03:00", issued_at: null,
+  created_at: "2026-10-14T10:00:00+02:00", updated_at: "2026-10-14T10:00:00+02:00", issued_at: null,
 };
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 const housing = (art: string, title: string, n: number) => ({ art, family: title, title, pitch: 2, rows: 1, cols: n, n, kind: "grid", color: "#efe6cf", latch: "windows",
@@ -163,9 +163,9 @@ it("«Сложная сборка»: three connectors on A, two on B — every t
   ]);
   render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kit} />);
   await form("Сложная сборка", ["НВ4 0,2 красный", "НВ4 0,2 черный", "НВ4 0,2 белый"]);
-  for (const [side, count, art] of [["А", 3, "PHR-6"], ["В", 2, "XHP-6"]] as const) {
+  for (const [side, letter, count, art] of [["А", "А", 3, "PHR-6"], ["В", "Б", 2, "XHP-6"]] as const) {
     for (let n = 1; n <= count; n++) {
-      if (!screen.queryByLabelText(`Разъём ${side}${n}`)) fireEvent.click(screen.getByRole("button", { name: `Добавить разъём на сторону ${side}` }));
+      if (!screen.queryByLabelText(`Разъём ${side}${n}`)) fireEvent.click(screen.getByRole("button", { name: `Добавить разъём на сторону ${letter}` }));
       const select = screen.getByLabelText(`Разъём ${side}${n}`) as HTMLSelectElement;
       fireEvent.change(select, { target: { value: [...select.options].find((o) => o.textContent === art)!.value } });
     }
@@ -194,7 +194,7 @@ it("double crimp: a second wire into an occupied contact — one terminal less, 
   fireEvent.click(chip(/^2\s*НВ4 0,2 черный/));
   fireEvent.click(cell("В1", 1));
   const offer = screen.getByRole("group", { name: "Контакт занят" });
-  expect(offer).toHaveTextContent("В1, конт. 1 занят: 1 НВ4 0,2 красный");
+  expect(offer).toHaveTextContent("Б1, конт. 1 занят: 1 НВ4 0,2 красный");
   fireEvent.click(within(offer).getByRole("button", { name: "Второй провод в этот контакт (двойной обжим)" }));
   expect(screen.queryByRole("group", { name: "Контакт занят" })).not.toBeInTheDocument();
   expect(pins("В1", "НВ4 0,2 черный")).toBe("1");
@@ -206,7 +206,7 @@ it("double crimp: a second wire into an occupied contact — one terminal less, 
   // Терминалов на В1 на один меньше, опрессовка В1 — двойной обжим.
   expect(screen.getAllByText(/^3 шт/)).toHaveLength(1);
   expect(screen.getAllByText(/^4 шт/)).toHaveLength(1);
-  expect(screen.getAllByText("Опрессовка терминалов В1 (двойной обжим: конт. 1)").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("Опрессовка терминалов Б1 (двойной обжим: конт. 1)").length).toBeGreaterThan(0);
   // Схема связей: оба провода в строке контакта и две линии в него.
   expect(row("В1", 1)).toHaveAttribute("data-wires", "1 2");
   expect(row("В1", 1)).toHaveTextContent("НВ4 0,2 красный + НВ4 0,2 черный");
@@ -229,7 +229,7 @@ it("«Цепь» in the scheme tables is edited in place (generator only): click
   await waitFor(() => expect(lines()).toHaveLength(4));
   // Список «провод → контакты» и текстовая сводка под схемой убраны.
   expect(document.querySelector(".pin-routes")).toBeNull();
-  expect(screen.getByLabelText("Соединения по распиновке")).not.toHaveTextContent(/→ В1:/);
+  expect(screen.getByLabelText("Соединения по распиновке")).not.toHaveTextContent(/→ [ВБ]1:/);
   // Цепей нет ни у одного провода — колонка «Цепь» всё равно есть (узкая раскладка), чтобы её можно было заполнить.
   expect(table("А1")).toHaveTextContent("Цепь");
   const open = (end: string, pin: number) => fireEvent.click(scheme().querySelector(`[data-net-cell="${end}:${pin}"]`)!);

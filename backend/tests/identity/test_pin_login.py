@@ -35,7 +35,7 @@ from app.modules.identity.infrastructure import (
     provision_user,
     seed_level_matrix,
 )
-from app.modules.requests.api import moscow_now
+from app.modules.requests.api import shop_now
 from app.shared.persistence import AuditEventRow, create_schema
 
 
@@ -115,9 +115,9 @@ def pin_api():
     app.state.cookie_secure = False
     clock = {"now": NOW}
     app.state.identity_clock = lambda: clock["now"]
-    app.dependency_overrides[moscow_now] = lambda: clock["now"]
+    app.dependency_overrides[shop_now] = lambda: clock["now"]
     yield sessions, clock
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in ("identity_uow_factory", "cookie_secure", "identity_clock"):
         delattr(app.state, name)
     engine.dispose()

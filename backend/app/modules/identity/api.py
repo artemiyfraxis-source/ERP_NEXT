@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal, refuse_api_tokens
 from app.shared.http_auth import access_admin_principal, staffdir_principal
 from .ui_settings import UiSettingsError, reset_ui_setting, save_ui_setting, ui_settings
@@ -170,7 +170,7 @@ def login_route(
     payload: LoginInput,
     request: Request,
     response: Response,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     try:
@@ -252,7 +252,7 @@ def pin_login_route(
     payload: PinLoginInput,
     request: Request,
     response: Response,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     try:
@@ -282,7 +282,7 @@ def admin_mode_route(
     payload: AdminModeInput,
     request: Request,
     principal: Annotated[Principal, Depends(authenticated_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     session = getattr(request.state, "identity_session", None)
@@ -313,7 +313,7 @@ def start_view_as_route(
     payload: ViewAsInput,
     request: Request,
     principal: Annotated[Principal, Depends(access_admin_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     """«Смотреть как сотрудник»: from now on this session reads as that employee (2 h, writes refused)."""
@@ -335,7 +335,7 @@ def start_view_as_route(
 def stop_view_as_route(
     request: Request,
     principal: Annotated[Principal, Depends(authenticated_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     """«Вернуться к себе» — the one write a viewing session may make besides the logout."""
@@ -386,7 +386,7 @@ def change_password_route(
     request: Request,
     response: Response,
     principal: Annotated[Principal, Depends(authenticated_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     """The own password: the other sessions of the employee end (`closed_sessions` — how many); this browser goes on
@@ -433,7 +433,7 @@ def set_approval_pin_route(
     request: Request,
     payload: ApprovalPinInput,
     principal: Annotated[Principal, Depends(authenticated_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     """Sets or changes the caller's own approval PIN; the person is the session's, never a parameter."""
@@ -472,7 +472,7 @@ def save_ui_setting_route(
     view: str,
     payload: UiSettingInput,
     principal: Annotated[Principal, Depends(authenticated_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     """Saves the caller's layout of one view; nobody's else is reachable (the person is the session's, not a parameter)."""
@@ -487,7 +487,7 @@ def save_ui_setting_route(
 def reset_ui_setting_route(
     view: str,
     principal: Annotated[Principal, Depends(authenticated_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> None:
     """«По умолчанию»: drops the caller's layout of the view."""
@@ -502,7 +502,7 @@ def logout_route(
     request: Request,
     response: Response,
     principal: Annotated[Principal, Depends(authenticated_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> None:
     token, _ = session_cookies(request)
@@ -523,7 +523,7 @@ def logout_route(
 def deactivate_user_route(
     user_id: UUID,
     principal: Annotated[Principal, Depends(staffdir_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     try:
@@ -689,7 +689,7 @@ def _lock_state(locks: list[AccountLock]) -> dict:
 @router.get("/staff")
 def staff_route(
     principal: Annotated[Principal, Depends(staffdir_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     del principal
@@ -715,7 +715,7 @@ def staff_route(
 def create_employee_route(
     payload: EmployeeCreateInput,
     principal: Annotated[Principal, Depends(staffdir_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     try:
@@ -740,7 +740,7 @@ def update_employee_route(
     request: Request,
     response: Response,
     principal: Annotated[Principal, Depends(staffdir_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     # A personnel field the request did not carry, and a flag it did not set (absent or null), are left out, so
@@ -767,7 +767,7 @@ def update_employee_route(
 def reset_approval_pin_route(
     user_id: UUID,
     principal: Annotated[Principal, Depends(staffdir_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     """«Сбросить разрешительный ПИН» in the «Сотрудники» card: the administrator only clears it (journalled); the
@@ -785,7 +785,7 @@ def reset_approval_pin_route(
 def remove_employee_route(
     user_id: UUID,
     principal: Annotated[Principal, Depends(staffdir_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     try:
@@ -799,7 +799,7 @@ def remove_employee_route(
 def save_departments_route(
     payload: DepartmentsInput,
     principal: Annotated[Principal, Depends(staffdir_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     try:
@@ -813,7 +813,7 @@ def save_departments_route(
 def rename_department_route(
     payload: DepartmentRenameInput,
     principal: Annotated[Principal, Depends(staffdir_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     try:
@@ -827,7 +827,7 @@ def rename_department_route(
 def set_department_head_route(
     payload: DepartmentHeadInput,
     principal: Annotated[Principal, Depends(staffdir_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     """Руководитель отдела («Личная карточка»): one employee or none."""
@@ -901,7 +901,7 @@ def _save_matrix(payload: LevelMatrixInput, principal: Principal, now: datetime,
 def save_level_matrix_route(
     payload: LevelMatrixInput,
     principal: Annotated[Principal, Depends(access_admin_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     return _save_matrix(payload, principal, now, uow_factory)
@@ -911,7 +911,7 @@ def save_level_matrix_route(
 def save_level_matrix_legacy_route(
     payload: LevelMatrixInput,
     principal: Annotated[Principal, Depends(access_admin_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     """The old path of the same save (the screen calls it until it moves to /access/levels); the rows are levels."""
@@ -923,7 +923,7 @@ def save_user_access_route(
     user_id: UUID,
     payload: UserAccessInput,
     principal: Annotated[Principal, Depends(access_admin_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     try:
@@ -944,7 +944,7 @@ class LoginLockReleaseInput(BaseModel):
 def release_login_locks_route(
     payload: LoginLockReleaseInput,
     principal: Annotated[Principal, Depends(access_admin_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     """Lift the login lock of one account, or every login lock, before its time. Journalled."""
@@ -956,7 +956,7 @@ def release_login_locks_route(
 def release_user_login_lock_route(
     user_id: UUID,
     principal: Annotated[Principal, Depends(staffdir_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     """«Снять блокировку входа» in the «Сотрудники» row menu: every counter of the employee. Journalled on the employee
@@ -1000,7 +1000,7 @@ def _api_token_result(token: ApiToken, now: datetime) -> dict:
 @router.get("/api-tokens")
 def api_tokens_route(
     _principal: Annotated[Principal, Depends(access_admin_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     return {
@@ -1013,7 +1013,7 @@ def api_tokens_route(
 def issue_api_token_route(
     payload: ApiTokenInput,
     principal: Annotated[Principal, Depends(access_admin_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     try:
@@ -1028,7 +1028,7 @@ def issue_api_token_route(
 def revoke_api_token_route(
     token_id: UUID,
     principal: Annotated[Principal, Depends(access_admin_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     try:

@@ -15,7 +15,7 @@ const LIVE: Ob099Live = {
 };
 
 const TASK = { id: "s1", version: 1, status: "Назначена", operation: "П-118 · Жгут 1 · Опрессовка терминалов · ЭТК 3",
-  planned_start: "2026-11-23T08:00:00+03:00", planned_finish: null, mine: true, can_confirm: true,
+  planned_start: "2026-11-23T08:00:00+01:00", planned_finish: null, mine: true, can_confirm: true,
   source: { task_id: "t1", operation_id: "o1", etk_position: 3 } };
 
 const SETUP: UnitSetup = {
@@ -25,8 +25,8 @@ const SETUP: UnitSetup = {
     { key: "crimp_height_mm", label: "Высота обжима жилы", unit: "мм", source: "контакт", source_field: "", register: "" },
     { key: "ins_crimp_height_mm", label: "Высота обжима изоляции", unit: "мм", source: "контакт", source_field: "", register: "" },
   ],
-  configuration: { values: { crimp_height_mm: "1.20" }, wire: "", contact: "61117-4", set_by: "Иван", set_at: "2026-11-22T12:00:00+03:00", version: 4 },
-  references: [{ id: "r1", wire: "МГТФ 0,35", contact: "61117-4", version: 1, values: { ins_crimp_height_mm: "1.9" }, created_by: "Иван", created_at: "2026-11-18T10:00:00+03:00" }],
+  configuration: { values: { crimp_height_mm: "1.20" }, wire: "", contact: "61117-4", set_by: "Иван", set_at: "2026-11-22T12:00:00+01:00", version: 4 },
+  references: [{ id: "r1", wire: "МГТФ 0,35", contact: "61117-4", version: 1, values: { ins_crimp_height_mm: "1.9" }, created_by: "Иван", created_at: "2026-11-18T10:00:00+01:00" }],
   open_tasks: [TASK], history: [], online: true,
 };
 
@@ -189,8 +189,8 @@ const REF = SETUP.references[0];
 
 it("several эталоны of one terminal, wire and applicator are never picked silently", async () => {
   serve();
-  mount({}, { ...SETUP, references: [REF, { ...REF, id: "r2", values: { ins_crimp_height_mm: "1.8" }, created_at: "2026-11-20T10:00:00+03:00" },
-    { ...REF, id: "r4", values: { applicator: "A-99", ins_crimp_height_mm: "2.2" }, created_at: "2026-11-21T10:00:00+03:00" }] });
+  mount({}, { ...SETUP, references: [REF, { ...REF, id: "r2", values: { ins_crimp_height_mm: "1.8" }, created_at: "2026-11-20T10:00:00+01:00" },
+    { ...REF, id: "r4", values: { applicator: "A-99", ins_crimp_height_mm: "2.2" }, created_at: "2026-11-21T10:00:00+01:00" }] });
   const pick = await screen.findByRole("combobox", { name: "Несколько эталонов — выберите" });
   await waitFor(() => expect(within(row("Высота обжима жилы")).getByText("1,10–1,20")).toBeTruthy());
   expect(within(row("Высота обжима изоляции")).getAllByRole("cell")[0].textContent).toBe("—");

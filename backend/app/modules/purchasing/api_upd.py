@@ -12,7 +12,7 @@ from uuid import UUID
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Response
 from pydantic import BaseModel, Field
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, procurement_edit_principal, procurement_view_principal
 from app.shared.stored_files import decode_upload, file_response
 from app.workflows import upd_pdf_parse
@@ -25,7 +25,7 @@ from .upd_checks import STATUSES
 router = APIRouter(prefix="/api/purchasing/upd", tags=["purchasing"])
 
 Uow = Annotated[Callable, Depends(purchasing_uow_factory)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 Viewer = Annotated[Principal, Depends(procurement_view_principal)]
 Editor = Annotated[Principal, Depends(procurement_edit_principal)]
 # The warehouse's «Распознавание УПД» settings hold the model key the PDF parser uses (None — no warehouse module).

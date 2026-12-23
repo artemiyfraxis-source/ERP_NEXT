@@ -20,7 +20,7 @@ import argparse
 import csv
 import os
 import secrets
-from datetime import UTC, datetime
+from app.shared.clock import as_utc, shop_now
 from pathlib import Path
 
 from sqlalchemy import select
@@ -80,7 +80,7 @@ def issue(session: Session, *, reset: bool) -> list[dict[str, str]]:
                 credential.password_hash = hash_password(password)
                 # As any other new password: nothing opened by the old one is good, nothing tried on it counts.
                 repository.release_throttles(account_keys(user, PASSWORD, CONFIRMATION))
-                repository.revoke_user_sessions(user.id, datetime.now(UTC))
+                repository.revoke_user_sessions(user.id, as_utc(shop_now()))
         rows.append({
             "ФИО": user.name, "Логин": user.login, "Пароль": password or "(прежний)",
             "Роль": user.role, "Отдел": user.department, "Почта": user.email,
@@ -98,7 +98,7 @@ def main() -> None:
         raise SystemExit("Set ERP_DATABASE_URL")
     engine = build_engine(url)
     try:
-        ended = end_pin_sessions_of_administrators(SqlAlchemyIdentityUnitOfWork(sessionmaker(bind=engine)), datetime.now(UTC))
+        ended = end_pin_sessions_of_administrators(SqlAlchemyIdentityUnitOfWork(sessionmaker(bind=engine)), shop_now())
         if ended:
             print(f"Закрыто входов администраторов по PIN: {ended} — теперь они входят по логину и паролю")
         with Session(engine) as session:
@@ -110,7 +110,7 @@ def main() -> None:
                 print(f"Новых логинов нет, список {args.out} не тронут")
                 return
             if out.exists():  # the previous list still holds passwords nobody else has — keep it
-                out.rename(out.with_name(f"{out.stem}-{datetime.now():%Y%m%d-%H%M%S}{out.suffix}"))
+                out.rename(out.with_name(f"{out.stem}-{shop_now():%Y%m%d-%H%M%S}{out.suffix}"))
             with out.open("w", encoding="utf-8-sig", newline="") as handle:
                 writer = csv.DictWriter(handle, fieldnames=list(rows[0]) if rows else ["ФИО"], delimiter=";")
                 writer.writeheader()

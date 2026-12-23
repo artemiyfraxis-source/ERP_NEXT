@@ -11,7 +11,7 @@ from app.main import app
 from app.modules.procurement.domain import ProcurementLine
 from app.modules.procurement.infrastructure import ProcurementStockCoverRow, SqlAlchemyProcurementUnitOfWork
 from app.modules.procurement.stock_port import StockVersionConflict
-from app.modules.requests.api import moscow_now
+from app.modules.requests.api import shop_now
 from app.modules.warehouse.domain import StockLot
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.shared.http_auth import authenticated_principal
@@ -33,7 +33,7 @@ def concurrent_env(tmp_path, monkeypatch):
         app.state, "procurement_stock_uow_factory", lambda: SqlAlchemyProcurementStockUnitOfWork(sessions), raising=False,
     )
     monkeypatch.setitem(app.dependency_overrides, authenticated_principal, buyer_principal)
-    monkeypatch.setitem(app.dependency_overrides, moscow_now, lambda: NOW)
+    monkeypatch.setitem(app.dependency_overrides, shop_now, lambda: NOW)
     client = TestClient(app)
     yield client, sessions
     client.close()

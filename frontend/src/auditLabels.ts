@@ -139,6 +139,9 @@ const EVENT_NAMES: Record<string, string> = {
   "production.instrument_label_queued": "Этикетки СИ поставлены в очередь печати",
   "production.instrument_label_test_printed": "Пробная этикетка СИ из редактора шаблонов",
   "production.calendar_replaced": "Календарь цеха сохранён",
+  "production.shift_zone_converted": "Часы смены переведены на новый пояс цеха",
+  "production.shift_realigned": "Часы смены сдвинуты под перевод часов",
+  "production.shift_zone_reverted": "Перевод часов смены отменён",
   "production.skills_replaced": "Компетенции сохранены",
   "production.stage_changed": "Смена этапа проекта",
   "production.plan_event_added": "Запись в журнале проекта",
@@ -192,6 +195,7 @@ const EVENT_NAMES: Record<string, string> = {
   "techcards.project_issued": "ЭТК выдана",
   "techcards.project_draft_discarded": "Черновик ТК удалён",
   "techcards.operation_edited": "Операция ТК исправлена",
+  "techcards.operation_returned": "Операция ТК возвращена к шаблону",
   "techcards.operation_record_edited": "Строка БД.ОП исправлена",
   "techcards.harness_component_created": "Шаблон компонента создан",
   "techcards.harness_component_published": "Опубликована версия шаблона",
@@ -459,6 +463,8 @@ const EVENT_NAMES: Record<string, string> = {
   "fulfillment.pick_scan_bound": "Скан отбора привязан",
   "fulfillment.pick_scan_undone": "Скан отбора отменён",
   "fulfillment.reopened": "Заявка на комплектацию открыта заново",
+  "fulfillment.marks_removed": "Из комплекта убран расходник маркиратора",
+  "fulfillment.marks_restored": "Расходник маркиратора возвращён в комплект",
   "identity.document_created": "Документ добавлен",
   "identity.document_version_uploaded": "Новая версия документа загружена",
   "identity.document_version_deleted": "Версия документа удалена",
@@ -619,7 +625,7 @@ const DETAIL_LABELS: Record<string, string> = {
   defect_number: "брак №", planned_start: "начало по плану", planned_finish: "конец по плану", resized: "изменено",
   dropped: "снято", line: "строка", declined: "отказались", grn_category: "категория ГРН", quality_state: "качество",
   quality_basis: "основание", quality_version: "версия качества", fact_quantity: "кол-во по факту",
-  accepted_quantity: "принято, шт", created: "создано", updated: "обновлено", removed: "убрано", cards: "карточек",
+  accepted_quantity: "принято, шт", created: "создано", updated: "обновлено", removed: "убрано", restored: "возвращено", cards: "карточек",
   dry_run: "пробный прогон", cells: "ячеек", kept: "оставлено", missing: "не найдено", filled: "заполнено",
   aliases: "синонимов", aliases_added: "синонимов добавлено", aliases_removed: "синонимов убрано", refused: "отказано",
   cables_changed: "кабелей изменено", full_names_changed: "полных имён изменено", rows: "строк", left: "осталось",
@@ -639,7 +645,7 @@ const DETAIL_LABELS: Record<string, string> = {
 };
 
 /* Служебное: ключи клиента и отпечатки входа — для расследований, не для чтения. */
-const NOISE_KEYS = new Set(["client_key", "identifier_hash"]);
+const NOISE_KEYS = new Set(["client_key", "identifier_hash", "undo_data"]);
 /* Пароль, PIN, токен, секрет, хеш, cookie: значение не показывается никогда (по имени ключа, в любом месте имени) —
    только «изменён» / «задан»; ключ без подписи с таким именем не показывается вовсе. */
 const SECRET_KEY = /(^|_)(pin|password|passwd|token|secret|hash|cookie|cookies|authorization|credential|credentials|apikey)(_|$)/;

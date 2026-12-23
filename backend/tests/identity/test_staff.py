@@ -40,7 +40,7 @@ from app.modules.identity.infrastructure import (
     seed_level_matrix,
 )
 from app.modules.production.infrastructure import ProductionOperatorSkillRow
-from app.modules.requests.api import moscow_now
+from app.modules.requests.api import shop_now
 from app.shared.persistence import AuditEventRow, create_schema
 
 
@@ -112,9 +112,9 @@ def staff_api():
     app.state.identity_uow_factory = lambda: SqlAlchemyIdentityUnitOfWork(sessions)
     app.state.cookie_secure = False
     app.state.identity_clock = lambda: NOW
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield sessions
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in ("identity_uow_factory", "cookie_secure", "identity_clock"):
         delattr(app.state, name)
     engine.dispose()
@@ -309,7 +309,7 @@ def test_raising_to_a_full_level_ends_what_was_opened_by_pin(staff_api):
     admin = _client("admin", "admin-password")
     assert admin.put(f"/api/auth/staff/{BUYER_ID}", json=_edit(pin="918273")).status_code == 200
     laptop, tsd = _client("buyer", "buyer-password"), TestClient(app)
-    app.dependency_overrides[moscow_now] = lambda: NOW + timedelta(minutes=1)
+    app.dependency_overrides[shop_now] = lambda: NOW + timedelta(minutes=1)
     assert tsd.post("/api/auth/pin-login", json={"who": str(BUYER_ID), "pin": "918273"}).status_code == 200
     assert admin.put(f"/api/auth/staff/{BUYER_ID}", json=_edit(access_level="foreman")).status_code == 200
     assert tsd.get("/api/auth/me").status_code == 200  # a level a PIN opens

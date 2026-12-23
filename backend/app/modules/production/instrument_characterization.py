@@ -1,12 +1,12 @@
 """Shared measured facts for an instrument label and its on-demand passport."""
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal, ROUND_CEILING
 import math
 import re
 
-from app.shared.clock import MOSCOW
+from app.shared.clock import shop_wall
 
 from .instrument_concessions import Concession
 from .instrument_serials import CONNECTOR_LETTERS, IN_HOUSE_SERIAL
@@ -261,6 +261,7 @@ class Characterization:
     operator: str
     traces: tuple[VnaTrace, ...]
     comments: tuple[str, ...]
+    calibrated: datetime | None = None   # калибровка ВАЦ перед замером — стенные часы цеха, как печатает паспорт СИ
 
     def points(self, name: str):
         return next(trace.points for trace in self.traces if trace.name == name)
@@ -300,6 +301,57 @@ def _date(text: str) -> date | None:
     return None
 
 
+def _wall(text: str) -> datetime | None:
+    """ISO stamp of a header as the shop wall clock; a naive one is the clock of the PC that wrote it — as written."""
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return shop_wall(moment) if moment.tzinfo else moment
+    except (ValueError, OverflowError):
+        return None
+
+
+def _header(text: str) -> tuple[str, ...]:
+    return tuple(line.strip()[1:].strip() for line in text.splitlines() if line.strip().startswith("!"))
+
+
+def _clipped(comments: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(line[:2000] for line in comments[:100])
+
+
+def _measured(comments: tuple[str, ...], file_name: str, uploaded_at: datetime) -> datetime:
+    """When the file was measured: `captured=` of the header, else a date in the header, in the file name, else the upload."""
+    def midnight(day: date | None) -> datetime | None:
+        return datetime.combine(day, time.min) if day else None
+
+    for comment in comments:
+        match = re.search(r"(?:^|[;\s])captured=(\d{4}-\d{2}-\d{2}T[^;\s]{1,40})(?:$|[;\s])", comment, re.I)
+        if match and (captured := _wall(match[1]) or midnight(_date(match[1]))):
+            return captured
+    return midnight(_date("\n".join(comments))) or midnight(_date(file_name)) or shop_wall(uploaded_at)
+
+
+def _calibrated(comments: tuple[str, ...]) -> datetime | None:
+    """The bench record «calibration=<ISO>» or the header «… at <ISO>»."""
+    for comment in comments:
+        match = re.search(r"(?:calibration=| at )(\d{4}-\d{2}-\d{2}T[0-9:.+Z-]{5,32})", comment)
+        if match and (moment := _wall(match[1])):
+            return moment
+    return None
+
+
+def measurement_stamps(file_name: str, content: bytes, uploaded_at: datetime) -> tuple[datetime | None, datetime | None]:
+    """(measured, calibrated) of a new .s2p file as the instrument passport prints them — the stamps the file row keeps
+    (0271): the passport of an old measurement shows the same date and number whatever the shop zone becomes. Any other
+    file — (None, None)."""
+    if not file_name.lower().endswith(".s2p"):
+        return None, None
+    try:
+        comments = _header(_decode(content or b""))
+    except VnaFileError:
+        comments = ()
+    return _measured(comments, file_name, uploaded_at), _calibrated(_clipped(comments))
+
+
 def characterization(file: InstrumentFile) -> Characterization | None:
     """Only a named, two-port 50-ohm measurement is eligible; unrelated attachments are never evidence."""
     if not is_characterization_file(file.file_name):
@@ -317,26 +369,15 @@ def characterization(file: InstrumentFile) -> Characterization | None:
         return None
     if {trace.name for trace in traces} != {"S11", "S21", "S12", "S22"}:
         return None
-    comments = tuple(line.strip()[1:].strip() for line in text.splitlines() if line.strip().startswith("!"))
+    comments = _header(text)
     if any("SYNTHETIC OFFLINE DATA - NOT A MEASUREMENT" in comment.upper() for comment in comments):
         return None
-    captured = None
-    for comment in comments:
-        match = re.search(r"(?:^|[;\s])captured=(\d{4}-\d{2}-\d{2}T[^;\s]{1,40})(?:$|[;\s])", comment, re.I)
-        if match is None:
-            continue
-        try:
-            timestamp = datetime.fromisoformat(match[1])
-            # Aware capture receipts describe an instant; legacy naive stamps already use local time.
-            captured = (timestamp.astimezone(MOSCOW) if timestamp.tzinfo else timestamp).date()
-        except (ValueError, OverflowError):
-            captured = _date(match[1])
-        if captured is not None:
-            break
-    measured = captured or _date("\n".join(comments)) or _date(file.file_name) or file.uploaded_at.date()
+    # A stored file keeps the stamps it was recorded with; a file being characterized before it is stored has none yet.
+    measured = file.measured_local or _measured(comments, file.file_name, file.uploaded_at)
     # Uploaded files are bounded, but arbitrary comment payloads must not produce thousands of PDF pages.
     clipped = len(comments) > 100 or any(len(line) > 2000 for line in comments)
-    comments = tuple(line[:2000] for line in comments[:100])
+    comments = _clipped(comments)
+    calibrated = file.calibrated_local or _calibrated(comments)
     if clipped:
         comments += ("Заголовок сокращён; полный текст — в исходном файле замера.",)
-    return Characterization(file.file_name, measured, file.uploaded_by_name, traces, comments)
+    return Characterization(file.file_name, measured.date(), file.uploaded_by_name, traces, comments, calibrated)

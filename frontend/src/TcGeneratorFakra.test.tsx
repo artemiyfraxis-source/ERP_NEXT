@@ -26,7 +26,7 @@ const kit: KitsetBom = {
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000031", version: 1, project: kit.project, item_index: kit.index, product_name: kit.name,
   source_calculation: "", deadline: null, status: "Черновик", revision: 0, document: null, manual_operation_keys: [],
-  created_at: "2026-11-16T10:00:00+03:00", updated_at: "2026-11-16T10:00:00+03:00", issued_at: null,
+  created_at: "2026-11-16T10:00:00+01:00", updated_at: "2026-11-16T10:00:00+01:00", issued_at: null,
 };
 const fields = [coax.sideA, coax.sideB].map((end, i) => ({
   "Артикул": end.article, "Тип": end.type, "Провод": "RTK 031", "L+": i ? "25" : "30",
@@ -80,15 +80,15 @@ it("binds finished/cut length and strip controls to the generated config", async
   expect(screen.getByRole("switch", { name: "Резка с разделкой" })).toBeChecked();
   expect(screen.getByLabelText("L по КД, мм")).toHaveValue("4800");
   expect(screen.getByLabelText("Запас А, мм")).toHaveValue("30");
-  expect(screen.getByLabelText("Запас В, мм")).toHaveValue("25");
+  expect(screen.getByLabelText("Запас Б, мм")).toHaveValue("25");
   // Заводской номер (владелец 27.11) — только у обычного коакса: у FAKRA/HFM свои метки, переключателя нет.
   expect(screen.queryByRole("switch", { name: /Заводской номер на изделии/ })).toBeNull();
-  expect(screen.getByRole("status")).toHaveTextContent(/Длина резки = L \+ А \+ В = 4\s?855 мм/);
+  expect(screen.getByRole("status")).toHaveTextContent(/Длина резки = L \+ А \+ Б = 4\s?855 мм/);
   change("Запас А, мм", "31,5");
   expect(latest().coax.cableLength).toBe(4856.5);
-  change("Запас В, мм", "");
+  change("Запас Б, мм", "");
   expect(screen.getByText(/Для длины готового изделия задайте L и припуски/)).toHaveAttribute("role", "alert");
-  change("Запас В, мм", "25");
+  change("Запас Б, мм", "25");
   change("Длина по", "cut"); change("Длина коакс-кабеля", "4900");
   expect(latest().coax.cableLength).toBe(4900);
   change("Длина по", "finished");
@@ -165,11 +165,11 @@ it("renders the generated coax route with the cable cut, labels and tubes as sep
   const scheme = await screen.findByRole("region", { name: "Схема полуфабрикатов" });
   expect([...container.querySelectorAll(".rc-card .rc-title")].map((el) => el.textContent)).toEqual([
     "Нарезанный и разделанный кабель", "Этикетки", "Нарезанные трубки", "Кабель с трубками и деталями", "Сторона А собрана",
-    "Сторона В собрана", "Готовый кабель",
+    "Сторона Б собрана", "Готовый кабель",
   ]);
   expect(within(scheme).getByText("автоматическая")).toBeInTheDocument();
   const [cut, labels, tubes] = [...container.querySelectorAll(".rc-card")] as HTMLElement[];
-  expect(within(cut).getByText("Резка с разделкой (А и В)")).toBeInTheDocument();
+  expect(within(cut).getByText("Резка с разделкой (А и Б)")).toBeInTheDocument();
   expect(within(cut).queryByText("Печать этикеток ×3")).toBeNull();
   expect(within(labels).getByText("Печать этикеток ×3")).toBeInTheDocument();
   expect(labels.querySelector(".rc-faces")).toBeNull();

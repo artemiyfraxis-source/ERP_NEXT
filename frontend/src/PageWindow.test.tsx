@@ -309,3 +309,188 @@ describe("PageWindow: ловушка Tab — лениво и по всем ви�
     expect(after(<div contentEditable="false" />)).toBe(false);
   });
 });
+
+/** Код и его конец (`tail`, обычно Enter) с этими паузами между клавишами, мс; `false` — действие конца по умолчанию (нажать
+ *  кнопку, уйти на следующую) отменено. */
+function scan(target: () => Element, code: string, gap: number, enterAfter = gap, tail = ["Enter"]) {
+  let now = 1_000_000;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  for (const key of code) { now += gap; fireEvent.keyDown(target(), { key }); }
+  now += enterAfter;
+  let free = false;
+  for (const key of tail) { free = fireEvent.keyDown(target(), { key }) || free; now += gap; }
+  clock.mockRestore();
+  return free;
+}
+const REFUSED = "Скан не принят — ответьте на вопрос и отсканируйте ещё раз.";
+
+describe("PageWindow confirm: скан — не ответ на вопрос", () => {
+  const question = (close: () => void, size: "confirm" | "s" = "confirm", field = false) => <PageWindow label="Удалить столбец" size={size} close={close} initialFocus="[data-cancel]">
+    <button type="button" data-cancel="">Отмена</button><button type="button">Удалить</button>{field && <input aria-label="Причина" />}
+  </PageWindow>;
+  const button = (name: string) => () => screen.getByRole("button", { name });
+
+  it.each([["«Отмена» в фокусе", button("Отмена")], ["кнопка действия в фокусе", button("Удалить")], ["фокус вне кнопок", () => document.body]])("%s: ничего не нажато, вопрос говорит «скан не принят»", (_name, target) => {
+    const close = vi.fn();
+    render(question(close));
+    expect(scan(target, "PPM.26.000009", 8)).toBe(false);
+    expect(screen.getByRole("alert")).toHaveTextContent(REFUSED);
+    expect(close).not.toHaveBeenCalled();
+    expect(scan(target, "ЗЗЬю26ю000010", 30, 400)).toBe(false);  // русская раскладка, Enter радиосканера отстал
+  });
+
+  it("человек отвечает как всегда: Enter и пробел без набора, буква и Enter спустя паузу, Tab, Esc", () => {
+    const close = vi.fn();
+    render(question(close));
+    const cancel = button("Отмена");
+    for (const key of ["Enter", " ", "Tab"]) expect(fireEvent.keyDown(cancel(), { key })).toBe(true);
+    expect(scan(cancel, "а", 200, 1200)).toBe(true);
+    expect(screen.queryByRole("alert")).toBeNull();
+    scan(cancel, "PPM.26.000009", 8);
+    expect(fireEvent.keyDown(cancel(), { key: "Enter" })).toBe(true);  // и сразу после непринятого скана
+    fireEvent.keyDown(cancel(), { key: "Escape" });
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["Tab", ["Tab"]], ["пробел", [" "]], ["Tab и Enter", ["Tab", "Enter"]], ["пробел и Enter", [" ", "Enter"]], ["Enter дважды", ["Enter", "Enter"]]])("конец скана — %s: отклонён так же, со словами; после него клавиши снова человека", (_name, tail) => {
+    render(question(vi.fn()));
+    const cancel = button("Отмена");
+    expect(scan(cancel, "PPM.26.000009", 8, 8, tail)).toBe(false);
+    expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual([REFUSED]);
+    for (const key of ["Enter", " ", "Tab"]) expect(fireEvent.keyDown(cancel(), { key })).toBe(true);
+  });
+
+  it.each([["Enter"], [" "], ["Tab"]])("случайная буква и «%s» в ту же секунду: отклонено один раз и со словами, второе нажатие отвечает", (key) => {
+    render(question(vi.fn()));
+    const cancel = button("Отмена");
+    expect(scan(cancel, "а", 300, 300, [key])).toBe(false);
+    expect(screen.getByRole("alert")).toHaveTextContent(REFUSED);
+    expect(fireEvent.keyDown(cancel(), { key })).toBe(true);
+  });
+
+  it("скан не попадает в поле под вопросом, а его Enter — к слушателям страницы; палитра над вопросом печатает", () => {
+    const page = vi.fn((event: KeyboardEvent) => event.key);
+    window.addEventListener("keydown", page); document.addEventListener("keydown", page, true);
+    render(<><input aria-label="Поле страницы" /><div className="palette" role="dialog" aria-label="Поиск"><input aria-label="Поиск по ERP" /></div>{question(vi.fn())}</>);
+    const under = () => screen.getByLabelText("Поле страницы");
+    expect(fireEvent.keyDown(under(), { key: "P" })).toBe(false);  // буква в поле не печатается
+    expect(scan(under, "PPM.26.000009", 8)).toBe(false);
+    expect(scan(button("Отмена"), "PPM.26.000009", 8, 8, ["Tab", "Enter"])).toBe(false);
+    expect(page.mock.results.map((result) => result.value)).not.toContain("Enter");
+    expect(page.mock.results.map((result) => result.value)).not.toContain("Tab");
+    expect(scan(() => screen.getByLabelText("Поиск по ERP"), "провод", 80)).toBe(true);
+    window.removeEventListener("keydown", page); document.removeEventListener("keydown", page, true);
+  });
+
+  it("вопрос закрыт — его слушатель снят: скан снова идёт странице", () => {
+    const added = vi.spyOn(window, "addEventListener"); const removed = vi.spyOn(window, "removeEventListener");
+    const keys = (calls: unknown[][]) => calls.filter(([type]) => type === "keydown").map(([, listener]) => listener);
+    const view = render(<><input aria-label="Поле страницы" />{question(vi.fn())}</>);
+    const under = () => screen.getByLabelText("Поле страницы");
+    expect(scan(under, "PPM.26.000009", 8)).toBe(false);
+    view.rerender(<><input aria-label="Поле страницы" /></>);
+    expect(scan(under, "PPM.26.000009", 8)).toBe(true);
+    expect(keys(added.mock.calls)).toHaveLength(1);
+    expect(keys(removed.mock.calls)).toEqual(keys(added.mock.calls));
+    added.mockRestore(); removed.mockRestore();
+  });
+
+  it("поле внутри вопроса печатает, обычное окно сканы не трогает, вопрос под другим окном — тоже", () => {
+    const view = render(question(vi.fn(), "confirm", true));
+    const field = () => screen.getByLabelText("Причина");
+    expect(fireEvent.keyDown(field(), { key: "б" })).toBe(true);
+    expect(scan(field, "брак", 60)).toBe(true);
+    expect(screen.queryByRole("alert")).toBeNull();
+    view.unmount();
+    const plain = render(question(vi.fn(), "s"));
+    expect(scan(button("Отмена"), "PPM.26.000009", 8)).toBe(true);
+    plain.unmount();
+    render(<>{question(vi.fn())}<PageWindow label="Верхнее" close={vi.fn()}><button type="button">Сканируйте</button></PageWindow></>);
+    expect(scan(button("Сканируйте"), "PPM.26.000009", 8)).toBe(true);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("PageWindow dirty: «Закрыть без сохранения?»", () => {
+  const form = (close: () => void, dirty?: boolean) => <PageWindow label="Поставка" close={close} dirty={dirty} dismissable>
+    <button type="button" className="td-x" aria-label="Закрыть окно" onClick={close}>×</button>
+    <button type="button" data-window-close="" onClick={close}>Отмена</button>
+    <button type="button">Провести</button>
+    <input aria-label="Факт" />
+  </PageWindow>;
+  const overlay = () => screen.getByRole("dialog", { name: "Поставка" }).parentElement!;
+  const question = () => screen.queryByRole("dialog", { name: "Закрыть без сохранения?" });
+  const ways: Array<[string, () => void]> = [
+    ["Esc в поле", () => fireEvent.keyDown(screen.getByLabelText("Факт"), { key: "Escape" })],
+    ["Esc с <body>", () => { (document.activeElement as HTMLElement | null)?.blur(); fireEvent.keyDown(document.body, { key: "Escape" }); }],
+    ["×", () => fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }))],
+    ["«Отмена» с data-window-close", () => fireEvent.click(screen.getByRole("button", { name: "Отмена" }))],
+    ["щелчок мимо окна", () => fireEvent.mouseDown(overlay())],
+  ];
+
+  it.each(ways)("%s: спрашивает, «Остаться» оставляет окно, согласие закрывает один раз", (_name, leave) => {
+    const close = vi.fn();
+    render(form(close, true));
+    leave();
+    expect(close).not.toHaveBeenCalled();
+    expect(question()).toHaveTextContent("Введённое пропадёт.");
+    expect(screen.getByRole("button", { name: "Остаться" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "Остаться" }));
+    expect(question()).toBeNull();
+    expect(close).not.toHaveBeenCalled();
+    leave();
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть без сохранения" }));
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("скан, пока открыт вопрос: «Остаться» не нажата, окно и вопрос стоят, сказано почему; новый вопрос — без прежних слов", () => {
+    const close = vi.fn();
+    render(form(close, true));
+    const leave = () => fireEvent.keyDown(screen.getByLabelText("Факт"), { key: "Escape" });
+    leave();
+    expect(scan(() => screen.getByRole("button", { name: "Остаться" }), "PPM.26.000009", 8)).toBe(false);
+    expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual([REFUSED]);  // одна защита — одно сообщение
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Остаться" }));
+    leave();
+    expect(question()).not.toHaveTextContent("Скан не принят");
+  });
+
+  it.each(ways)("%s без dirty закрывает сразу, как раньше", (_name, leave) => {
+    const close = vi.fn();
+    render(form(close));
+    leave();
+    expect(question()).toBeNull();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("щелчок мимо окна не уводит фокус с «Остаться»; без dirty щелчок прежний", () => {
+    const view = render(form(vi.fn(), true));
+    expect(fireEvent.mouseDown(overlay())).toBe(false); // preventDefault: браузер не переносит фокус
+    view.unmount();
+    render(form(vi.fn()));
+    expect(fireEvent.mouseDown(overlay())).toBe(true);
+  });
+
+  it("Esc на вопросе — остаться; набранное и другие кнопки целы", () => {
+    const close = vi.fn();
+    render(form(close, true));
+    fireEvent.change(screen.getByLabelText("Факт"), { target: { value: "40" } });
+    fireEvent.click(screen.getByRole("button", { name: "Провести" }));
+    expect(question()).toBeNull();
+    fireEvent.keyDown(screen.getByLabelText("Факт"), { key: "Escape" });
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(question()).toBeNull();
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Факт")).toHaveValue("40");
+  });
+
+  it("× окна, открытого из этого, спрашивает только своё окно", () => {
+    const lower = vi.fn(); const upper = vi.fn();
+    render(<PageWindow label="Нижнее" close={lower} dirty><PageWindow label="Верхнее" close={upper}>
+      <button type="button" className="td-x" aria-label="Закрыть верхнее" onClick={upper}>×</button></PageWindow></PageWindow>);
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть верхнее" }));
+    expect(upper).toHaveBeenCalledTimes(1);
+    expect(question()).toBeNull();
+  });
+});

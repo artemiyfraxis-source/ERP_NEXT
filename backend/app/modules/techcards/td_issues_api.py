@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, techcards_edit_principal, techcards_view_principal
 from app.workflows.td_auto import default_signers
 
@@ -84,7 +84,8 @@ def _current_revision(uow_factory: Callable[[], UnitOfWork], card_id: UUID) -> i
 def _snapshot_of(
     uow_factory: Callable[[], UnitOfWork], etk: EtkCards, grades: dict[str, dict[str, str]],
 ) -> Callable[[UUID], dict[str, Any]]:
-    """Карта ЭТК ровно как её отдаёт GET /api/techcards/projects/{id}, приведённая к JSON, и `td_ops` — профессия и
+    """Карта ЭТК как её отдаёт GET /api/techcards/projects/{id} — без подсказок экрану правки (`template_refusals`: им не место в
+    хранимом снимке), приведённая к JSON, и `td_ops` — профессия и
     разряд операций из БД.ОП (иначе по умолчанию)."""
 
     def snapshot(card_id: UUID) -> dict[str, Any]:
@@ -92,7 +93,7 @@ def _snapshot_of(
             card = uow.techcards.get(card_id)
         if card is None:
             raise TdIssueNotFound("Карточка проекта не найдена")
-        return with_td_ops(jsonable_encoder(etk.one(card)), grades)
+        return with_td_ops(jsonable_encoder(etk.many([card])[0]), grades)
 
     return snapshot
 
@@ -146,7 +147,7 @@ def open_td_issue(
     card_id: UUID,
     payload: TdIssuePayload,
     principal: Annotated[Principal, Depends(techcards_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
     etk: Annotated[EtkCards, Depends(etk_cards)],
     grades: Annotated[dict[str, dict[str, str]], Depends(operation_grade_reference)],
@@ -197,7 +198,7 @@ def resnapshot_td_issue(
 def move_td_issue(
     issue_id: UUID,
     payload: TdStatusPayload,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict[str, Any]:
     issue = _run(lambda: move_issue(uow_factory(), issue_id, payload.version, payload.to, now))

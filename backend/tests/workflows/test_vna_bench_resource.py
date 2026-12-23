@@ -42,7 +42,7 @@ from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and f
 from tests.workflows.test_vna_bench_api_more import (_adapter_assembly, _kb_session, _real_plan, _real_plan_setup,
                                                      _run_adapters, _second_adapter, _si_grid_session, _stand_card,
                                                      _thru_file)
-from tests.workflows.test_vna_bench_chain_token import mate_on_the_card, press, shown, stored, worn_to
+from tests.workflows.test_vna_bench_chain_token import only_worn, mate_on_the_card, press, shown, stored, worn_to
 from tests.workflows.test_vna_bench_manual_chain import TARGET, bench  # noqa: F401 — the «своя сборка» stand
 from tests.workflows.test_vna_bench_stand import _sma_mm, _sma_stand, declare, unused
 from tests.workflows.test_vna_fixture_chain import card, network, profile_points
@@ -306,7 +306,7 @@ def test_a_mating_posted_between_the_plan_and_the_start_is_caught(bench):  # noq
     before = stored(bench)
     refused = press(bench, chain, expect=409)["detail"]
     assert refused == worn_out("ВО.050: ресурс исчерпан: 5 из 5", ANOTHER)
-    assert stored(bench) == before and bench["stub"].poll() is None
+    assert only_worn(bench, before) and bench["stub"].poll() is None
 
 
 def test_the_way_back_is_a_control_and_a_new_figure_on_the_card(bench):  # noqa: F811
@@ -355,7 +355,7 @@ def test_a_repeat_of_an_old_own_assembly_judges_its_uncorrected_link_too(bench):
     before = stored(bench)
     refused = post(bench, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]}, 409)
     assert refused["detail"] == worn_out("ВО.047: ресурс исчерпан: 500 из 500")
-    assert stored(bench) == before
+    assert only_worn(bench, before)
 
 
 # ---- СИ --------------------------------------------------------------------------------------------------------------
@@ -399,7 +399,7 @@ def test_a_si_fixture_is_judged_again_before_a_repeat_connection(env):  # noqa: 
     before, version = stored(env), state(env)["session"]["version"]
     refused = post(env, path, {"version": version}, 409)["detail"]
     assert refused == worn_out("СИ.061: ресурс исчерпан: 5 из 5")
-    assert stored(env) == before
+    assert only_worn(env, before, ends=1)
 
 
 def test_an_exhausted_adapter_stays_measurable_as_the_item_and_as_the_partner_of_a_pair(env):  # noqa: F811
@@ -475,7 +475,7 @@ def test_a_kb_on_the_instrument_grid_is_refused_by_name_too(env, monkeypatch):  
     before = stored(env)
     said = worn_out("СИ.055: ресурс исчерпан: 500 из 500")
     assert post(env, session_path(state(env), "/plan"), {"target": target}, 409)["detail"] == said
-    assert press(env, target, expect=409)["detail"] == said and stored(env) == before
+    assert press(env, target, expect=409)["detail"] == said and only_worn(env, before)
 
 
 def test_a_one_port_plan_left_by_an_exhausted_adapter_warns_and_the_bench_refuses_by_name():
@@ -500,6 +500,21 @@ def test_a_one_port_plan_left_by_an_exhausted_adapter_warns_and_the_bench_refuse
     assert foreign["status"] == "blocked" and "resource_refusal" not in foreign
 
 
+def test_a_port_without_is_refused_by_what_its_own_chain_needs():
+    """SMA вилка on both sides, every F–F and simple SMA adapter used up. On the permanent adapters the chain is both of them;
+    on the cables of a session opened without — the F–F alone, and the taken-off card is not blamed though it is used up."""
+    simple = sma_mf("СИ.054", norm_id="escc-3402-003-sma")
+    vna, items = band_items(simple)
+    ff, six = (next(a for a in items if a.label.startswith(label)) for label in ("СИ.008", "СИ.006"))
+    spent = {a.id: "ресурс исчерпан: 500 из 500" for a in (ff, simple, six)}
+    dut = (plan_port("SMA", True),) * 2
+    said = lambda without: vna_plan_api._plan_within_resource(  # noqa: E731
+        vna, dut, list(items), (0.001, 6), spent, without)["resource_refusal"]
+    assert said(frozenset({1, 2})) == whole("СИ.008/009: ресурс исчерпан: 500 из 500")
+    del spent[six.id]   # in its place it is never asked (`vna_plan`), and the planner needs it there
+    assert said(frozenset()) == whole("СИ.008/009: ресурс исчерпан: 500 из 500; СИ.054: ресурс исчерпан: 500 из 500")
+
+
 def test_an_open_kb_session_refuses_its_exhausted_adapter_until_another_is_put_on(env, monkeypatch):  # noqa: F811
     task_id, adapter_id, content, file_name, _ = _adapter_assembly(env, monkeypatch)
     other = _second_adapter(env, content, file_name)
@@ -522,7 +537,7 @@ def test_an_open_kb_session_refuses_its_exhausted_adapter_until_another_is_put_o
     assert found["adapters"][0]["characterized"] is False   # no «Поправка на переходы … учтена» beside the refusal
     refused = press(env, target, expect=409)["detail"]
     assert refused == worn_out("СИ.020: ресурс исчерпан: 3000 из 3000", ANOTHER)
-    assert stored(env) == before
+    assert only_worn(env, before)
     by_name(shown(env, {**target, "port1": str(third)})["refusal"], "СИ.022: ресурс исчерпан: 5 из 5")   # chosen by hand
     view = state(env)
     post(env, session_path(view, "/ports"), {"version": view["session"]["version"], "port1": str(third)})
@@ -553,7 +568,7 @@ def test_an_uncorrected_kb_adapter_is_judged_too_and_a_repeat_judges_again(env, 
     item, before = view["session"]["items"][0], stored(env)
     refused = post(env, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]}, 409)
     assert refused["detail"] == worn_out("СИ.020: ресурс исчерпан: 3000 из 3000")
-    assert stored(env) == before
+    assert only_worn(env, before, ends=1)
 
 
 # ---- «Характеристика мер» --------------------------------------------------------------------------------------------
@@ -825,7 +840,8 @@ def test_the_rule_costs_a_si_the_same_few_statements_whatever_the_registry_and_t
     small = cost()
     for n in range(6):
         worn_to(env, card(env, f"СИ.16{n}", (port(), port()), data=network(points, 3.0)), 500 * (n % 2) or 1, resource=500)
-    assert cost() == small == [4 + 4] * 3   # one bulk read for the links, one for the warnings
+    # One bulk read for the links, one for the warnings; a side that does not fit is searched for the refusal as well.
+    assert cost() == small == [4 + 4 + 4, 4 + 4, 4 + 4]
 
 
 def test_the_rule_costs_a_kb_the_same_few_statements_whatever_the_registry(env, monkeypatch):  # noqa: F811
@@ -860,7 +876,9 @@ def test_nothing_of_the_ledger_or_the_runs_is_rewritten_by_the_rule(bench):  # n
     declare(bench, 1, [adapters["Y"]])
     shown(bench, TARGET)
     press(bench, {**TARGET, "chain1": [adapters["Y"]], "chain2": []}, expect=409)
-    assert rows() == before
+    after = rows()
+    assert after[1:] == before[1:] and [row for row in after[0] if row in before[0]] == before[0]
+    assert len(after[0]) == len(before[0]) + 2   # added: the two cable ends the refused assembly was on (`_book_refused`)
 
 
 def test_the_series_norm_is_the_limit_of_a_no_name_adapter_on_the_bench(bench):  # noqa: F811

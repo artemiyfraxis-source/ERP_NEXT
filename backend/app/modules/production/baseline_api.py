@@ -10,7 +10,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.exc import IntegrityError
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, production_edit_principal, production_overview_principal
 
 from .api import production_read_uow_factory
@@ -92,7 +92,7 @@ def _header(baseline: PlanBaseline, outside: int) -> dict[str, Any]:
 @router.get("")
 def baseline_deviations(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
     with uow_factory() as uow:
@@ -102,7 +102,7 @@ def baseline_deviations(
 @router.post("", status_code=201)
 def fix_baseline(
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_factory)],
 ) -> dict:
     try:

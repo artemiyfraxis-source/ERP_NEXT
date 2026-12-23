@@ -45,7 +45,8 @@ from app.modules.identity.login_limits import (
     client_key,
     span,
 )
-from app.modules.requests.api import moscow_now
+from app.modules.requests.api import shop_now
+from app.shared.clock import SHOP_TZ, as_utc
 from app.shared.persistence import AuditEventRow, OutboxMessageRow, create_schema
 
 NOW = datetime(2026, 12, 22, 7, 0, tzinfo=UTC)
@@ -152,9 +153,9 @@ def shop():
     app.state.identity_uow_factory = shop.uow
     app.state.cookie_secure = False
     app.state.identity_clock = lambda: shop.now
-    app.dependency_overrides[moscow_now] = lambda: shop.now
+    app.dependency_overrides[shop_now] = lambda: shop.now
     yield shop
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in ("identity_uow_factory", "cookie_secure", "identity_clock"):
         delattr(app.state, name)
     engine.dispose()
@@ -227,6 +228,20 @@ def test_a_series_is_forgotten_in_time(shop):
         shop.pin(shop.browser(), PETROV, WRONG_PIN)
     shop.wait(days=7)
     assert shop.pin(shop.browser(), PETROV, WRONG_PIN).status_code == 401  # the first again, not the fifth
+    assert shop.pin(shop.browser(), PETROV).status_code == 200
+
+
+def test_a_pause_is_time_that_passes_not_what_the_clock_on_the_wall_shows(shop):
+    """The night of 25 October the shop's clock goes back an hour: a day of lockout ends at eleven, not at noon."""
+    with shop.sessions() as session:
+        since = as_utc(datetime(2026, 10, 24, 12, 0, tzinfo=SHOP_TZ))
+        session.add(IdentityLoginThrottleRow(key="pin:petrov", window_started_at=since, failures=LOCKOUT_AT))
+        session.commit()
+    shop.now = datetime(2026, 10, 25, 10, 59, tzinfo=SHOP_TZ)
+    assert shop.pin(shop.browser(), PETROV).headers["Retry-After"] == "60"
+    [lock] = login_limits.login_locks(shop.now, shop.uow()).accounts["petrov"]
+    assert lock.until == datetime(2026, 10, 25, 11, 0, tzinfo=SHOP_TZ)
+    shop.now = datetime(2026, 10, 25, 11, 0, tzinfo=SHOP_TZ)
     assert shop.pin(shop.browser(), PETROV).status_code == 200
 
 

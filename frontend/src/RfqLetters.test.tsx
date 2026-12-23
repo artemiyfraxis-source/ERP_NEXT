@@ -18,7 +18,7 @@ const supplier = (id: string, name: string, over: Partial<RfqSupplier> = {}): Rf
 });
 
 const matrix = (suppliers: RfqSupplier[], lines: RfqLine[]): RfqMatrix => ({
-  rfq: { id: "r1", number: "КП-2610-001", title: null, created_at: "2026-10-01T10:00:00+03:00", closed_at: null, mine: true },
+  rfq: { id: "r1", number: "КП-2610-001", title: null, created_at: "2026-10-01T10:00:00+02:00", closed_at: null, mine: true },
   settings: { gate_min_quotes: 3, gate_require_non_key: true, default_vat_rate: "22", quote_wait_days: 3 },
   suppliers, lines, quotes: [],
 });
@@ -51,6 +51,8 @@ it("the letter lists the positions with the part number, the maker and the date,
 it("answer by: the first sending + the wait from the settings, else today", () => {
   expect(addDays("2026-10-30", 3)).toBe("2026-11-02");
   expect(answerBy([supplier("s1", "А", { sent_at: "2026-10-05T09:00:00" }), supplier("s2", "Б", { sent_at: "2026-10-02T09:00:00" })], 3)).toBe("2026-10-05");
+  // sent_at — момент: 23:30 UTC 05.10 — уже 06.10 в цеху (Берлин), а не UTC-дата из строки.
+  expect(answerBy([supplier("s1", "А", { sent_at: "2026-10-05T23:30:00Z" })], 3)).toBe("2026-10-09");
   expect(answerBy([supplier("s1", "А")], 2, "2026-10-10")).toBe("2026-10-12");
 });
 

@@ -37,6 +37,7 @@ from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and f
     retry,
     session_path,
     state,
+    straight,
 )
 from tests.workflows.test_vna_bench_api_more import (_adapter_assembly, _kb_session, _real_plan_setup, _second_adapter,
                                                      _si_grid_session, _thru_file)
@@ -90,11 +91,21 @@ def stored(env):  # noqa: F811
                   for table in (InstrumentMatingRow, VnaBenchItemRow, AuditEventRow)))
 
 
-def refused(env, before, answer):  # noqa: F811
-    """The refusal in the envelope of every bench refusal; nothing stored, nothing for the agent."""
+def only_worn(env, before, ends=2) -> bool:  # noqa: F811
+    """A refused press has left nothing but the wear of the cable ends: the object was on them and comes off (`_book_refused`) — once
+    for the same object. `ends` is 1 for a repeated connection through an adapter: the adapter stays on its cable, as in an accepted one."""
+    now, note = stored(env), api.REFUSED_BOOKED
+    bare = lambda snapshot: {k: v for k, v in snapshot.items() if k != note}  # noqa: E731
+    assert now[:3] == before[:3] and now[5] == before[5] and bare(now[3]) == bare(before[3])
+    assert now[4] - before[4] == (0 if now[3][note] == before[3].get(note) else ends)
+    return True
+
+
+def refused(env, before, answer, ends=2):  # noqa: F811
+    """The refusal in the envelope of every bench refusal; nothing for the agent."""
     assert set(answer) == {"detail"} and set(answer["detail"]) == {"code", "message"}
     assert answer["detail"]["code"] == "chain_changed"
-    assert stored(env) == before and env["stub"].poll() is None
+    assert only_worn(env, before, ends) and env["stub"].poll() is None
     return answer["detail"]["message"]
 
 
@@ -199,7 +210,7 @@ def test_a_si_fixture_with_a_new_file_refuses_the_start_and_the_repeat(env):  # 
     item = view["session"]["items"][0]
     path = session_path(view, f"/items/{item['id']}/connections")
     message = refused(env, stored(env), post(env, path, {"version": view["session"]["version"],
-                                                         "chain_token": plan["chain_token"]}, 409))
+                                                         "chain_token": plan["chain_token"]}, 409), ends=1)
     assert message == CHANGED.format("порт 2: СИ.061 → СИ.061 с другим файлом замера")
     post(env, path, {"version": view["session"]["version"], "chain_token": fresh})
     env["stub"].drive()
@@ -207,8 +218,9 @@ def test_a_si_fixture_with_a_new_file_refuses_the_start_and_the_repeat(env):  # 
 
 
 def test_a_lost_sweep_is_repeated_only_with_the_chain_on_the_screen(env):  # noqa: F811
+    straight(env)
     calibrate(env)
-    fixture = card(env, "СИ.061", (port(), port()), data=network(profile_points(env), 1.0))
+    fixture = card(env, "СИ.061", (port(), port(male=False)), data=network(profile_points(env), 1.0))
     direct = dict(kind="instrument", instrument_id=str(env["ids"]["dut"]))
     chained = {**direct, "right": [dict(instrument_id=str(fixture))]}
     token, other = shown(env, chained)["chain_token"], shown(env, direct)["chain_token"]
@@ -230,8 +242,9 @@ def test_a_lost_sweep_is_repeated_only_with_the_chain_on_the_screen(env):  # noq
 def test_the_reading_before_a_repeat_does_not_hide_the_chain_of_the_lost_sweep(env):  # noqa: F811
     """«Повторить» reads the device first; that reading gets no answer either. The second «Повторить» runs the same sweep:
     the chain is compared again, though the step the session stands on has none."""
+    straight(env)
     calibrate(env)
-    fixture = card(env, "СИ.061", (port(), port()), data=network(profile_points(env), 1.0))
+    fixture = card(env, "СИ.061", (port(), port(male=False)), data=network(profile_points(env), 1.0))
     direct = dict(kind="instrument", instrument_id=str(env["ids"]["dut"]))
     chained = {**direct, "right": [dict(instrument_id=str(fixture))]}
     token, other = shown(env, chained)["chain_token"], shown(env, direct)["chain_token"]
@@ -354,9 +367,8 @@ def test_a_repeat_without_the_token_never_corrects_by_an_adapter_that_is_not_on_
     assert look(bench, TARGET) == ["ВО.050"]
     press(bench, TARGET)   # the 500th mating is allowed
     bench["stub"].drive()
-    before = stored(bench)
     for number in (None, "FRX.M.2"):   # the number of the next piece is typed without a new plan either
-        message = refused(bench, before, press(bench, {**TARGET, "factory_number": number}, expect=409))
+        message = refused(bench, stored(bench), press(bench, {**TARGET, "factory_number": number}, expect=409))
         assert message == REPLACED.format("порт 1: ВО.050 (ресурс исчерпан: 500 из 500) → ВО.055")
     # What it says works: the page is opened again, the plan shows the new chain and says what it replaced.
     assert shown(bench, TARGET)["adapter_note"] == NOTE.format("порт 1: ВО.050 (ресурс исчерпан: 500 из 500) → ВО.055")
@@ -488,6 +500,45 @@ def test_a_kb_on_the_instrument_grid_is_repeated_through_the_same_adapter_or_not
     assert through(env) == ["СИ.050", "СИ.055", "СИ.051", "СИ.056"]
 
 
+def test_an_assembly_refused_for_its_adapter_was_connected_through_it(bench):  # noqa: F811
+    """«Замените переход на порту»: the assembly comes off with the used-up adapter. The same assembly accepted next is another
+    connection — unlike a refusal about the request itself (an old page), after which it stays."""
+    y, second, cable = UUID(bench["adapters"]["Y"]), _sma_mm(bench, "ВО.055"), bench["ids"]["cable1"]
+    worn_to(bench, y, 499)
+    before = shown(bench, TARGET)["chain_token"]
+    press(bench, TARGET, before)
+    bench["stub"].drive()
+    start = matings(bench, cable)
+    other = {**TARGET, "length_mm": 151}   # the next assembly, screwed to the adapter that is on the port
+    for _ in range(2):
+        assert press(bench, other, before, expect=409)["detail"]["code"] == "chain_changed"
+    assert matings(bench, cable) == start + 1   # at once, and once
+    press(bench, other, shown(bench, other)["chain_token"])
+    bench["stub"].drive()
+    assert state(bench)["session"]["items"][-1]["verdict"]["code"] == "pass" and matings(bench, second) == 2
+    assert matings(bench, cable) == start + 2
+
+
+@pytest.mark.parametrize("number", ["FRX.M.1", None])
+def test_a_lost_sweep_that_used_the_adapter_up_is_one_joint_for_the_refused_press(bench, number):  # noqa: F811
+    """The sweep hangs on the last mating of the adapter; pressed again with the old plan — «замените переход». The lost connection is
+    counted for good, and the refused press was about the very same one, however often it is pressed; an assembly without a number may
+    be the next of the batch."""
+    y, target, ends = UUID(bench["adapters"]["Y"]), {**TARGET, "factory_number": number}, [bench["ids"][k] for k in ("cable1", "cable2")]
+    _sma_mm(bench, "ВО.055")   # the plan takes it instead
+    worn_to(bench, y, 499)
+    token = shown(bench, target)["chain_token"]
+    start = [matings(bench, cable) for cable in ends]
+    press(bench, target, token)
+    bench["stub"].errors["capture"] = "ВАЦ не ответил за 120 с на «capture»"
+    bench["stub"].drive()
+    del bench["stub"].errors["capture"]
+    for _ in range(2):   # the window reads the session again after a refusal, not the plan: it can be pressed again as it is
+        assert press(bench, target, token, expect=409)["detail"]["code"] == "chain_changed"
+        assert [matings(bench, cable) - count for cable, count in zip(ends, start)] == ([1, 1] if number else [2, 2])
+    assert matings(bench, y) == 499 + 2   # both its ends, for the lost connection
+
+
 def test_a_session_where_nothing_was_used_up_keeps_its_steps_as_they_were(bench):  # noqa: F811
     """The mark is written only when a used-up adapter was replaced: any other preview stores what it stored."""
     look(bench, TARGET)
@@ -531,7 +582,7 @@ def test_a_kb_adapter_that_loses_its_correction_refuses_the_start_and_the_new_pl
     view = state(env)
     path = session_path(view, f"/items/{item['id']}/connections")
     message = refused(env, stored(env), post(env, path, {"version": view["session"]["version"],
-                                                         "chain_token": plan["chain_token"]}, 409))
+                                                         "chain_token": plan["chain_token"]}, 409), ends=1)
     assert message == CHANGED.format("порт 1: СИ.020 → СИ.020 без поправки")
     post(env, path, {"version": view["session"]["version"], "chain_token": again["chain_token"]})
 
@@ -615,3 +666,80 @@ def test_the_names_of_the_refusal_come_from_the_registry_not_from_the_token(benc
     assert message == CHANGED.format("порт 1: переход не из реестра СИ → ВО.050")
     with bench["sessions"]() as session:
         assert session.get(ProductionInstrumentRow, UUID(bench["adapters"]["Y"])) is not None and head
+
+
+def test_a_lost_own_assembly_is_repeated_only_through_the_chain_the_person_has_set(bench):  # noqa: F811
+    """«Сменить» on the screen after the lost sweep: the other adapter stands on the port, the step corrects by the first one."""
+    y, second = bench["adapters"]["Y"], str(_sma_mm(bench, "ВО.055"))
+    manual = {**TARGET, "chain1": [y], "chain2": [], "chain_confirmed": True}
+    press(bench, manual)
+    bench["stub"].errors["capture"] = "ВАЦ не ответил за 120 с на «capture»"
+    bench["stub"].drive()
+    del bench["stub"].errors["capture"]
+    view, before = state(bench), stored(bench)
+    failed = view["session"]["failure"]
+    assert (failed["target"]["chain1"], failed["target"]["chain2"], failed["through"]) == ([y], [], "через ВО.050 (порт 1)")
+    for chain, words in ((dict(chain1=[second], chain2=[]), "через ВО.055 (порт 1)"), (dict(chain1=[], chain2=[y]), "через ВО.050 (порт 2)"),
+                         (dict(chain1=[y]), "через ВО.050 (порт 1)"), ({}, "через переходы автоподбора")):
+        answer = retry(bench, view, 409, target={**TARGET, **chain})["detail"]
+        assert answer["code"] == "other_target" and f"а на экране выбрано {failed['name']} {words} — верните прежние" in answer["message"], chain
+    assert stored(bench) == before and bench["stub"].poll() is None
+    retry(bench, view, target=manual)
+    bench["stub"].drive()
+    assert state(bench)["session"]["items"][-1]["verdict"]["code"] == "pass" and through(bench) == ["ВО.050"]
+
+
+@pytest.mark.parametrize("said", ["the plan's token", "no token yet"])
+def test_a_lost_kb_through_the_adapter_of_the_session_is_repeated_as_the_screen_shows_it(env, monkeypatch, said):  # noqa: F811
+    """«заменить ▾» (`/ports`) puts СИ.021 on port 1 for the whole session: the screen draws it, but the КБ of a scan or a tile
+    does not name it — and the step remembers it (review of #1613). Changing `/ports` leaves the failed step behind anyway."""
+    task_id, planned, content, file_name, _ = _adapter_assembly(env, monkeypatch)
+    other = _second_adapter(env, content, file_name)
+    view, target = _kb_session(env, task_id), dict(kind="assembly", task_id=str(task_id), position=1)
+    first = shown(env, target)["chain_token"]
+    post(env, session_path(view, "/ports"), {"version": state(env)["session"]["version"], "port1": str(other)})
+    press(env, target)
+    env["stub"].errors["capture"] = "ВАЦ не ответил за 120 с на «capture»"
+    env["stub"].drive()
+    del env["stub"].errors["capture"]
+    view, before = state(env), stored(env)
+    failed, plan = view["session"]["failure"], shown(env, target)
+    assert failed["through"] == "через СИ.021 (порт 1)" and failed["chain_token"] == plan["chain_token"] != first
+    assert retry(env, view, 409, target=target, chain_token=first)["detail"]["code"] == "chain_changed"
+    another = retry(env, view, 409, target={**target, "port1": str(planned)})["detail"]   # the screen names СИ.020 for this port
+    assert another["code"] == "other_target" and (
+        f"через СИ.021 (порт 1), а на экране выбрано {failed['name']} через СИ.020 (порт 1)" in another["message"]), another
+    assert stored(env) == before and env["stub"].poll() is None
+    retry(env, view, target=target, **({"chain_token": plan["chain_token"]} if said == "the plan's token" else {}))
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"] is not None and through(env) == ["СИ.021"]
+
+
+def test_a_lost_automatic_chain_is_repeated_until_the_person_sets_another(bench):  # noqa: F811
+    y, second = bench["adapters"]["Y"], str(_sma_mm(bench, "ВО.055"))
+    press(bench, TARGET)
+    bench["stub"].errors["capture"] = "ВАЦ не ответил за 120 с на «capture»"
+    bench["stub"].drive()
+    del bench["stub"].errors["capture"]
+    view = state(bench)
+    failed = view["session"]["failure"]
+    assert "chain1" not in failed["target"] and failed["chain_token"] == shown(bench, TARGET)["chain_token"]
+    for change in (dict(port1=second), dict(chain1=[second], chain2=[])):
+        assert retry(bench, view, 409, target={**TARGET, **change})["detail"]["code"] == "other_target", change
+    retry(bench, view, target={**TARGET, "port1": y})   # the very adapter of the step, named by hand
+    bench["stub"].drive()
+    assert state(bench)["session"]["items"][-1]["verdict"]["code"] == "pass"
+
+
+def test_the_adapter_named_for_a_port_may_be_the_second_of_its_chain():
+    """3,5 F–F on the cable, then the SMA adapter: `port1` names the SMA one."""
+    first, second, other = (str(uuid4()) for _ in range(3))
+    adapters = [dict(side="left", order=n, instrument_id=i, reversed=False, file_id=None, sha256=None) for n, i in enumerate((first, second))]
+    row = SimpleNamespace(snapshot={})
+    lost = dict(kind="adhoc", adhoc=dict(adapters=adapters, ports={"port1": second}))
+    same = lambda **ports: api._same_links(row, lost, api.Target(**{**TARGET, **ports}))  # noqa: E731
+    assert same(port1=second) and same(port1=first) and same(chain1=[first, second], chain2=[])
+    assert not same(port1=other) and not same(port2=second) and not same(chain1=[second], chain2=[])
+    assert not same()   # named by hand for the step: the screen must say it …
+    row.snapshot = {"ports": {"port1": second}}
+    assert same()       # … unless it is the adapter of the session, which every object takes

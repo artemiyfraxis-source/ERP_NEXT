@@ -17,7 +17,7 @@ const line = (id: string, extra: Partial<FulfillmentLine> = {}): FulfillmentLine
   returned_good: "0", defective_returned: "0", defective_missing: "0", consumed: "0", lot, ...extra,
 });
 const kit = (kb: string, status: string, extra: Partial<FulfillmentRequest> = {}): FulfillmentRequest => ({
-  id: `r-${kb}`, number: `REQ.26.${kb}`, version: 3, created_at: "2026-12-01T10:00:00+03:00", requester: "Мастер",
+  id: `r-${kb}`, number: `REQ.26.${kb}`, version: 3, created_at: "2026-12-01T10:00:00+01:00", requester: "Мастер",
   purpose: `663К.1 · ${kb} · Жгут`, project: "663К.1", deadline: "2026-12-12", status, kind: "main", handout_location: null, return_location: null,
   fully_reserved: true, lines: [line("1"), line("2", { name: "Кабель", unit: "м", requirement: "36", reserved: "36" })],
   kb_quantity: 60, pieces_issued: 0, pieces_waived: 0, pieces_covered: 60, pieces_left: 60, ready_pieces: null, over_reported: null, ...extra,
@@ -51,7 +51,7 @@ const posts = () => calls.filter((call) => call.method === "POST");
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date(2026, 11, 7, 12, 0));
+  vi.setSystemTime(new Date("2026-12-07T12:00:00+01:00"));
   window.localStorage.setItem("erp.fulfillment.view", "tiles");
 });
 afterEach(() => { vi.useRealTimers(); cleanup(); vi.restoreAllMocks(); window.localStorage.removeItem("erp.fulfillment.view"); });
@@ -125,7 +125,7 @@ it("portion window: a number above the maximum blocks the button and asks no pre
   const input = within(dialog).getByLabelText("Выдать сейчас") as HTMLInputElement;
   expect(input.value).toBe("30"); // 50 covered - 20 issued
   fireEvent.change(input, { target: { value: "31" } });
-  expect(within(dialog).getByText("Введите число от 1 до 30")).toBeInTheDocument();
+  expect(within(dialog).getByRole("alert")).toHaveTextContent("Набрано только на 30 шт — введите число от 1 до 30");
   expect(within(dialog).getByRole("button", { name: /^Выдать на/ })).toBeDisabled();
   expect(calls.filter((call) => call.path.includes("pieces=31"))).toHaveLength(0);
 });
@@ -182,7 +182,7 @@ it("«Закрыть остаток…» is in «⋯» of the «К выдаче�
 
 it("a closed remainder keeps the original КБ: the board bar and the card say «выдано 5 из 20, остаток закрыт» with who and why", () => {
   const closed = kit("КБ1", "Готово", { kb_quantity: 5, pieces_issued: 5, pieces_covered: 5, lines: [line("1", { issued: "10", reserved: "0" })],
-    remainder_closed: { kb_quantity: 20, by: "Кладовщик", at: "2026-12-09T10:00:00+03:00", reason: "Заказчик сократил партию" } });
+    remainder_closed: { kb_quantity: 20, by: "Кладовщик", at: "2026-12-09T10:00:00+01:00", reason: "Заказчик сократил партию" } });
   expect(pieceRow(closed)).toMatchObject({ total: 20, issued: 5 });
   expect(remainderClosedText(closed)).toMatch(/^выдано 5 из 20, остаток закрыт: Кладовщик, 09\.12\.2026.* — Заказчик сократил партию$/);
   expect(remainderClosedText({ ...closed, remainder_closed: null })).toBe("");
@@ -258,7 +258,7 @@ it("«Закрыть остаток»: after success the window keeps the origin
   // Сервер уменьшил КБ до выданного (12) и вернул резерв НВ4; список после перечитывания — уже закрытая заявка.
   const closed = { ...open, status: "Готово", version: 4, kb_quantity: 12, pieces_left: 0,
     lines: [line("nv4", { article: "НВ4", name: "Провод", unit: "м", requirement: "14.4", reserved: "0", issued: "14.4" })],
-    remainder_closed: { kb_quantity: 20, by: "Кладовщик", at: "2026-12-07T12:00:00+03:00", reason: "заказчик сократил партию" } };
+    remainder_closed: { kb_quantity: 20, by: "Кладовщик", at: "2026-12-07T12:00:00+01:00", reason: "заказчик сократил партию" } };
   // Одна позиция на двух партиях: окно и итог сервера говорят «1 позиция, 2 партии» (ревью #1444).
   const message = "Больше не выдаём: выдано 12 из 20 шт, остаток закрыт. Резерв вернулся на склад: 1 позиция, 2 партии.";
   failWith = json({ request: closed, message, released: [

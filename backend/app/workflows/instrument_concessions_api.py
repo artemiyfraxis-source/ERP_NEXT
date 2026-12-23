@@ -31,7 +31,7 @@ from app.modules.production.instrument_norms import ghz_text, norm_for
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.vna_characterization import is_characterization_file
 from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaSessionRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, production_overview_principal, require_full_access
 from app.shared.identity import Actor
@@ -205,7 +205,7 @@ def concession_state(instrument_id: UUID, principal: Annotated[Principal, Depend
 @router.post("/{instrument_id}/concession")
 def grant_concession(instrument_id: UUID, payload: GrantPayload,
                      principal: Annotated[Principal, Depends(instrument_concession_principal)],
-                     now: Annotated[datetime, Depends(moscow_now)], uow_factory: UowFactory) -> dict:
+                     now: Annotated[datetime, Depends(shop_now)], uow_factory: UowFactory) -> dict:
     def grant():
         with uow_factory() as uow:
             session = uow.session
@@ -254,7 +254,7 @@ def grant_concession(instrument_id: UUID, payload: GrantPayload,
 
 @router.post("/{instrument_id}/concession/withdraw")
 def withdraw_concession(instrument_id: UUID, principal: Annotated[Principal, Depends(instrument_concession_principal)],
-                        now: Annotated[datetime, Depends(moscow_now)], uow_factory: UowFactory) -> dict:
+                        now: Annotated[datetime, Depends(shop_now)], uow_factory: UowFactory) -> dict:
     """The measured applicability comes back: the label and the passport judge the measurement by its norm again."""
     def withdraw():
         with uow_factory() as uow:

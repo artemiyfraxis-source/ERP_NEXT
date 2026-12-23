@@ -7,12 +7,14 @@ import { issuable, partlyIssuable, projectOf } from "./FulfillmentPage";
 import { CardMenu } from "./IntakeBoardView";
 import {
   absentPositions, arrivalLabel, buildBoard, CHIPS, chipTest, COLUMNS, completeRows, dueTone, extraPositions, extraReason, kbList, kbName, kbRow, lastAbsentDay,
-  mainOfExtra, openExtraFor, openPositions, overReportOf, kitTitle, waitsAfterPortions, PAGE_SIZE, returnable, workshopStartOf, PARTLY, pieceRow, portionable, portionPrimary, progressOf, requestMatches, columnOf, startGroup, START_GROUPS,
-  type ChipId, type PieceRow, type BoardCard, type ColumnId, type ColumnInfo,
+  mainOfExtra, openExtraFor, openPositions, overReportOf, kitTitle, waitsAfterPortions, PAGE_SIZE, dayOf, returnable, workshopStartOf, PARTLY, pieceRow, portionable, portionPrimary, progressOf, requestMatches, columnOf, startGroup, START_GROUPS,
+  type ChipId, type OpenPosition, type PieceRow, type BoardCard, type ColumnId, type ColumnInfo,
 } from "./fulfillmentBoardModel";
+import { useMedia } from "./FulfillmentKitTable";
 import { cardFound, requestsStamp, ScanGrnField, useBoardFound, versionsOf, type BoardFound } from "./FulfillmentPick";
 import "./productionIntake.css";
 import "./fulfillmentBoard.css";
+import { shopNow } from "./serverTime";
 
 /* Доска вместо плиток на «Запросах на комплектацию» и «Выдаче со списанием» (владелец 07.12.2026, макеты в
    docs/design/kitting-board-2026-12-07): колонки по стадиям, карточка — проект в колонке. Клик по карточке открывает окно
@@ -36,6 +38,11 @@ function Handouts({ request, kb }: { request: FulfillmentRequest; kb?: string })
   </div>;
 }
 const ROWS_SHOWN = 6;
+/** Строк «КБ — чего ждёт» и недостающих позиций на карточке: первые, остальное — «ещё N» (критика 22.12, K9: на 1366 в
+    колонку входила одна карточка). Одна лишняя строка показывается сама — «ещё 1» заняло бы столько же. */
+const PICK_ROWS = 3;
+const LACK_ROWS = 2;
+const firstOf = <T,>(list: T[], limit: number) => (list.length <= limit + 1 ? list : list.slice(0, limit));
 
 /** «Смирнова Елена» → «Смирнова Е.»; одно слово — как есть. */
 export const shortName = (name: string) => {
@@ -137,9 +144,28 @@ function Pill({ tone, children }: { tone: "ok" | "warn" | "wait" | "danger" | "i
 /** КБ с недобором: «КБ3  12/14  [ждут ГРН 2] [нет 1]». */
 function PickRows({ card }: { card: BoardCard }) {
   const open = card.requests.map(kbRow).filter((row) => row.waiting + row.absent > 0);
-  return <Rows more={Math.max(0, open.length - ROWS_SHOWN)}>{open.slice(0, ROWS_SHOWN).map((row) => <Row key={row.request.id} kb={row.kb}
+  const shown = firstOf(open, PICK_ROWS);
+  return <Rows more={open.length - shown.length}>{shown.map((row) => <Row key={row.request.id} kb={row.kb}
     value={`${row.done}/${row.total}`}
     pills={<>{row.waiting > 0 && <Pill tone="warn">ждут ГРН {row.waiting}</Pill>}{row.absent > 0 && <Pill tone="danger">нет {row.absent}</Pill>}</>} />)}</Rows>;
+}
+
+/** Чего не хватает: первые позиции с количеством, «ещё N» и сроки прихода. Известный срок — у своей позиции (по закупке
+    того же проекта и артикула, `arrival`); неизвестные — одной строкой на карточку, а не под каждой позицией. */
+function Lack({ list }: { list: Array<Pick<OpenPosition, "name" | "qty" | "unit" | "arrival"> & { absent?: boolean }> }) {
+  const shown = firstOf(list, LACK_ROWS);
+  const more = list.length - shown.length;
+  const unknown = list.filter((item) => item.absent !== false && !arrivalLabel(item.arrival).title).length;
+  const tail = [more > 0 ? `ещё ${more}` : "", !unknown ? "" : unknown === list.length ? (unknown > 1 ? "сроки не известны" : "срок не известен") : `срок не известен: ${unknown} поз.`].filter(Boolean).join(" · ");
+  return <>
+    {shown.map((item) => {
+      const eta = arrivalLabel(item.arrival);
+      const text = item.absent === false ? "ждёт ГРН" : eta.title ? eta.text : "";
+      return <div key={`${item.name}|${item.unit}`} className="fb-lack"><span className="nm" title={item.name}>{item.name}</span><span className="n">{item.qty} {item.unit}</span>
+        {text && <span className={`fb-lack-eta${item.absent === false ? "" : eta.late ? " late" : " known"}`} title={item.absent === false ? undefined : eta.title || undefined}>{text}</span>}</div>;
+    })}
+    {tail && <div className="kb-more">{tail}</div>}
+  </>;
 }
 
 /** «цех с 08.12» и «на складе найдено 12 из 14 поз.» с кнопкой «Набрать найденное · 12» у карточки набора. Считаются
@@ -209,8 +235,20 @@ function cardMenu(card: BoardCard, ctx: Ctx) {
     ...(handout && sort.length > 0 ? [{ label: "Разнести…", run: () => ctx.giveBack(card, sort) }] : [])];
 }
 
+type StepCtx = BoardActions & Pick<Ctx, "canEdit" | "canHandout">;
+
+/** Следующий шаг одной заявки в её строке таблицы — тот же, что у карточки доски; «открыть» открывает саму заявку. */
+export function rowStep(request: FulfillmentRequest, ctx: StepCtx, now: Date) {
+  const place = columnOf(request, now);
+  if (!place) return null;
+  const card: BoardCard = { id: `row:${request.id}`, column: place.column, project: projectOf(request), title: kitTitle(request), requests: [request], deadline: dayOf(request.deadline) };
+  const step = nextStep(card, { ...ctx, open: () => ctx.openRequest(request) });
+  // В строке одна КБ — перечень «: КБ1» лишний; «…» — кнопка сначала спросит.
+  return step?.id === "complete" ? { ...step, label: "Передать к выдаче…" } : step;
+}
+
 /** Одна кнопка следующего шага карточки для того, кто смотрит (PRINCIPLES 4, обход 09.12); остальное — в «⋯». */
-function nextStep(card: BoardCard, ctx: Ctx): { id: string; label: string; run: () => void } | null {
+function nextStep(card: BoardCard, ctx: StepCtx): { id: string; label: string; run: () => void } | null {
   const names = (list: FulfillmentRequest[]) => kbList(list.map(kbName), 4);
   switch (card.column) {
     case "notStarted":
@@ -279,10 +317,7 @@ function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
         <PickRows card={card} />
         <div className="todo danger">
           <span className="todo-who">Не хватает{last ? ` · отметка ${formatDayMonth(last)}` : ""}</span>
-          {lack.slice(0, 4).map((item) => <div key={`${item.name}|${item.unit}`} className="fb-lack"><span className="nm" title={item.name}>{item.name}</span><span className="n">{item.qty} {item.unit}</span>
-            {/* Приход — по закупке того же проекта и артикула (`arrival`, сервер); нет закупки — честно «срок не известен». */}
-            {(() => { const eta = arrivalLabel(item.arrival); return <span className={`fb-lack-eta${eta.late ? " late" : eta.title ? " known" : ""}`} title={eta.title || undefined}>{eta.text}</span>; })()}</div>)}
-          {lack.length > 4 && <div className="kb-more">ещё {lack.length - 4}</div>}
+          <Lack list={lack} />
         </div>
       </>;
     }
@@ -313,10 +348,7 @@ function StillOpen({ card }: { card: BoardCard }) {
   if (!list.length) return null;
   return <div className="todo warn">
     <span className="todo-who">Ещё не набрано</span>
-    {list.slice(0, 4).map((item) => <div key={`${item.name}|${item.unit}`} className="fb-lack"><span className="nm" title={item.name}>{item.name}</span><span className="n">{item.qty} {item.unit}</span>
-      {item.absent ? (() => { const eta = arrivalLabel(item.arrival); return <span className={`fb-lack-eta${eta.late ? " late" : eta.title ? " known" : ""}`} title={eta.title || undefined}>нет на складе · {eta.text}</span>; })()
-        : <span className="fb-lack-eta">ждёт ГРН</span>}</div>)}
-    {list.length > 4 && <div className="kb-more">ещё {list.length - 4}</div>}
+    <Lack list={list} />
   </div>;
 }
 
@@ -413,7 +445,7 @@ export function FulfillmentBoard({ requests, customers, customer, onCustomer, lo
   const late = chip === "late";
   const [folded, setFolded] = useState<Record<string, boolean>>({});
   // «Сейчас» меняется со списком заявок: срок «сегодня» не залипает на открытой с вечера вкладке после обновления.
-  const now = useMemo(() => new Date(), [requests]);
+  const now = useMemo(() => shopNow(), [requests]);
   const matched = useMemo(() => requests.filter((request) => requestMatches(request, query)), [requests, query]);
   const countOf = (id: ChipId) => Object.values(buildBoard(matched.filter(chipTest(id, now)), now)).reduce((sum, cards) => sum + cards.length, 0);
   // Столько карточек, сколько покажет доска после клика по чипу.
@@ -458,7 +490,12 @@ export function FulfillmentBoard({ requests, customers, customer, onCustomer, lo
   }
   const ctx: Ctx = { ...actions, all: requests, now, busy: busy || bindBusy, canEdit, canHandout, found, bindFound: (card) => void bindFound(card) };
   const toggle = (id: string) => setFolded((current) => ({ ...current, [id]: !current[id] }));
-  const columns = COLUMNS;
+  // Ноутбук (K9): «Закрыто» занимало пятую часть экрана ради одной карточки — здесь это ссылка в строке отборов, колонка
+  // открывается по ней. Поиск нашёл закрытую заявку — колонка показывается сама.
+  const laptop = useMedia("(max-width: 1500px)");
+  const [closedOpen, setClosedOpen] = useState(false);
+  const closedShown = !laptop || closedOpen || (filtered && board.closed.length > 0);
+  const columns = closedShown ? COLUMNS : COLUMNS.filter((info) => info.id !== "closed");
 
   return <div className="board fb" data-mode="all">
     <div className="board-tools">
@@ -471,13 +508,14 @@ export function FulfillmentBoard({ requests, customers, customer, onCustomer, lo
       {CHIPS.map((item) => <button key={item.id} type="button" className={`board-chip${chip === item.id ? " on" : ""}`} aria-pressed={chip === item.id}
         onClick={() => setChip(chip === item.id ? null : item.id)}>{item.label} <b>{counts[item.id]}</b></button>)}
       <CustomerFilter customers={customers} value={customer} onChange={onCustomer} />
+      {laptop && !(filtered && board.closed.length > 0) && <button type="button" className="link-button fb-closed-link" aria-pressed={closedOpen} title="Закрытые за 30 дней" onClick={() => setClosedOpen(!closedOpen)}>{closedOpen ? "Скрыть закрытые" : <>Закрыто <b>{board.closed.length}</b></>}</button>}
       {filtered && <button type="button" className="link-button" onClick={() => { setQuery(""); setChip(null); onCustomer(""); }}>Сбросить</button>}
       {(!canEdit || !canHandout) && <span className="fb-viewonly" role="note">{!canEdit && !canHandout ? "только просмотр" : !canEdit ? "набор — только просмотр" : "выдача и возврат — только просмотр"}</span>}
     </div>
     {bindNote && <div className="fb-scan-res" role="status">{bindNote}</div>}
     {bindError && <div className="fb-scan-err" role="alert"><FulfillmentErrorText text={bindError} /></div>}
     {!loaded ? <div className="empty">Загружаю…</div>
-      : <div className="board-columns fb-columns" style={{ "--fb-cols": columns.length } as React.CSSProperties}>
+      : <div className={`board-columns fb-columns${closedShown ? "" : " is-open-only"}`} style={{ "--fb-cols": columns.length } as React.CSSProperties}>
         {columns.map((info) => <Column key={info.id} info={info} cards={board[info.id as ColumnId]} ctx={ctx} filtered={filtered} folded={folded} toggle={toggle} />)}
       </div>}
   </div>;

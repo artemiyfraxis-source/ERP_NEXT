@@ -15,14 +15,14 @@ const fitter: Principal = {
 const operation: ProductionOperation = {
   id: "71000000-0000-0000-0000-000000000001", position: 2, code: "OP-02", stage: "Разделка", description: "Подготовить кабель",
   seconds_per_unit: "60", setup_seconds: "120", norm_seconds: 720, operator_ids: [fitter.user.id],
-  planned_start: "2026-09-22T09:00:00+03:00", planned_finish: "2026-09-22T09:12:00+03:00", assigned_by: "Мастер", first: false,
+  planned_start: "2026-09-22T09:00:00+02:00", planned_finish: "2026-09-22T09:12:00+02:00", assigned_by: "Мастер", first: false,
   readiness: { state: "ready", text: "можно начинать", boxes: [{ id: "74000000-0000-0000-0000-000000000011", number: "000011-1", quantity: "6", operation_position: 1, stage: "Разделка" }] },
 } as unknown as ProductionOperation;
 
 const task: ProductionTask = {
-  id: "70000000-0000-0000-0000-000000000001", number: "ПЗ-0001", version: 2, created_at: "2026-09-22T09:00:00+03:00",
+  id: "70000000-0000-0000-0000-000000000001", number: "ПЗ-0001", version: 2, created_at: "2026-09-22T09:00:00+02:00",
   project: "591K.3", item: "591K.3.КБ1", name: "Жгут", quantity: 10, fulfillment_request_id: null, deadline: "2026-10-01",
-  status: "Запущено", launched_by: "Мастер", planned_start: "2026-09-22T09:00:00+03:00", planned_finish: "2026-09-22T09:12:00+03:00",
+  status: "Запущено", launched_by: "Мастер", planned_start: "2026-09-22T09:00:00+02:00", planned_finish: "2026-09-22T09:12:00+02:00",
   assigned: 1, operations: [operation],
 } as unknown as ProductionTask;
 
@@ -30,7 +30,7 @@ function etk(operations: Array<Record<string, unknown>>, status = "Выдана"
   return {
     id: "80000000-0000-0000-0000-000000000002", version: 1, project: "591K.3", item_index: "КБ1", product_name: "Жгут",
     source_calculation: "", deadline: null, status, revision: 1, manual_operation_keys: [],
-    created_at: "2026-09-20T09:00:00+03:00", updated_at: "2026-09-20T09:00:00+03:00", issued_at: "2026-09-20T09:00:00+03:00",
+    created_at: "2026-09-20T09:00:00+02:00", updated_at: "2026-09-20T09:00:00+02:00", issued_at: "2026-09-20T09:00:00+02:00",
     document: { operations },
   };
 }

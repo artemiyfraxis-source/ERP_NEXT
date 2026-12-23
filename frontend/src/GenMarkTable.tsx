@@ -168,7 +168,14 @@ export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, k
   live.current = { rows, onChange };
   const api = useRef<MarkRowApi | null>(null);
   if (!api.current) {
-    const set = (index: number, patch: Partial<MarkRow>) => live.current.onChange(live.current.rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+    // Набранное заново (цель или надпись) «Вернуть прежние» не возвращает — из памяти о строке до перевода (`old`) оно уходит.
+    const set = (index: number, patch: Partial<MarkRow>) => live.current.onChange(live.current.rows.map((row, i) => {
+      if (i !== index) return row;
+      const { old, ...own } = row, kept = { ...old };
+      if ("target" in patch) delete kept.target;
+      if ("text" in patch) delete kept.text;
+      return { ...own, ...patch, ...(Object.keys(kept).length ? { old: kept } : {}) };
+    }));
     api.current = {
       set,
       setTarget: (index, target) => set(index, { target, ...(markTargetIsBranch(target) && live.current.rows[index]?.place === "conn" ? { place: "body" as MarkPlace } : {}) }),

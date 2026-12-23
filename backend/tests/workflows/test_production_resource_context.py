@@ -8,7 +8,7 @@ import pytest
 from app.modules.production.resource_assignments import MachineBinding, PhysicalAllocation
 from app.modules.production.resource_claims import ResourceConflict, ResourceKey, ResourceKind, ResourceWindow
 from app.modules.techcards.project_cards import TechcardStatus
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.workflows.production_resource_context import MachineUnit, SqlAlchemyProductionResourceContext
 from tests.production.test_execution_persistence import execution_setup
 from tests.production.test_machine_load import etk, make_task, single
@@ -205,7 +205,7 @@ def test_unknown_legacy_machine_blocks_but_completed_interval_does_not():
     try:
         with sessions() as session:
             context = SqlAlchemyProductionResourceContext(session)
-            begin = now.replace(tzinfo=MOSCOW)
+            begin = now.replace(tzinfo=SHOP_TZ)
             machine = ResourceKey(ResourceKind.MACHINE, U2)
             with pytest.raises(ResourceConflict, match="неуточнённым"):
                 context.assert_legacy_available(machine, ResourceWindow(begin, begin + timedelta(hours=1)))
@@ -224,7 +224,7 @@ def test_legacy_active_work_without_plan_still_blocks_resources_after_plan_end()
             uow.commit()
         with sessions() as session:
             context = SqlAlchemyProductionResourceContext(session)
-            begin = (now + timedelta(days=20)).replace(tzinfo=MOSCOW)
+            begin = (now + timedelta(days=20)).replace(tzinfo=SHOP_TZ)
             for resource in (ResourceKey(ResourceKind.MACHINE, U2), ResourceKey(ResourceKind.PERSON, str(operator.id))):
                 with pytest.raises(ResourceConflict):
                     context.assert_legacy_available(resource, ResourceWindow(begin, begin + timedelta(hours=1)))

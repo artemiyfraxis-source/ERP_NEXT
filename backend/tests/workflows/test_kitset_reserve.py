@@ -28,7 +28,7 @@ from app.modules.requests.infrastructure import SqlAlchemyUnitOfWork
 from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.warehouse.domain import StockLot
-from app.shared.clock import moscow_now, moscow_today
+from app.shared.clock import shop_now, shop_today
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from app.workflows import kitset_reserve
@@ -70,14 +70,14 @@ def env():
         actor=Actor(id=UUID("40000000-0000-0000-0000-000000000001"), name="Технолог", department="Производство"),
         email="engineer@example.test", roles=frozenset({"engineer"}), permissions={"projects": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 10, 6, 10, 0)
-    app.dependency_overrides[moscow_today] = lambda: datetime(2026, 10, 6).date()
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 10, 6, 10, 0)
+    app.dependency_overrides[shop_today] = lambda: datetime(2026, 10, 6).date()
     app.state.kitset_sheets_reader = FakeSheets()
     client = TestClient(app)
     assert client.post("/api/techcards/kitsets/load", json={"url": CALC}).status_code == 200
     yield client, engine
     del app.state.kitset_sheets_reader
-    for name in (authenticated_principal, moscow_now, moscow_today):
+    for name in (authenticated_principal, shop_now, shop_today):
         app.dependency_overrides.pop(name, None)
     for name in STATE:
         delattr(app.state, name)
@@ -445,3 +445,20 @@ def test_marks_left_in_an_old_kit_request_are_named_apart_from_old_quantities():
     assert kitset_reserve.open_stale_kits(card, [request("30", mark.mark_off_book())]) == [named]
     other = replace(mark, article="ТУТ 2/1", name="ТУТ 2/1")
     assert kitset_reserve.open_stale_kits(card, [request("20", other)]) == [named]
+
+
+def test_a_kit_of_waiting_marks_only_is_to_be_cancelled_not_recounted():
+    from app.modules.fulfillment.domain import FulfillmentLine, FulfillmentRequest
+    from app.modules.techcards.kitsets import KitComponent
+
+    mark = KitComponent("Маркировка 2/1мм", "ТУТ", name="Маркировка 2/1мм", per_unit=Decimal("4"))
+    request = FulfillmentRequest.create(
+        number="REQ.26.0000001", source_idempotency_key="k", source_fingerprint="f", created_at=datetime(2026, 12, 22),
+        requester="Т", purpose="820К.1 · КБ1 · Жгут", deadline=datetime(2026, 12, 30).date(),
+        lines=(FulfillmentLine.create(article=mark.article, name=mark.name, unit="шт", requirement=Decimal("40")),),
+    )
+    (only,) = kitset_reserve.open_stale_kits(_marked_card(mark), [request])
+    assert (only["marks"], only["only_marks"]) == (1, True)
+    # The composition has something to pick: a recount puts it in and drops the mark.
+    (more,) = kitset_reserve.open_stale_kits(_marked_card(mark, KitComponent("P", "Разъём", per_unit=Decimal("2"))), [request])
+    assert more["marks"] == 1 and "only_marks" not in more

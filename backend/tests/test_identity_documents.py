@@ -46,11 +46,11 @@ from app.modules.identity.infrastructure import (
     seed_level_matrix,
 )
 from app.modules.identity.leave import SignatureRefused
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.identity import Actor
 from app.shared.persistence import OutboxMessageRow, create_schema
 
-NOW = datetime(2026, 10, 14, 12, 0, tzinfo=MOSCOW)
+NOW = datetime(2026, 10, 14, 12, 0, tzinfo=SHOP_TZ)
 PASSWORD = "documents-password-1"
 PIN = "573902"
 CLIENT = "client:test"
@@ -326,7 +326,7 @@ def api(erp):
     app.state.identity_uow_factory = erp.identity
     app.state.cookie_secure = False
     app.state.identity_clock = lambda: NOW
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
 
     def login(name: str) -> TestClient:
         client = TestClient(app)
@@ -336,7 +336,7 @@ def api(erp):
         return client
 
     yield login
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in ("identity_uow_factory", "cookie_secure", "identity_clock"):
         if hasattr(app.state, name):
             delattr(app.state, name)

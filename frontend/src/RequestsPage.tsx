@@ -51,6 +51,7 @@ import {
   type Draft,
   type GridKey,
 } from "./requestGridLogic";
+import { shopNow } from "./serverTime";
 
 const TITLES = { all: "Заявки", create: "Оформить заявку", mine: "Мои заявки" };
 
@@ -469,6 +470,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
 
   function loadCalc(fromUrl?: string) {
     setCalcError("");
+    if (!calcPreview) setCalcWarnings([]);
     const url = (fromUrl ?? calcUrl).trim();
     if (!url) {
       setCalcError("Вставьте ссылку на расчёт");
@@ -484,6 +486,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
 
   function recognizeCalc() {
     setCalcError("");
+    if (!calcPreview) setCalcWarnings([]);
     const grid = tsvToGrid(calcText);
     if (grid.length < 2) {
       setCalcError("Нужны строка заголовков и хотя бы одна строка данных.");
@@ -628,7 +631,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
      RQ-14 (21.12.2026): one value per cell — Назначение, Тип, Ед. are columns of their own; numbers in Russian.
      The default set fits 1536 px; everything else is under «Колонки» and in the request window (RQ-10). ── */
   const mine = view === "mine";
-  const today = new Date();
+  const today = shopNow();
   const handoffButton = (row: RequestListRow) => (
     <button type="button" className="secondary small" disabled={busy}
       onClick={(event) => { event.stopPropagation(); void handoff([row.id], false, undefined, versionOf(row)).catch(() => undefined); }}>В закупку</button>
@@ -880,10 +883,11 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
                   </div>
                 </details>
                 {calcError && <div className="error-banner" role="alert">{calcError}</div>}
+                {/* Вне предпросмотра: в расчёте из одного расходника маркиратора позиций нет, а что не взято — видно. */}
+                {calcWarnings.map((warning) => <p key={warning} className="page-sub" role="status">Предупреждение: {warning}</p>)}
                 {calcPreview && (
                   <>
                     <p className="page-sub">Проект: <b>{calcPreview.project || "—"}</b> · Позиций: <b>{calcPreview.items.length}</b></p>
-                    {calcWarnings.map((warning) => <p key={warning} className="page-sub" role="status">Предупреждение: {warning}</p>)}
                     <div className="rg-bulk">
                       <label>Категория — всем<select defaultValue="" onChange={(e) => e.target.value && bulkApplyCategory(e.target.value)}><option value="">— всем —</option><option>Общепром</option><option>ИП</option><option>ОП</option></select></label>
                       <label>Документ по качеству — всем<select defaultValue="" onChange={(e) => e.target.value && bulkApplyQuality(e.target.value)}><option value="">— всем —</option><option>Да</option><option>Нет</option></select></label>

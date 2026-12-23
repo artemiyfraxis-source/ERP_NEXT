@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { MarkTable } from "./GenMarkTable";
-import { newMarkRow } from "./tcGenMarks";
+import { newMarkRow, type MarkRow } from "./tcGenMarks";
 
 it("«Вид / материал» — выбор Термотрубка / Хлястик; старое сохранённое значение остаётся в списке строки как есть", () => {
   render(<MarkTable enabled onEnabled={() => undefined} hint="" onChange={() => undefined} targets={[]} kitMarks={[]} comps={[]} mats={[]}
@@ -123,4 +123,21 @@ it("флажки печатает маркиратор карты операци
   expect(screen.getByText("маркиратор флажков ZCUT-RT430", { selector: "b" })).toBeTruthy();
   rerender(<MarkTable {...props} plan={{ line: "1 метка · печать: портативный принтер TP80E", where: "" }} />);
   expect(screen.getByLabelText("Чем печатаем метки")).toBeTruthy();
+});
+
+it("правленое руками уходит из памяти о строке до перевода карты (`old`), остальное в ней остаётся", () => {
+  const old = { target: "Разъём В1", text: "В1" };
+  let rows: MarkRow[] = [{ ...newMarkRow({ target: "Разъём Б1", text: "Б1", qty: "1" }), old }];
+  const table = () => <MarkTable enabled onEnabled={() => undefined} hint="" onChange={(next) => { rows = next; }} targets={[]} kitMarks={[]} comps={[]} mats={[]} rows={rows} />;
+  const { rerender } = render(table());
+  fireEvent.change(screen.getByLabelText("На изделие 1"), { target: { value: "2" } });
+  expect(rows[0]).toMatchObject({ qty: "2", old });
+  rerender(table());
+  fireEvent.change(screen.getByLabelText("Надпись 1"), { target: { value: "Насос" } });
+  expect(rows[0]).toMatchObject({ target: "Разъём Б1", text: "Насос", qty: "2" });
+  expect(rows[0].old).toEqual({ target: "Разъём В1" });
+  rerender(table());
+  fireEvent.change(screen.getByLabelText("Что маркируем 1"), { target: { value: "Ветвь Б1" } });
+  expect(rows[0]).toMatchObject({ target: "Ветвь Б1", text: "Насос" });
+  expect(rows[0]).not.toHaveProperty("old");
 });

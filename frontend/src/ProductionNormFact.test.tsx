@@ -27,7 +27,7 @@ function fact(overrides: Partial<NormFactFact> = {}): NormFactFact {
   return {
     task_id: "t1", task_number: "ПЗ-0001", project: "П3-0007", item: "КБ1", operation_id: "o1", position: 1,
     template: "CUT_WIRE+2crimp", operation_code: "CUT_WIRE+2crimp", stage: "Резка с опрессовкой",
-    operator_id: "u1", operator_name: "Элина", started_at: "2026-10-20T09:00:00+03:00", finished_at: "2026-10-20T11:00:00+03:00",
+    operator_id: "u1", operator_name: "Элина", started_at: "2026-10-20T09:00:00+02:00", finished_at: "2026-10-20T11:00:00+02:00",
     submissions: 1, actual_seconds: 7200, quantity: "100", norm_seconds: 4800, actual_per_piece: 72, norm_per_piece: 48, ratio: 1.5,
     ...overrides,
   };
@@ -51,7 +51,7 @@ function report(overrides: Partial<NormFactReport> = {}): NormFactReport {
     facts: [
       fact(),
       fact({ operation_id: "o2", operator_id: "u2", operator_name: "Борис", template: "Пайка", operation_code: "", stage: "Пайка", ratio: 0.7 }),
-      fact({ operation_id: "o3", task_number: "ПЗ-0002", finished_at: "2026-10-22T15:30:00+03:00", ratio: null, norm_seconds: 0, norm_per_piece: null }),
+      fact({ operation_id: "o3", task_number: "ПЗ-0002", finished_at: "2026-10-22T15:30:00+02:00", ratio: null, norm_seconds: 0, norm_per_piece: null }),
     ],
     ...overrides,
   };
@@ -67,7 +67,7 @@ it("formats ratios, piece times and hours in Russian", () => {
   expect(hoursText(0)).toBe("—");
   expect(hoursText(2100)).toBe("35 мин");
   expect(hoursText(45000)).toBe("12,5 ч");
-  expect(lastDays(60, new Date(2026, 9, 29))).toEqual({ from: "2026-08-31", to: "2026-10-29" });
+  expect(lastDays(60, new Date("2026-10-29T00:00:00+01:00"))).toEqual({ from: "2026-08-31", to: "2026-10-29" });
 });
 
 it("shows two tables with colored ratios, few-data marker and suggestions with links", async () => {

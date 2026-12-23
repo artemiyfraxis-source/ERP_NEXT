@@ -38,7 +38,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, Security
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import (
     TOKEN_SCOPE_PREFIX, Principal, authenticated_principal, section_allowed, warehouse_edit_principal,
@@ -169,7 +169,7 @@ def get_settings(_principal: Annotated[Principal, Depends(warehouse_view_princip
 def put_settings(
     payload: PrintSettings,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
 ) -> dict:
     try:
@@ -194,7 +194,7 @@ def sample_png(_principal: Annotated[Principal, Depends(warehouse_view_principal
 @router.post("/labels/test")
 def test_print(
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
 ) -> dict:
     return _rendered(lambda: print_label(
@@ -250,7 +250,7 @@ def lot_label_history(
 def print_lot_label(
     lot_id: UUID,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
     payload: PrintPayload | None = None,
 ) -> dict:
@@ -412,7 +412,7 @@ def put_template(
     label_format: str,
     payload: TemplatePayload,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
     category: str = "", printer_name: Annotated[str, Query(max_length=200)] = "",
 ) -> dict:
@@ -441,7 +441,7 @@ def delete_template(
     kind: str,
     label_format: str,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
     category: str = "", printer_name: Annotated[str, Query(max_length=200)] = "", version: int | None = None,
 ) -> dict:
@@ -473,7 +473,7 @@ def preview_template(
 @router.post("/labels/templates/{kind}/{label_format}/test")
 def test_template(
     kind: str, label_format: str, principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)], uow_factory: UowFactory,
+    now: Annotated[datetime, Depends(shop_now)], uow_factory: UowFactory,
     category: str = "", printer_name: Annotated[str, Query(max_length=200)] = "",
     payload: TestPayload | None = None,
 ) -> dict:
@@ -498,7 +498,7 @@ def test_template(
 def agent_claim(
     payload: ClaimPayload,
     _agent: Annotated[Principal, Depends(agent_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
 ) -> dict:
     if payload.capabilities is not None or payload.machine_id:
@@ -546,7 +546,7 @@ def agent_command_result(
     command_id: UUID,
     payload: CommandResultPayload,
     _agent: Annotated[Principal, Depends(agent_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
 ) -> dict:
     """The agent's result of «Очистить принтер»: Windows jobs removed, the Godex buffer cleared (~S,BUFCLR)."""
@@ -573,7 +573,7 @@ def agent_result(
     job_id: UUID,
     payload: ResultPayload,
     _agent: Annotated[Principal, Depends(agent_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
 ) -> dict:
     try:
@@ -609,7 +609,7 @@ def agent_print_state(
     job_id: UUID,
     payload: PrintStatePayload,
     _agent: Annotated[Principal, Depends(agent_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
 ) -> dict:
     """How a spooled marking job ended in the Windows queue (the agent watches it): printed / error / cancelled."""

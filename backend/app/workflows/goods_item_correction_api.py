@@ -24,7 +24,7 @@ from app.modules.shipping.api import _number, correction_note
 from app.modules.shipping.application import ConcurrentShippingUpdate, ShippingConflict
 from app.modules.shipping.domain import FinishedGood, Shipment, ShippingValidationError
 from app.modules.shipping.item_correction import shipment_title
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, require_full_access
 from app.shared.persistence import lost_race
 
@@ -213,7 +213,7 @@ def correction_window(
 @router.post("/preview")
 def preview_correction(
     payload: PreviewPayload, request: Request, principal: Annotated[Principal, Depends(correction_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """Проверка: что изменится — обе КБ, строки и короба отправок, лимиты, предупреждения и `token` для записи. Ничего не
     записывает (транзакция откатывается). 422 — причины отказа словами."""
@@ -224,7 +224,7 @@ def preview_correction(
 @router.post("")
 def write_correction(
     payload: CorrectPayload, request: Request, principal: Annotated[Principal, Depends(correction_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)],
 ) -> dict:
     """Записать исправление одной транзакцией. Повтор с тем же ключом и телом — то же исправление (`replayed`), с другим
@@ -243,7 +243,7 @@ def _undo(correction_id: UUID, payload: UndoPayload, principal: Principal, now: 
 @router.post("/{correction_id}/undo/preview")
 def preview_undo(
     correction_id: UUID, payload: UndoPayload, request: Request,
-    principal: Annotated[Principal, Depends(correction_principal)], now: Annotated[datetime, Depends(moscow_now)],
+    principal: Annotated[Principal, Depends(correction_principal)], now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """Проверка отмены: что вернётся. 409 — штуки с тех пор ушли дальше или отправку меняли."""
     return _undo(correction_id, payload, principal, now, request, apply=False)
@@ -252,7 +252,7 @@ def preview_undo(
 @router.post("/{correction_id}/undo")
 def undo_correction(
     correction_id: UUID, payload: UndoPayload, request: Request,
-    principal: Annotated[Principal, Depends(correction_principal)], now: Annotated[datetime, Depends(moscow_now)],
+    principal: Annotated[Principal, Depends(correction_principal)], now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """Отменить исправление: прежние строки теми же записями; повтор той же отмены ничего не пишет."""
     return _undo(correction_id, payload, principal, now, request, apply=True)

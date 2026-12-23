@@ -538,10 +538,10 @@ it("without a card handler a click on the row opens the edit form", async () => 
 
 // ── Walk 08.12 (ADMIN-05/06/08/11/17, SHELL-17) ───────────────────────────────────────────────────────────────────────
 
-/** Noon: the end of a lock a few minutes away is the same day whenever the tests run. */
+/** Noon in the shop: the end of a lock a few minutes away is the same day whenever and wherever the tests run. */
 const atNoon = () => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date(2026, 11, 22, 12, 0));
+  vi.setSystemTime(Date.UTC(2026, 11, 22, 11));
 };
 
 it("shows the PIN state and a sign-in lock, and the administrator lifts the lock from the row menu", async () => {
@@ -558,7 +558,7 @@ it("shows the PIN state and a sign-in lock, and the administrator lifts the lock
   expect(within(list).getByRole("columnheader", { name: /PIN/ })).toBeInTheDocument();
   const buyerRow = within(list).getByText("Закупкин").closest("tr") as HTMLElement;
   expect(within(buyerRow).getByText("не задан")).toBeInTheDocument();
-  const time = new Date(until).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  const time = formatServerClock(until); // часы цеха на любом ПК
   expect(within(buyerRow).getByText(`закрыт до ${time}`)).toBeInTheDocument();
   // An unlocked employee has no such item.
   fireEvent.click(screen.getByRole("button", { name: "Действия: Админов" }));

@@ -32,7 +32,7 @@ const issuedLine = { ...line, issued: "4", reserved: "0" };
 
 function kit(id: string, number: string, purpose: string, status: string, extra: Partial<FulfillmentRequest> = {}): FulfillmentRequest {
   return {
-    id, number, version: 3, created_at: "2026-10-05T10:00:00+03:00", requester: "Технолог", purpose,
+    id, number, version: 3, created_at: "2026-10-05T10:00:00+02:00", requester: "Технолог", purpose,
     project: purpose.includes(" · ") ? purpose.split(" · ")[0] : "", deadline: "2026-10-20", status,
     handout_location: null, return_location: null, fully_reserved: true, lines: [line], ...extra,
   };
@@ -74,28 +74,30 @@ it("takes a kit off the handout point with «Вернуть в комплект�
   const posts: Array<{ path: string; body: unknown }> = [];
   const ready = kit("k1", "REQ.26.0000001", "719К.2 · КБ1 · Жгут", "Готов к выдаче", { handout_location: "5F1A" });
   serve([ready], (path, init) => { posts.push({ path, body: JSON.parse(String(init.body)) }); return { request: ready }; });
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
 
   render(<FulfillmentPage principal={principal} />);
   await openKb("719К.2", "КБ1");
 
   expect(screen.queryByRole("button", { name: "Отменить заявку" })).not.toBeInTheDocument();
   fireEvent.click(await screen.findByRole("button", { name: "Вернуть в комплектацию" }));
-  expect(confirm.mock.calls[0][0]).toMatch(/→ Укомплектован/);
-  expect(confirm.mock.calls[0][0]).toMatch(/не возврат материала/);
+  const asked = await screen.findByRole("dialog", { name: "Вернуть REQ.26.0000001 в комплектацию?" });
+  expect(asked).toHaveTextContent("вернут в комплектацию — в «К выдаче», не отправлен");
+  expect(asked).toHaveTextContent(/не возврат материала/);
+  expect(posts).toEqual([]);
+  fireEvent.click(within(asked).getByRole("button", { name: "Вернуть в комплектацию" }));
   await waitFor(() => expect(posts).toEqual([{ path: "/api/issues/k1/return-to-kitting", body: { version: 3 } }]));
 });
 
 it("names every reserve a cancel gives back", async () => {
   serve([kit("k1", "REQ.26.0000001", "719К.2 · КБ1 · Жгут", "Укомплектован")]);
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
 
   render(<FulfillmentPage principal={principal} />);
   await openKb("719К.2", "КБ1");
   fireEvent.click(await screen.findByRole("button", { name: "Отменить заявку" }));
 
-  expect(confirm.mock.calls[0][0]).toContain("Освободится резерв 1 поз.:\n· Разъём — 4 шт (FRX.26.0000001)");
-  expect(confirm.mock.calls[0][0]).toContain("Заявка КБ1 проекта 719К.2 уйдёт в архив «Отменена»");
+  const asked = await screen.findByRole("dialog", { name: "Отменить заявку REQ.26.0000001?" });
+  expect(asked.textContent).toContain("Освободится резерв 1 поз.:\n· Разъём — 4 шт (FRX.26.0000001)");
+  expect(asked.textContent).toContain("Заявка КБ1 проекта 719К.2 уйдёт в архив «Отменена»");
 });
 
 it("keeps a cancelled КБ on the project card as a muted chip with its request number", async () => {
@@ -144,7 +146,7 @@ it("hands out a shortage of an issued kit as «Довыдача» with the reaso
 
   render(<FulfillmentPage principal={principal} />);
   await openKb("180К.11", "КБ1");
-  fireEvent.click(await screen.findByRole("button", { name: "Довыдать" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Довыдать…" }));
   expect(screen.getByRole("button", { name: "Создать довыдачу" })).toBeDisabled();
   fireEvent.change(screen.getByLabelText("Довыдать Разъём"), { target: { value: "2" } });
   expect(screen.getByRole("button", { name: "Создать довыдачу (1 поз.)" })).toBeDisabled();  // no reason yet

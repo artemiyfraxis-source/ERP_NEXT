@@ -17,10 +17,10 @@ from app.modules.identity.infrastructure import (
 )
 from app.modules.identity.middleware import cookie_setting
 from app.modules.procurement.infrastructure import SqlAlchemyProcurementUnitOfWork
-from app.modules.requests.api import moscow_now
+from app.modules.requests.api import shop_now
 from app.modules.requests.infrastructure import SqlAlchemyUnitOfWork
 from app.shared.persistence import create_schema
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 
 
 NOW = datetime(2026, 9, 15, 10, 0)
@@ -61,9 +61,9 @@ def identity_api():
     app.state.procurement_uow_factory = lambda: SqlAlchemyProcurementUnitOfWork(sessions)
     app.state.cookie_secure = False
     app.state.identity_clock = lambda: NOW
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in (
         "identity_uow_factory",
         "uow_factory",
@@ -163,9 +163,9 @@ def test_login_error_is_generic(identity_api):
 
 
 def test_persisted_sqlite_session_accepts_aware_server_clock(identity_api):
-    aware_now = datetime(2026, 9, 15, 10, 0, tzinfo=MOSCOW)
+    aware_now = datetime(2026, 9, 15, 10, 0, tzinfo=SHOP_TZ)
     app.state.identity_clock = lambda: aware_now
-    app.dependency_overrides[moscow_now] = lambda: aware_now
+    app.dependency_overrides[shop_now] = lambda: aware_now
 
     assert identity_api.post(
         "/api/auth/login",
