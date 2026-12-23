@@ -211,7 +211,7 @@ def _cyclic_key(parent: str, referred: str) -> bool:
     """Keys the seeder leaves empty because their parent can only be made after the child: 0217 ties a measuring unit
     and its instrument binding both ways (deferred FKs); 0220 points a kit standard at its current measured revision
     (nullable `(id, current_revision_id)` → the revision that itself needs the standard); 0263 points a «сдано после
-    доработки» output at its defect record, which itself names the output it came from; 0270 points a weekly VNA check at
+    доработки» output at its defect record, which itself names the output it came from; 0274 points a weekly VNA check at
     its reference curve, which itself rests on a monthly check and a calibration of that journal, and an appointment of a
     control adapter at the last row of the history of its use."""
     return ((parent == "equipment_measuring_units" and referred == "equipment_instrument_bindings")
@@ -583,7 +583,7 @@ _ROW_CAPS = {"warehouse_label_templates": len(_LABEL_TEMPLATE_KINDS) * len(_LABE
               # Each verdict is tied to its numbers by kind-specific CHECKs (0195_vna_check_journal).
               "production_vna_checks": 0,
               # An appointment needs two different cards (one VNA, one adapter) and its row of history, a curve a passed
-              # monthly check and an annulment a failed one of the journal above (0270_vna_control_standard); empty is valid.
+              # monthly check and an annulment a failed one of the journal above (0274_vna_control_standard); empty is valid.
               "production_vna_control_standards": 0, "production_vna_control_uses": 0, "production_vna_reference_curves": 0,
               "production_vna_check_annulments": 0,
               # A command's times follow its status and a machine command needs its command (0196 / 0197): the generic

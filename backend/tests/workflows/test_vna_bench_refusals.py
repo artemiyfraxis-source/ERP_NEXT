@@ -924,7 +924,7 @@ def test_opening_the_station(env):  # noqa: F811
 # ---- before a sweep and before its repeat ----------------------------------------------------------------------------
 
 def control(env, passed):  # noqa: F811
-    """A weekly control in the journal, with the reference curve it names (0270)."""
+    """A weekly control in the journal, with the reference curve it names (0274)."""
     check_id = uuid4()
     edit(env, lambda session, row: session.add(VnaCheckRow(
         reference_id=stored_curve(session, row, env["ids"]["standard"], (env["ids"]["cable1"], env["ids"]["cable2"]),

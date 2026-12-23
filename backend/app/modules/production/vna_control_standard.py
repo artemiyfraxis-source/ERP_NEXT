@@ -3,7 +3,7 @@
 A control adapter is an appointment, not a role of its card: norms, labels, passports and the planner read role «adapter»
 and keep working. One VNA has one appointment in force, an appointment one curve in force; both are closed, never deleted.
 That much the database holds itself, and that a curve is the appointed adapter's own and rests on this VNA's passed kit
-check (0270_vna_control_standard). Here: which card may be appointed, when a new curve may be taken and at which
+check (0274_vna_control_standard). Here: which card may be appointed, when a new curve may be taken and at which
 connectors it applies. Pure; the rows live in `vna_control_infrastructure`.
 """
 

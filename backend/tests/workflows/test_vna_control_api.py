@@ -705,7 +705,7 @@ def test_the_first_curve_needs_a_reason_like_any_other(weekly):
 
 
 def test_the_cards_say_why_what_the_checks_stand_on_does_not_change(weekly):
-    """The keys of 0270 hold it whoever writes; the card says it in words and not «изменил другой пользователь»."""
+    """The keys of 0274 hold it whoever writes; the card says it in words and not «изменил другой пользователь»."""
     def edit(changes, expect=200):
         with weekly["sessions"]() as session:
             version = session.get(ProductionInstrumentRow, UUID(S2_INSTRUMENT)).version

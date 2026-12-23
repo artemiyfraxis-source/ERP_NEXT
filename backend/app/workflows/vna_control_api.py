@@ -3,7 +3,7 @@ every week, and the curve it is compared with.
 
 Both are decisions of a superadministrator, with a reason. The connections of a curve are measured at the bench by whoever works
 there (`vna_bench_checks`): the curve waits here until it is approved, and only then is in force. What is decided is never
-rewritten: the next appointment and the next curve close the one before (0270)."""
+rewritten: the next appointment and the next curve close the one before (0274)."""
 
 from collections.abc import Sequence
 from datetime import datetime

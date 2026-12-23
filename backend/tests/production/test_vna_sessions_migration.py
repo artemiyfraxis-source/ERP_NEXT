@@ -118,7 +118,7 @@ def test_production_session_subset_has_no_warehouse_dependencies():
     from app.modules.production.infrastructure import (ProductionInstrumentFileRow, ProductionInstrumentRow,
                                                        ProductionOperationRow, ProductionTaskRow)
     from app.modules.production.vna_check_infrastructure import VnaCheckRow  # bench calibration's journal row (0205)
-    from app.modules.production.vna_control_infrastructure import (  # a weekly row's curve and its appointment (0270)
+    from app.modules.production.vna_control_infrastructure import (  # a weekly row's curve and its appointment (0274)
         VnaControlStandardRow, VnaControlUseRow, VnaReferenceCurveRow)
 
     rows = (IdentityUserRow, ProductionInstrumentRow, ProductionTaskRow, ProductionOperationRow, VnaCheckRow,
