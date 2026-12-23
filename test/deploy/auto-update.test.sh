@@ -147,6 +147,21 @@ git -C "$origin" commit -q --allow-empty -m fix; run_installed
 check "a new commit is" [ -d "$ERP_HOME/app.new" ]
 check "and the ban is over" [ ! -e "$ERP_HOME/status/banned-revision" ]
 
+case_name="an approval is for one run that was asked for"
+new_version approval 'echo "[$ERP_APPROVED_MIGRATION]" > "$ERP_HOME/given"; exit 1'; beside 0
+allow() { echo 0300_x > "$ERP_HOME/status/migration-approved"; }
+given() { [ "$(cat "$ERP_HOME/given")" = "[$1]" ]; }
+allow; touch "$ERP_HOME/update-now"; run_installed
+check "the button's run gets it" given 0300_x
+check "the run was red: the approval is spent all the same" [ ! -e "$ERP_HOME/status/migration-approved" ]
+touch "$ERP_HOME/update-now"; run_installed
+check "the next one has none" given ""
+allow; run_installed
+check "a scheduled run never has one" given ""
+allow; touch -d '61 minutes ago' "$ERP_HOME/status/migration-approved"; touch "$ERP_HOME/update-now"; run_installed
+check "an hour later it is worth nothing" given ""
+check "and is gone" [ ! -e "$ERP_HOME/status/migration-approved" ]
+
 # --- update-request.sh -----------------------------------------------------------------------------------------------
 requests=$work/requests.git
 git init -q -b update-request "$requests"
@@ -164,7 +179,7 @@ ask() {  # api-code
   out=$(PATH="$bin:$PATH" API_CODE="$1" ERP_GITHUB_REPO=owner/ERP ERP_GITHUB_API=https://api.example.test \
     ERP_GIT_REPO="$requests" bash "$repo/deploy/update-request.sh" 2>&1); rc=$?
 }
-approved() { tr -d '\n' < "$ERP_HOME/status/migration-approved"; }
+approved() { { tr -d '\n' < "$ERP_HOME/status/migration-approved"; } 2>/dev/null; }
 started() { [ -e "$ERP_HOME/update-now" ]; }
 
 case_name="the 2-minute timer and a cut-off update"
@@ -236,6 +251,17 @@ check "GitHub's API is not asked" [ ! -e "$ERP_HOME/curl.log" ]
 check "the banner and the button say to press again" status_is 's["ok"] is False and "запрос устарел" in s["reason"] and s["finished_at"].endswith("Z")'
 rm -f "$ERP_HOME/status/update-status.json"; ask 200
 check "it is not said twice" [ ! -e "$ERP_HOME/status/update-status.json" ]
+
+case_name="a late request for what is installed by now"
+late() { GIT_COMMITTER_DATE="@$(($(date +%s) - 3700)) +0000" request "запрос"; }
+late; git -C "$requests" rev-parse --short=7 HEAD^ > "$ERP_HOME/app/REVISION"; ask 200
+check "no false banner" [ ! -e "$ERP_HOME/status/update-status.json" ]
+check "and no update" bash -c "[ ! -e '$ERP_HOME/update-now' ]"
+git clone -q "$requests" "$ERP_HOME/src"; late; late
+git -C "$ERP_HOME/src" fetch -q; git -C "$requests" rev-parse --short=7 HEAD > "$ERP_HOME/app/REVISION"; ask 200
+check "nor when something newer is installed" [ ! -e "$ERP_HOME/status/update-status.json" ]
+echo 0000000 > "$ERP_HOME/app/REVISION"; late; ask 200
+check "an older version is installed: the banner is true" status_is '"запрос устарел" in s["reason"]'
 
 case_name="an ordinary request"
 request "запрос обновления сервера: other"

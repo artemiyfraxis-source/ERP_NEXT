@@ -143,11 +143,13 @@ done
 
 case_name="config/logins cannot be a folder"
 setup nologins 0088_x $'head 0089_y\npending 0089_y 0'
-echo file > "$ERP_HOME/config/logins"; mkdir -p "$ERP_HOME/import"; echo keep > "$ERP_HOME/import/logins.csv"
+echo file > "$ERP_HOME/config/logins"; mkdir -p "$ERP_HOME/import"; echo keep > "$ERP_HOME/import/logins.csv"; echo db > "$ERP_HOME/import/real.db"
 run_update
 check "the update stays green: exit 0" [ "$rc" = 0 ]
 check "it says so" grep -q 'Папка списков входов не создана' "$ERP_HOME/out.log"
 check "the old list stays where it was" [ "$(cat "$ERP_HOME/import/logins.csv")" = keep ]
+check "the database leaves import/ all the same" [ "$(cat "$ERP_HOME/config/real.db")" = db ]
+check "the result says it too" result_has 'прошли репетицию и сверку; списки входов не перенесены и не выданы, причина в журнале"'
 check "result ok:true" result_has '"ok": true, "step": "finished"'
 
 case_name="late before the production is touched"
@@ -233,6 +235,7 @@ printf 'other_rev\n0089_y\n' > "$ERP_HOME/status/migration-approved"
 run_update
 check "exit 0" [ "$rc" = 0 ]
 check "rehearsal ran" has "-p erp-rehearsal"
+check "the approval is spent" [ ! -e "$ERP_HOME/status/migration-approved" ]
 check "rehearsal before stopping prod" before "-p erp-rehearsal" "stop api worker"
 check "final dump while api is stopped" before "stop api worker" "-final"
 check "final dump taken" dump_ok "-final"
@@ -240,6 +243,21 @@ check "migration after the final dump" before "-final" "INTEGRITY_DIR=/integrity
 check "candidate promoted before the migration" before "tag erp-next:candidate erp-next:latest" "INTEGRITY_DIR=/integrity api sh -s"
 check "started after the migration" bash -c "grep -n -E '(^| )up -d$' '$ERP_HOME/docker.log' | tail -1 | cut -d: -f1 | { read -r up; [ \"\$up\" -gt $(line_of "INTEGRITY_DIR=/integrity api sh -s") ]; }"
 check "result ok:true" result_has '"ok": true'
+
+case_name="destructive approved, the rehearsal is red"
+setup approvedred 0088_x $'head 0089_y\npending 0089_y 1'
+echo 0089_y > "$ERP_HOME/status/migration-approved"; export STUB_REHEARSAL_MIGRATE_RC=24
+run_update
+check "exit 1" [ "$rc" = 1 ]
+check "the approval does not wait for the night run" [ ! -e "$ERP_HOME/status/migration-approved" ]
+
+case_name="destructive approved long ago"
+setup approvedold 0088_x $'head 0089_y\npending 0089_y 1'
+echo 0089_y > "$ERP_HOME/status/migration-approved"; touch -d '61 minutes ago' "$ERP_HOME/status/migration-approved"
+run_update
+check "exit 1" [ "$rc" = 1 ]
+check "asks again" result_has "нужна отмашка владельца"
+check "prod untouched" prod_hasnt "stop api worker"
 
 case_name="prod migration failed, database unchanged"
 setup migfail 0088_x $'head 0089_y\npending 0089_y 0'

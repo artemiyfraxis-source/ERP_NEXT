@@ -7,8 +7,8 @@ services:
   db:
     image: postgres:16@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54
     # Beside the working production: the copy has its own ceiling and gives way first.
-    mem_limit: 8g
-    memswap_limit: 8g
+    mem_limit: 4g
+    memswap_limit: 4g
     oom_score_adj: 800
     cpu_shares: 512
     environment:
@@ -27,8 +27,8 @@ services:
 
   api:
     image: ${ERP_CANDIDATE_IMAGE:-erp-next:candidate}
-    mem_limit: 8g
-    memswap_limit: 8g
+    mem_limit: 4g
+    memswap_limit: 4g
     oom_score_adj: 800
     cpu_shares: 512
     # Read-only as in production: a new version that writes next to its code fails here first.

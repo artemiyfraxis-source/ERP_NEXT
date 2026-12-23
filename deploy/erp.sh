@@ -10,7 +10,8 @@ export ERP_HOME=${ERP_HOME:-/opt/erp}
 cd "$(dirname "$0")"
 compose=(docker compose --env-file "$ERP_HOME/config/.env" -f docker-compose.yml)
 case "${1:-}" in
-  cli) shift; exec "${compose[@]}" run --rm api "$@" ;;
+  # Beside the working API: its own, smaller ceiling (README.md «Ядра и память»).
+  cli) shift; export ERP_API_MEMORY=${ERP_CLI_MEMORY:-8g}; exec "${compose[@]}" run --rm api "$@" ;;
   backup-now) exec "${compose[@]}" exec backup bash /backup-loop.sh --manual ;;
   *) exec "${compose[@]}" "$@" ;;
 esac

@@ -1,4 +1,4 @@
-# shellcheck shell=bash disable=SC2034 # lan_note and the paths are read by the scripts that source this
+# shellcheck shell=bash disable=SC2034 # notes and the paths are read by the scripts that source this
 # Sourced by update.sh, auto-update.sh, update-request.sh and recover.sh: the mark of an update in progress, the public
 # status of a failed one, the swap of the code folders and the steps after a new version is up. Needs ERP_HOME.
 status_dir=$ERP_HOME/status
@@ -6,6 +6,7 @@ prod=$ERP_HOME/app
 marker=$status_dir/update-switch
 public_status=$status_dir/update-status.json
 banned_file=$status_dir/banned-revision       # the version the owner went back from (recover.sh --restore)
+approved_file=$status_dir/migration-approved   # the DESTRUCTIVE revision the owner has allowed (take_approval)
 attempts_file=$status_dir/auto-update.state   # «<commit> <attempts> <time>» of the version being tried
 
 json_str() {  # a JSON string literal of $1
@@ -23,6 +24,13 @@ write_status() {  # kind(update|start|fetch) reason what-next
   printf '{"ok": false, "kind": "%s", "reason": %s, "retry": %s, "finished_at": "%s"}\n' "$1" \
     "$(json_str "${reason:0:600}")" "$next" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "$public_status.tmp"
   chmod 644 "$public_status.tmp"; mv "$public_status.tmp" "$public_status"
+}
+take_approval() {  # → the approved revision(s); the file is gone after it: an approval is for ONE run, green or red, within an hour
+  local age
+  [ -f "$approved_file" ] || return 0
+  age=$(($(date +%s) - $(stat -c %Y "$approved_file")))
+  [ "$age" -gt 3600 ] || cat "$approved_file"
+  rm -f "$approved_file"
 }
 write_result() {  # ok(true|false) step message revision migration db-revision approve — how the last update ended
   {
@@ -63,7 +71,7 @@ PY
 }
 
 post_steps() {  # erp.sh — after the new version answered; every step may be repeated, none stops the update
-  local erp=$1 stamp file name own to logins=$ERP_HOME/config/logins
+  local erp=$1 stamp list_note="" file name own to logins=$ERP_HOME/config/logins
   stamp=$(date +%Y-%m-%d_%H%M%S)
   # Caddy mounts the single file ./Caddyfile: after the code switch it still reads the previous copy, and `up -d` does
   # not recreate it. A changed Caddyfile → recreate Caddy (a second or two without the site).
@@ -73,9 +81,9 @@ post_steps() {  # erp.sh — after the new version answered; every step may be r
 
   # HTTPS в сети цеха — отдельный контейнер (deploy/lan.sh); не установлен → ничего не делает. Его сбой — только пометка в
   # итоге: сайт на порту 80 и снаружи работает. Итог публичный, поэтому без подробностей — они в журнале.
-  lan_note=""
+  notes=""
   if ! timeout 400 bash "$prod/deploy/lan.sh" up; then
-    lan_note="; LAN-вход не обновлён, причина в журнале"
+    notes="; LAN-вход не обновлён, причина в журнале"
     echo "LAN-вход не обновлён" >&2
   fi
 
@@ -93,22 +101,25 @@ post_steps() {  # erp.sh — after the new version answered; every step may be r
   # Списки выданных паролей и перенесённая локальная база лежат в config/, а не в import/, которую читает API: папку
   # списков видит лишь разовый контейнер, который их пишет (его пользователь — 10001).
   if ! { mkdir -p "$logins" && chmod 700 "$logins"; }; then
-    echo "Папка списков входов не создана: $logins — старые списки не перенесены, логины не выданы" >&2; logins=""
+    echo "Папка списков входов не создана: $logins — списки logins*.csv остались в import/, логины не выданы" >&2; logins=""
+    notes="$notes; списки входов не перенесены и не выданы, причина в журнале"
   fi
   [ -z "$logins" ] || chown 10001 "$logins" 2>/dev/null || true
   for file in "$ERP_HOME"/import/logins*.csv "$ERP_HOME"/import/real.db*; do
     # import/ belongs to the container's user: a link there is not followed, and modes change only in root's own folder.
-    { [ -n "$logins" ] && [ -f "$file" ] && [ ! -L "$file" ]; } || continue
+    { [ -f "$file" ] && [ ! -L "$file" ]; } || continue
     name=$(basename "$file") own=$ERP_HOME/config/.moving-$stamp
-    case "$name" in *.csv) to=$logins/$name ;; *) to=$ERP_HOME/config/$name ;; esac
+    case "$name" in *.csv) [ -n "$logins" ] || continue; to=$logins/$name ;; *) to=$ERP_HOME/config/$name ;; esac
     [ ! -e "$to" ] || to=${to%.*}-$stamp.${to##*.}
     if ! { mv -n -- "$file" "$own" && [ ! -L "$own" ] && chmod 600 "$own" && mv -n -- "$own" "$to"; }; then
       echo "не перенесён из import/: $name" >&2
       [ ! -L "$own" ] || rm -f -- "$own"
+      [ -n "$list_note" ] || list_note="; не всё убрано из import/, причина в журнале"
     fi
   done
   [ -z "$logins" ] || "$erp" run --rm -v "$logins:/logins" api python -m app.modules.identity.issue_logins --out /logins/logins.csv < /dev/null ||
     echo "Логины не выданы" >&2
+  notes=$notes$list_note
   # The auto-update timer and command come from this repo too: refresh them when they are installed.
   if [ -f /etc/systemd/system/erp-auto-update.timer ]; then
     bash "$prod/deploy/install-auto-update.sh" >/dev/null || echo "Таймер автообновления не обновлён" >&2

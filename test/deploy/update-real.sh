@@ -131,4 +131,10 @@ expect "работает прежняя версия" code_is bbbbbbb
 expect "база на прежней ревизии" [ "$(sql 'SELECT version_num FROM alembic_version')" = 9998_update_test ]
 expect "контейнер API — из прежнего образа" [ "$(docker inspect "$(erp ps -q api)" --format '{{.Image}}')" = "$(docker image inspect erp-next:previous --format '{{.Id}}')" ]
 expect "отметки больше нет" [ -z "$(mark)" ]
+
+step "разовая команда рядом с работающим API"
+api=$(erp ps -q api)
+expect "у неё свой предел — 8 ГБ" [ "$(erp cli cat /sys/fs/cgroup/memory.max < /dev/null | tr -d '\r')" = 8589934592 ]
+expect "API не пересоздан" [ "$(erp ps -q api)" = "$api" ]
+expect "и держит свой — 12 ГБ" [ "$(docker inspect "$api" --format '{{.HostConfig.Memory}}')" = 12884901888 ]
 echo; echo "update-real.sh: всё прошло"

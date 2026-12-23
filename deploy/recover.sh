@@ -109,7 +109,7 @@ new_is_up() {  # [note] — the new version answers: the steps after it, then ev
   mark started "$rev" "$was" "$head" "$old" "$dump"
   post_steps "$erp"
   rm -f "$marker" "$attempts_file" "$banned_file" "$public_status"
-  write_result true finished "установлена $rev${1:+; $1}$lan_note" "$rev" "$head" "$was" ""
+  write_result true finished "установлена $rev${1:+; $1}$notes" "$rev" "$head" "$was" ""
   echo "== работает новая версия $rev, завершающие шаги выполнены"
 }
 

@@ -9,7 +9,7 @@
 #     then the sort order of text (step «collation»): the version every database recorded = the one of the running PostgreSQL
 #     = the C library of the PostgreSQL image the new version names; else refuse — indexes on text would be read wrongly;
 #  4. migrations the new version brings = its alembic head vs alembic_version of production;
-#     none → no rehearsal; DESTRUCTIVE = True in one of them and its id not in status/migration-approved → stop
+#     none → no rehearsal; DESTRUCTIVE = True in one of them and the owner has not allowed it for this run → stop
 #     («нужна отмашка владельца»); otherwise rehearse.sh on a copy of the dump (red → stop, production untouched);
 #  5. switch the code; with migrations: stop api+worker → second dump (…-final, the exact pre-migration state) →
 #     snapshot → alembic upgrade head → snapshot → compare on production (rehearse.sh migrate-script);
@@ -26,7 +26,6 @@ unset ERP_AUTO_MIGRATE   # compose default 0: production never auto-migrates on 
 new=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=deploy/common.sh
 . "$new/deploy/common.sh"
-approved_file=$status_dir/migration-approved
 pre_dir=$ERP_HOME/backups/pre-update
 candidate=erp-next:candidate latest=erp-next:latest previous=erp-next:previous
 min_free=${ERP_MIN_FREE_PCT:-20}
@@ -105,6 +104,9 @@ healthy() {  # erp.sh head → 0 when /api/health?db=1 names the head (3 minutes
 
 echo "== $(date -Is) обновление до $code_rev (протокол: копия → репетиция → сверка → прод)"
 [ -f "$prod/deploy/erp.sh" ] || fail "нет $prod — первая установка идёт через bootstrap.sh"
+
+# auto-update.sh hands the approval over (empty for a run nobody asked for); started by hand, this script takes it itself.
+if [ -n "${ERP_APPROVED_MIGRATION+x}" ]; then approved=$ERP_APPROVED_MIGRATION; else approved=$(take_approval); fi
 
 # An update before this one left the code switched and recover.sh could not put it in order (the database is down), or its
 # data waits for the owner. A mark about other code is out of date: somebody has moved the code since.
@@ -219,13 +221,13 @@ else
   step=approval
   missing=""
   for rev in $destructive; do
-    if [ ! -f "$approved_file" ] || ! tr -s ' \t\r,;' '\n' < "$approved_file" | grep -qxF -- "$rev"; then
+    if ! grep -qxF -- "$rev" <<< "$(tr -s ' \t\r,;' '\n' <<< "$approved")"; then
       missing="${missing:+$missing }$rev"
     fi
   done
   if [ -n "$missing" ]; then
     approve=$missing
-    fail "нужна отмашка владельца: миграция $missing помечена DESTRUCTIVE (удаляет или переписывает данные) — не применена, сервер работает на прежней версии"
+    fail "нужна отмашка владельца: миграция $missing помечена DESTRUCTIVE (удаляет или переписывает данные) — не применена, сервер работает на прежней версии. Отмашка действует на один запуск в течение часа"
   fi
   step=rehearsal
   step_file=$(mktemp)
@@ -315,8 +317,8 @@ step=finished
 finished=1
 rm -f "$marker"
 if [ "$migrate" = 1 ]; then
-  result_is true "установлена $code_rev; миграции до $head прошли репетицию и сверку$lan_note"
+  result_is true "установлена $code_rev; миграции до $head прошли репетицию и сверку$notes"
 else
-  result_is true "установлена $code_rev; новых миграций нет$lan_note"
+  result_is true "установлена $code_rev; новых миграций нет$notes"
 fi
 echo "OK: $code_rev"

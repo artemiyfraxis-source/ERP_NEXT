@@ -151,6 +151,7 @@ check "without a new container" [ "$(container)" = "$before" ]
 
 check "lan.sh up, nothing changed" lan up
 check "keeps the container" [ "$(container)" = "$before" ]
+check "the container has its memory ceiling" [ "$(docker inspect "$(container)" --format '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}')" = "536870912 536870912" ]
 cp "$ERP_HOME/app/deploy/Caddyfile.lan" "$work/good"
 printf 'broken {\n' >> "$ERP_HOME/app/deploy/Caddyfile.lan"
 check "lan.sh up refuses a broken config" bash -c "! PATH='$work/bin:$PATH' bash '$ERP_HOME/app/deploy/lan.sh' up >> '$work/out.log' 2>&1"

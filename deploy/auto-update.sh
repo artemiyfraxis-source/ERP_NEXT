@@ -44,6 +44,12 @@ PY
   chmod 644 "$status_dir/update-result.json.tmp" && mv "$status_dir/update-result.json.tmp" "$status_dir/update-result.json"
 }
 
+# The approval of a destructive migration belongs to the run it was asked with (the button, `erp-update now`), whatever comes
+# of it. A scheduled run never has one: nobody is watching it.
+ERP_APPROVED_MIGRATION=""
+[ ! -f "$ERP_HOME/update-now" ] || ERP_APPROVED_MIGRATION=$(take_approval)
+export ERP_APPROVED_MIGRATION
+
 # The site: recover.sh → $up (0 — answers, 1 — does not, 2 — the data waits for the owner) and $site, its last word for the
 # banner. The banner is written only where this run ends: the button workflow takes a fresh one for the end of its request.
 look_at_site() {  # directory of recover.sh, seconds for a site that may be starting, seconds after its containers were started

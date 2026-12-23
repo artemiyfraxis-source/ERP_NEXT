@@ -71,9 +71,9 @@ services:
     build: { context: .., dockerfile: Dockerfile }
     image: erp-next:latest
     restart: unless-stopped
-    # 2 GB for each of the 8 processes, /tmp included; over the ceiling only this container loses a process.
-    mem_limit: ${ERP_API_MEMORY:-16g}
-    memswap_limit: ${ERP_API_MEMORY:-16g}
+    # 1.5 GB for each of the 8 processes, /tmp included (3 GB in all on 23.12.2026); over the ceiling only this container loses a process.
+    mem_limit: ${ERP_API_MEMORY:-12g}
+    memswap_limit: ${ERP_API_MEMORY:-12g}
     oom_score_adj: 300
     # The code and the site belong to root and are read-only: the process writes only to /tmp and its mounts.
     read_only: true
@@ -111,8 +111,8 @@ services:
   worker:
     image: erp-next:latest
     restart: unless-stopped
-    mem_limit: ${ERP_WORKER_MEMORY:-4g}
-    memswap_limit: ${ERP_WORKER_MEMORY:-4g}
+    mem_limit: ${ERP_WORKER_MEMORY:-2g}
+    memswap_limit: ${ERP_WORKER_MEMORY:-2g}
     oom_score_adj: 300
     cpu_shares: 512
     read_only: true
