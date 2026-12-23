@@ -1716,7 +1716,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   /** Конец коаксиала под пайку (G4): разделка — оболочка, оплётка, диэлектрик; размеров по умолчанию нет — «—» (не задано). */
   const coaxSolder_ = (e: Endpoint, w: WireEntry) => e.method === "solder" && isCoaxWire_(w);
   const coaxJacketMm_ = (e: Endpoint, w: WireEntry) => (e.jacket || "").trim() || (w.jacket || "").trim() || "—";
-  const coaxLayers_ = (e: Endpoint): CoaxLayers_ => ({ braid: (e.shieldStrip || "").trim() || "—", core: (e.solderStrip || "").trim() || "—" });
+  const coaxLayers_ = (e: Endpoint): CoaxLayers_ => ({ braid: (e.shieldStrip || "").trim() || "—", core: solderStripText_(e).trim() || "—" });
   /** Оплётки экранов на контакты паяльного разъёма (G4, правила 3): контакты по порядку без повторов, способ и сколько
    *  оплёток приходит к разъёму (экраны кабелей, чьи жилы идут сюда). null — контакты не заданы. */
   function shieldBundle_(ep: Endpoint): { contacts: number[]; method: ShieldMethod; braids: number } | null {
@@ -1975,13 +1975,15 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     if (byName > 1) return byName;
     return rec && rec.cores > 1 ? rec.cores : byName;
   }
-  /** Паяный USB-разъём, к которому идёт кабель в оболочке: засев даёт концу 15 / 10 мм оболочки и «3–4 мм» жил (владелец 26.10; seedUsbStrip_). */
+  /** Кабель в оболочке, у которого жилы зачищает своя операция. Коаксиал — нет: оболочку, оплётку и диэлектрик снимает одна резка на роторе. */
+  const coresApart_ = (w: WireEntry) => isJacketedCable_(w) && !isCoaxWire_(w);
+  /** Паяный USB-разъём, к которому идёт такой кабель: засев даёт концу 15 / 10 мм оболочки и «3–4 мм» жил (владелец 26.10; seedUsbStrip_). */
   const usbEnd_ = (e: Endpoint) => e.method === "solder" && !!e.connId && /^SDR_USB_/.test(e.sdrTmpl || "")
-    && activeWires_().some((w) => isJacketedCable_(w) && routedWireIdxs_(e).includes(w.idx));
+    && activeWires_().some((w) => coresApart_(w) && routedWireIdxs_(e).includes(w.idx));
   /** Зачистка этого конца — вправе быть диапазоном: резка берёт только оболочку (роторный станок), а жилы ВСЕХ проводов конца зачищает своя
-   *  операция. Без роторного станка и у отдельного провода на том же разъёме ту же длину снимает станок резки — ему нужно одно число. */
+   *  операция. Без роторного станка, у отдельного провода и у коаксиала на том же разъёме ту же длину снимает станок резки — ему нужно одно число. */
   const usbCores_ = (e: Endpoint) => S.rotor && usbEnd_(e)
-    && activeWires_().every((w) => isJacketedCable_(w) || !routedWireIdxs_(e).includes(w.idx));
+    && activeWires_().every((w) => coresApart_(w) || !routedWireIdxs_(e).includes(w.idx));
   /** Зачистка паяного конца, как её показывает поле и берёт сборка: диапазон — записью засева, как бы его ни набрали; когда нужно одно число —
    *  большее из диапазона, как в резах 07.12 («5–6» под наконечник → 6): 4 мм — в тех же «3–4 мм» владельца. */
   const solderStripText_ = (e: Endpoint) => {

@@ -127,6 +127,21 @@ describe("a USB card", () => {
     expect(complex.endpoints.map((ep) => [gen.usbCores_(ep), gen.solderStripText_(ep)])).toEqual([[false, "4"], [true, "3–4"]]);
   });
 
+  it("a coax on a USB connector is cut in one pass of the rotor, core and all: one number there, a range is refused", () => {
+    const coax = { id: "kit-4", type: "Кабель", name: "РК 50-2-11", art: "РК 50-2-11", qty: 0.2 };
+    const form = (kit: GenData, patch: Partial<Endpoint> = {}): GenState => { let S: GenState = { ...fresh(kit), tab: "inter" }; S.endpoints.forEach((ep, i) => { S = updateEndpoint(kit, S, ep.id, { connId: i ? "kit-2" : "kit-1", method: "solder", methodAuto: false, shieldStrip: "8", jacket: "15", ...patch }); }); return S; };
+    const alone = data([coax, parts[1], parts[2]]), typed = form(alone, { solderStrip: "3–4" }), gen = makeGen(alone, typed);
+    expect([gen.isCoaxWire_(typed.wires[0]), typed.endpoints.map((ep) => [ep.sdrTmpl, gen.usbEnd_(ep), gen.usbCores_(ep)])]).toEqual([true, [["SDR_USB_A_2.0", false, false], ["SDR_USB_A_2.0", false, false]]]);
+    expect(gen.validate().error).toBe(`Поле «Зачистка А1»: ${WAS("3–4")}.`);
+    // Новая карта: размеры USB-кабеля коаксиалу не засеваются — у него их задаёт технолог; форма не красная.
+    expect([fresh(alone).endpoints.map((ep) => [ep.jacket || "", ep.solderStrip]), makeGen(alone, fresh(alone)).validate().error]).toEqual([[["", ""], ["", ""]], ""]);
+    // Коаксиал и USB-кабель на одном разъёме: одно число и ротору, и ручной зачистке.
+    const both = data([parts[0], coax, parts[1], parts[2]]), mixed = form(both, { solderStrip: "3–4" }), pair = makeGen(both, mixed), check = pair.validate();
+    expect([check.error, mixed.wires.map((w) => pair.isCoaxWire_(w)), mixed.endpoints.map((ep) => [pair.usbEnd_(ep), pair.usbCores_(ep), pair.solderStripText_(ep)])]).toEqual(["", [false, true], [[true, false, "4"], [true, false, "4"]]]);
+    expect((check.cfg.ops as Row[]).filter((op) => op.type === "cutWireStrip").map((op) => [(op.strip as Row).lenA, (op.strip as Row).coreA, (op.strip as Row).coreB])).toEqual([["15", undefined, undefined], ["15", "4", "4"]]);
+    expect(JSON.stringify(check.cfg)).not.toContain("3–4");
+  });
+
   /** Эти же две карты сервер проводит через лист ЭТК и разбор очереди резки: backend/tests/production/test_cutting_usb_strip.py. Обновить — записать
    *  `cutFixtureNow()` в __fixtures__/usbStripCut.json. */
   it("the cards the backend cutting test reads are the ones the generator builds (__fixtures__/usbStripCut.json)", () => {
