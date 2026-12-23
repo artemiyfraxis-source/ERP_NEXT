@@ -1,10 +1,12 @@
 import { useLayoutEffect, useMemo, useState, type ReactNode } from "react";
-import type { ProductionAbsence, ProductionOperation, ProductionOperator, ProductionShare, ProductionShift, ProductionTask } from "./api";
-import { kbLabel, plural } from "./format";
+import type { ProductionAbsence, ProductionOperation, ProductionOperator, ProductionShare, ProductionShift, ProductionTask, ShopWorkload } from "./api";
+import { formatNumber, kbLabel, plural } from "./format";
 import { DEFAULT_SHIFT, loadWindow, serverMoment, sharesOf, windowDayHours, workingDay, type LoadClock } from "./masterBoardModel";
 import { periodWords } from "./PlanLoadSheet";
 import { openPlace } from "./navigation";
+import { PageWindow } from "./PageWindow";
 import { feedsText } from "./productionGraph";
+import { weekCell } from "./ShopWorkload";
 import { addDays, formatServerClock, mondayOf, serverDay, shopNow, shopToday, shopWallMoment, shortWeekday } from "./serverTime";
 
 /** Дней в сетке: две недели, на широком блоке (27") — четыре, как шкала листа цеха над ней. */
@@ -44,10 +46,11 @@ const dayMonth = (day: string) => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
 const oneDecimal = (value: number) => value.toLocaleString("ru-RU", { maximumFractionDigits: 1 });
 
 /** «708К.4 · КБ1»: сборка задания отдельно от номера проекта (ПП-12). */
-function itemId(task: ProductionTask) {
+function itemKb(task: ProductionTask) {
   const glued = task.item.toUpperCase().startsWith(task.project.toUpperCase());
-  return kbLabel(task.project, glued ? task.item.slice(task.project.length) : task.item.toUpperCase());
+  return glued ? task.item.slice(task.project.length) : task.item.toUpperCase();
 }
+const itemId = (task: ProductionTask) => kbLabel(task.project, itemKb(task));
 
 export function loadDays(week: number, now: Date = shopNow(), count = LOAD_DAYS): string[] {
   const monday = addDays(mondayOf(serverDay(now)), 7 * week);
@@ -209,7 +212,14 @@ function useBlockWidth() {
   return { ref, width };
 }
 
-export function PeopleLoadGrid({ operators, tasks, absences, holidays, shift, week, onWeekChange }: {
+/** Площадка сотрудника; не указана — первая площадка цеха, как считает мощность сервер. */
+const siteOf = (operator: ProductionOperator, sites: string[]) => sites.includes(operator.site) ? operator.site : sites[0] ?? "";
+
+export function PeopleLoadGrid({ operators: everyone, tasks, absences, holidays, shift, week, onWeekChange, site = "", workload = null }: {
+  /** Выбранный участок («Все» — пусто): люди только его площадки. */
+  site?: string;
+  /** Расчёт загрузки: строка «Не распределено» — часы без исполнителей против свободного времени людей (P5). */
+  workload?: ShopWorkload | null;
   operators: ProductionOperator[];
   tasks: ProductionTask[];
   absences: ProductionAbsence[];
@@ -219,6 +229,7 @@ export function PeopleLoadGrid({ operators, tasks, absences, holidays, shift, we
   onWeekChange: (week: number) => void;
 }) {
   const [onlyBusy, setOnlyBusy] = useState(true);
+  const operators = useMemo(() => site && workload ? everyone.filter((operator) => siteOf(operator, workload.sites) === site) : everyone, [everyone, site, workload]);
   const [open, setOpen] = useState<{ id: string; day: string } | null>(null);
   const { ref, width } = useBlockWidth();
   const workShift = shift && shift.weekdays ? shift : DEFAULT_SHIFT;
@@ -257,7 +268,17 @@ export function PeopleLoadGrid({ operators, tasks, absences, holidays, shift, we
     .filter(Boolean).join(", ");
   const detail = open ? people.find((person) => person.operator.id === open.id) : undefined;
 
-  if (!operators.length) return <div className="empty">Сотрудников цеха пока нет.</div>;
+  // Недели сетки и расчёта начинаются с понедельника: ячейка «Не распределено» — на всю неделю, те же числа, что в неделях цеха.
+  const loose = workload && !site ? Array.from({ length: weeks }, (_, index) => {
+    const start = days[index * 7];
+    const found = workload.weeks.find((item) => item.start === start);
+    return { start, cell: found ? weekCell(workload, found, workload.unassigned) : null };
+  }) : [];
+  const looseShown = loose.some((item) => item.cell && item.cell.demand > 0);
+  const waiting = inPeriod + unplanned;
+
+  if (!everyone.length) return <div className="empty">Сотрудников цеха пока нет.</div>;
+  if (!operators.length) return <div className="empty">На участке {site} сотрудников нет.</div>;
 
   return <div className="pl" ref={ref}>
     <div className="pl-head">
@@ -270,8 +291,8 @@ export function PeopleLoadGrid({ operators, tasks, absences, holidays, shift, we
       </div>
     </div>
     {nobody ? <div className="empty pl-nobody">На {period} никто не назначен{unassignedText ? ` — ${unassignedText}` : ""}. <button type="button" className="link-button"
-        onClick={() => openPlace("production")}>Назначить в «Ресурсном планировании» →</button></div> : <>
-    <table className="mb-week pl-table">
+        onClick={() => openPlace("production")}>Назначить в «Ресурсном планировании» →</button></div> : null}
+    {(!nobody || looseShown) && <table className="mb-week pl-table">
       <thead><tr>
         <th scope="col">Сотрудник</th>
         {days.map((day) => {
@@ -280,7 +301,7 @@ export function PeopleLoadGrid({ operators, tasks, absences, holidays, shift, we
             title={`${dayLabel(day)} ${dayMonth(day)}${day === today ? " · сегодня" : working ? "" : " · выходной"}`}><b>{dayMonth(day)}</b><span>{dayLabel(day)}</span></th>;
         })}
       </tr></thead>
-      <tbody>{shown.map((person) => {
+      <tbody>{(nobody ? [] : shown).map((person) => {
         const free = person.total <= 0.05;
         return <tr key={person.operator.id} className={free ? "pl-free" : ""}>
           <th scope="row"><b>{person.operator.name}</b>
@@ -298,36 +319,72 @@ export function PeopleLoadGrid({ operators, tasks, absences, holidays, shift, we
               onClick={!absent && inDay.length > 0 ? () => setOpen(picked ? null : { id: person.operator.id, day }) : undefined} />;
           })}
         </tr>;
-      })}</tbody>
-    </table>
-    </>}
+      })}
+      {looseShown && <tr className="pl-loose">
+        <th scope="row"><b>Не распределено</b>
+          <small>{waiting > 0 ? `${opsWord(waiting)} без исполнителя` : "часы ЭТК без заданий"} · <button type="button" className="link-button" onClick={() => openPlace("production")}>Назначить</button></small></th>
+        {loose.map(({ start, cell }) => {
+          const over = Boolean(cell && cell.demand > cell.capacity);
+          const words = cell ? `${formatNumber(cell.demand, { digits: 1 })} ч · у людей свободно ${formatNumber(cell.capacity, { digits: 0 })} ч` : "";
+          return <td key={start} colSpan={7} className={`pl-loose-week${over ? " over" : ""}`} title={cell ? `Неделя с ${dayMonth(start)}: к срокам нужно ${words}` : "Расчёта на эту неделю нет"}>{words || "—"}</td>;
+        })}
+      </tr>}</tbody>
+    </table>}
     {open && detail && <DayDetail person={detail} day={open.day} capacity={capacity} shift={workShift} onClose={() => setOpen(null)} />}
-    <LoadLegend capacity={capacity} />
+    {(!nobody || looseShown) && <LoadLegend capacity={capacity} />}
   </div>;
 }
 
+/** Состояние операции в дне — одним словом, тревожное важнее. */
+function itemState(item: LoadItem): { word: string; tone: "danger" | "" } {
+  if (item.done) return { word: "выполнена", tone: "" };
+  if (item.late) return { word: "позже дедлайна", tone: "danger" };
+  if (item.overrun) return { word: "затянулась", tone: "danger" };
+  return { word: item.op.state === "в работе" || item.share.started_at ? "в работе" : "не начата", tone: "" };
+}
+
+/** Окно дня (P11: не раскрывающийся блок под сеткой): сначала открытая работа, выполненная — ниже. */
 function DayDetail({ person, day, capacity, shift, onClose }: { person: PersonLoad; day: string; capacity: number; shift: ProductionShift; onClose: () => void }) {
-  const items = itemsOnDay(person.items, day);
+  const items = itemsOnDay(person.items, day).sort((a, b) => a.start - b.start);
+  const open = items.filter((item) => !item.done);
+  const done = items.filter((item) => item.done);
   const stamp = (value: number) => `${dayMonth(isoOf(new Date(value)))} ${clockOf(value)}`;
-  return <div className="pl-detail" role="group" aria-label={`Что в дне: ${person.operator.name}, ${dayMonth(day)}`}>
-    <div className="pl-detail-head"><b>{person.operator.name} · {dayLabel(day)} {dayMonth(day)}</b>
-      <span>{oneDecimal(person.hoursByDay[day] ?? 0)} из {oneDecimal(capacity)} ч</span>
-      <button className="mb-day-close" aria-label="Закрыть день" title="Закрыть" onClick={onClose}>×</button></div>
-    <ul>{items.map((item) => <li key={item.key} className={`${item.done ? "done" : ""}${item.late ? " late" : ""}`}>
-      <b>{item.pz}</b> <span>{item.operation}</span>
-      {item.feeds && <small> ({item.feeds})</small>}
-      {(() => {
-        const part = dayPart(item, day, shift);
-        const label = `${dayLabel(day)} ${clockOf(part.start)}–${clockOf(part.finish)}${part.resumed ? ` · с ${part.resumed}` : ""}${part.continues ? ` · продолжение ${part.continues}` : ""}`;
-        return <>
-          <small> · {label}{item.quantity != null ? ` · ${item.quantity} шт` : ""}</small>
-          {(part.resumed || part.continues) && <span className="pl-whole">вся операция {stamp(item.start)} – {stamp(item.finish)}</span>}
-        </>;
-      })()}
-      {item.deadline && <small> · дедлайн {dayMonth(item.deadline)}</small>}
-      {item.done && <em> · выполнена</em>}
-      {item.overrun && <strong> · затянулось</strong>}
-      {item.late && <strong> · позже дедлайна</strong>}
-    </li>)}</ul>
-  </div>;
+  const load = person.hoursByDay[day] ?? 0;
+  const over = load > capacity * LOAD_THRESHOLDS.over;
+  // Операция на несколько дней: рядом с часами этого дня — всё её окно.
+  const longer = (item: LoadItem) => isoOf(new Date(item.start)) !== isoOf(new Date(item.finish));
+  const spans = items.some(longer);
+  const columns = spans ? 9 : 8;
+  const line = (item: LoadItem) => {
+    const part = dayPart(item, day, shift);
+    const state = itemState(item);
+    return <tr key={item.key} className={item.done ? "is-done" : undefined}>
+      <td>{item.task.number}</td><td><b>{item.task.project}</b></td><td>{itemKb(item.task)}</td>
+      <td className="pl-day-op">{item.operation}{item.feeds && <small> ({item.feeds})</small>}</td>
+      <td className="num">{clockOf(part.start)}–{clockOf(part.finish)}</td>
+      {spans && <td className="num">{longer(item) ? `${stamp(item.start)} – ${stamp(item.finish)}` : "—"}</td>}
+      <td className="num">{item.quantity != null ? formatNumber(item.quantity) : "—"}</td>
+      <td className={item.late ? "num danger-text" : "num"}>{item.deadline ? dayMonth(item.deadline) : "—"}</td>
+      <td className={state.tone === "danger" ? "danger-text" : undefined}>{state.word}</td>
+    </tr>;
+  };
+  return <PageWindow size="table" label={`Что в дне: ${person.operator.name}, ${dayMonth(day)}`} dismissable close={onClose}>
+    <section className="panel wl-window">
+      <div className="wl-window-head">
+        <h2>{person.operator.name} · {dayLabel(day)} {dayMonth(day)}</h2>
+        <span className={over ? "danger-text" : "muted"}>{oneDecimal(load)} из {oneDecimal(capacity)} ч{over ? ` — перегруз ${oneDecimal(load - capacity)} ч` : ""}</span>
+        <button type="button" className="td-x" aria-label="Закрыть день" title="Закрыть (Esc)" onClick={onClose}>×</button>
+      </div>
+      <div className="wl-window-scroll"><table className="grid pl-day">
+        <thead><tr><th>Задание</th><th>Проект</th><th>КБ</th><th>Операция</th><th className="num">Время</th>{spans && <th className="num">Вся операция</th>}<th className="num">Штук</th><th className="num">Дедлайн</th><th>Состояние</th></tr></thead>
+        <tbody>
+          <tr className="pl-day-part"><th colSpan={columns} scope="colgroup">Открытая работа · {open.length}</th></tr>
+          {open.map(line)}
+          {done.length > 0 && <tr className="pl-day-part"><th colSpan={columns} scope="colgroup">Выполнено · {done.length}</th></tr>}
+          {done.map(line)}
+        </tbody>
+      </table></div>
+      <div className="wl-window-acts"><button type="button" className="primary" onClick={() => openPlace("production", open.length || done.length ? { project: (open[0] ?? done[0]).task.project } : {})}>Открыть «Ресурсное планирование»</button></div>
+    </section>
+  </PageWindow>;
 }
