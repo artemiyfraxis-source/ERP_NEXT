@@ -42,7 +42,7 @@ from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and f
 from tests.workflows.test_vna_bench_api_more import (_adapter_assembly, _kb_session, _real_plan, _real_plan_setup,
                                                      _run_adapters, _second_adapter, _si_grid_session, _stand_card,
                                                      _thru_file)
-from tests.workflows.test_vna_bench_chain_token import mate_on_the_card, press, shown, stored, worn_to
+from tests.workflows.test_vna_bench_chain_token import only_worn, mate_on_the_card, press, shown, stored, worn_to
 from tests.workflows.test_vna_bench_manual_chain import TARGET, bench  # noqa: F401 — the «своя сборка» stand
 from tests.workflows.test_vna_bench_stand import _sma_mm, _sma_stand, declare, unused
 from tests.workflows.test_vna_fixture_chain import card, network, profile_points
@@ -306,7 +306,7 @@ def test_a_mating_posted_between_the_plan_and_the_start_is_caught(bench):  # noq
     before = stored(bench)
     refused = press(bench, chain, expect=409)["detail"]
     assert refused == worn_out("ВО.050: ресурс исчерпан: 5 из 5", ANOTHER)
-    assert stored(bench) == before and bench["stub"].poll() is None
+    assert only_worn(bench, before) and bench["stub"].poll() is None
 
 
 def test_the_way_back_is_a_control_and_a_new_figure_on_the_card(bench):  # noqa: F811
@@ -355,7 +355,7 @@ def test_a_repeat_of_an_old_own_assembly_judges_its_uncorrected_link_too(bench):
     before = stored(bench)
     refused = post(bench, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]}, 409)
     assert refused["detail"] == worn_out("ВО.047: ресурс исчерпан: 500 из 500")
-    assert stored(bench) == before
+    assert only_worn(bench, before)
 
 
 # ---- СИ --------------------------------------------------------------------------------------------------------------
@@ -399,7 +399,7 @@ def test_a_si_fixture_is_judged_again_before_a_repeat_connection(env):  # noqa: 
     before, version = stored(env), state(env)["session"]["version"]
     refused = post(env, path, {"version": version}, 409)["detail"]
     assert refused == worn_out("СИ.061: ресурс исчерпан: 5 из 5")
-    assert stored(env) == before
+    assert only_worn(env, before, ends=1)
 
 
 def test_an_exhausted_adapter_stays_measurable_as_the_item_and_as_the_partner_of_a_pair(env):  # noqa: F811
@@ -475,7 +475,7 @@ def test_a_kb_on_the_instrument_grid_is_refused_by_name_too(env, monkeypatch):  
     before = stored(env)
     said = worn_out("СИ.055: ресурс исчерпан: 500 из 500")
     assert post(env, session_path(state(env), "/plan"), {"target": target}, 409)["detail"] == said
-    assert press(env, target, expect=409)["detail"] == said and stored(env) == before
+    assert press(env, target, expect=409)["detail"] == said and only_worn(env, before)
 
 
 def test_a_one_port_plan_left_by_an_exhausted_adapter_warns_and_the_bench_refuses_by_name():
@@ -537,7 +537,7 @@ def test_an_open_kb_session_refuses_its_exhausted_adapter_until_another_is_put_o
     assert found["adapters"][0]["characterized"] is False   # no «Поправка на переходы … учтена» beside the refusal
     refused = press(env, target, expect=409)["detail"]
     assert refused == worn_out("СИ.020: ресурс исчерпан: 3000 из 3000", ANOTHER)
-    assert stored(env) == before
+    assert only_worn(env, before)
     by_name(shown(env, {**target, "port1": str(third)})["refusal"], "СИ.022: ресурс исчерпан: 5 из 5")   # chosen by hand
     view = state(env)
     post(env, session_path(view, "/ports"), {"version": view["session"]["version"], "port1": str(third)})
@@ -568,7 +568,7 @@ def test_an_uncorrected_kb_adapter_is_judged_too_and_a_repeat_judges_again(env, 
     item, before = view["session"]["items"][0], stored(env)
     refused = post(env, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]}, 409)
     assert refused["detail"] == worn_out("СИ.020: ресурс исчерпан: 3000 из 3000")
-    assert stored(env) == before
+    assert only_worn(env, before, ends=1)
 
 
 # ---- «Характеристика мер» --------------------------------------------------------------------------------------------
@@ -876,7 +876,9 @@ def test_nothing_of_the_ledger_or_the_runs_is_rewritten_by_the_rule(bench):  # n
     declare(bench, 1, [adapters["Y"]])
     shown(bench, TARGET)
     press(bench, {**TARGET, "chain1": [adapters["Y"]], "chain2": []}, expect=409)
-    assert rows() == before
+    after = rows()
+    assert after[1:] == before[1:] and [row for row in after[0] if row in before[0]] == before[0]
+    assert len(after[0]) == len(before[0]) + 2   # added: the two cable ends the refused assembly was on (`_book_refused`)
 
 
 def test_the_series_norm_is_the_limit_of_a_no_name_adapter_on_the_bench(bench):  # noqa: F811

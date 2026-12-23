@@ -9,7 +9,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, require_section
 
 from .application import AssignSetupCommand, ChangeSetupCommand, ConcurrentSetupUpdate, SetupAction, SetupPermissionError, SetupResourceConflict, assign_setup_task, change_setup_task
@@ -128,7 +128,7 @@ def _perform(action, serialize=task_payload):
 
 @router.post("/tasks")
 def assign(payload: AssignPayload, principal: SetupEditor,
-           factory: Annotated[Callable, Depends(setup_uow_factory)], read: Annotated[Callable, Depends(setup_read_uow_factory)], now: Annotated[datetime, Depends(moscow_now)]):
+           factory: Annotated[Callable, Depends(setup_uow_factory)], read: Annotated[Callable, Depends(setup_read_uow_factory)], now: Annotated[datetime, Depends(shop_now)]):
     def run():
         command = AssignSetupCommand(payload.idempotency_key, payload.expected_version,
             IssuedOperationRef(**payload.operation.model_dump()), payload.machine_id, payload.technician_id,
@@ -139,7 +139,7 @@ def assign(payload: AssignPayload, principal: SetupEditor,
 
 @router.post("/tasks/{task_id}/transition")
 def transition(task_id: UUID, payload: ChangePayload, principal: SetupEditor,
-               factory: Annotated[Callable, Depends(setup_uow_factory)], read: Annotated[Callable, Depends(setup_read_uow_factory)], now: Annotated[datetime, Depends(moscow_now)]):
+               factory: Annotated[Callable, Depends(setup_uow_factory)], read: Annotated[Callable, Depends(setup_read_uow_factory)], now: Annotated[datetime, Depends(shop_now)]):
     def run():
         command = ChangeSetupCommand(payload.idempotency_key, payload.expected_version, task_id,
             payload.action, payload.reason, payload.machine_available, payload.override)
@@ -149,7 +149,7 @@ def transition(task_id: UUID, payload: ChangePayload, principal: SetupEditor,
 
 @router.post("/recipes/{recipe_id}/versions")
 def publish(recipe_id: UUID, payload: PublishRecipePayload, principal: SetupEditor,
-            factory: Annotated[Callable, Depends(setup_uow_factory)], now: Annotated[datetime, Depends(moscow_now)]):
+            factory: Annotated[Callable, Depends(setup_uow_factory)], now: Annotated[datetime, Depends(shop_now)]):
     def run():
         command = PublishRecipeCommand(recipe_id, payload.expected_version, payload.machine_id, payload.title,
             tuple(RecipeField(**item.model_dump()) for item in payload.geometry),
@@ -188,7 +188,7 @@ def _trial_result(trial):
 @router.put("/tasks/{task_id}/trials/{measurement_id}")
 def trial(task_id: UUID, measurement_id: UUID, payload: TrialPayload,
           principal: SetupEditor,
-          factory: Annotated[Callable, Depends(setup_uow_factory)], now: Annotated[datetime, Depends(moscow_now)]):
+          factory: Annotated[Callable, Depends(setup_uow_factory)], now: Annotated[datetime, Depends(shop_now)]):
     def run():
         command = RecordTrialCommand(measurement_id, task_id, payload.expected_version, payload.label, Decimal(payload.value), payload.unit)
         return record_trial(command, factory(), principal=principal, now=now)

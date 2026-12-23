@@ -48,7 +48,7 @@ const card = (build_config: Row | null, operations: Row[] = []): ProjectTechcard
   id: "40000000-0000-0000-0000-000000000090", version: 3, project: "900К.", item_index: "КБ1", product_name: "Жгут XHP 150мм", source_calculation: "", deadline: null,
   status: build_config ? "Выдана" : "Черновик", revision: build_config ? 2 : 0, manual_operation_keys: [],
   document: build_config ? { kit: {}, operations, warnings: [], build_config } : null,
-  created_at: "2026-12-18T10:00:00+03:00", updated_at: "2026-12-18T10:00:00+03:00", issued_at: build_config ? "2026-12-18T10:00:00+03:00" : null,
+  created_at: "2026-12-18T08:00:00+01:00", updated_at: "2026-12-18T08:00:00+01:00", issued_at: build_config ? "2026-12-18T08:00:00+01:00" : null,
 });
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 const plain = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;

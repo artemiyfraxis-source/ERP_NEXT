@@ -20,7 +20,7 @@ from app.modules.production.application import (
 from app.modules.production.domain import ProductionOperation
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.shared.persistence import create_schema
-from tests.factories import Actor
+from tests.factories import Actor, browser_moment
 from tests.production.test_autoplan_api import client  # noqa: F401 — HTTP fixture
 from tests.workflows.test_production_intake import _task
 
@@ -248,7 +248,7 @@ def test_share_assignment_locks_projects_of_shifted_tasks_before_initial_task(cl
     calls = _watch_batch_locks(monkeypatch, sessions.kw["bind"], ["591К.3", "592К.1"])
 
     response = http.post(f"/api/production/tasks/{task_b.id}/operations/{task_b.operations[0].id}/share", json={
-        "version": task_b.version, "operator_id": str(ANNA), "requested_start": NOW.isoformat(),
+        "version": task_b.version, "operator_id": str(ANNA), "requested_start": browser_moment(NOW),
     })
 
     assert response.status_code == 200, response.text

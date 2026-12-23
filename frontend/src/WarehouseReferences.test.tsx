@@ -119,7 +119,7 @@ it("says why a table cannot be checked without asking the server", async () => {
 it("shows the warehouse journal newest first and searches it on the server", async () => {
   const paths: string[] = [];
   const row = (kind: string, event: string) => ({
-    occurred_at: "2026-09-22T10:00:00+03:00", kind, lot: "OLD.26.0000012", name: "Кабель", event, who: "Иванов", warehouse: "ЦАР",
+    occurred_at: "2026-09-22T10:00:00+02:00", kind, lot: "OLD.26.0000012", name: "Кабель", event, who: "Иванов", warehouse: "ЦАР",
   });
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);

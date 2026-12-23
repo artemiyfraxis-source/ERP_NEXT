@@ -13,7 +13,7 @@ import { orderShipmentRows, shipmentGroupKey, shipmentSequence } from "./Shipmen
 import { openShippingForms } from "./shippingPrint";
 import { compareShipments, shipmentDay } from "./shipmentOrder";
 import { shipmentSearch } from "./shipmentSearch";
-import { parseServerTime } from "./serverTime";
+import { parseServerTime, serverDay as shopDayOf } from "./serverTime";
 
 /* Окна шапки «Приёмки с производства» (владелец 29.10.2026, экран «Отгрузка» убран): журнал отгрузок, КБ проекта в
    готовую продукцию вручную и заявка на отгрузку заранее (своё окно — ShipmentRequestWindow.tsx). */
@@ -24,15 +24,14 @@ const num = (value: string | number | null | undefined) => {
 };
 const round2 = (value: number) => Math.round(value * 100) / 100;
 
-/** День для таблицы и Excel: «08.12.2026». Дата — как есть, момент сервера («2026-12-08T18:05:49.121878») — по часам
- *  смотрящего; пусто — пусто. */
+/** День для таблицы и Excel: «08.12.2026». Дата — как есть, момент сервера («2026-12-08T18:05:49.121878») — день цеха
+ *  на любом ПК; пусто — пусто. */
 export function serverDay(value: string | null | undefined): string {
   const text = (value ?? "").trim();
   if (!text || /^\d{4}-\d{2}-\d{2}$/.test(text)) return formatDay(text);
   const moment = parseServerTime(text);
   if (!moment) return formatDay(text);
-  const two = (part: number) => String(part).padStart(2, "0");
-  return `${two(moment.getDate())}.${two(moment.getMonth() + 1)}.${moment.getFullYear()}`;
+  return formatDay(shopDayOf(moment));
 }
 
 /** Ссылка на файл для Excel — полный адрес ERP («https://…/api/shipping/files/…»): путь без хоста вне ERP не открыть. */

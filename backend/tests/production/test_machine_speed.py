@@ -11,10 +11,10 @@ from uuid import UUID, uuid4
 import pytest
 
 from app.modules.production import machine_speed as speed
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 
 MACHINE = uuid4()
-START = datetime(2026, 11, 18, 8, 0, tzinfo=MOSCOW)
+START = datetime(2026, 11, 18, 8, 0, tzinfo=SHOP_TZ)
 KEY = "пвам 0,35|L325|S5/5|P0/0|M0"
 LONG = "пвам 0,35|L1000|S5/5|P0/0|M0"
 LINEAR = {

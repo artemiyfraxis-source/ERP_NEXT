@@ -118,12 +118,12 @@ def main(argv: list[str] | None = None) -> int:
     from types import SimpleNamespace
 
     from app.database import configure_database
-    from app.shared.clock import moscow_now
+    from app.shared.clock import shop_now
 
     holder = SimpleNamespace(state=SimpleNamespace())
     engine = configure_database(holder, url)
     try:
-        print(format_drift(load_and_compare(holder.state, moscow_now().date())))
+        print(format_drift(load_and_compare(holder.state, shop_now().date())))
     finally:
         engine.dispose()
     return 0

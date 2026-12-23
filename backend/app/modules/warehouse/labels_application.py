@@ -17,7 +17,7 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID, uuid4
 
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
@@ -302,8 +302,8 @@ def _quantity(value: Decimal) -> str:
 def _day(moment: datetime | None) -> date | None:
     if moment is None:
         return None
-    # SQLite gives back the Moscow wall time without a zone; PostgreSQL an aware value.
-    return moment.date() if moment.tzinfo is None else moment.astimezone(MOSCOW).date()
+    # SQLite gives back the shop wall time without a zone; PostgreSQL an aware value.
+    return moment.date() if moment.tzinfo is None else moment.astimezone(SHOP_TZ).date()
 
 
 def lot_arrivals(uow, lot_ids) -> dict[UUID, date | None]:

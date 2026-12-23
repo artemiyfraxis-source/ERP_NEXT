@@ -10,9 +10,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import (Principal, production_edit_principal, production_overview_principal,
                                   production_view_principal, production_view_work_principal, section_allowed)
+from app.shared.zoned_moment import ZonedMoment
 from .api import (MachineBindingPayload, production_read_uow_factory, production_uow_factory, techcards_uow_factory,
                   cutting_current_cards,
                   cutting_refresh_cards, mark_stale_etk, _performer, _replay_key, MaterialInputPayload,
@@ -74,7 +75,7 @@ class ExistingGroupsPayload(BaseModel):
 @router.post("/from-existing")
 def from_existing(payload: ExistingGroupsPayload,
                   principal: Annotated[Principal, Depends(production_edit_principal)],
-                  now: Annotated[datetime, Depends(moscow_now)],
+                  now: Annotated[datetime, Depends(shop_now)],
                   factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
                   techcards_factory: Annotated[Callable | None, Depends(techcards_uow_factory)]):
     from app.workflows.cutting_group_existing import run
@@ -104,7 +105,7 @@ class VersionPayload(BaseModel):
 
 class GroupAssignPayload(VersionPayload):
     operator_ids: list[UUID] = Field(min_length=1, max_length=100)
-    requested_start: datetime | None = None
+    requested_start: ZonedMoment | None = None
     machine_bindings: dict[UUID, list[MachineBindingPayload]] = Field(default_factory=dict, max_length=100)
     machine_id: UUID | None = None  # one physical unit for every row (combined group): bindings per КБ from its ETK
 
@@ -116,7 +117,7 @@ class SplitPayload(VersionPayload):
 @router.post("/{group_id}/assign")
 def assign(group_id: UUID, payload: GroupAssignPayload,
            principal: Annotated[Principal, Depends(production_edit_principal)],
-           now: Annotated[datetime, Depends(moscow_now)],
+           now: Annotated[datetime, Depends(shop_now)],
            factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)]):
     bindings = {identifier: tuple(MachineBinding(item.etk_position, item.machine_id) for item in items)
                 for identifier, items in payload.machine_bindings.items()}
@@ -140,7 +141,7 @@ def group_assign_options(group_id: UUID, principal: Annotated[Principal, Depends
 @router.post("/{group_id}/split")
 def split(group_id: UUID, payload: SplitPayload,
           principal: Annotated[Principal, Depends(production_edit_principal)],
-          now: Annotated[datetime, Depends(moscow_now)],
+          now: Annotated[datetime, Depends(shop_now)],
           factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)]):
     return {"group": _handle(lambda: split_group(group_id, payload.version, payload.member_ids,
                                                 principal.actor, now, factory()))}
@@ -149,7 +150,7 @@ def split(group_id: UUID, payload: SplitPayload,
 @router.post("/{group_id}/cancel")
 def cancel(group_id: UUID, payload: VersionPayload,
            principal: Annotated[Principal, Depends(production_edit_principal)],
-           now: Annotated[datetime, Depends(moscow_now)],
+           now: Annotated[datetime, Depends(shop_now)],
            factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)]):
     return {"group": _handle(lambda: split_group(group_id, payload.version, (),
                                                 principal.actor, now, factory(), cancel=True))}
@@ -158,7 +159,7 @@ def cancel(group_id: UUID, payload: VersionPayload,
 @router.post("/{group_id}/revalidate")
 def revalidate(group_id: UUID, payload: VersionPayload,
                principal: Annotated[Principal, Depends(production_edit_principal)],
-               now: Annotated[datetime, Depends(moscow_now)],
+               now: Annotated[datetime, Depends(shop_now)],
                factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
                techcards_factory: Annotated[Callable | None, Depends(techcards_uow_factory)]):
     current = cutting_current_cards(group_id, factory, techcards_factory)
@@ -169,7 +170,7 @@ def revalidate(group_id: UUID, payload: VersionPayload,
 @router.post("/{group_id}/refresh-etk")
 def refresh_etk(group_id: UUID, payload: VersionPayload,
                 principal: Annotated[Principal, Depends(production_edit_principal)],
-                now: Annotated[datetime, Depends(moscow_now)],
+                now: Annotated[datetime, Depends(shop_now)],
                 factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
                 techcards_factory: Annotated[Callable | None, Depends(techcards_uow_factory)]):
     cards = cutting_refresh_cards(group_id, factory, techcards_factory)
@@ -204,7 +205,7 @@ class GroupDowntimePayload(VersionPayload):
 @router.post("/{group_id}/start")
 def start_group_work(group_id: UUID, payload: VersionPayload,
     principal: Annotated[Principal, Depends(production_view_work_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable | None, Depends(techcards_uow_factory)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)],
@@ -224,7 +225,7 @@ def _work_action(group_id, payload, action, principal, now, factory, key, on_beh
 @router.post("/{group_id}/submit")
 def submit_group_work(group_id: UUID, payload: GroupSubmitPayload,
     principal: Annotated[Principal, Depends(production_view_work_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)],
     on_behalf_of: UUID | None = None):
@@ -234,7 +235,7 @@ def submit_group_work(group_id: UUID, payload: GroupSubmitPayload,
 @router.post("/{group_id}/line")
 def line_group_work(group_id: UUID, payload: GroupLinePayload,
     principal: Annotated[Principal, Depends(production_view_work_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)],
     on_behalf_of: UUID | None = None):
@@ -246,7 +247,7 @@ def line_group_work(group_id: UUID, payload: GroupLinePayload,
 @router.post("/{group_id}/downtime/start")
 def start_group_downtime(group_id: UUID, payload: GroupDowntimePayload,
     principal: Annotated[Principal, Depends(production_view_work_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)],
     on_behalf_of: UUID | None = None):
@@ -256,7 +257,7 @@ def start_group_downtime(group_id: UUID, payload: GroupDowntimePayload,
 @router.post("/{group_id}/downtime/stop")
 def stop_group_downtime(group_id: UUID, payload: VersionPayload,
     principal: Annotated[Principal, Depends(production_view_work_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)],
     on_behalf_of: UUID | None = None):
@@ -360,7 +361,7 @@ class QueueDonePayload(BaseModel):
 @queue_router.post("/done")
 def queue_done(payload: QueueDonePayload,
                principal: Annotated[Principal, Depends(production_view_work_principal)],
-               now: Annotated[datetime, Depends(moscow_now)],
+               now: Annotated[datetime, Depends(shop_now)],
                factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
                techcards_factory: Annotated[Callable | None, Depends(techcards_uow_factory)],
                references_factory: Annotated[Callable | None, Depends(references_uow_factory)],

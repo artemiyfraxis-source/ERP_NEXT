@@ -18,7 +18,7 @@ from datetime import date
 from decimal import Decimal
 
 from app.modules.shipping.documents import build_delivery_note, packer_short, person_short, split_carrier, split_hours, storekeeper_signature
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from tests.factories import Actor
 from app.modules.shipping.domain import ShipmentStatus
@@ -62,7 +62,7 @@ def _acting(actor, at=None):
         actor=actor, email="store@example.test", roles=frozenset({"admin"}), permissions={"shipping": "edit"},
     )
     if at is not None:
-        app.dependency_overrides[moscow_now] = lambda: at
+        app.dependency_overrides[shop_now] = lambda: at
     try:
         yield
     finally:

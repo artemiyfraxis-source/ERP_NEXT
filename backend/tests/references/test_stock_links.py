@@ -17,7 +17,7 @@ from app.modules.references.infrastructure import (
 )
 from app.modules.warehouse.domain import StockLot
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from tests.factories import Actor
@@ -39,7 +39,7 @@ def stock_refs():
     warehouse = lambda: SqlAlchemyWarehouseUnitOfWork(sessions)
     app.state.warehouse_uow_factory = warehouse
     app.dependency_overrides[authenticated_principal] = lambda: _principal({"erpref": "edit", "warehouse": "edit"})
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     lot = StockLot.create(
         warehouse="ЦАР", grn="FRX.26.0000042", package="2", name="Контакт обжимной", article="SXH-001T-P0.6",
         item_type="Комплектующие", purpose="FRX.001", unit="шт", quantity=Decimal("500"), storage_location="1F4",
@@ -52,7 +52,7 @@ def stock_refs():
     record = _seed(client)
     yield client, lot, record, sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.references_uow_factory
     del app.state.warehouse_uow_factory
     engine.dispose()
@@ -123,7 +123,7 @@ def test_a_new_record_made_from_a_lot_is_journaled_as_created(stock_refs):
 def test_the_whole_journal_is_newest_first_and_per_record_shows_only_that_record(stock_refs):
     client, lot, record, _ = stock_refs
     stamps = iter([datetime(2026, 10, 13, 9, 0), datetime(2026, 10, 13, 10, 0)])
-    app.dependency_overrides[moscow_now] = lambda: next(stamps)
+    app.dependency_overrides[shop_now] = lambda: next(stamps)
     client.post("/api/references/stock-links", json={"lot_id": str(lot.id), "record_id": record["id"]})
     other = client.post("/api/references/stock-links", json={"lot_id": str(lot.id), "tab": "mat",
                                                               "fields": {"Наименование": "Другая"}}).json()["record"]

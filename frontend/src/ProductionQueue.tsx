@@ -18,8 +18,8 @@ import { parseServerTime, serverDay } from "./serverTime";
 import { SubmitWorkForm, StartWorkForm, OperationEtk } from "./ProductionWorkForms";
 import "./productionQueue.css";
 
-/** Момент сервера как ISO с поясом: наивное время сервера — московское (+03:00), и `formatMoment` / `windowText`
- *  показывают его по часам смотрящего от верного момента (Берлин и цех видят каждый своё верное время). */
+/** Момент сервера как ISO с поясом: наивное время сервера — время цеха, и `formatMoment` / `windowText`
+ *  показывают его по часам цеха от верного момента на любом ПК. */
 export function instant(value: string | null | undefined): string | null {
   if (!value) return null;
   return parseServerTime(value)?.toISOString() ?? value;
@@ -29,8 +29,8 @@ export function instant(value: string | null | undefined): string | null {
 const sessionAt = (session: ProductionWorkSession): ProductionWorkSession =>
   ({ ...session, started_at: instant(session.started_at) ?? session.started_at, pause_started_at: instant(session.pause_started_at) });
 
-/** День цеха «2026-12-09». Заголовки дней очереди («Сегодня», «Завтра · 09.12, среда») — по календарю цеха (Москва), а не
- *  по часам смотрящего: у владельца в Берлине после 22:00 «Сегодня» то же, что у монтажника в цехе. Только дата — тот же
+/** День цеха «2026-12-09». Заголовки дней очереди («Сегодня», «Завтра · 09.12, среда») — по календарю цеха, а не
+ *  по часам ПК: на ноутбуке в другом поясе «Сегодня» то же, что у монтажника в цехе. Только дата — тот же
  *  календарный день, без поясов. */
 export function shopDay(value: string | Date | null | undefined): string | null {
   if (!value) return null;

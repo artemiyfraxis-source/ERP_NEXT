@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 import os
 from threading import Barrier
+import time
 from uuid import uuid4
 
 import pytest
@@ -24,12 +25,13 @@ import app.main  # noqa: F401 — every table the foreign keys point to
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production import vna_bench as bench
 from app.modules.production import vna_failures as failures
-from app.modules.production.infrastructure import ProductionInstrumentRow
+from app.modules.production.infrastructure import ProductionInstrumentRow, SqlAlchemyProductionUnitOfWork
 from app.modules.production.vna_session_infrastructure import (
     VnaArtifactRow, VnaCommandRow, VnaSessionRepository, VnaSessionRow,
 )
 from app.modules.production.vna_sessions import SessionConflict
 from app.shared.persistence import Base
+from app.workflows import vna_bench_api as api
 
 NOW = datetime(2026, 12, 22, 10, 18, tzinfo=UTC)
 TIMED_OUT = "ВАЦ: The operation has timed out."
@@ -185,3 +187,30 @@ def test_the_same_receipt_twice_sends_the_command_again_once(sessions):
         repository = VnaSessionRepository(session)
         assert repository.complete(repository.get(row_id), command_id, 5, 1, None, TIMED_OUT, NOW, advance=False) is None
         assert len(list(session.scalars(select(VnaCommandRow)))) == 2
+
+
+def test_two_refused_presses_at_once_wear_the_cables_once(sessions, monkeypatch):
+    """`vna_bench_api._book_refused` compares its mark under the lock of the session (`VnaSessionRepository.hold`): the second press
+    waits for the first and reads what it has written."""
+    row_id, _ = bench_session(sessions, answered=True)
+    with sessions.begin() as session:
+        session.get(VnaSessionRow, row_id).snapshot = dict(cables=[dict(instrument_id=str(uuid4()), end="B") for _ in range(2)])
+    start, hold, counted = Barrier(2), VnaSessionRepository.hold, []
+
+    def held(repository, session_id):
+        start.wait(10)
+        return hold(repository, session_id)
+
+    def count(_uow, _source, entries, _row, _now):
+        counted.append(entries)
+        time.sleep(.3)   # the other one has asked for the lock by now
+    monkeypatch.setattr(VnaSessionRepository, "hold", held)
+    monkeypatch.setattr(api, "_count", count)
+    press = api._Press("the same object", lambda _uow, row: [api._plane_end(cable) for cable in row.snapshot["cables"]])
+    with ThreadPoolExecutor(2) as pool:
+        for written in [pool.submit(api._book_refused, lambda: SqlAlchemyProductionUnitOfWork(sessions), row_id, press, api._never, 5, 2, NOW)
+                        for _ in range(2)]:
+            written.result(30)
+    assert [len(entries) for entries in counted] == [2]
+    with sessions() as session:
+        assert session.get(VnaSessionRow, row_id).snapshot[api.REFUSED_BOOKED] == "the same object"

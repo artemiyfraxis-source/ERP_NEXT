@@ -17,7 +17,7 @@ const USER = "u-wrap";
 
 const cardOf = (project: string, index: string): ProjectTechcard => ({
   id: "40000000-0000-0000-0000-000000000014", version: 1, project, item_index: index, product_name: "Жгут", source_calculation: "", deadline: null,
-  status: "Черновик", revision: 0, document: null, manual_operation_keys: [], created_at: "2026-10-25T10:00:00+03:00", updated_at: "2026-10-25T10:00:00+03:00", issued_at: null,
+  status: "Черновик", revision: 0, document: null, manual_operation_keys: [], created_at: "2026-10-25T10:00:00+01:00", updated_at: "2026-10-25T10:00:00+01:00", issued_at: null,
 });
 const kitOf = (project: string, index: string, comps: Comp[]): KitsetBom => ({
   project, index, name: "Жгут", run: "50", part_qty: "50", calc_source: "", calc_ops: [],

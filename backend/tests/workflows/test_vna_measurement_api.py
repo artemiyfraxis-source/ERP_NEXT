@@ -451,12 +451,12 @@ def test_agent_can_reconcile_only_its_assigned_session_even_after_abort(env):
 
 def test_creation_composes_real_p1_plan_and_pinned_norm(production_api, monkeypatch):
     from app.modules.warehouse import devices, scan_agents
-    from app.shared.clock import moscow_now
+    from app.shared.clock import shop_now
 
     client, _ = production_api
     params = _plan_setup(client, monkeypatch)
     factory = app.state.production_uow_factory
-    now = app.dependency_overrides[moscow_now]()
+    now = app.dependency_overrides[shop_now]()
     with factory() as uow:
         item = uow.session.get(ProductionInstrumentRow, UUID(params["instrument_id"]))
         item.vna_app, item.serial_number = "S2VNA", SERIAL

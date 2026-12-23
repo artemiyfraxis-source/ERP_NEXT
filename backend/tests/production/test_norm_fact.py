@@ -21,7 +21,7 @@ from app.modules.production.norm_fact import (
     template_key,
     template_medians,
 )
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from tests.production.test_api import launch_from_card, production_api  # noqa: F401 — фикстура
 
 pytestmark = pytest.mark.usefixtures("stats_from_start")
@@ -153,7 +153,7 @@ def test_empty_report():
 # --- HTTP ------------------------------------------------------------------------------------------------------------
 
 def _at(day: int, hour: int, minute: int = 0) -> None:
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, day, hour, minute)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, day, hour, minute)
 
 
 def _assigned(client, operator_id, key="norm-fact-1", code="CUT_WIRE+2crimp", quantity=100):

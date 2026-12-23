@@ -9,7 +9,7 @@ import { vnaBenchApi, type VnaBenchSession, type VnaBenchState, type VnaBenchTar
 
 const task = { id: "t1", number: "ПЗ-0412", project: "831К.", item: "831К..КБ1", name: "Кабельная сборка SMA-Male to SMA-Male RG58C/U 500mm", quantity: 4 };
 const vswr = { id: "m1", attempt: 1, max_vswr: 1.27, max_vswr_mhz: 11820, norm_vswr_max: 1.99, verdict: "pass" as const, verdict_name: "Годно",
-  measured_at: "2026-11-27T15:44:00+03:00", inspector: "Контролёр", instrument: "СИ.002 Planar S50180" };
+  measured_at: "2026-11-27T15:44:00+01:00", inspector: "Контролёр", instrument: "СИ.002 Planar S50180" };
 const tile = (position: number, state: QcTaskCard["items"][number]["state"], extra: Partial<QcTaskCard["items"][number]> = {}): QcTaskCard["items"][number] => ({
   serial_id: `s${position}`, position, serial_number: `ПЗ-0412-000${position}`, factory_number: `FRX.831К.КБ1.${position}`, short: `.КБ1.${position}`,
   state, state_name: { waiting: "Ждёт ОТК", open: "Проверяется", rework: "На доработке", rejected: "Брак — решение", rejected_batch: "Брак — приёмка коробкой", accepted: "Годен", scrapped: "Списан", idle: "Не сдано в ОТК" }[state],
@@ -19,7 +19,7 @@ const tile = (position: number, state: QcTaskCard["items"][number]["state"], ext
 });
 const card: QcTaskCard = {
   task, etk: { item_index: "КБ1", product_name: "", revision: 3, current_revision: 3 }, control: "КСВН каждое · паспорт",
-  handed_at: "2026-11-27T14:10:00+03:00", items_mode: true,
+  handed_at: "2026-11-27T14:10:00+01:00", items_mode: true,
   norm: { vswr_max: 1.99, band_mhz: [1, 12400], status: "ok", reason: "", basis: "по комплектующим: SMA-C58P ≤ 1,398 ×2", source: "components" },
   vswr: { mode: "all", every: null, total: 4, measured: 2, failed: 1, norm_vswr_max: 1.99 },
   items: [tile(1, "accepted", { vswr, passport_available: true }), tile(2, "rejected", { vswr: { ...vswr, id: "m2", max_vswr: 2.31, verdict: "fail", verdict_name: "Не годно" } }),
@@ -33,13 +33,13 @@ const itemCard = {
   machine: { vna: true, analyser_id: null, link: "?section=machines&tab=vna&otk_serial=FRX.831К.КБ1.3" },
 } as unknown as QcItemCard;
 const session = (extra: Partial<VnaBenchSession> = {}): VnaBenchSession => ({
-  id: "bench-1", version: 2, status: "open", state: "ready", owned: true, error: null, started_at: "2026-11-27T14:00:00+03:00",
+  id: "bench-1", version: 2, status: "open", state: "ready", owned: true, error: null, started_at: "2026-11-27T14:00:00+01:00",
   operator: "Контролёр", steps: [{ key: "calibration", status: "pending", result_text: null, refusal: null, finished_at: null }],
   command: null, items: [], checks: [], ...extra,
 });
 const bench = (extra: Partial<VnaBenchState> = {}): VnaBenchState => ({
   device: { pc_name: "ОТК-121", agent_online: true, agent_version: "2.13.5", instrument_number: "СИ.002", instrument_id: "si-002", model: "Planar S50180",
-    serial: "26030095", s2vna_ready: true, warmup_min: 95, temperatures: null, acm: null, refusal: null, read_at: "2026-11-27T14:20:00+03:00" },
+    serial: "26030095", s2vna_ready: true, warmup_min: 95, temperatures: null, acm: null, refusal: null, read_at: "2026-11-27T14:20:00+01:00" },
   calibration: { valid: false, calibrated_at: null, valid_until: null, reason: "калибровка не выполнена", temperatures: null },
   due: [], session: null, ...extra,
 });
@@ -84,8 +84,8 @@ it("never takes the VNA by itself: one button prepares it for the task, then AKM
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench());
   const started = vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(bench({ session: session() }));
   const calibrated = vi.spyOn(vnaBenchApi, "runStep").mockResolvedValue(bench({
-    session: session({ version: 3, steps: [{ key: "calibration", status: "passed", result_text: null, refusal: null, finished_at: "2026-11-27T14:30:00+03:00" }] }),
-    calibration: { valid: true, calibrated_at: "2026-11-27T14:30:00+03:00", valid_until: "2026-11-27T18:30:00+03:00", reason: null, temperatures: null },
+    session: session({ version: 3, steps: [{ key: "calibration", status: "passed", result_text: null, refusal: null, finished_at: "2026-11-27T14:30:00+01:00" }] }),
+    calibration: { valid: true, calibrated_at: "2026-11-27T14:30:00+01:00", valid_until: "2026-11-27T18:30:00+01:00", reason: null, temperatures: null },
   }));
   const measured = vi.spyOn(vnaBenchApi, "measure").mockResolvedValue(bench({ session: session({ version: 4 }) }));
   open();
@@ -154,8 +154,8 @@ it("issues the factory numbers of a task without them and then shows them on the
 });
 
 it("closes a calibrated session only after naming what is lost, and drops an untouched one it opened when the card closes", async () => {
-  const calibrated = bench({ session: session({ steps: [{ key: "calibration", status: "passed", result_text: null, refusal: null, finished_at: "2026-11-27T14:30:00+03:00" }] }),
-    calibration: { valid: true, calibrated_at: "2026-11-27T14:30:00+03:00", valid_until: "2026-11-27T18:30:00+03:00", reason: null, temperatures: null } });
+  const calibrated = bench({ session: session({ steps: [{ key: "calibration", status: "passed", result_text: null, refusal: null, finished_at: "2026-11-27T14:30:00+01:00" }] }),
+    calibration: { valid: true, calibrated_at: "2026-11-27T14:30:00+01:00", valid_until: "2026-11-27T18:30:00+01:00", reason: null, temperatures: null } });
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(calibrated);
   const closed = vi.spyOn(vnaBenchApi, "close").mockResolvedValue(bench());
   const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);

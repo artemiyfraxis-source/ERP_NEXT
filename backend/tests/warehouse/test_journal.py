@@ -1,6 +1,6 @@
 """SK-16 «Журнал склада»: SUPPLYMAP Stock05.gs stock05Log_ + Portal.gs portalStock05Log."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import uuid4
 
@@ -14,7 +14,7 @@ from app.main import app
 from app.modules.warehouse.domain import StockLot, WriteOffEntry
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.modules.warehouse.journal import JournalEvent, event_text, journal_page
-from app.shared.clock import moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
@@ -61,6 +61,49 @@ def test_events_and_writeoffs_merge_newest_first_and_ties_keep_events_before_wri
     ]
     assert (page.total, page.truncated) == (4, 0)
     assert page.rows[0].who == "Петров" and page.rows[1].who == "Иванов"
+
+
+@pytest.mark.parametrize("stored,shown", [
+    (datetime(2026, 6, 3, 21, tzinfo=UTC), datetime(2026, 6, 4, tzinfo=SHOP_TZ)),      # «04.06.2026» без времени, лето
+    (datetime(2026, 11, 9, 21, tzinfo=UTC), datetime(2026, 11, 10, tzinfo=SHOP_TZ)),   # то же зимой
+    (datetime(2027, 3, 27, 21, tzinfo=UTC), datetime(2027, 3, 28, tzinfo=SHOP_TZ)),    # дни перевода часов
+    (datetime(2027, 10, 30, 21, tzinfo=UTC), datetime(2027, 10, 31, tzinfo=SHOP_TZ)),
+    (datetime(2026, 6, 4, 9, 30, tzinfo=UTC), datetime(2026, 6, 4, 9, 30, tzinfo=UTC)),   # настоящее время — как есть
+    (datetime(2026, 6, 3, 21, 0, 1, tzinfo=UTC), datetime(2026, 6, 3, 21, 0, 1, tzinfo=UTC)),
+    (datetime(2026, 12, 23, tzinfo=SHOP_TZ), datetime(2026, 12, 23, tzinfo=SHOP_TZ)),  # перенесена уже по времени цеха
+    (datetime(2026, 6, 4), datetime(2026, 6, 4)),                                       # SQLite: без пояса
+])
+def test_a_carried_over_row_with_a_date_only_shows_its_written_date(stored, shown):
+    # Как отдаст PostgreSQL: момент в поясе цеха — 22:00 или 23:00 предыдущего дня.
+    value = stored.astimezone(SHOP_TZ) if stored.tzinfo else stored
+    [row] = journal_page([], [_entry(_lot(), "legacy", value)]).rows
+    assert row.occurred_at == shown and row.occurred_at.date() == (shown.astimezone(SHOP_TZ) if shown.tzinfo else shown).date()
+    # Своё списание ERP в ту же минуту — настоящий момент, его правило не касается.
+    [own] = journal_page([], [_entry(_lot(), "writeoff", value)]).rows
+    assert own.occurred_at == value
+
+
+def test_the_purchase_history_reads_the_same_date_of_a_carried_over_row():
+    from app.modules.warehouse.journal import writeoff_moment
+    from app.workflows import procurement_history
+
+    assert procurement_history.writeoff_moment is writeoff_moment
+
+
+def test_the_last_write_off_of_a_destination_is_the_same_written_date():
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from app.modules.warehouse.application import lot_destinations
+
+    class Uow(nullcontext):
+        warehouse = SimpleNamespace(get=lambda _lot_id: object())
+        writeoffs = SimpleNamespace(for_lot=lambda _lot_id: [
+            _entry(_lot(), "legacy", datetime(2026, 9, 9, 21, tzinfo=UTC).astimezone(SHOP_TZ), purpose="708К.4"),
+            _entry(_lot(), "writeoff", datetime(2026, 9, 5, 21, tzinfo=UTC).astimezone(SHOP_TZ), purpose="Иванов")])
+
+    assert [(item.name, item.last_date) for item in lot_destinations(uuid4(), Uow())] == [
+        ("708К.4", datetime(2026, 9, 10, tzinfo=SHOP_TZ)), ("Иванов", datetime(2026, 9, 5, 23, tzinfo=SHOP_TZ))]
 
 
 def test_issue_rows_are_listed_as_issues_and_mirrored_audit_events_are_not_doubled():
@@ -156,7 +199,7 @@ def journal_api():
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
     factory = lambda: SqlAlchemyWarehouseUnitOfWork(sessions)
     app.state.warehouse_uow_factory = factory
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 21, 12, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 21, 12, 0)
 
     def login(*roles: str, warehouse: str = "edit"):
         app.dependency_overrides[authenticated_principal] = lambda: Principal(
@@ -167,7 +210,7 @@ def journal_api():
     login("admin")
     yield TestClient(app), factory, login
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.warehouse_uow_factory
     engine.dispose()
 

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { failureText, identityApi } from "./api";
 import { formatDay, formatNumber, unitLabel } from "./format";
 import { rfqApi, type RfqLine, type RfqMatrix, type RfqSupplier } from "./purchasingRfqApi";
+import { addDays as addShopDays, serverDay, shopToday } from "./serverTime";
 
 /** «Письма поставщикам» (Roller_Buyer RfqLetters): the request as a letter the buyer copies into the mail — the ERP
  *  sends no mail itself. Each supplier gets the lines asked of him only (suppliers asked for the same lines share one
@@ -91,15 +92,7 @@ export function cartList(lines: RfqLine[], ask: AskQty = {}): string {
 
 /** «2026-10-01» + 3 → «2026-10-04». */
 export function addDays(day: string, days: number): string {
-  const moment = new Date(`${day.slice(0, 10)}T00:00:00Z`);
-  moment.setUTCDate(moment.getUTCDate() + Math.round(days));
-  return moment.toISOString().slice(0, 10);
-}
-
-function localToday(): string {
-  const now = new Date();
-  const pad = (part: number) => String(part).padStart(2, "0");
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  return addShopDays(day.slice(0, 10), Math.round(days));
 }
 
 /** The lines a supplier is asked for (not cancelled). */
@@ -125,10 +118,11 @@ export function letterGroups(matrix: RfqMatrix): LetterGroup[] {
   return [...groups.values()];
 }
 
-/** Answer by: the day the first of them was sent the request (else today) + «Ждать ответа на запрос». */
-export function answerBy(suppliers: RfqSupplier[], waitDays: number | undefined, today = localToday()): string | null {
+/** Answer by: the shop day the first of them was sent the request (else the shop's today) + «Ждать ответа на запрос».
+ *  `sent_at` is a moment: its day is the shop's, not the UTC date in the string. */
+export function answerBy(suppliers: RfqSupplier[], waitDays: number | undefined, today = shopToday()): string | null {
   if (waitDays === undefined) return null;
-  const sent = suppliers.map((supplier) => supplier.sent_at?.slice(0, 10)).filter((day): day is string => Boolean(day)).sort()[0];
+  const sent = suppliers.map((supplier) => serverDay(supplier.sent_at)).filter((day): day is string => Boolean(day)).sort()[0];
   return addDays(sent ?? today, waitDays);
 }
 

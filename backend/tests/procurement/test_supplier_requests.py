@@ -365,8 +365,8 @@ def test_build_issues_one_order_per_group_numbered_through_the_table():
     a2 = make_ready(uow, 3, supplier="ООО А")
     foreign = make_ready(uow, 4, buyer=OTHER)
     commits = uow.commits
-    # 21:30 UTC is already 16.09 in Moscow: ДАТА ЗАКАЗА is the Moscow day.
-    now = datetime(2026, 9, 15, 21, 30, tzinfo=ZoneInfo("UTC"))
+    # 22:30 UTC is already 16.09 in shop time (Berlin, summer UTC+2): ДАТА ЗАКАЗА is the shop day.
+    now = datetime(2026, 9, 15, 22, 30, tzinfo=ZoneInfo("UTC"))
 
     result = build_supplier_requests(BuildSupplierRequestsCommand(actor=BUYER, now=now), uow)
 

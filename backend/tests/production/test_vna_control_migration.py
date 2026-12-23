@@ -110,7 +110,7 @@ class Bench:
     def file(self, connection, card: str, **changes):
         return self.insert(connection, FILES, **{**dict(
             instrument_id=card, kind="Прочее", file_name="Замер ВАЦ S50180, АКМ, 22.12.2026.s2p", content=b"# HZ S RI R 50",
-            uploaded_at=AT, uploaded_by="@user", is_reference=False), **changes})
+            uploaded_at=AT, measured_local=datetime(2026, 12, 22, 10), uploaded_by="@user", is_reference=False), **changes})
 
     def check(self, connection, kind: str, vna: str = "@vna", *, passed: bool = True, **changes):
         return self.insert(connection, JOURNAL, **{**dict(

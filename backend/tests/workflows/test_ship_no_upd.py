@@ -20,7 +20,7 @@ from app.modules.identity.infrastructure import (
     IdentityCredentialRow, IdentityLoginThrottleRow, SqlAlchemyIdentityUnitOfWork, provision_user, seed_level_matrix,
 )
 from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from app.workflows.ship_no_upd import NO_UPD_SECTION
@@ -75,10 +75,10 @@ def env():
     previous_identity = getattr(app.state, "identity_uow_factory", None)
     app.state.identity_uow_factory = lambda: SqlAlchemyIdentityUnitOfWork(sessions)
     app.dependency_overrides[authenticated_principal] = lambda: MANAGER
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 10, 29, 10, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 10, 29, 10, 0)
     yield TestClient(app), sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.shipping_uow_factory
     if previous_identity is None:
         del app.state.identity_uow_factory

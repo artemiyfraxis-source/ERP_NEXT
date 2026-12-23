@@ -1,6 +1,7 @@
 /* T7: logic of the request-creation grid — one row per position. No React here, so it is tested on its own.
    The generic paste pieces live in gridPaste.ts and are re-exported from here. */
 import { applyGridPaste, dateToIso, hasHeaderRow as hasHeader, normalizeHeader, type PasteResult as GenericPasteResult } from "./gridPaste";
+import { addDays, shopToday } from "./serverTime";
 
 export { dateToIso, normalizeHeader };
 
@@ -39,13 +40,9 @@ export const COMMON_KEYS = [
 export type CommonKey = (typeof COMMON_KEYS)[number];
 export type Common = Pick<Draft, CommonKey>;
 
+/** День цеха через `days` дней от сегодняшнего: «2026-12-29». */
 export function dateAfter(days: number) {
-  const date = new Date();
-  date.setDate(date.getDate() + days);
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+  return addDays(shopToday(), days);
 }
 
 export function emptyCommon(): Common {

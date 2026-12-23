@@ -73,18 +73,19 @@ def test_touchstone_default_reference_and_date_fallbacks():
 
 
 def test_capture_date_takes_precedence_over_earlier_calibration_date():
-    file = measured_file(header="! Operator=private; calibration=2026-11-16T23:55:00\n! Raw=private; captured=2026-11-17T00:05:00+03:00; deembedding=T-matrix\n")
+    file = measured_file(header="! Operator=private; calibration=2026-11-16T23:55:00\n! Raw=private; captured=2026-11-17T00:05:00+01:00; deembedding=T-matrix\n")
     assert characterization(file).measurement_date == "Замер 17.11.26"
 
 
-@pytest.mark.parametrize("captured", ["2026-10-31T22:30:00+00:00", "2026-10-31T22:30:00Z",
-                                       "2026-11-01T01:30:00+03:00", "2026-11-01T01:30:00"])
-def test_capture_date_uses_moscow_day_and_preserves_naive_local_time(captured):
+# Момент с поясом — день по времени цеха (Берлин, 01.11 уже зимнее UTC+1): 23:30 UTC 31.10 — это 00:30 1-го.
+@pytest.mark.parametrize("captured", ["2026-10-31T23:30:00+00:00", "2026-10-31T23:30:00Z",
+                                       "2026-11-01T00:30:00+01:00", "2026-11-01T01:30:00"])
+def test_capture_date_uses_shop_day_and_preserves_naive_local_time(captured):
     file = measured_file(header=f"! calibration=2026-10-30T12:00:00; captured={captured}\n")
     assert characterization(file).measurement_date == "Замер 01.11.26"
 
 
-def test_capture_date_outside_moscow_datetime_range_keeps_legacy_date_fallback():
+def test_capture_date_outside_shop_datetime_range_keeps_legacy_date_fallback():
     file = measured_file(header="! captured=9999-12-31T23:30:00+00:00\n")
     assert characterization(file).measured_on.isoformat() == "9999-12-31"
 
@@ -220,7 +221,7 @@ def test_bench_file_names_the_registry_vna_kit_and_calibration_time():
                   serial_number="26140008")
     text = _pdf_text(passport_pdf(instrument(), rf(), data, generated=datetime(2026, 12, 4, 14, 51), registry=(vna, acm)))
     for expected in ("ВАЦ Планар S50180 · СИ.002", "Поверка ВАЦ до 20.08.2027", "Калибровка АКМ ACM2520-111 · СИ.104",
-                     "Время калибровки 04.12.2026, 10:08", "0,015·КСВН² до 10 ГГц; 0,020·КСВН² выше 10 ГГц"):
+                     "Время калибровки 04.12.2026, 08:08", "0,015·КСВН² до 10 ГГц; 0,020·КСВН² выше 10 ГГц"):
         assert expected in text
     assert short_person("Васильев Артемий") == "Васильев А." and short_person("Иван") == "Иван"
 

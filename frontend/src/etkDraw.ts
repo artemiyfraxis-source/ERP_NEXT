@@ -5,9 +5,10 @@
 import { coaxClampEtk, coaxMountEtk, coaxPartsEtk } from "./etkCoaxOpArt";
 import { coaxOpState, contactKind, contactName, wrapSvgText } from "./etkPfCoaxArt";
 import { coaxEndNames, coaxEndTitle, coaxKindTitle } from "./coaxNames";
+import { etkConnectorShown, etkEndKeyName, etkEndLetter, etkEndLettersAB, etkEndSide } from "./etkEndLetter";
 import { connectorFace, connectorFaceUnits, connectorSummary, wireColor, type HousingBody, type Mate, type Roof } from "./connectorArt";
 import { connectorTopView } from "./connectorTopView";
-import { pinCoreColor, pinCoreName, pinCoreNet, pinCoreStripe } from "./etkCoreColors";
+import { etkSameWire, pinCoreColor, pinCoreName, pinCoreNet, pinCoreStripe, withCoreColors, type EtkRecordedContact } from "./etkCoreColors";
 import { wireEndArt } from "./etkDefectArt";
 import { solderMode } from "./etkOperation";
 import { etkBuiltFigure, type FigContext } from "./etkFigures";
@@ -212,8 +213,9 @@ export function etkDrawWires(operation: Row): string {
   const notes = [caption(ends.a), caption(ends.b)];
   const ink = "#17272b", grey = "#5f7470", cell = (x: number, y: number, label: string, fill = grey) =>
     `<text x="${x}" y="${y}" font-size="11" fill="${fill}">${esc(label)}</text>`;
-  let body = cell(20, head - 6, "Провод") + (ga.zone ? cell(174, head - 6, "Конец A") : "") +
-    (gb0.zone ? cell(494, head - 6, "Конец B") : "") + cell(622, head - 6, "Длина реза"), y = head;
+  // Подписи концов: прежние листы — латиницей «A»/«B», как были выданы; с `endLetters` — «А»/«Б».
+  let body = cell(20, head - 6, "Провод") + (ga.zone ? cell(174, head - 6, `Конец ${etkEndLetter(operation, "A", "B", "A")}`) : "") +
+    (gb0.zone ? cell(494, head - 6, `Конец ${etkEndLetter(operation, "B", "B", "A")}`) : "") + cell(622, head - 6, "Длина реза"), y = head;
   drawn.forEach((group, gi) => {
     const edgeB = mixed && group.length > 0 ? x0 + (x1 - x0) * Math.max(0.6, group.length / longest) : x1;
     const gb = geo("b", edgeB), top = y;
@@ -258,18 +260,19 @@ export function etkDrawWires(operation: Row): string {
 export function etkDrawCoax(operation: Row): string {
   const f = obj(operation.fields);
   const a = obj(f.coax), b = obj(f.coaxB);
-  if (operation.type === "coaxCut" && (Object.keys(a).length || Object.keys(b).length)) return coaxCutStripSketch(f);
-  if (!Object.keys(a).length) return Object.keys(b).length ? coaxSketch(b, "Сторона В") : "";
+  if (operation.type === "coaxCut" && (Object.keys(a).length || Object.keys(b).length)) return coaxCutStripSketch(f, operation);
+  const sideB = `Сторона ${etkEndLetter(operation, "B")}`;
+  if (!Object.keys(a).length) return Object.keys(b).length ? coaxSketch(b, sideB) : "";
   if (!Object.keys(b).length) return coaxSketch(a, "");
-  return coaxSketch(a, "Сторона А") + coaxSketch(b, "Сторона В");
+  return coaxSketch(a, `Сторона ${etkEndLetter(operation, "A")}`) + coaxSketch(b, sideB);
 }
 
 /** One cable, with both ends dimensioned from the conductor tip. Missing ends stay unstripped. */
-function coaxCutStripSketch(fields: Row): string {
+function coaxCutStripSketch(fields: Row, operation: Row): string {
   const W = 640, edge = 32, span = 184, cy = 166;
   let body = "", error = "";
   (["coax", "coaxB"] as const).forEach((key, side) => {
-    const end = obj(fields[key]), mirror = side === 1, tip = mirror ? W - edge : edge;
+    const end = obj(fields[key]), mirror = side === 1, tip = mirror ? W - edge : edge, letter = etkEndLetter(operation, side ? "B" : "A");
     const x = (distance: number) => tip + (mirror ? -distance : distance);
     const to = W / 2;
     const band = (layer: string, from: number, until: number, height: number, fill: string) =>
@@ -284,7 +287,7 @@ function coaxCutStripSketch(fields: Row): string {
       bounds = list(program.boundaries);
       layers = ["conductor", ...bounds.slice(0, -1).map((b) => str(b.layer))];
     } else if (end.dimensionOrder === "HFM" || end.dimensionOrder === "Amphenol") {
-      error += `<div class="tr-none">Сторона ${side ? "В" : "А"}: размеры от торца не заданы — согласовать разделку.</div>`;
+      error += `<div class="tr-none">Сторона ${letter}: размеры от торца не заданы — согласовать разделку.</div>`;
       return;
     } else {
       const present = [1, 2, 3].filter((n) => num(end[`l${n}`]) > 0);
@@ -296,10 +299,10 @@ function coaxCutStripSketch(fields: Row): string {
     }
     if (!bounds.length || layers.some((layer) => !["conductor", "dielectric", "foil", "braid"].includes(layer)) ||
         bounds.some((b, i) => !(num(b.value) > (i ? num(bounds[i - 1].value) : 0)))) {
-      error += `<div class="tr-none">Сторона ${side ? "В" : "А"}: размеры от торца требуют проверки.</div>`;
+      error += `<div class="tr-none">Сторона ${letter}: размеры от торца требуют проверки.</div>`;
       return;
     }
-    body += `<text data-coax-title x="${tip}" y="22" text-anchor="${mirror ? "end" : "start"}" font-size="14" font-weight="600">${esc(`${side ? "В" : "А"} — ${coaxEndNames(end).kind || end.connector || "разъём"}`)}</text>`;
+    body += `<text data-coax-title x="${tip}" y="22" text-anchor="${mirror ? "end" : "start"}" font-size="14" font-weight="600">${esc(`${letter} — ${coaxEndNames(end).kind || end.connector || "разъём"}`)}</text>`;
     const scale = span / num(bounds[bounds.length - 1].value);
     const heights: Record<string, number> = { conductor: 8, dielectric: 22, foil: 24, braid: 28 };
     const fills: Record<string, string> = { conductor: "#e08a2c", dielectric: "#fbfbf8", foil: "#c2c5b0", braid: "url(#etkBraid)" };
@@ -469,8 +472,11 @@ function coaxBody(x1: number, x2: number, x3: number, cy: number): string {
     [0.3, 0.55].map((f) => `<line x1="${x1 + (x2 - x1) * f}" y1="${cy - 24}" x2="${x1 + (x2 - x1) * f}" y2="${cy + 24}" stroke="${CX.metalEdge}" stroke-width=".8"/>`).join("");
 }
 
-function sideCaption(end: Row): string {
-  const side = str(end.side) ? `Сторона ${str(end.side)}` : "";
+/** `source` — операция: в документе с `endLetters` подпись конца из данных («В», «B», «Б») — буквой `etkEndLetter`; в прежних — как
+ *  записана. */
+function sideCaption(end: Row, source: unknown): string {
+  const raw = str(end.side), key = etkEndSide(raw);
+  const side = raw ? `Сторона ${key ? etkEndLetter(source, key, raw, raw) : raw}` : "";
   // Тип разъёма известен — «Сторона А — SMA-Male (вилка), артикул»; нет (старые данные) — как было: «Сторона А · артикул».
   return coaxKindTitle(end) ? coaxEndTitle(side, end) : [side, str(end.connector)].filter(Boolean).join(" · ");
 }
@@ -542,7 +548,7 @@ function coaxEndSketch(operation: Row): string {
   const end = obj(obj(operation.fields).coaxEnd), type = str(operation.type), cy = 70, x0 = 150, span = 300;
   const g = coaxEndGeometry(end, x0, span), xPin = x0 + (g.x1 - x0) * 0.8;
   const crimp = type === "coaxPinCrimp" || /обжим/i.test(str(end.pinType));
-  let body = caption(20, 18, sideCaption(end), "start", 600, CX.ink);
+  let body = caption(20, 18, sideCaption(end, operation), "start", 600, CX.ink);
   if (type === "coaxSupportCrimp") {
     body += coaxEndBase(end, x0, span, cy) +
       `<rect x="${g.x3 - 20}" y="${cy - 18}" width="60" height="36" rx="2" fill="${CX.metal}" stroke="${CX.metalEdge}"/>` +
@@ -561,7 +567,7 @@ function coaxEndSketch(operation: Row): string {
   }
   // Монтаж корпуса с прижимом: оплётка по конусу, контакт в изоляторе, гайка затянута — без втулки и обжима.
   if (type === "coaxHousing" && str(end.shield) === "прижим") {
-    const art = coaxClampEtk(end, sideCaption(end), "Оплётку расправить по конусу и обрезать, корпус собрать, гайку затянуть");
+    const art = coaxClampEtk(end, sideCaption(end, operation), "Оплётку расправить по конусу и обрезать, корпус собрать, гайку затянуть");
     return svg(640, art.height, art.body);
   }
   // Корпус, пайка экрана, крышка: разъём СВОЕГО семейства (S1 ревью 23.11) в состоянии после операции — по её коду: контакт во
@@ -575,7 +581,7 @@ function coaxEndSketch(operation: Row): string {
     coaxCapScrew: /_SEAL$/.test(code) ? "Уплотнитель и крышку установить без перекоса" : "Крышку завернуть до упора",
   };
   if (mount[type]) {
-    const art = coaxMountEtk(end, sideCaption(end), mount[type], coaxOpState(type, str(operation.code), end));
+    const art = coaxMountEtk(end, sideCaption(end, operation), mount[type], coaxOpState(type, str(operation.code), end));
     return svg(640, art.height, art.body);
   }
   const tail = g.x3 + 16;
@@ -601,7 +607,7 @@ function coaxPartsSketch(operation: Row): string {
   const what = `${name}${count > 1 ? ` × ${count}` : ""}`;
   if ((type === "coaxInsTut" || type === "coaxInsSleeve") && list(p.ends).length) {
     // Оба конца со своими разъёмами, ТУТ / втулка на оболочке, знак разрыва (владелец 19.10).
-    const art = coaxPartsEtk(list(p.ends), kind, name, str(p.offset).trim());
+    const art = coaxPartsEtk(list(p.ends), kind, name, str(p.offset).trim(), operation);
     return svg(640, art.height + 28, caption(8, 18, `Надеть: ${what}`, "start", 700, CX.ink) + art.body +
       caption(8, art.height + 20, "до монтажа корпусов", "start"));
   }
@@ -1008,7 +1014,7 @@ export function etkDrawHousingOp(operation: Row): string {
   if (pins.length) {
     const stripes: Record<number, string> = {};
     ws.forEach((w) => (Array.isArray(w.pins) ? w.pins as number[] : []).forEach((p) => { const own = pinCoreStripe(w, p); if (own) stripes[p] = own; }));
-    const legend = pinLegend(pins, (pin) => names[pin], pinPeers(obj(operation.fields)), ly, (pin) => byPin[pin], (pin) => stripes[pin] || "", emptyPins);
+    const legend = pinLegend(pins, (pin) => names[pin], pinPeers(obj(operation.fields), operation), ly, (pin) => byPin[pin], (pin) => stripes[pin] || "", emptyPins);
     body += legend.body;
     ly += legend.h;
     if (free.length > 4) {
@@ -1018,16 +1024,114 @@ export function etkDrawHousingOp(operation: Row): string {
       });
     }
   } else {
-    body += `<text x="40" y="${ly}" font-size="11" fill="#b3261e">Распиновки нет в карте — провода без контактов:</text>`;
-    ly += 18;
-    ws.slice(0, 12).forEach((w, i) => {
-      const cx = 40 + (i % 2) * 300, cy = ly + Math.floor(i / 2) * 17;
-      body += `<rect x="${cx}" y="${cy - 9}" width="12" height="12" fill="${etkWireColor(w.art || w.name)}" stroke="#17272b" stroke-width=".6"/>` +
-        `<text x="${cx + 18}" y="${cy + 1}" font-size="11" fill="#17272b">${esc(`${str(w.art || w.name)} × ${str(w.qty || 1)}`)}</text>`;
-    });
-    ly += Math.ceil(Math.min(ws.length, 12) / 2) * 17;
+    const none = noPinoutList(ws, ly);
+    body += none.body;
+    ly = none.bottom;
   }
   return svg(W, ly + 4, body);
+}
+
+const NO_PINOUT = "Распиновки нет в карте — провода без контактов";
+
+/** Красная строка «Распиновки нет в карте» и под ней провода: цвет и «наименование × штук», не больше двенадцати. */
+function noPinoutList(ws: Row[], top: number, title = NO_PINOUT): { body: string; bottom: number } {
+  let body = `<text x="40" y="${top}" font-size="11" fill="#b3261e">${title}:</text>`;
+  ws.slice(0, 12).forEach((w, i) => {
+    const cx = 40 + (i % 2) * 300, cy = top + 18 + Math.floor(i / 2) * 17;
+    body += `<rect x="${cx}" y="${cy - 9}" width="12" height="12" fill="${etkWireColor(w.art || w.name)}" stroke="#17272b" stroke-width=".6"/>` +
+      `<text x="${cx + 18}" y="${cy + 1}" font-size="11" fill="#17272b">${esc(`${str(w.art || w.name)} × ${str(w.qty || 1)}`)}</text>`;
+  });
+  return { body, bottom: top + 18 + Math.ceil(Math.min(ws.length, 12) / 2) * 17 };
+}
+
+/** Пайка, где гнёзд нет: наконечник и банан — контакт один, сросток — провода соединяются между собой. */
+const SOLDER_NO_CAVITIES = new Set(["SDR_НК", "SDR_BANANA", "SDR_W_W"]);
+
+/** Сечение провода, мм², из названия — как `etk_builder._wire_section`: число перед «мм», иначе первое отдельное число; имя с
+ *  AWG без «мм» — неизвестно. */
+function nameSection(name: string): number | null {
+  const found = name.match(/(\d+(?:[.,]\d+)?)\s*мм/)
+    ?? (/AWG/i.test(name) ? null : name.match(/(?<![\p{L}\p{N}_,.])(\d+(?:[.,]\d+)?)(?![\p{L}\p{N}_,.])/u));
+  return found ? Number(found[1].replace(",", ".")) : null;
+}
+
+/** Что известно о контактах пайки на разъём, когда в самой операции они названы не все. */
+export type EtkSolderPinout = {
+  /** Записанные в документе вне операции — «V — провод; GND — провод»; нет — "". */
+  recorded: string;
+  /** Провода без контакта нигде. */
+  missing: string[];
+  /** Контакта нет ни у одного провода. */
+  all: boolean;
+};
+
+/** Контакты каждого провода пайки, как их знает лист: из самой операции, без них — из связей операции и из записанных в
+ *  документе (`fields.recordedPinout`, withCoreColors; `record` — взятая запись); нигде нет — пусто. Одна функция для строки
+ *  «Распиновка», чипа, печатей и рисунка «Пайка на разъём»: они не расходятся. */
+export function etkSolderWireContacts(operation: Row): Array<{ wire: Row; contacts: string[]; record?: EtkRecordedContact }> {
+  const fields = obj(operation.fields);
+  const links = list(fields.links).filter((link) => num(link.pin));
+  const records = list(fields.recordedPinout) as unknown as EtkRecordedContact[];
+  // Каждая запись — одному проводу: две строки одного названия с одной записью — вторая без контакта.
+  const take = <T extends { wire?: unknown }>(pool: T[], wire: Row) => {
+    const at = pool.findIndex((item) => !str(item.wire).trim() || etkSameWire(wire, item.wire));
+    return at < 0 ? undefined : pool.splice(at, 1)[0];
+  };
+  return list(fields.wires).map((wire) => {
+    const own = Array.isArray(wire.pins) ? (wire.pins as unknown[]).map(Number).filter((pin) => pin > 0) : [];
+    if (own.length) return { wire, contacts: own.map(String) };
+    const link = take(links, wire);
+    if (link) return { wire, contacts: [String(num(link.pin))] };
+    const record = take(records, wire);
+    return record ? { wire, contacts: [record.pins], record } : { wire, contacts: [] };
+  });
+}
+
+/** Пайка на разъём, где проводников (провод × жилы кабеля) больше одного, а в операции контакт назван не у каждого провода:
+ *  записанные вне операции (`fields.recordedPinout`, withCoreColors; связи операции) и провода без контакта. Силовая пара (как
+ *  `etk_builder._power_pair`: одна-две строки проводов сечением от 1 мм²) — полярность несёт цвет жил, номеров не ждут. Операции
+ *  «× N» показывают пробелы своей таблицей концов. Ничего из этого — null. */
+export function etkSolderPinout(operation: Row): EtkSolderPinout | null {
+  if (str(operation.type) !== "solderConn" || etkIsGroupOp(operation)) return null;
+  const housing = obj(operation.housing);
+  if (SOLDER_NO_CAVITIES.has(str(operation.code).trim()) || ["lug", "banana", "barrel"].includes(str(housing.kind)) || num(housing.n) === 1) return null;
+  const fields = obj(operation.fields), wires = list(fields.wires);
+  const units = wires.reduce((sum, w) => sum + (num(w.qty) || 1) * Math.max(1, num(w.cores)), 0);
+  const powerPair = wires.length <= 2 && wires.every((w) => (nameSection(str(w.name || w.art)) ?? 0) >= 1);
+  if (units <= 1 || powerPair) return null;
+  const resolved = etkSolderWireContacts(operation);
+  const recorded = resolved.flatMap(({ record }) => (record ? [`${record.pins} — ${record.wire}`] : []));
+  const missing = resolved.filter(({ contacts }) => !contacts.length).map(({ wire }) => str(wire.name || wire.art).trim());
+  return recorded.length || missing.length ? { recorded: recorded.join("; "), missing, all: missing.length === wires.length } : null;
+}
+
+/** Та же красная строка, что у монтажа в колодку: есть рисунок пайки — полосой над ним (лужение и трубки на нём остаются), нет
+ *  (проводов больше шести) — торец колодки, без колодки в справочнике — список проводов. Контакта нет не у всех проводов —
+ *  строка называет те, у которых его нет. */
+function withNoPinout(figure: string, operation: Row, { missing, all }: EtkSolderPinout): string {
+  const PARTLY = "Нет контакта в карте у проводов";
+  let base = figure;
+  if (!base) {
+    const wires = list(obj(operation.fields).wires);
+    // Торец колодки сам пишет «Распиновки нет в карте», когда в операции нет ни одного контакта, — годится, когда их нет нигде.
+    if (operation.housing && (all || wires.some((w) => Array.isArray(w.pins) && w.pins.length))) base = etkDrawHousingOp(operation);
+    if (base && all) return base;
+    if (!base) {
+      const shown = all ? wires : wires.filter((w) => missing.includes(str(w.name || w.art).trim()));
+      const none = noPinoutList(shown, 16, all ? NO_PINOUT : PARTLY);
+      return svg(640, none.bottom + 4, none.body);
+    }
+  }
+  const box = base.match(/viewBox="0 0 ([\d.]+) ([\d.]+)"/);
+  if (!box || (all && base.includes(NO_PINOUT))) return base;
+  const width = Number(box[1]), row = Math.round(width / 40), size = Math.round(width / 50);
+  const lines = wrapSvgText(all ? NO_PINOUT : `${PARTLY}: ${missing.join(", ")}`, Math.floor((width - 2 * size) / (size * 0.6)));
+  const inner = Math.round(width / 20) - 8 + (lines.length - 1) * row, band = inner + 8;
+  const open = base.indexOf(">") + 1, close = base.lastIndexOf("</svg>");
+  return base.slice(0, open).replace(box[0], `viewBox="0 0 ${width} ${Number(box[2]) + band}"`) +
+    `<rect data-part="no-pinout" x="1" y="1" width="${width - 2}" height="${inner}" rx="6" fill="#fdecea" stroke="#b91c1c" stroke-width="1.5"/>` +
+    lines.map((line, at) => `<text x="${size}" y="${Math.round((inner - (lines.length - 1) * row) / 2 + size * 0.36) + at * row}" font-size="${size}" font-weight="700" fill="#a8231a">${esc(line)}</text>`).join("") +
+    `<g transform="translate(0,${band})">${base.slice(open, close)}</g></svg>`;
 }
 
 /** Распиновка: торец разъёма с пронумерованными контактами и легендой (etkDrawPinout_). */
@@ -1050,19 +1154,19 @@ export function etkDrawPinout(operation: Row): string {
   }
   const used = Object.keys(byPin).map(Number).sort((a, b) => a - b);
   const ly = y0 + cw + 20;
-  const legend = pinLegend(used, (pin) => [str(byPin[pin].art || byPin[pin].name), pinCoreName(byPin[pin], pin)].filter(Boolean).join(", "), pinPeers(f), ly,
+  const legend = pinLegend(used, (pin) => [str(byPin[pin].art || byPin[pin].name), pinCoreName(byPin[pin], pin)].filter(Boolean).join(", "), pinPeers(f, operation), ly,
     (pin) => pinCoreColor(byPin[pin], pin) || str(byPin[pin].art || byPin[pin].name), (pin) => pinCoreStripe(byPin[pin], pin));
   return svg(W, ly + legend.h + 6, body + legend.body);
 }
 
 /** Другой конец провода из генератора (fields.links, etk_builder._links): контакт → «→ X5:3» / «← X1:1» (обозначение
  *  по КД, без него — артикул и ключ разъёма, etkEndName). */
-function pinPeers(fields: Row): Record<number, string[]> {
+function pinPeers(fields: Row, source?: unknown): Record<number, string[]> {
   const out: Record<number, string[]> = {};
   list(fields.links).forEach((link) => {
     const peer = obj(link.peer), pin = num(link.pin);
     if (!pin || !(peer.end || peer.label || peer.conn)) return;
-    (out[pin] ||= []).push(`${link.dir === "from" ? "←" : "→"} ${etkEndName(peer)}`);
+    (out[pin] ||= []).push(`${link.dir === "from" ? "←" : "→"} ${etkEndName(peer, undefined, source)}`);
   });
   return out;
 }
@@ -1115,17 +1219,19 @@ function pinLegend(pins: number[], wireOf: (pin: number) => string, peers: Recor
 
 export const ETK_CONNECTION_COLUMNS = ["№", "Провод", "Откуда", "Конт.", "Куда", "Конт."];
 
-function connectionEnd(end: Row): string {
-  return [[str(end.end), str(end.label)].filter(Boolean).join(" "), str(end.conn)].filter(Boolean).join(" · ");
+/** Конец связи в таблице соединений: ключ генератора («В1») — именем буквой документа `source` (etkEndKeyName); имя сростка по
+ *  чертежу — как есть. */
+function connectionEnd(end: Row, source?: unknown): string {
+  return [[end.kind === "splice" ? str(end.end) : etkEndKeyName(source, str(end.end)), str(end.label)].filter(Boolean).join(" "), str(end.conn)].filter(Boolean).join(" · ");
 }
 
 /** Таблица соединений сборки (документ ЭТК `connections`, etk_builder._connections) строками — экран и печать. Экран на
  *  корпус (etk_builder._case_rows: конца «откуда» нет, у конца «куда» `case`) — «LiYCY 4x0,5 · экран → А1 · DB9, корпус». */
-export function etkConnectionRows(value: unknown): string[][] {
+export function etkConnectionRows(value: unknown, source?: unknown): string[][] {
   return list(value).map((item, i) => {
     const from = obj(item.from), to = obj(item.to);
-    if (to.case === true) return [String(i + 1), str(item.wire), "", "", connectionEnd(to), "корпус"];
-    return [String(i + 1), str(item.wire), connectionEnd(from), str(from.pin), connectionEnd(to), str(to.pin)];
+    if (to.case === true) return [String(i + 1), str(item.wire), "", "", connectionEnd(to, source), "корпус"];
+    return [String(i + 1), str(item.wire), connectionEnd(from, source), str(from.pin), connectionEnd(to, source), str(to.pin)];
   });
 }
 
@@ -1149,7 +1255,11 @@ export function etkPhysicalEndLabel(value: unknown, config: Row = {}): string {
       const pins = list(config.physicalConnections).flatMap((link) => [obj(link.from), obj(link.to)])
         .filter((at) => at.kind === "pin");
       const ordinal = [...new Set(pins.map((at) => at.epId))].indexOf(end.epId);
-      const designation = str(end.label) || str(op?.epKey) || (ordinal >= 0 ? `XS${ordinal + 1}` : "");
+      // Имя по ключу («Б1») совпало с обозначением другого разъёма по чертежу — со стороной: иначе два разъёма читаются одним.
+      const key = str(op?.epKey), name = etkEndKeyName(config, key);
+      const taken = !str(end.label) && etkEndLettersAB(config) && pins.some((at) => at.epId !== end.epId && str(at.label).trim() === name);
+      const own = taken ? `${name} (сторона ${etkEndLetter(config, etkEndSide(key.charAt(0)) || "A")})` : name;
+      const designation = str(end.label) || own || (ordinal >= 0 ? `XS${ordinal + 1}` : "");
       return ["Контакт разъёма", designation, str(end.conn)].filter(Boolean).join(" · ");
     }
     case "splice": return ["Сросток", str(end.label) || etkSpliceLabel(end.spliceId, config)].filter(Boolean).join(" · ");
@@ -1173,7 +1283,7 @@ export function etkPhysicalSegmentLabel(value: unknown): string {
 }
 
 export function etkPhysicalRefLabel(value: unknown, config: Row): string {
-  const end = obj(value), side = end.side === "B" ? "В" : "А";
+  const end = obj(value), side = etkEndLetter(config, end.side === "B" ? "B" : "A");
   const segment = list(config.physicalConnections).find((link) => link.idx === end.idx && link.unit === end.unit);
   const at = segment && obj(end.side === "B" ? segment.to : segment.from);
   return `Участок ${etkPhysicalSegmentLabel(end)}, конец ${side}${at ? ` · ${etkPhysicalEndLabel(at, config)}${at.kind === "pin" ? `, конт. ${str(at.pin)}` : ""}` : ""}`;
@@ -1181,7 +1291,7 @@ export function etkPhysicalRefLabel(value: unknown, config: Row): string {
 
 export function etkDocumentConnectionRows(document: unknown): string[][] {
   const config = etkPhysicalConfig(document);
-  if (!config) return etkConnectionRows(obj(document).connections);
+  if (!config) return etkConnectionRows(obj(document).connections, document);
   return list(config.physicalConnections).map((link) => {
     const from = obj(link.from), to = obj(link.to);
     return [etkPhysicalSegmentLabel(link), `${link.shield ? "Экран · " : ""}${str(link.wire)}`,
@@ -1288,7 +1398,8 @@ export function etkDrawCoaxBraidCut(operation: Row): string {
     const tip = key === "a" ? left : right, dir = key === "a" ? 1 : -1;
     const steps = strip[key] ? coaxSteps(strip, key) : null;
     body += coaxEndArt(tip, dir, cy, steps, W / 2);
-    body += `<text x="${tip + (key === "a" ? -14 : 14)}" y="${cy + 5}" text-anchor="middle" font-size="14" font-weight="700">${key === "a" ? "А" : "В"}</text>`;
+    const letter = etkEndLetter(operation, key === "a" ? "A" : "B");
+    body += `<text x="${tip + (key === "a" ? -14 : 14)}" y="${cy + 5}" text-anchor="middle" font-size="14" font-weight="700">${letter}</text>`;
     (steps || []).forEach((step, i) => {
       // Размер — стрелка от торца до границы ступени, подпись над ней от торца (не на линии).
       const reach = COAX_REACH[i], y = cy - 30 - i * 26, x = tip + dir * reach, gap = !step.value;
@@ -1300,7 +1411,7 @@ export function etkDrawCoaxBraidCut(operation: Row): string {
     // Размеры — списком под рисунком, своя колонка у стороны: «L1 диэлектрик — 3 мм», нет размера — красным «нет в карте».
     (steps || []).forEach((step, i) => {
       const gap = !step.value;
-      body += `<text data-step="${key.toUpperCase()}${step.key}" x="${key === "a" ? left : W / 2 + 20}" y="${cy + 100 + i * 20}" font-size="13"${gap ? ` fill="${COAX_GAP_FILL}" font-weight="600"` : ""}>${esc(`${key === "a" ? "А" : "В"}: ${stepText(step)}`)}</text>`;
+      body += `<text data-step="${key.toUpperCase()}${step.key}" x="${key === "a" ? left : W / 2 + 20}" y="${cy + 100 + i * 20}" font-size="13"${gap ? ` fill="${COAX_GAP_FILL}" font-weight="600"` : ""}>${esc(`${letter}: ${stepText(step)}`)}</text>`;
     });
     if (steps) body += [["жила", 22], ["диэлектрик", 79], ["оплётка", 149]].map(([word, at]) =>
       `<text x="${tip + dir * Number(at)}" y="${cy + 30}" text-anchor="middle" font-size="11" fill="#55666b">${word}</text>`).join("");
@@ -1404,10 +1515,10 @@ export function etkDrawHousingOn(operation: Row, ctx: FigContext = {}): string {
       body += `<g data-hood="${esc(str(part.art))}"><path d="M${x},${cy - 26} h52 v52 h-52 z" fill="#c9ced1" fill-opacity=".85" stroke="#55666b" stroke-width="1.2"/>` +
         `<rect x="${dir < 0 ? x - 10 : x + 52}" y="${cy - 14}" width="10" height="28" fill="#c9ced1" stroke="#55666b"/></g>` +
         `<text x="${x + 26}" y="${cy - 34}" text-anchor="middle" font-size="12.5" font-weight="600">${esc(str(part.art))}</text>` +
-        `<text x="${x + 26}" y="${cy + 44}" text-anchor="middle" font-size="12">на ${esc(str(part.end))}</text>`;
+        `<text x="${x + 26}" y="${cy + 44}" text-anchor="middle" font-size="12">на ${esc(etkEndKeyName(operation, str(part.end)))}</text>`;
     });
   });
-  const ends = [...new Set(parts.map((part) => str(part.end)))].join(", ");
+  const ends = [...new Set(parts.map((part) => etkEndKeyName(operation, str(part.end))))].join(", ");
   body += `<text x="40" y="${cy + 80}" font-size="13.5">Детали корпуса надеты на кабель и сдвинуты от концов; концы ${esc(ends)} ещё не распаяны.</text>`;
   return svg(W, cy + 92, body);
 }
@@ -1442,10 +1553,21 @@ export function etkDrawSplitHood(operation: Row, ctx: FigContext = {}): string {
   return svg(W, y + (contacts ? 34 : 12), body);
 }
 
-/** Эскиз операции — первый подходящий, в порядке renderEtk_/etkPrintHtml_. */
-export function etkFigure(source: Row, batch = 0, ctx: FigContext = {}): string {
+/** Эскиз операции; у пайки на разъём, где контакта не хватает, — с красной строкой. `document` — когда операция дана из
+ *  документа как есть (комплект ТД): жилы кабеля и записанные контакты дочитываются из него, как на экране; рисунок тот же. */
+export function etkFigure(source: Row, batch = 0, ctx: FigContext = {}, document?: unknown): string {
+  if (str(source.type) !== "solderConn") return etkDrawnFigure(source, batch, ctx);
+  const read = document ? withCoreColors([source], document)[0] : source;
+  // Записанные в документе контакты рисунок берёт те же, что строка «Распиновка».
+  const figure = etkDrawnFigure(obj(read.fields).recordedPinout ? read : source, batch, ctx);
+  const pinout = etkSolderPinout(read);
+  return pinout?.missing.length ? withNoPinout(figure, read, pinout) : figure;
+}
+
+/** Эскиз операции — первый подходящий, в порядке renderEtk_/etkPrintHtml_; без отметок о пробелах карты (миниатюры ПФ). */
+export function etkDrawnFigure(source: Row, batch = 0, ctx: FigContext = {}): string {
   // Разъём на рисунке — обозначением по КД, иначе именем из операции; служебный перечень концов сборщика не подпись.
-  const connector = str(source.connector_article).trim() ? ctx.designation || etkConnectorText(source) : str(source.connector);
+  const connector = str(source.connector_article).trim() ? ctx.designation || etkConnectorText(source) : etkConnectorShown(source, source.connector);
   const operation = connector === str(source.connector) ? source : { ...source, connector };
   // Операции 389К.3 (бандаж, заливка, пайка и патрубок 2РМ, уплотнение входа) — свои рисунки, и у пайки 2РМ на много контактов тоже.
   // Коаксиал под пайку и оплётки на контакты (G4): свои рисунки одного конца, не жгута.
@@ -1459,7 +1581,7 @@ export function etkFigure(source: Row, batch = 0, ctx: FigContext = {}): string 
     const ends = etkGroupEnds(operation), n = new Set(ends.map((row) => row.label)).size;
     if (etkGroupSingle(ends)) return str(operation.type) === "solderConn" ? etkFigGroupSolder(operation, ctx.config) : "";
     const one = etkGroupFirstEnd(operation);
-    return one ? etkTimesMark(etkFigure(one, batch, ctx), n) : "";
+    return one ? etkTimesMark(etkDrawnFigure(one, batch, ctx), n) : "";
   }
   // Пайка многих контактов без раскладки: рисунка нет (не один выдуманный контакт и не ряд квадратов) — куда какой провод несёт таблица.
   if (etkSolderListOnly(operation)) return "";
@@ -1473,8 +1595,8 @@ function cut(s: string, n: number): string {
 
 /** Схема жгута: разъёмы по слоям слева направо — рисунком своей серии (connectorArt), связи — пучок жил, число
  *  проводов и длина (etkDrawHarness_). `pins` — распиновка по узлу «разъём::сторона» из операций монтажа: провода
- *  видны цветом в своих гнёздах. */
-export function etkDrawHarness(topo: EtkTopologyData | null | undefined, pins: Record<string, Record<number, string>> = {}): string {
+ *  видны цветом в своих гнёздах. `source` — документ ЭТК: буква стороны разъёма (`etkEndLetter`). */
+export function etkDrawHarness(topo: EtkTopologyData | null | undefined, pins: Record<string, Record<number, string>> = {}, source?: unknown): string {
   const nodes = topo?.nodes ?? [];
   if (nodes.length < 2) return "";
   const cols: Record<number, typeof nodes> = {};
@@ -1530,7 +1652,7 @@ export function etkDrawHarness(topo: EtkTopologyData | null | undefined, pins: R
         `<line x1="${cx + 8}" y1="${cy - 8}" x2="${cx + 8}" y2="${cy + 8}" stroke="#17272b"/>`;
       if (!withHs) ty = p.y + bh - 8;
     } else ty = withHs ? p.y + picH / 2 + 4 : p.y + 16;
-    const side = n.side ? `сторона ${n.side === "B" ? "В" : "А"}` : "";
+    const side = n.side ? `сторона ${etkEndLetter(source, n.side === "B" ? "B" : "A")}` : "";
     // Две строки под рисунком: серия · шаг · контакты, затем сторона — в одну не влезает.
     const hs = n.housing, pitch = hs?.pitch && hs.kind !== "round" ? `${String(hs.pitch).replace(".", ",")} мм` : "";
     const lines = hs
@@ -1583,18 +1705,23 @@ const pullText = (value: string | undefined) => !value?.trim() ? ETK_NOT_SET
   : /[–;:]/.test(crimpText(value)) ? `${crimpText(value)} Н` : `≥ ${crimpText(value)} Н`;
 /** Расчётная норма — со своей пометкой рядом со значением: «0,99–1,10 мм (расчётная: …)». */
 const withNote = (value: string, note: string | undefined) => note?.trim() ? `${value} (${note.trim()})` : value;
-const endsText = (ends: string[]) => ends.length > 1 ? `Концы ${ends.join(" и ")}` : `Конец ${ends[0] || "A"}`;
+/** Концы записи обжима: прежние листы — ключом латиницей «A»/«B», как были выданы; с `endLetters` (`source` — операция) — «А»/«Б». */
+const endsText = (ends: string[], source?: unknown) => {
+  const names = ends.map((end) => (end === "A" || end === "B" ? etkEndLetter(source, end, "B", "A") : end));
+  return names.length > 1 ? `Концы ${names.join(" и ")}` : `Конец ${names[0] || etkEndLetter(source, "A", "B", "A")}`;
+};
 
 /** Серая строка контакта в «Комплектующих»: конец, провод и сечение. Аппликатор, обжим, отрыв, зачистка — в шапке операции. */
-export function etkCrimpSpec(entry: EtkCrimpEnd): string {
+export function etkCrimpSpec(entry: EtkCrimpEnd, source?: unknown): string {
   const wire = [entry.wire, entry.section && entry.section !== entry.wire ? `(${entry.section})` : ""].filter(Boolean).join(" ");
-  return [endsText(entry.ends), wire].filter(Boolean).join(" · ");
+  return [endsText(entry.ends, source), wire].filter(Boolean).join(" · ");
 }
 
-/** Строки спецификации обжима для строки комплектующих по артикулу контакта; у выданных до 12.10 ЭТК — пусто. */
-export function etkContactSpecs(fields: Row, art: unknown): string[] {
+/** Строки спецификации обжима для строки комплектующих по артикулу контакта; у выданных до 12.10 ЭТК — пусто. `source` —
+ *  операция (буква конца). */
+export function etkContactSpecs(fields: Row, art: unknown, source?: unknown): string[] {
   const key = str(art).trim();
-  return key ? etkCrimpEnds(fields).filter((entry) => entry.art.trim() === key).map(etkCrimpSpec) : [];
+  return key ? etkCrimpEnds(fields).filter((entry) => entry.art.trim() === key).map((entry) => etkCrimpSpec(entry, source)) : [];
 }
 
 const DASH = "—";
@@ -1673,7 +1800,7 @@ function sideItems(operation: Row, end: "A" | "B"): EtkParam[] {
 
 export function etkParams(operation: Row): EtkParams {
   const f = obj(operation.fields), common: EtkParam[] = [];
-  const sides = (["A", "B"] as const).map((end) => ({ end, title: `Сторона ${end === "A" ? "А" : "В"}`, items: sideItems(operation, end) }))
+  const sides = (["A", "B"] as const).map((end) => ({ end, title: `Сторона ${etkEndLetter(operation, end)}`, items: sideItems(operation, end) }))
     .filter((side) => side.items.length);
   // ЭТК, выданные до норм по концам (`crimpEnds`): аппликатор, высота обжима, отрыв — как были, в «Общих».
   if (!etkCrimpEnds(f).length) {

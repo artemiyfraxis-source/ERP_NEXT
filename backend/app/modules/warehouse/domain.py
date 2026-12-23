@@ -8,7 +8,8 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
-from zoneinfo import ZoneInfo
+
+from app.shared.clock import shop_today
 
 from .grn import NO_QC_CATEGORIES, GrnCategory, GrnContext
 
@@ -309,7 +310,7 @@ class StockLot:
             raise WarehouseValidationError("Не заполнены категория или контекст ГРН") from error
         if self.grn_context is None or self.expiry_required is None:
             raise WarehouseValidationError("Не заполнен паспорт нового прихода")
-        today = on_date if on_date is not None else datetime.now(ZoneInfo("Europe/Moscow")).date()
+        today = on_date if on_date is not None else shop_today()
         if disposal and (self.quality_state in {"QTN", "REJECTED"}
                          or (self.expiry_date is not None and self.expiry_date < today)):
             # Quarantined, rejected or expired stock must be able to leave; an undecided (IQH) place must not.

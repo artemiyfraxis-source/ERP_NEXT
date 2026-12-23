@@ -23,7 +23,7 @@ from typing import Protocol
 
 from app.modules.requests.google_drive import DriveEntry, DriveError, drive_reader_from_env
 from app.modules.techcards.kitsets import project_key
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.identity import Actor
 from app.workflows.folders_from_calc import FOLDER_URL, save_folder
 
@@ -176,7 +176,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     actor = Actor(id=uuid.uuid4(), name="папки по номеру проекта", department="")
     try:
         text, code = run(state.techcards_uow_factory, state.production_uow_factory, drive_reader_from_env, actor,
-                         moscow_now(), root_id, fill=args.fill, projects=args.project)
+                         shop_now(), root_id, fill=args.fill, projects=args.project)
     finally:
         engine.dispose()
     print(text)

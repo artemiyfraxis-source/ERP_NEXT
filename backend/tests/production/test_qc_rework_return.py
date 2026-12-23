@@ -31,7 +31,7 @@ from app.modules.production.qc_pieces import (
     RejectedPiece,
     box_reject_refusal,
 )
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.persistence import AuditEventRow, OutboxMessageRow
 from tests.production.test_api import production_api  # noqa: F401
 from tests.production.test_qc_board_projects import _kb, _project, _task, file_api  # noqa: F401
@@ -45,7 +45,7 @@ MINOR = "4.6.16 Маркировка"           # малозначительны
 
 
 def _at(minutes: int) -> None:
-    app.dependency_overrides[moscow_now] = lambda: NOW + timedelta(minutes=minutes)
+    app.dependency_overrides[shop_now] = lambda: NOW + timedelta(minutes=minutes)
 
 
 def _final(task) -> UUID:

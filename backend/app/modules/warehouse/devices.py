@@ -178,7 +178,7 @@ def instrument_identity(session, instrument_id: UUID) -> VnaIdentityRow | None:
 
 
 def _observed_utc(value: datetime, now: datetime) -> datetime:
-    # SQLite strips offsets from the ERP clock's Moscow wall time.
+    # SQLite strips offsets from the ERP clock's shop wall time.
     return as_utc(value if value.tzinfo else value.replace(tzinfo=now.tzinfo))
 
 

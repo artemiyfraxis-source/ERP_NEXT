@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.file_types import sniffed_type
 from app.shared.notifications import TECHNOLOGIST_AUDIENCE, notification_requested
 from app.shared.stored_files import decode_upload, file_response
@@ -57,6 +57,7 @@ from .application import (
     CreateProjectTechcardCommand,
     EditTechcardOperationCommand,
     RebuildProjectTechcardCommand,
+    ReturnOperationToTemplateCommand,
     SaveTechcardRouteCommand,
     UnitOfWork,
     create_project_techcard,
@@ -72,8 +73,11 @@ from .application import (
     preview_project_techcard_delete,
     edit_project_operation,
     issue_project_techcard,
+    operation_return_preview,
     rebuild_project_techcard,
+    return_operation_to_template,
     save_project_route,
+    template_refusals,
 )
 
 from .domain.coax import КоаксСборка
@@ -176,6 +180,11 @@ class EditOperationPayload(VersionPayload):
     operation: dict[str, Any]
     # «Сохранить также в шаблон» — правка уходит и в шаблон операции (нужна правка «Шаблонов техкарт»).
     to_template: bool = False
+
+
+class ReturnOperationPayload(VersionPayload):
+    # `seen` просмотра: возвращается ровно то, что показало окно.
+    seen: str = Field(min_length=1, max_length=64)
 
 
 class RoutePayload(VersionPayload):
@@ -390,7 +399,15 @@ class EtkCards:
             return card_views(uow, cards, self.identify, self.issued)
 
     def one(self, card: ProjectTechcard) -> dict:
-        return self.many([card])[0]
+        """One card for its screen. `template_refusals` — {operation key: why its hand edit cannot go into the template};
+        only when there are any."""
+        view = self.many([card])[0]
+        if not card.manual_operation_keys and not any(
+                isinstance(item, dict) and item.get("edited") for item in (card.document or {}).get("operations") or []):
+            return view
+        with self.uow_factory() as uow:
+            refusals = template_refusals(card, uow)
+        return {**view, "template_refusals": refusals} if refusals else view
 
 
 def etk_cards(
@@ -408,6 +425,8 @@ def _revision_result(revision: TechcardRevision) -> dict:
         "reason": revision.reason,
         "actor_name": revision.actor_name,
         "occurred_at": revision.occurred_at.isoformat(),
+        # Время, с которым ревизия выпущена (без пояса) — его печатает лист; `occurred_at` — момент.
+        "issued_local": revision.issued_local.isoformat() if revision.issued_local else None,
         "source": revision.source,
         "diff": revision.diff,
         "document": revision.document,
@@ -589,7 +608,7 @@ def template_sheets(
 def open_template_sheet_draft(
     payload: TemplateDraftOpenPayload,
     principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     draft, reopened, stale = _sheet_run(lambda: open_template_draft(
@@ -613,7 +632,7 @@ def edit_template_sheet_draft(
     draft_id: UUID,
     payload: TemplateDraftRowsPayload,
     _principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     draft = _sheet_run(lambda: edit_template_draft(
@@ -627,7 +646,7 @@ def save_template_sheet_draft(
     draft_id: UUID,
     payload: TemplateDraftSavePayload,
     principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     return _sheet_run(lambda: save_template_draft(
@@ -640,7 +659,7 @@ def save_template_sheet_draft(
 def drop_template_sheet_draft(
     draft_id: UUID,
     principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     return _sheet_run(lambda: drop_template_draft(uow_factory(), draft_id, actor=principal.actor, now=now))
@@ -659,7 +678,7 @@ def template_sheet_usage_endpoint(
 def delete_template_sheet_endpoint(
     template_id: str,
     principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     return _sheet_run(lambda: delete_template_sheet(
@@ -671,7 +690,7 @@ def edit_operation_card_template(
     source_id: str,
     payload: OperationRecordPayload,
     principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
     references_factory: Annotated[
         Callable[[], ReferencesUnitOfWork] | None,
@@ -713,7 +732,7 @@ def edit_operation_card_template(
 def create_operation_endpoint(
     payload: NewOperationPayload,
     principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
     references_factory: Annotated[
         Callable[[], ReferencesUnitOfWork] | None,
@@ -770,7 +789,7 @@ def _template_impact(uow_factory: Callable[[], UnitOfWork], code: str) -> dict:
 def create_operation_template_endpoint(
     payload: OperationTemplatePayload,
     principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
     references_factory: Annotated[
         Callable[[], ReferencesUnitOfWork] | None,
@@ -823,7 +842,7 @@ def _archive_command(payload: ArchivePayload, principal: Principal, now: datetim
 def archive_operation_endpoint(
     payload: ArchivePayload,
     principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     """«В архив»: the operation (its БД.ОП row and its card) leaves every picker; nothing is deleted. Who may edit the
@@ -836,7 +855,7 @@ def archive_operation_endpoint(
 def restore_operation_endpoint(
     payload: ArchivePayload,
     principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     """«Вернуть из архива». 409 — it is not in the archive any more."""
@@ -914,12 +933,13 @@ def card_summary(card: ProjectTechcard) -> dict:
         "review_note": card.review_note or None,
         "updated_at": card.updated_at.isoformat(),
         "issued_at": card.issued_at.isoformat() if card.issued_at else None,
+        "issued_local": card.issued_local.isoformat() if card.issued_local else None,
     }
 
 
 @router.get("/techcards/projects", dependencies=[Depends(techcards_view_principal)])
 def project_techcards(
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     """The list of project cards as summaries (`card_summary`); `GET /techcards/projects/{id}` gives one card whole."""
@@ -939,7 +959,7 @@ def project_techcards(
 def add_project_techcard(
     payload: ProjectTechcardPayload,
     principal: Annotated[Principal, Depends(techcards_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
     etk: Annotated[EtkCards, Depends(etk_cards)],
 ) -> dict:
@@ -973,7 +993,7 @@ def rebuild_project_etk(
     card_id: UUID,
     payload: RebuildTechcardPayload,
     principal: Annotated[Principal, Depends(techcards_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
     etk: Annotated[EtkCards, Depends(etk_cards)],
 ) -> dict:
@@ -997,7 +1017,7 @@ def auto_build_project_etk(
     card_id: UUID,
     payload: AutoBuildTechcardPayload,
     principal: Annotated[Principal, Depends(tcgen_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
     etk: Annotated[EtkCards, Depends(etk_cards)],
     references_factory: Annotated[
@@ -1054,7 +1074,7 @@ def preview_project_etk(
     card_id: UUID,
     payload: AutoBuildTechcardPayload,
     principal: Annotated[Principal, Depends(tcgen_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
     etk: Annotated[EtkCards, Depends(etk_cards)],
     references_factory: Annotated[
@@ -1104,7 +1124,7 @@ def issue_project_etk(
     card_id: UUID,
     payload: IssueTechcardPayload,
     principal: Annotated[Principal, Depends(techcards_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
     etk: Annotated[EtkCards, Depends(etk_cards)],
 ) -> dict:
@@ -1124,7 +1144,7 @@ def discard_project_etk_draft(
     card_id: UUID,
     payload: VersionPayload,
     principal: Annotated[Principal, Depends(techcards_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
     etk: Annotated[EtkCards, Depends(etk_cards)],
 ) -> dict:
@@ -1142,7 +1162,7 @@ def discard_project_etk_draft(
 def project_techcard_delete_preview(
     card_id: UUID,
     principal: Annotated[Principal, Depends(techcards_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     """Окно подтверждения «Удалить карточку ТК»: что держит, что пропадёт вместе с карточкой, какие старые черновики уйдут."""
@@ -1154,7 +1174,7 @@ def delete_project_techcard_card(
     card_id: UUID,
     payload: VersionPayload,
     principal: Annotated[Principal, Depends(techcards_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     """«Удалить карточку ТК»: только карточку, на которую ничего не опирается (не выдавалась, без ЭТК, ревизий, выпусков
@@ -1171,7 +1191,7 @@ def edit_project_etk_operation(
     operation_key: str,
     payload: EditOperationPayload,
     principal: Annotated[Principal, Depends(techcards_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
     etk: Annotated[EtkCards, Depends(etk_cards)],
 ) -> dict:
@@ -1187,6 +1207,31 @@ def edit_project_etk_operation(
         to_template=payload.to_template,
     ), uow_factory()))
     return etk.one(card)
+
+
+@router.get("/techcards/projects/{card_id}/template-return/{operation_key:path}", dependencies=[Depends(techcards_edit_principal)])
+def preview_operation_return(
+    card_id: UUID, operation_key: str,
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+) -> dict:
+    """«Вернуть операцию к шаблону» до подтверждения: `changes` — что изменится в этой ЭТК и какой текст ручной правки пропадёт,
+    `seen` — отметка показанного, с ней подтверждают. Ничего не сохраняет."""
+    return _run(lambda: operation_return_preview(card_id, operation_key, uow_factory()))
+
+
+@router.post("/techcards/projects/{card_id}/template-return/{operation_key:path}")
+def return_project_operation_to_template(
+    card_id: UUID, operation_key: str, payload: ReturnOperationPayload,
+    principal: Annotated[Principal, Depends(techcards_edit_principal)],
+    now: Annotated[datetime, Depends(shop_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+    etk: Annotated[EtkCards, Depends(etk_cards)],
+) -> dict:
+    """«Вернуть операцию к шаблону»: ручная правка операции в этой ЭТК снята, карта заполнена по шаблону — новая ревизия."""
+    return etk.one(_run(lambda: return_operation_to_template(ReturnOperationToTemplateCommand(
+        card_id=card_id, expected_version=payload.version, actor=principal.actor, now=now, operation_key=operation_key,
+        seen=payload.seen,
+    ), uow_factory())))
 
 
 # «ЭТК: правка размеров» (owner 20.11.2026, Слава): the setup technician corrects the sizes of a wire cut in the ETK and
@@ -1308,7 +1353,7 @@ def edit_project_etk_sizes(
     operation_key: str,
     payload: EtkSizesPayload,
     principal: Annotated[Principal, Depends(etk_sizes_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
     etk: Annotated[EtkCards, Depends(etk_cards)],
 ) -> dict:
@@ -1380,7 +1425,7 @@ def save_project_etk_route(
     card_id: UUID,
     payload: RoutePayload,
     principal: Annotated[Principal, Depends(techcards_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
     etk: Annotated[EtkCards, Depends(etk_cards)],
 ) -> dict:
@@ -1500,7 +1545,7 @@ def put_operation_sketch(
     operation_key: str,
     payload: SketchPayload,
     principal: Annotated[Principal, Depends(techcards_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     """Картинка эскиза к операции ЭТК — хранится в базе ERP, одна на операцию (новая заменяет старую)."""
@@ -1540,7 +1585,7 @@ def delete_operation_sketch(
     card_id: UUID,
     operation_key: str,
     principal: Annotated[Principal, Depends(techcards_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     with uow_factory() as uow:
@@ -1747,7 +1792,7 @@ def read_generator_draft(
 def write_generator_draft(
     payload: GeneratorDraftBody,
     principal: Annotated[Principal, Depends(generator_person_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
     project: Annotated[str, Query(max_length=255)] = "",
     item_index: Annotated[str, Query(max_length=64)] = "",

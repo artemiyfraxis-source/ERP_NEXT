@@ -9,7 +9,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 
 from .application import UnitOfWork, csrf_matches, is_api_token, resolve_api_token, resolve_session
 
@@ -83,7 +83,7 @@ class IdentitySessionMiddleware:
             "identity_uow_factory",
             None,
         )
-        clock = getattr(request.app.state, "identity_clock", moscow_now)
+        clock = getattr(request.app.state, "identity_clock", shop_now)
         scheme, _, credential = request.headers.get("authorization", "").partition(" ")
         if scheme.casefold() == "bearer":
             # Токен API: no cookies are read, so there is nothing to forge cross-site and no CSRF check. An unknown,

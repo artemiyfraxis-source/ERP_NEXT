@@ -9,19 +9,16 @@ import { PageWindow } from "./PageWindow";
 import { CountedSince } from "./CountedSince";
 import { normFactApi, type NormFactFact, type NormFactOperator, type NormFactReport, type NormFactTemplate } from "./normFactApi";
 import "./normFact.css";
+import { addDays, serverDay, shopNow, type MomentInput } from "./serverTime";
 
 /** «Норма и факт» в «Ресурсном планировании» (владелец, 29.10.2026): сколько операции занимают на самом деле против
  *  нормы ЭТК — по шаблонам операций и по монтажникам, с предложениями (норма занижена / завышена, коэффициент
  *  скорости для «Компетенций»). Только показывает: нормы и компетенции правятся там, куда ведут ссылки. */
 
-function isoDay(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
-
-/** Последние `days` дней по сегодня включительно. */
-export function lastDays(days: number, today = new Date()): { from: string; to: string } {
-  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (days - 1));
-  return { from: isoDay(start), to: isoDay(today) };
+/** Последние `days` дней цеха по сегодня включительно. */
+export function lastDays(days: number, today: MomentInput = shopNow()): { from: string; to: string } {
+  const to = serverDay(today);
+  return { from: addDays(to, -(days - 1)), to };
 }
 
 const PRESETS: Array<[number, string]> = [[30, "30 дней"], [60, "60 дней"], [90, "90 дней"]];

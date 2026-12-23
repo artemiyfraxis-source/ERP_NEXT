@@ -21,8 +21,9 @@ from app.modules.production.vna_checks import (control_standard, flex, journal_n
                                                KitTolerance, LOAD_LIMIT, load_vswr)
 from app.modules.production.vna_dsp import read_touchstone, resample, select_band, summary, TRACES, TwoPort
 from app.modules.production.vna_screens import item_limits, number_text, screen as bench_screen
+from app.modules.production.vna_session_infrastructure import VnaSessionRepository
 from app.modules.warehouse import vna_jobs
-from .vna_bench_api import (_act, _add, _card, _check_grid, _command_for, _commands, _file_data, _gates, _journal, _one,
+from .vna_bench_api import (_act, _add, _capture_entries, _Press, _card, _check_grid, _command_for, _commands, _file_data, _gates, _journal, _one,
                             _open_series, _profile, _refusal, _run_screen, _run_steps, _runs, _screen, _version, CHECK_NAMES,
                             CHECKS, PREFIX, Refusal, Version)
 from .vna_measurement_api import Factory, Now, Person
@@ -215,7 +216,19 @@ def check_next(session_id: UUID, check_id: str, payload: Version, principal: Per
                 steps.insert(0, bench.screen_step(_run_screen(row, check_id), meta))
         steps.insert(0, bench.step("device_status", item=meta))   # the same ACM, «Кор», ±1 °C before each phase
         repository.append(row, steps, now, error="")
-    return _act(factory, session_id, principal, now, action, again=lambda _row, item: item.get("run_id") == check_id)
+    return _act(factory, session_id, principal, now, action, again=lambda _row, item: item.get("run_id") == check_id,
+                press=_Press(f"check {check_id}", lambda uow, row: _phase_matings(uow, row, check_id)))
+
+
+def _phase_matings(uow, row, check_id: str) -> list[dict]:
+    """What the sweep of the phase that waits would count: a measure on one port, a pass or the control standard between both."""
+    run = next((r for r in _runs(row) if r["run_id"] == check_id and r["kind"] in CHECK_NAMES), None)
+    if run is None:
+        return []
+    phases = _phases(uow, row, run, _commands(uow, row))
+    counted = _series_rows(row, run, VnaSessionRepository(uow.session).items(row.id, check_id), phases)
+    waiting = next((p for p in phases if _phase_done(counted, p) is None), None)
+    return [] if waiting is None else _capture_entries(row, {**run, "target": waiting["target"], "connection_no": 1})[1]
 
 
 def _flex(uow, repository, row, command, artifact, item, data, now):

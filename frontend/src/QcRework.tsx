@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 
 import { ApiError } from "./api";
 import { boxTitle } from "./BoxLabel";
 import { formatMoment } from "./format";
-import { parseServerTime } from "./serverTime";
+import { shopNow, parseServerTime } from "./serverTime";
 import { PageWindow } from "./PageWindow";
 import { qualityApi, type QcBoxRework, type QcDisposition, type QcPieceState, type QcProject, type QcProjectKb, type QcRejectionPiece, type QcRejectionPieces, type QcRejectionRow } from "./qualityApi";
 import "./qcDecision.css";
@@ -65,7 +65,7 @@ export const fullControlText = (kb: Pick<QcProjectKb, "escalated" | "vswr_mode">
 
 /** Строки вкладки: брак коробки с решением, у которого штуки на доработке или сданы после неё, и решённый за 7 дней
  *  (ошибочное решение можно исправить). Должные — выше, старые — ниже. */
-export function reworkRows(rejections: QcRejectionRow[], projects: QcProject[], now = Date.now()): ReworkRow[] {
+export function reworkRows(rejections: QcRejectionRow[], projects: QcProject[], now = shopNow().getTime()): ReworkRow[] {
   const kbs = projects.flatMap((project) => project.kbs.map((kb) => ({ project, kb })));
   const rows: ReworkRow[] = [];
   for (const row of rejections) {

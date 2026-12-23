@@ -70,6 +70,7 @@ jobs:
       - name: Script syntax
         run: |
           node --check scripts/run-backend-tests.mjs
+          node --check scripts/run-backend-zones.mjs
           node --check scripts/backend-shards.mjs
           node --check scripts/refresh-backend-timings.mjs
       - name: Deploy scripts (update protocol)
@@ -87,6 +88,10 @@ jobs:
           ERP_TEST_SHARD: ${{ matrix.shard }}/10
           ERP_TEST_JUNIT: junit.xml
         run: npm run test:backend
+      # The shop's day comes from ERP_SHOP_TZ, never from the process: the time tests run once more in UTC and Moscow.
+      - name: Backend time tests in UTC and Moscow
+        if: matrix.shard == 1
+        run: npm run test:backend:zones
       # Per-test times for scripts/refresh-backend-timings.mjs (the shard split by measured time).
       - name: Upload test timings
         if: always()
@@ -121,6 +126,12 @@ jobs:
       - name: Frontend tests (shard ${{ matrix.shard }}/3)
         working-directory: frontend
         run: npx vitest run --shard=${{ matrix.shard }}/3 ${{ runner.environment == 'self-hosted' && '--maxWorkers="${ERP_TEST_WORKERS:-2}"' || '' }}
+      # The shards run in the shop's zone (vite.config.ts); the time helpers' tests run once more in UTC and New York:
+      # screens show the shop's time on any PC (serverTime.ts), so these must not depend on the process zone.
+      - name: Time helpers in UTC and New York
+        if: matrix.shard == 1
+        working-directory: frontend
+        run: npm run test:zones -- ${{ runner.environment == 'self-hosted' && '--maxWorkers="${ERP_TEST_WORKERS:-2}"' || '' }}
 
   frontend-build:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -222,16 +233,15 @@ jobs:
             tests/workflows/test_vna_queue_postgres.py tests/production/test_vna_failures_postgres.py \
             tests/workflows/test_home_today_postgres.py \
             tests/migrations/test_0265_kit_exclusions.py tests/production/test_plan_events_postgres.py \
-            tests/migrations/test_0268_request_checks.py \
-            tests/migrations/test_0269_qc_rejected_pieces.py \
+            tests/migrations/test_0268_request_checks.py tests/migrations/test_0269_qc_rejected_pieces.py \
+            tests/migrations/test_migration_0271.py tests/production/test_qc_rework_return_postgres.py \
             tests/production/test_vna_control_migration.py tests/production/test_vna_control_infrastructure.py \
-            tests/production/test_qc_rework_return_postgres.py \
             tests/workflows/test_goods_item_correction_postgres.py \
             tests/workflows/test_kit_marks_cleanup_postgres.py \
             tests/workflows/test_arbiter_close.py tests/workflows/test_etk_norm_edits_postgres.py \
             tests/references/test_record_archive_postgres.py \
             tests/references/test_etk_pass_refdata_1222.py \
-            tests/techcards/test_card_delete_postgres.py \
+            tests/techcards/test_card_delete_postgres.py tests/test_database_timezone_postgres.py \
             tests/workflows/test_techcards_rebuild_postgres.py \
             -q --junitxml="$SNAPSHOTS/stock-pg.xml"
       - name: Empty database up to head

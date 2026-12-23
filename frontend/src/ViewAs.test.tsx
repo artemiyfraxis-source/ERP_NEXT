@@ -16,7 +16,7 @@ const viewing: Principal = {
   user: { id: WORKER, email: "worker@example.test", name: "Иванов Пётр", department: "Монтаж" },
   roles: ["operator"], access_level: "operator", permissions: { requests: "view", procurement: "view" },
   role_label: "Оператор",
-  viewing: { viewer: { id: ADMIN, name: "Админ Главный" }, until: "2026-10-12T14:30:00+03:00" },
+  viewing: { viewer: { id: ADMIN, name: "Админ Главный" }, until: "2026-10-12T14:30:00+02:00" },
 };
 
 function card(id: string, name: string): EmployeeCard {

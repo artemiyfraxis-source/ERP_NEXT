@@ -29,7 +29,7 @@ from app.modules.identity.application import IdentityValidationError, issue_api_
 from app.modules.warehouse import agent_release, scan_agents
 from app.modules.warehouse.api import warehouse_uow_factory
 from app.modules.warehouse.scan_jobs import AgentMachineRefused, enroll_agent
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.modules.warehouse.scan_jobs_api import scan_edit_principal
 from app.shared.http_auth import Principal
 from app.shared.identity import Actor
@@ -38,7 +38,7 @@ router = APIRouter(prefix="/api/stock/scan/agent", tags=["warehouse"])
 AGENT_SCOPES = ("labels:print", "scan:upload")
 AGENT_TOKEN_DAYS = 365
 NO_FILES = "Файлы агента не лежат на этом сервере"
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 WarehouseFactory = Annotated[Callable, Depends(warehouse_uow_factory)]
 IdentityFactory = Annotated[Callable, Depends(identity_uow_factory)]
 # Owner 28.10.2026 («каждый, кому доступна эта функция, может воспользоваться своим устройством»): whoever may scan

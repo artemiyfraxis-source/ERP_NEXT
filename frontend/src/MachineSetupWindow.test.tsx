@@ -20,7 +20,7 @@ const SETUP: UnitSetup = {
   parameters: [{ key: "length_mm", label: "Длина реза", unit: "мм", source: "ЭТК", source_field: "Длина реза", register: "" },
     { key: "blades", label: "Ножи", unit: "", source: "оснастка", source_field: "", register: "" }],
   configuration: { values: { length_mm: "4855", blades: "под RTK 031" }, wire: "RTK 031", contact: "", set_by: "Наладчик", set_at: null, version: 3 },
-  references: [], open_tasks: [], history: [{ at: "2026-12-09T13:20:00+03:00", by: "Наладчик", operation: "", reason: "смена ножа", values: { length_mm: "4855" } }],
+  references: [], open_tasks: [], history: [{ at: "2026-12-09T13:20:00+01:00", by: "Наладчик", operation: "", reason: "смена ножа", values: { length_mm: "4855" } }],
   online: false,
 };
 const CUT: CuttingQueueRow = { key: "c1", task_id: "t3", operation_id: "o3", task_number: "ПЗ-0003", project: "716К.1", item: "КБ1", group_number: null, wire: null,

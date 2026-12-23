@@ -17,7 +17,7 @@ import { qualityApi, type QcBoard, type QcCounts, type QcProject, type QcProject
 
 const counts = (extra: Partial<QcCounts> = {}): QcCounts => ({ items: 0, idle: 0, waiting: 0, rework: 0, rejected: 0, accepted: 0, scrapped: 0, ...extra });
 const kb = (extra: Partial<QcProjectKb> = {}): QcProjectKb => ({
-  task_id: "t4", task_number: "ПЗ-0412", kb: "КБ4", item: "831К..КБ4", name: "Кабельная сборка SMA RG316", quantity: 6, handed_at: "2026-12-07T08:30:00+03:00",
+  task_id: "t4", task_number: "ПЗ-0412", kb: "КБ4", item: "831К..КБ4", name: "Кабельная сборка SMA RG316", quantity: 6, handed_at: "2026-12-07T08:30:00+01:00",
   control: "КСВН каждое", escalated: false, vswr_mode: "all", vswr_norm: 1.5, batch: false,
   counts: counts({ items: 6, waiting: 2, accepted: 2, rejected: 1, rework: 1 }), last_accepted_at: null, done: false, ...extra,
 });
@@ -32,11 +32,11 @@ const row = (position: number, state: string, extra: Record<string, unknown> = {
   decided_at: null, inspector: "", disposition: null, act_reference: "", disposed_by: "", disposed_at: null, in_qc: true, in_sample: true, vswr: null, ...extra,
 });
 const vswr = (value: number, norm = 1.5) => ({ id: "v", attempt: 1, max_vswr: value, max_vswr_mhz: 1000, norm_vswr_max: norm, verdict: "pass", verdict_name: "", measured_at: "", inspector: "", instrument: "" });
-const card = (items: unknown[], extra: Record<string, unknown> = {}) => ({ task: { id: "t4" }, handed_at: "2026-12-07T08:30:00+03:00", items, ...extra }) as unknown as QcTaskCard;
+const card = (items: unknown[], extra: Record<string, unknown> = {}) => ({ task: { id: "t4" }, handed_at: "2026-12-07T08:30:00+01:00", items, ...extra }) as unknown as QcTaskCard;
 
 const items4 = [
-  row(1, "accepted", { vswr: vswr(1.31), inspector: "Соколова Е.", decided_at: "2026-12-07T09:40:00+03:00" }),
-  row(2, "rejected", { vswr: vswr(2.1), inspector: "Соколова Е.", decided_at: "2026-12-07T10:02:00+03:00", defect_description: "КСВН вне нормы" }),
+  row(1, "accepted", { vswr: vswr(1.31), inspector: "Соколова Е.", decided_at: "2026-12-07T09:40:00+01:00" }),
+  row(2, "rejected", { vswr: vswr(2.1), inspector: "Соколова Е.", decided_at: "2026-12-07T10:02:00+01:00", defect_description: "КСВН вне нормы" }),
   row(3, "waiting"),
   row(4, "waiting", { attempt: 2, reason: "переделано, вернули в ОТК" }),
   row(5, "open"),
@@ -202,11 +202,11 @@ it("has no ПЗ number for a КБ with one task", async () => {
   expect(screen.getByRole("navigation", { name: "КБ проекта" })).not.toHaveTextContent("ПЗ-0412");
 });
 
-const waitingBox = { key: "box:b1", column: "waiting", kind: "batch", task: { id: "t4" }, control: "", handed_at: "2026-12-06T15:05:00+03:00", items: [], vswr: null,
+const waitingBox = { key: "box:b1", column: "waiting", kind: "batch", task: { id: "t4" }, control: "", handed_at: "2026-12-06T15:05:00+01:00", items: [], vswr: null,
   box: { id: "b1", number: "000011-7", code: "К-118", available: "40" } } as unknown as QcBoard["groups"][number];
-const boxHistory = [{ task_id: "t4", box: "К-104", quantity: 60, accepted: 60, rejected: 0, inspector: "Ильин А.", inspected_at: "2026-12-05T10:00:00+03:00", handed_at: "2026-12-04T17:20:00+03:00" },
-  { task_id: "t4", box: "К-109", quantity: 20, accepted: 19, rejected: 1, inspector: "Соколова Е.", inspected_at: "2026-12-06T10:00:00+03:00" },
-  { task_id: "other", box: "К-1", quantity: 1, accepted: 1, rejected: 0, inspector: "X", inspected_at: "2026-12-06T10:00:00+03:00" }];
+const boxHistory = [{ task_id: "t4", box: "К-104", quantity: 60, accepted: 60, rejected: 0, inspector: "Ильин А.", inspected_at: "2026-12-05T10:00:00+01:00", handed_at: "2026-12-04T17:20:00+01:00" },
+  { task_id: "t4", box: "К-109", quantity: 20, accepted: 19, rejected: 1, inspector: "Соколова Е.", inspected_at: "2026-12-06T10:00:00+01:00" },
+  { task_id: "other", box: "К-1", quantity: 1, accepted: 1, rejected: 0, inspector: "X", inspected_at: "2026-12-06T10:00:00+01:00" }];
 
 it("lists boxes of a batch КБ and decides the waiting box on the right, an accepted one shows its result", async () => {
   const boxPane = vi.fn((group: QcBoard["groups"][number]) => <form aria-label={`Коробка ${group.box?.code}`}>решение</form>);
@@ -439,7 +439,7 @@ it("names the missing band of a set norm instead of asking for a field", async (
 // Коробка после доработки у КБ по изделиям (повторное ревью T2): её видно в окне КБ, а «Принять партию» её штуки не считает.
 it("shows the rework box of a КБ accepted by items and leaves its pieces out of «Принять партию»", async () => {
   const task = { id: "t4", number: "ПЗ-0412", project: "831К.", item: "831К..КБ4", name: "", quantity: 6 };
-  const group = (key: string, code: string, available: string, rework_of?: string[]) => ({ key, column: "waiting", kind: "batch", task, control: "", handed_at: "2026-12-22T09:00:00+03:00",
+  const group = (key: string, code: string, available: string, rework_of?: string[]) => ({ key, column: "waiting", kind: "batch", task, control: "", handed_at: "2026-12-22T07:00:00+01:00",
     items: [], vswr: null, box: { id: key, code, number: key, available, rework_of } }) as unknown as QcBoard["groups"][number];
   const boxPane = vi.fn((entry: { key: string }) => <p>приёмка {entry.key}</p>);
   const groups = [group("box:r", "831К·КБ4·R", "2", ["Б-0047"]), group("box:plain", "831К·КБ4·Б", "1", [])];
@@ -469,7 +469,7 @@ it("offers no «Принять партию» when everything that waits lies in
 // Изделия брака коробки (T2): где штука — словами сервера; сданную после доработки меряют из её строки, а решают коробкой.
 it("says where the pieces of a box reject are in the server's words and opens the piece from its row, the box from its own", async () => {
   vi.mocked(qualityApi.task).mockResolvedValue(card([
-    row(1, "accepted", { state_name: "Принято из доработки", inspector: "Соколова Е.", decided_at: "2026-12-22T09:00:00+03:00" }),
+    row(1, "accepted", { state_name: "Принято из доработки", inspector: "Соколова Е.", decided_at: "2026-12-22T07:00:00+01:00" }),
     row(2, "rework", { state_name: "На доработке — сдать коробкой", in_qc: false, can_measure: false }),
     row(3, "waiting", { state_name: "Ждёт ОТК в коробке 831К·КБ4·R", in_qc: false, can_measure: true, vswr: vswr(1.2), vswr_gap: "нужен новый замер после доработки" }),
     row(4, "waiting"),

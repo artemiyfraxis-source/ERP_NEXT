@@ -21,7 +21,7 @@ from app.modules.references.domain import CABLE_TABS, TechOperationTab, cable_ke
 from app.modules.references.importers import HookupSeedError, hookup_seed, import_hookups
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.references.load_mirror import ACTOR, load_mirror
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from tests.references.test_cable_structure import _seed_gauges
 from tests.references.test_cable_structure_migration import _config
@@ -333,7 +333,7 @@ def test_api_hookup_carries_conductor_material_and_insulation_thickness(tmp_path
     app.state.references_uow_factory = lambda: SqlAlchemyReferencesUnitOfWork(sessions)
     app.dependency_overrides[authenticated_principal] = lambda: Principal(
         actor=ACTOR, email="admin@example.test", roles=frozenset({"admin"}), permissions={"erpref": "edit"})
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     try:
         client = TestClient(app)
         rows = {row["cable"]: row for row in client.get("/api/references/cables").json()["rows"]}
@@ -348,7 +348,7 @@ def test_api_hookup_carries_conductor_material_and_insulation_thickness(tmp_path
         assert (saved.json()["hookup"]["conductor_material"], saved.json()["hookup"]["insulation_thickness_mm"]) == ("медь луженая", 0.25)
     finally:
         app.dependency_overrides.pop(authenticated_principal, None)
-        app.dependency_overrides.pop(moscow_now, None)
+        app.dependency_overrides.pop(shop_now, None)
         del app.state.references_uow_factory
 
 

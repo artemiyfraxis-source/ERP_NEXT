@@ -126,13 +126,13 @@ def release_login(args: argparse.Namespace, sessions: sessionmaker[Session]) -> 
 
     from app.modules.identity.application import release_login_locks
     from app.modules.identity.infrastructure import SqlAlchemyIdentityUnitOfWork
-    from app.shared.clock import moscow_now
+    from app.shared.clock import shop_now
     from app.shared.identity import Actor
 
     if bool(args.login) == bool(args.all):
         raise SystemExit("Pass a login, or --all to lift every login lock")
     actor = Actor(id=UUID(int=0), name=CONSOLE_ACTOR_NAME, department="Система")
-    released = release_login_locks(actor, moscow_now(), SqlAlchemyIdentityUnitOfWork(sessions), login=args.login or None)
+    released = release_login_locks(actor, shop_now(), SqlAlchemyIdentityUnitOfWork(sessions), login=args.login or None)
     target = f"«{args.login}»" if args.login else "все"
     print(f"Блокировки входа сняты ({target}): {released}. Запись — в системном журнале.")
 

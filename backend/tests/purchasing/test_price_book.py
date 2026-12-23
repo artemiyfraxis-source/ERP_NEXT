@@ -27,7 +27,7 @@ from app.modules.purchasing.infrastructure import (
 )
 from app.modules.purchasing.items import alias_key, part_key
 from app.modules.purchasing.suppliers import supplier_key
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from tests.factories import Actor
@@ -109,10 +109,10 @@ def env():
         actor=Actor(name="Петров", department="Закупки"), email="p@example.test",
         roles=frozenset({"buyer"}), permissions={"procurement": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app), sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.purchasing_uow_factory
     del app.state.procurement_uow_factory
     engine.dispose()

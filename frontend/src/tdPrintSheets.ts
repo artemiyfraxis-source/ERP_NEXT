@@ -228,7 +228,7 @@ function stamp(model: TdPrintModel, frame: Frame): string {
   const sign = issue.signatories;
   const left = `<table class="stamp-left"><colgroup><col width="7mm"><col width="8mm"><col width="30mm"><col width="16mm"><col width="12mm"></colgroup>` +
     `<tr class="h"><td>Изм.</td><td>Лист</td><td>№ докум.</td><td>Подп.</td><td>Дата</td></tr>` +
-    `<tr><td>${changed ? issue.change_no : ""}</td><td>${changed ? "все" : ""}</td><td>${changed ? esc(issue.notice_no) : ""}</td><td></td><td>${changed ? formatDate(issue.approved_at || issue.created_at) : ""}</td></tr>` +
+    `<tr><td>${changed ? issue.change_no : ""}</td><td>${changed ? "все" : ""}</td><td>${changed ? esc(issue.notice_no) : ""}</td><td></td><td>${changed ? formatDate(issue.approved_local || issue.approved_at || issue.created_at) : ""}</td></tr>` +
     signRow("Разраб.", sign?.developer) + signRow("Пров.", sign?.checker) + signRow("Н. контр.", sign?.normcontrol) + signRow("Утв.", sign?.approver) +
     `</table>`;
   const right = `<table class="stamp-right"><colgroup><col><col width="18mm"><col width="14mm"><col width="16mm"></colgroup>` +
@@ -404,10 +404,10 @@ function sketchSheets(model: TdPrintModel, ops: Op[]): string[] {
   const out: string[] = [];
   const scheme = etkLinkScheme(model.card.document);
   const linkSvg = scheme ? etkLinkSchemeMarkup(scheme) : "";
-  const harness = linkSvg ? "" : etkDrawHarness(document.topology as EtkTopologyData | undefined, {});
+  const harness = linkSvg ? "" : etkDrawHarness(document.topology as EtkTopologyData | undefined, {}, document);
   if (linkSvg || harness) out.push(`${heading("Карта эскизов к маршрутной карте. Схема изделия")}<div class="fig">${linkSvg || harness}</div>`);
   ops.forEach((op) => {
-    const figure = etkFigure(op.raw, etkFigBatch(document), etkFigContext(document, op.raw, etkFigBatch(document)));
+    const figure = etkFigure(op.raw, etkFigBatch(document), etkFigContext(document, op.raw, etkFigBatch(document)), document);
     if (figure) out.push(`${heading(`Карта эскизов. Операция ${op.number}. ${op.name}`)}<div class="fig">${figure}</div>`);
   });
   return out;
@@ -479,7 +479,7 @@ function toolingSheets(ops: Op[]): string[] {
 
 function changeSheets(model: TdPrintModel): string[] {
   const cols: Col[] = [{ h: "Изм.", mm: 14 }, { h: "№ извещения", mm: 40 }, { h: "Причина", mm: 120 }, { h: "Дата", mm: 28 }, { h: "Разработал", mm: 58 }];
-  const body: TRow[] = (model.changes ?? []).map((change) => ({ cells: [String(change.change_no), change.notice_no || "—", change.reason || "—", formatDate(change.approved_at), change.developer || ""] }));
+  const body: TRow[] = (model.changes ?? []).map((change) => ({ cells: [String(change.change_no), change.notice_no || "—", change.reason || "—", formatDate(change.approved_local || change.approved_at), change.developer || ""] }));
   for (let i = 0; i < 10; i += 1) body.push({ cells: ["", "", "", "", ""], cls: "empty" });
   return tableSheets("Лист регистрации изменений", cols, body);
 }

@@ -37,13 +37,13 @@ from app.modules.shipping.domain import UpdType
 from app.modules.warehouse import scan_jobs_api
 from app.modules.warehouse.api import warehouse_uow_factory
 from app.modules.warehouse.receipts_application import scan_file, scan_file_id
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal
 from app.workflows.edo_receipt import is_edo_upload
 
 router = APIRouter(prefix="/api/shipping/shipments/{shipment_id}/upd-scan", tags=["shipping"])
 Editor = Annotated[Principal, Depends(shipping.shipping_editor_principal)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 WarehouseFactory = Annotated[Callable, Depends(warehouse_uow_factory)]
 ShippingFactory = Annotated[Callable, Depends(shipping.shipping_uow_factory)]
 # «Сканирование документов» (owner 28.10.2026): the scanner job routes take it on top of the shipping edit right.

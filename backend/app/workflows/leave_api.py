@@ -34,7 +34,7 @@ from app.modules.identity.leave import (
     withdraw_leave,
     year_balance,
 )
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.modules.identity.api import _client_key as client_key  # the login's counters: a signature is a login check
 
@@ -110,7 +110,7 @@ def _view(request: Request, item: LeaveRequest, principal: Principal, now: datet
 def overview(
     principal: Annotated[Principal, Depends(authenticated_principal)],
     request: Request,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """Own requests with the year's vacation balance, the requests waiting for this person, and — with «Кадры» edit —
     the journal of every request but drafts."""
@@ -143,7 +143,7 @@ def create(
     payload: LeaveInput,
     principal: Annotated[Principal, Depends(authenticated_principal)],
     request: Request,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     item = _run(lambda: create_leave(
         principal.actor, payload.kind, payload.from_date, payload.to_date, payload.comment, now, _identity(request)(),
@@ -157,7 +157,7 @@ def edit(
     payload: LeaveEdit,
     principal: Annotated[Principal, Depends(authenticated_principal)],
     request: Request,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     item = _run(lambda: update_leave(
         request_id, payload.version, principal.actor, payload.kind, payload.from_date, payload.to_date,
@@ -172,7 +172,7 @@ def sign(
     payload: SignInput,
     principal: Annotated[Principal, Depends(authenticated_principal)],
     request: Request,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     item = _run(lambda: sign_leave(
         request_id, payload.version, principal.actor, payload.secret, now, _identity(request)(),
@@ -187,7 +187,7 @@ def decide(
     payload: DecisionInput,
     principal: Annotated[Principal, Depends(authenticated_principal)],
     request: Request,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     item = _run(lambda: decide_leave(
         request_id, payload.version, principal.actor, payload.approve, payload.comment, payload.secret, now,
@@ -203,7 +203,7 @@ def withdraw(
     payload: WithdrawInput,
     principal: Annotated[Principal, Depends(authenticated_principal)],
     request: Request,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     item = _run(lambda: withdraw_leave(
         request_id, payload.version, principal.actor, payload.secret, payload.comment, now, _identity(request)(),

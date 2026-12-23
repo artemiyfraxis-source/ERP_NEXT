@@ -271,6 +271,12 @@ class VnaSessionRepository:
             raise domain.SessionConflict("Сессия изменилась — обновите шаг")
         self.session.refresh(row)
 
+    def hold(self, session_id: UUID) -> VnaSessionRow:
+        """The session as it is now, under its lock, also when it has changed since the caller read it (`lock` refuses then)."""
+        self.session.execute(update(VnaSessionRow).where(VnaSessionRow.id == session_id).values(
+            updated_at=VnaSessionRow.updated_at).execution_options(synchronize_session=False))
+        return self.get(session_id)
+
     def _change(self, row, now, **values):
         changed = self.session.execute(update(VnaSessionRow).where(
             VnaSessionRow.id == row.id, VnaSessionRow.version == row.version,

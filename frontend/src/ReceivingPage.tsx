@@ -7,7 +7,7 @@ import { DataTable, type DataColumn } from "./DataTable";
 import { formatDate, formatNumber } from "./format";
 import { useUnsavedGuard } from "./EditSection";
 import { setUrlParam, urlParam, useUrlChoice } from "./navigation";
-import { serverDay } from "./serverTime";
+import { shopToday } from "./serverTime";
 import { StatusChip } from "./StatusChip";
 import { openPrintSheet } from "./print";
 import { useCanPrint } from "./rights";
@@ -803,7 +803,7 @@ function ReceivingCard({
 
   // Строка с несоответствием или решением в «Принято» не попадёт — кнопка этого не обещает.
   // Истёкший срок сервер отдаёт в «Возврат»; историческую приёмку сверяет с датой УПД.
-  const expiryLimit = (historical && documentDate) || serverDay(new Date());
+  const expiryLimit = (historical && documentDate) || shopToday();
   const expired = (batchMode ? batches.map((batch) => batch.expiry_date) : [expiry]).some((day) => Boolean(day) && day < expiryLimit);
   const held = manual.length > 0 || Boolean(disposition) || expired || (batchMode ? batches : [grnInput]).some((item) => ["IQH", "QTN", "REJECTED"].includes(item.quality_state ?? ""));
   const total = batchMode ? sumQuantities(batches.map((batch) => batch.fact_quantity || batch.document_quantity)) : fact;

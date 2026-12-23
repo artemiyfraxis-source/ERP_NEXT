@@ -237,7 +237,7 @@ class KaitenInvoice:
     title: str
     seller: str | None
     total: int | None  # kopecks
-    created_on: date  # the Moscow day the Kaiten card was made
+    created_on: date  # the shop day the Kaiten card was made
 
 
 @dataclass(frozen=True)
