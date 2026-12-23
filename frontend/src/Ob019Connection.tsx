@@ -15,6 +15,7 @@ export function Ob019Connection({ card }: { card: MachineCard }) {
         <div><dt>ПК</dt><dd>{plain(card.pc)}</dd></div>
         <div><dt>Адрес</dt><dd>{plain(card.ip)}</dd></div>
         <div><dt>Агент</dt><dd>{plain(card.bridge_version)}</dd></div>
+        {card.channel && <div><dt>Обмен с сервером</dt><dd>{card.channel.text}</dd></div>}
         <div><dt>Связь</dt><dd>{card.link.text === PULT_OPEN ? "порт станка занят пультом на ПК" : card.link.text}</dd></div>
         <div><dt>Сигнал ПК</dt><dd>{card.reported_at ? formatMoment(card.reported_at) : "ещё не было"}</dd></div>
         <div><dt>Станок отвечал</dt><dd>{card.plc_seen_at ? formatMoment(card.plc_seen_at) : "ещё не было"}</dd></div>

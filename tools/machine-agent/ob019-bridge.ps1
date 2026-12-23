@@ -8,6 +8,7 @@ param(
     [int]$PollMs = 2000,
     [int]$HeartbeatSec = 5,
     [int]$SettingsSec = 10,
+    [ValidateSet('signed', 'token')][string]$Channel = 'signed',
     [switch]$Once
 )
 # ERP bridge of OB.019 (ERP_NEXT, section "Stanki", slices 1 and 4): READ ONLY. Writes ERP asks for are made by the
@@ -18,13 +19,16 @@ param(
 #
 # Written for the machine PC as it is (18.11.2026): Windows 7 SP1, PowerShell 2.0 on CLR 2.0, so no
 # Invoke-RestMethod / ConvertTo-Json, and SecurityProtocolType knows only Ssl3/Tls (no TLS 1.2). Default server is
-# therefore the ERP over plain HTTP on the shop LAN; an https:// server works only where TLS 1.2 is available.
+# therefore the ERP over plain HTTP on the shop LAN; an https:// server works only where TLS 1.2 is available. The
+# exchange itself is signed both ways (1.3.0, erp-channel.ps1 next to this file; -Channel token = the form before it).
 #
 # The bridge never writes to the bus: the only mbd command it can send is "read". mbd's "status" is NOT read-only
 # (it writes the HMI context D730 and the date D1087..D1089 first), "write" and "pulse" move the machine.
 # The file is ASCII on purpose (PowerShell 2 reads BOM-less files in the ANSI code page).
 $ErrorActionPreference = 'Stop'
-$script:BridgeVersion = '1.2.0'
+$script:BridgeRunAs = $MyInvocation.InvocationName   # before the dot-source below: it may replace $MyInvocation
+. (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'erp-channel.ps1')
+$script:BridgeVersion = '1.3.0'
 $script:Proto = 1
 # OB.019 in Cyrillic, built from code points to keep this file ASCII.
 $script:Inventory = [string][char]0x041E + [string][char]0x0411 + '.019'
@@ -231,33 +235,17 @@ function Enable-Tls12 {
     catch { throw 'TLS 1.2 is not available in this PowerShell (CLR 2.0): use the ERP on the shop LAN, -Server http://192.168.1.85' }
 }
 
-# POST the report; returns the HTTP status (0 = no answer). Never throws.
+# POST the report; returns the HTTP status (0 = no answer, or none that ERP signed). Never throws.
 function Send-Report([string]$Body, [string]$Token) {
-    try {
-        if ($Server -like 'https:*') { Enable-Tls12 }
-        $request = [System.Net.HttpWebRequest]::Create(($Server.TrimEnd('/')) + '/api/production/machines/agent/report')
-        $request.Method = 'POST'; $request.ContentType = 'application/json; charset=utf-8'; $request.Timeout = 5000
-        $request.Headers.Add('Authorization', 'Bearer ' + $Token)
-        $bytes = [Text.Encoding]::UTF8.GetBytes($Body)
-        $request.ContentLength = $bytes.Length
-        $stream = $request.GetRequestStream(); $stream.Write($bytes, 0, $bytes.Length); $stream.Close()
-        $response = $request.GetResponse(); $code = [int]$response.StatusCode; $response.Close()
-        return $code
-    } catch [System.Net.WebException] {
-        $failed = $_.Exception.Response
-        if ($failed) {
-            $code = [int]$failed.StatusCode
-            try { $text = (New-Object IO.StreamReader($failed.GetResponseStream())).ReadToEnd() } catch { $text = '' }
-            Write-BridgeLog ('ERP ' + $code + ' ' + $text)
-            $failed.Close()
-            return $code
-        }
-        Write-BridgeLog ('ERP unreachable: ' + $_.Exception.Message)
-        return 0
-    } catch {
-        Write-BridgeLog ('ERP error: ' + $_.Exception.Message)
-        return 0
-    }
+    return (Invoke-Erp '/api/production/machines/agent/report' $Body $Token)['code']
+}
+
+# POST JSON to ERP -> @{ code; text } (code 0 = no answer, or none that ERP signed). Never throws.
+function Invoke-Erp([string]$Path, [string]$Body, [string]$Token) {
+    try { if ($Server -like 'https:*') { Enable-Tls12 } } catch { Write-BridgeLog ('ERP error: ' + $_.Exception.Message); return @{ code = 0; text = '' } }
+    $answer = Send-ErpRequest $Server $Path $Body $Token $Channel
+    if ($answer['error']) { Write-BridgeLog $answer['error'] }
+    return @{ code = $answer['code']; text = $answer['text'] }
 }
 
 function Start-Bridge {
@@ -265,7 +253,7 @@ function Start-Bridge {
     $token = ([IO.File]::ReadAllText($TokenPath)).Trim()
     $boot = [guid]::NewGuid().ToString(); $seq = 0L
     $last = ''; $lastSent = [datetime]::MinValue
-    Write-BridgeLog ('start ' + $script:BridgeVersion + ' server ' + $Server + ' mbd ' + $MbdHost + ':' + $MbdPort)
+    Write-BridgeLog ('start ' + $script:BridgeVersion + ' server ' + $Server + ' mbd ' + $MbdHost + ':' + $MbdPort + ' channel ' + $Channel)
     while ($true) {
         $started = Get-Date
         $snapshot = Read-Snapshot
@@ -281,7 +269,7 @@ function Start-Bridge {
     }
 }
 
-if ($MyInvocation.InvocationName -ne '.') {
+if ($script:BridgeRunAs -ne '.') {
     while ($true) {
         try { Start-Bridge; if ($Once) { break } } catch { Write-BridgeLog ('BRIDGE ERROR ' + $_.Exception.Message); if ($Once) { throw }; Start-Sleep -Seconds 10 }
     }

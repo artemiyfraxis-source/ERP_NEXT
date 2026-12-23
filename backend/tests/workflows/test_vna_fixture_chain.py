@@ -153,6 +153,8 @@ def test_one_fixture_per_side_keeps_the_plan_the_file_and_the_matings(env, as_li
                                        "сторона 2 — к порту 2")
     # 22.12.2026: added to the answer; everything else is byte for byte the base's.
     assert plan.pop("chain_token") and plan.pop("stand")["can_build"] is True
+    assert [(one["end"], one["number"], one["reversed"], one["side_to_port"], one["turnable"]) for one in plan.pop("adapters")] == [
+        ("A", "СИ.060", False, 1, False), ("B", "СИ.061", True, 1, True)]
     assert hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest() == BASE_PLAN_SHA
     measure(env, view, target)
     env["stub"].drive()
