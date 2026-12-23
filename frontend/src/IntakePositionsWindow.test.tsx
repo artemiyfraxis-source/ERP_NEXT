@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectAddressee, Shipment } from "./api";
 import { dataGaps, grnText, IntakePositions, roomLayout, stageGaps } from "./IntakePositionsWindow";
@@ -90,6 +90,39 @@ describe("«По позициям» на узком экране", () => {
     render(<IntakePositions {...props({ room: 2252 })} />);
     expect(["Доставка", "ТК", "Трек", "№ УПД", "PL"].every(shown)).toBe(true);
     expect(roomLayout(360).hidden).toEqual([]);
+  });
+
+  it("скрытые ТК и трек есть в Excel, а поиск по номеру трека находит строку", async () => {
+    let blob: Blob | undefined;
+    vi.spyOn(URL, "createObjectURL").mockImplementation((value) => { blob = value as Blob; return "blob:positions"; });
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    const sent = shipment({ terms: "ДОСТАВКА ТК", carrier: "СДЭК", track_number: "10480000031" });
+    render(<IntakePositions {...props({ room: 1058, shipments: [sent, complete] })} />);
+    expect(["ТК", "Трек"].some(shown)).toBe(false);
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "10480000031" } });
+    expect(screen.getByRole("button", { name: "Открыть 828К. КБ3" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Открыть 711К.3 КБ1" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Excel" }));
+    const [header, record] = new TextDecoder("utf-16le").decode(await blob!.arrayBuffer()).trim().split("\r\n").map((line) => line.split("\t"));
+    expect(header).toEqual(expect.arrayContaining(["ТК", "Трек"]));
+    expect([record[header.indexOf("ТК")], record[header.indexOf("Трек")]]).toEqual(["СДЭК", "10480000031"]);
+  });
+
+  it("окно перетащили на другой монитор: колонки идут за шириной, своя настройка каждой ширины и слово в поиске остаются", () => {
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get");
+    const resize = (value: number) => act(() => { width.mockReturnValue(value); window.dispatchEvent(new Event("resize")); });
+    render(<IntakePositions {...props({ room: 1058 })} />);
+    fireEvent.input(screen.getByRole("searchbox"), { target: { value: "828К." } });
+    fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Срок" }));
+    expect(shown("Срок")).toBe(false);
+    resize(2252);
+    expect(["Срок", "ТК", "Трек"].every(shown)).toBe(true);
+    expect(screen.getByRole("searchbox")).toHaveValue("828К.");
+    expect(screen.queryByRole("button", { name: "Открыть 711К.3 КБ1" })).toBeNull();
+    resize(1058);
+    expect(["Срок", "ТК", "Трек"].some(shown)).toBe(false);
   });
 
   it("настройка колонок с большого экрана не ломает 1366 и остаётся на большом экране", () => {

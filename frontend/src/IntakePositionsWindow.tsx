@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { failureText, shippingApi, type ItemAddressee, type ProjectAddressee, type ProjectForecast, type Shipment } from "./api";
 import { cellContent, DataTable, type DataColumn } from "./DataTable";
 import { stageLabel, type DispatchStage } from "./dispatchStage";
@@ -73,7 +73,19 @@ export interface PositionsProps {
 }
 
 export function IntakePositions({ shipments, intake, addressees, itemAddressees, forecasts, canEdit, onOpen, onEditDelivery, room = Infinity, tools }: PositionsProps) {
-  const [layout] = useState(() => roomLayout(room));
+  // Набор колонок идёт за шириной окна: перетащили на другой монитор — таблица берёт настройку той ширины (свою, если
+  // человек её сохранил). Новый набор — новая таблица (`key`), слово в поиске переходит в неё.
+  const box = useRef<HTMLElement>(null);
+  const typed = useRef("");
+  const [layout, setLayout] = useState(() => roomLayout(room));
+  useEffect(() => {
+    const follow = () => {
+      const width = box.current?.clientWidth;
+      if (width) setLayout((current) => { const next = roomLayout(width); return next.key === current.key && next.nameWidth === current.nameWidth ? current : next; });
+    };
+    window.addEventListener("resize", follow);
+    return () => window.removeEventListener("resize", follow);
+  }, []);
   const [onlyGaps, setOnlyGaps] = useState(false);
   const [error, setError] = useState("");
   const canPrint = useCanPrint();
@@ -208,13 +220,13 @@ export function IntakePositions({ shipments, intake, addressees, itemAddressees,
   const columns = ALL.map((column) => ({ ...column, hidden: HIDDEN.has(column.key), export: column.key !== "open",
     render: column.render ?? ((row: DataRow) => cellContent(column, column.value(row))) }));
 
-  return <section className="intake-journal intake-positions">
+  return <section ref={box} className="intake-journal intake-positions" onInput={(event) => { if (event.target instanceof HTMLInputElement && event.target.type === "search") typed.current = event.target.value; }}>
       <div className="intake-journal-tools">{tools}
         <button type="button" className={onlyGaps ? "board-chip on" : "board-chip"} aria-pressed={onlyGaps} onClick={() => setOnlyGaps(!onlyGaps)}>Только с пробелами</button>
         {shipments.length >= 200 && <span className="muted">Загружены последние 200 отправок</span>}
       </div>
       {error && <div className="error-banner" role="alert">{error}</div>}
-      <DataTable label="Все позиции" storageKey={layout.key} rows={rows} columns={columns} rowKey={(row) => row.id}
+      <DataTable key={layout.key} initialQuery={typed.current} label="Все позиции" storageKey={layout.key} rows={rows} columns={columns} rowKey={(row) => row.id}
         rowLabel={link} onRowClick={onOpen} exportName="Все позиции"
         searchPlaceholder="Проект, КБ, наименование, ГРН, организация, получатель, УПД, PL или трек"
         searchText={(row) => row.shipment ? shipmentSearch({ ...row.shipment,

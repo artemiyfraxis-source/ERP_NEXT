@@ -1045,8 +1045,10 @@ it("lands an old «Отгрузка» link on «Приёмка с произво
   expect(screen.queryByRole("heading", { name: "Отгрузка", level: 1 })).not.toBeInTheDocument();
 });
 
-it("old «Данные отправок» link opens the intake board with the gaps filter and keeps a search already in the address", async () => {
-  window.history.replaceState({}, "", "/login?section=shipdata&q=PL828");
+it.each(["", "&q=PL828"])("old «Данные отправок» link (%s) opens the board with «Только с пробелами», whatever view was left open, and keeps a search in the address", async (search) => {
+  window.history.replaceState({}, "", `/login?section=shipdata${search}`);
+  const reader = as("foreman", { shipping_goods: "edit" });
+  window.localStorage.setItem(`erp-intake-view:${reader.user.id}`, JSON.stringify({ view: "journal", journal: "positions" }));
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     if (path === "/api/auth/me") return json(as("foreman", { shipping_goods: "edit" }));
@@ -1063,8 +1065,11 @@ it("old «Данные отправок» link opens the intake board with the g
   expect(await screen.findByRole("heading", { name: "Приёмка с производства", level: 1 })).toBeInTheDocument();
   expect(new URLSearchParams(window.location.search).get("section")).toBe("intake");
   const params = new URLSearchParams(window.location.search);
-  expect([params.get("filter"), params.get("q")]).toEqual(["gaps", "PL828"]);
-  expect(await screen.findByRole("button", { name: "Только с пробелами" })).toHaveAttribute("aria-pressed", "true");
+  expect([params.get("filter"), params.get("q")]).toEqual(["gaps", search ? "PL828" : null]);
+  expect(await screen.findByRole("tab", { name: "Доска" })).toHaveAttribute("aria-selected", "true");
+  expect(await screen.findByRole("region", { name: "Упаковано" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Только с пробелами" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("searchbox", { name: "Поиск по доске" })).toHaveValue(search ? "PL828" : "");
 });
 
 it("opens native references at the references route", async () => {
@@ -1228,6 +1233,7 @@ describe("frame navigation (SHELL-12, 15, 16, 20)", () => {
 
   it.each([
     ["/?section=prodplan", "Нет доступа к разделу «Производственный план» — обратитесь к администратору."],
+    ["/?section=customers", "Нет доступа к разделу «Заказчики» — обратитесь к администратору."],
     ["/?block=admin", "Нет доступа к блоку «Администрирование» — обратитесь к администратору."],
     ["/?section=nonsense", "Такого раздела в ERP нет («nonsense») — открыта главная."],
   ])("a link to %s says why home opened and corrects the address", async (address, text) => {
@@ -1244,6 +1250,7 @@ describe("frame navigation (SHELL-12, 15, 16, 20)", () => {
     // The line belongs to that link only: the next screen opened from the menu has no trace of it.
     fireEvent.click(within(screen.getByRole("navigation", { name: "Основная навигация" })).getByRole("button", { name: "Главная" }));
     await waitFor(() => expect(screen.queryByText(text)).not.toBeInTheDocument());
+    expect(screen.queryByText(/Справочник пуст/)).not.toBeInTheDocument();
   });
 
   it("menu navigation leaves the previous screen's parameters behind and names the tab", async () => {

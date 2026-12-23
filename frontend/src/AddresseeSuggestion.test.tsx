@@ -94,6 +94,19 @@ describe("подсказка данных доставки заказчика", 
 });
 
 describe("страница «Заказчики»", () => {
+  it("отказ или обрыв связи — ошибка и «Повторить», а не «Справочник пуст»", async () => {
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementationOnce(async () => new Response(JSON.stringify({ detail: "Нет доступа" }), { status: 403 }));
+    render(<CustomersPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Нет доступа");
+    expect(screen.queryByText(/Справочник пуст/)).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+    vi.mocked(fetch).mockImplementation(answer);
+    fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    expect(await screen.findByText("ООО «МЕГАТРОН»")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("показывает заказчика, ИНН, адреса, получателей, ТК и последний проект", async () => {
     render(<CustomersPage />);
     expect(await screen.findByText("ООО «МЕГАТРОН»")).toBeInTheDocument();
