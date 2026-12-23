@@ -177,7 +177,7 @@ def test_the_layout_reader_stands_on_the_pinned_pypdf():
 
 def test_a_composite_font_and_a_simple_one_are_read_with_their_widths():
     layout = pdf_layout(composite_pdf(INVOICE))
-    assert layout.text == " ".join(INVOICE) + "\n" and layout.unread == ()
+    assert layout.text == " ".join(INVOICE) + "\n"
     assert [word.s for word in layout.pages[0]] == INVOICE
     from fpdf import FPDF
 
@@ -187,7 +187,7 @@ def test_a_composite_font_and_a_simple_one_are_read_with_their_widths():
     for word in layout.pages[0]:  # the /W widths of the font, not the default ones
         assert word.w == pytest.approx(ruler.get_string_width(word.s), abs=0.1), word.s
     simple = pdf_layout(cells_pdf([(40, 700, "Счёт № 5")]))
-    assert (simple.text, simple.unread) == ("Счёт № 5\n", ())
+    assert simple.text == "Счёт № 5\n"
 
 
 @pytest.mark.parametrize("width", [1000, 700, 500])
@@ -219,121 +219,9 @@ def test_blank_lines_and_trailing_spaces_change_nothing_in_the_reading():
     assert read_header(loose, date(2026, 10, 21)) == read_header(text, date(2026, 10, 21))
 
 
-def test_a_page_whose_text_was_not_decoded_is_named_not_returned_empty(monkeypatch, caplog):
-    from app.shared import pdf_layout as module
-
-    content = composite_pdf(INVOICE)
-
-    def broken(params, value):
-        raise AttributeError("moved in a new pypdf")
-
-    monkeypatch.setattr(module, "_glyph_run", broken)
-    with caplog.at_level("WARNING", logger="app.shared.pdf_layout"):
-        assert pdf_layout(content).unread == (1,)
-    assert "page 1 has text that was not read" in caplog.text
-    reading = read_invoice(content, plain="")  # the other reader has not read it either
-    assert reading.scan and reading.issues == (NO_SELLER, NO_TOTAL, "текст прочитан не полностью на стр. 1 — сверьте с файлом")
-    # The other reader's text makes the document read: no remark about the page, the positions are named as before.
-    assert read_invoice(content, plain="\n".join(INVOICE)).issues[-1] == NO_LINES
-
-
-def test_an_empty_page_is_not_an_unread_one():
-    blank = _pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-                  b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>"])
-    assert pdf_layout(blank).unread == () and pdf_layout(blank).text == "\n"
-    assert pdf_layout(identity_pdf(["Счёт № 5"])).unread == (1,), "a font without its widths is left to the other reader"
-
-
-# --- a wrong digit is worse than an unread one ----------------------------------------------------------------------
-
-LETTERS = "Итого 0123456789,"
-WHOLE = {"unicode": LETTERS}
-
-
-def shown(content: bytes) -> tuple[list[str], tuple[int, ...], tuple[int, ...]]:
-    layout = pdf_layout(content)
-    return [word.s for page in layout.pages for word in page], layout.unread, layout.unmapped
-
-
-@pytest.mark.parametrize("order", [("F1", "F2", "F3"), ("F2", "F3", "F1")])
-def test_a_damaged_font_never_borrows_the_table_of_the_font_before_it(order):
-    # F1's table reads F2's codes one lower: «142,00» would come out as other digits.
-    fonts = {"F1": {"unicode": [chr(ord(char) + 1) for char in LETTERS]}, "F2": {**WHOLE, "descendant": False}, "F3": WHOLE}
-    content = composite_fonts_pdf({name: fonts[name] for name in order}, [
-        ("F3", 40, 700, ["Итого"]), ("F2", 300, 700, ["142,00"]), ("F3", 40, 680, ["57"]),
-    ])
-    assert shown(content) == (["Итого", "57"], (1,), ())
-
-
-def test_a_font_the_page_does_not_have_reads_nothing():
-    content = composite_fonts_pdf({"F1": WHOLE}, [("F1", 40, 700, ["Итого"]), ("F9", 300, 700, ["142,00"])])
-    assert shown(content) == (["Итого"], (1,), (1,))
-
-
-@pytest.mark.parametrize("lost", [{"descendant": False, **WHOLE}, {"unicode": None}, {"unicode": "Итого 01256789,"}])
-def test_a_number_with_an_unread_part_is_left_out_whole(lost):
-    # One number in three strings, the middle one in another font: never «12» and «56», never «1256».
-    content = composite_fonts_pdf({"F1": WHOLE, "F2": lost}, [
-        ("F1", 40, 700, ["12"]), ("F2", 0, 0, ["34"]), ("F1", 0, 0, ["56"]), ("F1", 40, 680, ["78"]),
-    ])
-    assert shown(content)[:2] == (["78"], (1,))
-
-
-def test_identity_codes_without_a_character_are_not_digits():
-    # Glyph numbers 49…58 of Identity-H are not «1»…«:»: without ToUnicode nobody knows what they show.
-    content = composite_fonts_pdf({"F1": {"unicode": None}}, [("F1", 40, 700, ["0123456789"])])
-    assert shown(content) == ([], (1,), (1,))
-    # A named Unicode CMap says the characters by itself.
-    named = composite_fonts_pdf({"F1": {"unicode": None, "encoding": "UniGB-UCS2-H"}}, [("F1", 40, 700, ["0123"])])
-    assert shown(named) == (["1234"], (), ())
-
-
-def test_one_code_without_a_character_leaves_its_whole_string_out():
-    content = composite_fonts_pdf({"F1": {"unicode": "Итого 0123456789"}}, [  # no comma in the map
-        ("F1", 40, 700, ["Итого"]), ("F1", 300, 700, ["1142,00"]), ("F1", 40, 680, ["Итого 7"]),
-    ])
-    assert shown(content) == (["Итого", "Итого 7"], (1,), (1,))
-
-
-def test_glyph_names_and_replacement_characters_are_not_text():
-    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
-    for differences, expected in ((b"[65 /g48 /g49]", []), (b"[65 /one /two]", ["12"])):
-        content = _pdf([
-            b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", page,
-            _stream(b"BT /F1 10 Tf 40 700 Td (AB) Tj ET"),
-            b"<< /Type /Font /Subtype /TrueType /BaseFont /Arial /Encoding << /Differences " + differences + b" >> >>",
-        ])
-        assert shown(content) == (expected, () if expected else (1,), () if expected else (1,))
-
-
-def test_an_unknown_codec_does_not_stop_the_page(monkeypatch):
-    from app.shared import pdf_layout as module
-
-    load = module.Font.from_font_resource
-
-    def from_font_resource(resource):
-        font = load(resource)
-        if "/Odd" in resource["/BaseFont"]:
-            font.encoding = "no-such-codec"
-        return font
-
-    monkeypatch.setattr(module.Font, "from_font_resource", staticmethod(from_font_resource))
-    content = composite_fonts_pdf({"F1": WHOLE, "F2": WHOLE}, [
-        ("F1", 40, 700, ["Итого"]), ("F2", 300, 700, ["142,00"]), ("F1", 40, 680, ["57"]),
-    ])
-    odd = content.replace(b"/BaseFont /Arial /Encoding", b"/BaseFont /Odd__ /Encoding")  # both fonts…
-    odd = odd.replace(b"/BaseFont /Odd__ /Encoding", b"/BaseFont /Arial /Encoding", 1)  # …but the first
-    assert shown(odd) == (["Итого", "57"], (1,), (1,))
-
-
-def test_the_fallback_text_is_not_used_when_codes_have_no_characters():
-    words_shown = "ООО Пример Кабель поставщик"
-    content = composite_fonts_pdf({"F1": {"unicode": words_shown}, "F2": {"unicode": "0123"}}, [
-        ("F2", 40, 700, ["0145,00"]), ("F1", 40, 680, [words_shown[:3]]),
-    ])
-    reading = read_invoice(content, plain="Счёт на оплату № 01 от 01.10.2026, ООО Пример, сумма 01")
-    assert reading.unmapped and reading.header.number is None and "01" not in reading.text
-    assert reading.issues[-1] == "текст прочитан не полностью на стр. 1 — сверьте с файлом"
+def test_the_table_of_a_composite_font_without_its_widths_is_broken_as_before():
+    """pypdf 6.19 stopped at such a font: the text drawn with it is the other reader's; made-up widths put spaces into words."""
+    assert pdf_layout(identity_pdf(["Счёт № 5"])).text == "\n" and pdf_text(identity_pdf(["Счёт № 5"])) == "Счёт № 5"
 
 
 def test_an_unsuitable_pypdf_stops_the_import_and_names_both_versions(monkeypatch):
@@ -347,17 +235,3 @@ def test_an_unsuitable_pypdf_stops_the_import_and_names_both_versions(monkeypatc
     spec = importlib.util.spec_from_file_location("app.shared.pdf_layout_again", module.__file__)
     with pytest.raises(ImportError, match=r"pypdf 99\.0 is installed, ERP needs 7\.4\.2: pip install"):
         spec.loader.exec_module(importlib.util.module_from_spec(spec))
-
-
-@pytest.mark.parametrize(("depth", "expected", "unread"), [(1, ["12"], ()), (3, ["12"], ()), (4, [], (1,))])
-def test_text_nested_deeper_than_is_read_marks_the_page(depth, expected, unread):
-    font = b"/Font << /F1 << /Type /Font /Subtype /TrueType /BaseFont /Arial >> >>"
-    objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-               b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /X 5 0 R >> >> /Contents 4 0 R >>",
-               _stream(b"/X Do")]
-    for level in range(1, depth + 1):
-        inner = b"BT /F1 10 Tf 40 700 Td (12) Tj ET" if level == depth else b"/X Do"
-        own = font if level == depth else b"/XObject << /X %d 0 R >>" % (5 + level)
-        objects.append(b"<< /Type /XObject /Subtype /Form /BBox [0 0 595 842] /Resources << " + own
-                       + b" >> /Length %d >>\nstream\n" % len(inner) + inner + b"\nendstream")
-    assert shown(_pdf(objects))[:2] == (expected, unread)

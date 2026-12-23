@@ -28,9 +28,8 @@ from xml.etree import ElementTree
 from app.shared.archive_limits import MB, ArchiveTooLarge, open_archive
 from app.shared.invoice_header import parse_invoice_text as read_invoice_header
 from app.shared.invoice_lines import InvoiceLine, InvoiceTable, parse_invoice_table
-from app.shared.invoice_reading import beside_layout, unread_issue, untrusted
 from app.shared.pdf_layout import PdfLayout, pdf_layout
-from app.shared.pdf_text import PdfLimitExceeded, one_byte_map, pdf_text
+from app.shared.pdf_text import PdfLimitExceeded, pdf_text, undecoded_remark
 
 from .invoice_file import normalize_invoice_text, parse_invoice_text
 from .kp import KpFileError, _csv_grid, _xlsx_grid
@@ -89,7 +88,7 @@ class SupplierDocument:
     # «pdf_table» — the items came from the PDF table by word positions (Roller_Buyer's reader); «text» — from ERP's
     # reading of the text layer; «grid» — .xlsx / .csv / .docx.
     reader: str = ""
-    remark: str = ""  # pages of the PDF with text that was not read: shown next to the hint
+    remark: str = ""  # codes of the PDF without a character (`undecoded_remark`): shown next to the hint
 
 
 @dataclass
@@ -148,26 +147,12 @@ def read_supplier_document(file_name: str, content: bytes, kind: str = "invoice"
         except PdfLimitExceeded:
             return SupplierDocument(hint=TOO_HEAVY)
         layout = pdf_layout(content)
-        text = beside_layout(layout, text, content)
-        # Nothing of the page was laid out, but every code has its character: the small reader has read it all.
-        partly = bool(layout.text.strip()) or untrusted(layout, text)
-        remark = "; ".join(unread_issue(layout, text)).capitalize() if partly else ""
-        # pypdf opens what the small reader does not (an empty user password); no number from a text with codes without
-        # a known character.
-        laid_out = bool(text.strip()) and untrusted(layout, text)
         if not text.strip():
-            text = layout.text
-        elif laid_out:
-            text = layout.lines
+            text = layout.text  # pypdf opens what the small reader does not (an empty user password)
+        remark = undecoded_remark(content)
         if not text.strip():
             return SupplierDocument(hint=UNREADABLE, remark=remark)
-        found = parse_document_pdf(text, layout, kind, laid_out=laid_out)
-        if kind != "invoice" and len(found.number) == 1 and one_byte_map(content):
-            # The digits of this text were not seen before: a lone one after some «№» does not replace the number the
-            # title «Счёт № … от …» gave the offer until now.
-            title = read_invoice_header(layout.text)
-            found = replace(found, number=title.number if title.number and title.date else found.number)
-        return replace(found, remark=remark)
+        return replace(parse_document_pdf(text, layout, kind), remark=remark)
     if content[:2] == b"PK":
         try:
             archive = open_archive(content, MAX_UNPACKED_BYTES)
@@ -583,9 +568,8 @@ def _layout(header: str) -> _Layout:
 
 def parse_document_text(
     text: str, kind: str = "invoice", *, table: InvoiceTable | None = None, invoice_total: Decimal | None = None,
-    totals: _Totals | None = None,
 ) -> SupplierDocument:
-    """ERP's reading of the text layer: numbered rows read by arithmetic. `totals` — known already, not read here. With `table` (Roller_Buyer's reader found
+    """ERP's reading of the text layer: numbered rows read by arithmetic. With `table` (Roller_Buyer's reader found
     rows by word positions) its rows are taken instead and the text gives the totals."""
     lines = [line.strip() for line in normalize_invoice_text(text).replace("­", "").split("\n") if line.strip()]
     header_at = next((index for index, line in enumerate(lines) if _is_header(line)), None)
@@ -631,58 +615,32 @@ def parse_document_text(
         raws = [_table_raw(line, extra) for line, extra in zip(table.lines, table.after_sum or [()] * len(table.lines))]
         return _finish(
             raws, layout, tail, "\n".join(lines), kind, found_table=True, invoice_total=invoice_total, reader="pdf_table",
-            totals=totals,
         )
     layout = _layout(" ".join(header))
     raws = [raw for raw in (_read_row(row, layout) for row in rows) if raw is not None]
-    return _finish(raws, layout, tail, "\n".join(lines), kind, found_table=bool(header) or bool(raws), totals=totals)
+    return _finish(raws, layout, tail, "\n".join(lines), kind, found_table=bool(header) or bool(raws))
 
 
-def parse_document_pdf(text: str, layout: PdfLayout, kind: str = "invoice", *, laid_out: bool = False) -> SupplierDocument:
+def parse_document_pdf(text: str, layout: PdfLayout, kind: str = "invoice") -> SupplierDocument:
     """A PDF with a text layer: Roller_Buyer's reader first — the header (№, date, seller, INN, the total in words) and
     the table by word positions; ERP's reading of the text when it finds no table. Whether the prices carry НДС is
-    decided the ERP way (row columns, headers, totals), the invoice's total in words first. `laid_out` — `text` is the
-    layout reader's own: the number and the date in its title «Счёт № … от …» go before any other «№» of an offer."""
+    decided the ERP way (row columns, headers, totals), the invoice's total in words first."""
     header = read_invoice_header(layout.text if layout.text.strip() else text)
     total = Decimal(header.total) / 100 if header.total is not None else None
     table = parse_invoice_table(layout.pages) if layout.pages else None
-    # The lines of a text laid out here say «НДС» and an amount side by side in another way than `pdf_text`'s: the VAT of
-    # such a document is the one printed right after «НДС» (`header.vat`), never the nearest number of the line.
-    said = _Totals(vat_included=Decimal(header.vat) / 100 if header.vat else None, no_vat=header.vat_free) if laid_out else None
-    document = parse_document_text(text, kind, table=table, invoice_total=total, totals=said)
-    if laid_out and not header.vat:
-        document = replace(document, totals=_printed_vat(document, text))
+    document = parse_document_text(text, kind, table=table, invoice_total=total)
     number = document.number
-    if (kind == "invoice" or laid_out) and header.number:
+    if kind == "invoice" and header.number:
         number = header.number
     elif not number and header.number:
         number = header.number
     day = document.date
-    if header.date and (kind == "invoice" or laid_out or not day):
+    if header.date and (kind == "invoice" or not day):
         year, month, dom = header.date.split("-")
         day = f"{dom}.{month}.{year}"
     return replace(
         document, number=number, date=day, seller_name=header.seller_name or "", seller_inn=header.seller_inn or "",
     )
-
-
-_PRINTED_MONEY = re.compile(r"(?<![\d.,])\d{1,3}(?: \d{3})*[.,]\d{2}(?![\d.,])|(?<![\d.,])\d+[.,]\d{2}(?![\d.,])")
-
-
-def _printed_vat(document: SupplierDocument, text: str) -> DocumentTotals:
-    """The VAT as the document prints it: each row's is rounded by itself, so their sum may be a kopeck a row off the
-    rate's share of the total. The one printed amount that close to the share is it; none or several — not read."""
-    totals, rate = document.totals, document.vat_rate
-    if not totals.vat or not totals.sum_with_vat or not rate:
-        return totals
-    share = totals.sum_with_vat * rate / (100 + rate)
-    near = Decimal("0.01") * (len(document.items) + 1)
-    printed = {value for value in (_decimal(found.group().replace(" ", "")) for found in _PRINTED_MONEY.finditer(text))
-               if value is not None and abs(value - share) <= near}
-    if len(printed) != 1:
-        return replace(totals, vat=None, sum=None)
-    [vat] = printed
-    return replace(totals, vat=vat, sum=totals.sum_with_vat - vat)
 
 
 _LEGAL_FORMS = re.compile(
@@ -945,11 +903,11 @@ def _kp_number(text: str) -> str:
 
 def _finish(
     raws: list[_Raw], layout: _Layout, tail: list[str], text: str, kind: str, *, found_table: bool,
-    invoice_total: Decimal | None = None, reader: str = "text", totals: _Totals | None = None,
+    invoice_total: Decimal | None = None, reader: str = "text",
 ) -> SupplierDocument:
     """`invoice_total` — the invoice's total in words (Roller_Buyer's header): what is paid, so it decides first
     whether the rows' prices carry НДС, and it is the document's sum with НДС."""
-    totals = totals or _totals(tail)
+    totals = _totals(tail)
     low = _norm(text)
     rate_match = _RATE_IN_TEXT.search(text)
     rate = _snap_rate(_decimal(rate_match.group(1))) if rate_match else None

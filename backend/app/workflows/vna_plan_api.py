@@ -15,7 +15,7 @@ from app.modules.production.matings import resource_problem, resource_refusal
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import RfDetails, parse_interfaces
 from app.modules.production.vna_sessions import FILE_POINTS_MAX
-from app.modules.production.adapter_band import file_corrects
+from app.modules.production.adapter_band import correction_sweeps
 from app.modules.production.adapter_files import adapter_file_problem
 from app.modules.production.instrument_norms import vna_model
 from app.modules.production.vna_bench import VNA_MODEL
@@ -26,6 +26,7 @@ from app.modules.production.vna_characterization import characterization_band
 from app.modules.references.coax_vswr import cable_card, components_of, customer_of, parse_number, table_covers
 from app.shared.clock import SHOP_TZ, as_utc, shop_now
 from app.shared.http_auth import Principal, production_overview_principal
+from . import vna_band_correction as band_correction
 from .coax_vswr_api import CoaxRefs, _task_etk, coax_config, task_norm
 from .otk_sample import ETK_UNREAD_REFUSAL, read_task_etk
 
@@ -150,9 +151,10 @@ def vna_plan_view(task_id: UUID, operation_id: UUID, instrument_id: UUID,
 
 def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID, _principal: Principal | None, now: datetime,
              factory: Callable, techcards_factory: Callable | None, refs_factory: Callable | None,
-             without: frozenset[int] = frozenset()) -> dict:
+             without: frozenset[int] = frozenset(), grid: tuple[float, ...] = ()) -> dict:
     """The plan of a КБ. `without` — the configuration of the bench session that asks: the ports it was opened without a
-    permanent adapter on (`plan_connections`); the ОТК session and the page of the plan have no such choice."""
+    permanent adapter on (`plan_connections`); the ОТК session and the page of the plan have no such choice. `grid` — the
+    frequencies that session sweeps, when they are not the КБ's own: a session on the instrument grid."""
     with factory() as uow:
         task = uow.production.get(task_id)
         if task is None:
@@ -220,18 +222,20 @@ def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID, _principal:
         inside = {a.id for a in permanent or () if a is not None}
         asked = [] if unfit else [key for key, one in details.items()
                                   if one.role == "adapter" and key in registry and key not in inside]
+        # What an adapter file has to reach, asked as the bench asks it (`correction_sweeps`). A КБ in its own session is swept to
+        # the very ends of its band; for one on the instrument grid the plan asks for them too while the switch is off.
+        band_hz = (low * 1e6, high * 1e6)
+        swept = grid if grid and band_correction.enabled() else band_hz
         with factory() as uow:
             problems_of = {key: problem for key, (file_id, _) in characterizations.items()
                            if registry[key].quantity == 1 and not rf_data_unconfirmed(details[key])
-                           # A КБ session sweeps to the very top of its band; one of the instrument grid is judged by the
-                           # bench on its own points (`_judge_adapter`).
                            and (problem := adapter_file_problem(uow, registry[key], details[key], file_id, today,
-                                                                high * 1e6, model, (high * 1e6,)))}
+                                                                high * 1e6, model, swept))}
             usage = MatingRepository(uow.session).usage(asked, registry, details)
         worn = {key: text for key, (used, limit) in usage.items() if (text := resource_problem(used, limit))}
         # The file corrects the adapter over the band as the bench resamples it (its first point held down to 1 МГц).
         covered = {key for key, (_, (start, stop)) in characterizations.items() if key not in problems_of
-                   and file_corrects((start * 1e9, stop * 1e9), (low * 1e6, high * 1e6), registry[key].quantity)}
+                   and correction_sweeps((start * 1e9, stop * 1e9), swept, band_hz, registry[key].quantity)}
         assets = [replace(a, file_band_ghz=characterizations[a.id][1] if a.id in characterizations else None,
                           file_problem=problems_of.get(a.id, "")) for a in assets]
         # An uncorrected adapter is bounded by its file's own span only (no hold).

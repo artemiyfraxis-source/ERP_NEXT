@@ -172,21 +172,20 @@ it("refuses before saving what the server refuses: graph count, flex memory, mar
 
 it("warns before closing a window with unsaved edits and closes silently without them", async () => {
   vi.spyOn(vnaScreensApi, "list").mockResolvedValue({ screens: [adapter] });
-  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   render(<VnaScreensEditor session={null} calibrationValid={false} canEdit show={vi.fn()} />);
   fireEvent.click(await screen.findByText("ОТК — переход"));
   let dialog = await screen.findByRole("dialog");
   fireEvent.click(within(dialog).getAllByRole("button", { name: "Закрыть" })[0]);
-  expect(confirm).not.toHaveBeenCalled();
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   fireEvent.click(await screen.findByText("ОТК — переход"));
   dialog = await screen.findByRole("dialog");
   fireEvent.change(within(dialog).getByLabelText("Название"), { target: { value: "Переход крупно" } });
   fireEvent.click(within(dialog).getAllByRole("button", { name: "Закрыть" })[0]);
-  expect(confirm).toHaveBeenCalledWith("Закрыть без сохранения изменений?");
-  expect(screen.getByRole("dialog")).toBeTruthy();
-  fireEvent.click(within(screen.getByRole("dialog")).getAllByRole("button", { name: "Закрыть" })[0]);
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Закрыть без сохранения изменений?" })).getByRole("button", { name: "Отмена" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Закрыть без сохранения изменений?" })).toBeNull());
+  expect(dialog).toBeInTheDocument();
+  fireEvent.click(within(dialog).getAllByRole("button", { name: "Закрыть" })[0]);
+  fireEvent.click(await screen.findByRole("button", { name: "Закрыть без сохранения" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  confirm.mockRestore();
 });
 

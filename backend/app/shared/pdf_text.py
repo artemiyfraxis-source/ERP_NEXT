@@ -6,13 +6,8 @@ supplier portals have one. A scan or a photo has none — the caller gets an emp
 № and date, as SUPPLYMAP asks when OCR fails.
 
 Deliberately small: indirect objects and object streams, Flate streams, fonts with a ToUnicode CMap (the
-Identity-H fonts of Cyrillic PDFs) and single-byte fonts read as cp1251 (their /Differences by the glyph names). Text is
-joined in content-stream order, one output line per baseline. Encrypted or damaged files give ''.
-
-A code without a known character is UNREAD (U+FFFD), never skipped: «25,000» without its «2» would be «5,000». A caller
-takes no number from a text that `has_unread`: it reads the document another way or says that it was not read. The text
-of a form XObject (a block drawn by `Do`: the stamp of ЭДО on every page, sometimes the whole table) is not read here:
-the page gets the mark FORM in its place, unread as well, and `pdf_layout.known_text` tells whether it matters.
+Identity-H fonts of Cyrillic PDFs) and single-byte fonts read as cp1251. Text is joined in content-stream
+order, one output line per baseline. Encrypted or damaged files give ''.
 
 Reading is budgeted (audit F05, 10.10): a 20 MB upload of compressed zeros must not unpack into gigabytes. Each Flate
 stream unpacks to at most STREAM_LIMIT bytes, a document to DOCUMENT_LIMIT in all, at most OBJECT_LIMIT objects and
@@ -29,19 +24,11 @@ _OBJECT = re.compile(rb"(\d+)\s+(\d+)\s+obj\b(.*?)\bendobj", re.S)
 _REF = re.compile(rb"(\d+)\s+\d+\s+R")
 _NAMED_REF = re.compile(rb"/([^\s/<>\[\]()]+)\s+(\d+)\s+\d+\s+R")
 _HEX = re.compile(rb"<([0-9A-Fa-f\s]*)>")
-_BASE_FONT = re.compile(rb"/BaseFont\s*/[A-Z]{6}\+")  # an embedded subset: its codes are often its own
-_NAMED_ENCODING = re.compile(rb"/Encoding\s*/([^\s/<>\[\]()]+)")
-_ENCODING_REF = re.compile(rb"/Encoding\s+(\d+)\s+\d+\s+R")
-_DIFFERENCES = re.compile(rb"/Differences\s*\[(.*?)\]", re.S)
-_CP1251 = {code: bytes([code]).decode("cp1251", "replace") for code in range(256)}
-UNREAD = "\ufffd"  # a code without a known character
-FORM = "\ufffc" + UNREAD  # the text of a form XObject
-FORM_DEPTH = 4  # forms inside forms looked into; deeper — taken as text
-_SHOWS_TEXT = re.compile(rb"(?:[)>\]]|\s)\s*(?:Tj|TJ|['\"])(?![A-Za-z0-9])")
-_DO = re.compile(rb"/([^\s/<>\[\]()]+)\s+Do(?![A-Za-z0-9])")
 _DELIMITERS = b"()<>[]{}/%"
 _WHITESPACE = b" \t\r\n\f\x00"
 MAX_TEXT = 200_000
+UNDECODED = "В файле есть знаки без расшифровки"
+_MISS = "\ufffd"
 STREAM_LIMIT = 4 * 1024 * 1024  # one unpacked Flate stream; a real invoice page is tens of KB
 DOCUMENT_LIMIT = 16 * 1024 * 1024  # all unpacked streams of one file together
 OBJECT_LIMIT = 50_000  # indirect objects, those inside object streams included
@@ -50,36 +37,6 @@ CMAP_LIMIT = 200_000  # ToUnicode codes over all fonts of the file
 
 class PdfLimitExceeded(ValueError):
     """The file needs more unpacking than the budget allows — «превышен лимит обработки», not «нет текста»."""
-
-
-def has_unread(text: str) -> bool:
-    """The text has codes without a known character: its numbers may miss digits or have others."""
-    return UNREAD in text
-
-
-def without_forms(text: str) -> str:
-    """The text without its FORM marks — for a caller that has read the forms themselves (`pdf_layout`)."""
-    return _tidy(text.replace(FORM, ""))
-
-
-def _tidy(text: str) -> str:
-    return "\n".join(line.strip() for line in text.split("\n") if line.strip())
-
-
-def glyph_character(name: str) -> str:
-    """The character of a glyph name («five», «afii10017», «uni0035»); '' — a private name («g48»)."""
-    from fontTools import agl
-
-    return agl.toUnicode(name)
-
-
-class _Font:
-    """How one font's codes read: `width` bytes a code, `table` — code → text; `unicode` — a code is a UTF-16 unit."""
-
-    __slots__ = ("width", "table", "unicode")
-
-    def __init__(self, width: int, table: dict[int, str], unicode: bool = False) -> None:
-        self.width, self.table, self.unicode = width, table, unicode
 
 
 class _Budget:
@@ -132,33 +89,70 @@ def _extract(data: bytes, budget: _Budget) -> str:
             if stream:
                 start = len(lines)
                 _show(stream, names, fonts, lines)
-                drawn = set(_DO.findall(stream))
-                forms = _forms(page, objects) if drawn else {}
-                if any(_form_shows_text(forms.get(name), objects) for name in drawn):
-                    lines.append(FORM)  # breaks no line: without the mark the text is the same to a space
                 size += sum(len(part) for part in lines[start:])
         if size > MAX_TEXT:
             break  # the rest would be cut off anyway
-    return _tidy("".join(lines))
+    return "\n".join(line.strip() for line in "".join(lines).split("\n") if line.strip())
 
 
-def one_byte_map(data: bytes) -> bool:
-    """Whether a font of the file writes characters of its map in one byte («<30>» for «0»): without that the text had
-    no digits and no Latin letters at all, so nothing read from them was known before."""
+def undecoded_pages(data: bytes) -> tuple[int, ...]:
+    """Numbers (from 1) of the pages with codes the font gives no character for. `pdf_text` leaves such a code out, so a
+    number next to it may lack a digit; the text stays as it is, the reader's answer only says it (`undecoded_remark`)."""
+    if b"%PDF" not in data[:1024] or b"/Encrypt" in data:
+        return ()
     try:
         budget = _Budget()
         objects = _objects(data, budget)
-        for body in objects.values():
-            ref = re.search(rb"/ToUnicode\s+(\d+)\s+\d+\s+R", _head(body))
-            stream = _stream(objects.get(int(ref.group(1)), b""), budget) if ref else b""
-            for block in re.findall(rb"beginbfchar(.*?)endbfchar", stream, re.S):
-                if any(len(re.sub(rb"\s", b"", target)) == 2 for target in _HEX.findall(block)[1::2]):
-                    return True
-            if re.search(rb"beginbfrange(?:(?!endbfrange).)*?<[0-9A-Fa-f]+>\s*<[0-9A-Fa-f]+>\s*<[0-9A-Fa-f]{2}>", stream, re.S):
-                return True
-    except Exception:  # noqa: BLE001 — not a readable file: nothing was recovered from it
-        return False
-    return False
+        fonts = _fonts(objects, budget)
+        found = []
+        for number, page in enumerate(_pages_in_order(objects), start=1):
+            names = _font_names(page, objects) or fonts["*"]
+            for ref in _content_refs(page):
+                marks: list[str] = []
+                _show(_stream(objects.get(ref, b""), budget), names, fonts, marks, _undecoded)
+                if _MISS in marks:
+                    found.append(number)
+                    break
+        return tuple(found)
+    except Exception:  # noqa: BLE001 — a heavy or a damaged file: its own reader says so
+        return ()
+
+
+def undecoded_remark(data: bytes) -> str:
+    """«В файле есть знаки без расшифровки (стр. 2) — сверьте цифры с документом»; «» — every code has its character."""
+    pages = undecoded_pages(data)
+    return f"{UNDECODED} (стр. {', '.join(map(str, pages))}) — сверьте цифры с документом" if pages else ""
+
+
+def _pages_in_order(objects: dict[int, bytes]) -> list[bytes]:
+    """The pages by the page tree; one the tree does not name goes last, as it lies in the file."""
+    pages = {number: body for number, body in objects.items() if re.search(rb"/Type\s*/Page(?![a-zA-Z])", _head(body))}
+    trees = [number for number, body in objects.items() if re.search(rb"/Type\s*/Pages\b", _head(body))]
+    order: list[int] = []
+    seen: set[int] = set()
+    waiting = [number for number in trees if not re.search(rb"/Parent\b", _head(objects[number]))] or trees[:1]
+    while waiting:
+        number = waiting.pop(0)
+        if number in seen:
+            continue
+        seen.add(number)
+        if number in pages:
+            order.append(number)
+            continue
+        kids = re.search(rb"/Kids\s*\[([^\]]*)\]", _head(objects.get(number, b"")))
+        waiting = [int(ref) for ref in _REF.findall(kids.group(1))] + waiting if kids else waiting
+    return [pages[number] for number in order] + [body for number, body in pages.items() if number not in seen]
+
+
+def _undecoded(raw: bytes, font) -> str:
+    """_MISS for a string with a code the font's map has no character for; a lost space is no loss."""
+    if font is None:
+        return _MISS if b"\0" in raw else ""  # two-byte codes of a font that is not found
+    width, table = font
+    if table is None:
+        return ""
+    codes = (int.from_bytes(raw[i:i + width], "big") for i in range(0, len(raw) - width + 1, width))
+    return _MISS if any(not table.get(code) and not (width == 1 and code == 32) for code in codes) else ""
 
 
 def _objects(data: bytes, budget: _Budget) -> dict[int, bytes]:
@@ -220,38 +214,15 @@ def _fonts(objects: dict[int, bytes], budget: _Budget) -> dict:
         if not re.search(rb"/Type\s*/Font\b", head):
             continue
         cmap_ref = re.search(rb"/ToUnicode\s+(\d+)\s+\d+\s+R", head)
-        width, table = _cmap(_stream(objects.get(int(cmap_ref.group(1)), b""), budget), budget) if cmap_ref else (2, {})
-        named = _NAMED_ENCODING.search(head)
-        if re.search(rb"/Subtype\s*/Type0", head):
-            fonts[number] = _Font(width, table, bool(named and re.search(rb"UCS2|UTF16", named.group(1))))
+        if cmap_ref:
+            fonts[number] = _cmap(_stream(objects.get(int(cmap_ref.group(1)), b""), budget), budget)
+        elif re.search(rb"/Subtype\s*/Type0", head):
+            fonts[number] = (2, {})
         else:
-            fonts[number] = _Font(1, {**_simple_codes(head, objects, bool(cmap_ref)), **table})
+            fonts[number] = (1, None)
     for body in objects.values():
         fonts["*"].update(_font_names(body, objects))
     return fonts
-
-
-def _simple_codes(head: bytes, objects: dict[int, bytes], mapped: bool) -> dict[int, str]:
-    """What a single-byte font's codes say without its ToUnicode: cp1251 (1С names no encoding for it). With a ToUnicode
-    — only the ASCII of its /Encoding (a name, or the base of its /Differences); with neither in an embedded subset — nothing but the space. /Differences say
-    the rest by glyph names."""
-    ref = _ENCODING_REF.search(head)
-    encoding = _head(objects.get(int(ref.group(1)), b"")) if ref else head
-    if mapped:
-        codes = {code: _CP1251[code] for code in range(32, 127)} if b"/Encoding" in head else {32: " "}
-    elif _BASE_FONT.search(head) and b"/Encoding" not in head:
-        codes = {32: " "}
-    else:
-        codes = dict(_CP1251)
-    differences = _DIFFERENCES.search(encoding)
-    code = 0
-    for token in re.findall(rb"/[^\s/\[\]<>()]+|\d+", differences.group(1)) if differences else ():
-        if token.startswith(b"/"):
-            codes[code] = glyph_character(token[1:].decode("latin-1"))
-            code += 1
-        else:
-            code = int(token)
-    return codes
 
 
 def _font_names(body: bytes, objects: dict[int, bytes]) -> dict[bytes, int]:
@@ -265,38 +236,6 @@ def _font_names(body: bytes, objects: dict[int, bytes]) -> dict[bytes, int]:
         return {}
     table = _head(objects.get(int(font.group(2)), b"")) if font.group(2) else font.group(1)
     return {name: int(ref) for name, ref in _NAMED_REF.findall(table)}
-
-
-def _forms(body: bytes, objects: dict[int, bytes]) -> dict[bytes, int]:
-    """`/X1 7 0 R` entries of the /XObject dictionary of a page's (or a form's) resources that are forms, not pictures."""
-    head = _head(body)
-    resources = re.search(rb"/Resources\s+(\d+)\s+\d+\s+R", head)
-    scope = _head(objects.get(int(resources.group(1)), b"")) if resources else head
-    if b"/Resources" not in head:  # inherited from the page tree: every named XObject of the file
-        scope = b" ".join(_head(item) for item in objects.values() if b"/XObject" in item)
-    found = {}
-    for table in re.finditer(rb"/XObject\s*(<<.*?>>|(\d+)\s+\d+\s+R)", scope, re.S):
-        entries = _head(objects.get(int(table.group(2)), b"")) if table.group(2) else table.group(1)
-        found |= {name: int(ref) for name, ref in _NAMED_REF.findall(entries)}
-    return {name: ref for name, ref in found.items() if re.search(rb"/Subtype\s*/Form\b", _head(objects.get(ref, b"")))}
-
-
-def _form_shows_text(number: int | None, objects: dict[int, bytes], depth: int = 1) -> bool:
-    """Whether a form (or a form in it) shows text: a drawn logo or a frame loses nothing. A form that does not unpack
-    within a budget of its own is taken as text; it never spends the budget of the page."""
-    if number is None:
-        return False
-    if depth > FORM_DEPTH:
-        return True
-    body = objects.get(number, b"")
-    try:
-        stream = _stream(body, _Budget())
-    except (PdfLimitExceeded, zlib.error):
-        return True
-    if _SHOWS_TEXT.search(stream) or (not stream and b"/Filter" in _head(body)):  # or packed in a way not read here
-        return True
-    inner = _forms(body, objects)
-    return any(_form_shows_text(inner.get(name), objects, depth + 1) for name in set(_DO.findall(stream)))
 
 
 def _content_refs(page: bytes) -> list[int]:
@@ -323,7 +262,7 @@ def _cmap(stream: bytes, budget: _Budget) -> tuple[int, dict[int, str]]:
                 for offset, item in enumerate(_HEX.findall(target)):
                     table[start + offset] = _utf16(item)
                 continue
-            base = _utf16_bytes(target[1:-1])
+            base = _hex_bytes(target[1:-1])
             first, size = int.from_bytes(base, "big"), len(base)
             for offset in range(min(stop - start, 0xFFFF) + 1):
                 # the whole target counts up, not its last byte alone: Tesseract's identity map <0000> <FFFF> <0000> crosses 0xFF
@@ -343,30 +282,22 @@ def _hex_bytes(value: bytes) -> bytes:
     return bytes.fromhex(digits.decode("ascii"))
 
 
-def _utf16_bytes(value: bytes) -> bytes:
-    """A character of the map, which some programs write in one byte: <30> is <0030>, «0»."""
-    data = _hex_bytes(value)
-    return b"\0" + data if len(data) == 1 else data
-
-
 def _utf16(value: bytes) -> str:
-    return _utf16_bytes(value).decode("utf-16-be", "ignore")
+    return _hex_bytes(value).decode("utf-16-be", "ignore")
 
 
-def _decode(raw: bytes, font: _Font | None) -> str:
-    if font is None:  # the font is not found: single bytes, as 1С writes them, or — with zeros — two-byte codes
-        return UNREAD * (len(raw) // 2) if b"\0" in raw else raw.decode("cp1251", "replace")
-    out = []
-    for i in range(0, len(raw), font.width):
-        unit = raw[i:i + font.width]
-        code = int.from_bytes(unit, "big")
-        char = font.table.get(code) or (chr(code) if font.unicode else "")
-        out.append(char if char and "\0" not in char and len(unit) == font.width else UNREAD)
-    return "".join(out)
+def _decode(raw: bytes, font) -> str:
+    if font is None or font[1] is None:
+        return raw.decode("cp1251", "replace")
+    width, table = font
+    return "".join(
+        table.get(int.from_bytes(raw[i:i + width], "big"), "") for i in range(0, len(raw) - width + 1, width)
+    )
 
 
-def _show(stream: bytes, names: dict[bytes, int], fonts: dict, out: list[str]) -> None:
+def _show(stream: bytes, names: dict[bytes, int], fonts: dict, out: list[str], decode=None) -> None:
     """Runs the text operators of one content stream; a new baseline starts a new line."""
+    decode = decode or _decode
     font = None
     operands: list = []
     last_y: float | None = None
@@ -382,11 +313,11 @@ def _show(stream: bytes, names: dict[bytes, int], fonts: dict, out: list[str]) -
         elif op in (b"Tj", b"'", b'"') and operands and isinstance(operands[-1], bytes):
             if op != b"Tj":
                 out.append("\n")
-            out.append(_decode(operands[-1], font))
+            out.append(decode(operands[-1], font))
         elif op == b"TJ" and operands and isinstance(operands[-1], list):
             for item in operands[-1]:
                 if isinstance(item, bytes):
-                    out.append(_decode(item, font))
+                    out.append(decode(item, font))
                 elif isinstance(item, float) and item < -200:
                     out.append(" ")
         elif op in (b"Td", b"TD") and len(operands) >= 2 and isinstance(operands[-1], float):

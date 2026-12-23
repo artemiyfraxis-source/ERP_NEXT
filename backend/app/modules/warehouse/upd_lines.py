@@ -30,7 +30,6 @@ from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 
 from app.shared.doc_reader.quantities import RowCheck, RowMoney, check_rows
-from app.shared.pdf_text import has_unread
 
 from .word_search import article_key
 
@@ -351,8 +350,6 @@ def parse_upd_lines(text: str) -> list[UpdLine]:
         quantity = _number(row["qty"])
         if quantity is None or quantity <= 0:
             continue
-        if has_unread(row.string):  # a part of the row was not read: maybe a digit of the quantity
-            quantity = None
         parts = [_EDGES.sub("", row["name"])]
         for _ in range(_MAX_WRAPPED):
             if index >= len(lines):

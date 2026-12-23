@@ -46,6 +46,7 @@ from app.shared.doc_reader import pages as doc_pages
 from app.shared.doc_reader import reader as doc_reader
 from app.shared.doc_reader.transport import LlmConfig, LlmError, llm_config as config_of
 from app.shared.identity import Actor
+from app.shared.pdf_text import undecoded_remark
 
 log = logging.getLogger(__name__)
 
@@ -86,7 +87,9 @@ def read_pdf(content: bytes, file_name: str, tag: str, config: LlmConfig) -> tup
         raise ParseFailed(NO_PAGES)
     if not reading.read:
         raise ParseFailed("; ".join(reading.errors) or "модель не ответила")
-    return reading.doc(tag, file_name), reading.model
+    doc = reading.doc(tag, file_name)
+    doc.issues += filter(None, (undecoded_remark(content),))
+    return doc, reading.model
 
 
 Reader = Callable[[bytes, str, str, LlmConfig], tuple[upd_parse.ParsedDoc, str]]

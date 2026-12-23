@@ -27,8 +27,7 @@ from pathlib import Path
 
 from app.shared.doc_reader import closing
 from app.shared.doc_reader import reader as doc_reader
-from app.shared.pdf_layout import known_text
-from app.shared.pdf_text import PdfLimitExceeded, pdf_text
+from app.shared.pdf_text import PdfLimitExceeded, pdf_text, undecoded_remark
 
 from . import receipt_llm, receipt_ocr
 from .item_types import ITEM_TYPES_CANON
@@ -113,7 +112,7 @@ def check_note(rows: Iterable[str]) -> str:
 
 def _text_layer(content: bytes) -> ScanReading | None:
     try:
-        text = known_text(content, pdf_text(content))  # '' — its numbers may miss digits: the file is read as a scan
+        text = pdf_text(content)
     except PdfLimitExceeded:
         return None
     found = parse_upd_text(text)
@@ -185,7 +184,14 @@ def _with_ocr_inns(pages: tuple[dict | None, ...], images: Sequence[Path]) -> tu
 
 def read_scan(content: bytes, kind: str | None, config: receipt_llm.LlmConfig | None,
               types: Sequence[str] = ITEM_TYPES_CANON) -> ScanReading:
-    """The reading of one file (PDF / JPG / PNG): the document reader with a key, else text layer → tesseract."""
+    """The reading of one file (PDF / JPG / PNG): the document reader with a key, else text layer → tesseract. A PDF
+    with codes without a character says so in the warning."""
+    reading = _read_scan(content, kind, config, types)
+    remark = undecoded_remark(content) if kind == "application/pdf" else ""
+    return replace(reading, warning=". ".join(filter(None, (reading.warning, remark)))) if remark else reading
+
+
+def _read_scan(content: bytes, kind: str | None, config: receipt_llm.LlmConfig | None, types: Sequence[str]) -> ScanReading:
     if kind not in RECOGNISED_KINDS:
         return ScanReading(RecognisedUpd(), note=NO_TEXT)
     warning = ""

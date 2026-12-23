@@ -28,7 +28,7 @@ from . import arinst_calibration as arinst_math
 from . import vna_failures as failures
 from .vna_checks import KitStandard, LOAD_LIMIT
 from .vna_deembed import deembed_hash
-from .vna_dsp import (Resampled, TwoPort, remove_fixture_chains, remove_fixtures, resample, select_band,
+from .vna_dsp import (Resampled, TwoPort, linear_grid, remove_fixture_chains, remove_fixtures, resample, select_band,
                        write_touchstone)
 from .vna_sessions import Profile, Standard, fingerprint
 from .vna_screens import FULL_BAND_HZ
@@ -548,8 +548,7 @@ def reversed_two_port(data: TwoPort) -> TwoPort:
 
 def session_grid(profile: Profile) -> tuple[float, ...]:
     """The frequencies S2VNA sweeps for a linear profile."""
-    step = (profile.stop_hz - profile.start_hz) / (profile.points - 1)
-    return tuple(profile.start_hz + step * i for i in range(profile.points))
+    return linear_grid(profile.start_hz, profile.stop_hz, profile.points)
 
 
 def oriented_adapter(data: TwoPort, reversed_: bool, frequencies, what: str) -> Resampled:

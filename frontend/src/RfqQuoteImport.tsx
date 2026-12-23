@@ -44,6 +44,8 @@ export type ImportResult = {
 type Review = {
   rows: ImportedQuoteLine[]; choices: Choice[]; vatIncluded: boolean; source: "paste" | "file"; header: ImportHeader | null;
   file: { name: string; base64: string } | null; unread: string[]; reader: "text" | "model";
+  /** «В файле есть знаки без расшифровки (стр. 1) — сверьте цифры с документом» */
+  remark?: string;
 };
 
 const day = (iso: string) => iso.split("-").reverse().join(".");
@@ -115,7 +117,7 @@ export function RfqQuoteImport({ rfqId, supplierId, lines, importEnabled, onAppl
       const rows = [...result.lines, ...result.unmatched];
       setReview({
         rows, choices: rows.map((row) => row.rfq_line_id), vatIncluded: result.vat_included, source: result.source,
-        header: result.header ?? null, unread: result.unread, reader: result.reader ?? "text",
+        header: result.header ?? null, unread: result.unread, reader: result.reader ?? "text", remark: result.remark,
         file: "content_base64" in input ? { name: input.file_name, base64: input.content_base64 } : null,
       });
     } catch (reason) {
@@ -310,6 +312,7 @@ export function RfqQuoteImport({ rfqId, supplierId, lines, importEnabled, onAppl
               </tbody>
             </table>
           </div>
+          {review.remark && <div className="warning-inline" role="status">{review.remark}</div>}
           {review.unread.length > 0 && <div className="warning-inline">Строки с ценой, которые не удалось прочитать: {review.unread.join("; ")}</div>}
           <div className="quote-import-actions">
             {undecided > 0 && <span className="tone-warn">Не решено строк: {undecided} — выберите позицию или «пропустить».</span>}

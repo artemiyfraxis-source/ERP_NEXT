@@ -67,8 +67,9 @@ export interface QcBoardGroup {
   rejection?: { id: string; defect_number: string | null; rejected: number; character: string; description: string; inspector?: string; box: string };
 }
 
-/** Счётчики изделий (или штук партии) КБ и проекта на доске ОТК. rejected — брак, ждущий решения; scrapped — списано. */
-export interface QcCounts { items: number; idle: number; waiting: number; rework: number; rejected: number; accepted: number; scrapped: number }
+/** Счётчики изделий (или штук партии) КБ и проекта на доске ОТК. accepted — только приёмка ОТК; rejected — брак, ждущий
+ *  решения; scrapped — списано; without_qc — КБ отгружена, а решения ОТК по изделию не было (старый сервер не шлёт). */
+export interface QcCounts { items: number; idle: number; waiting: number; rework: number; rejected: number; accepted: number; scrapped: number; without_qc?: number }
 
 /** КБ проекта на доске: контроль из ЭТК, норма КСВН, счётчики. `vswr_mode: "none"` — в карточке проекта нет колонки КСВН. */
 export interface QcProjectKb {

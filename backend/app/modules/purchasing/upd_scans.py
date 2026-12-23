@@ -28,6 +28,7 @@ from sqlalchemy import Select, delete, select
 from app.shared.doc_reader import closing
 from app.shared.identity import Actor
 from app.shared.inn import checked_inn
+from app.shared.pdf_text import UNDECODED
 
 from . import upd_parse
 from .infrastructure import SupplierRow, UpdDocumentRow, UpdLineRow
@@ -140,8 +141,9 @@ def _values(doc: ScanDocument, parsed: closing.ParsedDoc | None, inn: str, md5: 
     # The reader's own remarks: a page the model did not read is named there («их строк в разборе нет») — the
     # warehouse's fallback note about it would only repeat it.
     values = upd_parse.header_values(parsed)
-    issues = "; ".join(part for part in (inn_remark, values["issues"]) if part)
-    status = closing.CHECK if inn_remark and values["status"] == closing.OK else values["status"]
+    undecoded = doc.warning[doc.warning.index(UNDECODED):] if UNDECODED in doc.warning else ""  # it goes last there
+    issues = "; ".join(part for part in (inn_remark, values["issues"], undecoded) if part)
+    status = closing.CHECK if (inn_remark or undecoded) and values["status"] == closing.OK else values["status"]
     return {**common, "status": status, "kind": values["kind"], "issues": issues,
             "seller_kpp": values["seller_kpp"], "buyer_inn": values["buyer_inn"], "total_net": values["total_net"],
             "total_vat": values["total_vat"], "total_gross": values["total_gross"], "line_count": len(parsed.lines)}
