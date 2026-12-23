@@ -1084,31 +1084,41 @@ def terminal_card_fields(fields: Mapping[str, str]) -> dict[str, str]:
 
 
 _KGF_LBF = r"(?<![^\W\d_])(?:kgf|kgs|кгс|кгф|lbf|lbs|lb|фунт\w*(?:-сил\w*)?)\b"
+_NEWTONS = r"(?:[НHN]|ньютон\w*|newtons?)(?!\w)"
 _JOINT = r"\s*[-–+/&xх×]\s*"  # «28–24», «22+20», «2 x 22», «2/0»
 _GAUGES, _MM2 = rf"\d{{1,2}}(?:{_JOINT}\d{{1,2}}){{0,3}}", r"[мm]{2}\s*[2²](?!\w)"  # an AWG is a whole number: «2,26 AWG» is «2», then «26 AWG»
 _SECTIONS = rf"\d+(?:[.,]\d+)?(?:{_JOINT}\d+(?:[.,]\d+)?){{0,3}}"
 _FORCE_NUMBER = r"\d{1,5}(?:[.,]\d\d?)?(?![.,]?\d)"  # «1,000 lbf» may be a thousand: not read
 # The only numbers read in a pull force cell written in kgf or lbf: a wire's size (with its unit, or bare right before the colon of its entry), a
-# force with its unit — a number, a range, a tolerance —, a force already in newtons, the UL style of a wire. Not «5 кгс/см²», not «5 lb·in».
+# force with its unit — a number, a range, a tolerance —, a force already in newtons, the UL style of a wire.
 _FORCE_CELL = re.compile(
     rf"(?P<size>AWG\s*(?:{_GAUGES}(?=\s*:)|\d{{1,2}}(?![.,]?\d))"
     rf"|(?:{_GAUGES}\s*AWG(?!\w)|{_SECTIONS}\s*{_MM2})(?:\s*\((?:\s*\d+(?:[.,]\d+)?\s*{_MM2}|\s*\d{{1,2}}\s*AWG)\s*\))?|^\s*{_SECTIONS}\s*(?=:))"
     rf"|(?P<glued>AWG\s*\d+(?:[.,]\d+)*)"
-    rf"|(?<![\w.,])(?P<low>{_FORCE_NUMBER})(?:(?P<to>[-–—…]|\.{{2,3}}|\s*±\s*|\s+(?:до|to)\s+)(?P<high>{_FORCE_NUMBER}))?"
-    rf"\s*(?:(?P<unit>{_KGF_LBF})\.?+(?!\s*(?:[/·⋅*-]\s*[^\W\d_]|(?:in|ft|[cсmм]?[mм])\b))|[НN]\b)"
+    rf"|(?<![\w.,])(?P<low>{_FORCE_NUMBER})(?:(?P<to>[-–—…]|\.{{2,3}}|\s*±\s*|\s+(?:до|to)\s+)(?P<high>{_FORCE_NUMBER}))?\s*(?:(?P<unit>{_KGF_LBF})\.?|{_NEWTONS})"
     rf"|UL\s?\d{{4,5}}(?!\w)|(?P<unread>\d+(?:[.,]\d+)*|{_KGF_LBF})", re.IGNORECASE)
+# Right after a number of such a cell a word is its unit: newtons, kgf, lbf, the unit of a size. Any other one — «5 кг», «5 кН», «5 кгc» with a Latin c,
+# «5 lb·in», «5 кгс min» — is not known here, and «кг» or «кН» anywhere is said of the whole cell. The card prints a force cell with «Н» after it.
+_WORD_NEXT = r"[^\S\n]*(?:[/·⋅*-][^\S\n]*)?(?!(?:до|to)\s+\d)[^\W\d_]"
+_OTHER_UNIT = re.compile(
+    rf"(?:UL\s?\d{{4,5}}|AWG\s*{_GAUGES})(?!\w)|(?P<unit>(?<![\dмm])(?<!\d[.,])\d+(?:[.,]\d+)*[^\S\n]*"
+    rf"(?!{_KGF_LBF}\.?+(?!{_WORD_NEXT})|(?:AWG|[мm]{{2}}\s*[2²])(?!\w)|{_NEWTONS}(?![/·⋅*.-][^\W\d_])|[xх×]\s*(?:AWG\s*)?\d|(?:до|to)\s+\d)"
+    r"[^\W\d_]+(?:[^\S\n]?[·⋅*./-]?[^\S\n]?[^\W\d_]+){0,3}"
+    r"|(?<![^\W\d_])(?:[кk][гg]|(?-i:(?:[кkКK]|да|ДА|da|DA)[НHN]))(?![^\W\d_]))", re.IGNORECASE)
 
 
 class PullForceUnread(ValueError):
-    """A pull force cell in kgf or lbf that cannot be brought to newtons without a guess; the text of the error — what is in the way («2»)."""
+    """A pull force cell that is not in newtons and cannot be brought to them without a guess; the text of the error — what is in the way («2», «5 кг»)."""
 
 
 def pull_force_newtons(value: object) -> str:
     """A pull force in N (protocol v5.2): the number at «кгс» / kgf ×9.8, at lbf ×4.448, with the other end of its range or its tolerance, rounded to
-    0,1 N with a decimal comma, the unit dropped; the other numbers stay as they are. A text without these units is untouched. `PullForceUnread` — an entry
-    (a line, or up to «;») has a number `_FORCE_CELL` does not know, a second size, or a size without its force («28 AWG: 2; 26 AWG: 3 кгс», «28 AWG: 2,26 AWG: 3 кгс»,
-    «5 кгс за 10 с»): what is in kgf there the text does not say."""
+    0,1 N with a decimal comma, the unit dropped; the other numbers stay as they are. A text without a unit is in newtons and is untouched. `PullForceUnread` — the
+    cell has a force in another unit (`_OTHER_UNIT`), or an entry of a cell in kgf (a line, or up to «;») has a number `_FORCE_CELL` does not know, a second size, or a
+    size without its force («28 AWG: 2; 26 AWG: 3 кгс», «28 AWG: 2,26 AWG: 3 кгс»): what is in kgf there the text does not say."""
     text = str(value or "").strip()
+    if other := next((found["unit"] for found in _OTHER_UNIT.finditer(text) if found["unit"]), ""):
+        raise PullForceUnread(other)
     if not re.search(_KGF_LBF, text, re.IGNORECASE):
         return text
 
