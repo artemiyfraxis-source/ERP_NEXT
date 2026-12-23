@@ -486,6 +486,23 @@ def test_the_connectors_are_read_again_before_every_connection(weekly):
     assert connect(weekly, 1.021)["status"] == "passed"
 
 
+def test_the_new_curve_a_refusal_advises_is_begun_over_the_check_that_waits(weekly):
+    """The check of a stand its curve does not fit can only wait: the window begins the new curve instead of it."""
+    appoint(weekly)
+    kit_passed(weekly)
+    take(weekly)
+    approve(weekly)
+    begin(weekly, "compare")
+    connector(weekly, "3.5mm")
+    assert connect(weekly, 1.021, expect=409)["detail"] == NOT_OF_THIS_STAND
+    written = journal(weekly)
+    begin(weekly, REFERENCE)
+    left, now = state(weekly)["session"]["checks"][-2:]
+    assert (left["kind"], left["refusal"]["code"], now["kind"], now["status"]) == ("weekly", "stopped", "reference", "pending")
+    assert connect(weekly, 1.020, 1.022, 1.021)["approved"] is False
+    assert journal(weekly) == written   # a check that was left is not a failed one
+
+
 def lose_a_sweep(env, vswr):  # noqa: F811
     """«Измерить», and the instrument does not answer: what the window shows then."""
     env["stub"].sweep = sides(vswr, vswr)

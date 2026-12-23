@@ -703,6 +703,16 @@ it("turns a server refusal code into a Russian reason, never the code", async ()
   expect(refusalText({ code: "control_failed", message: "" })).toMatch(/замеры СИ и КБ остановлены/);
 });
 
+it("a refusal that advises a new curve says where it is taken: there is no key for it here", () => {
+  for (const [code, message] of [["no_reference", "У контрольного перехода ВО.004 нет эталонной кривой — снимите её"],
+    ["other_planes", "Эталонная кривая к этому стенду не подходит: порт 2: кривая снята на SMA вилка, штырь, сейчас 3,5 мм вилка, штырь. Верните прежние разъёмы или снимите новую кривую"]]) {
+    expect(refusalText({ code, message })).toBe(`${message}. Кривую снимают в новом окне.`);
+  }
+  for (const [code, message] of [["no_reference", "Эталонная кривая перехода ВО.004 снята и ждёт утверждения в карточке ВАЦ"], ["other_planes", "Порт 1: в карточке СИ.100 не указаны разъёмы"]]) {
+    expect(refusalText({ code, message })).toBe(message);
+  }
+});
+
 it("offers to recover a session whose device answer was lost", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ state: "recovery_required", command: null }) }));
   const abort = vi.spyOn(vnaBenchApi, "abort").mockResolvedValue(state({ session: null }));

@@ -2427,8 +2427,9 @@ function ChecksPanel({ state, session, canEdit, busy, act }: {
   const dueOf = (kind: VnaBenchCheckKind) => state.due.find((entry) => entry.kind === kind);
   const working = workingCheck(session, dueOf("weekly"));
   const goesOn = working?.status === "pending" || working?.status === "running";
-  // Съёмка кривой, которая ждёт подключения, остального не держит: её могли начать и случайно.
-  const curveWaits = working?.status === "pending" && isCurveRun(working), holds = goesOn && !curveWaits;
+  // Еженедельная и съёмка кривой, пока ждут подключения, остального не держат: их начинают и случайно, а сменились разъёмы стенда — подключения
+  // не дождаться, и сервер советует снять новую кривую. Ежемесячную бросает только новая ежемесячная.
+  const waits = working?.status === "pending" && working.kind !== "monthly", holds = goesOn && !waits;
   const byPiece = working?.kind === "monthly" && working.phases.every((phase) => phase.piece);
   // Неоконченная — в блоке выше: «прервано» в этой строке спорило бы с её кнопкой.
   const inBlock = (check: VnaBenchCheck) => check === working && !check.finished_at && (byPiece || goesOn || Boolean(check.mode));
@@ -2451,9 +2452,9 @@ function ChecksPanel({ state, session, canEdit, busy, act }: {
   const anew = canLeave(monthly) && monthly.status !== "running" && (!holds || monthly === working), leaves = canLeave(capture) && capture.status !== "running";
   const shared = { session, calibration: state.calibration, canEdit, busy, act };
   const rows: CheckRow[] = CHECKS.map(({ kind, title, what }) => ({ key: kind, title, what, due: dueText(dueOf(kind)), dueLabel: "Срок", last: lastOf(kind),
-    action: leaves ? "Начать…" : "Начать", start: () => void begin(kind), ...(kind === "monthly" && anew && { action: "Начать заново…", open: true }), ...(kind === "weekly" && control && {
+    action: leaves ? "Начать…" : "Начать", idle: waits && working.kind === kind, start: () => void begin(kind), ...(kind === "monthly" && anew && { action: "Начать заново…", open: true }), ...(kind === "weekly" && control && {
       title: adapter ? `${title} ${adapter.number}` : title, what: `${what}${control.limits_note && ` ${control.limits_note}.`}`, problem: control.compare_problem }) }));
-  if (control && adapter) rows.push({ key: "curve", title: `Эталонная кривая — переход ${adapter.number}`, action: leaves ? "Начать заново…" : "Снять кривую", idle: curveWaits && !leaves,
+  if (control && adapter) rows.push({ key: "curve", title: `Эталонная кривая — переход ${adapter.number}`, action: leaves ? "Начать заново…" : "Снять кривую", idle: waits && isCurveRun(working) && !leaves,
     what: "Три подключения; с ней сравнивает еженедельная проверка. Действует после утверждения в карточке ВАЦ.", dueLabel: "Действует",
     due: control.waiting ? { text: "ждёт утверждения", tone: "tone-warn" } : curve ? { text: `от ${formatDay(viewerDay(curve.measured_at ?? curve.approved_at))}`, tone: "tone-ok" }
       : { text: "ещё не снята", tone: "tone-warn" },

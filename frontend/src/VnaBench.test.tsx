@@ -891,9 +891,9 @@ it("a new check is begun instead of the one the question was about: gone on with
   await waitFor(() => expect(start).toHaveBeenLastCalledWith("s1", 5, { kind: "monthly" }));
 });
 
-it("an unfinished monthly check stopped by another run is not left silently either; over a weekly one that goes on nothing is begun", async () => {
+it("an unfinished monthly check stopped by another run is not left silently either, whatever waits after it; during a sweep nothing is begun", async () => {
   const phases = [...[1, 2, 3].map((no) => monthlyPhase(no, "failed")), ...[1, 2, 3].map((no) => ({ ...monthlyPhase(no, "pending"), key: "load_p1" }))];
-  const weekly = (status: "passed" | "pending") => ({ id: "w1", version: 3, kind: "weekly" as const, status, result_text: null, refusal: null, started_at: "2026-12-23T10:30:00+01:00",
+  const weekly = (status: "passed" | "pending" | "running") => ({ id: "w1", version: 3, kind: "weekly" as const, status, result_text: null, refusal: null, started_at: "2026-12-23T10:30:00+01:00",
     finished_at: status === "passed" ? "2026-12-23T10:31:00+01:00" : null, phases: [{ key: "si009", label: "Контрольная мера СИ.009", status, connection_no: null, connections_total: null, result_text: null }] });
   const stopped = monthlyCheck({ status: "refused", refusal: { code: "stopped", message: "Прервано" }, phases, ...canRepeat });
   const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, checks: [stopped, weekly("passed")] }) }));
@@ -914,12 +914,12 @@ it("an unfinished monthly check stopped by another run is not left silently eith
   expect(await screen.findByRole("dialog", { name: "Провести проверку заново?" })).toBeInTheDocument();
   expect(start).not.toHaveBeenCalled();
   second.unmount();
-  read.mockResolvedValue(state({ session: session({ steps: allPassed, checks: [stopped, weekly("pending")] }) }));
-  render(<VnaBench canEdit />);
-  fireEvent.click(await screen.findByRole("button", { name: "Проверки ВАЦ (неделя, месяц)" }));
-  const list = await screen.findByRole("table", { name: "Проверки ВАЦ" });
-  expect(within(list).queryByRole("button", { name: "Начать заново…" })).toBeNull();
-  within(list).getAllByRole("button", { name: "Начать" }).forEach((button) => expect(button).toBeDisabled());
+  for (const [now, keys] of [["pending", ["Начать -", "Начать заново…"]], ["running", ["Начать -", "Начать -"]]] as const) {
+    read.mockResolvedValue(state({ session: session({ steps: allPassed, checks: [stopped, weekly(now)] }) }));
+    const view = render(<VnaBench canEdit />);
+    expect(listKeys((await openChecks()).table)).toEqual(keys);
+    view.unmount();
+  }
 });
 
 it("a label scanned over the checks presses nothing: no connection is taken that nobody has made", async () => {
@@ -1059,6 +1059,24 @@ it("a reference curve begun by mistake holds nothing: a check is begun at once, 
   expect(listKeys(table)).toEqual(["Начать -", "Начать", "Снять кривую -"]);   // кривую уже начали: первый шаг — в блоке выше
   fireEvent.click(within(row(/^Ежемесячная/)).getByRole("button"));
   await waitFor(() => expect(start).toHaveBeenCalledWith("s1", 4, { kind: "monthly" }));   // терять нечего — и спрашивать не о чем
+});
+
+it("a weekly check the stand no longer fits holds nothing either: the new curve its refusal advises is begun at once", async () => {
+  const other = "Эталонная кривая к этому стенду не подходит: порт 2: кривая снята на SMA вилка, штырь, сейчас 3,5 мм вилка, штырь. Верните прежние разъёмы или снимите новую кривую";
+  const waits: VnaBenchCheck = { ...taking(0), id: "w1", kind: "weekly", mode: "compare", phases: [{ ...taking(0).phases[0], connection_no: null, connections_total: null }] };
+  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(withChecks(waits));
+  vi.spyOn(vnaControlApi, "bench").mockResolvedValue(control({ compare_problem: other }));
+  const start = vi.spyOn(vnaBenchApi, "startCheck").mockResolvedValue(withChecks(waits));
+  const first = render(<VnaBench canEdit />);
+  const { table, row } = await openChecks();
+  await waitFor(() => expect(row(/^Еженедельная — контрольный переход ВО\.004$/)).toHaveTextContent(`${other}.`));   // до «Измерить», которому сервер откажет теми же словами
+  expect(listKeys(table)).toEqual(["Начать -", "Начать", "Снять кривую"]);
+  fireEvent.click(within(row(/^Эталонная кривая — переход/)).getByRole("button"));
+  await waitFor(() => expect(start).toHaveBeenCalledWith("s1", 4, { kind: "weekly", mode: "reference" }));   // подключение одно, и его ещё нет: терять нечего
+  first.unmount();
+  read.mockResolvedValue(withChecks({ ...waits, status: "running" }));
+  render(<VnaBench canEdit />);
+  await waitFor(async () => expect(listKeys((await openChecks()).table)).toEqual(["Начать -", "Начать -", "Снять кривую -"]));
 });
 
 it("a reference curve that has begun is taken again or left for a check, after the answer to what is lost", async () => {
