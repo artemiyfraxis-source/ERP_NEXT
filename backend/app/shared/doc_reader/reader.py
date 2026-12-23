@@ -26,7 +26,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from app.shared.inn import inn_valid, inns_in_text
-from app.shared.pdf_layout import known_text
 from app.shared.pdf_text import PdfLimitExceeded, pdf_text
 
 from . import closing
@@ -40,10 +39,9 @@ log = logging.getLogger(__name__)
 
 
 def text_layer(content: bytes) -> str:
-    """The PDF's own text when it is a real one (an electronic document, not a scan); '' otherwise — also for a text
-    with codes without a known character: its numbers may miss digits, so the pages are read as pictures."""
+    """The PDF's own text when it is a real one (an electronic document, not a scan); '' otherwise."""
     try:
-        text = known_text(content, pdf_text(content))
+        text = pdf_text(content)
     except PdfLimitExceeded:
         return ""
     except Exception:  # noqa: BLE001 — a broken text layer only means «read the pictures»

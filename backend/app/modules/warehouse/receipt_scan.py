@@ -12,7 +12,6 @@ import re
 from dataclasses import dataclass
 from datetime import date
 
-from app.shared.pdf_layout import known_text
 from app.shared.pdf_text import PdfLimitExceeded, pdf_text
 
 from . import receipt_ocr
@@ -125,8 +124,7 @@ def parse_upd_text(text: str) -> RecognisedUpd:
     prd_line = _PRD_LINE.search(text)
     prd_number, prd_date = prd_refs(prd_line[1]) if prd_line else ("", None)
     upd = next((match for pattern in _UPD if (match := pattern.search(text))), None)
-    # A number of an invoice has a digit: «Счёт № б/н» and a stray letter after «Счёт №» are none.
-    invoice = next((match for pattern in _INVOICE for match in pattern.finditer(text) if re.search(r"\d", match[1])), None)
+    invoice = next((match for pattern in _INVOICE if (match := pattern.search(text))), None)
     seller = _SELLER.search(text)
     inn = _SELLER_INN.search(text)
     if inn is None and seller is not None:
@@ -144,14 +142,14 @@ def parse_upd_text(text: str) -> RecognisedUpd:
 
 def recognise_upd_text(content: bytes, kind: str | None) -> tuple[RecognisedUpd, str, str]:
     """What the file says, a note for the screen («» — everything that is looked for was found) and the text it was
-    read from (its item rows are read by `upd_lines`). The text layer of a PDF first; nothing recognised in it, codes in
-    it without a known character (its numbers may miss digits) or a picture — OCR; no OCR on this server — `OCR_MISSING`."""
+    read from (its item rows are read by `upd_lines`). The text layer of a PDF first; nothing recognised in it (or a
+    picture) — OCR; no OCR on this server — `OCR_MISSING`."""
     if kind not in RECOGNISED_KINDS:
         return RecognisedUpd(), NO_TEXT, ""
     text, heavy = "", False
     if kind == "application/pdf":
         try:
-            text = known_text(content, pdf_text(content))
+            text = pdf_text(content)
         except PdfLimitExceeded:
             heavy = True
     found = parse_upd_text(text)

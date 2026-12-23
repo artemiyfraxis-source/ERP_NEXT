@@ -25,6 +25,7 @@ from uuid import UUID
 from app.shared import vision_llm
 from app.shared.file_types import sniffed_type
 from app.shared.identity import Actor
+from app.shared.pdf_text import undecoded_remark
 
 from . import quote_import as qi
 from . import rfq as rfq_service
@@ -221,6 +222,14 @@ def _refusal(text_refusal: str | None, reason: str, scan: bool) -> Refused:
 
 def import_file(uow: Any, actor: Actor, rfq_id: UUID, content: bytes, supplier_id: UUID | None, today: date,
                 scanner: ScanPages | None) -> dict:
+    """`_import_file` with a `remark` when the PDF has codes without a character: its digits are to be compared."""
+    answer = _import_file(uow, actor, rfq_id, content, supplier_id, today, scanner)
+    remark = undecoded_remark(content) if sniffed_type(content) == "application/pdf" else ""
+    return {**answer, "remark": remark} if remark else answer
+
+
+def _import_file(uow: Any, actor: Actor, rfq_id: UUID, content: bytes, supplier_id: UUID | None, today: date,
+                 scanner: ScanPages | None) -> dict:
     """A quote file (PDF / JPG / PNG) → proposed lines for the form, `reader` «text» or «model»; nothing saved."""
     kind = sniffed_type(content)
     if kind not in SCAN_KINDS:
@@ -229,10 +238,7 @@ def import_file(uow: Any, actor: Actor, rfq_id: UUID, content: bytes, supplier_i
         raise Refused("Файл больше 20 МБ — сожмите его или вставьте текст")
     text_refusal: str | None = None
     if kind == "application/pdf":
-        try:
-            text = qi.text_layer(content)
-        except qi.UnreadText as error:  # not a scan, but only the pictures of its pages can be trusted
-            text, text_refusal = "", str(error)
+        text = qi.text_layer(content)
         if text.strip():
             try:
                 return {**qi.parse_quote(uow, actor, rfq_id, text, supplier_id, "file", today), "reader": "text", "model": ""}

@@ -224,16 +224,14 @@ def test_offer_prices_without_vat_keep_rows_awaiting_invoice(procurement_api):
     assert not events(sessions, "procurement.invoice_recorded")
 
 
-def test_a_document_read_in_part_says_so_on_the_order_screen(procurement_api):
+def test_a_document_with_codes_without_a_character_says_so_on_the_order_screen(procurement_api):
     from tests.pdf_samples import composite_fonts_pdf
 
     client, _, sessions = procurement_api
     number, _lines = order(client, sessions, PARTS[:1])
     title = "Счёт на оплату № 45 от 01.10.2026"
-    found = recognize(client, number, composite_fonts_pdf(
-        {"F1": {"unicode": title}, "F2": {"unicode": title, "descendant": False}},
-        [("F1", 40, 700, [title]), ("F2", 300, 680, ["45"])])).json()
-    assert found["hint"].endswith("; Текст прочитан не полностью на стр. 1 — сверьте с файлом")
+    found = recognize(client, number, composite_fonts_pdf({"F1": {"unicode": title}}, [("F1", 40, 700, [title + "$"])])).json()
+    assert found["hint"].endswith("; В файле есть знаки без расшифровки (стр. 1) — сверьте цифры с документом")
 
 
 def test_foreign_currency_document_is_shown_but_not_applied(procurement_api):

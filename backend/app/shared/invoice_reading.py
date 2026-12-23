@@ -17,8 +17,8 @@ from dataclasses import dataclass, field
 
 from .invoice_header import InvoiceHeader, parse_invoice_text
 from .invoice_lines import InvoiceLine, parse_invoice_lines
-from .pdf_layout import KNOWN_PAGES, PdfLayout, pdf_layout
-from .pdf_text import FORM, UNREAD, PdfLimitExceeded, has_unread, pdf_text, without_forms
+from .pdf_layout import pdf_layout
+from .pdf_text import PdfLimitExceeded, pdf_text, undecoded_remark
 
 # Bumped when the reading learns something (RB kaiten.ts PARSER_VERSION was 3 when it was ported).
 PARSER_VERSION = "rb3"
@@ -31,8 +31,6 @@ _CYRILLIC = re.compile(r"[А-Яа-яЁё]")
 NO_SELLER = "поставщик не найден в тексте (скан?)"
 NO_TOTAL = "сумма не найдена"
 NO_LINES = "позиции не прочитаны"
-UNREAD_CODES = "часть символов файла не прочитана — сверьте с файлом"
-UNREAD_PAGES = "текст прочитан не полностью на стр. {pages} — сверьте с файлом"
 
 
 def line_json(line: InvoiceLine) -> dict:
@@ -51,7 +49,6 @@ class InvoiceReading:
     text: str = ""  # the text layer the header was read from; '' for a scan
     scan: bool = True  # no text layer to read
     issues: tuple[str, ...] = ()
-    unmapped: bool = False  # codes without a known character: numbers from the text of `pdf_text` are not used
 
     def as_json(self) -> dict:
         h = self.header
@@ -74,27 +71,6 @@ def reading_issues(header: InvoiceHeader, lines: tuple[InvoiceLine, ...] | list[
     return tuple(issues)
 
 
-def beside_layout(layout: PdfLayout, plain: str, content: bytes) -> str:
-    """The plain text next to the layout reader's: when that one has read the whole file, forms included, a form is no
-    gap of the plain text. A longer file than it looked at («Подписано ЭП» on its every page) is looked through here."""
-    if FORM in plain and not (layout.complete or layout.whole or layout.unread):
-        layout = pdf_layout(content, KNOWN_PAGES)
-    return without_forms(plain) if layout.complete else plain
-
-
-def unread_issue(layout: PdfLayout, plain: str) -> tuple[str, ...]:
-    """The remark on text that was not read: the pages the layout reader names, or codes without a known character in
-    the plain text (`plain`) of a file the layout reader did not read whole (it looks at the first pages, or failed)."""
-    if layout.unread:
-        return (UNREAD_PAGES.format(pages=", ".join(map(str, layout.unread))),)
-    return (UNREAD_CODES,) if has_unread(plain) and not layout.complete else ()
-
-
-def untrusted(layout: PdfLayout, plain: str) -> bool:
-    """Numbers of the plain text may miss digits: it has codes without a known character, or the layout reader met them."""
-    return bool(layout.unmapped) or has_unread(plain)
-
-
 def read_invoice(content: bytes, plain: str | None = None) -> InvoiceReading:
     """The reading of one file (PDF; anything else reads as a scan). `plain` — `pdf_text`'s text when the caller has
     read it already; otherwise it is read here and `PdfLimitExceeded` raised past the budget."""
@@ -103,14 +79,12 @@ def read_invoice(content: bytes, plain: str | None = None) -> InvoiceReading:
     if plain is None:
         plain = pdf_text(content)
     layout = pdf_layout(content)
-    plain = beside_layout(layout, plain, content)
-    text, pages, unread, unmapped = layout.text, layout.pages, unread_issue(layout, plain), untrusted(layout, plain)
-    if not unmapped and len(_CYRILLIC.findall(text)) < 10 <= len(_CYRILLIC.findall(plain)):
-        text, pages, unread = plain, [], ()  # the other reader has read every code of it
-    if len(text.replace(UNREAD, "").strip()) < SCAN_TEXT:
-        return InvoiceReading(issues=reading_issues(InvoiceHeader(), ()) + unread,
-                              unmapped=unmapped)
+    undecoded = tuple(filter(None, (undecoded_remark(content),)))
+    text, pages = layout.text, layout.pages
+    if len(_CYRILLIC.findall(text)) < 10 <= len(_CYRILLIC.findall(plain)):
+        text, pages = plain, []
+    if len(text.strip()) < SCAN_TEXT:
+        return InvoiceReading(issues=reading_issues(InvoiceHeader(), ()) + undecoded)
     header = parse_invoice_text(text)
     lines = tuple(parse_invoice_lines(pages))
-    return InvoiceReading(header, lines, text[:MAX_TEXT], False,
-                          reading_issues(header, lines) + unread, unmapped)
+    return InvoiceReading(header, lines, text[:MAX_TEXT], False, reading_issues(header, lines) + undecoded)
