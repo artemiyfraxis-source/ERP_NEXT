@@ -996,7 +996,7 @@ it("the row of the curve says what is in force and what waits, and why a new one
   expect(within(row(/^Эталонная кривая/)).getByRole("button")).toBeDisabled();
   expect(row(/^Эталонная кривая/)).toHaveTextContent("кривая снята и утверждена");
   expect(within(row(/^Эталонная кривая/)).queryByText("Годен")).toBeNull();
-  expect(row(/^Еженедельная/)).toHaveTextContent("—");   // снятая кривая — не проверка
+  expect(within(row(/^Еженедельная/)).queryByText("кривая снята и утверждена")).toBeNull();   // снятая кривая — не проверка
   expect(within(row(/^Еженедельная/)).getByRole("button", { name: "Начать" })).toBeEnabled();
   first.unmount();
   read.mockResolvedValue(state({ session: session({ steps: allPassed, checks: [{ ...measured, approved: false }] }) }));
@@ -1006,6 +1006,19 @@ it("the row of the curve says what is in force and what waits, and why a new one
   await waitFor(() => expect(again.row(/^Эталонная кривая/)).toHaveTextContent("ждёт утверждения"));
   expect(screen.getByRole("heading", { name: "Кривая снята — ждёт утверждения" })).toBeInTheDocument();
   expect(screen.getByText(/карточка ВАЦ СИ\.002, «Контрольный переход»/)).toBeInTheDocument();
+});
+
+it("while a curve is being measured the list does not argue with it", async () => {
+  const phases = [1, 2, 3].map((no) => ({ key: "si009", label: "Контрольный переход ВО.004", status: "pending" as const, connection_no: no, connections_total: 3, result_text: null }));
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, checks: [{ id: "c1", version: 4, kind: "weekly", mode: "reference", number: "ВО.004", approved: null,
+    status: "pending", result_text: null, refusal: null, started_at: "2026-12-23T12:00:00+01:00", finished_at: null, phases }] }) }));
+  vi.spyOn(vnaControlApi, "bench").mockResolvedValue(control({ compare_problem: "У контрольного перехода ВО.004 нет эталонной кривой — снимите её" }));
+  render(<VnaBench canEdit />);
+  const { table, row } = await openChecks();
+  expect(screen.getByRole("heading", { name: "Контрольный переход ВО.004 между портами 1 и 2" })).toBeInTheDocument();
+  await waitFor(() => expect(row(/^Еженедельная — контрольный переход ВО\.004$/)).toBeInTheDocument());
+  expect(within(table).queryByText(/снимите её/)).toBeNull();
+  within(table).getAllByRole("button").forEach((button) => expect(button).toBeDisabled());
 });
 
 it("the control adapter is read when the window opens, even over a running sweep, then waits for its end", async () => {
