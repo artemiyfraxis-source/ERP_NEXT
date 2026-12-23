@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ShopWorkloadView, lateText } from "./ShopWorkload";
 import type { ShopWorkload, WorkloadProject } from "./api";
@@ -44,7 +44,7 @@ it("shows the projects with their remaining hours, forecast and status, the late
   expect(screen.getAllByText("не успевает").length).toBeGreaterThan(0);
   expect(screen.getByText(/не успевают: 1/)).toBeInTheDocument();
   // the week strip: ЖУК is overloaded (300 h needed against 70 h)
-  expect(screen.getByText("300/70 ч · 429 %")).toBeInTheDocument();
+  expect(screen.getByLabelText(/^ЖУК, неделя/)).toHaveTextContent("429 % 300/70 ч");
   expect(screen.getByText(/Узкие места/)).toBeInTheDocument();
 });
 
@@ -82,13 +82,14 @@ it("names the sheet's projects without hours and counts the ETK projects outside
   }));
   render(<ShopWorkloadView />);
   await screen.findByText("713К.4");
-  fireEvent.click(screen.getByRole("button", { name: "Без ЭТК: 1 проект → показать" }));
-  expect(screen.getByRole("list", { name: "Проекты без выданной ЭТК" })).toHaveTextContent("621К.2");
-  expect(screen.getByText(/Нет в реестре «Проекты»/)).toHaveTextContent("часы по выданной ЭТК в расчёте: 716К.1 (12,5 ч), 717К.1 (норма не задана)");
+  // P5: одна таблица на все проекты — без отдельных плашек со списками номеров.
+  expect(screen.queryByText(/Нет в реестре «Проекты»/)).toBeNull();
+  const bare = screen.getAllByRole("row").find((row) => row.textContent?.includes("621К.2"))!;
+  expect(bare).toHaveTextContent("без ЭТК");
   // Строка проекта вне реестра — в таблице и в сводке, с пометкой.
   const stray = screen.getAllByRole("row").find((row) => row.textContent?.includes("716К.1"))!;
-  expect(stray).toHaveTextContent("нет в реестре");
-  expect(document.querySelector(".wl-summary")).toHaveTextContent("в 3 проектах");
+  expect(Array.from(stray.querySelectorAll("td")).map((cell) => cell.textContent)).toContain("нет");
+  expect(document.querySelector(".wl-summary")).toHaveTextContent("проектов: 4 = 3 в листе плана + 1 вне реестра · без часов: 1");
 });
 
 it("counts the summary and the week strip by the picked site (F12)", async () => {
@@ -102,12 +103,12 @@ it("counts the summary and the week strip by the picked site (F12)", async () =>
   await screen.findByText("713К.4");
   const summary = () => document.querySelector(".wl-summary")!;
   const strip = () => Array.from(document.querySelectorAll(".wl-strip tbody th")).map((head) => head.textContent);
-  expect(summary()).toHaveTextContent("осталось 340 ч в 2 проектах");
+  expect(summary()).toHaveTextContent("осталось 340 ч · проектов: 2");
   expect(summary()).toHaveTextContent("не успевают: 1");
-  expect(strip()).toEqual(["Весь цех", "ЦАР · 4 чел.", "ЖУК · 2 чел.", "Не распределено · свободная мощность цеха"]);
+  expect(strip()).toEqual(["Весь цех", "ЦАР · 4 чел.", "ЖУК · 2 чел.", "Не распределено · на свободную мощность"]);
 
   fireEvent.click(screen.getByRole("radio", { name: "ЦАР" }));
-  expect(summary()).toHaveTextContent("ЦАР: на 29.10.2026 · осталось 40 ч в 1 проекте");
+  expect(summary()).toHaveTextContent("ЦАР: на 29.10.2026 · осталось 40 ч · проектов: 1");
   expect(summary()).not.toHaveTextContent("не успевают");
   expect(summary()).toHaveTextContent("ЦАР 4 чел.");
   expect(strip()).toEqual(["ЦАР · 4 чел."]);
@@ -115,8 +116,8 @@ it("counts the summary and the week strip by the picked site (F12)", async () =>
   // «Не распределено» — своя строка: его спрос против свободной мощности участков (а не полоса «Весь цех»):
   // ЦАР 140 − 40 = 100 ч свободно, ЖУК перегружен (300 при 70) — свободного нет; 20 ч из 100 — 20 %.
   fireEvent.click(screen.getByRole("radio", { name: "Не распределено" }));
-  expect(strip()).toEqual(["Не распределено · свободная мощность цеха"]);
-  expect(screen.getByLabelText(/^не распределено, неделя/)).toHaveTextContent("20/100 ч · 20 %");
+  expect(strip()).toEqual(["Не распределено · на свободную мощность"]);
+  expect(screen.getByLabelText(/^не распределено, неделя/)).toHaveTextContent("20 % 20/100 ч");
 });
 
 it("an empty chip filter says so and does not claim the work is done (PP-15)", async () => {
@@ -150,8 +151,8 @@ it("shows hours next to the percent, and the rows add up to the shop row exactly
   render(<ShopWorkloadView />);
   await screen.findByText("713К.4");
   const cells = Array.from(document.querySelectorAll(".wl-strip tbody tr")).map((row) => row.querySelector(".wl-pct")!.textContent!);
-  expect(cells).toEqual(["100,2/210 ч · 48 %", "40,4/140 ч · 29 %", "59,4/70 ч · 85 %", "0,4/110 ч · 0 %"]);
-  const demand = cells.map((text) => Number(text.split("/")[0].replace(",", ".")));
+  expect(cells).toEqual(["48 % 100,2/210 ч", "29 % 40,4/140 ч", "85 % 59,4/70 ч", "0 % 0,4/110 ч"]);
+  const demand = cells.map((text) => Number(text.split("% ")[1].split("/")[0].replace(",", ".")));
   expect(demand[1] + demand[2] + demand[3]).toBeCloseTo(demand[0], 5);
 });
 
@@ -184,32 +185,57 @@ it("shows an incomplete workload as a lower bound and keeps unknown-only KBs vis
   expect(screen.getByRole("table", { name: "КБ проекта 713К.4" })).toHaveTextContent("≥ 0");
 });
 
-it("folds the projects without ETK into one chip; each number opens its project (critique P10)", async () => {
+it("the projects without ETK are rows of the same table behind one chip; a row opens its window and the project (critique P10, P5)", async () => {
   const numbers = Array.from({ length: 49 }, (_, index) => `${600 + index}К.1`);
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ ...DATA, no_etk: numbers }));
   const openProject = vi.fn();
   render(<ShopWorkloadView openProject={openProject} />);
-  const chip = await screen.findByRole("button", { name: "Без ЭТК: 49 проектов → показать" });
-  expect(screen.queryByText("600К.1")).toBeNull();
-  expect(chip).toHaveAttribute("aria-expanded", "false");
-  fireEvent.click(chip);
-  expect(screen.getByRole("button", { name: "Без ЭТК: 49 проектов → скрыть" })).toHaveAttribute("aria-expanded", "true");
-  fireEvent.click(screen.getByRole("button", { name: "648К.1" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Без ЭТК/ }));
+  expect(screen.queryByText("713К.4")).toBeNull();
+  fireEvent.click(screen.getByText("648К.1"));
+  const card = screen.getByRole("dialog", { name: "Часы проекта 648К.1" });
+  expect(card).toHaveTextContent("Выданной ЭТК у проекта нет");
+  fireEvent.click(within(card).getByRole("button", { name: "Открыть проект 648К.1" }));
   expect(openProject).toHaveBeenCalledWith("648К.1");
 });
 
-it("without access to «Проекты» the numbers stay text; no `no_etk` in the answer — no chip (critique P10)", async () => {
+it("without access to «Проекты» the window has no way out; no `no_etk` in the answer — no chip (critique P10)", async () => {
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ ...DATA, no_etk: ["621К.2"] }));
   const first = render(<ShopWorkloadView />);
-  fireEvent.click(await screen.findByRole("button", { name: /Без ЭТК/ }));
-  expect(screen.getByText("621К.2")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "621К.2" })).toBeNull();
+  fireEvent.click(await screen.findByText("621К.2"));
+  expect(within(screen.getByRole("dialog", { name: "Часы проекта 621К.2" })).queryByRole("button", { name: /Открыть проект/ })).toBeNull();
   first.unmount();
 
   fetch.mockImplementation(async () => json(DATA));
   render(<ShopWorkloadView />);
   await screen.findByText("713К.4");
   expect(screen.queryByRole("button", { name: /Без ЭТК/ })).toBeNull();
+});
+
+it("a project opens in a window, not under its row; the КБ with work left come first (P11)", async () => {
+  const kb = project({}).kbs[0];
+  const mixed = project({ kbs: [{ ...kb, index: "КБ1", done: 500, done_source: "отгружено", remaining: 0, hours: 0 }, { ...kb, index: "КБ2" }] });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ ...DATA, projects: [mixed] }));
+  render(<ShopWorkloadView />);
+  fireEvent.click(await screen.findByText("713К.4"));
+  const table = within(screen.getByRole("dialog", { name: "Часы проекта 713К.4" })).getByRole("table", { name: "КБ проекта 713К.4" });
+  const lines = within(table).getAllByRole("row").slice(1);
+  expect(lines.map((line) => [line.querySelector("b")?.textContent, line.className])).toEqual([["КБ2", ""], ["КБ1", "is-done"]]);
+  expect(lines[1]).toHaveTextContent("отгружено");
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("the shop row shows how much of the need nobody holds and where the capacity ends (P5)", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ ...DATA, weeks: [{ ...DATA.weeks[0], sites: {
+    "ЦАР": { capacity: 64, demand: 16, planned: 16, kinds: {} }, "ЖУК": { capacity: 0, demand: 0, planned: 0, kinds: {} },
+    "Не распределено": { capacity: 0, demand: 112, planned: 48, kinds: {} }, "Весь цех": { capacity: 64, demand: 128, planned: 64, kinds: {} } } }] }));
+  render(<ShopWorkloadView />);
+  const cell = await screen.findByLabelText(/^Весь цех, неделя/);
+  expect(Array.from(cell.querySelectorAll<HTMLElement>(".wl-track > *")).map((part) => [part.tagName, part.className, part.style.width || part.style.left])).toEqual([
+    ["I", "", "12.5%"], ["I", "free", "87.5%"], ["U", "", "50%"]]);
+  expect(cell).toHaveClass("over");
+  expect(screen.getByLabelText(/^ЖУК, неделя/)).toHaveTextContent("—");
 });
 
 it("a failed count shows the error with «Повторить», not an empty shop (critique P2)", async () => {
