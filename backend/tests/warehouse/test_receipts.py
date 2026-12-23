@@ -715,6 +715,13 @@ def test_scan_takes_header_and_lines_of_the_upd_purchasing_already_holds(stand):
 OCR_ROWS = (Path(__file__).parent / "fixtures" / "upd-1788-ocr-rows.txt").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(("text", "number"), [
+    ("Основание передачи: Счёт № б", ""), ("Основание: Счёт № б/н от 01.10.2026", ""),
+    ("Основание: Счёт № б\nСчёт № 45 от 01.10.2026", "45"), ("Основание: Счёт № УТ-45 от 01.10.2026", "УТ-45")])
+def test_an_invoice_number_of_a_upd_has_a_digit(text, number):
+    assert parse_upd_text(text).invoice_number == number
+
+
 OCR_CHECK = ("Проверьте количество: строки № 1, 2, 3, 4, 5, 6 — кол-во × цена не равно сумме или прочитано не всё")  # made-up sums
 
 

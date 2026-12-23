@@ -125,7 +125,8 @@ def parse_upd_text(text: str) -> RecognisedUpd:
     prd_line = _PRD_LINE.search(text)
     prd_number, prd_date = prd_refs(prd_line[1]) if prd_line else ("", None)
     upd = next((match for pattern in _UPD if (match := pattern.search(text))), None)
-    invoice = next((match for pattern in _INVOICE if (match := pattern.search(text))), None)
+    # A number of an invoice has a digit: «Счёт № б/н» and a stray letter after «Счёт №» are none.
+    invoice = next((match for pattern in _INVOICE for match in pattern.finditer(text) if re.search(r"\d", match[1])), None)
     seller = _SELLER.search(text)
     inn = _SELLER_INN.search(text)
     if inn is None and seller is not None:
