@@ -362,24 +362,36 @@ LUG = TerminalRecord(article="НВИ 2.5-4", maker="КВТ", kind="обжимн�
 def test_an_article_finds_its_row_whichever_decimal_sign_it_is_written_with(stored, asked):
     other = replace(LUG, article="НВИ 1.5-4")
     for row in (replace(LUG, article=stored), replace(LUG, article="REEL-1", article_bag=stored)):
-        assert matching_terminal_records((other, row), asked) == (row,)
-        assert resolve_terminal((other, row), asked, (wire_section("НВ4 1,5"),)).pull_force == "135"
-        assert matching_terminal_records((other, row), asked, any_sign=False) == ()  # as before
-        assert resolve_terminal((other, row), asked, (wire_section("НВ4 1,5"),), any_sign=False).pull_force == ""
+        assert matching_terminal_records((other, row), asked, any_sign=True) == (row,)
+        assert resolve_terminal((other, row), asked, (wire_section("НВ4 1,5"),), any_sign=True).pull_force == "135"
+        assert matching_terminal_records((other, row), asked) == ()  # a caller that does not ask for it — as before
+        assert resolve_terminal((other, row), asked, (wire_section("НВ4 1,5"),)).pull_force == ""
 
 
-def test_the_decimal_sign_is_part_of_the_size():
-    """«1,0» is not «10», «2,5» is not «25»: another lug, ten times the copper."""
-    for whole, part in (("НШВ 10-12", "НШВ 1,0-12"), ("НВИ 25-4", "НВИ 2,5-4")):
-        ten, one = replace(LUG, article=whole), replace(LUG, article=part.replace(",", "."))
-        assert matching_terminal_records((ten,), part) == ()
-        assert matching_terminal_records((ten, one), part) == matching_terminal_records((one, ten), part) == (one,)
-        assert matching_terminal_records((replace(LUG, article=part),), whole) == ()
+@pytest.mark.parametrize(("stored", "asked"), [
+    ("НШВ 10-12", "НШВ 1,0-12"), ("НВИ 25-4", "НВИ 2,5-4"), ("НШВ 1,0-12", "НШВ 10-12"),  # ten times the copper
+    ("НКИ 12.5", "НКИ 1-2,5"), ("НВИ 2.54", "НВИ 2,5-4"), ("X 1-25.4", "X 12,5.4"),  # where one number ends and the next begins
+    ("X1.2", "X1, 2"), ("X1.2", "X1 ,2"), ("X1,2", "X1. 2 3"),  # a list, not a decimal sign
+])
+def test_another_number_is_another_terminal(stored, asked):
+    assert matching_terminal_records((replace(LUG, article=stored),), asked, any_sign=True) == ()
+
+
+def test_an_article_of_several_rows_by_its_sign_is_nobodys():
+    """«НВИ 2.5-4» and «НВИ 2.5/4» are two articles of the base: whose norm «НВИ 2,5-4» asks for the order of the rows must not decide."""
+    dot, slash = LUG, replace(LUG, article="НВИ 2.5/4", pull_force_min="16 AWG: 140")
+    for rows in ((dot, slash), (slash, dot)):
+        assert matching_terminal_records(rows, "НВИ 2,5-4", any_sign=True) == ()
+        assert matching_terminal_records((*rows, replace(LUG, article="НВИ 2.54")), "НВИ 2,5-4", any_sign=True) == ()
+    # A row per section of one article is one terminal; so is the row beside another number.
+    thin, thick = replace(LUG, awg_to="16"), replace(LUG, article="нви 2.5-4", awg_from="14")
+    assert matching_terminal_records((thin, thick, replace(LUG, article="НВИ 2.54")), "НВИ 2,5-4", any_sign=True) == (thin, thick)
 
 
 def test_an_article_that_is_found_is_found_as_before():
     """Both spellings in the base: each card has the row it writes, letter by letter — nobody's row changes."""
     dot, comma = LUG, replace(LUG, article="НВИ 2,5-4", pull_force_min="16 AWG: 140")
     for rows in ((dot, comma), (comma, dot)):
-        assert matching_terminal_records(rows, "НВИ 2.5-4") == matching_terminal_records(rows, "нви 2.5 4") == (dot,)
-        assert matching_terminal_records(rows, "НВИ 2,5-4") == matching_terminal_records(rows, "нви 2,5 4") == (comma,)
+        for any_sign in (False, True):
+            assert matching_terminal_records(rows, "НВИ 2.5-4", any_sign=any_sign) == matching_terminal_records(rows, "нви 2.5 4", any_sign=any_sign) == (dot,)
+            assert matching_terminal_records(rows, "НВИ 2,5-4", any_sign=any_sign) == matching_terminal_records(rows, "нви 2,5 4", any_sign=any_sign) == (comma,)

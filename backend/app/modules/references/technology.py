@@ -354,20 +354,25 @@ def _normalized_article(value: str) -> str:
 
 
 def _decimal_article(value: str) -> str:
-    """`_normalized_article` that keeps the sign between two digits, comma and dot alike: «НВИ 2,5-4» is «НВИ 2.5-4», and «НШВ 1,0-12»
-    is not «НШВ 10-12»."""
-    return _normalized_article(re.sub(r"(?<=\d)[.,](?=\d)", ",", str(value or "")))
+    """An article by its numbers: the sign between two digits stays, comma and dot alike, and so does the boundary between two numbers.
+    «НВИ 2,5-4» is «НВИ 2.5-4»; it is neither «НВИ 25-4» nor «НВИ 2.54», and «X1, 2», a list, is not «X1.2»."""
+    text = re.sub(r"(?<=\d)[.,](?=\d)", "·", str(value or ""))
+    return _normalized_article(re.sub(r"(?<=\d)[\s./()_-]+(?=\d)", "|", text))
 
 
 def matching_terminal_records(
-    records: Iterable[TerminalRecord], article: str, *, any_sign: bool = True,
+    records: Iterable[TerminalRecord], article: str, *, any_sign: bool = False,
 ) -> tuple[TerminalRecord, ...]:
     """The rows of a terminal by its REEL or BAG article (`_terminal_records_by`). `any_sign` — an article no row has is asked once
-    more by its decimal sign: a card writes «2,5» where the base has «2.5», and the other way round (coordinator 22–23.12.2026). An
-    article that is found without it is found as before."""
+    more by its decimal sign: a card writes «2,5» where the base has «2.5», and the other way round (coordinator 22–23.12.2026); rows
+    of several articles are none, whose terminal it is nobody can say. An article that is found without it is found as before. Only for
+    one wire in one contact (`techcard_build._one_wire_per_contact`): the lookup knows no other norm."""
     records = tuple(records)
-    return _terminal_records_by(_normalized_article, records, article) or (
-        _terminal_records_by(_decimal_article, records, article) if any_sign else ())
+    found = _terminal_records_by(_normalized_article, records, article)
+    if found or not any_sign:
+        return found
+    found = _terminal_records_by(_decimal_article, records, article)
+    return found if len({record.article.casefold().strip() for record in found}) == 1 else ()
 
 
 def _terminal_records_by(key: Callable[[str], str], records: tuple[TerminalRecord, ...], article: str) -> tuple[TerminalRecord, ...]:
@@ -604,7 +609,7 @@ def resolve_terminal(
     article: str,
     sections: Iterable[WireSection],
     *,
-    any_sign: bool = True,
+    any_sign: bool = False,
 ) -> TerminalResolution:
     records = tuple(records)
     candidates = matching_terminal_records(records, article, any_sign=any_sign)
