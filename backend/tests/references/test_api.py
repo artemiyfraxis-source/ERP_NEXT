@@ -202,6 +202,18 @@ def test_resolves_terminal_norm_from_current_technology_snapshot(references_api)
     assert [item["found"] for item in resolved.json()["by_section"]] == [True, True]
 
 
+def test_the_form_asks_for_an_article_as_the_base_writes_it(references_api):
+    """The generator's form knows neither the other decimal sign nor a shared contact: a norm shown there for «НВИ 2,5-4» would stand
+    beside «нет в БД.ТЕР» and its offer to write a new, empty row (#1622, coordinator 23.12.2026)."""
+    references_api.put("/api/references/tech-operations/snapshot", json={"schema_version": 14, "records": [{
+        "tab": "ter", "display_text": "КВТ | НВИ", "source_sheet": "БД.ТЕР",
+        "fields": {"terArticle": "НВИ 2.5-4", "terApplicator": "M32", "terPullForceMin": "16 AWG: 135; 14 AWG: 200", "awgFrom": "16", "awgTo": "14"}}]})
+    ask = lambda article: references_api.post("/api/references/technology/resolve-terminal", json={  # noqa: E731
+        "article": article, "wires": ["UL1007 16 AWG"], "gost_awg": {}}).json()
+    assert (ask("НВИ 2.5-4")["pull_force"], ask("НВИ 2.5-4")["applicator"]) == ("135", "M32")
+    assert ask("НВИ 2,5-4") == ask("НЕТ-В-БАЗЕ") and ask("НВИ 2,5-4")["by_section"][0]["found"] is False
+
+
 def test_rejects_outdated_technology_snapshot_schema(references_api):
     response = references_api.put("/api/references/tech-operations/snapshot", json={
         "schema_version": 13,

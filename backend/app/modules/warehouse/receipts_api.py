@@ -22,7 +22,7 @@ import re
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
@@ -32,6 +32,7 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, warehouse_edit_principal, warehouse_view_principal
+from app.shared.doc_reader.quantities import window_answer
 from app.shared.stored_files import file_response
 from app.workflows.receipt_upd_registry import push_after_accept
 from app.workflows.warehouse_grn_context import validate_warehouse_grn_context
@@ -126,6 +127,9 @@ class AcceptPayload(StockItemInput):
     upd_name: str = Field(default="", max_length=UPD_NAME_LIMIT)  # the item row as the УПД prints it
     acceptance_id: UUID
     learning: LearningPayload | None = None
+    # The quantity the reader doubted, as the window showed it («» — not read), when the storekeeper answered it there:
+    # for the journal only, nothing is checked by it — a bad note is dropped, never a refusal.
+    read_quantity: Any = None
 
     def manual_item(self, warehouse: str = "") -> ManualStockItem:
         return replace(super().manual_item(warehouse), upd_name=self.upd_name)
@@ -305,6 +309,7 @@ def accept_line(
             confirm_expected=payload.confirm_expected, actor=principal.actor, now=now,
             acceptance_id=payload.acceptance_id,
             learning=receipt_learning.LearningChoice(**payload.learning.model_dump()) if payload.learning else None,
+            reading=window_answer(payload.read_quantity, payload.quantity),
         ),
         uow_factory(),
         expected,

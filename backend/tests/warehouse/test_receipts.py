@@ -715,6 +715,9 @@ def test_scan_takes_header_and_lines_of_the_upd_purchasing_already_holds(stand):
 OCR_ROWS = (Path(__file__).parent / "fixtures" / "upd-1788-ocr-rows.txt").read_text(encoding="utf-8")
 
 
+OCR_CHECK = ("Проверьте количество: 6 строк — кол-во × цена не равно сумме или прочитано не всё")  # made-up sums
+
+
 def test_scan_without_a_registry_upd_reads_the_rows_off_the_scan_and_snaps_known_articles(stand, monkeypatch):
     """Owner 23.10, the first real scan: the article from the name, the roll length × the rolls (26.10: a tape's
     «9мм*16м» is its size — it stays 2 шт)."""
@@ -729,7 +732,7 @@ def test_scan_without_a_registry_upd_reads_the_rows_off_the_scan_and_snaps_known
     body = _scan(client, "скан.png", PNG, "image/png")
 
     assert body["recognised"]["upd_number"] == "123"
-    assert body["note"] == "Строки прочитаны со скана (6) — сверьте артикулы и количество"
+    assert body["note"] == "Строки прочитаны со скана (6) — сверьте артикулы и количество. " + OCR_CHECK
     assert [(line["article"], line["quantity"], line["unit"], line["packs"], line["pack"]) for line in body["lines"]] == [
         ("МТ-2К 6,4/3,2 белая", "300", "м", "3", "100 м"),
         ("МТ-2К 4,8/2,4 белая", "300", "м", "3", "100 м"),
@@ -748,7 +751,7 @@ def test_scan_rows_come_even_when_the_header_is_not_read(stand, monkeypatch):
     monkeypatch.setattr(receipt_ocr, "ocr_text", lambda content, kind: OCR_ROWS)
     body = _scan(client, "скан.png", PNG, "image/png")
     assert len(body["lines"]) == 6
-    assert body["note"] == "Шапка не распознана — заполните вручную. Строки прочитаны со скана (6) — сверьте артикулы и количество"
+    assert body["note"] == "Шапка не распознана — заполните вручную. Строки прочитаны со скана (6) — сверьте артикулы и количество. " + OCR_CHECK
 
 
 def test_upd_text_reads_word_dates_and_a_seller_without_marks():

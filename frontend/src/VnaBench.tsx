@@ -1829,6 +1829,8 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     // Переход уходит с одного порта на другой: сначала порт, с которого его сняли, — сервер не примет его на обоих.
     const waits = ([port, links]: [1 | 2, VnaStandLinkInput[]]) => Number(links.some((link) => views[2 - port].links.some((other) => other.instrument_id === link.instrument_id)));
     writes.sort((a, b) => waits(a) - waits(b));
+    // Меняются местами: каждый ждёт, пока освободится другой порт. Один сначала освобождают — записью «на порту пусто».
+    if (writes.length > 1 && writes.every(waits)) writes.unshift([writes[1][0], []]);
     const refused = await writeStand(writes);
     if (refused) setStandError(refused.problems.length ? [...new Set(refused.problems.map((one) => one.text))].join("; ") : refused.text);
   }

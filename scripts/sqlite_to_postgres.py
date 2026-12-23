@@ -13,7 +13,7 @@ With --yes every PostgreSQL table is emptied and refilled in ONE transaction —
 PostgreSQL (migrations/env.py), so table order does not matter — and the row counts are compared before COMMIT:
 any difference rolls everything back. Sequences are moved past the copied ids afterwards.
 A server that already has issued ЭТК or ТД is refused: they are kept five years (owner 26.10.2026). So is a server where
-people have worked: its journal and the rows behind the passports are deleted by nobody (migration 0273), this script
+people have worked: its journal and the rows behind the passports are deleted by nobody (migrations 0273, 0274), this script
 included. Such a server needs a new empty database.
     python ../scripts/sqlite_to_postgres.py --check                                    # may this server be replaced at all?
 --check only reads and takes no lock: deploy/move-local-db.ps1 asks it while everything still runs.
@@ -95,7 +95,7 @@ def refuse_to_drop_documents(conn) -> None:
 
 
 def guarded_tables(conn) -> set[str]:
-    """The tables whose TRUNCATE the base itself refuses, even when they are empty (migration 0273): read from its catalogue."""
+    """The tables whose TRUNCATE the base itself refuses, even when they are empty (migrations 0273 and 0274): read from its catalogue."""
     return set(conn.execute(text(
         "SELECT c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
         "WHERE NOT t.tgisinternal AND t.tgtype & 32 <> 0 AND pg_table_is_visible(c.oid)")).scalars())  # 32 — on TRUNCATE
