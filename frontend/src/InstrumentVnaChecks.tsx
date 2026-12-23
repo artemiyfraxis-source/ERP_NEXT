@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { failureText, vnaChecksApi, type VnaCheckDue, type VnaCheckRecord, type VnaChecksSnapshot } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
-import { formatDateTime, formatDay, formatNumber } from "./format";
+import { formatDateTime, formatDay, formatNumber, toleranceShare } from "./format";
 import { viewerDay } from "./serverTime";
 import { useConfirmReason } from "./useConfirm";
 
 const dueTone = (due: VnaCheckDue) => due.status === "ok" ? "tone-ok" : due.status === "failed" ? "tone-danger" : "tone-warn";
 const localDay = (value: string | null) => value ? formatDay(viewerDay(value)) : "";
 const num = (value: number | null, digits: number) => value === null ? "" : formatNumber(value, { digits, minDigits: digits });
+const shareOf = (row: VnaCheckRecord) => row.kit_ratio === null ? "" : toleranceShare(row.kit_ratio);
 const confidenceText = (row: VnaCheckRecord) => row.confidence_passed === null ? "" : row.confidence_passed ? "Годен" : "Не годен";
 const kindShort: Record<VnaCheckRecord["kind"], string> = {
   session: "Калибровка АКМ", flex: "Изгиб тракта", control_standard: "Контрольная мера", kit_standards: "Меры 6650F27",
@@ -21,7 +22,7 @@ const annulmentText = ({ annulment }: VnaCheckRecord) =>
   annulment ? `Аннулирована: ${annulment.by}, ${formatDateTime(annulment.at)} — ${annulment.reason}` : "";
 
 /** Чем именно проверка не пройдена — перед решением о ней. */
-const failedBy = (row: VnaCheckRecord) => row.kind === "kit_standards" ? `худшая доля допуска ${num(row.kit_ratio, 2)}`
+const failedBy = (row: VnaCheckRecord) => row.kind === "kit_standards" ? `худшая доля допуска ${shareOf(row)}`
   : `КСВН ${num(row.vswr_dev, 4)} при U ${num(row.vswr_limit, 4)}, S21 ${num(row.s21_dev_db, 3)} дБ при U ${num(row.s21_limit_db, 2)} дБ`;
 
 const columns: DataColumn<VnaCheckRecord>[] = [
@@ -38,7 +39,7 @@ const columns: DataColumn<VnaCheckRecord>[] = [
   { key: "vswr_dev", title: "Откл. КСВН", value: (row) => row.vswr_dev, numeric: true, width: 92, render: (row) => num(row.vswr_dev, 4) },
   { key: "vswr_limit", title: "U КСВН", value: (row) => row.vswr_limit, numeric: true, width: 80, render: (row) => num(row.vswr_limit, 4) },
   { key: "s21_dev", title: "Откл. S21, дБ", value: (row) => row.s21_dev_db, numeric: true, width: 96, render: (row) => num(row.s21_dev_db, 3) },
-  { key: "kit_ratio", title: "Доля допуска", value: (row) => row.kit_ratio, numeric: true, width: 96, render: (row) => num(row.kit_ratio, 2) },
+  { key: "kit_ratio", title: "Доля допуска", value: (row) => row.kit_ratio, numeric: true, width: 96, render: shareOf },
   { key: "vna_t", title: "Т ВАЦ, °C", value: (row) => row.vna_temperature_c, numeric: true, width: 80, render: (row) => num(row.vna_temperature_c, 1), hidden: true },
   { key: "acm_t", title: "Т АКМ, °C", value: (row) => row.acm_temperature_c, numeric: true, width: 80, render: (row) => num(row.acm_temperature_c, 1), hidden: true },
   { key: "acm", title: "АКМ, зав. №", value: (row) => row.acm_serial, width: 100, hidden: true },

@@ -190,6 +190,26 @@ def test_the_load_out_at_both_plugs_is_one_piece_and_at_a_plug_and_a_socket_two(
     assert checks.repeat_problem(three, "load_p1").startswith("Вне допуска: ХХ розетка, СН розетка. ")
 
 
+@pytest.mark.parametrize("bad", [
+    dict(ratio=1.2), dict(result_text="Δ отражения 0,8 ≤ 0,61 дБ — не годен")])   # the second — as a connection was kept before #1616
+def test_the_only_repeat_is_not_given_where_it_can_no_longer_help(bad):
+    """The short of port 1 is out by its three connections. One connection puts a piece out (14.8.1): with another piece out too the
+    check cannot pass any more; the same short out at port 2 is repeated at both ports, once its three connections are made."""
+    pieces = kit()
+
+    def asked(*rows):
+        return checks.repeat_problem(checks.series_of(pieces, [*connected(pieces[0]), *connected(pieces[1], ratio=1.31), *rows]), "short_p1")
+
+    def first(piece, result):
+        return SimpleNamespace(target=piece.target, standard=piece.kind, connection_no=1, result=result)
+    good = dict(ratio=0.9, result_text="Δ отражения 0,1 ≤ 0,61 дБ — годен")
+    assert asked(first(pieces[2], good)) == asked(*connected(pieces[2]), *connected(pieces[3]), first(pieces[4], good)) == ""
+    assert asked(first(pieces[2], bad)) == (
+        "Вне допуска: КЗ розетка, СН розетка. Повторить можно только одну меру (СТО 14.8.2) — проведите проверку заново")
+    assert asked(*connected(pieces[2]), *connected(pieces[3]), first(pieces[4], bad)) == (
+        "КЗ розетка, 6650F27-DF, порт 2: сначала снимите все три подключения")
+
+
 def test_the_edge_of_the_tolerance_is_inside_it():
     pieces = kit()
     assert checks.out_of_tolerance(checks.series_of(pieces, measured(pieces, thru=1.0))) == []
@@ -205,6 +225,14 @@ def test_the_journal_says_the_share_of_each_piece_and_both_series_of_a_repeated_
     note = checks.journal_note(series, "грязь на разъёме")
     assert "; КЗ п.1 0,62 (повтор, первая серия 1,31); СН п.1 0,5; " in note
     assert note.endswith("; перемычка 0,5. Причина повтора: грязь на разъёме")
+
+
+def test_a_share_next_to_the_limit_is_told_from_it():
+    assert [checks.share_text(share) for share in (0.4, 0.99, 0.997, 0.9999, 1, 1.004, 1.0004, 1.000001, 1.01, 1.31, 1000)] == [
+        "0,4", "0,99", "0,997", "0,9999", "1", "1,004", "1,0004", "1,000001", "1,01", "1,31", "1000"]
+    pieces = kit()
+    rows = [*measured(pieces, short_p1=1.004), *connected(pieces[1], ratio=0.997, again=True)]
+    assert "; КЗ п.1 0,997 (повтор, первая серия 1,004); " in checks.journal_note(checks.series_of(pieces, rows, again=["short_p1"]))
 
 
 @pytest.mark.parametrize(("results", "words"), [
@@ -314,10 +342,15 @@ def shop(moment) -> str:
     return f"{shop_moment(moment):%d.%m.%Y %H:%M}"
 
 
+def masked(said: str) -> str:
+    """What was out of tolerance, without the measured numbers."""
+    return re.sub(r"(отражения|\|Г\||пределе|ΔS21) \d+(?:,\d+)?", r"\1 N", said)
+
+
 def left_out(note: str) -> list[str]:
     """What the row names of earlier checks, the measured numbers masked."""
     _own, *tail = note.split(". Вне допуска до этой проверки: ")
-    return re.sub(r"(отражения|\|Г\||пределе|ΔS21) \d+(?:,\d+)?", r"\1 N", tail[0]).split("; ") if tail else []
+    return masked(tail[0]).split("; ") if tail else []
 
 
 def journal(env):  # noqa: F811
@@ -350,7 +383,7 @@ def test_a_kit_of_both_connectors_passes_from_what_todays_window_sends(env, plan
     press(env)
     check = check_of(env)
     assert (check["status"], len(check["phases"])) == ("passed", 21), check
-    assert check["result_text"].startswith("худшая доля допуска ")
+    assert check["result_text"] == "худшая доля допуска 0 ≤ 1"   # the pieces of the stub are ideal
     assert "перемычка" not in check["phases"][-1]["result_text"] and "ΔS21" in check["phases"][-1]["result_text"]
     [(passed, note)] = journal(env)
     assert passed and note.startswith("Доля допуска √(U²+δ²) по мерам: ХХ п.1 ") and "; перемычка " in note
@@ -434,12 +467,13 @@ def test_a_piece_connected_wrong_is_taken_once_more_before_the_next_one(monthly)
 
 
 def told(env, event_type):  # noqa: F811
-    """The events of the VNA's audit: by whom, and what they say besides the ids of the session and the check."""
+    """The events of the VNA's audit: by whom, and what they say besides the ids of the session and the check, the numbers masked."""
     with env["sessions"]() as session:
         found = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == event_type)
                                 .order_by(AuditEventRow.occurred_at)).all()
         assert {row.aggregate_id for row in found} <= {UUID(S2_INSTRUMENT)}
-        return [(row.actor_name, {key: value for key, value in row.details.items() if not key.endswith("_id")}) for row in found]
+        return [(row.actor_name, {key: [masked(one) for one in value] if key == "out" else value
+                                  for key, value in row.details.items() if not key.endswith("_id")}) for row in found]
 
 
 def test_every_repeat_asked_for_is_kept_and_journaled_at_once_even_if_it_is_never_finished(monthly):
@@ -448,7 +482,8 @@ def test_every_repeat_asked_for_is_kept_and_journaled_at_once_even_if_it_is_neve
     begin(monthly)
     press(monthly, wrong={"open_p1"}, times=3)
     repeat(monthly, "open_p1", "грязь на разъёме")
-    asked = ("Admin", {"piece": "ХХ розетка, 6650F27-KF, порт 1", "reason": "грязь на разъёме"})
+    asked = ("Admin", {"piece": "ХХ розетка, 6650F27-KF, порт 1", "out": ["ХХ п.1 — Δ отражения N дБ при пределе N дБ"],
+                       "reason": "грязь на разъёме"})
     assert told(monthly, "production.vna_check_repeat_asked") == [asked]   # before a single connection of it
     press(monthly, times=1)
     assert (check_of(monthly)["dropped"], check_of(monthly)["journaled"]) == ([], False)
@@ -493,10 +528,8 @@ def test_a_check_left_for_a_new_one_is_journaled_with_what_was_out_and_its_rows_
     press(monthly, wrong={"open_p1", "short_p1"}, times=5)
     left = check_of(monthly)["id"]
     begin(monthly)
-    [(who, said)] = told(monthly, "production.vna_check_abandoned")
-    assert (who, said["made"]) == ("Admin", 5)
-    assert [re.sub(r"\d+(?:,\d+)?(?= дБ)", "N", one) for one in said["out"]] == [
-        "ХХ п.1 — Δ отражения N дБ при пределе N дБ", "КЗ п.1 — Δ отражения N дБ при пределе N дБ"]   # the short by two connections of three
+    assert told(monthly, "production.vna_check_abandoned") == [("Admin", {"made": 5, "out": [
+        "ХХ п.1 — Δ отражения N дБ при пределе N дБ", "КЗ п.1 — Δ отражения N дБ при пределе N дБ"]})]   # the short by two connections of three
     with monthly["sessions"]() as session:
         assert session.scalar(select(func.count()).select_from(VnaBenchItemRow).where(VnaBenchItemRow.run_id == UUID(left))) == 5
     press(monthly)
@@ -519,6 +552,10 @@ def test_a_repeat_left_for_a_new_check_is_journaled_the_failed_check_is_already_
 def test_a_load_out_at_both_ports_is_repeated_at_both_for_one_reason(monthly):
     """14.8.2, «одна мера»: the stand ends in two plugs, so one and the same load is dirty at port 1 and at port 2."""
     begin(monthly)
+    press(monthly, wrong={"load_p1", "load_p2"}, times=16)   # at port 1 whole, at port 2 by its first connection: a repeat now would miss it
+    assert check_of(monthly)["can_repeat"] is None
+    assert repeat(monthly, "load_p1", expect=409)["detail"] == {
+        "code": "repeat_refused", "message": "СН розетка, 6650F27-LF, порт 2: сначала снимите все три подключения"}
     press(monthly, wrong={"load_p1", "load_p2"})
     check = check_of(monthly)
     both = {"measure": "load_p1", "places": ["load_p1", "load_p2"], "label": "СН розетка, 6650F27-LF, порты 1 и 2"}
@@ -527,6 +564,8 @@ def test_a_load_out_at_both_ports_is_repeated_at_both_for_one_reason(monthly):
     repeat(monthly, "load_p2")   # named by either of its places
     check = check_of(monthly)
     assert {key: check["repeated"][key] for key in both} == both and check["can_repeat"] is None
+    [(_who, said)] = told(monthly, "production.vna_check_repeat_asked")
+    assert (said["piece"], said["out"]) == (both["label"], [f"СН п.{port} — |Г| N при пределе N" for port in (1, 2)])
     assert [(p["key"], p["status"]) for p in check["phases"] if p["again"]] == [
         (key, "pending") for key in ("load_p1", "load_p2") for _ in range(3)]
     press(monthly, times=3)
@@ -676,6 +715,42 @@ def test_a_check_opened_by_the_repeat_goes_on_after_another_run(monthly):
         stub.drive()
     assert of_the_month()["status"] == "passed"
     assert [passed for passed, _note in journal(monthly)] == [False, True]
+
+
+def test_a_share_just_over_the_limit_never_reads_as_the_limit(monthly, monkeypatch):
+    monkeypatch.setattr(checks, "judge_kit_standard", lambda *_of: SimpleNamespace(ratio=1.004, deviation=0.4016, limit=0.4))
+    begin(monthly)
+    press(monthly)
+    check = check_of(monthly)
+    assert (check["status"], check["result_text"]) == ("failed", "худшая доля допуска 1,004 > 1")
+    assert check["phases"][2]["result_text"].endswith("; по трём подключениям 1,004 допуска")
+    [(passed, note)] = journal(monthly)
+    assert not passed and note.startswith("Доля допуска √(U²+δ²) по мерам: ХХ п.1 1,004; ")
+
+
+def test_a_repeat_is_not_taken_under_a_calibration_that_has_run_out(monthly):
+    """11.5, four hours. The window hides the key then; the server answers whoever asks all the same, and the repeat stays unspent."""
+    begin(monthly)
+    press(monthly, wrong={"open_p1"}, times=3)
+    monthly["clock"].now += timedelta(hours=4, minutes=1)
+    control_heartbeat(monthly["agent"], version=checks.KIT_AGENT)
+    refusal = repeat(monthly, "open_p1", expect=409)["detail"]
+    assert refusal["code"] == "calibration_expired" and "откалибруйте заново" in refusal["message"]
+    check = check_of(monthly)
+    assert (check["repeated"], len(check["phases"]), told(monthly, "production.vna_check_repeat_asked")) == (None, 21, [])
+    recalibrate(monthly)
+    assert (check_of(monthly)["dropped"], check_of(monthly)["can_repeat"]) == ([], None)   # nothing was asked for: nothing has ended
+
+
+def test_a_piece_out_by_its_first_connection_takes_the_repeat_of_another_away(monthly):
+    begin(monthly)
+    press(monthly, wrong={"open_p1"}, times=3)
+    assert check_of(monthly)["can_repeat"]["places"] == ["open_p1"]
+    press(monthly, wrong={"short_p1"}, times=1)
+    assert check_of(monthly)["can_repeat"] is None
+    assert repeat(monthly, "open_p1", expect=409)["detail"] == {"code": "repeat_refused", "message": (
+        "Вне допуска: ХХ розетка, КЗ розетка. Повторить можно только одну меру (СТО 14.8.2) — проведите проверку заново")}
+    assert told(monthly, "production.vna_check_repeat_asked") == []
 
 
 def test_what_may_not_be_repeated(monthly):

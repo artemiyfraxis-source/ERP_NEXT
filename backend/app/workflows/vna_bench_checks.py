@@ -180,6 +180,11 @@ class Series:
         """The share of the tolerance its worst connection takes, once all three are made; over 1 — the piece is out."""
         return self.rows[-1].result["ratio"] if self.done else None
 
+    @property
+    def out(self) -> bool:
+        """Is the piece out by the connections made so far? One of the three is enough (14.8.1)."""
+        return bool(self.rows) and is_out(self.rows)
+
 
 def series_of(kit: Sequence[Measure], rows: Sequence, again: Collection[str] = ()) -> list[Series]:
     """The series of a check in the order they are made. `again` — the places (`Measure.key`) of the piece that is taken once
@@ -212,14 +217,24 @@ def kit_phases(series: Sequence[Series]) -> list[dict]:
             for one in series for number in range(1, bench.REPEATS + 1)]
 
 
+def is_out(rows: Sequence) -> bool:
+    """Any of the accepted connections of one series is out of tolerance; the third may be still to come."""
+    if (worst := rows[-1].result.get("ratio")) is not None:   # of the connections made so far
+        return worst > 1
+    return any((row.result.get("result_text") or "").endswith("не годен") for row in rows)   # made before #1616: in words only
+
+
 def out_of_tolerance(series: Sequence[Series]) -> list[Series]:
+    """The pieces a repeat may be asked for: all three connections are made, one of them is out."""
     return [one for one in deciding(series) if one.ratio is not None and one.ratio > 1]
 
 
 def repeat_problem(series: Sequence[Series], key: str) -> str:
     """Why the piece in this place may not be taken once more now; '' — it may, and wherever it is out. СТО изм. 3, 14.8.2:
     one piece, once a check, all three connections, when it went out of tolerance because it was connected wrong. The piece
-    is the physical one: between two plugs the same open goes on both ports, and its dirt is seen on both."""
+    is the physical one: between two plugs the same open goes on both ports, and its dirt is seen on both. The only repeat is
+    not given where it can no longer help: another piece is out by its first connection already, or this very one at the other
+    port, where its three connections are still being made."""
     if any(one.again for one in series):
         return "Повторить можно одну меру и один раз за проверку (СТО 14.8.2) — проведите проверку заново"
     one = next((found for found in series if found.measure.key == key), None)
@@ -229,12 +244,13 @@ def repeat_problem(series: Sequence[Series], key: str) -> str:
         return f"{one.measure.label}: сначала снимите все три подключения"
     if one.ratio <= 1:
         return f"{one.measure.label}: в допуске — повторять незачем"
-    out = {found.measure.mark: found.measure.name if found.measure.port else found.measure.short
-           for found in out_of_tolerance(series)}
-    if len(out) > 1:
-        return (f"Вне допуска: {', '.join(out.values())}. Повторить можно только одну меру (СТО 14.8.2) — "
+    out = [found for found in series if found.out]
+    pieces = {found.measure.mark: found.measure.name if found.measure.port else found.measure.short for found in out}
+    if len(pieces) > 1:
+        return (f"Вне допуска: {', '.join(pieces.values())}. Повторить можно только одну меру (СТО 14.8.2) — "
                 "проведите проверку заново")
-    return ""
+    begun = next((found for found in out if not found.done), None)
+    return f"{begun.measure.label}: сначала снимите все три подключения" if begun else ""
 
 
 def piece_view(places: Sequence[Series]) -> dict:
@@ -247,23 +263,33 @@ def piece_view(places: Sequence[Series]) -> dict:
 def out_text(rows: Sequence) -> str:
     """The accepted connections of one series in words when they are out of tolerance: «ХХ п.1, повтор — Δ отражения 0,8 дБ при
     пределе 0,61 дБ»; '' — they are not. A series left unfinished counts too: one connection out is enough (14.8.1)."""
+    if not is_out(rows):
+        return ""
     last, kind = rows[-1].result, rows[-1].standard
-    if last.get("ratio") is not None:   # the worst of the connections made so far
+    if last.get("ratio") is not None:
         symbol, unit = DEVIATIONS.get(kind, ("Δ отражения", " дБ"))
-        said = (f"{symbol} {number_text(last['deviation'], 3)}{unit} при пределе {number_text(last['limit'], 3)}{unit}"
-                if last["ratio"] > 1 else "")
-    else:   # a connection made before #1616 says it in words only
-        said = next((text for text in (row.result.get("result_text") or "" for row in rows) if text.endswith("не годен")), "")
+        said = f"{symbol} {number_text(last['deviation'], 3)}{unit} при пределе {number_text(last['limit'], 3)}{unit}"
+    else:
+        said = next(row.result["result_text"] for row in rows if (row.result.get("result_text") or "").endswith("не годен"))
     port = int(rows[-1].target[-1]) if rows[-1].target != "thru" else 0
-    return said and f"{short_name(kind, port)}{', повтор' if last.get('again') else ''} — {said}"
+    return f"{short_name(kind, port)}{', повтор' if last.get('again') else ''} — {said}"
+
+
+def share_text(share: float) -> str:
+    """A share of the tolerance in words: «0,42», «1,31»; next to the limit with as many digits as tell it from the limit: 1,004
+    and 1,0004 are out and never read «1» (the screens write it the same way, `toleranceShare`)."""
+    digits = 2
+    while digits < 6 and number_text(share, digits) == "1":
+        digits += 1
+    return number_text(share, digits)
 
 
 def journal_note(series: Sequence[Series], reason: str = "", left_out: Sequence[str] = ()) -> str:
     """The shares of the tolerance for the journal (В.1); of a repeated piece — both series of each place and the reason; then
     what was out of tolerance and is not of this check (`left_out`)."""
     first = {one.measure.key: one.ratio for one in series if not one.again}
-    shares = "; ".join(f"{one.measure.short} {number_text(one.ratio, 2)}"
-                       + (f" (повтор, первая серия {number_text(first[one.measure.key], 2)})" if one.again else "")
+    shares = "; ".join(f"{one.measure.short} {share_text(one.ratio)}"
+                       + (f" (повтор, первая серия {share_text(first[one.measure.key])})" if one.again else "")
                        for one in deciding(series))
     return (f"Доля допуска √(U²+δ²) по мерам: {shares}" + (f". Причина повтора: {reason}" if reason else "")
             + (f". Вне допуска до этой проверки: {'; '.join(left_out)}" if left_out else ""))
@@ -645,7 +671,7 @@ def repeat_measure(session_id: UUID, check_id: str, payload: RepeatInput, princi
             **(row.snapshot.get("kit_repeats") or {}), check_id: [*_repeats(row, run), asked]}}, error="")
         # Now, not with the row of the journal: a repeat that is never finished has been decided on all the same.
         _journal_choice(uow, principal, row, now, "production.vna_check_repeat_asked", check_id=check_id,
-                        piece=piece_view(out)["label"], reason=reason)
+                        piece=piece_view(out)["label"], out=[out_text(one.rows) for one in out], reason=reason)
     return _act(factory, session_id, principal, now, action, disconnects=True)   # what is on the port comes off for the piece
 
 
@@ -739,7 +765,7 @@ def _kit(uow, repository, row, command, artifact, item, data, now):
         _add(repository, row, command, artifact.id, item, None, result, now)
         return {}
     result.update(label=item.get("piece") or item["definition"].get("label") or item["standard"],
-                  result_text=f"{result['result_text']}; по трём подключениям {number_text(ratio, 2)} допуска")
+                  result_text=f"{result['result_text']}; по трём подключениям {share_text(ratio)} допуска")
     run = next(r for r in _runs(row) if r["run_id"] == item["run_id"])
     this = SimpleNamespace(target=item["target"], standard=item["standard"], connection_no=number,
                            result={**result, "calibration": {"check_id": str(row.calibration_check_id)}})
@@ -751,8 +777,9 @@ def _kit(uow, repository, row, command, artifact, item, data, now):
         record_row = _journal(uow, repository, row, command, "kit_standards",
                               dict(standard_inventory=item["number"], kit_ratio=max(one.ratio for one in deciding(series))),
                               result["temperatures"], now, note=journal_note(series, reason, _left_out(uow, row, own, now)))
+        worst = record_row.kit_ratio
         result.update(check_id=str(record_row.id), check_passed=record_row.passed,
-                      check_text=f"худшая доля допуска {number_text(record_row.kit_ratio, 2)} (≤ 1 — годен)")
+                      check_text=f"худшая доля допуска {share_text(worst)} {against(worst, 1)} 1")
     _add(repository, row, command, artifact.id, item, "pass" if ratio <= 1 else "fail", result, now)
     return {} if result.get("check_passed", True) else dict(
         error="Меры набора вне допуска — замеры остановить до выяснения причины (СТО разд. 14)")

@@ -225,8 +225,10 @@ it("reads an item correction as a sentence: which КБ, how many, where and why"
 
 it("reads what was decided about a check of the VNA: the piece taken once more and why, what a new check left behind", () => {
   expect(auditEventName("production.vna_check_repeat_asked")).toBe("Повтор меры в проверке ВАЦ");
-  expect(auditDetails({ session_id: "15a1ac70-e92c-4a5f-ad12-4a14d7ee5138", check_id: "15e010b2-8450-4147-adc7-afc26e99b98b", piece: "КЗ розетка, 6650F27-DF, порт 1",
-    reason: "не затянул ключом" }, "production.vna_check_repeat_asked")).toBe("мера: КЗ розетка, 6650F27-DF, порт 1 · причина: не затянул ключом");
+  const asked = { session_id: "15a1ac70-e92c-4a5f-ad12-4a14d7ee5138", check_id: "15e010b2-8450-4147-adc7-afc26e99b98b", piece: "КЗ розетка, 6650F27-DF, порт 1",
+    out: ["КЗ п.1 — Δ отражения 0,8 дБ при пределе 0,61 дБ"], reason: "не затянул ключом" };
+  expect(auditDetails(asked, "production.vna_check_repeat_asked"))
+    .toBe("мера: КЗ розетка, 6650F27-DF, порт 1 · вне допуска: КЗ п.1 — Δ отражения 0,8 дБ при пределе 0,61 дБ · причина: не затянул ключом");
   const left = { session_id: "15a1ac70-e92c-4a5f-ad12-4a14d7ee5138", check_id: "15e010b2-8450-4147-adc7-afc26e99b98b", made: 7 };
   expect(auditEventName("production.vna_check_abandoned")).toBe("Незаконченная проверка ВАЦ брошена, начата новая");
   expect(auditDetails({ ...left, out: ["ХХ п.1 — Δ отражения 0,8 дБ при пределе 0,61 дБ", "СН п.1 — |Г| 0,5 при пределе 0,25"] }, "production.vna_check_abandoned"))
