@@ -11,6 +11,7 @@ import { editableKeys, PartialSaveError, saveShipment, type DraftKey } from "./s
 import { DASH, DashButton, attachUpdFile, UPD_TYPES, filledText, updLabel } from "./ShipmentData";
 import { shipmentGapCells } from "./intakeBoard";
 import { shipmentTitle } from "./shipmentTitle";
+import { useConfirm } from "./useConfirm";
 
 /* «Данные отправок» (владелец 02.12.2026): одна строка — одна отправка, одна ячейка — одно значение. Чего не хватает —
    тёплая ячейка «внести» / «загрузить»: щелчок открывает поле прямо в ячейке, Enter сохраняет, Esc отменяет, Tab ведёт к
@@ -121,9 +122,9 @@ const FIELDS: Field[] = [
   { key: "carrier", title: "ТК", draft: "carrier", kind: "select", options: CARRIER_OPTIONS },
   { key: "upd_type", title: "Тип УПД", draft: "upd_type", kind: "select", options: UPD_OPTIONS, dash: "БЕЗ УПД" },
   { key: "upd_number", title: "№ УПД", draft: "upd_number", kind: "text", maxLength: 255 },
+  { key: "upd_url", title: "Файл УПД", head: "Файл", draft: "upd_url", kind: "file" },
   { key: "upd_date", title: "Дата УПД", draft: "upd_date", kind: "date" },
   { key: "track_number", title: "Трек-номер", head: "Трек", draft: "track_number", kind: "text", dash: DASH, maxLength: 40 },
-  { key: "upd_url", title: "Файл УПД", head: "Файл", draft: "upd_url", kind: "file" },
 ];
 
 const SHOWN = ["Собрана", "Упакована", "Отгружена"];
@@ -148,12 +149,18 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
   // Строка, которую только что правили, не исчезает из «Моих действий», пока человек на экране: видно, что сохранилось.
   const [kept, setKept] = useState<Record<string, boolean>>({});
   const fresh = (shipment: DispatchShipment) => (local[shipment.id] && local[shipment.id].version > shipment.version ? local[shipment.id] : shipment);
+  const [confirm, confirmWindow] = useConfirm();
+  /** Пробелы отправки, которые может закрыть этот человек. */
+  const myGaps = (shipment: DispatchShipment) => shipmentGapCells(shipment).filter((gap) => (gap.role === "manager" ? rights.canManage : rights.canWarehouse));
+  const inView = (shipment: DispatchShipment) => {
+    if (shipment.status === "Закрыта" ? !all : !(shipment.status === "Отгружена" ? all || recentShipment(shipment) : SHOWN.includes(shipment.status))) return false;
+    return !(mine && canEdit && !kept[shipment.id] && !myGaps(shipment).length);
+  };
 
   const rows = useMemo(() => {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
     return shipments.map(fresh).filter((shipment) => {
-      if (shipment.status === "Закрыта" ? !all : !(shipment.status === "Отгружена" ? all || recentShipment(shipment) : SHOWN.includes(shipment.status))) return false;
-      if (mine && canEdit && !kept[shipment.id] && !shipmentGapCells(shipment).some((gap) => (gap.role === "manager" ? rights.canManage : rights.canWarehouse))) return false;
+      if (!inView(shipment)) return false;
       if (!words.length) return true;
       const haystack = [shipment.lines.map((line) => line.project).join(" "), shipment.pl_number, shipment.dn_number, shipment.number, shipment.upd_number,
         shipment.receiver, shipment.contact, shipment.customer].join(" ").toLowerCase();
@@ -161,6 +168,15 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
     }).sort(compareShipments);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shipments, local, kept, query, mine, all, canEdit, rights.canManage, rights.canWarehouse]);
+
+  // Чего не хватает — первыми колонками после «Стадии»: на 16" до них не прокручивать вбок. Колонка, ставшая первой, не
+  // уезжает, когда её заполнили (видно, что сохранилось), до смены чипов; поиск порядок не меняет.
+  const front = useRef({ view: "", fields: new Set<string>() });
+  const view = `${mine}:${all}`;
+  if (front.current.view !== view) front.current = { view, fields: new Set() };
+  for (const shipment of shipments.map(fresh).filter(inView)) for (const gap of myGaps(shipment)) if (gap.field) front.current.fields.add(gap.field);
+  const columns = [...FIELDS.filter((field) => front.current.fields.has(field.key)), ...FIELDS.filter((field) => !front.current.fields.has(field.key))];
+  const order = columns.map((field) => field.key).join();
 
   /** Что правится в ячейке: ключ шапки или документов, плюс правила показа (самовывоз, БЕЗ УПД, трек). */
   const cellState = (shipment: DispatchShipment, field: Field) => {
@@ -180,12 +196,12 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
     if (hidden) editable = false;
     return { editable, hidden, gap };
   };
-  const targets = useMemo(() => rows.flatMap((shipment) => FIELDS.filter((field) => {
+  const targets = useMemo(() => rows.flatMap((shipment) => columns.filter((field) => {
     const state = cellState(shipment, field);
     return state.gap && state.editable && field.kind !== "file";
   }).map((field) => ({ id: shipment.id, field: field.key }))),
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  [rows, canEdit]);
+  [rows, canEdit, order]);
   const next = (id: string, field: string) => {
     const at = targets.findIndex((item) => item.id === id && item.field === field);
     setEditing(targets[at + 1] ?? null);
@@ -208,8 +224,8 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
   const upload = async (shipment: DispatchShipment, file: File) => {
     setError(""); setNote("");
     try {
-      const result = await attachUpdFile(fresh(shipment), file, (typed, found) =>
-        window.confirm(`Заменить № УПД «${typed}» на «${found}» из документа?\nОК — заменить, Отмена — оставить мой №.`));
+      const result = await attachUpdFile(fresh(shipment), file, (typed, found) => confirm({
+        title: `Заменить № УПД на «${found}»?`, text: `В отправке записан «${typed}», в документе «${found}». «Отмена» оставит «${typed}».`, action: `Заменить на «${found}»` }));
       const saved = result.shipment as DispatchShipment;
       setLocal((current) => ({ ...current, [saved.id]: saved })); setKept((current) => ({ ...current, [saved.id]: true }));
       setFromFile((current) => ({ ...current, [saved.id]: result.fresh }));
@@ -261,12 +277,13 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
     </div>
     <p className="sd-legend"><span className="sd-swatch" />не хватает — нажмите на ячейку и впишите, или «—», если данных нет</p>
     {error && <div className="error-banner" role="alert">{error}</div>}
+    {confirmWindow}
     {note && <p className="sd-legend" role="status">{note}</p>}
     {rows.length === 0
       ? <div className="empty">{mine && canEdit ? "Для вас внести нечего. Нажмите «Все отправки», чтобы увидеть остальные." : "Отправок нет."}</div>
       : <div className="table-scroll"><table className="sd-grid">
         <thead><tr><th className="sd-pin sd-pin-1">Проект</th><th className="sd-pin sd-pin-2">PL</th><th>Стадия</th>
-          {FIELDS.map((field) => <th key={field.key} title={field.head ? field.title : undefined}>{field.head ?? field.title}</th>)}</tr></thead>
+          {columns.map((field) => <th key={field.key} title={field.head ? field.title : undefined}>{field.head ?? field.title}</th>)}</tr></thead>
         <tbody>{rows.map((shipment) => {
           const projects = [...new Set(shipment.lines.map((line) => line.project))].join(", ");
           return <tr key={shipment.id} className={shipment.status === "Закрыта" ? "sd-closed" : undefined}>
@@ -275,7 +292,7 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
             ? <button type="button" className="link-button" aria-label={`Открыть ${shipmentTitle(shipment)}`} onClick={() => onOpen(shipment)}>{shipment.pl_number}</button>
             : shipment.pl_number || <span className="muted">—</span>}</td>
           <td>{shipment.status}</td>
-          {FIELDS.map((field) => cell(shipment, field))}
+          {columns.map((field) => cell(shipment, field))}
         </tr>;
         })}</tbody>
       </table></div>}

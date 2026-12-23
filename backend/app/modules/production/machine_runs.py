@@ -35,7 +35,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.shared.clock import SHOP_TZ, as_utc, shop_moment
+from app.shared.clock import SHOP_TZ, as_utc, elapsed, shop_moment
 
 from . import machine_writes as queue
 from . import machines as rules
@@ -143,7 +143,8 @@ def current(session: Session, equipment_id: UUID, *, for_update: bool = False) -
 
 
 def aware(value: datetime | None) -> datetime | None:
-    """A stored moment with its zone: SQLite (tests, preview) gives it back naive in shop time, PostgreSQL aware."""
+    """A stored moment with its zone: SQLite (tests, preview) gives it back naive in shop time, PostgreSQL aware.
+    Two of them are compared through `as_utc`: values of one zone compare by the wall clock."""
     return None if value is None else value.replace(tzinfo=SHOP_TZ) if value.tzinfo is None else value
 
 
@@ -155,7 +156,7 @@ def fresh_words(session: Session, equipment_id: UUID, now: datetime,
     if snapshot is None or rules.link_status(snapshot, now) != "ok" \
             or rules.since(snapshot.reported_at, now) > queue.COUNTER_FRESH:
         return None
-    if after is not None and aware(snapshot.reported_at) < aware(after):
+    if after is not None and as_utc(aware(snapshot.reported_at)) < as_utc(aware(after)):
         return None
     return rules.snapshot_words(snapshot)
 
@@ -241,9 +242,9 @@ def verified(session: Session, row: queue.MachineWriteRow, now: datetime) -> dic
     # predate a piece cut meanwhile.
     snapshot = session.get(rules.MachineSnapshotRow, row.equipment_id)
     fresh = (row.taken_at is not None and snapshot is not None and rules.link_status(snapshot, now) == "ok"
-             and aware(snapshot.reported_at) >= aware(row.taken_at))
+             and as_utc(aware(snapshot.reported_at)) >= as_utc(aware(row.taken_at)))
     finished = aware(row.finished_at) or aware(now)
-    if not fresh and aware(now) - finished < PENDING_WAIT:
+    if not fresh and elapsed(finished, now) < PENDING_WAIT:
         if run.get("check") != "pending":
             _set(row, {**run, "check": "pending"})
             session.flush()
@@ -640,7 +641,7 @@ def _mark_unread(session: Session, equipment_id: UUID, groups: dict[str, datetim
     """The cap of `cut_by_job` hit: every job with a run not read (older than the oldest read, or as old and not read)
     turns unknown — conservative: a run that would count nothing (continued, failed) marks it too."""
     oldest = rows[-1].created_at
-    older = {group: created for group, created in groups.items() if aware(created) <= aware(oldest)}
+    older = {group: created for group, created in groups.items() if as_utc(aware(created)) <= as_utc(aware(oldest))}
     if not older:
         return
     read = [row.id for row in rows if row.created_at == oldest]

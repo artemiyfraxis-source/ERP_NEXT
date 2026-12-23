@@ -60,7 +60,7 @@ from app.modules.warehouse.scan_jobs import (
     enroll_agent,
     key_of_install,
 )
-from app.shared.clock import as_utc, shop_moment, shop_now
+from app.shared.clock import as_utc, shop_ahead, shop_moment, shop_now
 from app.modules.warehouse.scan_jobs_api import scan_edit_principal
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal
@@ -367,7 +367,7 @@ def pc_key_problem(uow_factory: Callable, pc_name: str, now: datetime) -> str:
 def renew_agent_key(uow, token_id: UUID, now: datetime) -> None:
     """A heartbeat of an enrolled key: its term runs AGENT_TOKEN_DAYS from now (one conditional UPDATE, once a day).
     Keys without an install row of their id (`scan_agents`, the old form) and revoked ones are left as they are."""
-    until = as_utc(now) + timedelta(days=AGENT_TOKEN_DAYS)
+    until = shop_ahead(as_utc(now), timedelta(days=AGENT_TOKEN_DAYS))
     with uow:
         renewed = uow.session.execute(update(IdentityApiTokenRow).where(
             IdentityApiTokenRow.id == token_id, IdentityApiTokenRow.revoked_at.is_(None),

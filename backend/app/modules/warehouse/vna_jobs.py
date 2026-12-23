@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.persistence import Base
-from app.shared.clock import as_utc
+from app.shared.clock import elapsed, shop_ago
 
 from .devices import DeviceRow, VnaBindingRow, control_capability, control_ops, idn_serial
 from .scan_agents import LIVE_FOR, ScanAgentRow
@@ -80,8 +80,8 @@ def heartbeat(uow, machine_id: str, vna: dict | None, now: datetime, sources: li
 def agents(uow, now: datetime, *, source: str | None = None) -> list[dict]:
     with uow:
         rows = list(_session(uow).execute(select(ScanAgentRow, AgentVnaRow).join(AgentVnaRow).where(
-            ScanAgentRow.legacy.is_(False), ScanAgentRow.last_seen >= now - LIVE_FOR,
-            AgentVnaRow.reported_at >= now - LIVE_FOR,
+            ScanAgentRow.legacy.is_(False), ScanAgentRow.last_seen >= shop_ago(now, LIVE_FOR),
+            AgentVnaRow.reported_at >= shop_ago(now, LIVE_FOR),
         ).order_by(ScanAgentRow.pc_name, ScanAgentRow.machine_id)))
         return [{"id": pc.machine_id, "pc": pc.pc_name or pc.machine_id, "version": pc.version,
                  "vna": {"name": vna.name, "ready": vna.ready, "reason": vna.reason} if "s2vna" in vna.sources else None,
@@ -176,13 +176,11 @@ def control_station(session, serial: str, now: datetime, *, machine_id: str | No
             raise ScanJobClosed("Привязка ВАЦ изменилась")
     agent = session.get(ScanAgentRow, owner)
     reported = agent.last_seen if agent else None
-    if reported is not None and reported.tzinfo is None:
-        reported = reported.replace(tzinfo=now.tzinfo)  # SQLite stores the clock's wall time.
-    if not agent or agent.legacy or as_utc(reported) < as_utc(now) - LIVE_FOR:
+    if not agent or agent.legacy or elapsed(reported, now) > LIVE_FOR:
         raise ScanJobClosed("Агент на закреплённом ПК не отвечает — проверьте ПК и запуск агента ERP")
     device = session.scalar(select(DeviceRow).where(
         DeviceRow.machine_id == owner, DeviceRow.kind == source, DeviceRow.device_id == serial,
-        DeviceRow.present.is_(True), DeviceRow.last_seen >= now - LIVE_FOR))
+        DeviceRow.present.is_(True), DeviceRow.last_seen >= shop_ago(now, LIVE_FOR)))
     if device is None:
         raise ScanJobClosed("Подключённый ВАЦ с нужным серийным номером не найден")
     supported = control_capability(session, owner, now, serial=serial, source=source)

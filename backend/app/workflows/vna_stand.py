@@ -68,9 +68,9 @@ class Adapter:
 
 @dataclass(frozen=True)
 class Link:
-    """A declared removable link on a port, as the bench remembers it."""
+    """A declared removable link on a port, as the bench remembers it. `reversed` None — nobody has said how it stands."""
     instrument_id: str
-    reversed: bool = False
+    reversed: bool | None = None
     set_at: datetime | None = None
     source: str = "picked"
     confirmed: bool = False
@@ -307,7 +307,7 @@ def _walk(side: PortSide, declared: Sequence[Link], by_id: dict[str, Adapter], t
         adapter = by_id.get(link.instrument_id)
         if adapter is None:
             walk.links.append(LinkResult(instrument_id=link.instrument_id, number=link.instrument_id, name="", text="",
-                                         reversed=link.reversed, order=order, state="unfit", source=link.source,
+                                         reversed=bool(link.reversed), order=order, state="unfit", source=link.source,
                                          reasons=("не найден в реестре СИ",)))
             walk.first_unfit = order if walk.first_unfit is None else walk.first_unfit
             walk.corrected = False
@@ -327,7 +327,7 @@ def _walk(side: PortSide, declared: Sequence[Link], by_id: dict[str, Adapter], t
         if oriented is None:
             if walk.face is not None and len(adapter.faces) == 2:
                 reasons.append(f"не стыкуется с {walk.name} ({face_text(walk.face)})")
-            reversed_ = link.reversed
+            reversed_ = bool(link.reversed)
             onward = (None if len(adapter.faces) != 2 else
                       adapter.faces[0 if (side.port == 1) == reversed_ else 1])
         else:

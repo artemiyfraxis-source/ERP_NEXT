@@ -29,6 +29,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.shared.advisory_lock import advisory_lock, lock_key
+from app.shared.clock import shop_ago
 from app.shared.persistence import Base
 
 from .scan_agents import BENCH_OLD_KIND, PC_KIND, ScanAgentInstallRow, ScanAgentRow, bench_pc, install_mark
@@ -323,8 +324,8 @@ def _expire(session: Session, now: datetime) -> None:
     """Jobs nobody answered in time become failed «Сканер не ответил…» (persisted, so every reader sees the same)."""
     session.execute(
         update(ScanJobRow).where(or_(
-            and_(ScanJobRow.status == PENDING, ScanJobRow.created_at < now - PENDING_TIMEOUT),
-            and_(ScanJobRow.status == CLAIMED, ScanJobRow.claimed_at < now - CLAIMED_TIMEOUT),
+            and_(ScanJobRow.status == PENDING, ScanJobRow.created_at < shop_ago(now, PENDING_TIMEOUT)),
+            and_(ScanJobRow.status == CLAIMED, ScanJobRow.claimed_at < shop_ago(now, CLAIMED_TIMEOUT)),
         ))
         .values(status=FAILED, finished_at=now, error=case((ScanJobRow.kind == "vna", VNA_NO_ANSWER), else_=NO_ANSWER))
         .execution_options(synchronize_session=False)
@@ -427,7 +428,7 @@ def claim(uow, *, now: datetime, machine_id: str | None = None, vna: bool = Fals
         session = _session(uow)
         _expire(session, now)
         session.execute(delete(ScanJobRow).where(
-            ScanJobRow.status.in_(FINISHED_STATUSES), ScanJobRow.finished_at < now - KEEP_FINISHED,
+            ScanJobRow.status.in_(FINISHED_STATUSES), ScanJobRow.finished_at < shop_ago(now, KEEP_FINISHED),
         ))
         claimed = None
         supported = (and_(ScanJobRow.kind == "scan", ScanJobRow.target_scanner.is_not(None), ScanJobRow.target_scanner != "")

@@ -47,7 +47,7 @@ export const PAGE_SIZE = 20;
 
 export type ActionId = "accept" | "pack" | "permit" | "make-pl" | "make-dn" | "fill" | "enter-upd" | "enter-upd-number" | "enter-upd-file"
   | "enter-track" | "ship";
-export interface CardAction { id: ActionId; label: string; disabled?: boolean; note?: string }
+export interface CardAction { id: ActionId; label: string; disabled?: boolean; note?: string; /** «permit»: КБ, ради которых открывают разрешения. */ items?: string[] }
 export interface Blocker { text: string; who: string }
 export interface BoardRights { canManage: boolean; canWarehouse: boolean; canDispatch: boolean }
 export type Role = "manager" | "warehouse";
@@ -272,16 +272,25 @@ export function shipmentGapCells(shipment: DispatchShipment): GapCell[] {
 export interface TodoBlock { role: Role; title: string; items: string[] }
 export interface TodoView { blocks: TodoBlock[]; waiting: string[]; ready: boolean }
 const ROLE_WAITING: Record<Role, string> = { manager: "ждём менеджера", warehouse: "ждём склад" };
+/** «разрешить упаковку КБ2» на карточке уже сказано пилюлей «нет разрешения» в строке КБ. */
+const PERMIT_TODO = "разрешить упаковку";
+/** Действие, чья кнопка называет ровно это «чего не хватает»: блок из одной такой строки повторял бы кнопку. */
+const SAID_BY: Partial<Record<ActionId, string>> = {
+  "make-pl": "сформировать PL", "make-dn": "сформировать DN", "enter-upd": "тип УПД", "enter-upd-number": "№ УПД",
+  "enter-upd-file": "файл УПД", "enter-track": "трек-номер",
+};
 /** Что показать на карточке зрителю: оба права — оба блока «Менеджер» / «Склад»; одно — свой блок, чужое — одной приглушённой
- *  строкой «ждём менеджера: …» без кнопки; прав нет — обе приглушённые строки. «На отгрузку» без пробелов — зелёный блок. */
-export function todoView(card: Pick<BoardCard, "todo" | "shipReady">, rights: Pick<BoardRights, "canManage" | "canWarehouse">): TodoView {
+ *  строкой «ждём менеджера: …» без кнопки; прав нет — обе приглушённые строки. «На отгрузку» без пробелов — зелёный блок.
+ *  Карточка не повторяется: что сказано пилюлей КБ или кнопкой, блоком не говорится. */
+export function todoView(card: Pick<BoardCard, "todo" | "shipReady"> & Partial<Pick<BoardCard, "action">>, rights: Pick<BoardRights, "canManage" | "canWarehouse">): TodoView {
   const blocks: TodoBlock[] = []; const waiting: string[] = [];
+  const said = card.action && !card.action.disabled ? SAID_BY[card.action.id] : undefined;
   for (const role of ["manager", "warehouse"] as const) {
-    const items = card.todo[role];
-    if (!items.length) continue;
+    if (!card.todo[role].length) continue;
+    const items = card.todo[role].filter((item) => !item.startsWith(PERMIT_TODO));
     if (role === "manager" ? rights.canManage : rights.canWarehouse) {
-      blocks.push({ role, title: role === "warehouse" ? "Склад" : items.every((item) => item.startsWith("разрешить")) ? "Менеджер" : "Менеджер · внести", items });
-    } else waiting.push(`${ROLE_WAITING[role]}: ${items.join(", ")}`);
+      if (items.length && !(items.length === 1 && items[0] === said)) blocks.push({ role, title: role === "warehouse" ? "Склад" : "Менеджер · внести", items });
+    } else waiting.push(items.length ? `${ROLE_WAITING[role]}: ${items.join(", ")}` : ROLE_WAITING[role]);
   }
   return { blocks, waiting, ready: card.shipReady };
 }
@@ -373,7 +382,7 @@ export function buildBoard({ rows, shipments, addressees, rights, now = shopNow(
       const auto = (kb: IntakeRow) => Boolean((kb as IntakeRow & { pack_auto_allowed?: boolean }).pack_auto_allowed);
       const packNow = stock.filter(allowed);
       const blocked = stock.filter((kb) => !allowed(kb) && !auto(kb));
-      const permit: CardAction = { id: "permit", label: "Разрешить упаковку…" };
+      const permit: CardAction = { id: "permit", label: "Разрешить упаковку…", items: blocked.map((kb) => kb.item_index) };
       const blocker: Blocker | null = blocked.length ? { text: `${blocked.map((kb) => kb.item_index).slice(0, 4).join(", ")}: нет разрешения упаковки`, who: "даёт менеджер" } : null;
       const candidates: Array<[Role, CardAction]> = [];
       if (packNow.length) candidates.push(["warehouse", { id: "pack", label: `Упаковать ${packNow.map((kb) => kb.item_index).slice(0, 3).join(", ")}${packNow.length > 3 ? " и др." : ""}…` }]);
