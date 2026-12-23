@@ -3019,8 +3019,8 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     const terB = termB ? findTerRecord_(termB.art) : byWire ? tailLugAt_(wIdx, "B") : null;
     const mode = S.measureMode;
     const hasTermSelected = !!(termA || termB);
-    // Строка в БД.ТЕР есть, а припуска в ней нет (так у наконечников) — длина реза тоже осталась без припуска: сказать, а не промолчать.
-    const known = (rec: TerRec | null) => !!((mode === "inner" ? rec?.lPlus : rec?.lMinus) || "").trim();
+    // У наконечников база припусков не пишет: строка нашлась, а длина реза осталась без припуска — сказать то же, что и без строки.
+    const known = (term: Comp | null, rec: TerRec | null) => !!rec && !(term && LUG_RE_.test(term.art || term.name || "") && !`${rec.lPlus}${rec.lMinus}`.trim());
     if (mode === "cut") return { total: 0, noData: false, parts: [] as string[] };
     // Припуск на пайку (владелец 12.10.2026): у паяльного конца — то, что ввели в разъёме; в «длине реза по КД» он уже учтён.
     const solderEp = (side: Side) => endpointsOnSide_(side).find((e) => e.method === "solder"
@@ -3031,12 +3031,12 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     if (mode === "inner") {
       const lpA = terA ? parseLengthVal_(terA.lPlus) : 0;
       const lpB = terB ? parseLengthVal_(terB.lPlus) : 0;
-      return { total: lpA + lpB + saA + saB, noData: hasTermSelected && !known(terA) && !known(terB),
+      return { total: lpA + lpB + saA + saB, noData: hasTermSelected && !known(termA, terA) && !known(termB, terB),
         parts: [lpA ? `L+ ст.А: ${lpA}` : null, lpB ? `L+ ст.${endRu_("B")}: ${lpB}` : null, ...solderParts].filter(Boolean) as string[] };
     }
     const lmA = terA ? parseLengthVal_(terA.lMinus) : 0;
     const lmB = terB ? parseLengthVal_(terB.lMinus) : 0;
-    return { total: -(lmA + lmB) + saA + saB, noData: hasTermSelected && !known(terA) && !known(terB),
+    return { total: -(lmA + lmB) + saA + saB, noData: hasTermSelected && !known(termA, terA) && !known(termB, terB),
       parts: [lmA ? `L− ст.А: ${lmA}` : null, lmB ? `L− ст.${endRu_("B")}: ${lmB}` : null, ...solderParts].filter(Boolean) as string[] };
   }
   /** updateCutLength_: длина реза при общей длине + подпись формулы. */
