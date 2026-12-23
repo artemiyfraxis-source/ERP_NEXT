@@ -46,6 +46,8 @@ def with_provenance(answer: dict) -> dict:
         original = dict(row["original"]) if "original" in row else {
             key: value for key, value in row.items() if key not in {"learning", "file_id", "source_line_key"}
         }
+        for mark in ("check", "fits"):  # the window's doubt about the reading is no evidence of the supplier's row
+            original.pop(mark, None)
         original.setdefault("invoice_quantity", "")
         original.setdefault("invoice_unit", "")
         identity = json.dumps({"original": original, "supplier": supplier.get("supplier", ""),

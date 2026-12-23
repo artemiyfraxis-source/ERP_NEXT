@@ -86,7 +86,7 @@ from .domain import (
     wire_color_rows,
 )
 from .technology import (
-    AWG, NUMBER_EXPECTED, _TECH_SCHEMA, _normalized_article, _range_indexes, _resolve_schema, awg_text, checked_numbers,
+    AWG, NUMBER_EXPECTED, PullForceUnread, _TECH_SCHEMA, _normalized_article, _range_indexes, _resolve_schema, awg_text, checked_numbers,
     contact_gender,
     is_coax_cable_column, normalize_material,
     pull_force_newtons, schema_display_text, schema_keys, sync_schema_fields, terminal_card_fields,
@@ -818,7 +818,11 @@ def _ter_cell(name: str, value: Any) -> Any:
         raise RowRefused(f"{name}: {TECHNOLOGIST_REASON}")
     folded = _folded(name)
     if name in ("terPullForceMin", "terPullForceMax") or folded.startswith("усилие обрыва"):
-        return pull_force_newtons(text)
+        try:
+            return pull_force_newtons(text)
+        except PullForceUnread as found:
+            raise RowRefused(f"{name}: в «{text}» непонятно, что значит «{found}». У каждого усилия — своя единица, диапазон — без пробелов (2–3 кгс), "
+                             "каждое сечение — с новой строки или через «;»; или запишите усилия в ньютонах") from None
     if name in ("awgFrom", "awgTo") or (folded.startswith(("от", "до")) and folded.endswith("awg")):
         awg = awg_text(text)  # the same rule as a record saved on screen (REFA-05)
         if awg is None:
@@ -961,8 +965,9 @@ class _TechTable:
 
 
 def _ter_forms(values: tuple[str, ...]) -> tuple[tuple[str, object], ...]:
-    # The generator's terminal lookup (technology.matching_terminal_records): exact, then without spaces . / ( ) _ -;
-    # a stored row is found by its REEL article or by its BAG one (`_TechTarget` indexes both).
+    # An article of a load: exact, then without spaces . / ( ) _ -; a stored row is found by its REEL article or by its BAG one
+    # (`_TechTarget` indexes both). «2,5» and «2.5» are two articles here: only the norm of a card looks past the sign
+    # (`technology.matching_terminal_records`).
     article = values[0]
     normalized = _normalized_article(article)
     return (("exact", article.casefold().strip()),) + ((("normalized", normalized),) if len(normalized) >= 3 else ())
