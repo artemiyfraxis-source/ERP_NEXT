@@ -427,8 +427,10 @@ def _shares(done) -> dict:
 
 
 def _weekly_numbers(done) -> dict:
-    """The worst deviations of this connection and their limits, as the window shows them; None — not compared with anything."""
-    return {name: done.result.get(name) if done is not None else None for name in WEEKLY_VALUES}
+    """The worst deviations of this connection and their limits, as the window shows them; None — not compared with anything.
+    `reversed` — out of the limits as it stands and within them with its ends swapped: it went on the other way round."""
+    result = done.result if done is not None else {}
+    return {name: result.get(name) for name in WEEKLY_VALUES} | {"reversed": bool(result.get("reversed"))}
 
 
 def _measured_curve(uow, row, run, last) -> tuple[bool | None, str]:
@@ -762,19 +764,23 @@ def _control(uow, repository, row, command, artifact, item, data, now):
     keep = [i for i, f in enumerate(measured.frequencies) if f >= start]
     measured = TwoPort.from_traces([measured.frequencies[i] for i in keep],
                                    {name: [measured.trace(name)[i] for i in keep] for name in TRACES})
-    check = control_standard(measured, resample(reference, measured.frequencies, "Эталонная кривая").data)
+    curve = resample(reference, measured.frequencies, "Эталонная кривая").data
+    check = control_standard(measured, curve)
+    # The row stays failed: which side it was is a guess. The repeat, put on the right way, lifts the stop.
+    turned = not check.passed and control_standard(bench.reversed_two_port(measured), curve).passed
     temperatures = command.result["temperatures"]
     record_row = _journal(uow, repository, row, command, "control_standard", dict(
         standard_inventory=item["number"], reference=item["reference"][:300], **weekly_values(check),
-        reference_id=UUID(item["curve_id"]) if item.get("curve_id") else None), temperatures, now)
+        reference_id=UUID(item["curve_id"]) if item.get("curve_id") else None), temperatures, now, TURNED if turned else "")
     _add(repository, row, command, artifact.id, item, "pass" if record_row.passed else "fail",
-         dict(check_id=str(record_row.id), check_passed=record_row.passed, temperatures=temperatures,
+         dict(check_id=str(record_row.id), check_passed=record_row.passed, temperatures=temperatures, reversed=turned,
               **weekly_values(record_row), result_text=weekly_text(record_row)), now)
     return {} if record_row.passed else dict(
         error="Контрольный переход вне U — замеры остановить, проверить калибровку и кабели (СТО разд. 14)")
 
 
 WEEKLY_VALUES = ("vswr_dev", "vswr_limit", "s21_dev_db", "s21_limit_db")
+TURNED = "Похоже, переход стоял не той стороной: с переставленными концами отличие в пределах"
 
 
 def weekly_values(check) -> dict:
@@ -799,7 +805,8 @@ def _curve_connection(uow, repository, row, command, artifact, item, data, now):
         return {}
     values = SimpleNamespace(**weekly_values(check))
     with_what = "первого" if number == 2 else "среднего первых двух"
-    result.update(weekly_values(check), result_text=f"отличие от {with_what}: {weekly_text(values)}")
+    result.update(weekly_values(check), result_text=f"отличие от {with_what}: {weekly_text(values)}",
+                  reversed=not check.passed and curve_agreement([*swept, bench.reversed_two_port(data)]).passed)
     if not check.passed or number == bench.REPEATS:
         result.update(curve_measured=check.passed, check_text=(
             "кривая снята — ждёт утверждения суперадминистратора в карточке ВАЦ" if check.passed

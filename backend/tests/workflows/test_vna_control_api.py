@@ -21,7 +21,8 @@ from app.shared.persistence import AuditEventRow
 from app.workflows import vna_control_api as control
 from app.workflows.vna_bench_checks import LIMITS_NOTE, REFERENCE
 from tests.workflows.test_vna_bench_api import (S2_INSTRUMENT, calibrate, calibrate_from_waiting, capture, control_heartbeat,  # noqa: F401
-                                                env, matings, measure, port, post, production_api, session_path, state, tokens_api)
+                                                env, gamma, grid, matings, measure, port, post, production_api, session_path, state,
+                                                tokens_api, touchstone)
 from tests.workflows.test_vna_bench_checks import plugs
 from tests.identity.test_api_tokens import _csrf
 
@@ -100,10 +101,19 @@ def begin(env, mode, expect=200, **more):  # noqa: F811
     return answer
 
 
+def sides(first, second):
+    """What the bench sweeps of an adapter with these КСВН at its sides 1 and 2."""
+    def sweep(profile):
+        points = grid(profile)
+        return touchstone(points, [gamma(first)] * len(points), [0.99 + 0j] * len(points), None, [gamma(second)] * len(points))
+    return sweep
+
+
 def connect(env, *vswrs, expect=200):  # noqa: F811
-    """«Измерить» once for each value: the КСВН the control adapter shows in this connection."""
+    """«Измерить» once for each value: the КСВН the control adapter shows in this connection, one for both sides or (side 1, side 2)."""
     for value in vswrs:
-        env["stub"].connected, env["stub"].dut_vswr = None, value
+        one, two = value if isinstance(value, tuple) else (value, value)
+        env["stub"].sweep = sides(one, two)
         view = state(env)
         check = view["session"]["checks"][-1]
         answer = post(env, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]}, expect)
@@ -244,6 +254,29 @@ def test_connections_that_disagree_give_no_curve_and_stop_nothing(weekly, vswrs,
     assert "уже не ждёт утверждения" in approve(weekly, expect=409)["detail"]
     assert view["due"][0]["status"] == "due"
     assert measure(weekly, state(weekly), expect=409)["detail"]["code"] == "no_adapter"   # what the СИ of the stand lacks here, not a stop
+
+
+def test_an_adapter_put_on_the_other_way_round_is_told_from_one_that_changed(weekly):
+    """Its sides differ: turned round, it is out of the limits as if the VNA had drifted. The check stays failed — which it was is a
+    guess — but the window and the journal say what to look at first."""
+    appoint(weekly)
+    kit_passed(weekly)
+    check = take(weekly, (1.02, 1.05), (1.05, 1.02))
+    assert (check["status"], [p["reversed"] for p in check["phases"]]) == ("failed", [False, True, False])
+    assert take(weekly, (1.02, 1.05), (1.021, 1.051), (1.05, 1.02))["phases"][2]["reversed"] is True
+    take(weekly, (1.02, 1.05), (1.021, 1.051), (1.0205, 1.0505))
+    approve(weekly)
+    begin(weekly, "compare")
+    check = connect(weekly, (1.05, 1.02))
+    assert (check["status"], check["phases"][0]["reversed"], state(weekly)["due"][0]["status"]) == ("failed", True, "failed")
+    begin(weekly, "compare")
+    check = connect(weekly, (1.08, 1.08))   # neither way: it is not the side
+    assert (check["status"], check["phases"][0]["reversed"]) == ("failed", False)
+    begin(weekly, "compare")
+    check = connect(weekly, (1.021, 1.05))
+    assert (check["status"], check["phases"][0]["reversed"], state(weekly)["due"][0]["status"]) == ("passed", False, "ok")
+    assert [(passed, note) for passed, _reference, note in journal(weekly)] == [
+        (True, control.FIRST_ROW_NOTE), (False, control.checks.TURNED), (False, ""), (True, "")]
 
 
 def test_a_new_attempt_takes_the_place_of_the_one_that_waited(weekly):
