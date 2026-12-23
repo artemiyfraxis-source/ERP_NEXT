@@ -41,7 +41,6 @@ from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.autoplan import AUTOPLAN_MARK
 from app.modules.production.baseline_infrastructure import ProductionPlanBaselineLineRow
 from app.modules.production.domain import ProductionStatus
-from app.modules.production.downtime import moscow
 from app.modules.production.downtime_infrastructure import ProductionDowntimeRow
 from app.modules.production.infrastructure import (
     ProductionOutputRow,
@@ -51,7 +50,7 @@ from app.modules.production.infrastructure import (
     SqlAlchemyProductionRepository,
 )
 from app.modules.production.launchable import stage_name
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_moment, shop_now
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, SqlAlchemyAuditRepository
@@ -194,7 +193,7 @@ def collect(session: Session, window: Window) -> Plan:
         rows = [session.get(ProductionTaskRow, task_id) for task_id in _launched_by_apply(session, apply)]
         for row in sorted((item for item in rows if item is not None), key=lambda item: item.number):
             # Нет строки — задание уже удалено (прошлый откат).
-            if moscow(row.created_at) < window.since:
+            if shop_moment(row.created_at) < window.since:
                 plan.refused.append(f"{_task_label(row)}: создано до окна ({_at(row.created_at)}) — не трогаю")
                 refused = True
                 continue
@@ -344,7 +343,7 @@ def execute(session: Session, plan: Plan, window: Window, now: datetime, resourc
         id=uuid4(), aggregate_id=actor_id, event_type=EVENT_TYPE,
         actor=Actor(id=actor_id, name="откат автоплана", department=""),
         occurred_at=now, details={
-            "since": moscow(window.since).isoformat(), "until": moscow(window.until).isoformat(),
+            "since": shop_moment(window.since).isoformat(), "until": shop_moment(window.until).isoformat(),
             "lines": plan.lines, "kept": plan.kept, "refused": plan.refused,
             "deleted_tasks": sorted(plan.delete_tasks.values()),
             "cleared_operations": sorted(str(item) for items in plan.clear_operations.values() for item in items),
@@ -356,7 +355,7 @@ def execute(session: Session, plan: Plan, window: Window, now: datetime, resourc
 
 
 def report(plan: Plan, window: Window, *, applied: bool) -> str:
-    out = [f"Откат автоплана: окно {moscow(window.since):%d.%m.%Y %H:%M} – {moscow(window.until):%d.%m.%Y %H:%M} (МСК)"]
+    out = [f"Откат автоплана: окно {shop_moment(window.since):%d.%m.%Y %H:%M} – {shop_moment(window.until):%d.%m.%Y %H:%M} (время цеха)"]
     if plan.empty:
         out.append("Откатывать нечего: применений автоплана и записей журнала плана в окне нет (или они уже откачены).")
     else:
@@ -400,8 +399,8 @@ def main(argv: Iterable[str] | None = None) -> int:
         description="Откатить применения «Автоплана» (запущенные им задания, его назначения) и записи журнала плана "
                     "за окно времени. Сначала --dry-run.",
     )
-    parser.add_argument("--since", required=True, help="начало окна, МСК: \"2026-10-13 16:00\"")
-    parser.add_argument("--until", help="конец окна, МСК (по умолчанию — сейчас)")
+    parser.add_argument("--since", required=True, help="начало окна по времени цеха: \"2026-10-13 16:00\"")
+    parser.add_argument("--until", help="конец окна по времени цеха (по умолчанию — сейчас)")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true", help="только показать, что будет отменено")
     mode.add_argument("--apply", action="store_true", help="откатить одной транзакцией")
@@ -412,7 +411,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     if not url:
         print("Задайте ERP_DATABASE_URL (та же база, что у приложения)", file=sys.stderr)
         return 2
-    now = moscow_now()
+    now = shop_now()
     try:
         since = parse_moment(args.since)
         until = parse_moment(args.until) if args.until else now

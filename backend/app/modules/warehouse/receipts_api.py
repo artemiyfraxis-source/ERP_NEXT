@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, warehouse_edit_principal, warehouse_view_principal
 from app.shared.stored_files import file_response
 from app.workflows.receipt_upd_registry import push_after_accept
@@ -178,7 +178,7 @@ def _checked(operation):
 @router.get("/receipts")
 def receipts(
     _principal: Annotated[Principal, Depends(warehouse_view_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict:
@@ -191,7 +191,7 @@ def receipts(
 def new_receipt(
     payload: ReceiptPayload,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
 ) -> dict:
     """A new delivery, or the open one of the same supplier + № УПД + date on this warehouse (`found: true`, its
@@ -232,7 +232,7 @@ def close_delivery(
     receipt_id: UUID,
     payload: ClosePayload,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
 ) -> dict:
     """«Закрыть поставку…»: `{reason}` (required) — the delivery will never be completed; it is no longer offered or
@@ -266,7 +266,7 @@ def edit_receipt(
     receipt_id: UUID,
     payload: ReceiptUpdatePayload,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
 ) -> dict:
     updated, count = _checked(lambda: update_receipt(
@@ -287,7 +287,7 @@ def accept_line(
     request: Request,
     background: BackgroundTasks,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
 ) -> dict:
     """«Принять»: the line goes on stock as one lot, `labels` copies of its label go to the print queue; after the

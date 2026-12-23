@@ -194,8 +194,8 @@ def test_assignment_uses_calendar_and_cancel_keeps_history():
 
 
 def test_requested_start_with_a_zone_is_planned_by_the_shop_clock():
-    """Берлин вводит 08:00 — это 10:00 по цеху (смена уже идёт): старт не сдвигается на начало смены по часам Берлина,
-    результат тот же, что у наивного «10:00»."""
+    """Смотрящий в Нью-Йорке вводит 04:00 (UTC−5) — это 10:00 по цеху (смена уже идёт): старт не сдвигается на начало
+    смены по его часам, результат тот же, что у наивного «10:00» и у «09:00 UTC»."""
     def plan_for(requested):
         uow = Uow(); actor = Actor(name="Мастер", department="Производство")
         created = launch(uow, actor, datetime(2026, 12, 10, 7, 0))
@@ -207,7 +207,7 @@ def test_requested_start_with_a_zone_is_planned_by_the_shop_clock():
         return plan.start, plan.finish
 
     naive = plan_for(datetime(2026, 12, 10, 10, 0))
-    berlin = plan_for(datetime(2026, 12, 10, 8, 0, tzinfo=timezone(timedelta(hours=1))))
-    moscow = plan_for(datetime(2026, 12, 10, 10, 0, tzinfo=timezone(timedelta(hours=3))))
-    assert naive == berlin == moscow
+    new_york = plan_for(datetime(2026, 12, 10, 4, 0, tzinfo=timezone(timedelta(hours=-5))))
+    utc = plan_for(datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc))
+    assert naive == new_york == utc
     assert naive[0] == datetime(2026, 12, 10, 10, 0)

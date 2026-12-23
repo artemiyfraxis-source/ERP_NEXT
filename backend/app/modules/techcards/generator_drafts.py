@@ -21,7 +21,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 
-from app.shared.clock import MOSCOW
+from app.shared.clock import shop_moment
 
 from .generator_drafts_infrastructure import MAX_PAYLOAD_CHARS, GeneratorDraftRow
 
@@ -65,20 +65,20 @@ class SaveGeneratorDraftCommand:
     now: datetime
 
 
-def moscow_time(moment: datetime) -> datetime:
-    # SQLite gives the stored moment back without its zone: it was written in Moscow time (moscow_now).
-    return moment.replace(tzinfo=MOSCOW) if moment.tzinfo is None else moment.astimezone(MOSCOW)
+# Deprecated name (one release, for the branches importing it — PR #628). SQLite gives the stored moment back without
+# its zone: it was written in shop time (shop_now); `shop_moment` reads it so.
+moscow_time = shop_moment
 
 
 def conflict_message(current: GeneratorDraft) -> str:
-    return f"Черновик изменён в другом месте в {moscow_time(current.updated_at):%H:%M}"
+    return f"Черновик изменён в другом месте в {shop_moment(current.updated_at):%H:%M}"
 
 
 def _domain(row: GeneratorDraftRow) -> GeneratorDraft:
     return GeneratorDraft(
         project=row.project, item_index=row.item_index, payload=deepcopy(row.payload),
         build_fingerprint=row.build_fingerprint, version=row.version,
-        created_at=moscow_time(row.created_at), updated_at=moscow_time(row.updated_at),
+        created_at=shop_moment(row.created_at), updated_at=shop_moment(row.updated_at),
     )
 
 
@@ -143,7 +143,7 @@ def _save(uow, command: SaveGeneratorDraftCommand, project: str, item_index: str
     return GeneratorDraft(
         project=project, item_index=item_index, payload=deepcopy(command.payload),
         build_fingerprint=command.build_fingerprint, version=command.base_version + 1,
-        created_at=moscow_time(row.created_at), updated_at=moscow_time(command.now),
+        created_at=shop_moment(row.created_at), updated_at=shop_moment(command.now),
     )
 
 

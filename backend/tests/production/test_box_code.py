@@ -146,7 +146,7 @@ def test_second_worker_gets_own_code_and_own_sequence():
     assert theirs.code == "591K.3·КБ1·22.09·Б07·1"
 
 
-def test_moscow_date_is_used_for_an_aware_time():
+def test_shop_date_is_used_for_an_aware_time():
     engine, sessions, factory, master, operator, task, source, now = execution_setup()
     # 22.09 22:30 UTC — в Москве уже 23.09.
     late = datetime(2026, 9, 22, 22, 25, tzinfo=timezone.utc)

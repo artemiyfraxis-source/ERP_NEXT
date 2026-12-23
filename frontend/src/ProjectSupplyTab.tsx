@@ -8,7 +8,7 @@ import { CANDIDATE_LEGEND, candidateTone, matchText } from "./stockCandidates";
 import { supplyApi, type SupplyLine } from "./supplyApi";
 import { message } from "./projectsShared";
 import { formatQty } from "./format";
-import { serverDay } from "./serverTime";
+import { shopToday } from "./serverTime";
 import "./projectSupply.css";
 
 /* «Стадия» одним словом (владелец 12.10.2026): счётчики сверху идут в том же порядке и тех же цветах. */
@@ -38,7 +38,7 @@ export function SupplyTab({ project, canOrder, canSeeStock, deadline }: {
   const [lines, setLines] = useState<SupplyLine[] | null>(null);
   const [error, setError] = useState("");
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const today = serverDay(new Date());
+  const today = shopToday();
   // Прошедший дедлайн проекта в «Срок закупки» не подставляем: сервер такой срок отклонит.
   const deadlinePast = Boolean(deadline) && (deadline || "").slice(0, 10) < today;
   const [until, setUntil] = useState(deadline && !deadlinePast ? deadline.slice(0, 10) : "");

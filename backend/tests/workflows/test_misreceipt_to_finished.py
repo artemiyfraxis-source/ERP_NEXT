@@ -32,7 +32,7 @@ from app.modules.warehouse.application import (
 )
 from app.modules.warehouse.domain import StockLot, WarehouseValidationError
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork, WriteOffEntryRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, create_schema
@@ -435,10 +435,10 @@ def test_source_batches_on_the_label_stay_short():
 def api(shop):
     _, sessions = shop
     app.state.shipping_uow_factory = lambda: SqlAlchemyShippingUnitOfWork(sessions)
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app), sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.shipping_uow_factory
 
 

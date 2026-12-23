@@ -5,6 +5,7 @@ import type { WarehouseLot } from "./api";
 import { capturePrintFrames } from "./testPrintFrames";
 import { forgetPersonalViews } from "./personalViews";
 import { defaultLayout, readLayout } from "./WarehouseColumns";
+import { shopToday } from "./serverTime";
 
 const lot: WarehouseLot = {
   id: "40000000-0000-0000-0000-000000000001",
@@ -182,7 +183,7 @@ it("offers «Выдача в производство» as the write-off basis a
   expect(screen.getByLabelText("Назначение списания")).toBeValid();
   fireEvent.click(screen.getByRole("button", { name: "Списать" }));
 
-  await waitFor(() => expect(writeoff).toEqual({ version: 4, quantity: "1", purpose: "Иванов", reason: "Выдача в производство", date: new Date().toLocaleDateString("sv-SE") }));
+  await waitFor(() => expect(writeoff).toEqual({ version: 4, quantity: "1", purpose: "Иванов", reason: "Выдача в производство", date: shopToday() }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Списать" })).not.toBeInTheDocument());
 });
 

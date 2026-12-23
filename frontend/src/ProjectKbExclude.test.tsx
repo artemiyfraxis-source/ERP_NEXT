@@ -23,7 +23,7 @@ const tile = {
   blocker_text: "", kit_eta: null, terminal: false,
 };
 const component: KitsetComponent = { art: "43025-0400", type: "Разъём", name: "Корпус Molex", link: "", per: "2", scrap: "0", batch: "20", unit: "шт", lot: null };
-const excluded: KitsetExclusion = { who: "Петрова А.", at: "2026-12-10T14:30:00+03:00", reason: "заказчик убрал позицию" };
+const excluded: KitsetExclusion = { who: "Петрова А.", at: "2026-12-10T14:30:00+01:00", reason: "заказчик убрал позицию" };
 const kb = (index: string, patch: Partial<KitsetAssembly> = {}): KitsetAssembly => ({
   index, name: `Жгут ${index}`, run: "10", item: `663К.3${index}`, stage: stage(index), excluded: null,
   techcard: { card_id: `tc-${index}`, status: "Выдана", issued: true, stages: 2, revision: 1 }, kd: [], components: [component], ...patch,

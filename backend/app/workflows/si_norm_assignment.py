@@ -125,7 +125,7 @@ def main(argv=None) -> int:
         print("Задайте ERP_DATABASE_URL; --rows только для предложения", file=sys.stderr)
         return 2
     from app.database import build_engine, build_production_uow_factory
-    from app.shared.clock import moscow_now
+    from app.shared.clock import shop_now
 
     engine = build_engine(url)
     try:
@@ -137,7 +137,7 @@ def main(argv=None) -> int:
                 print(f"Предложено: {sum(1 for r in rows if r['norm_id'])} из {len(rows)}; файл {args.csv}; без записи")
                 return 0
             with args.csv.open(encoding="utf-8", newline="") as handle:
-                outcome = apply(uow, list(csv.DictReader(handle)), moscow_now())
+                outcome = apply(uow, list(csv.DictReader(handle)), shop_now())
             uow.commit()
     finally:
         engine.dispose()

@@ -30,7 +30,7 @@ from typing import Any
 from fastapi import APIRouter, Request, Response
 
 from app.modules.production.vna_profiles import stand_note_of
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.fraxis_document import LOGO, REQUISITES
 from app.shared.public_passport_limits import PassportLimitsUnavailable, PublicPassportLimits
 from app.shared.public_url import item_passport_path, public_settings, verify_item_passport_token
@@ -439,7 +439,7 @@ def _view(locator: str, request: Request) -> Response:
                 return _limited()
             techcards = getattr(state, "techcards_uow_factory", None)
             refs = getattr(state, "references_uow_factory", None)
-            now = moscow_now()
+            now = shop_now()
             techcards = techcards if callable(techcards) else None
             if read_task_etk(techcards, task).unread:
                 # ЭТК задания сегодня не прочитана: страница — по ВЫДАННОМУ документу из архива (контролируемый документ,

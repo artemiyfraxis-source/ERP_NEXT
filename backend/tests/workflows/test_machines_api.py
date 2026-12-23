@@ -933,8 +933,10 @@ def etk_world(setup_world, monkeypatch):
 
 
 def clock_now():
-    from datetime import datetime, timedelta, timezone
-    return datetime(2026, 10, 5, 9, 0, tzinfo=timezone(timedelta(hours=3)))
+    from datetime import datetime
+
+    from app.shared.clock import SHOP_TZ
+    return datetime(2026, 10, 5, 9, 0, tzinfo=SHOP_TZ)   # 09:00 по времени цеха
 
 
 def _etk_url(task, operation, inventory="ОБ.019"):

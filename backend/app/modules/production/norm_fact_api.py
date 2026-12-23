@@ -11,7 +11,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
 
-from app.shared.clock import moscow_today
+from app.shared.clock import as_utc, shop_today
 from app.shared.http_auth import Principal, production_overview_principal
 
 from .api import _period, production_read_uow_factory
@@ -79,7 +79,7 @@ def _before_log(uow: UnitOfWork, since: datetime, until: datetime) -> list[Submi
     for item, op, number, project, item_id in rows:
         name = names[item.operator_id]
         quantity = Decimal(item.good_quantity) + Decimal(item.defect_quantity)
-        running = max(0, int((item.finished_at - item.started_at).total_seconds()) - int(item.pause_seconds or 0))
+        running = max(0, int((as_utc(item.finished_at) - as_utc(item.started_at)).total_seconds()) - int(item.pause_seconds or 0))
         result.append(Submission(
             session_id=item.session_id, task_id=item.task_id, task_number=number, project=project, item=item_id,
             operation_id=item.operation_id, position=op.position, operation_code=operation_code(op.code),
@@ -139,11 +139,11 @@ def _fact(fact: Fact) -> dict:
 def norm_fact_report(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
-    today: Annotated[date, Depends(moscow_today)],
+    today: Annotated[date, Depends(shop_today)],
     date_from: date | None = None,
     date_to: date | None = None,
 ) -> dict:
-    """Норма и факт за дни периода по Москве (по дню сдачи); без дат — последние 60 дней."""
+    """Норма и факт за дни периода по времени цеха (по дню сдачи); без дат — последние 60 дней."""
     date_to = date_to or today
     date_from = date_from or date_to - timedelta(days=DEFAULT_DAYS - 1)
     since, until = _period(date_from, date_to)

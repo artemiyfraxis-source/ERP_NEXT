@@ -54,10 +54,10 @@ describe("общие счётчики КБ", () => {
   });
 });
 
-describe("«Отгружено за 30 дней» — по московским суткам", () => {
-  const shipped = (day: string) => ({ status: "Отгружена", shipped_at: `${day}T00:20:00+03:00` }) as unknown as DispatchShipment;
+describe("«Отгружено за 30 дней» — по суткам цеха", () => {
+  const shipped = (day: string) => ({ status: "Отгружена", shipped_at: `${day}T00:20:00` }) as unknown as DispatchShipment;
   it("отправка, уехавшая сегодня ночью, видна сразу после полуночи (UTC ещё вчера)", () => {
-    const now = new Date(2026, 10, 11, 0, 30);
+    const now = new Date("2026-11-11T00:30:00+01:00");
     expect(recentShipment(shipped("2026-11-11"), now)).toBe(true);
     expect(recentShipment(shipped("2026-10-12"), now)).toBe(true);
     expect(recentShipment(shipped("2026-10-11"), now)).toBe(false);

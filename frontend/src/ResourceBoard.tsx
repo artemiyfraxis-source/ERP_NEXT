@@ -22,7 +22,7 @@ import { ResourceProjects, runProblem } from "./ResourceProjects";
 import { ResourceScheme } from "./ResourceScheme";
 import { DRAG_PF, type AutoplanScope, type KbRef, type PfCandidate, type PfKey, type PlanContext, type UndoStep } from "./resourceBoardTypes";
 import { useBoardAutoplan } from "./useBoardAutoplan";
-import { formatServerClock, serverDay } from "./serverTime";
+import { formatServerClock, serverDay, shopNow, shopToday } from "./serverTime";
 import "./resourceBoard.css";
 
 /* «Ресурсное планирование» мастера (владелец 07.12.2026, прототип): Гант по людям слева, проекты справа, схема ПФ выбранной КБ
@@ -39,6 +39,8 @@ export interface ResourceBoardProps {
   skills: ProductionSkill[];
   absences: ProductionAbsence[];
   shift?: ProductionShift | null;
+  /** «Календарь цеха» не загружен ни разу: доска только смотрится, свободные часы не пишутся. */
+  calendarMissing?: boolean;
   holidays?: string[];
   projectDeadlines?: ProjectDeadlines;
   canEdit: boolean;
@@ -116,11 +118,11 @@ function hhmm(moment: number) {
   return formatServerClock(moment);
 }
 
-export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills, absences, shift, holidays = [], projectDeadlines = {}, canEdit, busy, mutate, openTask, openProject }: ResourceBoardProps) {
+export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills, absences, shift, calendarMissing = false, holidays = [], projectDeadlines = {}, canEdit, busy, mutate, openTask, openProject }: ResourceBoardProps) {
   const workShift = shift ?? DEFAULT_SHIFT;
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(() => shopNow().getTime());
   const [scale, setScale] = useState<GanttScale>("week");
-  const [anchor, setAnchor] = useState(() => serverDay(new Date()));
+  const [anchor, setAnchor] = useState(() => shopToday());
   const [siteChoice, setSiteChoice] = useState("");
   const [today, setToday] = useState<ShopToday | null>(null);
   const [ready, setReady] = useState<ProductionLaunchable[]>([]);
@@ -185,7 +187,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   }, []);
   useEffect(() => {
     void loadToday(viewerSite || siteChoice);
-    const timer = window.setInterval(() => { setNow(Date.now()); if (!document.hidden) void loadToday(viewerSite || siteChoice); }, REFRESH_MS);
+    const timer = window.setInterval(() => { setNow(shopNow().getTime()); if (!document.hidden) void loadToday(viewerSite || siteChoice); }, REFRESH_MS);
     return () => window.clearInterval(timer);
   }, [loadToday, viewerSite, siteChoice, planVersion]);
 
@@ -771,8 +773,8 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
 
   function addShare(task: ProductionTask, op: ProductionOperation, personId: string, pieces: number) {
     if (blocked) { setNote({ refused: [assigning ? `Подождите: назначается ${assigning}` : "Подождите: идёт другое действие доски"], warnings: [] }); return; }
-    const slot = firstFreeStart(personId, todayIso, task, op, tasks, workShift, holidays, absences, new Date(), skills);
-    const start = requestedAt(slot?.start ?? Date.now());
+    const slot = firstFreeStart(personId, todayIso, task, op, tasks, workShift, holidays, absences, shopNow(), skills);
+    const start = requestedAt(slot?.start ?? shopNow().getTime());
     void chooseMachines(personId, start, [boardItem(task, op)], (bindings) =>
       write(op.id, () => productionApi.share(task.id, op.id, task.version, personId, pieces, start, false, bindings[0])));
   }
@@ -896,7 +898,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
           <button type="button" className="secondary small" aria-label="Вперёд" onClick={() => setAnchor(addDays(scale === "day" ? anchor : mondayOf(anchor), step))}>›</button>
         </div>
         <ResourceGantt
-          people={people} tasks={live} days={days} now={now} shift={workShift} holidays={holidays} absences={absences} skills={skills}
+          people={people} tasks={live} days={days} now={now} shift={workShift} hideFree={calendarMissing} holidays={holidays} absences={absences} skills={skills}
           states={states} colors={colors} ghosts={ghostsForGantt} canEdit={canEdit} busy={Boolean(busy)} pickMode={pickMode}
           focusTaskId={kb?.task.id} focusPf={focusPf} focusSeq={focusSeq} compact={Boolean(kb)}
           onPlace={(personId, moment) => { if (selectedPf) placePf(selectedPf, personId, moment); }}

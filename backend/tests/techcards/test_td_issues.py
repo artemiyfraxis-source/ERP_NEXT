@@ -15,7 +15,7 @@ from app.modules.references.domain import TechOperationRecord, TechOperationTab
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.td_issues_infrastructure import TdIssueRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.persistence import create_schema
 from app.workflows import td_auto
 from fastapi.testclient import TestClient
@@ -42,10 +42,10 @@ def td(monkeypatch):
     create_schema(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     app.state.techcards_uow_factory = lambda: SqlAlchemyTechcardsUnitOfWork(sessions)
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     app.state.references_uow_factory = lambda: SqlAlchemyReferencesUnitOfWork(sessions)
     yield TestClient(app), engine
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.techcards_uow_factory
     del app.state.references_uow_factory
     engine.dispose()

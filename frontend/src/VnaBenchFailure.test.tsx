@@ -11,14 +11,14 @@ import { fixtureChain, vnaBenchApi, type VnaBenchPlan, type VnaBenchSession, typ
 const STOP = "Прервать сеанс и вернуть прибор в состояние до сеанса";
 const UNSENT = { text: "Команда не дошла до ВАЦ — ПК не получил ответ ERP. Прибор не тронут, калибровка действует. Нажмите «Повторить».",
   detail: "The operation has timed out.", go_on: true };
-const FROM = "2026-12-22T11:33:30+03:00", TILL = "2026-12-22T15:33:30+03:00";
+const FROM = "2026-12-22T09:33:30+01:00", TILL = "2026-12-22T13:33:30+01:00";
 
 afterEach(() => vi.restoreAllMocks());
 beforeEach(() => { vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [] }); });
 
 const session = (extra: Partial<VnaBenchSession> = {}): VnaBenchSession => ({
   id: "s1", version: 41, status: "open", state: "recovery_required", owned: true, can_recover: true, error: UNSENT.text, failure: UNSENT, can_retry: true,
-  started_at: "2026-12-22T11:32:43+03:00", operator: "Контролёр", command: null, items: [], checks: [],
+  started_at: "2026-12-22T09:32:43+01:00", operator: "Контролёр", command: null, items: [], checks: [],
   steps: [{ key: "calibration", status: "passed", result_text: null, refusal: null, finished_at: FROM }], ...extra,
 });
 const state = (extra: Partial<VnaBenchSession> | null = {}, valid = true): VnaBenchState => ({

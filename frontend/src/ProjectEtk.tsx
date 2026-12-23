@@ -21,7 +21,7 @@ import {
 import { DataTable } from "./DataTable";
 import { ETK_CONNECTION_COLUMNS, ETK_TUBE_COLUMNS, ETK_NOT_SET, etkDocumentConnectionRows, etkPhysicalConfig, etkTubePlacementRows, etkContactSpecs, etkDrawHarness, etkDrawTubeCut, etkFigure, etkParams, type EtkParam, type EtkParams, type EtkTopologyData } from "./etkDraw";
 import { poolSetupParts, setupUnitLabel } from "./equipmentPool";
-import { etkMarkLabelsPage, etkPrintPages, operationKeyOf } from "./etkPrint";
+import { currentRevisionStamp, etkMarkLabelsPage, etkPrintPages, operationKeyOf, revisionStamp } from "./etkPrint";
 import { ARCHIVED_OPERATION_MARK, isArchivedOperation } from "./archivedRefs";
 import { hasMarkSerial, markLabelList, markSerialTemplate, type MarkSerialRange } from "./markSerial";
 import { etkPartSource, etkPfGroups, etkRouteDiagram, etkRouteOf, etkSemiSource, etkSourceLines, formatDuration, pfSourceText, type EtkPfGroup } from "./etkRoute";
@@ -135,11 +135,12 @@ export function etkBuildWarnings(document: ProjectTechcard["document"], bannerSh
   return all.filter((text) => accepted[checkId(text)]).map((text) => `${text} — принято: ${accepted[checkId(text)]}`);
 }
 
-/** Строка о ревизии в шапке листа: дата ТЕКУЩЕЙ ревизии (из журнала; нет в журнале — `updated_at` карты) и первый выпуск. */
-export function etkRevisionLine(card: Pick<ProjectTechcard, "revision" | "issued_at" | "updated_at">, revisions: Array<{ revision: number; occurred_at: string }>, format: (value: string | null | undefined) => string): string {
-  const own = revisions.find((item) => item.revision === card.revision)?.occurred_at || card.updated_at;
+/** Строка о ревизии в шапке листа: дата ТЕКУЩЕЙ ревизии (`currentRevisionStamp`) и первый выпуск. */
+export function etkRevisionLine(card: Pick<ProjectTechcard, "revision" | "issued_at" | "issued_local" | "revision_local" | "updated_at">, revisions: Array<{ revision: number; occurred_at: string; issued_local?: string | null }>, format: (value: string | null | undefined) => string): string {
+  const own = currentRevisionStamp(card, revisions);
   const at = own ? ` от ${format(own)}` : "";
-  const first = card.issued_at && card.revision > 1 ? ` · первый выпуск ${formatDay(card.issued_at)}` : card.issued_at && !own ? ` · выдана ${format(card.issued_at)}` : "";
+  const issued = card.issued_local || card.issued_at;
+  const first = issued && card.revision > 1 ? ` · первый выпуск ${formatDay(issued)}` : issued && !own ? ` · выдана ${format(issued)}` : "";
   return `ревизия ${card.revision}${at}${first}`;
 }
 
@@ -1475,7 +1476,7 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
     const own = revisions.find((item) => item.revision === card.revision);
     const keys = new Map(list.map((item, at) => [etkOperationKey(item), item.position || at + 1]));
     const changes = own ? revisionSummary(own.diff, (key) => keys.get(key) ?? null, list.length) : "";
-    return [`Ред. ${card.revision} от ${formatDay(own?.occurred_at || card.updated_at)}`, changes || (card.revision === 1 ? "выпуск" : "")].filter(Boolean).join(" · ");
+    return [`Ред. ${card.revision} от ${formatDay(currentRevisionStamp(card, revisions))}`, changes || (card.revision === 1 ? "выпуск" : "")].filter(Boolean).join(" · ");
   })();
   const headTools = bench && task && headMenu ? {
     host: headMenu.host, phone: headMenu.phone, extra: headMenu.extra,
@@ -1510,7 +1511,7 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
         return <div key={revision.id} className="etk-rev">
           <div className="etk-rev-row">
             <span><strong>Ревизия {revision.revision}</strong> · {revision.reason}</span>
-            <span className="muted">{stamp(revision.occurred_at)} · {revisionActor(revision)}</span>
+            <span className="muted">{stamp(revisionStamp(revision))} · {revisionActor(revision)}</span>
             {listed && <button type="button" className="secondary small" aria-expanded={open} aria-controls={`etk-rev-changes-${revision.id}`}
               onClick={() => setChanged(open ? "" : revision.id)}>{open ? "Свернуть" : "Что изменилось"}</button>}
           </div>

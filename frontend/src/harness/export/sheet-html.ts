@@ -4,6 +4,7 @@ import { pageRule } from "../../print";
 import { escapeXml } from "./canvas-svg";
 import { svgDocument, type SvgSheet } from "./render";
 import { frameRect, titleBlockRect, type Placement, type Rect } from "./sheet";
+import { formatServerDateTime } from "../../serverTime";
 
 export interface TitleBlockData {
   /** Позиция жгута, например «1.2 Жгут основной». */
@@ -25,7 +26,8 @@ export function exportFileBase(project: string, position: string, version: numbe
   return `${clean(project) || "проект"}-${clean(position) || "позиция"}-в${version ?? 0}`;
 }
 
-export const formatPrintDate = (date: Date) => date.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric" });
+/** Дата печати листа по календарю цеха: «22.12.2026». */
+export const formatPrintDate = (date: Date) => formatServerDateTime(date).slice(0, 10);
 
 const mm = (value: number) => `${Math.round(value * 100) / 100}mm`;
 const place = (rect: Rect) => `left:${mm(rect.x)};top:${mm(rect.y)};width:${mm(rect.width)};height:${mm(rect.height)}`;

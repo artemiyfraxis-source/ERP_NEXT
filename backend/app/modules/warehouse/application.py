@@ -13,7 +13,7 @@ from typing import Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.article_maker import split_article_maker, split_extras, with_extras
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ, as_utc, shop_day, shop_moment
 from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.identity import Actor
 from app.shared.unit_mass import mass_per_unit, parse_number
@@ -45,7 +45,7 @@ from .grn import NO_QC_CATEGORIES, OLD_QUALITY_BASIS, GrnCategory, GrnContext, G
 from .acceptance import (
     allocator_in, check_owner, claim_quick_acceptance, lot_by_grn, lot_for_identity, quick_result, quick_result_id,
 )
-from .journal import WRITEOFF_KIND_LABELS, event_text
+from .journal import WRITEOFF_KIND_LABELS, event_text, writeoff_moment
 from .rack_layout_save import rack_layout_held
 from .scan import lot_matches, parse_scan, place_matches
 from .stock_export import LegacyStockRow, LegacyWriteOffRow, parse_quantity
@@ -713,7 +713,7 @@ def place_manual_lots(
             context=context, body_fingerprint=fingerprint_body(body)))
         checked.append((index, draft))
     identities = allocator_in(uow).allocate_many(tuple(requests), registered_at=(
-        now.replace(tzinfo=MOSCOW) if now.tzinfo is None else now))
+        shop_moment(now)))
     assigned = []
     for (index, draft), identity in zip(checked, identities, strict=True):
         previous = lot_for_identity(uow, identity, draft.warehouse)
@@ -966,12 +966,13 @@ def _legacy_lot(row: LegacyStockRow) -> StockLot:
 
 
 def legacy_writeoff_date(text: str, fallback: datetime) -> datetime:
-    """ДАТА of a СПИСАНИЕ row as the sheet shows it («dd.MM.yyyy», maybe with a time; SUPPLYMAP writes Moscow
-    time) → a Moscow datetime. Unreadable → `fallback` (the import time); the sheet text stays in the audit."""
+    """ДАТА of a СПИСАНИЕ row as the sheet shows it («dd.MM.yyyy», maybe with a time) → that wall clock in shop time:
+    the written calendar date stays the date. Unreadable → `fallback` (the import time); the sheet text stays in the
+    audit."""
     value = str(text or "").strip()
     for pattern in ("%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M", "%d.%m.%Y", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
         try:
-            return datetime.strptime(value, pattern).replace(tzinfo=MOSCOW)
+            return datetime.strptime(value, pattern).replace(tzinfo=SHOP_TZ)
         except ValueError:
             continue
     return fallback
@@ -1265,20 +1266,16 @@ def _day_text(day: date) -> str:
     return day.strftime("%d.%m.%Y")
 
 
-def _moscow(moment: datetime) -> datetime:
-    """A moment in Moscow time. A naive one is the wall clock it was written with (SQLite keeps no zone)."""
-    return moment.replace(tzinfo=MOSCOW) if moment.tzinfo is None else moment.astimezone(MOSCOW)
-
-
 def _arrival(uow: UnitOfWork, lot_id: UUID) -> tuple[datetime, str] | None:
-    """(when, event type) of the lot's first arrival event in Moscow time, None — unknown."""
+    """(when, event type) of the lot's first arrival event in shop time, None — unknown. A naive moment is the wall
+    clock it was written with (SQLite keeps no zone)."""
     arrival = getattr(uow.warehouse, "arrival", None)
     found = arrival(lot_id) if arrival is not None else None
-    return None if found is None else (_moscow(found[0]), found[1])
+    return None if found is None else (shop_moment(found[0]), found[1])
 
 
 def _received_day(uow: UnitOfWork, lot_id: UUID) -> date | None:
-    """The Moscow day the lot came on stock (its first arrival event), None — unknown."""
+    """The shop day the lot came on stock (its first arrival event), None — unknown."""
     found = _arrival(uow, lot_id)
     return None if found is None else found[0].date()
 
@@ -1290,7 +1287,7 @@ def _check_writeoff_date(command: WriteOffCommand, uow: UnitOfWork) -> datetime 
     day = command.entry_date
     if day is None:
         return None
-    today = command.now.date()
+    today = shop_day(command.now)
     if day > today:
         raise WarehouseValidationError(f"Дата списания {_day_text(day)} позже сегодняшней ({_day_text(today)}).")
     found = _arrival(uow, command.lot_id)
@@ -1301,16 +1298,16 @@ def _check_writeoff_date(command: WriteOffCommand, uow: UnitOfWork) -> datetime 
 
 
 def _dated_back(day: date, now: datetime, arrived: datetime | None) -> datetime:
-    """The moment of a row dated back to `day`: that day at the current Moscow time, never before the lot's arrival
+    """The moment of a row dated back to `day`: that day at the current shop time, never before the lot's arrival
     (a lot received at 15:00 and written off «the same day» next morning at 10:00 is journaled at 15:00:01)."""
-    moment = datetime.combine(day, _moscow(now).time(), tzinfo=MOSCOW)
+    moment = datetime.combine(day, shop_moment(now).time(), tzinfo=SHOP_TZ)
     # One second after the arrival: the journal lists ties events first, newest first, so a write-off at the very
     # moment of the receipt would read as if it came before it.
     if arrived is None:
         return moment
     # …but never past the entered day: the cap is the last microsecond of it, and never before the receipt itself
     # (a receipt at 23:59:59.3 must not get a write-off 0,3 s ahead of it).
-    cap = max(datetime.combine(day, time(23, 59, 59, 999999), tzinfo=MOSCOW), arrived)
+    cap = max(datetime.combine(day, time(23, 59, 59, 999999), tzinfo=SHOP_TZ), arrived)
     return min(max(moment, arrived + timedelta(seconds=1)), cap)
 
 
@@ -1827,7 +1824,7 @@ def lot_destinations(lot_id: UUID, uow: UnitOfWork) -> list[LotDestination]:
             continue
         group["name"], group["unit"] = label, entry.unit or group["unit"]
         group["out"] += entry.quantity
-        group["last"] = entry.occurred_at
+        group["last"] = writeoff_moment(entry.kind, entry.occurred_at)
     result = [
         LotDestination(g["name"], g["out"], g["back"], g["out"] - g["back"], g["unit"], g["last"])
         for g in groups.values() if g["last"] is not None and g["out"] - g["back"] > 0
@@ -1909,12 +1906,12 @@ class UndoPreview:
 
 
 def _age(now: datetime, then: datetime) -> timedelta:
-    # SQLite keeps the wall time without a zone (Moscow, as written); PostgreSQL gives aware values.
+    # SQLite keeps the wall time without a zone (shop time, as written); PostgreSQL gives aware values.
     if then.tzinfo is None and now.tzinfo is not None:
         then = then.replace(tzinfo=now.tzinfo)
     elif now.tzinfo is None and then.tzinfo is not None:
         now = now.replace(tzinfo=then.tzinfo)
-    return now - then
+    return as_utc(now) - as_utc(then)  # по UTC: в день перевода часов разность «по стене» врёт на час
 
 
 def _last_event(events: list[AuditEvent]) -> AuditEvent | None:

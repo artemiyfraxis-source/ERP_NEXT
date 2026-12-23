@@ -16,7 +16,7 @@ const profile: MarkingProfile = { id: "profile", equipment_id: "unit", name: "Ф
   ], blank_zones: [{ x: 40.25, y: 0, width: 12, height: 20 }], offset_x_mm: 0, offset_y_mm: 0, min_font_mm: 1.6, max_font_mm: 5, max_lines: 3,
   alignment: "center", peel: true } };
 const command: MarkingPrinterCommand = { id: "cmd-1", kind: "clear", status: "pending", status_label: "Ждёт агента", reason: "Старые флажки",
-  requested_by: "Мастер", created_at: "2026-11-19T14:30:00+03:00", finished_at: null, message: "", result: {} };
+  requested_by: "Мастер", created_at: "2026-11-19T14:30:00+01:00", finished_at: null, message: "", result: {} };
 const catalog: MarkingCatalog = {
   machines: [{ equipment_id: "unit", inventory_number: "ОБ.101", name: "ZCUT-RT430", profiles: [profile], binding: { version: 2, machine_id: "pc-id", printer: "Godex EZ2350i", command: null } }],
   printers: [{ machine_id: "pc-id", pc: "Пост маркировки", name: "Godex EZ2350i", driver: "Godex", port: "USB001", kind: "gdi_png", present: true, online: true }],
@@ -101,7 +101,7 @@ it("hides cancel without production rights and reprint without the print right",
 it("clears the printer from the machine card with a reason and follows the agent's result", async () => {
   vi.spyOn(markingApi, "clearPrinter").mockResolvedValue(structuredClone(command));
   vi.spyOn(markingApi, "printerCommand").mockResolvedValue({ ...structuredClone(command), status: "done", status_label: "Выполнено",
-    finished_at: "2026-11-19T14:31:00+03:00", message: "Удалено заданий ERP из очереди Windows: 2; буфер Godex очищен (~S,BUFCLR)", result: { removed_jobs: 2, buffer_cleared: true } });
+    finished_at: "2026-11-19T14:31:00+01:00", message: "Удалено заданий ERP из очереди Windows: 2; буфер Godex очищен (~S,BUFCLR)", result: { removed_jobs: 2, buffer_cleared: true } });
   render(<MarkingProfilesWindow equipmentIds={["unit"]} canEdit close={vi.fn()} />);
   fireEvent.click(await screen.findByRole("button", { name: "Очистить принтер…" }));
   const submit = screen.getByRole("button", { name: "Очистить принтер" });

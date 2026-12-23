@@ -21,7 +21,7 @@ const TIME = "Операция 3: нет времени";
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000009", version: 4, project: "614К.1", item_index: "КБ2", product_name: "Жгут",
   source_calculation: "", deadline: null, status: "Выдана", revision: 35, manual_operation_keys: [],
-  created_at: "2026-10-16T14:45:00+03:00", updated_at: "2026-12-05T10:00:00+03:00", issued_at: "2026-10-16T14:45:00+03:00",
+  created_at: "2026-10-16T14:45:00+02:00", updated_at: "2026-12-05T10:00:00+01:00", issued_at: "2026-10-16T14:45:00+02:00",
   document: {
     kit: { project: "614К.1", index: "КБ2", name: "Жгут" },
     operations: [{
@@ -63,10 +63,10 @@ it("labels a reference as «Основание» and a numeric value as «Доп
 
 it("builds the head line with the date of the current revision and the first issue", () => {
   const stamp = (value: string | null | undefined) => `«${value}»`;
-  expect(etkRevisionLine(card, [{ revision: 35, occurred_at: "2026-12-05T09:00:00+03:00" }], stamp))
-    .toBe("ревизия 35 от «2026-12-05T09:00:00+03:00» · первый выпуск 16.10.2026");
-  expect(etkRevisionLine(card, [], stamp)).toBe("ревизия 35 от «2026-12-05T10:00:00+03:00» · первый выпуск 16.10.2026");
-  expect(etkRevisionLine({ ...card, revision: 1 }, [], stamp)).toBe("ревизия 1 от «2026-12-05T10:00:00+03:00»");
+  expect(etkRevisionLine(card, [{ revision: 35, occurred_at: "2026-12-05T09:00:00+01:00" }], stamp))
+    .toBe("ревизия 35 от «2026-12-05T09:00:00+01:00» · первый выпуск 16.10.2026");
+  expect(etkRevisionLine(card, [], stamp)).toBe("ревизия 35 от «2026-12-05T10:00:00+01:00» · первый выпуск 16.10.2026");
+  expect(etkRevisionLine({ ...card, revision: 1 }, [], stamp)).toBe("ревизия 1 от «2026-12-05T10:00:00+01:00»");
 });
 
 it("lists in «Предупреждения сборки» only what the banner does not carry", () => {
@@ -76,7 +76,7 @@ it("lists in «Предупреждения сборки» only what the banner 
 });
 
 it("shows the sheet without service codes, in hours, with «Основание» and one copy of the warning", async () => {
-  mockApi([{ id: "r35", revision: 35, reason: "правка", occurred_at: "2026-12-05T09:00:00+03:00", actor_name: "Орлова", diff: {} }]);
+  mockApi([{ id: "r35", revision: 35, reason: "правка", occurred_at: "2026-12-05T09:00:00+01:00", actor_name: "Орлова", diff: {} }]);
   const { container } = render(<EtkSheet card={card} principal={technologist} onChange={vi.fn()} />);
   expect(await screen.findByText(/ревизия 35 от 05\.12/)).toHaveTextContent("первый выпуск 16.10.2026");
   expect(screen.queryByText(/выдана 16/)).not.toBeInTheDocument();
@@ -100,7 +100,7 @@ it("shows the sheet without service codes, in hours, with «Основание»
 
 it("prints the date of the current revision in the cover subtitle", async () => {
   const { etkPrintPages } = await import("./etkPrint");
-  const journal = [{ id: "r35", revision: 35, occurred_at: "2026-12-05T09:00:00+03:00", reason: "правка", actor_name: "Орлова", diff: {} }] as never;
+  const journal = [{ id: "r35", revision: 35, occurred_at: "2026-12-05T09:00:00+01:00", reason: "правка", actor_name: "Орлова", diff: {} }] as never;
   const cover = etkPrintPages(card, journal, {})[0];
   expect(cover.subtitle).toMatch(/ревизия 35 от 05\.12\.2026/);
   expect(etkPrintPages({ ...card, status: "Черновик" }, [], {})[0].subtitle).toMatch(/ревизия 35$/);

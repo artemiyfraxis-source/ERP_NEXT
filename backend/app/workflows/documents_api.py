@@ -35,7 +35,7 @@ from app.modules.identity.documents import (
     version_file,
 )
 from app.modules.identity.leave import LeaveError, LeaveForbidden
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.stored_files import decode_upload, file_response
 
@@ -114,7 +114,7 @@ def create(
     payload: DocumentInput,
     principal: Annotated[Principal, Depends(authenticated_principal)],
     request: Request,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     content = decode_upload(payload.content_base64, DAMAGED)
     document = _run(lambda: create_document(
@@ -141,7 +141,7 @@ def new_version(
     payload: FileInput,
     principal: Annotated[Principal, Depends(authenticated_principal)],
     request: Request,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     content = decode_upload(payload.content_base64, DAMAGED)
     _run(lambda: upload_version(document_id, principal.actor, payload.file_name, content, now, _identity(request)()))
@@ -154,7 +154,7 @@ def archive(
     payload: ArchiveInput,
     principal: Annotated[Principal, Depends(authenticated_principal)],
     request: Request,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     _run(lambda: set_archived(document_id, principal.actor, payload.archived, now, _identity(request)()))
     return _run(lambda: signature_sheet(document_id, principal.actor.id, _identity(request)()))
@@ -165,7 +165,7 @@ def remove_version(
     version_id: UUID,
     principal: Annotated[Principal, Depends(authenticated_principal)],
     request: Request,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """A version uploaded by mistake — the latest one, while nobody has signed it."""
     left = _run(lambda: delete_version(version_id, principal.actor, now, _identity(request)()))
@@ -191,7 +191,7 @@ def sign(
     payload: AckInput,
     principal: Annotated[Principal, Depends(authenticated_principal)],
     request: Request,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """«Ознакомлен»: the PIN or the password typed again (a mismatch counts as a failed login)."""
     _run(lambda: acknowledge(

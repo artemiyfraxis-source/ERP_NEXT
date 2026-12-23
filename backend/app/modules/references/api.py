@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.workflows.stock_article import read_stock_article
 from app.workflows.equipment_instruments import instrument_passports
 from app.shared.http_auth import (
@@ -202,7 +202,7 @@ def maps(principal: Annotated[Principal, Depends(references_maps_view_principal)
 
 
 @router.put("/maps")
-def save_maps(payload: MapsPayload, principal: Annotated[Principal, Depends(references_maps_edit_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)]) -> dict:
+def save_maps(payload: MapsPayload, principal: Annotated[Principal, Depends(references_maps_edit_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)]) -> dict:
     rights = _map_rights(principal)
     kinds = frozenset(
         ({ReferenceKind.SUPPLIER, ReferenceKind.COUNTRY} if rights["suppliers"] else set())
@@ -382,7 +382,7 @@ def resolve_terminal_norm(
 
 
 @router.put("/tech-operations/snapshot")
-def save_snapshot(payload: SnapshotPayload, principal: Annotated[Principal, Depends(references_import_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)]) -> dict:
+def save_snapshot(payload: SnapshotPayload, principal: Annotated[Principal, Depends(references_import_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)]) -> dict:
     count = _run(lambda: replace_snapshot(ReplaceSnapshotCommand(
         schema_version=payload.schema_version, source_updated_at=payload.source_updated_at,
         records=tuple(TechRecordInput(
@@ -397,7 +397,7 @@ def save_snapshot(payload: SnapshotPayload, principal: Annotated[Principal, Depe
 def import_supplymap_technology_snapshot(
     payload: SupplymapSnapshotPayload,
     principal: Annotated[Principal, Depends(references_import_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     try:
@@ -661,7 +661,7 @@ def _save_gauge(gauge_id: UUID | None, payload: GaugePayload, principal: Princip
 def create_wire_gauge(
     payload: GaugePayload,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     return _save_gauge(None, payload, principal, now, uow_factory)
@@ -672,7 +672,7 @@ def update_wire_gauge(
     gauge_id: UUID,
     payload: GaugePayload,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     return _save_gauge(gauge_id, payload, principal, now, uow_factory)
@@ -683,7 +683,7 @@ def update_wire_gauge(
 def remove_wire_gauge(
     gauge_id: UUID,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> None:
     _run_edit(lambda: delete_gauge(gauge_id, principal.actor, now, uow_factory()))
@@ -783,7 +783,7 @@ def save_hookup_wire(
     record_id: UUID,
     payload: HookupPayload,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     """«Монтажные провода»: the structure of a БД.ПРОВ wire; its БД.ПРОВ cells are written in step."""
@@ -800,7 +800,7 @@ def save_hookup_wire(
 @router.post("/coax-cards/import")
 def import_coax(
     principal: Annotated[Principal, Depends(references_import_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     """Reloads the coax cards, then their full names and aliases, from the committed files (`load_cables`), as the
@@ -857,7 +857,7 @@ def move_cable(
     record_id: UUID,
     payload: CableKindPayload,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     """The list API before migration 0165: a cable moved to the base of `kind` (`PUT …/tech-operations/{id}/tab`)."""
@@ -884,7 +884,7 @@ class DiametersPayload(BaseModel):
 def save_cable_diameters(
     payload: DiametersPayload,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     record = _run_edit(lambda: set_coax_diameters(SetCoaxDiametersCommand(
@@ -912,7 +912,7 @@ def put_covering_group(
     record_id: UUID,
     payload: CoveringGroupPayload,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     record = _run_edit(lambda: set_covering_group(SetCoveringGroupCommand(
@@ -929,7 +929,7 @@ def edit_tech_record(
     record_id: UUID,
     payload: RecordSavePayload,
     principal: Annotated[Principal, Depends(references_add_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     with uow_factory() as uow:
@@ -961,7 +961,7 @@ class ColumnPayload(BaseModel):
 def add_tech_column(
     payload: ColumnPayload,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     """«+ Столбец»: an empty column of the owner's own in every record of the table (the cable bases, БД.МАТ, БД.КОАКС,
@@ -977,7 +977,7 @@ def add_tech_column(
 def remove_tech_column(
     payload: ColumnPayload,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     """Removes the owner's own column; its values go to the journal."""
@@ -1012,7 +1012,7 @@ def put_column_view(
     view: str,
     payload: ColumnViewPayload,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     """«Сохранить для всех»: which columns of a table are shown to everyone, and in what order."""
@@ -1026,7 +1026,7 @@ def put_column_view(
 def create_tech_record(
     payload: NewRecordPayload,
     principal: Annotated[Principal, Depends(references_add_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     if payload.tab in VIEW_ONLY_BASES:
@@ -1049,7 +1049,7 @@ def move_tech_record(
     record_id: UUID,
     payload: MovePayload,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     """«Перенести в другую базу»: a row moved by hand to another base of its sheet family — «Терминалы» ↔
@@ -1063,7 +1063,7 @@ def move_terminal(
     record_id: UUID,
     payload: TerKindPayload,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     """The list API before migration 0165: «Терминалы» ↔ «Наконечники» (`PUT …/tech-operations/{id}/tab`)."""
@@ -1115,7 +1115,7 @@ def link_stock(
     payload: StockLinkPayload,
     request: Request,
     principal: Annotated[Principal, Depends(references_add_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     tab = _tab_of(payload.tab)
@@ -1173,7 +1173,7 @@ def equipment_number(
 def duplicate_tech_record(
     record_id: UUID,
     principal: Annotated[Principal, Depends(references_add_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     return _record_json(_run_edit(lambda: duplicate_equipment(record_id, principal.actor, now, uow_factory())))
@@ -1183,7 +1183,7 @@ def duplicate_tech_record(
 def delete_equipment_record(
     record_id: UUID,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     from .application import delete_equipment
@@ -1198,7 +1198,7 @@ def delete_equipment_record(
 def delete_material_record(
     record_id: UUID,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     from .application import delete_record
@@ -1244,7 +1244,7 @@ def archive_record(
     record_id: UUID,
     body: RecordArchiveBody,
     principal: Annotated[Principal, Depends(references_archive_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     """«В архив»: the record leaves the lists and pickers; nothing is deleted, whatever names it keeps resolving it. The
@@ -1257,7 +1257,7 @@ def unarchive_record(
     record_id: UUID,
     body: RecordArchiveBody,
     principal: Annotated[Principal, Depends(references_archive_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     """«Вернуть из архива» (the reason is required). 409 — it is not in the archive any more."""
@@ -1341,7 +1341,7 @@ def crimp_list(
 def crimp_add_terminal(
     record_id: UUID, terminal_id: UUID,
     principal: Annotated[Principal, Depends(references_add_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     return _run_edit(lambda: change_terminal(record_id, terminal_id, add=True, actor=principal.actor, now=now, uow=uow_factory()))
@@ -1352,7 +1352,7 @@ def crimp_add_terminal(
 def crimp_remove_terminal(
     record_id: UUID, terminal_id: UUID,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     return _run_edit(lambda: change_terminal(record_id, terminal_id, add=False, actor=principal.actor, now=now, uow=uow_factory()))
@@ -1362,7 +1362,7 @@ def crimp_remove_terminal(
 def crimp_add_target(
     record_id: UUID, payload: TargetPayload,
     principal: Annotated[Principal, Depends(references_add_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     items = _run_edit(lambda: change_target(record_id, payload.model_dump(), add=True, actor=principal.actor, now=now, uow=uow_factory()))
@@ -1373,7 +1373,7 @@ def crimp_add_target(
 def crimp_remove_target(
     record_id: UUID, payload: TargetPayload,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     items = _run_edit(lambda: change_target(record_id, payload.model_dump(), add=False, actor=principal.actor, now=now, uow=uow_factory()))
@@ -1418,7 +1418,7 @@ def equipment_link_report(
 def equipment_model_role(
     model_id: UUID, payload: RolePayload,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     return _run_edit(lambda: set_equipment_role(model_id, payload.role, principal.actor, now, uow_factory()))
@@ -1436,7 +1436,7 @@ class ScreenGroupPayload(BaseModel):
 def equipment_model_screen_group(
     model_id: UUID, payload: ScreenGroupPayload,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     return _run_edit(lambda: set_equipment_screen_group(model_id, payload.group, principal.actor, now, uow_factory()))
@@ -1446,7 +1446,7 @@ def equipment_model_screen_group(
 def equipment_serves(
     record_id: UUID, payload: ServesPayload,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     """«Обслуживает» of a supporting unit: the whole list of units it serves."""
@@ -1458,7 +1458,7 @@ def equipment_serves(
 def equipment_unit_model(
     record_id: UUID, payload: UnitModelPayload,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     return {"equipment_model_id": _run_edit(lambda: set_equipment_model(
@@ -1484,7 +1484,7 @@ def equipment_shown_set(
     record_id: UUID,
     payload: ShownPayload,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     return {"id": str(record_id), "shown": _run_edit(lambda: set_equipment_shown(
@@ -1510,7 +1510,7 @@ def equipment_setup_by_set(
     record_id: UUID,
     payload: SetupByPayload,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     return {"id": str(record_id), "setup_by": _run_edit(lambda: set_equipment_setup_by(

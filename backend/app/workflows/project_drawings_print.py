@@ -52,12 +52,12 @@ from app.modules.warehouse.domain import WarehouseValidationError
 from app.modules.warehouse.label_jobs import LabelAgentRow
 from app.modules.warehouse.mfp_names import is_network_port, physical_groups
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, projects_view_principal, require_section
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/techcards/kitsets", tags=["Проекты"])
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 # Named gate of the access contract (tests/identity/test_level_gates.py DEPENDENCIES): «Печать документов» на правку.
 drawings_print_principal = require_section("print", "edit", detail="Печать документов вам не открыта.")
 

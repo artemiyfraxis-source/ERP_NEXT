@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, procurement_edit_principal, procurement_view_principal
 from app.workflows import purchasing_orders as port
 from app.workflows.procurement_today import order_followups as today_followups
@@ -32,7 +32,7 @@ from .infrastructure import ORDER_NOTE_MAX, SHIPMENT_NOTE_MAX
 router = APIRouter(prefix="/api/purchasing/orders", tags=["purchasing"])
 
 Uow = Annotated[Callable, Depends(purchasing_uow_factory)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 Viewer = Annotated[Principal, Depends(procurement_view_principal)]
 Editor = Annotated[Principal, Depends(procurement_edit_principal)]
 OrderNumber = Annotated[str, Path(min_length=1, max_length=32)]

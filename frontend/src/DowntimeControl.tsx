@@ -97,7 +97,7 @@ export function DowntimeControl({ taskId, operationId = null, primary = true, ta
 
   const needComment = reason === "other" && !comment.trim();
   const canStop = !readOnly && open && (master || open.operator_id === performerId);
-  // Наивное время сервера — московское: показываем по часам смотрящего от верного момента.
+  // Наивное время сервера — время цеха: показываем по часам цеха от верного момента.
   const since = open ? parseServerTime(open.started_at) : null;
   const sinceText = since ? formatMoment(since.toISOString()) : open?.started_at ?? "";
   const here = open ? (open.operation_id && open.operation_id === operationId) || (primary && !(open.operation_id && taskOperationIds?.includes(open.operation_id))) : false;

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProductionPlanPage } from "./ProductionPlanPage";
 import {
   MIN_VISIBLE_DAYS, MIN_VISIBLE_WEEKS, autoHiddenColumns, deadlineSpan, groupSheetRows, markText, orderStatuses, periodWords, projectColor, sheetDays,
@@ -32,12 +32,12 @@ const plan: ProductionPlanResult = {
   rows: [{
     project: "708К.4", customer: "Заказчик", opened_on: "2026-09-01",
     deadline: "2026-09-30", days_left: 8, work_days_left: 6, stage: "В работе", terminal: false, stage_manual: false,
-    kits: [{ item_index: "КБ1", status: "В работе", manual: false, tc: true, kit: false, review: { value: "не проверена", text: "", who: "генератор", occurred_at: "2026-09-22T08:00:00+03:00" } }],
+    kits: [{ item_index: "КБ1", status: "В работе", manual: false, tc: true, kit: false, review: { value: "не проверена", text: "", who: "генератор", occurred_at: "2026-09-22T08:00:00+02:00" } }],
     supply: { total: 5, stock: 2, transit: 1, buying: 1, request: 1, customer_supplied: 1, customer_supplied_stock: 1, eta: "28.09.2026" },
-    plan: { tasks: 1, assigned: 2, total: 3, start: "2026-09-22T09:00:00+03:00", finish: "2026-09-23T12:00:00+03:00" },
-    blocker: { type: "СТОП", text: "Ждём разъёмы", since: "2026-09-22T09:00:00+03:00", who: "Мастер" },
-    last: { occurred_at: "2026-09-22T09:00:00+03:00", who: "Мастер", text: "Ждём разъёмы" },
-    events: [{ id: "e1", project: "708К.4", occurred_at: "2026-09-22T09:00:00+03:00", who: "Мастер", kind: "Блокер", blocker: "СТОП", text: "Ждём разъёмы", deadline: null, item_index: "", value: "" }],
+    plan: { tasks: 1, assigned: 2, total: 3, start: "2026-09-22T09:00:00+02:00", finish: "2026-09-23T12:00:00+02:00" },
+    blocker: { type: "СТОП", text: "Ждём разъёмы", since: "2026-09-22T09:00:00+02:00", who: "Мастер" },
+    last: { occurred_at: "2026-09-22T09:00:00+02:00", who: "Мастер", text: "Ждём разъёмы" },
+    events: [{ id: "e1", project: "708К.4", occurred_at: "2026-09-22T09:00:00+02:00", who: "Мастер", kind: "Блокер", blocker: "СТОП", text: "Ждём разъёмы", deadline: null, item_index: "", value: "" }],
     group: "hold", sheet,
     calendar: { work: ["2026-09-22", "2026-09-23"], starts: { "2026-09-22": 10 }, notes: { "2026-09-25": "П" } },
   }],
@@ -207,7 +207,7 @@ const board: ProductionPlanResult = {
   rows: [
     row({ project: "701К.1", customer: "Альфа", days_left: null, deadline: null }),
     row({ project: "702К.1", customer: "Бета", days_left: -2, deadline: "2026-09-20" }),
-    row({ project: "703К.1", customer: "Гамма", days_left: 5, deadline: "2026-09-27", blocker: { type: "СТОП", text: "оплата", since: "2026-09-21T09:00:00+03:00", who: "Мастер" } }),
+    row({ project: "703К.1", customer: "Гамма", days_left: 5, deadline: "2026-09-27", blocker: { type: "СТОП", text: "оплата", since: "2026-09-21T09:00:00+02:00", who: "Мастер" } }),
     row({ project: "704К.1", customer: "Дельта", days_left: 1, deadline: "2026-09-23", plan: null, stage: "ТК готова" }),
     row({ project: "705К.1", customer: "Эпсилон", terminal: true, stage: "Закрыт" }),
     row({ project: "706К.1", customer: "Зета", stage: "Отгружено" }),
@@ -401,9 +401,37 @@ function mockLoad(tasks: unknown[], operators: unknown[], absences: unknown[] = 
   });
 }
 
+it("смена календаря — шкала людей, а повторный отказ оставляет прежний календарь и говорит об этом", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-09-22T10:00:00+02:00"));
+  try {
+    // Полный день 07:00–15:30 — 7/7; по смене по умолчанию он читался бы неполным.
+    const shift = { weekdays: [0, 1, 2, 3, 4], start: "07:00", finish: "15:30", breaks: [["11:00", "11:30"]], effective_hours: "7" };
+    let reads = 0, people = 0;
+    mockFetch(async (input) => {
+      const path = String(input);
+      if (path === "/api/production/calendar") return ++reads === 1 ? json({ holidays: [], absences: [], shift }) : json({ detail: "сбой" }, 500);
+      if (path === "/api/production/tasks") return ++people === 1 ? json({ detail: "сбой" }, 500)
+        : json({ tasks: [loadTask([loadOperation("o1", 1, "Резка", ["a"], "2026-09-23T07:00:00", "2026-09-23T15:30:00")], null)], next_cursor: null });
+      if (path === "/api/production/operators") return json({ operators: [{ id: "a", name: "Алексеева А.", site: "ЦАР" }] });
+      return json(plan);
+    });
+    render(<ProductionPlanPage principal={principal} />);
+    const load = await screen.findByRole("region", { name: "Загрузка по людям" });
+    // «Повторить» в блоке людей перечитывает и календарь: в этот раз он не отвечает.
+    fireEvent.click(await within(load).findByRole("button", { name: "Повторить" }));
+    expect(await within(load).findByText("Календарь цеха не обновился — показан прежний")).toBeInTheDocument();
+    await waitFor(() => expect(load.textContent).toContain("7/7"));
+    const machines = screen.getByRole("region", { name: "Загрузка станков" });
+    expect(within(machines).getByText("Календарь цеха не обновился — показан прежний")).toBeInTheDocument();
+    expect(within(machines).getByRole("button", { name: "неделя →" })).toBeInTheDocument();
+    expect(reads).toBe(2);
+  } finally { vi.useRealTimers(); }
+});
+
 it("shows people load as hours per shift: tone by load, late marker, absence, free people compact, unassigned", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date(2026, 8, 22, 10));
+  vi.setSystemTime(new Date("2026-09-22T10:00:00+02:00"));
   try {
     mockLoad([loadTask([
       loadOperation("o1", 1, "Резка", ["a"], "2026-09-22T09:00:00", "2026-09-22T10:30:00", "выполнена"),
@@ -438,7 +466,7 @@ it("shows people load as hours per shift: tone by load, late marker, absence, fr
 
 it("marks overload and lists the day's operations with ПЗ, hours and deadline on click", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date(2026, 8, 22, 10));
+  vi.setSystemTime(new Date("2026-09-22T10:00:00+02:00"));
   try {
     mockLoad([loadTask([
       loadOperation("o1", 1, "Нарезка А", ["a"], "2026-09-22T09:00:00", "2026-09-22T17:30:00"),
@@ -461,7 +489,7 @@ it("marks overload and lists the day's operations with ПЗ, hours and deadline 
 
 it("«Только занятые» is on by default and hides free people until it is unticked", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date(2026, 8, 22, 10));
+  vi.setSystemTime(new Date("2026-09-22T10:00:00+02:00"));
   try {
     mockLoad([loadTask([loadOperation("o1", 1, "Резка", ["a"], "2026-09-22T09:00:00", "2026-09-22T12:00:00")])],
       [{ id: "a", name: "Алексеева А.", site: "" }, { id: "b", name: "Борисов Б.", site: "" }]);
@@ -479,7 +507,7 @@ it("«Только занятые» is on by default and hides free people until
 
 it("shows the project stage in the shared chip, the blocker as a sign in its own column, and sizes «Статус» to the longest stage", async () => {
   const mixed: ProductionPlanResult = { ...plan, rows: [
-    row({ project: "621К.2", group: "active", stage: "КБ на складе", blocker: { type: "ОЖИД КОМПЛ", text: "Ждём", since: "2026-09-22T09:00:00+03:00", who: "Мастер" } }),
+    row({ project: "621К.2", group: "active", stage: "КБ на складе", blocker: { type: "ОЖИД КОМПЛ", text: "Ждём", since: "2026-09-22T09:00:00+02:00", who: "Мастер" } }),
     row({ project: "708К.2", group: "active", stage: "Новый", blocker: null }),
     row({ project: "614К.1", group: "active", stage: "В работе", blocker: null }),
   ] };
@@ -775,7 +803,7 @@ it("a failed load shows only the error and «Повторить», and the retry
   expect(await screen.findByText(/Базовый план не зафиксирован/)).toBeInTheDocument();
 });
 
-const written = (field: string, value: string) => ({ id: `w-${field}`, project: "708К.4", occurred_at: "2026-09-22T10:15:00+03:00", who: "Мастер",
+const written = (field: string, value: string) => ({ id: `w-${field}`, project: "708К.4", occurred_at: "2026-09-22T10:15:00+02:00", who: "Мастер",
   kind: "Отметка плана", blocker: "", text: "", deadline: null, item_index: "", field, value });
 
 it("a write followed by a failed re-read shows the written value, marked «не перечитано», and says so (critique P2)", async () => {
@@ -852,6 +880,7 @@ const shopAnswer = (url: string) => url === "/api/production/calendar" ? json(on
   : url === "/api/production/tasks" ? json({ tasks: [] })
     : url === "/api/production/operators" ? json({ operators: [{ id: "u7", name: "Отпускник", site: "ЦАР" }] }) : null;
 const CALENDAR_WARNING = "Календарь не загружен — отсутствия и праздники не показаны";
+const SHIFT_UNKNOWN = "Календарь не загружен — смена, отсутствия и праздники неизвестны";
 
 it.each(["Загрузка по людям", "Загрузка станков"])("«Повторить» in «%s» after a total failure brings back the calendar too (critique P2)", async (name) => {
   let down = true;
@@ -875,11 +904,19 @@ it("a calendar that failed alone is named where absences and holidays are drawn,
   });
   render(<ProductionPlanPage principal={principal} />);
   const blocks = ["Загрузка цеха", "Загрузка по людям", "Загрузка станков"].map((name) => screen.getByRole("region", { name }));
-  for (const block of blocks) expect(await within(block).findByText(CALENDAR_WARNING)).toBeInTheDocument();
+  // The sheet holds dates only: drawn, with the warning. Hours need the shift: no grid on a default one.
+  expect(await within(blocks[0]).findByText(CALENDAR_WARNING)).toBeInTheDocument();
+  expect(blocks[0].querySelector(".zg-table")).not.toBeNull();
+  for (const block of blocks.slice(1)) {
+    expect(await within(block).findByText(SHIFT_UNKNOWN)).toBeInTheDocument();
+    expect(within(block).queryByRole("button", { name: "неделя →" })).toBeNull();
+    expect(block.querySelector("table")).toBeNull();
+  }
   down = false;
   fireEvent.click(within(blocks[1]).getByRole("button", { name: "Повторить" }));
   expect((await within(blocks[1]).findAllByText("отпуск")).length).toBeGreaterThan(0);
-  for (const block of blocks) expect(within(block).queryByText(CALENDAR_WARNING)).toBeNull();
+  for (const block of blocks) expect(within(block).queryByText(/^Календарь не загружен/)).toBeNull();
+  for (const block of blocks.slice(1)) expect(within(block).getByRole("button", { name: "неделя →" })).toBeInTheDocument();
 });
 
 it("does not draw the people grid before the calendar answers: nobody on leave looks free (critique P2)", async () => {

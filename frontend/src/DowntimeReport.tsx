@@ -5,21 +5,19 @@ import { downtimeApi, downtimeDuration, type Downtime, type DowntimeGroup, type 
 import { formatDay, formatMoment } from "./format";
 import { CountedSince } from "./CountedSince";
 import "./downtime.css";
+import { mondayOf, monthStartOf, serverDay, shopNow, type MomentInput } from "./serverTime";
 
 /** Отчёт «Простои» за период: сумма по причинам или по сотрудникам и доля от работы по журналу времени; ниже —
  *  каждый простой периода (в период входит только его часть внутри дней периода, открытый — до «сейчас»). */
 
-function isoDay(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
 
 type Preset = "today" | "week" | "month";
 
-export function presetPeriod(preset: Preset, today = new Date()): { from: string; to: string } {
-  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-  if (preset === "week") start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
-  if (preset === "month") start.setDate(1);
-  return { from: isoDay(start), to: isoDay(today) };
+/** Период пресета по календарю цеха: сегодня, неделя с понедельника, месяц с первого числа — по сегодня. */
+export function presetPeriod(preset: Preset, today: MomentInput = shopNow()): { from: string; to: string } {
+  const to = serverDay(today);
+  const from = preset === "week" ? mondayOf(to) : preset === "month" ? monthStartOf(to) : to;
+  return { from, to };
 }
 
 function share(part: number, whole: number): string {

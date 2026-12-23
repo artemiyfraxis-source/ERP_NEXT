@@ -1901,7 +1901,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     : !canIssue ? (issuedCard ? "Ревизию выпускает сотрудник с правом выпуска ЭТК" : "Выпускает технолог с правом «Техкарты проектов» — сохраните черновик")
       : previewBusy ? "Собираю ЭТК для проверки…" : noChange ? "Изменений нет — новая ревизия не нужна" : "";
   const checkSub = blocking ? `блокирует ${blocking} · осталось ${left}` : left ? `осталось ${left} из ${checks.length}` : checks.length ? `все ${checks.length} проверены` : "замечаний нет";
-  const issueSub = issuedCard ? `действует ревизия ${card.revision}${card.issued_at ? ` · выдана ${formatServerMoment(card.issued_at)}` : ""}`
+  const issueSub = issuedCard ? `действует ревизия ${card.revision}${card.issued_at ? ` · выдана ${formatServerMoment(card.issued_local || card.issued_at)}` : ""}`
     : card.document ? `черновик от ${formatServerMoment(card.updated_at)}, не выпущен` : "ЭТК ещё не собрана";
 
   const sideSection = (side: Side) => {

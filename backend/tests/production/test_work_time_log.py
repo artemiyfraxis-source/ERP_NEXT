@@ -12,7 +12,7 @@ from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.infrastructure import ProductionBoxRow, ProductionOperationRow, ProductionOutputRow, ProductionWorkSessionRow, ProductionWorkTimeLogRow
 from app.modules.production.traceability import WorkSession, WorkStatus
 from app.modules.production.worklog import WorkEvent, WorkTimeEntry, earned_norm_seconds, percent, time_fact
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.persistence import AuditEventRow
 from tests.production.test_api import MASTER_ID, _as, launch_from_card, production_api  # noqa: F401 — фикстура
 
@@ -22,7 +22,7 @@ ZHUK_MASTER = UUID("10000000-0000-0000-0000-000000000005")
 
 
 def _at(hour: int, minute: int = 0, day: int = 22) -> None:
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, day, hour, minute)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, day, hour, minute)
 
 
 def _assigned_task(client, operator_id, key="on-behalf-v1", code="CUT_WIRE+2crimp", unit=36, setup=60, quantity=100, project="П3-0007"):

@@ -13,7 +13,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, procurement_edit_principal, procurement_view_principal
 from app.workflows.procurement_composition_commands import materialize_composition
 from app.workflows.procurement_requests_view import (
@@ -90,7 +90,7 @@ def requests_composition_materialize(
     request: Request,
     payload: CompositionMaterializeInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     if not callable(getattr(request.app.state, "uow_factory", None)):
         raise HTTPException(status_code=503, detail="База ERP не настроена")
@@ -105,7 +105,7 @@ def requests_composition_refresh(
     request: Request,
     payload: CompositionRefreshInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     # Translate the other context's errors in the workflow, without importing its domain here.
     if not callable(getattr(request.app.state, "uow_factory", None)):
@@ -182,7 +182,7 @@ def split_quantity(
     line_id: UUID,
     payload: SplitQuantityInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
 ) -> dict:
     """«Разделить» by quantity: `quantity` goes to a new line of the same request; in a request for quotes the new line
@@ -212,7 +212,7 @@ class CancelManyInput(BaseModel):
 def cancel_many(
     payload: CancelManyInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], StockCoverUnitOfWork], Depends(procurement_stock_uow_factory)],
 ) -> dict:
     """«Отменить выбранные» with a reason: lines that cannot be cancelled (paid, another buyer's, changed since the list

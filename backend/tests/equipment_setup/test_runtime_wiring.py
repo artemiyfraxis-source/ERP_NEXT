@@ -18,11 +18,14 @@ def migrated(tmp_path, monkeypatch):
     command.upgrade(_config(path), "0172_resource_unit_ids")  # 0170 tables, machines by unit id
     url = f"sqlite+pysqlite:///{path.as_posix()}"
     # 0265: the kitset repository reads the card with its КБ exclusions (one join) — the table the current code reads.
+    # 0271: the card row carries the stamp of its issue.
     from app.modules.techcards.kitset_infrastructure import KitExclusionRow
 
     engine = create_engine(url)
     try:
         KitExclusionRow.__table__.create(engine)
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE techcard_projects ADD COLUMN issued_local DATETIME"))
     finally:
         engine.dispose()
     return url

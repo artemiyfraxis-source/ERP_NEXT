@@ -22,7 +22,7 @@ from app.modules.receiving.application import (
     inspect_receiving,
 )
 from app.modules.receiving.domain import InspectionInput, ReceivingStatus
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow
 from app.workflows.receipt_stage import ReceivingStatusLookup
@@ -193,10 +193,10 @@ def client(db):
         roles=frozenset({"buyer"}),
         permissions={"procurement": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 22, 9, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 22, 9, 0)
     yield TestClient(app)
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.procurement_uow_factory
     del app.state.receiving_uow_factory
 

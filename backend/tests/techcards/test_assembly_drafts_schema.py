@@ -13,11 +13,11 @@ from sqlalchemy.orm import Session
 
 from app.modules.identity.infrastructure import IdentityApiTokenRow
 from app.modules.techcards.assembly_drafts_infrastructure import AssemblyDraftRow
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 
 BEFORE = "0087_fulfillment_off_book_kit_reserves"
 AFTER = "0088_api_tokens_assembly_drafts"
-NOW = datetime(2026, 10, 5, 10, 0, tzinfo=MOSCOW)
+NOW = datetime(2026, 10, 5, 10, 0, tzinfo=SHOP_TZ)
 
 
 def _config(database_path: Path) -> Config:

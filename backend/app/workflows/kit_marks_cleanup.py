@@ -389,7 +389,7 @@ def main(argv: list[str] | None = None) -> int:
     from types import SimpleNamespace
 
     from app.database import configure_database
-    from app.shared.clock import moscow_now
+    from app.shared.clock import shop_now
 
     holder = SimpleNamespace(state=SimpleNamespace())
     engine = configure_database(holder, url)
@@ -399,7 +399,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.actor:
             with factory() as uow:
                 actor = person(uow.session, args.actor)
-        result = run(factory, actor, moscow_now(), apply=args.apply, undo=args.undo,
+        result = run(factory, actor, shop_now(), apply=args.apply, undo=args.undo,
                      with_tape=args.with_tape, with_extra=args.with_extra)
     except Usage as error:
         print(error, file=sys.stderr)

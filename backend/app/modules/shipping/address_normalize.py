@@ -27,6 +27,7 @@ from uuid import UUID, uuid5, NAMESPACE_URL
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.shared.clock import shop_now
 from app.shared.identity import Actor
 
 from .application import (
@@ -183,15 +184,15 @@ def main(argv: list[str] | None = None) -> int:
     if not args.database_url:
         parser.error("нужен --database-url или ERP_DATABASE_URL")
     from app.database import build_engine
-    from app.shared.clock import moscow_now
+    from app.shared.clock import shop_now
 
     engine = build_engine(args.database_url)
     sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     with sessions() as session:
         changes, scanned = scan(session)
     if args.apply:
-        apply(sessions, changes, moscow_now())
-    path = Path(args.report or f"address-normalize-{datetime.now():%Y%m%d-%H%M%S}.csv")
+        apply(sessions, changes, shop_now())
+    path = Path(args.report or f"address-normalize-{shop_now():%Y%m%d-%H%M%S}.csv")
     summary_path = write_reports(changes, scanned, path)
     print("Режим:", "применено" if args.apply else "пробный прогон, ничего не изменено")
     for row in summarize(changes, scanned):

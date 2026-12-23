@@ -11,12 +11,12 @@ afterEach(() => vi.restoreAllMocks());
 /* Данные выдуманные: номера, зав. №, ГРН — не настоящие. */
 const part = (number: string) => ({ number, name: `Переход ${number}`, text: "3,5 мм вилка – 3,5 мм розетка", article: "ADP1A-35M-35F",
   serial_number: `S${number.slice(-3)}`, grn: `FRX.26.000${number.slice(-3)}` });
-const session = { id: "s1", version: 1, status: "open", state: "ready", owned: true, error: null, started_at: "2026-12-21T10:00:00+03:00", operator: "Оператор",
+const session = { id: "s1", version: 1, status: "open", state: "ready", owned: true, error: null, started_at: "2026-12-21T10:00:00+01:00", operator: "Оператор",
   steps: [], command: null, items: [], checks: [], ports: {},
   cables: [{ port: 1, cable: part("СИ.100"), adapter: part("СИ.106") }, { port: 2, cable: part("СИ.101"), adapter: part("СИ.107") }] } as unknown as VnaBenchSession;
 const state = (extra: Partial<VnaBenchState> = {}) => ({
   device: { pc_name: "ПК", agent_online: true, vna_online: true, instrument_number: "СИ.900", model: "Planar", warmup_min: 90, refusal: null },
-  calibration: { valid: true, calibrated_at: "2026-12-21T10:00:00+03:00", valid_until: "2026-12-21T14:00:00+03:00", reason: null },
+  calibration: { valid: true, calibrated_at: "2026-12-21T10:00:00+01:00", valid_until: "2026-12-21T14:00:00+01:00", reason: null },
   due: [], session, ...extra }) as unknown as VnaBenchState;
 
 /** Номера звеньев в порядке чтения; закрытые списки «заменить ▾» не считаются. */
@@ -85,7 +85,7 @@ it("a stand without any data (old server) draws the plain ports and does not fai
   expect(screen.getByText("Порт 2")).toBeInTheDocument();
 });
 
-const row = (extra: Partial<VnaHistoryRow>): VnaHistoryRow => ({ id: "r1", measured_at: "2026-12-21T14:12:00+03:00", factory_number: "FRX.1.КБ2.2", serial_number: "x", product: "КБ2",
+const row = (extra: Partial<VnaHistoryRow>): VnaHistoryRow => ({ id: "r1", measured_at: "2026-12-21T14:12:00+01:00", factory_number: "FRX.1.КБ2.2", serial_number: "x", product: "КБ2",
   item: "i", project: "p", task_number: "ПЗ-1", position: 2, attempt: 1, verdict: "pass", max_vswr: 1.19, max_vswr_mhz: 4820, norm_vswr_max: 1.35, operator: "О", ...extra });
 
 it("«Последние замеры» lists the journal rows with the verdict, and says so when the journal is empty or unreachable", async () => {
@@ -105,7 +105,7 @@ it("«Последние замеры» lists the journal rows with the verdict,
 });
 
 it("the status line is one role=status line with the sentence, the link and the calibration window", () => {
-  render(<VnaStatusStrip status={{ tone: "ok", text: "Готов к замеру" }} state={state()} now={Date.parse("2026-12-21T12:00:00+03:00")} />);
+  render(<VnaStatusStrip status={{ tone: "ok", text: "Готов к замеру" }} state={state()} now={Date.parse("2026-12-21T12:00:00+01:00")} />);
   const strip = screen.getByRole("status");
   expect(strip).toHaveAttribute("data-tone", "ok");
   expect(strip).toHaveTextContent("Готов к замеру");

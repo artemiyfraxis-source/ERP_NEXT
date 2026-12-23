@@ -36,7 +36,7 @@ it("filters loaded rows without another request", async () => {
 
 it("refreshes measurement dates and ordering when shown after a measurement", async () => {
   const load = vi.spyOn(vnaBenchApi, "targets").mockResolvedValueOnce({ targets: [row("СИ.035"), row("СИ.036")] })
-    .mockResolvedValue({ targets: [row("СИ.035", "2026-11-23T12:00:00+03:00"), row("СИ.036")] });
+    .mockResolvedValue({ targets: [row("СИ.035", "2026-11-23T12:00:00+01:00"), row("СИ.036")] });
   const { rerender } = render(<VnaTargetList {...props} />);
   await screen.findByText("СИ.035");
   rerender(<VnaTargetList {...props} visible={false} />);

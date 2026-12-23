@@ -22,18 +22,18 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Iterable, Mapping
 from uuid import UUID, uuid4
-from zoneinfo import ZoneInfo
+from app.shared.clock import as_utc, shop_moment
 
 from .domain import ProductionStatus, ProductionTask, ProductionValidationError
 
-MOSCOW = ZoneInfo("Europe/Moscow")
 # Опоздание до часа — не отклонение.
 TOLERANCE = timedelta(hours=1)
 
 
 def moment(value: datetime) -> datetime:
-    """Момент для сравнения: SQLite отдаёт время без пояса (это московское время записи), PostgreSQL — с поясом."""
-    return value.replace(tzinfo=MOSCOW) if value.tzinfo is None or value.utcoffset() is None else value
+    """Момент для сравнения и опоздания — в UTC: SQLite отдаёт время без пояса (это время цеха при записи), PostgreSQL —
+    с поясом цеха; разность двух моментов одного пояса считалась бы по часам на стене и врала бы на час в дни перевода."""
+    return as_utc(shop_moment(value))
 
 
 @dataclass(frozen=True)

@@ -11,7 +11,7 @@ import { markingOutsideApi } from "./markingOutsideApi";
 const ROW: MachineRow = {
   key: "machine:unit", kind: "machine", equipment_id: "unit", inventory: "ОБ.101", name: "Полуавтомат флажковых этикеток", pc: "SK-JOKI",
   ip: "192.168.1.70", service: "Агент ERP · печать", version: "2.11.0", link: { code: "ok", text: "На связи", tone: "ok" },
-  last_seen: "2026-11-20T14:05:00+03:00", device: "Godex EZ2350i", state: { text: "Принтер виден", tone: "ok" }, card: false,
+  last_seen: "2026-11-20T14:05:00+01:00", device: "Godex EZ2350i", state: { text: "Принтер виден", tone: "ok" }, card: false,
   marking: true, others: "", article: "ZCUT-RT430", site: "ЦАР", operations: ["Маркировка"], family: "Маркировка", controlled: true,
   setup: { code: "simple", label: "простая" }, pending_setup: 0,
 };
@@ -23,14 +23,14 @@ const CATALOG: MarkingCatalog = {
   printers: [{ machine_id: "pc", pc: "SK-JOKI", name: "Godex EZ2350i", driver: "Godex", port: "USB001", kind: "gdi_png", present: true, online: true }],
 };
 const STATE: MarkingMachineState = {
-  inventory: "ОБ.101", name: ROW.name, state: { text: "Готов", tone: "ok" }, counter: { value: 312 }, last_seen: "2026-11-20T14:05:00+03:00",
+  inventory: "ОБ.101", name: ROW.name, state: { text: "Готов", tone: "ok" }, counter: { value: 312 }, last_seen: "2026-11-20T14:05:00+01:00",
   marking: { printer: "Godex EZ2350i", present: true, queue: 0, last_job: null },
   connection: { pc: "SK-JOKI", ip: "192.168.1.70", agent: "Агент печати", version: "2.11.0", link: { code: "ok", text: "На связи", tone: "ok" },
-    last_seen: "2026-11-20T14:05:00+03:00", extra: [["Принтер", "Godex EZ2350i"]], error: "" },
+    last_seen: "2026-11-20T14:05:00+01:00", extra: [["Принтер", "Godex EZ2350i"]], error: "" },
   journal: [],
 };
 const GROUP = { id: "g1", number: "гр.3", version: 4, recipe_version: 2, recipe_key: "k", kind: "labels", kind_name: "Печать этикеток", project: "708К.",
-  site: "ЦАР", state: "open", membership_frozen: false, planned_start: "2026-11-21T08:00:00+03:00", planned_finish: null, norm_seconds: 600,
+  site: "ЦАР", state: "open", membership_frozen: false, planned_start: "2026-11-21T08:00:00+01:00", planned_finish: null, norm_seconds: 600,
   rows: [{ id: "m1", task_id: "t1", operation_id: "o1", task_version: 2, task_number: "1", project: "708К.", item: "КБ1", name: "Жгут", position: 1,
     assembly_quantity: 40, blank_quantity: "40", operation_quantity: "40", cables_per_assembly: 1, cut_length_mm: null, labels: [], good: "0", defects: "0",
     membership_state: "active", state: "waiting", operator_ids: [], planned_start: null, planned_finish: null, norm_seconds: 600, boxes: [], etk_url: "" }],

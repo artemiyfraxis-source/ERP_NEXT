@@ -39,7 +39,7 @@ from app.modules.identity.infrastructure import (
     seed_level_matrix,
 )
 from app.modules.production.infrastructure import ProductionOperatorSkillRow
-from app.modules.requests.api import moscow_now
+from app.modules.requests.api import shop_now
 from app.shared.persistence import AuditEventRow, create_schema
 
 
@@ -111,9 +111,9 @@ def staff_api():
     app.state.identity_uow_factory = lambda: SqlAlchemyIdentityUnitOfWork(sessions)
     app.state.cookie_secure = False
     app.state.identity_clock = lambda: NOW
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield sessions
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in ("identity_uow_factory", "cookie_secure", "identity_clock"):
         delattr(app.state, name)
     engine.dispose()

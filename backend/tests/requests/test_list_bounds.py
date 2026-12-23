@@ -14,7 +14,7 @@ from sqlalchemy.pool import StaticPool
 from app.main import app
 from app.modules.procurement.application import dispatch_next_procurement_requested
 from app.modules.procurement.infrastructure import ProcurementLineRow, SqlAlchemyProcurementUnitOfWork
-from app.modules.requests.api import Principal, authenticated_principal, moscow_now
+from app.modules.requests.api import Principal, authenticated_principal, shop_now
 from app.modules.requests.application import CreateRequestsCommand, HandoffRequestsCommand, create_requests, handoff_requests
 from app.modules.requests.domain import RequestDraft
 from app.modules.requests.infrastructure import RequestRow, SqlAlchemyRequestRepository, SqlAlchemyUnitOfWork, create_schema
@@ -69,10 +69,10 @@ def stand():
     app.dependency_overrides[authenticated_principal] = lambda: Principal(
         actor=BUYER, email="b@example.test", roles=frozenset({"buyer"}),
         permissions={"requests": "edit", "procurement": "edit", "myrequests": "edit", "newrequest": "edit"})
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield engine, sessions, handed
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.uow_factory, app.state.procurement_stage_lookup
     engine.dispose()
 
