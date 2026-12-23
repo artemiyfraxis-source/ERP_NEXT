@@ -79,7 +79,7 @@ from app.shared.advisory_lock import lock_project_run
 from app.shared.clock import SHOP_TZ, shop_moment, shop_now
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
-from app.shared.persistence import AuditEventRow, SqlAlchemyAuditRepository
+from app.shared.persistence import AuditEventRow, SqlAlchemyAuditRepository, purge_allowed
 from app.shared.project_number import normalize_project_number
 
 EVENT_TYPE = "test_rollback"
@@ -953,7 +953,8 @@ def execute(session: Session, plan: Plan, scope: Scope, now: datetime) -> None:
         sessions = plan.session_ids
         session.execute(delete(ProductionWorkInputRow).where(ProductionWorkInputRow.session_id.in_(sessions)))
         session.execute(delete(ProductionWorkMaterialInputRow).where(ProductionWorkMaterialInputRow.session_id.in_(sessions)))
-        session.execute(delete(ProductionWorkTimeLogRow).where(ProductionWorkTimeLogRow.session_id.in_(sessions)))
+        with purge_allowed(session, EVENT_TYPE):
+            session.execute(delete(ProductionWorkTimeLogRow).where(ProductionWorkTimeLogRow.session_id.in_(sessions)))
     if plan.output_ids:
         session.execute(update(ProductionOutputRow).where(ProductionOutputRow.id.in_(plan.output_ids)).values(correction_of_id=None))
         session.execute(delete(ProductionOutputRow).where(ProductionOutputRow.id.in_(plan.output_ids)))
@@ -977,7 +978,8 @@ def execute(session: Session, plan: Plan, scope: Scope, now: datetime) -> None:
             ended_at=None, ended_by_id=None, ended_by_name="",
         ))
     if plan.plan_event_ids:
-        session.execute(delete(ProductionPlanEventRow).where(ProductionPlanEventRow.id.in_(plan.plan_event_ids)))
+        with purge_allowed(session, EVENT_TYPE):
+            session.execute(delete(ProductionPlanEventRow).where(ProductionPlanEventRow.id.in_(plan.plan_event_ids)))
     actor_id = sorted(scope.actor_ids, key=str)[0]
     SqlAlchemyAuditRepository(session).add(AuditEvent(
         id=uuid4(), aggregate_id=actor_id, event_type=EVENT_TYPE,

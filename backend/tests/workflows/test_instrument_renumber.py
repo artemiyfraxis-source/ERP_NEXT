@@ -25,6 +25,7 @@ from app.shared.persistence import AuditEventRow
 from app.workflows.instrument_renumber import (
     ACTOR, AUDIT_EVENT, LABEL_EVENT, format_report, main, plan_renames, run,
 )
+from tests.evidence_guards import evidence_unlocked
 from tests.workflows.test_applicator_inventory_fix import engine, snapshot, unit  # noqa: F401 — фикстура
 from tests.workflows.test_machines_api import machines_api, tokens_api  # noqa: F401 — фикстуры
 
@@ -202,7 +203,8 @@ def test_report_reads_an_updated_waiting_label_by_its_last_number(engine):
         session.flush()
         event = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == LABEL_EVENT)
                                 .order_by(AuditEventRow.occurred_at.desc())).first()
-        event.details = {**event.details, "removed_job_ids": [str(removed)]}
+        with evidence_unlocked(session, "audit_events"):
+            event.details = {**event.details, "removed_job_ids": [str(removed)]}
     report = run(engine)
     assert (report.queued, report.doubtful, report.reprint) == ([], [], [])
 
