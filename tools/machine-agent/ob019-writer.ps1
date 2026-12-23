@@ -9,6 +9,7 @@ param(
     [int]$PollMs = 500,
     [string]$PultCloseTask = 'Fraxis OB019 pult close',
     [string]$PultOpenTask = 'Fraxis OB019 pult open',
+    [ValidateSet('signed', 'token')][string]$Channel = 'signed',
     [switch]$Once
 )
 # ERP command runner of OB.019 (ERP_NEXT, section "Stanki", slice 4): writes the parameters ERP asks for.
@@ -51,10 +52,12 @@ param(
 $ErrorActionPreference = 'Stop'
 $script:Self = $MyInvocation.InvocationName
 if (-not $BridgeScript) { $BridgeScript = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'ob019-bridge.ps1' }
-. $BridgeScript -Server $Server -TokenPath $TokenPath -MbdHost $MbdHost -MbdPort $MbdPort -MbdScript $MbdScript -LogPath $LogPath -PollMs $PollMs -Once:$Once
+. $BridgeScript -Server $Server -TokenPath $TokenPath -MbdHost $MbdHost -MbdPort $MbdPort -MbdScript $MbdScript -LogPath $LogPath -PollMs $PollMs -Channel $Channel -Once:$Once
 # 1.5.0: kind length_correction uses measured D658..659, pulse D600.6 and signed D54..55 read-back.
 # 1.5.2 (23.11.2026): kind reset_counters zeroes D645..646 / D649..650 through mbd 1.5.2 'reset_counters' (zeros only).
-$script:RunnerVersion = '1.5.2'
+# 1.6.0: the exchange with ERP is signed both ways (erp-channel.ps1): a command runs only when ERP signed it for this very
+# request; an answer without that signature is treated as no answer.
+$script:RunnerVersion = '1.6.0'
 $script:ResetMbd = '1.5.2'
 $script:ResetStates = @(100, 102, 106, 107)
 $script:CorrectionAlarm = $script:Json.DeserializeObject('"\u041d\u0430 \u0441\u0442\u0430\u043d\u043a\u0435 \u0430\u0432\u0430\u0440\u0438\u044f D782={0} \u2014 \u0441\u043d\u0430\u0447\u0430\u043b\u0430 \u0441\u0431\u0440\u043e\u0441\u044c\u0442\u0435"')
@@ -483,37 +486,6 @@ function Invoke-ControlCommand($Command, [Diagnostics.Stopwatch]$Since) {
     return (New-Outcome 'done' 'ok' ('held ' + $result['hold_ms'] + ' ms') $before $after)
 }
 
-# POST JSON to ERP -> @{ code; text } (code 0 = no answer). Never throws.
-function Invoke-Erp([string]$Path, [string]$Body, [string]$Token) {
-    try {
-        if ($Server -like 'https:*') { Enable-Tls12 }
-        $request = [System.Net.HttpWebRequest]::Create(($Server.TrimEnd('/')) + $Path)
-        $request.Method = 'POST'; $request.ContentType = 'application/json; charset=utf-8'; $request.Timeout = 5000
-        $request.Headers.Add('Authorization', 'Bearer ' + $Token)
-        $bytes = [Text.Encoding]::UTF8.GetBytes($Body)
-        $request.ContentLength = $bytes.Length
-        $stream = $request.GetRequestStream(); $stream.Write($bytes, 0, $bytes.Length); $stream.Close()
-        $response = $request.GetResponse()
-        $text = (New-Object IO.StreamReader($response.GetResponseStream(), [Text.Encoding]::UTF8)).ReadToEnd()
-        $code = [int]$response.StatusCode; $response.Close()
-        return @{ code = $code; text = $text }
-    } catch [System.Net.WebException] {
-        $failed = $_.Exception.Response
-        if ($failed) {
-            $code = [int]$failed.StatusCode
-            try { $text = (New-Object IO.StreamReader($failed.GetResponseStream())).ReadToEnd() } catch { $text = '' }
-            $failed.Close()
-            Write-BridgeLog ('ERP ' + $code + ' ' + $Path + ' ' + $text)
-            return @{ code = $code; text = $text }
-        }
-        Write-BridgeLog ('ERP unreachable: ' + $_.Exception.Message)
-        return @{ code = 0; text = '' }
-    } catch {
-        Write-BridgeLog ('ERP error: ' + $_.Exception.Message)
-        return @{ code = 0; text = '' }
-    }
-}
-
 # runner_version (1.2.0): ERP hands a command with switch bits or the other HMI pages only to a runner that names
 # 1.2.0 or newer; without it ERP fails such a command unsent (a 1.1.0 runner would write its words but not its bits).
 function Get-Identity {
@@ -561,7 +533,7 @@ function Step-Control($Command, [Diagnostics.Stopwatch]$Since, [string]$Token) {
 function Start-Runner {
     if (-not (Test-Path $TokenPath)) { throw ('no token file ' + $TokenPath) }
     $token = ([IO.File]::ReadAllText($TokenPath)).Trim()
-    Write-BridgeLog ('commands start ' + $script:RunnerVersion + ' server ' + $Server)
+    Write-BridgeLog ('commands start ' + $script:RunnerVersion + ' server ' + $Server + ' channel ' + $Channel)
     while ($true) {
         $started = Get-Date
         $step = Step-Commands $token
