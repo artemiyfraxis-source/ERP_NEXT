@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiError, productionApi } from "./api";
 import { VnaBench } from "./VnaBench";
@@ -139,55 +139,82 @@ const pressOpen = async (words: string | RegExp) => { fireEvent.click(await scre
   await waitFor(() => expect(within(read()).getByRole("alert")).toHaveTextContent(words)); };
 const BUSY = { code: "device_busy", message: TRACE };
 
-it("one re-ask fails while the ВАЦ is still taken: the words stay, the next reading of the state asks again", () => timed(async () => {
-  let closed: object | null = BUSY;
-  const api = serve(async () => early(plan(), closed));
+/* Часы здесь переводит только тест: с `shouldAdvanceTime` они идут и сами, и на загруженной машине опрос (10 с) обгонял проверку. `waitFor` на стоящих
+   часах не ждёт — ответы дочитывает `go(0)`. */
+const byHand = async (run: () => Promise<void>) => { vi.useFakeTimers(); try { await run(); } finally { vi.useRealTimers(); } };
+const go = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+async function scanned(target: VnaBenchTarget) {
   render(<VnaBench canEdit />);
-  await scan(kb);
-  await screen.findByText(`${TRACE}.`);
-  api.before.mockRejectedValueOnce(new ApiError("Сервер не ответил", 503));
-  await polls();
-  await waitFor(() => expect(api.before).toHaveBeenCalledTimes(2));
-  await waitFor(() => expect(read()).toHaveTextContent(TRACE));
-  expect(await cells()).toContain("TST-914");
-  await polls();
-  await waitFor(() => expect(api.before).toHaveBeenCalledTimes(3));
+  await go(0);
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [target] });
+  fireEvent.change(screen.getByLabelText("Скан этикетки или номер"), { target: { value: "номер" } });
+  fireEvent.click(screen.getByRole("button", { name: "Найти" }));
+  await go(0);
+}
+/** Ответы `/plan` по одному, и только когда скажет тест; `at` — когда спросили. */
+function held() {
+  const asks: { at: number; answer: (value: VnaPlanBefore) => Promise<void>; fail: () => Promise<void> }[] = [];
+  const api = serve(() => new Promise((resolve, reject) => { asks.push({ at: Date.now(), answer: async (value) => { resolve(value); await go(0); }, fail: async () => { reject(new ApiError("Сервер не ответил", 503)); await go(0); } }); }));
+  return { api, asks };
+}
+
+it("one re-ask fails while the ВАЦ is still taken: the words stay, the next reading of the state asks again", () => byHand(async () => {
+  const { asks } = held();
+  await scanned(kb);
+  await asks[0].answer(early(plan(), BUSY));
   expect(read()).toHaveTextContent(TRACE);
-  closed = null;
-  await polls();
-  await waitFor(() => expect(read()).not.toHaveTextContent(TRACE));
+  await go(10500);
+  expect(asks).toHaveLength(2);
+  await asks[1].fail();
+  expect(read()).toHaveTextContent(TRACE);
+  expect(document.querySelector(".vb-ahead")).toHaveTextContent("TST-914");
+  await go(10500);
+  expect(asks).toHaveLength(3);
+  expect(read()).toHaveTextContent(TRACE);
+  await asks[2].answer(early(plan()));
+  expect(read()).not.toHaveTextContent(TRACE);
 }));
 
-it("the recording ends between the refused opening and the first re-ask: the plan is asked once more, then the refusal goes", () => timed(async () => {
-  const api = serve(async () => early(plan()));
+// Отказ сам вызывает чтение состояния: его ответ и ответ `/plan` приходят в любом порядке, и ни в одном слова не должны исчезнуть сразу.
+it.each(["/state first", "/plan first", "both at once"])("the recording ends between the refused opening and the first re-ask (%s): the plan is asked once more, at the next reading of the state, then the refusal goes", (order) => byHand(async () => {
+  const { api, asks } = held();
   api.open.mockRejectedValue(new ApiError(TRACE, 409, BUSY));
-  render(<VnaBench canEdit />);
-  await scan(kb);
-  await scheme();
-  await pressOpen(/^ВАЦ занят/);
-  await waitFor(() => expect(api.before).toHaveBeenCalledTimes(2));
-  expect(read()).toHaveTextContent("ВАЦ занят");   // слова не мелькают: человек их прочтёт
-  await polls(2);
-  await waitFor(() => expect(read()).not.toHaveTextContent("ВАЦ занят"));
-  expect(api.before).toHaveBeenCalledTimes(3);
-  await polls(3);
-  expect(api.before).toHaveBeenCalledTimes(3);
+  await scanned(kb);
+  await asks[0].answer(early(plan()));
+  let stateRead = async () => {};
+  vi.mocked(vnaBenchApi.state).mockImplementationOnce(() => new Promise((resolve) => { stateRead = async () => { resolve({ ...now }); if (order !== "both at once") await go(0); }; }));
+  fireEvent.click(screen.getByRole("button", { name: "Открыть сеанс для КБ" }));
+  await go(0);
+  expect(read()).toHaveTextContent("ВАЦ занят");
+  expect(asks).toHaveLength(2);
+  if (order !== "/plan first") await stateRead();
+  await asks[1].answer(early(plan()));
+  if (order === "/plan first") await stateRead();
+  // После отказа состояние читается сразу же — но слова не мелькают: человек их прочтёт.
+  await go(4000);
+  expect(asks).toHaveLength(2);
+  expect(read()).toHaveTextContent("ВАЦ занят");
+  await go(10500);
+  expect(asks).toHaveLength(3);
+  expect(read()).toHaveTextContent("ВАЦ занят");   // пока ответа нет, слова стоят
+  await asks[2].answer(early(plan()));
+  expect(read()).not.toHaveTextContent("ВАЦ занят");
+  await go(35000);
+  expect(asks).toHaveLength(3);
 }));
 
-it("the page is hidden: nothing is re-asked; it is shown again — asked at once", () => timed(async () => {
+it("the page is hidden: nothing is re-asked; it is shown again — asked at once", () => byHand(async () => {
   let hidden = false;
   vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
-  const turn = async (value: boolean) => { hidden = value; fireEvent(document, new Event("visibilitychange")); await vi.advanceTimersByTimeAsync(50); };
-  const api = serve(async () => early(plan(), BUSY));
-  render(<VnaBench canEdit />);
-  await scan(kb);
-  await screen.findByText(`${TRACE}.`);
+  const turn = async (value: boolean) => { hidden = value; fireEvent(document, new Event("visibilitychange")); await go(0); };
+  const { asks } = held();
+  await scanned(kb);
+  await asks[0].answer(early(plan(), BUSY));
   await turn(true);
-  const asked = api.before.mock.calls.length;
-  await polls(6);
-  expect(api.before).toHaveBeenCalledTimes(asked);
+  await go(65000);
+  expect(asks).toHaveLength(1);
   await turn(false);
-  await waitFor(() => expect(api.before).toHaveBeenCalledTimes(asked + 1));
+  expect(asks).toHaveLength(2);
 }));
 
 it("«Открыть сеанс» was refused, then the adapter of a port is taken off: the old refusal is gone, the plan of the new set speaks", async () => {
