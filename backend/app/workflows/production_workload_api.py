@@ -10,7 +10,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Request
 
 from app.modules.techcards.project_cards import TechcardStatus
-from app.shared.clock import moscow_today
+from app.shared.clock import shop_today
 from app.shared.http_auth import Principal, production_overview_principal
 from app.workflows.finished_goods import read_delivered
 from app.workflows.production_plan import plan_project_closed, plan_projects, project_deadline
@@ -64,7 +64,7 @@ def _iso(value: date | None) -> str | None:
 @router.get("")
 def workload(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    today: Annotated[date, Depends(moscow_today)],
+    today: Annotated[date, Depends(shop_today)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
     shipping_factory: Annotated[Callable[[], Any] | None, Depends(_shipping)],

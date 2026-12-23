@@ -14,9 +14,12 @@ from sqlalchemy.exc import IntegrityError
 
 from app.main import app
 from app.modules.warehouse.domain import StockLot
-from app.modules.warehouse.label_jobs import LEASE, LabelJobRow, claim, enqueue, report
+from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
+from app.modules.warehouse.label_jobs import (
+    EXPIRED, LEASE, LabelJobRow, add_job, claim, enqueue, instrument_job_states, report, retire_printing,
+)
 from app.modules.warehouse.labels_api import AGENT_ONLY
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ, as_utc
 from tests.identity.test_api_tokens import _bearer, _csrf, _issue, _login, tokens_api  # noqa: F401  (fixture)
 
 CLAIM = "/api/stock/labels/agent/claim"
@@ -147,7 +150,7 @@ def test_only_the_agents_token_reaches_the_queue(queue):
 def test_finished_jobs_older_than_thirty_days_are_purged_on_claim(queue):
     _admin, _agent, lot, _clock, sessions = queue
     factory = app.state.warehouse_uow_factory
-    start = datetime(2026, 9, 1, 9, 0, tzinfo=MOSCOW)
+    start = datetime(2026, 9, 1, 9, 0, tzinfo=SHOP_TZ)
     old = enqueue(factory(), tspl=b"PRINT 1,1\r\n", copies=1, kind="lot", lot_id=lot.id, created_by="x", now=start)
     assert claim(factory(), printer="P", host="H", now=start).id == old
     report(factory(), old, ok=True, error="", now=start)
@@ -165,7 +168,7 @@ def test_finished_jobs_older_than_thirty_days_are_purged_on_claim(queue):
 
 def test_copies_out_of_range_are_never_queued(queue):
     factory = app.state.warehouse_uow_factory
-    now = datetime(2026, 10, 5, 10, 0, tzinfo=MOSCOW)
+    now = datetime(2026, 10, 5, 10, 0, tzinfo=SHOP_TZ)
     for copies in (0, 51):
         with pytest.raises(ValueError):
             enqueue(factory(), tspl=b"x", copies=copies, kind="sample", lot_id=None, created_by="", now=now)
@@ -211,3 +214,33 @@ def test_the_database_takes_every_possible_job(queue, good):
     with sessions() as session:
         session.add(LabelJobRow(id=uuid4(), **{**GOOD, **good}))
         session.flush()
+
+
+SWITCH_MORNINGS = (datetime(2027, 3, 28, 10, tzinfo=SHOP_TZ), datetime(2027, 10, 31, 10, tzinfo=SHOP_TZ))
+
+
+def instrument_label_waits_twelve_real_hours(sessions, now):
+    """Also called on PostgreSQL (test_instrument_label_queue_postgres)."""
+    def job(session, at):
+        return add_job(session, tspl=b"SI", copies=1, kind="instrument", lot_id=None, created_by="ОТК", now=at)
+
+    def take(at):
+        return claim(SqlAlchemyWarehouseUnitOfWork(sessions), printer="TSC", host="Склад", now=at)
+    limit = as_utc(now) - timedelta(hours=12)
+    with sessions.begin() as session:
+        older = job(session, (limit - timedelta(minutes=1)).astimezone(SHOP_TZ))
+        younger = job(session, (limit + timedelta(minutes=1)).astimezone(SHOP_TZ))
+    with sessions() as session:
+        states = instrument_job_states(session, [older, younger], now)
+    assert {key: status for key, (status, _error) in states.items()} == {str(older): EXPIRED, str(younger): "pending"}
+    assert take(now).id == younger and take(now) is None                # старая удалена, а не напечатана
+    with sessions.begin() as session:                                   # устаревшая в руках агента: после аренды не вернётся
+        retire_printing(session, [younger], now)
+    assert take((as_utc(now) + LEASE + timedelta(seconds=1)).astimezone(SHOP_TZ)) is None
+    with sessions() as session:
+        assert not session.scalars(select(LabelJobRow.id).where(LabelJobRow.id.in_([older, younger]))).all()
+
+
+@pytest.mark.parametrize("now", SWITCH_MORNINGS, ids=("to-summer", "to-winter"))
+def test_an_instrument_label_waits_twelve_real_hours_on_the_switch_nights(queue, now):
+    instrument_label_waits_twelve_real_hours(queue[4], now)

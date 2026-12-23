@@ -12,7 +12,7 @@ function card(state: number, stateText: string, overrides: Partial<MachineCard> 
   return {
     equipment_id: "u19", inventory: "ОБ.019", name: "Линия резки", pc: "PC-TEST", ip: "192.0.2.71", service: "Мост ERP",
     service_version: "mbd 1", bridge_version: "1.1.0", link: { code: "ok", text: "На связи", tone: "ok" },
-    reported_at: "2026-11-19T10:00:00+03:00", age_seconds: 1, error: "",
+    reported_at: "2026-11-19T10:00:00+01:00", age_seconds: 1, error: "",
     live: {
       state: { code: state, text: stateText, tone: "ok" },
       alarm: { code: alarm, text: alarm ? "Нет провода" : "Аварий нет", tone: alarm ? "danger" : "neutral" },
@@ -28,7 +28,7 @@ function card(state: number, stateText: string, overrides: Partial<MachineCard> 
 const RUNNING: MachineCommand = {
   id: "k1", status: "taken", status_text: "Выполняется", tone: "info", purpose: "control", command: "start",
   state_before: null, state_after: null, summary: "Пуск", fields: [], error: "", created_by: "Оператор Тест",
-  created_at: "2026-11-19T10:00:05+03:00", finished_at: null,
+  created_at: "2026-11-19T10:00:05+01:00", finished_at: null,
 };
 
 function control(overrides: Partial<MachineControl> = {}): MachineControl {
@@ -125,7 +125,7 @@ it("Start waits for «Записать в станок» while differences are u
 it("the rollers toggle says when the position was read from the machine and reports it upward", async () => {
   mockApi(control());
   const seen: (boolean | null)[] = [];
-  render(<Ob019Controls card={card(102, "Готов, ждёт пуска", { reported_at: "2026-11-19T10:00:05+03:00" })} onRollers={(value) => seen.push(value)} />);
+  render(<Ob019Controls card={card(102, "Готов, ждёт пуска", { reported_at: "2026-11-19T10:00:05+01:00" })} onRollers={(value) => seen.push(value)} />);
   await waitFor(() => expect(noteOf(/Ролики опущены/)).toMatch(/^прочитано со станка \d\d:\d\d$/));
   await waitFor(() => expect(seen).toContain(false));   // the report is a passive effect: it may land after the DOM note
 });

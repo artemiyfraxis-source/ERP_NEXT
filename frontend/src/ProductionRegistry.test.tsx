@@ -35,11 +35,11 @@ const HARNESS: RegistryGroup = {
 const ITEM: RegistryItem = {
   serial_id: "s1", factory_number: "FRX.591К.3.КБ1.1", position: 1, project: "591К.3", item: "КБ1", name: COAX.name,
   task_id: "t1", task_number: "ПЗ-000123", task_cancelled: false, archive: false, etk_revision: 4, status: "Принято ОТК", stored_status: "Принято ОТК", derived: false, no_qc: false, date: "2026-12-01",
-  checks: { visual: { result: "ok", value: "", checked_by: "Иванова А. А.", checked_at: "2026-12-01T09:00:00+03:00" } },
+  checks: { visual: { result: "ok", value: "", checked_by: "Иванова А. А.", checked_at: "2026-12-01T09:00:00+01:00" } },
   vswr: { max_vswr: 1.27, max_vswr_mhz: 2400, norm: 1.3, verdict: "pass", verdict_name: "Годно", loss_db: 0.62, loss_norm_db: 2.4,
-    loss_verdict: "pass", loss_verdict_name: "Годно", measured_at: "2026-12-01T09:00:00+03:00" },
-  qc: { state: "accepted", state_name: "Годен", decided_at: "2026-12-01T10:00:00+03:00", inspector: "Иванова А. А.", defect_number: null },
-  passport: { version: 1, issued_at: "2026-12-01T10:01:00+03:00", pdf_url: "/api/production/vswr/tasks/t1/serials/1/passport.pdf", public_url: "" },
+    loss_verdict: "pass", loss_verdict_name: "Годно", measured_at: "2026-12-01T09:00:00+01:00" },
+  qc: { state: "accepted", state_name: "Годен", decided_at: "2026-12-01T10:00:00+01:00", inspector: "Иванова А. А.", defect_number: null },
+  passport: { version: 1, issued_at: "2026-12-01T10:01:00+01:00", pdf_url: "/api/production/vswr/tasks/t1/serials/1/passport.pdf", public_url: "" },
   box: { number: "К-15", code: null }, goods: null,
 };
 
@@ -440,7 +440,7 @@ it("pages a big КБ card: one counter, the next page on scroll (a button withou
 const QC_ITEM = {
   item: { serial_id: "s1", position: 1, serial_number: "ПЗ-000123-0001", factory_number: "FRX.591К.3.КБ1.1", short: ".КБ1.1", state: "accepted",
     state_name: "Годен", attempt: 1, version: 1, review_version: 1, reason: "", defect_number: null, defect_character: "", defect_description: "",
-    decided_at: "2026-12-01T10:00:00+03:00", inspector: "Иванова А. А.", disposition: null, act_reference: "", disposed_by: "", disposed_at: null,
+    decided_at: "2026-12-01T10:00:00+01:00", inspector: "Иванова А. А.", disposition: null, act_reference: "", disposed_by: "", disposed_at: null,
     task: { id: "t1", number: "ПЗ-000123", project: "591К.3", item: "591К.3.КБ1", name: COAX.name, quantity: 3 },
     etk: { item_index: "КБ1", product_name: "", revision: 4, current_revision: 4 }, handed_at: null, status: "Принято ОТК", can_check: true,
     blocked: "", state_label: "Годен" },

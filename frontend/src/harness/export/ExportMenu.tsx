@@ -4,6 +4,7 @@ import type { HarnessExportPort } from "./port";
 import { ExportError, PNG_SCALES, renderPng, renderSvg, type PngScale } from "./render";
 import { buildSheetHtml, exportFileBase, formatPrintDate, printSheet } from "./sheet-html";
 import { placeOnSheet, SHEETS, type SheetId } from "./sheet";
+import { shopNow } from "../../serverTime";
 
 const DEFAULT_SCALE: PngScale = 2;
 const DEFAULT_SHEET: SheetId = "A3";
@@ -65,7 +66,7 @@ export function ExportMenu({ project, index, heading, port, version, open: force
       const saved = version();
       const html = buildSheetHtml({
         svg, placement, title: exportFileBase(project, index, saved),
-        data: { position: heading, project, version: saved, date: formatPrintDate(new Date()), realSizeOn: effective !== null },
+        data: { position: heading, project, version: saved, date: formatPrintDate(shopNow()), realSizeOn: effective !== null },
       });
       if (!printSheet(html)) { setMessage({ text: "Браузер заблокировал окно печати — разрешите всплывающие окна для этой страницы.", suggestion: null }); return; }
       setOpen(false);

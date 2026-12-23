@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from app.modules.shipping.api import _number, correction_note
 from app.modules.warehouse.labels_application import COPIES_MAX
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, shipping_view_principal, warehouse_edit_principal
 
 from .finished_goods_label import print_act_label
@@ -120,7 +120,7 @@ class LabelPayload(BaseModel):
 def print_intake_label(
     grn: str,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     request: Request,
     payload: LabelPayload | None = None,
 ) -> dict:

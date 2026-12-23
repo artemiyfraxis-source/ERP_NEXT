@@ -19,7 +19,7 @@ from app.main import app
 from app.modules.purchasing import upd_parse, upd_pdf
 from app.modules.purchasing import upd_registry as repo
 from app.modules.purchasing.infrastructure import SqlAlchemyPurchasingUnitOfWork, UpdDocumentRow, UpdLineRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.doc_reader import transport
 from app.shared.doc_reader.transport import LlmConfig, LlmError
 from app.shared.http_auth import Principal, authenticated_principal
@@ -60,10 +60,10 @@ def env():
         actor=Actor(name="Петров", department="Закупки"), email="p@example.test",
         roles=frozenset({"buyer"}), permissions={"procurement": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app), sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.purchasing_uow_factory
     engine.dispose()
 

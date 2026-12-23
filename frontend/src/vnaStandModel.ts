@@ -7,6 +7,7 @@ import {
   type VnaBenchSession, type VnaBenchState, type VnaBenchTarget,
 } from "./vnaBenchApi";
 import type { BenchAction } from "./vnaBenchWorkflow";
+import { parseServerTime } from "./serverTime";
 
 /* Модель окна «Стенд» (VNA-T1): что нарисовано на схеме и что пишет строка состояния. Только данные, без вёрстки —
    сервер остаётся хозяином команд и вердиктов, здесь выводится лишь то, что оператор видит. */
@@ -296,7 +297,7 @@ export function deriveStandStatus(input: StatusInput): StandStatus {
 /** Доля оставшегося времени калибровки 0…1; null — калибровки нет или сроки неизвестны. */
 export function calibrationLeft(calibration: VnaBenchState["calibration"], now: number): number | null {
   if (!calibration.valid || !calibration.calibrated_at || !calibration.valid_until) return null;
-  const from = Date.parse(calibration.calibrated_at), to = Date.parse(calibration.valid_until);
+  const from = parseServerTime(calibration.calibrated_at)?.getTime() ?? Number.NaN, to = parseServerTime(calibration.valid_until)?.getTime() ?? Number.NaN;
   if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return null;
   return Math.min(1, Math.max(0, (to - now) / (to - from)));
 }

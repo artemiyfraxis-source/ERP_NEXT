@@ -19,7 +19,7 @@ def measuring(client):
                 if row["kind"] == "Средство измерений" and row["category"] == "СИ" and row["status"] == "Действует")
 
 
-def test_list_status_follows_the_moscow_date_inclusively(catalog_api):  # сегодня в тесте — 23.11.2026 по Москве
+def test_list_status_follows_the_shop_date_inclusively(catalog_api):  # сегодня в тесте — 23.11.2026 по времени цеха
     item = measuring(catalog_api)
     for due, validity, shown in [("2026-11-22T00:00:00", "expired", "Просрочена"), ("2026-11-23T00:00:00", "soon", "До 30 дней"),
                                  ("2026-12-23T00:00:00", "soon", "До 30 дней"), ("2026-12-24T00:00:00", "valid", "Действует")]:
@@ -51,11 +51,13 @@ def test_exhausted_adapter_is_marked_in_the_list(catalog_api):
         assert listed["mating_status"] == status
 
 
-def test_client_due_with_a_zone_is_stored_as_the_moscow_calendar_day(catalog_api):
+def test_client_due_with_a_zone_is_stored_as_the_shop_calendar_day(catalog_api):
+    # Полночь цеха (Берлин), полночь прежнего пояса в UTC, дата без пояса — всё «до 09.12.2026»; ответ — просто дата.
     item = measuring(catalog_api)
-    for sent in ("2026-12-09T00:00:00+03:00", "2026-12-08T21:00:00Z", "2026-12-09T15:45:00"):
+    for sent in ("2026-12-09T00:00:00+01:00", "2026-12-08T21:00:00Z", "2026-12-08T23:00:00Z", "2026-12-09T15:45:00",
+                 "2026-12-09"):
         item = set_due(catalog_api, item, sent)
-        assert item["verification_due"].startswith("2026-12-09T00:00:00"), sent
+        assert item["verification_due"] == "2026-12-09", sent
 
 
 def test_list_query_count_does_not_grow_with_exhausted_adapters(catalog_api):

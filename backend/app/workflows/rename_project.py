@@ -92,7 +92,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.techcards.kitsets import project_number_valid
 from app.shared.advisory_lock import lock_project_run
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.shared.persistence import Base, SqlAlchemyAuditRepository
@@ -432,7 +432,7 @@ def rename_project(engine: Engine, old: str, new: str, *, apply: bool = False,
         raise RenameRefused("NEW fails project_number_valid")
     if not old or normalize_project_number(old) == normalize_project_number(new):
         raise RenameRefused("OLD and NEW must be different projects")
-    now = now or moscow_now()
+    now = now or shop_now()
     with Session(engine) as session:
         # SQLite must obtain its write reservation before schema/inventory reads.
         if engine.dialect.name == "sqlite":

@@ -392,7 +392,7 @@ it("старая отправка без boxes, places, weight, missing_ship, mi
 
 const LOTS = [{ grn: "FRX.26.000002", quantity: "2", act_id: "a1" }, { grn: "FRX.26.000009", quantity: "13", act_id: "a2" }];
 const NOTE = { id: "c1", version: 1, from: "КБ2", to: "КБ5", from_grn: "FRX.26.000009", to_grn: "FRX.26.000018", quantity: "13", total: "13", unit: "шт",
-  reason: "приняли КБ5 как КБ2", actor: "Руководитель", created_at: "2026-12-22T14:10:00+03:00", undone_at: null, undone_by: "", undo_reason: "" };
+  reason: "приняли КБ5 как КБ2", actor: "Руководитель", created_at: "2026-12-22T12:10:00+01:00", undone_at: null, undone_by: "", undo_reason: "" };
 const fixButtons = () => screen.queryAllByRole("button", { name: /^Исправить позицию/ });
 
 const openFixFromMenu = () => { openMenu(); fireEvent.click(screen.getByRole("menuitem", { name: "Исправить позицию…" })); };

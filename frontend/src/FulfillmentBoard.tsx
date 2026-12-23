@@ -14,6 +14,7 @@ import { useMedia } from "./FulfillmentKitTable";
 import { cardFound, requestsStamp, ScanGrnField, useBoardFound, versionsOf, type BoardFound } from "./FulfillmentPick";
 import "./productionIntake.css";
 import "./fulfillmentBoard.css";
+import { shopNow } from "./serverTime";
 
 /* Доска вместо плиток на «Запросах на комплектацию» и «Выдаче со списанием» (владелец 07.12.2026, макеты в
    docs/design/kitting-board-2026-12-07): колонки по стадиям, карточка — проект в колонке. Клик по карточке открывает окно
@@ -444,7 +445,7 @@ export function FulfillmentBoard({ requests, customers, customer, onCustomer, lo
   const late = chip === "late";
   const [folded, setFolded] = useState<Record<string, boolean>>({});
   // «Сейчас» меняется со списком заявок: срок «сегодня» не залипает на открытой с вечера вкладке после обновления.
-  const now = useMemo(() => new Date(), [requests]);
+  const now = useMemo(() => shopNow(), [requests]);
   const matched = useMemo(() => requests.filter((request) => requestMatches(request, query)), [requests, query]);
   const countOf = (id: ChipId) => Object.values(buildBoard(matched.filter(chipTest(id, now)), now)).reduce((sum, cards) => sum + cards.length, 0);
   // Столько карточек, сколько покажет доска после клика по чипу.

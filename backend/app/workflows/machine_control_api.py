@@ -28,14 +28,14 @@ from app.modules.production import machine_runs as runs
 from app.modules.production import machine_writes as commands
 from app.modules.production import machines as rules
 from app.modules.production.api import production_uow_factory
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 
 from .machine_writes_api import _closed, _journal, _link, can_control, settle_run
 from .machines_api import Commander
 
 router = APIRouter(prefix="/api/production/machines", tags=["production"])
 Factory = Annotated[Callable, Depends(production_uow_factory)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 
 
 class CommandPayload(BaseModel):

@@ -15,7 +15,7 @@ from app.modules.shipping import application
 from app.modules.shipping.infrastructure import (
     FinishedGoodRow, ProjectAddresseeRow, ShipmentLineRow, ShipmentRow, ShippingFileRow, SqlAlchemyShippingUnitOfWork,
 )
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, OutboxMessageRow, create_schema
 from tests.factories import Actor
@@ -46,10 +46,10 @@ def env():
     sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     app.state.shipping_uow_factory = lambda: SqlAlchemyShippingUnitOfWork(sessions)
     app.dependency_overrides[authenticated_principal] = lambda: ADMIN
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 22, 9, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 22, 9, 0)
     yield TestClient(app, raise_server_exceptions=False), sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.shipping_uow_factory
     engine.dispose()
 

@@ -35,7 +35,7 @@ const LOAD: MachineLoad = {
     days: [day(DAYS[0], 12_600), day(DAYS[1], 0), day(DAYS[2], 30_000, 2 * 7 * 3600, { peak: 3, over: true })],
     items: [{
       task_id: "t1", task_number: "ПЗ-0012", project: "708К", item: "КБ1", operation_id: "o1", position: 2, stage: "ПФ 2",
-      etk_position: 3, etk_stage: "Опрессовка терминалов", operator_names: ["Анна"], start: "2026-10-19T09:00:00+03:00", finish: "2026-10-19T12:30:00+03:00",
+      etk_position: 3, etk_stage: "Опрессовка терминалов", operator_names: ["Анна"], start: "2026-10-19T09:00:00+02:00", finish: "2026-10-19T12:30:00+02:00",
     }],
   }, {
     machine: "ОБ.098", label: "ОБ.098 Автомат резки", units: 1, known: false,
@@ -187,20 +187,27 @@ it("levels: off day, free, part, full and overload", () => {
 it("warns that the machine is busy in the chosen window without blocking anything", async () => {
   const text = "ОБ.027 занят 19.10 09:00–12:30: ПЗ-0012 · КБ1, этап 2 «ПФ 2» 19.10 09:00–12:30 (Анна)";
   const calls = serve(() => json({ conflicts: [{ machine: "ОБ.027", label: "ОБ.027 Пресс", units: 1, start: "", finish: "", text, busy: [] }] }));
-  const start = new Date(2026, 9, 19, 9, 0).getTime();
-  const finish = new Date(2026, 9, 19, 11, 30).getTime();
+  const start = new Date("2026-10-19T09:00:00+02:00").getTime();
+  const finish = new Date("2026-10-19T11:30:00+02:00").getTime();
   render(<MachineWarning taskId="t2" operationId="o2" operatorId="u2" quantity={40} start={start} finish={finish} />);
 
   expect(await screen.findByRole("status")).toHaveTextContent(text);
   expect(calls[0]).toEqual({
     path: "/api/production/machine-load/check", method: "POST",
-    body: { task_id: "t2", operation_id: "o2", operator_id: "u2", quantity: 40, start: "2026-10-19T09:00", finish: "2026-10-19T11:30" },
+    body: { task_id: "t2", operation_id: "o2", operator_id: "u2", quantity: 40, start: "2026-10-19T09:00:00+02:00", finish: "2026-10-19T11:30:00+02:00" },
   });
+});
+
+it("shows the server's 422 sentence as it is", async () => {
+  serve(() => json({ detail: "Обновите страницу" }, 422));
+  const start = new Date("2026-10-19T09:00:00+02:00").getTime();
+  render(<MachineWarning taskId="t2" operationId="o2" operatorId={null} quantity={null} start={start} finish={start + 3_600_000} />);
+  expect((await screen.findByRole("status")).textContent).toBe("Обновите страницу");
 });
 
 it("stays silent when the machine is free, the window is empty or the check fails", async () => {
   const calls = serve(() => json({ conflicts: [] }));
-  const start = new Date(2026, 9, 19, 9, 0).getTime();
+  const start = new Date("2026-10-19T09:00:00+02:00").getTime();
   const { rerender } = render(<MachineWarning taskId="t2" operationId="o2" operatorId={null} quantity={null} start={start} finish={start + 3_600_000} />);
   await vi.waitFor(() => expect(calls).toHaveLength(1));
   expect(screen.queryByRole("status")).toBeNull();
@@ -213,5 +220,5 @@ it("stays silent when the machine is free, the window is empty or the check fail
   rerender(<MachineWarning taskId="t2" operationId="o2" operatorId={null} quantity={null} start={start} finish={start + 7_200_000} />);
   await vi.waitFor(() => expect(failed).toHaveLength(1));
   expect(screen.queryByRole("status")).toBeNull();
-  expect(wallTime(start)).toBe("2026-10-19T09:00");
+  expect(wallTime(start)).toBe("2026-10-19T09:00:00+02:00");
 });

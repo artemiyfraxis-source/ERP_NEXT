@@ -10,7 +10,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.main import app
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.modules.production.infrastructure import (
     ProductionQcDecisionRow,
     ProductionQcInspectionRow,
@@ -251,7 +251,7 @@ def test_accept_needs_every_required_check_and_a_passing_vswr_then_the_box_is_de
 
 
 def _at(hours):
-    app.dependency_overrides[moscow_now] = lambda: NOW + timedelta(hours=hours)
+    app.dependency_overrides[shop_now] = lambda: NOW + timedelta(hours=hours)
 
 
 def test_rework_goes_to_the_fitter_and_comes_back_as_a_new_attempt_with_a_fresh_measurement(production_api):  # noqa: F811

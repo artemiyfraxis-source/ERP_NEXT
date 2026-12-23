@@ -10,7 +10,7 @@ from sqlalchemy import (JSON, Boolean, CheckConstraint, DateTime, ForeignKey, Fo
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.persistence import Base
-from .cutting import BATCH_RECIPE_VERSION, CuttingRecipe, digest
+from .cutting import BATCH_RECIPE_VERSION, CuttingRecipe, digest, stored_key
 from .domain import ProductionStatus, ProductionValidationError
 
 
@@ -34,6 +34,11 @@ class CuttingGroupRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
+
+    @property
+    def current_key(self) -> str:
+        """The key to COMPARE by (`cutting.stored_key`); `recipe_key` is what the row was written with."""
+        return stored_key(self.recipe_key, self.recipe)
 
 
 class CuttingMemberRow(Base):
@@ -191,7 +196,7 @@ class SqlAlchemyCuttingRepository:
             CuttingMemberRow.operation_id == operation_id, CuttingMemberRow.state == "active"))
 
     def fingerprint(self):
-        return [[str(row.id), row.version, row.recipe_key, row.recipe_version] for row in self.list()]
+        return [[str(row.id), row.version, row.current_key, row.recipe_version] for row in self.list()]
 
     def execution_reason(self, operation):
         # Include cancelled sessions and corrected outputs: absence of active work is insufficient.
@@ -263,9 +268,14 @@ class SqlAlchemyCuttingRepository:
         group = None
         if not separate:
             # Lock by id (the one group lock order); the oldest compatible group is still chosen.
-            candidates = self.session.scalars(select(CuttingGroupRow).where(
-                CuttingGroupRow.recipe_key == recipe.key, CuttingGroupRow.state == "open",
-                CuttingGroupRow.joinable.is_(True)).order_by(CuttingGroupRow.id).with_for_update()).all()
+            # `current_key`: a group stored before the shop zone changed keeps its old key text (`cutting.stored_key`).
+            open_here = self.session.execute(select(CuttingGroupRow.id, CuttingGroupRow.recipe_key, CuttingGroupRow.recipe).where(
+                CuttingGroupRow.project_key == recipe.snapshot["project"], CuttingGroupRow.site == recipe.snapshot["site"],
+                CuttingGroupRow.state == "open", CuttingGroupRow.joinable.is_(True))).all()
+            same = [identifier for identifier, key, snapshot in open_here if stored_key(key, snapshot) == recipe.key]
+            candidates = [row for row in self.session.scalars(select(CuttingGroupRow).where(
+                CuttingGroupRow.id.in_(same), CuttingGroupRow.state == "open", CuttingGroupRow.joinable.is_(True))
+                .order_by(CuttingGroupRow.id).with_for_update()).all() if row.current_key == recipe.key] if same else []
             for candidate in sorted(candidates, key=lambda row: (row.created_at, str(row.id))):
                 members = self.members(candidate.id)
                 if members and all(not production.get(m.task_id).operation(m.operation_id).operator_ids for m in members):
@@ -284,6 +294,8 @@ class SqlAlchemyCuttingRepository:
             self.session.flush()
         else:
             group.version += 1
+            if group.recipe_key != recipe.key:
+                group.recipe_key, group.recipe = recipe.key, recipe.snapshot   # the same recipe, today's key
         self.session.add(CuttingMemberRow(id=uuid4(), group_id=group.id, task_id=task.id,
             operation_id=recipe.operation_id, position=max((m.position for m in self.members(group.id, active=False)), default=0) + 1,
             assembly_quantity=task.quantity, blank_quantity=blank_quantity(task, recipe.row, recipe.operation_id),

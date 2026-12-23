@@ -82,7 +82,7 @@ def letters_api(sessions: Any) -> Iterator[Any]:
     from app.main import app
     from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
     from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
-    from app.shared.clock import moscow_now
+    from app.shared.clock import shop_now
     from app.shared.http_auth import Principal, authenticated_principal
     from app.shared.identity import Actor
     app.state.techcards_uow_factory = lambda: SqlAlchemyTechcardsUnitOfWork(sessions)
@@ -91,10 +91,10 @@ def letters_api(sessions: Any) -> Iterator[Any]:
     app.dependency_overrides[authenticated_principal] = lambda: Principal(
         actor=actor, email="admin@example.test", roles=frozenset({"admin"}),
         permissions={"techcards": "edit", "erptctpl": "edit", "tcgen": "edit", "erpref": "edit"})
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 12, 22, 12, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 12, 22, 12, 0)
     yield TestClient(app)
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.techcards_uow_factory
     del app.state.references_uow_factory
 SERIAL = json.loads((ROOT / "frontend" / "src" / "__fixtures__" / "coaxSerialEtk.json").read_text(encoding="utf-8"))["config"]
@@ -2307,7 +2307,10 @@ def test_a_link_the_edit_form_drops_is_no_difference_of_the_edit():
     line = next(tool for tool in stored["card"]["tooling"] if tool["section"] == "Оборудование")
     del line["equipment_model_id"]
     assert _same_whole(stored, fresh) and [item["field"] for item in _return_changes(stored, fresh)] == ["Станок"]
+    # Another link is an identity too (`etk_refresh.without_identity`): the text says the machine, the builder's line brings its link.
     line["equipment_model_id"] = "станок-2"
+    assert _same_whole(stored, fresh) and [item["field"] for item in _return_changes(stored, fresh)] == ["Станок"]
+    line["name"] = "Другой станок"
     assert not _same_whole(stored, fresh)
 
 

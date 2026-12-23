@@ -18,9 +18,10 @@ from app.modules.techcards.project_cards import document_sketches
 from app.workflows.etk_lots import IssuedKitLots
 from app.workflows.project_kitset import closed_kb_keys
 from app.modules.techcards.project_cards import TechcardStatus
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.identity import Actor
 from app.shared.stored_files import decode_upload, file_response
+from app.shared.zoned_moment import ZonedMoment
 from app.shared.http_auth import Principal, authenticated_principal, production_edit_principal, require_section, production_overview_principal, production_quality_principal, production_view_principal, production_view_work_principal, section_allowed, shipping_warehouse_principal
 
 from .application import (
@@ -107,7 +108,7 @@ from .execution import (
 from .marking_sources import serial_designation
 from .workload import in_shift
 from .traceability import TAKEABLE_BOX, BoxStatus, DefectDisposition, DefectRecord, InstrumentCategory, InstrumentFileKind, InstrumentKind, InstrumentStatus, MaterialInput, OverInputsRefused, ProductionBox, ProductionOutput, WorkSession
-from .instrument_validity import shown_status, stored_due, validity_of
+from .instrument_validity import day_text, shown_status, stored_day, validity_of
 from .instrument_serials import InstrumentSerialContext, in_house_serial_number
 from .norm_fact import COUNTED_SINCE, counted_window
 from .worklog import SUMMARY_KEYS, WorkTimeEntry, percent, time_fact
@@ -189,7 +190,7 @@ class MachineBindingPayload(BaseModel):
 class AssignPayload(BaseModel):
     version: int = Field(ge=1)
     operator_ids: list[UUID] = Field(max_length=100)
-    requested_start: datetime | None = None
+    requested_start: ZonedMoment | None = None
     dry: bool = False
     machine_bindings: list[MachineBindingPayload] | None = Field(default=None, max_length=100)
     # None — старый клиент (сохраняется как раньше); False — при предупреждениях о старте не писать, а вернуть их;
@@ -202,7 +203,7 @@ class SharePayload(BaseModel):
     version: int = Field(ge=1)
     operator_id: UUID
     quantity: int | None = Field(default=None, ge=1, le=1_000_000)
-    requested_start: datetime | None = None
+    requested_start: ZonedMoment | None = None
     remove: bool = False
     machine_bindings: list[MachineBindingPayload] | None = Field(default=None, max_length=100)
 
@@ -369,10 +370,10 @@ class RegisterInstrumentPayload(BaseModel):
     verified_at: datetime | None = None
     verification_due: datetime | None = None
 
-    @field_validator("verification_due")
+    @field_validator("verified_at", "verification_due")
     @classmethod
-    def _due_is_a_date(cls, value):
-        return stored_due(value)
+    def _dates_are_days(cls, value):
+        return stored_day(value)
 
     status: InstrumentStatus = InstrumentStatus.ACTIVE
     kind: InstrumentKind = InstrumentKind.MEASURING
@@ -401,10 +402,10 @@ class UpdateInstrumentPayload(BaseModel):
     verified_at: datetime | None = None
     verification_due: datetime | None = None
 
-    @field_validator("verification_due")
+    @field_validator("verified_at", "verification_due")
     @classmethod
-    def _due_is_a_date(cls, value):
-        return stored_due(value)
+    def _dates_are_days(cls, value):
+        return stored_day(value)
 
     status: InstrumentStatus | None = None
     kind: InstrumentKind | None = None
@@ -997,14 +998,14 @@ def _time_result(entry: WorkTimeEntry) -> dict:
 
 
 def _period(date_from: date, date_to: date) -> tuple[datetime, datetime]:
-    """Дни периода по Москве включительно: [00:00 первого дня, 00:00 дня после последнего)."""
+    """Дни периода по времени цеха включительно: [00:00 первого дня, 00:00 дня после последнего)."""
     if date_to < date_from:
         raise HTTPException(status_code=422, detail="Конец периода раньше начала")
     if (date_to - date_from).days > 731:
         raise HTTPException(status_code=422, detail="Период не длиннее двух лет")
     return (
-        datetime.combine(date_from, time(0), tzinfo=MOSCOW),
-        datetime.combine(date_to + timedelta(days=1), time(0), tzinfo=MOSCOW),
+        datetime.combine(date_from, time(0), tzinfo=SHOP_TZ),
+        datetime.combine(date_to + timedelta(days=1), time(0), tzinfo=SHOP_TZ),
     )
 
 
@@ -1522,7 +1523,7 @@ def operation_etk(
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
     issued_lots: Annotated[IssuedLots | None, Depends(etk_issued_lots)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """ЭТК операции для монтажника без доступа к разделу техкарт: только выданная карта проекта и КБ этого ПЗ
     и операция, на которой её открыть. Монтажнику — своя операция, планировщику — любая."""
@@ -1657,7 +1658,7 @@ def _input_limit(uow, session: WorkSession) -> str | None:
 def my_execution(
     principal: Annotated[Principal, Depends(production_view_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     operator_id: UUID | None = None,
 ) -> dict:
     with uow_factory() as uow:
@@ -1673,7 +1674,7 @@ def my_execution(
         # меньше 30 минут (автопаузы по концу смены нет — оставленная идущей работа копила бы время до утра).
         on_shift = False
         if current:
-            day = (now.astimezone(MOSCOW) if now.tzinfo is not None else now).date()
+            day = (now.astimezone(SHOP_TZ) if now.tzinfo is not None else now).date()
             on_shift = in_shift(now, uow.calendar.shift(), frozenset({day}) if uow.calendar.holiday_on(day) else frozenset(),
                                 [(day, day)] if uow.calendar.absent_on(viewed, day) else [], margin=timedelta(minutes=30))
     return {
@@ -1749,7 +1750,7 @@ def start_execution(
     operation_id: UUID,
     payload: StartWorkPayload,
     principal: Annotated[Principal, Depends(production_view_work_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
     on_behalf_of: UUID | None = None,
@@ -1778,28 +1779,28 @@ def _session_command(session_id: UUID, principal: Principal, now: datetime, uow_
 
 
 @router.post("/work/{session_id}/pause")
-def pause_execution(session_id: UUID, principal: Annotated[Principal, Depends(production_view_work_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)], on_behalf_of: UUID | None = None, idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None) -> dict:
+def pause_execution(session_id: UUID, principal: Annotated[Principal, Depends(production_view_work_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)], on_behalf_of: UUID | None = None, idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None) -> dict:
     command = _session_command(session_id, principal, now, uow_factory, on_behalf_of, idempotency_key)
     session = _execution(lambda: pause_work(command, uow_factory()))
     return {"session": _session_result(session)}
 
 
 @router.post("/work/{session_id}/resume")
-def resume_execution(session_id: UUID, principal: Annotated[Principal, Depends(production_view_work_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)], on_behalf_of: UUID | None = None, idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None) -> dict:
+def resume_execution(session_id: UUID, principal: Annotated[Principal, Depends(production_view_work_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)], on_behalf_of: UUID | None = None, idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None) -> dict:
     command = _session_command(session_id, principal, now, uow_factory, on_behalf_of, idempotency_key)
     session = _execution(lambda: resume_work(command, uow_factory()))
     return {"session": _session_result(session)}
 
 
 @router.post("/work/{session_id}/cancel")
-def cancel_execution(session_id: UUID, principal: Annotated[Principal, Depends(production_view_work_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)], on_behalf_of: UUID | None = None, idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None) -> dict:
+def cancel_execution(session_id: UUID, principal: Annotated[Principal, Depends(production_view_work_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)], on_behalf_of: UUID | None = None, idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None) -> dict:
     command = _session_command(session_id, principal, now, uow_factory, on_behalf_of, idempotency_key)
     session = _execution(lambda: cancel_work(command, uow_factory()))
     return {"session": _session_result(session)}
 
 
 @router.post("/work/{session_id}/submit")
-def submit_execution(session_id: UUID, payload: SubmitWorkPayload, principal: Annotated[Principal, Depends(production_view_work_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)], on_behalf_of: UUID | None = None, idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None) -> dict:
+def submit_execution(session_id: UUID, payload: SubmitWorkPayload, principal: Annotated[Principal, Depends(production_view_work_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)], on_behalf_of: UUID | None = None, idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None) -> dict:
     performer = _performer(uow_factory, principal, on_behalf_of)
     session, box, output, defect, continued = _execution(lambda: submit_and_continue(SubmitWorkCommand(
         session_id=session_id, actor=principal.actor, now=now,
@@ -1821,7 +1822,7 @@ def manual_output(
     operation_id: UUID,
     payload: ManualOutputPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> dict:
     """Ввод готовых мастером: штуки этапа, сделанные мимо терминала, и «отбить готовыми» пропущенные входы."""
@@ -1852,7 +1853,7 @@ def work_time_log(
     date_to: date,
     operator_id: UUID | None = None,
 ) -> dict:
-    """Журнал рабочего времени за дни периода (по Москве): каждое начало / пауза / продолжение / сдача / отмена."""
+    """Журнал рабочего времени за дни периода (по времени цеха): каждое начало / пауза / продолжение / сдача / отмена."""
     since, until = _period(date_from, date_to)
     with uow_factory() as uow:
         rows = uow.work_log.entries(since=since, until=until, operator_id=operator_id)
@@ -1896,7 +1897,7 @@ def box_outputs(
 
 
 @router.post("/boxes/{box_id}/correct")
-def correct_execution_box(box_id: UUID, payload: CorrectBoxPayload, principal: Annotated[Principal, Depends(production_view_work_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)], on_behalf_of: UUID | None = None) -> dict:
+def correct_execution_box(box_id: UUID, payload: CorrectBoxPayload, principal: Annotated[Principal, Depends(production_view_work_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)], on_behalf_of: UUID | None = None) -> dict:
     performer = _performer(uow_factory, principal, on_behalf_of)
     box, output, defect = _execution(lambda: correct_box(CorrectBoxCommand(
         box_id=box_id, expected_version=payload.version, actor=principal.actor, now=now, performer=performer,
@@ -1914,7 +1915,7 @@ def correct_execution_box(box_id: UUID, payload: CorrectBoxPayload, principal: A
 # Подтверждения мастером нет (владелец, 13.10.2026: «ОТК подтверждает и все»): маршрута /confirm больше нет,
 # «Вернуть…» — действие очереди ОТК, по правке «ОТК».
 @router.post("/boxes/{box_id}/return")
-def return_execution_box(box_id: UUID, payload: ReturnBoxPayload, principal: Annotated[Principal, Depends(production_quality_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)]) -> dict:
+def return_execution_box(box_id: UUID, payload: ReturnBoxPayload, principal: Annotated[Principal, Depends(production_quality_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)]) -> dict:
     box = _execution(lambda: return_box(ReturnBoxCommand(
         box_id=box_id, expected_version=payload.version, actor=principal.actor,
         now=now, reason=payload.reason,
@@ -1945,7 +1946,7 @@ def decide_execution_defect(
     defect_id: UUID,
     payload: DecideDefectPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> dict:
     defect, decision = _execution(lambda: decide_defect(DecideDefectCommand(
@@ -1961,7 +1962,7 @@ def hand_in_rework_defect(
     defect_id: UUID,
     payload: ReworkHandInPayload,
     principal: Annotated[Principal, Depends(authenticated_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> dict:
@@ -1991,7 +1992,7 @@ def cancel_rework_output(
     output_id: UUID,
     payload: ReworkReasonPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> dict:
     """«Отменить сдачу после доработки…» (PB-2a-B2 п. 1): сдача по ошибке уходит с коробкой, штуки — снова «осталось
@@ -2009,7 +2010,7 @@ def scrap_defect_rework_rest(
     defect_id: UUID,
     payload: ReworkReasonPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> dict:
     """«Списать остаток доработки…» (PB-2a-B2 п. 3): остаток «Доработки» — «Списание». Право — как у решения по браку
@@ -2052,10 +2053,11 @@ def instrument_result(item, files=(), *, now: datetime,
         "article": item.article, "notes": item.notes,
         "measurement_category": item.measurement_category, "custom_fields": dict(item.custom_fields),
         "verification_number": item.verification_number,
-        "verified_at": item.verified_at.isoformat() if item.verified_at is not None else None,
-        "verification_due": item.verification_due.isoformat() if item.verification_due is not None else None,
+        # Даты поверки — календарные дни «YYYY-MM-DD» (instrument_validity: хранятся моментом, смысл — только дата).
+        "verified_at": day_text(item.verified_at),
+        "verification_due": day_text(item.verification_due),
         "status": item.status.value, "files": [instrument_file_result(file) for file in files],
-        # Срок по дате (московской, включительно) — одним хелпером с проверкой ОТК; хранимый «status» не трогаем.
+        # Срок по дате (по календарю цеха, включительно) — одним хелпером с проверкой ОТК; хранимый «status» не трогаем.
         "validity": validity_of(item.verification_due, now) if dated else None,
         "display_status": shown_status(item.status.value, item.verification_due, now, dated=dated),
         # Прежние номера записи (0241): «ранее СИ.045» на экране и поиск по номеру со старой этикетки.
@@ -2066,7 +2068,7 @@ def instrument_result(item, files=(), *, now: datetime,
 @router.get("/instruments")
 def instruments(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
     with uow_factory() as uow:
@@ -2096,7 +2098,7 @@ def next_number(
 def create_instrument(
     payload: RegisterInstrumentPayload,
     principal: Annotated[Principal, Depends(production_quality_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> dict:
     item = _execution(lambda: register_instrument(RegisterInstrumentCommand(
@@ -2110,7 +2112,7 @@ def edit_instrument(
     instrument_id: UUID,
     payload: UpdateInstrumentPayload,
     principal: Annotated[Principal, Depends(production_quality_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> dict:
     item = _execution(lambda: update_instrument(UpdateInstrumentCommand(
@@ -2129,7 +2131,7 @@ def assign_serial(
     instrument_id: UUID,
     payload: BoxVersionPayload,
     principal: Annotated[Principal, Depends(production_quality_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> dict:
     item = _execution(lambda: assign_instrument_serial(
@@ -2146,7 +2148,7 @@ def upload_instrument_file(
     instrument_id: UUID,
     payload: InstrumentFilePayload,
     principal: Annotated[Principal, Depends(production_quality_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> dict:
     content = decode_upload(payload.content_base64, "Повреждён файл СИ")
@@ -2175,7 +2177,7 @@ def set_instrument_reference_curve(
     instrument_id: UUID,
     file_id: UUID,
     principal: Annotated[Principal, Depends(production_quality_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> dict:
     item = _execution(lambda: mark_reference_curve(instrument_id, file_id, principal.actor, now, uow_factory()))
@@ -2187,7 +2189,7 @@ def remove_instrument_file(
     instrument_id: UUID,
     file_id: UUID,
     principal: Annotated[Principal, Depends(production_quality_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> Response:
     _execution(lambda: delete_instrument_file(instrument_id, file_id, principal.actor, now, uow_factory()))
@@ -2199,7 +2201,7 @@ def inspect_execution_box(
     box_id: UUID,
     payload: InspectBoxPayload,
     principal: Annotated[Principal, Depends(production_quality_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
 ) -> dict:
@@ -2277,7 +2279,7 @@ def decide_qc_rejection_route(
     inspection_id: UUID,
     payload: DecideQcRejectionPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
 ) -> dict:
@@ -2411,7 +2413,7 @@ def factory_number_warnings(uow_factory: Callable[[], UnitOfWork], tasks) -> lis
 def launch(
     payload: LaunchPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
@@ -2472,7 +2474,7 @@ def assign(
     operation_id: UUID,
     payload: AssignPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> dict:
     result: dict = {}
@@ -2508,7 +2510,7 @@ def assign_operation_share(
     operation_id: UUID,
     payload: SharePayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> dict:
     result: dict = {}
@@ -2539,7 +2541,7 @@ def cancel(
     task_id: UUID,
     payload: CancelPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
 ) -> dict:
@@ -2558,7 +2560,7 @@ def hand_over(
     task_id: UUID,
     payload: HandOverPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> dict:
     return _run(lambda: hand_over_production(HandOverProductionCommand(
@@ -2572,7 +2574,7 @@ def auto_schedule(
     task_id: UUID,
     payload: AutoSchedulePayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> dict:
     try:
@@ -2593,7 +2595,7 @@ def apply_schedule(
     task_id: UUID,
     payload: ApplySchedulePayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> dict:
     try:
@@ -2641,7 +2643,7 @@ def calendar(
 def replace_calendar(
     payload: CalendarPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> None:
     try:
@@ -2716,7 +2718,7 @@ def replace_skills(
     operator_id: UUID,
     payload: ReplaceSkillsPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> None:
     try:
@@ -2800,7 +2802,7 @@ def _flow_result(view: FlowView, card) -> dict:
 def task_flow(
     task_id: UUID,
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
 ) -> dict:
@@ -2813,7 +2815,7 @@ def update_task_flow(
     task_id: UUID,
     payload: FlowPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> dict:
     return _run(lambda: update_flow(UpdateFlowCommand(
@@ -2828,7 +2830,7 @@ def refresh_task_norms(
     task_id: UUID,
     payload: BoxVersionPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
 ) -> dict:
@@ -2870,7 +2872,7 @@ def refresh_task_qc_norm(
     task_id: UUID,
     payload: BoxVersionPayload,
     principal: Annotated[Principal, Depends(qc_norm_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
 ) -> dict:
@@ -2910,7 +2912,7 @@ def deliver(
     task_id: UUID,
     payload: DeliveryPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> dict:
     result: dict = {}
@@ -2934,7 +2936,7 @@ def cancel_task_delivery(
     delivery_id: UUID,
     payload: BoxVersionPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> dict:
     return _run(lambda: cancel_delivery(CancelDeliveryCommand(
@@ -2948,7 +2950,7 @@ def set_task_status(
     task_id: UUID,
     payload: TaskDonePayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
 ) -> dict:

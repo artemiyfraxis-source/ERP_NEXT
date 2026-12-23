@@ -10,7 +10,7 @@ from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, Index, Integ
 from sqlalchemy.orm import Mapped, Session, mapped_column
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.shared.persistence import Base
+from app.shared.persistence import Base, wall_stamp_of
 
 from .td_issues import TdIssue
 
@@ -29,6 +29,7 @@ class TdIssueRow(Base):
         CheckConstraint("sequence_no > 0", name="ck_td_issues_sequence_no"),
         CheckConstraint("change_no = 0 OR (notice_no <> '' AND reason <> '')", name="ck_td_issues_notice"),
         CheckConstraint("site IN ('', 'ЦАР', 'ЖУК')", name="ck_td_issues_site"),
+        CheckConstraint("(approved_at IS NULL) = (approved_local IS NULL)", name="ck_td_issues_approved_local"),
         UniqueConstraint("project_card_id", "change_no", name="uq_td_issues_card_change"),
         UniqueConstraint("sequence_no", "change_no", name="uq_td_issues_sequence_change"),
         Index(
@@ -55,6 +56,7 @@ class TdIssueRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_by: Mapped[str] = mapped_column(String(255), nullable=False)
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    approved_local: Mapped[datetime | None] = mapped_column(DateTime(), nullable=True, default=wall_stamp_of("approved_at"))
     annulled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     workshop: Mapped[str] = mapped_column(Text(), nullable=False, server_default="")
     site: Mapped[str] = mapped_column(Text(), nullable=False, server_default="")
@@ -64,7 +66,8 @@ class TdIssueRow(Base):
 
 _FIELDS = (
     "project_card_id", "change_no", "sequence_no", "org_code", "method_code", "litera", "status", "etk_revision",
-    "snapshot", "signatories", "notice_no", "reason", "created_at", "created_by", "approved_at", "annulled_at",
+    "snapshot", "signatories", "notice_no", "reason", "created_at", "created_by", "approved_at", "approved_local",
+    "annulled_at",
     "workshop", "site",
 )
 

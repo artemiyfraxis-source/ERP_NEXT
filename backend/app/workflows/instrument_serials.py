@@ -14,7 +14,7 @@ from app.database import build_engine
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.infrastructure import SqlAlchemyInstrumentRepository
 from app.modules.production.instrument_serials import article_of, assign_in_house_serial, is_in_house_serial
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.shared.persistence import SqlAlchemyAuditRepository
@@ -85,7 +85,7 @@ def main(argv: list[str] | None = None) -> None:
     sessions = sessionmaker(bind=engine, class_=Session, expire_on_commit=False)
     try:
         changes = assign_serials(sessions, apply=args.apply,
-                                actor=Actor(UUID(int=0), args.actor_name, "Администрирование"), now=moscow_now())
+                                actor=Actor(UUID(int=0), args.actor_name, "Администрирование"), now=shop_now())
         for item in changes:
             print(f"{item['inventory_number']}: {item['previous'] or '—'} → {item['serial_number'] or '— (очищен)'}")
         print(f"{'Назначено' if args.apply else 'Будет назначено'}: {len(changes)}")

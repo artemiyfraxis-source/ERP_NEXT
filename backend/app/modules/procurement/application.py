@@ -8,9 +8,9 @@ from decimal import Decimal
 from enum import Enum
 from typing import Collection, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
-from zoneinfo import ZoneInfo
 import logging
 
+from app.shared.clock import shop_day
 from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.file_types import stored_content_type
 from app.shared.identity import Actor
@@ -1140,7 +1140,7 @@ def build_supplier_requests(
     """`buildSupplierRequestsCore_`: one order per supplier + task type over the buyer's ready lines.
 
     № ЗАКАЗА is `<prefix>-NNN`, numbered through the whole procurement table per prefix; ДАТА ЗАКАЗА is
-    the Moscow day. Every line of a formed group goes «Жду счет» in the same transaction as its order.
+    the shop day. Every line of a formed group goes «Жду счет» in the same transaction as its order.
 
     Ticked lines (owner, 05.10): a ticked line that cannot go — not ready, not the buyer's, in a group that is not
     formed — is returned in `skipped` with the reason and the rest are formed; nothing to form is not an error then.
@@ -1170,7 +1170,7 @@ def build_supplier_requests(
                     "их формирует тот, кто взял их в работу"
                 )
             raise ProcurementValidationError(message)
-        order_date = _moscow_day(command.now)
+        order_date = shop_day(command.now)
         issued: dict[str, list[str]] = {}
         orders: list[SupplierOrder] = []
         lines: list[ProcurementLine] = []
@@ -1540,7 +1540,7 @@ def set_procurement_replacement(command: SetReplacementCommand, uow: UnitOfWork)
         if newly_allowed:
             # `generateDocFor_`/`nextSystemId_` (DocGen.gs:112-151, SystemId.gs:13): number once, on the
             # transition into «Разрешено» — an unchanged «Разрешено» short-circuits above and never gets here.
-            permission_date = _moscow_day(command.now)
+            permission_date = shop_day(command.now)
             taken = list(uow.procurement.permission_numbers_with_prefix(PERMISSION_NUMBER_PREFIX))
             permission_number = next_system_id(taken, permission_date, PERMISSION_NUMBER_PREFIX)
         updated = current.set_replacement(
@@ -1751,13 +1751,6 @@ def warehouse_for_delivery_point(value: str) -> str:
     return warehouse
 
 
-_MOSCOW = ZoneInfo("Europe/Moscow")
-
-
-def _moscow_day(value: datetime) -> date:
-    return value.astimezone(_MOSCOW).date() if value.tzinfo is not None else value.date()
-
-
 def _peek(line_id: UUID, uow: UnitOfWork) -> ProcurementLine:
     # Read outside the write transaction so the CBR request never holds row locks.
     with uow:
@@ -1826,10 +1819,10 @@ def save_procurement_money(
 ) -> ProcurementLine:
     current = _peek(command.line_id, uow)
     day = rate_day(
-        paid_on=_moscow_day(current.paid_at) if current.paid_at else None,
+        paid_on=shop_day(current.paid_at) if current.paid_at else None,
         invoice_date=command.entry.invoice_date,
         stored=current.money.exchange_rate_date,
-        today=_moscow_day(command.now),
+        today=shop_day(command.now),
     )
     rate = _choose_rate(current, command.entry.amounts.currency, day, command.manual_rate, rates)
     with uow:
@@ -1886,7 +1879,7 @@ def mark_procurement_paid(
     peeked = _peek(command.line_id, uow)
     if peeked.status is ProcurementStatus.TO_PAY and peeked.money.source_currency:
         rate = _choose_rate(
-            peeked, peeked.money.source_currency, _moscow_day(command.now), command.manual_rate, rates,
+            peeked, peeked.money.source_currency, shop_day(command.now), command.manual_rate, rates,
         )
     with uow:
         current = _load_versioned(command.line_id, command.expected_version, uow)
@@ -1935,7 +1928,7 @@ def _kp_rate(line: ProcurementLine, entry: KpEntry, command: SaveKpCommand, rate
         paid_on=None,
         invoice_date=entry.money.invoice_date,
         stored=line.money.exchange_rate_date,
-        today=_moscow_day(command.now),
+        today=shop_day(command.now),
     )
     return _choose_rate(line, entry.money.amounts.currency, day, command.manual_rate, rates)
 
@@ -2212,7 +2205,7 @@ def split_procurement_line(
     _validate_split_actor(command.actor)
     with uow:
         current = _load_versioned(command.line_id, command.expected_version, uow)
-        day = _moscow_day(command.now)
+        day = shop_day(command.now)
         copies = split_line(
             current,
             command.copies,
@@ -2925,7 +2918,7 @@ def pay_supplier_order(
         raise ProcurementValidationError(
             f"В заказе {reference} счета в разных валютах ({', '.join(currencies)}) — ручной курс вводится по строкам"
         )
-    day = _moscow_day(command.now)
+    day = shop_day(command.now)
     chosen = {
         line.id: _choose_rate(line, line.money.source_currency, day, command.manual_rate, rates) for line in foreign
     }

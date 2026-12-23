@@ -3,7 +3,7 @@
 Ported from Roller_Buyer (`apps/api/src/domain/kpi.ts`: computeKpi / computeSupplierRatings / topSavings) onto ERP's
 procurement lines. Pure functions over line objects; money stays Decimal and is rounded only in the output.
 
-Population: lines paid in the period (`paid_at` in Moscow time) — the endpoint reads only those. Roller counts money by
+Population: lines paid in the period (`paid_at` in shop time) — the endpoint reads only those. Roller counts money by
 the invoice date and deliveries by the promised date; ERP's line keeps the paid date and the current ОЖИД. ДАТА.
 «В срок» is measured against `expected_arrival`, which the buyer may move until the goods are in (the first promise
 lives in the audit log, not on the line), hence the label «к ожидаемой дате». «Получено» = `actual_arrival` is set.
@@ -30,7 +30,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
 
-from app.shared.clock import MOSCOW, as_utc, moscow_now
+from app.shared.clock import SHOP_TZ, as_utc, shop_now
 
 from .domain import ProcurementLine
 
@@ -66,7 +66,7 @@ class SupplierFacts:
 
 @dataclass(frozen=True)
 class DecisionFacts:
-    """Decisions made in the period (by `decided_at`, Moscow day) and what they were made against."""
+    """Decisions made in the period (by `decided_at`, shop day) and what they were made against."""
 
     decided: int = 0
     priced_total: int = 0
@@ -87,7 +87,7 @@ class PurchasingFacts:
 def paid_day(line: ProcurementLine) -> date | None:
     if line.paid_at is None:
         return None
-    return as_utc(line.paid_at).astimezone(MOSCOW).date()
+    return as_utc(line.paid_at).astimezone(SHOP_TZ).date()
 
 
 def _money(value: Decimal) -> str:
@@ -452,7 +452,7 @@ def build_kpi(
     """Rows per buyer (by name) plus the total row and Roller's sheet (cards, supplier rating, top savings), for lines
     paid within [start, end]. `today` closes «late»: a line past its expected date without goods. `facts` — what the
     purchasing and receiving modules add for the same period (`app.workflows.purchasing_kpi`)."""
-    today = today or moscow_now().date()
+    today = today or shop_now().date()
     groups = period_lines(lines, start, end, buyer)
     rows = [_row(name, groups[name], today) for name in sorted(groups, key=str.casefold)]
     everyone = [line for name in groups for line in groups[name]]

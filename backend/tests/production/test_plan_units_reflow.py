@@ -28,13 +28,13 @@ from app.modules.production.domain import (
     rewind_clock,
 )
 from app.modules.production.scheduling import schedule_task
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import authenticated_principal
 from tests.factories import Actor
 from tests.production import test_autoplan as autoplan_fixtures
 from tests.production.test_api import launch_from_card, production_api  # noqa: F401 — фикстура
 from tests.production.test_dispatch import SECOND, add_second, as_operator, fresh, window
-from tests.production.test_dispatch import at as moscow_at
+from tests.production.test_dispatch import at as shop_at
 from tests.production.test_network_schedule import _uow_factory
 
 X = UUID("10000000-0000-0000-0000-000000000001")
@@ -198,19 +198,19 @@ def test_clock_runs_back_and_forth_over_the_break():
 
 def test_crew_member_start_anchors_only_his_share(production_api):
     client, operator_id = production_api
-    app.dependency_overrides[moscow_now] = lambda: moscow_at(22, 9)
+    app.dependency_overrides[shop_now] = lambda: shop_at(22, 9)
     add_second()
     task = launch_from_card(client, "crew-start-v1", "591K.3", "КБ1", 10, [("OP", "Обжим", 630, 0)]).json()["task"]
     crew = client.post(
         f"/api/production/tasks/{task['id']}/operations/{task['operations'][0]['id']}/assign",
-        json={"version": task["version"], "operator_ids": [str(operator_id), str(SECOND)], "requested_start": "2026-09-22T09:00:00+03:00"},
+        json={"version": task["version"], "operator_ids": [str(operator_id), str(SECOND)], "requested_start": "2026-09-22T09:00:00+02:00"},
     )
     assert crew.status_code == 200, crew.text
     task = crew.json()["task"]
     master = app.dependency_overrides[authenticated_principal]
 
     def start(who: UUID, minute: int) -> None:
-        app.dependency_overrides[moscow_now] = lambda: moscow_at(22, 9, minute)
+        app.dependency_overrides[shop_now] = lambda: shop_at(22, 9, minute)
         as_operator(who)
         response = client.post(f"/api/production/tasks/{task['id']}/operations/{task['operations'][0]['id']}/work/start", json={})
         app.dependency_overrides[authenticated_principal] = master

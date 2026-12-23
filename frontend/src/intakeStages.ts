@@ -1,6 +1,6 @@
 import { DISPATCH_STAGES, projectDispatchStage, shipmentDispatchStage, type DispatchStage } from "./dispatchStage";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
-import { serverDay } from "./serverTime";
+import { addDays, serverDay, shopNow } from "./serverTime";
 
 /* Шаги КБ на «Приёмке с производства» (владелец 29.10.2026): штуки одной КБ могут быть сразу в нескольких шагах —
    часть в производстве, часть принята, часть упакована, — и строка КБ видна в каждой вкладке, где у неё есть штуки. */
@@ -69,14 +69,14 @@ export type Tab = DispatchStage | "all";
 /** Подпись счётчиков — осталась только у «Данных отправок» (на «Приёмке с производства» убрана 06.11). */
 export const COUNTER_SCOPE = "Счётчики: КБ · Отгружено за 30 дней · Все — включая загруженную историю";
 
-export function recentShipment(shipment: DispatchShipment, now = new Date()): boolean {
+export function recentShipment(shipment: DispatchShipment, now: Date = shopNow()): boolean {
   const day = String(shipment.shipped_at ?? "").slice(0, 10);
-  // The shop's calendar days (Moscow): shipped_at is a Moscow date, and neither UTC nor a Berlin evening may move today.
-  return SHIPPED.includes(shipment.status) && day >= serverDay(now.getTime() - SHIPPED_DAYS * 86_400_000) && day <= serverDay(now);
+  // The shop's calendar days: shipped_at is a date of the shop, and neither UTC nor the zone of the browser may move today.
+  return SHIPPED.includes(shipment.status) && day >= addDays(serverDay(now), -SHIPPED_DAYS) && day <= serverDay(now);
 }
 
 /** Общая единица счёта — КБ. Отправки дополняют отсутствующие КБ, но не заменяют серверные остатки приёмки. */
-export function dispatchBoard(intake: IntakeRow[] = [], shipments: DispatchShipment[] = [], now = new Date()) {
+export function dispatchBoard(intake: IntakeRow[] = [], shipments: DispatchShipment[] = [], now: Date = shopNow()) {
   const rowsByKey = new Map(intake.map((row) => [kbKey(row), row]));
   const known = new Set(rowsByKey.keys());
   for (const shipment of shipments) for (const line of shipment.lines) {

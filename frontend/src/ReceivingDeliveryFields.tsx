@@ -2,7 +2,7 @@ import { useId, type ReactNode } from "react";
 import type { ReceivingLine } from "./api";
 import { QualityChip } from "./GrnFields";
 import { formatDate, formatNumber } from "./format";
-import { serverDay } from "./serverTime";
+import { shopToday } from "./serverTime";
 import { StatusChip } from "./StatusChip";
 import "./TdIssuesPanel.css";
 import "./receiving.css";
@@ -96,7 +96,7 @@ export function lineIssues(line: ReceivingLine): { amounts: string[]; rest: stri
  *  не «годен» и при удержании по сроку — общий `QualityChip`. */
 export function LineQuality({ line, quietLegacy = false }: { line: ReceivingLine; quietLegacy?: boolean }) {
   const expired = line.grn_contract_version === 1
-    && ((line.expiry_date && line.expiry_date < serverDay(new Date())) || (line.expiry_required && !line.expiry_date));
+    && ((line.expiry_date && line.expiry_date < shopToday()) || (line.expiry_required && !line.expiry_date));
   if (line.quality_state !== "RELEASED" || expired || !line.nonconformities.length) return <QualityChip passport={line} quietLegacy={quietLegacy} />;
   const { amounts, rest } = lineIssues(line);
   return <StatusChip tone="warning" title={[...line.nonconformities, line.quality_basis].filter(Boolean).join(" · ")}>

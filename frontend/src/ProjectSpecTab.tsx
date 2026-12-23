@@ -14,7 +14,7 @@ import { plural } from "./format";
 import { useLatestSearch } from "./useLatestSearch";
 import { message } from "./projectsShared";
 import { ProjectWindow } from "./ProjectWindow";
-import { formatServerClock } from "./serverTime";
+import { formatServerClock, shopNow, shopToday } from "./serverTime";
 import { projectSpecApi, specSaves, type StaleKitRequest } from "./projectSpecApi";
 import { useFormDraft } from "./formDrafts";
 import { ExcludedMark, exclusionText } from "./ProjectSostavTab";
@@ -310,8 +310,9 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
       version.current = Math.max(version.current, res.version ?? 0);
       if (!job.lot) setFailure(rowKey, null);
       if (res.kits?.length) setStaleKits((current) => ({ ...current, ...Object.fromEntries(res.kits.map((kit) => [kit.index, kit])) }));
-      setAutosave(`сохранено ${formatServerClock(new Date())}`);
+      setAutosave(`сохранено ${formatServerClock(shopNow())}`);
       if (job.lot) await reload();  // резерв под выбранный ГРН уже стоит: ячейка покажет его
+      else if (cells.includes("name")) void reload();  // по названию сервер решает, марка ли это маркировки
       return "";
     } catch (reason) {
       const text = message(reason, "ошибка");
@@ -439,7 +440,16 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
     { key: "art", title: "Артикул КД", width: 170, wrap: true, value: ({ component }) => component.art },
     { key: "type", title: "Тип", width: 90, filter: true, value: ({ component }) => component.type },
     { key: "name", title: "Наименование", value: ({ assembly, component }) => draftOf(assembly, component).name,
-      render: ({ assembly, component }) => <input aria-label={`Наименование ${component.art}`} value={draftOf(assembly, component).name} disabled={!editable(assembly)} onChange={(event) => edit(assembly, component, { name: event.target.value })} onBlur={() => void save(assembly, component)} /> },
+      render: ({ assembly, component }) => {
+        const draft = draftOf(assembly, component);
+        // One wrapper: in a phone card the cell is a flex row, the note has to stay under the input.
+        return <div style={{ flex: 1, minWidth: 0 }}>
+          <input aria-label={`Наименование ${component.art}`} value={draft.name} disabled={!editable(assembly)} onChange={(event) => edit(assembly, component, { name: event.target.value })} onBlur={() => void save(assembly, component)} />
+          {/* The server decides what a mark is: a changed name or a picked ГРН drops the note until the card is re-read. */}
+          {component.printer_mark && !draft.lot && draft.name === component.name
+            && <div className="cell-wrap muted">расходник маркиратора — в набор не идёт</div>}
+        </div>;
+      } },
     { key: "link", title: "Ссылка", width: 180, value: ({ assembly, component }) => draftOf(assembly, component).link, render: ({ assembly, component }) => {
       const link = draftOf(assembly, component).link;
       return <div className="kit-link">
@@ -581,7 +591,7 @@ export function LotPicker({ project, component, batch, current, close, pick }: {
 export function IssueKitWindow({ project, deadline: projectDeadline, close, done }: {
   project: string; deadline?: string | null; close: () => void; done: (text: string, reserveError: string) => void;
 }) {
-  const today = localDay(new Date());
+  const today = shopToday();
   const [deadline, setDeadline] = useState(projectDeadline && projectDeadline >= today ? projectDeadline : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -664,6 +674,4 @@ export function IssueKitWindow({ project, deadline: projectDeadline, close, done
   </ProjectWindow>;
 }
 
-function localDay(date: Date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
+

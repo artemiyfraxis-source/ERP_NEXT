@@ -10,7 +10,7 @@ import {
 
 /* RQ-10 / RQ-13 / RQ-14 / RQ-19 (walk 21.12.2026): the request window and the lists that open it. */
 
-const MSK = "г. Москва, ул. 6-я Радиальная, д. 17";
+const CAR_POINT = "г. Москва, ул. 6-я Радиальная, д. 17";
 const RAM = "г. Раменское, ул. 100-й Свирской Дивизии, д. 52";
 
 const principal: Principal = {
@@ -23,7 +23,7 @@ const principal: Principal = {
 const schema: RequestSchema = {
   required: ["purpose", "name", "quantity", "unit"],
   purposes: ["RND"],
-  delivery_points: [MSK, RAM],
+  delivery_points: [CAR_POINT, RAM],
   units: ["шт", "м"],
   categories: ["Общепром", "ИП", "ОП"],
   item_types: ["Комплектующие"],
@@ -42,7 +42,7 @@ const row: RequestListRow = {
   department: "КБ",
   purpose: "Коммерческий проект",
   project_reference: "614К.1",
-  delivery_point: MSK,
+  delivery_point: CAR_POINT,
   name: "Провод МГТФ 0,12 мм² белый",
   item_type: "Комплектующие",
   category: "Общепром",
@@ -265,7 +265,7 @@ describe("request lists", () => {
     }
     expect(screen.queryByRole("columnheader", { name: "Тип" })).not.toBeInTheDocument();
     const codes = within(nameCell.closest("tbody") as HTMLElement);
-    expect(codes.getAllByText("ЦАР")[0]).toHaveAttribute("title", MSK);
+    expect(codes.getAllByText("ЦАР")[0]).toHaveAttribute("title", CAR_POINT);
     expect(codes.getAllByText("ЖУК").length).toBeGreaterThan(0);
   });
 
@@ -296,7 +296,7 @@ describe("request lists", () => {
     render(<RequestsPage principal={principal} view="create" />);
     fireEvent.click(await screen.findByRole("button", { name: "Из расчёта" }));
     const point = screen.getByLabelText(/Склад \(куда доставить, на всю пачку\)/);
-    expect(within(point).getByRole("option", { name: `ЦАР — ${MSK}` })).toBeInTheDocument();
+    expect(within(point).getByRole("option", { name: `ЦАР — ${CAR_POINT}` })).toBeInTheDocument();
     expect(within(point).getByRole("option", { name: "Выберите склад" })).toBeInTheDocument();
     expect(screen.getByLabelText(/Срок закупки \(на всю пачку\)/)).toBeInTheDocument();
     expect(screen.queryByText(/выбери|Вставь сюда/)).not.toBeInTheDocument();
@@ -336,7 +336,7 @@ describe("request lists", () => {
   });
 
   it("priority: overdue says how late, a closed request has none, otherwise the live priority", () => {
-    const today = new Date(2026, 11, 22);
+    const today = new Date("2026-12-22T00:00:00+01:00");
     const base = { status: "В работе", stage: "Жду счет", priority: "Очень срочно" };
     expect(requestPriority({ ...base, procurement_deadline: "2026-12-10" }, today)).toEqual({ label: "Просрочена на 12 дн.", tone: "danger", days: 12 });
     expect(requestPriority({ ...base, procurement_deadline: "2026-12-22" }, today)).toEqual({ label: "Очень срочно", tone: null, days: 0 });
@@ -394,7 +394,7 @@ describe("request lists", () => {
   });
 
   it("days late come from the server's Moscow day: 23:30 in Berlin the day after the deadline is already 2 days", () => {
-    const berlinEvening = new Date(2026, 9, 21, 23, 30); // what this computer's clock says
+    const berlinEvening = new Date("2026-10-21T23:30:00+02:00"); // what this computer's clock says
     const late = { status: "В работе", stage: "Жду счет", priority: "Очень срочно", procurement_deadline: "2026-10-20" };
     expect(requestPriority({ ...late, overdue_days: 2 }, berlinEvening).label).toBe("Просрочена на 2 дн.");
     expect(requestPriority({ ...late, overdue_days: 0 }, berlinEvening).label).toBe("Очень срочно"); // server: not late

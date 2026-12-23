@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, techcards_edit_principal, techcards_view_principal
 from app.workflows.td_auto import default_signers
 
@@ -147,7 +147,7 @@ def open_td_issue(
     card_id: UUID,
     payload: TdIssuePayload,
     principal: Annotated[Principal, Depends(techcards_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
     etk: Annotated[EtkCards, Depends(etk_cards)],
     grades: Annotated[dict[str, dict[str, str]], Depends(operation_grade_reference)],
@@ -198,7 +198,7 @@ def resnapshot_td_issue(
 def move_td_issue(
     issue_id: UUID,
     payload: TdStatusPayload,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict[str, Any]:
     issue = _run(lambda: move_issue(uow_factory(), issue_id, payload.version, payload.to, now))

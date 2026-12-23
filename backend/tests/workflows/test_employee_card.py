@@ -30,7 +30,7 @@ from app.modules.production.traceability import ProductionOutput, WorkSession, W
 from app.modules.requests.application import CreateRequestsCommand, create_requests
 from app.modules.requests.domain import RequestDraft, RequestStatus
 from app.modules.requests.infrastructure import SqlAlchemyUnitOfWork as SqlAlchemyRequestsUnitOfWork
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.persistence import AuditEventRow, create_schema
 from app.workflows.employee_card import LIST_LIMIT, employee_card
 from tests.factories import Actor
@@ -627,7 +627,7 @@ def api(erp):
         setattr(app.state, name, getattr(erp, factory))
     app.state.cookie_secure = False
     app.state.identity_clock = lambda: NOW
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
 
     def login(name: str) -> TestClient:
         client = TestClient(app)
@@ -637,7 +637,7 @@ def api(erp):
         return client
 
     yield login
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in (*STATE, "cookie_secure", "identity_clock"):
         if hasattr(app.state, name):
             delattr(app.state, name)

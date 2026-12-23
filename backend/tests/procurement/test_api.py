@@ -15,7 +15,7 @@ from app.modules.procurement.infrastructure import (
     SqlAlchemyProcurementUnitOfWork,
 )
 from app.workflows.procurement_stock import SqlAlchemyProcurementStockUnitOfWork
-from app.modules.requests.api import moscow_now
+from app.modules.requests.api import shop_now
 from app.shared.events import OutboxMessage
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, OutboxMessageRow, create_schema
@@ -72,11 +72,11 @@ def procurement_api():
         roles=frozenset({"buyer"}),
         permissions={"procurement": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 15, 11, 30)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 15, 11, 30)
     line = consume_procurement_requested(message(), factory())
     yield TestClient(app), line, sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.procurement_uow_factory
     del app.state.procurement_stock_uow_factory
     engine.dispose()
@@ -962,7 +962,7 @@ MOSCOW = "г. Москва, ул. 6-я Радиальная, д. 17"
 
 
 def formed_order(client, sessions, count: int = 2) -> tuple[str, dict[str, dict]]:
-    """`count` lines of one supplier order «Жду счет», formed through the API (the Moscow point: Receiving takes it)."""
+    """`count` lines of one supplier order «Жду счет», formed through the API (the Moscow delivery point: Receiving takes it)."""
     factory = lambda: SqlAlchemyProcurementUnitOfWork(sessions)
     created = [
         consume_procurement_requested(

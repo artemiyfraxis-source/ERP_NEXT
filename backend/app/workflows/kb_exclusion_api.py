@@ -17,7 +17,7 @@ from app.modules.shipping.domain import ShippingValidationError
 from app.modules.techcards.kitsets import (
     EXCLUSION_REASON_MAX, KitsetNotFound, KitsetValidationError, KitsetVersionConflict,
 )
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, projects_edit_principal
 from app.workflows import kb_exclusion as flow
 from app.workflows.item_names import reference_records
@@ -74,7 +74,7 @@ def exclude(
     payload: ExcludePayload,
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """«Снять с заказа»: причина обязательна; отказ (422) называет, что держит КБ (заявка, задания, ГП, последняя КБ)."""
     techcards = _techcards(request)
@@ -91,7 +91,7 @@ def restore(
     payload: RestorePayload,
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """«Вернуть в заказ»: строка снятия закрывается (история остаётся), «Заказано» КБ встаёт снова."""
     techcards = _techcards(request)

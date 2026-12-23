@@ -14,7 +14,7 @@ from sqlalchemy import select
 from app.main import app
 from app.modules.shipping.domain import FinishedGood, ShippingValidationError
 from app.modules.shipping.infrastructure import FinishedGoodMoveRow, SqlAlchemyShippingUnitOfWork
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow
 from app.workflows.finished_goods import OUTSIDE_TASKS_REASON, KbProduction, handed_over
@@ -161,7 +161,7 @@ def two_acts(flow_api):  # noqa: F811
     client, sessions = flow_api
     assert _accept(client, _line("КБ1", "30"), key="a-1").status_code == 200
     assert _accept(client, _line("КБ1", "14", confirm=True), key="a-2").status_code == 200
-    app.dependency_overrides[moscow_now] = lambda: LATER
+    app.dependency_overrides[shop_now] = lambda: LATER
     return client, sessions
 
 

@@ -10,7 +10,7 @@ import {
   type QcCheck,
   type QcPlan,
 } from "./api";
-import { formatDay, formatNumber, plural } from "./format";
+import { formatNumber, formatRecordedDay, plural } from "./format";
 import { canAct } from "./navigation";
 import { normalizeProjectNumber } from "./projectNumber";
 import { boxTitle } from "./BoxLabel";
@@ -239,7 +239,7 @@ function QcInstrumentPicker({ instruments, selected, onChange, disabled, boxNumb
   const [place, setPlace] = useState<{ left: number; top?: number; bottom?: number } | null>(null);
   const [query, setQuery] = useState("");
   const picked = instruments.filter((item) => selected.includes(item.id));
-  const title = (item: ProductionInstrument) => `${item.inventory_number} ${item.name} · поверка до ${formatDay(item.verification_due) || "—"}`;
+  const title = (item: ProductionInstrument) => `${item.inventory_number} ${item.name} · поверка до ${formatRecordedDay(item.verification_due) || "—"}`;
   const close = () => { setPlace(null); trigger.current?.focus(); };
   useEffect(() => {
     if (!place) return;

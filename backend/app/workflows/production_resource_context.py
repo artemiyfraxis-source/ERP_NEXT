@@ -25,7 +25,7 @@ from app.modules.production.machine_load import inventory_prefix
 from app.modules.production.resource_assignments import NO_MACHINE
 from app.modules.production.resource_claims import ResourceConflict, ResourceKey, ResourceKind, ResourceWindow
 from app.modules.production.resource_assignment_infrastructure import ResourceAllocationMemberRow, ResourceSessionMemberRow, SqlAlchemyProductionResources
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.modules.references.domain import TechOperationTab
 from app.modules.references.equipment import physical_equipment
 from app.modules.references.infrastructure import EquipmentModelRow, SqlAlchemyTechOperationRepository, EquipmentRecordRow
@@ -365,8 +365,8 @@ class SqlAlchemyProductionResourceContext:
                     if not busy and share is not None and task.status.value == "Запущено" and share.finished_at is None and share.planned_start is not None:
                         begin = share.planned_start
                         finish = share.planned_finish
-                        begin = begin.replace(tzinfo=MOSCOW) if begin.tzinfo is None else begin
-                        finish = finish.replace(tzinfo=MOSCOW) if finish.tzinfo is None else finish
+                        begin = begin.replace(tzinfo=SHOP_TZ) if begin.tzinfo is None else begin
+                        finish = finish.replace(tzinfo=SHOP_TZ) if finish.tzinfo is None else finish
                         busy = ResourceWindow(begin, finish).overlaps(window)
                     if not busy:
                         continue
@@ -374,7 +374,7 @@ class SqlAlchemyProductionResourceContext:
                     person = SqlAlchemyOperatorRepository(self.session).get(operator_id)
                     when = ""
                     if share is not None and share.planned_start is not None:
-                        since, until = ((item.replace(tzinfo=MOSCOW) if item.tzinfo is None else item.astimezone(MOSCOW))
+                        since, until = ((item.replace(tzinfo=SHOP_TZ) if item.tzinfo is None else item.astimezone(SHOP_TZ))
                                         for item in (share.planned_start, share.planned_finish))
                         when = f", {since:%d.%m %H:%M}–{until:%d.%m %H:%M}"
                     holder = (f"{task.number} · этап {operation.position} ({person.name if person else 'монтажник'}"

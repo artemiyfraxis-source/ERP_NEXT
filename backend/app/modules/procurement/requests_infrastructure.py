@@ -12,7 +12,7 @@ from uuid import UUID
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
-from app.shared.clock import MOSCOW, as_utc
+from app.shared.clock import SHOP_TZ, as_utc
 from app.shared.persistence import AuditEventRow
 
 from .domain import ProcurementStatus
@@ -56,11 +56,11 @@ def _view(row, **more) -> ViewLine:
 
 
 def _local_day(value) -> date | None:
-    """A stored moment as the Moscow day it happened on (a payment at 01:30 MSK belongs to that day)."""
+    """A stored moment as the shop day it happened on (a payment at 01:30 shop time belongs to that day)."""
     if value is None:
         return None
     if isinstance(value, datetime):
-        return as_utc(value).astimezone(MOSCOW).date()
+        return as_utc(value).astimezone(SHOP_TZ).date()
     return value
 
 

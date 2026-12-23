@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
-import { failureText, type ProductionShift } from "./api";
+import { ApiError, failureText, type ProductionShift } from "./api";
 import { formatDayMonth } from "./format";
-import { parseServerTime, toServerWall } from "./serverTime";
+import { addDays, parseServerTime, shopMidnight, shopNow, shopToday, shortWeekday, toServerWall } from "./serverTime";
 import { machineLoadApi, type MachineConflict, type MachineLoad, type MachineLoadDay, type MachineLoadItem, type MachineLoadRow } from "./machineLoadApi";
 import { DEFAULT_SHIFT, workingDay } from "./masterBoardModel";
-import { LOAD_DAYS, LOAD_DAYS_WIDE, LOAD_THRESHOLDS, isoOf, loadDays } from "./PeopleLoad";
+import { LOAD_DAYS, LOAD_DAYS_WIDE, LOAD_THRESHOLDS, loadDays } from "./PeopleLoad";
 import { periodWords } from "./PlanLoadSheet";
 import { windowText } from "./productionGraph";
 import { LoadFailure } from "./PlanLoadStates";
@@ -20,7 +20,7 @@ const WARNINGS_SHOWN = 3;
 
 const oneDecimal = (value: number) => value.toLocaleString("ru-RU", { maximumFractionDigits: 1 });
 const hoursOf = (seconds: number) => oneDecimal(seconds / 3600);
-const weekdayOf = (day: string) => new Date(`${day}T00:00:00`).toLocaleDateString("ru-RU", { weekday: "short" });
+const weekdayOf = (day: string) => shortWeekday(day);
 
 export type MachineLevel = "off" | "free" | "low" | "full" | "over";
 
@@ -85,7 +85,7 @@ export function MachineLoadGrid({ holidays, shift, days: given, week = 0, onWeek
   const { ref, width } = useBlockWidth();
   const workShift = shift && shift.weekdays ? shift : DEFAULT_SHIFT;
   const count = width >= WIDE_FROM ? LOAD_DAYS_WIDE : LOAD_DAYS;
-  const own = useMemo(() => loadDays(week, new Date(), count), [week, count]);
+  const own = useMemo(() => loadDays(week, shopNow(), count), [week, count]);
   const days = given?.length ? given : own;
   const from = days[0];
   const to = days[days.length - 1];
@@ -93,7 +93,7 @@ export function MachineLoadGrid({ holidays, shift, days: given, week = 0, onWeek
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [open, setOpen] = useState<{ site: string; machine: string; day: string } | null>(null);
-  const today = isoOf(new Date());
+  const today = shopToday();
 
   useEffect(() => {
     let live = true;
@@ -174,8 +174,9 @@ export function MachineLoadGrid({ holidays, shift, days: given, week = 0, onWeek
 
 function MachineDay({ row, day, onClose }: { row: MachineLoadRow; day: string; onClose: () => void }) {
   const value = row.days.find((item) => item.day === day);
-  const lower = new Date(`${day}T00:00:00`).getTime();
-  const upper = lower + 86_400_000;
+  // Сутки цеха: от его полуночи до следующей (в день перевода часов — 23 или 25 часов).
+  const lower = shopMidnight(day);
+  const upper = shopMidnight(addDays(day, 1));
   const items = row.items.filter((item) => (parseServerTime(item.start)?.getTime() ?? NaN) < upper && (parseServerTime(item.finish)?.getTime() ?? NaN) > lower);
   return <div className="pl-detail" role="group" aria-label={`Что на станке: ${row.machine}, ${formatDayMonth(day)}`}>
     <div className="pl-detail-head"><b>{row.label} · {weekdayOf(day)} {formatDayMonth(day)}</b>
@@ -198,7 +199,7 @@ function MachineLegend() {
   </div>;
 }
 
-/** Момент в часах цеха (Москва) «2026-10-17T10:00» — так сервер читает наивное время; из верного момента, а не из часов смотрящего. */
+/** Момент для сервера: часы цеха с поясом цеха «2026-10-17T10:00:00+02:00», какой бы пояс ни стоял на ПК. */
 export const wallTime = (value: number) => toServerWall(value);
 
 /** Предупреждение для ручной постановки: станки операции в этом окне уже заняты всеми единицами. Не запрещает. */
@@ -211,15 +212,23 @@ export function MachineWarning({ taskId, operationId, operatorId, quantity, star
   finish: number | null;
 }) {
   const [conflicts, setConflicts] = useState<MachineConflict[]>([]);
+  const [refusal, setRefusal] = useState("");
   useEffect(() => {
+    setRefusal("");
     if (start == null || finish == null || finish <= start) { setConflicts([]); return; }
     let live = true;
     machineLoadApi.check({ task_id: taskId, operation_id: operationId, operator_id: operatorId, quantity, start: wallTime(start), finish: wallTime(finish) })
       .then((result) => { if (live) setConflicts(Array.isArray(result?.conflicts) ? result.conflicts : []); })
-      // Подсказка, не запрет: не получили ответ — назначение работает как раньше.
-      .catch(() => { if (live) setConflicts([]); });
+      // Подсказка, не запрет: не получили ответ — назначение работает как раньше. Отказ 422 сервер объясняет сам
+      // («Обновите страницу»): его слова — как есть, та же причина остановит и назначение.
+      .catch((reason) => {
+        if (!live) return;
+        setConflicts([]);
+        if (reason instanceof ApiError && reason.status === 422) setRefusal(reason.message);
+      });
     return () => { live = false; };
   }, [taskId, operationId, operatorId, quantity, start, finish]);
+  if (refusal) return <div className="warning-inline machine-warning" role="status">{refusal}</div>;
   if (!conflicts.length) return null;
   return <div className="warning-inline machine-warning" role="status">
     {conflicts.map((item) => <div key={`${item.machine}-${item.start}`}>{item.text}</div>)}

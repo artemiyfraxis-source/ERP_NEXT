@@ -2,6 +2,7 @@
 
 import os
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from threading import Barrier, Lock
 from uuid import UUID, uuid4
@@ -16,8 +17,11 @@ from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.main import app
-from app.modules.procurement.infrastructure import SqlAlchemyProcurementUnitOfWork
-from app.modules.requests.api import moscow_now
+from app.modules.procurement.api import ACCEPTED_DAYS
+from app.modules.procurement.domain import ProcurementStatus
+from app.modules.procurement.infrastructure import ProcurementLineRow, SqlAlchemyProcurementUnitOfWork
+from app.modules.requests.api import shop_now
+from app.shared.clock import SHOP_TZ
 from app.shared.http_auth import authenticated_principal
 from app.shared.persistence import create_schema
 from app.shared import warehouse_location
@@ -103,7 +107,7 @@ def env(monkeypatch):
             raising=False,
         )
         monkeypatch.setitem(app.dependency_overrides, authenticated_principal, buyer_principal)
-        monkeypatch.setitem(app.dependency_overrides, moscow_now, lambda: NOW)
+        monkeypatch.setitem(app.dependency_overrides, shop_now, lambda: NOW)
         # No lifespan: commands use test UoWs; the rack-layout fixture also isolates domain validation.
         client = TestClient(app)
         try:
@@ -256,3 +260,20 @@ def test_concurrent_http_cancellation_releases_reserve_once(env, monkeypatch):
     assert_only_new_audits(before, after, {
         ("procurement.cancelled", UUID(line["id"])), ("warehouse.procurement_reserve_released", lot.id),
     })
+
+
+@pytest.mark.parametrize("oldest", (date(2027, 1, 10), date(2027, 7, 10)), ids=("winter", "summer"))
+def test_mine_starts_at_the_shop_midnight_of_the_oldest_day(env, monkeypatch, oldest):
+    """«Готово» без ФАКТ. ДАТЫ за 30 дней — по дню создания строки в цеху: 00:30 первого дня по UTC ещё вчера."""
+    client, sessions = env
+    line = line_in_work(client, sessions)
+    monkeypatch.setitem(app.dependency_overrides, shop_now,
+                        lambda: datetime.combine(oldest + timedelta(days=ACCEPTED_DAYS), time(12), SHOP_TZ))
+
+    def shown(created_at):
+        with sessions.begin() as session:
+            row = session.get(ProcurementLineRow, UUID(line["id"]))
+            row.status, row.actual_arrival, row.created_at = ProcurementStatus.DONE.value, None, created_at
+        return [item["id"] for item in client.get("/api/procurement/mine").json()["lines"]]
+    assert shown(datetime.combine(oldest, time(0, 30), SHOP_TZ)) == [line["id"]]
+    assert shown(datetime.combine(oldest - timedelta(days=1), time(23, 30), SHOP_TZ)) == []

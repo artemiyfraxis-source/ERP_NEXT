@@ -5,6 +5,7 @@ journaled on the machine."""
 
 import logging
 import re
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
 from logging.handlers import BufferingHandler
@@ -254,7 +255,7 @@ def test_card_write_is_queued_claimed_written_and_confirmed_by_read_back(machine
     control = admin.get(CARD + "/control").json()
     assert control["commands"][0]["status_text"] == "Записано и проверено"
     # Times carry the shop zone even from SQLite: the screen shows them next to «Последний сигнал» without a shift.
-    assert control["commands"][0]["created_at"].endswith("+03:00") and control["commands"][0]["finished_at"].endswith("+03:00")
+    assert control["commands"][0]["created_at"].endswith("+02:00") and control["commands"][0]["finished_at"].endswith("+02:00")
     texts = [text for kind, text in _events(sessions, ob019) if kind.startswith("production.machine_write")]
     assert texts[0].startswith("Запись настроек с карточки: Длина провода 325 → 326")
     assert texts[1] == "Записано и проверено: Запись настроек с карточки"
@@ -390,6 +391,27 @@ def _issued_card(sessions, project="708К."):
     with sessions.begin() as session:
         SqlAlchemyTechcardRepository(session).save(card)
     return card.id
+
+
+def test_etk_correction_keeps_the_equipment_model_of_the_card(machines_api, monkeypatch):
+    """The setter's correction writes a size; the machine of the operation (`equipment_model_id`, the key of the grouped cutting) stays."""
+    sessions, clock, admin, ob019, _ = machines_api
+    _report(_bridge(admin))
+    group_id, card_id = _job(sessions), _issued_card(sessions)
+    machine = {"section": "Оборудование", "number": "1", "name": "WL-9900 | Автомат", "inventory_number": "ОБ.019", "program": "", "parameters": "",
+               "norm": "", "unit": "", "equipment_model_id": str(uuid4())}
+    with sessions.begin() as session:
+        repository = SqlAlchemyTechcardRepository(session)
+        card = repository.get(card_id)
+        [operation] = card.document["operations"]
+        repository.save(replace(card, document={"operations": [{**operation, "card": {**operation["card"], "tooling": [machine]}}]}))
+    monkeypatch.setattr(machine_writes_api, "_etk_cards", lambda session, group: [card_id])
+    answer = _post(admin, CARD + "/correction", {"parameter": "strip_back_mm", "case": "both", "offset": "-0,2",
+                                                 "etk_value": "7", "group_id": str(group_id), "measured": "7,2"})
+    assert answer.status_code == 200, answer.text
+    with sessions() as session:
+        [operation] = SqlAlchemyTechcardRepository(session).get(card_id).document["operations"]
+    assert operation["fields"]["strip"]["lenB"] == "7" and operation["card"]["tooling"] == [machine]
 
 
 def test_etk_correction_makes_a_revision_notifies_the_technologist_and_journals_the_machine(machines_api, monkeypatch):

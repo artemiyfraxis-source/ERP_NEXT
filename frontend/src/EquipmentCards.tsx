@@ -15,7 +15,7 @@ import "./equipmentPanel.css";
 import "./referenceCards.css";
 import { headerLabel, valueLabel } from "./referenceLabels";
 import { EquipmentUnlinked, ServesEditor } from "./EquipmentLinks";
-import { countLabel, formatDay } from "./format";
+import { countLabel, formatRecordedDay } from "./format";
 import { MarkingProfilesWindow } from "./MarkingProfilesWindow";
 
 /** БД.ОБ: the list is one row per model (owner 12.10.2026: «дубли одного и того же свернуть»), a row opens the machine
@@ -279,7 +279,7 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
           </div>
         </header>
         {model.items.some((item) => item.tab === "ob_measuring") && <div className="tr-block"><h4>Реестр средств измерений</h4>{model.items.map((item) => <p key={item.id}><b className="tnum">{invOf(item)}</b> · {item.instrument_passport
-          ? `${item.instrument_passport.status} · заводской № ${item.instrument_passport.serial_number || "—"} · поверка ${item.instrument_passport.verification_number || "—"} · ${formatDay(item.instrument_passport.verified_at)} — ${formatDay(item.instrument_passport.verification_due)}`
+          ? `${item.instrument_passport.status} · заводской № ${item.instrument_passport.serial_number || "—"} · поверка ${item.instrument_passport.verification_number || "—"} · ${formatRecordedDay(item.instrument_passport.verified_at)} — ${formatRecordedDay(item.instrument_passport.verification_due)}`
           : item.instrument_id ? "Связь требует проверки в реестре" : "Связь с реестром не установлена"}</p>)}</div>}
         <div className="tr-block"><h4>Вид</h4>
           <div className="eq-role">

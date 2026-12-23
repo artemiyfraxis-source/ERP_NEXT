@@ -28,7 +28,7 @@ from app.modules.requests.infrastructure import SqlAlchemyUnitOfWork
 from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.warehouse.domain import StockLot
-from app.shared.clock import moscow_now, moscow_today
+from app.shared.clock import shop_now, shop_today
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from app.workflows import kitset_reserve
@@ -70,14 +70,14 @@ def env():
         actor=Actor(id=UUID("40000000-0000-0000-0000-000000000001"), name="Технолог", department="Производство"),
         email="engineer@example.test", roles=frozenset({"engineer"}), permissions={"projects": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 10, 6, 10, 0)
-    app.dependency_overrides[moscow_today] = lambda: datetime(2026, 10, 6).date()
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 10, 6, 10, 0)
+    app.dependency_overrides[shop_today] = lambda: datetime(2026, 10, 6).date()
     app.state.kitset_sheets_reader = FakeSheets()
     client = TestClient(app)
     assert client.post("/api/techcards/kitsets/load", json={"url": CALC}).status_code == 200
     yield client, engine
     del app.state.kitset_sheets_reader
-    for name in (authenticated_principal, moscow_now, moscow_today):
+    for name in (authenticated_principal, shop_now, shop_today):
         app.dependency_overrides.pop(name, None)
     for name in STATE:
         delattr(app.state, name)
@@ -462,3 +462,26 @@ def test_a_kit_of_waiting_marks_only_is_to_be_cancelled_not_recounted():
     # The composition has something to pick: a recount puts it in and drops the mark.
     (more,) = kitset_reserve.open_stale_kits(_marked_card(mark, KitComponent("P", "Разъём", per_unit=Decimal("2"))), [request])
     assert more["marks"] == 1 and "only_marks" not in more
+
+
+def test_the_card_names_the_printed_mark_rows_and_no_others(env):
+    from app.modules.techcards.kitsets import KitComponent, KitLot
+
+    client, _ = env
+    bound = lot("FRX.26.0000001", "15")
+    put(bound)
+    with app.state.techcards_uow_factory() as uow:
+        card = uow.kitsets.get(PROJECT)
+        first, *rest = card.assemblies
+        rows = (
+            KitComponent("Маркировка 2/1мм", name="Маркировка 2/1мм", type="ТУТ", per_unit=Decimal("4")),
+            KitComponent("Маркировка кабеля", name="Маркировка кабеля", per_unit=Decimal("1"),
+                         lot=KitLot(bound.id, bound.warehouse, bound.grn)),
+            KitComponent("TAG-01", name="Маркировка жгута", type="Маркировка", per_unit=Decimal("2")),
+        )
+        uow.kitsets.save(replace(card, assemblies=(replace(first, components=first.components + rows), *rest)))
+        uow.commit()
+
+    flags = {art: component(client, art)["printer_mark"] for art in (ART, *(row.article for row in rows))}
+
+    assert flags == {ART: False, "Маркировка 2/1мм": True, "Маркировка кабеля": False, "TAG-01": False}
