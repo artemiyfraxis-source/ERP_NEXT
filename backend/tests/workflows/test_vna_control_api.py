@@ -21,6 +21,7 @@ from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, V
 from app.shared.persistence import AuditEventRow
 from app.workflows import vna_control_api as control
 from app.workflows.vna_bench_checks import LIMITS_NOTE, REFERENCE
+from tests.evidence_guards import evidence_unlocked
 from tests.workflows.test_vna_bench_api import (S2_INSTRUMENT, calibrate, calibrate_from_waiting, capture, control_heartbeat,  # noqa: F401
                                                 env, gamma, grid, matings, measure, port, post, production_api, session_path, state,
                                                 tokens_api, touchstone)
@@ -572,8 +573,9 @@ def test_the_approval_judges_every_value_of_every_stored_sweep(weekly, trace, nu
         row = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.connection_no == number)).one()
         profile = session.get(VnaSessionRow, row.session_id).snapshot["profile"]
         stored = VnaSessionRepository(session).artifact(row.command_id)
-        stored.content = sides(*ONE_OUT[trace])(profile)
-        stored.sha256 = hashlib.sha256(stored.content).hexdigest()
+        with evidence_unlocked(session, "production_vna_artifacts"):
+            stored.content = sides(*ONE_OUT[trace])(profile)
+            stored.sha256 = hashlib.sha256(stored.content).hexdigest()
         session.commit()
     assert approve(weekly, expect=422)["detail"] == "Подключения расходятся больше погрешности ВАЦ — снимите кривую заново"
     assert journal(weekly) == [] and ask(weekly, f"{CARD}/control-adapter")["curve"] is None
