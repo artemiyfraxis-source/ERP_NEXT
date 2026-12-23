@@ -16,6 +16,7 @@ from app.modules.production.infrastructure import ProductionQcRejectedPieceRow
 from app.modules.production.qc_items import escalation
 from app.modules.production.qc_pieces import BOX_REJECT_REFUSALS
 from app.modules.production.vswr import AFTER_REWORK_GAP, VswrOutcome, VswrVerdict
+from tests.evidence_guards import evidence_unlocked
 from tests.production.test_api import production_api  # noqa: F401
 from tests.production.test_qc_board_projects import _kb, _project, _task, file_api, projects_module  # noqa: F401
 from tests.production.test_qc_items import _board, _caliper, _hand
@@ -487,9 +488,10 @@ def test_an_old_border_series_made_before_the_rework_neither_decides_nor_blocks(
     with app.state.production_uow_factory() as uow:
         first, second = uow.session.scalars(select(ProductionVswrMeasurementRow).order_by(
             ProductionVswrMeasurementRow.attempt))
-        for row in (first, second):
-            row.verdict, row.verdict_reason, row.uncertainty = "border", "На границе допуска", Decimal("0.2")
-        second.repeat_of = first.id
+        with evidence_unlocked(uow.session, "production_vswr_measurements"):   # как их писало правило до 04.12.2026
+            for row in (first, second):
+                row.verdict, row.verdict_reason, row.uncertainty = "border", "На границе допуска", Decimal("0.2")
+            second.repeat_of = first.id
         uow.commit()
     inspection, box_r = _sent_to_rework(client, task, 5)
     with app.state.production_uow_factory() as uow, pytest.raises(ProductionValidationError, match="до доработки изделия"):
