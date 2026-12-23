@@ -401,7 +401,7 @@ export const MIN_VISIBLE_WEEKS = 8;
 export const MIN_VISIBLE_PICKED = { day: 14, week: 4 } as const;
 /** Лист 27": «Заказчик» шире, чтобы имя читалось целиком. */
 const WIDE_SHEET = 2000;
-/** Планшет и телефон: лист уже этого с отбором ставит «Что решить» сразу за номером проекта. */
+/** Лист уже этого (телефон) сжимает «Что решить» до своей ширины. */
 const NARROW_SHEET = 900;
 const PERSONAL_VIEW = "production-plan.load";
 const columnsKey = (userId: string) => `erp-zg-columns:user:${userId}`;
@@ -679,9 +679,12 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
   }
   const customers = useMemo(() => sheetCustomers(rows.map((row) => row.customer ?? "")), [rows]);
   const signsShown = rows.some((row) => statusMarks(row, marksHidden(hidden)).length > 0);
-  // На узком листе с отбором причина и действие — сразу за номером: за «Заказчиком» и «Статусом» их не видно.
-  const order = useMemo<ColumnKey[]>(() => picked && space.available > 0 && space.available < NARROW_SHEET ? ["project", "reason", ...columns.order.filter((key) => key !== "project" && key !== "reason")] : columns.order, [columns.order, picked, space.available]);
   const minUnits = Math.min(minVisible, MIN_VISIBLE_DAYS_TOUCH);
+  // Отбор на листе, где колонки и две недели календаря рядом не помещаются (планшет, телефон): причина и действие — сразу за
+  // номером, и лист открыт с начала. Иначе «Что решить» ушла бы под закреплённые колонки.
+  const tight = Boolean(picked) && space.available > 0
+    && COLUMNS.reduce((sum, column) => sum + (hidden.includes(column.key) ? 0 : columnWidth(column, coarse, statusWidth, space.available)), 0) + minUnits * space.day > space.available;
+  const order = useMemo<ColumnKey[]>(() => tight ? ["project", "reason", ...columns.order.filter((key) => key !== "project" && key !== "reason")] : columns.order, [columns.order, tight]);
   const layout = useMemo(() => sheetLayout(hidden, order, coarse, statusWidth, space.available, space.day, minUnits), [hidden.join(","), order, coarse, statusWidth, space.available, space.day, minUnits]); // eslint-disable-line react-hooks/exhaustive-deps
   const units = scale === "week" ? weeks.length : days.length;
 
@@ -741,9 +744,9 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
     const wrap = wrapRef.current;
     if (!wrap) return;
     // С отбором на узком листе первым видно причину, а не сегодняшний день: календарь — по метке «календарь ›».
-    wrap.scrollLeft = picked && space.available < NARROW_SHEET ? 0 : todayScroll();
+    wrap.scrollLeft = tight ? 0 : todayScroll();
     measureHints();
-  }, [from, to, today, scale, space.available > 0, picked]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [from, to, today, scale, space.available > 0, picked, tight]); // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(measureHints, [layout, units]); // eslint-disable-line react-hooks/exhaustive-deps // eslint-disable-line react-hooks/exhaustive-deps
 
   // Ячейка, открывшая окно правки: закрыли окно (Esc, ✕, щелчок мимо, запись) — фокус возвращается на неё, а не на страницу.

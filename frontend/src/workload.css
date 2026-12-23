@@ -74,10 +74,11 @@
 .pl-table td.pl-loose-week { height: 34px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel-soft); font-size: 13px; text-align: left; font-variant-numeric: tabular-nums; }
 .pl-table td.pl-loose-week.over { border-color: var(--warn-border); background: var(--warn-soft); color: var(--tone-danger); font-weight: 600; }
 .pl-loose .link-button { display: inline; padding: 0; min-height: 0; font-size: 12px; white-space: nowrap; }
-.mb-week.pl-table .pl-loose th small { white-space: normal; }
 /* P12: имя станка и сотрудника целиком — переносом; на 27" колонка шире. */
-.mb-week.pl-table tbody th b { white-space: normal; overflow: visible; }
-.mb-week.pl-table tbody th small { display: block; font-size: 12px; }
+.mb-week.pl-table tbody th b { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+.wl-panel .machine-load-warnings { margin-top: 8px; }
+.mb-week.pl-table tbody th small { display: block; font-size: 12px; white-space: normal; }
+@media (max-width: 720px) { .mb-week.pl-table tbody th b { hyphens: auto; } }
 @media (min-width: 1900px) { .mb-week.pl-table thead th:first-child, .wl-strip thead th:first-child { width: 340px; } }
 @media (max-width: 1100px) { .wl-strip { min-width: 860px; } .wl-strip thead th:first-child { width: 150px; } }
 

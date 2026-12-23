@@ -946,3 +946,19 @@ it("without the right to edit the reason stays, the buttons that write do not", 
   expect(within(cellOf("reason")).queryByRole("button")).toBeNull();
   expect(cellOf("launch").querySelector("button") === null || (cellOf("launch").querySelector("button") as HTMLButtonElement).disabled).toBe(true);
 });
+
+it("a chosen exception stays readable at every width: beside the calendar on a laptop, right after the number on a tablet (P3)", async () => {
+  const late = { ...row, deadline: "2026-10-30", days_left: -3, work_days_left: -1 };
+  for (const [sheet, day, order] of [[1022, 16, ["Проект", "Заказчик", "Статус", "Что решить"]], [952, 26, ["Проект", "Что решить", "Заказчик", "Статус"]]] as const) {
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(sheet);
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ width: day, height: 20, top: 0, left: 0, right: day, bottom: 20, x: 0, y: 0, toJSON: () => ({}) } as DOMRect);
+    const mounted = render(<PlanLoadSheet {...props} rows={[late]} picked="overdue" />);
+    await settle();
+    expect(headers().slice(0, 4)).toEqual([...order]);
+    // Причина всегда в закреплённой части: под соседей она не уходит.
+    expect(document.querySelector("td.zg-col-reason")).toHaveClass("zg-freeze");
+    mounted.unmount();
+    width.mockRestore();
+    rect.mockRestore();
+  }
+});

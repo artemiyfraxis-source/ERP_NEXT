@@ -21,7 +21,8 @@ const WIDE_FROM = 1600;
 const WARNINGS_SHOWN = 3;
 
 const oneDecimal = (value: number) => value.toLocaleString("ru-RU", { maximumFractionDigits: 1 });
-const hoursOf = (seconds: number) => oneDecimal(seconds / 3600);
+/** Часы: занятый станок не показывает «0 ч» — меньше 0,05 ч названо «< 0,1». */
+const hoursOf = (seconds: number) => seconds > 0 && seconds < 180 ? "< 0,1" : oneDecimal(seconds / 3600);
 const weekdayOf = (day: string) => shortWeekday(day);
 
 export type MachineLevel = "off" | "free" | "low" | "full" | "over";
@@ -149,7 +150,7 @@ export function MachineLoadGrid({ holidays, shift, days: given, week = 0, onWeek
           const total = row.days.reduce((sum, day) => sum + day.busy_seconds, 0);
           return <tr key={row.model_id ?? row.machine}>
             <th scope="row" title={row.label}><b>{machineName(row).title}</b>
-              <small>{machineName(row).model ? `${machineName(row).model} · ` : ""}{row.units > 0 ? `${row.units} ед.${row.known ? "" : " · нет в БД.ОБ"}` : "Количество станков не указано"} · {total > 0 ? `${total < 180 ? "< 0,1" : hoursOf(total)} ч за ${weeks} нед.` : "свободен"}</small></th>
+              <small>{machineName(row).model ? `${machineName(row).model} · ` : ""}{row.units > 0 ? `${row.units} ед.${row.known ? "" : " · нет в БД.ОБ"}` : "Количество станков не указано"} · {total > 0 ? `${hoursOf(total)} ч за ${weeks} нед.` : "свободен"}</small></th>
             {days.map((day) => {
               const value = row.days.find((item) => item.day === day);
               if (!value) return <td key={day} className="mb-cell off"><span /></td>;
