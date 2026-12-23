@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import fixture from "../../backend/tests/fixtures/article-keys.json";
+import fixture from "./__fixtures__/articleKeys.json";
 import { bareArticle, matchArticle, terminalKey } from "./articleKey";
 import { lugByArt, lugRecordsOf, lugRivals } from "./tcGenLugs";
 import { emptyState, initState, makeGen, normalizeArt_, terFromFields, updateEndpoint, type GenData } from "./tcGenLogic";
@@ -8,7 +8,7 @@ import { pairsFromSeries, normalizeTerminalArt } from "./terminalPick";
 
 /*
  * Состав пишет «НВИ 2,5-4», база — «НВИ 2.5-4»: генератор строки не находил и предлагал «Записать в БД» то, что там уже есть; а «1.0» читал как «10».
- * Написания — общие с сервером: backend/tests/fixtures/article-keys.json, та же проверка его ключа — backend/tests/references/test_article_keys.py.
+ * Написания — общие с сервером: __fixtures__/articleKeys.json, та же проверка его ключа — backend/tests/references/test_article_keys.py.
  */
 const GROUPS = fixture.groups as Array<{ key: string; spellings: string[]; why: string }>;
 const KNOWN = GROUPS.filter((group) => group.key.length >= 3);
