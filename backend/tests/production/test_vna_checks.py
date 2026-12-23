@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from alembic import command
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.exc import IntegrityError
 
 from app.main import app
@@ -201,6 +201,30 @@ def test_the_superadministrator_annuls_the_check_that_stops_the_vna(stopped):
         assert event.details["message"] == f"СИ.002: непройденная проверка «Меры 6650F27 (ежемесячно)» аннулирована — {REASON}"
     again = client.post(command_url, json={"reason": REASON})
     assert (again.status_code, again.json()["detail"]) == (409, "Эта проверка уже аннулирована (Руководитель) — обновите журнал")
+
+
+def test_an_annulment_is_written_beside_the_check_and_never_into_it(stopped):
+    """A row of its own and a line of the audit journal. The base would refuse to change the check (0274): the command does not ask."""
+    client, _url, command_url, _seen = stopped
+    sign_in("superadmin")
+    factory = app.state.production_uow_factory().session_factory
+
+    def journal():
+        with factory() as session:
+            return session.execute(select(*VnaCheckRow.__table__.columns)).all()
+    was, written = journal(), []
+
+    def listen(_connection, _cursor, statement, *_rest):
+        verb, *words = statement.split()
+        if verb in ("INSERT", "UPDATE", "DELETE"):
+            written.append((verb, words[0] if verb == "UPDATE" else words[1]))
+    event.listen(factory.kw["bind"], "before_cursor_execute", listen)
+    try:
+        assert client.post(command_url, json={"reason": REASON}).status_code == 200
+    finally:
+        event.remove(factory.kw["bind"], "before_cursor_execute", listen)
+    assert sorted(written) == [("INSERT", "audit_events"), ("INSERT", "production_vna_check_annulments")]
+    assert journal() == was != []
 
 
 def test_an_administrator_sees_whom_to_ask_and_nobody_else_annuls(stopped):
