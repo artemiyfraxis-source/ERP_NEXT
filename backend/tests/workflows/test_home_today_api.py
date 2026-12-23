@@ -343,6 +343,8 @@ def test_shipments_split_between_the_storekeeper_and_the_manager(env):
     _as({"shipping_goods": "edit", "shipping": "edit"}, level="storekeeper")
     found = rows(client)
     assert found["ship_out"]["count"] == 2 and found["ship_out"]["hint"] == "591К.3, 708К.2"
+    # Several projects: the board, not the view the storekeeper left the screen on.
+    assert found["ship_out"]["params"] == {"view": "board"}
     assert found["ship_out"]["extra"] == "на сегодня 1" and found["ship_out"]["date"] == TODAY.isoformat()
     assert found["ship_data"]["count"] == 1 and found["ship_data"]["hint"] == "614К.1"
     assert found["ship_data"]["extra"].startswith("нет: ")
@@ -518,7 +520,7 @@ def test_shipment_rows_lead_to_the_data_tab_or_the_shipment(env):
     _as({"shipping_goods": "edit", "shipping": "edit"}, level="storekeeper")
     found = rows(client)
     assert found["ship_data"]["params"]["view"] == "data" and found["ship_data"]["params"]["shipment"]
-    assert list(found["ship_out"]["params"]) == ["shipment"]
+    assert list(found["ship_out"]["params"]) == ["view", "shipment"] and found["ship_out"]["params"]["view"] == "board"
 
 
 def test_shipments_of_one_project_filter_by_it(env):

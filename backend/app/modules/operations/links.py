@@ -104,7 +104,7 @@ def _shipment(reference: str) -> dict[str, str]:
     number = next((part for part in parts if part.upper().startswith("PL")), "")
     if number:
         return {"section": "intake", "tab": "journal", "q": number}
-    return {"section": "intake", **({"q": parts[0]} if parts else {})}
+    return {"section": "intake", "view": "board", **({"q": parts[0]} if parts else {})}
 
 
 def by_kind(kind: str, reference: str) -> list[dict[str, str]]:

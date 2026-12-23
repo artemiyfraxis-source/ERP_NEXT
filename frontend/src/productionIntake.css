@@ -56,6 +56,15 @@
 }
 .intake-window .intake-name { max-width: 240px; }
 .intake-window .intake-place { width: 150px; }
+/* Решения ОТК по КБ: переносятся между счётчиками, чтобы таблица окна помещалась на 1366. */
+.intake-otk { white-space: normal; font-variant-numeric: tabular-nums; }
+/* Ноутбук и планшет: ячейки плотнее, чтобы колонке «ОТК» хватало места, а кнопка строки и место хранения оставались в окне. */
+@media (min-width: 641px) and (max-width: 1500px) {
+  .board-window .board-table :is(th, td) { padding-left: 5px; padding-right: 5px; }
+}
+@media (min-width: 641px) and (max-width: 1100px) {
+  .intake-window .intake-accept-table :is(th, td) { padding-left: 7px; padding-right: 7px; }
+}
 /* «Откатить приёмку»: сводка акта — пары «подпись — значение» в три колонки, причина на всю ширину. */
 .intake-act-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 16px; margin: 4px 0 12px; }
 .intake-act-facts > div { min-width: 0; }

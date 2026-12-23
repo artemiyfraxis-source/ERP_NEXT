@@ -236,3 +236,31 @@ it("keeps a КБ that owes pieces out of «Принято за 7 дней» and 
   expect(screen.getByRole("tab", { name: /Принято за 7 дней/ })).toHaveTextContent("Принято за 7 дней 0");
   expect(within(screen.getByRole("row", { name: "708К." })).getAllByRole("cell")[6]).toHaveTextContent("2");
 });
+
+// КБ отгружена, а решения ОТК по части изделий не было: они не в «Годны», а отдельным числом «Без ОТК» (не красным).
+it("shows shipped pieces without a decision as «Без ОТК», apart from «Годны», only when there are any", () => {
+  const gone = counts({ items: 10, accepted: 7, without_qc: 3 });
+  const shippedKb = kb({ task_id: "t5", kb: "КБ1", item: "832К..КБ1", quantity: 10, done: true, last_accepted_at: daysAgo(1), counts: gone });
+  const mixed: QcProject = { ...calm, key: "832К.", project: "832К.", counts: counts({ items: 18, waiting: 8, accepted: 7, without_qc: 3 }), kbs: [shippedKb] };
+  show({ board: { ...board, groups: [], projects: [mixed, hot] } });
+  const table = screen.getByRole("table", { name: "Проекты в ОТК" });
+  const headers = within(table).getAllByRole("columnheader").map((cell) => cell.textContent);
+  expect(headers.slice(9, 12)).toEqual(["Годны", "Без ОТК", "Последняя сдача"]);
+  const cells = within(within(table).getByRole("row", { name: "832К." })).getAllByRole("cell");
+  expect([cells[9].textContent, cells[10].textContent]).toEqual(["7", "3"]);
+  expect(cells[10].querySelector("b")).toHaveClass("muted");
+  // Проект без таких изделий (и ответ старого сервера без поля) — ноль, а не пусто и не «undefined».
+  expect(within(within(table).getByRole("row", { name: "831К." })).getAllByRole("cell")[10]).toHaveTextContent(/^0$/);
+
+  fireEvent.click(screen.getByRole("tab", { name: /Принято за 7 дней/ }));
+  const accepted = screen.getByRole("table", { name: "Принято за 7 дней" });
+  expect(within(accepted).getAllByRole("columnheader").map((cell) => cell.textContent).slice(3, 7)).toEqual(["Шт", "Годны", "Без ОТК", "Списано"]);
+  const row = within(within(accepted).getByRole("row", { name: "832К. КБ1" })).getAllByRole("cell");
+  expect(row.slice(3, 7).map((cell) => cell.textContent)).toEqual(["10", "7", "3", "0"]);
+});
+
+it("keeps the accepted table without the «Без ОТК» column when nothing was shipped past ОТК", () => {
+  show();
+  fireEvent.click(screen.getByRole("tab", { name: /Принято за 7 дней/ }));
+  expect(screen.queryByRole("columnheader", { name: "Без ОТК" })).not.toBeInTheDocument();
+});
