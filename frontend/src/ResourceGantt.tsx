@@ -16,12 +16,13 @@ import { DRAG_BAR, DRAG_PF, type GhostSlot, type PfKey } from "./resourceBoardTy
 import { pfKey } from "./pfGraph";
 import "./resourceBoard.css";
 import "./resourceGantt.css";
+import { shortWeekday } from "./serverTime";
 
 /* Гант по людям (владелец, 07.12.2026, прототип «Ресурсное планирование»): строка — монтажник, полосы — его доли ПФ по дням,
    цвет — проект, красная линия — сейчас. Бросок ПФ со схемы или полосы на строку человека — назначить/перенести.
    Walk 08.12 (PB-A): пересекающиеся полосы — подстроками; работа в дни отсутствия — красной рамкой с подписью у отсутствия;
    окно полосы — поверх страницы (Esc и щелчок мимо закрывают); «Отдать в ЖУК» — с окном подтверждения, отданное видно
-   списком под Гантом с «Вернуть на распределение». Время — настоящие моменты (часы цеха), подписи — по часам смотрящего. */
+   списком под Гантом с «Вернуть на распределение». Время — настоящие моменты, подписи — по часам цеха на любом ПК. */
 
 export const HANDOVER_SITE = "ЖУК";
 
@@ -51,6 +52,8 @@ export interface ResourceGanttProps extends BarActions {
   days: string[];
   now: number;
   shift?: ProductionShift | null;
+  /** Календарь цеха не загружен: свободные часы по смене умолчания — неправда, их не пишем. */
+  hideFree?: boolean;
   holidays: string[];
   absences: ProductionAbsence[];
   skills: ProductionSkill[];
@@ -76,7 +79,7 @@ export interface ResourceGanttProps extends BarActions {
 }
 
 const oneDecimal = (value: number) => value.toLocaleString("ru-RU", { maximumFractionDigits: 1 });
-const WEEKDAY = (day: string) => new Date(`${day}T00:00:00`).toLocaleDateString("ru-RU", { weekday: "short" });
+const WEEKDAY = (day: string) => shortWeekday(day);
 const works = (count: number) => {
   const tens = count % 100;
   const last = count % 10;
@@ -449,7 +452,7 @@ export function ResourceGantt(props: ResourceGanttProps) {
             <div className="rb-name">
               <b title={person.name}>{person.name}</b>
               <small className={free < capacity && days.length <= 7 ? "lo" : ""}>
-                {dense ? "" : "свободно "}{oneDecimal(free)} ч{state && state !== "свободен" ? <> · <span className={`rb-state s-${state}`}>{state}</span></> : null}
+                {props.hideFree ? "" : `${dense ? "" : "свободно "}${oneDecimal(free)} ч`}{state && state !== "свободен" ? <>{props.hideFree ? "" : " · "}<span className={`rb-state s-${state}`}>{state}</span></> : null}
               </small>
             </div>
             <div className="rb-lane" data-lane={rowIndex} style={{ height: row.height }} onClick={(event) => laneClick(event, person.id)}>

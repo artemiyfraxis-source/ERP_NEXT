@@ -39,14 +39,14 @@ from app.modules.warehouse.printer_commands import (
     request_clear,
 )
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.persistence import AuditEventRow
 from app.shared.http_auth import Principal, production_edit_principal, require_section, section_allowed
 
 router = APIRouter(prefix="/api/production/marking", tags=["production"])
 Factory = Annotated[Callable, Depends(production_uow_factory)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 # Named gates of the access contract (tests/identity/test_level_gates.py DEPENDENCIES), added after the levels transfer.
 marking_work_principal = require_section(("myops", "production"), "view")
 marking_print_principal = require_section("print", "edit")

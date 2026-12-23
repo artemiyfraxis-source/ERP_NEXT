@@ -1,7 +1,7 @@
 import { shipmentTitle } from "./shipmentTitle";
 import { useEffect, useMemo, useState } from "react";
 import { failureText, shippingApi, type Shipment } from "./api";
-import { serverDay } from "./serverTime";
+import { shopToday } from "./serverTime";
 import { PageWindow } from "./PageWindow";
 import { intakeApi, type DispatchShipment, type NoUpdApprover } from "./productionIntakeApi";
 import { useCanPrint } from "./rights";
@@ -25,7 +25,7 @@ const num = (value: string | number | null | undefined) => {
   return Number.isFinite(parsed) ? parsed : 0;
 };
 const round2 = (value: number) => Math.round(value * 100) / 100;
-const today = () => serverDay(new Date());
+const today = () => shopToday();
 export const withoutUpd = (shipment: Shipment) => shipment.upd_type === "БЕЗ УПД";
 
 /** Ошибки, сообщение и «занято» одного окна: окно поверх страницы, её баннеров не видно. */
@@ -120,7 +120,7 @@ export interface CardRights { canManage: boolean; canWarehouse: boolean; canEdit
  *  пробелы остаются «не заполнено» и вносятся позже; закроется сама, когда всё внесено. Только полный доступ. */
 export function ShipWithoutDataWindow({ shipment, gaps, close, mutate }: { shipment: DispatchShipment; gaps: string[]; close: () => void; mutate: Mutate }) {
   const [reason, setReason] = useState("");
-  const [day, setDay] = useState(serverDay(new Date()));
+  const [day, setDay] = useState(shopToday());
   const [busy, setBusy] = useState(false);
   const noUpd = Boolean(shipment.no_upd_offered);
   const ready = Boolean(reason.trim() && day) && !busy;
@@ -144,7 +144,7 @@ export function ShipWithoutDataWindow({ shipment, gaps, close, mutate }: { shipm
       <ul aria-label="Не заполнено">{gaps.map((gap) => <li key={gap} className="tone-warn">{gap}</li>)}</ul>
       <div className="form-grid intake-pin-grid">
         <label className="ship-span2">Почему без данных<input aria-label="Почему без данных" maxLength={2000} placeholder="например: данные внесём после отпуска менеджера" value={reason} onChange={(event) => setReason(event.target.value)} /></label>
-        <label>Дата отгрузки<input aria-label="Дата отгрузки" type="date" max={serverDay(new Date())} value={day} onChange={(event) => setDay(event.target.value)} /></label>
+        <label>Дата отгрузки<input aria-label="Дата отгрузки" type="date" max={shopToday()} value={day} onChange={(event) => setDay(event.target.value)} /></label>
       </div>
       {noUpd && <div className="warning-inline" role="status">Без УПД — разрешение запишется на ваше имя</div>}
       <div className="intake-window-actions">

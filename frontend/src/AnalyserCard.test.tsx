@@ -11,7 +11,7 @@ function json(body: unknown, status = 200) {
 const PLANAR: MachineRow = {
   key: "device:instrument:si2", kind: "device", equipment_id: null, inventory: "СИ.002", name: "Анализатор цепей векторный", pc: "DESKTOP-PTA57QF",
   ip: "192.168.1.121", service: "Агент ERP · приборы", version: "2.11.1", link: { code: "ok", text: "Подключён", tone: "ok" },
-  last_seen: "2026-11-20T10:00:00+03:00", device: "Planar, S50180, 26030095, 26.2.2/2", state: { text: "Подключён", tone: "ok" },
+  last_seen: "2026-11-20T10:00:00+01:00", device: "Planar, S50180, 26030095, 26.2.2/2", state: { text: "Подключён", tone: "ok" },
   card: false, others: "DESKTOP-5O46RH6 — не найден", article: "S50180", site: "", operations: [], family: "Анализаторы цепей",
   controlled: true, vna: "s2vna", instrument_id: "si-002",
 };
@@ -24,7 +24,7 @@ const BENCH = {
     model: "Planar S50180", serial: "26030095", s2vna_ready: true, warmup_min: 60, temperatures: null, acm: null, refusal: null, read_at: null },
   calibration: { valid: false, calibrated_at: null, valid_until: null, reason: "Калибровки нет", temperatures: null }, due: [], session: null,
 };
-const FILE = { id: "job-1", file_name: "Кабель 001.s1p", source: "arinst", finished_at: "2026-11-20T09:58:00+03:00", pc: "DESKTOP-PTA57QF",
+const FILE = { id: "job-1", file_name: "Кабель 001.s1p", source: "arinst", finished_at: "2026-11-20T09:58:00+01:00", pc: "DESKTOP-PTA57QF",
   capture_settings: { points: 1001, start_hz: 1e6, stop_hz: 8.8e9 } };
 
 const HISTORY = [
@@ -53,7 +53,7 @@ function serve(calls: string[], { captures = [FILE] as unknown[], bench = BENCH 
       return json({ id: "job-2", status: "done", error: "", vna: { name: "Arinst VNA-DL" }, source: "arinst", file_name: "Кабель 002.s1p",
         instrument_id: "si-001", capture_settings: null, agent: { id: "otk", pc: "DESKTOP-PTA57QF", version: "2.11.1", vna: null } });
     }
-    return json({ now: "2026-11-20T10:00:02+03:00", rows: [PLANAR, ARINST], families: ["Анализаторы цепей"] });
+    return json({ now: "2026-11-20T10:00:02+01:00", rows: [PLANAR, ARINST], families: ["Анализаторы цепей"] });
   });
 }
 
@@ -88,7 +88,7 @@ it("opens the VNA workplace in the Planar card, keeps the passport folded in «�
 it.each([true, false])("header and connection use the bound agent when its online state is %s", async (online) => {
   serve([], { bench: { ...BENCH, device: { ...BENCH.device, pc_name: "DESKTOP-5O46RH6", bound_pc: "DESKTOP-5O46RH6",
     agent_online: online, agent_version: "2.12.0", agent_ip: "192.168.1.99", vna_online: false, serial: null, s2vna_ready: null,
-    last_seen_pc: "DESKTOP-PTA57QF", last_seen_at: "2026-11-20T16:09:00+03:00",
+    last_seen_pc: "DESKTOP-PTA57QF", last_seen_at: "2026-11-20T16:09:00+01:00",
     refusal: { code: online ? "vna_not_connected" : "agent_offline", message: "ВАЦ не подключён. Последний раз виден на DESKTOP-PTA57QF. Включите ВАЦ, подключите USB и запустите S2VNA." },
   } } });
   render(<AnalyserCard row={PLANAR} benchNumber="СИ.002" canQuality close={() => {}} />);
@@ -180,7 +180,7 @@ it("«Журнал замеров» in the card header opens its own window: mea
   const rows = within(table).getAllByRole("row").slice(1);
   expect(rows).toHaveLength(2);
   expect(within(rows[0]).getByText("FRX.831К.КБ1.3")).toBeTruthy();
-  expect(within(rows[0]).getByText("27.11 12:44")).toBeTruthy();   // Москва, не UTC
+  expect(within(rows[0]).getByText("27.11 10:44")).toBeTruthy();   // часы цеха (Берлин), не UTC
   expect(within(rows[0]).getByText("годен")).toBeTruthy();
   expect(within(rows[0]).getByText("Иванов И.")).toBeTruthy();
   expect(within(rows[0]).getByText(/КБ1 · 831К\./)).toBeTruthy();

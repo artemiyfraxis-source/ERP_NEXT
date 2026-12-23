@@ -17,7 +17,7 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.main import app
 from app.modules.procurement.infrastructure import SqlAlchemyProcurementUnitOfWork
-from app.modules.requests.api import moscow_now
+from app.modules.requests.api import shop_now
 from app.shared.http_auth import authenticated_principal
 from app.shared.persistence import create_schema
 from app.shared import warehouse_location
@@ -103,7 +103,7 @@ def env(monkeypatch):
             raising=False,
         )
         monkeypatch.setitem(app.dependency_overrides, authenticated_principal, buyer_principal)
-        monkeypatch.setitem(app.dependency_overrides, moscow_now, lambda: NOW)
+        monkeypatch.setitem(app.dependency_overrides, shop_now, lambda: NOW)
         # No lifespan: commands use test UoWs; the rack-layout fixture also isolates domain validation.
         client = TestClient(app)
         try:

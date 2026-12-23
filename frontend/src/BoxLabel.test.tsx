@@ -9,7 +9,7 @@ const box: ProductionBox = {
   id: "74000000-0000-0000-0000-000000000009", number: "000007-5", code: "180К.11·КБ1·13.10·Б07·3", version: 1,
   task_id: "t", operation_id: "o", item: "КБ1", operation_position: 2, operator_id: "u",
   quantity: "12", consumed: "0", reserved: "0", rejected: "0", available: "12", status: "Закрыта оператором",
-  created_at: "2026-10-13T10:00:00+03:00", closed_at: "2026-10-13T10:00:00+03:00", closed_by: "Белов",
+  created_at: "2026-10-13T10:00:00+02:00", closed_at: "2026-10-13T10:00:00+02:00", closed_by: "Белов",
   confirmed_at: null, confirmed_by: null, return_reason: "",
 };
 

@@ -12,7 +12,7 @@ from sqlalchemy.pool import StaticPool
 from app.main import app
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
 from app.shared.persistence import create_schema
@@ -51,10 +51,10 @@ def operation_library_api():
         roles=frozenset({"admin"}),
         permissions={"techcards": "edit", "erptctpl": "edit", "tcgen": "edit", "erpref": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app)
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.techcards_uow_factory
     del app.state.references_uow_factory
     engine.dispose()

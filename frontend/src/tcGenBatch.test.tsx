@@ -8,7 +8,7 @@ import { pressBuild } from "./test/pressBuild";
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000001", version: 1, project: "P-100", item_index: "КБ1", product_name: "Жгут XHP 150мм",
   source_calculation: "", deadline: null, status: "Черновик", revision: 0, document: null, manual_operation_keys: [],
-  created_at: "2026-09-23T10:00:00+03:00", updated_at: "2026-09-23T10:00:00+03:00", issued_at: null,
+  created_at: "2026-09-23T10:00:00+02:00", updated_at: "2026-09-23T10:00:00+02:00", issued_at: null,
 };
 
 const refs: BatchRefs = {

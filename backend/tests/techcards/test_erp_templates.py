@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from app.main import app
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.modules.techcards.application import ERP_TEMPLATE_AUTHOR, SeedErpTemplatesCommand, seed_erp_templates
 from app.modules.techcards.operation_cards import parse_operation_library
 from app.modules.techcards.seed_library import ACTOR, seed_base, seed_erp
@@ -139,7 +139,7 @@ def test_seed_updates_its_own_template_but_keeps_one_a_person_saved(operation_li
         assert uow.operation_cards.sheet("erp-card").saved_by == ERP_TEMPLATE_AUTHOR
 
     # The technologist opens the sheet after the seed wrote it (a draft opened before it would be refused as stale).
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 10, 1, 12, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 10, 1, 12, 0)
     draft = operation_library_api.post("/api/techcards/template-sheets/drafts", json={"template_id": "erp-card"}).json()
     rows = changed["rows"]
     rows[10] = ["Операция", "1", "Правка технолога", "", "", "", "КД"]

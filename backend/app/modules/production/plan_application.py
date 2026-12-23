@@ -161,7 +161,7 @@ def _own_text(event: PlanEvent) -> str:
 
 def _is_repeat(known: PlanEvent | None, event: PlanEvent, known_actor: UUID | None, actor: UUID) -> bool:
     """`event` repeats the journal's newest record: same author (by user id), kind, field, value and text, written
-    within seconds. Both times go through UTC: the clock is aware Moscow, the database may hand back another zone."""
+    within seconds. Both times go through UTC: the clock is aware shop time, the database may hand back another zone."""
     if known is None or known_actor != actor:
         return False
     if abs((as_utc(event.occurred_at) - as_utc(known.occurred_at)).total_seconds()) > DUPLICATE_WINDOW_SECONDS:

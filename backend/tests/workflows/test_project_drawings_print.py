@@ -25,7 +25,7 @@ from app.modules.warehouse.domain import WarehouseValidationError
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.modules.warehouse.label_jobs import LabelAgentRow
 from app.modules.warehouse.scan_agents import ScanAgentRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from app.workflows import project_drawings_print as flow
@@ -68,7 +68,7 @@ def stand():
     app.state.techcards_uow_factory = lambda: SqlAlchemyTechcardsUnitOfWork(sessions)
     app.state.warehouse_uow_factory = lambda: SqlAlchemyWarehouseUnitOfWork(sessions)
     _as(RIGHTS)
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     with app.state.techcards_uow_factory() as uow:
         uow.kitsets.save(Kitset(project=PROJECT, customer="Заказчик", calc_source="", updated_at=NOW, updated_by="Тест",
                                 created_at=NOW, assemblies=tuple(KitAssembly(index=index, name=f"Жгут {index}", run=Decimal(1))
@@ -86,7 +86,7 @@ def stand():
         session.commit()
     yield TestClient(app), sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in STATE:
         delattr(app.state, name)
     engine.dispose()

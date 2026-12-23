@@ -18,7 +18,7 @@ from app.modules.production.instrument_norms import loss_uncertainty_for, norm_b
 from app.modules.production.rf_infrastructure import RfDetailsRow
 from app.modules.production.rf_interfaces import RfDetails, RfInterface
 from app.modules.production.traceability import InstrumentFile, InstrumentFileKind
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow
@@ -166,7 +166,7 @@ def test_the_card_reads_the_label_grid_and_takes_the_newest_measurement_as_refer
     assert state["reference"] == dict(file_id=first, auto=True)
 
     newer = s2p(EXCESS, name="Замер ВАЦ S50180, АКМ, 02.12.2026, СИ.034.s2p")
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 23, 9, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 23, 9, 0)
     assert client.post(f"/api/production/instruments/{item}/files", json={
         "kind": "Прочее", "file_name": newer.file_name,
         "content_base64": base64.b64encode(newer.content).decode()}).status_code == 200
@@ -217,7 +217,7 @@ def test_a_newer_measurement_is_judged_on_its_own(production_api):
     assert client.post(f"/api/production/instruments/{item}/concession", json={"fmax_ghz": 12}).status_code == 200
     newer = s2p(EXCESS, name="Замер ВАЦ S50180, АКМ, 02.12.2026, СИ.034.s2p")
     _quality()
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 23, 9, 0)  # uploaded a day later
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 23, 9, 0)  # uploaded a day later
     assert client.post(f"/api/production/instruments/{item}/files", json={
         "kind": "Прочее", "file_name": newer.file_name,
         "content_base64": base64.b64encode(newer.content).decode()}).status_code == 200

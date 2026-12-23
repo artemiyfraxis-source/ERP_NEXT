@@ -8,7 +8,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, production_edit_principal
 
 from .api import closed_kbs, production_uow_factory, techcards_uow_factory
@@ -29,7 +29,7 @@ class ShipPlanPayload(PreviewPayload):
 def preview_ship_plan(
     payload: ShipPlanPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
     references_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],

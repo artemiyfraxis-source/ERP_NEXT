@@ -55,7 +55,7 @@ from app.modules.warehouse.application import (
 )
 from app.modules.warehouse.domain import StockLot, WarehouseValidationError
 from app.modules.warehouse.infrastructure import StockLotRow, SqlAlchemyWarehouseRepository, SqlAlchemyWriteOffJournal
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, section_allowed, warehouse_edit_principal, warehouse_view_principal
 from app.shared.identity import Actor
@@ -564,7 +564,7 @@ def misreceipt_window(
 def convert_misreceipt(
     payload: ConvertPayload, request: Request,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)],
 ) -> dict:
     """Списать партии и принять их штуки в КБ одним актом ГП; 422 — причины отказа словами, 409 — данные изменились."""
@@ -580,7 +580,7 @@ def convert_misreceipt(
 def undo_misreceipt(
     misreceipt_id: UUID, payload: UndoPayload, request: Request,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """«Отменить перевод в ГП»: руководитель, пока штуки акта не набраны в отправку и после него нет приёмки КБ."""
     if not can_undo(principal):

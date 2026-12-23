@@ -10,7 +10,7 @@ import { productionApi } from "./api";
 
 vi.mock("./equipmentSetupApi", () => ({ equipmentSetupApi: { viewer: vi.fn(), tasks: vi.fn(), machines: vi.fn(), operations: vi.fn(), assignmentContext: vi.fn(), recipes: vi.fn(), assign: vi.fn(), executors: vi.fn(), recipe: vi.fn(), trials: vi.fn(), transition: vi.fn(), publish: vi.fn(), recordTrial: vi.fn(), task: vi.fn() } }));
 vi.mock("./api", async (original) => ({ ...await original<typeof import("./api")>(), productionApi: { list: vi.fn() } }));
-const task: SetupTask = { id: "setup-1", version: 2, operation: { card_id: "card", card_revision: 3, production_task_id: "production", production_operation_id: "operation", etk_position: 2 }, operation_info: { label: "999К.4 · КБ1 · Резка с разделкой (А и В) · ЭТК 2, рев. 3", project: "999К.4", item: "КБ1", operation: "Резка с разделкой (А и В)", etk_position: 2, card_revision: 3 }, machine_id: "machine-1", technician_id: "person", recipe: { recipe_id: "recipe", version: 1 }, planned_start: "2026-11-04T08:00:00+03:00", planned_finish: "2026-11-04T09:00:00+03:00", created_at: "2026-11-03T08:00:00+03:00", updated_at: "2026-11-03T08:00:00+03:00", status: "InProgress", blocked_reason: "", blocked_machine_available: null };
+const task: SetupTask = { id: "setup-1", version: 2, operation: { card_id: "card", card_revision: 3, production_task_id: "production", production_operation_id: "operation", etk_position: 2 }, operation_info: { label: "999К.4 · КБ1 · Резка с разделкой (А и В) · ЭТК 2, рев. 3", project: "999К.4", item: "КБ1", operation: "Резка с разделкой (А и В)", etk_position: 2, card_revision: 3 }, machine_id: "machine-1", technician_id: "person", recipe: { recipe_id: "recipe", version: 1 }, planned_start: "2026-11-04T08:00:00+01:00", planned_finish: "2026-11-04T09:00:00+01:00", created_at: "2026-11-03T08:00:00+01:00", updated_at: "2026-11-03T08:00:00+01:00", status: "InProgress", blocked_reason: "", blocked_machine_available: null };
 const result = <T,>(items: T[]) => ({ items, limit: 100, offset: 0 });
 beforeEach(() => {
   vi.resetAllMocks();
@@ -39,11 +39,11 @@ it("has an explicit loading error instead of empty success", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("Нет связи");
 });
 it("marks an unfinished task past its window overdue, and only that one", () => {
-  const now = Date.parse("2026-12-12T12:00:00+03:00");
-  expect(overdueText({ ...task, planned_finish: "2026-12-12T09:00:00+03:00" }, now)).toBe("просрочено 3 ч");
-  expect(overdueText({ ...task, planned_finish: "2026-12-10T09:00:00+03:00" }, now)).toBe("просрочено 2 д");
-  expect(overdueText({ ...task, planned_finish: "2026-12-12T13:00:00+03:00" }, now)).toBe("");
-  expect(overdueText({ ...task, status: "Ready", planned_finish: "2026-12-10T09:00:00+03:00" }, now)).toBe("");
+  const now = Date.parse("2026-12-12T12:00:00+01:00");
+  expect(overdueText({ ...task, planned_finish: "2026-12-12T09:00:00+01:00" }, now)).toBe("просрочено 3 ч");
+  expect(overdueText({ ...task, planned_finish: "2026-12-10T09:00:00+01:00" }, now)).toBe("просрочено 2 д");
+  expect(overdueText({ ...task, planned_finish: "2026-12-12T13:00:00+01:00" }, now)).toBe("");
+  expect(overdueText({ ...task, status: "Ready", planned_finish: "2026-12-10T09:00:00+01:00" }, now)).toBe("");
 });
 it("publishes manual sections separately without guessed presets", async () => {
   vi.mocked(equipmentSetupApi.publish).mockResolvedValue({} as never);
@@ -63,7 +63,7 @@ const NOMINAL: Record<string, [number, number]> = { "Длина": [325, 0.5], "�
 /** A trial as the server returns it: the verdict and deviation are the server's (here computed the same way for the fixture). */
 const trial = (label: string, value: string, at: string) => {
   const [nominal, tolerance] = NOMINAL[label] ?? [0, 0], deviation = Number(value.replace(",", ".")) - nominal;
-  return { id: `${label}-${at}`, task_id: task.id, recipe_id: "recipe", recipe_version: 1, label, value, unit: "мм", measured_by: "person", measured_at: `2026-11-04T08:${at}:00+03:00`,
+  return { id: `${label}-${at}`, task_id: task.id, recipe_id: "recipe", recipe_version: 1, label, value, unit: "мм", measured_by: "person", measured_at: `2026-11-04T08:${at}:00+01:00`,
     nominal: String(nominal), tolerance: String(tolerance), deviation: `${deviation >= 0 ? "+" : "-"}${Math.abs(deviation).toFixed(2)}`, verdict: Math.abs(deviation) <= tolerance + 1e-9 ? "ok" as const : "bad" as const };
 };
 const noop = () => undefined;
@@ -146,7 +146,7 @@ it("requires explicit physical machine and submits the pinned recipe and visible
   fireEvent.change(screen.getByLabelText("Окончание наладки"), { target: { value: "2026-11-05T11:00" } });
   fireEvent.click(screen.getByRole("button", { name: "Назначить на 05.11.2026" }));
   await waitFor(() => expect(equipmentSetupApi.assign).toHaveBeenCalled());
-  expect(vi.mocked(equipmentSetupApi.assign).mock.calls[0][0]).toMatchObject({ operation: task.operation, machine_id: task.machine_id, recipe: task.recipe, planned_start: "2026-11-05T10:00:00+03:00", planned_finish: "2026-11-05T11:00:00+03:00" });
+  expect(vi.mocked(equipmentSetupApi.assign).mock.calls[0][0]).toMatchObject({ operation: task.operation, machine_id: task.machine_id, recipe: task.recipe, planned_start: "2026-11-05T10:00:00+01:00", planned_finish: "2026-11-05T11:00:00+01:00" });
 });
 
 it("block requires separate explicit machine availability and retains task version", async () => {
@@ -260,7 +260,7 @@ it("confirms without a reason when every parameter is in tolerance", async () =>
   expect(confirm).toHaveBeenCalledWith();
 });
 it("words how the readiness was confirmed: by trials, by the machine's configuration, with or without an override", () => {
-  const base = { by: "trials" as const, who: "Волков Дмитрий", at: "2026-11-04T09:00:00+03:00", reason: "", out_of_tolerance: [], without_trials: [], verdicts: [], override: false };
+  const base = { by: "trials" as const, who: "Волков Дмитрий", at: "2026-11-04T09:00:00+01:00", reason: "", out_of_tolerance: [], without_trials: [], verdicts: [], override: false };
   expect(readyNote(null)).toBe("");
   expect(readyNote({ ...base, override: true, reason: "Допуск КД шире", out_of_tolerance: ["Зачистка с начала"] })).toMatch(/^Готовность подтверждена с выходом за допуск: Зачистка с начала — Допуск КД шире \(Волков Дмитрий, /);
   expect(readyNote(base)).toMatch(/^Готовность подтверждена: все проверяемые параметры в допуске \(Волков Дмитрий/);

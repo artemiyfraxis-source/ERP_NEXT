@@ -165,8 +165,8 @@ def test_dated_interval_and_timestamps_are_validated(changes):
 
 
 def test_different_timezones_compare_actual_instants():
-    moscow = timezone(timedelta(hours=3))
-    same_instant = NOW.astimezone(moscow)
+    east = timezone(timedelta(hours=3))
+    same_instant = NOW.astimezone(east)
     with pytest.raises(SetupValidationError, match="Конец наладки"):
         make_task(planned_finish=same_instant)
     task = make_task(planned_start=same_instant, planned_finish=NOW + timedelta(minutes=30))

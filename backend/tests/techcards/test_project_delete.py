@@ -29,7 +29,7 @@ from app.modules.techcards.infrastructure import (
 from app.modules.techcards.project_cards import operation_key
 from app.modules.techcards.td_issues_infrastructure import TdIssueRow
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
-from app.shared.clock import moscow_now, moscow_today
+from app.shared.clock import shop_now, shop_today
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, Base, create_schema
 from tests.factories import Actor
@@ -64,8 +64,8 @@ class Env:
         for name, unit in FACTORIES.items():
             monkeypatch.setattr(app.state, name, lambda unit=unit: unit(self.sessions), raising=False)
         monkeypatch.setattr(app.state, "kitset_sheets_reader", FakeSheets(), raising=False)
-        monkeypatch.setitem(app.dependency_overrides, moscow_now, lambda: NOW)
-        monkeypatch.setitem(app.dependency_overrides, moscow_today, lambda: NOW.date())
+        monkeypatch.setitem(app.dependency_overrides, shop_now, lambda: NOW)
+        monkeypatch.setitem(app.dependency_overrides, shop_today, lambda: NOW.date())
         self.act_as("superadmin")
         self.client = TestClient(app)
         assert self.client.post("/api/techcards/kitsets/load", json={"url": CALC}).status_code == 200
@@ -202,7 +202,10 @@ def test_any_trace_of_an_issue_holds_the_project(env, trace):
             ))
         else:
             value = {"status": "Выдана", "issued_at": NOW, "revision": 1}[trace]
-            setattr(session.get(ProjectTechcardRow, card_id), trace, value)
+            row = session.get(ProjectTechcardRow, card_id)
+            setattr(row, trace, value)
+            if trace == "issued_at":
+                row.issued_local = NOW.replace(tzinfo=None)      # момент выдачи без штампа база не хранит (0271)
         session.commit()
 
     refused = env.client.delete(URL)

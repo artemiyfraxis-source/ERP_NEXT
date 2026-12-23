@@ -1,5 +1,5 @@
 import { api } from "./api";
-import { serverDay } from "./serverTime";
+import { serverDay, shopNow, type MomentInput } from "./serverTime";
 
 /** Строка «Техкарт проектов» — сводка без документа ЭТК (на проде 173 карточки целиком не отвечали за 20 с);
  *  саму ЭТК открытой карточки читает `techcardsApi.get(id)`. */
@@ -22,6 +22,7 @@ export interface TechcardRow {
   review_note: string | null;
   updated_at: string;
   issued_at: string | null;
+  issued_local?: string | null;
 }
 
 export const techcardsListApi = {
@@ -45,8 +46,8 @@ export function techcardOrder(a: Pick<TechcardRow, "project" | "item_index">, b:
   return natural.compare(a.project, b.project) || natural.compare(a.item_index, b.item_index);
 }
 
-/** «Срок сдачи» строки: «04.01», а срок не этого года (по часам сервера, Москва) — с годом: «04.01.2027». */
-export function deadlineText(value: string | null, now = new Date()): string {
+/** «Срок сдачи» строки: «04.01», а срок не этого года (по календарю цеха) — с годом: «04.01.2027». */
+export function deadlineText(value: string | null, now: MomentInput = shopNow()): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value ?? "");
   if (!match) return value ?? "";
   const serverYear = serverDay(now).slice(0, 4);

@@ -40,7 +40,7 @@ from app.modules.procurement.today import (
 )
 from app.modules.purchasing import settings as purchasing_settings
 from app.modules.purchasing.infrastructure import InvoiceRow, PriceRefRow, UpdDocumentRow
-from app.shared.clock import MOSCOW, as_utc
+from app.shared.clock import SHOP_TZ, as_utc
 
 from .procurement_requests_view import rfq_states
 from .procurement_rfq_followups import decisions, first_sent, silent_suppliers
@@ -57,7 +57,7 @@ PurposesOf = Callable[[Sequence[ViewLine]], dict[UUID, str]]
 def _day(value) -> date | None:
     if value is None:
         return None
-    return as_utc(value).astimezone(MOSCOW).date() if isinstance(value, datetime) else value
+    return as_utc(value).astimezone(SHOP_TZ).date() if isinstance(value, datetime) else value
 
 
 def _iso(value: str | None) -> date | None:
@@ -138,7 +138,7 @@ def _kaiten(session: Session) -> list[KaitenInvoice] | None:
         select(InvoiceRow.title, InvoiceRow.seller_name, InvoiceRow.total, InvoiceRow.card_created)
         .where(InvoiceRow.status == "to_pay", InvoiceRow.source == "kaiten")
     )
-    # Kaiten stamps cards in UTC: a card made at 01:30 MSK belongs to that local day, not the previous one.
+    # Kaiten stamps cards in UTC: a card made at 01:30 shop time belongs to that local day, not the previous one.
     return [KaitenInvoice(title=title, seller=seller, total=total, created_on=_day(created)) for title, seller, total, created in rows]
 
 

@@ -17,7 +17,7 @@ from app.modules.purchasing.infrastructure import SqlAlchemyPurchasingUnitOfWork
 from app.modules.receiving.infrastructure import SqlAlchemyReceivingUnitOfWork
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.modules.warehouse.label_jobs import LabelJobRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from tests.factories import Actor
@@ -165,7 +165,7 @@ def test_two_parallel_prints_get_different_ordinals(tmp_path):
     app.dependency_overrides[authenticated_principal] = lambda: Principal(
         actor=Actor(name="Кладовщик", department="Склад"), email="warehouse@example.test",
         roles=frozenset({"receiver"}), permissions={"warehouse": "edit", "scan": "edit"})
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     try:
         client = TestClient(app)
         lot_id = _lot(client)
@@ -194,7 +194,7 @@ def test_two_parallel_prints_get_different_ordinals(tmp_path):
         assert sorted(event.details["repeat"] for event in events) == [False, True]
     finally:
         app.dependency_overrides.pop(authenticated_principal, None)
-        app.dependency_overrides.pop(moscow_now, None)
+        app.dependency_overrides.pop(shop_now, None)
         for name in _STATE:
             if name in saved:
                 setattr(app.state, name, saved[name])

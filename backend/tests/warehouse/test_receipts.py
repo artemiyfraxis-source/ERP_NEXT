@@ -28,7 +28,7 @@ from app.modules.warehouse import receipt_ocr, receipts_application
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork, StockLotRow
 from app.modules.warehouse.label_jobs import LabelJobRow
 from app.modules.warehouse.receipt_scan import NO_TEXT, parse_upd_text
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.modules.warehouse.journal import EVENT_KIND_LABELS, event_text
 from app.shared.persistence import AuditEventRow, create_schema
@@ -65,10 +65,10 @@ def stand():
         actor=Actor(name="Кладовщик", department="Склад"), email="warehouse@example.test",
         roles=frozenset({"receiver"}), permissions={"warehouse": "edit", "scan": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app), sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in _STATE:
         if name in saved:
             setattr(app.state, name, saved[name])
@@ -279,7 +279,7 @@ def _read_scan(sessions, articles) -> str:
 
 
 def _at(moment):
-    app.dependency_overrides[moscow_now] = lambda: moment
+    app.dependency_overrides[shop_now] = lambda: moment
 
 
 def test_an_unfinished_delivery_stays_open_however_old_a_finished_one_does_not(stand):
@@ -311,18 +311,19 @@ def test_a_delivery_without_a_read_scan_is_open_for_a_week_after_its_last_row(st
 
 
 def test_the_open_window_compares_aware_moments_never_a_naive_aware_mix():
-    """PostgreSQL gives timestamptz back (aware, UTC); a naive moment is the Moscow wall time ERP writes. Stripping the
-    zone off the aware one would shift the week by the 3 h offset."""
+    """PostgreSQL gives timestamptz back (aware, UTC); a naive moment is the shop wall time ERP writes. Stripping the
+    zone off the aware one would shift the week by the shop offset. The week crosses the switch to winter time
+    (25.10.2026): it ends at the same UTC instant, one hour earlier on the shop wall clock."""
     from datetime import UTC
 
     from app.modules.warehouse.receipts_application import delivery_open
 
-    created = datetime(2026, 10, 22, 9, 30, tzinfo=UTC)  # 12:30 in Moscow
+    created = datetime(2026, 10, 22, 9, 30, tzinfo=UTC)  # 11:30 shop time (Berlin, summer UTC+2)
     assert delivery_open(upd_lines=0, accepted=0, created_at=created, last_accepted_at=None,
-                         now=datetime(2026, 10, 29, 12, 0))  # naive Moscow: 30 min before the week ends
+                         now=datetime(2026, 10, 29, 10, 0))  # naive shop time, winter UTC+1: 30 min before the week ends
     assert not delivery_open(upd_lines=0, accepted=0, created_at=created, last_accepted_at=None,
-                             now=datetime(2026, 10, 29, 12, 31))
-    assert delivery_open(upd_lines=0, accepted=0, created_at=datetime(2026, 10, 22, 12, 30), last_accepted_at=None,
+                             now=datetime(2026, 10, 29, 10, 31))
+    assert delivery_open(upd_lines=0, accepted=0, created_at=datetime(2026, 10, 22, 11, 30), last_accepted_at=None,
                          now=datetime(2026, 10, 29, 9, 0, tzinfo=UTC))  # the other way round
     assert delivery_open(upd_lines=2, accepted=1, created_at=datetime(2020, 1, 1), last_accepted_at=None,
                          now=datetime(2026, 10, 29, 9, 0, tzinfo=UTC))  # unfinished scan: open however old

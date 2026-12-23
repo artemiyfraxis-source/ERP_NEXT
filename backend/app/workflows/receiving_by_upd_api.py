@@ -45,7 +45,7 @@ from app.modules.receiving.application import (
 from app.modules.warehouse import scan_jobs_api
 from app.modules.warehouse.api import warehouse_uow_factory
 from app.modules.warehouse.receipts_application import scan_file, scan_file_id
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, receiving_edit_principal
 from app.workflows import receipt_upd_registry
 from app.workflows.receiving_by_upd import (
@@ -62,7 +62,7 @@ from app.workflows.receiving_by_upd import (
 
 router = APIRouter(prefix="/api/receiving/upd", tags=["receiving"])
 Editor = Annotated[Principal, Depends(receiving_edit_principal)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 WarehouseFactory = Annotated[Callable, Depends(warehouse_uow_factory)]
 ReceivingFactory = Annotated[Callable, Depends(receiving_uow_factory)]
 NO_SCAN = "Скан УПД не найден — отсканируйте или выберите файл заново"

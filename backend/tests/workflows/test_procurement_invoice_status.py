@@ -26,7 +26,7 @@ from app.modules.purchasing.infrastructure import (
     SqlAlchemyPurchasingUnitOfWork,
 )
 from app.modules.purchasing.invoices import invoice_card
-from app.modules.requests.api import moscow_now
+from app.modules.requests.api import shop_now
 from app.workflows import procurement_invoice_registry as flow
 from tests.factories import Actor
 from tests.procurement.test_api import (  # noqa: F401 — fixtures
@@ -66,7 +66,7 @@ def wired(procurement_api, rates):  # noqa: F811
 
 def _later(minutes: int) -> None:
     """The clock moves on: the next upload is a newer file."""
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 15, 11, 30 + minutes)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 15, 11, 30 + minutes)
 
 
 def _factories(sessions):

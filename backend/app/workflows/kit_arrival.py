@@ -2,7 +2,7 @@
 связи с закупкой, поэтому ищем по проекту и артикулу среди открытых строк закупки. Показываем самую раннюю дату, которая
 не в прошлом: сначала ожидаемую поставщика (`expected_arrival`), без неё — плановую (`planned_date`, «нужно к»). Когда
 будущих дат нет вовсе, берём самую свежую просроченную и помечаем `overdue` (срок прошёл — это не ожидание). «Сегодня» —
-по часам магазина (Europe/Moscow), не по браузеру. В расчёте только позиции, отмеченные «нет на складе». Открытая строка — всё,
+по часам цеха (`shop_today`), не по браузеру. В расчёте только позиции, отмеченные «нет на складе». Открытая строка — всё,
 кроме «Готово» (принята), «Отменено» и «Карантин» (товар уже на складе, ждёт входного контроля — не «в пути»).
 Артикул — `design_article` строки закупки (так же сверяет `arrival_kits`). Только чтение; модули друг друга не
 импортируют — их склеивает этот workflow."""
@@ -13,14 +13,13 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from app.modules.fulfillment.domain import FulfillmentLine, FulfillmentRequest, FulfillmentStatus, project_of
 from app.modules.procurement.application import UnitOfWork as ProcurementUnitOfWork
 from app.modules.procurement.domain import ProcurementLine, ProcurementStatus, project_key
+from app.shared.clock import shop_today
 
 _CLOSED = frozenset({ProcurementStatus.DONE, ProcurementStatus.CANCELLED, ProcurementStatus.QUARANTINE})
-_MOSCOW = ZoneInfo("Europe/Moscow")
 _WAITING_REQUESTS = frozenset({FulfillmentStatus.NEW, FulfillmentStatus.UNDERFILLED})
 
 
@@ -29,7 +28,7 @@ class KitArrival:
     day: date
     kind: str  # "expected" — дата поставщика; "planned" — плановая дата закупки
     source: str | None  # номер заказа / счёта закупки, по которому ждём
-    overdue: bool = False  # дата уже в прошлом (по Москве) и будущих нет: «срок прошёл», а не ожидание
+    overdue: bool = False  # дата уже в прошлом (по времени цеха) и будущих нет: «срок прошёл», а не ожидание
 
 
 def _article(value: object) -> str:
@@ -42,11 +41,6 @@ def _source(line: ProcurementLine) -> str | None:
         if text:
             return text
     return None
-
-
-def shop_today() -> date:
-    """Сегодня по часам магазина (Москва)."""
-    return datetime.now(_MOSCOW).date()
 
 
 def best_arrival(candidates: Iterable[ProcurementLine], today: date | None = None) -> KitArrival | None:

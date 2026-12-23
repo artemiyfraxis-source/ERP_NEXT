@@ -15,7 +15,7 @@ from app.modules.production.instrument_public import history_entry, public_measu
 from app.modules.production.instrument_public_html import PUBLIC_STYLE, public_passport_html
 from app.modules.production.mating_infrastructure import MatingRepository
 from app.modules.production.rf_infrastructure import RfRepository
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.public_passport_limits import PassportLimitsUnavailable, PublicPassportLimits
 from app.shared.public_url import public_passport_url, public_settings, verify_passport_token
 from app.modules.production.instrument_concession_infrastructure import concession_for
@@ -85,7 +85,7 @@ def _view_public_passport(locator: str, request: Request) -> Response:
                 latest = next(rf_repository.latest_characterization_file_ids([item.id]), None)
                 file = files.get(item.id, latest[1]) if latest else None
                 measured = characterization(file) if file else None
-                now = moscow_now()
+                now = shop_now()
                 if match[3] == "/measurement.s2p":
                     if measured is None:
                         return _missing()

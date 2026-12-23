@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.project_number import normalize_project_number
 from app.shared.http_auth import (
     Principal, require_full_access, require_section, section_allowed, shipping_manager_principal, shipping_view_principal,
@@ -555,7 +555,7 @@ def goods(
 def queue_project_goods(
     payload: ProjectQueuePayload,
     principal: Annotated[Principal, Depends(shipping_manager_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)],
 ) -> dict:
     result = _run(lambda: queue_project(QueueProjectCommand(
@@ -570,7 +570,7 @@ def queue_project_goods(
 def drop_project_goods(
     payload: ProjectDropPayload,
     principal: Annotated[Principal, Depends(shipping_manager_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)],
 ) -> dict:
     result = _run(lambda: drop_project(DropProjectCommand(project=payload.project, actor=principal.actor, now=now), uow_factory()))
@@ -581,7 +581,7 @@ def drop_project_goods(
 def add_good(
     payload: GoodPayload,
     principal: Annotated[Principal, Depends(shipping_manager_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)],
 ) -> dict:
     good = _run(lambda: register_good(RegisterGoodCommand(**payload.model_dump(), actor=principal.actor, now=now), uow_factory()))
@@ -707,7 +707,7 @@ def _save_items(project, items, principal, now, uow_factory):
 def save_item_addressee(
     payload: ItemAddresseePayload,
     principal: Annotated[Principal, Depends(shipping_editor_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)],
 ) -> dict:
     return _run(lambda: _save_items(payload.project, [payload], principal, now, uow_factory))
@@ -717,7 +717,7 @@ def save_item_addressee(
 def save_item_addressees(
     payload: ItemAddresseesPayload,
     principal: Annotated[Principal, Depends(shipping_editor_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)],
 ) -> dict:
     return _run(lambda: _save_items(payload.project, payload.items, principal, now, uow_factory))
@@ -727,7 +727,7 @@ def save_item_addressees(
 def pack_project_goods(
     payload: ProjectPackPayload,
     principal: Annotated[Principal, Depends(shipping_editor_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)],
 ) -> dict:
     shipment = _run(lambda: pack_project(PackProjectCommand(
@@ -773,7 +773,7 @@ def get_pack_permissions(
 def change_pack_permissions(
     payload: PackPermissionsPayload,
     principal: Annotated[Principal, Depends(shipping_editor_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)],
 ) -> dict:
     _run(lambda: set_pack_permissions(SetPackPermissionsCommand(
@@ -788,7 +788,7 @@ def change_pack_permissions(
 def ship_project_goods(
     payload: ProjectShipPayload,
     principal: Annotated[Principal, Depends(shipping_editor_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)],
 ) -> dict:
@@ -830,7 +830,7 @@ def save_project_addressee(
     payload: AddresseePayload,
     # Карточку (и план отгрузки) правят и менеджер, и склад (владелец 14.10.2026).
     principal: Annotated[Principal, Depends(shipping_editor_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)],
 ) -> dict:
     fields = payload.model_dump(exclude={"project", "version"}, exclude_unset=True)
@@ -869,7 +869,7 @@ def shipments(
 def add_shipment(
     payload: ShipmentPayload,
     principal: Annotated[Principal, Depends(shipping_manager_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", max_length=255)] = "",
 ) -> dict:
@@ -893,7 +893,7 @@ def _command(shipment_id: UUID, payload: VersionPayload, principal: Principal, n
 
 
 @router.post("/shipments/{shipment_id}/pick")
-def pick(shipment_id: UUID, payload: PickPayload, principal: Annotated[Principal, Depends(shipping_warehouse_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
+def pick(shipment_id: UUID, payload: PickPayload, principal: Annotated[Principal, Depends(shipping_warehouse_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
     shipment = _run(lambda: pick_shipment(PickCommand(
         shipment_id=shipment_id, expected_version=payload.version, actor=principal.actor, now=now, grns=dict(payload.grns),
     ), uow_factory()))
@@ -901,20 +901,20 @@ def pick(shipment_id: UUID, payload: PickPayload, principal: Annotated[Principal
 
 
 @router.post("/shipments/{shipment_id}/unpick")
-def unpick(shipment_id: UUID, payload: UnpickPayload, principal: Annotated[Principal, Depends(shipping_warehouse_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
+def unpick(shipment_id: UUID, payload: UnpickPayload, principal: Annotated[Principal, Depends(shipping_warehouse_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
     shipment = _run(lambda: unpick_line(UnpickCommand(shipment_id=shipment_id, expected_version=payload.version, line_id=payload.line_id, actor=principal.actor, now=now), uow_factory()))
     return {"shipment": _shipment_result(shipment)}
 
 
 @router.post("/shipments/{shipment_id}/pack")
-def pack(shipment_id: UUID, payload: VersionPayload, principal: Annotated[Principal, Depends(shipping_warehouse_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
+def pack(shipment_id: UUID, payload: VersionPayload, principal: Annotated[Principal, Depends(shipping_warehouse_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
     shipment = _run(lambda: pack_shipment(_command(shipment_id, payload, principal, now), uow_factory()))
     return {"shipment": _shipment_result(shipment)}
 
 
 @router.post("/shipments/{shipment_id}/issue-document")
 # «Сформировать» PL или DN отдельно (владелец 20.11.2026); редактор — менеджер ИЛИ склад, как у «Короба и PL/DN».
-def issue_shipment_document(shipment_id: UUID, payload: IssueDocumentPayload, principal: Annotated[Principal, Depends(shipping_editor_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
+def issue_shipment_document(shipment_id: UUID, payload: IssueDocumentPayload, principal: Annotated[Principal, Depends(shipping_editor_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
     shipment = _run(lambda: issue_document(IssueDocumentCommand(
         shipment_id=shipment_id, expected_version=payload.version, actor=principal.actor, now=now, document=payload.document,
     ), uow_factory()))
@@ -924,7 +924,7 @@ def issue_shipment_document(shipment_id: UUID, payload: IssueDocumentPayload, pr
 @router.put("/shipments/{shipment_id}/documents")
 # Редактор — менеджер ИЛИ склад (как блок «ship-docs» на экране): кладовщик вписывает трек и печатает/прикладывает УПД
 # (Shipment.gs:840-850), менеджер ждёт трек — уведомление уходит ему.
-def documents(shipment_id: UUID, payload: DocumentsPayload, principal: Annotated[Principal, Depends(shipping_editor_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
+def documents(shipment_id: UUID, payload: DocumentsPayload, principal: Annotated[Principal, Depends(shipping_editor_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
     shipment = _run(lambda: update_documents(UpdateDocumentsCommand(
         shipment_id=shipment_id, expected_version=payload.version, actor=principal.actor, now=now,
         upd_type=payload.upd_type, upd_number=payload.upd_number, upd_date=payload.upd_date,
@@ -934,7 +934,7 @@ def documents(shipment_id: UUID, payload: DocumentsPayload, principal: Annotated
 
 
 @router.put("/shipments/{shipment_id}/head")
-def head(shipment_id: UUID, payload: HeadPayload, principal: Annotated[Principal, Depends(shipping_editor_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
+def head(shipment_id: UUID, payload: HeadPayload, principal: Annotated[Principal, Depends(shipping_editor_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
     fields = {key: getattr(payload, key) for key in payload.model_fields_set if key not in {"version", "refresh_delivery"}}
     shipment = _run(lambda: edit_shipment_head(EditHeadCommand(
         shipment_id=shipment_id, expected_version=payload.version, actor=principal.actor, now=now, fields=fields,
@@ -944,7 +944,7 @@ def head(shipment_id: UUID, payload: HeadPayload, principal: Annotated[Principal
 
 
 @router.put("/shipments/{shipment_id}/tk-note")
-def tk_note(shipment_id: UUID, payload: TkNotePayload, principal: Annotated[Principal, Depends(shipping_editor_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
+def tk_note(shipment_id: UUID, payload: TkNotePayload, principal: Annotated[Principal, Depends(shipping_editor_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
     """«Для перевозчика» без раскладки по коробам: права и проверка версии — как у шапки отправки."""
     shipment = _run(lambda: set_tk_note(SetTkNoteCommand(
         shipment_id=shipment_id, expected_version=payload.version, actor=principal.actor, now=now, tk_note=payload.tk_note,
@@ -956,7 +956,7 @@ def tk_note(shipment_id: UUID, payload: TkNotePayload, principal: Annotated[Prin
 def history_correction(
     shipment_id: UUID, payload: HistoryCorrectionPayload,
     principal: Annotated[Principal, Depends(shipping_history_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)],
 ) -> dict:
     fields = payload.model_dump(exclude_unset=True, exclude={"version", "reason", "source"})
@@ -975,7 +975,7 @@ class ShipPayload(VersionPayload):
 
 
 @router.post("/shipments/{shipment_id}/ship")
-def ship(shipment_id: UUID, payload: ShipPayload, principal: Annotated[Principal, Depends(shipping_warehouse_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
+def ship(shipment_id: UUID, payload: ShipPayload, principal: Annotated[Principal, Depends(shipping_warehouse_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
     result = _run(lambda: mark_shipped(ShipCommand(
         shipment_id=shipment_id, expected_version=payload.version, actor=principal.actor, now=now,
         missing_reason=payload.missing_reason, ship_date=payload.ship_date,
@@ -998,7 +998,7 @@ def approve_without_upd(
     shipment_id: UUID,
     payload: ApproveNoUpdPayload,
     principal: Annotated[Principal, Depends(shipping_editor_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     request: Request,
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)],
 ) -> dict:
@@ -1026,7 +1026,7 @@ class UnshipPayload(VersionPayload):
 
 
 @router.post("/shipments/{shipment_id}/unship")
-def unship(shipment_id: UUID, payload: UnshipPayload, principal: Annotated[Principal, Depends(shipping_editor_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
+def unship(shipment_id: UUID, payload: UnshipPayload, principal: Annotated[Principal, Depends(shipping_editor_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
     """Откат «Отгружено»: только руководитель (администратор), с причиной; штуки КБ — снова «Упаковано»."""
     shipment = _run(lambda: rollback_shipped(RollbackShippedCommand(
         shipment_id=shipment_id, expected_version=payload.version, actor=principal.actor, now=now,
@@ -1043,7 +1043,7 @@ class RollbackAcceptancePayload(BaseModel):
 def rollback_accepted(
     grn: str, payload: RollbackAcceptancePayload,
     principal: Annotated[Principal, Depends(shipping_editor_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)],
 ) -> dict:
@@ -1058,7 +1058,7 @@ def rollback_accepted(
 
 
 @router.put("/shipments/{shipment_id}/lines/{line_id}")
-def change_requested(shipment_id: UUID, line_id: UUID, payload: RequestedPayload, principal: Annotated[Principal, Depends(shipping_editor_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
+def change_requested(shipment_id: UUID, line_id: UUID, payload: RequestedPayload, principal: Annotated[Principal, Depends(shipping_editor_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
     shipment = _run(lambda: set_requested(SetRequestedCommand(
         shipment_id=shipment_id, expected_version=payload.version, line_id=line_id, quantity=payload.quantity,
         actor=principal.actor, now=now,
@@ -1067,7 +1067,7 @@ def change_requested(shipment_id: UUID, line_id: UUID, payload: RequestedPayload
 
 
 @router.put("/shipments/{shipment_id}/boxes")
-def lay_out(shipment_id: UUID, payload: BoxesPayload, principal: Annotated[Principal, Depends(shipping_editor_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
+def lay_out(shipment_id: UUID, payload: BoxesPayload, principal: Annotated[Principal, Depends(shipping_editor_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
     shipment = _run(lambda: lay_out_shipment(LayOutCommand(
         shipment_id=shipment_id, expected_version=payload.version, actor=principal.actor, now=now,
         boxes=tuple(box.model_dump() for box in payload.boxes), tk_note=payload.tk_note,
@@ -1124,19 +1124,19 @@ def print_labels(
 
 
 @router.post("/shipments/{shipment_id}/close")
-def close(shipment_id: UUID, payload: VersionPayload, principal: Annotated[Principal, Depends(shipping_warehouse_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
+def close(shipment_id: UUID, payload: VersionPayload, principal: Annotated[Principal, Depends(shipping_warehouse_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
     shipment = _run(lambda: close_shipment(_command(shipment_id, payload, principal, now), uow_factory()))
     return {"shipment": _shipment_result(shipment)}
 
 
 @router.post("/shipments/{shipment_id}/cancel")
-def cancel(shipment_id: UUID, payload: VersionPayload, principal: Annotated[Principal, Depends(shipping_manager_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
+def cancel(shipment_id: UUID, payload: VersionPayload, principal: Annotated[Principal, Depends(shipping_manager_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
     shipment = _run(lambda: cancel_shipment(_command(shipment_id, payload, principal, now), uow_factory()))
     return {"shipment": _shipment_result(shipment)}
 
 
 @router.post("/shipments/{shipment_id}/merge")
-def merge(shipment_id: UUID, payload: MergePayload, principal: Annotated[Principal, Depends(shipping_editor_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
+def merge(shipment_id: UUID, payload: MergePayload, principal: Annotated[Principal, Depends(shipping_editor_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
     """«Объединить с PL…»: всё из `shipment_id` переходит в `into_id`, она — «Отменена»; ответ — итоговая отправка."""
     shipment = _run(lambda: merge_shipments(MergeShipmentsCommand(
         shipment_id=shipment_id, expected_version=payload.version, actor=principal.actor, now=now,
@@ -1149,7 +1149,7 @@ def merge(shipment_id: UUID, payload: MergePayload, principal: Annotated[Princip
 def upload_upd(
     payload: UpdFilePayload,
     principal: Annotated[Principal, Depends(shipping_editor_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)],
 ) -> dict:
     """`portalShipUpdFile`: файл УПД к отправке, ссылка на него встаёт в отправку. С `project` вместо отправки —
