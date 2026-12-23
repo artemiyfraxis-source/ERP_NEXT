@@ -589,23 +589,28 @@ const marksHidden = (hidden: ColumnKey[]): HiddenMarks => ({ tc: hidden.includes
 const blockerInStatus = (hidden: ColumnKey[]) => hidden.includes("blocker") && hidden.includes("reason");
 
 type Editing = { project: string; field: string } & PopoverPlace;
-interface PopoverPlace { top?: number; bottom?: number; left: number; maxHeight?: number }
+interface PopoverPlace { top?: number; bottom?: number; left: number; maxHeight: number }
 
-/** Окошки правки: ширина и высота с запасом. */
-const POP_SIZE: Record<string, [number, number]> = { launch: [430, LAUNCH_POP_HEIGHT], blocker: [290, 260] };
+/** Окошки правки: ширина и обычная высота — по ней выбирается сторона, а не размер. */
+const POP_SIZE: Record<string, [number, number]> = { launch: [490, LAUNCH_POP_HEIGHT], blocker: [290, 260] };
 /** Место окна правки: под ячейкой, над ней или сбоку — но не на ней: второй щелчок по тому же месту не должен попасть в кнопку,
- *  которая пишет. Не помещается нигде — там, где места больше, с прокруткой внутри. */
+ *  которая пишет. Настоящая высота заранее неизвестна (причина блокера — до 5000 знаков, кнопки на планшете выше), поэтому
+ *  `maxHeight` — всегда: всё свободное место с этой стороны, дальше — прокрутка внутри, а кнопки прилипают к низу. */
 export function popoverPlace(rect: Pick<DOMRect, "top" | "bottom" | "left" | "right">, field: string, view = { width: window.innerWidth, height: window.innerHeight }): PopoverPlace {
-  const [width, height] = POP_SIZE[field] ?? [290, isFlag(field) ? FLAG_POP_HEIGHT : 260];
-  const left = Math.max(8, Math.min(rect.left, view.width - width - 10));
+  const [wanted, height] = POP_SIZE[field] ?? [290, isFlag(field) ? FLAG_POP_HEIGHT : 260];
+  const width = Math.min(wanted, view.width - 16);
+  const left = Math.max(8, Math.min(rect.left, view.width - width - 8));
   const below = view.height - rect.bottom - 10;
   const above = rect.top - 10;
-  if (below >= height) return { top: rect.bottom + 2, left };
-  if (above >= height) return { bottom: view.height - rect.top + 2, left };
+  const under = { top: rect.bottom + 2, left, maxHeight: below };
+  const over = { bottom: view.height - rect.top + 2, left, maxHeight: above };
+  if (below >= height) return under;
+  if (above >= height) return over;
   const top = Math.max(8, Math.min(rect.top, view.height - height - 8));
-  if (view.width - rect.right - 12 >= width) return { top, left: rect.right + 4 };
-  if (rect.left - 12 >= width) return { top, left: rect.left - width - 4 };
-  return below >= above ? { top: rect.bottom + 2, left, maxHeight: below } : { bottom: view.height - rect.top + 2, left, maxHeight: above };
+  const aside = { top, maxHeight: view.height - top - 8 };
+  if (view.width - rect.right - 12 >= width) return { ...aside, left: rect.right + 4 };
+  if (rect.left - 12 >= width) return { ...aside, left: rect.left - width - 4 };
+  return below >= above ? under : over;
 }
 
 export function PlanLoadSheet(props: PlanLoadSheetProps) {
@@ -804,6 +809,12 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
     onStatusChanged(project, write);
   }
   const popRef = useRef<HTMLDivElement>(null);
+  // «Готовность к запуску» остаётся открытой после отметки: высота окна замирает, чтобы строка с ответом или отказом не
+  // сдвинула кнопки под указателем (окно над ячейкой растёт вверх).
+  useLayoutEffect(() => {
+    const pop = popRef.current;
+    if (editing?.field === "launch" && pop && pop.offsetHeight > 0) pop.style.height = `${pop.offsetHeight}px`;
+  }, [editing?.project, editing?.field]);
   /** «Вернуться» в вопросе о несохранённом: фокус — в поле окна, каретка в конце набранного. */
   function returnToEditor() {
     setAsking(false);
@@ -949,7 +960,7 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
         <span role="listitem" title={scale === "day" ? "Сегодняшний день" : "Текущая неделя"}><i className="zg-key-today" />{scale === "day" ? "сегодня" : "эта неделя"}</span>
         {!blockerInStatus([...layout.hidden]) && <span role="listitem" title="Блокер: ■ — СТОП, ? — ОЖИД ИНФ (ждём информацию), К — ОЖИД КОМПЛ (ждём комплектующие); причина — в подсказке к значку">
           <i className="zg-block zg-key-block" data-tone="danger">■</i><i className="zg-block zg-key-block" data-tone="warning">?</i><i className="zg-block zg-key-block" data-tone="warning">К</i>блокер</span>}
-        {!layout.hidden.has("launch") && <span role="listitem" title="«Готовность к запуску»: техкарта выдана, комплект набран, закуплено, комплект на складе">
+        {!layout.hidden.has("launch") && <span role="listitem" title={`«Готовность к запуску»: ${LAUNCH_FIELDS.map((field) => MARK_LABELS[field].toLowerCase()).join(", ")}`}>
           <i className="zg-mark zg-key-mark on">ТК</i><i className="zg-mark zg-key-mark">КБ</i>да / нет</span>}
         {!layout.hidden.has("launch") && LAUNCH_SIGNS.map(([field, label]) => <span key={field} role="listitem"><i className="zg-mark zg-key-mark zg-key-launch">{label}</i>{MARK_LABELS[field]}</span>)}
         {signsShown && <span role="listitem" title="Колонки «Техкарта выдана» / «Комплект набран» скрыты: знак у этапа — отметка «нет» (серый) или поставленная вручную (уголок); подробности — в подсказке к знаку">
@@ -1020,7 +1031,7 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
     </div>
     {editing && row && <>
       <div className="zg-scrim" onClick={leaveEditor} />
-      <div ref={popRef} className={`zg-pop${editing.field === "launch" ? " zg-pop-launch" : ""}`} role="dialog" aria-modal="true" aria-label={`Правка: ${editing.project}`} style={{ top: editing.top, bottom: editing.bottom, left: editing.left, maxHeight: editing.maxHeight, overflowY: editing.maxHeight ? "auto" : undefined }}>
+      <div ref={popRef} className={`zg-pop${editing.field === "launch" ? " zg-pop-launch" : ""}`} role="dialog" aria-modal="true" aria-label={`Правка: ${editing.project}`} style={{ top: editing.top, bottom: editing.bottom, left: editing.left, maxHeight: editing.maxHeight }}>
         <SheetEditor key={`${editing.project}:${editing.field}`} row={row} field={editing.field} busy={busy} today={today} arrivalValues={arrivalValues}
           save={(field, value, text = "") => saveFromEditor(() => onMark({ project: row.project, field, value, text }, true))}
           saveDeadline={(value) => saveFromEditor(() => onDeadline(row.project, value, true))}
@@ -1291,24 +1302,27 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
     const issue = mainIssue(issues, picked);
     if (!issue) return td(dash, "", { title: "Решать нечего: срок не прошёл, блокера нет" });
     // Кнопка — только если нажатие что-то откроет: часы — всем, срок и блокер — тем, кто правит план.
-    const can = issue.action === "hours" ? hours : canEdit && !unread?.has(`${row.project}|${issue.action}`) && !(issue.action === "status" && busy);
+    const { action } = issue;
+    const can = !action ? false : action === "hours" ? hours : canEdit && !unread?.has(`${row.project}|${action}`) && !(action === "status" && busy);
     return td(<span className="zg-why">
       {row.blocker && layout.hidden.has("blocker") && <BlockerSign project={row.project} blocker={row.blocker} />}
       <span className="zg-why-text" data-tone={issue.tone}>{issue.text}</span>
-      {can && <button type="button" className="secondary small" aria-label={`${issue.label} · ${row.project}`} onClick={(event) => solve(event.currentTarget, row.project, issue.action)}>{issue.label}</button>}
+      {can && action && <button type="button" className="secondary small" aria-label={`${issue.label} · ${row.project}`} onClick={(event) => solve(event.currentTarget, row.project, action)}>{issue.label}</button>}
     </span>, "", { title: issues.map((item) => item.text).join("\n") });
   }
   if (key === "launch") {
     if (!row.sheet) return td(dash);
     const signs = LAUNCH_SIGNS.map(([field, label]) => {
       const sign = row.sheet?.[field];
-      return { field, label, name: MARK_LABELS[field], on: sign?.value === "да", manual: Boolean(sign?.manual) };
+      return { field, label, name: MARK_LABELS[field], on: sign?.value === "да",
+        // Уголок — и у набранного ручной «Комплект набран»: в отдельной колонке он такой же.
+        manual: Boolean(sign?.manual) || cellSource(sign) === "mark", source: sign?.manual ? "вручную" : cellSource(sign) === "mark" ? MARK_SOURCE_HINT : "" };
     });
     const missing = signs.filter((sign) => !sign.on).map((sign) => sign.name.toLowerCase());
     const words = missing.length ? `нет: ${missing.join(", ")}` : "всё готово";
     return td(<button type="button" className="zg-flag zg-launch" aria-haspopup="dialog" disabled={!canEdit} aria-label={`${column.name} · ${row.project}: ${words}`}
       onClick={(event) => open(event.currentTarget, row.project, "launch")}>
-      {signs.map((sign) => <i key={sign.field} className={`zg-mark${sign.on ? " on" : ""}${sign.manual ? " manual" : ""}`} aria-hidden="true" title={`${sign.name}: ${sign.on ? "да" : "нет"}${sign.manual ? " — вручную" : ""}`}>{sign.label}</i>)}</button>);
+      {signs.map((sign) => <i key={sign.field} className={`zg-mark${sign.on ? " on" : ""}${sign.manual ? " manual" : ""}`} aria-hidden="true" title={`${sign.name}: ${sign.on ? "да" : "нет"}${sign.source ? ` — ${sign.source}` : ""}`}>{sign.label}</i>)}</button>);
   }
   if (key === "blocker") {
     const blocker = row.blocker;
@@ -1444,7 +1458,7 @@ function SheetLegend({ children }: { children: ReactNode }) {
 /** Значок блокера — кнопка: на планшете подсказки нет, поэтому нажатие (и Enter с клавиатуры) открывает окошко со словом,
  *  причиной, кем и с какого числа (ревью #1526). Esc, щелчок мимо или прокрутка закрывают его, фокус — обратно на значок. */
 function BlockerSign({ project, blocker }: { project: string; blocker: NonNullable<ProductionPlanRow["blocker"]> }) {
-  const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
+  const [place, setPlace] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   const pop = useRef<HTMLDivElement>(null);
   const word = statusLabel(blocker.type);
@@ -1452,7 +1466,8 @@ function BlockerSign({ project, blocker }: { project: string; blocker: NonNullab
   function toggle() {
     if (place) { setPlace(null); return; }
     const rect = button.current?.getBoundingClientRect();
-    setPlace({ top: Math.min((rect?.bottom ?? 0) + 4, window.innerHeight - 140), left: Math.max(8, Math.min(rect?.left ?? 0, window.innerWidth - 296)) });
+    const top = Math.max(8, Math.min((rect?.bottom ?? 0) + 4, window.innerHeight - 140));
+    setPlace({ top, maxHeight: window.innerHeight - top - 8, left: Math.max(8, Math.min(rect?.left ?? 0, window.innerWidth - 296)) });
   }
   return <>
     <button ref={button} type="button" className="zg-block-btn" aria-haspopup="dialog" aria-expanded={Boolean(place)}
@@ -1694,7 +1709,7 @@ function SheetEditor({ row, field, busy, today, arrivalValues, save, saveKeep, s
   const mark = (value: string, note = "") => void attempt(save(field, value, note));
   // Отметка записана, окно открыто; нажатая кнопка гаснет — фокус сразу на «Готово», а не в никуда.
   const doneButton = useRef<HTMLButtonElement>(null);
-  const put = (key: string, value: string) => { doneButton.current?.focus(); void attempt(saveKeep(key, value)); };
+  const put = (key: string, value: string) => { doneButton.current?.focus({ preventScroll: true }); void attempt(saveKeep(key, value)); };
   const autoShown = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) ? formatDate(value) : value;
   const auto = cell?.manual ? <button className="secondary small" disabled={busy} onClick={() => mark("авто")}>
     Вернуть расчёт ERP{cell.auto ? `: ${autoShown(cell.auto)}${field === "ready" ? "%" : ""}` : ""}
@@ -1720,7 +1735,6 @@ function SheetEditor({ row, field, busy, today, arrivalValues, save, saveKeep, s
 
   // Все отметки проекта одним окошком (P7): та же запись, что в отдельных колонках, — только явным «Да» / «Нет».
   if (field === "launch") return <>{head("Готовность к запуску")}
-    {failed}
     <ul className="zg-launch-list">{LAUNCH_FIELDS.map((key) => {
       const own = row.sheet?.[key];
       const value = own?.value === "да" ? "да" : "нет";
@@ -1729,10 +1743,13 @@ function SheetEditor({ row, field, busy, today, arrivalValues, save, saveKeep, s
         <span><b>{name}</b><small>{markFrom(key, own)}{own?.manual && !MANUAL_ONLY.has(key) ? `, расчёт ERP: ${own.auto || "нет"}` : ""}</small></span>
         {["да", "нет"].map((option) => <button key={option} type="button" className={`secondary small${option === value ? " on" : ""}`} disabled={busy || option === value} aria-pressed={option === value}
           aria-label={`${name}: ${option}`} onClick={() => put(key, option === own?.auto ? "авто" : option)}>{option === "да" ? "Да" : "Нет"}</button>)}
-        {own?.manual ? <button type="button" className="secondary small" disabled={busy} aria-label={`${name}: убрать отметку`} onClick={() => put(key, "авто")}>Убрать отметку</button> : <span />}
+        {/* Кнопки нет — её место занято всё равно: появись она после «Да», «Да» и «Нет» уехали бы влево, и второй щелчок
+            по тому же месту снял бы только что поставленную отметку. */}
+        <button type="button" className={`secondary small${own?.manual ? "" : " zg-launch-none"}`} disabled={busy || !own?.manual} aria-hidden={own?.manual ? undefined : true}
+          aria-label={`${name}: убрать отметку`} onClick={() => put(key, "авто")}>Убрать отметку</button>
       </li>;
     })}</ul>
-    <div className="zg-pop-acts"><button type="button" ref={doneButton} className="secondary small zg-pop-cancel" autoFocus onClick={close}>Готово</button></div>
+    <div className="zg-pop-acts">{failed}<button type="button" ref={doneButton} className="secondary small zg-pop-cancel" autoFocus onClick={close}>Готово</button></div>
   </>;
 
   const flag = COLUMNS.find((column) => column.key === field && column.flag);

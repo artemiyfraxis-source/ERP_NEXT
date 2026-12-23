@@ -39,7 +39,12 @@ export function matchesException(row: ProductionPlanRow, kind: ExceptionKind, to
 
 /** Что сделать со строкой: сменить срок, снять блокер, посмотреть часы проекта. */
 export type IssueAction = "deadline" | "status" | "hours";
-export interface RowIssue { kind: ExceptionKind; text: string; tone: "danger" | "warning"; action: IssueAction; label: string }
+export interface RowIssue { kind: ExceptionKind; text: string; tone: "danger" | "warning"; /** Нет — решать кнопкой нечего: изделие сделано, дальше отгрузка. */
+  action?: IssueAction; label?: string }
+
+/** Этапы, на которых производство закончено («Готово» лестницы и всё после него), а отгрузки ещё нет. */
+const MADE_STAGES: ReadonlySet<string> = new Set(["Готово", "ОТК", "ОТК пройден", "Принято складом", "Готово к отгрузке", "Упаковано", "На отгрузке"]);
+export const isMade = (row: Pick<ProductionPlanRow, "stage">): boolean => MADE_STAGES.has(row.stage);
 
 function overdueText(row: ProductionPlanRow): string {
   const days = Math.abs(Math.min(row.work_days_left ?? row.days_left ?? 0, 0));
@@ -60,7 +65,9 @@ export function rowIssues(row: ProductionPlanRow, today: string, forecast: Forec
   if (row.blocker) issues.push({ kind: "blocked", tone: statusTone(row.blocker.type) === "danger" ? "danger" : "warning", action: "status", label: "Снять блокер…",
     text: `${statusLabel(row.blocker.type)}${row.blocker.text ? `: ${row.blocker.text}` : ""}` });
   const overdue = matchesException(row, "overdue", today, forecast);
-  if (overdue) issues.push({ kind: "overdue", tone: "danger", text: overdueText(row), action: "deadline", label: "Перенести срок" });
+  // Изделие готово, срок прошёл: переносить его незачем — осталось отгрузить. В «Просрочено» проект остаётся, как и в «Сроки горят».
+  if (overdue && isMade(row)) issues.push({ kind: "overdue", tone: "warning", text: `Готово, не отгружено · ${overdueText(row).replace("Срок прошёл:", "срок прошёл").replace("Срок", "срок")}` });
+  else if (overdue) issues.push({ kind: "overdue", tone: "danger", text: overdueText(row), action: "deadline", label: "Перенести срок" });
   // Срок уже прошёл — «позже срока» ничего не добавляет.
   if (!overdue && project?.status === "не успевает") issues.push({ kind: "late", tone: "danger", text: lateText(row, project, horizon), action: "hours", label: "Часы проекта" });
   if (!row.deadline) issues.push({ kind: "nodate", tone: "warning", text: "Срока нет", action: "deadline", label: "Задать срок" });

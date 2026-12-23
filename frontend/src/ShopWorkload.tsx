@@ -201,9 +201,10 @@ function WorkloadPanels({ openProject, source, planRows, focus = "", onFocusClos
         rows={rows}
         columns={columns}
         rowKey={(row) => row.project}
-        // Отбор по ссылке — не личный выбор: он не запоминается вместо сохранённого у человека.
+        // Отбор по ссылке — не личный выбор: он нигде не запоминается, и ссылка всегда открывает «Нет в реестре», даже если в
+        // прошлый раз здесь нажали другой отбор.
         key={onlyOutside ? "outside" : "all"}
-        storageKey={onlyOutside ? "production-workload:outside" : "production-workload"}
+        storageKey={onlyOutside ? undefined : "production-workload"}
         defaultPreset={onlyOutside ? OUTSIDE_PRESET : ""}
         presets={[
           { label: "Не успевают", test: (row) => row.status === "не успевает" },

@@ -1197,6 +1197,12 @@ it("the sheet stays the registry's projects; one line under it names the rest an
   // Таблица стоит первой: ради неё и пришли.
   expect(table.compareDocumentPosition(screen.getByRole("region", { name: "Загрузка по людям" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(document.querySelector(".wl-summary")).toHaveTextContent("проектов: 5 = 3 в листе плана + 2 вне реестра");
+  // Нажали здесь другой отбор и пришли по ссылке снова — опять «Нет в реестре», а не прошлый отбор (ревью #1640).
+  fireEvent.click(within(table).getByRole("button", { name: /^В срок/ }));
+  expect(shown()).toEqual(["998К.1"]);
+  fireEvent.click(screen.getByRole("tab", { name: "План" }));
+  fireEvent.click(screen.getByRole("button", { name: /вне реестра/ }));
+  expect(within(screen.getByRole("region", { name: "Проекты: часы и прогноз" })).getByRole("button", { name: /^Нет в реестре/ })).toHaveAttribute("aria-pressed", "true");
   // Отбор по ссылке не остаётся личным выбором: со вкладки открывается вся таблица.
   fireEvent.click(screen.getByRole("tab", { name: "План" }));
   fireEvent.click(screen.getByRole("tab", { name: "Загрузка" }));
@@ -1359,4 +1365,24 @@ it("«Загрузка» says when the plan itself did not load, and a shipped p
   fireEvent.click(screen.getByRole("tab", { name: "План" }));
   await screen.findByText("702К.1");
   expect(chips()).toContain("Не успевают 1");
+});
+
+it("a status write re-reads the forecast too: lifting a blocker updates «Не успевают» and «Стоят» (review #1640)", async () => {
+  let blocked = true;
+  const asked: string[] = [];
+  const held = () => ({ ...plan, rows: [row({ project: "703К.1", deadline: "2026-10-16", days_left: 24, blocker: blocked ? { type: "СТОП", text: "оплата", since: "2026-09-21T09:00:00+02:00", who: "Мастер" } : null })] });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    asked.push(`${(init?.method ?? "GET").toUpperCase()} ${path}`);
+    if (path === "/api/production/plan/events") { blocked = false; return json({ event: null }, 201); }
+    if (path === "/api/production/workload") return json(workloadOf([forecastRow("703К.1", blocked ? {} : { status: "в срок", ready: "2026-10-10", slack_days: 6 })]));
+    if (path === "/api/production/calendar") return json({ holidays: [], absences: [], shift: {} });
+    return json(held());
+  });
+  render(<ProductionPlanPage principal={principal} />);
+  await waitFor(() => expect(chips().slice(1, 3)).toEqual(["Не успевают 1", "Стоят 1"]));
+  fireEvent.click(screen.getByRole("button", { name: "Снять блокер… · 703К.1" }));
+  fireEvent.click(screen.getByRole("button", { name: "Снять СТОП" }));
+  await waitFor(() => expect(chips().slice(1, 3)).toEqual(["Не успевают 0", "Стоят 0"]));
+  expect(asked.filter((call) => call === "GET /api/production/workload")).toHaveLength(2);
 });
