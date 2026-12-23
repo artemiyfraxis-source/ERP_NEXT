@@ -413,7 +413,7 @@ export interface WarehouseDestination {
 export interface WarehouseLot extends GrnPassport {
   id: string;
   version: number;
-  /** The day the lot was accepted (Moscow, «2026-12-10»), as the label's «поступило»; null — the data has none. The stock
+  /** The day the lot was accepted (the shop's day, «2026-12-10»), as the label's «поступило»; null — the data has none. The stock
    *  list reads it for every lot; an answer of a single operation does not carry it. */
   received_on?: string | null;
   /** The lot came from the old system: it was accepted before the transfer, the day is not known. */
@@ -6214,6 +6214,8 @@ export interface KitsetComponent {
   unit: string;
   lot: KitsetLot | null;
   reserve?: KitsetReserve | null;
+  /** A printed mark without a bound ГРН: the marking printer's consumable, never picked into the kit. */
+  printer_mark?: boolean;
 }
 
 /** Строка реестра «КД» (SUPPLYMAP TcKd.gs): файл хранится в базе ERP (`stored`), его отдаёт `documentUrl`.

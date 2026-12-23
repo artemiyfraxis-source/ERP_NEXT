@@ -332,3 +332,29 @@ describe("SpecTab — сохранение строк по очереди", () =
     await waitFor(() => expect(screen.queryByText(/осталась со старым количеством/)).toBeNull());
   });
 });
+
+describe("SpecTab: марка маркиратора", () => {
+  const NOTE = "расходник маркиратора — в набор не идёт";
+  const marked = (patch: Partial<KitsetComponent>) => ({
+    ...card, assemblies: [{ ...assembly, components: [{ ...component("Маркировка 2/1мм", "4"), ...patch }, component("XHP-4", "1")] }],
+  }) as KitsetCard;
+
+  it("строка марки остаётся с пометкой и «выбрать со склада»; у прочих строк и в ответе без признака пометки нет", () => {
+    const view = show({ card: marked({ printer_mark: true }) });
+    expect(screen.getAllByText(NOTE)).toHaveLength(1);
+    expect(screen.getByText(NOTE).closest("tr")!.textContent).toContain("Маркировка 2/1мм");
+    expect(screen.getByText(NOTE).closest("tr")!.textContent).toContain("выбрать со склада");
+    view.unmount();
+    show({ card: marked({}) });
+    expect(screen.queryByText(NOTE)).toBeNull();
+  });
+
+  it("новое название: пометка уходит и карточка перечитывается — решает сервер", async () => {
+    vi.spyOn(projectSpecApi, "saveLines").mockResolvedValue(ok());
+    const reload = vi.fn(async () => undefined);
+    show({ card: marked({ printer_mark: true }), reload });
+    type("Наименование Маркировка 2/1мм", "Трубка маркировочная");
+    expect(screen.queryByText(NOTE)).toBeNull();
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  });
+});

@@ -10,7 +10,7 @@ import pytest
 
 from app.main import app
 from app.shared import clock
-from app.shared.clock import (DEFAULT_SHOP_TZ, SHOP_TZ, as_utc, shop_day, shop_midnight, shop_moment, shop_now,
+from app.shared.clock import (DEFAULT_SHOP_TZ, SHOP_TZ, as_utc, shop_ago, shop_day, shop_midnight, shop_moment, shop_now,
                               shop_today, shop_zone)
 
 APP = Path(__file__).resolve().parents[2] / "app"
@@ -44,6 +44,20 @@ def test_a_shop_day_lasts_23_24_or_25_hours(day, hours):
     assert as_utc(end) - as_utc(start) == timedelta(hours=hours)
     # «+ 24 ч» в UTC промахивается мимо полуночи в эти два дня
     assert (as_utc(start) + timedelta(hours=24) == as_utc(end)) is (hours == 24)
+
+
+@pytest.mark.parametrize("morning,wall", [
+    (datetime(2027, 3, 28, 10), datetime(2027, 3, 27, 21)),     # ночь на летнее время: по стенным часам прошло 13
+    (datetime(2027, 10, 31, 10), datetime(2027, 10, 30, 23)),   # ночь на зимнее: по стенным часам прошло 11
+    (datetime(2026, 12, 22, 10), datetime(2026, 12, 21, 22)),
+])
+def test_twelve_hours_ago_are_twelve_real_hours_on_the_switch_nights_too(morning, wall):
+    now = morning.replace(tzinfo=SHOP_TZ)
+    ago = shop_ago(now, timedelta(hours=12))
+    assert ago.replace(tzinfo=None) == wall and ago.tzinfo is SHOP_TZ   # пояс прежний: SQLite хранит стенные часы
+    assert as_utc(now) - as_utc(ago) == timedelta(hours=12)
+    assert shop_ago(as_utc(now), timedelta(hours=12)) == as_utc(now) - timedelta(hours=12)
+    assert shop_ago(morning, timedelta(hours=12)) == morning - timedelta(hours=12)   # без пояса перехода нет
 
 
 def test_the_deprecated_names_are_the_same_objects_for_one_release():
@@ -108,9 +122,61 @@ def test_the_scripts_outside_the_app_do_not_use_the_deprecated_names():
     assert (scripts / "sqlite_to_postgres.py").exists() and not found, found
 
 
-def test_no_business_date_from_the_process_zone():
-    naive = re.compile(r"datetime\.now\(\s*\)|date\.today\(\s*\)|datetime\.today\(\s*\)|datetime\.utcnow\(")
-    found = [f"{path.relative_to(APP).as_posix()}:{number}" for path in sorted(APP.rglob("*.py"))
-             for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
-             if naive.search(line) and not line.lstrip().startswith("#") and "process zone" not in line]
-    assert not found, found
+# Время мимо часов цеха: часы и пояс процесса, свой пояс рядом с clock.py, день, отрезанный по UTC. Моменты в UTC
+# (`datetime.now(UTC)`) — не нарушение: это тот же момент, день по нему берут `shop_day` / `shop_midnight`.
+UTC_NAME = r"(?:UTC|timezone\.utc)"
+WRONG_CLOCK = re.compile("|".join((
+    r"\bdatetime\.now\(\s*(?:None|tz=None)?\s*\)", r"\bdatetime\.now\b(?!\()", r"\b(?:date|datetime)\.today\b", r"\butcnow\b",
+    r"\butcfromtimestamp\b", r"\bfromtimestamp\([^,]*\)\s*(?:$|[^,\s])", r"\.astimezone\(\s*\)", r"\btime\.(?:localtime|strftime|ctime)\(",
+    r"\bZoneInfo\(", r"\btimezone\(\s*[-+]?\s*(?:datetime\.)?timedelta", r"[\"']Europe/", r"\bpytz\b", r"\bdateutil\.tz\b",
+    rf"now\(\s*{UTC_NAME}\s*\)\.(?:date|strftime|replace\(hour)\b", rf"\bcombine\(.*tzinfo\s*=\s*{UTC_NAME}\)",
+    rf"\bcombine\([^,]+,[^,]+,\s*{UTC_NAME}\)",
+)))
+CLOCK_PLACES = {
+    ("shared/clock.py", 'DEFAULT_SHOP_TZ = "Europe/Berlin"'), ("shared/clock.py", "return ZoneInfo(raw)"),
+    ("shared/clock.py", "the process zone (`datetime.now()`, `date.today()`) and never a fixed offset."),
+    ("main.py", '`{"zone": "Europe/Berlin", "now": "2026-12-22T14:05:31.123+01:00", "today": "2026-12-22"}`."""'),
+    # Прежний пояс называет тот, кто запускает перенос смен.
+    ("workflows/shift_zone_move.py", "zone = None if args.revert else ZoneInfo(named)"),
+    # Дата приёмки без времени: полночь UTC — тот же день и в цеху; момент нужен только для порядка строк реестра.
+    ("workflows/production_registry_api.py",
+     'received = datetime.combine(good.received_at, time.min, tzinfo=UTC) if good.received_at else self.entry["first"]'),
+    ("workflows/production_registry_api.py",
+     "received = datetime.combine(good.received_at, time.min, tzinfo=UTC) if good.received_at else None"),
+}
+
+
+def test_the_server_reads_time_only_by_the_shop_clock():
+    """Новая строка здесь — чаще всего ошибка: «сегодня» — `shop_today`, граница дня — `shop_midnight`, день момента —
+    `shop_day`, срок назад — `shop_ago`. Исключение вносится в CLOCK_PLACES с причиной; лишнее исключение — тоже ошибка."""
+    found, used = [], set()
+    for path in sorted(APP.rglob("*.py")):
+        rel = path.relative_to(APP).as_posix()
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if WRONG_CLOCK.search(line) and not line.lstrip().startswith("#"):
+                if (rel, line.strip()) in CLOCK_PLACES:
+                    used.add((rel, line.strip()))
+                else:
+                    found.append(f"{rel}:{number}: {line.strip()}")
+    assert not found, "\n".join(found)
+    assert used == CLOCK_PLACES, CLOCK_PLACES - used
+
+
+@pytest.mark.parametrize("line", [
+    "now = datetime.now()", "now = datetime.now(tz=None)", "at: datetime = field(default_factory=datetime.now)", "today = date.today()",
+    "Column(default=datetime.utcnow)", "day = datetime.today().date()", "at = datetime.fromtimestamp(stat.st_mtime)", "local = at.astimezone()",
+    'stamp = time.strftime("%d.%m.%Y")', 'zone = ZoneInfo("Europe/Moscow")', "zone = timezone(timedelta(hours=1))", "day = datetime.now(UTC).date()",
+    "low = datetime.combine(day, datetime.min.time()).replace(tzinfo=timezone.utc)", "low = datetime.combine(day, time.min, UTC)",
+    "low = datetime.combine(day, time.min, tzinfo=UTC)",
+])
+def test_the_guard_sees_every_wrong_clock(line):
+    assert WRONG_CLOCK.search(line)
+
+
+@pytest.mark.parametrize("line", [
+    "now = datetime.now(UTC)", "now = datetime.now(SHOP_TZ)", "now = shop_now()", "low = shop_midnight(day)",
+    "low = datetime.combine(day, time.min, tzinfo=SHOP_TZ).astimezone(UTC)", "at = datetime.fromtimestamp(value, UTC)",
+    "started = time.monotonic()", "zone = timezone.utc",
+])
+def test_the_guard_lets_the_shop_clock_and_utc_moments_through(line):
+    assert not WRONG_CLOCK.search(line)
