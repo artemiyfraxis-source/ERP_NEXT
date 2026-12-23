@@ -2129,7 +2129,8 @@ def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_
     plan = post(env, session_path(view, "/plan"), {"target": target})
     assert plan["refusal"] is None and plan["adapters"] == [dict(end="A", instrument_id=str(adapter), number="СИ.031",
         name="Переходник SMA male–SMA male", article="", serial_number="", grn="",
-        text="3,5 мм вилка – 3,5 мм вилка", characterized=True, corrected=True)]
+        text="3,5 мм вилка – 3,5 мм вилка", characterized=True, corrected=True, reversed=False, side_to_port=1,
+        turnable=True)]
     env["stub"].dut_vswr = 1.2
     measure(env, state(env), target)
     env["stub"].drive()
