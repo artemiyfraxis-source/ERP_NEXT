@@ -13,6 +13,7 @@ from itertools import count
 import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 from types import SimpleNamespace
@@ -342,8 +343,8 @@ def test_a_connection_outside_the_erp_cannot_purge_on_sqlite(base):
 
 
 def test_only_the_named_purgers_use_the_exception():
-    """A new purge is a decision, not a side effect: it is added here with its reason."""
-    users, setters = {}, set()
+    """A new purge is a decision, not a side effect: it is added here with its reason. Nothing switches the triggers off."""
+    users, setters, switches = {}, set(), set()
     for folder in (BACKEND / "app", BACKEND.parent / "scripts", BACKEND.parent / "deploy"):
         for path in folder.rglob("*"):
             if path.suffix not in {".py", ".sh", ".sql", ".ps1", ".mjs"}:
@@ -354,7 +355,9 @@ def test_only_the_named_purgers_use_the_exception():
                 users[name] = calls
             if "allow_purge" in source:
                 setters.add(name)
-    assert setters == {"shared/persistence.py"}
+            if re.search(r"session_replication_role|\b(?:disable|drop)\s+trigger\b", source, re.IGNORECASE):
+                switches.add(name)
+    assert (setters, switches) == ({"shared/persistence.py"}, set())
     assert users == {
         "shared/persistence.py": 1,                  # its definition
         "modules/production/infrastructure.py": 2,   # the journal of a deleted project; a deleted task's baseline lines
