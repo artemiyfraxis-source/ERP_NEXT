@@ -6,6 +6,7 @@ import { IntakeWindow, RollbackActWindow } from "./IntakeWindow";
 import type { IntakeAct, IntakeRow, OtkFacts } from "./productionIntakeApi";
 
 afterEach(() => cleanup());
+const plain = (node: HTMLElement) => node.textContent?.replace(/\u00a0/g, " ");
 
 const act = (over: Partial<IntakeAct> = {}): IntakeAct => ({ grn: "FRX.26.000014", quantity: "10", received_at: "2026-12-20T09:00:00", location: "A1", grn_contract_version: 1,
   quality_state: "RELEASED", quality_basis: "Приёмка из производства", ...over });
@@ -26,7 +27,7 @@ it("карточка: акт ГП — нейтральное «Принято с
   const cells = openCard(row({ otk: otk() }), [act(), act({ grn: "FRX.26.000015" })]);
   expect(screen.queryByText(/ГОДЕН/)).toBeNull();
   expect(screen.getAllByText("Принято складом").map((chip) => chip.dataset.tone)).toEqual(["neutral", "neutral"]);
-  expect(cells.map((cell) => cell.textContent)).toEqual(["принято 8 · на доработке 1 · брак 1 · без решения 0", ""]);
+  expect(cells.map(plain)).toEqual(["принято 8 · на доработке 1 · брак 1 · без решения 0", ""]);
   expect(cells[0].querySelector(".tone-warn, .tone-danger, .tone-ok")).toBeNull();
 });
 
@@ -40,7 +41,7 @@ it("карточка: брак точно среди принятого — ян
   const [cell] = openCard(row({ otk: otk({ defects_taken: true }) }));
   const line = within(cell).getByTitle("Среди принятого складом есть изделия на доработке или с браком ОТК");
   expect(line).toHaveClass("tone-warn");
-  expect(line.textContent).toBe("принято 8 · на доработке 1 · брак 1 · без решения 0");
+  expect(plain(line)).toBe("принято 8 · на доработке 1 · брак 1 · без решения 0");
 });
 
 it("ответ старого сервера без `otk`: окна открываются, про ОТК — «—», а не «не ведётся»", () => {
