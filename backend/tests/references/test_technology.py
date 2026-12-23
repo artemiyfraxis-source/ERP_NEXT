@@ -377,6 +377,40 @@ def test_another_number_is_another_terminal(stored, asked):
     assert matching_terminal_records((replace(LUG, article=stored),), asked, any_sign=True) == ()
 
 
+@pytest.mark.parametrize(("stored", "asked"), [
+    ("НВИ 25-4", "НВИ 2.5-4"), ("НВИ 2.5-4", "НВИ 25-4"), ("НШВ 10-12", "НШВ 1.0-12"), ("SYM-001T-P06", "SYM-001T-P0.6"),  # the dot was dropped: ten times the copper
+    ("НВИ 2,54", "НВИ 2,5-4"), ("НВИ 2.54", "НВИ 2.5-4"), ("НВИ 2.5-4", "НВИ 2.54"), ("РПИ-М 1.5-(6.3)", "РПИ-М 1.5-(63)"),  # where the fraction ends
+    ("НВИ 25-4", "КВТ НВИ 2.5-4"), ("SYM-001T-P06", "SYM-001T-P0.6(N)"), ("SYM-001T-P06", "JST SYM-001T-P0.6(N)"),
+])
+def test_a_fraction_is_another_number_for_every_crimp(stored, asked):
+    """Main dropped the dot between two digits: the card of a 2,5 mm² lug got the row of a 25 mm² one, its height and force (review of #1645)."""
+    for row in (replace(LUG, article=stored), replace(LUG, article="REEL-1", article_bag=stored)):
+        for any_sign in (False, True):
+            assert matching_terminal_records((row,), asked, any_sign=any_sign) == ()
+            assert resolve_terminal((row,), asked, (wire_section("НВ4 1,5"),), any_sign=any_sign).pull_force == ""
+
+
+@pytest.mark.parametrize(("stored", "asked"), [
+    ("430300001", "43030-0001"), ("43030-0001", "430300001"), ("430300001", "Molex 43030-0001"), ("16020086", "Molex 16-02-0086"), ("500798000", "Molex 500798000"),  # Molex: without a fraction a hyphen says nothing
+    ("SYM-001T-P0.6", "SYM-001T-P0.6(N)"), ("SYM-001T-P0.6", "JST SYM-001T-P0.6(N)"), ("SYM-001T-P0.6", "sym 001t p0.6"), ("НВИ 2.5-4", "нви2.5 - 4"), ("НВИ 2.5-4", "НВИ_2.5/4"),
+    ("НВИ 2.5-4", "НВИ 2. 5-4"), ("НВИ 2,5-4", "НВИ 2 ,5-4"), ("НВИ 2.5-4", "КВТ НВИ 2.5-4"), ("РПИ-М 1.5-(6.3)", "РПИ-М 1.5-6.3"), ("X-1", "x1"),
+])
+def test_another_spelling_of_the_same_numbers_finds_its_row_as_before(stored, asked):
+    other = replace(LUG, article="НВИ 1.5-4")
+    for row in (replace(LUG, article=stored), replace(LUG, article="REEL-1", article_bag=stored)):
+        assert matching_terminal_records((other, row), asked) == matching_terminal_records((other, row), asked, any_sign=True) == (() if stored == "X-1" else (row,))
+
+
+def test_an_article_of_several_rows_by_its_key_is_nobodys():
+    """«43030-0001» and «430300001» are two rows of the base: a card that writes neither gets neither — nor does the second look decide. One that writes a row's
+    own article has that row."""
+    hyphen, plain = replace(LUG, article="43030-0001"), replace(LUG, article="430300001", pull_force_min="16 AWG: 140")
+    for rows in ((hyphen, plain), (plain, hyphen)):
+        for any_sign in (False, True):
+            assert [matching_terminal_records(rows, asked, any_sign=any_sign) for asked in ("43030 0001", "Molex 430300001", "43030-0001(N)")] == [(), (), ()]
+            assert (matching_terminal_records(rows, "43030-0001", any_sign=any_sign), matching_terminal_records(rows, "430300001", any_sign=any_sign)) == ((hyphen,), (plain,))
+
+
 def test_an_article_of_several_rows_by_its_sign_is_nobodys():
     """«НВИ 2.5-4» and «НВИ 2.5/4» are two articles of the base: whose norm «НВИ 2,5-4» asks for the order of the rows must not decide."""
     dot, slash = LUG, replace(LUG, article="НВИ 2.5/4", pull_force_min="16 AWG: 140")

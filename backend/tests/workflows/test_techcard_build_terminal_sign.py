@@ -1,6 +1,8 @@
 """A crimp of a card finds its terminal whichever decimal sign the card writes — where the card proves that every terminal holds one wire.
 Any other end keeps the answer it had: the norm of one wire is no norm of two (#1622, coordinator 23.12.2026)."""
 
+from dataclasses import replace
+
 import pytest
 
 from app.modules.references.technology import TerminalRecord
@@ -46,6 +48,19 @@ def test_wires_the_card_marks_as_sharing_a_terminal_keep_the_answer_they_had(end
     assert not _finds("НВИ 2,5-4", *wires, **endpoint)
     assert (_norm("НВИ 2,5-4", *wires, **endpoint)["pullForce"], [row["found"] for row in _norm("НВИ 2,5-4", *wires, **endpoint)["bySection"]]) == ("", [False])
     assert _finds("НВИ 2,5-4", *wires)  # not marked, a simple card: a lug each
+
+
+def test_neither_one_wire_nor_two_take_the_norm_of_a_lug_ten_times_as_big():
+    """The base has «НВИ 25-4» and not «НВИ 2.5-4»: main dropped the dot and printed the force of the big lug. Two wires in one lug the base has only with the
+    other sign stay «нет нормы», as an article the base does not have."""
+    big = replace(LUG, article="НВИ 25-4", awg_from="16", awg_to="2", pull_force_min="16 AWG: 900; 14 AWG: 950")
+    wires = [{"art": name, "name": name, "qty": 1} for name in ("НВ4 1,5 красный", "НВ4 1,5 чёрный")]
+    for article, records in (("НВИ 2.5-4", (big,)), ("НВИ 2,5-4", (big,)), ("НВИ 2,5-4", (big, LUG))):
+        for rows, end in ((wires[:1], {}), (wires, {"double": True}), (wires, {"doublePins": [1]})):
+            if records == (big, LUG) and not end:
+                continue  # one wire: the second look finds «НВИ 2.5-4», see above
+            norm = enrich_terminal_norms({"ops": [{"type": "prsTerm", "ep": {"termArt": article, **end}, "wires": rows}]}, records, SIZES)["ops"][0]["terminalNorm"]
+            assert (norm["applicator"], norm["crimpHeight"], norm["pullForce"], [(row["pullForce"], row["found"]) for row in norm["bySection"]]) == ("⚠ НЕТ ДАННЫХ", "", "", [("", False)])
 
 
 # What `buildConfig` of the generator writes for the harness of `tcGenComplex663.fixture` (contacts of XS1, the end «a1»).

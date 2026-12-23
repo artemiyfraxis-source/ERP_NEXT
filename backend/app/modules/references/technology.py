@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from functools import lru_cache
 from math import log
 import re
 from typing import Callable, Iterable, Mapping, Sequence
@@ -353,6 +354,15 @@ def _normalized_article(value: str) -> str:
     return re.sub(r"[\s./()_-]", "", str(value or "").casefold())
 
 
+@lru_cache(maxsize=4096)  # every article of the base is asked for its key at every crimp
+def _article_key(value: str) -> str:
+    """An article as it is written, without spaces . / ( ) _ - and case. The sign of a fraction stays, a dot is no comma here, and beside a fraction so does the
+    boundary between two numbers: «НВИ 2.5-4» is neither «НВИ 25-4» nor «НВИ 2.54» (main dropped the dot, review of #1645). Without a fraction a boundary
+    means nothing: «43030-0001» is «430300001»."""
+    text = re.sub(r"(?<=\d)\s*([.,])\s*(?=\d)", lambda sign: "·" if sign[1] == "." else ",", str(value or ""))
+    return _normalized_article(re.sub(r"(?<=\d)[\s./()_-]+(?=\d)", "|", text) if re.search(r"\d[·,]\d", text) else text)
+
+
 def _decimal_article(value: str) -> str:
     """An article by its numbers: the sign between two digits stays, comma and dot alike, and so does the boundary between two numbers.
     «НВИ 2,5-4» is «НВИ 2.5-4»; it is neither «НВИ 25-4» nor «НВИ 2.54», and «X1, 2», a list, is not «X1.2»."""
@@ -364,22 +374,24 @@ def matching_terminal_records(
     records: Iterable[TerminalRecord], article: str, *, any_sign: bool = False,
 ) -> tuple[TerminalRecord, ...]:
     """The rows of a terminal by its REEL or BAG article (`_terminal_records_by`). `any_sign` — an article no row has is asked once
-    more by its decimal sign: a card writes «2,5» where the base has «2.5», and the other way round (coordinator 22–23.12.2026); rows
-    of several articles are none, whose terminal it is nobody can say. An article that is found without it is found as before. Only for
-    one wire in one contact (`techcard_build._one_wire_per_contact`): the lookup knows no other norm."""
+    more by its decimal sign: a card writes «2,5» where the base has «2.5», and the other way round (coordinator 22–23.12.2026). An
+    article that is found without it is found as before. Only for one wire in one contact (`techcard_build._one_wire_per_contact`):
+    the lookup knows no other norm."""
     records = tuple(records)
-    found = _terminal_records_by(_normalized_article, records, article)
-    if found or not any_sign:
-        return found
-    found = _terminal_records_by(_decimal_article, records, article)
-    return found if len({record.article.casefold().strip() for record in found}) == 1 else ()
+    found = _terminal_records_by(_article_key, records, article)
+    if found is None and any_sign:
+        found = _terminal_records_by(_decimal_article, records, article)
+    return found or ()
 
 
-def _terminal_records_by(key: Callable[[str], str], records: tuple[TerminalRecord, ...], article: str) -> tuple[TerminalRecord, ...]:
-    """Exact, then by the key — without spaces . / ( ) _ - and case —, then without a leading manufacturer word. The stored articles
-    keep their spelling (owner 12.10.2026)."""
+def _terminal_records_by(key: Callable[[str], str], records: tuple[TerminalRecord, ...], article: str) -> tuple[TerminalRecord, ...] | None:
+    """Exact, then by the key (`_article_key`, `_decimal_article`), then without a leading manufacturer word; None — no row. Rows of several
+    articles under one key are none, (): whose terminal it is nobody can say. The stored articles keep their spelling (owner 12.10.2026)."""
     def articles(item: TerminalRecord) -> tuple[str, ...]:
         return tuple(value for value in (item.article, item.article_bag) if value)
+
+    def of_one(rows: tuple[TerminalRecord, ...]) -> tuple[TerminalRecord, ...]:
+        return rows if len({row.article.casefold().strip() for row in rows}) == 1 else ()
 
     exact = str(article or "").casefold().strip()
     matches = tuple(item for item in records if any(value.casefold().strip() == exact for value in articles(item)))
@@ -389,27 +401,27 @@ def _terminal_records_by(key: Callable[[str], str], records: tuple[TerminalRecor
     if len(normalized) >= 3:
         matches = tuple(item for item in records if any(key(value) == normalized for value in articles(item)))
         if matches:
-            return matches
+            return of_one(matches)
     # JST «SYM-001T-P0.6(N)»: «(N)» — внутренняя пометка JST об изменении количества на катушке, контакт тот же
     # (в документации JST артикул без суффикса; 394К.10, 26.10.2026).
     reel_free = key(re.sub(r"\(\s*n\s*\)\s*$", "", str(article or "").strip(), flags=re.IGNORECASE))
     if len(reel_free) >= 3 and reel_free != normalized:
         matches = tuple(item for item in records if any(key(value) == reel_free for value in articles(item)))
         if matches:
-            return matches
+            return of_one(matches)
     words = str(article or "").strip().split()
     without_manufacturer = key(" ".join(words[1:])) if len(words) > 1 else ""
     if len(without_manufacturer) >= 3:
         matches = tuple(item for item in records if any(key(value) == without_manufacturer for value in articles(item)))
         if matches:
-            return matches
+            return of_one(matches)
     # Complete the documented SYM reel alias for a JST-prefixed article only after every existing path misses.
     # https://www.jst.com/resources/faq/ — (N) on SYM-001T-P0.6 changes the reel quantity, not the contact.
     if words and words[0].casefold() == "jst" and re.search(r"\(\s*n\s*\)\s*$", article, re.IGNORECASE):
         base = key(re.sub(r"\(\s*n\s*\)\s*$", "", " ".join(words[1:]), flags=re.IGNORECASE))
         if base == key("SYM-001T-P0.6"):
-            return tuple(item for item in records if any(key(value) == base for value in articles(item)))
-    return ()
+            return of_one(tuple(item for item in records if any(key(value) == base for value in articles(item)))) or None
+    return None
 
 
 @dataclass(frozen=True)
