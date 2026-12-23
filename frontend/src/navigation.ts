@@ -10,7 +10,7 @@ export type Section =
   | "cabinet" | "card"
   | "projects" | "techcards" | "tctemplates" | "references" | "production" | "myops" | "quality" | "registry"
   | "newrequest" | "myrequests" | "requests" | "procurement" | "purchasingrefs" | "primarydocs"
-  | "receiving" | "stock" | "kitting" | "intake"
+  | "receiving" | "stock" | "kitting" | "intake" | "customers"
   | "prodplan" | "staff" | "access" | "notifications" | "operations" | "equipmentsetup" | "machines" | "manualjobs";
 
 export type NavCapabilities = { equipmentSetup?: boolean };
@@ -153,6 +153,8 @@ export const NAV: NavItem[] = [
   { id: "operations", label: "Системный журнал", sub: "аудит и очередь событий", permission: "operations", block: "admin" },
   // Справочники: after «База данных» above
   { id: "purchasingrefs", label: "Закупка", sub: "поставщики · номенклатура · каталог закупок · настройки", permission: "procurement", block: "refs" },
+  // «Заказчики» отгрузки: был кнопкой в шапке «Приёмки с производства» (23.12.2026) — те же два ключа, что у неё.
+  { id: "customers", label: "Заказчики", sub: "адреса · получатели · транспортные компании", anyPermission: ["shipping", "shipping_goods"], block: "refs" },
 ];
 
 /** Tabs that left «Снабжение» (Витя's edit 4): an old `?section=procurement&tab=<tab>` link — a bookmark, «Сегодня»,

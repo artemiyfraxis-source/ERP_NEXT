@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Приёмка с производства — виды</title>
+<link rel="stylesheet" href="../../../frontend/src/styles.css">
+<link rel="stylesheet" href="../../../frontend/src/productionIntake.css">
+<link rel="stylesheet" href="../../../frontend/src/shipping.css">
+<style>
+/* Макет до кода. ?v=a|b|c — где живут виды и «по позициям», ?s=board|shipments|journal|positions — открытый вид. Данные выдуманные. */
+body { margin: 0; }
+.shell { display: flex; height: 100vh; }
+.side { width: 240px; flex: none; box-sizing: border-box; padding: 26px 12px; border-right: 1px solid var(--border); background: var(--card); font-size: 13px; }
+.side b { font-size: 18px; letter-spacing: .06em; padding-left: 8px; } .side p { margin: 14px 8px 6px; font-size: 11px; letter-spacing: .08em; color: var(--muted-foreground); }
+.side a { display: block; padding: 6px 9px; border-radius: 8px; } .side a.on { background: color-mix(in srgb, var(--primary) 12%, var(--card)); color: var(--primary); font-weight: 600; }
+.main { flex: 1; min-width: 0; padding: 30px 34px; overflow: auto; box-sizing: border-box; }
+.head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 12px; }
+.head h1 { margin: 0; font-size: 22px; font-weight: 500; } .head .seg-tabs { margin: 0; } .head .end { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; } .bar .seg-tabs { margin: 0; } .bar .end { margin-left: auto; display: flex; gap: 8px; }
+.bar input { width: min(420px, 100%); padding: 6px 10px; }
+.wrap { border: 1px solid var(--border); border-radius: 12px; overflow: auto; background: var(--card); }
+table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-size: 12px; background: var(--table-head); color: var(--table-head-fg); padding: 8px 4px 8px 8px; border-bottom: 1px solid var(--border); }
+td { padding: 5px 4px 5px 8px; border-bottom: 1px solid var(--border); line-height: 1.3; } tbody tr:nth-child(even) td { background: var(--table-zebra); } td.n, th.n { text-align: right; }
+.main .wrap th, .main .wrap td { white-space: normal; } .main .wrap .nw, .main .wrap .n, .main .wrap .chip { white-space: nowrap; }
+.head .link-button, .bar > .link-button { padding: 0; margin: 0; font-size: 13px; } .w { color: var(--tone-warn); } .grp td { background: var(--accent) !important; }
+.chip { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; white-space: nowrap; background: var(--accent); }
+.chip.ok { color: var(--tone-ok); background: color-mix(in srgb, var(--tone-ok) 12%, var(--card)); } .chip.wa { color: var(--tone-warn); background: color-mix(in srgb, var(--tone-warn) 12%, var(--card)); }
+.cols { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; } .cols > div { background: var(--accent); border-radius: 10px; padding: 12px; min-height: 180px; font-weight: 600; font-size: 14px; }
+.cardm { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-top: 10px; font-weight: 400; font-size: 13px; } .cardm strong { display: block; }
+.nest { display: inline-flex; align-items: center; gap: 2px; } .menuish { position: relative; }
+@media (max-width: 1200px) { .side { display: none; } .main { padding: 20px 18px; } }
+@media (max-width: 720px) { .main { padding: 16px 12px; } .cols { grid-template-columns: 1fr; } .head .end { margin-left: 0; } }
+</style></head><body><div class="shell"><aside class="side"><b>FRAXIS</b><p>СКЛАД</p><a>Приёмка</a><a>Склад</a><a>Комплектация и выдача</a><a class="on">Приёмка с производства</a><p>СПРАВОЧНИКИ</p><a>База данных</a><a>Закупка</a><a>Заказчики</a></aside><main class="main" id="m"></main></div>
+<script>
+const q = new URLSearchParams(location.search), v = q.get("v") || "a", s = q.get("s") || "positions";
+const inJ = s === "journal" || s === "positions";
+const seg = (items, on, cls = "") => `<div class="seg-tabs ${cls}">${items.map(([k, t]) => `<button class="${k === on ? "on" : ""}">${t}</button>`).join("")}</div>`;
+const views = v === "b" ? seg([["board", "Доска"], ["shipments", "Отправки"], ["journal", "Журнал"], ["positions", "Все позиции"]], s) : seg([["board", "Доска"], ["shipments", "Отправки"], ["journal", "Журнал"]], inJ ? "journal" : s);
+const end = `<div class="end"><button class="secondary small">+ Заявка</button><button class="secondary small">+ Приход</button><button class="secondary small" title="Настройка печати">⚙</button></div>`;
+const cust = `<a class="link-button">Заказчики</a>`;
+let h = v === "c" ? `<div class="head"><h1>Приёмка с производства</h1>${end}</div><div class="bar">${views}${cust}</div>` : `<div class="head"><h1>Приёмка с производства</h1>${views}${cust}${end}</div>`;
+const mode = v === "b" ? "" : seg([["journal", "По отправкам"], ["positions", "По позициям"]], s, "sub");
+const tools = (ph, extra = "") => v === "c"
+  ? `<div class="bar"><input placeholder="${ph}"><button class="secondary small">Фильтры</button>${extra}<span class="end">${mode}<button class="secondary small">Колонки</button><button class="secondary small">Excel</button></span></div>`
+  : `${mode || extra ? `<div class="bar">${mode}${extra}</div>` : ""}<div class="bar"><input placeholder="${ph}"><button class="secondary small">Фильтры</button><span class="end"><button class="secondary small">Колонки</button><button class="secondary small">Excel</button></span></div>`;
+const no = '<span class="w">не заполнено</span>', d = '<span class="muted">—</span>', b = '<button class="secondary small">Изменить</button>';
+if (s === "positions") {
+  const wide = innerWidth >= 1500;
+  const R = [["805К.1","КБ1","Жгут питания стойки","","В производстве","100 шт","16.01.2027","08.01.2027","Доставка ТК","СДЭК",d,"ООО «Вымысел»",d,d],
+    ["805К.1","КБ2","Жгут питания блока управления","wa","Принято","5 шт","16.01.2027",d,"Доставка ТК","СДЭК",d,"ООО «Вымысел»",no,d],
+    ["805К.1","КБ2","Жгут питания блока управления","wa","Упаковано","15 шт","16.01.2027",d,"Самовывоз",d,d,"ООО «Вымысел»",no,"PL805К.1-2"],
+    ["805К.1","КБ2","Жгут питания блока управления","ok","Отгружено","20 шт","16.01.2027",d,"Доставка ТК","СДЭК","10480000031","ООО «Вымысел»","УПД-0805/1","PL805К.1-1"],
+    ["811К.2","КБ1","Кабель датчика","","В ожидании",d,"31.01.2027",d,no,no,d,no,d,d],
+    ["833К.11","КБ12","Шлейф управления","ok","Отгружено","1 250 шт","20.12.2026",d,"Доставка ТК","Деловые Линии","26-00031415926","АО «Пример-Прибор»","УПД-0833/2","PL833К.11-2"]];
+  const H = ["Действие","Проект","КБ","Наименование","Этап","Кол-во","Срок","Прогноз готовности","Доставка","ТК","Трек","Организация","№ УПД","PL"];
+  const skip = wide ? [] : [9, 10];
+  const row = (r) => [b, `<b class="nw">${r[0]}</b>`, r[1], r[2], `<span class="chip ${r[3]}">${r[4]}</span>`, `<span class="nw">${r[5]}</span>`, ...r.slice(6, 8).map((x) => `<span class="nw">${x}</span>`), ...r.slice(8, 12), r[12], `<span class="nw">${r[13]}</span>`];
+  h += tools("Проект, КБ, ГРН, организация, УПД, PL или трек", '<button class="board-chip">Только с пробелами</button>') + `<div class="wrap"><table><thead><tr>${H.map((t, i) => skip.includes(i) ? "" : `<th class="${i === 5 ? "n" : ""}">${t}</th>`).join("")}</tr></thead><tbody>${R.map((r) => `<tr>${row(r).map((c, i) => skip.includes(i) ? "" : `<td class="${i === 5 ? "n" : ""}">${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+} else if (s === "journal") {
+  h += tools("Проект, КБ, ГРН, организация, получатель, УПД или трек") + `<div class="bar"><span class="board-chip on">Все · 3</span><span class="board-chip">Не уехали · 1</span><span class="board-chip">Отгружены · 2</span><span class="board-chip">Частичные · 0</span></div><div class="wrap"><table><thead><tr><th>КБ<th>Наименование<th>Статус<th>Отгружена<th class="n">Кол-во<th>ГРН<th>№ УПД<th>Трек<th>Организация</tr></thead><tbody>
+  <tr class="grp"><td colspan="9"><b>805К.1</b> · ООО «Вымысел»</td></tr>
+  <tr class="grp"><td class="nw">Отгрузка 2 из 2<td><a class="link-button">805К.1 · КБ2 · PL805К.1-2</a><td><span class="chip wa">Упакована</span><td>—<td class="n">15 шт<td><td>${no}<td>—<td>ООО «Вымысел»</tr>
+  <tr><td><b>КБ2</b><td>Жгут питания блока управления<td><td><td class="n">15 шт<td class="nw">ГП.26.0000805<td><td><td></tr>
+  <tr class="grp"><td class="nw">Отгрузка 1 из 2<td><a class="link-button">805К.1 · КБ2 · PL805К.1-1</a><td><span class="chip ok">Отгружена</span><td>22.12.2026<td class="n">20 шт<td><td>УПД-0805/1<td>10480000031<td>ООО «Вымысел»</tr>
+  <tr><td><b>КБ2</b><td>Жгут питания блока управления<td><td><td class="n">20 шт<td class="nw">ГП.26.0000805<td><td><td></tr></tbody></table></div>`;
+} else if (s === "shipments") {
+  h += `<div class="bar"><input placeholder="Проект, PL, № УПД, получатель"><button class="board-chip on">Мои действия</button><button class="board-chip">Все отправки</button></div><div class="wrap"><table><thead><tr><th>Проект<th>PL<th>Стадия<th>Организация<th>Получатель<th>Телефон<th>Адрес<th>Доставка<th>ТК<th>№ УПД<th>Трек</tr></thead><tbody><tr><td><b>805К.1</b><td>PL805К.1-2<td>Упакована<td>ООО «Вымысел»<td>Примеров А.<td>+7 900 000-00-14<td>—<td>Самовывоз<td>—<td class="w">внести<td>не нужен</tr></tbody></table></div>`;
+} else {
+  h += `<div class="bar"><input placeholder="Проект, КБ, ГРН, PL, УПД, получатель…"><button class="board-chip">Мои действия</button><button class="board-chip">Только с пробелами</button></div><div class="cols">${["Производство","Принято","Упаковано","На отгрузку","Отгружено"].map((t, i) => `<div>${t}${i === 3 ? '<div class="muted" style="font-weight:400;margin-top:16px">Готового к отгрузке нет.</div>' : `<div class="cardm"><strong>805К.1</strong><span class="muted">ООО «Вымысел»</span><br>КБ2 · Жгут питания блока</div>`}</div>`).join("")}</div>`;
+}
+document.getElementById("m").innerHTML = h;
+</script></body></html>

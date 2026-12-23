@@ -394,17 +394,23 @@ describe("доска по стадиям", () => {
     expect(within(dialog).queryByText("после PL")).toBeNull();
   });
 
-  it("«Журнал» вместо окна: ?tab=journal&shipment= открывает только журнал, неизвестная отправка — тоже журнал", async () => {
+  it("старые ссылки окна журнала открывают вид «Журнал»: ?tab=journal&shipment= — одну отправку с выходом ко всем, неизвестная отправка — тоже журнал", async () => {
     shipments = SHIPMENTS();
-    window.history.replaceState({}, "", "/?tab=journal&shipment=s2");
-    await load(warehouse);
-    expect(screen.getAllByRole("dialog")).toHaveLength(1);
-    expect(screen.queryByRole("dialog", { name: /Карточка/ })).toBeNull();
-    cleanup(); stub();
-    window.history.replaceState({}, "", "/?shipment=нет-такой");
-    await load(warehouse);
-    expect(screen.queryByRole("dialog", { name: /Карточка/ })).toBeNull();
-    expect(await screen.findAllByRole("dialog")).toHaveLength(1);
+    window.history.replaceState({}, "", "/?section=intake&tab=journal&shipment=s2");
+    render(<ProductionIntakePage principal={warehouse} />);
+    const journal = within(await screen.findByRole("region", { name: "Журнал отгрузок" }));
+    expect(screen.getByRole("tab", { name: "Журнал" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(journal.getByText("КБ1")).toBeInTheDocument();
+    expect(journal.queryByText("КБ3")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Показать все отправки" }));
+    expect((await screen.findAllByText(/КБ3/)).length).toBeGreaterThan(0);
+    expect(window.location.search).toBe("?section=intake&view=journal");
+    cleanup(); stub(); window.localStorage.clear();
+    window.history.replaceState({}, "", "/?section=intake&shipment=нет-такой");
+    render(<ProductionIntakePage principal={warehouse} />);
+    expect(await screen.findByRole("region", { name: "Журнал отгрузок" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("меню «⋯»: фокус внутрь, стрелки, Esc возвращает фокус на кнопку; данные проекта открываются и у наблюдателя", async () => {
@@ -557,32 +563,35 @@ describe("доска по стадиям", () => {
     expect(await screen.findByRole("dialog", { name: "Акт приёмки FRX.26.000014" })).toBeInTheDocument();
   });
 
-  it("«Все позиции (Excel)»: одна таблица КБ и отправок без «ОТГ», фильтр «Только с пробелами»", async () => {
+  it("«Журнал → По позициям» (бывшие «Все позиции (Excel)»): одна таблица КБ и отправок без «ОТГ», фильтр «Только с пробелами»", async () => {
     shipments = SHIPMENTS();
     await load(manager);
     expect(screen.queryByRole("link", { name: /Данные отправок/ })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Все позиции (Excel)" }));
-    const dialog = within(await screen.findByRole("dialog", { name: "Все позиции" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Журнал" }));
+    fireEvent.click(screen.getByRole("tab", { name: "По позициям" }));
+    expect(window.location.search).toContain("view=positions");
+    expect(screen.getByRole("tab", { name: "Журнал" })).toHaveAttribute("aria-selected", "true");
+    const dialog = within(await screen.findByRole("region", { name: "Все позиции" }));
     expect(await dialog.findByRole("button", { name: "Открыть 828К. КБ3" })).toBeInTheDocument();
     expect(dialog.getAllByRole("button", { name: "Открыть 591К.3 КБ1" }).length).toBeGreaterThan(0);
     expect(dialog.getAllByRole("table")).toHaveLength(1);
     expect(dialog.getByText("PL711К.3-1")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/ОТГ-\d/);
     expect(dialog.getByRole("button", { name: /Excel/ })).toBeInTheDocument();
-    fireEvent.click(dialog.getByRole("button", { name: "Только с пробелами" }));
+    fireEvent.click(screen.getByRole("button", { name: "Только с пробелами" }));
     expect(dialog.queryByRole("button", { name: "Открыть 711К.3 КБ1" })).toBeNull();
     expect(dialog.getByRole("button", { name: "Открыть 828К. КБ3" })).toBeInTheDocument();
   });
 
-  it("вкладка «Данные отправок» пишется в адрес и открывается снова после F5 (SHELL-21)", async () => {
+  it("вид «Отправки» (бывшая вкладка «Данные отправок») пишется в адрес и открывается снова после F5 (SHELL-21)", async () => {
     window.history.replaceState({}, "", "/?section=intake");
     shipments = SHIPMENTS();
     await load(manager);
-    fireEvent.click(screen.getByRole("tab", { name: "Данные отправок" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Отправки" }));
     expect(window.location.search).toBe("?section=intake&view=data");
     cleanup();
     render(<ProductionIntakePage principal={manager} />);
-    expect(await screen.findByRole("tab", { name: "Данные отправок" })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByRole("tab", { name: "Отправки" })).toHaveAttribute("aria-selected", "true");
     fireEvent.click(screen.getByRole("tab", { name: "Доска" }));
     expect(window.location.search).toBe("?section=intake");
     window.history.replaceState({}, "", "/");
@@ -598,20 +607,85 @@ describe("доска по стадиям", () => {
   });
 });
 
-describe("«+ Приход ГП на склад»", () => {
+describe("шапка: виды слева, создание и ⚙ справа", () => {
+  const both1 = { ...base, permissions: { shipping: "edit" as const, shipping_goods: "edit" as const, warehouse: "edit" as const } };
+  const tab = (name: string) => screen.getByRole("tab", { name });
+
+  it("три вида; справа только «+ Заявка», «+ Приход» и ⚙; таблиц за кнопками нет", async () => {
+    await load(both1);
+    expect(within(screen.getByRole("tablist", { name: "Вид" })).getAllByRole("tab").map((item) => item.textContent)).toEqual(["Доска", "Отправки", "Журнал"]);
+    const actions = document.querySelector(".page-actions") as HTMLElement;
+    expect(within(actions).getAllByRole("button").map((item) => item.getAttribute("aria-label") ?? item.textContent)).toEqual(["Заявка на отгрузку", "Приход ГП на склад", "Настройка печати"]);
+    expect(within(actions).getAllByRole("button").map((item) => item.textContent)).toEqual(["+ Заявка", "+ Приход", "⚙"]);
+    expect(within(actions).getAllByRole("button").map((item) => item.title)).toEqual(["Заявка на отгрузку", "Приход ГП на склад", "Настройка печати"]);
+    fireEvent.click(within(actions).getByRole("button", { name: "Заявка на отгрузку" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("«Заказчики» — ссылка на раздел справочников", async () => {
+    await load(manager);
+    const link = screen.getByRole("link", { name: "Заказчики" });
+    expect(link).toHaveAttribute("href", "?section=customers");
+    fireEvent.click(link);
+    expect(window.location.search).toBe("?section=customers");
+  });
+
+  it("вид помнится за сотрудником: меню открывает последний, у другого — доска; «Журнал» помнит «По позициям»", async () => {
+    window.history.replaceState({}, "", "/?section=intake");
+    await load(both1);
+    fireEvent.click(tab("Журнал"));
+    fireEvent.click(tab("По позициям"));
+    fireEvent.click(tab("Доска"));
+    fireEvent.click(tab("Журнал"));
+    expect(tab("По позициям")).toHaveAttribute("aria-selected", "true");
+    cleanup(); window.history.replaceState({}, "", "/?section=intake");
+    const { unmount } = render(<ProductionIntakePage principal={both1} />);
+    expect(await screen.findByRole("region", { name: "Все позиции" })).toBeInTheDocument();
+    expect(window.location.search).toBe("?section=intake&view=positions");
+    unmount(); window.history.replaceState({}, "", "/?section=intake");
+    await load({ ...both1, user: { ...both1.user, id: "u2" } });
+    expect(tab("Доска")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("ссылка на проект, отправку или колонку открывает доску, что бы ни помнилось; испорченная память — тоже доску", async () => {
+    window.localStorage.setItem("erp-intake-view:u1", JSON.stringify({ view: "positions", journal: "positions" }));
+    for (const query of ["q=591К.3", "tab=accepted", "filter=gaps"]) {
+      window.history.replaceState({}, "", `/?section=intake&${query}`);
+      await load(both1);
+      expect(tab("Доска")).toHaveAttribute("aria-selected", "true");
+      cleanup();
+    }
+    window.history.replaceState({}, "", "/?section=intake");
+    for (const broken of ["{", "null", '{"view":"grid"}']) {
+      window.localStorage.setItem("erp-intake-view:u1", broken);
+      await load(both1);
+      cleanup();
+    }
+  });
+
+  it("поиск на доске ждёт возвращения из «Журнала»", async () => {
+    await load(both1);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Поиск по доске" }), { target: { value: "710К.2" } });
+    fireEvent.click(tab("Журнал"));
+    fireEvent.click(tab("Доска"));
+    expect(screen.getByRole("searchbox", { name: "Поиск по доске" })).toHaveValue("710К.2");
+  });
+});
+
+describe("«+ Приход»: приход ГП на склад", () => {
   it("кнопка есть у склада и заменяет «+ Позиция ГП»; у менеджера без права склада её нет", async () => {
     await load(warehouse);
-    expect(screen.getByRole("button", { name: "+ Приход ГП на склад" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Приход ГП на склад" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "+ Позиция ГП" })).toBeNull();
     cleanup();
     await load(manager);
-    expect(screen.queryByRole("button", { name: "+ Приход ГП на склад" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Приход ГП на склад" })).toBeNull();
     expect(screen.queryByRole("button", { name: "+ Позиция ГП" })).toBeNull();
   });
 
   it("кнопка открывает окно прихода", async () => {
     await load(warehouse);
-    fireEvent.click(screen.getByRole("button", { name: "+ Приход ГП на склад" }));
+    fireEvent.click(screen.getByRole("button", { name: "Приход ГП на склад" }));
     expect(await screen.findByRole("dialog", { name: "Приход готовой продукции" })).toBeInTheDocument();
   });
 });
