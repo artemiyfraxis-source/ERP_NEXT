@@ -347,11 +347,31 @@ def test_a_kb_is_not_measured_with_a_sma_end_on_the_precision_plane(env, monkeyp
     assert shown(env, target)["chain_token"] == planned["chain_token"]
 
 
-def test_a_sma_end_on_a_bare_cable_is_the_plans_own(env, monkeypatch):  # noqa: F811
-    """No permanent adapters: the planner puts the SMA end of СИ.049 on the 3,5 мм end of the port cable, and that is no reason to
-    refuse — neither when the adapter of the other port is turned, nor when it is turned itself."""
+def test_an_adapter_the_stand_has_not_turned_stands_as_planned(env, monkeypatch):  # noqa: F811
+    """A session keeps the plan it was opened with, here with the SMA end of СИ.053 on СИ.006. Another adapter is turned, on the other
+    port: that is no word about СИ.053, and no reason to refuse because of it."""
     target = sma_male_kb(env, monkeypatch)
-    first, second = precise_card(env, "СИ.049", SMA_F, port(male=False)), cards_of(env)["СИ.050"]
+    for number in ("СИ.053", "СИ.057"):
+        precise_card(env, number, port(male=False), SMA_F)
+    _kb_session(env, UUID(target["task_id"]))
+    with env["sessions"]() as session:
+        row = session.scalar(LATEST)
+        kept = json.loads(json.dumps(row.snapshot["assembly"]))
+        next(one for one in kept["adapters"] if one["side"] == "left")["reversed"] = True
+        row.snapshot = {**row.snapshot, "assembly": kept}
+        session.commit()
+    plain = cards_of(env)["СИ.050"]   # 3,5 мм розетка – розетка: either end may be on СИ.007
+    declare(env, 2, (plain, False))
+    found = shown(env, {**target, "port2": str(plain)})
+    assert found["refusal"] is None and sides(found) == [("СИ.053", True, 2, True), ("СИ.050", False, 2, True)]
+
+
+@pytest.mark.parametrize("ends", [(SMA_F, port(male=False)), (port(male=False), SMA_F)], ids=["SMA planned", "3,5 planned"])
+def test_a_bare_cable_takes_a_sma_end(env, monkeypatch, ends):  # noqa: F811
+    """No permanent adapters: the planner itself may put the SMA end of СИ.049 on the 3,5 мм end of the port cable. So it is no reason
+    to refuse — neither when the adapter of the other port is turned, nor when СИ.049 is turned with that end onto the cable."""
+    target = sma_male_kb(env, monkeypatch)
+    first, second = precise_card(env, "СИ.049", *ends), cards_of(env)["СИ.050"]
     lopsided_file(env, second, "СИ.050", WIDE)
     with env["sessions"]() as session:   # only these two are left to plan with
         session.get(ProductionInstrumentRow, cards_of(env)["СИ.051"]).status = "Не используется"
@@ -433,6 +453,15 @@ def test_a_replacement_of_a_kb_adapter_is_offered_with_its_side(env, monkeypatch
     behind(env, port_no, (lopsided(profile_points(env)), turned))
     measured(env, target)
     assert off(env) < 1e-3
+
+
+@pytest.mark.parametrize("port_no", [1, 2])
+def test_a_replacement_of_a_precise_adapter_puts_its_precise_end_on_the_port(env, monkeypatch, port_no):  # noqa: F811
+    """The plan's own one is 3,5 мм on both ends, СИ.058 «SMA розетка – 3,5 мм розетка» only on side 2: to the port with that one."""
+    _ids, target = ff_bench(env, monkeypatch)
+    precise_card(env, "СИ.058", SMA_F, port(male=False))
+    offered = {one["number"]: (one["reversed"], one["side_to_port"]) for one in shown(env, target)["adapter_choices"][f"port{port_no}"]}
+    assert offered["СИ.058"] == (port_no == 1, 2)
 
 
 @pytest.mark.parametrize("said", ["as the plan says", "nothing"])
