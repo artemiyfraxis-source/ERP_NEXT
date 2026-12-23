@@ -312,6 +312,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
       if (res.kits?.length) setStaleKits((current) => ({ ...current, ...Object.fromEntries(res.kits.map((kit) => [kit.index, kit])) }));
       setAutosave(`сохранено ${formatServerClock(shopNow())}`);
       if (job.lot) await reload();  // резерв под выбранный ГРН уже стоит: ячейка покажет его
+      else if (cells.includes("name")) void reload();  // по названию сервер решает, марка ли это маркировки
       return "";
     } catch (reason) {
       const text = message(reason, "ошибка");
@@ -439,7 +440,16 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
     { key: "art", title: "Артикул КД", width: 170, wrap: true, value: ({ component }) => component.art },
     { key: "type", title: "Тип", width: 90, filter: true, value: ({ component }) => component.type },
     { key: "name", title: "Наименование", value: ({ assembly, component }) => draftOf(assembly, component).name,
-      render: ({ assembly, component }) => <input aria-label={`Наименование ${component.art}`} value={draftOf(assembly, component).name} disabled={!editable(assembly)} onChange={(event) => edit(assembly, component, { name: event.target.value })} onBlur={() => void save(assembly, component)} /> },
+      render: ({ assembly, component }) => {
+        const draft = draftOf(assembly, component);
+        // One wrapper: in a phone card the cell is a flex row, the note has to stay under the input.
+        return <div style={{ flex: 1, minWidth: 0 }}>
+          <input aria-label={`Наименование ${component.art}`} value={draft.name} disabled={!editable(assembly)} onChange={(event) => edit(assembly, component, { name: event.target.value })} onBlur={() => void save(assembly, component)} />
+          {/* The server decides what a mark is: a changed name or a picked ГРН drops the note until the card is re-read. */}
+          {component.printer_mark && !draft.lot && draft.name === component.name
+            && <div className="cell-wrap muted">расходник маркиратора — в набор не идёт</div>}
+        </div>;
+      } },
     { key: "link", title: "Ссылка", width: 180, value: ({ assembly, component }) => draftOf(assembly, component).link, render: ({ assembly, component }) => {
       const link = draftOf(assembly, component).link;
       return <div className="kit-link">

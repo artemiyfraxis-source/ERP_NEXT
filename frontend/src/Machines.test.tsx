@@ -585,3 +585,20 @@ it("the «no analyser» banner is not shown when an Arinst analyser is known, an
   await screen.findByText("СИ.001");
   expect(screen.queryByText(/Анализатор не подключён: в реестре СИ/)).toBeNull();
 });
+
+it("says over the tiles what is wrong in the server's switch of the machines", async () => {
+  const notice = "В выключателе подписанного обмена названо неизвестное: OБ.019 — проверьте номер станка";
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    json({ now: "2026-12-23T10:00:00+01:00", rows: [OB019], families: FAMILIES, notice }));
+  render(<MachinesPage />);
+  expect(await screen.findByText(notice)).toBeInTheDocument();
+});
+
+it("says in «Подключение» how the agent and the server confirm the exchange; an old server without the field shows no line", () => {
+  const text = "прежний, по токену — обновите агент на ПК";
+  const { rerender } = render(<Ob019CardView card={card({ channel: { signed: false, signed_only: false, text } })} />);
+  const fold = screen.getByText("Подключение", { selector: "summary" }).closest("details")!;
+  expect(within(fold).getByText("Обмен с сервером").nextElementSibling).toHaveTextContent(text);
+  rerender(<Ob019CardView card={card({})} />);
+  expect(screen.queryByText("Обмен с сервером")).toBeNull();
+});

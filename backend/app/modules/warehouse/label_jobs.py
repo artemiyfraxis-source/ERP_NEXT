@@ -31,6 +31,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from app.shared.clock import elapsed, shop_ago, shop_ahead
 from app.shared.persistence import Base
 
 COPIES_MAX = 50
@@ -216,7 +217,7 @@ def _claimable(now: datetime):
 
 
 def _expired_instrument(now: datetime):
-    return and_(LabelJobRow.kind == "instrument", _claimable(now), LabelJobRow.created_at < now - WAITING_MAX)
+    return and_(LabelJobRow.kind == "instrument", _claimable(now), LabelJobRow.created_at < shop_ago(now, WAITING_MAX))
 
 
 def open_instrument_jobs(session: Session, job_ids, now: datetime) -> tuple[list[tuple[UUID, bytes]], list[tuple[UUID, bytes]]]:
@@ -243,7 +244,7 @@ def retire_printing(session: Session, job_ids: list[UUID], now: datetime) -> Non
     if job_ids:
         session.execute(update(LabelJobRow).where(LabelJobRow.id.in_(job_ids), LabelJobRow.kind == "instrument",
                                                   LabelJobRow.status == TAKEN)
-                        .values(created_at=now - WAITING_MAX - timedelta(seconds=1))
+                        .values(created_at=shop_ago(now, WAITING_MAX + timedelta(seconds=1)))
                         .execution_options(synchronize_session=False))
 
 
@@ -310,7 +311,7 @@ def claim(uow, *, printer: str, host: str, now: datetime, token_id: UUID | None 
             if pinned.rowcount != 1:
                 return None
         session.execute(delete(LabelJobRow).where(
-            LabelJobRow.format == "tspl", LabelJobRow.status.in_(FINISHED_STATUSES), LabelJobRow.finished_at < now - KEEP_FINISHED,
+            LabelJobRow.format == "tspl", LabelJobRow.status.in_(FINISHED_STATUSES), LabelJobRow.finished_at < shop_ago(now, KEEP_FINISHED),
         ))
         session.execute(delete(LabelJobRow).where(LabelJobRow.format == "tspl", _expired_instrument(now)))
         claimed = None
@@ -325,7 +326,7 @@ def claim(uow, *, printer: str, host: str, now: datetime, token_id: UUID | None 
                 break
             taken = session.execute(
                 update(LabelJobRow).where(LabelJobRow.id == candidate, _claimable(now))
-                .values(status=TAKEN, taken_at=now, lease_until=now + LEASE, claim_token_id=token_id)
+                .values(status=TAKEN, taken_at=now, lease_until=shop_ahead(now, LEASE), claim_token_id=token_id)
                 .execution_options(synchronize_session=False)
             )
             if taken.rowcount == 1:
@@ -378,7 +379,8 @@ def add_marking_job(session, *, batch_id, sequence, png, geometry, machine_id, p
 def expire_marking(session, now):
     session.execute(update(LabelJobRow).where(LabelJobRow.format == "gdi_png", LabelJobRow.status == TAKEN,
         LabelJobRow.lease_until < now).values(status="unknown", lease_until=None, finished_at=now,
-            error="Агент не подтвердил результат — проверьте принтер перед продолжением"))
+            error="Агент не подтвердил результат — проверьте принтер перед продолжением")
+        .execution_options(synchronize_session="fetch"))   # the database compares the moments, never Python (wall clocks)
 
 
 def cancel_pending_marking(session, batch_id, *, reason, now) -> list[int]:
@@ -482,7 +484,7 @@ def claim_marking(uow, *, machine_id, token_id, now):
         session = _session(uow)
         expire_marking(session, now)
         printers = session.scalars(select(PrinterRow).where(PrinterRow.machine_id == machine_id,
-            PrinterRow.kind == "gdi_png", PrinterRow.present.is_(True), PrinterRow.last_seen >= now - LIVE_FOR)
+            PrinterRow.kind == "gdi_png", PrinterRow.present.is_(True), PrinterRow.last_seen >= shop_ago(now, LIVE_FOR))
             .order_by(PrinterRow.name).with_for_update()).all()
         # «Очистить принтер» in progress: nothing new is spooled under the clearing.
         clearing = open_command_printers(session, machine_id)
@@ -527,7 +529,7 @@ def claim_marking(uow, *, machine_id, token_id, now):
                 continue  # stays pending; the print window says the agent needs an update (marking_labels.machines)
             attempt = str(uuid4())
             taken = session.execute(update(LabelJobRow).where(LabelJobRow.id == job.id, LabelJobRow.status == PENDING)
-                .values(status=TAKEN, taken_at=now, lease_until=now + LEASE, attempt=attempt, claim_token_id=token_id))
+                .values(status=TAKEN, taken_at=now, lease_until=shop_ahead(now, LEASE), attempt=attempt, claim_token_id=token_id))
             if taken.rowcount != 1:
                 continue
             result = {"id": str(job.id), "attempt": attempt, "format": "gdi_png", "printer": printer.name,
@@ -566,8 +568,7 @@ def report_marking(uow, job_id, *, machine_id, token_id, attempt, outcome, messa
         if row.receipt and {key: value for key, value in row.receipt.items() if not key.startswith("print_")} == receipt:
             return row.status
         if row.status == TAKEN:
-            lease = row.lease_until.replace(tzinfo=now.tzinfo) if row.lease_until.tzinfo is None else row.lease_until
-            if lease >= now:
+            if elapsed(row.taken_at, now) <= elapsed(row.taken_at, row.lease_until):
                 changed = session.execute(update(LabelJobRow).where(LabelJobRow.id == job_id,
                     LabelJobRow.status == TAKEN, LabelJobRow.attempt == attempt, LabelJobRow.claim_token_id == token_id)
                     .values(status=outcome, lease_until=None, finished_at=now, receipt=receipt,

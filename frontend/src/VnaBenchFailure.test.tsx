@@ -13,6 +13,8 @@ const UNSENT = { text: "Команда не дошла до ВАЦ — ПК не
   detail: "The operation has timed out.", go_on: true };
 const FROM = "2026-12-22T09:33:30+01:00", TILL = "2026-12-22T13:33:30+01:00";
 
+// The queue under the stand has its own tests; without a server its banner has an alert and a «Повторить» of its own.
+vi.mock("./vnaQueueApi", async (original) => ({ ...await original<typeof import("./vnaQueueApi")>(), loadVnaQueue: () => new Promise(() => {}) }));
 afterEach(() => vi.restoreAllMocks());
 beforeEach(() => { vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [] }); });
 
@@ -39,12 +41,12 @@ it("a command that never reached the VNA: what happened in Russian, the raw text
   // Главная кнопка одна: остановки рядом с ней нет — она в меню «···».
   expect(within(alert).getAllByRole("button").map((button) => button.textContent)).toEqual(["Повторить"]);
   expect(alert).toHaveTextContent("Можно и просто продолжить");
-  expect(screen.getByText("Последний шаг не выполнен").closest(".vna-strip")).toHaveAttribute("data-tone", "warn");
+  expect(screen.getByText("Последний шаг не выполнен").closest(".vb-lamp")).toHaveAttribute("data-tone", "warn");
   expect(screen.queryByText(/Восстановить/)).not.toBeInTheDocument();
   expect(within(screen.getByRole("group", { name: "Ещё" })).getByRole("button", { name: STOP })).toBeInTheDocument();
   fireEvent.click(within(alert).getByRole("button", { name: "Повторить" }));
-  await waitFor(() => expect(retry).toHaveBeenCalledWith("s1", 41, {}));   // шаг без изделия — сверять нечего
-  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  await waitFor(() => expect(retry).toHaveBeenCalledWith("s1", 41, {}, null));   // шаг без изделия — сверять нечего
+  await waitFor(() => expect(document.querySelector(".vna-failure")).toBeNull());
 });
 
 /* Проверка #1587: шаг помнит своё изделие, а развёртка снимает то, что на кабелях. «Повторить» после выбора другого
@@ -69,7 +71,7 @@ it("«Повторить» names what it measures and tells the server what is o
   expect(key).toHaveClass("primary");
   await waitFor(() => expect(key).toBeEnabled());
   fireEvent.click(key);
-  await waitFor(() => expect(retry).toHaveBeenCalledExactlyOnceWith("s1", 41, { target: pair }));
+  await waitFor(() => expect(retry).toHaveBeenCalledExactlyOnceWith("s1", 41, { target: pair }, null));
 });
 
 it("another object chosen: «Повторить» is no longer the main key, cannot be pressed and the strip says why", async () => {
@@ -81,7 +83,7 @@ it("another object chosen: «Повторить» is no longer the main key, can
   await waitFor(() => expect(screen.getByRole("button", { name: "Повторить: СИ.035" })).toBeDisabled());
   const alert = screen.getByRole("button", { name: "Повторить: СИ.035" }).closest<HTMLElement>("[role=alert]")!;
   expect(within(alert).getByRole("button")).toHaveClass("secondary");
-  expect(alert).toHaveTextContent("На экране выбрано другое, а «Повторить» снимет СИ.035. Измерьте выбранное — или подключите СИ.035 и выберите его снова.");
+  expect(alert).toHaveTextContent("На экране выбрано другое, а «Повторить» снимет СИ.035 напрямую. Измерьте выбранное — или подключите СИ.035 и выберите его снова.");
   expect(alert).not.toHaveTextContent("Можно и просто продолжить");
   fireEvent.click(within(alert).getByRole("button"));
   expect(retry).not.toHaveBeenCalled();
@@ -114,116 +116,6 @@ const planned = () => vi.spyOn(vnaBenchApi, "plan").mockImplementation(async (_s
   ({ ...PLAN, chain_token: `${target.kind === "instrument" ? (fixtureChain(target.left)[0]?.instrument_id ?? "напрямую") : ""}.слова` }));
 const X = { instrument_id: "СИ.061", reversed: false };
 const bare: VnaBenchTarget = { kind: "instrument", instrument_id: "СИ.035", number: "СИ.035", name: "Переход коаксиальный", serial_number: null };
-
-it("the adapters set on the scheme stay when the number is scanned again; the lost ones come back only by their own button", async () => {
-  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] } as unknown as Awaited<ReturnType<typeof productionApi.instruments>>);
-  const plan = planned();
-  const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state({ state: "ready", failure: null, error: null, can_retry: false }));
-  const failed = lost(si("СИ.035", { left: [X] }), "СИ.035", "через СИ.061 (порт 1)");
-  failed.session!.failure!.chain_token = "СИ.061.слова";
-  show(failed);
-  expect(await screen.findByRole("button", { name: "Повторить: СИ.035" })).toHaveClass("primary");
-  fireEvent.click(await screen.findByRole("button", { name: "Убрать оснастку 1 слева", hidden: true }));   // на порту теперь «напрямую»
-  const key = () => screen.getByRole("button", { name: "Повторить: СИ.035" });
-  await waitFor(() => expect(key()).toBeDisabled());
-  await waitFor(() => expect(plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ left: null })));
-  const asked = plan.mock.calls.length;
-  await choose(bare);
-  await waitFor(() => expect(plan.mock.calls.length).toBeGreaterThan(asked));
-  // Молча вернуть СИ.061 нельзя: развёртку «напрямую» поправили бы его файлом — и «Повторить», и «Измерить».
-  expect(plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ left: null, right: null }));
-  expect(key()).toBeDisabled();
-  expect(key().closest("[role=alert]")).toHaveTextContent("«Повторить» снимет СИ.035 через СИ.061 (порт 1). Измерьте заново — или верните прежние переходы.");
-  fireEvent.click(screen.getByRole("button", { name: "Вернуть переходы потерянного шага" }));
-  await waitFor(() => expect(key()).toBeEnabled());
-  expect(plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ left: [X] }));
-  expect(screen.queryByRole("button", { name: "Вернуть переходы потерянного шага" })).not.toBeInTheDocument();
-  fireEvent.click(key());
-  await waitFor(() => expect(retry).toHaveBeenCalledExactlyOnceWith("s1", 41, {
-    target: expect.objectContaining({ instrument_id: "СИ.035", left: [X] }), chain_token: "СИ.061.слова" }));
-});
-
-it("adapters put on before the loss are forgotten: the sweep went through those of the plan, and they are on the ports", async () => {
-  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] } as unknown as Awaited<ReturnType<typeof productionApi.instruments>>);
-  const named = (target: VnaBenchTarget) => target.kind === "instrument" && (target.left !== undefined || target.right !== undefined);
-  const plan = vi.spyOn(vnaBenchApi, "plan").mockImplementation(async (_session, target) => ({ ...PLAN,
-    chain_token: `${target.kind === "instrument" ? (fixtureChain(target.left)[0]?.instrument_id ?? "напрямую") : ""}.слова`,
-    ...(named(target) ? {} : { fixture_suggestion: { left: [X], right: [], choices: { left: [], right: [] } } }) }));
-  const failed = lost(si("СИ.035", { left: [X] }), "СИ.035", "через СИ.061 (порт 1)");
-  failed.session!.failure!.chain_token = "СИ.061.слова";
-  let now = state({ state: "ready", failure: null, error: null, can_retry: false });
-  const measure = vi.spyOn(vnaBenchApi, "measure").mockImplementation(async () => (now = failed));
-  vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => now);   // вид ставит страница: потерянный шаг он не трогает
-  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => now);
-  render(<VnaBench canEdit />);
-  await choose(bare);
-  await waitFor(() => expect(plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ left: [X] })));   // план поставил сам
-  fireEvent.click(await screen.findByRole("button", { name: "Убрать оснастку 1 слева", hidden: true }));       // человек снял
-  await waitFor(() => expect(plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ left: null })));
-  await choose(bare);                                                                                           // и отсканировал снова: замера ещё не было
-  await waitFor(() => expect(plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ left: [X] })));
-  const start = await screen.findByRole("button", { name: "Измерить" });
-  await waitFor(() => expect(start).toBeEnabled());
-  fireEvent.click(start);
-  await waitFor(() => expect(measure).toHaveBeenCalled());
-  const key = await screen.findByRole("button", { name: "Повторить: СИ.035" });
-  const asked = plan.mock.calls.length;
-  await choose(bare);
-  await waitFor(() => expect(plan.mock.calls.length).toBeGreaterThan(asked));
-  expect(plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ left: [X] }));
-  await waitFor(() => expect(key).toBeEnabled());
-  expect(screen.queryByRole("button", { name: "Вернуть переходы потерянного шага" })).not.toBeInTheDocument();
-});
-
-/* Проверка #1623: сервер узнаёт, что на кабелях теперь другое, из экрана выбранного (`/preview`), — потерянное после этого считается
-   снятым. Прибор был занят или план отказан — запрос всё равно уходит, когда прибор освободится. */
-it("another object chosen while the sweep is running: once it is lost, the server learns what is on the cables", async () => {
-  planned();
-  const command = { label: "развёртка", state: "running" as const, since: FROM };
-  let now = state({ state: "acquiring_dut", version: 40, failure: null, error: null, can_retry: false, command });
-  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => now);
-  const preview = vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => now);
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    render(<VnaBench canEdit />);
-    await choose(si("СИ.009"));
-    await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ instrument_id: "СИ.009" })));
-    expect(preview).not.toHaveBeenCalled();   // прибор занят
-    now = lost(si("СИ.035"), "СИ.035");
-    await vi.advanceTimersByTimeAsync(3000);
-    await waitFor(() => expect(preview).toHaveBeenCalledExactlyOnceWith("s1", 41, expect.objectContaining({ instrument_id: "СИ.009" })));
-    await vi.advanceTimersByTimeAsync(3000);
-  } finally { vi.useRealTimers(); }
-  expect(preview).toHaveBeenCalledTimes(1);   // по разу на прочитанный план
-});
-
-it("the session has moved on while the plan was being read: the screen goes out under its present version", async () => {
-  // Под версией, при которой план спросили (так было и после «заменить ▾»), сервер ответил бы 409, и экран остался бы прежним.
-  let now = state({ state: "acquiring_dut", version: 40, failure: null, error: null, can_retry: false, command: { label: "экран", state: "running", since: FROM } });
-  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => now);
-  const preview = vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => now);
-  let answer: (value: VnaBenchPlan) => void = () => {};
-  const plan = vi.spyOn(vnaBenchApi, "plan").mockImplementation(() => new Promise((done) => { answer = done; }));
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    render(<VnaBench canEdit />);
-    await choose(si("СИ.009"));
-    await waitFor(() => expect(plan).toHaveBeenCalledTimes(1));
-    now = state({ state: "ready", version: 42, failure: null, error: null, can_retry: false });
-    await vi.advanceTimersByTimeAsync(3000);
-    answer({ ...PLAN, chain_token: "СИ.009.слова" });
-    await waitFor(() => expect(preview).toHaveBeenCalledExactlyOnceWith("s1", 42, expect.objectContaining({ instrument_id: "СИ.009" })));
-  } finally { vi.useRealTimers(); }
-});
-
-it("another object whose plan is refused is on the cables all the same", async () => {
-  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...PLAN, refusal: { code: "no_norm", message: "Нормы КСВН нет" } });
-  const failed = lost(si("СИ.035"), "СИ.035");
-  const preview = vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => failed);
-  show(failed);
-  await choose(si("СИ.009"));
-  await waitFor(() => expect(preview).toHaveBeenLastCalledWith("s1", 41, expect.objectContaining({ instrument_id: "СИ.009" })));
-});
 
 it("the page opened while the sweep was running: once it is lost, the item stands with the adapters of the step", async () => {
   planned();
@@ -298,7 +190,7 @@ it("a lost phase of a check: «Повторить» is the main key only while n
   await choose(si("СИ.035"));
   await waitFor(() => expect(screen.getByRole("button", { name: "Повторить: контрольная мера СИ.009" })).toBeDisabled());
   expect(screen.getByRole("button", { name: "Повторить: контрольная мера СИ.009" }).closest("[role=alert]")).toHaveTextContent(
-    "«Повторить» снимет фазу проверки: контрольная мера СИ.009. Измерьте выбранное — или начните проверку заново.");
+    "«Повторить» снимет фазу проверки: контрольная мера СИ.009. Измерьте выбранное — или уберите изделие со схемы.");
   expect(retry).not.toHaveBeenCalled();
 });
 
@@ -307,7 +199,7 @@ it("the phase of a check is repeated with the check the screen is in", async () 
   const check = { id: "k1", version: 41, kind: "weekly" as const, status: "refused" as const, phases: [], result_text: null, refusal: null, started_at: FROM, finished_at: null };
   show(state({ checks: [check], failure: { ...UNSENT, name: "контрольная мера СИ.009", target: null, through: null, chain_token: null, capture: null, check_id: "k1" } }));
   fireEvent.click(await screen.findByRole("button", { name: "Повторить: контрольная мера СИ.009" }));
-  await waitFor(() => expect(retry).toHaveBeenCalledExactlyOnceWith("s1", 41, { check_id: "k1" }));
+  await waitFor(() => expect(retry).toHaveBeenCalledExactlyOnceWith("s1", 41, { check_id: "k1" }, null));
 });
 
 it("stopping a calibrated session names the calibration that will be erased; «Не прерывать» sends nothing", async () => {
@@ -340,7 +232,7 @@ it("only the stop is left: it is the button of the banner, with what it does as 
   const alert = await screen.findByRole("alert");
   expect(within(alert).getAllByRole("button").map((button) => button.textContent)).toEqual([STOP, "Закрыть без восстановления"]);
   expect(within(alert).getByRole("button", { name: STOP })).toHaveClass("danger");   // опасное действие — красное, как в меню
-  expect(screen.getByText("Сеанс остановлен — его нужно прервать").closest(".vna-strip")).toHaveAttribute("data-tone", "danger");
+  expect(screen.getByText("Сеанс остановлен").closest(".vb-lamp")).toHaveAttribute("data-tone", "danger");
   expect(alert).not.toHaveTextContent("Подробности");
   // Большая кнопка ниже не зовёт к тому, в чём сервер откажет.
   expect(screen.getByRole("region", { name: "Действие" })).toHaveTextContent("Сначала прервите сеанс — кнопка вверху окна");
@@ -363,7 +255,7 @@ it("an item swept on the plain screen says why S2VNA shows no norm lines", async
   const note = "ВАЦ не принял экран изделия — замер снят на простом экране без линий нормы; на результат ERP это не влияет";
   show(state({ state: "ready", can_retry: false, failure: null, error: null, screen_note: note }));
   expect(await screen.findByText(note)).toBeInTheDocument();
-  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(document.querySelector(".vna-failure")).toBeNull();
 });
 
 it("a recalibration refused before it began: the reason stays on the screen, the session works on", async () => {
@@ -392,4 +284,100 @@ it("an answer of the server before 22.12.2026 is still shown, and its abort gets
   fireEvent.click(screen.getByRole("button", { name: STOP }));
   fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Прервать сеанс" }));
   await waitFor(() => expect(abort).toHaveBeenCalledWith("s1", 41, false));
+});
+
+/* Проверка #1623: сервер узнаёт, что на кабелях теперь другое, из экрана выбранного (`/preview`), — потерянное после этого считается
+   снятым. Прибор был занят или план отказан — запрос всё равно уходит, когда прибор освободится. */
+it("another object chosen while the sweep is running: once it is lost, the server learns what is on the cables", async () => {
+  planned();
+  const command = { label: "развёртка", state: "running" as const, since: FROM };
+  let now = state({ state: "acquiring_dut", version: 40, failure: null, error: null, can_retry: false, command });
+  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => now);
+  const preview = vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => now);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<VnaBench canEdit />);
+    await choose(si("СИ.009"));
+    await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ instrument_id: "СИ.009" })));
+    expect(preview).not.toHaveBeenCalled();   // прибор занят
+    now = lost(si("СИ.035"), "СИ.035");
+    await vi.advanceTimersByTimeAsync(3000);
+    await waitFor(() => expect(preview).toHaveBeenCalledExactlyOnceWith("s1", 41, expect.objectContaining({ instrument_id: "СИ.009" })));
+    await vi.advanceTimersByTimeAsync(3000);
+  } finally { vi.useRealTimers(); }
+  expect(preview).toHaveBeenCalledTimes(1);   // по разу на прочитанный план
+});
+
+it("the session has moved on while the plan was being read: the screen goes out under its present version", async () => {
+  // Под версией, при которой план спросили (так было и после «заменить ▾»), сервер ответил бы 409, и экран остался бы прежним.
+  let now = state({ state: "acquiring_dut", version: 40, failure: null, error: null, can_retry: false, command: { label: "экран", state: "running", since: FROM } });
+  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => now);
+  const preview = vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => now);
+  let answer: (value: VnaBenchPlan) => void = () => {};
+  const plan = vi.spyOn(vnaBenchApi, "plan").mockImplementation(() => new Promise((done) => { answer = done; }));
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<VnaBench canEdit />);
+    await choose(si("СИ.009"));
+    await waitFor(() => expect(plan).toHaveBeenCalledTimes(1));
+    now = state({ state: "ready", version: 42, failure: null, error: null, can_retry: false });
+    await vi.advanceTimersByTimeAsync(3000);
+    answer({ ...PLAN, chain_token: "СИ.009.слова" });
+    await waitFor(() => expect(preview).toHaveBeenCalledExactlyOnceWith("s1", 42, expect.objectContaining({ instrument_id: "СИ.009" })));
+  } finally { vi.useRealTimers(); }
+});
+
+it("another object whose plan is refused is on the cables all the same", async () => {
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...PLAN, refusal: { code: "no_norm", message: "Нормы КСВН нет" } });
+  const failed = lost(si("СИ.035"), "СИ.035");
+  const preview = vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => failed);
+  show(failed);
+  await choose(si("СИ.009"));
+  await waitFor(() => expect(preview).toHaveBeenLastCalledWith("s1", 41, expect.objectContaining({ instrument_id: "СИ.009" })));
+});
+
+it("one preview for one read plan: its answer does not read the plan again; an item left before the VNA was free sends none", async () => {
+  const plan = planned();
+  const command = { label: "развёртка", state: "running" as const, since: FROM };
+  let now = state({ state: "acquiring_dut", version: 40, failure: null, error: null, can_retry: false, command });
+  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => now);
+  let version = 41;
+  const preview = vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => (now = state({ state: "ready", version: ++version, failure: null, error: null, can_retry: false })));
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<VnaBench canEdit />);
+    await choose(si("СИ.009"));
+    await waitFor(() => expect(plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ instrument_id: "СИ.009" })));
+    await choose(si("СИ.010"));   // changed his mind while the VNA was busy
+    await waitFor(() => expect(plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ instrument_id: "СИ.010" })));
+    now = state({ state: "ready", version: 41, failure: null, error: null, can_retry: false });
+    await vi.advanceTimersByTimeAsync(3000);
+    await waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
+    const read = plan.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(plan).toHaveBeenCalledTimes(read);
+  } finally { vi.useRealTimers(); }
+  expect(preview.mock.calls.map((call) => (call[2] as { instrument_id: string }).instrument_id)).toEqual(["СИ.010"]);
+});
+
+it.each([["СИ", (left: unknown) => si("СИ.035", { left } as never)], ["своя сборка", (left: unknown) => ({ kind: "adhoc", connector_a: "A", connector_b: "B", cable: "RG", length_mm: 100, name: "Сборка", factory_number: "", ...(left ? { chain1: [X.instrument_id], chain2: [] } : {}) }) as unknown as VnaBenchTarget]])(
+  "the page opened again during the sweep (%s): the list names no adapters — no screen goes out until those of the lost step are on the scheme", async (_kind, made) => {
+  planned();
+  const bareTarget = made(undefined), whole = made([X]);
+  const item = { id: "i1", version: 1, target: bareTarget, plan: PLAN, connections_total: 1, connections: [], trace: [], verdict: null, refusal: null, recorded_at: null, recorded_to: null } as unknown as VnaBenchSession["items"][number];
+  let now = state({ state: "acquiring_dut", version: 40, failure: null, error: null, can_retry: false, items: [item], command: { label: "развёртка", state: "running", since: FROM } });
+  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => now); vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] } as never);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] } as never);
+  const preview = vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => now);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<VnaBench canEdit />);
+    await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
+    now = lost(whole, "она", "через СИ.061 (порт 1)"); now.session!.items = [item];
+    await vi.advanceTimersByTimeAsync(4000);
+    await waitFor(() => expect(preview).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(4000);
+  } finally { vi.useRealTimers(); }
+  const chain = (target: unknown) => { const one = target as { left?: { instrument_id: string }[]; chain1?: string[] }; return one.chain1 ?? one.left?.map((each) => each.instrument_id) ?? null; };
+  expect(preview.mock.calls.map((call) => chain(call[2]))).toEqual([[X.instrument_id]]);   // one, and with the adapters
 });

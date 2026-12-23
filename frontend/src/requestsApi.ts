@@ -24,7 +24,7 @@ export interface RequestListRow extends RequestRow {
   version?: number;
   /** RQ-10: who filed it — the window offers «Сохранить»/«Отозвать» on one's own request. */
   initiator_id?: string;
-  /** L21: Moscow days past the deadline, counted by the server (never the viewer's clock); null — closed. */
+  /** L21: days of the shop past the deadline, counted by the server (never the viewer's clock); null — closed. */
   overdue_days?: number | null;
   /** RQ-10: why a withdrawn («Отменено» by its initiator) request was withdrawn. */
   withdraw_reason?: string | null;

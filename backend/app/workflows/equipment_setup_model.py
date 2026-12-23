@@ -46,7 +46,7 @@ from app.modules.references.equipment_catalogs import CATALOG_TYPES
 from app.modules.references.infrastructure import EQUIPMENT_ROWS
 from app.modules.warehouse.marking_profiles import MarkingBindingRow
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
-from app.shared.clock import shop_now
+from app.shared.clock import elapsed, shop_now
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow
 from app.shared.http_auth import Principal
@@ -97,9 +97,7 @@ def connections(session, now: datetime) -> dict[UUID, dict]:
     for binding in session.scalars(select(MarkingBindingRow)):
         agent = agents.get(binding.machine_id)
         seen = agent.last_seen if agent else None
-        if seen is not None and seen.tzinfo is None:
-            seen = seen.replace(tzinfo=now.tzinfo)
-        live = seen is not None and now - seen <= LIVE_FOR
+        live = seen is not None and elapsed(seen, now) <= LIVE_FOR
         found.setdefault(binding.equipment_id, {
             "agent": f"{rules.AGENT_NAME} · печать", "pc": agent.pc_name if agent else "", "live": live,
             "state": f"Принтер {binding.printer}: " + ("на связи" if live else "нет связи")})

@@ -11,7 +11,7 @@ import { PageWindow } from "./PageWindow";
 import "./normFact.css";
 import { addDays, serverDay, shopNow, type MomentInput } from "./serverTime";
 
-/** Раздел «Станки» в «Норме и факте» (владелец, 20.11.2026): скорость станков по истории работы (ОБ.019 пишет её, пока на связи)
+/** Раздел «Скорость станков: факт и норма» под «Нормой и фактом» (владелец, 20.11.2026): скорость станков по истории работы (ОБ.019 пишет её, пока на связи)
  *  против циклограммы БД.ОП, наладка, простои и предложение новой скорости. «Принять» пишет ячейки циклограммы. */
 
 const DAYS = 30;
@@ -153,9 +153,9 @@ export function MachineSpeedReport() {
         : <span className="nf-muted">{EMPTY}</span> },
   ];
 
-  return <section className="panel nf-report" aria-label="Станки">
+  return <section className="panel nf-report" aria-label="Скорость станков: факт и норма">
     <div className="nf-head">
-      <h2>Станки</h2>
+      <h2>Скорость станков: факт и норма</h2>
       <div className="nf-period" role="group" aria-label="Период станков">
         <label>Период: с<input type="date" aria-label="Станки: начало периода" value={period.since} max={period.until} onChange={(event) => event.target.value && setPeriod({ ...period, since: event.target.value })} /></label>
         <label>по<input type="date" aria-label="Станки: конец периода" value={period.until} min={period.since} onChange={(event) => event.target.value && setPeriod({ ...period, until: event.target.value })} /></label>
@@ -166,7 +166,7 @@ export function MachineSpeedReport() {
           </select>
         </label>
       </div>
-      <span className="nf-muted">Скорость по истории работы станка против циклограммы БД.ОП · {label}</span>
+      <span className="nf-muted">факт — из истории работы станка, норма — из циклограммы операции</span>
     </div>
     {notice && <div className="success-banner" role="status">{notice}</div>}
     {error && <LoadFailure text={error} onRetry={() => setReload((value) => value + 1)} />}

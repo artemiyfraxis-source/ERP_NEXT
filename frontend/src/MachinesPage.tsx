@@ -260,7 +260,7 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
     setView(next);
     setOpen(null);
     const url = new URL(window.location.href);
-    for (const key of ["equipment", "task", "operation", "etk_position", "load"]) url.searchParams.delete(key);
+    for (const key of ["equipment", "task", "operation", "etk_position", "load", "vna"]) url.searchParams.delete(key);
     url.searchParams.set("view", next);
     window.history.replaceState(window.history.state, "", url);
     setRoute(url.search);
@@ -279,7 +279,7 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
   const closeMachine = () => {
     setOpen(null);
     const url = new URL(window.location.href);
-    for (const key of ["equipment", "task", "operation", "etk_position", "load", "otk_serial"]) url.searchParams.delete(key);
+    for (const key of ["equipment", "task", "operation", "etk_position", "load", "otk_serial", "vna"]) url.searchParams.delete(key);
     window.history.replaceState(window.history.state, "", url);
     setRoute(url.search);
   };
@@ -348,6 +348,7 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
     {hasSource && resolved?.route !== route && <p className="empty">Проверка задания…</p>}
     {equipment && sourceReady && data && !opened && <p className="error-banner" role="alert">Станок из ссылки не найден — откройте инструкцию заново</p>}
     {error && <div className="error-banner" role="alert">{error}</div>}
+    {data?.notice && <p className="warning-inline" role="status">{data.notice}</p>}
     {!data && !error
       ? <p className="empty">Загрузка…</p>
       : <>

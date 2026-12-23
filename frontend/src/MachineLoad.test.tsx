@@ -64,8 +64,10 @@ it("shows machines by day in percent of all units, overload, the day's work and 
   expect(screen.getByRole("note")).toHaveTextContent("Станок ОБ.098 не найден в БД.ОБ — считаю, что он один");
 
   fireEvent.click(monday);
-  const detail = screen.getByRole("group", { name: "Что на станке: ОБ.027, 19.10" });
-  expect(detail).toHaveTextContent("ПЗ-0012 · КБ1 этап 2 «ПФ 2» · оп. ЭТК 3 «Опрессовка терминалов» · 19.10 09:00–12:30 · Анна");
+  const detail = screen.getByRole("dialog", { name: "Что на станке: ОБ.027, 19.10" });
+  // P11: окно с таблицей — каждое поле своей колонкой.
+  expect(Array.from(within(detail).getAllByRole("row")[1].querySelectorAll("td")).map((item) => item.textContent)).toEqual([
+    "ПЗ-0012", "708К", "КБ1", "этап 2 «ПФ 2» · оп. ЭТК 3 «Опрессовка терминалов»", "19.10 09:00–12:30", "Анна"]);
 });
 
 it("says when no machine is busy and shows a failure honestly", async () => {
@@ -113,12 +115,12 @@ it("shows only busy machines and site counts, then removes a machine and its det
   expect(screen.queryByRole("region", { name: "Станки · ЖУК" })).toBeNull();
   expect(screen.queryByText("ОБ.098 Автомат резки")).toBeNull();
   fireEvent.click(within(tsar).getByRole("button", { name: "Загрузка ОБ.027 19.10" }));
-  expect(screen.getByRole("group", { name: "Что на станке: ОБ.027, 19.10" })).toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: "Что на станке: ОБ.027, 19.10" })).toBeInTheDocument();
   idle = true;
   rerender(<MachineLoadGrid holidays={[]} days={DAYS} refreshKey="2" />);
   expect(await screen.findByText("За 19.10–21.10 станки не заняты.")).toBeInTheDocument();
   expect(screen.queryByRole("region")).toBeNull();
-  expect(screen.queryByRole("group", { name: "Что на станке: ОБ.027, 19.10" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Что на станке: ОБ.027, 19.10" })).toBeNull();
   expect(screen.queryByText(/ещё не внесены/)).toBeNull();
   expect(screen.queryByText("свободен")).toBeNull();
 });
@@ -153,7 +155,7 @@ it("uses positive seconds on displayed days, including rounded zero percent and 
   ] }));
   render(<MachineLoadGrid holidays={[]} days={DAYS} />);
   expect(await screen.findByText("ОБ.098 Автомат резки")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Загрузка ОБ.098 19.10" })).toHaveTextContent("0 %");
+  expect(screen.getByRole("button", { name: "Загрузка ОБ.098 19.10" })).toHaveTextContent("< 1 %");
   expect(screen.queryByText("ОБ.027 Пресс")).toBeNull();
 });
 
@@ -171,7 +173,7 @@ it("shows unknown local capacity as hours without claiming overload or a percent
   expect(cell.closest("td")).not.toHaveClass("over");
   expect(cell.closest("td")).not.toHaveClass("low", "full");
   fireEvent.click(cell);
-  expect(screen.getByRole("group", { name: "Что на станке: ОБ.027, 19.10" })).toHaveTextContent("1 ч · Количество станков не указано");
+  expect(screen.getByRole("dialog", { name: "Что на станке: ОБ.027, 19.10" })).toHaveTextContent("1 ч · Количество станков не указано");
   expect(screen.getByRole("region", { name: "Станки · Площадка не указана" })).toHaveTextContent("ОБ.098 Автомат резки");
 });
 
