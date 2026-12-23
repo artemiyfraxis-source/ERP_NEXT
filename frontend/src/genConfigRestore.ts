@@ -1,7 +1,7 @@
 import { pinoutRecord, restorePinout } from "./pinoutCheck";
 import {
   CRIMP_BOTH_, END_LETTERS_AB_, FOLD_STRIP_MM_, JACKET_SHRINK_LEN_MM_, JACKET_STRIP_MM_, LENGTH_MAX_MM_, NO_WIRES, REF_TUBE_, SPLICE_REST_, SPLICE_STRIP_MM_, WRAP_SLOTS_, compMarkKey, emptyRework, endLetterRu_, formatCorePins_,
-  initState, isLugConn_, isReferenceMark, isRjConn_, makeGen, opOrderFromConfig, parsePinList_, savedComplex, splMethodFromConfig, switchGenTab, withOtkFromConfig, type Comp,
+  cutterStrip_, initState, isLugConn_, isReferenceMark, isRjConn_, makeGen, opOrderFromConfig, parsePinList_, savedComplex, splMethodFromConfig, switchGenTab, withOtkFromConfig, type Comp,
   type Endpoint, type Gen, type GenData, type GenState, type HsRow, type Side, type WireEntry, type WireEnd,
 } from "./tcGenLogic";
 import { KD_PRINT_KEY, markRowsFromConfig, seedMarks } from "./tcGenMarks";
@@ -35,7 +35,7 @@ const SIDES: Side[] = ["A", "B"];
 const unitsOf = (row: Row) => Math.max(1, Math.round(Number(row.qty) || 1)) * Math.max(1, Math.round(Number(row.cores) || 1));
 const artName = (row: Row) => text(row.art) || text(row.name);
 /** Размер на экране — с запятой; в сборке он «3,5» или «3.5»: сверяется числом, диапазон и прочее — текстом. */
-const sizeRu = (value: unknown) => text(value).trim().replace(".", ",") || "—";
+const sizeRu = (value: unknown) => text(value).trim().replace(/\./g, ",") || "—";
 const sameSize = (a: unknown, b: unknown) => {
   const x = text(a).trim().replace(",", "."), y = text(b).trim().replace(",", ".");
   return x === y || (x !== "" && y !== "" && Number.isFinite(Number(x)) && Number(x) === Number(y));
@@ -461,9 +461,9 @@ const jacketOf = (op: Row | undefined, side: Side): string =>
   (op && ((isRow(op.strip) && text(op.strip[`len${side}`])) || /оболочка ([\d.,]+) мм/.exec(text(op.label))?.[1])) || "";
 /** Резка ротором (снимает оболочку кабеля): по карте, карте по правилу или названию; иначе кабель зачищали как провод. */
 const isRotorCut = (op: Row) => [op.opNum, op.templateId, op.cardWant].some((x) => /^CUT[_-](?:COAX|CABLE)[+-]/i.test(text(x))) || /на роторе/.test(text(op.label));
-/** Число из диапазона «5–6» — в нём. */
+/** Число из диапазона «5–6» — в нём; пометка базы в скобках («6,35 - 7,62 (справочно)») диапазона не меняет. */
 const inRange = (value: string, range: string) => {
-  const m = /^\s*(\d+(?:[.,]\d+)?)\s*[-–—]\s*(\d+(?:[.,]\d+)?)\s*$/.exec(range), n = Number(value.replace(",", "."));
+  const m = /^\s*(\d+(?:[.,]\d+)?)\s*[-–—]\s*(\d+(?:[.,]\d+)?)\s*(?:\([^()]*\)\s*)?$/.exec(range), n = Number(value.replace(",", "."));
   return !!m && n >= Number(m[1].replace(",", ".")) && n <= Number(m[2].replace(",", "."));
 };
 
@@ -559,10 +559,15 @@ function readStrips(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenSt
         }
       }
       const base = gen.epStripLen_({ ...ep, stripLen: "" });
+      // Станок берёт из диапазона БД.ТЕР одно число — это тоже длина из базы. Жилы кабеля у того же конца человек зачищает по самому диапазону: число
+      // вместо него — уже выбор технолога.
+      const cutFromBase = !!plain.length && (!core || sameSize(core, base));
       const set = (value: string | null): Partial<Endpoint> => {
-        const size = value ?? (patch.otp && first ? text(top[`len${side}`]) : "");
-        // Длина из БД.ТЕР — своей у разъёма не становится; другая — остаётся как в карте. Сложенную жилу без ОТП резка зачищает своей длиной.
-        return !size || (ep.fold && !patch.otp) || sameSize(size, base) ? {} : { stripLen: size };
+        // Своей резки у конца нет — длина из общей разделки сборки: её тоже ставит станок.
+        const size = value ?? (patch.otp && first ? text(top[`len${side}`]) : ""), byMachine = value === null || cutFromBase;
+        // Длина из БД.ТЕР — своей у разъёма не становится; другая — остаётся как в карте, одним числом: диапазон форма не принимает. Сложенную жилу без
+        // ОТП резка зачищает своей длиной.
+        return !size || (ep.fold && !patch.otp) || sameSize(size, base) || (byMachine && sameSize(size, cutterStrip_(base))) ? {} : { stripLen: cutterStrip_(size) };
       };
       Object.assign(patch, set(plain.length ? len : core || null));
       if (plain.length) choices.push(...others(lens, set, ep, name));

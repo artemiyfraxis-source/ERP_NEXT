@@ -132,7 +132,7 @@ describe("a USB card", () => {
     const form = (kit: GenData, patch: Partial<Endpoint> = {}): GenState => { let S: GenState = { ...fresh(kit), tab: "inter" }; S.endpoints.forEach((ep, i) => { S = updateEndpoint(kit, S, ep.id, { connId: i ? "kit-2" : "kit-1", method: "solder", methodAuto: false, shieldStrip: "8", jacket: "15", ...patch }); }); return S; };
     const alone = data([coax, parts[1], parts[2]]), typed = form(alone, { solderStrip: "3–4" }), gen = makeGen(alone, typed);
     expect([gen.isCoaxWire_(typed.wires[0]), typed.endpoints.map((ep) => [ep.sdrTmpl, gen.usbEnd_(ep), gen.usbCores_(ep)])]).toEqual([true, [["SDR_USB_A_2.0", false, false], ["SDR_USB_A_2.0", false, false]]]);
-    expect(gen.validate().error).toBe(`Поле «Зачистка А1»: ${WAS("3–4")}.`);
+    expect(gen.validate().error).toBe(`Поле «Диэлектрик А1»: ${WAS("3–4")}.`); // так поле называется у коаксиала
     // Новая карта: размеры USB-кабеля коаксиалу не засеваются — у него их задаёт технолог; форма не красная.
     expect([fresh(alone).endpoints.map((ep) => [ep.jacket || "", ep.solderStrip]), makeGen(alone, fresh(alone)).validate().error]).toEqual([[["", ""], ["", ""]], ""]);
     // Коаксиал и USB-кабель на одном разъёме: одно число и ротору, и ручной зачистке.

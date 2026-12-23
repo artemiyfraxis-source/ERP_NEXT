@@ -1,0 +1,63 @@
+"""The strip of a crimped end, taken from the terminal reference, and the cutting machine: the maker writes a range
+(«3,0 - 3,5», «5–6»), the machine is set to one number — the larger (owner 07.12: «5–6» under a lug → 6). The generator's own
+builds of the four cuts that take it — «Без зачистки (ОТП)», two wires in one terminal, the common strip of a card whose cut has
+none of its own, the crimp at the cut — go through the sheet builder; the first three, which the cutting queue holds, through
+both its parsers and the strip nominal of ОБ.019 as well.
+
+The cards are the ones the generator builds: frontend/src/tcGenTerStrip.test.tsx keeps the fixture equal to its output."""
+
+from copy import deepcopy
+from decimal import Decimal
+import json
+from pathlib import Path
+
+import pytest
+
+from app.workflows.ob019_setup import WIRE_CUTS
+from tests.production.test_cutting_usb_strip import _cuts, _issued, _nominal
+
+FIXTURE = json.loads((Path(__file__).resolve().parents[3] / "frontend" / "src" / "__fixtures__" / "terStripCut.json")
+                     .read_text(encoding="utf-8"))
+STRIPS = {"otp": ("6", "3,5"), "double": ("7,62", "3,5"), "common": ("7,62", "3,5")}
+
+
+def _missing(texts: list[str]) -> list[str]:
+    return [text for text in texts if "длина зачистки" in text]
+
+
+@pytest.mark.parametrize("card", STRIPS)
+def test_the_queue_and_the_combined_task_read_one_number(card):
+    queue, lines = _cuts(FIXTURE[card])
+
+    assert [(values["sides"]["A"]["value"], values["sides"]["B"]["value"]) for values in queue] == [STRIPS[card]]
+    plain = tuple(text.replace(",", ".") for text in STRIPS[card])
+    assert {(line["strip_a"]["length_mm"], line["strip_b"]["length_mm"]) for line in lines} == {plain}
+    assert _missing([text for item in (*queue, *lines) for text in item["warnings"]]) == []
+
+
+@pytest.mark.parametrize("card", STRIPS)
+def test_ob019_gets_the_same_number(card):
+    cuts = [op for op in _issued(FIXTURE[card])["operations"] if op["type"] in WIRE_CUTS]
+
+    assert [_nominal({"cable": "", "operations": [op]}) for op in cuts] == [tuple(Decimal(text.replace(",", ".")) for text in STRIPS[card])]
+
+
+def test_the_sheet_of_the_crimp_at_the_cut_names_the_numbers():
+    """The BZW takes no task from the queue: the operator sets it by the sheet."""
+    cut = _issued(FIXTURE["crimpAtCut"])["operations"][0]
+
+    assert cut["type"] == "cutWireCrimp"
+    assert (cut["fields"]["strip"]["lenA"], cut["fields"]["strip"]["lenB"]) == ("2,5", "3,5")
+    assert "2,0 - 2,5" not in json.dumps(cut, ensure_ascii=False)
+
+
+def test_a_range_left_in_the_cut_is_no_number_to_either():
+    """What the generator must not send: the same card as it was built before."""
+    config = deepcopy(FIXTURE["otp"])
+    config["ops"][0]["strip"].update(lenA="5–6", lenB="3,0 - 3,5")
+
+    queue, lines = _cuts(config)
+
+    assert len(_missing(queue[0]["warnings"])) == 2 and all(len(_missing(line["warnings"])) == 2 for line in lines)
+    cut = next(op for op in _issued(config)["operations"] if op["type"] in WIRE_CUTS)
+    assert _nominal({"cable": "", "operations": [cut]}) == (None, None)

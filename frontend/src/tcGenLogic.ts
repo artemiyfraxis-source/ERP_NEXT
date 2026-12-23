@@ -1154,6 +1154,13 @@ export function numberRange_(text: unknown): string {
   const m = /^(\d+(?:[.,]\d+)?)\s*[-–—]\s*(\d+(?:[.,]\d+)?)$/.exec(String(text ?? "").trim());
   return m && Number(m[1].replace(",", ".")) < Number(m[2].replace(",", ".")) ? `${m[1]}–${m[2]}` : "";
 }
+/** Длина зачистки станку резки — одно число. База пишет её и диапазоном с чертежа («3,0 - 3,5», «5–6», «6,35 - 7,62 (справочно)»): из него — большее
+ *  (владелец 07.12: «5–6» под наконечник → 6). Не число и не диапазон — как записано: его не пропустит «Проверить». */
+export function cutterStrip_(text: string): string {
+  const raw = text.trim(), m = /^(\d+(?:[.,]\d+)?)(?:\s*[-–—]\s*(\d+(?:[.,]\d+)?))?(?:\s*мм)?(?:\s*\([^()]*\))?$/i.exec(raw);
+  if (!m) return raw;
+  return m[2] && Number(m[2].replace(",", ".")) > Number(m[1].replace(",", ".")) ? m[2] : m[1];
+}
 const ruNum_ = (n: number) => String(n).replace(".", ",");
 /** Что не так с числом в поле по его правилу; "" — пусто или верно. «1,000» в длине — переспрос: 1 мм или 1000 мм
  *  (английская запись тысяч стала бы резом 11 мм вместо 1010). */
@@ -1738,6 +1745,11 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     const t = e.termId ? getCompById(e.termId) : null;
     return ((t ? findTerRecord_(t.art) : null)?.strip || "").trim() || "—";
   }
+  /** Она же — станку резки: одно число (cutterStrip_). Отсюда её берут резка, поле формы и «Проверить». */
+  const epCutStrip_ = (e: Endpoint | null | undefined) => cutterStrip_(epStripLen_(e));
+  /** Конец, который этой длиной зачищает станок резки: обжим при резке, «Без зачистки (ОТП)», двойной обжим провода не в оболочке. У остальных её читает
+   *  человек (жилы кабеля в оболочке) — ему и диапазон — или зачищает пресс. */
+  const cutterStrips_ = (e: Endpoint) => e.method === "crimp" && (epCrimpAtCut_(e) || !!e.otp || cutStripsEnd_(e));
 
   function findTerRecord_(art: string | undefined): TerRec | null {
     if (!art) return null;
@@ -4170,7 +4182,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
         const own = ends ? [ends.A, ends.B].filter((e): e is Endpoint => !!e) : S.endpoints.filter((e) => routedWireIdxs_(e).includes(w.idx));
         own.forEach((e) => {
           let len: string | null = null;
-          if (epCrimpAtCut_(e)) len = epStripLen_(e);
+          if (epCrimpAtCut_(e)) len = epCutStrip_(e);
           // Ротор снимает только оболочку — «Разделка» строки «Кабели» (владелец 15.10: «жилы у многожильного не могут
           // разделываться на станке, они либо разделываются отдельно перед обжимом, либо на ОТП»): жилы зачищает своя
           // операция у разъёма (coreStripOp_). RJ — без зачистки жил (врезной контакт), складывание жилы — по своему
@@ -4181,14 +4193,14 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
           // «Без зачистки (ОТП)» — конец приходит на обжим уже зачищенным: его зачищает резка (владелец 14.10: «обжим с одной
           // и ОТП с другой» → «резка с обжимом А и зачисткой В»). Без ОТП конец под ручной обжим резка не трогает — его
           // зачищает пресс. Кабель в оболочке — по правилу ротора ниже.
-          else if (e.method === "crimp" && e.otp && !jacketedAt_(e, w)) len = epStripLen_(e);
+          else if (e.method === "crimp" && e.otp && !jacketedAt_(e, w)) len = epCutStrip_(e);
           else if (e.method === "solder") len = solderStripMm_(e);
           else if (e.method === "crimp" && e.fold && isComplex_()) len = FOLD_STRIP_MM_;
           else if (e.method === "crimp" && isRjEndpoint_(e)) len = RJ_STRIP_MM_;
           // Без ротора кабель разделывают у разъёма («Разделка кабеля под обжим»), при резке его конец не трогают.
           else if (e.method === "crimp" && jacketedAt_(e, w)) len = S.rotor ? epJacketMm_(e, w) : null;
           else if (e.method === "crimp" && (e.double || epDoublePins_(e).length > 0)) {
-            len = epStripLen_(e);
+            len = epCutStrip_(e);
           }
           if (len === null) return;
           const layers = S.rotor && coaxSolder_(e, w) ? coaxLayers_(e) : undefined;
@@ -6540,8 +6552,8 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     const dashless = (v: string) => (v === "—" ? "" : v);
     const strip = {
       a: stripSides.a, b: stripSides.b,
-      lenA: stripSides.a ? dashless(epStripLen_(epA)) : "",
-      lenB: !stripSides.b ? "" : (sideB && termB && otpB ? dashless(epStripLen_(epB)) : tinStripLen),
+      lenA: stripSides.a ? dashless(epCutStrip_(epA)) : "",
+      lenB: !stripSides.b ? "" : (sideB && termB && otpB ? dashless(epCutStrip_(epB)) : tinStripLen),
     };
     const bigAssembly = S.endpoints.filter((e) => e.connId || e.termId).length > 2;
     return {
@@ -6655,9 +6667,17 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
       S.endpoints.forEach((ep) => {
         // Подпись поля — с ключом («Зачистка В1»), по ней форма находит поле; человеку её называет fieldText_ («Зачистка Б1»).
         const name = endKey_(ep);
-        if (ep.method === "crimp") { if (ep.termId) add(`Зачистка ${name}`, ep.stripLen); }
-        else {
-          add(`Разделка оболочки ${name}`, ep.jacket); add(`Зачистка ${name}`, solderStripText_(ep), usbCores_(ep) ? { range: true } : undefined); add(`Припуск на пайку ${name}`, ep.solderAllow);
+        const here = activeWires_().filter((w) => routedWireIdxs_(ep).includes(w.idx));
+        if (ep.method === "crimp") {
+          const own = (ep.stripLen || "").trim(), cut = cutterStrips_(ep) ? epCutStrip_(ep) : "—";
+          if (ep.termId || cut !== "—") add(`Зачистка ${name}`, own);
+          // Своей длины нет — станок возьмёт длину терминала из БД.ТЕР: не число к нему не уходит.
+          if (!own && cut !== "—") add(`Зачистка ${name}`, cut);
+          if (here.some((w) => jacketedAt_(ep, w))) add(`Разделка оболочки ${name}`, ep.jacket);
+        } else {
+          const coax = here.some(isCoaxWire_);
+          add(`Разделка оболочки ${name}`, ep.jacket); if (coax) add(`Оплётка ${name}`, ep.shieldStrip);
+          add(`${coax ? "Диэлектрик" : "Зачистка"} ${name}`, solderStripText_(ep), usbCores_(ep) ? { range: true } : undefined); add(`Припуск на пайку ${name}`, ep.solderAllow);
           if (!ep.tutOff) add(`Длина ТУТ ${name}`, ep.tutLen);
         }
         if (ep.shrinkOn) add(`Длина термоусадки поверх разъёма ${name}`, ep.shrinkLen);
@@ -6902,7 +6922,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     physicalAt_, physicalPinsAt_, physicalConnections_, topologyProblems_,
     getCompById, bomLists, wireComps_, wireCores_, isJacketedCable_, activeWires_, routedWireIdxs_, connections_, shieldCaseLinks_, cableCardWarnings_, pinoutWarnings_, endpointsOnSide_,
     cableRecOf_, cableSimilarOf_, usbEnd_, usbCores_, solderStripText_, isUlMulticore_, wireScreened_, isCoaxWire_, shieldBundle_, shieldMethodOpen_, crimpCutEpBlock_, unitCount_, coreColors_, refCoreColors_, coreColorWarnings_, corePinsOf_, endUnits_, cableEnds_, shieldCount_, isShieldPos_, shieldPinsAt_,
-    endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, findTerRecord_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,
+    endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, epCutStrip_, cutterStrips_, findTerRecord_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,
     crimpCutTin_, crimpCutMinWires_, crimpTinNoApplicator_, crimpCutBatchNote_, crimpCutBatchLines_, checkTerminalFit_,
     cutLengthInfo, sharedLength, getLengthAdjustment_, twistWireIndices_, tinWireIndices_, getTwistPairs, twistProblems_, autoDetectTwistPairs,
     twistGeom_, twistDiaValue, twistDiaMissing_, twistDiaOld_, twistNote, complexWarning, isComplexKit_, isCoaxAssembly_, coaxFakra_, coaxCables_, coaxFakraMarks_, getActiveOpsFakra_, coaxBomConnectors_, coaxBomCable_, coaxBomCableComp_,
