@@ -361,10 +361,10 @@ def test_a_printer_command_waits_and_runs_its_whole_term(sessions, uow, now):
 
 
 @on_switch_nights
-def test_an_install_secret_lives_its_hour(sessions, uow, now):
+def test_an_install_secret_lives_its_minutes(sessions, uow, now):
     for after, accepted in ((scan_agents.INSTALL_TTL - SPARE, True), (scan_agents.INSTALL_TTL + SPARE, False)):
-        secret, _expires = scan_agents.issue_install(uow(), created_by=uuid4(), created_by_name="Админ", now=now)
-        assert allowed(lambda: scan_agents.redeem_install(uow(), secret, PC, later(now, after)), scan_agents.InstallRefused) is accepted
+        secret, _expires = scan_agents.issue_install(uow(), created_by=uuid4(), created_by_name="Админ", pc_name="PC", now=now)
+        assert allowed(lambda: scan_agents.redeem_install(uow(), secret, PC, "PC", later(now, after)), scan_agents.InstallRefused) is accepted
 
 
 @on_switch_nights
