@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { WarehouseLot } from "./api";
+import type { Principal, WarehouseLot } from "./api";
+import { setRightsPrincipal } from "./rights";
 import { PrinterSettingsCard, ReceiptLabels, minutesSince, printResultText } from "./LabelPrint";
 import { WarehousePage } from "./WarehousePage";
 
@@ -172,12 +173,43 @@ it("the agent block: connected, silent for minutes, never connected", async () =
 
   shown = await show({ last_seen: ago(12) });
   expect(shown.block).toHaveClass("tone-danger");
+  expect(shown.block).not.toHaveTextContent("администратора");
   shown.done();
 
+  for (const [key_problem, text] of [["expired", "ключ истёк"], ["revoked", "ключ отозван"], ["issuer_closed", "ключ не принимается"]]) {
+    shown = await show({ last_seen: ago(12), key_problem });
+    expect(shown.block).toHaveTextContent(`не на связи 12 мин · ПК SKLAD-PC, принтер TSC MB341 — ${text}, позовите администратора`);
+    shown.done();
+  }
+
   shown = await show({ last_seen: null, host: "", printer: "" });
-  expect(shown.block).toHaveTextContent("ещё не подключался — установите агент");
-  expect(within(shown.block).getByRole("link", { name: "инструкция" })).toHaveAttribute("href", expect.stringContaining("tools/print-agent"));
-  expect(shown.block).toHaveTextContent("install.ps1");
+  expect(shown.block).toHaveTextContent("ещё не подключался");
+});
+
+it("the installation steps of the print agent are the administrator's; everyone else reads one line", async () => {
+  const level = (access_level: string) => setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: [access_level], access_level,
+    permissions: { warehouse: "edit", scan: "edit", print: "edit" } } as Principal);
+  const never = { ...settingsRoute, "GET /api/stock/labels/agent/status": () => json({ ...AGENT_OK, last_seen: null, host: "", printer: "" }) };
+  // «Режим админа» (уровень сеанса «admin») переустановку на сервере не выпускает — и шагов не видит.
+  for (const other of ["storekeeper", "foreman", "pm", "admin"]) {
+    level(other); stage(never);
+    const view = render(<PrinterSettingsCard />);
+    const block = await screen.findByRole("status", { name: "Агент печати" });
+    expect(block).toHaveTextContent("Установку агента печати выполняет администратор");
+    expect(within(block).queryByRole("list")).toBeNull();
+    expect(within(block).queryByRole("link")).toBeNull();
+    expect(within(block).queryByRole("button")).toBeNull();
+    view.unmount(); vi.restoreAllMocks();
+  }
+  level("superadmin"); stage({ ...never, "GET /api/stock/scan/agent/pcs": () => json({ pcs: [], bench_ready: false }) });
+  render(<PrinterSettingsCard />);
+  const block = await screen.findByRole("status", { name: "Агент печати" });
+  expect(block).toHaveTextContent("ещё не подключался — установите агент");
+  expect(within(block).getByRole("link", { name: "инструкция" })).toHaveAttribute("href", expect.stringContaining("tools/print-agent"));
+  expect(within(block).getAllByRole("listitem")).toHaveLength(3);
+  fireEvent.click(within(block).getByRole("button", { name: "Установить агент" }));
+  expect(await screen.findByRole("dialog", { name: "Установка агента на ПК" })).toBeInTheDocument();
+  setRightsPrincipal(null);
 });
 
 it("the agent status is polled every 10 s while the card is open", async () => {

@@ -302,6 +302,7 @@ class ParsedDoc:
     lines: list[ParsedLine] = field(default_factory=list)
     issues: list[str] = field(default_factory=list)
     fixes: int = 0
+    remark: str = ""  # of the file, not of the reading: shown with the issues, the verdict does not depend on it
 
     @property
     def status(self) -> str:

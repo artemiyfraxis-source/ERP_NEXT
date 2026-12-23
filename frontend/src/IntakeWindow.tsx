@@ -1,4 +1,4 @@
-import { QualityChip } from "./GrnFields";
+import { ActState, OtkFactsText } from "./IntakeOtk";
 import { useRef, useState } from "react";
 import { ApiError, failureText } from "./api";
 import { PageWindow } from "./PageWindow";
@@ -111,8 +111,8 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
       <header className="page-head"><h2>{single ? `Принять на склад · ${rows[0].project} ${rows[0].item_index}` : `Принять всё · ${rows[0].project}`}</h2>
         <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
       {error && <div className="error-banner" role="alert">{error}</div>}
-      <table className="grid compact intake-window-table">
-        <thead><tr><th>КБ</th><th className="grow">Наименование</th><th className="num">Заказано</th><th className="num">Принято</th><th className="num">Сдано, не принято</th><th className="num">Остаток</th><th className="num">Принять, шт</th><th>Место хранения</th></tr></thead>
+      <table className="grid compact intake-window-table intake-accept-table">
+        <thead><tr><th>КБ</th><th className="grow">Наименование</th><th className="num">Заказано</th><th className="num">Принято</th><th className="num">Сдано, не принято</th><th className="num">Остаток</th><th className="num">Принять, шт</th><th>Место хранения</th><th>ОТК</th></tr></thead>
         <tbody>{rows.map((row) => {
           const key = keyOf(row);
           return <tr key={key}>
@@ -126,6 +126,7 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
               {problems[key] && <small className="tone-danger ship-row-error" role="alert">{problems[key]}</small>}</td>
             <td><input className="intake-place" type="text" autoComplete="off" maxLength={255} aria-label={`Место хранения ${row.project} ${row.item_index}`}
               placeholder={row.location || "ячейка"} value={places[key] ?? ""} onChange={(event) => setPlaces({ ...places, [key]: event.target.value })} /></td>
+            <td><OtkFactsText row={row} /></td>
           </tr>;
         })}</tbody>
       </table>
@@ -205,7 +206,7 @@ export function RollbackActWindow({ row, act, onStock, close, onDone }: {
 
   return <PageWindow label={`Акт приёмки ${act.grn}`} close={close} size="m">
     <section className="panel intake-window intake-act">
-      <header className="page-head"><h2>{`Акт приёмки ${act.grn}`}</h2><QualityChip passport={act} quietLegacy />
+      <header className="page-head"><h2>{`Акт приёмки ${act.grn}`}</h2><ActState act={act} />
         <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
       {error && <div className="error-banner" role="alert">{error}</div>}
       <dl className="intake-act-facts">
@@ -216,6 +217,7 @@ export function RollbackActWindow({ row, act, onStock, close, onDone }: {
         <div><dt>Место хранения</dt><dd>{act.location || "—"}</dd></div>
         <div><dt>Принял</dt><dd>{act.actor || "—"}</dd></div>
         <div><dt>Сдано цехом по заданиям</dt><dd>{formatNumber(num(row.delivered))} {row.unit}</dd></div>
+        <div className="wide"><dt>ОТК</dt><dd><OtkFactsText row={row} /></dd></div>
         {sources.length > 0 && <div className="wide"><dt>Из партий склада (ошибочный приход)</dt><dd>
           {sources.map((item) => `${item.grn}${item.series ? ` · партия ${item.series}` : ""} — ${formatNumber(num(item.quantity))}`).join("; ")}</dd></div>}
       </dl>

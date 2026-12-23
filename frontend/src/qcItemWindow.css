@@ -2,6 +2,9 @@
 .qci-readonly { margin: 0; font-size: 13px; color: var(--muted-foreground); }
 .qci-readonly .link-button { padding: 0; font-size: 13px; }
 .qci-tag.state-rejected_batch { color: var(--tone-danger); }
+/* Отгружено без решения ОТК: тот же приглушённый тон, что колонка «Без ОТК», и одна тихая строка вместо формы. */
+.qci-tag.muted { color: var(--fg-gray-7); }
+.qci .qci-backdate { align-self: flex-start; padding: 0; font-size: 13px; text-align: left; white-space: normal; }
 /* «№»: правило окон-таблиц (`width: 1%`) сжимало колонку до 14 px и срезало цифру и заголовок. */
 .qci-checks th.num, .qci-checks td.num,
 .page-window[data-size] .qci-checks th.num, .page-window[data-size] .qci-checks td.num { width: 44px; min-width: 44px; padding-left: 6px; padding-right: 6px; text-align: center; }

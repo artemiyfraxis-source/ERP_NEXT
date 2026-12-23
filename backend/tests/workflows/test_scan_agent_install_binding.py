@@ -1,6 +1,8 @@
 """Authorized reinstalls rotate credentials; heartbeat TOFU never takes over a bound PC."""
 
 from datetime import timedelta
+from hashlib import sha256
+from secrets import token_urlsafe
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,13 +17,14 @@ BASE = "/api/stock/scan/agent"
 
 
 def _install(admin):
-    command = admin.post(f"{BASE}/install-token", headers=_csrf(admin)).json()["command"]
+    command = admin.post(f"{BASE}/install-token", json={"pc_name": "PC"}, headers=_csrf(admin)).json()["command"]
     secret = command.split("-InstallToken '")[1].split("'")[0]
+    key = "erp_" + token_urlsafe(32)
     response = TestClient(app).post(f"{BASE}/enroll", json={
-        "install_token": secret, "machine_id": "pc", "pc_name": "PC",
+        "install_token": secret, "machine_id": "pc", "pc_name": "PC", "key_hash": sha256(key.encode()).hexdigest(),
     })
     assert response.status_code == 200, response.text
-    return _bearer(response.json()["token"])
+    return _bearer(key)
 
 
 @pytest.mark.parametrize("previous", ["active", "revoked", "expired"])
@@ -61,7 +64,7 @@ def test_reinstall_without_valid_install_token_does_not_revoke_or_replace_existi
     admin = _login("admin")
     old = _install(admin)
     client = TestClient(app)
-    assert client.post(f"{BASE}/enroll", json={"install_token": "frxi_invalid", "machine_id": "pc"}).status_code == 403
+    assert client.post(f"{BASE}/enroll", json={"install_token": "frxi_invalid", "machine_id": "pc", "key_hash": "0" * 64}).status_code == 403
     with sessions() as session:
         binding = session.query(AgentTokenRow).one()
         assert not binding.retired

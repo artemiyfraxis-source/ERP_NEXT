@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import "./labelPrint.css";
+import { AgentInstallWindow } from "./AgentInstall";
 import { ApiError, api, failureText, type WarehouseJournal } from "./api";
 import { RepeatConfirm, repeatAsk, type PrintSource, type RepeatAsk } from "./LabelRepeat";
+import { useInstallsAgents } from "./rights";
 import { parseServerTime } from "./serverTime";
 
 /* «Печать этикеток ГРН», ported from Roller_Buyer `components/LabelPrint.tsx`: the printer settings card, a lot's label
@@ -26,6 +28,8 @@ export type PrintResult = { status: "queued" | "printed" | "saved" | "failed"; r
 export type AgentStatus = {
   last_seen: string | null; host: string; printer: string; queue: number; last_error: string;
   last_job: { status: string; finished_at: string | null; error: string } | null;
+  /** Почему сервер не принимает ключ агента этого ПК; нет поля — принимает (или прежний сервер). */
+  key_problem?: "expired" | "revoked" | "issuer_closed";
 };
 type SettingsAnswer = { settings: PrintSettings; code_types: Record<LabelCodeType, string>; copies_max: number };
 
@@ -297,26 +301,35 @@ export function PrinterSettingsCard({ readOnly = false, onSettings }: { readOnly
   </section>;
 }
 
-/** «Агент печати»: is the warehouse PC's agent alive, its printer and queue; how to install it when it never came. */
+const KEY_PROBLEM = { expired: "ключ истёк", revoked: "ключ отозван", issuer_closed: "ключ не принимается" };
+
+/** «Агент печати»: is the warehouse PC's agent alive, its printer and queue; when it never came — how to install it, for
+ *  the administrator who can (`useInstallsAgents`, the server's own rule), one line for everyone else. */
 function AgentBlock() {
   const { status, failed } = useAgentStatus();
+  const administrator = useInstallsAgents();
+  const [installing, setInstalling] = useState(false);
   if (!status) return <p className="page-sub">{failed ? "Агент печати: состояние не загрузилось" : "Агент печати: загрузка…"}</p>;
   const minutes = minutesSince(status.last_seen);
   if (minutes === null) {
     return <div className="agent-block tone-warn" role="status" aria-label="Агент печати">
-      <p><b>Агент печати:</b> ещё не подключался — установите агент (<a href={AGENT_DOCS} target="_blank" rel="noreferrer">инструкция</a>)</p>
-      <ol className="agent-howto">
-        <li>Скачайте папку <code>tools/print-agent</code> из репозитория ERP на ПК склада, к которому подключён принтер.</li>
-        <li>В «Доступы → Токены» выпустите токен «Печать этикеток» с областью «Печать этикеток (агент склада)».</li>
-        <li>Запустите <code>install.ps1</code> в PowerShell и вставьте токен.</li>
-      </ol>
+      {administrator ? <>
+        <p><b>Агент печати:</b> ещё не подключался — установите агент (<a href={AGENT_DOCS} target="_blank" rel="noreferrer">инструкция</a>)</p>
+        <ol className="agent-howto">
+          <li>Подключите принтер TSC к ПК и поставьте его драйвер: принтер виден в «Принтеры и сканеры» Windows.</li>
+          <li>Нажмите «Установить агент» и выпустите команду на этот ПК.</li>
+          <li>Выполните её в PowerShell на том ПК — принтер агент найдёт сам.</li>
+        </ol>
+        <p><button type="button" className="secondary small" onClick={() => setInstalling(true)}>Установить агент</button></p>
+        {installing && <AgentInstallWindow close={() => setInstalling(false)} />}
+      </> : <p><b>Агент печати:</b> ещё не подключался. Установку агента печати выполняет администратор</p>}
       {status.queue > 0 && <p>В очереди: {status.queue}</p>}
     </div>;
   }
   const tone = minutes >= 10 ? "tone-danger" : minutes >= 1 ? "tone-warn" : "tone-ok";
   const where = `${status.host ? `ПК ${status.host}` : "ПК склада"}${status.printer ? `, принтер ${status.printer}` : ""}`;
   return <div className={`agent-block ${tone}`} role="status" aria-label="Агент печати">
-    <p><b>Агент печати:</b> {minutes < 1 ? `на связи · ${where}, был только что` : `не на связи ${minutes} мин · ${where}`}</p>
+    <p><b>Агент печати:</b> {minutes < 1 ? `на связи · ${where}, был только что` : `не на связи ${minutes} мин · ${where}${status.key_problem ? ` — ${KEY_PROBLEM[status.key_problem]}, позовите администратора` : ""}`}</p>
     <p>В очереди: {status.queue}</p>
     {status.last_error && <p className="tone-danger">Ошибка агента: {status.last_error}</p>}
   </div>;

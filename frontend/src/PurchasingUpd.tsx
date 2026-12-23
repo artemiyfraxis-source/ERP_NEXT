@@ -177,6 +177,7 @@ function UpdCardTile({ card, onOpen }: { card: UpdCard; onOpen: () => void }) {
     !card.has_file && card.status !== "duplicate" && "файла нет",
     card.supplier_id === null && card.status !== "duplicate" && "без поставщика",
   ].filter(Boolean);
+  const undecoded = card.issues.find((issue) => issue.startsWith("В файле есть знаки без расшифровки"));
   return (
     <article className={`pdoc-card clickable${card.status === "duplicate" ? " is-dim" : ""}`} onClick={onOpen}>
       <div className="pdoc-top">
@@ -188,6 +189,8 @@ function UpdCardTile({ card, onOpen }: { card: UpdCard; onOpen: () => void }) {
           <StatusChip tone={card.origin === "edo" ? "info" : "neutral"} title={UPD_ORIGIN_HINTS[card.origin]}>{UPD_ORIGIN_LABELS[card.origin]}</StatusChip>
           {card.buyer_kind === "other" && <StatusChip tone="warning" title={card.buyer_note || "документ на другую организацию"}>ИНН {card.buyer_org_inn}</StatusChip>}
           {card.project_reference && <StatusChip tone="neutral">{card.project_reference}</StatusChip>}
+          {/* A parsed document keeps its remarks inside the card; this one is about its digits. */}
+          {card.status === "parsed" && undecoded && <StatusChip tone="warning" title={undecoded}>сверьте цифры</StatusChip>}
         </span>
       </div>
       <div className="pdoc-meta">
