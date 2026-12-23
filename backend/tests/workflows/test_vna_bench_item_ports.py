@@ -29,7 +29,7 @@ from tests.warehouse.test_vna_jobs import capture  # noqa: F401
 from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, calibrate, calibrate_from_waiting, env, gamma, port,  # noqa: F401
                                                 post, state, straight, touchstone)
 from tests.workflows.test_vna_bench_api_more import _port_adapters, _stand_card
-from tests.workflows.test_vna_bench_chain_token import press, shown, stored, worn_to
+from tests.workflows.test_vna_bench_chain_token import only_worn, press, shown, stored, worn_to
 from tests.workflows.test_vna_bench_stand import declare
 from tests.workflows.test_vna_fixture_chain import profile_points
 from tests.workflows.test_vna_pair_bench import pair_bench
@@ -111,7 +111,7 @@ def test_a_plug_on_the_plug_of_the_port_is_refused_with_what_closes_the_gap(env,
     assert found["pair_series"] == series and [c["number"] for c in found["pair_choices"]] == ["ВО.041", "ВО.042"]
     before = stored(env)
     assert press(env, stand.target, expect=409)["detail"] == dict(code="no_adapter", message=text)   # not only the button
-    assert stored(env) == before and env["stub"].poll() is None
+    assert only_worn(env, before) and env["stub"].poll() is None
     # What the refusal says to do can be done: the partner sits on port 2 by its own SMA розетка.
     paired = {**stand.target, "pair_with": stand.closing[0]}
     found = shown(env, paired)
@@ -159,7 +159,7 @@ def test_the_owners_live_pair_of_22_12_a_plug_partner_on_a_plug_port(env):  # no
     # On the port only what reaches it: the F–F that is still free, never a partner of the pair.
     assert [a["number"] for a in two["adapters"]] == ["СИ.010"] and "fixture_suggestion" not in found
     before = stored(env)
-    assert press(env, pair, expect=409)["detail"] == dict(code="no_adapter", message=text) and stored(env) == before
+    assert press(env, pair, expect=409)["detail"] == dict(code="no_adapter", message=text) and only_worn(env, before)
     # The item's own side: another partner would not help it, only an adapter on port 1.
     bare = shown(env, {**pair, "left": None})["stand"]["ports"][0]
     assert bare["reason"] == ("ВО.311 (SMA вилка) не стыкуется с портом 1 (СИ.006, 3,5 мм вилка) — поставьте переход 3,5 мм "
@@ -216,7 +216,7 @@ def test_a_card_out_of_use_is_neither_offered_nor_taken_for_a_pair(env):  # noqa
     paired, before = {**stand.target, "pair_with": stand.closing[0]}, stored(env)
     text = "ВО.041 — отмечен «Не используется»: в пару его не ставят, выберите другой переход"
     assert refusal(shown(env, paired)) == ("pair_invalid", text)
-    assert press(env, paired, expect=409)["detail"] == dict(code="pair_invalid", message=text) and stored(env) == before
+    assert press(env, paired, expect=409)["detail"] == dict(code="pair_invalid", message=text) and only_worn(env, before)
     unused(env, stand.closing[1])
     found = shown(env, stand.target)
     assert found["pair_choices"] == [] and refusal(found) == ("no_adapter", SIDE_2.format("TNC") + (
@@ -253,7 +253,7 @@ def test_a_wrong_adapter_on_the_side_keeps_its_own_refusal_and_the_stand_says_wh
     stand = owners_bench(env, measured=(True, False))
     straight_ = adapter(env, "ВО.048", (port("SMA"), port("SMA", male=False)), "mil-55339-55", measured=True)
     found = shown(env, {**stand.target, "right": [dict(instrument_id=straight_)]})
-    assert refusal(found) == ("invalid", "ВО.048 не стыкуется с ВО.311 — проверьте порядок или «сторона 2 к ВАЦ»")
+    assert refusal(found) == ("not_mating", "ВО.048 не стыкуется с ВО.311 — проверьте порядок или «сторона 2 к ВАЦ»")
     assert found["stand"]["can_build"] is False and found["stand"]["reason"] == (
         "Сторона 2 изделия (TNC вилка) не стыкуется с портом 2 (ВО.048, SMA вилка) — поставьте переход SMA розетка – TNC "
         "розетка (ВО.041)")
@@ -287,7 +287,7 @@ def test_a_pair_that_does_not_reach_its_port_is_refused_too(env):  # noqa: F811
     assert refusal(found) == ("no_adapter", "СИ.051 (SMA вилка) не стыкуется с портом 2 (СИ.101, 3,5 мм вилка) — в реестре нет "
                                             "перехода 3,5 мм розетка – SMA розетка")
     before = stored(env)
-    assert press(env, pair.target, expect=409)["detail"]["code"] == "no_adapter" and stored(env) == before
+    assert press(env, pair.target, expect=409)["detail"]["code"] == "no_adapter" and only_worn(env, before)
 
 
 @pytest.mark.parametrize("missing", ["item", "cable"])
