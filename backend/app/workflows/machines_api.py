@@ -60,7 +60,7 @@ from app.shared.events import AuditEvent
 from app.shared.persistence import AuditEventRow
 from app.workflows.marking_labels import STATUS_LABELS
 from app.workflows.instrument_catalog import ReferenceInstrumentCatalog
-from app.workflows.machine_channel import SNAPSHOTS, Form, agent_post, channel_view, note_form, refuse_token_form, switch_notice
+from app.workflows.machine_channel import SNAPSHOTS, Form, agent_post, channel_view, note_form, refuse_token_form, replaced_token, switch_notice
 from app.workflows.ob019_setup import wire_label
 from app.workflows.warehouse_stations import stations
 from app.shared.http_auth import TOKEN_SCOPE_PREFIX, Principal, authenticated_principal, require_section
@@ -542,7 +542,7 @@ EVENT_TEXTS = {"production.machine_bound": "Агент станка привяз
                # Writes and corrections (slice 4, machine_writes_api.py) carry their own line.
                **{f"production.machine_{event}": "{text}" for event in (
                    "write_queued", "write_done", "write_failed", "offset_set", "etk_corrected", "run_verified", "run_closed",
-                   "run_count_fixed", "counters_reset", "channel")}}
+                   "run_count_fixed", "counters_reset", "channel", "rebound")}}
 JOURNAL_LIMIT = 30
 
 
@@ -902,6 +902,8 @@ def agent_report(payload: ReportPayload, request: Request, bridge: Bridge, form:
                 snapshot=rules.Snapshot(boot=payload.boot, seq=payload.seq, link_state=payload.link,
                                         registers=payload.registers, error=payload.error),
                 now=now)
+        except rules.MachineTokenReplaced as error:
+            raise replaced_token() from error
         except rules.MachineRefused as error:
             raise HTTPException(status_code=403, detail=str(error)) from error
         except rules.MachineReportInvalid as error:
@@ -932,6 +934,8 @@ def agent_events(payload: EventsPayload, bridge: Bridge, form: Form, factory: Fa
         refuse_token_form(uow, inventory, SNAPSHOTS, form, bridge.actor, now)
         try:
             link = rules.bound_link(session, inventory=inventory, token_id=bridge.actor.id, machine_id=payload.machine_id)
+        except rules.MachineTokenReplaced as error:
+            raise replaced_token() from error
         except rules.MachineRefused as error:
             raise HTTPException(status_code=403, detail=str(error)) from error
         except rules.MachineNotBound as error:
