@@ -462,6 +462,8 @@ def test_every_repeat_asked_for_is_kept_and_journaled_at_once_even_if_it_is_neve
     check = check_of(monthly)
     assert check["repeated"]["reason"] == "мера стояла не до конца"   # the one in force
     assert [one["reason"] for one in check["dropped"]] == ["грязь на разъёме"]
+    press(monthly, times=2)
+    assert [one["made"] for one in check_of(monthly)["dropped"]] == [1]   # its own connection, not those of the repeat in force
     assert told(monthly, "production.vna_check_repeat_asked") == [asked, (asked[0], {**asked[1], "reason": "мера стояла не до конца"})]
     with monthly["sessions"]() as session:
         kept = session.scalars(select(VnaSessionRow)).one().snapshot["kit_repeats"][check["id"]]
