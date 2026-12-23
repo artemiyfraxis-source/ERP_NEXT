@@ -35,7 +35,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.shared.clock import SHOP_TZ, as_utc, shop_moment
+from app.shared.clock import SHOP_TZ, as_utc, elapsed, shop_moment
 
 from . import machine_writes as queue
 from . import machines as rules
@@ -243,7 +243,7 @@ def verified(session: Session, row: queue.MachineWriteRow, now: datetime) -> dic
     fresh = (row.taken_at is not None and snapshot is not None and rules.link_status(snapshot, now) == "ok"
              and aware(snapshot.reported_at) >= aware(row.taken_at))
     finished = aware(row.finished_at) or aware(now)
-    if not fresh and aware(now) - finished < PENDING_WAIT:
+    if not fresh and elapsed(finished, now) < PENDING_WAIT:
         if run.get("check") != "pending":
             _set(row, {**run, "check": "pending"})
             session.flush()

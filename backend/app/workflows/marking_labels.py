@@ -39,7 +39,7 @@ from app.modules.warehouse.printer_commands import (
     request_clear,
 )
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
-from app.shared.clock import shop_now
+from app.shared.clock import elapsed, shop_now
 from app.shared.events import AuditEvent
 from app.shared.persistence import AuditEventRow
 from app.shared.http_auth import Principal, production_edit_principal, require_section, section_allowed
@@ -205,8 +205,7 @@ def machines(_principal: ReadUser, factory: Factory, now: Now):
             item["profiles"].append(profile_view(profile, times=times))
         printers, peel = [], {}
         for printer, pc in uow.session.execute(select(PrinterRow, ScanAgentRow).join(ScanAgentRow)):
-            seen = printer.last_seen.replace(tzinfo=now.tzinfo) if printer.last_seen.tzinfo is None else printer.last_seen
-            online = printer.present and seen >= now - LIVE_FOR
+            online = printer.present and elapsed(printer.last_seen, now) <= LIVE_FOR
             hold = printer.hold if online else ""
             if printer.kind == "gdi_png" and not hold and not agent_executes_commands(pc.version):
                 if pc.machine_id not in peel:

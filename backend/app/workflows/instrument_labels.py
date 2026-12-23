@@ -47,7 +47,7 @@ from app.modules.warehouse.labels_application import (
 from app.workflows.instrument_label_kinds import (
     CARD, KITS, ROLE_FORMS, SHEET, forms_view, kit_pieces_in, label_form, lid_problem, own_content, tag_png, tag_texts,
 )
-from app.shared.clock import SHOP_TZ, shop_now, shop_today
+from app.shared.clock import SHOP_TZ, elapsed, shop_now, shop_today
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, production_overview_principal, production_quality_principal
 from app.shared.persistence import AuditEventRow, SqlAlchemyAuditRepository
@@ -94,7 +94,7 @@ def label_agent_in(session, now: datetime) -> dict:
     request (a bench sweep judged and written to the card) works, a poll lands after its `now`. That is the liveliest
     printer, not one off line (22.12.2026) — so the distance counts in both directions."""
     agent = session.get(LabelAgentRow, 1)
-    age = _aware(now) - _aware(agent.last_seen) if agent else None
+    age = elapsed(agent.last_seen, now) if agent else None
     return {
         "online": bool(agent and agent.printer.strip() and age is not None and abs(age) <= AGENT_TIMEOUT),
         "last_seen": agent.last_seen.isoformat() if agent else None,
