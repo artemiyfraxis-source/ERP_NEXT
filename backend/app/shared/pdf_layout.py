@@ -450,8 +450,7 @@ class _Page:
                 self.items.flush()
             elif op == b"Do" and operands:
                 self.items.flush()
-                if form_depth < MAX_FORM_DEPTH:
-                    self.form(operands[0], fonts, resources, form_depth)
+                self.form(operands[0], fonts, resources, form_depth)
 
     def form(self, name: Any, fonts: dict[str, Any], resources: Any, form_depth: int) -> None:
         """A form XObject's own content, under its /Matrix and with its own fonts."""
@@ -459,6 +458,9 @@ class _Page:
             xobjects = resources.get("/XObject").get_object() if resources is not None and "/XObject" in resources else None
             xobject = xobjects[name].get_object() if xobjects is not None and name in xobjects else None
             if xobject is None or xobject.get("/Subtype") != "/Form":
+                return
+            if form_depth >= MAX_FORM_DEPTH:  # nested deeper than is read: said, not dropped
+                self.unread = True
                 return
             own = xobject.get("/Resources")
             own = own.get_object() if own is not None else resources

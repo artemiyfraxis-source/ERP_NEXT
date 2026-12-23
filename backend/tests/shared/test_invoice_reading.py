@@ -314,3 +314,17 @@ def test_an_unsuitable_pypdf_stops_the_import_and_names_both_versions(monkeypatc
     spec = importlib.util.spec_from_file_location("app.shared.pdf_layout_again", module.__file__)
     with pytest.raises(ImportError, match=r"pypdf 99\.0 is installed, ERP needs 7\.4\.2: pip install"):
         spec.loader.exec_module(importlib.util.module_from_spec(spec))
+
+
+@pytest.mark.parametrize(("depth", "expected", "unread"), [(1, ["12"], ()), (3, ["12"], ()), (4, [], (1,))])
+def test_text_nested_deeper_than_is_read_marks_the_page(depth, expected, unread):
+    font = b"/Font << /F1 << /Type /Font /Subtype /TrueType /BaseFont /Arial >> >>"
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+               b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /X 5 0 R >> >> /Contents 4 0 R >>",
+               _stream(b"/X Do")]
+    for level in range(1, depth + 1):
+        inner = b"BT /F1 10 Tf 40 700 Td (12) Tj ET" if level == depth else b"/X Do"
+        own = font if level == depth else b"/XObject << /X %d 0 R >>" % (5 + level)
+        objects.append(b"<< /Type /XObject /Subtype /Form /BBox [0 0 595 842] /Resources << " + own
+                       + b" >> /Length %d >>\nstream\n" % len(inner) + inner + b"\nendstream")
+    assert shown(_pdf(objects))[:2] == (expected, unread)
