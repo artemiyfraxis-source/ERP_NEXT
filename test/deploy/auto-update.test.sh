@@ -14,6 +14,7 @@ for candidate in "$repo/backend/.venv/bin/python" "$repo/backend/.venv/Scripts/p
   if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c "import sys" >/dev/null 2>&1; then py=$candidate; break; fi
 done
 [ -n "$py" ] || { echo "auto-update.test.sh: SKIP — no Python"; exit 0; }
+py=$(command -v "$py")   # by path: the stub below is called python3 itself and would start itself for ever
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFIG_VALUE_0=false
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
