@@ -24,6 +24,7 @@ from app.shared.stored_files import decode_upload, file_response
 from app.shared.zoned_moment import ZonedMoment
 from app.shared.http_auth import Principal, authenticated_principal, production_edit_principal, require_section, production_overview_principal, production_quality_principal, production_view_principal, production_view_work_principal, section_allowed, shipping_warehouse_principal
 
+from .baseline import moment
 from .application import (
     Absence,
     AssignProductionCommand,
@@ -65,7 +66,8 @@ from .application import (
     update_flow,
 )
 from .domain import (
-    FLOW_MODE_NAMES, FlowMode, OperationFlow, OperatorSkill, ProductionTask, ProductionValidationError, TaskDelivery, WorkShift,
+    FLOW_MODE_NAMES, FinishBasis, FlowMode, OperationFlow, OperatorSkill, ProductionStatus, ProductionTask, ProductionValidationError, TaskDelivery,
+    WorkShift,
     delivered_total, has_numbered_marks, reachable_units,
 )
 from .cutting import kind_name, recipe_kind
@@ -1691,8 +1693,8 @@ def boxes(
     task_id: UUID | None = None,
     q: str = "",
 ) -> dict:
-    """Коробки; q — поиск по коду с коробки (без учёта точек и пробелов) или по номеру. `kb_shipped` — КБ коробки уехала
-    целиком (`shipped_task_ids`): такую коробку «Очередь ОТК» не показывает."""
+    """Коробки; q — поиск по коду с коробки (без учёта точек и пробелов) или по номеру. `kb_shipped` — задание коробки уехало
+    с завода (`shipped_task_ids`): такую коробку «Очередь ОТК» не показывает."""
     with uow_factory() as uow:
         rows = uow.boxes.search(q) if q.strip() else uow.boxes.list(task_id=task_id)
         if q.strip() and task_id is not None:
@@ -1704,21 +1706,68 @@ def boxes(
     return {"boxes": result}
 
 
-def shipped_task_ids(uow: UnitOfWork, tasks) -> set[UUID]:
-    """Задания, чья КБ уже уехала с завода целиком: по ГП отгружено (`sent`, отправки «Отгружена»/«Закрыта», в т. ч.
-    «Отгрузить без данных» и до ERP) не меньше заказанного, заказ известен. То же правило, по которому КБ уходит из
-    «Приёмки с производства» (`production_intake`). Владелец 18.11: отгруженное не висит в очереди ОТК и в замерах КСВН —
-    склад принял и отгрузил КБ мимо ОТК, ждать проверки там нечего. ГП читаются одним запросом на проект."""
+def shipped_task_ids(uow: UnitOfWork, tasks, covered: dict[str, set[UUID] | None] | None = None) -> set[UUID]:
+    """Задания, уехавшие с завода: КБ отгружена целиком (по ГП отгружено `sent` — отправки «Отгружена»/«Закрыта», в т. ч.
+    «Отгрузить без данных» и до ERP — не меньше заказанного, заказ известен) и отгруженного хватило на это задание.
+    Строка ГП одна на «проект + КБ», а заданий у КБ бывает несколько: `sent` раздаётся им по очереди сдачи в ОТК
+    (`_covered_by_shipment`), и задания, на которые его не хватило, остаются в очереди ОТК и в замерах. Известный предел (так
+    было и раньше): в `sent` входят и штуки не из заданий — отгруженное до ERP, переданное из запаса, принятое без задания;
+    они тоже занимают место, и лежащее здесь задание может считаться уехавшим. Запуск задания `ordered` не меняет (его пишет
+    карточка проекта и ручная строка ГП). Владелец 18.11: отгруженное не висит в очереди ОТК и в замерах КСВН. ГП и задания
+    читаются по запросу на проект (задания — только где есть отгруженная КБ). `covered` — раздача по КБ, уже посчитанная в
+    этом запросе (доска считает её дважды): КБ → уехавшие задания, None — КБ целиком не отгружена; дополняется здесь."""
+    covered = {} if covered is None else covered
     goods_by_project: dict[str, dict] = {}
+    tasks_by_project: dict[str, list] = {}
     shipped: set[UUID] = set()
     for task in tasks:
-        canon = kit_stage_key(task.project, "")
-        if canon not in goods_by_project:
-            goods_by_project[canon] = {kit_stage_key(good.project, good.item_index): good for good in uow.goods.for_project(task.project)}
-        good = goods_by_project[canon].get(kit_stage_key(task.project, task.item))
-        if good is not None and good.ordered > 0 and good.sent >= good.ordered:
+        key = kit_stage_key(task.project, task.item)
+        if key not in covered:
+            canon = kit_stage_key(task.project, "")
+            if canon not in goods_by_project:
+                goods_by_project[canon] = {kit_stage_key(good.project, good.item_index): good for good in uow.goods.for_project(task.project)}
+            good = goods_by_project[canon].get(key)
+            if good is None or not (good.ordered > 0 and good.sent >= good.ordered):
+                covered[key] = None
+            else:
+                if canon not in tasks_by_project:
+                    tasks_by_project[canon] = uow.production.for_project(task.project)
+                covered[key] = _covered_by_shipment(uow, [other for other in tasks_by_project[canon]
+                                                          if other.status is not ProductionStatus.CANCELLED
+                                                          and kit_stage_key(other.project, other.item) == key], good.sent)
+        # Отменённое задание штук не берёт и, как раньше, уезжает вместе с КБ.
+        if covered[key] is not None and (task.status is ProductionStatus.CANCELLED or task.id in covered[key]):
             shipped.add(task.id)
     return shipped
+
+
+def _covered_by_shipment(uow: UnitOfWork, tasks, sent: Decimal) -> set[UUID]:
+    """Какие из заданий одной КБ целиком помещаются в отгруженные `sent` штук: по очереди — кто раньше сдал коробку
+    финальной операции (без коробок — кто раньше «Выполнено», а закрытое самой отгрузкой — по запуску; не сдавшие ничего —
+    последними, по запуску); первое не поместившееся и все после него не уехали. Тираж «Выполнено» с подтверждённой
+    недостачей — без неё, как у запуска."""
+    def run(task) -> int:
+        return task.quantity - (task.finished_short if task.status is ProductionStatus.DONE else 0)
+
+    if sum(run(task) for task in tasks) <= sent:
+        return {task.id for task in tasks}   # обычный случай: порядок не нужен, коробки не читаются
+
+    def turn(task):
+        final = task.final_operation.id
+        handed = min((moment(box.closed_at or box.created_at) for box in uow.boxes.list(task_id=task.id)
+                      if box.operation_id == final and box.status not in (BoxStatus.OPEN, BoxStatus.RETURNED)), default=None)
+        if handed is None and task.finished_at is not None:
+            # Закрытое самой отгрузкой: `finished_at` — момент отгрузки, а не сдачи, он поставил бы задание после лежащего здесь.
+            handed = moment(task.created_at if task.finish_basis == FinishBasis.SHIPMENT else task.finished_at)
+        return handed is None, handed or moment(task.created_at), moment(task.created_at), str(task.id)
+
+    left, fits = sent, set()
+    for task in sorted(tasks, key=turn):
+        left -= run(task)
+        if left < 0:
+            break
+        fits.add(task.id)
+    return fits
 
 
 @router.get("/finished-goods-ready")

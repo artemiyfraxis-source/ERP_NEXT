@@ -42,7 +42,8 @@ from app.modules.production import kit_characterization_run as kc
 from app.modules.production import vna_bench as bench
 from app.modules.production import vna_failures as failures
 from app.modules.production.api import production_read_uow_factory, production_uow_factory, techcards_uow_factory
-from app.modules.production.adapter_band import adapter_band, band_points, correction_sweeps, pooled_file_text
+from app.modules.production.adapter_band import (adapter_band, band_points, correction_sweeps, correction_ways,
+                                                 pooled_file_text)
 from app.modules.production.adapter_files import adapter_file_problem
 from app.modules.production.arinst_calibration import CalibrationContext
 from app.modules.production.application import ConcurrentProductionUpdate
@@ -2959,8 +2960,8 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
         adapter["reason"] = file_problem = problem
     else:
         ways = [grid]
-        if band_correction.enabled():   # none reaches: the reason says what the file has to reach in the band
-            ways = correction_sweeps(span, grid, band_hz) or [band_points(grid, band_hz)]
+        if band_correction.enabled():   # it reaches none: the reason is of the last one, what the file has to reach at least
+            ways = correction_sweeps(span, grid, band_hz) or correction_ways(grid, band_hz)[-1:]
         for points in ways:
             try:
                 found = bench.oriented_adapter(data, False, points, what)

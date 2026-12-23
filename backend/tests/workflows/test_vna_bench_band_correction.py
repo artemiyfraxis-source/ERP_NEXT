@@ -72,9 +72,11 @@ def filed(env, card_id, number, data, minutes=0):  # noqa: F811
         session.commit()
 
 
-def tnc_kb(env, monkeypatch, port_no, *, band_mhz=(1.0, 11000.0), file_to_hz=11e9, file_from_hz=1e6, seed=1.0):  # noqa: F811
+def tnc_kb(env, monkeypatch, port_no, *, band_mhz=(1.0, 11000.0), file_to_hz=11e9, file_from_hz=1e6, holds=lambda _i: True,  # noqa: F811
+           seed=1.0):
     """A КБ with a TNC розетка on the side of `port_no`, the other one SMA on the cable itself; СИ.020 «SMA розетка – TNC вилка»
-    is measured by the shop up to `file_to_hz`. → the target, the adapter's network on the whole grid."""
+    is measured by the shop up to `file_to_hz`, on the points of the grid whose number `holds`. → the target, the adapter's
+    network on the whole grid."""
     data, _ = session_plan("acm")
     adapter_id, task_id, operation_id = uuid4(), uuid4(), uuid4()
     vna, cable, _ = fixture()
@@ -101,7 +103,7 @@ def tnc_kb(env, monkeypatch, port_no, *, band_mhz=(1.0, 11000.0), file_to_hz=11e
         session.add(ProductionOperationRow(id=operation_id, task_id=task_id, position=1, code="VSWR", stage="Контроль",
                     description="Контроль КСВН", seconds_per_unit=1, setup_seconds=1, norm_seconds=2))
         session.commit()
-    filed(env, adapter_id, "СИ.020", network([f for f in GRID if file_from_hz <= f <= file_to_hz], seed))
+    filed(env, adapter_id, "СИ.020", network([f for i, f in enumerate(GRID) if file_from_hz <= f <= file_to_hz and holds(i)], seed))
     monkeypatch.setattr(bench_api, "vna_plan", lambda *args: deepcopy(planned))
     monkeypatch.setattr(bench_api, "_task_etk", lambda *args: (None, {"current_revision": 3}, None))
     monkeypatch.setattr(bench_api, "task_norm", lambda *args: profile["norm"])
@@ -218,6 +220,35 @@ def test_the_file_has_to_cover_the_band_only(env, monkeypatch, band, file_from, 
     _found, _item, record, data = recorded(env, target, adapter, 1)
     assert apart(data, kb) < 1e-6 and [data.frequencies[0], data.frequencies[-1]] == pytest.approx([first * 1e6, last * 1e6], abs=1e3)
     assert record.complete and record.verdict == "pass" and [float(record.band_from_mhz), float(record.band_to_mhz)] == list(band)
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_a_file_too_coarse_above_the_band_corrects_inside_it(env, monkeypatch, switch, on):  # noqa: F811
+    """The file goes to 18 ГГц, but above 11 ГГц it holds every hundredth point: S21 turns by more than 5° between them, and there
+    nothing may be interpolated (СТО 12.5.2). In the band it has every point — that is what is judged."""
+    switch(on)
+    target, adapter = tnc_kb(env, monkeypatch, 1, file_to_hz=18e9, holds=lambda i: i < 1223 or i % 100 == 0)
+    _found, _item, record, data = recorded(env, target, adapter, 1)
+    one, = record.file_meta["capture_settings"]["adapters"]
+    if on:
+        assert one["correction"] and one["within_band"] is True and apart(data, kb) < 1e-6
+        assert (len(data.frequencies), float(record.max_vswr_mhz), record.complete, float(record.uncertainty)) == (1223, LAST, True, 0.045)
+    else:
+        assert not one["correction"] and one["reason"] == ("фаза S21 файла меняется на 6,8° за шаг файла (больше 5°) — пересчёт на "
+                                                           "сетку сеанса не допускается (СТО п. 12.5.3)")
+        assert len(data.frequencies) == len(GRID) and record.file_meta["uncertainty_extra"] > 0
+
+
+def test_a_band_with_one_point_of_the_grid_is_measured_as_before(env, monkeypatch, switch):  # noqa: F811
+    """A customer's 1570–1580 МГц holds 1575,9125 МГц only. Corrected there alone, the result would be a file of one row, which is
+    no measurement — so the adapter stays in the КБ, as without the switch, and the КБ is recorded."""
+    target, adapter = tnc_kb(env, monkeypatch, 1, band_mhz=(1570.0, 1580.0))
+    found, _item, record, data = recorded(env, target, adapter, 1)
+    one, = record.file_meta["capture_settings"]["adapters"]
+    assert found["adapter_note"] == f"поправка на переход СИ.020 не внесена: {one['reason']}"
+    assert one["reason"] == "файл снят до 10998,4 МГц, нужно до 18000 МГц — выше файла не продолжают" and not one["correction"]
+    assert record.complete and record.verdict == "pass" and float(record.max_vswr_mhz) == 1575.913 and len(data.frequencies) == len(GRID)
+    assert record.file_meta["uncertainty_extra"] > 0 and "item_band" not in record.file_meta["capture_settings"]
 
 
 @pytest.mark.parametrize("holds, reason", [
@@ -369,6 +400,21 @@ def test_the_file_of_the_record_uploaded_by_hand_is_that_record(env, monkeypatch
     assert asked.json()["recorded"] is True and taken.json()["measurement"]["id"] == str(record.id)
     for found in (asked.json()["measurement"], taken.json()["measurement"]):
         assert (found["verdict"], found["max_vswr"], found["attempt"]) == ("pass", float(record.max_vswr), 1)
+    with env["sessions"]() as session:
+        assert len(list(session.scalars(select(ProductionVswrMeasurementRow.id)))) == 1
+
+
+def test_nobody_but_the_server_says_that_a_file_keeps_the_band(env, monkeypatch):  # noqa: F811
+    """The word of a client would turn a sweep that ends too early into a measured band."""
+    target, adapter = tnc_kb(env, monkeypatch, 1)
+    _found, _item, record, _data = recorded(env, target, adapter, 1)
+    said = {key: record.file_meta["capture_settings"][key] for key in ("start_hz", "stop_hz", "points", "item_band")}
+    one = dict(file_name=record.file_name, file_base64=base64.b64encode(bytes(record.content)).decode(), capture_settings=said)
+    where = dict(task_id=target["task_id"], position=2, instrument_id=str(record.instrument_id), remeasure_reason="файл из ERP")
+    for body in ({**where, **one}, {**where, "files": [{**one, "end": "A"}]}):
+        for path in ("/preview", ""):
+            answer = env["admin"].post("/api/production/vswr" + path, json=body, headers=_csrf(env["admin"]))
+            assert answer.status_code == 422 and "item_band" in answer.text, answer.text
     with env["sessions"]() as session:
         assert len(list(session.scalars(select(ProductionVswrMeasurementRow.id)))) == 1
 

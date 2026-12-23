@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LEGACY_BORDER, QcItemPanel, QcItemWindow, acceptProblems, checkPoints, lossCriterion, lossLine, remainingText, splitGaps, vswrDefectText, vswrLine } from "./QcItemWindow";
 import { productionApi, type ProductionInstrument, type VswrTaskOverview } from "./api";
@@ -701,4 +701,62 @@ it("collapses a check pressed «Годно» to one line with «Изменить
   expect(screen.getByRole("button", { name: "Годно: Маркировка" })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Изменить: Внешний осмотр" }));
   expect(screen.getByRole("button", { name: "Годно: Внешний осмотр" })).toHaveAttribute("aria-pressed", "true");
+});
+
+// КБ отгружена, решения ОТК по изделию не было: проверку не ждут, но записать задним числом можно.
+const shippedItem = (props: Partial<Parameters<typeof QcItemPanel>[0]> = {}, loaded = card({ nav: { prev: null, next: null, index: 3, total: 6,
+  next_waiting: { serial_id: "s4", short: ".КБ1.4" } } })) => {
+  vi.spyOn(qualityApi, "item").mockResolvedValue(loaded);
+  render(<QcItemPanel serialId="s3" canQuality instruments={[]} onChanged={vi.fn()} workplace shippedWithoutQc {...props} />);
+};
+
+it("says «Без ОТК · отгружено» and keeps the check form closed until asked for", async () => {
+  shippedItem();
+  const tag = await screen.findByText("Без ОТК · отгружено");
+  expect(tag).toHaveClass("qci-tag", "muted");
+  expect(screen.queryByText("Ждёт ОТК")).not.toBeInTheDocument();
+  expect(screen.queryByRole("table", { name: "Чек-лист ОТК изделия" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Годно/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Брак…" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Измерить КСВН на ВАЦ" })).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Изделие отгружено. Записать проверку задним числом…" }));
+  expect(screen.getByRole("table", { name: "Чек-лист ОТК изделия" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Брак…" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Годно: Внешний осмотр" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Измерить КСВН на ВАЦ" })).toHaveFocus();
+  expect(screen.getByText("Без ОТК · отгружено")).toBeInTheDocument();
+});
+
+it("offers no backdated record to a viewer, and shows a started check as usual", async () => {
+  shippedItem({ canQuality: false });
+  expect(await screen.findByText("Изделие отгружено.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /задним числом/ })).not.toBeInTheDocument();
+  cleanup();
+  shippedItem({}, card({}, { state: "open", state_name: "Проверяется", review_version: 2, version: 2 }));
+  expect(await screen.findByText("Проверяется")).toBeInTheDocument();
+  expect(screen.getByRole("table", { name: "Чек-лист ОТК изделия" })).toBeInTheDocument();
+  expect(screen.queryByText("Без ОТК · отгружено")).not.toBeInTheDocument();
+});
+
+const passed = () => card({ vswr, checks: card().checks.map((row) => ({ ...row, result: "ok" as const })), nav: { prev: null, next: null, index: 2, total: 6,
+  next_waiting: { serial_id: "s3-shipped", short: ".КБ1.3" } } }, { serial_id: "s2", version: 4, state: "open", review_version: 4 });
+
+it("«Годно →» goes to the piece named by the project window, not to a shipped one the server offers", async () => {
+  vi.spyOn(qualityApi, "decide").mockResolvedValue({ state: "accepted", state_name: "Годен", defect_number: null, attempt: 1 });
+  const onNavigate = vi.fn();
+  shippedItem({ shippedWithoutQc: false, nextWaiting: { serial_id: "s5", short: ".КБ1.5" }, onNavigate }, passed());
+  fireEvent.click(await screen.findByRole("button", { name: "Годно → КБ1.5" }));
+  await waitFor(() => expect(onNavigate).toHaveBeenCalledWith("s5"));
+  expect(onNavigate).toHaveBeenCalledTimes(1);
+});
+
+it("«Годно» stays put when every other piece is shipped", async () => {
+  const decided = vi.spyOn(qualityApi, "decide").mockResolvedValue({ state: "accepted", state_name: "Годен", defect_number: null, attempt: 1 });
+  const onNavigate = vi.fn();
+  shippedItem({ shippedWithoutQc: false, nextWaiting: null, onNavigate }, passed());
+  fireEvent.click(await screen.findByRole("button", { name: "Годно" }));
+  await waitFor(() => expect(decided).toHaveBeenCalled());
+  await waitFor(() => expect(qualityApi.item).toHaveBeenCalledTimes(2));
+  expect(onNavigate).not.toHaveBeenCalled();
 });
