@@ -177,6 +177,28 @@ it("asks when a request opened from a project card is edited", async () => {
   expect(closed).not.toHaveBeenCalled();
 });
 
+it("keeps a quantity typed the moment the rows appear: the reset for the chosen project does not wipe it", async () => {
+  // Без findBy*: его хвостовой setTimeout(0) иногда пропускает эффекты React вперёд — гонку ловит только ввод сразу после отрисовки.
+  const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  const before = environment.IS_REACT_ACT_ENVIRONMENT;
+  environment.IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    const typedAtOnce = new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => {
+        if (!screen.queryByLabelText("Отгрузить КБ1")) return;
+        observer.disconnect();
+        fill("Отгрузить КБ1", "10");
+        resolve();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    render(<ShipmentRequestWindow close={vi.fn()} reload={vi.fn()} initialProject="394К.10" />);
+    await typedAtOnce;
+  } finally { environment.IS_REACT_ACT_ENVIRONMENT = before; }
+  await waitFor(() => expect((screen.getByLabelText("Тип УПД") as HTMLSelectElement).value).toBe("ЭДО"));
+  expect((screen.getByLabelText("Отгрузить КБ1") as HTMLInputElement).value).toBe("10");
+});
+
 const create = () => screen.getByRole("button", { name: /^Создать заявку/ }) as HTMLButtonElement;
 
 it("reads a typed quantity through parseDecimal: «1,5» is never 15; pieces must be whole, bad text and «0» are refused under the field", async () => {
