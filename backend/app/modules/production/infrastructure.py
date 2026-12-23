@@ -48,6 +48,7 @@ from .genealogy import (
     build_genealogy,
 )
 from .archive_numbers import ArchiveItem, stored_number_candidates
+from .vna_session_infrastructure import VnaBenchItemRow, VnaSessionRow
 from .traceability import factory_project
 from .qc_pieces import BoxJournal, PieceOutcome, RejectedPiece, box_journal
 from .traceability import (
@@ -1601,28 +1602,32 @@ class SqlAlchemyProductionRepository:
         return {task_id: number for task_id, number in rows}
 
     def evidenced(self, task_ids) -> set[UUID]:
-        """Задания, изделия которых измерили (КСВН) или проверили в ОТК. `worked` их не видит: ВАЦ и ОТК берут и изделие, по
-        которому в «Заданиях» никто не нажал «Начать». Такие записи не удаляются (0273), значит, и задание тоже. Паспорт без
-        замера или приёмки не выдаётся — отдельно не ищется."""
+        """Задания, за изделиями которых стоят записи: замер КСВН, проверка ОТК, сеанс ВАЦ или подключение в нём. `worked` их
+        не видит: ВАЦ и ОТК берут и изделие, по которому в «Заданиях» никто не нажал «Начать». Такие записи не удаляются
+        (0273), значит, и задание тоже. Паспорт без замера или приёмки не выдаётся — отдельно не ищется."""
         ids = list(task_ids)
         if not ids:
             return set()
         serial = ProductionSerialRow
-        return set(self.session.scalars(select(serial.task_id).where(serial.task_id.in_(ids), or_(
+        found = set(self.session.scalars(select(serial.task_id).where(serial.task_id.in_(ids), or_(
             select(ProductionVswrMeasurementRow.id).where(ProductionVswrMeasurementRow.serial_id == serial.id).exists(),
             select(ProductionQcReviewRow.id).where(ProductionQcReviewRow.serial_id == serial.id).exists(),
         )).distinct()))
+        for column in (VnaSessionRow.task_id, VnaBenchItemRow.task_id):
+            found.update(self.session.scalars(select(column).where(column.in_(ids)).distinct()))
+        return found
 
     def delete(self, task_id: UUID) -> None:
-        """Delete an unworked task and its route under the same project lock as packing."""
-        self._lock_projects((task_id,))
+        """Delete an unworked task and its route under the same project lock as packing, and under the lock of its row: a
+        measurement being recorded holds only that one — it is waited for and seen below."""
+        self.lock(task_id)
         if SqlAlchemyCuttingRepository(self.session).preserve_task(task_id):
             raise ProductionValidationError("Задание входит в историю резки — используйте отмену")
         numbered = self.printed_factory_numbers([task_id]).get(task_id)
         if numbered is not None:
             raise ProductionValidationError(f"У задания напечатан заводской номер {numbered} — используйте отмену")
         if self.evidenced([task_id]):
-            raise ProductionValidationError("Изделия задания уже измерены или проверены ОТК — используйте отмену")
+            raise ProductionValidationError("По изделиям задания есть замер, проверка ОТК или сеанс ВАЦ — используйте отмену")
         if self.resources is not None:
             self.resources.remove_task(task_id)
         operations = select(ProductionOperationRow.id).where(ProductionOperationRow.task_id == task_id)

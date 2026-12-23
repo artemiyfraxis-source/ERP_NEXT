@@ -9,6 +9,7 @@ from __future__ import annotations
 from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from hashlib import sha256
 from itertools import count
 import logging
 import os
@@ -16,8 +17,9 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import threading
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from alembic import command
@@ -45,6 +47,7 @@ from app.modules.production.infrastructure import (
     SqlAlchemyProductionUnitOfWork,
 )
 from app.modules.production.plan import PlanEvent
+from app.modules.production.vna_session_infrastructure import VnaArtifactRow, VnaBenchItemRow, VnaCommandRow, VnaSessionRow
 from app.modules.production.vswr import VswrMeasurement, VswrVerdict
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitsets import KitAssembly, Kitset
@@ -133,10 +136,10 @@ def _rows(engine, table: str) -> list[tuple]:
 
 
 def _guards(bind) -> dict[tuple[str, str], str]:
-    """Every trigger and trigger function of the schema with its definition; `bind` — an engine or an open connection."""
+    """Every enabled trigger and trigger function of the schema with its definition; `bind` — an engine or an open connection."""
     query = ("SELECT 'trigger', name, sql FROM sqlite_master WHERE type = 'trigger'" if bind.dialect.name == "sqlite" else
              "SELECT 'trigger', tgname, pg_get_triggerdef(t.oid) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
-             "WHERE NOT t.tgisinternal AND c.relnamespace = current_schema()::regnamespace UNION ALL "
+             "WHERE NOT t.tgisinternal AND t.tgenabled <> 'D' AND c.relnamespace = current_schema()::regnamespace UNION ALL "
              "SELECT 'function', proname, prosrc FROM pg_proc WHERE pronamespace = current_schema()::regnamespace")
     with nullcontext(bind) if isinstance(bind, Connection) else bind.connect() as connection:
         return {(kind, name): definition for kind, name, definition in connection.execute(text(query))}
@@ -386,13 +389,31 @@ def test_the_downgrade_takes_away_exactly_what_the_upgrade_added(base):
     assert {table: _rows(base.engine, table) for table in REFUSALS} == base.rows
 
 
-def test_the_head_still_has_every_guard(sqlite_before, tmp_path):
-    """A later migration that rebuilds one of these tables on SQLite (batch_alter_table) drops its triggers silently."""
-    url = _copy(sqlite_before, tmp_path)
-    command.upgrade(_config(url), "head")
-    engine = create_engine(url, poolclass=NullPool)
-    guards = {name for _kind, name in _guards(engine)}
-    engine.dispose()
+# A new database takes its triggers from this text, the shop's one took them when 0273 ran there: after the merge the text stays.
+TEXTS = {
+    "sqlite": "552a34b7e7b5df4394cda95784fef0212aa32de0e08a9f511f56639c81484fd9",
+    "postgresql": "d4feb390eb375f8adce28250e8ee2a23a1716d938d0d2a69fcd114dd0c046818",
+}
+
+
+@pytest.mark.parametrize("dialect", ENGINES)
+def test_the_texts_of_0273_are_frozen(dialect):
+    """Another rule is another migration with its own texts; `tests/evidence_guards.py` then names that one."""
+    assert sha256("\n".join(MIGRATION.statements(dialect)).encode("utf-8")).hexdigest() == TEXTS[dialect]
+
+
+@pytest.mark.parametrize("dialect", ENGINES)
+def test_the_head_still_has_every_guard(dialect, request, tmp_path):
+    """A later migration may drop or switch off a trigger, or rebuild one of these tables on SQLite (batch_alter_table) and
+    lose its triggers silently."""
+    address = _postgres_schema() if dialect == "postgresql" else nullcontext(_copy(request.getfixturevalue("sqlite_before"), tmp_path))
+    with address as url:
+        command.upgrade(_config(url), "head")
+        engine = create_engine(url, poolclass=NullPool)
+        guards = {name for _kind, name in _guards(engine)}
+        engine.dispose()
+    if dialect == "postgresql":
+        assert {f"{table}_no_truncate" for table in REFUSALS} | {"evidence_row_refuse"} <= guards
     assert {f"{table}_no_delete" for table in REFUSALS} <= guards
     assert {f"{table}_no_update" for table in REFUSALS.keys() - REFUSED_BEFORE} <= guards
     assert {"production_plan_events_no_update", "production_work_time_log_no_update", "production_plan_baselines_no_update",
@@ -411,6 +432,7 @@ def test_alembic_leaves_the_loggers_of_the_process_on(tmp_path):
 
 NOW = datetime(2026, 12, 23, 9, 0)
 ACTOR = Actor(id=uuid4(), name="Технолог", department="Производство")
+EVIDENCE = "по изделиям есть замер, проверка ОТК или сеанс ВАЦ"   # why a task stays
 _numbers = count(101)
 
 
@@ -480,21 +502,50 @@ class Shop:
         with self.sessions() as session:
             return session.scalars(select(ProductionSerialRow.id).where(ProductionSerialRow.task_id == task.id)).one()
 
-    def measured(self, task, by: Actor = ACTOR) -> None:
-        """The VNA bench measured the item; nobody pressed «Начать» on its task."""
-        instrument = uuid4()
-        self.add(ProductionInstrumentRow(id=instrument, version=1, inventory_number=f"СИ.{instrument.hex[:8]}", name="ВАЦ",
+    def instrument(self) -> UUID:
+        card = uuid4()
+        self.add(ProductionInstrumentRow(id=card, version=1, inventory_number=f"СИ.{card.hex[:8]}", name="ВАЦ",
                                          instrument_type="ВАЦ", kind="Принадлежность", category="ВО", status="Действует"))
+        return card
+
+    def measurement(self, task, by: Actor = ACTOR) -> VswrMeasurement:
+        return VswrMeasurement(
+            id=uuid4(), serial_id=self.serial(task), attempt=1, instrument_id=self.instrument(), band_from_mhz=Decimal(10),
+            band_to_mhz=Decimal(3000), max_vswr=Decimal("1.1"), max_vswr_mhz=Decimal(1000), norm={},
+            norm_vswr_max=Decimal("1.35"), verdict=VswrVerdict.PASS, verdict_manual=False, verdict_reason="",
+            inspector_id=by.id, inspector_name=by.name, measured_at=NOW, file_name="x.csv", points=2)
+
+    # Each of the four leaves evidence of an item on whose task nobody pressed «Начать».
+
+    def measured(self, task, by: Actor = ACTOR) -> None:
+        measurement = self.measurement(task, by)
         with self.production() as uow:
-            uow.vswr.add(VswrMeasurement(
-                id=uuid4(), serial_id=self.serial(task), attempt=1, instrument_id=instrument, band_from_mhz=Decimal(10),
-                band_to_mhz=Decimal(3000), max_vswr=Decimal("1.1"), max_vswr_mhz=Decimal(1000), norm={},
-                norm_vswr_max=Decimal("1.35"), verdict=VswrVerdict.PASS, verdict_manual=False, verdict_reason="",
-                inspector_id=by.id, inspector_name=by.name, measured_at=NOW, file_name="x.csv", points=2), b"x")
+            uow.vswr.add(measurement, b"x")
             uow.commit()
 
     def reviewed(self, task) -> None:
         self.add(ProductionQcReviewRow(id=uuid4(), serial_id=self.serial(task), attempt=1, state="open", version=1, opened_at=NOW))
+
+    def in_session(self, task) -> None:
+        """An ОТК session of the VNA for this task, closed with nothing recorded."""
+        self.add(self._session("assembly", task_id=task.id, operation_id=task.operations[0].id, product_position=1))
+
+    def connected(self, task) -> None:
+        """A borderline first connection on the bench: its series was never finished, so there is no КСВН record."""
+        session, sweep, file = self._session("bench"), uuid4(), uuid4()
+        self.add(session)
+        self.add(VnaCommandRow(id=sweep, session_id=session.id, expected_version=1, expected_step=0, op="device_status", args={},
+                               status="done", result={}, created_at=NOW))
+        self.add(VnaArtifactRow(id=file, session_id=session.id, command_id=sweep, file_name="a.s2p", content=b"x", sha256="a" * 64,
+                                evidence={}, created_at=NOW))
+        self.add(VnaBenchItemRow(id=uuid4(), session_id=session.id, command_id=sweep, artifact_id=file, run_id=uuid4(),
+                                 group_id=uuid4(), connection_no=1, kind="assembly", target="dut", task_id=task.id,
+                                 product_position=1, verdict="border", result={}, created_at=NOW))
+
+    def _session(self, purpose: str, **of_the_task) -> VnaSessionRow:
+        return VnaSessionRow(id=uuid4(), state="aborted", version=1, step=0, operator_id=ACTOR.id, machine_id="ПК ОТК",
+                             instrument_id=self.instrument(), instrument_serial="123", purpose=purpose, snapshot={}, steps=[],
+                             created_at=NOW, updated_at=NOW, **of_the_task)
 
     def in_baseline(self, task) -> None:
         """The task is a line of a plan snapshot; the snapshot itself outlives it."""
@@ -565,36 +616,64 @@ def _lines_of(shop, task) -> int:
     return shop.count(ProductionPlanBaselineLineRow, ProductionPlanBaselineLineRow.task_id == task.id)
 
 
+EVIDENCE_OF_AN_ITEM = ("measured", "reviewed", "in_session", "connected")
+
+
 def test_a_purged_project_leaves_measured_and_inspected_tasks_and_says_why(shop):
     """«Удалить проект» and the CLI `purge_project_tails`. PostgreSQL used to stop the whole purge at the key of the
     measured item with its own words; SQLite deleted the item from under its measurement."""
     project = _project()
-    free, measured, reviewed = (shop.task(project, item) for item in ("КБ1", "КБ2", "КБ3"))
-    for task in (free, measured, reviewed):
+    free, *held = (shop.task(project, f"КБ{number}") for number in range(1, len(EVIDENCE_OF_AN_ITEM) + 2))
+    for task in (free, *held):
         shop.in_baseline(task)
-    shop.measured(measured)
-    shop.reviewed(reviewed)
+    for task, evidence in zip(held, EVIDENCE_OF_AN_ITEM):
+        getattr(shop, evidence)(task)
     shop.note(project)
     journal = shop.count(AuditEventRow)
 
     tails = purge_project_tails(project, ACTOR, NOW, production_uow=shop.production)
 
-    assert {(entry.label, entry.reason) for entry in tails.kept} == {
-        (f"{task.number} · {task.item}", "изделия уже измерены или проверены ОТК") for task in (measured, reviewed)}
-    assert {task.id: shop.count(ProductionTaskRow, ProductionTaskRow.id == task.id) for task in (free, measured, reviewed)} == {
-        free.id: 0, measured.id: 1, reviewed.id: 1}
-    assert shop.count(ProductionVswrMeasurementRow, ProductionVswrMeasurementRow.serial_id == shop.serial(measured)) == 1
+    assert [(entry.label, entry.reason) for entry in tails.kept] == [(f"{task.number} · {task.item}", EVIDENCE) for task in held]
+    assert [shop.count(ProductionTaskRow, ProductionTaskRow.id == task.id) for task in (free, *held)] == [0, 1, 1, 1, 1]
+    assert shop.count(ProductionVswrMeasurementRow, ProductionVswrMeasurementRow.serial_id == shop.serial(held[0])) == 1
     assert shop.count(ProductionPlanEventRow, ProductionPlanEventRow.project == project) == 0
     if shop.engine.dialect.name == "postgresql":   # by the cascade of the key; SQLite does not enforce keys here
-        assert [_lines_of(shop, task) for task in (free, measured, reviewed)] == [0, 1, 1]
+        assert [_lines_of(shop, task) for task in (free, *held)] == [0, 1, 1, 1, 1]
     assert shop.count(AuditEventRow) == journal + 2   # the journal rows and the task are named, nothing was taken away
 
 
-@pytest.mark.parametrize("evidence", ["measured", "reviewed"])
+def test_a_measurement_being_recorded_is_waited_for_and_keeps_its_task(shop):
+    """It holds the row of the task, the purge — the project: unseen, the two met at the keys, in a deadlock."""
+    if shop.engine.dialect.name != "postgresql":
+        pytest.skip("SQLite writes one at a time")
+    project, outcome = _project(), []
+    task = shop.task(project)
+    measurement = shop.measurement(task)
+
+    def purge() -> None:
+        try:
+            outcome.append(purge_project_tails(project, ACTOR, NOW, production_uow=shop.production))
+        except Exception as error:  # noqa: BLE001 — shown by the assertion below
+            outcome.append(error)
+
+    purging = threading.Thread(target=purge)
+    with shop.production() as uow:
+        uow.vswr.lock_task(task.id)
+        purging.start()
+        purging.join(1)
+        assert purging.is_alive(), outcome
+        uow.vswr.add(measurement, b"x")
+        uow.commit()
+    purging.join(20)
+    assert [[entry.reason for entry in tails.kept] for tails in outcome] == [[EVIDENCE]], outcome
+    assert shop.count(ProductionVswrMeasurementRow, ProductionVswrMeasurementRow.id == measurement.id) == 1
+
+
+@pytest.mark.parametrize("evidence", EVIDENCE_OF_AN_ITEM)
 def test_a_task_with_evidence_is_refused_before_the_database_is_asked(shop, evidence):
     task = shop.task(_project())
     getattr(shop, evidence)(task)
-    with shop.production() as uow, pytest.raises(ProductionValidationError, match="уже измерены или проверены ОТК — используйте отмену"):
+    with shop.production() as uow, pytest.raises(ProductionValidationError, match="есть замер, проверка ОТК или сеанс ВАЦ — используйте отмену"):
         uow.production.delete(task.id)
     assert shop.count(ProductionTaskRow, ProductionTaskRow.id == task.id) == 1
 
@@ -627,7 +706,7 @@ def test_an_autoplan_rollback_leaves_a_measured_task_and_takes_the_rest(shop):
     report, code = autoplan_rollback.run(shop.sessions, **window, apply=True, now=NOW + timedelta(hours=2))
 
     assert code == 0
-    assert f"{measured.number} ({project} · КБ2): не удаляется — его изделия уже измерены или проверены ОТК" in report
+    assert f"{measured.number} ({project} · КБ2): не удаляется — по его изделиям есть замер, проверка ОТК или сеанс ВАЦ" in report
     assert [shop.count(ProductionTaskRow, ProductionTaskRow.id == task.id) for task in (free, measured)] == [0, 1]
     assert [_lines_of(shop, task) for task in (free, measured)] == [0, 1]
     assert shop.count(ProductionPlanEventRow, ProductionPlanEventRow.id == note) == 0
