@@ -614,6 +614,7 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
 .agent-install table { width: 100%; }
 .agent-install td:first-child { white-space: nowrap; }
 @media (max-width: 640px) { /* телефон: строка ПК — карточка, действие справа; версия — на экранах шире */
+  .agent-pcs { --table-zebra: transparent; }
   .agent-pcs thead, .agent-install .agent-pcs tbody tr td.num { display: none; }
   .agent-install .agent-pcs tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, max-content); padding: 8px 12px; border-bottom: 1px solid var(--border); }
   .agent-install .agent-pcs tbody tr:last-child { border-bottom: 0; }
