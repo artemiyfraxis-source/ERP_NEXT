@@ -5,7 +5,7 @@ import { VnaTargetList } from "./VnaTargetList";
 import { CablePicker, ConnectorPicker, connectorNote } from "./VnaPickers";
 import { otkTarget } from "./VnaWizard";
 import { benchTargetKey } from "./vnaBenchWorkflow";
-import { useTyped } from "./typed";
+import { useTyped } from "../vnaTyped";
 import { countedMeasure, latestVerdict } from "../vswrLegacyBorder";
 import { vnaBenchApi, type AdhocChoices, type AdhocNorm, type VnaBenchAdapterChoice, type VnaBenchPlan, type VnaBenchTarget } from "./vnaBenchApi";
 

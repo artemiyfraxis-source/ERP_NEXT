@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { useConfirm } from "../useConfirm";
-import { Typed } from "./typed";
+import { TYPED_TEXT, Typed } from "../vnaTyped";
 import { VnaBench } from "./VnaBench";
 import "./VnaClassic.css";
 import standCss from "./VnaStand.css?url";
@@ -16,7 +16,7 @@ export default function VnaClassic({ onNew, ...bench }: ComponentProps<typeof Vn
   const [ask, askWindow] = useConfirm();
   const typed = useRef(new Set<object>());
   const toNew = async () => {
-    if (typed.current.size && !await ask({ title: "Перейти в новое окно?", action: "Перейти в новое окно", text: "Набранное в этом окне не сохранится: своя сборка, причина, выбранная мера." })) return;
+    if (typed.current.size && !await ask({ title: "Перейти в новое окно?", action: "Перейти в новое окно", text: TYPED_TEXT })) return;
     onNew();
   };
   useLayoutEffect(() => {

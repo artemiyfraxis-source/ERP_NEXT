@@ -21,6 +21,7 @@ import { REGISTRY_HREF, buildStandChain, calibrationLeft, deriveStandStatus, asS
 import { qualityApi, type PassportQueue } from "./qualityApi";
 import { countedMeasure, latestVerdict, verdictBig } from "./vswrLegacyBorder";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
+import { TYPED_TEXT, Typed, useByHand, useTyped } from "./vnaTyped";
 import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, kitDefaultFixtures, kitMainAction, linksKey, linksNamed, saidLinks, sideMark, openCheck, sameObject, withLinks, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
 import {
   CALIBRATION_REFUSALS,
@@ -491,7 +492,7 @@ function ArinstCalibration({ reason, session, act, result, panelRef, kits, pinne
 }
 
 /** `otkSerial` — заводской номер изделия из карточки ОТК (ссылка `otk_serial`): рабочее место находит его само, как при скане. */
-export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onClassic, fresh = "" }: {
+export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onClassic, fresh = "", onChosen }: {
   canEdit: boolean; connection?: (device: VnaBenchDevice) => ReactNode; otkSerial?: string;
   /** Карточка прибора отдаёт шапку рабочему месту (владелец 04.12.2026): «Журнал замеров» и «Закрыть» — в одной строке. */
   close?: () => void; onJournal?: () => void;
@@ -499,6 +500,8 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onC
   onClassic?: () => void;
   /** Окно сменили или открыли заново после сбоя: изделие выбирают заново — на кабелях могло быть не последнее измеренное. Какими словами попросить. */
   fresh?: string;
+  /** Изделие выбрано: скан, список, очередь, ссылка ОТК. */
+  onChosen?: () => void;
 }) {
   const [state, setState] = useState<VnaBenchState | null>(null);
   const [error, setError] = useState("");
@@ -581,6 +584,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onC
     if (text && after) turned?.(text, after);
   };
   // Окно закрыли или сменили, пока ждали ответ: дальше отсюда ничего не уходит — на экране уже другое, и прибор показал бы не то изделие.
+  const typed = useRef(new Set<object>());
   const gone = useRef(false);
   useEffect(() => { gone.current = false; return () => { gone.current = true; }; }, []);
   const act: Act = async (key, operation) => {
@@ -603,6 +607,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onC
   };
   /** «Показать на ВАЦ»: отказ возвращается строкой — его показывает тот, кто вызвал (окно экрана, строка вида). */
   const showScreen = async (screenId: string): Promise<string> => {
+    if (gone.current) return "Окно закрыто — экран на ВАЦ не отправлен";
     const open = state?.session?.status === "open" ? state.session : null;
     if (!open) return "Сеанс не открыт — сначала откройте сеанс";
     if (operationPending.current) return "Дождитесь окончания предыдущего действия и нажмите ещё раз";
@@ -693,9 +698,13 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onC
    *  здесь — сервер не примет выбор старого окна и тогда, когда со схемы всё снято: только новый сеанс начинается без него. */
   const toClassic = async () => {
     const put = Boolean(state.stand?.stored) || (state.stand?.links ?? []).some((entry) => entry.links.length > 0);
-    if (put && !await ask({ title: "Перейти в старое окно?", action: "Перейти в старое окно", text: <>
+    const lost = typed.current.size > 0;
+    if ((put || lost) && !await ask({ title: "Перейти в старое окно?", action: "Перейти в старое окно", text: <>
+      {lost && <p>{TYPED_TEXT}</p>}
+      {put && <>
       <p>Старое окно не умеет менять переходы, поставленные здесь. Перед переходом снимите переходы на обоих портах («Снять»), закройте сеанс и откройте новый.</p>
       <p>Иначе заменить там переход у КБ не получится: сервер откажет до конца сеанса. Отказ из-за стороны перехода оно только покажет словами, план заново не прочитает.</p>
+      </>}
     </> })) return;
     onClassic?.();
   };
@@ -716,8 +725,8 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onC
         onClick={releaseUnrestored}>Закрыть без восстановления</button>}
       {session && canAct && <><hr /><button type="button" className="danger-text" disabled={Boolean(busy) || Boolean(session.command)} onClick={closeSession}>Закрыть сеанс</button></>}
     </>} />;
-  return <section className="vna-bench vb" aria-label="ВАЦ — рабочее место">
-    <ObjectPanel fresh={fresh} latest={stateNow} reload={reload} linkedNumber={otkSerial} state={state} session={session} calibrationValid={state.calibration.valid} canEdit={canAct}
+  return <Typed.Provider value={typed.current}><section className="vna-bench vb" aria-label="ВАЦ — рабочее место">
+    <ObjectPanel fresh={fresh} onChosen={onChosen} latest={stateNow} reload={reload} linkedNumber={otkSerial} state={state} session={session} calibrationValid={state.calibration.valid} canEdit={canAct}
       busy={Boolean(busy) || commandBusy} blockedStart={notReady} act={act} open={open}
       freshReadings={!loadError && state.device.agent_online && state.device.vna_online !== false}
       view={session && canAct && state.calibration.valid ? (assembly: boolean) => <ViewSwitch session={session} screens={screens} assembly={assembly}
@@ -803,7 +812,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onC
       </div>
     </PageWindow>}
     {panel === "method" && <VnaMethodWindow close={closePanel} />}
-  </section>;
+  </section></Typed.Provider>;
 }
 
 const seenKey = (sessionId: string, target: VnaBenchTarget) => `${sessionId}:${benchTargetKey(target)}`;
@@ -949,14 +958,14 @@ export const fixtureSummary = (target: Extract<VnaBenchTarget, { kind: "instrume
   return [chain, pair].filter(Boolean).join(" · ");
 };
 /** Норма объекта одной строкой (один раз на экране): «норма КСВН ≤ 1,298, 1–4 000 МГц (IEC 61169-8)». */
-function ObjectPanel({ fresh = "", linkedNumber, state, session, calibrationValid, canEdit, busy, blockedStart, act, open, header, visible, freshReadings, view, loadError,
+function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calibrationValid, canEdit, busy, blockedStart, act, open, header, visible, freshReadings, view, loadError,
   openChecks, checkSteps = 0, abort, abortBusy = false, onPlan, openError = "", latest, reload, adapterChoice, onAdapter }: {
   openError?: string;
   /** Последний ответ сервера: может быть новее `state` этого рендера. */
   latest: { current: VnaBenchState | null };
   reload: () => Promise<VnaBenchState | null>;
   adapterChoice: StandPortChoice | null; onAdapter: (port: 1 | 2, off: boolean) => void;
-  fresh?: string; linkedNumber?: string; state: VnaBenchState; visible: boolean; loadError?: string;
+  fresh?: string; onChosen?: () => void; linkedNumber?: string; state: VnaBenchState; visible: boolean; loadError?: string;
   /** Шапка и полосы над рабочим местом: поле скана и что выбрано на экране — полоса неудачи сверяет с потерянным и может вернуть его
    *  переходы на схему. */
   header: (scan: ReactNode, chosen: BenchChosen, restoreLinks: () => void) => ReactNode;
@@ -1024,6 +1033,12 @@ function ObjectPanel({ fresh = "", linkedNumber, state, session, calibrationVali
   const [remeasureReason, setRemeasureReason] = useState("");
   const [remeasureAsked, setRemeasureAsked] = useState(false);
   const [overview, setOverview] = useState<VswrTaskOverview | null>(null);
+  // Набрано и не записано — об этом спросят до смены окна.
+  const measured = benchItem(session, target);
+  const [hand, byHand] = useByHand(target ? benchTargetKey(target) : "", measured?.recorded_at ?? null);
+  useTyped(target?.kind === "adhoc" && !measured?.recorded_at || Boolean(target) && hand.choice || hand.number && adhocNumber.trim() !== "");
+  const typeNumber = (text: string) => { byHand({ number: true }); setAdhocNumber(text); };
+  useTyped(Boolean(remeasureReason.trim() || confirmReason.trim() || kitSelected || kitFixtures.some(Boolean) || kitReversed.some((side) => side !== null)));
   const [overviewError, setOverviewError] = useState("");
   const [overviewTick, setOverviewTick] = useState(0);
   /** «Выбрать» у поля скана: выбор изделия открыт поверх графика, хотя изделие уже выбрано. */
@@ -1170,6 +1185,9 @@ function ObjectPanel({ fresh = "", linkedNumber, state, session, calibrationVali
 
   async function pick(chosen: VnaBenchTarget | null, autoOpen = false) {
     let next = chosen && withoutPorts(chosen);
+    // Изделие выбрали здесь — просить скан больше не о чем.
+    if (next) onChosen?.();
+    byHand({ choice: false });
     setFmaxText(""); setFmaxError(""); setChainNotice("");
     // Скан и список знают только номер. Вернулись к потерянному — с переходами, которые человек поставил для него на схеме, а не
     // ставил — с теми, через которые его снимали: «Повторить» поправит развёртку их файлами.
@@ -1261,6 +1279,7 @@ function ObjectPanel({ fresh = "", linkedNumber, state, session, calibrationVali
     if (next.kind === "instrument") for (const side of ["left", "right"] as const) {
       if (next[side] !== undefined) next[side] = fixtureChain(next[side]).length ? fixtureChain(next[side]) : null;  // сервер получает список или null
     }
+    byHand({ choice: true });
     void show(next);
   }
 
@@ -1268,6 +1287,7 @@ function ObjectPanel({ fresh = "", linkedNumber, state, session, calibrationVali
   function choosePair(id: string | null) {
     if (target?.kind !== "instrument") return;
     const next = { ...target };
+    byHand({ choice: true });
     delete next.pair_with; delete next.pair_number;
     if (id) next.pair_with = id;
     // Вернулись к потерянной паре — с переходами, через которые её меряли.
@@ -1377,6 +1397,7 @@ function ObjectPanel({ fresh = "", linkedNumber, state, session, calibrationVali
     const next = { ...target };
     delete next.chain_confirmed;
     if (lists) { next.chain1 = lists[0]; next.chain2 = lists[1]; } else { delete next.chain1; delete next.chain2; }
+    byHand({ choice: true });
     ownLinks.current.set(benchTargetKey(next), next); setChainNotice("");
     void show(next);
   }
@@ -1772,7 +1793,7 @@ function ObjectPanel({ fresh = "", linkedNumber, state, session, calibrationVali
   </form>;
   const configurator = <VnaConfigurator mode={choice} onMode={(mode) => { if (!choosing) changeMode(mode); else setChoice(mode); }} target={target}
     locked={inProgress || busy && running} sessionId={sessionId} query={query} looking={looking}
-    onPick={(picked) => void pick(picked)} adhocNumber={adhocNumber} onAdhocNumber={setAdhocNumber} focusKey={adhocFocus} />;
+    onPick={(picked) => void pick(picked)} adhocNumber={adhocNumber} onAdhocNumber={typeNumber} focusKey={adhocFocus} />;
   const since = session?.command?.since ? clock(session.command.since) : "";
   // Замер в сеансе идёт, даже если оператор уже отсканировал следующее (поле скана не заперто): «Прервать» остаётся здесь.
   const measuringItem = session?.items.find((entry) => entry.connections.some((connection) => connection.status === "running")) ?? null;
@@ -1875,7 +1896,7 @@ function ObjectPanel({ fresh = "", linkedNumber, state, session, calibrationVali
     if (target.kind === "instrument") return <dl className="vb-item">{field("СИ", target.number, "no")}{field("Наименование", target.name, "name")}{field("Пара", pair?.partner?.number)}{field("Зав. №", target.serial_number)}{common}</dl>;
     return <dl className="vb-item">{field("Своя сборка", item?.target.kind === "adhoc" && item.target.factory_number || adhocNumber || "без номера", "no")}{field("Наименование", target.name || `${target.connector_a} – ${target.connector_b}`, "name")}{field("Кабель", target.cable)}
       {field("Длина", `${formatNumber(target.length_mm, { digits: 0 })} мм`)}{common}
-      {!item?.verdict && <div><dt><label htmlFor="vna-adhoc-number">Заводской №</label></dt><dd><input id="vna-adhoc-number" name="vna-adhoc-number" autoComplete="off" spellCheck={false} maxLength={64} placeholder="не обязательно" value={adhocNumber} disabled={inProgress} onChange={(event) => setAdhocNumber(event.target.value)} /></dd></div>}</dl>;
+      {!item?.verdict && <div><dt><label htmlFor="vna-adhoc-number">Заводской №</label></dt><dd><input id="vna-adhoc-number" name="vna-adhoc-number" autoComplete="off" spellCheck={false} maxLength={64} placeholder="не обязательно" value={adhocNumber} disabled={inProgress} onChange={(event) => typeNumber(event.target.value)} /></dd></div>}</dl>;
   }
   /** Поправка на переходы: что померить сначала — у схемы; «учтена» — спокойно, под графиком. */
   const correction = () => session && target && !kitMode && plan && !wrongCalibration && !todo && (!plan.refusal || plan.adapter_to_measure || noteOf(plan)) ? <AdapterChips target={target} plan={plan} fixtures={fixtures} names={suggested?.choices} standing={(state.stand?.links ?? []).flatMap((entry) => entry.links)} measureFirst={(adapter) => {
@@ -2249,6 +2270,7 @@ function AdhocNumber({ item, editable, save }: { item: VnaBenchItem; editable: b
   const issued = item.passport_issued ?? null;
   const measured = item.connections.some((connection) => connection.status === "passed" || connection.status === "failed");
   const others = item.same_number ?? [];
+  useTyped(editing && text.trim() !== (number ?? ""));
   function open() { setText(number ?? ""); setEditing(true); }
   async function submit(event: FormEvent) {
     event.preventDefault();

@@ -16,7 +16,7 @@ const target = (number: string) => ({ kind: "instrument", instrument_id: number,
 const item = (number: string) => ({ id: `i-${number}`, version: 1, target: target(number), plan: { ...PLAN }, connections_total: 1, connections: [{ no: 1, status: "passed", max_vswr: 1.1, max_mhz: 900, measured_at: "2026-12-22T09:30:00+01:00" }],
   trace: [], verdict: { code: "pass", worst_vswr: 1.1, worst_mhz: 900, norm_vswr: 1.35, uncertainty: 0.02, reason: null, final: true }, refusal: null, recorded_at: "2026-12-22T09:31:00+01:00", recorded_to: "карточка", label_instrument_id: null });
 const PLAN = { screen_name: "ОТК — переход", band_mhz: [1, 6000], points: 1601, ifbw_hz: 1000, power_dbm: 0, traces: [], norm_vswr: 1.35, norm_source: "", uncertainty: 0.02, connection_hint: "", refusal: null, adapters: [] };
-interface Given { links?: object[]; stored?: boolean; items?: object[]; broken?: boolean; closed?: boolean; plan?: () => Promise<unknown> }
+interface Given { links?: object[]; stored?: boolean; items?: object[]; broken?: boolean; closed?: boolean; instruments?: object[]; plan?: () => Promise<unknown> }
 const bench = ({ links = [], stored = links.length > 0, items = [], broken = false, closed = false }: Given = {}): object => broken ? { ...bench(), device: null } : closed ? { ...bench(), session: null } : ({
   device: { pc_name: "ОТК-ВАЦ", agent_online: true, vna_online: true, agent_version: "2.14.0", instrument_number: "ВО.902", instrument_id: "vna", model: "Planar S50180", serial: "1", s2vna_ready: true, warmup_min: 60,
     temperatures: null, acm: null, refusal: null, read_at: null },
@@ -42,6 +42,7 @@ function serve(given: Given = {}) {
     if (url.endsWith("/plan")) return json(await (given.plan?.() ?? PLAN));
     if (url.endsWith("/adhoc/choices")) return json(ADHOC);
     if (url.endsWith("/adhoc/norm")) return json({ status: "ok", reason: "", vswrMax: 1.85, bandMhz: [1, 6000], s21Db: 0.3, lengthM: 0.15, cable: { name: "RG-316", lossDbM: 2 }, ends: [] });
+    if (url === "/api/production/instruments" && given.instruments) return json({ instruments: given.instruments });
     if (url.startsWith("/api/production/vswr/tasks/")) return json(TASK);
     if (url.includes("/vna-bench/sessions/")) return json(bench(given));
     if (url.startsWith("/api/production/vna-bench/history")) return json({ truncated: false, rows: [] });
@@ -60,6 +61,21 @@ const old = () => screen.findByRole("button", { name: "Старое окно", h
 
 beforeEach(() => { window.localStorage.clear(); window.sessionStorage.clear(); window.history.replaceState({}, "", "/?section=quality&tab=vna"); });
 afterEach(() => { vi.restoreAllMocks(); window.localStorage.clear(); window.sessionStorage.clear(); });
+
+/** Карточка, какой её показывает MachinesPage: номер ОТК — из адреса, новая ссылка — новая карточка. */
+const fromAddress = () => { const otk = new URLSearchParams(window.location.search).get("otk_serial") ?? undefined; return <AnalyserCard key={otk ?? ""} row={null} benchNumber="ВО.902" canQuality otkSerial={otk} close={() => {}} />; };
+const AGAIN = "Окно открыто заново — отсканируйте изделие";
+const quiet = () => new Promise((resolve) => setTimeout(resolve, 100));
+const scan = async () => {
+  fireEvent.change(await screen.findByLabelText("Скан этикетки или номер"), { target: { value: "ВО.950" } });
+  fireEvent.click(screen.getByRole("button", { name: "Найти" }));
+};
+const notChosen = async (words: string) => {
+  expect(await screen.findByText(words)).toBeInTheDocument();
+  await quiet();
+  expect(sent()).toEqual([]);
+  expect(document.querySelector(".vb-item")?.textContent ?? "").not.toMatch(/ВО\.9[45]0/u);
+};
 
 it("switches there and back on the same session: nothing is sent to the bench, the choice stays for the next opening", async () => {
   serve();
@@ -193,6 +209,56 @@ it("an own assembly is filled in and folded into its line: «Новое окно
   await isNew();
 }, 30000);
 
+it("the new window: an own assembly typed there is not dropped silently either; the stand is not spoken of when nothing stands on it", async () => {
+  serve();
+  card();
+  await isNew();
+  fireEvent.click(screen.getByRole("button", { name: "Своя сборка" }));
+  pick(await screen.findByRole("button", { name: /^Тип кабеля/ }), "RG-316");
+  pick(screen.getByRole("button", { name: /^Изготовитель кабеля/ }), /RG-316/);
+  pick(screen.getByRole("button", { name: /^Серия разъёма А/ }), "SMA");
+  fireEvent.click(await old());
+  const question = await screen.findByRole("dialog", { name: "Перейти в старое окно?" });
+  expect(question).toHaveTextContent("Набранное в этом окне не сохранится");
+  expect(question).not.toHaveTextContent("снимите переходы");
+  fireEvent.click(within(question).getByRole("button", { name: "Отмена" }));
+  await isNew();
+  fireEvent.click(screen.getByRole("button", { name: "как А" }));
+  fireEvent.change(screen.getByLabelText("Длина, мм"), { target: { value: "150" } });
+  await waitFor(() => expect(calls.some((call) => call.endsWith("/plan"))).toBe(true));   // норма посчитана — сборка на схеме
+  fireEvent.click(await old());
+  expect(await screen.findByRole("dialog", { name: "Перейти в старое окно?" })).toHaveTextContent("Набранное в этом окне не сохранится");
+  fireEvent.click(screen.getByRole("button", { name: "Перейти в старое окно" }));
+  await isClassic();
+}, 30000);
+
+const ownItem = (factory_number: string | null, recorded: boolean) => ({ ...item("x"), target: { kind: "adhoc", connector_a: "SMA-C316P", connector_b: "SMA-C316P", cable: "RG-316", length_mm: 150, name: "Сборка", factory_number }, recorded_at: recorded ? "2026-12-22T09:31:00+01:00" : null });
+it.each(["new", "classic"] as const)("the %s window: the number of the last own assembly is filled in by the program — after a СИ is scanned nothing typed is lost", async (first) => {
+  serve({ items: [ownItem("FRX.М.6", true)] });
+  keepVnaWindow(first);
+  card();
+  await (first === "new" ? isNew() : isClassic());
+  await scan();
+  await waitFor(() => expect(document.querySelector(".vna-bench")).toHaveTextContent("ВО.950"));
+  if (first === "new") { fireEvent.click(await old()); await isClassic(); }
+  else { fireEvent.click(screen.getByRole("button", { name: "Новое окно" })); await isNew(); }
+  expect(screen.queryByRole("dialog", { name: /^Перейти в/ })).not.toBeInTheDocument();
+}, 30000);
+
+it("adapters of a СИ taken by hand in the old window are asked about; the automatic ones are not", async () => {
+  const cards = [{ id: "a8", inventory_number: "ВО.908", name: "Переход", status: "Действует", files: [{ file_name: "ВО.908.s2p" }] }];
+  serve({ instruments: cards });
+  keepVnaWindow("classic");
+  card();
+  await isClassic();
+  await scan();
+  const side = await screen.findByLabelText(/^Оснастка слева/);
+  await waitFor(() => expect(within(side).getByRole("option", { name: /ВО\.908/ })).toBeInTheDocument());
+  fireEvent.change(side, { target: { value: "a8" } });
+  fireEvent.click(screen.getByRole("button", { name: "Новое окно" }));
+  expect(await screen.findByRole("dialog", { name: "Перейти в новое окно?" })).toHaveTextContent("выбранные переходы");
+}, 30000);
+
 it("a reason for «Измерить заново» is typed: «Новое окно» asks; erased — it does not", async () => {
   serve({ items: [item("ВО.940")] });
   keepVnaWindow("classic");
@@ -232,29 +298,74 @@ it("no session is open: the old window asks to open it first — its scan field 
   expect(screen.queryByText(RESCAN)).not.toBeInTheDocument();
 }, 30000);
 
-it.each(["new", "classic"] as const)("the %s window fell with another item on the cables and the page is reloaded: the item of the link and the last measured one are not taken — scan again, once", async (first) => {
+it.each(["new", "classic"] as const)("the %s window fell on its first render and the page is reloaded twice: neither the item of the link nor the last measured one is taken until something is scanned", async (first) => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const given: Given = { items: [item("ВО.940")], broken: true };
   serve(given);
   keepVnaWindow(first);
   window.history.replaceState({}, "", "/?section=machines&tab=vna&otk_serial=FRX.990К.КБ2.3");
-  const page = () => { const otk = new URLSearchParams(window.location.search).get("otk_serial") ?? undefined; return <AnalyserCard key={otk ?? ""} row={null} benchNumber="ВО.902" canQuality otkSerial={otk} close={() => {}} />; };
-  const fallen = render(page());
+  const fallen = render(fromAddress());
   expect(await screen.findByRole("alert", {}, { timeout: 15000 })).toHaveTextContent("не открылось из-за ошибки");
   expect(window.location.search).toBe("?section=machines&tab=vna");
   fallen.unmount();   // «Обновить страницу» или F5
   given.broken = false;
   calls.length = 0;
-  const again = render(page());
+  const once = render(fromAddress());
   await isNew();
-  expect(await screen.findByText("Окно открыто заново — отсканируйте изделие")).toBeInTheDocument();
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  expect(sent()).toEqual([]);
-  expect(document.querySelector(".vb-item")?.textContent ?? "").not.toMatch(/ВО\.9[45]0/u);
-  again.unmount();
-  render(page());   // просьба была одна
+  await notChosen(AGAIN);
+  once.unmount();
+  const twice = render(fromAddress());
+  await isNew();
+  await notChosen(AGAIN);
+  await scan();
+  await waitFor(() => expect(document.querySelector(".vb-item")).toHaveTextContent("ВО.950"));
+  twice.unmount();
+  render(fromAddress());   // выбрали — просьба снята
   await waitFor(() => expect(document.querySelector(".vb-item")).toHaveTextContent("ВО.940"));
-}, 40000);
+}, 60000);
+
+it.each(["new", "classic"] as const)("the %s window falls after another item was scanned: the reload does not go back to the last measured one", async (first) => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const given: Given = { items: [item("ВО.940")] };
+  serve(given);
+  keepVnaWindow(first);
+  const working = render(fromAddress());
+  await (first === "new" ? isNew() : isClassic());
+  await scan();
+  await waitFor(() => expect(document.querySelector(".vna-bench")).toHaveTextContent("ВО.950"));
+  await waitFor(() => expect(calls.some((call) => call.endsWith("/preview"))).toBe(true));
+  given.broken = true;
+  fireEvent.click(await screen.findByRole("button", { name: "Измерить" }));   // ответ, на котором окно падает
+  expect(await screen.findByRole("alert")).toHaveTextContent("не открылось из-за ошибки");
+  working.unmount();
+  given.broken = false;
+  calls.length = 0;
+  render(fromAddress());
+  await isNew();
+  await notChosen(AGAIN);
+}, 60000);
+
+it("F5 right after an ordinary switch, and the journal opened and closed before the scan: the request stays", async () => {
+  serve({ items: [item("ВО.940")] });
+  const first = render(fromAddress());
+  await isNew();
+  fireEvent.click(await old());
+  await isClassic();
+  calls.length = 0;
+  first.unmount();
+  const reloaded = render(fromAddress());
+  await isClassic();
+  await notChosen(AGAIN);
+  fireEvent.click(screen.getByRole("button", { name: "Журнал замеров" }));
+  const journal = await screen.findByRole("dialog", { name: "Журнал замеров ВАЦ" });
+  fireEvent.click(within(journal).getByRole("button", { name: "Закрыть" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Журнал замеров ВАЦ" })).not.toBeInTheDocument());
+  await notChosen(AGAIN);
+  reloaded.unmount();
+  render(fromAddress());
+  await isClassic();
+  await notChosen(AGAIN);
+}, 60000);
 
 it.each([["new", "Новое окно стенда не открылось из-за ошибки", "Старое окно", "classic"], ["classic", "Старое окно стенда не открылось из-за ошибки", "Новое окно", "new"]] as const)(
   "the %s window falls on render: the other one opens from the message, and a reload does not lead back into the fallen one", async (first, message, button, other) => {

@@ -2,7 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { failureText, vnaCaptureApi, type VnaAgent, type VnaCaptureFile } from "./api";
 import { EMPTY, formatMoment, formatNumber } from "./format";
 import type { MachineRow, Tone } from "./machinesApi";
-import { openSection, setUrlParam } from "./navigation";
+import { openSection } from "./navigation";
 import { PageWindow } from "./PageWindow";
 import { ArinstBench, VnaBench } from "./VnaBench";
 import { VnaJournal } from "./VnaJournal";
@@ -220,20 +220,17 @@ function PlanarWork({ row, canQuality, otkSerial, close, onJournal }: {
   // записался бы под чужим именем. Новая ссылка ОТК ищется как обычно.
   const [shown, setShown] = useState<{ window: VnaWindow; turn: number; linked?: string; fresh: string }>(() => ({ window: chosenVnaWindow(), turn: 0,
     fresh: rescanAsked() ? "Окно открыто заново — отсканируйте изделие" : "" }));
-  const fell = useRef(false);
-  useEffect(() => { if (!fell.current) dropRescan(); }, []);   // просьба одна: окно открылось — больше не нужна
   const choose = (next: VnaWindow) => {
-    keepVnaWindow(next); dropRescan(); setUrlParam("otk_serial", null);
-    fell.current = false;
+    keepVnaWindow(next); askRescan();
     setShown((now) => ({ window: next, turn: now.turn + 1, linked: otkSerial, fresh: "Окно сменили — отсканируйте изделие заново" }));
   };
   // Загрузка не удалась — `lazy` помнит отказ навсегда: на каждую смену окна пробуем заново.
   const VnaClassic = useMemo(() => lazy(loadClassic), [shown.turn]);
-  const bench = { canEdit: canQuality, otkSerial: shown.turn && shown.linked === otkSerial ? undefined : otkSerial, fresh: shown.fresh, close, onJournal,
+  const bench = { canEdit: canQuality, otkSerial: shown.turn && shown.linked === otkSerial ? undefined : otkSerial, fresh: shown.fresh, onChosen: dropRescan, close, onJournal,
     connection: row ? (device: VnaBenchDevice) => <AnalyserConnection row={row} device={device} embedded /> : undefined };
   const other = shown.window === "classic" ? "new" : "classic";
   return <VnaWindowGuard key={shown.turn} shown={shown.window} other={() => choose(other)} close={close}
-    failed={() => { fell.current = true; askRescan(); if (shown.window === "classic") keepVnaWindow("new"); }}>
+    failed={() => { askRescan(); if (shown.window === "classic") keepVnaWindow("new"); }}>
     {shown.window === "classic" ? <Suspense fallback={<p className="empty" role="status">Загрузка…</p>}><VnaClassic {...bench} onNew={() => choose("new")} /></Suspense>
       : <VnaBench {...bench} onClassic={() => choose("classic")} />}
   </VnaWindowGuard>;
