@@ -37,5 +37,5 @@ def test_every_github_git_call_is_wrapped_in_timeout() -> None:
 def test_update_request_remembers_request_only_after_fetch() -> None:
     lines = _lines("update-request.sh")
     fetch = next(i for i, ln in enumerate(lines) if "fetch -q --depth=1" in ln)
-    stamps = [i for i, ln in enumerate(lines) if 'echo "$req" > "$seen"' in ln]
+    stamps = [i for i, ln in enumerate(lines) if 'echo "$req" > "$seen"' in ln or 'save "$seen" "$req"' in ln]
     assert stamps[-1] > fetch, "запрос нельзя помечать увиденным до успешной загрузки"

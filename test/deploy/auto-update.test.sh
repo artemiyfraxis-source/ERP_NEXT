@@ -16,6 +16,7 @@ done
 [ -n "$py" ] || { echo "auto-update.test.sh: SKIP — no Python"; exit 0; }
 py=$(command -v "$py")   # by path: the stub below is called python3 itself and would start itself for ever
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFIG_VALUE_0=false
+export ERP_FETCH_PAUSE=0
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
 
@@ -77,7 +78,9 @@ case_name="GitHub is out of reach"
 new_home nofetch; origin=$work/missing.git
 run_update
 check "exit 1" [ "$rc" = 1 ]
-check "says so, without git's output" status_is 's["kind"] == "fetch" and s["reason"] == "сервер не достучался до GitHub" and "log" not in s'
+check "says so, without git's output, and that nothing has changed" status_is 's["kind"] == "fetch" and s["reason"] == "сервер не достучался до GitHub — ничего не изменено, работает прежняя версия" and "log" not in s'
+check "asked three times" [ "$(grep -c 'GitHub не ответил (попытка' <<< "$out")" = 2 ]
+check "nothing is unpacked, the version in place is the same" bash -c "[ ! -e '$ERP_HOME/app.new' ] && [ \"\$(cat '$ERP_HOME/app/REVISION')\" = 0000000 ]"
 
 # --- the site before GitHub: auto-update.sh beside a recover.sh of its own --------------------------------------------
 beside() {  # exit-code [last line] — the installed deploy/ with a recover.sh that answers so
@@ -85,7 +88,11 @@ beside() {  # exit-code [last line] — the installed deploy/ with a recover.sh 
   cp "$repo/deploy/auto-update.sh" "$repo/deploy/update-request.sh" "$repo/deploy/common.sh" "$ERP_HOME/app/deploy/"
   printf '#!/usr/bin/env bash\necho called >> "$ERP_HOME/recover.calls"\necho "%s"\nexit %s\n' "${2:-}" "$1" > "$ERP_HOME/app/deploy/recover.sh"
 }
-run_installed() { out=$(PATH="$bin:$PATH" ERP_GIT_REPO="$origin" bash "$ERP_HOME/app/deploy/auto-update.sh" 2>&1); rc=$?; }
+run_installed() {  # a request file → the unit of requests, otherwise a scheduled run
+  local how=""; [ ! -f "$ERP_HOME/update-now" ] || how=--asked
+  out=$(PATH="$bin:$PATH" ERP_GIT_REPO="$origin" bash "$ERP_HOME/app/deploy/auto-update.sh" ${how:+"$how"} 2>&1); rc=$?
+}
+scheduled() { out=$(PATH="$bin:$PATH" ERP_GIT_REPO="$origin" bash "$ERP_HOME/app/deploy/auto-update.sh" 2>&1); rc=$?; }
 installed() { git -C "$origin" rev-parse --short=7 HEAD > "$ERP_HOME/app/REVISION"; }
 no_update() { [ ! -e "$ERP_HOME/app.new" ]; }
 
@@ -115,6 +122,23 @@ check "the update goes on: exit 0" [ "$rc" = 0 ]
 check "it was unpacked" [ -d "$ERP_HOME/app.new" ]
 check "while it runs nothing fresh tells the button it has failed" [ ! -e "$ERP_HOME/seen" ]
 check "no banner is left" [ ! -e "$ERP_HOME/status/update-status.json" ]
+
+case_name="asked for, GitHub is out of reach"
+new_home askedfetch; beside 0; good=$origin; origin=$work/missing.git; allow() { echo 0300_x > "$ERP_HOME/status/migration-approved"; }
+allow; touch "$ERP_HOME/update-now"; run_installed
+check "exit 1" [ "$rc" = 1 ]
+check "the banner asks to press again" status_is 's["kind"] == "fetch" and "ничего не изменено" in s["reason"] and "снова" in s["retry"]'
+check "it was no update: no attempt is counted" [ ! -e "$ERP_HOME/status/auto-update.state" ]
+check "no mark of a switch" [ ! -e "$ERP_HOME/status/update-switch" ]
+check "the approval does not stay for the night" [ ! -e "$ERP_HOME/status/migration-approved" ]
+origin=$good
+
+case_name="GitHub comes back between two tries"
+new_version flicker 'exit 0'; beside 0
+printf '#!/usr/bin/env bash\nif [[ "$*" == *" fetch "* ]] && [ ! -e "$ERP_HOME/lost" ]; then : > "$ERP_HOME/lost"; exit 128; fi\nexec "%s" "$@"\n' "$(command -v git)" > "$bin/git"; chmod +x "$bin/git"
+run_installed; rm -f "$bin/git"
+check "the update goes on: exit 0" [ "$rc" = 0 ]
+check "it was unpacked" [ -d "$ERP_HOME/app.new" ]
 
 case_name="the site is down and the new version does not help"
 new_version down-bad 'echo "ОБНОВЛЕНИЕ ОСТАНОВЛЕНО (build): не собралась"; exit 1'
@@ -146,6 +170,9 @@ check "the banner says why" status_is '"отменена владельцем" i
 git -C "$origin" commit -q --allow-empty -m fix; run_installed
 check "a new commit is" [ -d "$ERP_HOME/app.new" ]
 check "and the ban is over" [ ! -e "$ERP_HOME/status/banned-revision" ]
+rm -rf "$ERP_HOME/app.new"; : > "$ERP_HOME/status/banned-revision"; run_installed
+check "a ban nobody can read (a power cut) still bans" no_update
+check "and says what to look at" status_is '"banned-revision" in s["retry"]'
 
 case_name="an approval is for one run that was asked for"
 new_version approval 'echo "[$ERP_APPROVED_MIGRATION]" > "$ERP_HOME/given"; exit 1'; beside 0
@@ -156,8 +183,13 @@ check "the button's run gets it" given 0300_x
 check "the run was red: the approval is spent all the same" [ ! -e "$ERP_HOME/status/migration-approved" ]
 touch "$ERP_HOME/update-now"; run_installed
 check "the next one has none" given ""
-allow; run_installed
-check "a scheduled run never has one" given ""
+allow; touch "$ERP_HOME/update-now"; scheduled
+check "a scheduled run never has one, even with a request waiting" given ""
+check "and leaves both to the run that was asked for" [ -e "$ERP_HOME/update-now" ]
+check "the approval too" [ "$(cat "$ERP_HOME/status/migration-approved")" = 0300_x ]
+touch -d '61 minutes ago' "$ERP_HOME/update-now"; rm -f "$ERP_HOME/given"; run_installed
+check "a request nobody took for an hour is not carried out" [ ! -e "$ERP_HOME/given" ]
+check "the banner says to press again" status_is '"запрос устарел" in s["reason"]'
 allow; touch -d '61 minutes ago' "$ERP_HOME/status/migration-approved"; touch "$ERP_HOME/update-now"; run_installed
 check "an hour later it is worth nothing" given ""
 check "and is gone" [ ! -e "$ERP_HOME/status/migration-approved" ]

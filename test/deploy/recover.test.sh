@@ -18,10 +18,10 @@ setup() {  # name plan — the production runs old1234, new5678 is unpacked
   cp -R "$repo/deploy" "$home/app.new/deploy"; echo new5678 > "$home/app.new/REVISION"
   : > "$home/config/.env"; : > "$home/docker.log"
   echo 0088_x > "$home/stub/db_rev"; echo up > "$home/stub/site"; echo old > "$home/stub/image_latest"
-  unset STUB_KILL_AT STUB_PROD_MIGRATE_RC STUB_PROD_MIGRATE_COMMITS STUB_UP_FAILS
+  unset STUB_KILL_AT STUB_PROD_MIGRATE_RC STUB_PROD_MIGRATE_COMMITS STUB_UP_FAILS STUB_BUILD_ID STUB_REHEARSAL_MIGRATE_RC
   export ERP_HOME=$home STUB_STATE=$home/stub STUB_LOG=$home/docker.log STUB_PLAN=$2 STUB_HEAD
   STUB_HEAD=$(printf '%s\n' "$2" | awk '$1 == "head" { print $2 }')
-  export ERP_MIN_FREE_PCT=0 ERP_HEALTH_TRIES=1 ERP_RECOVER_SECONDS=0 ERP_HEALTH_SECONDS=0 ERP_DB_SECONDS=0 ERP_LAN_UNIT_DIR=$home/units
+  export ERP_MIN_FREE_PCT=0 ERP_HEALTH_TRIES=1 ERP_RECOVER_SECONDS=0 ERP_HEALTH_SECONDS=0 ERP_DB_SECONDS=0 ERP_LAN_UNIT_DIR=$home/units ERP_RECOVER_DETACHED=1
 }
 stopped_update() {  # update.sh runs to its own end
   local script=$home/app.new/deploy/update.sh
@@ -34,6 +34,8 @@ killed_update() {  # docker call (a pattern) at which update.sh dies
   # -c: Windows refuses to move app.new while bash holds the script open (update.test.sh).
   { PATH="$stubs:$PATH" bash -c "echo \$\$ > '$home/stub/pid'; $(cat "$script")" "$script" > "$home/out.log" 2>&1; } 2> /dev/null
   unset STUB_KILL_AT
+  # The docker call update.sh died at still holds its lock for a moment, as a real one would.
+  if command -v flock >/dev/null 2>&1; then flock -w 30 "$home/status/update.lock" true; fi
   : > "$home/docker.log"
 }
 recover() {  # [--accept | --restore [--lose-data-since-dump]]
@@ -60,10 +62,20 @@ before() { local a b; a=$(grep -n -F -- "$1" "$home/docker.log" | head -1 | cut 
 result() { grep -q -F -- "$1" "$home/status/update-result.json" 2>/dev/null; }
 no_banner() { [ ! -e "$home/status/update-status.json" ]; }
 snapshot() { mkdir -p "$home/status/integrity"; echo '{}' > "$home/status/integrity/before.json"; }
-fake_restore() {  # exit-code — the restore.sh of the previous code
-  # shellcheck disable=SC2016 # its own variables
-  printf '#!/usr/bin/env bash\necho "$1" > "$ERP_HOME/restored"; echo RESTORE >> "$STUB_LOG"\n[ %s != 0 ] || echo up > "$ERP_HOME/stub/site"\nexit %s\n' "$1" "$1" > "$home/app.prev/deploy/restore.sh"
+fake_restore() {  # exit-code [database revision after it] — the restore.sh of the version that worked
+  local folder=$home/app.prev
+  [ ! -d "$home/app.kept" ] || folder=$home/app.kept
+  cat > "$folder/deploy/restore.sh" <<R
+#!/usr/bin/env bash
+echo "\$1" > "\$ERP_HOME/restored"; echo RESTORE >> "\$STUB_LOG"
+cat "\$ERP_HOME/status/banned-revision" > "\$ERP_HOME/banned-before" 2>/dev/null
+cat "\$ERP_HOME/stub/image_latest" > "\$ERP_HOME/image-then"
+if [ "$1" = 0 ]; then echo up > "\$ERP_HOME/stub/site"; echo 0088_x > "\$ERP_HOME/stub/db_rev"; fi
+[ -z "${2:-}" ] || echo "${2:-}" > "\$ERP_HOME/stub/db_rev"
+exit $1
+R
 }
+dump_of() { cut -d' ' -f9 "$home/status/update-switch"; }
 image_is() { [ "$(cat "$home/stub/image_latest")" = "$1" ]; }
 
 # --- the site alone --------------------------------------------------------------------------------------------------
@@ -172,7 +184,7 @@ check "«вернуть копию» still works" [ "$rc" = 0 ]
 check "the previous code is back" rev_is app old1234
 
 case_name="«вернуть копию» while the site works"
-red_check working; fake_restore 0; echo up > "$home/stub/site"; touch -d '9 hours ago' "$(cut -d' ' -f6 "$home/status/update-switch")"
+red_check working; fake_restore 0; echo up > "$home/stub/site"; touch -d '9 hours ago' "$(dump_of)"
 recover --restore
 check "refused" [ "$rc" = 1 ]
 check "it says how much would be lost" grep -q 'сайт работает: всё, что записали за 9 ч 0 мин после копии, пропадёт' "$home/recover.log"
@@ -184,10 +196,14 @@ check "said in so many words: done" [ "$rc" = 0 ]
 check "the previous code is back" rev_is app old1234
 
 case_name="«вернуть копию» after a version that may have worked"
-red_check mayhave; fake_restore 0; touch -d '3 hours ago' "$(cut -d' ' -f6 "$home/status/update-switch")"
-sed -i 's/^hold /started /' "$home/status/update-switch"; recover --restore
+red_check mayhave; fake_restore 0; touch -d '3 hours ago' "$(dump_of)"
+sed -i -e 's/^hold /started /' -e 's/ 0 0$/ 1 0/' "$home/status/update-switch"; recover --restore
 check "refused" [ "$rc" = 1 ]
 check "nothing restored" [ ! -e "$home/restored" ]
+touch "$(dump_of)"; recover --restore
+check "refused as well when it worked for a few minutes only" [ "$rc" = 1 ]
+sed -i 's/ 1 0$/ 0 0/' "$home/status/update-switch"; recover --restore
+check "a version that never answered: nothing to lose, no question" [ "$rc" = 0 ]
 
 case_name="a red check, then «вернуть копию»"
 red_check restore; fake_restore 0
@@ -199,6 +215,7 @@ check "with its image" image_is old
 check "nothing to decide any more" [ -z "$(marker)" ]
 check "the previous containers are made before the database comes back" before "up --no-start --no-deps --force-recreate api worker" RESTORE
 check "the banner tells about it" banner "отменено владельцем: база возвращена из копии, работает прежняя версия old1234"
+check "it is banned before the database is touched" [ "$(cat "$home/banned-before")" = new5678 ]
 check "the same version is not installed again" [ "$(cat "$home/status/banned-revision")" = new5678 ]
 check "the result says so too" result '"ok": false, "step": "restored"'
 
@@ -211,6 +228,16 @@ check "the previous code still kept" rev_is app.prev old1234
 check "still waits for the owner" [ "$(marker)" = hold ]
 check "with the containers of the new version" [ "$(grep -c -F -- '--force-recreate api worker' "$home/docker.log")" = 2 ]
 check "the version is not banned" [ ! -e "$home/status/banned-revision" ]
+for code in 2 137; do
+  red_check "restore-$code"; fake_restore "$code"; recover --restore
+  check "restore.sh ends with $code, the database is as it was: everything is" rev_is app new5678
+  check "($code) its image too" image_is new
+  check "($code) still waits" [ "$(marker)" = hold ]
+done
+red_check restore-killed; fake_restore 137 0088_x; recover --restore
+check "killed after the databases were exchanged: the previous version stays" rev_is app old1234
+check "and is started" [ "$rc" = 0 ]
+check "the ban stays" [ "$(cat "$home/status/banned-revision")" = new5678 ]
 red_check norestore2; sed -i 's/^hold /started /' "$home/status/update-switch"; fake_restore 1; recover --restore
 check "after a version that did not come up: exit 1" [ "$rc" = 1 ]
 check "a fix from main may still be installed" [ "$(marker)" = started ]
@@ -260,6 +287,87 @@ setup whole "$migration"; killed_update "never"
 check "no mark" [ -z "$(marker)" ]
 check "the new version" rev_is app new5678
 
+# --- a version that never answered, and its fixes ----------------------------------------------------------------------
+silent_version() {  # name — new5678 has changed the database (0089_y), its check is green, it does not answer
+  setup "$1" "$migration"; export STUB_UP_FAILS=1; stopped_update; snapshot; recover
+}
+next_version() {  # revision plan image
+  rm -rf "$home/app.new"; mkdir -p "$home/app.new"; cp -R "$repo/deploy" "$home/app.new/deploy"; echo "$1" > "$home/app.new/REVISION"
+  export STUB_PLAN=$2 STUB_BUILD_ID=$3; STUB_HEAD=$(printf '%s\n' "$2" | awk '$1 == "head" { print $2 }')
+  stopped_update
+}
+back_to_old() {  # the way back leads to the version that worked, whatever was tried since
+  unset STUB_UP_FAILS; fake_restore 0; recover --restore
+  check "--restore: exit 0" [ "$rc" = 0 ]
+  check "the code that worked" rev_is app old1234
+  check "its image" [ "$(cat "$home/image-then")" = old ]
+  check "its database: the dump of the first migration" grep -qF "$1" "$home/restored"
+  check "nothing is left of it" [ ! -e "$home/status/update-switch" ]
+  check "the kept code neither" [ ! -d "$home/app.kept" ]
+}
+fix=$'head 0090_w\npending 0090_w 0'
+
+case_name="its fix stops before the switch"
+silent_version fixstops
+check "it does not wait for a decision" [ "$(marker)" = started ]
+first=$(dump_of)
+export STUB_REHEARSAL_MIGRATE_RC=24; next_version fix9999 "$fix" newer; unset STUB_REHEARSAL_MIGRATE_RC
+check "the fix was built" [ "$(cat "$home/stub/image_candidate")" = newer ]
+check "the mark is still about the version in place" [ "$(cut -d' ' -f1,2 "$home/status/update-switch")" = "started new5678" ]
+back_to_old "$first"
+
+case_name="its fix stops before the switch, the dump cannot be restored"
+silent_version fixstops2; export STUB_REHEARSAL_MIGRATE_RC=24; next_version fix9999 "$fix" newer; unset STUB_REHEARSAL_MIGRATE_RC
+fake_restore 1; recover --restore
+check "exit 1" [ "$rc" = 1 ]
+check "the code in place is as before" rev_is app new5678
+check "with ITS image, not the one of the fix" image_is new
+
+case_name="its fix brings no migration and does not answer either"
+silent_version fixsilent; first=$(dump_of)
+next_version fix9999 "head 0089_y" newer; recover
+check "exit 1" [ "$rc" = 1 ]
+check "the version before it is back in place" rev_is app new5678
+check "with its image" image_is new
+check "and its mark with the way back" [ "$(cut -d' ' -f1,2,7,8 "$home/status/update-switch")" = "started new5678 old1234 0088_x" ]
+check "the banner names it" banner "recover.sh --restore"
+check "the code that worked is kept" rev_is app.kept old1234
+next_version fix8888 "head 0089_y" newest; recover
+check "one more fix that does not answer: the same" rev_is app new5678
+back_to_old "$first"
+
+case_name="its fix brings a migration and does not answer either"
+silent_version fixmigrates; first=$(dump_of)
+next_version fix9999 "$fix" newer; snapshot; recover
+check "exit 1" [ "$rc" = 1 ]
+check "the fix stays: the database has changed" rev_is app fix9999
+check "the way back is still the version that worked" [ "$(cut -d' ' -f1,2,7,8 "$home/status/update-switch")" = "started fix9999 old1234 0088_x" ]
+back_to_old "$first"
+
+case_name="its fix answers"
+silent_version fixworks; unset STUB_UP_FAILS; next_version fix9999 "head 0089_y" newer
+check "the fix is in place" rev_is app fix9999
+check "nothing to go back from" [ ! -e "$home/status/update-switch" ]
+check "nor kept" [ ! -d "$home/app.kept" ]
+
+# --- nobody starts the API past the owner ------------------------------------------------------------------------------
+case_name="erp.sh while a red check waits"
+red_check guard; : > "$home/docker.log"
+guarded() { (unset ERP_HOLD_OK; PATH="$stubs:$PATH" bash "$home/app/deploy/erp.sh" "$@") > "$home/recover.log" 2>&1; rc=$?; }
+for command in "up -d" "up -d caddy" "start api worker" "restart" "up -d --force-recreate db api"; do
+  # shellcheck disable=SC2086 # words of a command
+  guarded $command
+  check "«$command» is refused" [ "$rc" = 3 ]
+  check "«$command»: docker is not asked" [ ! -s "$home/docker.log" ]
+done
+check "it says how to decide" grep -q 'recover.sh --accept' "$home/recover.log"
+guarded up -d db
+check "the database alone may be started" [ "$rc" = 0 ]
+guarded ps
+check "looking is free" [ "$rc" = 0 ]
+: > "$home/status/update-switch"; guarded up -d caddy
+check "without a hold nothing is refused" [ "$rc" = 0 ]
+
 case_name="folders trade names without renameat2"
 mkdir -p "$work/exchanged/a" "$work/exchanged/b" "$work/nopython"; echo a > "$work/exchanged/a/f"; echo b > "$work/exchanged/b/f"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$work/nopython/python3"; chmod +x "$work/nopython/python3"
@@ -273,7 +381,7 @@ check "nothing is left between" [ "$(cd "$work/exchanged" && echo *)" = "a b" ]
 
 if command -v flock >/dev/null 2>&1; then
   case_name="beside a running update"
-  setup beside "$migration"; echo "switching new5678 0088_x 0089_y 1" > "$home/status/update-switch"
+  setup beside "$migration"; echo "switching new5678 0089_y old1234 0088_x old old1234 0088_x - old 0 0" > "$home/status/update-switch"
   (flock 8; sleep 20) 8>> "$home/status/update.lock" & holder=$!
   sleep 1; recover
   check "exit 0" [ "$rc" = 0 ]

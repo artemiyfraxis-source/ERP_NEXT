@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2034 # m_*: common.sh write_mark reads them by name
 # Roll out a new code snapshot on the live server under the owner's rule
 #   бэкап → прогон на копии → сверка количеств строк → только потом прод.
 # auto-update.sh / push.ps1 unpack the new tree into $ERP_HOME/app.new and run this script from there.
@@ -38,13 +39,12 @@ health_py=$(bash "$new/deploy/rehearse.sh" health-script)
 rehearse="$new/deploy/rehearse.sh"
 
 started=${ERP_UPDATE_STARTED:-$(date +%s)}   # auto-update.sh: just before this script
-step=start head="" db_rev="" approve="" finished=0 old_rev=- final_dump=-
+step=start head="" db_rev="" approve="" finished=0
 mkdir -p "$status_dir"
 # Held to the end: recover.sh never touches a running update. auto-update.sh and push.ps1 take it before they unpack the new
 # code and hand it over open (ERP_UPDATE_LOCK_HELD=1).
-if [ -z "${ERP_UPDATE_LOCK_HELD:-}" ] && command -v flock >/dev/null 2>&1; then
-  exec 8>>"$status_dir/update.lock"
-  flock -w 60 8 || { echo "ОБНОВЛЕНИЕ ОСТАНОВЛЕНО (start): уже идёт другое обновление" >&2; exit 1; }
+if [ -z "${ERP_UPDATE_LOCK_HELD:-}" ]; then
+  take_update_lock 60 "обновление до $code_rev" || { echo "ОБНОВЛЕНИЕ ОСТАНОВЛЕНО (start): уже идёт другое обновление" >&2; exit 1; }
 fi
 
 result_is() { write_result "$1" "$step" "$2" "$code_rev" "$head" "$db_rev" "$approve"; }   # ok(true|false) message
@@ -110,11 +110,11 @@ if [ -n "${ERP_APPROVED_MIGRATION+x}" ]; then approved=$ERP_APPROVED_MIGRATION; 
 
 # An update before this one left the code switched and recover.sh could not put it in order (the database is down), or its
 # data waits for the owner. A mark about other code is out of date: somebody has moved the code since.
-if [ -f "$marker" ]; then
-  read -r state marked _ < "$marker" || true
-  if [ "$state" != started ] && [ "$marked" = "$(cat "$prod/REVISION" 2>/dev/null)" ]; then
-    fail "обновление до $marked не закончено — сначала на сервере: bash $prod/deploy/recover.sh"
-  fi
+unanswered=0
+if read_mark && [ "$m_rev" = "$(cat "$prod/REVISION" 2>/dev/null)" ]; then
+  [ "$m_state" = started ] || fail "обновление до $m_rev не закончено — сначала на сервере: bash $prod/deploy/recover.sh"
+  # It has changed the database and never answered: this version is its fix. Until one answers, the way back leads past it.
+  if [ "$m_answered" = 0 ] && [ "$m_dump" != - ]; then unanswered=1; fi
 fi
 
 # 1. Disk.
@@ -241,24 +241,26 @@ fi
 # 5. Code switch (from here production changes).
 in_time "переключение"
 step=switch
-[ "$new" = "$prod" ] || old_rev=$(cat "$prod/REVISION" 2>/dev/null || echo "?")
-mark switching "$code_rev" "$db_rev" "$head" "$old_rev" "$final_dump"
+m_rev=$code_rev m_head=$head m_from=- m_from_db=$db_rev m_from_image=$(image_id "$latest") m_answered=0 m_prior=$unanswered
+[ "$new" = "$prod" ] || m_from=$(cat "$prod/REVISION" 2>/dev/null || echo "?")
+if [ "$unanswered" = 0 ]; then m_old=$m_from m_was=$db_rev m_dump=- m_old_image=$m_from_image; fi
+docker tag "$candidate" erp-next:keep-new
+write_mark switching
 if [ "$new" != "$prod" ]; then
   exchange "$prod" "$new" || fail "код не переключается"
+  if [ "$unanswered" = 1 ] && [ ! -d "$ERP_HOME/app.kept" ]; then
+    mv "$ERP_HOME/app.prev" "$ERP_HOME/app.kept" || fail "код версии $m_old не отложен"   # where --restore leads
+  fi
   rm -rf "$ERP_HOME/app.prev"
   mv "$new" "$ERP_HOME/app.prev"
 fi
 cd "$prod/deploy"
 erp=./erp.sh
-had_latest=0
-docker image inspect "$latest" >/dev/null 2>&1 && had_latest=1
 promote() {  # keep the running image as :previous, the candidate becomes :latest
-  if [ "$had_latest" = 1 ]; then docker tag "$latest" "$previous"; fi
+  [ "$m_from_image" = - ] || docker tag "$m_from_image" "$previous"
   docker tag "$candidate" "$latest"
 }
-demote() {  # back to the image that ran before
-  if [ "$had_latest" = 1 ]; then docker tag "$previous" "$latest"; fi
-}
+demote() { use_image "$m_from_image"; }   # back to the image that ran before
 
 if [ "$migrate" = 1 ]; then
   step=stop
@@ -269,7 +271,7 @@ if [ "$migrate" = 1 ]; then
     fail "вторая копия базы (перед миграцией) не снята — миграции не начаты, работает прежняя версия"
   fi
   final_dump=$pre_dir/erp_${stamp}-final.dump
-  mark switching "$code_rev" "$db_rev" "$head" "$old_rev" "$final_dump"
+  if [ "$unanswered" = 0 ]; then m_dump=$final_dump; write_mark switching; fi
   step=migrate
   promote
   mkdir -p "$status_dir/integrity"
@@ -288,7 +290,7 @@ if [ "$migrate" = 1 ]; then
       fail "миграции на сервере не прошли (код $code); база не изменилась ($db_rev), работает прежняя версия"
     fi
     if [ "$code" = 24 ]; then
-      mark hold "$code_rev" "$db_rev" "$head" "$old_rev" "$final_dump"
+      write_mark hold
       fail "база обновлена до $now_rev, но сверка данных не прошла. API и worker остановлены. Решает владелец, на сервере: поднять новую — recover.sh --accept, вернуть копию — recover.sh --restore (deploy/README.md)"
     fi
     # The check never gave its answer: recover.sh finishes the migration and asks once more.
@@ -310,12 +312,13 @@ if ! "$erp" up -d || ! healthy "$erp" "$head"; then
   fail "новая версия не ответила /api/health?db=1 после миграции; база на $head. Журнал: ./erp.sh logs api. Вернуть копию базы и прежнюю версию, на сервере: recover.sh --restore"
 fi
 
-mark started "$code_rev" "$db_rev" "$head" "$old_rev" "$final_dump"   # cut off from here on, recover.sh repeats the rest
+m_answered=1
+write_mark started   # cut off from here on, recover.sh repeats the rest
 step=post
 post_steps "$erp"
 step=finished
 finished=1
-rm -f "$marker"
+clear_mark
 if [ "$migrate" = 1 ]; then
   result_is true "установлена $code_rev; миграции до $head прошли репетицию и сверку$notes"
 else

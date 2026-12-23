@@ -57,9 +57,11 @@ def _setup(tmp_path: Path, *, request: bool, last_result: dict | None = None) ->
     (shims / "flock").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="\n")
     (shims / "python3").write_text(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n', encoding="utf-8",
                                    newline="\n")
-    env = {**os.environ, "ERP_HOME": home.as_posix(), "ERP_GIT_REPO": origin.as_posix(),
+    env = {**os.environ, "ERP_HOME": home.as_posix(), "ERP_FETCH_PAUSE": "0", "ERP_GIT_REPO": origin.as_posix(),
            "PATH": shims.as_posix() + os.pathsep + os.environ["PATH"]}
-    proc = subprocess.run([BASH, str(SCRIPT)], env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
+    # A request (the button, `erp-update now`) runs in a unit of its own with --asked; the timer runs the script as it is.
+    proc = subprocess.run([BASH, str(SCRIPT), *(["--one-asked"] if request else [])], env=env, capture_output=True, text=True,
+                          encoding="utf-8", timeout=120)
     return home, proc
 
 
@@ -104,7 +106,7 @@ def test_failed_fetch_status_carries_fresh_finished_at(tmp_path: Path) -> None:
     (shims / "flock").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="\n")
     (shims / "python3").write_text(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n', encoding="utf-8",
                                    newline="\n")
-    env = {**os.environ, "ERP_HOME": home.as_posix(), "ERP_GIT_REPO": (tmp_path / "missing").as_posix(),
+    env = {**os.environ, "ERP_HOME": home.as_posix(), "ERP_FETCH_PAUSE": "0", "ERP_GIT_REPO": (tmp_path / "missing").as_posix(),
            "PATH": shims.as_posix() + os.pathsep + os.environ["PATH"]}
     proc = subprocess.run([BASH, str(SCRIPT)], env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert proc.returncode == 1

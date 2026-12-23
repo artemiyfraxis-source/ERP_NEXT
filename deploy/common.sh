@@ -1,4 +1,4 @@
-# shellcheck shell=bash disable=SC2034 # notes and the paths are read by the scripts that source this
+# shellcheck shell=bash disable=SC2034,SC2154 # notes and the paths are read by the scripts that source this
 # Sourced by update.sh, auto-update.sh, update-request.sh and recover.sh: the mark of an update in progress, the public
 # status of a failed one, the swap of the code folders and the steps after a new version is up. Needs ERP_HOME.
 status_dir=$ERP_HOME/status
@@ -8,6 +8,29 @@ public_status=$status_dir/update-status.json
 banned_file=$status_dir/banned-revision       # the version the owner went back from (recover.sh --restore)
 approved_file=$status_dir/migration-approved   # the DESTRUCTIVE revision the owner has allowed (take_approval)
 attempts_file=$status_dir/auto-update.state   # «<commit> <attempts> <time>» of the version being tried
+
+# On disk before the next step, and never half-written: the shop does have power cuts.
+save() {  # file text
+  printf '%s\n' "$2" > "$1.tmp" || return 1
+  sync "$1.tmp" 2>/dev/null || true
+  mv "$1.tmp" "$1" || return 1
+  sync "$(dirname "$1")" 2>/dev/null || true
+}
+
+# One change of the production at a time: update.sh, recover.sh and push.ps1 hold status/update.lock (fd 8).
+take_update_lock() {  # seconds-to-wait who-I-am → 1 when it stays busy
+  if command -v flock >/dev/null 2>&1; then
+    exec 8>>"$status_dir/update.lock"
+    if ! flock -n 8; then
+      [ "$1" -gt 0 ] || return 1
+      echo "сервер занят: $(cat "$status_dir/update.who" 2>/dev/null || echo "неизвестно чем") — жду до $(($1 / 60)) мин"
+      flock -w "$1" 8 || return 1
+    fi
+  fi
+  echo "$2, PID $$, с $(date '+%H:%M:%S')" > "$status_dir/update.who"
+}
+
+image_id() { docker image inspect --format '{{.Id}}' "$1" 2>/dev/null || echo -; }   # image → its id, «-» — there is none
 
 json_str() {  # a JSON string literal of $1
   local s=$1
@@ -25,6 +48,14 @@ write_status() {  # kind(update|start|fetch) reason what-next
     "$(json_str "${reason:0:600}")" "$next" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "$public_status.tmp"
   chmod 644 "$public_status.tmp"; mv "$public_status.tmp" "$public_status"
 }
+is_banned() {  # full-commit → 0: the owner went back from it (recover.sh --restore)
+  local banned
+  [ -e "$banned_file" ] || return 1
+  banned=$(tr -d '[:space:]' < "$banned_file" 2>/dev/null)
+  # Unreadable (a power cut): which version it was is unknown, so none is installed until somebody has looked.
+  [[ "$banned" =~ ^[0-9a-f]{7,40}$ ]] || return 0
+  [ "${1#"$banned"}" != "$1" ]
+}
 take_approval() {  # → the approved revision(s); the file is gone after it: an approval is for ONE run, green or red, within an hour
   local age
   [ -f "$approved_file" ] || return 0
@@ -41,21 +72,48 @@ write_result() {  # ok(true|false) step message revision migration db-revision a
   } > "$status_dir/update-result.json.tmp"
   chmod 644 "$status_dir/update-result.json.tmp"; mv "$status_dir/update-result.json.tmp" "$status_dir/update-result.json"
 }
+back_hint="вернуть копию базы и прежнюю версию, на сервере: recover.sh --restore"
 what_next() {  # after a failed or cut-off attempt
   local _ attempts=0
   [ ! -f "$attempts_file" ] || read -r _ attempts _ < "$attempts_file" || true
   if [ "${attempts:-0}" -lt 3 ]; then echo "повтор при следующем обновлении (${attempts:-0} из 3), сразу: erp-update now"
   else echo "три попытки не удались: сама больше не ставится, ждёт следующей версии, сразу: erp-update now"; fi
+  if read_mark && [ "$m_state" = started ] && [ "$m_answered" = 0 ] && [ "$m_dump" != - ]; then echo "; $back_hint"; fi
 }
 
-# «<state> <new code> <database before> <head> <old code, «-» — folders not moved> <dump right before the migration, «-»>»;
-# the states are explained in recover.sh. On disk before the step it announces: a power cut must not leave it empty.
-mark() {
-  printf '%s\n' "$*" > "$marker.tmp"
-  sync "$marker.tmp" 2>/dev/null || true
-  mv "$marker.tmp" "$marker"
-  sync "$status_dir" 2>/dev/null || true
+# The mark of an update in progress (status/update-switch), one line; the states are explained in recover.sh:
+#   state rev head       — switching | started | hold; the new version and the database head it brings;
+#   from from_db from_image  — what ran right before THIS update: its code, the database then, its image;
+#   old was dump old_image   — where `recover.sh --restore` leads: code, database revision, the dump right before the
+#                              migration, image. Usually the same version as «from»; while a version that never answered is
+#                              being fixed by further updates it stays the last one that worked;
+#   answered             — 1: the new version has answered, people may have worked in it;
+#   prior                — 1: «from» itself never answered: going back to it is not the end of the story.
+# Images are named by id: tags move with every build, also with one that stops before the switch. keep-* tags only save them
+# from a clean-up of unused images. «-» — none.
+mark_fields="m_state m_rev m_head m_from m_from_db m_from_image m_old m_was m_dump m_old_image m_answered m_prior"
+m_old_image=- m_from_image=-
+read_mark() {  # → the variables above; 1 — there is no mark
+  local field
+  for field in $mark_fields; do printf -v "$field" '%s' -; done
+  m_answered=0 m_prior=0
+  [ -s "$marker" ] || return 1
+  # shellcheck disable=SC2229,SC2086 # names of the variables
+  read -r $mark_fields < "$marker"
 }
+write_mark() {  # state — with the other variables as they are
+  local field line=""
+  m_state=$1
+  for field in $mark_fields; do line="$line${line:+ }${!field}"; done
+  save "$marker" "$line"
+  [ "$m_old_image" = - ] || docker tag "$m_old_image" erp-next:keep-old 2>/dev/null || true
+  [ "$m_from_image" = - ] || docker tag "$m_from_image" erp-next:keep-from 2>/dev/null || true
+}
+clear_mark() {
+  rm -f "$marker"; rm -rf "$ERP_HOME/app.kept"
+  docker image rm erp-next:keep-old erp-next:keep-from erp-next:keep-new >/dev/null 2>&1 || true
+}
+use_image() { [ "$1" = - ] || docker tag "$1" erp-next:latest; }   # id
 
 exchange() {  # two folders trade names in one step: there is always an app/ — the timers' own scripts live in it
   python3 - "$1" "$2" 2>/dev/null <<'PY' && return 0

@@ -23,6 +23,7 @@
 set -euo pipefail
 dump=${1:?usage: restore.sh <file.dump>}
 export ERP_HOME=${ERP_HOME:-/opt/erp}
+export ERP_HOLD_OK=1   # a restore by hand is the owner's decision too (erp.sh)
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here"
 erp=./erp.sh

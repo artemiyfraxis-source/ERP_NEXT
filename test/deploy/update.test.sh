@@ -25,7 +25,7 @@ setup() {  # name db_rev plan — fresh ERP_HOME: app (running, old1234) + app.n
   cp -R "$repo/deploy" "$home/app/deploy"; echo old1234 > "$home/app/REVISION"
   cp -R "$repo/deploy" "$home/app.new/deploy"; echo new5678 > "$home/app.new/REVISION"
   : > "$home/config/.env"
-  printf '%s\n' "$2" > "$home/stub/db_rev"
+  printf '%s\n' "$2" > "$home/stub/db_rev"; echo old > "$home/stub/image_latest"
   : > "$home/docker.log"
   unset STUB_REHEARSAL_MIGRATE_RC STUB_PROD_MIGRATE_RC STUB_PROD_MIGRATE_COMMITS STUB_HEALTH_RC STUB_BUILD_RC
   unset STUB_IMAGE_MISSING STUB_PULL_RC
@@ -78,7 +78,7 @@ check "api and worker not stopped" prod_hasnt "stop api worker"
 check "no migration run" prod_hasnt "api sh -s"
 check "no final dump" no_dump "-final"
 check "candidate promoted to latest" has "tag erp-next:candidate erp-next:latest"
-check "running image kept as previous" before "tag erp-next:latest erp-next:previous" "tag erp-next:candidate erp-next:latest"
+check "running image kept as previous" before "tag old erp-next:previous" "tag erp-next:candidate erp-next:latest"
 check "stack restarted" prod_has "up -d"
 check "code switched" rev_is app new5678
 check "previous code kept" rev_is app.prev old1234
@@ -264,7 +264,7 @@ setup migfail 0088_x $'head 0089_y\npending 0089_y 0'
 export STUB_PROD_MIGRATE_RC=22
 run_update
 check "exit 1" [ "$rc" = 1 ]
-check "previous image back as latest" has "tag erp-next:previous erp-next:latest"
+check "previous image back as latest" has "tag old erp-next:latest"
 check "old api/worker started again" prod_has "start api worker"
 check "result step migrate" result_has '"step": "migrate"'
 
@@ -274,10 +274,10 @@ export STUB_PROD_MIGRATE_RC=24 STUB_PROD_MIGRATE_COMMITS=1
 run_update
 check "exit 1" [ "$rc" = 1 ]
 check "api/worker stay stopped" prod_hasnt "start api worker"
-check "previous image not restored over the migrated database" hasnt "tag erp-next:previous erp-next:latest"
+check "previous image not restored over the migrated database" hasnt "tag old erp-next:latest"
 check "result step compare, tells how to restore" bash -c "grep -q '\"step\": \"compare\"' '$ERP_HOME/status/update-result.json' && grep -q 'recover.sh --accept, вернуть копию — recover.sh --restore' '$ERP_HOME/status/update-result.json'"
 
-check "the wait for the owner is marked, with the dump to go back to" bash -c "grep -q -E '^hold new5678 0088_x 0089_y old1234 .*-final.dump$' '$ERP_HOME/status/update-switch'"
+check "the wait for the owner is marked, with the dump to go back to" bash -c "grep -q -E '^hold new5678 0089_y old1234 0088_x [^ ]+ old1234 0088_x [^ ]+-final.dump [^ ]+ 0 0$' '$ERP_HOME/status/update-switch'"
 
 case_name="prod check gave no answer after the migration committed"
 setup noanswer 0088_x $'head 0089_y\npending 0089_y 0'
@@ -290,14 +290,14 @@ check "recover.sh is left to ask again" bash -c "grep -q '^switching new5678 ' '
 case_name="an earlier update is not in order"
 for state in switching hold; do
   setup "unfinished-$state" 0088_x "head 0088_x"
-  echo "$state old1234 0087_w 0088_x older - " > "$ERP_HOME/status/update-switch"
+  echo "$state old1234 0088_x older 0087_w - older 0087_w - - 0 0" > "$ERP_HOME/status/update-switch"
   run_update
   check "$state: exit 1" [ "$rc" = 1 ]
   check "$state: nothing of the production touched" [ -z "$(prod_calls)" ]
   check "$state: its mark is not erased" bash -c "grep -q '^$state old1234' '$ERP_HOME/status/update-switch'"
 done
 setup unfinished-other 0088_x "head 0088_x"
-echo "hold other99 0087_w 0088_x older -" > "$ERP_HOME/status/update-switch"
+echo "hold other99 0088_x older 0087_w - older 0087_w - - 0 0" > "$ERP_HOME/status/update-switch"
 run_update
 check "a mark about code that is no longer here does not stop it" [ "$rc" = 0 ]
 check "and is gone" [ ! -e "$ERP_HOME/status/update-switch" ]
@@ -307,7 +307,7 @@ setup healthred 0088_x "head 0088_x"
 export STUB_HEALTH_RC=1
 run_update
 check "exit 1" [ "$rc" = 1 ]
-check "previous image back as latest" has "tag erp-next:previous erp-next:latest"
+check "previous image back as latest" has "tag old erp-next:latest"
 check "result step start" result_has '"step": "start"'
 
 case_name="database revision unknown to the new code"
@@ -409,7 +409,7 @@ for broken in STUB_LAN_VALIDATE_RC STUB_LAN_UP_RC; do
   PATH="$work/lanbin:$PATH" run_update
   unset "$broken"
   check "the release does not fail" [ "$rc" = 0 ]
-  check "not rolled back" bash -c "! grep -q -F 'tag erp-next:previous erp-next:latest' '$ERP_HOME/docker.log'"
+  check "not rolled back" bash -c "! grep -q -F 'tag old erp-next:latest' '$ERP_HOME/docker.log'"
   check "code switched" rev_is app new5678
   check "the later steps still run" has "app.modules.identity.issue_logins"
   check "result ok:true with a note" result_has 'прошли репетицию и сверку; LAN-вход не обновлён, причина в журнале"'

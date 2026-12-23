@@ -20,6 +20,8 @@ if [ -s "$ERP_HOME/status/update-switch" ]; then
     ERP_RECOVER_SECONDS=${ERP_RECOVER_SECONDS:-10} ERP_HEALTH_SECONDS=${ERP_HEALTH_SECONDS:-120} \
       bash "$(cd "$(dirname "$0")" && pwd)/recover.sh" ) 9>>"$ERP_HOME/status/auto-update.lock"
 fi
+# A request nobody has answered yet: its unit found the server busy, or was stopped by a power cut.
+if [ -f "$ERP_HOME/update-now" ]; then systemctl start --no-block erp-update-now.service; fi
 [ -f "$key" ] || exit 0
 export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 # Every GitHub step is time-bounded (19.11.2026: a stalled fetch hung 33 min and blocked the release). On a timeout we
@@ -82,7 +84,7 @@ rm -rf "$tmp"
 # The server or GitHub was out of reach for long: an update asked for at night must not start in the middle of the shift.
 if [ -n "$asked" ] && [ $(($(date +%s) - asked)) -gt "${ERP_REQUEST_MAX_AGE:-3600}" ]; then
   echo "запрос устарел (старше часа) — не выполняется"
-  echo "$req" > "$seen"; rm -f "$approved_file"
+  save "$seen" "$req"; rm -f "$approved_file"
   installed=$(cat "$prod/REVISION" 2>/dev/null)
   if [ -n "$installed" ] && [ -n "$wanted" ] && { [ "${wanted#"$installed"}" != "$wanted" ] ||
     git -C "$ERP_HOME/src" merge-base --is-ancestor "$wanted" "$installed" 2>/dev/null; }; then
@@ -101,12 +103,11 @@ if [ -n "$approved" ]; then
     approved=""
   fi
 fi
-echo "$req" > "$seen"
-mkdir -p "$ERP_HOME/status"
+save "$seen" "$req"
 rm -f "$approved_file"
 if [ -n "$approved" ]; then   # its hour runs from the request, not from now
   echo "$approved" > "$approved_file"; touch -d "@${asked:-$(date +%s)}" "$approved_file"
 fi
 [ -n "$approved" ] && echo "разрешена миграция $approved"
 touch "$ERP_HOME/update-now"
-systemctl start --no-block erp-auto-update.service
+systemctl start --no-block erp-update-now.service

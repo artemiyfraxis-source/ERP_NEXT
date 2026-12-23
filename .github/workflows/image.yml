@@ -17,6 +17,8 @@ on:
       - test/deploy/image-start.sh
       - test/deploy/update-real.sh
       - test/deploy/first-release-real.sh
+      - test/deploy/locks.test.sh
+      - test/deploy/stubs/docker
       - backend/requirements*
       - backend/docker-entrypoint.sh
       - frontend/package*
@@ -37,7 +39,7 @@ jobs:
   image:
     # Never on our own runners: they live on the server, and this one takes port 80.
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
         with:
@@ -48,5 +50,8 @@ jobs:
         run: |
           git fetch -q --depth=1 origin +refs/heads/main:refs/remotes/origin/main
           sudo bash test/deploy/first-release-real.sh
+      # Drafts have no `check`: who waits for whom, with the real flock, is worth knowing here too.
+      - name: Кто кого ждёт на сервере
+        run: bash test/deploy/locks.test.sh
       - name: Обновление, убитое на середине, и красная сверка данных
         run: sudo bash test/deploy/update-real.sh

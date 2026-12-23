@@ -5,8 +5,9 @@
 #   2. the same update ends with a red data check: api and worker stay stopped, recover.sh waits, `--accept` starts the new
 #      version;
 #   3. one more version, red again: `--restore` brings back the previous code and the database from the dump;
-#   4. a version whose migration and check are green but whose API does not start: recover.sh cannot raise it, `--restore`
-#      brings back the previous code, containers and database.
+#   4. a version whose migration and check are green but whose API does not start; then its first fix, stopped before the
+#      switch, and its second one, which does not start either: `--restore` still brings back the version that worked — code,
+#      image, containers and database.
 # Needs root, Docker, ports 80 and 8443 and the image built by image-start.sh; the compose project is `erp`, as in
 # production — run by .github/workflows/image.yml, never on the shop's server.
 #   sudo bash test/deploy/update-real.sh
@@ -88,6 +89,7 @@ red_update() {  # revision
   expect "recover.sh ничего не поднимает (код 2)" [ "$code" = 2 ]
   expect "новый код на месте" code_is "$1"
   expect "API остановлен" [ -z "$(erp ps --status running -q api)" ]
+  expect "erp.sh его в обход не запускает" [ "$(erp up -d caddy >/dev/null 2>&1; echo $?)" = 3 ]
   expect "плашка называет оба выхода" grep -q 'recover.sh --accept.*recover.sh --restore' "$home/status/update-status.json"
 }
 step "2. красная сверка bbbbbbb, владелец принимает данные"
@@ -114,6 +116,7 @@ expect "отметки больше нет" [ -z "$(mark)" ]
 expect "плашка говорит об отмене" grep -q 'Обновление до ccccccc отменено владельцем' "$home/status/update-status.json"
 expect "версия больше не ставится" [ "$(cat "$home/status/banned-revision")" = ccccccc ]
 
+worked=$(docker image inspect erp-next:latest --format '{{.Id}}')
 step "4. миграция и сверка ddddddd зелёные, но API не запускается; владелец возвращает копию"
 unpack "$home/app.new" ddddddd; migration "$home/app.new" 9998_update_test "$base"; migration "$home/app.new" 9999_update_test 9998_update_test
 # shellcheck disable=SC2016 # the entrypoint's own variable
@@ -124,12 +127,29 @@ grep '^ОБНОВЛЕНИЕ ОСТАНОВЛЕНО' "$home/update.log"
 code=0; ERP_RECOVER_SECONDS=5 ERP_HEALTH_SECONDS=20 bash "$home/app/deploy/recover.sh" || code=$?
 expect "поднять её не удаётся (код 1)" [ "$code" = 1 ]
 expect "решения не ждёт: исправление с main можно ставить" [ "$(mark)" = started ]
+expect "красную сверку erp.sh здесь не ждёт" [ "$(erp up -d db >/dev/null 2>&1; echo $?)" = 0 ]
+broken() {  # revision — one more version that does not start, without a migration of its own
+  unpack "$home/app.new" "$1"; migration "$home/app.new" 9998_update_test "$base"; migration "$home/app.new" 9999_update_test 9998_update_test
+  # shellcheck disable=SC2016 # the entrypoint's own variable
+  sed -i '1a [ -z "${TEST_BROKEN_START:-}" ] || { echo "сломана нарочно" >\&2; exit 1; }' "$home/app.new/backend/docker-entrypoint.sh"
+  echo "$1" > "$home/app.new/backend/fix.txt"   # an image of its own
+}
+broken eeeeeee
+if ERP_UPDATE_BUDGET_MIN=0 bash "$home/app.new/deploy/update.sh" > "$home/update.log" 2>&1; then echo "обновление не остановилось" >&2; exit 1; fi
+expect "исправление собрано и остановлено до переключения" grep -q '^ОБНОВЛЕНИЕ ОСТАНОВЛЕНО (time)' "$home/update.log"
+expect "образ уже другой" [ "$(docker image inspect erp-next:candidate --format '{{.Id}}')" != "$(docker image inspect erp-next:latest --format '{{.Id}}')" ]
+broken fffffff
+if ERP_HEALTH_TRIES=5 bash "$home/app.new/deploy/update.sh" > "$home/update.log" 2>&1; then echo "сломанное исправление поднялось" >&2; exit 1; fi
+code=0; ERP_RECOVER_SECONDS=5 ERP_HEALTH_SECONDS=20 bash "$home/app/deploy/recover.sh" || code=$?
+expect "второе исправление тоже не поднялось (код 1)" [ "$code" = 1 ]
+expect "на месте снова ddddddd" code_is ddddddd
+expect "путь назад — к bbbbbbb" [ "$(cut -d' ' -f2,7 "$home/status/update-switch")" = "ddddddd bbbbbbb" ]
 expect "база уже на новой ревизии" [ "$(sql 'SELECT version_num FROM alembic_version')" = 9999_update_test ]
 bash "$home/app/deploy/recover.sh" --restore   # TEST_BROKEN_START stays: only the containers of the previous image ignore it
 expect "сайт отвечает" site 200
 expect "работает прежняя версия" code_is bbbbbbb
 expect "база на прежней ревизии" [ "$(sql 'SELECT version_num FROM alembic_version')" = 9998_update_test ]
-expect "контейнер API — из прежнего образа" [ "$(docker inspect "$(erp ps -q api)" --format '{{.Image}}')" = "$(docker image inspect erp-next:previous --format '{{.Id}}')" ]
+expect "контейнер API — из прежнего образа" [ "$(docker inspect "$(erp ps -q api)" --format '{{.Image}}')" = "$worked" ]
 expect "отметки больше нет" [ -z "$(mark)" ]
 
 step "разовая команда рядом с работающим API"
