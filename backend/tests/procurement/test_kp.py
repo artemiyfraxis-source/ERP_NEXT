@@ -106,3 +106,111 @@ def test_csv_in_utf8_with_bom_and_comma_delimiter():
 def test_unreadable_files_are_refused(name, content, message):
     with pytest.raises(KpFileError, match=message):
         read_kp_grid(name, content)
+
+
+def lying(content: bytes, name: str, payload: bytes, declared: int) -> bytes:
+    """The archive with one more file whose headers say `declared` bytes, whatever is packed in it."""
+    buffer = io.BytesIO(content)
+    with zipfile.ZipFile(buffer, "a", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(name, payload)
+    data = bytearray(buffer.getvalue())
+    size = len(payload).to_bytes(4, "little")
+    for mark, at in ((b"PK\x03\x04", 22), (b"PK\x01\x02", 24)):
+        start = data.rfind(mark)
+        assert data[start + at:start + at + 4] == size
+        data[start + at:start + at + 4] = declared.to_bytes(4, "little")
+    return bytes(data)
+
+
+def bare_archive(name: str = "") -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        if name:
+            archive.writestr(name, "x")
+    return buffer.getvalue()
+
+
+def test_a_part_longer_than_it_says_is_not_unpacked_past_its_word():
+    from tracemalloc import get_traced_memory, start, stop
+
+    from app.modules.procurement.document_items import read_supplier_document
+
+    for name, part in (("КП.xlsx", "xl/worksheets/sheet1.xml"), ("КП.docx", "word/document.xml")):
+        content = lying(bare_archive("[Content_Types].xml"), part, bytes(64 * 1024 * 1024), 1000)
+        start()
+        found = read_supplier_document(name, content)
+        _, peak = get_traced_memory()
+        stop()
+        assert found.items == () and found.hint and not found.too_large
+        assert peak < 8 * 1024 * 1024, "64 МБ of zeros were declared as 1000 bytes"
+    with pytest.raises(KpFileError, match="не читается как .xlsx"):
+        read_kp_grid("kp.xlsx", lying(bare_archive(), "xl/worksheets/sheet1.xml", bytes(1024 * 1024), 1000))
+
+
+def test_a_damaged_part_is_an_unreadable_file_not_an_error():
+    good = xlsx('<row r="1"><c r="A1"><v>1</v></c></row>', [])
+    at = good.index(b"<sheetData>")
+    with pytest.raises(KpFileError, match="не читается как .xlsx"):  # the sum of the part (CRC) does not agree
+        read_kp_grid("kp.xlsx", good[:at] + b"<sheetDatA>" + good[at + 11:])
+
+
+def test_a_table_is_as_long_as_what_is_written_in_it():
+    row = '<row r="{0}"><c r="A{0}" t="inlineStr"><is><t>{1}</t></is></c></row>'
+    first, second = row.format(1, "Наименование"), row.format(3, "Разъём")
+    # Excel keeps a formatted row at the very bottom of the sheet: nothing is written there.
+    bottom = '<row r="1048576"><c r="A1048576" s="4"/></row><row r="2000000000"/>'
+    grid = read_kp_grid("kp.xlsx", xlsx(first + second + bottom, []))
+    assert [line for line in grid if line] == [["Наименование"], ["Разъём"]] and grid[:3] == [["Наименование"], [], ["Разъём"]]
+    # One line far below the table is a line of it, however far.
+    far = read_kp_grid("kp.xlsx", xlsx(first + second + row.format(2_000_000_000, "Клемма"), []))
+    assert [item.name for item in extract_kp_items(far)] == ["Разъём", "Клемма"] and len(far) <= 50_001
+    for rows, message in (
+        ("".join(row.format(n, "x") for n in range(1, 50_002)), "больше 50000 строк"),
+        (first + '<row r="2"><c r="ZZZZ2"><v>1</v></c></row>', "больше 1000 столбцов"),
+        (first + "".join(f'<row r="{n}"><c r="ALL{n}"><v>1</v></c></row>' for n in range(2, 1005)), "больше 1000000 ячеек"),
+    ):
+        with pytest.raises(KpFileError, match=message):
+            read_kp_grid("kp.xlsx", xlsx(rows, []))
+    assert read_kp_grid("kp.xlsx", xlsx('<row r="один"><c r="1"><v>5</v></c></row>', [])) == [["5"]]
+
+
+def test_a_csv_is_held_to_the_same_limits():
+    breaks = b"\xd0\x9d\xd0\xb0\xd0\xb8\xd0\xbc\xd0\xb5\xd0\xbd\xd0\xbe\xd0\xb2\xd0\xb0\xd0\xbd\xd0\xb8\xd0\xb5;1\n" + b"\n" * 1_000_000
+    assert len(read_kp_grid("kp.csv", breaks)) == 50_000
+    for content, message in ((b"a;b\n" * 50_001, "больше 50000 строк"), (b"a;" * 1_000 + b"b", "больше 1000 столбцов"),
+                             ((b"a;" * 999 + b"b\n") * 1_001, "больше 1000000 ячеек")):
+        with pytest.raises(KpFileError, match=message):
+            read_kp_grid("kp.csv", content)
+
+
+def test_a_word_table_is_held_to_the_same_limits():
+    from app.modules.procurement.document_items import read_supplier_document
+
+    space = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        rows = "<w:tr><w:tc><w:p><w:t>x</w:t></w:p></w:tc></w:tr>" * 50_001
+        archive.writestr("word/document.xml", f'<w:document xmlns:w="{space}"><w:body><w:tbl>{rows}</w:tbl></w:body></w:document>')
+    found = read_supplier_document("КП.docx", buffer.getvalue())
+    assert found.too_large and found.hint.startswith("В таблице больше 50000 строк")
+    assert read_supplier_document("КП.csv", b"a;b\n" * 50_001).too_large
+
+
+@pytest.mark.parametrize("damage", [
+    lambda data: data.replace(b"PK\x01\x02\x14\x03\x14\x00", b"PK\x01\x02\x14\x03\xff\x00"),  # needs a version of ZIP nobody has
+    lambda data: data.replace(b"xl/workbook.xml", b"xl/\xff\xfe\xfdkbook.xml"[:15]).replace(b"PK\x01\x02\x14\x03\x14\x00\x00\x00", b"PK\x01\x02\x14\x03\x14\x00\x00\x08"),
+], ids=["version", "name"])
+def test_an_archive_python_does_not_open_is_an_unreadable_file(damage):
+    from app.modules.procurement.document_items import read_supplier_document
+
+    good = xlsx('<row r="1"><c r="A1"><v>1</v></c></row>', [])
+    system = good[good.index(b"PK\x01\x02") + 5:good.index(b"PK\x01\x02") + 6]  # Windows or Unix wrote it
+    data = damage(good.replace(b"PK\x01\x02\x14" + system, b"PK\x01\x02\x14\x03"))
+    assert data != good
+    with pytest.raises(Exception) as raised:
+        zipfile.ZipFile(io.BytesIO(data))
+    assert not isinstance(raised.value, zipfile.BadZipFile), "the case is the one BadZipFile does not cover"
+    with pytest.raises(KpFileError, match="не читается как .xlsx"):
+        read_kp_grid("kp.xlsx", data)
+    found = read_supplier_document("КП.xlsx", data)
+    assert found.hint and found.items == () and not found.too_large
