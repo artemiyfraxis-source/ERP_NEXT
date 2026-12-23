@@ -29,7 +29,7 @@ from app.shared.identity import Actor
 from .domain import ProductionValidationError
 from .instrument_norms import spread_text, uncertainty_for, vna_model, vswr_resolvable, vswr_spread
 from .traceability import InstrumentKind, SerialStatus, otk_accepted_status
-from .vna_dsp import linear_grid, same_frequency
+from .vna_dsp import BAND_EDGE_HZ, inside_band, linear_grid, same_frequency
 from .vna_files import VnaTrace, VswrPoint, parse_vna_traces, vna_header
 from .vna_profiles import stand_limit_note, stand_note_of
 
@@ -122,7 +122,7 @@ def loss_result(traces: Sequence[VnaTrace], limit: Decimal | None, low: Decimal,
     Нет S21 / S12 — пусто; нормы нет — undefined."""
     points = [(frequency, -20 * math.log10(value)) for trace in traces if trace.name.endswith(("S21", "S12"))
               for frequency, value in trace.points
-              if value > 0 and float(low) * 1e6 - 0.5 <= frequency <= float(high) * 1e6 + 0.5]
+              if value > 0 and inside_band(frequency, float(low) * 1e6, float(high) * 1e6)]
     if not points:
         return LossResult()
     frequency, value = max(points, key=lambda point: point[1])
@@ -277,6 +277,7 @@ class VswrRepository(Protocol):
     def outcomes(self, *, task_id: UUID | None = None, serial_ids: Sequence[UUID] = ()) -> list["VswrOutcome"]: ...
     def list_for_serial(self, serial_id: UUID) -> Sequence[VswrMeasurement]: ...
     def latest_for_serial(self, serial_id: UUID) -> VswrMeasurement | None: ...
+    def samples(self, measurement_id: UUID) -> Mapping[str, Sequence[VswrPoint]]: ...
     def file(self, measurement_id: UUID, end: str | None = None) -> tuple[str, bytes] | None: ...
 
 
@@ -329,7 +330,6 @@ def _peak_value(value: float, limit: Decimal | None) -> Decimal:
 
 
 CUSTOMER_SOURCE = "customer"
-_EDGE_HZ = 0.5  # Only tolerate sub-Hz export precision, not a shortened measurement band.
 
 
 def customer_band(norm: Mapping[str, Any]) -> tuple[Decimal, Decimal] | None:
@@ -368,14 +368,12 @@ def require_coverage(points: Sequence[VswrPoint], low: Decimal, high: Decimal, s
     `swept_hz` — развёртка, из которой взят файл с поправкой только в полосе изделия (`swept_frequencies`): сетка стенда не
     обязана иметь точку на границе полосы. Полоса покрыта, когда её покрывает развёртка и каждая её точка внутри полосы есть
     в файле; ни пропуск, ни файл, который кончился раньше, не покрывают."""
-    frequencies = [frequency for frequency, _vswr in points]
+    frequencies, low_hz, high_hz = [frequency for frequency, _vswr in points], float(low) * 1e6, float(high) * 1e6
     if swept_hz:
-        def inside(values):
-            return sorted(f for f in values if float(low) * 1e6 - _EDGE_HZ <= f <= float(high) * 1e6 + _EDGE_HZ)
-        kept, wanted = inside(frequencies), inside(swept_hz)
+        kept, wanted = (sorted(f for f in values if inside_band(f, low_hz, high_hz)) for values in (frequencies, swept_hz))
         if len(kept) == len(wanted) and all(map(same_frequency, kept, wanted)):
             frequencies = swept_hz
-    if not frequencies or min(frequencies) > float(low) * 1e6 + _EDGE_HZ or max(frequencies) < float(high) * 1e6 - _EDGE_HZ:
+    if not frequencies or min(frequencies) > low_hz + BAND_EDGE_HZ or max(frequencies) < high_hz - BAND_EDGE_HZ:
         raise ProductionValidationError(
             f"Файл замера не покрывает полосу нормы {_mhz_text(low)}…{_mhz_text(high)} МГц",
         )
@@ -395,13 +393,28 @@ def peak_index(points: Sequence[VswrPoint], low_mhz: Decimal, high_mhz: Decimal)
     low_hz, high_hz = float(low_mhz) * 1e6, float(high_mhz) * 1e6
     best: int | None = None
     for index, (frequency, vswr) in enumerate(points):
-        if low_hz - 0.5 <= frequency <= high_hz + 0.5 and (best is None or vswr > points[best][1]):
+        if inside_band(frequency, low_hz, high_hz) and (best is None or vswr > points[best][1]):
             best = index
     if best is None:
         raise ProductionValidationError(
             f"В файле нет точек в полосе {_mhz_text(low_mhz)}–{_mhz_text(high_mhz)} МГц — проверьте полосу или файл",
         )
     return best
+
+
+def judged_points(points: Sequence[VswrPoint], low_mhz: Decimal, high_mhz: Decimal) -> list[VswrPoint]:
+    """The points of a curve a record is judged by: inside its band, the edges included."""
+    return [point for point in points if inside_band(point[0], float(low_mhz) * 1e6, float(high_mhz) * 1e6)]
+
+
+def covered_band(curves: Sequence[Sequence[VswrPoint]], low_mhz: Decimal, high_mhz: Decimal) -> list[float]:
+    """The part of the band these curves cover, МГц: an edge of it where they have a point at the edge or beyond it, else
+    their first (last) point inside."""
+    frequencies = [hz for points in curves for hz, _value in points]
+    inside = [hz for points in curves for hz, _value in judged_points(points, low_mhz, high_mhz)]
+    low, high = float(low_mhz), float(high_mhz)
+    return [low if min(frequencies) <= low * 1e6 + BAND_EDGE_HZ else round(min(inside) / 1e6, 6),
+            high if max(frequencies) >= high * 1e6 - BAND_EDGE_HZ else round(max(inside) / 1e6, 6)]
 
 
 def downsample(points: Sequence[VswrPoint], limit: int = TRACE_LIMIT, keep: Sequence[int] = (),
@@ -921,8 +934,7 @@ def _record_attempt(
         allowance, allowance_mhz = None, None
         if limit is not None:
             judged = {item["trace_name"] for item in results}
-            points = [point for trace in parsed if trace.name in judged for point in trace.points
-                      if float(low) * 1e6 - 0.5 <= point[0] <= float(high) * 1e6 + 0.5]
+            points = [point for trace in parsed if trace.name in judged for point in judged_points(trace.points, low, high)]
             allowance, allowance_mhz = point_uncertainty(instrument, points, max_vswr, max_mhz, limit,
                                                          command.extra_uncertainty)
         repeat_of, repeat_set = None, ()

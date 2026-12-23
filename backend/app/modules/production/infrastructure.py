@@ -3308,6 +3308,13 @@ class SqlAlchemyVswrRepository:
                 latest[serial_id] = (attempt, readiness(verdict, loss, manual, meta))
         return {serial_id: VswrVerdict(verdict) for serial_id, (_attempt, verdict) in latest.items()}
 
+    def samples(self, measurement_id: UUID) -> dict[str, tuple[tuple[float, float], ...]]:
+        """{trace: every point (Гц, value) its file holds}; the `trace` of a record is a picture of them (`vswr.downsample`).
+        Empty — a record without curves of its own: a decision of the controller, a record from before 0182."""
+        rows = self.session.execute(select(ProductionVswrTraceRow.name, ProductionVswrTraceRow.samples).where(
+            ProductionVswrTraceRow.measurement_id == measurement_id))
+        return {name: tuple((float(hz), float(value)) for hz, value in points) for name, points in rows}
+
     def file(self, measurement_id: UUID, end: str | None = None) -> tuple[str, bytes] | None:
         if end is not None:
             found = self.session.execute(select(ProductionVswrFileRow.file_name, ProductionVswrFileRow.content).where(
