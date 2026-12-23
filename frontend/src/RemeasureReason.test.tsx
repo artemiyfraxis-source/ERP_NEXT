@@ -30,6 +30,28 @@ it("fills the reason from a large preset chip, focuses the field and submits onl
   expect(submit).toHaveBeenCalledTimes(1);
 });
 
+it("asks in the words it is given: the repeat of a measure of the monthly check of the VNA", () => {
+  const onReason = vi.fn();
+  render(<RemeasureReasonForm reason="" onReason={onReason} onSubmit={vi.fn()} onCancel={vi.fn()}
+    words={{ title: "Повтор меры", label: "Причина повтора", submit: "Повторить меру", presets: [{ label: "Не та мера", text: "Подключена не та мера" }] }} />);
+  const form = screen.getByRole("form", { name: "Повтор меры" });
+  expect(form.querySelectorAll("button")).toHaveLength(3);
+  expect(screen.getByLabelText("Причина повтора")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Повторить меру" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Не та мера" }));
+  expect(onReason).toHaveBeenCalledWith("Подключена не та мера");
+});
+
+it("a scan is no answer where the thing is done once: Enter in the field sends nothing there, and sends as before elsewhere", () => {
+  const words = { title: "Повтор меры", label: "Причина повтора", submit: "Повторить меру", presets: [], once: true };
+  const { rerender } = render(<RemeasureReasonForm reason="PPM.26.000009" onReason={vi.fn()} onSubmit={vi.fn()} onCancel={vi.fn()} words={words} />);
+  const allowed = () => fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });   // false — отправку формы отменили
+  expect(allowed()).toBe(false);
+  expect(fireEvent.keyDown(screen.getByRole("button", { name: "Повторить меру" }), { key: "Enter" })).toBe(true);
+  rerender(<RemeasureReasonForm reason="Затяжка" onReason={vi.fn()} onSubmit={vi.fn()} onCancel={vi.fn()} />);
+  expect(allowed()).toBe(true);
+});
+
 it("cancels with Escape and with a normal «Отмена» button", () => {
   const cancel = vi.fn();
   render(<Form initial="загрязнение" cancel={cancel} />);

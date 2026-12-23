@@ -238,7 +238,7 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
         busy={Boolean(busy)} disabled={notReady || commandBusy} onSubmit={remeasure}
         onCancel={() => { setRemeasureAsked(false); setRemeasureReason(""); }} />}
       {session && ours && action.kind !== "open" && !remeasureAsked && <button type="button" className="primary small"
-        disabled={Boolean(busy) || commandBusy || action.kind === "wait" || (action.kind === "measure" && !benchTarget) || notReady}
+        disabled={Boolean(busy) || commandBusy || action.kind === "wait" || action.kind === "check" || (action.kind === "measure" && !benchTarget) || notReady}
         title={action.reason} onClick={run}>{busy && busy !== "close" ? "Выполняется…" : actionLabel}</button>}
       {session && session.owned !== false && <button type="button" className="secondary small" disabled={Boolean(busy) || commandBusy}
         onClick={close}>{busy === "close" ? "Закрываем…" : "Закрыть сеанс"}</button>}

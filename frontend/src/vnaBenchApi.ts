@@ -320,7 +320,19 @@ export interface VnaBenchCheckPhase {
   connection_no: number | null;
   connections_total: number | null;
   result_text: string | null;
+  /** Ежемесячная: мера, как на её этикетке («ХХ розетка»), обозначение изготовителя, момент ключа; `again` — повтор меры. Прежний
+   *  сервер этих полей не присылает. */
+  piece?: string;
+  mark?: string;
+  torque?: string;
+  again?: boolean;
+  /** Доля допуска этого подключения (1 — предел) и худшее из снятых у этой меры; null — ещё не снято или снято до 23.12.2026. */
+  share?: number | null;
+  worst?: { share: number; text: string } | null;
 }
+
+/** Мера ежемесячной проверки и места, где она вне допуска: «СН розетка, 6650F27-LF, порты 1 и 2». */
+export interface VnaBenchRepeat { measure: string; places: string[]; label: string }
 
 export interface VnaBenchCheck {
   id: string;
@@ -332,6 +344,9 @@ export interface VnaBenchCheck {
   refusal: VnaBenchRefusal | null;
   started_at: string;
   finished_at: string | null;
+  /** Какую меру сейчас можно измерить ещё раз (СТО изм. 3, 14.8.2) и какую уже повторяют: кто решил и почему. */
+  can_repeat?: VnaBenchRepeat | null;
+  repeated?: (VnaBenchRepeat & { reason: string; by: string; at: string }) | null;
 }
 
 export interface VnaBenchSession {
@@ -715,6 +730,9 @@ export const vnaBenchApi = {
   /** Выполнить текущую фазу проверки (после того, как оператор подключил то, что сказано). */
   checkNext: (sessionId: string, checkId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/checks/${id(checkId)}/next`, { version }),
+  /** Повтор одной меры ежемесячной проверки: по три подключения везде, где она вне допуска. Развёртки здесь нет — её снимет «Измерить». */
+  repeatMeasure: (sessionId: string, checkId: string, version: number, measure: string, reason: string) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/checks/${id(checkId)}/repeat`, { version, measure, reason }),
   /** Прервать текущую команду и вернуть прибор оператору. */
   /** Прервать сеанс. `dropCalibration` — оператор подтвердил, что действующая калибровка будет стёрта: без этого сервер откажет. */
   abort: (sessionId: string, version: number, dropCalibration = false) =>

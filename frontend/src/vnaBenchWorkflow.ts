@@ -1,4 +1,4 @@
-import { CALIBRATION_REFUSALS, fixtureChain, refusalText, type VnaBenchCheck, type VnaBenchFixture, type KitBand, type KitCaptureInput, type KitPiece, type KitView, type VnaBenchFailureView, type VnaRetrySaid, type VnaBenchItem, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchStepKey, type VnaBenchTarget } from "./vnaBenchApi";
+import { CALIBRATION_REFUSALS, fixtureChain, refusalText, type VnaBenchCheck, type VnaBenchCheckPhase, type VnaBenchFixture, type KitBand, type KitCaptureInput, type KitPiece, type KitView, type VnaBenchFailureView, type VnaRetrySaid, type VnaBenchItem, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchStepKey, type VnaBenchTarget } from "./vnaBenchApi";
 
 /** Шаги калибровки, которые прислал сервер: с 26.11.2026 — одна «Калибровка АКМ» (доверительный тест и нагрузку
  *  владелец отменил); старый сеанс — свои четыре шага. */
@@ -7,7 +7,7 @@ export const benchSteps = (session: VnaBenchSession): VnaBenchStepKey[] =>
 export const calibrationDone = (session: VnaBenchSession): boolean =>
   benchSteps(session).every((key) => session.steps.find((step) => step.key === key)?.status === "passed");
 export type BenchAction = {
-  kind: "open" | "step" | "measure" | "connection" | "record" | "wait" | "kit-capture" | "kit-band" | "kit-save" | "kit-activate";
+  kind: "open" | "step" | "measure" | "connection" | "record" | "wait" | "check" | "kit-capture" | "kit-band" | "kit-save" | "kit-activate";
   label: string;
   reason?: string;
   step?: "calibration";
@@ -30,6 +30,37 @@ export const openCheck = (session: VnaBenchSession | null): VnaBenchCheck | null
   const last = session?.checks.at(-1);
   return last && !last.finished_at && last.status !== "passed" && last.status !== "failed" ? last : null;
 };
+
+const goesOn = (check: VnaBenchCheck) => check.status === "pending" || check.status === "running";
+/** Проверка, с которой работают в окне «Проверки ВАЦ»: идёт или ждёт подключения. Нет такой — последняя ежемесячная, пока она не пройдена:
+ *  неоконченную сервер продолжит с того же шага и после другого ряда или сбоя (состояние у неё тогда «refused»), у непройденной можно
+ *  повторить меру. */
+export const workingCheck = (session: VnaBenchSession | null): VnaBenchCheck | null => {
+  const checks = session?.checks ?? [];
+  const monthly = [...checks].reverse().find((check) => check.kind === "monthly");
+  return checks.find(goesOn) ?? (monthly && monthly.status !== "passed" ? monthly : null);
+};
+
+/** Мера ежемесячной проверки в своём месте: три подключения; повтор — отдельным рядом сразу после первого. */
+export interface CheckPiece { key: string; again: boolean; piece: string; mark: string; place: string; phases: VnaBenchCheckPhase[] }
+export const isMeasured = (phase: VnaBenchCheckPhase) => phase.status === "passed" || phase.status === "failed";
+const placeOf = (key: string) => { const port = /_p([12])$/.exec(key)?.[1]; return port ? `порт ${port}` : "между портами"; };
+export function checkPieces(phases: VnaBenchCheckPhase[]): CheckPiece[] {
+  const pieces: CheckPiece[] = [];
+  for (const phase of phases) {
+    const last = pieces.at(-1);
+    if (last && last.key === phase.key && last.again === Boolean(phase.again)) last.phases.push(phase);
+    else pieces.push({ key: phase.key, again: Boolean(phase.again), piece: phase.piece ?? phase.label, mark: phase.mark ?? "", place: placeOf(phase.key), phases: [phase] });
+  }
+  return pieces;
+}
+/** Меры вне допуска словами; у повторённой решает повтор. Одна и та же мера на двух портах — одна (14.8.2). Хватает и одного подключения. */
+export function piecesOut(pieces: CheckPiece[]): string[] {
+  const deciding = [...new Map(pieces.map((piece) => [piece.key, piece])).values()].filter((piece) => piece.phases.some((phase) => phase.status === "failed"));
+  const places = new Map<string, CheckPiece[]>();
+  for (const piece of deciding) places.set(piece.mark || piece.key, [...places.get(piece.mark || piece.key) ?? [], piece]);
+  return [...places.values()].map(([first, ...more]) => [first.piece, first.mark, more.length ? "порты 1 и 2" : first.place].filter(Boolean).join(", "));
+}
 
 const numberOf = (target: VnaBenchTarget) => target.kind === "adhoc" ? target.factory_number || "" : "";
 const captureKey = (capture: KitCaptureInput) => capture.fixture_id ? `fixture:${capture.fixture_id}`
@@ -101,8 +132,10 @@ export function benchMainAction(state: VnaBenchState, target: VnaBenchTarget | n
   const session = state.session?.status === "open" ? state.session : null;
   const running = session && (session.command || session.steps.some((step) => step.status === "running")
     || session.items.some((item) => item.connections.some((connection) => connection.status === "running"))
-    || session.checks.some((check) => check.status === "pending" || check.status === "running"));
+    || session.checks.some((check) => check.status === "running"));
   if (running) return { kind: "wait", label: "Выполняется…", reason: "Дождитесь завершения текущего действия" };
+  // Проверка ждёт подключения меры, а её окно закрыто: ничего не выполняется — следующий шаг там. Без калибровки её не продолжить.
+  if (session?.checks.some((check) => check.status === "pending") && state.calibration.valid) return { kind: "check", label: "Продолжить проверку ВАЦ" };
   if (!session) return { kind: "open", label: target?.kind === "assembly" ? "Открыть сеанс для КБ" : "Открыть сеанс" };
   // Калибровка сеанса не годится объекту (полоса, шаг прил. А.2): новый сеанс на нужной сетке и снова АКМ (владелец 02.12.2026).
   if (plan?.refusal?.code === "other_calibration") return { kind: "open", label: plan.grid_step_mhz ? "Откалибровать на частой сетке" : "Откалибровать под этот объект",

@@ -1,0 +1,228 @@
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { MonthlyCheck, connectHint, shareText } from "./VnaCheckWork";
+import { vnaBenchApi, type VnaBenchCheck, type VnaBenchCheckPhase, type VnaBenchDue, type VnaBenchSession, type VnaBenchState } from "./vnaBenchApi";
+import { checkPieces, piecesOut, workingCheck } from "./vnaBenchWorkflow";
+
+/* Формы — как отвечает `/state` (`vna_bench_checks._check_view`): на обоих портах вилка, все меры — розетки. */
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+const PIECES: [string, string, string][] = [["open_p1", "ХХ розетка", "6650F27-KF"], ["short_p1", "КЗ розетка", "6650F27-DF"], ["load_p1", "СН розетка", "6650F27-LF"],
+  ["open_p2", "ХХ розетка", "6650F27-KF"], ["short_p2", "КЗ розетка", "6650F27-DF"], ["load_p2", "СН розетка", "6650F27-LF"], ["thru", "Перемычка розетка – розетка", "MA6666B-11"]];
+type Series = (number | null)[];
+/** Все подключения: сколько допуска заняло каждое; `null` — ещё не снято. `again` — повтор ставится сразу после первой серии. */
+function phases(done: Record<string, Series>, again: Record<string, Series> = {}): VnaBenchCheckPhase[] {
+  const series = (key: string, piece: string, mark: string, shares: Series, repeated: boolean): VnaBenchCheckPhase[] => shares.map((share, index) => ({
+    key, label: `${piece}, ${mark}, ${key === "thru" ? "между портами" : `порт ${key.at(-1)}`}${repeated ? " — повтор" : ""}`, piece, mark, torque: "0,9 Н·м", again: repeated,
+    status: share === null ? "pending" : share > 1 ? "failed" : "passed", connection_no: index + 1, connections_total: 3, result_text: share === null ? null : "Δ отражения …",
+    share, worst: share === null ? null : { share: Math.max(...shares.slice(0, index + 1).map(Number)), text: share > 1 ? "Δ отражения 0,524 > 0,4 дБ" : "Δ отражения 0,168 ≤ 0,4 дБ" } }));
+  return PIECES.flatMap(([key, piece, mark]) => [...series(key, piece, mark, done[key] ?? [null, null, null], false),
+    ...(again[key] ? series(key, piece, mark, again[key], true) : [])]);
+}
+const GOOD: Series = [0.39, 0.33, 0.42], BAD: Series = [1.23, 1.27, 1.31];
+const every = (out: Record<string, Series> = {}) => ({ ...Object.fromEntries(PIECES.map(([key]) => [key, GOOD])), ...out });
+const check = (extra: Partial<VnaBenchCheck> = {}): VnaBenchCheck => ({ id: "c1", version: 7, kind: "monthly", status: "pending", phases: phases({}), result_text: null, refusal: null,
+  started_at: "2026-12-23T10:00:00+01:00", finished_at: null, can_repeat: null, repeated: null, ...extra });
+const failed = (extra: Partial<VnaBenchCheck> = {}) => check({ status: "failed", finished_at: "2026-12-23T10:20:00+01:00", ...extra });
+const session = (extra: Partial<VnaBenchSession> = {}) => ({ id: "s1", version: 7, status: "open", state: "ready", owned: true, started_at: "", operator: "ОТК", steps: [], command: null,
+  items: [], checks: [], ...extra }) as VnaBenchSession;
+const calibration = { valid: true, calibrated_at: null, valid_until: null, reason: null, temperatures: null };
+const stops: VnaBenchDue = { kind: "monthly", due_at: null, last_at: "2026-12-23T10:20:00+01:00", status: "failed" };
+const repeatOf = (measure: string, label: string, places = [measure]) => ({ measure, places, label });
+
+function show(one: VnaBenchCheck, extra: Partial<Parameters<typeof MonthlyCheck>[0]> = {}) {
+  const startAnew = vi.fn();
+  const act = vi.fn(async (_key: string, operation: () => Promise<VnaBenchState>) => { await operation(); return true; });
+  render(<MonthlyCheck check={one} session={session()} calibration={calibration} canEdit busy={false} act={act} startAnew={startAnew} {...extra} />);
+  return { startAnew, act };
+}
+const row = (name: RegExp) => screen.getByRole("rowheader", { name }).closest("tr")!;
+const cells = (name: RegExp) => within(row(name)).getAllByRole("cell").map((cell) => cell.textContent);
+
+it("says what goes where now, by the mark on the piece, and one key measures it", () => {
+  const next = vi.spyOn(vnaBenchApi, "checkNext").mockResolvedValue({} as VnaBenchState);
+  show(check({ phases: phases({ open_p1: GOOD, short_p1: [0.28, null, null] }) }));
+  const now = screen.getByRole("region", { name: "Что подключить" });
+  expect(within(now).getByText("Шаг 5 из 21")).toBeInTheDocument();
+  expect(within(now).getByRole("heading", { name: "КЗ розетка на порт 1" })).toBeInTheDocument();
+  expect(now).toHaveTextContent("6650F27-DF, подключение 2 из 3");
+  expect(now).toHaveTextContent("Отключите меру, поверните на 120° и подключите снова. Ключ: 0,9 Н·м.");
+  fireEvent.click(screen.getByRole("button", { name: "Измерить" }));
+  expect(next).toHaveBeenCalledWith("s1", "c1", 7);
+  expect(screen.queryByRole("button", { name: /Повторить меру/ })).toBeNull();
+});
+
+it("lists the check by piece: the share of the tolerance of each connection, the worst with its limit, then the steps to come", () => {
+  show(check({ phases: phases({ open_p1: GOOD, short_p1: BAD, load_p1: [0.36, null, null] }) }));
+  expect(screen.getAllByRole("rowheader")).toHaveLength(7);
+  expect(cells(/^ХХ розетка 6650F27-KF, порт 1$/)).toEqual(["порт 1", "0,39", "0,33", "0,42", "Δ отражения 0,168 ≤ 0,4 дБ", "в допуске"]);
+  expect(cells(/^КЗ розетка 6650F27-DF, порт 1$/)).toEqual(["порт 1", "1,23", "1,27", "1,31", "Δ отражения 0,524 > 0,4 дБ", "вне допуска"]);
+  expect(within(row(/^КЗ розетка 6650F27-DF, порт 1$/)).getByText("1,31")).toHaveClass("tone-danger");
+  expect(cells(/^СН розетка 6650F27-LF, порт 1$/)).toEqual(["порт 1", "0,36", "8", "9", "Δ отражения 0,168 ≤ 0,4 дБ", ""]);   // ещё не вердикт
+  expect(within(row(/^СН розетка 6650F27-LF, порт 1$/)).getByText("8").closest("td")).toHaveAttribute("aria-current", "step");
+  expect(cells(/^Перемычка/)).toEqual(["между портами", "19", "20", "21", "", ""]);
+});
+
+it("one bad connection puts the piece out, and only that connection is red: the third one carries the verdict of all three", () => {
+  const series = phases({ open_p1: [1.23, 0.36, 0.4] }).map((phase) => phase.key === "open_p1" && phase.connection_no === 3 ? { ...phase, status: "failed" as const } : phase);
+  show(check({ phases: series }));
+  expect(cells(/^ХХ розетка 6650F27-KF, порт 1$/).slice(1)).toEqual(["1,23", "0,36", "0,40", "Δ отражения 0,168 ≤ 0,4 дБ", "вне допуска"]);
+  const red = ["1,23", "0,36", "0,40"].map((text) => within(row(/^ХХ розетка 6650F27-KF, порт 1$/)).getByText(text).className);
+  expect(red).toEqual(["tone-danger", "", ""]);
+});
+
+it("a piece out in the middle of the check is repeated with a reason, now or at the end; the key «Измерить» waits for the answer", () => {
+  const repeat = vi.spyOn(vnaBenchApi, "repeatMeasure").mockResolvedValue({} as VnaBenchState);
+  show(check({ phases: phases({ open_p1: GOOD, short_p1: BAD }), can_repeat: repeatOf("short_p1", "КЗ розетка, 6650F27-DF, порт 1") }));
+  expect(screen.getByText("Вне допуска: КЗ розетка, 6650F27-DF, порт 1.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Измерить" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Повторить меру…" }));
+  const form = screen.getByRole("form", { name: "Повтор меры" });
+  expect(screen.queryByRole("button", { name: "Измерить" })).toBeNull();
+  expect(within(form).getByRole("button", { name: "Повторить меру" })).toBeDisabled();
+  expect(within(form).getAllByRole("button").map((button) => button.textContent)).toEqual(["Затяжка", "Загрязнение", "Не та мера", "Повторить меру", "Отмена"]);
+  fireEvent.click(within(form).getByRole("button", { name: "Отмена" }));
+  expect(screen.getByRole("button", { name: "Измерить" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Повторить меру…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Не та мера" }));
+  fireEvent.click(screen.getByRole("button", { name: "Повторить меру" }));
+  expect(repeat).toHaveBeenCalledWith("s1", "c1", 7, "short_p1", "Подключена не та мера");
+});
+
+it("a failed check names the piece, says that the VNA is stopped and offers the repeat first", () => {
+  const label = "СН розетка, 6650F27-LF, порты 1 и 2";
+  const { startAnew } = show(failed({ phases: phases(every({ load_p1: BAD, load_p2: BAD })), can_repeat: repeatOf("load_p1", label, ["load_p1", "load_p2"]) }), { due: stops });
+  const result = screen.getByRole("region", { name: "Итог проверки" });
+  expect(result).toHaveTextContent(`Вне допуска: ${label}.`);   // одна мера на двух портах — одна
+  expect(within(result).getByText("Замеры этим ВАЦ остановлены.")).toBeInTheDocument();
+  expect(result).toHaveTextContent("Повторите её: три подключения на каждом порту вместо всей проверки. Один раз за проверку.");
+  expect(within(result).getAllByRole("button").map((button) => `${button.textContent} ${button.className}`)).toEqual([
+    "Повторить меру… primary vna-big", "Провести проверку заново secondary vna-big"]);
+  fireEvent.click(within(result).getByRole("button", { name: "Провести проверку заново" }));
+  expect(startAnew).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText(/аннулирует/)).toBeNull();
+});
+
+it("where nothing may be repeated it says why, what to do and who can annul the check", () => {
+  show(failed({ phases: phases(every({ open_p1: BAD, thru: BAD })) }), { due: stops });
+  const result = screen.getByRole("region", { name: "Итог проверки" });
+  expect(result).toHaveTextContent("Вне допуска: ХХ розетка, 6650F27-KF, порт 1; Перемычка розетка – розетка, MA6666B-11, между портами.");
+  expect(result).toHaveTextContent("Повторить можно только одну меру. Почистите разъёмы, проверьте кабели и проведите проверку заново.");
+  expect(result).toHaveTextContent("Неверна сама проверка — её аннулирует суперадминистратор в карточке ВАЦ.");
+  expect(within(result).getAllByRole("button").map((button) => button.className)).toEqual(["primary vna-big"]);
+  cleanup();
+  show(failed({ phases: phases(every({ thru: BAD }), { thru: BAD }), repeated: { ...repeatOf("thru", "Перемычка"), reason: "грязь", by: "ОТК", at: "" } }), { due: stops });
+  expect(screen.getByRole("region", { name: "Итог проверки" })).toHaveTextContent("Меру уже повторяли. Почистите разъёмы");
+  cleanup();
+  show(failed({ phases: phases(every({ thru: BAD })) }), { due: { ...stops, status: "due", last_at: null, annulled: true } });   // аннулировали в карточке, пока окно открыто
+  expect(screen.getByRole("region", { name: "Итог проверки" })).toHaveTextContent("Результат аннулирован: замеры разрешены, но проверку нужно провести заново.");
+  expect(screen.queryByText(/остановлены|Почистите/)).toBeNull();
+  cleanup();
+  const again = { can_repeat: repeatOf("thru", "Перемычка") }, annulledDue = { ...stops, status: "due" as const, annulled: true };
+  show(failed({ phases: phases(every({ thru: BAD })), ...again }), { due: annulledDue });
+  expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Провести проверку заново"]);
+  cleanup();
+  show(check({ phases: phases({ open_p1: BAD }), ...again }), { due: annulledDue });   // аннулирована прошлая: в этой повтор есть
+  expect(screen.getByRole("button", { name: "Повторить меру…" })).toBeEnabled();
+});
+
+it("the repeat taken away while its form is open leaves the other keys on the screen", () => {
+  const one = check({ phases: phases({ short_p1: BAD, open_p1: GOOD }), can_repeat: repeatOf("short_p1", "КЗ розетка, 6650F27-DF, порт 1") });
+  const props = { session: session(), calibration, canEdit: true, busy: false, act: vi.fn(async () => true), startAnew: vi.fn() };
+  const view = render(<MonthlyCheck check={one} {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: "Повторить меру…" }));
+  expect(screen.queryByRole("button", { name: "Измерить" })).toBeNull();
+  view.rerender(<MonthlyCheck check={one} {...props} calibration={{ ...calibration, valid: false }} />);
+  expect(screen.queryByRole("form")).toBeNull();
+  expect(screen.getByRole("button", { name: "Измерить" })).toBeDisabled();
+});
+
+it("a check opened again by the repeat goes on from it, whatever else was measured meanwhile", () => {
+  const next = vi.spyOn(vnaBenchApi, "checkNext").mockResolvedValue({} as VnaBenchState);
+  const reopened = check({ status: "refused", refusal: { code: "stopped", message: "Прервано — начат следующий объект или проверка" },
+    phases: phases(every({ short_p1: BAD }), { short_p1: [0.61, null, null] }),
+    repeated: { ...repeatOf("short_p1", "КЗ розетка, 6650F27-DF, порт 1"), reason: "Загрязнение соединителей", by: "ОТК", at: "" } });
+  expect(workingCheck(session({ checks: [reopened, { ...check({ id: "w1", kind: "weekly", status: "passed", phases: [], finished_at: "x" }) }] }))?.id).toBe("c1");
+  show(reopened, { due: stops });
+  const now = screen.getByRole("region", { name: "Что подключить" });
+  expect(now).toHaveTextContent("Повтор меры, шаг 23 из 24");   // по порядку подключений, а не по месту в таблице
+  expect(now).toHaveTextContent("Причина повтора: Загрязнение соединителей. Решает повтор.");
+  expect(now).toHaveTextContent("Проверку прервали — её можно продолжить с этого шага.");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(cells(/^КЗ розетка — повтор 6650F27-DF, порт 1$/)).toEqual(["порт 1", "0,61", "23", "24", "Δ отражения 0,168 ≤ 0,4 дБ", ""]);
+  fireEvent.click(screen.getByRole("button", { name: "Измерить" }));
+  expect(next).toHaveBeenCalledWith("s1", "c1", 7);
+});
+
+it("two pieces out before the end: the check cannot pass any more", () => {
+  show(check({ phases: phases({ open_p1: BAD, short_p1: BAD }) }));
+  expect(screen.getByText(/Повторить можно только одну меру — эта проверка уже не пройдёт\./)).toHaveTextContent("Вне допуска: ХХ розетка, 6650F27-KF, порт 1; КЗ розетка, 6650F27-DF, порт 1.");
+});
+
+it("a closed key says why: a sweep, the reading of the kit, no calibration; a step the instrument did not do is pressed again", () => {
+  const busy = session({ command: { label: "развёртка", state: "running", since: "" } });
+  const running = phases({ open_p1: [0.39, null, null] });
+  running[1] = { ...running[1], status: "running" };
+  show(check({ status: "running", phases: running }), { session: busy });
+  expect(screen.getByRole("status")).toHaveTextContent("Идёт развёртка — не трогайте меру и кабели.");
+  expect(screen.getByRole("button", { name: "Выполняется…" })).toBeDisabled();
+  cleanup();
+  show(check({ status: "running" }), { session: busy });
+  expect(screen.getByRole("status")).toHaveTextContent("Читаем описания мер из прибора…");
+  cleanup();
+  show(check(), { calibration: { ...calibration, valid: false } });
+  expect(screen.getByText("Калибровка недействительна. Закройте это окно и откалибруйте АКМ — проверка начнётся с первой меры.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Измерить" })).toBeDisabled();
+  cleanup();
+  show(failed({ phases: phases(every({ thru: BAD })), can_repeat: repeatOf("thru", "Перемычка") }), { calibration: { ...calibration, valid: false }, due: stops });
+  expect(screen.getByText("Калибровка недействительна. Закройте это окно и откалибруйте АКМ.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Повторить меру/ })).toBeNull();   // после новой калибровки повторять нечего
+  expect(screen.getByRole("button", { name: "Провести проверку заново" })).toBeDisabled();
+  cleanup();
+  show(check({ status: "refused", refusal: { code: "refused", message: "Замер не снят: ВАЦ не выполнил шаг" } }));
+  expect(screen.getByRole("alert")).toHaveTextContent("Замер не снят: ВАЦ не выполнил шаг");
+  expect(screen.getByRole("button", { name: "Измерить" })).toBeEnabled();
+  cleanup();
+  show(check({ can_repeat: repeatOf("open_p1", "ХХ") }), { canEdit: false });
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("without pieces: a card or a kit that leaves a doubt is said, otherwise the kit is still being read", () => {
+  show(check({ status: "refused", phases: [], refusal: { code: "kit_choice", message: "Порт 2: у ВО.091 разъём N" } }));
+  expect(screen.getByRole("alert")).toHaveTextContent("Порт 2: у ВО.091 разъём N");
+  cleanup();
+  show(check({ status: "running", phases: [] }));
+  expect(screen.getByRole("status")).toHaveTextContent("Читаем описания мер из прибора…");
+  expect(screen.queryByText("Проверка остановлена")).toBeNull();
+});
+
+it("a connection made before the shares were stored keeps its own words", () => {
+  const old = phases({ open_p1: GOOD, short_p1: BAD }).map((phase) => ({ ...phase, share: null, worst: null }));
+  show(check({ phases: old }));
+  expect(cells(/^КЗ розетка 6650F27-DF, порт 1$/)).toEqual(["порт 1", "вне", "вне", "вне", "Δ отражения …", "вне допуска"]);
+});
+
+it("the words of a connection and of a share next to the limit", () => {
+  const phase = (key: string, no: number) => phases({}).find((one) => one.key === key && one.connection_no === no)!;
+  expect(connectHint(phase("open_p2", 1))).toBe("Освободите порт и наверните меру: корпус держите, крутите только гайку. Ключ: 0,9\u00a0Н·м.");
+  expect(connectHint(phase("thru", 1))).toMatch(/^Освободите оба порта и соедините их перемычкой: /);
+  expect(connectHint({ ...phase("thru", 3), torque: undefined })).toBe("Отключите меру, поверните на 120° и подключите снова.");
+  expect([0.4, 1, 1.004, 0.997, 1.31].map(shareText)).toEqual(["0,40", "1,00", "1,004", "0,997", "1,31"]);
+});
+
+it("groups the connections by piece; the repeat of a piece decides whether it is out", () => {
+  const pieces = checkPieces(phases(every({ short_p1: BAD }), { short_p1: GOOD }));
+  expect(pieces.map((piece) => `${piece.key}${piece.again ? "+" : ""}`)).toEqual(["open_p1", "short_p1", "short_p1+", "load_p1", "open_p2", "short_p2", "load_p2", "thru"]);
+  expect(piecesOut(pieces)).toEqual([]);
+  expect(piecesOut(checkPieces(phases({ open_p1: [0.3, 1.2, null] })))).toEqual(["ХХ розетка, 6650F27-KF, порт 1"]);   // хватает одного подключения
+});
+
+it("the check to work with: the one that goes on, else the last monthly one until it passes", () => {
+  const of = (...checks: VnaBenchCheck[]) => workingCheck(session({ checks }))?.id ?? null;
+  const weekly = check({ id: "w", kind: "weekly", phases: [] });
+  expect(workingCheck(null)).toBeNull();
+  expect([of(), of(check({ id: "a", status: "passed", finished_at: "x" })), of(failed({ id: "a" })), of(failed({ id: "a" }), weekly), of(failed({ id: "a" }), check({ id: "b", status: "passed", finished_at: "x" }))])
+    .toEqual([null, null, "a", "w", null]);
+  expect(of({ ...weekly, status: "failed", finished_at: "x" })).toBeNull();   // повтора у еженедельной нет
+});

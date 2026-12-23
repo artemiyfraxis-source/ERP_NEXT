@@ -139,6 +139,16 @@ it("a failed step is amber while it can be repeated, red when only the stop is l
   expect(stuck(undefined).tone).toBe("danger");   // an answer without the field: a server that offers no repeat
 });
 
+it("never calls the stand ready while a failed check of the VNA stops the measurements; the verdict already made stays", () => {
+  const due = [{ kind: "monthly", due_at: null, last_at: null, status: "failed" }] as never;
+  const stopped = stateOf({ session: sessionOf(), due });
+  for (const extra of [{}, { target: kb }, { target: kb, plan: {} as VnaBenchPlan }]) expect(status({ state: stopped, ...extra })).toEqual({ tone: "danger", text: "Замеры остановлены" });
+  const verdict = { code: "pass", final: true, worst_vswr: 1.02, worst_mhz: 100, norm_vswr: 1.06, uncertainty: 0.01, reason: null };
+  expect(status({ state: stopped, target: kb, plan: {} as VnaBenchPlan, item: { target: kb, verdict } as never, targetTitle: "№ 3" }).text).toMatch(/№ 3$/);
+  expect(status({ state: stopped, action: { kind: "check", label: "Продолжить проверку ВАЦ" } }))
+    .toEqual({ tone: "warn", text: "Проверка ВАЦ не закончена — ждёт подключения меры" });
+});
+
 it("walks from no session to ready: warm-up, calibration, nothing chosen, plan, ready", () => {
   expect(status({ state: stateOf() , session: null, action: { kind: "open", label: "Открыть сеанс" } }).text).toMatch(/Сеанс не открыт/);
   const warm = stateOf({ device: { ...stateOf().device, warmup_min: 10 }, session: sessionOf() });

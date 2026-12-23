@@ -243,6 +243,8 @@ export interface StatusInput {
 const tonesOf: Record<string, StandTone> = { ok: "ok", danger: "danger", warn: "warn" };
 
 /** Одно предложение: что сейчас со стендом. Порядок — от того, что мешает всему, к тому, что мешает именно этому замеру. */
+/** Последняя еженедельная или ежемесячная проверка ВАЦ не пройдена; чем именно и что делать — справа в той же строке. */
+export const MEASUREMENTS_STOPPED = "Замеры остановлены";
 export function deriveStandStatus(input: StatusInput): StandStatus {
   const { state, session, target, plan, item, action, reason, gate, loadError, running } = input;
   const { device } = state;
@@ -262,11 +264,14 @@ export function deriveStandStatus(input: StatusInput): StandStatus {
   if (gate && (!session || action.kind === "wait")) return { tone: "warn", text: gate };
   if (!session) return { tone: "neutral", text: "Сеанс не открыт — откройте сеанс, затем калибровка АКМ" };
   if (action.kind === "wait") return { tone: "neutral", text: action.reason ?? action.label };
+  if (action.kind === "check") return { tone: "warn", text: "Проверка ВАЦ не закончена — ждёт подключения меры" };
   if (action.kind === "step") {
     const base = action.label.startsWith("Откалибровать заново") ? "Калибровка недействительна — откалибруйте АКМ заново" : "Нужна калибровка АКМ";
     return { tone: "warn", text: gate ? `${base} — ${gate.charAt(0).toLowerCase()}${gate.slice(1)}` : base };
   }
   if (gate && !item?.verdict?.final) return { tone: "warn", text: gate };
+  // Сервер откажет любому замеру: «Стенд готов» было бы неправдой. Итог уже сделанного замера остаётся на месте.
+  if (state.due?.some((due) => due.status === "failed") && !item?.verdict?.final) return { tone: "danger", text: MEASUREMENTS_STOPPED };
   if (action.kind === "open") return { tone: "warn", text: "Калибровка не годится этому объекту — нужен новый сеанс" };
   if (!target) return { tone: "neutral", text: "Стенд готов — сканируйте изделие или выберите, что меряем" };
   if (running) return { tone: "neutral", text: `Идёт замер ${input.targetTitle ?? ""}`.trim() };

@@ -365,7 +365,8 @@ def _check_view(uow, row, run, all_runs, items, commands):
             current = False
         view.append(dict(key=phase["key"], label=phase["label"], status=status, connection_no=phase["connection_no"],
                          connections_total=phase["connections_total"], result_text=text,
-                         **({name: phase[name] for name in ("piece", "mark", "torque", "again")} if monthly else {})))
+                         **({name: phase[name] for name in ("piece", "mark", "torque", "again")} | _shares(done)
+                            if monthly else {})))
     finished = bool(finals) and all(phase["row"] is not None for phase in phases)   # a piece may be taken once more after it
     # The check's verdict is its journal row's (every standard / phase), never the last phase's own.
     status = (("passed" if finals[-1].result["check_passed"] else "failed") if finished
@@ -383,6 +384,16 @@ def _check_view(uow, row, run, all_runs, items, commands):
                 result_text=said.get("check_text") or said.get("result_text"), refusal=refusal,
                 started_at=started, finished_at=finals[-1].created_at if finished else None,
                 **(_repeat_view(row, run, rows, series) if monthly else {}))
+
+
+def _shares(done) -> dict:
+    """`share` — of the tolerance this connection takes (1 is the limit); `worst` — the largest of its series so far: the share and
+    what was compared, in words. Both None for a connection to come and for one made before 23.12.2026, which kept its text alone."""
+    result = done.result if done is not None else {}
+    if result.get("share") is None:
+        return dict(share=None, worst=None)
+    return dict(share=result["share"], worst=dict(share=result["ratio"], text=compared_text(
+        done.standard, result["deviation"], result["limit"], result["ratio"])))
 
 
 def _last_monthly(row) -> str | None:
@@ -649,13 +660,18 @@ def _control(uow, repository, row, command, artifact, item, data, now):
         error="Контрольная мера вне U — замеры остановить, проверить калибровку и кабели (СТО разд. 14)")
 
 
+def compared_text(kind: str, deviation: float, limit: float, ratio: float) -> str:
+    """What was measured against its limit: «|Г| 0,012 ≤ 0,035», «Δ отражения 0,8 > 0,61 дБ»."""
+    symbol, unit = DEVIATIONS.get(kind, ("Δ отражения", " дБ"))
+    if ratio == 0:   # no deviation at any point: the judging point (and its limit) is not defined
+        return f"{symbol} {number_text(deviation, 3)}{unit}"
+    return f"{symbol} {number_text(deviation, 3)} {'≤' if deviation <= limit + 1e-12 else '>'} {number_text(limit, 3)}{unit}"
+
+
 def _kit_text(kind: str, check) -> str:
     """One connection of a standard in words: «|Г| 0,012 ≤ 0,035 — годен»."""
-    symbol, unit = DEVIATIONS.get(kind, ("Δ отражения", " дБ"))
-    verdict = "годен" if check.deviation <= check.limit + 1e-12 else "не годен"
-    if check.ratio == 0:   # no deviation at any point: the judging point (and its limit) is not defined
-        return f"{symbol} {number_text(check.deviation, 3)}{unit} — {verdict}"
-    return f"{symbol} {number_text(check.deviation, 3)} ≤ {number_text(check.limit, 3)}{unit} — {verdict}"
+    return (f"{compared_text(kind, check.deviation, check.limit, check.ratio)} — "
+            f"{'годен' if check.deviation <= check.limit + 1e-12 else 'не годен'}")
 
 
 def _kit(uow, repository, row, command, artifact, item, data, now):
@@ -671,7 +687,8 @@ def _kit(uow, repository, row, command, artifact, item, data, now):
     check = judge_kit_standard(standard, item["port"], [*sweeps, data], KitTolerance())   # the worst of those made so far
     ratio = journal_number(check.ratio)
     result = dict(temperatures=command.result["temperatures"], result_text=_kit_text(item["standard"], single),
-                  within=single.ratio <= 1, ratio=ratio, deviation=journal_number(check.deviation),
+                  within=single.ratio <= 1, share=journal_number(single.ratio), ratio=ratio,
+                  deviation=journal_number(check.deviation),
                   limit=journal_number(check.limit), **({"again": True} if item.get("again") else {}))
     if number < bench.REPEATS:
         _add(repository, row, command, artifact.id, item, None, result, now)

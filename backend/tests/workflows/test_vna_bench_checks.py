@@ -5,12 +5,14 @@ alone, then the bench itself with the stub agent, from what today's window sends
 from datetime import timedelta
 import re
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import func, select, update
 
 from app.modules.production import vna_bench as bench
 from app.modules.production.domain import ProductionValidationError
+from app.modules.production.infrastructure import ProductionInstrumentFileRow
 from app.modules.production.rf_infrastructure import RfDetailsRow, RfInterfaceRow
 from app.modules.production.rf_interfaces import RfInterface
 from app.modules.production.vna_check_infrastructure import VnaCheckRow
@@ -215,6 +217,12 @@ def test_the_journal_says_the_share_of_each_piece_and_both_series_of_a_repeated_
 ])
 def test_a_series_out_of_tolerance_is_told_in_words_whole_or_not(results, words):
     assert checks.out_text([SimpleNamespace(target="port2", standard="OPEN", result=result) for result in results]) == words
+
+
+def test_a_number_over_its_limit_is_written_as_over_it():
+    assert [checks.compared_text(*of) for of in (("OPEN", 0.8, 0.61, 1.31), ("OPEN", 0.61, 0.61, 1.0), ("LOAD", 0.012, 0.035, 0.34),
+                                                 ("THRU", 0.0, 1000.0, 0.0))] == [
+        "Δ отражения 0,8 > 0,61 дБ", "Δ отражения 0,61 ≤ 0,61 дБ", "|Г| 0,012 ≤ 0,035", "ΔS21 0 дБ"]
 
 
 def test_the_words_of_a_series_follow_what_is_compared():
@@ -553,6 +561,39 @@ def test_a_repeat_that_fails_too_leaves_the_check_failed(monthly):
     assert [passed for passed, _note in journal(monthly)] == [False, False]
 
 
+def test_a_check_opened_by_the_repeat_goes_on_after_another_run(monthly):
+    """The window keeps an unfinished check by `finished_at`: another run makes its status «refused», and the server goes on from
+    the same connection all the same."""
+    begin(monthly)
+    press(monthly, wrong={"thru"})
+    repeat(monthly, "thru")
+    press(monthly, times=1)
+    stub = monthly["stub"]
+    stub.connected = None
+    with monthly["sessions"]() as session:   # something to begin the weekly check with
+        row = session.scalars(select(VnaSessionRow)).one()
+        session.add(ProductionInstrumentFileRow(
+            id=uuid4(), instrument_id=monthly["ids"]["standard"], kind="Прочее", file_name="ref.s2p", is_reference=True,
+            content=stub.sweep(row.snapshot["profile"]), uploaded_at=monthly["clock"].now, uploaded_by=row.operator_id))
+        session.commit()
+    view = state(monthly)
+    post(monthly, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "weekly"})
+    stub.drive()
+
+    def of_the_month() -> dict:
+        return next(check for check in state(monthly)["session"]["checks"] if check["kind"] == "monthly")
+    check = of_the_month()
+    assert (check["status"], check["refusal"]["code"], check["finished_at"]) == ("refused", "stopped", None)
+    assert check["repeated"]["measure"] == "thru" and [p["status"] for p in check["phases"][-3:]] == ["passed", "pending", "pending"]
+    for _ in range(2):
+        stub.connected = ("kit", next(m for m in KIT if m["type"] == "THRU"))
+        view = state(monthly)
+        post(monthly, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]})
+        stub.drive()
+    assert of_the_month()["status"] == "passed"
+    assert [passed for passed, _note in journal(monthly)] == [False, True]
+
+
 def test_what_may_not_be_repeated(monthly):
     begin(monthly)
     press(monthly, wrong={"open_p2", "short_p2"}, times=16)   # up to the load of port 2
@@ -561,6 +602,20 @@ def test_what_may_not_be_repeated(monthly):
     assert "в допуске" in repeat(monthly, "open_p1", expect=409)["detail"]["message"]
     assert "сначала снимите все три" in repeat(monthly, "load_p2", expect=409)["detail"]["message"]
     assert "только с причиной" in repeat(monthly, "open_p2", reason="  ", expect=422)["detail"]["message"]
+
+
+def test_the_window_gets_the_share_of_each_connection_and_the_worst_of_its_series(monthly):
+    begin(monthly)
+    press(monthly, wrong={"open_p1"}, times=2)    # connected wrong, then put right: the series is as bad as its worst connection
+    press(monthly, times=2)
+    first, second, third, short, to_come = check_of(monthly)["phases"][:5]
+    assert first["share"] == second["share"] > 1 and first["worst"]["text"].startswith("Δ отражения ") and " > 0,4 дБ" in first["worst"]["text"]
+    assert third["share"] < 1 and third["status"] == "failed"   # this connection alone is right; its status is the verdict of all three
+    assert third["worst"] == {"share": first["share"], "text": first["worst"]["text"]}
+    assert short["share"] <= 1 and short["worst"]["share"] == short["share"]
+    assert (to_come["share"], to_come["worst"], to_come["result_text"]) == (None, None, None)
+    as_written_before(monthly)
+    assert [(phase["share"], phase["worst"]) for phase in check_of(monthly)["phases"][:4]] == [(None, None)] * 4   # their text is all there is
 
 
 def test_an_older_check_does_not_speak_over_a_newer_one(monthly):
@@ -587,8 +642,9 @@ def as_written_before(env):  # noqa: F811
         row.steps = [{**step, "item": {key: value for key, value in (step.get("item") or {}).items()
                                        if key not in ("piece", "again")} or None} for step in row.steps]
         for item in session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "kit_standards")):
-            result = {key: value for key, value in item.result.items() if key not in ("within", "again", "check_text", *(
+            result = {key: value for key, value in item.result.items() if key not in ("within", "again", "share", "check_text", *(
                 ("ratio", "deviation", "limit") if item.connection_no < bench.REPEATS else ()))}
+            result["result_text"] = result["result_text"].replace(" > ", " ≤ ")   # «0,8 ≤ 0,61 дБ — не годен», as it was then
             if "check_text" in item.result:
                 result["result_text"] = item.result["check_text"]
             item.result = result

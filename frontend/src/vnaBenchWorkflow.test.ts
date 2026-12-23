@@ -50,6 +50,21 @@ describe("the single workplace action", () => {
     expect(benchMainAction(value, target, plan).kind).toBe("wait");
   });
 
+  it("leads to a check that waits for a piece — nothing is running; while it sweeps, waits; without a calibration, calibrates", () => {
+    const value = state();
+    const waiting = { id: "c1", version: 1, kind: "monthly" as const, status: "pending" as const, phases: [], result_text: null, refusal: null, started_at: "", finished_at: null };
+    value.session!.checks = [waiting];
+    expect(benchMainAction(value, target, plan)).toEqual({ kind: "check", label: "Продолжить проверку ВАЦ" });
+    value.session!.checks = [{ ...waiting, status: "running" }];
+    expect(benchMainAction(value, target, plan).kind).toBe("wait");
+    value.session!.checks = [waiting]; value.session!.command = { label: "развёртка", state: "running", since: "" };
+    expect(benchMainAction(value, target, plan).kind).toBe("wait");
+    value.session!.command = null; value.calibration.valid = false;
+    expect(benchMainAction(value, target, plan)).toMatchObject({ kind: "step", label: "Откалибровать заново" });
+    value.calibration.valid = true; value.session!.checks = [{ ...waiting, status: "failed", finished_at: "x" }];
+    expect(benchMainAction(value, target, plan).kind).toBe("measure");
+  });
+
   it("recalibrates after a failed or expired calibration and retries other refusals", () => {
     const value = state(); value.session!.steps = [step("calibration", "failed")];
     expect(benchMainAction(value, target, plan)).toMatchObject({ step: "calibration", label: "Откалибровать заново" });
