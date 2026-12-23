@@ -25,9 +25,11 @@ def configured(monkeypatch, tmp_path):
     monkeypatch.setattr(public_api, "PUBLIC_PASSPORT_LIMITS", public_api.PublicPassportLimits(tmp_path / "limits"))
 
 
-def sweep(frequencies=GRID) -> bytes:
-    """КСВН and loss grow with the frequency: the worst point of the band is its last one, a point above it is worse still."""
-    rows = [f"{f!r} {0.01 + 0.05 * f / 18e9!r} 0 {1 - 0.2 * f / 18e9!r} 0 {1 - 0.2 * f / 18e9!r} 0 {0.009 + 0.05 * f / 18e9!r} 0"
+def sweep(frequencies=GRID, port_2=(0.009, 0.05)) -> bytes:
+    """КСВН and loss grow with the frequency: the worst point of the band is its last one, a point above it is worse still.
+    `port_2` — |Γ| at the start and what is added to it by 18 ГГц."""
+    start, more = port_2
+    rows = [f"{f!r} {0.01 + 0.05 * f / 18e9!r} 0 {1 - 0.2 * f / 18e9!r} 0 {1 - 0.2 * f / 18e9!r} 0 {start + more * f / 18e9!r} 0"
             for f in frequencies]
     return "\n".join(["# HZ S RI R 50", *rows]).encode()
 
@@ -67,10 +69,10 @@ def test_the_passport_counts_the_points_of_the_file(production_api, frequencies,
 
 
 def test_the_curves_are_the_points_judged_and_their_peaks_the_recorded_ones(production_api):  # noqa: F811
-    """No point above the band, however close; the first and the last of the band are there, and the worst of each curve: the
-    peak over a chart is the peak in the table."""
+    """No point above the band, however close; the first and the last of the band are there, and the worst of each curve — the last
+    one of port 1, the first one of port 2: the peak over a chart is the peak in the table."""
     client, _ = production_api
-    task, record = measured(client, sweep())
+    task, record = measured(client, sweep(port_2=(0.03, -0.02)))
     passport = passport_of(client, task)
     curves = {one["name"]: one["trace"] for one in passport["checks"][0]["judged"]["traces"]}
     assert list(curves) == ["S11", "S12", "S21", "S22"]
@@ -79,7 +81,8 @@ def test_the_curves_are_the_points_judged_and_their_peaks_the_recorded_ones(prod
         assert mhz == sorted(set(mhz)) and (mhz[0], mhz[-1]) == (1.0, 10998.389) and len(mhz) <= TRACE_LIMIT
     s11, s22, s21, s12 = chart_panels(passport)
     assert max(s11.points, key=lambda point: point[1]) == (record["max_vswr_mhz"], record["max_vswr"])
-    assert record["max_vswr_mhz"] == 10998.389 and s22.points[-1][0] == 10998.389 == s12.points[-1][0]
+    assert record["max_vswr_mhz"] == 10998.389 and max(s22.points, key=lambda point: point[1])[0] == 1.0
+    assert max(s21.points, key=lambda point: point[1])[0] == 10998.389 == max(s12.points, key=lambda point: point[1])[0]
     # The record itself is what it was, with the picture the lists draw.
     assert passport["checks"][0]["measurement"] == record and max(point["mhz"] for point in record["trace"]) > 17900
     assert peak(loss_series(passport["checks"][0])) == (10998.389, pytest.approx(-20 * math.log10(1 - 0.2 * 10998.389e6 / 18e9), abs=1e-3))
