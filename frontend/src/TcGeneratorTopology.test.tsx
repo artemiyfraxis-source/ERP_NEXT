@@ -168,9 +168,17 @@ it("a lug whose base states a range: the field shows the larger number and the c
   edit(`Зачистка: ${label}`, "4");
   edit(`Материал: ${label}: артикул`, "НВИ 4-5");
   expect(editor.queryByText(/несколько строк/)).toBeNull();
+  expect(field()).toHaveValue("4"); // артикула нет в базе — введённое число остаётся
   edit(`Материал: ${label}: артикул`, "НВИ 4.0 - 5");
   expect(editor.getByText("В БД.ТЕР несколько строк этого наконечника: «НВИ 4,0-5», «НВИ 4.0-5» — длина и припуски не взяты ни из одной.")).toBeInTheDocument();
-  expect(taken()).toBe("4");
+  // Число прежнего наконечника этому не достаётся: пустое поле держит сборку, пока длину не введут.
+  expect(field()).toHaveValue("");
+  expect(field()).toBeInvalid();
+  expect(screen.getAllByRole("alert").map((node) => node.textContent).join()).toContain("Конец 8.0.B: укажите способ обжима и длину зачистки наконечника.");
+  edit(`Зачистка: ${label}`, "7");
+  edit(`L+: ${label}`, "0");
+  edit(`L−: ${label}`, "0");
+  expect(taken()).toBe("7");
 });
 
 it("applies per-end lug allowances to an individual segment without changing its other end", async () => {

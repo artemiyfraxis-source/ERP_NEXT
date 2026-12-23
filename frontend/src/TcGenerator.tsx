@@ -1568,7 +1568,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           <Seg label={`Монтаж ${name}`} value={crimp ? "crimp" : "solder"} options={[["crimp", "Обжим"], ["solder", "Пайка"]]} onChange={(method) => set({ method })} /></div>
         {crimp && <Field label="Терминал"
           hint={term ? <span className={ter ? undefined : "tone-danger"} title={terRivals.length ? `В БД.ТЕР: ${quotedArts(terRivals)}. Нормы не взяты ни из одной строки: оставьте одну действующую, лишнюю уберите в архив.` : undefined}>
-            {termCount} шт{ter ? "" : terRivals.length ? " · несколько строк в БД.ТЕР" : " · нет в БД.ТЕР"}</span> : undefined}>
+            {termCount} шт{ter ? "" : terRivals.length ? ` · ${terRivals.length} ${plural(terRivals.length, "строка", "строки", "строк")} в БД.ТЕР` : " · нет в БД.ТЕР"}</span> : undefined}>
           {selectComps(bomTerms, ep.termId, (id) => set({ termId: id }), `Терминал ${name}`)}</Field>}
         {complex && <Field label="Наименование по чертежу" className="lead"><input value={ep.label} placeholder="напр. GIMBAL, NODE, PWR…" onChange={(event) => set({ label: event.target.value })} /></Field>}
         {/* «Межплатная» (b3, 17.12): обозначение разъёма по чертежу — в названиях операций и метках «По разъёмам» вместо «А1». */}
@@ -2439,13 +2439,15 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
             <TopologyMaterialSelect label={`Материал: ${label}`} value={own.material} options={lugMaterials} onChange={(material) => {
               const art = "art" in material ? material.art : components.find((c) => c.id === material.compId)?.art || "";
               const rec = lugByArt(D.lugRecords || [], art);
-              setAttachment(end, { ...own, material, crimp: lugCrimpOf(rec?.type || art) || own.crimp, strip: cutterStrip_(rec?.strip || "") || own.strip, lPlus: rec?.lPlus ?? own.lPlus, lMinus: rec?.lMinus ?? own.lMinus });
+              // Две строки этого наконечника в базе: числа прежнего наконечника ему не достаются — их вводят.
+              const kept = lugRivals(D.lugRecords || [], art).length ? { strip: "", lPlus: "", lMinus: "" } : own;
+              setAttachment(end, { ...own, material, crimp: lugCrimpOf(rec?.type || art) || own.crimp, strip: cutterStrip_(rec?.strip || "") || kept.strip, lPlus: rec?.lPlus ?? kept.lPlus, lMinus: rec?.lMinus ?? kept.lMinus });
             }} />
-            {rivals.length > 0 && <small className="wide tone-danger">В БД.ТЕР несколько строк этого наконечника: {quotedArts(rivals)} — длина и припуски не взяты ни из одной.</small>}
+            {rivals.length > 0 && <small className="wide tone-danger" style={{ whiteSpace: "normal" }}>В БД.ТЕР несколько строк этого наконечника: {quotedArts(rivals)} — длина и припуски не взяты ни из одной.</small>}
             <label className="gfield"><span>Обжим</span><select style={{ minHeight: 40 }} aria-label={`Обжим: ${label}`} value={own.crimp} onChange={(e) => setAttachment(end, { ...own, crimp: e.target.value as typeof own.crimp })}>
               <option value="ferrule">Обжим втулочного наконечника</option><option value="lug">Обжим наконечника</option><option value="tube">Обжим трубчатого наконечника</option>
             </select></label>
-            <label className="gfield"><span>Зачистка, мм</span><NumInput style={{ minHeight: 40 }} aria-label={`Зачистка: ${label}`} value={cutterStrip_(own.strip)} onChange={(e) => setAttachment(end, { ...own, strip: e.target.value })} /></label>
+            <label className="gfield"><span>Зачистка, мм</span><NumInput style={{ minHeight: 40 }} aria-label={`Зачистка: ${label}`} value={cutterStrip_(own.strip)} aria-invalid={!cutterStrip_(own.strip) || undefined} onChange={(e) => setAttachment(end, { ...own, strip: e.target.value })} /></label>
             {([["lPlus", "L+"], ["lMinus", "L−"]] as const).map(([key, name]) => <label className="gfield" key={key}><span>{name}, мм</span><input style={{ minHeight: 40 }} inputMode="decimal" aria-label={`${name}: ${label}`} value={own[key] ?? ""} onChange={(e) => setAttachment(end, { ...own, [key]: e.target.value })} /></label>)}
           </div>;
         }}

@@ -275,8 +275,8 @@ describe("on the form", () => {
     const { sent, field } = await open("2,0 - 2,5", WIRES[0], "КТ 1,5"), opened = vi.spyOn(window, "open").mockReturnValue(null);
     fireEvent.click(screen.getByRole("tab", { name: "Межплатная" })); // провод и его длина — из состава и названия
     const end = within(await screen.findByLabelText("Нормы терминала А1"));
-    const [hint] = screen.getAllByText(/несколько строк в БД\.ТЕР/);
-    expect([hint.textContent, hint.title]).toEqual(["1 шт · несколько строк в БД.ТЕР", "В БД.ТЕР: «КТ 1,5», «КТ-1.5». Нормы не взяты ни из одной строки: оставьте одну действующую, лишнюю уберите в архив."]);
+    const [hint] = screen.getAllByText(/строки в БД\.ТЕР/);
+    expect([hint.textContent, hint.title]).toEqual(["1 шт · 2 строки в БД.ТЕР", "В БД.ТЕР: «КТ 1,5», «КТ-1.5». Нормы не взяты ни из одной строки: оставьте одну действующую, лишнюю уберите в архив."]);
     expect([field().getAttribute("placeholder"), end.getByText("не взята").className, (end.getByLabelText("L+ А1") as HTMLInputElement).value]).toEqual(["—", "tone-danger", ""]);
     fireEvent.change(end.getByLabelText("L− А1"), { target: { value: "3" } });
     fireEvent.click(end.getByRole("button", { name: "Записать в БД" }));

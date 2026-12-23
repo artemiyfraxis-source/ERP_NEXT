@@ -103,7 +103,7 @@ const TWO_ROWS = /несколько строк(?: с артикулом «[^»]
 function formWarning(text: string): CheckItem {
   const shown = clean(text), twice = TWO_ROWS.exec(text);
   // Обе строки названы своим написанием: десятичная точка здесь не заменяется запятой, иначе они читались бы одинаково.
-  if (twice) return { id: checkId(text), level: "warn", title: "Две строки базы на один артикул", text: checkId(text), where: "строки — в «Базе данных»",
+  if (twice) return { id: checkId(text), level: "warn", title: "Две строки базы на один артикул", text: checkId(text), where: "в «Базе данных»",
     target: { kind: "terminal", art: twice[1] }, fixLabel: "Открыть строки…", stored: checkId(text) };
   // «… вне диапазона терминала A «…»» — сторона латиницей (A/B), по правилам 7 — «А» / «Б»; поле формы подписано ключом конца —
   // «Терминал А1», «Терминал В1» (ключ от правил не зависит).
