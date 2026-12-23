@@ -44,7 +44,7 @@ ERROR = "Ошибка"
 def header_values(doc: ParsedDoc) -> dict[str, Any]:
     """The document's parser columns of `purchasing_upd_documents` (money in kopecks)."""
     return {
-        "kind": KIND_LABELS[doc.kind], "issues": "; ".join(doc.issues), "number": doc.number[:128],
+        "kind": KIND_LABELS[doc.kind], "issues": "; ".join(filter(None, (*doc.issues, doc.remark))), "number": doc.number[:128],
         "doc_date": doc.doc_date, "seller_name": doc.seller_name[:512], "seller_inn": doc.seller_inn[:32],
         "seller_kpp": doc.seller_kpp[:32], "buyer_inn": doc.buyer_inn[:32], "basis": doc.basis,
         "payment_doc": doc.payment_doc, "total_net": kopecks(doc.total_net), "total_vat": kopecks(doc.total_vat),

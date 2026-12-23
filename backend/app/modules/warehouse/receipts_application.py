@@ -23,6 +23,8 @@ from sqlalchemy import text
 
 from app.shared.advisory_lock import lock_key
 from app.shared.clock import SHOP_TZ, as_utc
+from app.shared.doc_reader.pages import PICTURE_FORMATS, PIXELS_MAX, PictureTooLarge, check_picture
+from app.shared.pdf_pages import more_pages_than
 from app.shared.events import AuditEvent
 from app.shared.rack_layout_lock import is_postgres
 from app.shared.file_types import sniffed_type
@@ -511,41 +513,39 @@ def checked_scan(file_name: str, content: bytes) -> tuple[str, str]:
     kind = sniffed_type(content)
     if kind not in SCAN_KINDS:
         raise WarehouseValidationError("Скан УПД — файл PDF, JPG или PNG")
+    if kind != "application/pdf":
+        _check_pixels(content, PIXELS_MAX)
     return str(file_name or "").strip() or f"УПД{SCAN_KINDS[kind]}", kind
+
+
+def _check_pixels(content: bytes, limit: int) -> None:
+    try:
+        check_picture(content, limit)
+    except PictureTooLarge as error:
+        raise WarehouseValidationError(str(error)) from None
 
 
 def as_pdf(name: str, kind: str, content: bytes, *, max_pixels: int | None = None) -> tuple[str, str, bytes]:
     """A scan is kept as PDF (owner 23.10.2026: «хранить надо PDF»): a JPG / PNG becomes a one-page PDF at its own
     resolution (300 dpi when the picture says none). A picture Pillow cannot open is kept as it came.
 
-    `max_pixels` (printing on the МФУ, review of PR #1005): the picture must open and hold at most that many pixels —
-    its size is read from the header before anything is decoded — else WarehouseValidationError."""
+    More pixels than PIXELS_MAX, or than `max_pixels`, — WarehouseValidationError: the size is read from the header
+    before anything is decoded. With `max_pixels` (printing on the МФУ, review of PR #1005) the picture must also open."""
     if kind == "application/pdf":
         return name, kind, content
     from PIL import Image  # only a picture scan needs it
 
-    refused = ""
+    _check_pixels(content, max_pixels or PIXELS_MAX)
     try:
-        with Image.open(BytesIO(content)) as picture:
-            width, height = picture.size
-            if max_pixels and width * height > max_pixels:
-                refused = (f"Картинка {width}×{height} точек — больше {max_pixels // 1_000_000} Мп: уменьшите её "
-                           "и загрузите снова")
-            else:
-                dpi = picture.info.get("dpi") or (300, 300)
-                page = picture if picture.mode in ("L", "RGB") else picture.convert("RGB")
-                buffer = BytesIO()
-                page.save(buffer, "PDF", resolution=float(dpi[0]) or 300.0)
-    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
-        if not max_pixels:
-            raise
-        refused = "Картинка слишком большая — уменьшите её и загрузите снова"
-    except (OSError, ValueError):
+        with Image.open(BytesIO(content), formats=PICTURE_FORMATS) as picture:
+            dpi = picture.info.get("dpi") or (300, 300)
+            page = picture if picture.mode in ("L", "RGB") else picture.convert("RGB")
+            buffer = BytesIO()
+            page.save(buffer, "PDF", resolution=float(dpi[0]) or 300.0)
+    except (OSError, ValueError, SyntaxError):  # SyntaxError — Pillow's «broken PNG file»
         if not max_pixels:
             return name, kind, content
-        refused = "Картинка не читается — загрузите PDF, JPG или PNG"
-    if refused:
-        raise WarehouseValidationError(refused)
+        raise WarehouseValidationError("Картинка не читается — загрузите PDF, JPG или PNG") from None
     return str(PurePath(name).with_suffix(".pdf")), "application/pdf", buffer.getvalue()
 
 
@@ -600,6 +600,7 @@ def store_job_scan(uow: UnitOfWork, job_id: UUID, file_name: str, content: bytes
 
 
 SCAN_PAGES_MAX = 20
+MERGED_PAGES_MAX = 200  # pages of the merged PDF: a stored «sheet» may itself be a PDF of several
 
 
 @dataclass(frozen=True)
@@ -621,9 +622,8 @@ def scan_file_id(link: str) -> UUID | None:
 def merge_scans(uow: UnitOfWork, links: Sequence[str], actor: Actor, now: datetime) -> MergedScan:
     """A multi-page УПД scanned sheet by sheet (the flatbed has no feeder): the stored scans, in page order, become ONE
     PDF kept as a new file «УПД.pdf» with a done scan job on it (one transaction). Foreign link / unreadable file /
-    over 20 MB — WarehouseValidationError."""
+    over MERGED_PAGES_MAX pages / over 20 MB — WarehouseValidationError."""
     from pypdf import PdfReader, PdfWriter  # only a merge needs it
-    from pypdf.errors import PyPdfError
 
     if not 2 <= len(links) <= SCAN_PAGES_MAX:
         raise WarehouseValidationError(f"Склеить можно от 2 до {SCAN_PAGES_MAX} страниц")
@@ -640,9 +640,15 @@ def merge_scans(uow: UnitOfWork, links: Sequence[str], actor: Actor, now: dateti
             _name, kind, content = as_pdf(name, kind, content)
             if kind != "application/pdf":
                 raise ValueError(kind)
-            for page in PdfReader(BytesIO(content)).pages:
+            reader = PdfReader(BytesIO(content))
+            if more_pages_than(reader, MERGED_PAGES_MAX - len(writer.pages)):
+                raise WarehouseValidationError(f"В склеенном скане больше {MERGED_PAGES_MAX} страниц — склеить можно "
+                                               f"до {MERGED_PAGES_MAX}")
+            for page in reader.pages:
                 writer.add_page(page)
-        except (PyPdfError, ValueError, OSError):
+        except WarehouseValidationError:
+            raise
+        except Exception:  # noqa: BLE001 — pypdf raises many types on damaged files
             raise WarehouseValidationError("Страницу скана не удалось прочитать — загрузите её заново") from None
         pages.append(page_id)
     buffer = BytesIO()

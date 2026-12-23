@@ -81,7 +81,7 @@ function PiecesTable({ pieces, current }: { pieces: CheckPiece[]; current: VnaBe
       const measured = piece.phases.filter(isMeasured), last = measured.at(-1), out = measured.some((phase) => phase.status === "failed");
       const replaced = !piece.again && pieces.some((one) => one.again && one.key === piece.key);   // решает повтор: красным — только он
       return <tr key={`${piece.key}${piece.again ? ":again" : ""}`} className={piece.phases.includes(current as VnaBenchCheckPhase) ? "current" : ""}>
-        <th scope="row"><strong>{piece.piece}</strong>{piece.again && " — повтор"} <span className="muted-text">{piece.mark}<span className="place">, {piece.place}</span></span></th>
+        <th scope="row"><strong>{piece.piece}</strong>{piece.again && " — повтор"} <span className="muted-text"><span className="nowrap">{piece.mark}<span className="place">,</span></span> <span className="place">{piece.place}</span></span></th>
         <td className="where">{piece.place}</td>
         {piece.phases.map((phase) => <td key={phase.connection_no} className="num" data-step={isMeasured(phase) ? undefined : phase === current ? "now" : "later"}
           aria-current={phase === current ? "step" : undefined}><span className={isMeasured(phase) && over(phase) && !replaced ? "tone-danger" : undefined}>{cell(phase)}</span></td>)}

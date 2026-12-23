@@ -18,8 +18,12 @@ the default width), and a file without a usable startxref is read by scanning, a
 The first `max_pages` pages only (5, as Roller_Buyer), at most `MAX_STRINGS` shown strings a page, form XObjects
 `MAX_FORM_DEPTH` deep. Never raises: a damaged, encrypted (with a real password) or exotic file gives an empty layout,
 and the caller keeps its other reader. The caller runs the budgeted `app.shared.pdf_text` first (audit F05): a file that
-unpacks past the budget never gets here. pypdf's text-state classes are private (`pypdf._font`,
-`pypdf._text_extraction._layout_mode`); requirements pin pypdf.
+unpacks past the budget never gets here. pypdf's text-state classes are private (`pypdf.generic._font`,
+`pypdf._text_extraction._layout_mode`); requirements pin pypdf, and they are imported with this module: a pypdf that
+moved them stops the start of the application and the tests, instead of leaving every invoice to the other reader.
+
+pypdf 7 (23.12.2026) is made to read as 6.19 did: the strings are decoded here, the widths a font keeps as separate
+objects are put into it, a composite font without its widths is a broken table.
 """
 
 from __future__ import annotations
@@ -27,10 +31,33 @@ from __future__ import annotations
 import io
 import logging
 import math
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 from typing import Any
 
+import pypdf
+from pypdf import PdfReader
+from pypdf.constants import FontFlags
+from pypdf.errors import PdfReadError
+from pypdf.generic import (
+    ArrayObject,
+    ContentStream,
+    DictionaryObject,
+    FloatObject,
+    IndirectObject,
+    NameObject,
+    NumberObject,
+)
+
 from .invoice_lines import PdfWord
+
+PINNED_PYPDF = "7.4.2"  # as requirements.txt (a test compares them)
+try:
+    from pypdf._text_extraction._layout_mode._text_state_manager import TextStateManager
+    from pypdf.generic._font import Font
+except ImportError as error:
+    raise ImportError(f"pypdf {pypdf.__version__} is installed, ERP needs {PINNED_PYPDF}: "
+                      f"pip install -r requirements.lock.txt ({error})") from error
 
 log = logging.getLogger(__name__)
 
@@ -143,6 +170,101 @@ class _Items:
         self.parts.append(text)
 
 
+def incomplete_font(font: Any) -> bool:
+    """A composite font without the descendant that holds its glyph widths: the file is damaged, its text is read by the
+    other reader (`pdf_text`), never with made-up widths."""
+    if font.get("/Subtype") != "/Type0":
+        return False
+    descendants = font.get("/DescendantFonts")
+    descendants = descendants.get_object() if descendants is not None else None
+    return not (isinstance(descendants, list) and descendants and isinstance(descendants[0].get_object(), dict))
+
+
+def numbers_in_place(font: Any) -> None:
+    """Numbers and names of a font that the file keeps as separate objects («/DW 12 0 R») are written into the font:
+    pypdf passes over a default width or a first code given that way, and every gap between glyphs is then measured
+    from a made-up width — «С ч е т» instead of «Счет»."""
+    descendants = font.get("/DescendantFonts")
+    descendants = descendants.get_object() if descendants is not None else None
+    parts = [font]
+    if isinstance(descendants, list):
+        parts += [part for part in (item.get_object() for item in descendants) if isinstance(part, DictionaryObject)]
+    for part in list(parts):
+        descriptor = part.get("/FontDescriptor")
+        descriptor = descriptor.get_object() if descriptor is not None else None
+        if isinstance(descriptor, DictionaryObject):
+            parts.append(descriptor)
+    for part in parts:
+        for key in list(part):
+            if isinstance(part.raw_get(key), IndirectObject):
+                value = part[key]
+                if isinstance(value, (int, float, str)):
+                    part[key] = value
+    if font.get("/Subtype") == "/Type3":
+        _type3_widths(font)
+
+
+def _type3_widths(font: Any) -> None:
+    """The /Widths of a Type3 font are in the units of its own /FontMatrix. pypdf 6.19 took them as thousandths, whole,
+    like any other font's; pypdf 7 converts them, and once more when they are written back (`widths_by_character`):
+    «200» sixty points wide swallowed the «3,66» beside it. With this matrix there is nothing to convert."""
+    font[NameObject("/FontMatrix")] = ArrayObject(FloatObject(value) for value in ("0.001", 0, 0, "0.001", 0, 0))
+    widths = font.get("/Widths")
+    widths = widths.get_object() if widths is not None else None
+    if isinstance(widths, ArrayObject):
+        font[NameObject("/Widths")] = ArrayObject(NumberObject(int(width.get_object())) for width in widths)
+
+
+def widths_by_character(font: Any) -> None:
+    """The /Widths of a single-byte font as the laid out text has always counted them: by the CHARACTER a code stands
+    for, not by the code. A Cyrillic letter has no width of its own then and takes the default one. The columns of that
+    text are counted in such widths, and so are the names cut by them, which the shop's learned names are compared with;
+    pypdf 7 takes the exact width and moves the columns.
+
+    A space the font states no width for is left to pypdf: a width written here also decides which pieces of a line
+    pypdf puts together, and rows of real offers came apart."""
+    if font.get("/Subtype") == "/Type0" or "/Widths" not in font:
+        return
+    read = Font.from_font_resource(font)
+    if not read.interpretable or not isinstance(read.encoding, dict):
+        return
+    widths = read.character_widths
+    default = widths.get("default", 500)
+    font[NameObject("/FirstChar")] = NumberObject(0)
+    font[NameObject("/Widths")] = ArrayObject(
+        FloatObject(widths.get(read.encoding.get(code, chr(code)), default)) for code in range(256))
+
+
+def _space_width(font: Any) -> float:
+    """The width of the font's space code: its own, else a half of the default width the FONT states (pypdf takes a half
+    of a default it worked out before it read the stated one)."""
+    own = font.character_widths.get(font.space_char, 0)
+    if own != 0:
+        return own
+    default = font.character_widths["default"]
+    return default if font.font_descriptor.flags & FontFlags.FIXED_PITCH else default // 2
+
+
+_KNOWN_CMAPS = re.compile(r"/Identity-|UCS2|UTF16")
+
+
+def _codec(resource: Any, font: Any) -> Any:
+    """The font's encoding; for a composite one named by a CMap pypdf does not know — that name, no codec: pypdf 6.19
+    skipped its strings, pypdf 7 reads them as UTF-16, which they may not be."""
+    name = resource.get("/Encoding")
+    unknown = (resource.get("/Subtype") == "/Type0" and font.encoding == "utf-16-be" and isinstance(name, str)
+               and not _KNOWN_CMAPS.search(name))
+    return str(name) if unknown else font.encoding
+
+
+def _characters(font: Any, value: bytes) -> str:
+    """The codes of a composite font's string as pypdf keys its tables; LookupError — a codec Python does not have."""
+    try:
+        return value.decode(font.encoding, "surrogatepass")
+    except UnicodeDecodeError:
+        return value.decode("utf-8", "replace")
+
+
 def _glyph_run(params: Any, value: bytes | str) -> list[tuple[str, float, float]]:
     """Each glyph of a shown string: its text, its own width and its advance (Tc and Tw added), in text space with the
     font size and Tz applied. pdf.js measures gaps from the glyph's own width, the text position moves by the advance.
@@ -164,7 +286,7 @@ def _glyph_run(params: Any, value: bytes | str) -> list[tuple[str, float, float]
             glyph = size * widths.get(chr(code), default) / 1000 * scale
             out.append((mapping.get(char, char), glyph, glyph + (spacing + (word if code == 32 else 0.0)) * scale))
         return out
-    decoded = params._decoded_value if isinstance(value, bytes) else value
+    decoded = _characters(font, value) if isinstance(value, bytes) else value
     for char in decoded:
         glyph = size * (font.space_width if char == font.space_char else widths.get(char, default)) / 1000 * scale
         out.append((mapping.get(char, char), glyph, glyph + spacing * scale))
@@ -197,7 +319,11 @@ class _Page:
                     obj = table[name].get_object()
                     key = id(obj)
                     if key not in self.font_cache:
-                        self.font_cache[key] = self.font_type.from_font_resource(obj)
+                        if incomplete_font(obj):
+                            raise KeyError("/DescendantFonts")  # as pypdf 6.19: the table is broken from here on
+                        numbers_in_place(obj)
+                        font = self.font_type.from_font_resource(obj)
+                        self.font_cache[key] = replace(font, space_width=_space_width(font), encoding=_codec(obj, font))
                     out[name] = self.font_cache[key]
         except Exception:  # noqa: BLE001 — a broken font table: the text of other fonts is still read
             log.debug("invoice PDF: font table not read", exc_info=True)
@@ -231,11 +357,14 @@ class _Page:
         if not isinstance(value, (bytes, str)):
             return
         try:
-            params = self.state.text_state_params(value)
-        except Exception:  # noqa: BLE001 — no Tf before the text, an unreadable font
+            params = self.state.text_state_params("")  # the place and the scale; the string is decoded below
+        except Exception:  # noqa: BLE001 — no Tf before the text
+            return
+        try:
+            run = _glyph_run(params, value)
+        except LookupError:  # a codec Python does not have: this string is skipped, as by pypdf 6.19
             return
         self.count += 1
-        run = _glyph_run(params, value)
         if params.font.interpretable:
             transform = params.transform
             if params.rotated:
@@ -322,8 +451,6 @@ class _Page:
             xobject = xobjects[name].get_object() if xobjects is not None and name in xobjects else None
             if xobject is None or xobject.get("/Subtype") != "/Form":
                 return
-            from pypdf.generic import ContentStream
-
             own = xobject.get("/Resources")
             own = own.get_object() if own is not None else resources
             operations = ContentStream(xobject, self.reader, "bytes").operations
@@ -340,12 +467,6 @@ class _Page:
 
 
 def _pypdf_pages(content: bytes, max_pages: int) -> list[tuple[list[PdfWord], str]]:
-    from pypdf import PdfReader
-    from pypdf._font import Font
-    from pypdf._text_extraction._layout_mode._text_state_manager import TextStateManager
-    from pypdf.errors import PdfReadError
-    from pypdf.generic import ContentStream
-
     try:
         reader = PdfReader(io.BytesIO(content))
     except PdfReadError:

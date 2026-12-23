@@ -32,6 +32,16 @@ const decide = (permissionDecision, permissionDecisionReason) => {
   }));
   process.exit(0);
 };
+// A worker subagent never NAMES the owner's local preview (API 8021, web 5176) as an address or a port value
+// (owner 23.12.2026 on this guard: «реши сам»). Only `erp-worker` subagents: the hook input carries `agent_id` for a
+// subagent and `agent_type` = the card's name; the main session is never touched. Reaching those ports through a
+// script's DEFAULT is not caught here (a command text cannot tell) — the defaults themselves are the fix.
+if (input.agent_id && input.agent_type === "erp-worker") {
+  const reserved = /(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(?:8021|5176)\b|(?:--port|ERP_API_PORT|ERP_WEB_PORT|-ApiPort|-WebPort)["']?[=\s:]+["']?(?:8021|5176)\b/i;
+  if (reserved.test(cmd)) {
+    decide("deny", "Порты 8021 и 5176 — локальный просмотр владельца. Возьми порты из брифа.");
+  }
+}
 const git = (args) => {
   for (const cwd of [input.cwd, process.cwd()].filter(Boolean)) {
     try {
