@@ -182,7 +182,10 @@ it("normalizes unknown/duplicate columns, keeps project visible and first, and o
   expect(headers().slice(0, 2)).toEqual(["Проект", "Дедлайн"]);
   expect(new Set(headers()).size).toBe(16);
   const menu = chooser();
-  expect(menu.getAllByRole("checkbox")).toHaveLength(17);
+  expect(menu.getAllByRole("checkbox")).toHaveLength(19);
+  // Свой набор собран до новых колонок: они в нём есть, но выключены — лист прежний.
+  expect(menu.getByLabelText("Что решить")).not.toBeChecked();
+  expect(menu.getByLabelText("Готовность к запуску")).not.toBeChecked();
   expect(menu.getByLabelText("Проект")).toBeChecked();
   expect(menu.getByRole("button", { name: "Выше: Дедлайн" })).toBeDisabled();
   expect(menu.getByLabelText("Комплект проверен · ручная отметка")).toBeChecked();
@@ -203,7 +206,7 @@ it("works without browser storage and restores the saved reset from the server",
   fireEvent.click(menu.getByLabelText("Заказчик"));
   expect(headers()).not.toContain("Заказчик");
   fireEvent.click(menu.getByRole("button", { name: "По ширине экрана" }));
-  expect(headers()).toHaveLength(17);
+  expect(headers()).toHaveLength(19);
 });
 
 // ── Проверка плана 08.12 (пакет A): окна правки, дедлайн в прошлом, просроченный приход, клавиатура, «Статус» ──
@@ -407,19 +410,25 @@ it("«Статус» holds the stage only while the ТК / КБ columns are show
   expect(statusMarks({ tc_ready: false }, { tc: false, kit: true })).toEqual([]);
 });
 
-it("keeps a manual «КБ: да» on screen at 16″ and at 27″ with «По ширине экрана» (column or sign, never neither)", async () => {
-  const manual = { ...row, stage: "Принято складом", tc_ready: true, tc_manual: "да" as const, kit_picked: true, kit_manual: "да" as const };
-  for (const [sheet, day] of [[1192, 16], [2216, 24]]) {
+it("keeps a manual «КБ: да» on screen at 16″ and at 27″ with «По ширине экрана» («Готовность к запуску» or a sign, never neither)", async () => {
+  const manual = { ...row, stage: "Принято складом", tc_ready: true, tc_manual: "да" as const, kit_picked: true, kit_manual: "да" as const,
+    sheet: { ...row.sheet, tc_ready: { value: "да", auto: "нет", manual: true }, kit_picked: { value: "да", auto: "нет", manual: true } } };
+  for (const [sheet, day] of [[1022, 16], [2216, 24]]) {
     const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(sheet);
     const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ width: day, height: 20, top: 0, left: 0, right: day, bottom: 20, x: 0, y: 0, toJSON: () => ({}) } as DOMRect);
     const mounted = render(<PlanLoadSheet {...props} rows={[manual]} />);
     await settle();
     const signs = Array.from(cellOf("status").querySelectorAll(".zg-mark")).map((sign) => sign.textContent);
-    for (const [name, label] of [["Техкарта выдана", "ТК"], ["Комплект набран", "КБ"]]) {
-      expect(headers().includes(name) !== signs.includes(label)).toBe(true);
+    if (sheet === 1022) {
+      expect(headers()).not.toContain("Готовность к запуску");
+      expect(signs).toEqual(["ТК", "КБ"]);
+    } else {
+      expect(signs).toEqual([]);
+      expect(Array.from(cellOf("launch").querySelectorAll(".zg-mark")).map((sign) => [sign.textContent, sign.className])).toEqual([
+        ["ТК", "zg-mark on manual"], ["КБ", "zg-mark on manual"], ["Закуплено", "zg-mark"], ["Склад", "zg-mark"]]);
+      // P7: ни одна показанная колонка не уезжает под соседей — меток «‹ N колонок» нет.
+      expect(document.querySelectorAll("th.zg-col-head.zg-scroll")).toHaveLength(0);
     }
-    if (sheet === 1192) expect(signs).toContain("КБ");
-    else expect(signs).toEqual([]);
     mounted.unmount();
     width.mockRestore();
     rect.mockRestore();
@@ -487,6 +496,7 @@ it("names the customer without the legal form and quotes so companies differ fro
   expect(sheetCustomer("ООО «Радиоэлектронные системы»")).toBe("Радиоэлектронные системы");
   expect(sheetCustomer("Общество с ограниченной ответственностью «Научно-производственное предприятие Северный Прибор»")).toBe("НПП Северный Прибор");
   expect(sheetCustomer("АО «Завод «Вектор»")).toBe("«Завод «Вектор»");
+  expect(sheetCustomer("АО «Научно-производственное предприятие «Прибор»")).toBe("«НПП «Прибор»");
   expect(sheetCustomer("ИП Серебряков А. В.")).toBe("Серебряков А. В.");
   expect(sheetCustomer("Контроллер")).toBe("Контроллер");
   expect(sheetCustomer("")).toBe("");
@@ -511,19 +521,20 @@ const longStage = [{ stage: "Принято складом", blocker: null }];
 function visibleDays(available: number, dayWidth: number, coarse: boolean, minVisible: number) {
   const status = statusColumnWidth(longStage);
   const hidden = autoHiddenColumns(available, dayWidth, coarse, status, minVisible);
-  const order = ["project", "customer", "status", "blocker", "ready", "in_plan", "customer_supplied", "zkp", "kit_arrival", "kit_present", "kit_checked", "tc_ready", "kit_picked", "test_sb", "deadline", "days_left", "comment"] as ColumnKey[];
+  const order = ["project", "customer", "status", "blocker", "reason", "ready", "launch", "in_plan", "customer_supplied", "zkp", "kit_arrival", "kit_present", "kit_checked", "tc_ready", "kit_picked", "test_sb", "deadline", "days_left", "comment"] as ColumnKey[];
   const layout = sheetLayout(hidden, order, coarse, status, available, dayWidth);
   return { days: Math.floor((available - layout.frozenWidth) / dayWidth), layout };
 }
 
 it("shows five weeks of calendar at 16″ (sheet 1192 px) and four on the 1400 tablet, with №, customer, status, blocker and deadline frozen", () => {
   const laptop = visibleDays(1192, 16, false, MIN_VISIBLE_DAYS);
-  expect(laptop.days).toBeGreaterThanOrEqual(35);
+  // «Что решить» помещается на 16" ценой одной недели: четыре недели календаря вместо пяти (P3).
+  expect(laptop.days).toBeGreaterThanOrEqual(28);
   const tablet = visibleDays(1328, 26, true, MIN_VISIBLE_DAYS_TOUCH);
   expect(tablet.days).toBeGreaterThanOrEqual(28);
   for (const { layout } of [laptop, tablet]) {
     const frozen = layout.columns.slice(0, layout.frozenCount).map((column) => column.key);
-    expect(frozen).toEqual(expect.arrayContaining(["project", "customer", "status", "blocker", "deadline"]));
+    expect(frozen).toEqual(expect.arrayContaining(["project", "customer", "status", "deadline"]));
     expect(layout.frozenCount).toBe(layout.columns.length);
   }
   // Даже на 1100 (лист 1028 px) пять колонок ядра остаются, календарь — больше четырёх недель.
@@ -881,4 +892,57 @@ it("an answer for one project's window does not close the window opened after it
   await settle();
   expect(second).toBeInTheDocument();
   expect(within(second).getByRole("button", { name: "Отмена" })).toHaveFocus();
+});
+
+// ── Критика 22.12 (L4) ──
+it("all marks of a project open in one window from «Готовность к запуску»; only an explicit choice writes (P7, P1)", async () => {
+  const onMark = vi.fn(async () => {});
+  const marked = { ...row, sheet: { ...row.sheet, tc_ready: { value: "нет", auto: "нет", manual: false }, zkp: { value: "да", auto: "нет", manual: true } } };
+  render(<PlanLoadSheet {...props} rows={[marked]} onMark={onMark} />);
+  await settle();
+  const button = screen.getByRole("button", { name: "Готовность к запуску · 708К.4: нет: техкарта выдана, комплект набран, комплект на складе" });
+  fireEvent.click(button);
+  const card = screen.getByRole("dialog", { name: "Правка: 708К.4" });
+  expect(within(card).getAllByRole("group").map((item) => item.getAttribute("aria-label"))).toEqual([
+    "Техкарта выдана: нет", "Комплект набран: нет", "Закуплено: да", "Комплект на складе: нет", "Комплект проверен: нет", "Тестовая сборка: да", "В плане: нет"]);
+  expect(onMark).not.toHaveBeenCalled();
+  expect(within(card).getByRole("button", { name: "Отмена" })).toHaveFocus();
+  fireEvent.click(within(card).getByRole("button", { name: "Закуплено: убрать отметку" }));
+  await settle();
+  expect(onMark).toHaveBeenCalledExactlyOnceWith({ project: "708К.4", field: "zkp", value: "авто", text: "" }, true);
+  expect(screen.queryByRole("dialog", { name: "Правка: 708К.4" })).toBeNull();
+  expect(button).toHaveFocus();
+});
+
+it("colour means planned work or lateness only: no work — no project colour, work past the deadline is red (P6)", async () => {
+  const work = { ...row, calendar: { work: ["2026-11-02", "2026-11-04"], starts: {}, notes: {} } };
+  render(<PlanLoadSheet {...props} rows={[work, { ...row, project: "709К.1" }]} />);
+  await settle();
+  const line = (project: string) => document.querySelector<HTMLElement>(`tr[data-project="${project}"]`)!;
+  expect(line("708К.4")).toHaveClass("zg-has-work");
+  expect(line("709К.1")).not.toHaveClass("zg-has-work");
+  const days = Array.from(line("708К.4").querySelectorAll("td.zg-day"));
+  expect(days.map((day) => day.classList.contains("zg-work-late"))).toEqual([false, false, true]);
+  expect(days[2].getAttribute("title")).toContain("плановые работы позже дедлайна");
+});
+
+it("a chosen exception shows its rows even in a collapsed stage and puts the reason beside the number on a narrow sheet (P3)", async () => {
+  window.localStorage.setItem("erp-zg-collapsed", JSON.stringify(["В работе"]));
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(326);
+  const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ width: 26, height: 20, top: 0, left: 0, right: 26, bottom: 20, x: 0, y: 0, toJSON: () => ({}) } as DOMRect);
+  const late = { ...row, deadline: "2026-10-30", days_left: -3, work_days_left: -1 };
+  render(<PlanLoadSheet {...props} rows={[late, { ...row, project: "709К.1", deadline: "2026-11-30" }]} picked="overdue" />);
+  await settle();
+  expect(Array.from(document.querySelectorAll("tr[data-project]")).map((line) => line.getAttribute("data-project"))).toEqual(["708К.4"]);
+  expect(headers().slice(0, 2)).toEqual(["Проект", "Что решить"]);
+  width.mockRestore();
+  rect.mockRestore();
+});
+
+it("without the right to edit the reason stays, the buttons that write do not", async () => {
+  render(<PlanLoadSheet {...props} canEdit={false} rows={[{ ...row, deadline: null }]} />);
+  await settle();
+  expect(cellOf("reason").textContent).toBe("Срока нет");
+  expect(within(cellOf("reason")).queryByRole("button")).toBeNull();
+  expect(cellOf("launch").querySelector("button") === null || (cellOf("launch").querySelector("button") as HTMLButtonElement).disabled).toBe(true);
 });

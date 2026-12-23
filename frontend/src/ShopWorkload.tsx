@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { failureText, productionApi, type ProductionPlanRow, type ShopWorkload, type WorkloadKb, type WorkloadProject, type WorkloadWeekSite } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { LoadFailure, LoadSkeleton } from "./PlanLoadStates";
@@ -124,7 +124,8 @@ function WorkloadPanels({ openProject, source, planRows, focus = "", onFocusClos
       <h2>Нужно к срокам и мощность по неделям</h2>
       {error ? <LoadFailure text={error} onRetry={retry} /> : <LoadSkeleton />}
     </section>
-    {children?.(ALL, null)}
+    {/* Ключ: пришёл расчёт — люди и станки остаются на месте (отметки, открытое окно), а не рисуются заново. */}
+    <Fragment key="shop">{children?.(ALL, null)}</Fragment>
   </div>;
 
   const unassigned = data.unassigned;
@@ -191,7 +192,7 @@ function WorkloadPanels({ openProject, source, planRows, focus = "", onFocusClos
     {unknown > 0 && <div className="warning-inline wl-note">Норма времени не задана: {unknown} оп. Часы и прогноз рассчитаны только по известным нормам.</div>}
     {data.no_run.length > 0 && <div className="warning-inline wl-note">Без тиража КБ — часы не посчитаны: {data.no_run.join(", ")}. Задайте тираж в наборе проекта.</div>}</>} />
 
-    {children?.(site === unassigned ? ALL : site, data)}
+    <Fragment key="shop">{children?.(site === unassigned ? ALL : site, data)}</Fragment>
 
     <section className="panel wl-panel" aria-label="Проекты: часы и прогноз">
       <h2>Проекты: часы и прогноз</h2>

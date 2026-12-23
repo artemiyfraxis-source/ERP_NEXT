@@ -450,8 +450,13 @@ export function autoHiddenColumns(available: number, dayWidth: number, coarse = 
     if (reason) frozenWidth += width(COLUMNS.find((item) => item.key === "blocker")!);
   }
   // Широкая колонка скрылась — на освободившееся место возвращаются узкие, от нужной к менее нужной.
-  const kept = folded.filter((column) => column.key === "reason" || !fits(width(column)) || (frozenWidth += width(column), false));
-  hidden.push(...kept.map((column) => column.key));
+  const back = new Set<ColumnKey>();
+  for (const column of [...folded].reverse()) {
+    if (column.key === "reason" || !fits(width(column))) continue;
+    back.add(column.key);
+    frozenWidth += width(column);
+  }
+  hidden.push(...folded.filter((column) => !back.has(column.key)).map((column) => column.key));
   if (!hidden.includes("reason")) hidden.push("blocker");
   return hidden;
 }
@@ -473,6 +478,8 @@ function writeStored(key: string, value: unknown) {
 
 interface PersonalColumns { order: ColumnKey[]; hidden: ColumnKey[]; autoFit: boolean }
 const defaultColumns = (): PersonalColumns => ({ order: COLUMNS.map((column) => column.key), hidden: [], autoFit: true });
+/** Колонки критики 22.12: в наборах, сохранённых раньше, их нет. */
+const NEW_COLUMNS: ColumnKey[] = ["reason", "launch"];
 function readColumns(saved: unknown): PersonalColumns | null {
   if (!saved || typeof saved !== "object") return null;
   const { order, hidden, autoFit } = saved as Partial<PersonalColumns>;
@@ -483,13 +490,14 @@ function readColumns(saved: unknown): PersonalColumns | null {
   // порядке есть; остальные недостающие — в конец, как раньше. Порядок сохранённых колонок не меняется.
   COLUMNS.forEach((column, index) => {
     if (column.key === "project" || keys.includes(column.key)) return;
-    const before = COLUMNS[index - 1]?.key;
-    const after = COLUMNS[index + 1]?.key;
+    // Соседка сама новая и в порядке её ещё нет — смотрим через неё.
+    const before = COLUMNS.slice(0, index).reverse().find((item) => !NEW_COLUMNS.includes(item.key) || keys.includes(item.key))?.key;
+    const after = COLUMNS.slice(index + 1).find((item) => !NEW_COLUMNS.includes(item.key) || keys.includes(item.key))?.key;
     if (before && after && keys.includes(before) && keys.includes(after)) keys.splice(keys.indexOf(before) + 1, 0, column.key);
     else keys.push(column.key);
   });
   // Свой набор колонок человек собрал до «Что решить» и «Готовности к запуску»: они в нём скрыты, лист остаётся прежним.
-  const added = autoFit ? [] : (["reason", "launch"] as ColumnKey[]).filter((key) => !order.includes(key));
+  const added = autoFit ? [] : NEW_COLUMNS.filter((key) => !order.includes(key));
   return {
     order: ["project", ...keys],
     hidden: [...new Set([...hidden.filter(known), ...added])].filter((key) => key !== "project"), autoFit,
