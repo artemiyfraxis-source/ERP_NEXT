@@ -80,7 +80,7 @@ from app.modules.techcards.application import (
     build_changes,
     preview_project_techcard_changes,
 )
-from app.modules.techcards.etk_builder import FORM_WARNINGS_KEY, MANUAL_MODE, WORDING_KEY
+from app.modules.techcards.etk_builder import FORM_WARNINGS_KEY, MANUAL_MODE, WORDING_KEY, missing_norms
 from app.modules.techcards.etk_derive import ACCEPTED_KEY, ACCEPTED_LABEL, comparable_document, normalized_key, open_warnings
 from app.modules.techcards.etk_heat_shrink import material_association
 from app.modules.techcards.etk_parts import kit_article
@@ -906,7 +906,8 @@ REFUSALS = (TechcardValidationError, ValueError, KeyError, TypeError)  # what a 
 
 def _new_warnings(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
     """Warnings the issued revision did not have, and accepted ones that would open again. A warning names its operation as
-    «Операция N (КОД)»: when only the operation's card changed, it is the same warning."""
+    «Операция N (КОД)»: when only the operation's card changed, it is the same warning. So is the same missing norm of a
+    terminal in other words (its reason is told since 23.12.2026, `missing_norms`); accepted in the old ones, it opens again."""
     old_codes = [str(op.get("code") or "") for op in _rows(before.get("operations"))]
     new_codes = [str(op.get("code") or "") for op in _rows(after.get("operations"))]
 
@@ -918,10 +919,12 @@ def _new_warnings(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[s
         return f"Операция {index + 1} ({old_codes[index]}):{text[match.end():]}"
     had = {normalized_key(item) for item in before.get("warnings") or ()}
     accepted = had - {normalized_key(item) for item in open_warnings(before)}
-    return [*(f"новое предупреждение: {str(item).strip()}" for item in after.get("warnings") or ()
-              if normalized_key(as_before(str(item))) not in had),
-            *(f"принятое предупреждение снова открыто: {item}" for item in open_warnings(after)
-              if normalized_key(as_before(item)) in accepted)]
+
+    def among(text: str, known: set[str]) -> bool:
+        norms = missing_norms([as_before(text)])
+        return normalized_key(as_before(text)) in known or bool(norms) and norms <= missing_norms(known)
+    return [*(f"новое предупреждение: {str(item).strip()}" for item in after.get("warnings") or () if not among(str(item), had)),
+            *(f"принятое предупреждение снова открыто: {item}" for item in open_warnings(after) if among(item, accepted))]
 
 
 def _unplanned(before: Sheet, after: Sheet, planned: Sequence[OpChange]) -> list[str]:

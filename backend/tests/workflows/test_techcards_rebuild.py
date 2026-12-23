@@ -271,6 +271,19 @@ def issue(shop, recipe: dict[str, Any] | None = None, item: str = "КБ1", *, pr
         accepted_warnings=accepted), shop.techcards())
 
 
+def know_the_contact(shop) -> None:
+    """The base has the norm of the harness's contact on its cable. Without it the ETK warns of the missing one, and the warning
+    names operation 5 by the very card the press patch changes."""
+    with shop.references() as uow:
+        for tab, name, fields in (
+            (TechOperationTab.TERMINAL, "ПР-Т", {"terArticle": "ПР-Т", "mm2From": "0,2", "mm2To": "0,75", "terPullForceMin": "60"}),
+            (TechOperationTab.WIRE, CABLE["art"], {"Марка": CABLE["art"], "Сечение, мм2": "0,5"}),
+        ):
+            uow.tech_operations.save(TechOperationRecord(id=uuid4(), tab=tab, display_text=name, normalized_search=name.casefold(),
+                                                         source_sheet="", sort_key=name, fields=fields))
+        uow.commit()
+
+
 def stored(shop, item: str = "КБ1", project: str = "100К.") -> ProjectTechcard:
     with shop.techcards() as uow:
         return uow.techcards.by_key(project, item)
@@ -360,6 +373,7 @@ def test_a_dry_run_shows_the_one_planned_change_and_writes_nothing(shop, name):
 
 @pytest.mark.parametrize("name", list(PLANNED))
 def test_apply_is_one_journaled_revision_and_the_rollback_gives_the_same_document(shop, tmp_path, name):
+    know_the_contact(shop)
     recipe = harness()
     issued = issue(shop, recipe)
     old = tmp_path / "old.jsonl"
@@ -616,6 +630,7 @@ def test_the_reason_and_a_mark_keep_a_word_that_is_an_operation_code_too(shop, t
 
 def test_an_accepted_warning_reads_in_words_in_the_journal_and_goes_back_as_it_was(shop, tmp_path, monkeypatch):
     """The builder names the operation by its code; the reason of the acceptance is what the technologist wrote."""
+    know_the_contact(shop)
     real = application.build_etk
 
     def build(config, *args, **kwargs):
@@ -780,6 +795,21 @@ def test_the_same_warning_of_the_operation_under_its_new_card_is_not_new_but_an_
     accepted = {**was, "accepted_warnings": [{"key": was["warnings"][0], "text": "нет нормы", "reason": "норма будет"}]}
     assert tool._new_warnings(accepted, now) == ["принятое предупреждение снова открыто: Операция 1 (PRS_TERMINAL_press): нет нормы"]
     assert tool._new_warnings(accepted, accepted) == []
+
+
+def test_a_missing_norm_told_in_other_words_is_the_same_warning():
+    """The ETK says why a terminal has no norm since 23.12.2026: a card issued before is not held for the words alone — only where
+    the old ones were accepted, as any accepted warning that opens again."""
+    missing = "Операция 1 ({}): нет нормы терминала ПР-Т для 30 AWG"
+    was = {"operations": [{"code": "PRS_TERMINAL_auto"}], "warnings": [missing.format("PRS_TERMINAL_auto")]}
+    told = missing.format("PRS_TERMINAL_press") + " — вне диапазона производителя 28–26 AWG (0,08–0,13 мм²)"
+    now = {"operations": [{"code": "PRS_TERMINAL_press"}], "warnings": [told]}
+    assert tool._new_warnings(was, now) == []
+    accepted = {**was, "accepted_warnings": [{"key": was["warnings"][0], "text": "нет нормы", "reason": "норма будет"}]}
+    assert tool._new_warnings(accepted, now) == [f"принятое предупреждение снова открыто: {told}"]
+    other, first = told.replace("ПР-Т", "ПР-А"), {**was, "warnings": []}
+    assert tool._new_warnings(was, {**now, "warnings": [told, other]}) == [f"новое предупреждение: {other}"]
+    assert tool._new_warnings(first, now) == [f"новое предупреждение: {told}"]
 
 
 def _length(recipe: dict[str, Any]) -> None:
