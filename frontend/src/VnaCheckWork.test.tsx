@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { MonthlyCheck, canLeave, connectHint, leaveWords, shareText } from "./VnaCheckWork";
+import { MonthlyCheck, canLeave, connectHint, leaveWords } from "./VnaCheckWork";
 import { vnaBenchApi, type VnaBenchCheck, type VnaBenchCheckPhase, type VnaBenchDue, type VnaBenchSession, type VnaBenchState } from "./vnaBenchApi";
 import { checkPieces, piecesOut, workingCheck } from "./vnaBenchWorkflow";
 
@@ -187,6 +187,28 @@ it("a check that cannot pass any more says why and may be left for a new one", (
   expect(screen.queryByRole("button", { name: "Провести проверку заново" })).toBeNull();
 });
 
+it("the only repeat is not offered where it can no longer help: another piece is out by one connection, or this one at the other port", () => {
+  const now = () => screen.getByRole("region", { name: "Что подключить" });
+  const offered = { can_repeat: repeatOf("open_p1", "ХХ розетка, 6650F27-KF, порт 1") };
+  show(check({ phases: phases({ open_p1: BAD, short_p1: [1.2, null, null] }), ...offered }));   // ответ, снятый до второй меры
+  expect(now()).toHaveTextContent("Повторить можно только одну меру — эта проверка уже не пройдёт.");
+  expect(screen.queryByRole("button", { name: "Повторить меру…" })).toBeNull();
+  cleanup();
+  const again = "Меру подключили неверно? Снимите все три подключения — после них её можно повторить.";
+  show(check({ phases: phases({ ...every(), open_p1: BAD, open_p2: [1.2, null, null], short_p2: [null, null, null], load_p2: [null, null, null], thru: [null, null, null] }) }));
+  expect(now()).toHaveTextContent(`Вне допуска: ХХ розетка, 6650F27-KF, порты 1 и 2. ${again}`);
+  expect(within(now()).getAllByRole("button").map((button) => button.textContent)).toEqual(["Измерить"]);   // проверка ещё может пройти
+  cleanup();
+  show(check({ phases: phases({ open_p1: [0.3, 1.2, null] }) }));
+  expect(now()).toHaveTextContent(`Вне допуска: ХХ розетка, 6650F27-KF, порт 1. ${again}`);
+  cleanup();
+  show(check({ phases: phases({ open_p1: [0.3, 1.2, null] }) }), { calibration: { ...calibration, valid: false } });
+  expect(now()).not.toHaveTextContent("Снимите все три");   // с новой калибровкой проверка начнётся с первой меры
+  cleanup();
+  show(check({ status: "running", phases: phases({ open_p1: BAD }) }));   // идёт развёртка следующей: повтор вернётся с её концом
+  expect(now()).not.toHaveTextContent("Снимите все три");
+});
+
 it("a repeat now does not cover the same piece at the other port: said before the only repeat is spent", () => {
   const now = () => screen.getByRole("region", { name: "Что подключить" });
   const short = { can_repeat: repeatOf("short_p1", "КЗ розетка, 6650F27-DF, порт 1") };
@@ -287,12 +309,11 @@ it("a connection made before the shares were stored keeps its own words", () => 
   expect(cells(/^КЗ розетка 6650F27-DF, порт 1$/)).toEqual(["порт 1", "вне", "вне", "вне", "Δ отражения …", "вне допуска"]);
 });
 
-it("the words of a connection and of a share next to the limit", () => {
+it("the words of a connection: free the port first, then turn the same piece", () => {
   const phase = (key: string, no: number) => phases({}).find((one) => one.key === key && one.connection_no === no)!;
   expect(connectHint(phase("open_p2", 1))).toBe("Освободите порт и наверните меру: корпус держите, крутите только гайку. Ключ:\u00a00,9\u00a0Н·м.");
   expect(connectHint(phase("thru", 1))).toMatch(/^Освободите оба порта и соедините их перемычкой: /);
   expect(connectHint({ ...phase("thru", 3), torque: undefined })).toBe("Отключите меру, поверните на 120° и подключите снова.");
-  expect([0.4, 1, 1.004, 0.997, 1.31].map(shareText)).toEqual(["0,40", "1,00", "1,004", "0,997", "1,31"]);
 });
 
 it("groups the connections by piece; the repeat of a piece decides whether it is out", () => {

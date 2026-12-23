@@ -57,6 +57,15 @@ const serve = (...answers: unknown[]) => vi.spyOn(globalThis, "fetch").mockImple
 const table = () => screen.getByRole("region", { name: "Записи журнала проверок ВАЦ" });
 const press = (name: string) => act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
 
+it("a share just over the limit does not read as the limit: in the table and before the check is annulled", async () => {
+  const held = stopped({ allowed: true, refusal: "", lifts: true });
+  serve({ ...held, records: [{ ...held.records[0], kit_ratio: 1.004 }] });
+  render(<InstrumentVnaChecks instrumentId="vna" refreshKey={0} />);
+  expect(within(await screen.findByRole("region", { name: "Записи журнала проверок ВАЦ" })).getByText("1,004")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Аннулировать…" }));
+  expect(screen.getByRole("dialog", { name: "Аннулировать результат проверки?" })).toHaveTextContent("не годен, худшая доля допуска 1,004");
+});
+
 it("the superadministrator annuls the check that holds the VNA: what failed, what follows, a reason — and the row stays failed", async () => {
   const fetch = serve(stopped({ allowed: true, refusal: "", lifts: true }), annulled);
   render(<InstrumentVnaChecks instrumentId="vna" refreshKey={0} />);

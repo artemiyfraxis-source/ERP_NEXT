@@ -851,10 +851,10 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
       `причина: ${shown(details.reason) || "—"}`, brought.length ? `обновлено из действующей строки: ${[...new Set(brought.map(fieldTitle))].join(", ")}` : ""]
       .filter(Boolean);
   }
-  if (eventType === "production.vna_check_repeat_asked") return [`мера: ${shown(details.piece)}`, `причина: ${shown(details.reason)}`];
-  if (eventType === "production.vna_check_abandoned") {
-    const out = Array.isArray(details.out) ? details.out.map(shown).filter(Boolean) : [];
-    return [`снято подключений: ${shown(details.made)}`, out.length ? `вне допуска: ${out.join("; ")}` : "всё снятое в допуске"];
+  if (eventType === "production.vna_check_repeat_asked" || eventType === "production.vna_check_abandoned") {
+    const out = Array.isArray(details.out) ? details.out.map(shown).filter(Boolean).join("; ") : "";
+    return eventType === "production.vna_check_abandoned" ? [`снято подключений: ${shown(details.made)}`, out ? `вне допуска: ${out}` : "всё снятое в допуске"]
+      : [`мера: ${shown(details.piece)}`, out && `вне допуска: ${out}`, `причина: ${shown(details.reason)}`].filter(Boolean);
   }
   if (eventType === "warehouse.agent_bench_key_recovered") {
     const state = String(details.key_state ?? "");

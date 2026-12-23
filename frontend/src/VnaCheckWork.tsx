@@ -1,5 +1,5 @@
 import { Fragment, useState, type ReactNode } from "react";
-import { countLabel, formatDay, formatNumber } from "./format";
+import { countLabel, formatDay, toleranceShare } from "./format";
 import { REMEASURE_PRESETS, RemeasureReasonForm, type RemeasureWords } from "./RemeasureReason";
 import { viewerDay } from "./serverTime";
 import { VnaDeviations } from "./VnaDeviations";
@@ -17,9 +17,6 @@ type Act = (key: string, operation: () => Promise<VnaBenchState>) => Promise<boo
 
 const REPEAT_WORDS: RemeasureWords = { title: "Повтор меры", label: "Причина повтора", submit: "Повторить меру", once: true,
   presets: [...REMEASURE_PRESETS.slice(0, 2), { label: "Не та мера", text: "Подключена не та мера" }] };
-
-/** Доля допуска; у самого предела — с третьим знаком: 1,004 — уже вне его. */
-export const shareText = (value: number) => formatNumber(value, { digits: Math.abs(value - 1) < 0.01 && value !== 1 ? 3 : 2, minDigits: 2 });
 
 /** «КЗ розетка, 6650F27-DF, порт 1» переносится только после запятой: обозначение меры не рвётся по дефису. */
 const Whole = ({ text }: { text: string }) => <>{text.split(/(?<=[,;]) /).map((part, index) => <Fragment key={index}>{index > 0 && " "}<span className="nowrap">{part}</span></Fragment>)}</>;
@@ -70,7 +67,7 @@ function PiecesTable({ pieces, current }: { pieces: CheckPiece[]; current: VnaBe
   const over = (phase: VnaBenchCheckPhase) => phase.share != null ? phase.share > 1 : phase.status === "failed";
   let ahead = pieces.reduce((sum, piece) => sum + piece.phases.filter(isMeasured).length, 0);
   const cell = (phase: VnaBenchCheckPhase): ReactNode => {
-    if (isMeasured(phase)) return phase.share != null ? shareText(phase.share) : phase.status === "failed" ? "вне" : "да";
+    if (isMeasured(phase)) return phase.share != null ? toleranceShare(phase.share) : phase.status === "failed" ? "вне" : "да";
     ahead += 1;
     return phase.status === "running" ? "…" : ahead;
   };
@@ -106,7 +103,8 @@ export function MonthlyCheck({ check, session, calibration, due, canEdit, busy, 
   const failed = check.status === "failed";
   const annulled = failed && due?.status !== "failed" && Boolean(due?.annulled);
   // Калибровка кончилась — повторить нечего: после новой проверка начинается с первой меры (11.5). Аннулированной нужна новая проверка.
-  const repeat = (calibration.valid && !annulled && check.can_repeat) || null, twice = (repeat?.places.length ?? 0) > 1;
+  // Вышла вторая мера, хотя бы одним подключением, — повтор проверку уже не спасёт.
+  const repeat = (calibration.valid && !annulled && out.length < 2 && check.can_repeat) || null, twice = (repeat?.places.length ?? 0) > 1;
   const answering = asking && repeat !== null;   // форма открыта: другие кнопки ждут ответа
   const noCalibration = !calibration.valid && <p className="tone-warn">Калибровка недействительна. Закройте это окно и откалибруйте АКМ{failed ? "."
     : check.journaled ? ". Повтор на этом закончится: проверка останется непройденной, и её проводят заново." : " — проверка начнётся с первой меры."}</p>;
@@ -115,6 +113,8 @@ export function MonthlyCheck({ check, session, calibration, due, canEdit, busy, 
   const ahead = repeat && pieces.find((piece) => piece.mark === mark && !repeat.places.includes(piece.key) && !piece.phases.every(isMeasured));
   /** Почему незаконченной проверке уже не пройти. */
   const lost = repeat ? "" : out.length > 1 ? "Повторить можно только одну меру" : out.length && check.repeated ? "Повтор за проверку один, и он уже был" : "";
+  /** Мера вышла, но её три подключения ещё не сняты — здесь или на другом порту: повтор даётся после них и сразу везде, где она вышла. */
+  const begun = calibration.valid && !lost && pieces.some((piece) => piece.phases.some((phase) => phase.status === "failed") && !piece.phases.every(isMeasured));
   const anew = (main: boolean) => canEdit && !answering && <button type="button" className={`${main ? "primary" : "secondary"} vna-big`} disabled={closed} onClick={startAnew}>Провести проверку заново</button>;
   const dropped = (check.dropped ?? []).map((one) => <p key={one.at} className="muted-text">Повтор не в счёт — калибровку сменили: <Whole text={one.label} />, снято {one.made} из {
     one.places.length * 3}. Причина была: {one.reason}.</p>);
@@ -152,9 +152,11 @@ export function MonthlyCheck({ check, session, calibration, due, canEdit, busy, 
       <p><strong className="tone-danger">Вне допуска: <Whole text={repeat.label} />.</strong> Меру подключили неверно? Повторите её сейчас или в конце: три подключения{twice && " на каждом порту"}, один раз за проверку.{
         ahead && ` Эту же меру ещё ставят на ${ahead.place}: если выйдет за допуск и там, поможет только повтор в конце.`}</p>
       {repeatKey}
-    </div> : lost && <div className="vna-check-out">
+    </div> : lost ? <div className="vna-check-out">
       <p><strong className="tone-danger">Вне допуска: <Whole text={out.join("; ")} />.</strong> {lost} — эта проверка уже не пройдёт. Можно закончить её, чтобы проверить остальные меры, или начать заново.</p>
       {anew(false)}
+    </div> : begun && <div className="vna-check-out">
+      <p><strong className="tone-danger">Вне допуска: <Whole text={out.join("; ")} />.</strong> Меру подключили неверно? Снимите все три подключения — после них её можно повторить.</p>
     </div>}
     {dropped}
   </section>;
