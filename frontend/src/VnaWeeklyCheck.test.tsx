@@ -106,6 +106,23 @@ it("a failed weekly check says what to do in order, and only with the measures p
   expect(keys()).toEqual(["Провести проверку заново!"]);
 });
 
+it("an adapter that seems to stand the other way round is turned first: not cleaning, not the measures, not a new curve", () => {
+  const { start } = show(compare(FAR, { phases: [{ ...phase(FAR, null), reversed: true }] }), { due: due("failed") });
+  expect(block("Итог проверки")).toHaveTextContent("Замеры этим ВАЦ остановлены.Похоже, переход стоит не той стороной, что при съёмке кривой. Переверните его — сторона с точкой к порту 1 — и проведите проверку заново.");
+  expect(screen.queryByText(/Почистите|Меры 6650F27|аннулирует/)).toBeNull();
+  expect(keys()).toEqual(["Провести проверку заново!"]);
+  fireEvent.click(screen.getByRole("button", { name: "Провести проверку заново" }));
+  expect(start).toHaveBeenLastCalledWith(undefined);
+  show(compare(FAR, { phases: [{ ...phase(FAR, null), reversed: true }] }), { due: due("due", true) });
+  expect(block("Итог проверки")).toHaveTextContent("Результат аннулирован");
+  expect(screen.queryByText(/не той стороной/)).toBeNull();
+  const run = curveRun([NEAR, FAR]);
+  show({ ...run, phases: run.phases.map((one, index) => ({ ...one, reversed: index === 1 })) });
+  expect(block("Итог проверки")).toHaveTextContent("Похоже, одно из подключений — другой стороной: сторона с точкой всегда к порту 1. Снимите кривую заново.");
+  expect(screen.queryByText(/Почистите/)).toBeNull();
+  expect(keys()).toEqual(["Снять заново!"]);
+});
+
 it("connections that disagree leave the old curve in force and are taken again", () => {
   const { start } = show(curveRun([NEAR, FAR]), { control: control() });
   const result = block("Итог проверки");
