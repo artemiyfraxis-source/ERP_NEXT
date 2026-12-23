@@ -2,7 +2,7 @@
 сохранялась, а не затиралась») — `workflows/vna_kept_calibration.py`, switched off until the bench check and the change of the
 СТО. The stub agent keeps «files» as agent 2.17.0 does: one per profile, found again only by their very hashes."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from uuid import UUID
 
 import pytest
@@ -114,10 +114,10 @@ def recalibrate(env, view):  # noqa: F811
     return state(env)
 
 
-def moment(value):
-    """An instant of the API: SQLite drops the zone of a stored moment, it was written in the clock's (+03:00)."""
+def moment(env, value):  # noqa: F811
+    """An instant of the API: SQLite drops the zone of a stored moment, it was written in the clock's."""
     parsed = datetime.fromisoformat(value)
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone(timedelta(hours=3)))
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=env["clock"].now.tzinfo)
 
 
 def row_of(env, view):  # noqa: F811
@@ -143,8 +143,8 @@ def args_of(env, op):  # noqa: F811
 def test_the_calibration_goes_on_in_the_next_session(kept, end):
     env = kept  # noqa: F811
     first = calibrate(env)
-    calibrated_at, valid_until = first["calibration"]["calibrated_at"], moment(first["calibration"]["valid_until"])
-    assert {k: moment(v) for k, v in first["calibration"]["kept"].items()} == dict(calibrated_at=moment(calibrated_at), valid_until=valid_until)
+    calibrated_at, valid_until = first["calibration"]["calibrated_at"], moment(env, first["calibration"]["valid_until"])
+    assert {k: moment(env, v) for k, v in first["calibration"]["kept"].items()} == dict(calibrated_at=moment(env, calibrated_at), valid_until=valid_until)
     assert "continued" not in first["calibration"]
     later(env, minutes=46)
     end(env, state(env))
@@ -158,8 +158,8 @@ def test_the_calibration_goes_on_in_the_next_session(kept, end):
     # Open and calibrated, nobody was asked, no ACM; the clock of the calibration itself — not four more hours.
     assert ops_of(env, view) == ["prepare", "apply_profile", "device_status"]
     assert view["session"]["state"] == "ready" and not view["session"]["error"] and view["session"]["failure"] is None
-    assert view["calibration"]["valid"] and moment(view["calibration"]["valid_until"]) == valid_until
-    assert moment(view["calibration"]["calibrated_at"]) == moment(calibrated_at)
+    assert view["calibration"]["valid"] and moment(env, view["calibration"]["valid_until"]) == valid_until
+    assert moment(env, view["calibration"]["calibrated_at"]) == moment(env, calibrated_at)
     assert view["calibration"]["continued"] == dict(session_id=first["session"]["id"], operator=first["session"]["operator"])
     assert [(s["key"], s["status"]) for s in view["session"]["steps"]] == [("calibration", "passed")]
     # Form В.1 has a row of this session with today's temperatures and the number of that calibration.
@@ -188,7 +188,7 @@ def test_it_goes_on_from_session_to_session_until_its_time_is_over(kept):
         later(env, minutes=90)
         stop(env, state(env))
         view = reopen(env)
-        assert moment(view["calibration"]["valid_until"]) == moment(first["calibration"]["valid_until"])
+        assert moment(env, view["calibration"]["valid_until"]) == moment(env, first["calibration"]["valid_until"])
         assert view["calibration"]["continued"]["session_id"] == first["session"]["id"]
     assert args_of(env, "apply_profile")[1]["calibration"] == args_of(env, "apply_profile")[2]["calibration"]
     later(env, minutes=61)   # 4 h 1 min: over in the middle of the session, and nothing to explain in the next one
@@ -320,7 +320,7 @@ def test_a_calibration_that_no_longer_fits_is_not_continued_and_says_why(kept, c
     view = reopen(env)
     assert view["session"]["state"] == "ready" and not view["session"]["error"] and not view["calibration"]["valid"]
     said = view["calibration"]["not_continued"]
-    assert reason in said["reason"] and moment(said["calibrated_at"]) == moment(first["calibration"]["calibrated_at"])
+    assert reason in said["reason"] and moment(env, said["calibrated_at"]) == moment(env, first["calibration"]["calibrated_at"])
     assert _events(env, "production.vna_bench_calibration_continued") == 0
     # Refused once, it is not tried again — even when what it was refused for has come back.
     env["part"], stub.temps, stub.reload, stub.lost_correction = PART, dict(TEMPS), {}, ()
