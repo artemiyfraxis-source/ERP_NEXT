@@ -127,7 +127,7 @@ services:
     command: ["python", "-m", "app.outbox_worker"]
 
   caddy:
-    image: caddy:2@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    image: caddy:2@sha256:0c994536bddb66445885237f1a5dcc1916bccea922661c76b4e9fc24061f9b52
     restart: unless-stopped
     mem_limit: 1g
     memswap_limit: 1g

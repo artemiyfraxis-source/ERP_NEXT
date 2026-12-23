@@ -56,7 +56,7 @@ step "сортировка: образ, как его спрашивает updat
 image=$(sed -n 's/^ *image: *\(postgres:[^ ]*\).*/\1/p' "$repo/deploy/docker-compose.yml" | head -1)
 libc=$(docker run --rm --network none --entrypoint getconf "$image" GNU_LIBC_VERSION | awk '{ print $2 }')
 versions=$(compose exec -T db psql -U erp -d erp -tAF ' ' -c "SELECT DISTINCT datcollversion, pg_database_collation_actual_version(oid)
-  FROM pg_database WHERE datallowconn AND datlocprovider = 'c' AND datcollversion IS NOT NULL")
+  FROM pg_database WHERE datlocprovider = 'c' AND datcollversion IS NOT NULL")
 echo "$image: glibc $libc; записано и действует: $versions"
 [ "$versions" = "$libc $libc" ]
 

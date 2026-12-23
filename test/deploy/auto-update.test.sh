@@ -145,6 +145,18 @@ ask 200
 check "the next run takes the same request" [ "$(approved)" = 0300_x ]
 check "and starts the update" started
 
+case_name="a request the server saw too late"
+GIT_COMMITTER_DATE="@$(($(date +%s) - 3700)) +0000" request "запрос approve=0300_x run=77"
+echo 0300_x > "$ERP_HOME/status/migration-approved"
+ask 200
+check "exit 0" [ "$rc" = 0 ]
+check "the update does not start" bash -c "[ ! -e '$ERP_HOME/update-now' ]"
+check "nothing is approved" [ -z "$(approved)" ]
+check "GitHub's API is not asked" [ ! -e "$ERP_HOME/curl.log" ]
+check "the banner and the button say to press again" status_is 's["ok"] is False and "запрос устарел" in s["reason"] and s["finished_at"].endswith("Z")'
+rm -f "$ERP_HOME/status/update-status.json"; ask 200
+check "it is not said twice" [ ! -e "$ERP_HOME/status/update-status.json" ]
+
 case_name="an ordinary request"
 request "запрос обновления сервера: other"
 ask 000

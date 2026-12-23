@@ -276,7 +276,7 @@ show dns-proxy                                 # static_a с <ИМЯ>
   | `db` | без предела, `oom_score_adj` −500, вес процессора 2048 | при нехватке памяти на сервере останавливается последней, процессор получает первой |
   | `api` | 16 ГБ (`ERP_API_MEMORY`) | 8 процессов по 2 ГБ; разовые команды `./erp.sh cli` — такой же предел у каждой |
   | `worker` | 4 ГБ (`ERP_WORKER_MEMORY`), вес 512 | один процесс |
-  | `backup` / `caddy` | 2 ГБ / 1 ГБ | копия идёт потоком; Caddy ответы не копит |
+  | `backup` / `caddy` / `caddy-lan` | 2 ГБ / 1 ГБ / 512 МБ | копия идёт потоком; Caddy ответы не копит |
   | репетиция: база / API | 8 ГБ / 8 ГБ, вес 512, `oom_score_adj` 800 | настройки PostgreSQL по умолчанию, один процесс; при нехватке уступает первой |
 
   Подкачки у контейнеров с пределом нет. Кончилась память у контейнера — останавливается процесс в нём, соседи работают;
@@ -321,6 +321,7 @@ show dns-proxy                                 # static_a с <ИМЯ>
      `/opt/erp/app/deploy/docker-compose.yml` (строки `db` и `backup`), `./erp.sh up -d db backup`, в каждой базе из списка
      `REINDEX DATABASE <имя>; ALTER DATABASE <имя> REFRESH COLLATION VERSION;`, `./erp.sh start api worker`. Затем обычная
      выкладка с тем же digest в репозитории.
+- Скачать заранее, чтобы обновление не ждало: `docker pull <строка image: целиком, с @sha256>`.
 - **Новая версия пакета**: `backend/requirements.lock.txt`, затем `python deploy/hash-requirements.py`.
 - Проверяет `test/deploy/images.test.sh` (`npm run test:deploy`), а сборку и запуск — GitHub: `.github/workflows/image.yml` на
   каждом PR, который меняет `Dockerfile`, `deploy/`, списки пакетов Python или npm. Перед слиянием такого PR нужен и он.
@@ -373,6 +374,8 @@ API больше не накатывает миграции при старте 
 пробелов) и подтверждает запуск в окружении GitHub `destructive-migration`. Сервер сам спрашивает GitHub об этом запуске: он
 должен быть с `main`, запущен владельцем и с этим id, иначе обновление идёт без отмашки. На самом сервере (root): id ревизии
 строкой в `/opt/erp/status/migration-approved`, затем `erp-update now`.
+
+**Запрос старше часа** (сервер или GitHub были недоступны) не выполняется: плашка скажет «запрос устарел», кнопку нажать снова.
 
 **Ручная репетиция без обновления** (ничего не меняет на проде, проверяет копию на текущей версии):
 `sudo bash /opt/erp/app/deploy/rehearse.sh /opt/erp/backups/pre-update/<копия>.dump <голова>`
