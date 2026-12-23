@@ -53,15 +53,20 @@ def band_points(grid: Sequence[float], band_hz: tuple[float, float]) -> tuple[fl
     return tuple(f for f in grid if band_hz[0] - TOLERANCE_HZ <= f <= band_hz[1] + TOLERANCE_HZ)
 
 
+def correction_ways(grid: Sequence[float], band_hz: tuple[float, float]) -> list[tuple[float, ...]]:
+    """The points a КБ may be corrected on, the better choice first: the whole sweep of the session, the points inside the band
+    of the КБ — the only ones judged. A band with one point of the grid (a customer's 1570–1580 МГц) is not a way: the file of
+    the result would hold that one, and a measurement has two at least."""
+    inside = band_points(grid, band_hz)
+    return [tuple(grid), *([inside] if 2 <= len(inside) < len(grid) else [])]
+
+
 def correction_sweeps(file_hz: tuple[float, float] | None, grid: Sequence[float], band_hz: tuple[float, float],
                       quantity: int = 1) -> list[tuple[float, ...]]:
-    """The points of the session's sweep the file corrects a КБ on, the better choice first: the whole sweep, else — a file that
-    ends below the grid — the points inside the band of the КБ, the only ones judged. Empty: it reaches neither, and a file is
-    never continued. The bench corrects by the first that serves, the plan counts on a correction when there is one: the last
-    point of the sweep inside a band to 11 ГГц is 10 998,389 МГц, and that is what both ask the file for."""
-    inside = band_points(grid, band_hz)
-    ways = [tuple(grid), *([inside] if len(inside) < len(grid) else [])]
-    return [points for points in ways if points and file_corrects(file_hz, (points[0], points[-1]), quantity)]
+    """The ways (`correction_ways`) whose every point the file reaches; none — a file is never continued. The bench corrects by
+    the first that serves, the plan counts on a correction when there is one: the last point of the sweep inside a band to
+    11 ГГц is 10 998,389 МГц, and that is what both ask the file for."""
+    return [points for points in correction_ways(grid, band_hz) if file_corrects(file_hz, (points[0], points[-1]), quantity)]
 
 
 @dataclass(frozen=True)
