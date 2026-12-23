@@ -74,7 +74,8 @@ def test_otk_facts_are_counted_by_postgresql(engine):
         first, second = _task("708К.4", "КБ1", 8, number="ПЗ-1"), _task(" 708к.4 ", " кб1 ", 2, number="ПЗ-2")
         cancelled = _task("708К.4", "КБ3", 1, number="ПЗ-3", status=ProductionStatus.CANCELLED)
         other = _task("709К.1", "КБ1", 1, number="ПЗ-4")
-        for task in (first, second, cancelled, other):
+        other_cancelled = _task("709К.1", "КБ1", 2, number="ПЗ-5", status=ProductionStatus.CANCELLED)
+        for task in (first, second, cancelled, other, other_cancelled):
             tasks.add(task)
         session.flush()
         _pieces(session, first,
@@ -85,6 +86,9 @@ def test_otk_facts_are_counted_by_postgresql(engine):
         _pieces(session, second, ("Брак", True, ()), ("В работе", False, ()))
         _pieces(session, cancelled, ("Брак", False, ()))
         _pieces(session, other, ("Принято ОТК", True, ()))
+        _pieces(session, other_cancelled, ("Принято ОТК", True, ()), ("Брак", False, (("rejected", None),)))
         session.commit()
         assert read_otk_facts(session, {"708К.4"}) == {"708К.4|КБ1": OtkFacts(accepted=4, rework=1, rejected=2, undecided=3)}
+        assert read_otk_facts(session, {"708К.4", "709К.1"}) == {
+            "708К.4|КБ1": OtkFacts(accepted=4, rework=1, rejected=2, undecided=3), "709К.1|КБ1": OtkFacts(accepted=1, cancelled=2)}
         assert read_otk_facts(session, {"999К.9"}) == {}

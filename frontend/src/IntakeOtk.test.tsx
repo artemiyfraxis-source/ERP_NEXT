@@ -10,7 +10,7 @@ const plain = (node: HTMLElement) => node.textContent?.replace(/\u00a0/g, " ");
 
 const act = (over: Partial<IntakeAct> = {}): IntakeAct => ({ grn: "FRX.26.000014", quantity: "10", received_at: "2026-12-20T09:00:00", location: "A1", grn_contract_version: 1,
   quality_state: "RELEASED", quality_basis: "Приёмка из производства", ...over });
-const otk = (over: Partial<OtkFacts> = {}): OtkFacts => ({ accepted: 8, rework: 1, rejected: 1, undecided: 0, excess: "0", outside: "0", ...over });
+const otk = (over: Partial<OtkFacts> = {}): OtkFacts => ({ accepted: 8, rework: 1, rejected: 1, undecided: 0, cancelled: 0, excess: "0", outside: "0", ...over });
 const row = (over: Partial<IntakeRow> = {}) => ({ project: "814К.2", customer: "Заказчик", deadline: null, item_index: "КБ1", name: "Жгут", unit: "шт", stage: "Готово",
   project_stage: "Готово", needed: "10", launched: "10", delivered: "10", accepted: "10", packed: "0", sent: "0", remaining: "5", good_id: "g", good_version: 1, grn: null,
   location: "", pack_permission_remaining: "0", tasks: [], acts: [act()], ...over }) as IntakeRow;
@@ -47,6 +47,12 @@ it("карточка: брак точно среди принятого — ян
 it("карточка: часть КБ сделана вне заданий ERP — строка нейтральна и называет эти штуки", () => {
   const [cell] = openCard(row({ otk: otk({ outside: "3" }) }));
   expect(plain(cell)).toBe("принято 8 · на доработке 1 · брак 1 · без решения 0 · 3 шт вне заданий ERP");
+  expect(cell.querySelector(".tone-warn, [title]")).toBeNull();
+});
+
+it("карточка: изделия отменённых заданий — строка нейтральна и называет их", () => {
+  const [cell] = openCard(row({ otk: otk({ cancelled: 5 }) }));
+  expect(plain(cell)).toBe("принято 8 · на доработке 1 · брак 1 · без решения 0 · 5 шт из отменённых заданий");
   expect(cell.querySelector(".tone-warn, [title]")).toBeNull();
 });
 

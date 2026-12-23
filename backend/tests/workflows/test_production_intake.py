@@ -510,8 +510,9 @@ def _seed_pieces(engine, number: str, *pieces: tuple) -> None:
         session.commit()
 
 
-def _facts(accepted=0, rework=0, rejected=0, undecided=0, excess="0", outside="0") -> dict:
-    return {"accepted": accepted, "rework": rework, "rejected": rejected, "undecided": undecided, "excess": excess, "outside": outside}
+def _facts(accepted=0, rework=0, rejected=0, undecided=0, cancelled=0, excess="0", outside="0") -> dict:
+    return {"accepted": accepted, "rework": rework, "rejected": rejected, "undecided": undecided, "cancelled": cancelled,
+            "excess": excess, "outside": outside}
 
 
 @pytest.mark.parametrize(("piece", "expected"), [
@@ -632,6 +633,52 @@ def test_kb_partly_made_outside_erp_tasks_stays_neutral(intake_api):
     assert accepted(53, "3", "k-o2") == _facts(accepted=49, rejected=1, outside="3")
 
 
+def test_pieces_shipped_before_erp_are_not_counted_against_erp_pieces():
+    """Заказ 100, до ERP уехало 30, в ERP задания на 70 штук, 5 — брак; склад принял 40 из 65 годных: принято всего 70, но
+    брак на складе не доказан."""
+    from app.workflows.goods_qc import OtkFacts
+    kb = KbProduction(
+        key="720К.1|КБ1", project="720К.1", item_index="КБ1", name="Жгут", run=Decimal(70), delivered=Decimal(70),
+        tasks=(TaskShare("ПЗ-1", "Выполнено", "", 70, Decimal(70)),),
+    )
+    good = _good("КБ1", 100).ship_before_erp(Decimal(30))
+
+    def row(accepted_in_erp: int):
+        [result] = intake_rows(IntakeFacts(
+            projects=(PlanProjectSnapshot(project="720К.1"),), production={kb.key: kb},
+            goods=(replace(good, accepted=good.accepted + accepted_in_erp),),
+            otk={kb.key: OtkFacts(accepted=65, rejected=5)}))
+        return result
+
+    first = row(40)
+    assert (first.accepted, first.otk_excess, first.otk_outside) == (70, 0, 0)
+    assert first.remaining == 30  # предел приёмки прежний: заказ 100 − принято 70
+    assert (row(65).otk_excess, row(66).otk_excess, row(70).otk_excess) == (0, 1, 5)
+    assert (row(71).otk_excess, row(71).otk_outside) == (0, 1)
+
+
+def test_pieces_of_a_cancelled_task_make_the_line_neutral(intake_api):
+    """5 годных приняты из отменённого задания, новое — на 5 с одним браком: принято 5, счёт по новому заданию «доказал»
+    бы брак. Изделия отменённого названы, строка нейтральна."""
+    client, engine = intake_api
+    with Session(engine) as session:
+        SqlAlchemyProductionRepository(session).add(_task("708К.4", "КБ10", 5, number="ПЗ-9", status=ProductionStatus.CANCELLED))
+        session.commit()
+    _seed_pieces(engine, "ПЗ-3", *[("Принято ОТК", True, ())] * 4, ("Брак", True, ()))
+    assert client.post("/api/shipping/finished-goods/accept", headers={"Idempotency-Key": "k-c1"}, json={
+        "lines": [{"project": "708К.4", "item_index": "КБ10", "quantity": "5"}]}).status_code == 200
+    assert _otk(client, "КБ10") == _facts(accepted=4, rejected=1, excess="1")
+    _seed_pieces(engine, "ПЗ-9", *[("Принято ОТК", True, ())] * 5)
+    assert _otk(client, "КБ10") == _facts(accepted=4, rejected=1, cancelled=5)
+
+
+def test_outside_pieces_are_named_only_beyond_the_cancelled_ones():
+    from app.workflows.goods_qc import OtkFacts
+    value = OtkFacts(accepted=9, rejected=1, cancelled=5)
+    assert [(value.excess(Decimal(n), Decimal(10)), value.outside(Decimal(n), Decimal(10))) for n in (10, 15, 17)] == [
+        (0, 0), (0, 0), (0, 2)]
+
+
 def test_pieces_from_stock_do_not_prove_defects_in_stock_and_surplus_lots_do():
     from app.workflows.goods_qc import OtkFacts
     kb = KbProduction(
@@ -659,5 +706,7 @@ def test_otk_facts_take_two_queries_for_the_whole_list(intake_api):
         _rows(client)
     finally:
         event.remove(engine, "before_cursor_execute", listener)
-    assert sum("production_qc_reviews" in sql for sql in statements) == 1
+    [reviews] = [sql for sql in statements if "production_qc_reviews" in sql]
+    # Последняя попытка ищется только у заданий открытых проектов, а не по всей истории ОТК.
+    assert reviews.count("production_tasks.project IN") == 2
     assert sum("FROM production_serials" in sql for sql in statements) == 1

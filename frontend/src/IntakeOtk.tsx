@@ -23,7 +23,8 @@ export function OtkFactsText({ row }: { row: Pick<IntakeRow, "otk" | "unit"> }) 
   const parts = [["принято", otk.accepted], ["на доработке", otk.rework], ["брак", otk.rejected], ["без решения", otk.undecided]]
     .map(([word, count]) => `${word} ${formatNumber(count as number)}`.replace(/ /g, NBSP));
   if (excess > 0) parts.push(`принято складом на${NBSP}${formatNumber(excess)} больше, чем${NBSP}годных`);
-  else if (outside > 0) parts.push(`${formatNumber(outside)}${NBSP}${row.unit} вне${NBSP}заданий${NBSP}ERP`);
+  if (otk.cancelled > 0) parts.push(`${formatNumber(otk.cancelled)}${NBSP}${row.unit} из${NBSP}отменённых заданий`);
+  if (outside > 0) parts.push(`${formatNumber(outside)}${NBSP}${row.unit} вне${NBSP}заданий${NBSP}ERP`);
   return <span className={excess > 0 ? "intake-otk tone-warn" : "intake-otk"}
     title={excess > 0 ? "Среди принятого складом есть изделия на доработке или с браком ОТК: остальных изделий у КБ меньше, чем принято" : undefined}>{parts.join(`${NBSP}· `)}</span>;
 }

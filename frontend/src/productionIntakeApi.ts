@@ -20,8 +20,8 @@ export interface IntakeAct extends GrnPassport {
 }
 
 /** Решения ОТК по изделиям КБ, штук. `excess` — на сколько принятое складом больше годных («0» — не доказано), `outside` —
- *  сколько принято вне заданий ERP. */
-export interface OtkFacts { accepted: number; rework: number; rejected: number; undecided: number; excess: string; outside: string }
+ *  сколько принято вне заданий ERP, `cancelled` — изделия отменённых заданий. */
+export interface OtkFacts { accepted: number; rework: number; rejected: number; undecided: number; cancelled: number; excess: string; outside: string }
 
 export interface IntakeRow {
   project: string;

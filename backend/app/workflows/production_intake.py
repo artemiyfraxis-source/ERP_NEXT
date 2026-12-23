@@ -114,14 +114,19 @@ class IntakeRow:
         return self.accepted - (self.good.transferred if self.good is not None else ZERO) + self.surplus
 
     @property
+    def _taken_for_otk(self) -> Decimal:
+        """Принятое, которое сравнивают с изделиями ERP: без отгруженного до ERP — эти штуки не из её заданий."""
+        return max(self.taken_from_shop - (self.good.before_erp if self.good is not None else ZERO), ZERO)
+
+    @property
     def otk_excess(self) -> Decimal:
         """На сколько принятое складом больше годных изделий КБ (`OtkFacts.excess`) — только предупреждение."""
-        return self.otk.excess(self.taken_from_shop, max(self.launched, self.delivered)) if self.otk else ZERO
+        return self.otk.excess(self._taken_for_otk, max(self.launched, self.delivered)) if self.otk else ZERO
 
     @property
     def otk_outside(self) -> Decimal:
         """Сколько принятых штук сделано вне заданий ERP (`OtkFacts.outside`)."""
-        return self.otk.outside(self.taken_from_shop, max(self.launched, self.delivered)) if self.otk else ZERO
+        return self.otk.outside(self._taken_for_otk, max(self.launched, self.delivered)) if self.otk else ZERO
 
     @property
     def remaining(self) -> Decimal:

@@ -23,11 +23,13 @@ from app.modules.production.traceability import DefectDisposition, SerialStatus,
 
 @dataclass(frozen=True)
 class OtkFacts:
-    """Изделия КБ (штуки) по последнему слову ОТК; `undecided` — решения нет."""
+    """Изделия КБ (штуки) по последнему слову ОТК; `undecided` — решения нет. `cancelled` — изделия отменённых заданий:
+    в решения не входят, но сделанные до отмены могут лежать на складе."""
     accepted: int = 0
     rework: int = 0
     rejected: int = 0
     undecided: int = 0
+    cancelled: int = 0
 
     @property
     def pieces(self) -> int:
@@ -36,15 +38,17 @@ class OtkFacts:
     def excess(self, taken: Decimal, made: Decimal) -> Decimal:
         """На сколько принятое складом от цеха (`taken`) больше годных: столько штук на доработке или в браке точно среди
         принятого; 0 — не доказано. `made` — сделано или делается по заданиям (штуки могут быть и без номеров). Принято
-        больше, чем изделий с номерами, — часть сделана мимо них, сколько именно, ERP не знает: счёт ничего не доказывает."""
+        больше, чем изделий с номерами, — часть сделана мимо них, сколько именно, ERP не знает: счёт ничего не доказывает.
+        Так же и с изделиями отменённых заданий: принятое могло быть из них."""
         defective = self.rework + self.rejected
-        if not defective or taken > self.pieces:
+        if not defective or self.cancelled or taken > self.pieces:
             return Decimal(0)
         return max(taken - (max(made, Decimal(self.pieces)) - defective), Decimal(0))
 
     def outside(self, taken: Decimal, made: Decimal) -> Decimal:
-        """Сколько принятых штук точно сделано вне заданий ERP: их больше, чем заданий и изделий с номерами."""
-        return max(taken - max(made, Decimal(self.pieces)), Decimal(0))
+        """Сколько принятых штук точно сделано вне заданий ERP: их больше, чем заданий и изделий с номерами,
+        отменённые задания включены."""
+        return max(taken - max(made, Decimal(self.pieces)) - self.cancelled, Decimal(0))
 
 
 def otk_verdict(status: str, in_box: bool, review_state: str | None, disposition: str | None) -> str:
@@ -62,28 +66,32 @@ def otk_verdict(status: str, in_box: bool, review_state: str | None, disposition
 
 
 def read_otk_facts(session: Session, projects: Collection[str]) -> dict[str, OtkFacts]:
-    """`kit_stage_key` КБ → факты ОТК по неотменённым заданиям проектов `projects` (№ в каноне). Два запроса на весь
-    список, счёт — в базе; КБ без изделий в словаре нет."""
+    """`kit_stage_key` КБ → факты ОТК по заданиям проектов `projects` (№ в каноне); изделия отменённых — отдельным числом.
+    Два запроса на весь список, счёт — в базе и только по этим проектам; КБ без изделий живых заданий в словаре нет."""
     task, serial, review = ProductionTaskRow, ProductionSerialRow, ProductionQcReviewRow
-    live = task.status != ProductionStatus.CANCELLED.value
-    names = [name for name in session.scalars(select(task.project).where(live).distinct())
+    names = [name for name in session.scalars(select(task.project).distinct())
              if normalize_project_number(name) in projects]
     if not names:
         return {}
-    last = select(review.serial_id, func.max(review.attempt).label("attempt")).group_by(review.serial_id).subquery()
-    fields = (task.project, task.item, serial.status, serial.current_box_id.is_not(None), review.state, review.disposition)
+    last = (
+        select(review.serial_id, func.max(review.attempt).label("attempt"))
+        .join(serial, serial.id == review.serial_id).join(task, task.id == serial.task_id)
+        .where(task.project.in_(names)).group_by(review.serial_id).subquery()
+    )
+    fields = (task.project, task.item, task.status, serial.status, serial.current_box_id.is_not(None), review.state, review.disposition)
     rows = session.execute(
         select(*fields, func.count())
         .select_from(serial)
         .join(task, task.id == serial.task_id)
         .outerjoin(last, last.c.serial_id == serial.id)
         .outerjoin(review, and_(review.serial_id == last.c.serial_id, review.attempt == last.c.attempt))
-        .where(live, task.project.in_(names))
+        .where(task.project.in_(names))
         .group_by(*fields)
     )
     counts: dict[str, dict[str, int]] = {}
-    for project, item, status, in_box, state, disposition, pieces in rows:
+    for project, item, task_status, status, in_box, state, disposition, pieces in rows:
         kb = counts.setdefault(kit_stage_key(project, item), {})
-        verdict = otk_verdict(status, bool(in_box), state, disposition)
+        verdict = ("cancelled" if task_status == ProductionStatus.CANCELLED.value
+                   else otk_verdict(status, bool(in_box), state, disposition))
         kb[verdict] = kb.get(verdict, 0) + pieces
-    return {key: OtkFacts(**kb) for key, kb in counts.items()}
+    return {key: OtkFacts(**kb) for key, kb in counts.items() if set(kb) != {"cancelled"}}
