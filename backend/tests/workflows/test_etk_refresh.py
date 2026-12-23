@@ -22,6 +22,7 @@ from app.modules.techcards.infrastructure import (
 )
 from app.modules.techcards.operation_cards import parse_operation_library
 from app.modules.techcards.project_cards import ProjectTechcard, TechcardRevision, TechcardStatus, operation_key
+from app.shared.persistence import AuditEventRow
 from app.workflows import etk_refresh
 from app.workflows.etk_refresh import NOTE_PREFIX, run_refresh
 from app.workflows.techcard_build import load_refs, with_technology
@@ -519,6 +520,68 @@ def test_a_wire_warning_is_the_same_warning_when_only_its_similar_marks_or_numbe
     assert _warning_change([PINOUT], [PINOUT.replace("(2 из 2)", "(1 из 2)")]) is False
     assert _warning_change([SIMILAR_WIRE], []) is False  # removed: not quiet
     assert _warning_change([SIMILAR_WIRE], [more, WARNED]) is False
+
+
+NO_SECTION = "Операция 2 (PRS_TERMINAL_auto): нет нормы терминала SMA-C174P для «Жгут покупной» — сечение провода не определено"
+UNCONFIRMED = "Операция 3 (PRS_TERMINAL_auto): сечение провода «Жгут покупной» не подтверждено базой — норма терминала T-1 по строке без сечения"
+
+
+@pytest.mark.parametrize("text", [NO_SECTION, UNCONFIRMED])
+def test_a_reason_named_for_the_first_time_is_told_without_a_revision(base, monkeypatch, text):
+    """Coordinator 23.12.2026: no revision for the reason alone — but it reaches the card, the report and the journal at once."""
+    _store(base, _derive(base))
+    _settle(base)
+    before = deepcopy(_row(base).document)
+    _with_warning(monkeypatch, text)
+
+    preview = run_refresh(base, now=T1, everything=True, dry_run=True)
+    line = f"228К.20 КБ1: без ревизии; причина названа впервые: {text}"
+    assert line in preview.text().splitlines() and _row(base).document == before
+
+    report = run_refresh(base, now=T1, everything=True)
+
+    assert line in report.text().splitlines()
+    assert "на проверку технологу 0, без ревизии с причиной, названной впервые, 1, без изменений 0, пропущено 0" in report.text()
+    assert report.count("revised", "refreshed") == 0
+    row = _row(base)
+    assert (row.revision, row.document) == (1, {**before, "warnings": [*before["warnings"], text]})
+    assert text in etk_derive.open_warnings(row.document)  # the plate of the card, «Проверить нормы обжима» of the home page
+    [revision] = _revisions(base)
+    assert revision.document == before  # the issued revision is as it was
+    with SqlAlchemyTechcardsUnitOfWork(base) as uow:
+        [event] = uow.session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "techcards.project_norm_reasons_told")).all()
+        assert event.details == {"revision": 1, "reason": f"причина названа впервые: {text}"} and event.actor_name == etk_refresh.ACTOR_NAME
+        uow.commit()
+
+    version = row.version
+    again = run_refresh(base, now=T1, everything=True)
+    assert "на проверку технологу 0, без изменений 1, пропущено 0" in again.text() and "впервые" not in again.text()
+    assert _row(base).version == version
+
+
+@pytest.mark.parametrize("text", [NO_SECTION, UNCONFIRMED, PINOUT, SIMILAR_WIRE])
+def test_a_draft_gets_every_warning_at_once(base, monkeypatch, text):
+    """No quiet warning is kept back from a draft: it would be issued without it (coordinator 23.12.2026)."""
+    _store(base, _derive(base), issued=False)
+    _settle(base)
+    _with_warning(monkeypatch, text)
+
+    report = run_refresh(base, now=T1, everything=True)
+
+    assert report.count("refreshed") == 1 and "причина названа впервые" not in report.text()
+    assert text in etk_derive.open_warnings(_row(base).document)
+
+
+def test_a_reason_and_another_quiet_warning_only_the_reason_joins_the_card(base, monkeypatch):
+    _store(base, _derive(base))
+    _settle(base)
+    _with_warning(monkeypatch, PINOUT)
+    _with_warning(monkeypatch, NO_SECTION)
+    assert "названной впервые, 1" in run_refresh(base, now=T1, everything=True).text()
+    warnings = _row(base).document["warnings"]
+    assert NO_SECTION in warnings and PINOUT not in warnings  # the pinout waits for a revision (12.12.2026)
+    again = run_refresh(base, now=T1, everything=True)
+    assert again.count("unchanged") == 1 and "впервые" not in again.text()
 
 
 def test_any_other_new_warning_still_revises_the_card(base, monkeypatch):

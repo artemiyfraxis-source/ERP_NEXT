@@ -45,6 +45,7 @@ from app.modules.shipping.domain import (
     DeliveryTerms, Shipment, ShipmentStatus, UpdType, gap_labels, shipping_gap_codes,
 )
 from app.modules.shipping.infrastructure import ShipmentLineRow, ShipmentRow
+from app.modules.techcards.etk_builder import missing_norms, tells_of_norm
 from app.modules.techcards.etk_derive import open_warnings
 from app.modules.techcards.project_cards import TechcardStatus
 from app.shared.clock import shop_day, shop_now
@@ -518,11 +519,22 @@ def _draft_state(document: dict | None) -> str:
     return f"не решено предупреждений: {left}" if left else "собрана, можно выпускать"
 
 
+def _norm_state(warnings: list[str]) -> str:
+    """Что спросить у выданной ЭТК о нормах обжима: у скольких обжимов её нет и сколько раз она стоит без подтверждённого
+    сечения провода."""
+    missing, rest = len(missing_norms(warnings)), sum(not missing_norms([text]) for text in warnings)
+    return _join(f"нет нормы: {missing}" if missing else "", f"сечение провода не подтверждено: {rest}" if rest else "")
+
+
 def _techcards(principal: Principal, projects: list[_Project], cards: list, today: date) -> list[dict | None]:
     closed = {normalize_project_number(item.project) for item in projects if item.closed}
-    drafts = sorted((card for card in cards if card.status is TechcardStatus.DRAFT
-                     and normalize_project_number(card.project) not in closed),
-                    key=lambda card: (card.deadline or date.max, card.project, card.item_index))
+    current = sorted((card for card in cards if normalize_project_number(card.project) not in closed),
+                     key=lambda card: (card.deadline or date.max, card.project, card.item_index))
+    drafts = [card for card in current if card.status is TechcardStatus.DRAFT]
+    # Непринятые предупреждения о норме обжима в выданных ЭТК: причину обновление дописывает в карту без ревизии
+    # (`etk_refresh._with_told_reasons`), и без этой строки её увидел бы только тот, кто откроет карту.
+    asked = [(card, found) for card in current if card.status is TechcardStatus.ISSUED
+             and (found := [text for text in open_warnings(card.document) if tells_of_norm(text)])]
     without = [item for item in projects if not item.closed and not item.has_card]
     return [
         _row("etk_draft", G_TECHCARDS, "Выпустить ЭТК", CARDS, "techcards", "Выпустить", count=len(drafts),
@@ -531,6 +543,11 @@ def _techcards(principal: Principal, projects: list[_Project], cards: list, toda
              items=[_item(_join(card.project, card.item_index), "techcards", {"card": str(card.id)}, detail=_draft_state(card.document),
                           date_value=card.deadline, today=today) for card in drafts],
              params=_place("project", (card.project for card in drafts), {"card": str(drafts[0].id)} if drafts else None)),
+        _row("etk_norms", G_TECHCARDS, "Проверить нормы обжима", CARDS, "techcards", "Проверить", count=len(asked),
+             hint=_first(f"{card.project} · {card.item_index}" for card, _found in asked),
+             items=[_item(_join(card.project, card.item_index), "techcards", {"card": str(card.id)}, detail=_norm_state(found))
+                    for card, found in asked],
+             params=_place("project", (card.project for card, _found in asked), {"card": str(asked[0][0].id)} if asked else None)),
         _row("no_techcard", G_TECHCARDS, "Собрать ЭТК проекта", PROJECTS, "projects", "Собрать", count=len(without),
              date_value=_earliest(item.deadline for item in without), date_label="дедлайн",
              hint=_first(item.project for item in without), today=today,

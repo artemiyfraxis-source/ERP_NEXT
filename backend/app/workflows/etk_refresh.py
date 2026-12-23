@@ -9,6 +9,8 @@ every card that has `inputs`, and compares with the stored document:
 
     different  → issued card: revision N+1 (`source='auto'`, `diff`, journal reason); draft: refreshed in place
     same       → nothing (the hash is stamped when it was missing)
+    only the reason of a missing crimp norm is new → issued card: no revision, the reason joins the card's own `warnings` (the
+                 revision's frozen copy stays); a line of the report, a journal event, «Проверить нормы обжима» of the home page
     conflicts  → saved operations, routes or sketches cannot be mapped: keep the previous document and revision;
                  set `review_note` «нужна проверка технолога: …». `template_changed` is a journal note only.
                  A hand edit or sketch saved for other assembly sizes (`dimension_changed`, «Длина изменилась —
@@ -54,8 +56,10 @@ from app.modules.references.domain import TERMINAL_TABS, ReferenceKind
 from app.modules.references.infrastructure import ETK_REFRESH_FLAG, ReferenceEntryRow, SqlAlchemyReferencesUnitOfWork
 from app.modules.references.coax_vswr import STATUS_OK, assembly_loss_norm
 from app.modules.techcards import etk_derive
-from app.modules.techcards.etk_builder import EQUIPMENT_ID, missing_norms, quiet_warning_identity
-from app.modules.techcards.etk_derive import BUILD_FAILED, MISSING_OPERATION, NO_INPUTS, ROUTE_NOT_APPLIED, TEMPLATE_CHANGED
+from app.modules.techcards.etk_builder import EQUIPMENT_ID, missing_norms, quiet_warning_identity, tells_of_norm
+from app.modules.techcards.etk_derive import (
+    BUILD_FAILED, MISSING_OPERATION, NO_INPUTS, ROUTE_NOT_APPLIED, TEMPLATE_CHANGED, normalized_key, open_warnings,
+)
 from app.modules.techcards.infrastructure import ProjectTechcardRow, RefreshRequestRow, SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.project_cards import (
     REVIEW_NOTE_PREFIX, OperationSketch, ProjectTechcard, TechcardRevision, TechcardStatus,
@@ -180,17 +184,19 @@ class CardResult:
     changes: tuple[dict[str, str], ...] = ()
     conflicts: tuple[dict[str, str], ...] = ()
     revision: int | None = None
+    told: tuple[str, ...] = ()  # reasons of crimp norms named for the first time: in the card's warnings, without a revision
 
     def line(self) -> str:
         names = ", ".join(dict.fromkeys(item["field"] for item in self.changes)) or "—"
         one = lambda value: " / ".join(part.strip() for part in str(value or "").splitlines() if part.strip()) or "—"  # noqa: E731
         head = {
             "revised": "было бы выпущено" if self.revision is None else f"выпущена ревизия {self.revision}",
-            "refreshed": "черновик обновлён", "unchanged": "без изменений", "conflict": "нужна проверка технолога",
+            "refreshed": "черновик обновлён", "unchanged": "без ревизии" if self.told else "без изменений",
+            "conflict": "нужна проверка технолога",
             "skipped": "пропущена (правили во время запуска) — в следующий раз", "failed": "ошибка",
             "deferred": "ревизия по нормам — в следующий запуск (предел запуска)",
         }[self.status]
-        text_ = f"{self.label}: {head}"
+        text_ = f"{self.label}: {head}" + (f"; причина названа впервые: {'; '.join(self.told)}" if self.told else "")
         if self.changes:
             text_ += f" — {names}"
         for item in self.conflicts:
@@ -336,21 +342,26 @@ def evaluate(
     else:
         note = None if (card.review_note or "").startswith(NOTE_PREFIX) else card.review_note
     changes = etk_derive.document_diff(without_identity(card.document), without_identity(document), norm_loss=norm_loss_db)
-    if _only_new_quiet_warnings(card.document, document, changes):
+    told: tuple[str, ...] = ()
+    if card.status is TechcardStatus.ISSUED and _only_new_quiet_warnings(card.document, document, changes):
         # 12.12.2026 (coordinator): a new «нет распиновки» warning alone never issues a revision by itself — no bulk rewrite
         # of issued cards, no ТД set. It shows on the next manual build, «Пересобрать» or issue. The same for an unknown
-        # wire name with a similar mark in the cable bases (13.12.2026) — `etk_builder.QUIET_WARNINGS`.
+        # wire name with a similar mark in the cable bases (13.12.2026) — `etk_builder.QUIET_WARNINGS`. A draft is never quiet:
+        # it would be issued without the warning. The reason of a crimp norm is not kept back at all (23.12.2026).
         changes = []
+        warnings, told = _with_told_reasons(card.document or {}, document)
+        if told:
+            card = replace(card, document={**(card.document or {}), "warnings": warnings})
     renamed = False
     if rename_reason and not changes and not hard:
         changes = etk_derive.title_diff(without_identity(card.document), without_identity(document))
         renamed = bool(changes)
     status = "conflict" if hard else "unchanged"
     if not changes:
-        if new_hash == card.derived_hash and note == card.review_note:
+        if new_hash == card.derived_hash and note == card.review_note and not told:
             return None, None, CardResult(card.id, label, status, conflicts=tuple(hard))
         stamped = replace(card, derived_hash=new_hash, review_note=note, version=card.version + 1, updated_at=ctx.now)
-        return stamped, None, CardResult(card.id, label, status, conflicts=tuple(hard))
+        return stamped, None, CardResult(card.id, label, status, conflicts=tuple(hard), told=told)
     # The norms this document brought from БД.ОП become the card's own (in its inputs, with the revision): every later
     # run — the norm pass on or off — starts from them and never brings the stored ones back (review of #1536).
     inputs = accept_norms(card.inputs, document)
@@ -398,6 +409,25 @@ def _only_new_quiet_warnings(old: Mapping[str, Any] | None, new: Mapping[str, An
         rest.remove(twin)
         changed = True
     return (bool(rest) or changed) and all(quiet_warning_identity(item) is not None for item in rest)
+
+
+def _with_told_reasons(old: Mapping[str, Any], new: Mapping[str, Any]) -> tuple[list[str], tuple[str, ...]]:
+    """(the warnings of an issued card with the reasons its fresh build names for the first time, these reasons): why a crimp has
+    no norm, or that no base confirms the section its norm stands for (coordinator 23.12.2026). A reason takes the place of
+    the same missing norm in its old words. Accepted «как есть», these stay with their acceptance until a revision: it was
+    given for them. The other quiet warnings wait for a revision too (12.12.2026)."""
+    before, after = ([str(item) for item in document.get("warnings") or []] for document in (old, new))
+    unsettled = {normalized_key(item) for item in open_warnings(old)}
+
+    def among(item: str, norms: frozenset[tuple[str, str]]) -> bool:
+        own = missing_norms([item])
+        return bool(own) and own <= norms
+    accepted = missing_norms(item for item in before if item not in after and normalized_key(item) not in unsettled)
+    told = tuple(item for item in after if item not in before and tells_of_norm(item) and not among(item, accepted))
+    said = missing_norms(told)
+    kept = [item for item in before if item not in after and not (normalized_key(item) in unsettled and among(item, said))]
+    # In the order of the fresh build: with nothing kept back the two lists are equal, and the next run finds nothing.
+    return [*(item for item in after if item in before or item in told), *kept], told
 
 
 def norm_loss_db(norm: Mapping[str, Any]) -> float | None:
@@ -449,7 +479,7 @@ class Report:
         lines = [f"{head}: запросов {self.requests}, карт {len(self.cards)}"]
         if self.note:
             lines.append(self.note)
-        lines += [item.line() for item in self.cards if item.status != "unchanged" or item.conflicts]
+        lines += [item.line() for item in self.cards if item.status != "unchanged" or item.conflicts or item.told]
         review = sum(1 for item in self.cards if item.conflicts or item.status == "conflict")
         projects: dict[str, int] = {}
         for item in self.cards:
@@ -469,9 +499,11 @@ class Report:
                              f"{self.count('deferred')}")
         else:
             lines.append("Нормы времени из справочника операций не сверялись (ETK_NORM_REFRESH не 1 или --skip-reason norms)")
+        told = sum(1 for item in self.cards if item.told and item.status == "unchanged")
         lines.append(
             f"Итого: ревизий {self.count('revised')}, черновиков {self.count('refreshed')}, на проверку технологу "
-            f"{review}, без изменений {self.count('unchanged')}, пропущено {self.skipped}")
+            f"{review}, " + (f"без ревизии с причиной, названной впервые, {told}, " if told else "")
+            + f"без изменений {self.count('unchanged') - told}, пропущено {self.skipped}")
         return "\n".join(lines)
 
 
@@ -601,8 +633,13 @@ def _refresh_one(sessions: sessionmaker[Session], card_id: UUID, ctx: Context, d
 def save_result(uow: Any, updated: ProjectTechcard, revision: TechcardRevision | None, result: CardResult,
                 now: datetime) -> None:
     """Write what `evaluate` decided into an open techcards unit of work: the card, its revision, the automatic ТД
-    issue and the journal. Never commits."""
+    issue and the journal — of a revision, or of the reasons an issued card got without one. Never commits."""
     uow.techcards.save(updated)
+    if result.told:
+        uow.audit.add(AuditEvent(
+            id=uuid4(), aggregate_id=updated.id, event_type="techcards.project_norm_reasons_told",
+            actor=Actor(id=uuid4(), name=ACTOR_NAME, department=""), occurred_at=now,
+            details={"revision": updated.revision, "reason": f"причина названа впервые: {'; '.join(result.told)}"}))
     if revision is not None:
         uow.techcards.add_revision(revision)
         td_auto.on_revision(uow, updated, revision.reason, now)

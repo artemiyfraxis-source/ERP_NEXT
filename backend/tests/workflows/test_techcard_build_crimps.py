@@ -364,7 +364,7 @@ def _before_the_reasons(inputs: dict, refs: Refs | None = None) -> dict:
         for operation in enriched["ops"]:
             operation["terminalNorm"].pop("gaps", None)
             for row in operation["terminalNorm"]["bySection"]:
-                if operation["ep"]["termArt"] == EMPTY_LUG["terArticle"]:
+                if operation["ep"]["termArt"] in SILENT:
                     row["found"] = True
         return enriched
     document, conflicts = etk_derive.derive(inputs, {}, enrich, CARDS)
@@ -374,6 +374,8 @@ def _before_the_reasons(inputs: dict, refs: Refs | None = None) -> dict:
 
 EMPTY_LUG = {**LUG, "terArticle": "НК 95-10", "terPullForceMin": "", "awgFrom": "", "awgTo": "", "mm2From": "95", "mm2To": "95"}
 GAPPY = {**SYM, "terArticle": "SYM-GAP", "terCrimpHeight": "24 AWG: 0,85 - 0,95", "terPullForceMin": "24 AWG: 19,6"}
+GAPPY_LUG = {**LUG, "terArticle": "НВИ-GAP", "awgTo": "12", "mm2To": "4"}
+SILENT = {EMPTY_LUG["terArticle"], GAPPY_LUG["terArticle"]}  # «found» in the documents of the release before, without a number
 HEAD = "Операция 1 (PRS_X): нет нормы терминала"
 REWORDED = [
     # The wire was outside the contact's range before and is now: the warning only says so.
@@ -381,25 +383,28 @@ REWORDED = [
      [f"{HEAD} SYM-001T-P0.6 для 30 AWG — вне диапазона производителя 28–22 AWG (0,08–0,33 мм²)"]),
     # Two missing norms of one operation in one line — now each with its reason: the same two.
     (_op("SYM-GAP", "UL1007 30AWG", "UL1007 26AWG"), [f"{HEAD} SYM-GAP для 30 AWG, 26 AWG"],
-     [f"{HEAD} SYM-GAP для 30 AWG — вне диапазона производителя 28–22 AWG (0,08–0,33 мм²)", f"{HEAD} SYM-GAP для 26 AWG — в строке базы она не заполнена"]),
+     [f"{HEAD} SYM-GAP для 30 AWG — вне диапазона производителя 28–22 AWG (0,08–0,33 мм²)", f"{HEAD} SYM-GAP для 26 AWG — в строке нет значения для этого сечения"]),
     # A wire of unknown section: nothing said so before.
     (_op("SYM-001T-P0.6", "Жгут покупной"), [], [f"{HEAD} SYM-001T-P0.6 для «Жгут покупной» — сечение провода не определено"]),
     # The base's row is empty: it was «found», without a number and without a word.
     (_op("НК 95-10", "ПВ3 95 мм²"), [], [f"{HEAD} НК 95-10 для 95 мм² — в строке базы она не заполнена"]),
+    # So was a row that gives forces for other sections and no height.
+    (_op("НВИ-GAP", "НВ4 4"), [], [f"{HEAD} НВИ-GAP для 4 мм² (12 AWG) — в строке нет значения для этого сечения"]),
 ]
 
 
 @pytest.mark.parametrize(("operation", "before", "after", "keyed"), [
     # A card older than `opKey` knows its operation by the whole recipe, «found» of an empty row included; no issued one has such.
-    (*case, keyed) for case in REWORDED for keyed in (True, False) if keyed or case[0]["ep"]["termArt"] != EMPTY_LUG["terArticle"]])
+    (*case, keyed) for case in REWORDED for keyed in (True, False) if keyed or case[0]["ep"]["termArt"] not in SILENT])
 def test_new_words_of_a_missing_norm_alone_revise_no_issued_card(operation, before, after, keyed):
-    """An issued card is revised when its norm changes, not when the reason is told (coordinator 23.12.2026). Without `opKey`
-    one more key in the norm would be «нужна проверка технолога»: such a card keeps the words it had."""
+    """An issued card is revised when its norm changes, not when the reason is told: the reason joins its warnings without a
+    revision (coordinator 23.12.2026). Without `opKey` one more key in the norm would be «нужна проверка технолога»: such a card
+    keeps the words it had."""
     operation = deepcopy(operation)
     if not keyed:
         operation.pop("opKey")
     inputs = _card(operation)
-    refs = replace(_refs(), terminal_rows=(LUG, WIDE, SYM, EMPTY_LUG, GAPPY))
+    refs = replace(_refs(), terminal_rows=(LUG, WIDE, SYM, EMPTY_LUG, GAPPY, GAPPY_LUG))
     context = etk_refresh.Context(refs=refs, templates=CARDS, commit="", snapshot=dict(refs.snapshot), builder="b",
                                   reason=etk_refresh.REASON_BUILDER, now=NOW)
     norms = lambda document: [text for text in document["warnings"] if "терминала" in text]  # noqa: E731
@@ -408,10 +413,49 @@ def test_new_words_of_a_missing_norm_alone_revise_no_issued_card(operation, befo
 
     saved, revision, result = etk_refresh.evaluate(stored, context, saved_sketches=())
 
-    assert (result.status, revision, result.conflicts) == ("unchanged", None, ())
-    assert saved.document == stored.document and saved.review_note is None
-    built, _conflicts = etk_derive.derive(inputs, {}, lambda config: with_technology(config, refs=refs)[0], CARDS)
-    assert norms(built) == (after if keyed else before)  # the next manual build says it
+    assert (result.status, revision, result.conflicts, list(result.told)) == ("unchanged", None, (), after if keyed else [])
+    assert norms(saved.document) == (after if keyed else before) and saved.review_note is None
+    assert (saved.revision, {**saved.document, "warnings": 0}) == (stored.revision, {**stored.document, "warnings": 0})
+    # Said once: the next run finds the card as its fresh build is.
+    assert etk_refresh.evaluate(saved, context, saved_sketches=()) == (None, None, replace(result, told=()))
+
+
+def _refreshed(inputs: dict, status: TechcardStatus = TechcardStatus.ISSUED, accepted: tuple[str, ...] = ()):
+    """What the refresh makes of a card the release before this one built: (its warnings, the card, the revision, the result)."""
+    refs = _refs()
+    context = etk_refresh.Context(refs=refs, templates=CARDS, commit="", snapshot=dict(refs.snapshot), builder="b", reason=etk_refresh.REASON_BUILDER, now=NOW)
+    document = _before_the_reasons(inputs, refs)
+    if accepted:
+        document["accepted_warnings"] = [{"key": text, "text": text, "reason": "по образцу"} for text in accepted]
+    return document["warnings"], *etk_refresh.evaluate(replace(_issued(inputs, document), status=status), context, saved_sketches=())
+
+
+def test_a_reason_does_not_push_out_the_words_that_were_accepted():
+    """«Принято как есть» stands on its words: they stay with it until a revision; the reason of another norm is told."""
+    inputs = _card(_op("SYM-001T-P0.6", "UL1007 30AWG"), {**_op("SYM-001T-P0.6", "Жгут покупной"), "opKey": "b"})
+    thin = f"{HEAD} SYM-001T-P0.6 для 30 AWG"
+    range_, blank = f"{thin} — вне диапазона производителя 28–22 AWG (0,08–0,33 мм²)", f"{HEAD.replace('1', '2')} SYM-001T-P0.6 для «Жгут покупной» — сечение провода не определено"
+
+    before, saved, revision, result = _refreshed(inputs, accepted=(thin,))
+    assert (revision, result.told) == (None, (blank,)) and thin in before
+    assert sorted(saved.document["warnings"]) == sorted([*before, blank]) and thin not in etk_derive.open_warnings(saved.document)
+
+    # Of the same terminal in the same operation: the accepted words are about the 30 AWG wire only.
+    inputs = _card(_op("SYM-001T-P0.6", "UL1007 30AWG", "Жгут покупной"))
+    both = f"{HEAD} SYM-001T-P0.6 для «Жгут покупной» — сечение провода не определено"
+    before, saved, revision, result = _refreshed(inputs, accepted=(thin,))
+    assert (revision, result.told, sorted(saved.document["warnings"])) == (None, (both,), sorted([*before, both]))
+
+    inputs = _card(_op("SYM-001T-P0.6", "UL1007 30AWG"), {**_op("SYM-001T-P0.6", "Жгут покупной"), "opKey": "b"})
+    before, saved, _revision, result = _refreshed(inputs)
+    assert (result.told, sorted(saved.document["warnings"])) == ((range_, blank), sorted([*(text for text in before if text != thin), range_, blank]))
+
+
+def test_a_draft_is_never_quiet():
+    """A ready draft would be issued without the warning (coordinator 23.12.2026)."""
+    before, saved, revision, result = _refreshed(_card(_op("SYM-001T-P0.6", "Жгут покупной")), TechcardStatus.DRAFT)
+    assert (result.status, revision, result.told) == ("refreshed", None, ())
+    assert set(saved.document["warnings"]) - set(before) == {f"{HEAD} SYM-001T-P0.6 для «Жгут покупной» — сечение провода не определено"}
 
 
 def test_a_norm_that_does_go_missing_still_revises_the_card():
@@ -423,7 +467,7 @@ def test_a_norm_that_does_go_missing_still_revises_the_card():
     emptied = replace(_refs(), terminal_rows=(LUG, WIDE, {**SYM, "terCrimpHeight": "24 AWG: 0,85 - 0,95", "terPullForceMin": ""}))
     _saved, revision, result = etk_refresh.evaluate(_issued(inputs, document), context(emptied), saved_sketches=())
     assert result.status == "revised"
-    assert "Операция 1 (PRS_X): нет нормы терминала SYM-001T-P0.6 для 26 AWG — в строке базы она не заполнена" in revision.document["warnings"]
+    assert "Операция 1 (PRS_X): нет нормы терминала SYM-001T-P0.6 для 26 AWG — в строке нет значения для этого сечения" in revision.document["warnings"]
 
 
 def test_an_issued_double_crimp_is_revised_to_the_norm_of_the_joint():
