@@ -271,17 +271,19 @@ def issue(shop, recipe: dict[str, Any] | None = None, item: str = "КБ1", *, pr
         accepted_warnings=accepted), shop.techcards())
 
 
-def know_the_contact(shop) -> None:
-    """The base has the norm of the harness's contact on its cable. Without it the ETK warns of the missing one, and the warning
-    names operation 5 by the very card the press patch changes."""
+def add_rows(shop, *rows: tuple[TechOperationTab, str, dict[str, str]]) -> None:
     with shop.references() as uow:
-        for tab, name, fields in (
-            (TechOperationTab.TERMINAL, "ПР-Т", {"terArticle": "ПР-Т", "mm2From": "0,2", "mm2To": "0,75", "terPullForceMin": "60"}),
-            (TechOperationTab.WIRE, CABLE["art"], {"Марка": CABLE["art"], "Сечение, мм2": "0,5"}),
-        ):
+        for tab, name, fields in rows:
             uow.tech_operations.save(TechOperationRecord(id=uuid4(), tab=tab, display_text=name, normalized_search=name.casefold(),
                                                          source_sheet="", sort_key=name, fields=fields))
         uow.commit()
+
+
+def know_the_contact(shop) -> None:
+    """The base has the norm of the harness's contact on its cable. Without it the ETK warns of the missing one, and the warning
+    names operation 5 by the very card the press patch changes."""
+    add_rows(shop, (TechOperationTab.TERMINAL, "ПР-Т", {"terArticle": "ПР-Т", "mm2From": "0,2", "mm2To": "0,75", "terPullForceMin": "60"}),
+             (TechOperationTab.WIRE, CABLE["art"], {"Марка": CABLE["art"], "Сечение, мм2": "0,5"}))
 
 
 def stored(shop, item: str = "КБ1", project: str = "100К.") -> ProjectTechcard:
@@ -812,6 +814,47 @@ def test_a_missing_norm_told_in_other_words_is_the_same_warning():
     assert tool._new_warnings(first, now) == [f"новое предупреждение: {told}"]
 
 
+def _crimped(warnings: list[str], **norms: str) -> dict[str, Any]:
+    """A card of one crimp: section → pull-out force."""
+    ends = [{"ends": ["A"], "art": "ПР-Т", "wire": "", "section": section.replace("_", " "), "applicator": "S11", "crimpHeight": "", "pullForce": pull}
+            for section, pull in norms.items()]
+    return {"operations": [{"code": "PRS_X", "opKey": "a", "fields": {"crimpEnds": ends}}], "warnings": warnings}
+
+
+@pytest.mark.parametrize(("now", "same"), [
+    ({"30_AWG": "", "24_AWG": "19,6"}, True), ({"24_AWG": "19,6", "30_AWG": ""}, True), ({"30_AWG": "", "24_AWG": "20"}, True),
+    ({"30_AWG": "", "24_AWG": ""}, False),  # the other wire lost its number
+    ({"30_AWG": "", "0,4 мм² (два провода)": ""}, False),  # two wires that had one met in a contact without a norm
+    ({"30_AWG": "", "24_AWG": "19,6", "0,4 мм² (два провода)": ""}, False), ({"30_AWG": ""}, False),
+    ({"28_AWG": "", "24_AWG": "19,6"}, False), ({"30_AWG": "9,8", "24_AWG": "19,6"}, False),
+])
+def test_a_missing_norm_is_the_former_one_only_while_no_other_went(now, same):
+    """The words name the operation and the terminal, not the section (coordinator 23.12.2026)."""
+    old, new = ["Операция 1 (PRS_X): нет нормы терминала ПР-Т для 30 AWG"], ["Операция 1 (PRS_X): нет нормы терминала ПР-Т для 30 AWG — вне диапазона"]
+    before, after = _crimped(old, **{"30_AWG": "", "24_AWG": "19,6"}), _crimped(new, **now)
+    assert tool._new_warnings(before, after) == ([] if same else [f"новое предупреждение: {new[0]}"])
+    before["accepted_warnings"] = [{"key": old[0], "text": old[0], "reason": "по образцу"}]
+    assert tool._new_warnings(before, after) == ([f"принятое предупреждение снова открыто: {new[0]}"] if same else [f"новое предупреждение: {new[0]}"])
+
+
+def test_a_lost_or_another_norm_number_is_named_with_the_old_one_and_holds_the_card():
+    was, now = (tool.sheet(_crimped([], **norms)) for norms in (
+        {"30_AWG": "", "26_AWG": "14,7", "24_AWG": "19,6", "22_AWG": "34,3"}, {"30_AWG": "", "26_AWG": "14,7", "24_AWG": "20", "0,4 мм² (два провода)": ""}))
+    norms = tool.difference(was, now).norms
+    assert norms == ("операция 1: ПР-Т, 24 AWG: усилие отрыва 19,6 → 20",
+                     "операция 1: ПР-Т, 22 AWG: обжима больше нет — было: усилие отрыва 34,3, аппликатор S11",
+                     "операция 1: ПР-Т, 0,4 мм² (два провода): новый обжим — без нормы, аппликатор S11")
+    assert tool._unplanned(was, now, ()) == [f"лишнее изменение: норма обжима — {line}" for line in norms]
+    assert tool.difference(was, was).norms == ()
+    other = replace(was, ops=(replace(was.ops[0], crimps={"ПР-Т, 24 AWG": ("0,85 - 0,95", "19,6", "S11")}),))
+    changed = replace(was, ops=(replace(was.ops[0], crimps={"ПР-Т, 24 AWG": ("", "19,6", "M11")}),))
+    assert tool.difference(other, changed).norms == ("операция 1: ПР-Т, 24 AWG: высота обжима 0,85 - 0,95 → —, аппликатор S11 → M11",)
+    # A sheet without the ends: by its rows, else by the operation's own norm.
+    for fields, name in (({"crimpBySection": [{"section": "24 AWG", "pullForce": "19,6"}], "pullForce": "19,6"}, "24 AWG"), ({"pullForce": "19,6"}, "сечение не определено")):
+        assert tool._crimps({"fields": fields}) == {name: ("", "19,6", "")}
+    assert tool._crimps({"fields": {"applicator": "S11"}}) == tool._crimps({}) == {}
+
+
 def _length(recipe: dict[str, Any]) -> None:
     for wire in [*recipe["wires"], *(wire for item in recipe["ops"] for wire in item.get("wires") or ())]:
         wire["length"] = 510
@@ -1235,6 +1278,37 @@ def test_the_form_gets_archived_rows_after_the_active_ones_and_marked(shop):
     assert [[item["Наименование"] for item in refs[name]] for name in ("mat", "mat_archived")] == [["Припой Б"], ["Припой А"]]
     # the form would take the row that has the contact type; an archived one never wins over an active one of the same key
     assert [item["coaxPinType"] for item in refs["coax"]] == ["пайка"]
+
+
+def test_a_replay_that_loses_a_norm_is_held_though_the_operation_lacked_one_before(shop, tmp_path):
+    """One 30 AWG wire without a norm and two 24 AWG with theirs; the form of today puts the two into one contact, which has none
+    (the coordinator's case of 23.12.2026). The warning names the same terminal of the same operation as before."""
+    add_rows(shop, (TechOperationTab.TERMINAL, "SYM-001T-P0.6", {
+        "terArticle": "SYM-001T-P0.6", "terManufacturer": "JST", "terApplicator": "S11/M11/A7", "awgFrom": "28", "awgTo": "22", "terStrip": "2,5",
+        "terCrimpHeight": "28 AWG: 0,76 - 0,80; 26 AWG: 0,80 - 0,90; 24 AWG: 0,85 - 0,95; 22 AWG: 0,90 - 1,00",
+        "terPullForceMin": "28 AWG: 9,8; 26 AWG: 14,7; 24 AWG: 19,6; 22 AWG: 34,3"}))
+    wires = [{"name": f"UL1007 {size}", "art": f"UL1007 {size}", "qty": 1, "length": 300} for size in ("30AWG", "24AWG красный", "24AWG чёрный")]
+
+    def recipe(**joint: Any) -> dict[str, Any]:
+        made = recipe_of([op("cutWireStrip", "cutWire", "CUT_WIRE+1strip", wires=wires, strip={"a": True, "lenA": "2,5", "b": False, "lenB": ""}),
+                          crimp("A", wires)], wires)
+        made["ops"][1].update(pins=joint.pop("pins", ["1", "2", "3"]))
+        made["ops"][1]["ep"].update(termArt="SYM-001T-P0.6", termName="SYM-001T-P0.6", **joint)
+        return with_form(made)
+    kit = tuple(KitComponent(wire["art"], type="Провод", name=wire["name"], per_unit=Decimal("0.3")) for wire in wires)
+    issued = issue(shop, recipe(), components=(*kit, KitComponent("SYM-001T-P0.6", type="Терминал", name="Контакт", per_unit=Decimal(3))))
+    assert [text for text in issued.document["warnings"] if "терминала" in text] == [
+        "Операция 2 (PRS_TERMINAL_auto): нет нормы терминала SYM-001T-P0.6 для 30 AWG — вне диапазона производителя 28–22 AWG (0,08–0,33 мм²)"]
+    before = dump(shop)
+
+    text, code = replay(shop, lambda _config: recipe(pins=["1", "2", "2"], doublePins=[2]), ONE, tool.Writing("правила", tmp_path / "old.jsonl"))
+
+    assert code == 1 and "· ДЕРЖАТЬ\n" in text and "Записано: 0 из 0" in text and dump(shop) == before, text
+    assert "  ! новое предупреждение: Операция 2 (PRS_TERMINAL_auto): нет нормы терминала SYM-001T-P0.6 для 0,4 мм² (два провода) — сумма сечений" in text
+    assert "  ! без решения технолога изменились: нормы обжима, комплект\n" in text  # one contact fewer
+    assert ("    операция 2: SYM-001T-P0.6, 24 AWG: обжима больше нет — было: высота обжима 0,85 - 0,95, усилие отрыва 19,6, аппликатор S11/M11/A7\n"
+            "    операция 2: SYM-001T-P0.6, 0,4 мм² (два провода): новый обжим — без нормы, аппликатор S11/M11/A7\n") in text
+    assert "нормы обжима прежние" in replay(shop, lambda _config: {**recipe(), "partQty": 61}, ONE)[0]
 
 
 def test_a_replay_with_other_names_and_minutes_is_written_and_rolled_back(shop, tmp_path):

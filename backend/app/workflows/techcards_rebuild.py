@@ -17,12 +17,12 @@ command does:
   * the sheet does not change — no revision (a patch the sheet does not show is held);
   * HOLD, listed with the reason: the card waits for the automatic refresh (`etk_refresh` would revise it as it is — a
     revision of this command must carry only its own change); the saved form or recipe did not come back whole (`lost`);
-    the operations, a strip, a cut length, a tube piece, a kit row or the ПФ scheme change without being planned; a
-    warning the issued revision did not have (one of the form too, where the card records them), or an accepted one that
-    would open again; a hand edit, a sketch or a hand-cut ПФ scheme that does not map; an operation whose card or time the
-    technologist chose; one ambiguous operation holds the whole card; a ТД set of the project is on signature (a new
-    revision takes the set back to a draft, and no rollback gives the signature stage back) — looked at once more under a lock
-    in the transaction that writes the card;
+    the operations, a strip, a cut length, a tube piece, a crimp norm (the height, the pull-out force or the applicator of a
+    section), a kit row or the ПФ scheme change without being planned; a warning the issued revision did not have (one of the
+    form too, where the card records them), or an accepted one that would open again; a hand edit, a sketch or a hand-cut ПФ
+    scheme that does not map; an operation whose card or time the technologist chose; one ambiguous operation holds the whole
+    card; a ТД set of the project is on signature (a new revision takes the set back to a draft, and no rollback gives the
+    signature stage back) — looked at once more under a lock in the transaction that writes the card;
   * a running task of the card is named: it keeps the revision it was launched with.
 
 `replay` — a card with a saved form (`build_config.gen_state`) goes through the form's own code in Node.js
@@ -210,6 +210,45 @@ def _setup(operation: Mapping[str, Any]) -> Decimal:
     return (_number(times.get("setup_seconds")) or Decimal(0)) / 60 if isinstance(times, Mapping) else Decimal(0)
 
 
+Crimps = Mapping[str, tuple[str, str, str]]  # «SYM-001T-P0.6, 24 AWG» → crimp height, pull-out force, applicator
+
+
+def _crimps(operation: Mapping[str, Any]) -> Crimps:
+    """The norm of every crimp of an operation as the sheet prints it: by the contact and the section of its wires, or the wire
+    when its section is unknown. A sheet built before the ends were on it — by its rows per section, else by its one norm."""
+    fields = operation.get("fields") if isinstance(operation.get("fields"), Mapping) else {}
+    found: dict[str, tuple[str, str, str]] = {}
+    whole = [fields] if any(str(fields.get(key) or "").strip() for key in ("crimpHeight", "pullForce")) else []
+    for end in _rows(fields.get("crimpEnds")) or _rows(fields.get("crimpBySection")) or whole:
+        name = ", ".join(part for part in (str(end.get("art") or "").strip(),
+                                           str(end.get("section") or end.get("wire") or "").strip() or "сечение не определено") if part)
+        norm = tuple(str(end.get(key) or "").strip() for key in ("crimpHeight", "pullForce", "applicator"))
+        found[name if found.get(name, norm) == norm else f"{name} (конец {'/'.join(map(str, end.get('ends') or []))})"] = norm
+    return found
+
+
+def _norm_said(norm: tuple[str, str, str] | None) -> str:
+    """«высота обжима 0,85 - 0,95, усилие отрыва 19,6, аппликатор S11»; neither a height nor a force — «без нормы»."""
+    height, pull, applicator = norm or ("", "", "")
+    said = [f"{word} {value}" for word, value in (("высота обжима", height), ("усилие отрыва", pull)) if value] or ["без нормы"]
+    return ", ".join([*said, *([f"аппликатор {applicator}"] if applicator else [])])
+
+
+def _norm_changes(before: Crimps, after: Crimps) -> list[str]:
+    """What of an operation's crimp norms differs, crimp by crimp: a number that is lost or another is named with both."""
+    lines = []
+    for name in dict.fromkeys([*before, *after]):
+        was, now = before.get(name), after.get(name)
+        if was == now:
+            continue
+        if was is None or now is None:
+            lines.append(f"{name}: " + (f"новый обжим — {_norm_said(now)}" if was is None else f"обжима больше нет — было: {_norm_said(was)}"))
+            continue
+        lines.append(f"{name}: " + ", ".join(f"{word} {_pair(old, new)}" for word, old, new in zip(
+            ("высота обжима", "усилие отрыва", "аппликатор"), was, now) if old != new))
+    return lines
+
+
 @dataclass(frozen=True)
 class OpRow:
     key: str
@@ -219,6 +258,7 @@ class OpRow:
     pieces: str
     minutes: Decimal | None
     setup: Decimal
+    crimps: Crimps = field(default_factory=dict)
 
     @property
     def time(self) -> str:
@@ -290,7 +330,7 @@ def sheet(document: Mapping[str, Any]) -> Sheet:
              for op, operation in zip(raw, operations)]
     rows = tuple(
         OpRow(key, str(operation.get("code") or ""), str(operation.get("title") or "").split(" | ")[-1].strip(),
-              _strip_text(op.get("strip")), _pieces(op, coax), _minutes(operation), _setup(operation))
+              _strip_text(op.get("strip")), _pieces(op, coax), _minutes(operation), _setup(operation), _crimps(operation))
         for key, op, operation in zip(_op_keys(keyed), raw, operations))
     kit: dict[str, Decimal | None] = {}
     for operation in operations:
@@ -309,6 +349,7 @@ class Difference:
     strips: tuple[str, ...] = ()
     lengths: tuple[str, ...] = ()
     pieces: tuple[str, ...] = ()
+    norms: tuple[str, ...] = ()  # of the crimps
     minutes: tuple[str, ...] = ()
     kit: tuple[str, ...] = ()
     scheme: bool = False
@@ -349,6 +390,7 @@ def difference(before: Sheet, after: Sheet) -> Difference:
         lengths=(*(f"было {name} — {size}" for name, size in (left - right).elements()),
                  *(f"стало {name} — {size}" for name, size in (right - left).elements())),
         pieces=tuple(rows("pieces")),
+        norms=tuple(f"операция {places[key]}: {line}" for key in both for line in _norm_changes(old[key].crimps, new[key].crimps)),
         minutes=tuple(rows("time")),
         kit=tuple(kit), scheme=before.scheme != after.scheme,
         batch=_pair(before.batch, after.batch) if before.batch != after.batch else "")
@@ -906,8 +948,9 @@ REFUSALS = (TechcardValidationError, ValueError, KeyError, TypeError)  # what a 
 
 def _new_warnings(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
     """Warnings the issued revision did not have, and accepted ones that would open again. A warning names its operation as
-    «Операция N (КОД)»: when only the operation's card changed, it is the same warning. So is the same missing norm of a
-    terminal in other words (its reason is told since 23.12.2026, `missing_norms`); accepted in the old ones, it opens again."""
+    «Операция N (КОД)»: when only the operation's card changed, it is the same warning. So is a missing norm of a terminal in
+    other words (its reason is told since 23.12.2026, `missing_norms`) — only while the operation's crimps without a number are
+    the same and none lost its number (coordinator 23.12.2026). Accepted in the old words, it opens again."""
     old_codes = [str(op.get("code") or "") for op in _rows(before.get("operations"))]
     new_codes = [str(op.get("code") or "") for op in _rows(after.get("operations"))]
 
@@ -920,9 +963,17 @@ def _new_warnings(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[s
     had = {normalized_key(item) for item in before.get("warnings") or ()}
     accepted = had - {normalized_key(item) for item in open_warnings(before)}
 
+    crimps = [[_crimps(op) for op in _rows(document.get("operations"))] for document in (before, after)]
+
+    def no_other_missing(text: str) -> bool:
+        index = int(re.match(r"\D+(\d+)", text)[1]) - 1  # «Операция 5 (…): нет нормы …» (`missing_norms`)
+        was, now = (rows[index] if index < len(rows) else {} for rows in crimps)
+        bare = [{name for name, (height, pull, _applicator) in norms.items() if not (height or pull)} for norms in (was, now)]
+        return bare[0] == bare[1] and was.keys() - bare[0] <= now.keys() - bare[1]
+
     def among(text: str, known: set[str]) -> bool:
         norms = missing_norms([as_before(text)])
-        return normalized_key(as_before(text)) in known or bool(norms) and norms <= missing_norms(known)
+        return normalized_key(as_before(text)) in known or bool(norms) and norms <= missing_norms(known) and no_other_missing(text)
     return [*(f"новое предупреждение: {str(item).strip()}" for item in after.get("warnings") or () if not among(str(item), had)),
             *(f"принятое предупреждение снова открыто: {item}" for item in open_warnings(after) if among(item, accepted))]
 
@@ -939,6 +990,7 @@ def _unplanned(before: Sheet, after: Sheet, planned: Sequence[OpChange]) -> list
     found = [line for line in diff.operations if line not in allowed]
     found += [f"зачистка — {line}" for line in diff.strips] + [f"длина реза — {line}" for line in diff.lengths]
     found += [f"отрезки — {line}" for line in loose(diff.pieces, lambda change: change.pieces)]
+    found += [f"норма обжима — {line}" for line in diff.norms]
     found += [f"минуты — {line}" for line in loose(diff.minutes, lambda change: change.minutes)]
     found += [f"комплект — {line}" for line in diff.kit]
     found += (["схема ПФ"] if diff.scheme else []) + ([f"партия {diff.batch}"] if diff.batch else [])
@@ -1124,7 +1176,7 @@ def _rough(before: Sheet, recipe: Mapping[str, Any], library: Library) -> Sheet:
         old = known.get(row.key)
         if old is None:
             return row
-        return replace(row, minutes=old.minutes, setup=old.setup, title=old.title if old.code == row.code else row.title)
+        return replace(row, minutes=old.minutes, setup=old.setup, crimps=old.crimps, title=old.title if old.code == row.code else row.title)
     return replace(drawn, kit=before.kit, scheme=before.scheme, ops=tuple(map(as_known, drawn.ops)))
 
 
@@ -1143,8 +1195,8 @@ def _beside(stored: Mapping[str, Any], said: Iterable[object]) -> dict[str, Any]
 
 def plan_replay(shop: Shop, card: ProjectTechcard, result: Mapping[str, Any]) -> Plan:
     """What the generator makes of one issued card today (`result` — tcGenRebuild.ts). Nobody touched the form, so a changed
-    operation, strip, cut length, tube piece or kit row is a decision for the technologist, not for a tool — and whatever the
-    issued recipe holds and the form does not bring back would be lost for good."""
+    operation, strip, cut length, tube piece, crimp norm or kit row is a decision for the technologist, not for a tool — and
+    whatever the issued recipe holds and the form does not bring back would be lost for good."""
     before = sheet(card.document or {})
     stored = card.inputs if isinstance(card.inputs, dict) and card.inputs else _recipe(card)
     opened = _OPENED.get(str(result.get("from")))
@@ -1177,7 +1229,7 @@ def plan_replay(shop: Shop, card: ProjectTechcard, result: Mapping[str, Any]) ->
     if not lost and _shown(card.document) == _shown(built.document):
         return replace(plan, verdict=SAME)
     diff = plan.diff
-    rest = ("отрезки", diff.pieces), ("комплект", diff.kit), ("схема ПФ", diff.scheme), (f"партия {diff.batch}", diff.batch)
+    rest = ("отрезки", diff.pieces), ("нормы обжима", diff.norms), ("комплект", diff.kit), ("схема ПФ", diff.scheme), (f"партия {diff.batch}", diff.batch)
     moved = [*diff.core, *(name for name, value in rest if value)]
     holds = [*([why] if why else []), *lost, *([f"без решения технолога изменились: {', '.join(moved)}"] if moved else []),
              *_new_warnings(card.document or {}, built.document or {}),
@@ -1342,6 +1394,8 @@ def describe(plan: Plan, revision: int | None = None) -> str:
             lines.append(f"  операции ({len(plan.after.ops)}), их карты и порядок, зачистки, отрезки и минуты те же")
         times = plan.before.time, plan.after.time
         lines.append(f"  минуты на партию {plan.after.batch or '—'}: {times[0] if times[0] == times[1] else _pair(*times)}")
+        crimped = any(row.crimps for row in (*plan.before.ops, *plan.after.ops))
+        lines += _part("нормы обжима", diff.norms) or (["  нормы обжима прежние"] if crimped else [])
         lines += _part("длины реза", diff.lengths) or [f"  длины реза прежние: {_cut_list(plan.after.lengths)}"]
         lines += _part("комплект", diff.kit) or [f"  комплект прежний: {_kit_list(plan.after.kit)}"]
         lines.append(f"  схема ПФ {'другая' if diff.scheme else 'прежняя'}")
