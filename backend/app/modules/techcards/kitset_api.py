@@ -57,6 +57,7 @@ from .kitsets import (
     Kitset,
     KitsetNotFound,
     clean_folder_url,
+    is_printed_mark,
     KitsetCellConflict,
     KitsetFieldError,
     KitsetValidationError,
@@ -432,6 +433,9 @@ def _card(request: Request, kitset: Kitset) -> dict:
                     "package": component.lot.package,
                 },
                 "reserve": _reserve_json(reserves.get(reserve_flow.row_key(assembly.index, component.article))),
+                # A mark the shop prints itself: the row stays, the screen says it is not picked. The rule of
+                # `kit_marks_cleanup`; a row with a bound ГРН is a normal position.
+                "printer_mark": component.lot is None and is_printed_mark(component.article, component.name),
                 "pos": pos,
             } for pos, component in enumerate(assembly.components)],
         } for assembly in kitset.assemblies],
