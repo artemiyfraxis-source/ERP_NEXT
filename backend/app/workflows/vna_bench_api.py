@@ -1897,8 +1897,8 @@ def _item_view(uow, repository, row, run, all_runs, items, commands, label_jobs,
             data = (_instrument_data(uow, run, data)[0] if run["kind"] == "instrument"
                     else _remove_adapters(uow, run["adhoc"].get("adapters") or [], select_band(data, run["plan"]["band_mhz"][1] * 1e6),
                                           run["plan"]["band_mhz"][1] * 1e6) if run["kind"] == "adhoc"
-                    else select_band(_assembly_data(uow, _run_assembly(row, run).get("adapters"), data),
-                                     _profile(row).stop_hz))
+                    else select_band(_assembly_data(uow, _run_assembly(row, run).get("adapters"), data,
+                                                    _run_assembly(row, run).get("band_mhz")), _profile(row).stop_hz))
             trace = _trace(data)
             if run["kind"] == "adhoc" and (over := _adhoc_loss_over(run["adhoc"], data, run["plan"]["band_mhz"][1])):
                 # Координатор 17.12.2026: итог — худшее из КСВН и затухания; паспорта нет, окно говорит почему.
@@ -2889,10 +2889,12 @@ def _gamma(vswr_value: float) -> float:
 def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[float, float], grid, blocked,
                    model: str) -> None:
     """One stand adapter of a КБ (СТО 12.5): its newest file, the validity of #1076 (`_adapter_file_problem`: 12
-    months / 100 matings, 15.3; applicability, 13.1), the session grid (12.5.3, изм. 1); a pooled registry card
-    (quantity > 1) is never corrected — its file belongs to no single piece. Fills `correction` with the reason or the
-    evidence, and the bound of its mismatch over the band (`gamma_bound`) — from its file, else from its norm — that
-    widens U when it stays in the КБ. `model` — the session's VNA (its U judges the adapter's applicability, 13.1)."""
+    months / 100 matings, 15.3; applicability, 13.1), the session grid (12.5.3, изм. 1) — the whole of it, else its points
+    inside the band of the КБ (`within_band`: the grid of a СИ session goes to 18 ГГц, the file of a TNC adapter ends at 11;
+    what is not judged need not be corrected, and a file is never continued); a pooled registry card (quantity > 1) is
+    never corrected — its file belongs to no single piece. Fills `correction` with the reason or the evidence, and the
+    bound of its mismatch over the band (`gamma_bound`) — from its file, else from its norm — that widens U when it stays
+    in the КБ. `model` — the session's VNA (its U judges the adapter's applicability, 13.1)."""
     low_hz, high_hz = band_hz
     what = f"Переход стенда {card.inventory_number}"
     file = _latest_file(uow, card.id)
@@ -2925,11 +2927,18 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
     elif problem := _adapter_file_problem(uow, card, rf, file, today, high_hz, model, grid):
         adapter["reason"] = file_problem = problem
     else:
-        try:
-            found = bench.oriented_adapter(data, False, grid, what)
-            adapter.update(correction=True, evidence=found.evidence)
-        except (ProductionValidationError, VnaDataError) as error:
-            adapter["reason"] = str(error).removeprefix(f"{what}: ")
+        inside = tuple(f for f in grid if low_hz - 1 <= f <= high_hz + 1)
+        for points in (grid, inside):
+            try:
+                found = bench.oriented_adapter(data, False, points, what)
+            except (ProductionValidationError, VnaDataError) as error:
+                adapter["reason"] = str(error).removeprefix(f"{what}: ")   # of the band: what the file has to reach
+                continue
+            adapter.update(correction=True, reason="", evidence=found.evidence)
+            if points is inside:
+                adapter.update(within_band=True, evidence=f"{found.evidence}; в полосе изделия, точки "
+                                                          f"{number_text(inside[0] / 1e6, 3)}–{number_text(inside[-1] / 1e6, 3)} МГц")
+            break
     if adapter["correction"]:
         return
     # 12.5.3 (изм. 1): the adapter stays in the КБ — its worst |Γ| over the band widens U (conservative). A pooled
@@ -3289,8 +3298,13 @@ def _adapter_chains(uow, adapters, frequencies) -> tuple[list[TwoPort], list[Two
     return chains["left"], chains["right"]
 
 
-def _assembly_data(uow, adapters, raw: TwoPort) -> TwoPort:
-    """The КБ without the corrected stand adapters (СТО 12.5.4); without them — as swept."""
+def _assembly_data(uow, adapters, raw: TwoPort, band_mhz=None) -> TwoPort:
+    """The КБ without the corrected stand adapters (СТО 12.5.4); without them — as swept. One of them corrected inside the band
+    of the КБ only (`_judge_adapter`, `within_band`): the points of `band_mhz`, the rest of the sweep is left out."""
+    if band_mhz is not None and any(a.get("within_band") for a in adapters or () if a.get("correction", True)):
+        inside = [i for i, f in enumerate(raw.frequencies) if float(band_mhz[0]) * 1e6 - 1 <= f <= float(band_mhz[1]) * 1e6 + 1]
+        raw = TwoPort.from_traces([raw.frequencies[i] for i in inside], {
+            name: [raw.trace(name)[i] for i in inside] for name in ("S11", "S21", "S12", "S22")})
     left, right = _adapter_chains(uow, adapters, raw.frequencies)
     return bench.assembly_without_adapters(raw, left, right) if left or right else raw
 
@@ -6968,8 +6982,10 @@ def _assembly(uow, repository, row, command, artifact, item, data, now):
         settings.update(adapters=provenance, adapter_notes=notes, raw_sha256=artifact.sha256)
     if assembly.get("band_note"):
         settings["band_note"] = assembly["band_note"]
+    swept = ()
     if any(a.get("correction", True) for a in adapters):
-        clean = _assembly_data(uow, adapters, data)
+        clean = _assembly_data(uow, adapters, data, assembly["band_mhz"])
+        swept = data.frequencies if len(clean.frequencies) < len(data.frequencies) else ()
         settings["deembedding"] = "T-matrix"
         comments = [f"Raw=ERP command {command.id}; raw_sha256={artifact.sha256}; deembedding=T-matrix (СТО ФРАК-002 12.5)"]
         comments += [f"Adapter {'port 1' if a['side'] == 'left' else 'port 2'} #{a['order'] + 1}: {a['inventory_number']}; "
@@ -6990,7 +7006,7 @@ def _assembly(uow, repository, row, command, artifact, item, data, now):
         content=b"", files=files, port_mapping={"1": "A", "2": "B"}, norm=assembly["norm"],
         # Above the stand's top (03.12.2026) the loss is judged against its norm at the top measured, as the passport.
         loss_norm_db=measured_loss_norm(assembly["norm"], top_mhz=assembly.get("stand_top_mhz")),
-        extra_uncertainty=widening, extra_uncertainty_reason=widening_reason,
+        extra_uncertainty=widening, extra_uncertainty_reason=widening_reason, swept_hz=swept,
         reason=assembly.get("band_note") or "", confirmation_required=held,
         stand_top_mhz=Decimal(str(assembly["stand_top_mhz"])) if assembly.get("stand_top_mhz") else None,
         remeasure_reason=item.get("remeasure_reason") or "",

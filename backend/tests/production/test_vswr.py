@@ -1,9 +1,10 @@
 from datetime import timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 import pytest
 
+import app.main  # noqa: F401 — every module's tables: a test may be the first of its worker to import a part of them
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.quality import InspectBoxCommand, RegisterInstrumentCommand, inspect_box, register_instrument
 from app.modules.production.traceability import InstrumentStatus, ProductionBox, SerialStatus, format_box_number
@@ -106,6 +107,51 @@ def test_partial_capture_keeps_the_required_band_and_cannot_pass(setup):
     with pytest.raises(ProductionValidationError):
         _record(setup, 2, [(4000, 1.1), (5000, 1.2)], norm=norm,
                 capture_settings={"s_parameter": "S11"}, capture_verified=True)
+
+
+# The grid of the bench, МГц: 1 … 10 998,389, 11 007,388 … 18 000 — it has no point at 11 ГГц, where a TNC adapter ends.
+SWEEP = [1 + 17999 / 2000 * i for i in range(2001)]
+BAND_11 = {**NORM, "bandMhz": [1, 11000]}
+
+
+def _inside(values):
+    return [mhz for mhz in values if mhz <= 11000]
+
+
+@pytest.mark.parametrize("file_mhz, swept_mhz, covered", [
+    (_inside(SWEEP), SWEEP, True),                                             # every point of the sweep in the band
+    (SWEEP, (), True),                                                         # the whole sweep, as before
+    (_inside(SWEEP), (), False),                                               # nobody says what was swept: as before
+    ([mhz for mhz in _inside(SWEEP) if not 5000 < mhz < 5010], SWEEP, False),   # a point inside is missing
+    (_inside(SWEEP)[1:], SWEEP, False), (_inside(SWEEP)[:-1], SWEEP, False),    # the first one, the last one: ends two steps lower
+    (_inside(SWEEP)[:-1], _inside(SWEEP)[:-1], False),                         # the sweep itself ends below the band
+    ([*_inside(SWEEP)[:-1], _inside(SWEEP)[-1] + 0.001], SWEEP, False),        # not a point of the sweep
+], ids=["inside", "whole", "unsaid", "hole", "late", "short", "short sweep", "moved"])
+def test_a_corrected_file_covers_the_band_when_no_swept_point_of_it_is_missing(setup, file_mhz, swept_mhz, covered):
+    done = _record(setup, 1, [(mhz, 1.10) for mhz in file_mhz], norm=BAND_11, content=_s1p(file_mhz),
+                   file_name="кб.s1p", swept_hz=tuple(mhz * 1e6 for mhz in swept_mhz))
+    assert done.complete is covered and done.verdict is (VswrVerdict.PASS if covered else VswrVerdict.FAIL)
+    assert covered or "файл не покрывает полосу нормы целиком" in done.verdict_reason
+    # The judged band stays the norm's; the frequencies are those of the file, never rounded up to its edge.
+    assert (done.band_from_mhz, done.band_to_mhz) == (Decimal("1.000"), Decimal("11000.000"))
+    assert done.max_vswr_mhz == Decimal(str(max(_inside(file_mhz)))).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+    assert not {"stand_top_mhz", "stand_note"} & set(done.file_meta)
+
+
+def _s1p(frequencies_mhz) -> bytes:
+    """A reflection that grows with frequency, in hertz with every digit: the worst point is the last one."""
+    rows = [f"{mhz * 1e6!r} {0.01 + 0.03 * mhz / 18000!r} 0" for mhz in frequencies_mhz]
+    return "\n".join(["# HZ S RI R 50", *rows]).encode()
+
+
+def test_the_swept_points_change_nothing_in_a_record_of_a_whole_file(setup):
+    """Only the question «is the band covered» hears them: value, frequency, U, verdict and the stored file are the same."""
+    whole = [(mhz, 1.10 + mhz / 1e5) for mhz in (900, 1000, 2400, 3000, 4000)]
+    plain, said = (_record(setup, position, whole, swept_hz=swept) for position, swept in (
+        (1, ()), (2, tuple(mhz * 1e6 for mhz, _ in whole))))
+    for name in ("band_from_mhz", "band_to_mhz", "max_vswr", "max_vswr_mhz", "verdict", "verdict_reason", "complete", "uncertainty",
+                 "points", "trace", "end_results", "file_meta", "loss_verdict", "norm_vswr_max"):
+        assert getattr(plain, name) == getattr(said, name), name
 
 
 def test_a_band_above_the_stand_top_is_judged_up_to_it_and_says_so(setup):

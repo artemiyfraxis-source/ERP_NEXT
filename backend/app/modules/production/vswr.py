@@ -336,9 +336,19 @@ def customer_band(norm: Mapping[str, Any]) -> tuple[Decimal, Decimal] | None:
     return norm_band(norm) if norm.get("source") == CUSTOMER_SOURCE else None
 
 
-def require_coverage(points: Sequence[VswrPoint], low: Decimal, high: Decimal) -> None:
-    """Проверка всей требуемой полосы, независимо от источника нормы или измерения."""
+def require_coverage(points: Sequence[VswrPoint], low: Decimal, high: Decimal, swept_hz: Sequence[float] = ()) -> None:
+    """Проверка всей требуемой полосы, независимо от источника нормы или измерения.
+
+    `swept_hz` — частоты развёртки, из которой взят файл с поправкой только в полосе изделия (стенд ВАЦ, СТО 12.5): сетка
+    стенда не обязана иметь точку на границе полосы (11 ГГц: 10 998,4 и 11 007,4 МГц). Полоса покрыта, когда её покрывает
+    развёртка и каждая её точка внутри полосы есть в файле; ни пропуск, ни файл, который кончился раньше, не покрывают."""
     frequencies = [frequency for frequency, _vswr in points]
+    if swept_hz:
+        def inside(values):
+            return sorted(f for f in values if float(low) * 1e6 - _EDGE_HZ <= f <= float(high) * 1e6 + _EDGE_HZ)
+        kept, wanted = inside(frequencies), inside(swept_hz)
+        if len(kept) == len(wanted) and all(abs(a - b) <= _EDGE_HZ for a, b in zip(kept, wanted)):
+            frequencies = swept_hz
     if not frequencies or min(frequencies) > float(low) * 1e6 + _EDGE_HZ or max(frequencies) < float(high) * 1e6 - _EDGE_HZ:
         raise ProductionValidationError(
             f"Файл замера не покрывает полосу нормы {_mhz_text(low)}…{_mhz_text(high)} МГц",
@@ -579,6 +589,9 @@ class RecordVswrCommand:
     # Owner 03.12.2026 (70К.26.20): the stand's top, МГц, when the norm band goes above it — the bench only (the VNA's
     # confirmed band, `vna_profiles.STAND_TOP_GHZ`). The band is judged up to it; the record keeps the note.
     stand_top_mhz: Decimal | None = None
+    # The bench only: the frequencies of the sweep when the corrected file holds a part of them — the points inside the
+    # norm band (`require_coverage`). Empty — the file is the whole evidence, as for every other caller.
+    swept_hz: tuple[float, ...] = ()
     # СТО ФРАК-002 п. 12.4.1: the controller's reason for measuring the item again (`remeasure_reason`); required for every
     # attempt after the first that is not a legacy «на границе» series' re-measure.
     remeasure_reason: str = ""
@@ -628,7 +641,7 @@ def _evaluate(
             results.append(result)
             continue
         try:
-            require_coverage(source.points, low, high)
+            require_coverage(source.points, low, high, command.swept_hz)
             result["complete"] = True
         except ProductionValidationError:
             result["reason"] = f"Конец {label}: файл не покрывает полосу нормы целиком"
