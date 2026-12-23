@@ -34,6 +34,7 @@ from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, warehouse_edit_principal, warehouse_view_principal
 from app.shared.stored_files import file_response
 from app.workflows.receipt_upd_registry import push_after_accept
+from app.workflows.upd_quantities import confirm_in_registry, intake_verdict
 from app.workflows.warehouse_grn_context import validate_warehouse_grn_context
 from .grn import GrnConflict, GrnCapacityExceeded
 from app.workflows.stock_receipt import awaited_by_article, expected_in_receiving
@@ -118,6 +119,16 @@ class LearningPreviewPayload(BaseModel):
     confirm_supplier_name: bool = False
 
 
+class UpdRowPayload(BaseModel):
+    """The row of the scanned УПД this line is: found by its key in the stored answer. `read_quantity` and `confirmed` —
+    the storekeeper's «Верно» about a quantity the reader doubted."""
+
+    file_id: UUID | None = None
+    source_line_key: str = Field(default="", max_length=128)
+    read_quantity: str = Field(default="", max_length=64)
+    confirmed: bool = False
+
+
 class AcceptPayload(StockItemInput):
     """A delivery line: the quick-entry row (its warehouse, when sent, is ignored) + the bags and the guard answer."""
 
@@ -126,6 +137,7 @@ class AcceptPayload(StockItemInput):
     upd_name: str = Field(default="", max_length=UPD_NAME_LIMIT)  # the item row as the УПД prints it
     acceptance_id: UUID
     learning: LearningPayload | None = None
+    upd_row: UpdRowPayload | None = None
 
     def manual_item(self, warehouse: str = "") -> ManualStockItem:
         return replace(super().manual_item(warehouse), upd_name=self.upd_name)
@@ -280,6 +292,12 @@ def _factory(request: Request, name: str):
     return factory if callable(factory) else None
 
 
+def _into_registry(uow_factory: UowFactory, purchasing, receipt_id: UUID, document_id: str | None, verdict, actor, now) -> None:
+    """The delivery's УПД file into «Реестр УПД», then the storekeeper's word about its doubtful quantities."""
+    pushed = push_after_accept(uow_factory, purchasing, receipt_id, actor, now) or {}
+    confirm_in_registry(purchasing, [document_id, pushed.get("document_id")], verdict, actor, now)
+
+
 @router.post("/receipts/{receipt_id}/accept")
 def accept_line(
     receipt_id: UUID,
@@ -299,20 +317,23 @@ def accept_line(
             receiving, procurement, supplier=receipt.supplier, invoice_number=receipt.invoice_number, article=article,
         )
 
+    item = payload.manual_item()
+    answer, verdict = _checked(lambda: intake_verdict(uow_factory, receipt_id, payload, item.quantity, item.unit, principal.actor))
     accepted = _checked(lambda: accept_receipt_line(
         AcceptLineCommand(
-            receipt_id=receipt_id, item=payload.manual_item(), labels=payload.labels,
+            receipt_id=receipt_id, item=item, labels=payload.labels,
             confirm_expected=payload.confirm_expected, actor=principal.actor, now=now,
             acceptance_id=payload.acceptance_id,
             learning=receipt_learning.LearningChoice(**payload.learning.model_dump()) if payload.learning else None,
+            reading=next(iter(verdict.readings.values()), None),
         ),
         uow_factory(),
         expected,
         context_validator=validate_warehouse_grn_context,
         awaited=lambda article: awaited_by_article(receiving, article),
     ))
-    background.add_task(push_after_accept, uow_factory, _factory(request, "purchasing_uow_factory"), receipt_id,
-                        principal.actor, now)
+    background.add_task(_into_registry, uow_factory, _factory(request, "purchasing_uow_factory"), receipt_id,
+                        answer.get("registry_document"), verdict, principal.actor, now)
     return {
         "lot": _accepted_lot(uow_factory(), accepted.lot, accepted.receipt),
         "label_job_id": str(accepted.label_job_id) if accepted.label_job_id else None,

@@ -21,10 +21,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
 
 from sqlalchemy import distinct, or_, select
 
 from app.modules.procurement.infrastructure import ProcurementLineRow as PL
+from app.modules.purchasing import upd_scans
 from app.modules.purchasing.doc_refs import norm_doc_number
 from app.modules.purchasing.infrastructure import ItemRow, UpdDocumentRow, UpdLineRow
 from app.modules.purchasing.upd_sellers import seller_name_key
@@ -32,6 +34,9 @@ from app.modules.receiving.domain import ReceivingStatus
 from app.modules.receiving.infrastructure import ReceivingLineRow as RC
 from app.modules.references.domain import CABLE_TABS, TERMINAL_TABS, MATERIAL_TABS, TechOperationTab
 from app.modules.warehouse.infrastructure import StockLotRow
+from app.modules.warehouse.scan_reading import missing_text
+from app.modules.warehouse.upd_lines import check_answer
+from app.shared.doc_reader import closing
 from app.workflows.article_key import code_key
 
 OPEN_RECEIVING = (ReceivingStatus.IN_TRANSIT.value, ReceivingStatus.WAITING.value)
@@ -181,11 +186,34 @@ def _quantity(value: Decimal | None) -> str:
     return text
 
 
+def _registry_checks(row: UpdDocumentRow, lines: list[UpdLineRow]) -> dict[int, dict]:
+    """The doubts about the rows a document was READ into, by their №: the same check as of a fresh scan. An ЭДО file
+    has its own numbers, and a quantity a storekeeper confirmed is his."""
+    if row.origin == "edo":
+        return {}
+    kind = next((code for code, label in closing.KIND_LABELS.items() if label == row.kind), "UPD")
+    if all(line.price is None and line.net is None and line.gross is None for line in lines):
+        kind = "OTHER"  # read without the model: the registry has no money of any row, so nothing of one is missing
+    rows = [SimpleNamespace(qty=_float(line.quantity), price=_float(line.price), net=_rubles(line.net),
+                            gross=_rubles(line.gross), vat_rate=line.vat_rate or "", fixes=line.fixes or "") for line in lines]
+    return {line.seq: check_answer(check.text, check.fits) for line, check in zip(lines, closing.row_checks(kind, rows))
+            if not upd_scans.confirmed(line)}
+
+
+def _float(value: Decimal | None) -> float | None:
+    return float(value) if value is not None else None
+
+
+def _rubles(kopecks: int | None) -> float | None:
+    return kopecks / 100 if kopecks is not None else None
+
+
 def upd_document(
     purchasing_factory: Callable | None, *, number: str, day: date | None, inn: str, seller: str,
 ) -> dict | None:
     """The УПД purchasing holds under this number — dated within ±3 days, or of the same seller (ИНН or name). Its
-    header (the buyer's corrections win) and lines (corrected ones when there are any)."""
+    header (the buyer's corrections win) and lines (corrected ones when there are any); rows it was read into carry the
+    doubt about their quantity (`check`), and `missing` says that the scan had more rows."""
     wanted = norm_doc_number(number)
     if purchasing_factory is None or not wanted or not (day or inn or seller_name_key(seller)):
         return None
@@ -225,7 +253,15 @@ def upd_document(
                 select(UpdLineRow).where(UpdLineRow.document_id == row.id).order_by(UpdLineRow.seq)
             ))
             manual = [line for line in lines if line.source == "manual"]
+            checks = {} if manual else _registry_checks(row, lines)
+            total = None if manual or row.origin == "edo" or row.total_gross is None else row.total_gross / 100
+            grosses = [line.gross for line in lines]
             return {
+                "id": row.id,
+                # A document typed by the buyer or sent by ЭДО has all its rows; one read off a scan may miss some.
+                "missing": "" if manual or row.origin == "edo" else missing_text(
+                    [str(line.seq) for line in lines], total,
+                    sum(grosses) / 100 if grosses and None not in grosses else None),
                 "supplier": str(header["seller_name"] or ""),
                 "inn": str(header["seller_inn"] or ""),
                 "upd_number": str(header["number"] or ""),
@@ -233,7 +269,7 @@ def upd_document(
                 "basis": row.basis or "",
                 "lines": [
                     {"article": line.article or "", "name": line.name or "", "quantity": _quantity(line.quantity),
-                     "unit": line.unit or ""}
+                     "unit": line.unit or "", **checks.get(line.seq, {})}
                     for line in (manual or lines) if not line.is_service
                 ],
             }

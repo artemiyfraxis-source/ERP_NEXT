@@ -1417,3 +1417,34 @@ it("the rack layout did not load: the header says places are checked by their fo
   await openSupply();
   expect(await screen.findByText(/раскладка стеллажей не загрузилась: место проверяется по виду/)).toBeInTheDocument();
 });
+
+it("a doubtful quantity of the УПД waits beside the empty cell: the row goes only as confirmed or as typed", async () => {
+  const check = "проверьте количество по документу";
+  const line = (article: string, extra: Record<string, string> = {}) => ({ article, name: `Разъём ${article}`, quantity: "20", unit: "шт", ...extra });
+  const missing = "В документе 4 строки, прочитано 3 — недостающие строки сверьте с документом";
+  const calls = mockApi({
+    "POST /api/stock/receipts/scan": () => json({ id: "scan", status: "done", result: {
+      scan_file: "/api/stock/receipts/files/f", note: "", missing, recognised: { supplier: "Поставщик", inn: "", upd_number: "7" },
+      lines: [line("A-1", { check }), line("B-2"), line("C-3", { check })],
+    } }),
+  });
+  await openSupply();
+  fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: [new File(["x"], "upd.pdf", { type: "application/pdf" })] } });
+  expect(await screen.findByText(missing)).toBeInTheDocument();
+  chooseCategories();
+  expect(cellOf("Кол-во", 1)).toHaveValue("");
+  expect(cellOf("Кол-во", 1)).toHaveAttribute("placeholder", "20?");
+  expect(cellOf("Кол-во", 2)).toHaveValue("20"); // an ordinary row stays as the УПД has it
+  expect(screen.getAllByText("Проверьте количество по документу")).toHaveLength(2);
+  expect(rowAccept(1)).toBeDisabled();
+  expect(rowAccept(2)).toBeEnabled();
+  expect(rowAccept(3)).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Верно, 20 шт, строка 1" }));
+  type("Кол-во", "2", 3);
+  expect(screen.queryByText("Проверьте количество по документу")).toBeNull();
+  acceptAll();
+  await waitFor(() => expect(calls.filter((call) => call.path.endsWith("/accept"))).toHaveLength(3));
+  expect(calls.filter((call) => call.path.endsWith("/accept")).map((call) => [call.body!.article, call.body!.quantity])).toEqual([["A-1", "20"], ["B-2", "20"], ["C-3", "2"]]);
+  expect(calls.filter((call) => call.path.endsWith("/accept")).map((call) => call.body!.upd_row)).toEqual([
+    { source_line_key: "", read_quantity: "20", confirmed: true }, undefined, { source_line_key: "", read_quantity: "20", confirmed: true }]);
+});

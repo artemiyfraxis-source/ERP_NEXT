@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReceivingPage } from "./ReceivingPage";
 import { WarehousePage } from "./WarehousePage";
 import { identityApi, warehouseApi, type ReceivingLine, type ScanAgentInfo, type UpdProposal, type WarehouseReceiptScan } from "./api";
@@ -127,7 +127,7 @@ it("unticked lines stay out, a changed quantity goes, the scan and its header go
   await waitFor(() => expect(calls.some((call) => call.path === "/api/receiving/upd/accept")).toBe(true));
   const sent = calls.find((call) => call.path === "/api/receiving/upd/accept")!.body!;
   expect(sent.lines).toEqual([{ id: "l1", version: 3, document_quantity: "10", fact_quantity: "9", storage_location: "1F4",
-    grn_category: "PPM", grn_context: {}, expiry_required: false }]);
+    grn_category: "PPM", grn_context: {}, expiry_required: false, upd_rows: [{ index: 0, quantity: "10" }] }]);
   expect(sent).toMatchObject({ scan_file: scan.scan_file, recognised: scan.recognised, document_number: "771", document_date: "2026-10-20", warehouse: "ЦАР", shipping_document_url: null });
   expect(await screen.findByText("CSM-01")).toBeInTheDocument();
   expect(await screen.findByText(/Принято 1 позиция, ГРН присвоены/)).toBeInTheDocument();
@@ -285,4 +285,76 @@ it("the banner names the matched lines and orders; nothing matched — no banner
   expect(expectedBanner(proposal)).toBe("Эти позиции ожидаются в Приёмке (2 строки, заказы З-1, З-2)");
   expect(expectedBanner({ ...proposal, lines: proposal.lines.map((item) => ({ ...item, rows: [] })) })).toBe("");
   expect(expectedBanner(null)).toBe("");
+});
+
+describe("a doubtful quantity of the УПД", () => {
+  const MISSING = "В документе 4 строки / 2 440,50 ₽, прочитано 3 / 2 074,00 ₽ — недостающие строки сверьте с документом";
+  const doubtfulScan = { ...scan, missing: MISSING, lines: scan.lines.map((item, index) => index === 0 ? { ...item, check: "проверьте количество по документу" } : item) };
+  const doubtfulProposal: UpdProposal = {
+    ...proposal,
+    lines: proposal.lines.map((item, index) => index === 0
+      ? { ...item, document_quantity: "", check: true, read_quantity: "10", warnings: ["кол-во × цена ≠ сумма"] } : item),
+    rows: proposal.rows.map((row, index) => index === 0 ? { ...row, check: true } : row),
+  };
+  const open = async () => {
+    const calls = mockApi({
+      "POST /api/receiving/upd/scan": () => json({ id: "j1", status: "done", error: "", recognising: false, scan_file: scan.scan_file, result: doubtfulScan }),
+      "POST /api/receiving/upd/proposal": () => json(doubtfulProposal),
+      "POST /api/receiving/upd/accept": (call) => json({ delivery_id: "d1", upd_file: "/f", registry: null,
+        lines: (call.body?.lines as { id: string }[]).map((item) => ({ ...lines.find((line) => line.id === item.id)!, status: "Принято", grn: "PPM-01" })) }),
+    });
+    await scanInReceiving();
+    fireEvent.change(screen.getByLabelText("Категория для всех"), { target: { value: "PPM" } });
+    return calls;
+  };
+  const sentLines = (calls: Call[]) => calls.find((call) => call.path === "/api/receiving/upd/accept")?.body?.lines as { id: string; document_quantity: string; fact_quantity: string; read_quantity?: string; confirmed?: boolean; upd_rows?: unknown }[] | undefined;
+
+  it("is asked for when it was not read at all, never shown as the ordered one — an answer without the marks too", async () => {
+    const unread: UpdProposal = { ...proposal,
+      lines: proposal.lines.map((item, index) => index === 0 ? { ...item, ticked: true, document_quantity: "", rows: [{ index: 0, quantity: "0" }] } : item) };
+    const calls = mockApi({ "POST /api/receiving/upd/proposal": () => json(unread) });
+    await scanInReceiving();
+    expect(screen.getByLabelText("По УПД: XH-2P · Разъём XH")).toHaveValue(null);
+    expect(screen.getByRole("button", { name: "Принять 2 поз." })).toBeDisabled();
+    fireEvent.submit(screen.getByLabelText("По УПД: XH-2P · Разъём XH").closest("form")!);
+    expect(sentLines(calls)).toBeUndefined();
+  });
+
+  it("is marked in the row, holds the delivery back and is never sent by itself", async () => {
+    const calls = await open();
+    expect((calls.find((call) => call.path === "/api/receiving/upd/proposal")!.body!.lines as { check: string }[]).map((item) => item.check))
+      .toEqual(["проверьте количество по документу", "", ""]);
+    expect(screen.getByText(MISSING)).toBeInTheDocument();
+    const document = screen.getByLabelText("По УПД: XH-2P · Разъём XH");
+    expect(document).toHaveValue(null);
+    expect(document).toHaveAttribute("placeholder", "10?");
+    expect(screen.getByLabelText("Факт: XH-2P · Разъём XH")).toHaveValue(null);
+    expect(within(document.closest("tr")!).getByText("проверьте количество по документу")).toBeInTheDocument();
+    expect(screen.getByLabelText("По УПД: PH-3 · Разъём PH")).toHaveValue(6);  // an ordinary row stays pre-filled
+    const accept = screen.getByRole("button", { name: "Принять 2 поз." });
+    expect(accept).toBeDisabled();
+    fireEvent.submit(document.closest("form")!);
+    expect(sentLines(calls)).toBeUndefined();
+  });
+
+  it("goes as confirmed with «Верно»", async () => {
+    const calls = await open();
+    fireEvent.click(screen.getByRole("button", { name: "Верно, 10 шт: XH-2P · Разъём XH" }));
+    fireEvent.click(screen.getByRole("button", { name: "Принять 2 поз." }));
+    await waitFor(() => expect(sentLines(calls)).toBeDefined());
+    expect(sentLines(calls)!.map((item) => [item.id, item.document_quantity, item.fact_quantity])).toEqual([["l1", "10", "10"], ["l2", "6", "6"]]);
+    expect(sentLines(calls)!.map((item) => [item.read_quantity, item.confirmed, item.upd_rows])).toEqual([
+      ["10", true, [{ index: 0, quantity: "10" }]], [undefined, undefined, [{ index: 1, quantity: "6" }]]]);
+  });
+
+  it("goes as typed from the paper, and stays doubtful on another line it is moved to", async () => {
+    const calls = await open();
+    fireEvent.change(screen.getByLabelText("Позиция приёмки для строки УПД 1"), { target: { value: "l3" } });
+    expect(screen.getByLabelText("По УПД: KK-7 · Клемма KK")).toHaveValue(null);
+    expect(screen.getByRole("button", { name: "Принять 2 поз." })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("По УПД: KK-7 · Клемма KK"), { target: { value: "8" } });
+    fireEvent.click(screen.getByRole("button", { name: "Принять 2 поз." }));
+    await waitFor(() => expect(sentLines(calls)).toBeDefined());
+    expect(sentLines(calls)!.map((item) => [item.id, item.document_quantity, item.fact_quantity])).toEqual([["l2", "6", "6"], ["l3", "8", "8"]]);
+  });
 });

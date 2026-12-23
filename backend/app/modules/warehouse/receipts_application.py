@@ -366,6 +366,7 @@ class AcceptLineCommand:
     now: datetime
     acceptance_id: UUID | None = None
     learning: receipt_learning.LearningChoice | None = None
+    reading: dict | None = None  # what the УПД said of a doubtful quantity and whose word it was accepted by
 
 
 @dataclass(frozen=True)
@@ -483,7 +484,8 @@ def accept_receipt_line(
             event_type="grn.receipt_accepted", actor=command.actor, occurred_at=command.now,
             details={"receipt_id": str(receipt.id), "acceptance_id": str(command.acceptance_id),
                      "lot_id": str(placed.lot.id), "request_fingerprint": request_fingerprint,
-                     "label_job_id": str(job_id) if job_id else "", "label_error": label_error}))
+                     "label_job_id": str(job_id) if job_id else "", "label_error": label_error,
+                     **({"reading": command.reading} if command.reading else {})}))
         uow.commit()
     return AcceptedLine(receipt=receipt, lot=placed.lot, label_job_id=job_id, label_error=label_error)
 

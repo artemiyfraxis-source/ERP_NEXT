@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Iterable, Mapping, Protocol, Sequence
@@ -1104,6 +1104,8 @@ class AcceptDeliveryCommand:
     # aliases («Элитан» and «ООО «Элитан»» on two orders). Empty — one exact supplier text, as before.
     supplier_aliases: frozenset[str] = frozenset()
     quality_authorized: bool = False
+    # What a recognised document said of a line's quantity and whose word it was accepted by — for the journal only.
+    readings: dict[UUID, dict] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1265,6 +1267,7 @@ def accept_delivery(command: AcceptDeliveryCommand, uow: UnitOfWork) -> Delivery
                             "status": line.status.value,
                             "grn": line.grn,
                             "accepted_quantity": str(line.accepted_quantity),
+                            **({"reading": command.readings[line.id]} if line.id in command.readings else {}),
                         }
                         for line in results
                     ],

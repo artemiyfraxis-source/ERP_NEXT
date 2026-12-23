@@ -17,13 +17,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import Select, delete, select
 
 from app.shared.doc_reader import closing
 from app.shared.identity import Actor
@@ -39,6 +39,7 @@ ORIGIN = "scan"
 PREFIX = "wh-"
 STATUS = "Требует проверки"
 KIND = "УПД"
+CONFIRMED = "количество подтвердил кладовщик"
 CHECK_NOTE = "Скан со склада: шапка — как сохранил кладовщик, строки — распознавание модели; сверьте с файлом"
 
 
@@ -146,14 +147,79 @@ def _values(doc: ScanDocument, parsed: closing.ParsedDoc | None, inn: str, md5: 
             "total_vat": values["total_vat"], "total_gross": values["total_gross"], "line_count": len(parsed.lines)}
 
 
+def confirmed(line: UpdLineRow) -> bool:
+    """The row's quantity is the storekeeper's word: he had the document in his hands when he took the goods."""
+    return CONFIRMED in (line.fixes or "")
+
+
+def _parsed_rows(document_id_: str) -> Select:
+    return select(UpdLineRow).where(UpdLineRow.document_id == document_id_, UpdLineRow.source == "google")
+
+
+def confirm_rows(uow, document_id_: str, decisions: Sequence[tuple[str, Decimal | None]], actor: Actor, now: datetime,
+                 *, of_a_lot: bool = False) -> int:
+    """The quantities of doubtful rows as the storekeeper typed or confirmed them at the acceptance: (the row's name as
+    printed, his number — None: as it was read). Written into the parser's rows with a mark, so the same УПД scanned
+    again asks nothing; the buyer's own rows are not touched. A name the document does not have, or has twice, is left. `of_a_lot` — the
+    number is of one lot, which may be a part of the row: another number than was read is taken only when quantity ×
+    price gives the row's sum with it."""
+    session = uow.session
+    rows = list(session.scalars(_parsed_rows(document_id_).with_for_update()))
+    written = []
+    for name, quantity in decisions:
+        found = [row for row in rows if _same_name(row.name, name)]
+        if len(found) != 1 or confirmed(found[0]):
+            continue
+        [row] = found
+        read = _number(row.quantity)
+        if quantity is not None and of_a_lot and not (row.price is not None and row.net is not None and abs(
+                quantity * row.price - Decimal(row.net) / 100) <= Decimal("0.011") + quantity * Decimal("0.005")):
+            continue
+        if quantity is not None:
+            row.quantity = quantity
+        _mark(row, f"{CONFIRMED} {actor.name.replace(';', ',')}: {_number(row.quantity)}, в разборе — {read or 'не прочитано'}")
+        written.append({"seq": row.seq, "read": read, "quantity": _number(row.quantity)})
+    if written:
+        _audit(uow, document_id_, "scan_quantities_confirmed", actor, now, lines=written)
+    return len(written)
+
+
+def _mark(row: UpdLineRow, mark: str) -> None:
+    row.fixes = "; ".join(part for part in (row.fixes, mark) if part)
+
+
+def _same_name(a: str | None, b: str | None) -> bool:
+    return " ".join(str(a or "").split()).casefold() == " ".join(str(b or "").split()).casefold()
+
+
+def _number(value: Decimal | None) -> str:
+    return format(Decimal(value).normalize(), "f") if value is not None else ""
+
+
+def _keep_confirmed(session, document_id_: str, before: list[tuple[str, Decimal | None, str]]) -> None:
+    """The storekeeper's quantities survive a new writing of the same rows."""
+    if not before:
+        return
+    session.flush()
+    rows = list(session.scalars(_parsed_rows(document_id_)))
+    for name, quantity, mark in before:
+        found = [row for row in rows if _same_name(row.name, name)]
+        if len(found) == 1:
+            found[0].quantity = quantity
+            _mark(found[0], mark)
+
+
 def _write_lines(session, document_id_: str, doc: ScanDocument, parsed: closing.ParsedDoc | None) -> None:
     """The reading's lines in the parser's place (source «google», as an EDO XML's); the buyer's stay. Read by the
     model — with their money, as a registry PDF's; without it — name, code, unit and quantity as the warehouse read
-    them."""
+    them. A quantity the storekeeper confirmed stays his."""
+    kept = [(row.name, row.quantity, next(part for part in row.fixes.split("; ") if CONFIRMED in part))
+            for row in session.scalars(_parsed_rows(document_id_)) if confirmed(row)]
     session.execute(delete(UpdLineRow).where(UpdLineRow.document_id == document_id_, UpdLineRow.source == "google"))
     if parsed is not None:
         for line in parsed.lines:
             session.add(_line_row(document_id_, "google", **upd_parse.line_values(line)))
+        _keep_confirmed(session, document_id_, kept)
         return
     used: set[int] = set()
     for line in doc.lines:
@@ -165,6 +231,7 @@ def _write_lines(session, document_id_: str, doc: ScanDocument, parsed: closing.
             document_id_, "google", seq=seq, name=line.name, article=line.article, unit=_cut(line.unit, 64),
             quantity=line.quantity, issues="", fixes="",
         ))
+    _keep_confirmed(session, document_id_, kept)
 
 
 def import_scan(uow, doc: ScanDocument, content: Callable[[], bytes], actor: Actor, now: datetime) -> dict[str, Any]:

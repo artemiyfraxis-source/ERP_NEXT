@@ -66,6 +66,11 @@
 .rcv-table td.mark { min-width: 112px; color: var(--muted-foreground); font-size: 12px; }
 .rcv-table td.mark > span, .rcv-table td.mark.rcv-bad { font-weight: 600; }
 .rcv-table td.mark.rcv-bad { color: var(--tone-danger); }
+/* Количество из УПД под сомнением: поле жёлтое, рядом — слова и подтверждение прочитанного числа. */
+.rcv-table td.mark.rcv-check { color: var(--tone-warn); }
+.rcv-table td.mark.rcv-check > button { margin: 2px 0; white-space: nowrap; }
+.rcv-table input.qty.check { border-color: var(--tone-warn); background: var(--bg-orange-4); }
+.rcv-table input.qty.check::placeholder { color: var(--tone-warn); opacity: 1; }
 .rcv-table th.rcv-legend { cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; }
 .rcv-table td.deviation select { width: 120px; }
 .rcv-table td.deviation input[type="date"] { width: 120px; margin-top: 4px; }

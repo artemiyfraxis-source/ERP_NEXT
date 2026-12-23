@@ -40,7 +40,7 @@ from .receipts_application import (
     upd_llm_settings,
 )
 from .scan_jobs import DONE, ScanJob, recognition_try_lock, save_result, stored_result
-from .scan_reading import ScanReading, merge_readings, read_scan, reading_from_json, reading_json
+from .scan_reading import ScanReading, check_note, merge_readings, read_scan, reading_from_json, reading_json
 from .upd_lines import line_answer, line_from_item, snap_articles
 
 OCR_LINES = "Строки прочитаны со скана ({count}) — сверьте артикулы и количество"
@@ -125,18 +125,24 @@ def scan_answer(sources: ScanSources, link: str, reading: ScanReading) -> dict:
             lines.append({**line, "upd_name": line.get("name", ""), "original": original,
                           "source_line_key": f"line:{matches[0][0]}" if matched else f"registry:{index}"})
         note = "Найден УПД в документах закупки — шапка и строки взяты из него"
+    # The registry's rows are checked as the scan's own were: a model read them too (`upd_document`).
+    checks, missing = reading.checks, reading.missing
+    if lines:
+        note_rows = check_note(str(line.get("number") or index) for index, line in enumerate(lines, 1) if line.get("check"))
+        checks, missing = (note_rows,) if note_rows else (), document["missing"]
     if not lines and reading.lines:
         read = snap_articles(list(reading.lines), known_articles(sources.warehouse, sources.purchasing,
                                                                   sources.references))
         lines = [{**line_answer(line), "original": line_answer(raw)} for line, raw in zip(read, reading.lines)]
         read_note = OCR_LINES.format(count=len(lines))
         note = f"Шапка не распознана — заполните вручную. {read_note}" if note == NO_TEXT else note or read_note
-    if document is None:
-        for remark in (reading.warning, inn.remark):
-            if remark:
-                note = f"{note}. {remark}" if note else remark
+    for remark in ((reading.warning, inn.remark) if document is None else ()) + checks:
+        if remark:
+            note = f"{note}. {remark}" if note else remark
     return _learning_answer(sources, {"scan_file": link, "recognised": recognised_dict(found), "lines": lines,
-                                      "source_supplier": source_supplier, "note": note})
+                                      "source_supplier": source_supplier, "note": note,
+                                      **({"missing": missing} if missing else {}),
+                                      **({"registry_document": document["id"]} if lines and document else {})})
 
 
 def _learning_answer(sources: ScanSources, answer: dict) -> dict:
