@@ -17,6 +17,7 @@ import { COAX_PROTECTIVE_TUT_LENGTHS, COAX_SERIAL_TUBE_MM, CLEAR_TUBE_RE, coaxCo
   markTargetIs, markPrinterOfCalc, markRowsFromKit, markTubeSize, type MarkPrinter } from "./tcGenMarks";
 import { bundleDiaMm, WIRE_MARK_TUBE_MARGIN_MM, laserMarkOf, laserPrintedKey, markerTubeName, markMediaOf, pickCoverTube, pickWireMarkTube, savedWireMarks, tubeBeforeShrink, WIRE_MARK_DIST_MM, WIRE_MARK_LEN_MM, wireMarkCoverLen, wireMarkCoverOn, wireMarkKey, wireMarkKindOf, wireMarkRow, wireMarkTexts, wireMarkTubeBySize, type LaserMark, type MarkMedia, type WireMarkCfg, type WireMarkRow, type WireMarkSkip } from "./tcGenWireMarks";
 import { twistGroupProblems, twistGroupsOf, type TwistRow } from "./twistGroups";
+import { bareArticle, rowByArticle, terminalKey } from "./articleKey";
 import { pickTerminals, type TerminalPairs } from "./terminalPick";
 import { LUG_CRIMP_CARD, LUG_CRIMP_NAMES, lugArt, lugByArt, lugCrimpOf, lugTypes, type LugCrimp, type LugRec } from "./tcGenLugs";
 import { isTrunkSlot_, laceProblem_, laceTut_, laceTutPieces_, longNoNorm_, lengthUsable_, TUT_LONG_CODE_, trunkOps_, trunkWarnings_, type LaceState, type SleeveWords, type TrunkSleeve } from "./tcGenTrunk";
@@ -1392,8 +1393,9 @@ export function connDesignation_(label: string | null | undefined): string {
   const text = String(label || "").trim();
   return /^[XХ][A-ZА-ЯЁ]{0,3}\s?\d+(?:[.\-/]\d+)?$/i.test(text) ? text : "";
 }
+/** Ключ сравнения артикулов (articleKey.ts): «1,6/0,8» — то же, что «1.6/0.8», но не «16/08». */
 export function normalizeArt_(art: string) {
-  return String(art || "").toLowerCase().replace(/[\s./()_-]/g, "");
+  return bareArticle(art);
 }
 /** D-Sub высокой плотности под пайку (правила 3) — карта SDR_DH, не SDR_DB. Число контактов берётся только там, где оно —
  *  число контактов разъёма: сразу после «D-Sub» / «D-Sub HD», в DA/DB/DC/DD-NN, DH/DHS/DHR-NN, HD/HDB-NN, «NN HD»; серия
@@ -1739,24 +1741,17 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
 
   function findTerRecord_(art: string | undefined): TerRec | null {
     if (!art) return null;
-    const records = D.terRecords || [];
     // REEL or BAG article of one row (owner 12.10.2026); the stored spelling is kept, the match ignores it.
-    const articles = (r: TerRec) => [r.article, r.articleBag].filter((a): a is string => !!a);
-    const exact = String(art).toLowerCase().trim();
-    const norm = normalizeArt_(art);
-    let found = records.find((r) => articles(r).some((a) => a.toLowerCase().trim() === exact));
-    if (!found && norm.length >= 3) found = records.find((r) => articles(r).some((a) => normalizeArt_(a) === norm));
+    const row = (asked: string) => rowByArticle(D.terRecords || [], asked);
+    let found = row(art);
     if (!found) {
-      const words = String(art).trim().split(/\s+/);
-      if (words.length > 1) {
-        const normNoMfr = normalizeArt_(words.slice(1).join(" "));
-        if (normNoMfr.length >= 3) found = records.find((r) => articles(r).some((a) => normalizeArt_(a) === normNoMfr));
-      }
+      const rest = String(art).trim().split(/\s+/).slice(1).join(" "); // после слова изготовителя
+      if (bareArticle(rest).length >= 3) found = row(rest);
     }
     if (!found && /\(\s*n\s*\)\s*$/i.test(art)) {
       // JST documents (N) on this contact as a reel quantity change only: https://www.jst.com/resources/faq/
-      const base = normalizeArt_(String(art).trim().replace(/^JST\s+/i, "").replace(/\(\s*n\s*\)\s*$/i, ""));
-      if (base === "sym001tp06") found = records.find((r) => articles(r).some((a) => normalizeArt_(a) === base));
+      const base = String(art).trim().replace(/^JST\s+/i, "").replace(/\(\s*n\s*\)\s*$/i, "");
+      if (terminalKey(base) === terminalKey("SYM-001T-P0.6")) found = row(base);
     }
     return found || null;
   }
@@ -3012,6 +3007,8 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     const terB = termB ? findTerRecord_(termB.art) : byWire ? tailLugAt_(wIdx, "B") : null;
     const mode = S.measureMode;
     const hasTermSelected = !!(termA || termB);
+    // Строка в БД.ТЕР есть, а припуска в ней нет (так у наконечников) — длина реза тоже осталась без припуска: сказать, а не промолчать.
+    const known = (rec: TerRec | null) => !!((mode === "inner" ? rec?.lPlus : rec?.lMinus) || "").trim();
     if (mode === "cut") return { total: 0, noData: false, parts: [] as string[] };
     // Припуск на пайку (владелец 12.10.2026): у паяльного конца — то, что ввели в разъёме; в «длине реза по КД» он уже учтён.
     const solderEp = (side: Side) => endpointsOnSide_(side).find((e) => e.method === "solder"
@@ -3022,12 +3019,12 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     if (mode === "inner") {
       const lpA = terA ? parseLengthVal_(terA.lPlus) : 0;
       const lpB = terB ? parseLengthVal_(terB.lPlus) : 0;
-      return { total: lpA + lpB + saA + saB, noData: hasTermSelected && !terA && !terB,
+      return { total: lpA + lpB + saA + saB, noData: hasTermSelected && !known(terA) && !known(terB),
         parts: [lpA ? `L+ ст.А: ${lpA}` : null, lpB ? `L+ ст.${endRu_("B")}: ${lpB}` : null, ...solderParts].filter(Boolean) as string[] };
     }
     const lmA = terA ? parseLengthVal_(terA.lMinus) : 0;
     const lmB = terB ? parseLengthVal_(terB.lMinus) : 0;
-    return { total: -(lmA + lmB) + saA + saB, noData: hasTermSelected && !terA && !terB,
+    return { total: -(lmA + lmB) + saA + saB, noData: hasTermSelected && !known(terA) && !known(terB),
       parts: [lmA ? `L− ст.А: ${lmA}` : null, lmB ? `L− ст.${endRu_("B")}: ${lmB}` : null, ...solderParts].filter(Boolean) as string[] };
   }
   /** updateCutLength_: длина реза при общей длине + подпись формулы. */

@@ -7,6 +7,7 @@
  * поменять здесь, откуда читаются записи. Ключи полей — как у контактов: terArticle, terStrip (длина зачистки),
  * terLPlus / terLMinus (припуски L+ / L−), terApplicator, mm2From…awgTo.
  */
+import { rowByArticle } from "./articleKey";
 import { terFromFields, type TerRec } from "./tcGenLogic";
 
 /** Запись наконечника: поля контакта БД.ТЕР и тип («НШВИ», «НКИ», «РПИ-М») — «Product Name» записи. */
@@ -64,12 +65,9 @@ export function lugTypes(lugs: ReadonlyArray<LugRec>): string[] {
   return out;
 }
 
-/** Запись наконечника по артикулу (REEL или BAG; регистр и пробелы не важны). */
+/** Запись наконечника по артикулу (REEL или BAG), как бы его ни записали: «РПИ-М 1,5-(6,3)» — это «РПИ-М 1.5 (6.3)». */
 export function lugByArt(lugs: ReadonlyArray<LugRec>, art: string): LugRec | null {
-  const key = (s: string) => text(s).toLowerCase().replace(/\s+/g, " ").replace(",", ".");
-  const want = key(art);
-  if (!want) return null;
-  return lugs.find((r) => [r.article, r.articleBag].some((a) => !!a && key(a) === want)) || null;
+  return rowByArticle(lugs, art) ?? null;
 }
 
 /** Подпись наконечника в форме и ЭТК: артикул (REEL, иначе BAG). */

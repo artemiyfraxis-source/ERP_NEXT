@@ -121,7 +121,7 @@ import {
   type WireEntry,
   sameWireEnd, type EndAttachment, type PhysicalTopology, type TubePlacement,
 } from "./tcGenLogic";
-import { lugArt, lugRecordsOf, lugCrimpOf, type LugRec } from "./tcGenLugs";
+import { lugArt, lugByArt, lugRecordsOf, lugCrimpOf, type LugRec } from "./tcGenLugs";
 import { RouteEditor } from "./RouteEditor";
 import { GenPfScheme, previewSummary, useBuildPreview, type BuildPreview } from "./GenPfScheme";
 import { schemeArt } from "./routeCards";
@@ -1802,7 +1802,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     return { ...cleared, topology: { ...cleared.topology, version: 1, ends: [...(cleared.topology?.ends || []).filter((e) => !sameWireEnd(e.end, end)), { end, at }] } };
   });
   const lugMaterials: MaterialOption[] = [
-    ...components.filter((c) => /наконеч|ншв|нки|нви|нкв|ншп/i.test(`${c.type} ${c.art} ${c.name}`) || (D.lugRecords || []).some((r) => lugArt(r) === c.art))
+    ...components.filter((c) => /наконеч|ншв|нки|нви|нкв|ншп/i.test(`${c.type} ${c.art} ${c.name}`) || !!lugByArt(D.lugRecords || [], c.art))
       .map((c) => ({ label: `${c.art || c.name} · из состава`, material: { compId: c.id } })),
     ...(D.lugRecords || []).filter((r) => !r.archived).map((r) => ({ label: `${lugArt(r)} · ${r.type} · БД`, material: { art: lugArt(r), name: r.type } })),
   ];
@@ -2419,7 +2419,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
             <b className="wide">{label}</b>
             <TopologyMaterialSelect label={`Материал: ${label}`} value={own.material} options={lugMaterials} onChange={(material) => {
               const art = "art" in material ? material.art : components.find((c) => c.id === material.compId)?.art || "";
-              const rec = (D.lugRecords || []).find((r) => lugArt(r) === art);
+              const rec = lugByArt(D.lugRecords || [], art);
               setAttachment(end, { ...own, material, crimp: lugCrimpOf(rec?.type || art) || own.crimp, strip: rec?.strip || own.strip, lPlus: rec?.lPlus ?? own.lPlus, lMinus: rec?.lMinus ?? own.lMinus });
             }} />
             <label className="gfield"><span>Обжим</span><select style={{ minHeight: 40 }} aria-label={`Обжим: ${label}`} value={own.crimp} onChange={(e) => setAttachment(end, { ...own, crimp: e.target.value as typeof own.crimp })}>
