@@ -44,15 +44,17 @@ export const isZero = (value: string) => Boolean(value.trim()) && Number(value.t
 /** Количество, которое будет записано, — всегда числом. `value` — введённое человеком, пусто — действует `fallback`
  *  (по УПД, по заказу): он и показан, приглушённо. Стёртое или неверное остаётся на экране как есть и подставленным числом
  *  НЕ заменяется — ни при уходе из поля, ни при нажатии кнопки: наверх уходит `NO_QUANTITY`, экран не даёт провести. */
-export function PrefilledQuantity({ value, fallback, onChange, disabled, label, describedBy, zeroHint }: {
+export function PrefilledQuantity({ value, fallback, onChange, disabled, label, describedBy, zeroHint, check }: {
+  /** Прочитанное число под сомнением: поле пустое и жёлтое, число — бледно, пока его не ввели или не подтвердили. */
+  check?: string;
   /** Что делать с нулём: «не пришло — снимите галочку у строки». */
   zeroHint?: string;
   value: string; fallback: string; onChange: (value: string) => void; disabled?: boolean; label: string; describedBy?: string;
 }) {
   const wrong = !isQuantity(value.trim() || fallback);
   const shown = value.trim() || fallback;
-  return <input type="number" min="0.000001" step="any" required inputMode="decimal" className={value.trim() ? "qty" : "qty auto"}
-    aria-label={label} aria-describedby={describedBy} aria-invalid={wrong || undefined} title={!wrong ? undefined : zeroHint && isZero(shown) ? zeroHint : "Укажите количество больше нуля"}
+  return <input type="number" min="0.000001" step="any" required inputMode="decimal" className={`${value.trim() ? "qty" : "qty auto"}${check !== undefined ? " check" : ""}`} placeholder={check ? `${check}?` : undefined}
+    aria-label={label} aria-describedby={describedBy} aria-invalid={wrong || undefined} title={!wrong ? undefined : check !== undefined ? "Проверьте количество по документу" : zeroHint && isZero(shown) ? zeroHint : "Укажите количество больше нуля"}
     disabled={disabled} value={shown === NO_QUANTITY ? "" : shown}
     onFocus={(event) => event.currentTarget.select()}
     onChange={(event) => onChange(event.target.value.trim() || NO_QUANTITY)} />;

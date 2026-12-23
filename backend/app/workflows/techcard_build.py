@@ -1214,13 +1214,43 @@ def enrich_terminal_norms(
         # A cut that crimps both ends («Обе стороны») carries side В as `epB`: its norm goes to `terminalNormB`.
         sides = (("ep", "terminalNorm"), ("epB", "terminalNormB")) if operation.get("type") == "cutWireCrimp" else (("ep", "terminalNorm"),)
         for endpoint_key, norm_key in sides:
-            _enrich_side(operation, operation.get(endpoint_key), norm_key, terminal_records, gost_awg, find_row)
+            _enrich_side(operation, operation.get(endpoint_key), norm_key, terminal_records, gost_awg, find_row,
+                         topology=enriched.get("topologyVersion") is not None)
     return enriched
+
+
+def _pieces(value: object) -> int:
+    """A quantity of a card, «2» or 2.0; none given — 1; one that does not read — 0."""
+    text = str("" if value is None else value).strip().replace(",", ".")
+    return int(float(text)) if re.fullmatch(r"\d+(?:\.0+)?", text) else 0 if text else 1
+
+
+def _one_wire_per_contact(operation: Mapping[str, Any], endpoint: Mapping[str, Any], wires: Sequence[Mapping[str, Any]], *, own_pins: bool, topology: bool) -> bool:
+    """The card proves that every terminal of this end holds one wire. Two wires in one contact are marked by `double` / `doublePins` only
+    on a simple card; on a topology («Сложная сборка») the generator writes nothing but the same contact twice in `pins`, and nothing at
+    all where an operation does not carry them. So this asks for a proof and is no list of what a shared contact looks like (coordinator
+    23.12.2026): every wire has its contact and no contact is named twice; in «× N» every end has one wire; without contacts — only a
+    card that marks a shared terminal itself."""
+    if endpoint.get("double") or endpoint.get("doublePins"):
+        return False
+    conductors = [_pieces(wire.get("qty")) * _pieces(wire.get("cores")) for wire in wires]
+    if not conductors or not all(conductors):
+        return False
+    rows, pins = operation.get("groupEnds"), operation.get("pins")
+    if rows or operation.get("epIds"):
+        ends = [str(row.get("epId") or "").strip() if isinstance(row, Mapping) else "" for row in rows or ()]
+        return all(ends) and len(ends) == len(set(ends)) == sum(conductors)
+    if not pins:
+        return not topology
+    contacts = [str(item or "").split(",") for item in pins] if own_pins and isinstance(pins, list) else []
+    named = [contact.strip() for item in contacts for contact in item]
+    return ([len(item) for item in contacts] == conductors and all(contact.isdecimal() for contact in named)
+            and len(named) == len({int(contact) for contact in named}))
 
 
 def _enrich_side(
     operation: dict[str, Any], endpoint: object, norm_key: str, terminal_records: tuple[TerminalRecord, ...],
-    gost_awg: Mapping[str, int] | None, find_row: Callable[[object], Mapping[str, Any] | None] = lambda _label: None,
+    gost_awg: Mapping[str, int] | None, find_row: Callable[[object], Mapping[str, Any] | None] = lambda _label: None, *, topology: bool = False,
 ) -> None:
     if not isinstance(endpoint, Mapping):
         return
@@ -1241,9 +1271,13 @@ def _enrich_side(
     if endpoint.get("fold"):
         # A core folded under the contact is crimped as a doubled cross-section.
         sections = tuple(fold_wire_section(section, gost_awg) for section in sections)
-    resolution = resolve_terminal(terminal_records, article, sections)
+    # Several wires in one terminal: their norm is not that of one of them (two 1,5 мм² in «НВИ 2,5-4» are 3 мм², over its range), and
+    # the lookup knows only one wire. Such an end keeps the answer it had: a row found by the decimal sign alone would put the 135 Н of
+    # one wire in place of «нет нормы» (coordinator 23.12.2026).
+    any_sign = _one_wire_per_contact(operation, endpoint, wires, own_pins=norm_key == "terminalNorm", topology=topology)
+    resolution = resolve_terminal(terminal_records, article, sections, any_sign=any_sign)
     # The ETK names each contact's norms per end: which wires a section row crimps and the contact's strip length.
-    candidates = matching_terminal_records(terminal_records, article)
+    candidates = matching_terminal_records(terminal_records, article, any_sign=any_sign)
     by_label = {section.label: section for section in sections if section.label}
 
     def section_strip(label: str) -> str:
