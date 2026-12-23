@@ -31,6 +31,7 @@ from app.modules.production.api import production_uow_factory, shipped_task_ids,
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.instrument_validity import day_text
 from app.modules.production.traceability import SerialStatus
+from app.modules.production.vna_files import VnaFileError, parse_vna_traces
 from app.modules.production.vna_profiles import stand_note_of
 from app.modules.production.vswr import (
     AFTER_REWORK_GAP,
@@ -45,7 +46,10 @@ from app.modules.production.vswr import (
     VswrMeasurement,
     VswrFileInput,
     VswrVerdict,
+    covered_band,
+    downsample,
     item_band_of,
+    judged_points,
     list_vswr_for_serial,
     list_vswr_for_task,
     record_vswr,
@@ -1023,6 +1027,7 @@ def passport_data(uow_factory, techcards_factory, refs_factory, task, position: 
             instrument = _instrument_result(uow.instruments.get(latest.instrument_id))
             calibration, power, points = _calibration(uow, latest.file_meta)
             head = otk_head(uow)
+            judged = _judged(uow, latest)
         measurement = _measurement_result(latest, trace=True)
         if points:
             measurement["points"] = points
@@ -1033,7 +1038,7 @@ def passport_data(uow_factory, techcards_factory, refs_factory, task, position: 
             "instrument": instrument, "attempts": len(rows),
             "inspector": {"id": str(latest.inspector_id), "name": latest.inspector_name},
             "inspected_at": latest.measured_at.isoformat(),
-            "calibration": calibration, "power_dbm": power,
+            "calibration": calibration, "power_dbm": power, **({"judged": judged} if judged else {}),
         }
         if measurement["loss"] is not None:
             check["loss"] = measurement["loss"]      # записано стендом (0226)
@@ -1100,6 +1105,51 @@ def _with_loss(check: dict[str, Any], loss_norm: Mapping[str, Any]) -> None:
         return
     limit = loss_norm.get("loss_max_db") if loss_norm.get("status") == "ok" else None
     check["loss"] = {"peak_db": round(found[1], 3), "peak_mhz": found[0], "norm_db": limit, "verdict": None}
+
+
+def _judged(uow, item: VswrMeasurement) -> dict[str, Any] | None:
+    """По чему судили замер — из его файла: сколько точек в полосе (`points`), какую часть полосы файл покрыл (`band_mhz`) и
+    сами кривые, только внутри неё. Паспорт печатает и рисует это, а не `trace` записи: там не больше 500 точек на всю
+    развёртку (`vswr.TRACE_LIMIT`), первая из них в полосе — не первая точка файла, а последняя может лежать выше полосы.
+    Решение контролёра (`border_decision`, `confirm_pass`) — по точкам замера, о котором оно: у замера двумя файлами — по обоим
+    концам, хотя сама строка решения хранит файл худшего. Файла не прочитать — None: паспорт строится по записи, как раньше.
+
+    Замер до 0226 затухания не записал (`loss_peak_db`): число на его паспорте — с кривой записи, и её же рисует график. По
+    файлу оно было бы другим, а решения по нему нет, — поэтому кривых затухания здесь у него нет."""
+    meta = item.file_meta or {}
+    decided = meta.get("decision_of") or meta.get("confirmation_of")
+    curves = uow.vswr.samples(UUID(decided) if decided else item.id) or _file_curves(uow, item.id)
+    low, high = item.band_from_mhz, item.band_to_mhz
+    inside = {name: judged_points(points, low, high) for name, points in curves.items()}
+    ends = sorted(name for name in curves if name.endswith(("S11", "S22")) and inside[name])
+    if not ends:
+        return None
+    summary = meta.get("summary_trace")
+    return {
+        "points": max(len(inside[name]) for name in ends),
+        "band_mhz": covered_band([curves[name] for name in ends], low, high),
+        # Кривые те же, что у записи; у решения контролёра и у замера до 0182 она одна, без имени.
+        **({"traces": [{"name": row.name, "quantity": row.quantity,
+                        "trace": _drawn(inside.get(row.name, ()), "value", lowest=row.quantity == "magnitude")}
+                       for row in item.traces if row.quantity == "vswr" or item.loss_peak_db is not None]}
+           if item.traces else {"trace": _drawn(inside[summary if summary in ends else ends[0]], "vswr")}),
+    }
+
+
+def _file_curves(uow, measurement_id: UUID) -> dict[str, Any]:
+    """Кривые из самого файла: у записи до 0182 своих нет — ни у неё, ни у решения контролёра по ней."""
+    stored = uow.vswr.file(measurement_id)
+    try:
+        return {trace.name: trace.points for trace in parse_vna_traces(stored[1], stored[0])} if stored else {}
+    except VnaFileError:
+        return {}
+
+
+def _drawn(points, value: str, *, lowest: bool = False) -> list[dict[str, float]]:
+    """Кривая для графика: не больше 500 точек, среди них первая, последняя и худшая."""
+    worst = (min if lowest else max)(range(len(points)), key=lambda index: points[index][1], default=0)
+    return [{"mhz": round(hz / 1e6, 6), value: round(found, 4)}
+            for hz, found in downsample(points, keep=(0, worst, len(points) - 1), lowest=lowest)]
 
 
 def _calibration(uow, file_meta: Mapping[str, Any] | None) -> tuple[dict[str, Any] | None, float | None, int | None]:
