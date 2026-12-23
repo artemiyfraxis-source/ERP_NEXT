@@ -469,7 +469,8 @@ describe("terminals: one row per section (AWG)", () => {
     expect(terminalRows([term("0,62", "", "")]).map((row) => row.awg)).toEqual([""]);
   });
   it("shows a text that cannot be split without a guess as ONE row, never paired with a guessed AWG", () => {
-    for (const text of ["AWG 32: 0,38", "26 awg: 0,62", "0,62; 28 AWG: 0,70", "26 AWG: 0,62; 26 AWG: 0,64", "0,62: 26 AWG"]) {
+    for (const text of ["AWG 32: 0,38", "26 awg: 0,62", "0,62; 28 AWG: 0,70", "26 AWG: 0,62; 26 AWG: 0,64", "0,62: 26 AWG",
+      "24 AWG: 0,62; 22+22 AWG: 1,1", "24 AWG: 0,62; 2 x 22 AWG: 1,1", "24 AWG: 0,62; Сдвоенный провод:; 22 AWG: 1,1"]) { // a pair's value is no row of one wire
       const rows = terminalRows([{ ...term(text, "", ""), raw: { terCrimpHeight: text } }]);
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ plain: true, awg: "" });

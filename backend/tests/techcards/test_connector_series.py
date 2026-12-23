@@ -238,6 +238,19 @@ def test_terminal_payload_carries_crimp_height_and_pull_force():
     assert [t["ins_crimp_height"] for t in (a, b, c, d)] == ["", "", "", ""]
 
 
+def test_the_force_of_two_wires_in_one_contact_is_shown_as_theirs():
+    """The card collected forces of one wire alone and dropped the pair's (review of #1622, round 5)."""
+    pair = {"terSeries": "GHR", "terArticle": "P-1", "terCrimpHeight": "24 AWG: 0,85\n22+22 AWG: 1,00 - 1,10",
+            "terPullForceMin": "24 AWG: 29,3\n22+22 AWG: 44,1\nсдвоенный провод 20 AWG: 63,7", "terPullForceMax": "24 AWG: 35\n22+22 AWG: 50"}
+    noted = {"terSeries": "GHR", "terArticle": "P-2", "terCrimpHeight": "24 AWG: 0,85 (15 Н); 2 x 22 AWG: 1,10 (44 Н)"}
+    headed = {"terSeries": "GHR", "terArticle": "P-3", "terPullForceMin": "22 AWG: 40\nСдвоенный провод:\n22 AWG: 80",
+              "terPullForceMax": "22 AWG: 45\nСдвоенный провод:\n22 AWG: 90"}  # «22 AWG» twice: each with its own upper value
+    a, b, c = terminals_for(("GHR",), [pair, noted, headed])
+    assert (a["crimp_height"], a["pull_force"]) == ("24 AWG: 0,85; 22+22 AWG: 1,00–1,10", "24 AWG: 29,3–35; 22+22 AWG: 44,1–50; сдвоенный провод 20 AWG: 63,7")
+    assert (b["crimp_height"], b["pull_force"]) == ("24 AWG: 0,85; 2 x 22 AWG: 1,10", "24 AWG: 15; 2 x 22 AWG: 44")
+    assert c["pull_force"] == "22 AWG: 40–45; Сдвоенный провод:; 22 AWG: 80–90"
+
+
 def test_terminal_payload_carries_insulation_crimp_height_per_awg():
     plain = {"terSeries": "GHR", "terArticle": "P-1", "terCrimpHeight": "0,85", "terInsCrimpHeight": "1,50 - 1,65"}
     profiled = {"terSeries": "GHR", "terArticle": "P-2", "terCrimpHeight": "28 AWG: 0,52 - 0,58\n26 AWG: 0,56 - 0,62",
