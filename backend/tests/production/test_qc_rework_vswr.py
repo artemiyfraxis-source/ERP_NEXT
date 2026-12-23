@@ -317,7 +317,7 @@ def test_a_shipped_kb_reads_the_same_and_still_shows_box_r(file_api, monkeypatch
         box_r = _hand_in(client, inspection, [_serials(task)[position].number]).json()["box"]
     sister = _task(client, "781К.1", "КБ2", quantity=1, vswr="none")       # активная сестра держит проект на доске
     _hand(sister, 1, minutes=7)
-    shipped = lambda uow, tasks: {item.id for item in tasks if item.id == UUID(task["id"])}  # noqa: E731
+    shipped = lambda uow, tasks, *_: {item.id for item in tasks if item.id == UUID(task["id"])}  # noqa: E731
     monkeypatch.setattr("app.workflows.qc_items_api.shipped_task_ids", shipped)
     monkeypatch.setattr(projects_module, "shipped_task_ids", shipped)
     _as(QUALITY)

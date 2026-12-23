@@ -41,7 +41,7 @@ export default function VnaQueue({ onTake, onTakeInstrument, measuredStamp = nul
   const refresh = useCallback((force: boolean) => {
     setLoading(true);
     loadVnaQueue(force).then(
-      (value) => { if (alive.current) { setQueue(value); setError(""); setLoading(false); } },
+      (value) => { if (alive.current) { setQueue({ ...value, tasks: value?.tasks ?? [], instruments: value?.instruments ?? [] }); setError(""); setLoading(false); } },
       (reason) => { if (alive.current) { setError(failureText(reason, "Не удалось загрузить очередь ВАЦ")); setLoading(false); } },
     );
   }, []);
@@ -69,7 +69,7 @@ export default function VnaQueue({ onTake, onTakeInstrument, measuredStamp = nul
   return (
     <section className="vna-queue" aria-label="Очередь ВАЦ" aria-busy={loading}>
       <h3 className="vna-queue-title">
-        Ждут ВАЦ{queue ? ` — ${waiting} ${plural(waiting, "изделие", "изделия", "изделий")}` : ""}
+        Ждут замера{queue ? `: ${waiting} ${plural(waiting, "изделие", "изделия", "изделий")}` : ""}
       </h3>
       {error ? (
         <div className="error-banner vna-queue-error" role="alert">
@@ -82,7 +82,7 @@ export default function VnaQueue({ onTake, onTakeInstrument, measuredStamp = nul
       {queue && queue.tasks.length > 0 ? (
         <table className="vna-queue-table">
           <thead>
-            <tr><th className="vna-queue-toggle" aria-label="Изделия КБ" /><th>КБ</th><th className="vna-queue-name">Изделие</th><th className="num">Ждут</th><th>Норма</th><th aria-label="Действие" /></tr>
+            <tr><th className="vna-queue-toggle" aria-label="Изделия КБ" /><th>КБ</th><th className="vna-queue-name">Изделие</th><th className="num">Ждут</th><th className="num">Норма КСВН</th><th>Полоса</th><th aria-label="Действие" /></tr>
           </thead>
           <tbody>
             {queue.tasks.map((task) => (
@@ -96,10 +96,10 @@ export default function VnaQueue({ onTake, onTakeInstrument, measuredStamp = nul
       ) : null}
       {queue && queue.instruments.length > 0 ? (
         <>
-          <h4 className="vna-queue-subtitle">СИ на контроль — {queue.instruments.length}</h4>
+          <h4 className="vna-queue-subtitle">СИ на контроль: {queue.instruments.length}</h4>
           <table className="vna-queue-table vna-queue-si">
             <thead>
-              <tr><th>СИ</th><th>Артикул</th><th>Зав. №</th><th>Срок</th><th>Состояние</th></tr>
+              <tr><th>Номер</th><th>Артикул</th><th>Зав. №</th><th>Контроль до</th><th aria-label="Состояние" /></tr>
             </thead>
             <tbody>
               {queue.instruments.map((item) => <InstrumentRow key={item.instrument_id} item={item} onTake={onTakeInstrument} />)}
@@ -114,7 +114,9 @@ export default function VnaQueue({ onTake, onTakeInstrument, measuredStamp = nul
 function TaskRows({ task, open, onToggle, onTake }: { task: VnaQueueTask; open: boolean; onToggle: () => void; onTake: VnaQueueProps["onTake"] }) {
   const unread = task.state === "etk_unread";
   const first = task.units[0];
-  const label = `${task.project} · ${task.kb}`;
+  const label = `${task.project}, ${task.kb}`;
+  // Сервер присылает норму одной строкой («≤ 1,35 до 6 ГГц»); без «до» она остаётся целиком в первой колонке.
+  const [, limit = task.norm_text ?? "", band = ""] = /^(.+?)\s+(до\s.+)$/u.exec(task.norm_text ?? "") ?? [];
   return (
     <Fragment>
       <tr className={`vna-queue-row${unread ? " is-unread" : ""}${task.waiting === 0 ? " is-done" : ""}`}>
@@ -126,9 +128,10 @@ function TaskRows({ task, open, onToggle, onTake }: { task: VnaQueueTask; open: 
         <td className="vna-queue-kb" title={`${label} · ${task.name} · ${task.number}`}>{label}</td>
         <td className="vna-queue-name" title={task.name}>{task.name}</td>
         <td className="num">{unread ? "—" : `${task.waiting} из ${task.total}`}</td>
-        <td className={unread ? "vna-queue-warn" : ""} title={task.control_text ? `Контроль КСВН: ${task.control_text}` : undefined}>
-          {unread ? "ЭТК не прочитана" : task.norm_text}
+        <td className={`num${unread ? " vna-queue-warn" : ""}`} colSpan={unread || !band ? 2 : undefined} title={task.control_text ? `Контроль КСВН: ${task.control_text}` : undefined}>
+          {unread ? "ЭТК не прочитана" : limit}
         </td>
+        {!unread && band && <td>{band}</td>}
         <td className="vna-queue-action">
           {first ? (
             <button type="button" className="secondary small" aria-label={`Взять первое изделие ${label}`} onClick={() => onTake(task.task_id, first.serial_id)}>Взять</button>
@@ -137,7 +140,7 @@ function TaskRows({ task, open, onToggle, onTake }: { task: VnaQueueTask; open: 
       </tr>
       {open ? task.units.map((unit) => <UnitRow key={unit.serial_id} unit={unit} task={task} onTake={onTake} />) : null}
       {open && task.units_more > 0 ? (
-        <tr className="vna-queue-unit"><td /><td colSpan={4} className="vna-queue-more">и ещё {task.units_more}</td><td /></tr>
+        <tr className="vna-queue-unit"><td /><td colSpan={5} className="vna-queue-more">и ещё {task.units_more}</td><td /></tr>
       ) : null}
     </Fragment>
   );
@@ -151,7 +154,7 @@ function UnitRow({ unit, task, onTake }: { unit: VnaQueueUnit; task: VnaQueueTas
       <td className="vna-queue-serial">{number}</td>
       <td className="vna-queue-name" />
       <td className={`num vna-queue-verdict is-${unit.verdict}`}>{unit.verdict_name}</td>
-      <td className="vna-queue-time">{unit.measured_at ? formatMoment(unit.measured_at) : "—"}</td>
+      <td className="vna-queue-time" colSpan={2}>{unit.measured_at ? formatMoment(unit.measured_at) : "—"}</td>
       <td className="vna-queue-action">
         <button type="button" className="secondary small" aria-label={`Взять ${number}`} onClick={() => onTake(task.task_id, unit.serial_id)}>Взять</button>
       </td>

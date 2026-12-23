@@ -26,7 +26,7 @@ describe("VnaQueue", () => {
     render(<VnaQueue onTake={vi.fn()} />);
     expect(screen.getByText("Загрузка…")).toBeInTheDocument();
     expect(await screen.findByText(EMPTY_QUEUE_TEXT)).toBeInTheDocument();
-    expect(screen.getByText("Ждут ВАЦ — 0 изделий")).toBeInTheDocument();
+    expect(screen.getByText("Ждут замера: 0 изделий")).toBeInTheDocument();
   });
 
   it("показывает ошибку с «Повторить», и повтор читает мимо кэша", async () => {
@@ -39,21 +39,28 @@ describe("VnaQueue", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("ответ без списков (старый сервер) — пустая очередь, окно стенда не падает", async () => {
+    load.mockResolvedValue({} as never);
+    render(<VnaQueue onTake={() => {}} />);
+    expect(await screen.findByText("Ждут замера: 0 изделий")).toBeInTheDocument();
+  });
+
   it("одна строка на КБ: заголовок со счётом, «ждут N из M», норма словами ЭТК", async () => {
     load.mockResolvedValue(queue({ waiting_total: 14, tasks: [task("КБ2", 4, 6), task("КБ1", 8, 8, { norm_text: "≤ 1,40 до 3 ГГц" })] }));
     render(<VnaQueue onTake={vi.fn()} />);
-    expect(await screen.findByText("Ждут ВАЦ — 14 изделий")).toBeInTheDocument();
-    const row = screen.getByText("831К · КБ2").closest("tr") as HTMLElement;
+    expect(await screen.findByText("Ждут замера: 14 изделий")).toBeInTheDocument();
+    const row = screen.getByText("831К, КБ2").closest("tr") as HTMLElement;
     expect(within(row).getByText("4 из 6")).toBeInTheDocument();
-    expect(within(row).getByText("≤ 1,35 до 6 ГГц")).toBeInTheDocument();
-    expect(screen.getByText("≤ 1,40 до 3 ГГц")).toBeInTheDocument();
+    expect(within(row).getByText("≤ 1,35")).toBeInTheDocument();
+    expect(within(row).getByText("до 6 ГГц")).toBeInTheDocument();
+    expect(screen.getByText("≤ 1,40")).toBeInTheDocument();
   });
 
   it("«Взять» в строке берёт первое неизмеренное изделие КБ и только вызывает onTake", async () => {
     const onTake = vi.fn();
     load.mockResolvedValue(queue({ waiting_total: 4, tasks: [task("КБ2", 4, 6)] }));
     render(<VnaQueue onTake={onTake} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Взять первое изделие 831К · КБ2" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Взять первое изделие 831К, КБ2" }));
     expect(onTake).toHaveBeenCalledExactlyOnceWith("task-КБ2", "serial-1");
   });
 
@@ -62,21 +69,21 @@ describe("VnaQueue", () => {
     const rows = [unit(1, { verdict: "fail", verdict_name: "не годен", measured_at: "2026-12-21T11:12:00+01:00" }), unit(2), unit(3)];
     load.mockResolvedValue(queue({ waiting_total: 5, tasks: [task("КБ2", 5, 6, { units: rows, units_more: 2 })] }));
     render(<VnaQueue onTake={onTake} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Изделия 831К · КБ2" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Изделия 831К, КБ2" }));
     const first = screen.getByText("FRX.831К.КБ2.1").closest("tr") as HTMLElement;
     expect(within(first).getByText("не годен")).toBeInTheDocument();
     expect(within(first).getByText(/^21\.12 \d{2}:\d{2}$/)).toBeInTheDocument();
     expect(screen.getByText("и ещё 2")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Взять FRX.831К.КБ2.3" }));
     expect(onTake).toHaveBeenCalledWith("task-КБ2", "serial-3");
-    fireEvent.click(screen.getByRole("button", { name: "Изделия 831К · КБ2" }));
+    fireEvent.click(screen.getByRole("button", { name: "Изделия 831К, КБ2" }));
     expect(screen.queryByText("FRX.831К.КБ2.1")).toBeNull();
   });
 
   it("задание с непрочитанной ЭТК не спрятано, но без счёта и без «Взять»", async () => {
     load.mockResolvedValue(queue({ tasks: [task("КБ3", 0, 0, { state: "etk_unread", waiting: null, total: null, norm_text: null, units: [], units_more: 0 })] }));
     render(<VnaQueue onTake={vi.fn()} />);
-    const row = (await screen.findByText("831К · КБ3")).closest("tr") as HTMLElement;
+    const row = (await screen.findByText("831К, КБ3")).closest("tr") as HTMLElement;
     expect(within(row).getByText("ЭТК не прочитана")).toBeInTheDocument();
     expect(within(row).queryByRole("button")).toBeNull();
   });
@@ -90,7 +97,7 @@ describe("VnaQueue", () => {
     const { unmount } = render(<VnaQueue onTake={vi.fn()} />);
     const row = (await screen.findByText("СИ.006")).closest("tr") as HTMLElement;
     for (const text of ["ADP1A-35M-35F", "ABC-1", "16.11.2027", "просрочен"]) expect(within(row).getByText(text)).toBeInTheDocument();
-    expect(screen.getByText("СИ на контроль — 2")).toBeInTheDocument();
+    expect(screen.getByText("СИ на контроль: 2")).toBeInTheDocument();
     expect(screen.getByText(EMPTY_QUEUE_TEXT)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Проверить/ })).toBeNull();
     unmount();
