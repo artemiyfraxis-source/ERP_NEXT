@@ -3,7 +3,7 @@ import { api, failureText, operationsApi, productionApi, type Principal, type Pr
 import { cuttingRows, type CuttingGroup } from "./cuttingGroups";
 import { canAct, hasFullAccess, openPlace, worksByDepartment, type NavCapabilities, type NavItem } from "./navigation";
 import { countLabel, formatDayMonth } from "./format";
-import { formatServerClock, formatServerMoment, parseServerTime } from "./serverTime";
+import { addDays, formatServerClock, formatServerMoment, parseServerTime, shopMidnight, shopNow, weekdayOf } from "./serverTime";
 import { PageWindow } from "./PageWindow";
 import { cuttingTitle, isDoneCard } from "./ProductionQueue";
 import { OperationEtk } from "./ProductionWorkForms";
@@ -69,9 +69,8 @@ const WEEKDAYS = ["воскресенье", "понедельник", "втор�
 /** «четверг, 10.12.2026» — день цеха рядом с приветствием (макет 05-home-proposal); день присылает сервер (`today`),
  *  часы браузера (другой пояс, сбитые часы планшета) его не решают. */
 export function todayLine(serverDay: string): string {
-  const day = parseServerTime(serverDay);
-  if (!day) return "";
-  return `${WEEKDAYS[day.getDay()]}, ${String(day.getDate()).padStart(2, "0")}.${String(day.getMonth() + 1).padStart(2, "0")}.${day.getFullYear()}`;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(serverDay) || !parseServerTime(serverDay)) return "";
+  return `${WEEKDAYS[weekdayOf(serverDay)]}, ${serverDay.slice(8, 10)}.${serverDay.slice(5, 7)}.${serverDay.slice(0, 4)}`;
 }
 
 /** `count` — сколько дел в группе: предметов (проект, заказ, заявка), а не штук и позиций внутри них, и без строк, где
@@ -237,7 +236,7 @@ const isDone = ({ task, operation }: MyOperation) => isDoneCard({ ...task, opera
 /** На сегодня: начатые и всё, что запланировано на сегодня и раньше; без плана — тоже (мастер ещё не назначил время).
  *  «Сегодня» — день цеха от сервера (`serverDay`, «2026-12-10»). */
 export function todayOperations(tasks: ProductionTask[], serverDay: string, groups: CuttingGroup[] = []): { open: MyOperation[]; done: number } {
-  const end = moscowDayEnd(serverDay);
+  const end = shopDayEnd(serverDay);
   const all = tasks.flatMap((task) => task.operations.map((operation) => ({ task, operation })));
   const open = all.filter((item) => !isDone(item)).filter((item) => {
     if (item.operation.state === "в работе") return true;
@@ -251,12 +250,11 @@ export function todayOperations(tasks: ProductionTask[], serverDay: string, grou
   return { open, done };
 }
 
-/** Конец дня цеха: полночь по Москве после `serverDay` («2026-12-10» → 11.12 00:00 MSK), в какой бы зоне ни был браузер. */
-export function moscowDayEnd(serverDay: string): Date {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(serverDay);
-  if (!match) return new Date(Date.now() + 86_400_000);
-  const next = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + 1));
-  return parseServerTime(`${next.toISOString().slice(0, 10)}T00:00:00`) ?? next;
+/** Конец дня цеха: полночь цеха после `serverDay` («2026-12-10» → 11.12 00:00 по часам цеха), в какой бы зоне ни был
+ *  браузер; сутки перевода часов — 23 или 25 часов. */
+export function shopDayEnd(serverDay: string): Date {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(serverDay) || !parseServerTime(serverDay)) return new Date(shopNow().getTime() + 86_400_000);
+  return new Date(shopMidnight(addDays(serverDay, 1)));
 }
 
 /** «09.12 09:07–10:03»; через полночь — обе даты: «08.12 17:19 – 09.12 09:06». */
@@ -270,13 +268,14 @@ export function planWindow(start: string, finish: string | null | undefined): st
 export function overdueDays(finish: string | null | undefined, serverDay: string): number {
   const end = parseServerTime(finish);
   if (!end) return 0;
-  const dayStart = moscowDayEnd(serverDay).getTime() - 86_400_000;
+  if (!parseServerTime(serverDay)) return 0;
+  const dayStart = shopMidnight(serverDay);
   return end.getTime() >= dayStart ? 0 : Math.ceil((dayStart - end.getTime()) / 86_400_000);
 }
 
 /** Невыполненные группы резки на сегодня: идущие, запланированные до конца дня и без плана — то же правило, что у операций. */
 export function todayCuttingGroups(groups: CuttingGroup[], serverDay: string): CuttingGroup[] {
-  const end = moscowDayEnd(serverDay);
+  const end = shopDayEnd(serverDay);
   return groups.filter((group) => !cuttingRows(group).every((row) => row.state === "done")).filter((group) => {
     const start = group.session ? null : parseServerTime(group.planned_start);
     return !start || start < end;

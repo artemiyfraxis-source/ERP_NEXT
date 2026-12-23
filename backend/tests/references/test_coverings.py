@@ -8,7 +8,7 @@ from app.modules.references import coverings as cv
 from app.modules.references.application import SetCoveringGroupCommand, coverings_catalog, set_covering_group
 from app.modules.references.domain import ReferenceValidationError, TechOperationTab
 from app.modules.references.load_mirror import ACTOR, default_source, load_mirror
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from tests.references.test_load_mirror import NOW, sessions, uow  # noqa: F401  (fixtures)
 
@@ -187,7 +187,7 @@ def test_manual_group_roundtrip_through_the_api(uow, sessions):  # noqa: F811
     app.state.references_uow_factory = lambda: type(uow)(sessions)
     app.dependency_overrides[authenticated_principal] = lambda: Principal(
         actor=ACTOR, email="admin@example.test", roles=frozenset({"admin"}), permissions={"erpref": "edit"})
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     try:
         client = TestClient(app)
         before = client.get("/api/references/coverings").json()
@@ -204,7 +204,7 @@ def test_manual_group_roundtrip_through_the_api(uow, sessions):  # noqa: F811
         assert client.put(f"/api/references/coverings/{gofra['id']}/group", json={"group": "ерунда"}).status_code == 422
     finally:
         app.dependency_overrides.pop(authenticated_principal, None)
-        app.dependency_overrides.pop(moscow_now, None)
+        app.dependency_overrides.pop(shop_now, None)
         del app.state.references_uow_factory
 
 

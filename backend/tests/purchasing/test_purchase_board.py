@@ -15,7 +15,7 @@ from app.modules.procurement.application import consume_procurement_requested
 from app.modules.procurement.infrastructure import ProcurementFileRow, SqlAlchemyProcurementUnitOfWork
 from app.modules.purchasing.infrastructure import SqlAlchemyPurchasingUnitOfWork
 from app.modules.purchasing.purchase_board import card_stage, stage_of
-from app.modules.requests.api import moscow_now
+from app.modules.requests.api import shop_now
 from app.shared.events import OutboxMessage
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
@@ -53,11 +53,11 @@ def buy_api():
     app.state.purchasing_uow_factory = lambda: SqlAlchemyPurchasingUnitOfWork(sessions)
     app.state.procurement_exchange_rates = StubRates()
     clock = {"now": NOW}
-    app.dependency_overrides[moscow_now] = lambda: clock["now"]
+    app.dependency_overrides[shop_now] = lambda: clock["now"]
     _as("Петров")
     yield TestClient(app), sessions, clock
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in ("procurement_uow_factory", "procurement_stock_uow_factory", "purchasing_uow_factory",
                  "procurement_exchange_rates"):
         delattr(app.state, name)

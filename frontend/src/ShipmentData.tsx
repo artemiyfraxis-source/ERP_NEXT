@@ -17,6 +17,7 @@ import { normalizePhone } from "./phone";
 import { shipmentDispatchStage, type DispatchStage } from "./dispatchStage";
 import { PackDecision } from "./shippingCells";
 import "./dispatch.css";
+import { shopNow } from "./serverTime";
 
 /* Данные отправки (владелец 28.10.2026): упаковывает и отгружает кладовщик, данные для отгрузки — тип доставки,
    перевозчик, адрес, получатель, телефон, УПД — вносит менеджер (Ульяна) или склад на доске «Приёмка с производства».
@@ -372,7 +373,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
       {shipment.no_upd_approved_by && <p className="ship-no-upd">без УПД — разрешил {shipment.no_upd_approved_by}{shipment.no_upd_approved_at ? `, ${formatDate(String(shipment.no_upd_approved_at).slice(0, 10))}` : ""}</p>}
       </div>
       {/* Отправки старше месяца на доске нет, а «Исправить позицию…» — в её карточке: говорим, как исправить здесь. */}
-      <ItemCorrections notes={opened.corrections} hint={historical && !recentShipment(opened, new Date())
+      <ItemCorrections notes={opened.corrections} hint={historical && !recentShipment(opened, shopNow())
         ? `Отправка старше ${SHIPPED_DAYS} дней: позицию в ней исправляет руководитель командной строкой на сервере.` : undefined} />
       {error && <div className="error-banner" role="alert">{error}</div>}
       {warning && <p className="warning-inline" role="status">Сохранено. {warning}</p>}

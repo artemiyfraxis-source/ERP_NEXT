@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.vna_capture import CaptureSettings
 from app.shared.http_auth import TOKEN_SCOPE_PREFIX, Principal, authenticated_principal, require_section, warehouse_edit_principal
 from app.workflows.edo_receipt import EdoRejected, file_kind, is_edo_upload, read_delivery
@@ -127,7 +127,7 @@ def _client_ip(request: Request) -> str:
 @router.get("/scan/agents")
 def scan_agent_list(
     _principal: ScanPerson,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
 ) -> dict:
     return {"agents": devices.scanner_agents(uow_factory(), now),
@@ -138,7 +138,7 @@ def scan_agent_list(
 def new_scan_job(
     request: Request,
     principal: ScanPerson,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
     payload: ScanStartInput | None = None,
 ) -> dict:
@@ -171,7 +171,7 @@ def scan_job(
     request: Request,
     background: BackgroundTasks,
     _principal: ScanPerson,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
 ) -> dict:
     job = _queue(lambda: get_job(uow_factory(), job_id, now=now))
@@ -185,7 +185,7 @@ def scan_job(
 def cancel_scan_job(
     job_id: UUID,
     _principal: ScanPerson,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
 ) -> dict:
     job = _queue(lambda: get_job(uow_factory(), job_id, now=now))
@@ -199,7 +199,7 @@ async def scan_receipt_document(
     request: Request,
     background: BackgroundTasks,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],  # «Файл…» is no scanning: the section's right
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
 ) -> dict:
     """«Файл…»: the scan is stored (as PDF) with a done job; its answer is made after this one is sent."""
@@ -252,7 +252,7 @@ async def merge_receipt_scans(
     request: Request,
     background: BackgroundTasks,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],  # pages of a scan or of files
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
 ) -> dict:
     """A УПД of several sheets: the stored scans (links, page order) are glued into one PDF and stored with a done job;
@@ -441,7 +441,7 @@ AgentHeartbeatInput.model_rebuild()
 def scan_agent_claim(
     request: Request,
     _agent: Annotated[Principal, Depends(scan_agent_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
     payload: AgentClaimInput | None = None,
 ) -> dict:
@@ -469,7 +469,7 @@ def scan_agent_heartbeat(
     payload: AgentHeartbeatInput,
     request: Request,
     _agent: Annotated[Principal, Depends(scan_agent_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
 ) -> dict:
     # Shared heartbeat: protect the registry even when a caller omits VNA capabilities.
@@ -507,7 +507,7 @@ async def scan_agent_result(
     request: Request,
     background: BackgroundTasks,
     _agent: Annotated[Principal, Depends(scan_agent_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
 ) -> dict:
     job = await run_in_threadpool(lambda: _queue(lambda: get_job(uow_factory(), job_id, now=now)))

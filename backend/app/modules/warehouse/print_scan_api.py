@@ -43,7 +43,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.file_types import sniffed_type
 from app.shared.http_auth import Principal, warehouse_view_principal
 from app.shared.stored_files import file_response
@@ -65,7 +65,7 @@ from .scan_jobs_api import AgentJSON, scan_edit_principal
 
 router = APIRouter(prefix="/api/stock", tags=["warehouse"])
 UowFactory = Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 ScanPerson = Annotated[Principal, Depends(scan_edit_principal)]
 Agent = Annotated[Principal, Depends(agent_principal)]
 LABEL_JOBS = 20

@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import type { Principal, ProductionTask, ProductionWorkSession } from "./api";
 import type { CuttingGroup } from "./cuttingGroups";
 import type { NavItem } from "./navigation";
-import { DEEDS, deedGroups, failedGroups, groupVerb, helpDeeds, moscowDayEnd, myDeeds, noteGroups, operationVerb, overdueDays, planWindow, rowItems, sectionCounts, todayCuttingGroups, todayLine, todayOperations, urgentKey, type TodayItem, type TodayRow } from "./HomeToday";
+import { DEEDS, deedGroups, failedGroups, groupVerb, helpDeeds, shopDayEnd, myDeeds, noteGroups, operationVerb, overdueDays, planWindow, rowItems, sectionCounts, todayCuttingGroups, todayLine, todayOperations, urgentKey, type TodayItem, type TodayRow } from "./HomeToday";
 import { myWork } from "./navigation";
 import { requestMatches } from "./fulfillmentBoardModel";
 import type { FulfillmentRequest } from "./api";
@@ -152,9 +152,11 @@ it("an inspector without the reference books still sees «Отдать на по
   expect(myDeeds(rows, inspector, myWork(inspector)).map((item) => item.key)).toEqual(["instruments_due"]);
 });
 
-it("ends the shop day at the Moscow midnight, whatever the browser's zone", () => {
-  expect(moscowDayEnd("2026-12-10").toISOString()).toBe("2026-12-10T21:00:00.000Z");
-  expect(moscowDayEnd("2026-12-31").toISOString()).toBe("2026-12-31T21:00:00.000Z");
+it("ends the shop day at the shop's (Berlin) midnight, whatever the browser's zone, on clock-change days too", () => {
+  expect(shopDayEnd("2026-12-10").toISOString()).toBe("2026-12-10T23:00:00.000Z");
+  expect(shopDayEnd("2026-12-31").toISOString()).toBe("2026-12-31T23:00:00.000Z");
+  expect(shopDayEnd("2027-03-28").toISOString()).toBe("2027-03-28T22:00:00.000Z");
+  expect(shopDayEnd("2027-10-31").toISOString()).toBe("2027-10-31T23:00:00.000Z");
 });
 
 it("puts a department's own deeds first and the rest under «Могу помочь»; no department mapping — rows as before", () => {
@@ -170,10 +172,10 @@ it("puts a department's own deeds first and the rest under «Могу помоч
 });
 
 it("marks a plan that ended before today's server day as overdue, in whole days", () => {
-  expect(overdueDays("2026-12-08T17:19:00+03:00", "2026-12-21")).toBe(13);
-  expect(overdueDays("2026-12-20T23:00:00+03:00", "2026-12-21")).toBe(1);
-  expect(overdueDays("2026-12-21T00:30:00+03:00", "2026-12-21")).toBe(0);
-  expect(overdueDays("2026-12-22T10:00:00+03:00", "2026-12-21")).toBe(0);
+  expect(overdueDays("2026-12-08T17:19:00+01:00", "2026-12-21")).toBe(13);
+  expect(overdueDays("2026-12-20T23:00:00+01:00", "2026-12-21")).toBe(1);
+  expect(overdueDays("2026-12-21T00:30:00+01:00", "2026-12-21")).toBe(0);
+  expect(overdueDays("2026-12-22T10:00:00+01:00", "2026-12-21")).toBe(0);
   expect(overdueDays(null, "2026-12-21")).toBe(0);
 });
 

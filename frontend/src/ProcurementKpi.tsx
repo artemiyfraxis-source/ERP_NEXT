@@ -4,6 +4,7 @@ import { DataTable, type DataColumn } from "./DataTable";
 import { openPrintDocument } from "./print";
 import { useCanPrint } from "./rights";
 import "./procurementKpi.css";
+import { addDays, formatServerDateTime, monthStartOf, serverDay, shopNow, type MomentInput } from "./serverTime";
 
 /** Option `procurement.kpi`: the buyer's indicators of the lines paid in a period (server-computed, the sheet of
  * Roller_Buyer «KPI»): cards, supplier rating, best savings and the per-buyer table. `null` = «нет данных». */
@@ -113,18 +114,19 @@ const highlightColumns: DataColumn<Highlight>[] = [
 type Preset = "month" | "last" | "quarter" | "year";
 const PRESETS: Array<[Preset, string]> = [["month", "Этот месяц"], ["last", "Прошлый месяц"], ["quarter", "Квартал"], ["year", "Год"]];
 
-function isoDay(date: Date) {
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
+const firstOfMonth = (year: number, month: number) => `${year}-${String(month + 1).padStart(2, "0")}-01`;
 
-/** Roller `presetRange`: the current month / quarter / year run up to today, «прошлый месяц» is the whole month. */
-export function presetRange(preset: Preset, now = new Date()): { from: string; to: string } {
-  const year = now.getFullYear();
-  const month = now.getMonth();
-  if (preset === "last") return { from: isoDay(new Date(year, month - 1, 1)), to: isoDay(new Date(year, month, 0)) };
+/** Roller `presetRange`: the current month / quarter / year run up to the shop's today, «прошлый месяц» is the whole month. */
+export function presetRange(preset: Preset, now: MomentInput = shopNow()): { from: string; to: string } {
+  const today = serverDay(now);
+  const year = Number(today.slice(0, 4));
+  const month = Number(today.slice(5, 7)) - 1;
+  if (preset === "last") {
+    const thisMonth = firstOfMonth(year, month);
+    return { from: monthStartOf(addDays(thisMonth, -1)), to: addDays(thisMonth, -1) };
+  }
   const first = preset === "month" ? month : preset === "quarter" ? Math.floor(month / 3) * 3 : 0;
-  return { from: isoDay(new Date(year, first, 1)), to: isoDay(now) };
+  return { from: firstOfMonth(year, first), to: today };
 }
 
 /** «Брак, ₽»: сумма по строкам с количеством брака; строки с браком без количества (приняты до 24.10.2026) названы,
@@ -171,7 +173,7 @@ function printSheet(result: KpiResult, from: string, to: string, buyer: string) 
         ["Возвраты, ₽", text(kpi.quality.returned_amount, money)],
       ] } },
     ],
-    sign: `Сформировано ${new Date().toLocaleString("ru-RU")}`,
+    sign: `Сформировано ${formatServerDateTime(shopNow())}`,
   }]);
 }
 

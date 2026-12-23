@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, production_overview_principal, production_quality_principal
 from .api import instrument_result, production_read_uow_factory, production_uow_factory
@@ -63,7 +63,7 @@ def get_rf(instrument_id: UUID, _principal: Annotated[Principal, Depends(product
 @router.put("/{instrument_id}/rf-interfaces")
 def put_rf(instrument_id: UUID, payload: RfPayload,
            principal: Annotated[Principal, Depends(production_quality_principal)],
-           now: Annotated[datetime, Depends(moscow_now)],
+           now: Annotated[datetime, Depends(shop_now)],
            factory: Annotated[Callable, Depends(production_uow_factory)]):
     try:
         details = RfDetails(**{**payload.model_dump(), "interfaces": tuple(RfInterface(**p.model_dump()) for p in payload.interfaces)})

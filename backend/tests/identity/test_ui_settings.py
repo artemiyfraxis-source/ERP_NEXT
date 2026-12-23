@@ -25,12 +25,12 @@ from app.modules.identity.infrastructure import (
     provision_user,
     seed_level_matrix,
 )
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.persistence import create_schema
 
 ROOT = Path(__file__).parents[2]
 REVISION = "0154_user_ui_settings"
-NOW = datetime(2026, 10, 26, 10, 0, tzinfo=MOSCOW)
+NOW = datetime(2026, 10, 26, 10, 0, tzinfo=SHOP_TZ)
 ALICE_ID = UUID("54000000-0000-0000-0000-000000000001")
 BOB_ID = UUID("54000000-0000-0000-0000-000000000002")
 ADMIN_ID = UUID("54000000-0000-0000-0000-000000000003")
@@ -60,9 +60,9 @@ def layouts_api():
     app.state.identity_uow_factory = lambda: SqlAlchemyIdentityUnitOfWork(sessions)
     app.state.cookie_secure = False
     app.state.identity_clock = lambda: NOW
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield sessions
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in STATE:
         if hasattr(app.state, name):
             delattr(app.state, name)

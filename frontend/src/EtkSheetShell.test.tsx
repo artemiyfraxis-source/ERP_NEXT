@@ -265,6 +265,20 @@ describe("оглавление и нижняя полоса окна", () => {
     await waitFor(() => expect(container.querySelector(".etk-sheet-footer")).toHaveTextContent("Ред. 3 от 09.12.2026 · изменена операция 2"));
   });
 
+  it("dates the bottom bar and the head by the stamp on the card when the journal is closed to the employee", async () => {
+    const card = { ...techcard(false), revision_local: "2026-12-02T00:30:00" };
+    const fitter = { ...principal(), permissions: { myops: "view" } } as Principal;
+    const { container } = render(<EtkSheet card={card} principal={fitter} onChange={() => undefined} compactHead />);
+    const footer = container.querySelector(".etk-sheet-footer") as HTMLElement;
+    expect(footer).toHaveTextContent("Ред. 3 от 02.12.2026");
+    expect(footer).not.toHaveTextContent("09.12.2026");
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes("/revisions"))).toBe(false);
+    cleanup();
+    const plain = render(<EtkSheet card={card} principal={fitter} onChange={() => undefined} />);
+    expect(plain.container.querySelector(".etk-sheet-head")).toHaveTextContent("ревизия 3 от 02.12.2026 00:30");
+    await waitFor(() => expect(plain.container.querySelector(".etk-sheet-head")).toBeInTheDocument());
+  });
+
   it("revisionSummary lists the touched operation numbers and says nothing when the journal has no list", () => {
     const at = (key: string) => ({ a: 3, b: 8 } as Record<string, number>)[key] ?? null;
     expect(revisionSummary({ changes: [{ operation_key: "b", field: "x" }] }, at)).toBe("изменена операция 8");

@@ -23,13 +23,13 @@ const TABLE: TemplateElement[] = [
 const answer = (kind: string) => ({
   kind, fields: FIELDS, current_format: "58x30",
   formats: {
-    "58x30": { template: TEMPLATE, is_default: false, version: 3, updated_at: "2026-12-03T16:40:00+03:00", updated_by: "Васильев А.", builtin: { elements: [GRN, ...TABLE] } },
+    "58x30": { template: TEMPLATE, is_default: false, version: 3, updated_at: "2026-12-03T16:40:00+01:00", updated_by: "Васильев А.", builtin: { elements: [GRN, ...TABLE] } },
     "58x40": DEFAULT, "100x50": DEFAULT,
   },
 });
 const SAMPLES = {
   samples: [
-    { id: "lot-1", number: "PPM.26.000149", text: "U.FL-2LPHF6 · Сборка кабельная", note: "", group: "recent", at: "2026-12-08T13:58:00+03:00", values: { grn: "PPM.26.000149", name: "Сборка кабельная" }, stamp: "печать" },
+    { id: "lot-1", number: "PPM.26.000149", text: "U.FL-2LPHF6 · Сборка кабельная", note: "", group: "recent", at: "2026-12-08T13:58:00+01:00", values: { grn: "PPM.26.000149", name: "Сборка кабельная" }, stamp: "печать" },
     { id: "lot-2", number: "PPM.26.000152", text: "Разъём SMA", note: "карантин или брак — словом вместо печати", group: "check", values: { grn: "PPM.26.000152" }, stamp: "КАРАНТИН" },
   ],
   builtin: { id: "", number: "PPM.26.000002", text: "SMA-C174P · SMA-male RG-174", note: "образец ERP", group: "builtin", values: { grn: "PPM.26.000002" }, stamp: "печать" },

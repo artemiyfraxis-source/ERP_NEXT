@@ -42,7 +42,7 @@ from app.modules.requests.infrastructure import SqlAlchemyUnitOfWork
 from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.warehouse.domain import StockLot
-from app.shared.clock import moscow_now, moscow_today
+from app.shared.clock import shop_now, shop_today
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from app.workflows import project_kitset
@@ -427,11 +427,11 @@ def client(erp):
         setattr(app.state, name, getattr(erp, name))
     app.state.kitset_sheets_reader = FakeSheets()
     app.dependency_overrides[authenticated_principal] = _principal
-    app.dependency_overrides[moscow_now] = lambda: NOW
-    app.dependency_overrides[moscow_today] = lambda: NOW.date()
+    app.dependency_overrides[shop_now] = lambda: NOW
+    app.dependency_overrides[shop_today] = lambda: NOW.date()
     yield TestClient(app)
     del app.state.kitset_sheets_reader
-    for override in (authenticated_principal, moscow_now, moscow_today):
+    for override in (authenticated_principal, shop_now, shop_today):
         app.dependency_overrides.pop(override, None)
     for name in STATE:
         delattr(app.state, name)

@@ -30,7 +30,7 @@ from app.modules.procurement.domain import (
 )
 from app.modules.procurement.infrastructure import SqlAlchemyProcurementUnitOfWork
 from app.workflows.procurement_stock import SqlAlchemyProcurementStockUnitOfWork
-from app.modules.requests.api import moscow_now
+from app.modules.requests.api import shop_now
 from app.modules.warehouse.domain import StockLot
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.shared.events import OutboxMessage
@@ -105,10 +105,10 @@ def env():
     app.state.warehouse_uow_factory = lambda: SqlAlchemyWarehouseUnitOfWork(sessions)
     app.state.fulfillment_uow_factory = lambda: SqlAlchemyFulfillmentUnitOfWork(sessions)
     app.dependency_overrides[authenticated_principal] = buyer_principal
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app), sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in ("procurement_uow_factory", "procurement_stock_uow_factory", "warehouse_uow_factory", "fulfillment_uow_factory"):
         delattr(app.state, name)
     engine.dispose()
@@ -779,7 +779,7 @@ def test_a_done_line_without_grn_stays_in_mine_past_30_days_until_it_is_bound(en
     covered = cover_without_lot(client, lotless_line, "124").json()
     assert cover(client, lot_line, lot, "124").status_code == 200
 
-    app.dependency_overrides[moscow_now] = lambda: NOW + timedelta(days=60)
+    app.dependency_overrides[shop_now] = lambda: NOW + timedelta(days=60)
     late = mine(client)
     # the line closed from a lot left after 30 days; the one still waiting for its ГРН did not
     assert list(late) == [lotless_line["id"]]

@@ -5,11 +5,14 @@ from datetime import date
 import re
 from urllib.parse import urlsplit
 
+from app.shared.clock import shop_today
+
 from .instrument_control import CONTROL_INTERVAL_MONTHS, RECHECK_MATINGS, ControlDue, control_due, recheck_text
 from .instrument_characterization import Application, Characterization, application, connector_line, impedance_warning, number
 from .instrument_norms import (Assessment, ItemSpec, LossAssessment, LossUncertainty, Uncertainty, ghz_text, item_spec,
                                _num, spread_text, loss_uncertainty_for, norm_for, norms_data, resolve_vna, uncertainty_for)
 from .instrument_serials import article_of
+from .instrument_validity import due_day
 from .rf_interfaces import RfDetails, ROLE_LABELS, is_adapter_name, parse_interfaces
 from .traceability import INSTRUMENT_NUMBER_PATTERN, InstrumentKind, MeasurementInstrument
 from .vna_files import VnaTrace, _decode
@@ -216,12 +219,12 @@ def public_passport(item: MeasurementInstrument, rf: RfDetails, measured: Charac
     ohms = sorted({port.impedance_ohm for port in rf.interfaces if port.impedance_ohm is not None})
     verification = None
     if item.kind is InstrumentKind.MEASURING and (item.verification_number or item.verified_at or item.verification_due):
-        verification = PublicVerification(item.verification_number or "", item.verified_at.date() if item.verified_at else None,
-                                          item.verification_due.date() if item.verification_due else None)
+        verification = PublicVerification(item.verification_number or "", due_day(item.verified_at) if item.verified_at else None,
+                                          due_day(item.verification_due) if item.verification_due else None)
     if measured is None:
         control = None
     elif control is None:
-        control = control_due(measured.measured_on, matings_since, today or date.today())
+        control = control_due(measured.measured_on, matings_since, today or shop_today())
     projected = _public_measurement(measured) if measured else None
     usage, model, vna = _usage(item, rf, measured, projected, registry, repeats) if projected else (None, "", "")
     if usage is not None and concession is not None:

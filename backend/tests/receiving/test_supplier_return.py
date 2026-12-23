@@ -35,7 +35,7 @@ from app.modules.warehouse.application import (
     dispatch_next_warehouse_received,
 )
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import OutboxMessage
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
@@ -349,10 +349,10 @@ def api(erp):
         roles=frozenset({"receiver"}),
         permissions={"receiving": "edit", "quality": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app), receiving, warehouse
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.receiving_uow_factory
     del app.state.receiving_stock_lookup
 

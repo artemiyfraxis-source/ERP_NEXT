@@ -58,7 +58,7 @@ def _report(headers, *, seq=1, registers=None, link="ok", machine="guid-82"):
     return TestClient(app).post(REPORT, headers=headers, json=body)
 
 
-def _crimp(offset, result="OK", at="2026-10-05T08:20:37+03:00", peak=519):
+def _crimp(offset, result="OK", at="2026-10-05T08:20:37+02:00", peak=519):
     return {"key": f"20261005@{offset}", "at": at, "result": result, "peak": peak, "equipment_no": "260122-A2",
             "product": "61117-4", "wire": "A", "terminal": "A", "applicator": "A-12"}
 
@@ -136,13 +136,13 @@ def test_crimps_and_alarms_are_appended_once_and_summarised_for_the_shop_day(pre
     early = _events(agent, [_crimp(0)])
     assert early.status_code == 409  # no snapshot has bound the agent yet
     assert _report(agent).status_code == 200
-    crimps = [_crimp(0), _crimp(80, "NG", "2026-10-05T09:00:00+03:00", 611), _crimp(160, at="2026-10-05T06:30:00+00:00"),
-              _crimp(240, at="2026-10-04T23:59:59+03:00")]
-    alarms = [{"key": "2026-10-05 08:59:59|Abnormal terminal crimping", "at": "2026-10-05T08:59:59+03:00",
+    crimps = [_crimp(0), _crimp(80, "NG", "2026-10-05T09:00:00+02:00", 611), _crimp(160, at="2026-10-05T07:30:00+00:00"),
+              _crimp(240, at="2026-10-04T23:59:59+02:00")]
+    alarms = [{"key": "2026-10-05 08:59:59|Abnormal terminal crimping", "at": "2026-10-05T08:59:59+02:00",
                "text": "Abnormal terminal crimping"},
-              {"key": "2026-10-05 09:10:00|The safety guard is not closed", "at": "2026-10-05T09:10:00+03:00",
+              {"key": "2026-10-05 09:10:00|The safety guard is not closed", "at": "2026-10-05T09:10:00+02:00",
                "text": "The safety guard is not closed"},
-              {"key": "2026-10-05 09:20:00|Abnormal terminal crimping", "at": "2026-10-05T09:20:00+03:00",
+              {"key": "2026-10-05 09:20:00|Abnormal terminal crimping", "at": "2026-10-05T09:20:00+02:00",
                "text": "Abnormal terminal crimping"}]
     answer = _events(agent, crimps, alarms)
     assert answer.status_code == 200, answer.text
@@ -153,7 +153,7 @@ def test_crimps_and_alarms_are_appended_once_and_summarised_for_the_shop_day(pre
     today = admin.get(f"{LIST}/{press}").json()["today"]
     assert (today["total"], today["ok"], today["ng"], today["ng_pct"]) == (3, 2, 1, 33.3)  # 04.10 23:59:59 is not today
     assert today["ng_reasons"] == [{"text": "Отклонение кривой усилия (CFM)", "count": 1}]
-    assert today["last"]["result"] == "OK" and today["last"]["at"].startswith("2026-10-05T09:30:00")  # 06:30 UTC
+    assert today["last"]["result"] == "OK" and today["last"]["at"].startswith("2026-10-05T09:30:00")  # 07:30 UTC = 09:30 цеха
     assert [(alarm["text"], alarm["count"]) for alarm in today["alarms"]] == [
         ("Брак обжима (CFM)", 2), ("Защитный кожух не закрыт", 1)]
 

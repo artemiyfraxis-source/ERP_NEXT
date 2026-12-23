@@ -23,7 +23,7 @@ vi.mock("./TcGenerator", () => ({
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000077", version: 3, project: "999К.1", item_index: "КБ1", product_name: "Жгут",
   source_calculation: "", deadline: null, status: "Черновик", revision: 0, document: null, manual_operation_keys: [],
-  created_at: "2026-12-21T10:00:00+03:00", updated_at: "2026-12-21T10:00:00+03:00", issued_at: null,
+  created_at: "2026-12-21T10:00:00+01:00", updated_at: "2026-12-21T10:00:00+01:00", issued_at: null,
 };
 const saved: ProjectTechcard = { ...card, version: 4, document: {
   operations: [], warnings: ["W", "N"], accepted_warnings: [{ key: "N", text: "Норма", reason: "по КД", by: "Т", at: "" }],

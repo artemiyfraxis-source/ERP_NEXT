@@ -24,7 +24,7 @@ from app.modules.techcards.etk_builder import build_etk
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards import scheme_corrections
 from app.modules.techcards.scheme_corrections import EVENT, scheme_correction
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.shared.persistence import AuditEventRow, create_schema
 from tests.factories import Actor
 from tests.techcards.library import load_library
@@ -32,7 +32,7 @@ from tests.techcards.test_operation_card_api import _template
 from tests.techcards.test_assembly_drafts_api import INDEX, PROJECT, _card, _csrf, _token, drafts_api  # noqa: F401
 
 
-NOW = datetime(2026, 10, 10, 12, 0, tzinfo=MOSCOW)
+NOW = datetime(2026, 10, 10, 12, 0, tzinfo=SHOP_TZ)
 WIRE = {"name": "ПВ3 черный", "art": "ПВ3", "qty": 2, "length": 100}
 # Резка провода и ТУТ сходятся в надевании ТУТ, потом опрессовка — изделие: b1, b2 → b3 → b4.
 GENERATOR = {

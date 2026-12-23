@@ -33,7 +33,7 @@ from app.modules.production.domain import ProductionStatus, ProductionTask, Prod
 from app.modules.production.plan import kit_stage_key
 from app.modules.shipping.application import GOODS_SHIPPED_OUT_TOPIC, shipped_moment
 from app.modules.shipping.domain import FinishedGood, GoodMove, GoodsState, MoveKind
-from app.shared.clock import MOSCOW, as_utc, moscow_now
+from app.shared.clock import SHOP_TZ, as_utc, shop_now
 from app.shared.events import AuditEvent
 from app.shared.persistence import OutboxMessageRow
 from app.shared.identity import Actor
@@ -304,7 +304,7 @@ def backfill(uow_factory: Callable[[], object], now: datetime, *, apply: bool) -
 
 
 def _moment(value: datetime | None) -> str:
-    return as_utc(value).astimezone(MOSCOW).strftime("%d.%m.%Y %H:%M МСК") if value is not None else "—"
+    return as_utc(value).astimezone(SHOP_TZ).strftime("%d.%m.%Y %H:%M") if value is not None else "—"
 
 
 def format_rows(rows: Sequence[BackfillRow], *, applied: bool) -> str:
@@ -343,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
     holder = SimpleNamespace(state=SimpleNamespace())
     engine = configure_database(holder, url)
     try:
-        rows = backfill(holder.state.production_uow_factory, moscow_now(), apply=args.apply)
+        rows = backfill(holder.state.production_uow_factory, shop_now(), apply=args.apply)
     finally:
         engine.dispose()
     print(format_rows(rows, applied=args.apply))

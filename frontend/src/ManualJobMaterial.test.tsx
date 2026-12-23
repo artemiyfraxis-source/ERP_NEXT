@@ -17,7 +17,7 @@ const JOB: ManualJob = {
   length_mm: "500", quantity_planned: null, reference_id: null, count_source: "manual", count_text: "Вручную",
   good: 18, defect: 2, defect_reason: "надрез", machine_count: null, material: "pending", material_text: "Ждёт решения склада",
   material_tone: "warn", material_note: "", cancel_reason: "", operator: "Слава", finished_by: "Слава",
-  started_at: "2026-11-20T10:00:00+03:00", finished_at: "2026-11-20T11:00:00+03:00", version: 2,
+  started_at: "2026-11-20T10:00:00+01:00", finished_at: "2026-11-20T11:00:00+01:00", version: 2,
 };
 const lot = (id: string, grn: string, available: string, extra: Partial<ManualJobLot> = {}): ManualJobLot => ({
   id, version: 1, warehouse: "ЦАР", grn, package: "", article: "ПВАМ 0,35", name: "Провод ПВАМ 0,35 красный", unit: "м",
@@ -32,7 +32,7 @@ const ISSUED: ManualJobMaterialView = {
   ...VIEW, job: { ...JOB, material: "issued", material_text: "Списано с партии", material_tone: "ok", version: 3 },
   wire: { label: "ПВАМ 0,35", lots: [] },
   issues: [{ lot_id: "a", writeoff_id: "w1", quantity: "6", warehouse: "ЦАР", grn: "Г-001", package: "", name: "Провод ПВАМ 0,35 красный",
-    unit: "м", by: "Кладовщик", at: "2026-11-20T12:00:00+03:00" }],
+    unit: "м", by: "Кладовщик", at: "2026-11-20T12:00:00+01:00" }],
 };
 
 type Call = { url: string; method: string; body?: unknown };

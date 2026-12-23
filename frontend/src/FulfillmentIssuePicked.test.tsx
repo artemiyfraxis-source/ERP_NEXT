@@ -21,13 +21,13 @@ const line = (id: string, article: string, name: string, extra: Partial<Fulfillm
 const lot = { id: "lot-1", warehouse: "ЦАР", grn: "FRX.26.0000001", package: "", storage_location: "1F4" };
 
 const kit: FulfillmentRequest = {
-  id: "kit-7", number: "REQ.26.0000100", version: 6, created_at: "2026-11-17T10:00:00+03:00", requester: "Мастер",
+  id: "kit-7", number: "REQ.26.0000100", version: 6, created_at: "2026-11-17T10:00:00+01:00", requester: "Мастер",
   purpose: "663К.1 · КБ7 · Жгут", project: "663К.1", deadline: "2026-11-20", status: "Недоукомплектован", kind: "main",
   handout_location: null, handout_place: "1B3", return_location: null, fully_reserved: false,
   lines: [
     line("l-bound", "CON-001", "Разъём", { requirement: "2", reserved: "2", lot }),
     line("l-off", "TER-002", "Клемма", { off_book: true }),
-    line("l-absent", "BUS-003", "Втулка", { requirement: "3", absent_at: "2026-11-17T12:00:00+03:00", absent_by: "Кладовщик" }),
+    line("l-absent", "BUS-003", "Втулка", { requirement: "3", absent_at: "2026-11-17T12:00:00+01:00", absent_by: "Кладовщик" }),
     line("l-wait", "SLV-004", "Гильза", { requirement: "1" }),
   ],
 };

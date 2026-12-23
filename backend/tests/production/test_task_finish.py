@@ -17,7 +17,7 @@ from app.main import app
 from app.modules.production.domain import (
     FinishBasis, ProductionOperation, ProductionStatus, ProductionTask, ProductionValidationError,
 )
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from tests.migrations.seed_any_revision import seed
 from tests.production.test_api import MASTER_ID, _as, launch_from_card, production_api  # noqa: F401 — фикстура
 from tests.production.test_box_luhn_migration import _config
@@ -127,7 +127,7 @@ def test_shop_done_button_stores_stages_basis_and_return_to_work_clears_it(produ
     assert submitted.status_code == 200, submitted.text
     _as(MASTER_ID, "Мастер", {"foreman"}, {"production": "edit", "myops": "edit"})
     current = _stored(task["id"])
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
 
     done = client.post(f"/api/production/tasks/{task['id']}/status", json={"version": current.version, "done": True})
     closed = _stored(task["id"])
@@ -149,7 +149,7 @@ def test_site_delivery_of_the_whole_run_stores_delivery_basis_and_cancelling_it_
     client, _operator_id = production_api
     task = _launch(client, "finish-delivery", quantity=10)
     handed = client.post(f"/api/production/tasks/{task['id']}/handover", json={"version": task["version"], "site": "ЖУК"}).json()["task"]
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
 
     delivered = client.post(f"/api/production/tasks/{task['id']}/deliveries", json={"version": handed["version"]}).json()
     closed = _stored(task["id"])
@@ -206,7 +206,7 @@ def test_shipment_closure_is_stored_and_plan_vs_fact_finishes_at_the_shipment_wi
         uow.production.add(uow.production.get(UUID(task["id"])).close_by_shipment(at=shipped_at, by="Кладовщик"))
         uow.commit()
     # Через 40 дней после отгрузки опоздание не растёт: конец — момент отгрузки.
-    app.dependency_overrides[moscow_now] = lambda: shipped_at + timedelta(days=40)
+    app.dependency_overrides[shop_now] = lambda: shipped_at + timedelta(days=40)
 
     row = client.get("/api/production/plan/baseline").json()["rows"][0]
 
@@ -320,16 +320,16 @@ def test_plan_vs_fact_of_a_stages_closure_ends_at_the_last_final_stage_handover_
     planned_finish = datetime.fromisoformat(client.get("/api/production/plan/baseline").json()["rows"][0]["planned_finish"]).replace(tzinfo=None)
     _as(MASTER_ID, "Артемий", {"admin"}, {})
     behalf = {"on_behalf_of": str(operator_id)}
-    app.dependency_overrides[moscow_now] = lambda: planned_finish - timedelta(hours=2)
+    app.dependency_overrides[shop_now] = lambda: planned_finish - timedelta(hours=2)
     started = client.post(f"/api/production/tasks/{task['id']}/operations/{operation['id']}/work/start", params=behalf, json={})
     assert started.status_code == 200, started.text
     handed_at = planned_finish - timedelta(hours=1)
-    app.dependency_overrides[moscow_now] = lambda: handed_at
+    app.dependency_overrides[shop_now] = lambda: handed_at
     submitted = client.post(f"/api/production/work/{started.json()['session']['id']}/submit", params=behalf, json={"good_quantity": "10"})
     assert submitted.status_code == 200, submitted.text
     # Мастер отмечает «Выполнено» через 3 дня после сдачи.
     pressed_at = planned_finish + timedelta(days=3)
-    app.dependency_overrides[moscow_now] = lambda: pressed_at
+    app.dependency_overrides[shop_now] = lambda: pressed_at
     done = client.post(f"/api/production/tasks/{task['id']}/status", json={"version": _stored(task["id"]).version, "done": True})
     assert done.status_code == 200, done.text
 

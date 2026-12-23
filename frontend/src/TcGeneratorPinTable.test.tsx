@@ -11,7 +11,7 @@ import type { KitsetBom, ProjectTechcard } from "./api";
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000663", version: 1, project: "663К.1", item_index: "КБ2", product_name: "Жгут периферийного питания",
   source_calculation: "", deadline: null, status: "Черновик", revision: 0, document: null, manual_operation_keys: [],
-  created_at: "2026-10-25T10:00:00+03:00", updated_at: "2026-10-25T10:00:00+03:00", issued_at: null,
+  created_at: "2026-10-25T10:00:00+01:00", updated_at: "2026-10-25T10:00:00+01:00", issued_at: null,
 };
 const kit: KitsetBom = {
   project: "663К.1", index: "КБ2", name: "Жгут периферийного питания", run: "300", part_qty: "300", calc_source: "", calc_ops: [],

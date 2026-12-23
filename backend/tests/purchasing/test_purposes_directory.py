@@ -12,7 +12,7 @@ from sqlalchemy.pool import StaticPool
 from app.main import app
 from app.modules.purchasing import settings
 from app.modules.purchasing.infrastructure import PurchasingSettingRow, SqlAlchemyPurchasingUnitOfWork
-from app.modules.requests.api import moscow_now
+from app.modules.requests.api import shop_now
 from app.modules.requests.infrastructure import SqlAlchemyUnitOfWork
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import Base, create_schema
@@ -76,10 +76,10 @@ def api(monkeypatch, tmp_path):
     app.state.uow_factory = lambda: SqlAlchemyUnitOfWork(sessions)
     app.state.project_registry = InternalAwareProjectRegistry(PlanRegistry(), app.state.purchasing_uow_factory)
     _as({"admin"}, {})
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app), monkeypatch, tmp_path
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in ("purchasing_uow_factory", "uow_factory", "project_registry"):
         delattr(app.state, name)
     engine.dispose()

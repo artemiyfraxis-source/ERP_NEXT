@@ -13,14 +13,14 @@ import { etkConnectorName } from "./etkEndpoint";
 import { etkConfigOp } from "./etkPfArt";
 import { etkFigBatch, etkFigContext } from "./etkFigContext";
 import { withCoreColors } from "./etkCoreColors";
-import { etkDocumentDesignation, operationKeyOf, printKit } from "./etkPrint";
+import { etkDocumentDesignation, operationKeyOf, printKit, currentRevisionStamp } from "./etkPrint";
 import { etkCheckRows, etkHandoff, etkOpLabel, etkShortSteps } from "./etkSheetModel";
 import {
   ETK_GAP, equipmentLine, etkCheckNorm, etkOperationPf, etkPinLinkInfo, etkSolderLayoutNote, etkStationPins, etkPinsHaveNets, etkPinsSameCore, ETK_SAME_CORE_NOTE, etkSolderParts, etkStationNumbers, etkStationTime, etkStepTolerance,
   list, obj, str, takeLine, type NumberRow, type Row, type ValueKind,
 } from "./etkStationData";
 import { formatDateTime, formatDay } from "./format";
-import { serverDay } from "./serverTime";
+import { shopToday } from "./serverTime";
 import { openPrintHtml } from "./print";
 
 export type EtkStationPrintOptions = {
@@ -195,7 +195,7 @@ function sheetHtml(card: ProjectTechcard, operation: Row, operations: Row[], ind
   const kit = printKit(card);
   const number = Math.round(Number(operation.position) || index + 1);
   const revision = card.revision || 1;
-  const date = card.status === "Выдана" ? formatDateTime((options.revisions ?? []).find((item) => item.revision === revision)?.occurred_at || card.updated_at) : "";
+  const date = card.status === "Выдана" ? formatDateTime(currentRevisionStamp(card, options.revisions ?? [])) : "";
   const batch = str(kit.part_quantity).trim();
   const label = etkOpLabel(operation, operations, obj(document.build_config));
   const time = etkStationTime(operation);
@@ -226,7 +226,7 @@ function sheetHtml(card: ProjectTechcard, operation: Row, operations: Row[], ind
 export function etkStationDocumentHtml(title: string, card: ProjectTechcard, options: EtkStationPrintOptions = {}): string {
   const document = obj(card.document);
   const operations = withCoreColors(list(document.operations), document);
-  const printedOn = formatDay(serverDay(new Date()));
+  const printedOn = formatDay(shopToday());
   const body = operations.map((operation, index) => ({ operation, index }))
     .filter(({ operation, index }) => !options.positions || options.positions.includes(Math.round(Number(operation.position) || index + 1)))
     .map(({ operation, index }) => sheetHtml(card, operation, operations, index, options, printedOn)).join("");

@@ -118,7 +118,7 @@ def test_split_through_api_puts_copies_on_the_splitters_desk(procurement_api):  
     assert response.status_code == 200, response.text
     body = response.json()
     assert (body["line"]["status"], body["line"]["version"]) == ("В работе", taken["version"] + 1)
-    # the fixture's line is SM-20260915-01; the split happens on 15.09 (Moscow clock override)
+    # the fixture's line is SM-20260915-01; the split happens on 15.09 (shop clock override)
     assert [copy["legacy_id"] for copy in body["copies"]] == ["SM-20260915-02", "SM-20260915-03"]
     assert all(
         (copy["status"], copy["buyer"], copy["supplier"], copy["actual_quantity"]) == ("В работе", "Петров", None, "2")

@@ -22,7 +22,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 
 from app.shared.advisory_lock import lock_key
-from app.shared.clock import MOSCOW, as_utc
+from app.shared.clock import SHOP_TZ, as_utc
 from app.shared.doc_reader.pages import PICTURE_FORMATS, PIXELS_MAX, PictureTooLarge, check_picture
 from app.shared.events import AuditEvent
 from app.shared.rack_layout_lock import is_postgres
@@ -219,16 +219,16 @@ def recent_receipts(uow: UnitOfWork, limit: int = 20) -> list[tuple[WarehouseRec
 
 
 def moment(value: datetime) -> datetime:
-    """A stored moment as an aware UTC value. ERP writes `moscow_now()`; SQLite hands it back without its zone (the
-    Moscow wall time), PostgreSQL as timestamptz — a naive one is Moscow time, never UTC."""
-    return as_utc(value if value.tzinfo is not None and value.utcoffset() is not None else value.replace(tzinfo=MOSCOW))
+    """A stored moment as an aware UTC value. ERP writes `shop_now()`; SQLite hands it back without its zone (the
+    shop wall time), PostgreSQL as timestamptz — a naive one is shop time, never UTC."""
+    return as_utc(value if value.tzinfo is not None and value.utcoffset() is not None else value.replace(tzinfo=SHOP_TZ))
 
 
 def delivery_open(*, upd_lines: int, accepted: int, created_at: datetime, last_accepted_at: datetime | None,
                   now: datetime) -> bool:
     """Still being accepted. A read УПД scan of `upd_lines` lines: open until all of them are on stock, however old. No
     read scan: open for OPEN_RECEIPT_IDLE after its last accepted row (its creation while none is). Moments compared
-    as aware UTC values (`moment`): a naive / aware mix never shifts the window by the Moscow offset."""
+    as aware UTC values (`moment`): a naive / aware mix never shifts the window by the shop offset."""
     if upd_lines:
         return accepted < upd_lines
     return moment(last_accepted_at or created_at) + OPEN_RECEIPT_IDLE >= moment(now)

@@ -9,7 +9,7 @@ import { pressBuild } from "./test/pressBuild";
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000009", version: 1, project: "P-300", item_index: "КБ7", product_name: "Жгут",
   source_calculation: "", deadline: null, status: "Черновик", revision: 0, document: null, manual_operation_keys: [],
-  created_at: "2026-10-06T10:00:00+03:00", updated_at: "2026-10-06T10:00:00+03:00", issued_at: null,
+  created_at: "2026-10-06T10:00:00+02:00", updated_at: "2026-10-06T10:00:00+02:00", issued_at: null,
 };
 
 const kit = (): KitsetBom => ({

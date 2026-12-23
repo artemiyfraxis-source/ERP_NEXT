@@ -4,7 +4,7 @@ import { JobPanel } from "./JobPlan";
 import type { ProductionFlow, ProductionTask } from "./api";
 
 const task: ProductionTask = {
-  id: "t1", number: "ПЗ-0007", version: 3, created_at: "2026-10-09T09:00:00+03:00", project: "591K.3", item: "КБ1",
+  id: "t1", number: "ПЗ-0007", version: 3, created_at: "2026-10-09T09:00:00+02:00", project: "591K.3", item: "КБ1",
   name: "Жгут", quantity: 20, fulfillment_request_id: null, deadline: "2026-10-12", status: "Запущено",
   launched_by: "Мастер", handed_to: "", planned_start: null, planned_finish: null, assigned: 0, operations: [],
   flow_mode: "mixed", transfer_batch: null, early_quantity: null, team: [], techcard_revision: 1, delivered: 0,
@@ -20,12 +20,12 @@ function flow(overrides: Partial<ProductionFlow> = {}, taskPatch: Partial<Produc
     ],
     thresholds: { notice: "5", limit: "15" },
     plan: {
-      anchor: "2026-10-10T09:00:00+03:00", transfer_batch: 20, first_ready: "2026-10-10T15:00:00+03:00", first_quantity: 20,
-      finish: "2026-10-13T15:00:00+03:00", baseline_finish: "2026-10-13T15:00:00+03:00", baseline_early_ready: null,
+      anchor: "2026-10-10T09:00:00+02:00", transfer_batch: 20, first_ready: "2026-10-10T15:00:00+02:00", first_quantity: 20,
+      finish: "2026-10-13T15:00:00+02:00", baseline_finish: "2026-10-13T15:00:00+02:00", baseline_early_ready: null,
       delay_percent: null, level: "", work_seconds: 7200, warnings: ["Всё готово 13.10 — позже срока 12.10"],
       steps: [{
         operation_id: "o1", position: 1, stage: "Резка", code: "OP-01", people: "2", operator_ids: ["p1", "p2"],
-        start: "2026-10-10T09:00:00+03:00", first_out: "2026-10-10T11:00:00+03:00", finish: "2026-10-10T12:00:00+03:00",
+        start: "2026-10-10T09:00:00+02:00", first_out: "2026-10-10T11:00:00+02:00", finish: "2026-10-10T12:00:00+02:00",
         wait_seconds: 0,
       }],
     },
@@ -92,7 +92,7 @@ it("zhuk hands over the whole remainder by default and can deliver part of it", 
     if (init?.body) calls.push(JSON.parse(String(init.body)));
     return json(String(input).endsWith("/flow") ? flow({
       delivered: 8,
-      deliveries: [{ id: "d1", site: "ЖУК", quantity: 8, delivered_at: "2026-10-09T16:00:00+03:00", delivered_by: "Степан", cancelled_at: null, cancelled_by: null }],
+      deliveries: [{ id: "d1", site: "ЖУК", quantity: 8, delivered_at: "2026-10-09T16:00:00+02:00", delivered_by: "Степан", cancelled_at: null, cancelled_by: null }],
     }, { handed_to: "ЖУК" }) : { task: handed });
   });
   const mutate = vi.fn(async (_key: string, operation: () => Promise<unknown>) => { await operation(); });
@@ -115,7 +115,7 @@ it("zhuk hands over the whole remainder by default and can deliver part of it", 
 it("calls an outdated plan outdated and shows a handed-in stage as done, not as a window", async () => {
   const stale = "План устарел: этап 2 стоял до 14.12 11:30 и не сдан";
   const base = flow();
-  const data = flow({ plan: { ...base.plan, anchor: "2026-12-14T09:00:00+03:00", warnings: [stale], steps: [
+  const data = flow({ plan: { ...base.plan, anchor: "2026-12-14T09:00:00+01:00", warnings: [stale], steps: [
     ...base.plan.steps,
     { ...base.plan.steps[0], operation_id: "o2", position: 2, stage: "Монтаж" },
   ] } });
@@ -133,7 +133,7 @@ it("calls an outdated plan outdated and shows a handed-in stage as done, not as 
 it("cancels a delivery through an ERP window that says what the total becomes", async () => {
   const browser = vi.spyOn(window, "confirm");
   const handed = { ...task, handed_to: "ЖУК" };
-  const data = flow({ delivered: 8, deliveries: [{ id: "d1", site: "ЖУК", quantity: 5, delivered_at: "2026-12-17T10:00:00+03:00", delivered_by: "Мастер", cancelled_at: null, cancelled_by: null }] }, { handed_to: "ЖУК" });
+  const data = flow({ delivered: 8, deliveries: [{ id: "d1", site: "ЖУК", quantity: 5, delivered_at: "2026-12-17T10:00:00+01:00", delivered_by: "Мастер", cancelled_at: null, cancelled_by: null }] }, { handed_to: "ЖУК" });
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(data));
   const mutate = vi.fn(async (_key: string, operation: () => Promise<unknown>) => { await operation(); });
 

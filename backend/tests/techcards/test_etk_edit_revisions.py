@@ -354,14 +354,14 @@ def test_a_retry_of_a_stored_edit_answers_with_that_revision(project_techcards_a
     assert [item["revision"] for item in _revisions(client, card)] == [1, 2]
 
 
-def test_the_refusal_names_the_time_in_moscow():
+def test_the_refusal_names_the_time_in_shop_time():
     card = replace(_issued_card({"operations": [{"position": 1, "code": "A", "card": {"name": "A", "steps": []}}]}),
                    revision=3)
     last = TechcardRevision(id=uuid4(), project_card_id=card.id, revision=3, reason="Правка", actor_name="Орлова",
-                            occurred_at=datetime(2026, 12, 10, 6, 15, tzinfo=UTC), document={})
+                            occurred_at=datetime(2026, 12, 10, 6, 15, tzinfo=UTC), document={})  # 07:15 Берлин
 
     assert _changed_meanwhile(card, last) == (
-        "ЭТК 720К. КБ1 изменилась после того, как вы открыли форму: сейчас ревизия 3 (Орлова, 10.12.2026 09:15). "
+        "ЭТК 720К. КБ1 изменилась после того, как вы открыли форму: сейчас ревизия 3 (Орлова, 10.12.2026 07:15). "
         "Ваши правки не сохранены — перенесите их в свежую ЭТК.")
 
 
@@ -423,3 +423,64 @@ def test_an_operation_with_a_slash_in_its_code_is_edited_like_any_other(project_
     sizes = client.patch(f"/api/techcards/projects/{card['id']}/operations/{url_key}/sizes",
                          json={"version": card["version"]})
     assert sizes.status_code != 405
+
+
+def test_a_new_edit_stamps_an_aware_moment_and_an_old_text_stamp_survives_a_no_op_save(project_techcards_api):  # noqa: F811
+    """«Правлена»: новая правка пишет момент с поясом цеха; прежний штамп — текст по часам прежнего пояса — не
+    переписывается: сохранение без изменений не трогает документ ни на байт. Читаются оба вида."""
+    from app.main import app
+    from app.modules.techcards.etk_live import _edited_at
+    from app.modules.techcards.infrastructure import ProjectTechcardRow
+    from app.shared.clock import SHOP_TZ
+
+    client = project_techcards_api
+    card = _issued_api(client)
+    edited = _save(client, card, "Отрезать провод ровно")
+    assert edited.status_code == 200, edited.text
+    stamp = edited.json()["document"]["operations"][0]["edited"]["at"]
+    moment = datetime.fromisoformat(stamp)
+    assert stamp == NOW.replace(tzinfo=SHOP_TZ).isoformat(timespec="minutes") and moment.utcoffset() is not None
+    assert _edited_at({"edited": {"at": stamp}}) == moment.isoformat()
+
+    with app.state.techcards_uow_factory() as uow:   # документ, правленный до перехода: штамп — текст
+        row = uow.session.get(ProjectTechcardRow, UUID(card["id"]))
+        document = deepcopy(row.document)
+        document["operations"][0]["edited"] = {"at": "12.12.2026 10:00", "by": "Технолог"}
+        row.document = document
+        uow.session.commit()
+    old = client.get(f"/api/techcards/projects/{card['id']}").json()
+    assert old["document"]["operations"][0]["edited"] == {"at": "12.12.2026 10:00", "by": "Технолог"}
+    assert old["document"]["operations"][0]["card_changed_at"] == "2026-12-12T10:00:00"
+    with app.state.techcards_uow_factory() as uow:
+        before = json.dumps(uow.session.get(ProjectTechcardRow, UUID(card["id"])).document, sort_keys=True)
+    same = _save(client, old)
+    assert same.status_code == 200 and same.json()["version"] == old["version"]
+    with app.state.techcards_uow_factory() as uow:
+        assert json.dumps(uow.session.get(ProjectTechcardRow, UUID(card["id"])).document, sort_keys=True) == before
+
+
+@pytest.mark.parametrize("now", [
+    NOW, datetime(2026, 12, 22, 13, 25, 59, 123456), datetime(2026, 12, 22, 12, 25, tzinfo=UTC),
+    datetime(2027, 3, 28, 1, 30, tzinfo=UTC), datetime(2027, 10, 31, 0, 30, tzinfo=UTC), datetime(2027, 10, 31, 1, 30, tzinfo=UTC)])
+def test_the_edit_stamp_never_looks_like_the_old_text_stamp(now):
+    """Экран вычитает из «дд.мм.гггг чч:мм» прежнее смещение — новый штамп такого вида не бывает и несёт тот же момент."""
+    import re
+
+    from app.shared.clock import as_utc, shop_moment
+
+    stamp = _edited_operation(_operation(), ACTOR, now)["edited"]["at"]
+    assert not re.fullmatch(r"\s*\d{1,2}\.\d{1,2}\.\d{4}\s+\d{1,2}:\d{2}(:\d{2})?\s*", stamp)
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d[+-]\d\d:\d\d", stamp), stamp
+    assert as_utc(datetime.fromisoformat(stamp)) == as_utc(shop_moment(now)).replace(second=0, microsecond=0)
+
+
+def test_the_view_reads_both_stamp_shapes_and_only_the_old_text_comes_without_a_zone():
+    """Экран читает момент правки без пояса как время прежнего сервера: без пояса отдаётся только прежний текст, всё
+    переведённое или новое — со смещением."""
+    from app.modules.techcards.etk_live import _edited_at
+
+    assert _edited_at({"edited": {"at": "21.12.2026 13:25", "by": "т"}}) == "2026-12-21T13:25:00"
+    assert _edited_at({"edited": {"at": "2026-12-22T14:05+01:00"}}) == "2026-12-22T14:05:00+01:00"
+    assert _edited_at({"edited": {"at": "2027-07-01T09:00+02:00"}}) == "2027-07-01T09:00:00+02:00"
+    for empty in ({}, {"edited": None}, {"edited": {}}, {"edited": {"at": ""}}, {"edited": {"at": "вчера"}}):
+        assert _edited_at(empty) == ""

@@ -10,8 +10,8 @@ vi.mock("./api", async (original) => ({ ...await original<typeof import("./api")
 
 const base: Omit<SetupTask, "id" | "machine_id" | "status"> = {
   version: 2, operation: { card_id: "card", card_revision: 3, production_task_id: "production", production_operation_id: "operation", etk_position: 2 },
-  technician_id: "person", recipe: { recipe_id: "recipe", version: 1 }, planned_start: "2026-11-19T08:00:00+03:00",
-  planned_finish: "2026-11-19T09:00:00+03:00", created_at: "2026-11-18T08:00:00+03:00", updated_at: "2026-11-18T08:00:00+03:00",
+  technician_id: "person", recipe: { recipe_id: "recipe", version: 1 }, planned_start: "2026-11-19T08:00:00+01:00",
+  planned_finish: "2026-11-19T09:00:00+01:00", created_at: "2026-11-18T08:00:00+01:00", updated_at: "2026-11-18T08:00:00+01:00",
   blocked_reason: "", blocked_machine_available: null,
 };
 const task = (id: string, machine: string, status: SetupStatus): SetupTask => ({ ...base, id, machine_id: machine, status,

@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, Securi
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import TOKEN_SCOPE_PREFIX, Principal, authenticated_principal, tctemplates_edit_principal
 from app.shared.stored_files import decode_upload, file_response
 
@@ -101,7 +101,7 @@ def put_std_figures(
     sto_code: str,
     payload: FiguresPayload,
     principal: Annotated[Principal, Depends(figures_editor)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     """Заменить все рисунки строки СТО одним действием: порядок в запросе — порядок показа."""

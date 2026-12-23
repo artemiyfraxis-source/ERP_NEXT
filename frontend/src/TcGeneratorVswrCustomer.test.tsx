@@ -10,7 +10,7 @@ import { backToInput, pressBuild, toCheck } from "./test/pressBuild";
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000009", version: 2, project: "P-100", item_index: "КБ1", product_name: "Сборка RG316 150mm",
   source_calculation: "", deadline: null, status: "Выдана", revision: 1, manual_operation_keys: [],
-  created_at: "2026-10-23T10:00:00+03:00", updated_at: "2026-10-23T10:00:00+03:00", issued_at: "2026-10-23T10:00:00+03:00",
+  created_at: "2026-10-23T10:00:00+02:00", updated_at: "2026-10-23T10:00:00+02:00", issued_at: "2026-10-23T10:00:00+02:00",
   document: {
     operations: [],
     build_config: { mode: "coax", tab: "coax", ops: [], coax: {

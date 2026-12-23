@@ -80,7 +80,7 @@ function server({ control = CONTROL, plan = PLAN, wirePlan = WIRE_PLAN, refuse =
       if (url.endsWith("/corrections")) {
         const command: MachineCommand = { id: "correction-1", status: "queued", status_text: "Ждёт агента станка", tone: "info",
           purpose: "settings", summary: "Поправка длины", fields: [], error: "", created_by: "Оператор Тест",
-          created_at: "2026-11-23T10:00:00+03:00", finished_at: null };
+          created_at: "2026-11-23T10:00:00+01:00", finished_at: null };
         commands.unshift(command);
         return json({ items: [{ offset: null, etk: [], written: "325,00", measured: "320,00", command }] });
       }
@@ -101,7 +101,7 @@ function server({ control = CONTROL, plan = PLAN, wirePlan = WIRE_PLAN, refuse =
         if (item.key && item.key in values) item.value = item.kind === "bit0" ? values[item.key] === "1" : Number(values[item.key].replace(",", "."));
       }
       commands.unshift({ id, status: "done", status_text: "Записано", tone: "ok", purpose: "settings", summary: "Запись", fields: [], error: "",
-        created_by: "Оператор Тест", created_at: "2026-11-19T10:00:00+03:00", finished_at: "2026-11-19T10:00:02+03:00" });
+        created_by: "Оператор Тест", created_at: "2026-11-19T10:00:00+01:00", finished_at: "2026-11-19T10:00:02+01:00" });
       return json({ ...commands[0], status: "queued", status_text: "Ждёт агента станка" });
     }
     gets.push(url);
@@ -949,7 +949,7 @@ function slowServer() {
       posts.push({ url, body });
       if (commands.some((row) => row.status === "taken")) return json({ detail: "На станок уже идёт запись — дождитесь её результата" }, 409);
       commands.unshift({ id: `c${posts.length}`, status: "taken", status_text: "Записывается", tone: "info", purpose: "settings", summary: "Запись",
-        fields: [], error: "", created_by: "Оператор Тест", created_at: "2026-11-19T10:00:00+03:00", finished_at: null, values: body.values, shownFrom: polls + 2 });
+        fields: [], error: "", created_by: "Оператор Тест", created_at: "2026-11-19T10:00:00+01:00", finished_at: null, values: body.values, shownFrom: polls + 2 });
       return json({ ...commands[0], status: "queued" });
     }
     if (url.endsWith("/control")) {
@@ -963,7 +963,7 @@ function slowServer() {
     for (const row of commands) {
       if (row.status !== "taken") continue;
       row.status = "done";
-      row.finished_at = "2026-11-19T10:00:02+03:00";
+      row.finished_at = "2026-11-19T10:00:02+01:00";
       for (const group of window.settings) for (const item of group.fields) {
         if (item.key && item.key in row.values) item.value = Number(row.values[item.key].replace(",", "."));
       }
