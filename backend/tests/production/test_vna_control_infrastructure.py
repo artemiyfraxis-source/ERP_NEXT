@@ -739,7 +739,7 @@ def test_a_curve_is_approved_over_the_one_on_the_screen_and_not_over_one_approve
     def approve(_two: Stand) -> None:
         seen = card.ApprovalInput(series=uuid4(), reason="новая кривая перехода", current=curve.id)
         try:
-            card.approve_reference_curve(stand.vna, seen, lambda: SqlAlchemyProductionUnitOfWork(sessions), NOW, boss)
+            card.approve_reference_curve(stand.vna, seen, boss, lambda: SqlAlchemyProductionUnitOfWork(sessions), NOW)
         except HTTPException as refusal:
             assert refusal.status_code == 409
             raise ConcurrentProductionUpdate(refusal.detail) from refusal

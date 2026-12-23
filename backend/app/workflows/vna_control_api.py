@@ -210,8 +210,8 @@ def _decide(factory, instrument_id: UUID, principal: Principal, now: datetime, d
 
 
 @router.post("/api/production/instruments/{instrument_id}/control-adapter")
-def appoint_control_adapter(instrument_id: UUID, payload: AppointmentInput, factory: Factory, now: Now,
-                            principal: Annotated[Principal, Depends(appointment_principal)]):
+def appoint_control_adapter(instrument_id: UUID, payload: AppointmentInput, principal: Annotated[Principal, Depends(appointment_principal)],
+                            factory: Factory, now: Now):
     """14.1.1: this adapter checks this VNA from now on. Another one before it gives way together with its curve: a curve is of the
     adapter it was taken with (14.4.3)."""
     def appoint(uow, vna, repository):
@@ -231,8 +231,8 @@ def appoint_control_adapter(instrument_id: UUID, payload: AppointmentInput, fact
 
 
 @router.post("/api/production/instruments/{instrument_id}/reference-curve")
-def approve_reference_curve(instrument_id: UUID, payload: ApprovalInput, factory: Factory, now: Now,
-                            principal: Annotated[Principal, Depends(approval_principal)]):
+def approve_reference_curve(instrument_id: UUID, payload: ApprovalInput, principal: Annotated[Principal, Depends(approval_principal)],
+                            factory: Factory, now: Now):
     """14.3.2: the measured curve comes into force — the mean of connections 1 and 2 goes to the adapter's card, and connection 3 is the
     first weekly check by it. Everything is computed here from the stored sweeps, not taken from the screen."""
     def approve(uow, vna, repository):
