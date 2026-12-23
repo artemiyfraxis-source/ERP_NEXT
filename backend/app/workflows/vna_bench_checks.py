@@ -8,7 +8,8 @@ of them all (`journal_note`) — pure, over the accepted bench items of one chec
 checks themselves: a run of the session (`vna_bench_api`), a connection a press, a verdict in the journal (form В.1).
 
 A check may be begun again — under a new calibration, in another session — but never without a trace: its row names every
-series that was out of tolerance since the row before it (`_left_out`)."""
+series that was out of tolerance since the row before it (`_left_out`), and the audit of the VNA — each repeat and each check
+left unfinished for a new one (`_journal_choice`)."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ import hashlib
 import re
 from types import SimpleNamespace
 from typing import Literal
-from uuid import UUID, uuid5
+from uuid import UUID, uuid4, uuid5
 
 from fastapi import APIRouter
 from pydantic import Field
@@ -42,6 +43,7 @@ from app.modules.warehouse import vna_jobs
 from app.modules.warehouse.agent_release import version_tuple
 from app.modules.warehouse.scan_agents import ScanAgentRow
 from app.shared.clock import as_utc, shop_moment
+from app.shared.events import AuditEvent
 from .instrument_label_kinds import GENDERS, MEASURES
 from .vna_bench_api import (_act, _add, _capture_entries, _card, _check_grid, _command_for, _commands, _file_data, _gates,
                             _journal, _one, _open_series, _planes, _Press, _profile, _refusal, _rf_of, _run_screen, _run_steps,
@@ -307,17 +309,22 @@ def _kit_series(uow, row, run, rows, commands) -> list[Series]:
     return series_of(kit, rows, _repeat_asked(row, run, rows).get("places") or ())
 
 
+def _repeats(row, run) -> list[dict]:
+    """Every repeat asked for in this check, in order: at most one under each calibration, none is ever overwritten."""
+    return (row.snapshot.get("kit_repeats") or {}).get(run["run_id"]) or []
+
+
 def _repeat_asked(row, run, rows) -> dict:
-    """The repeat the operator asked for in this check. It belongs to the calibration of its series: replaced before all its
-    connections are made, it takes the repeat with it."""
-    asked = (row.snapshot.get("kit_repeats") or {}).get(run["run_id"])
-    if asked is None:
-        return {}
+    """The repeat in force. It belongs to the calibration of its series: replaced before all its connections are made, the
+    calibration takes the repeat with it."""
     current = str(row.calibration_check_id)
     under = _calibration_of(rows) if rows else current
+    asked = next((one for one in _repeats(row, run) if one["check_id"] == under), None)
+    if asked is None:
+        return {}
     made = sum(bool(it.result.get("again")) for it in rows)
     whole = made == bench.REPEATS * len(asked["places"])
-    return asked if asked["check_id"] == under and (whole or under == current) else {}
+    return asked if whole or under == current else {}
 
 
 def _phases(uow, row, run, rows, commands) -> list[dict]:
@@ -436,6 +443,29 @@ def _left_out(uow, row, own: Collection[UUID], now: datetime) -> list[str]:
     return found
 
 
+def _left_unfinished(uow, repository, row) -> dict | None:
+    """What a new monthly check leaves behind in the last one of the session: the connections no row of the journal speaks of
+    and what was out of tolerance among them; None — nothing. They stay in the base, but nobody goes on from them
+    (`_last_monthly`)."""
+    run = next((run for run in reversed(_runs(row)) if run["kind"] == "kit_standards"), None)
+    if run is None:
+        return None
+    rows = repository.items(row.id, run["run_id"])
+    written = next((n for n in range(len(rows), 0, -1) if rows[n - 1].result.get("check_id")), 0)
+    series: dict[UUID, list] = {}
+    for made in rows[written:]:
+        series.setdefault(made.group_id, []).append(made)
+    if not series:
+        return None
+    return dict(check_id=run["run_id"], made=len(rows) - written, out=[said for one in series.values() if (said := out_text(one))])
+
+
+def _journal_choice(uow, principal, row, now, event_type: str, **details) -> None:
+    """What was decided about a check besides measuring it: in the audit of the VNA, by the one who has pressed."""
+    uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.instrument_id, event_type=event_type, actor=principal.actor,
+                             occurred_at=now, details={"session_id": str(row.id), **details}))
+
+
 def _calibration_of(rows) -> str | None:
     return rows[-1].result.get("calibration", {}).get("check_id") if rows else None
 
@@ -498,6 +528,8 @@ def start_check(session_id: UUID, payload: CheckInput, principal: Person, now: N
                              selection=payload.selection)
             steps = bench.item_steps(profile, bench_screen(_screen(uow, "engineer")), None, meta)
             steps.append(bench.step("read_kit", dict(label=payload.label), item=meta))
+            if left := _left_unfinished(uow, repository, row):
+                _journal_choice(uow, principal, row, now, "production.vna_check_abandoned", **left)
         repository.append(row, steps, now, error="")
     return _act(factory, session_id, principal, now, action, disconnects=True)
 
@@ -598,10 +630,14 @@ def repeat_measure(session_id: UUID, check_id: str, payload: RepeatInput, princi
         series = _kit_series(uow, row, run, rows, _commands(uow, row))
         if problem := repeat_problem(series, payload.measure):
             raise Refusal("repeat_refused", problem)
-        asked = dict(places=[one.measure.key for one in out_of_tolerance(series)], reason=reason, by=principal.actor.name,
+        out = out_of_tolerance(series)
+        asked = dict(places=[one.measure.key for one in out], reason=reason, by=principal.actor.name,
                      at=as_utc(now).isoformat(), check_id=str(row.calibration_check_id))
         repository.append(row, [], now, snapshot={**row.snapshot, "kit_repeats": {
-            **(row.snapshot.get("kit_repeats") or {}), check_id: asked}}, error="")
+            **(row.snapshot.get("kit_repeats") or {}), check_id: [*_repeats(row, run), asked]}}, error="")
+        # Now, not with the row of the journal: a repeat that is never finished has been decided on all the same.
+        _journal_choice(uow, principal, row, now, "production.vna_check_repeat_asked", check_id=check_id,
+                        piece=piece_view(out)["label"], reason=reason)
     return _act(factory, session_id, principal, now, action, disconnects=True)   # what is on the port comes off for the piece
 
 
