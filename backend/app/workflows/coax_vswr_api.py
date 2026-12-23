@@ -45,6 +45,7 @@ from app.modules.production.vswr import (
     VswrMeasurement,
     VswrFileInput,
     VswrVerdict,
+    item_band_of,
     list_vswr_for_serial,
     list_vswr_for_task,
     record_vswr,
@@ -1103,12 +1104,13 @@ def _with_loss(check: dict[str, Any], loss_norm: Mapping[str, Any]) -> None:
 
 def _calibration(uow, file_meta: Mapping[str, Any] | None) -> tuple[dict[str, Any] | None, float | None, int | None]:
     """(калибровка, мощность, точки) замера со стенда ВАЦ: сеанс из `capture_settings.session_id` — АКМ (карточка СИ
-    и заводской №) и дата калибровки сеанса, мощность и число точек профиля. Замер из файла — (None, None, None)."""
+    и заводской №) и дата калибровки сеанса, мощность и число точек профиля (файл хранит только полосу изделия,
+    `item_band_of` — точек в нём). Замер из файла — (None, None, None)."""
     settings = (file_meta or {}).get("capture_settings") or {}
     if not isinstance(settings, Mapping):
         return None, None, None
     power = settings.get("power_dbm")
-    points = settings.get("points")
+    points = (item_band_of(file_meta) or settings).get("points")
     calibration = None
     try:
         session = uow.session.get(VnaSessionRow, UUID(str(settings.get("session_id")))) if settings.get("session_id") else None

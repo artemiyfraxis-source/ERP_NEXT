@@ -636,12 +636,16 @@ interface CardProps {
 /** Окно строки приёмки. Есть что вводить (ВК, место, пакеты) — щелчок мимо окна не закрывает его, а закрытие
  *  с набранным спрашивает само окно (`dirty`); карточка без полей (просмотр, «На складе», архив) закрывается и щелчком мимо. */
 function ReceivingWindow({ error, notice, close, ...card }: CardProps & { error: string; notice: string; close: () => void }) {
-  const [dirty, setDirty] = useState(false);
+  // Набранное принадлежит версии строки: ВК прошёл — версия новая, и окно чистое в тот же рендер. Сброс эффектом
+  // новой карточки опаздывал на кадр, и Esc в этот миг спрашивал «Закрыть без сохранения?» после проведённого ВК.
+  const version = `${card.line.id}:${card.line.version}`;
+  const [dirtyVersion, setDirtyVersion] = useState("");
+  const dirty = dirtyVersion === version;
   const { inspectable, placeable, unpackable } = cardActions(card.line, card.readOnly);
   useUnsavedGuard(dirty, `Приёмка ${card.line.legacy_id}`);
   return (
     <PageWindow label={`${inspectable ? "Входной контроль" : "Строка приёмки"} ${card.line.legacy_id}`} size="table" dirty={dirty} dismissable={!(inspectable || placeable || unpackable)} close={close}>
-      <ReceivingCard key={`${card.line.id}:${card.line.version}`} {...card} onClose={close} onDirty={setDirty} error={error} notice={notice} />
+      <ReceivingCard key={version} {...card} onClose={close} onDirty={(typed) => setDirtyVersion(typed ? version : "")} error={error} notice={notice} />
     </PageWindow>
   );
 }
@@ -675,8 +679,6 @@ function ReceivingCard({
   error,
   notice,
 }: CardProps & { onClose: () => void; onDirty: (dirty: boolean) => void; error: string; notice: string }) {
-  // Новая версия строки (ВК проведён) — новая карточка: набранное ушло на сервер.
-  useEffect(() => { onDirty(false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const canPrint = useCanPrint();
   const touch = () => onDirty(true);
   // Количества, как ввёл приёмщик; "" — не трогал: действует число прошлого контроля, УПД или заказа, и оно на экране.

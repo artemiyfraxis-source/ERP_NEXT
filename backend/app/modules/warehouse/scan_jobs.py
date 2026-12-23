@@ -32,7 +32,7 @@ from app.shared.advisory_lock import advisory_lock, lock_key
 from app.shared.clock import shop_ago
 from app.shared.persistence import Base
 
-from .scan_agents import ScanAgentRow  # noqa: F401  (the FK target is in the metadata)
+from .scan_agents import BENCH_OLD_KIND, PC_KIND, ScanAgentInstallRow, ScanAgentRow, bench_pc, install_mark
 
 PENDING_TIMEOUT = timedelta(seconds=120)
 CLAIMED_TIMEOUT = timedelta(seconds=180)
@@ -47,7 +47,7 @@ VNA_FILE_LIMIT = 2 * 1024 * 1024
 
 
 class AgentTokenRow(Base):
-    """One credential per PC. Enrollment binds immediately; legacy tokens use first-heartbeat TOFU.
+    """One credential per PC. Enrollment binds immediately; tokens issued by hand use first-heartbeat TOFU.
 
     TOFU trusts the first authenticated heartbeat, so legacy credentials must be kept private.
     A binding is never updated or transferred by heartbeat, claim or result.
@@ -67,6 +67,22 @@ class AgentTokenRow(Base):
 
 class AgentMachineRefused(Exception):
     """The authenticated token cannot act for the supplied PC (403)."""
+
+
+# The bench right of an agent's key. Identity owns the list of scopes (`identity.application.API_TOKEN_SCOPES`); a test
+# fails if its name for this right ever differs from this one.
+VNA_CONTROL_SCOPE = "vna:control"
+VNA_CONTROL_CLOSED = ("Ключу агента на этом ПК не открыто управление ВАЦ — переустановите агент командой с отметкой "
+                      "«Стенд ВАЦ»")
+
+
+def vna_control_allowed(uow, token_id: UUID, scopes) -> bool:
+    """May this key drive the VNA bench: its own scope, or a key made before the right was separate (no install row of
+    its id) — the bench PC works on until it is reinstalled."""
+    if VNA_CONTROL_SCOPE in scopes:
+        return True
+    with uow:
+        return _session(uow).get(ScanAgentInstallRow, token_id) is None
 
 
 def _agent_machine_id(machine_id: str) -> str:
@@ -103,16 +119,68 @@ def agent_machine(uow, token_id: UUID, machine_id: str, *, bind: bool = False) -
             return row.machine_id
 
 
-def enroll_agent(uow, token_id: UUID, machine_id: str, revoke: Callable[[UUID], None]) -> None:
-    """Only the redeemed install workflow may replace a PC's credential.
+BENCH_ADMIN_ONLY = "Это ПК стенда ВАЦ — команду выпускает суперадминистратор"
 
+
+class InstallAlreadySpent(Exception):
+    """The command has produced its key already (`key_of_install` names it)."""
+
+
+def _refuse_enroll(session: Session, machine_id: str, *, may_replace: bool, kind: str) -> None:
+    known = (session.get(ScanAgentRow, machine_id) is not None or session.scalar(
+        select(AgentTokenRow.token_id).where(AgentTokenRow.machine_id == machine_id).limit(1)) is not None)
+    bench = bench_pc(session, machine_id)
+    if known and not may_replace:
+        raise AgentMachineRefused(BENCH_ADMIN_ONLY if bench else
+                                  "Агент на этом ПК уже установлен — переустановку выдаёт администратор")
+    if bench and kind == PC_KIND:
+        raise AgentMachineRefused("Этот ПК управляет ВАЦ — выпустите команду с отметкой «Стенд ВАЦ». "
+                                  "Прежний агент работает")
+    if not bench and kind == BENCH_OLD_KIND:
+        raise AgentMachineRefused("За этим ПК не закреплён ВАЦ — выпустите обычную команду")
+
+
+def check_enroll(uow, machine_id: str, *, may_replace: bool, kind: str) -> None:
+    """The refusals of `enroll_agent` before a key is made for nothing; the lock there decides."""
+    with uow:
+        _refuse_enroll(_session(uow), _agent_machine_id(machine_id), may_replace=may_replace, kind=kind)
+
+
+def bound_key(uow, machine_id: str) -> UUID | None:
+    """The key bound to this PC now."""
+    with uow:
+        return _session(uow).scalar(select(AgentTokenRow.token_id).where(
+            AgentTokenRow.machine_id == _agent_machine_id(machine_id), AgentTokenRow.retired.is_(False)))
+
+
+def key_of_install(uow, install_id: UUID, machine_id: str) -> tuple[UUID, bool] | None:
+    """The key this command gave the PC and whether it is still the PC's; None — the command has given none yet."""
+    with uow:
+        for row in _session(uow).scalars(select(AgentTokenRow).where(
+                AgentTokenRow.machine_id == _agent_machine_id(machine_id))):
+            if install_id in (install_mark(row.token_id, PC_KIND), install_mark(row.token_id, BENCH_OLD_KIND)):
+                return row.token_id, not row.retired
+    return None
+
+
+def enroll_agent(uow, token_id: UUID, machine_id: str, revoke: Callable[[UUID], None], *, install_id: UUID,
+                 may_replace: bool, kind: str = PC_KIND, arm: Callable[[Session], None] = lambda _session: None) -> None:
+    """Only the redeemed install workflow may bind a new key; `may_replace` — its issuer is a superadministrator.
+
+    A PC the ERP already knows (any key it ever had, or its report) changes its key only with `may_replace`: a right to
+    scan sets up a new PC and never takes the place of an existing one. The bench PC is not silently left without its
+    instrument: a command for an ordinary PC is refused there. The checks and the replacement share one lock per PC, and
+    one command gives one key (InstallAlreadySpent). `arm` makes the key usable in the same transaction as its binding.
     Revoke before replacement; keep old bindings so even an in-flight old heartbeat cannot use TOFU again.
-    If replacement fails, the old token stays revoked and a fresh authorized install can recover the PC.
+    If replacement fails, the old token stays revoked and the same command may be repeated until it expires.
     """
     machine_id = _agent_machine_id(machine_id)
     with uow:
         session = _session(uow)
         with advisory_lock(session.get_bind(), lock_key("warehouse-agent-enroll", machine_id)):
+            if session.get(ScanAgentInstallRow, install_id) is None:
+                raise InstallAlreadySpent
+            _refuse_enroll(session, machine_id, may_replace=may_replace, kind=kind)
             old = session.scalar(select(AgentTokenRow).where(
                 AgentTokenRow.machine_id == machine_id, AgentTokenRow.retired.is_(False)).with_for_update())
             if old is not None:
@@ -120,6 +188,11 @@ def enroll_agent(uow, token_id: UUID, machine_id: str, revoke: Callable[[UUID], 
                 old.retired = True
                 session.flush()
             session.add(AgentTokenRow(token_id=token_id, machine_id=machine_id))
+            session.flush()
+            arm(session)
+            # The mark of a current key: the spent install row takes the id of the key it produced.
+            session.execute(update(ScanAgentInstallRow).where(ScanAgentInstallRow.id == install_id)
+                            .values(id=install_mark(token_id, kind)).execution_options(synchronize_session=False))
             uow.commit()
 
 

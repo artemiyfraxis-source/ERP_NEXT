@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { failureText, shippingApi, type CustomerUsage, type ShippingCustomer } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
-import { PageWindow } from "./PageWindow";
 
 /* «Заказчики» (владелец 01.12.2026): справочник, который ERP ведёт сам по карточкам и отправкам — адреса, получатели и ТК
-   каждого заказчика с числом применений. Только чтение: подсказка в «Данных отправки» берёт отсюда самое частое. */
+   каждого заказчика с числом применений. Раздел «Справочники → Заказчики» (23.12.2026, был кнопкой в шапке «Приёмки с производства»); права
+   прежние — «Отгрузка» или «Отгрузка — склад». Только чтение: подсказка в «Данных отправки» берёт отсюда самое частое. */
 
 const TOP = 3;
 const lines = (items: CustomerUsage[], text: (item: CustomerUsage) => string) => items.slice(0, TOP).map((item) => `${text(item)} ×${item.uses}`)
@@ -23,25 +23,26 @@ const COLUMNS: DataColumn<ShippingCustomer>[] = [
   { key: "last_project", title: "Последний проект", value: (row) => row.last_project, width: 140 },
 ];
 
-export function CustomersWindow({ close }: { close: () => void }) {
+export function CustomersPage() {
   const [rows, setRows] = useState<ShippingCustomer[] | null>(null);
   const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
+    setError("");
     shippingApi.customers().then((found) => { if (live) setRows(found); }).catch((reason) => { if (live) setError(failureText(reason, "Не удалось загрузить заказчиков")); });
     return () => { live = false; };
-  }, []);
+  }, [attempt]);
   const columns = useMemo(() => COLUMNS, []);
-  return <PageWindow label="Заказчики" size="table" close={close}>
-    <section className="panel">
-      <header className="page-head"><h2>Заказчики</h2><button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
-      <p className="customers-table-note">Ведётся сам по карточкам проектов и отправкам. Число после «×» — сколько раз значение применялось.</p>
-      {error && <div className="error-banner" role="alert">{error}</div>}
-      {rows === null && !error ? <div className="empty">Загрузка…</div>
-        : <DataTable label="Заказчики" storageKey="shipping-customers:v1" rows={rows ?? []} columns={columns} rowKey={(row) => row.id}
+  return <section className="page customers-page">
+      <header className="page-head"><h1>Заказчики</h1></header>
+      <p className="page-sub">Ведётся сам по карточкам проектов и отправкам. Число после «×» — сколько раз значение применялось.</p>
+      {error && <div className="error-banner" role="alert">{error} <button type="button" className="link-button" onClick={() => setAttempt((count) => count + 1)}>Повторить</button></div>}
+      {/* Не загрузилось — таблицы нет: пустая сказала бы «заказчиков нет». */}
+      {rows === null ? !error && <div className="empty">Загрузка…</div>
+        : <DataTable label="Заказчики" storageKey="shipping-customers:v1" rows={rows} columns={columns} rowKey={(row) => row.id}
             exportName="Заказчики" searchPlaceholder="Заказчик, ИНН, адрес, получатель, ТК или проект…"
             searchText={(row) => [row.name, row.inn, row.projects.join(" "), ...row.addresses.map((i) => i.value), ...row.contacts.map((i) => `${i.value} ${i.extra}`), ...row.carriers.map((i) => i.value)]}
             emptyText="Справочник пуст: он заполнится сам, когда появятся карточки и отправки с заказчиком." />}
-    </section>
-  </PageWindow>;
+  </section>;
 }

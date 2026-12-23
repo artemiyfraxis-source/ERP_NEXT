@@ -1,6 +1,7 @@
 from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -118,18 +119,27 @@ def _inside(values):
     return [mhz for mhz in values if mhz <= 11000]
 
 
-@pytest.mark.parametrize("file_mhz, swept_mhz, covered", [
-    (_inside(SWEEP), SWEEP, True),                                             # every point of the sweep in the band
-    (SWEEP, (), True),                                                         # the whole sweep, as before
-    (_inside(SWEEP), (), False),                                               # nobody says what was swept: as before
-    ([mhz for mhz in _inside(SWEEP) if not 5000 < mhz < 5010], SWEEP, False),   # a point inside is missing
-    (_inside(SWEEP)[1:], SWEEP, False), (_inside(SWEEP)[:-1], SWEEP, False),    # the first one, the last one: ends two steps lower
-    (_inside(SWEEP)[:-1], _inside(SWEEP)[:-1], False),                         # the sweep itself ends below the band
-    ([*_inside(SWEEP)[:-1], _inside(SWEEP)[-1] + 0.001], SWEEP, False),        # not a point of the sweep
-], ids=["inside", "whole", "unsaid", "hole", "late", "short", "short sweep", "moved"])
-def test_a_corrected_file_covers_the_band_when_no_swept_point_of_it_is_missing(setup, file_mhz, swept_mhz, covered):
-    done = _record(setup, 1, [(mhz, 1.10) for mhz in file_mhz], norm=BAND_11, content=_s1p(file_mhz),
-                   file_name="кб.s1p", swept_hz=tuple(mhz * 1e6 for mhz in swept_mhz))
+def _said(file_mhz, swept_mhz, *, cut=True, verified=True):
+    """The settings the bench records: the sweep and — with a file kept to the band of the item (`vswr.ITEM_BAND`) — the file."""
+    held = dict(band_mhz=[1.0, 11000.0], points=len(file_mhz), from_hz=file_mhz[0] * 1e6, to_hz=file_mhz[-1] * 1e6)
+    return dict(capture_verified=verified, capture_settings=dict(
+        start_hz=swept_mhz[0] * 1e6, stop_hz=swept_mhz[-1] * 1e6, points=len(swept_mhz), **({"item_band": held} if cut else {})))
+
+
+@pytest.mark.parametrize("file_mhz, said, covered", [
+    (_inside(SWEEP), _said(_inside(SWEEP), SWEEP), True),                                # every point of the sweep in the band
+    ([mhz + 9e-7 for mhz in _inside(SWEEP)], _said(_inside(SWEEP), SWEEP), True),        # as S2VNA may write them: 0,9 Гц off
+    (SWEEP, {}, True), (SWEEP, _said(SWEEP, SWEEP, cut=False), True),                    # the whole sweep, as before
+    (_inside(SWEEP), {}, False), (_inside(SWEEP), _said(_inside(SWEEP), SWEEP, cut=False), False),   # it does not say so: as before
+    (_inside(SWEEP), _said(_inside(SWEEP), SWEEP, verified=False), False),               # the settings of a client prove nothing
+    ([mhz for mhz in _inside(SWEEP) if not 5000 < mhz < 5010], _said(_inside(SWEEP), SWEEP), False),   # a point inside is missing
+    (_inside(SWEEP)[1:], _said(_inside(SWEEP), SWEEP), False),                           # the first one
+    (_inside(SWEEP)[:-1], _said(_inside(SWEEP), SWEEP), False),                          # the last one: ends two steps lower
+    (_inside(SWEEP)[:-1], _said(_inside(SWEEP)[:-1], _inside(SWEEP)[:-1]), False),       # the sweep itself ends below the band
+    ([*_inside(SWEEP)[:-1], _inside(SWEEP)[-1] + 0.001], _said(_inside(SWEEP), SWEEP), False),         # not a point of the sweep
+], ids=["inside", "rounded", "upload", "whole", "short upload", "unsaid", "unverified", "hole", "late", "short", "short sweep", "moved"])
+def test_a_corrected_file_covers_the_band_when_no_swept_point_of_it_is_missing(setup, file_mhz, said, covered):
+    done = _record(setup, 1, (), norm=BAND_11, content=_s1p(file_mhz), file_name="кб.s1p", **said)
     assert done.complete is covered and done.verdict is (VswrVerdict.PASS if covered else VswrVerdict.FAIL)
     assert covered or "файл не покрывает полосу нормы целиком" in done.verdict_reason
     # The judged band stays the norm's; the frequencies are those of the file, never rounded up to its edge.
@@ -144,14 +154,28 @@ def _s1p(frequencies_mhz) -> bytes:
     return "\n".join(["# HZ S RI R 50", *rows]).encode()
 
 
-def test_the_swept_points_change_nothing_in_a_record_of_a_whole_file(setup):
-    """Only the question «is the band covered» hears them: value, frequency, U, verdict and the stored file are the same."""
-    whole = [(mhz, 1.10 + mhz / 1e5) for mhz in (900, 1000, 2400, 3000, 4000)]
-    plain, said = (_record(setup, position, whole, swept_hz=swept) for position, swept in (
-        (1, ()), (2, tuple(mhz * 1e6 for mhz, _ in whole))))
-    for name in ("band_from_mhz", "band_to_mhz", "max_vswr", "max_vswr_mhz", "verdict", "verdict_reason", "complete", "uncertainty",
-                 "points", "trace", "end_results", "file_meta", "loss_verdict", "norm_vswr_max"):
-        assert getattr(plain, name) == getattr(said, name), name
+def test_the_record_of_a_file_kept_to_the_band_is_judged_the_same_from_what_is_stored(setup):
+    """Its own file and settings are enough. The same file by hand is that record, not another measurement; as the evidence of
+    another item it is what it looks like — a sweep that ends below the band."""
+    factory = setup[0]
+    first = _record(setup, 1, (), norm=BAND_11, content=_s1p(_inside(SWEEP)), file_name="кб.s1p", evidence_id=uuid4(),
+                    **_said(_inside(SWEEP), SWEEP))
+    name, content = vswr_file(first.id, factory())
+    kept = latest_vswr(first.serial_id, factory()).file_meta
+    again = _record(setup, 2, (), norm=first.norm, content=content, file_name=name,
+                    **{key: kept[key] for key in ("capture_settings", "capture_verified")})
+    assert first.complete and first.verdict is VswrVerdict.PASS and again.id != first.id
+    for field in ("max_vswr", "max_vswr_mhz", "verdict", "verdict_reason", "complete", "uncertainty", "band_from_mhz", "band_to_mhz",
+                  "points", "trace", "end_results", "loss_verdict", "norm_vswr_max"):
+        assert getattr(again, field) == getattr(first, field), field
+    assert _record(setup, 1, (), norm=first.norm, content=content, file_name="другое имя.s1p").id == first.id
+    assert [one.attempt for one in list_vswr_for_serial(first.serial_id, factory())] == [1]
+    with pytest.raises(ProductionValidationError, match="уже сохранён с другой привязкой портов"):
+        _record(setup, 1, (), norm=first.norm, content=content, file_name=name, port_mapping={"1": "B", "2": "A"})
+    other = _record(setup, 3, (), norm=first.norm, content=content, file_name=name)
+    assert not other.complete and other.verdict is VswrVerdict.FAIL
+    new = _record(setup, 1, (), norm=first.norm, content=_s1p(SWEEP), file_name="ещё раз.s1p")   # another file is another attempt
+    assert (new.attempt, new.complete, new.max_vswr) == (2, True, first.max_vswr)
 
 
 def test_a_band_above_the_stand_top_is_judged_up_to_it_and_says_so(setup):
