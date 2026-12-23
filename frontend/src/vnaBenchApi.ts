@@ -536,8 +536,10 @@ export interface VnaBenchFailureView {
   text: string; detail: string | null; go_on?: boolean;
   name?: string | null; target?: VnaBenchTarget | null; through?: string | null; chain_token?: string | null;
   capture?: KitCaptureInput | null; check_id?: string | null;
+  /** Потеряно подключение новой эталонной кривой: «Повторить» его называет, иначе сервер откажет. */
+  mode?: "reference" | null;
 }
-export interface VnaRetrySaid { target?: VnaBenchTarget | null; chain_token?: string | null; capture?: KitCaptureInput | null; check_id?: string | null }
+export interface VnaRetrySaid { target?: VnaBenchTarget | null; chain_token?: string | null; capture?: KitCaptureInput | null; check_id?: string | null; mode?: "reference" }
 
 export interface KitCaptureInput { standard_id?: string; fixture_id?: string; fixtures?: { instrument_id: string; reversed?: boolean | null }[] }
 

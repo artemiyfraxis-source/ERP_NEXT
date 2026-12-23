@@ -854,7 +854,8 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
   if (eventType === "production.vna_check_repeat_asked" || eventType === "production.vna_check_abandoned") {
     const out = Array.isArray(details.out) ? details.out.map(shown).filter(Boolean).join("; ") : "";
     const last = typeof details.last_at === "string" ? `, последнее ${formatDateTime(details.last_at)}` : "";
-    return eventType === "production.vna_check_abandoned" ? [`снято подключений: ${shown(details.made)}${last}`, out ? `вне допуска: ${out}` : "всё снятое в допуске"]
+    return eventType === "production.vna_check_abandoned" ? [`снято подключений: ${shown(details.made)}${last}`, out ? `вне допуска: ${out}` : "всё снятое в допуске",
+      details.operator ? `проводил: ${shown(details.operator)}` : ""].filter(Boolean)
       : [`мера: ${shown(details.piece)}`, out && `вне допуска: ${out}`, `причина: ${shown(details.reason)}`].filter(Boolean);
   }
   if (eventType === "warehouse.agent_bench_key_recovered") {

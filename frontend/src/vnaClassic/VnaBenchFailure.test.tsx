@@ -310,6 +310,18 @@ it("the phase of a check is repeated with the check the screen is in", async () 
   await waitFor(() => expect(retry).toHaveBeenCalledExactlyOnceWith("s1", 41, { check_id: "k1" }));
 });
 
+it("a lost connection of a new reference curve is repeated in the new window: the key is closed and says where", async () => {
+  const retry = vi.spyOn(vnaBenchApi, "retry");
+  const check = { id: "k1", version: 41, kind: "weekly" as const, mode: "reference" as const, status: "refused" as const, phases: [], result_text: null, refusal: null, started_at: FROM, finished_at: null };
+  show(state({ checks: [check], failure: { ...UNSENT, name: "контрольный переход ВО.004", target: null, through: null, chain_token: null, capture: null, check_id: "k1", mode: "reference" } }));
+  const key = await screen.findByRole("button", { name: "Повторить: контрольный переход ВО.004" });
+  expect(key).toBeDisabled();
+  expect(key.closest("[role=alert]")).toHaveTextContent("Кривую снимают в новом окне — повторите там.");
+  expect(key.closest("[role=alert]")).not.toHaveTextContent("выбрано другое");
+  fireEvent.click(key);
+  expect(retry).not.toHaveBeenCalled();
+});
+
 it("stopping a calibrated session names the calibration that will be erased; «Не прерывать» sends nothing", async () => {
   const abort = vi.spyOn(vnaBenchApi, "abort").mockResolvedValue(state(null));
   show(state());

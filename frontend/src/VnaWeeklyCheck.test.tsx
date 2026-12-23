@@ -87,6 +87,22 @@ it("a new curve: three connections, turned before the second and the third, each
   expect(rows()[0]).toEqual(["Подключение 1", "", "", "снято"]);   // сравнивать не с чем
 });
 
+it("a curve that has begun may be begun again from where it is, once there is something to give up", () => {
+  const { start } = show(curveRun([NEAR]));
+  expect(keys()).toEqual(["Измерить!", "Начать заново…"]);
+  fireEvent.click(screen.getByRole("button", { name: "Начать заново…" }));
+  expect(start).toHaveBeenCalledWith("reference");
+  show(curveRun([]));   // только начата: заново — то же самое
+  expect(keys()).toEqual(["Измерить!"]);
+  show(compare());
+  expect(keys()).toEqual(["Измерить!"]);
+  show(curveRun([NEAR]), { control: control({ reference_problem: "Эталонную кривую снять нельзя: ежемесячная проверка просрочена" }) });
+  expect(keys()).toEqual(["Измерить!", "Начать заново… -"]);
+  expect(screen.getByText("Эталонную кривую снять нельзя: ежемесячная проверка просрочена.")).toBeInTheDocument();
+  show(curveRun([NEAR]), { canEdit: false });
+  expect(keys()).toEqual([]);
+});
+
 it("while the screen is being set the adapter may already go on; during the sweep it may not be touched", () => {
   const busy = session({ command: { label: "Экран проверки", state: "running", since: "" } });
   show(compare(null, { status: "running" }), { session: busy });
@@ -204,7 +220,7 @@ it("a closed key says why: no calibration, an interruption, another step the ins
   expect(keys()).toEqual(["Снять новую кривую! -", "Провести проверку заново -"]);
   show(curveRun([NEAR], { status: "refused", refusal: { code: "stopped", message: "Прервано" } }));
   expect(block("Что подключить")).toHaveTextContent("Проверку прервали — её можно продолжить с этого шага.");
-  expect(keys()).toEqual(["Измерить!"]);
+  expect(keys()).toEqual(["Измерить!", "Начать заново…"]);
   show(curveRun([NEAR], { status: "refused", refusal: { code: "refused", message: "Замер не снят: ВАЦ не выполнил шаг" } }));
   expect(screen.getByRole("alert")).toHaveTextContent("Замер не снят: ВАЦ не выполнил шаг");
   show(compare(FAR), { due: due("failed"), canEdit: false });

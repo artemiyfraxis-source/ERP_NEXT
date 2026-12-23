@@ -202,6 +202,14 @@ it("the phase of a check is repeated with the check the screen is in", async () 
   await waitFor(() => expect(retry).toHaveBeenCalledExactlyOnceWith("s1", 41, { check_id: "k1" }, null));
 });
 
+it("a lost connection of a new reference curve is repeated by its name: without it the server takes the page for one that knows no curves", async () => {
+  const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state({ state: "ready", failure: null, error: null, can_retry: false }));
+  const check = { id: "k1", version: 41, kind: "reference" as const, mode: "reference" as const, status: "refused" as const, phases: [], result_text: null, refusal: null, started_at: FROM, finished_at: null };
+  show(state({ checks: [check], failure: { ...UNSENT, name: "контрольный переход ВО.004", target: null, through: null, chain_token: null, capture: null, check_id: "k1", mode: "reference" } }));
+  fireEvent.click(await screen.findByRole("button", { name: "Повторить: контрольный переход ВО.004" }));
+  await waitFor(() => expect(retry).toHaveBeenCalledExactlyOnceWith("s1", 41, { check_id: "k1", mode: "reference" }, null));
+});
+
 it("stopping a calibrated session names the calibration that will be erased; «Не прерывать» sends nothing", async () => {
   const abort = vi.spyOn(vnaBenchApi, "abort").mockResolvedValue(state(null));
   show(state());

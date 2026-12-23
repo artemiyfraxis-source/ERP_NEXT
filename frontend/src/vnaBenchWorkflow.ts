@@ -133,7 +133,7 @@ export const otherLinks = (failure: VnaBenchFailureView, chosen: BenchChosen) =>
 /** Что сказать серверу вместе с «Повторить» — что выбрано на экране, а не что потеряно: сверяет и решает он. */
 export const retrySaid = (failure: VnaBenchFailureView, chosen: BenchChosen): VnaRetrySaid => !failure.name ? {}
   : chosen.target ? { target: chosen.target, ...(chosen.chainToken ? { chain_token: chosen.chainToken } : {}) }
-    : chosen.capture ? { capture: chosen.capture } : failure.check_id ? { check_id: chosen.checkId ?? failure.check_id } : {};
+    : chosen.capture ? { capture: chosen.capture } : failure.check_id ? { check_id: chosen.checkId ?? failure.check_id, ...(failure.mode && { mode: failure.mode }) } : {};
 
 export const benchItem = (session: VnaBenchSession | null, target: VnaBenchTarget | null): VnaBenchItem | null =>
   session && target ? [...session.items].reverse().find((item) => benchTargetKey(item.target) === benchTargetKey(target)) ?? null : null;
@@ -159,8 +159,10 @@ export function benchMainAction(state: VnaBenchState, target: VnaBenchTarget | n
     || session.items.some((item) => item.connections.some((connection) => connection.status === "running"))
     || session.checks.some((check) => check.status === "running"));
   if (running) return { kind: "wait", label: "Выполняется…", reason: "Дождитесь завершения текущего действия" };
-  // Проверка ждёт подключения меры, а её окно закрыто: ничего не выполняется — следующий шаг там. Без калибровки её не продолжить.
-  if (session?.checks.some((check) => check.status === "pending") && state.calibration.valid) return { kind: "check", label: "Продолжить проверку ВАЦ" };
+  // Проверка ждёт подключения меры, а её окно закрыто: ничего не выполняется — следующий шаг там. Без калибровки её не продолжить. Съёмку
+  // кривой могли начать и случайно: пока в ней ничего не снято, выбранное изделие меряют.
+  const waits = session?.checks.find((check) => check.status === "pending");
+  if (waits && state.calibration.valid && !(target && isCurveRun(waits) && !waits.phases.some(isMeasured))) return { kind: "check", label: "Продолжить проверку ВАЦ" };
   if (!session) return { kind: "open", label: target?.kind === "assembly" ? "Открыть сеанс для КБ" : "Открыть сеанс" };
   // Калибровка сеанса не годится объекту (полоса, шаг прил. А.2): новый сеанс на нужной сетке и снова АКМ (владелец 02.12.2026).
   if (plan?.refusal?.code === "other_calibration") return { kind: "open", label: plan.grid_step_mhz ? "Откалибровать на частой сетке" : "Откалибровать под этот объект",

@@ -238,6 +238,7 @@ def test_a_share_next_to_the_limit_is_told_from_it():
     ([dict(ratio=0.4), dict(ratio=1.31, deviation=0.8, limit=0.61)], "ХХ п.2 — Δ отражения 0,8 дБ при пределе 0,61 дБ"),
     ([dict(ratio=1.31, deviation=0.8, limit=0.61, again=True)], "ХХ п.2, повтор — Δ отражения 0,8 дБ при пределе 0,61 дБ"),
     ([dict(ratio=1.0, deviation=0.61, limit=0.61)], ""),
+    ([dict(ratio=1.0004, deviation=0.61024, limit=0.61)], "ХХ п.2 — Δ отражения 0,6102 дБ при пределе 0,61 дБ"),   # over, and seen to be over
     # Before #1616 the first two connections kept their words alone.
     ([dict(result_text="Δ отражения 0,8 ≤ 0,61 дБ — не годен"), dict(result_text="Δ отражения 0,1 ≤ 0,61 дБ — годен")],
      "ХХ п.2 — Δ отражения 0,8 ≤ 0,61 дБ — не годен"),
@@ -249,8 +250,8 @@ def test_a_series_out_of_tolerance_is_told_in_words_whole_or_not(results, words)
 
 def test_a_number_over_its_limit_is_written_as_over_it():
     assert [checks.compared_text(*of) for of in (("OPEN", 0.8, 0.61, 1.31), ("OPEN", 0.61, 0.61, 1.0), ("LOAD", 0.012, 0.035, 0.34),
-                                                 ("THRU", 0.0, 1000.0, 0.0))] == [
-        "Δ отражения 0,8 > 0,61 дБ", "Δ отражения 0,61 ≤ 0,61 дБ", "|Г| 0,012 ≤ 0,035", "ΔS21 0 дБ"]
+                                                 ("THRU", 0.0, 1000.0, 0.0), ("LOAD", 0.03514, 0.035, 1.004), ("LOAD", 0.0349, 0.035, 0.997))] == [
+        "Δ отражения 0,8 > 0,61 дБ", "Δ отражения 0,61 ≤ 0,61 дБ", "|Г| 0,012 ≤ 0,035", "ΔS21 0 дБ", "|Г| 0,0351 > 0,035", "|Г| 0,035 ≤ 0,035"]
 
 
 def test_the_words_of_a_series_follow_what_is_compared():
@@ -527,7 +528,7 @@ def test_a_check_left_for_a_new_one_is_journaled_with_what_was_out_and_its_rows_
     press(monthly, wrong={"open_p1", "short_p1"}, times=5)
     left = check_of(monthly)["id"]
     begin(monthly)
-    assert told(monthly, checks.ABANDONED) == [("Admin", {"made": 5, "last_at": as_utc(monthly["clock"].now).isoformat(), "out": [
+    assert told(monthly, checks.ABANDONED) == [("Admin", {"operator": "Admin", "made": 5, "last_at": as_utc(monthly["clock"].now).isoformat(), "out": [
         "ХХ п.1 — Δ отражения N дБ при пределе N дБ", "КЗ п.1 — Δ отражения N дБ при пределе N дБ"]})]   # the short by two connections of three
     begin(monthly)   # over one with nothing connected yet: what was left before it has been said
     assert len(told(monthly, checks.ABANDONED)) == 1
@@ -543,13 +544,26 @@ def test_a_check_left_for_a_new_one_is_journaled_with_what_was_out_and_its_rows_
     assert len(told(monthly, checks.ABANDONED)) == 2   # a check that is over is left behind by nobody
 
 
+def test_a_window_that_has_not_seen_the_last_connection_does_not_begin_a_new_check_instead(monthly):
+    """Two windows: one asks «начать заново?» about three connections, the other goes on meanwhile. The consent was to lose three."""
+    begin(monthly)
+    press(monthly, times=3)
+    asked = state(monthly)
+    press(monthly, times=1)
+    refusal = post(monthly, session_path(asked, "/checks"), {"version": asked["session"]["version"], "kind": "monthly"}, 409)["detail"]
+    assert refusal["code"] == "stale"
+    check = check_of(monthly)
+    assert (check["id"], [p["status"] for p in check["phases"]].count("passed")) == (asked["session"]["checks"][-1]["id"], 4)
+    assert told(monthly, checks.ABANDONED) == []
+
+
 def test_a_repeat_left_for_a_new_check_is_journaled_the_failed_check_is_already_in_the_journal(monthly):
     begin(monthly)
     press(monthly, wrong={"thru"})
     repeat(monthly, "thru")
     press(monthly, times=2)
     begin(monthly)
-    assert told(monthly, checks.ABANDONED) == [("Admin", {"made": 2, "last_at": as_utc(monthly["clock"].now).isoformat(), "out": []})]
+    assert told(monthly, checks.ABANDONED) == [("Admin", {"operator": "Admin", "made": 2, "last_at": as_utc(monthly["clock"].now).isoformat(), "out": []})]
     assert [passed for passed, _note in journal(monthly)] == [False]
 
 
@@ -717,12 +731,12 @@ def test_a_check_opened_by_the_repeat_goes_on_after_another_run(monthly):
 
 
 def test_a_share_just_over_the_limit_never_reads_as_the_limit(monthly, monkeypatch):
-    monkeypatch.setattr(checks, "judge_kit_standard", lambda *_of: SimpleNamespace(ratio=1.004, deviation=0.4016, limit=0.4))
+    monkeypatch.setattr(checks, "judge_kit_standard", lambda *_of: SimpleNamespace(ratio=1.004, deviation=0.03514, limit=0.035))
     begin(monthly)
     press(monthly)
     check = check_of(monthly)
     assert (check["status"], check["result_text"]) == ("failed", "худшая доля допуска 1,004 > 1")
-    assert check["phases"][2]["result_text"].endswith("; по трём подключениям 1,004 допуска")
+    assert check["phases"][2]["result_text"] == "Δ отражения 0,0351 > 0,035 дБ — не годен; по трём подключениям 1,004 допуска"
     [(passed, note)] = journal(monthly)
     assert not passed and note.startswith("Доля допуска √(U²+δ²) по мерам: ХХ п.1 1,004; ")
 
@@ -893,7 +907,11 @@ def test_a_failure_left_in_an_unfinished_check_is_named_by_the_next_one_and_only
     clock = monthly["clock"]
     begin(monthly)
     press(monthly, wrong={"short_p1"}, times=6)
-    at, calibrated = clock.now, None
+    at, calibrated, check = clock.now, None, check_of(monthly)["id"]
+    with monthly["sessions"]() as session:   # another person at the bench that day
+        row = session.scalars(select(VnaSessionRow)).one()
+        row.snapshot, left_in = {**row.snapshot, "operator": {**row.snapshot["operator"], "name": "Петрова К."}}, row.id
+        session.commit()
     if where != "the same session":
         view = state(monthly)
         post(monthly, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
@@ -910,8 +928,13 @@ def test_a_failure_left_in_an_unfinished_check_is_named_by_the_next_one_and_only
         calibrated = clock.now
     begin(monthly)
     # The audit of the VNA too, whichever session it was left in: closed in the middle of the check, that one cannot say it any more.
-    left = [] if where == "another VNA" else [("Admin", {"made": 6, "last_at": as_utc(at).isoformat(), "out": ["КЗ п.1 — Δ отражения N дБ при пределе N дБ"]})]
+    # It names that session and who was making the check; the one who begins the new one is the author of the event.
+    left = [] if where == "another VNA" else [("Admin", {"operator": "Петрова К.", "made": 6, "last_at": as_utc(at).isoformat(),
+                                                         "out": ["КЗ п.1 — Δ отражения N дБ при пределе N дБ"]})]
     assert told(monthly, checks.ABANDONED) == left
+    with monthly["sessions"]() as session:
+        assert [(e.details["session_id"], e.details["check_id"]) for e in session.scalars(select(AuditEventRow).where(
+            AuditEventRow.event_type == checks.ABANDONED))] == [(str(left_in), check)] * len(left)
     press(monthly)
     [(passed, note)] = journal(monthly)
     before = f"до калибровки от {shop(calibrated)}" if calibrated else "в незаконченной проверке"

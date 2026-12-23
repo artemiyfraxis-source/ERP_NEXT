@@ -50,6 +50,18 @@ describe("the single workplace action", () => {
     expect(benchMainAction(value, target, plan).kind).toBe("wait");
   });
 
+  it("a new reference curve begun by mistake does not hold the measurements; one that has a connection leads back to it", () => {
+    const value = state(), curve = (made: number) => ({ id: "c1", version: 1, kind: "reference" as const, mode: "reference" as const, status: "pending" as const, result_text: null, refusal: null, started_at: "", finished_at: null,
+      phases: [1, 2, 3].map((no) => ({ key: "si009", label: "Контрольный переход ВО.004", status: no <= made ? "passed" as const : "pending" as const, connection_no: no, connections_total: 3, result_text: null })) });
+    value.session!.checks = [curve(0)];
+    expect(benchMainAction(value, target, plan)).toEqual({ kind: "measure", label: "Измерить" });
+    expect(benchMainAction(value, null, null).kind).toBe("check");   // больше на стенде делать нечего
+    value.session!.checks = [curve(1)];
+    expect(benchMainAction(value, target, plan).kind).toBe("check");   // на кабелях контрольный переход
+    value.session!.checks = [{ ...curve(0), kind: "weekly" as never, mode: "compare" as never }];
+    expect(benchMainAction(value, target, plan).kind).toBe("check");
+  });
+
   it("leads to a check that waits for a piece — nothing is running; while it sweeps, waits; without a calibration, calibrates", () => {
     const value = state();
     const waiting = { id: "c1", version: 1, kind: "monthly" as const, status: "pending" as const, phases: [], result_text: null, refusal: null, started_at: "", finished_at: null };
@@ -152,6 +164,9 @@ it("«Повторить» belongs to the chosen object only when it is the lost
   // Потеряна проверка, а выбрано изделие — это уже не она; у калибровки и у старого ответа сверять нечего.
   expect([retriesChosen({ ...failure, check_id: "k" }, chosen(si)), retrySaid({ ...failure, check_id: "k" }, chosen(si))]).toEqual([false, { target: si }]);
   expect([retriesChosen({ ...failure, check_id: "k" }, chosen()), retrySaid({ ...failure, check_id: "k" }, chosen())]).toEqual([true, { check_id: "k" }]);
+  const curve = { ...failure, check_id: "k", mode: "reference" as const };   // съёмку кривой окно называет: без этого сервер откажет
+  expect([retriesChosen(curve, chosen()), retrySaid(curve, chosen()), retrySaid(curve, chosen(si))]).toEqual([true, { check_id: "k", mode: "reference" }, { target: si }]);
+  expect(retrySaid({ ...failure, check_id: "k", mode: null }, chosen())).toEqual({ check_id: "k" });
   expect([retriesChosen({ text: "", detail: null }, chosen()), retrySaid({ text: "", detail: null }, chosen(si))]).toEqual([true, {}]);
 });
 

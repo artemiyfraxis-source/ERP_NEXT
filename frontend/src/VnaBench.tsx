@@ -2416,6 +2416,8 @@ interface CheckRow {
   action: string; start: () => void; problem?: string;
   /** Можно и пока проверка идёт: начать её заново. */
   open?: boolean;
+  /** Начата и ждёт первого подключения — в блоке выше: начинать нечего. */
+  idle?: boolean;
 }
 
 function ChecksPanel({ state, session, canEdit, busy, act }: {
@@ -2425,50 +2427,56 @@ function ChecksPanel({ state, session, canEdit, busy, act }: {
   const dueOf = (kind: VnaBenchCheckKind) => state.due.find((entry) => entry.kind === kind);
   const working = workingCheck(session, dueOf("weekly"));
   const goesOn = working?.status === "pending" || working?.status === "running";
+  // Съёмка кривой, которая ждёт подключения, остального не держит: её могли начать и случайно.
+  const curveWaits = working?.status === "pending" && isCurveRun(working), holds = goesOn && !curveWaits;
   const byPiece = working?.kind === "monthly" && working.phases.every((phase) => phase.piece);
   // Неоконченная — в блоке выше: «прервано» в этой строке спорило бы с её кнопкой.
   const inBlock = (check: VnaBenchCheck) => check === working && !check.finished_at && (byPiece || goesOn || Boolean(check.mode));
-  const lastOf = (kind: VnaBenchCheck["kind"]) => [...session.checks].reverse().find((check) => check.kind === kind && !inBlock(check));
+  const latest = (kind: VnaBenchCheck["kind"]) => [...session.checks].reverse().find((check) => check.kind === kind) ?? null;
+  // Брошенная ради новой — уже не итог: «прервано» стояло бы рядом с идущей.
+  const lastOf = (kind: VnaBenchCheck["kind"]) => [...session.checks].reverse().find((check) => check.kind === kind && !inBlock(check) && (check.finished_at || check === latest(kind)));
   const stepsDone = calibrationDone(session);
   const [ask, askWindow] = useConfirm();
   const start = (kind: VnaBenchCheckKind, mode?: "reference") => void act(mode ? "check:curve" : `check:${kind}`,
     () => vnaBenchApi.startCheck(session.id, session.version, { kind, ...(mode && { mode }) }));
-  /** Ежемесячную — и вместо незаконченной, на экране она или нет: сначала сказать, что в ней пропадёт. Согласие — о той проверке, о которой
-   *  спросили: уходит версия сеанса, что была на экране при вопросе. Пока отвечали, её продолжили в другом окне — сервер откажет, и новый
-   *  вопрос назовёт уже новое. */
-  const monthly = [...session.checks].reverse().find((check) => check.kind === "monthly") ?? null;
-  const startMonthly = async () => {
-    if (!canLeave(monthly) || await ask({ title: "Провести проверку заново?", action: "Начать заново", danger: true, text: leaveWords(monthly) })) start("monthly");
+  const monthly = latest("monthly"), last = session.checks.at(-1), capture = last && isCurveRun(last) ? last : null;
+  /** Начать — и вместо незаконченной, на экране она или нет: сначала сказать, что в ней пропадёт. Ежемесячную бросает новая ежемесячная,
+   *  съёмку кривой — любая: к ней потом не возвращаются. Согласие — о том, о чём спросили: уходит версия сеанса, что была на экране при
+   *  вопросе. Пока отвечали, проверку продолжили в другом окне — сервер откажет, и новый вопрос назовёт уже новое. */
+  const begin = async (kind: VnaBenchCheckKind, mode?: "reference") => {
+    const left = [kind === "monthly" ? monthly : null, capture].filter(canLeave), again = Boolean(mode) || left[0]?.kind === kind;
+    if (!left.length || await ask({ title: mode ? "Снять кривую заново?" : again ? "Провести проверку заново?" : `Начать ${kind === "monthly" ? "ежемесячную" : "еженедельную"} проверку?`,
+      action: again ? "Начать заново" : "Начать проверку", danger: true, text: leaveWords(...left) })) start(kind, mode);
   };
-  const anew = canLeave(monthly) && monthly.status !== "running" && (!goesOn || monthly === working);
+  const anew = canLeave(monthly) && monthly.status !== "running" && (!holds || monthly === working), leaves = canLeave(capture) && capture.status !== "running";
   const shared = { session, calibration: state.calibration, canEdit, busy, act };
   const rows: CheckRow[] = CHECKS.map(({ kind, title, what }) => ({ key: kind, title, what, due: dueText(dueOf(kind)), dueLabel: "Срок", last: lastOf(kind),
-    action: "Начать", start: () => start(kind), ...(kind === "monthly" && { start: () => void startMonthly(), ...(anew && { action: "Начать заново…", open: true }) }), ...(kind === "weekly" && control && {
+    action: leaves ? "Начать…" : "Начать", start: () => void begin(kind), ...(kind === "monthly" && anew && { action: "Начать заново…", open: true }), ...(kind === "weekly" && control && {
       title: adapter ? `${title} ${adapter.number}` : title, what: `${what}${control.limits_note && ` ${control.limits_note}.`}`, problem: control.compare_problem }) }));
-  if (control && adapter) rows.push({ key: "curve", title: `Эталонная кривая — переход ${adapter.number}`, action: "Снять кривую",
+  if (control && adapter) rows.push({ key: "curve", title: `Эталонная кривая — переход ${adapter.number}`, action: leaves ? "Начать заново…" : "Снять кривую", idle: curveWaits && !leaves,
     what: "Три подключения; с ней сравнивает еженедельная проверка. Действует после утверждения в карточке ВАЦ.", dueLabel: "Действует",
     due: control.waiting ? { text: "ждёт утверждения", tone: "tone-warn" } : curve ? { text: `от ${formatDay(viewerDay(curve.measured_at ?? curve.approved_at))}`, tone: "tone-ok" }
       : { text: "ещё не снята", tone: "tone-warn" },
-    last: lastOf("reference"), start: () => start("weekly", "reference"), problem: control.reference_problem });
+    last: lastOf("reference"), start: () => void begin("weekly", "reference"), problem: control.reference_problem });
   return <div className="vna-bench-checks">
     {askWindow}
-    {working && (byPiece ? <MonthlyCheck key={working.id} check={working} due={dueOf("monthly")} startAnew={() => void startMonthly()} {...shared} />
+    {working && (byPiece ? <MonthlyCheck key={working.id} check={working} due={dueOf("monthly")} startAnew={() => void begin("monthly")} {...shared} />
       : working.mode ? <WeeklyCheck key={working.id} check={working} due={dueOf("weekly")} control={control} fresh={fresh} vna={state.device.instrument_number}
-        start={(mode) => start("weekly", mode)} {...shared} />
+        start={(mode) => void begin("weekly", mode)} {...shared} />
         : goesOn && <ActiveCheck check={working} session={session} canEdit={canEdit} busy={busy} act={act} />)}
     {!stepsDone && <p className="tone-warn">Сначала выполните калибровку АКМ.</p>}
     {error && <div className="error-banner" role="alert">Контрольный переход не прочитан: {error}</div>}
     <table className="vna-bench-check-list" aria-label="Проверки ВАЦ">
       <thead><tr><th scope="col">Проверка</th><th scope="col">Что и критерий</th><th scope="col">Срок</th><th scope="col">В этом сеансе</th><th scope="col" aria-label="Действие" /></tr></thead>
-      <tbody>{rows.map(({ key, title, what, due, dueLabel, last, action, start: begin, problem, open }) => <tr key={key}>
+      <tbody>{rows.map(({ key, title, what, due, dueLabel, last, action, start: press, problem, open, idle }) => <tr key={key}>
         <td><strong>{title}</strong></td>
-        <td className="wrap">{what}{canEdit && !goesOn && problem && <span className="tone-warn vna-check-problem">{problem}.</span>}</td>
+        <td className="wrap">{what}{canEdit && !holds && problem && <span className="tone-warn vna-check-problem">{problem}.</span>}</td>
         <td className={due.tone} data-label={dueLabel}>{due.text}</td>
         <td className="result" data-label="В этом сеансе" data-empty={last ? undefined : ""}>{last ? <>
           {/* «Годен» — о приборе; снятая кривая ещё ждёт решения, о ней говорят слова. */}
           {!(isCurveRun(last) && last.finished_at) && <><Chip status={last.status} />{" "}</>}{last.result_text && <span className="num">{last.result_text}</span>}
           {last.refusal && <span className="tone-danger"> {refusalText(last.refusal)}</span>}</> : <span className="muted-text">—</span>}</td>
-        <td>{canEdit && <button type="button" className="secondary small" disabled={busy || !stepsDone || !state.calibration.valid || goesOn && !open || Boolean(problem)} onClick={begin}>{action}</button>}</td>
+        <td>{canEdit && <button type="button" className="secondary small" disabled={busy || !stepsDone || !state.calibration.valid || holds && !open || idle || Boolean(problem)} onClick={press}>{action}</button>}</td>
       </tr>)}</tbody>
     </table>
   </div>;

@@ -913,6 +913,7 @@ it.each(["reference", "weekly"])("a new reference curve is neither a weekly chec
   const dialog = within(await screen.findByRole("dialog", { name: "Проверки ВАЦ" })), weekly = () => dialog.getByText("Еженедельная — контрольный переход ADP1A").closest("tr")!;
   expect(dialog.getByRole("status")).toHaveTextContent("Идёт съёмка эталонной кривой контрольного перехода. Кривую снимают в новом окне: закройте «Проверки ВАЦ» и нажмите «Новое окно» вверху.");
   expect(dialog.queryByRole("button", { name: "Измерить" })).toBeNull();
+  dialog.getAllByRole("button", { name: "Начать" }).forEach((button) => expect(button).toBeDisabled());   // новая проверка молча бросила бы снятое
   expect(dialog.queryByText(/Подключите контрольный переход/)).toBeNull();
   expect(within(weekly()).getByText("—")).toBeInTheDocument();
   first.unmount();
@@ -924,6 +925,21 @@ it.each(["reference", "weekly"])("a new reference curve is neither a weekly chec
   expect(again.queryByText(/кривая снята/)).toBeNull();
   expect(again.queryByRole("status")).toBeNull();
   expect(next).not.toHaveBeenCalled();
+});
+
+it("the weekly check run here says too that its adapter is a link of the stand (14.7.2)", async () => {
+  const weekly = (shared?: boolean) => state({ session: session({ steps: allPassed, checks: [{ id: "c1", version: 4, kind: "weekly", mode: "compare", number: "ВО.004", shared, status: "pending", refusal: null, result_text: null,
+    started_at: "2026-12-23T12:00:00+01:00", finished_at: null, phases: [{ key: "si009", label: "Контрольный переход ВО.004", status: "pending", connection_no: null, connections_total: null, result_text: null }] }] }) });
+  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(weekly(true));
+  const first = render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Проверки ВАЦ (неделя, месяц)" }));
+  expect(await screen.findByText("Переход ВО.004 служит и переходом стенда — применение совмещённое (СТО 14.7.2)")).toBeInTheDocument();
+  first.unmount();
+  read.mockResolvedValue(weekly());   // прежний сервер об этом не говорит
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Проверки ВАЦ (неделя, месяц)" }));
+  expect(await screen.findByRole("button", { name: "Измерить" })).toBeInTheDocument();
+  expect(screen.queryByText(/служит и переходом/)).toBeNull();
 });
 
 it("still shows a bend check started before it was dropped (old open session)", async () => {

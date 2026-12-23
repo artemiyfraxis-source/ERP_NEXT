@@ -434,7 +434,7 @@ def annul(env, kind, reason):
 def retry(env, view, expect=200, **more):
     """«Повторить» as the screen presses it: with the object it has chosen — by default the very one the failure names."""
     failure = view["session"]["failure"] or {}
-    chosen = {key: failure.get(key) for key in ("target", "capture", "check_id")}
+    chosen = {key: failure.get(key) for key in ("target", "capture", "check_id", "mode")}
     return post(env, session_path(view, "/retry"), {"version": view["session"]["version"], **chosen, **more}, expect)
 
 

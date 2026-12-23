@@ -277,6 +277,16 @@ it("what is lost with an unfinished check: nothing in one just begun or over, th
   expect(leaveWords(opened([0.4, 0.5, null])).replaceAll("\u00a0", " ")).toContain("незаконченным — 2 подключения не в счёт.");
 });
 
+it("a new reference curve is left like a check: by what has been taken of it, together with an unfinished monthly check", () => {
+  const curve = (made: number, extra: Partial<VnaBenchCheck> = {}) => check({ id: "c2", kind: "reference", mode: "reference", ...extra, phases: [1, 2, 3].map((no) => ({ key: "si009", label: "Контрольный переход ВО.004",
+    status: no <= made ? "passed" : "pending", connection_no: no, connections_total: 3, result_text: null })) });
+  expect([curve(0), curve(1), curve(2), curve(3, { finished_at: "x" }), undefined].map(canLeave)).toEqual([false, true, true, false, false]);
+  const said = (...left: VnaBenchCheck[]) => leaveWords(...left).replaceAll("\u00a0", " ");
+  expect(said(curve(2))).toBe("Снятое для эталонной кривой — 2 подключения из 3 — в счёт не пойдёт. Калибровка останется.");
+  expect(said(check({ phases: phases({ open_p1: GOOD }) }), curve(1))).toBe("Всё снятое — 3 подключения из 21 — в новую проверку не войдёт. "
+    + "Снятое для эталонной кривой — 1 подключение из 3 — в счёт не пойдёт. Калибровка останется.");
+});
+
 it("a closed key says why: a sweep, the reading of the kit, no calibration; a step the instrument did not do is pressed again", () => {
   const busy = session({ command: { label: "развёртка", state: "running", since: "" } });
   const running = phases({ open_p1: [0.39, null, null] });

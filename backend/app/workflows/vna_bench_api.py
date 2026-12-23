@@ -325,6 +325,7 @@ class RetryInput(ChainInput):
     target: Target | None = None
     capture: KitSubject | None = None
     check_id: str | None = Field(default=None, max_length=40)
+    mode: Literal["reference"] | None = None   # said by a window that knows a new reference curve (`vna_bench_checks.NextInput`)
 
 
 class ItemInput(ChainInput):
@@ -732,7 +733,8 @@ def _lost_object(row) -> dict | None:
 
 def _lost_object_view(uow, row) -> dict:
     """The lost object for the key «Повторить: <name>» and, to compare with what the screen has chosen, in the form the screen
-    sends: `target` (an item's own, with the stand links that were set for it), `capture` («Характеристика мер») or `check_id`.
+    sends: `target` (an item's own, with the stand links that were set for it), `capture` («Характеристика мер») or `check_id` — for a
+    new reference curve with its `mode`.
     `through` — its adapters in words, `chain_token` — the same as the plan's: is the chain on the screen the lost one?"""
     lost = _lost_object(row) if row.state == "recovery_required" else None
     kind = lost["kind"] if lost else None
@@ -747,7 +749,8 @@ def _lost_object_view(uow, row) -> dict:
                 capture=dict(standard_id=lost.get("standard_id"), fixture_id=lost.get("instrument_id"),
                              fixtures=[dict(instrument_id=f["instrument_id"], reversed=bool(f["reversed"]))
                                        for f in lost.get("fixtures") or ()]) if kind == "kit_characterization" else None,
-                check_id=lost["run_id"] if kind in CHECK_NAMES else None)
+                check_id=lost["run_id"] if kind in CHECK_NAMES else None,
+                mode="reference" if kind == "control_standard" and lost.get("mode") == "reference" else None)
 
 
 def _object_name(uow, item: dict) -> str:
@@ -3567,6 +3570,9 @@ def retry(session_id: UUID, payload: RetryInput, principal: Person, now: Now, fa
             _refuse_another_object(uow, row, lost, payload)
         if lost is not None and lost["kind"] in ITEMS:
             _refuse_changed_chain(uow, row, lost, payload.chain_token, retry=True)
+        if lost is not None and lost["kind"] == "control_standard":
+            from .vna_bench_checks import refuse_weekly_sweep   # the checks import this module
+            refuse_weekly_sweep(uow, row, lost, payload.mode)
         # The same connection is swept again — ERP cannot see whether it was re-screwed: one key, counted once.
         if (connection := _lost_connection(uow, row)) is not None:
             if connection.swept or _is_over(row, connection):

@@ -22,8 +22,9 @@ from app.shared.persistence import AuditEventRow
 from app.workflows import vna_control_api as control
 from app.workflows.vna_bench_checks import LIMITS_NOTE, REFERENCE
 from tests.workflows.test_vna_bench_api import (S2_INSTRUMENT, calibrate, calibrate_from_waiting, capture, control_heartbeat,  # noqa: F401
-                                                env, gamma, grid, matings, measure, port, post, production_api, session_path, state,
+                                                env, gamma, grid, matings, measure, port, post, production_api, retry, session_path, state,
                                                 tokens_api, touchstone)
+from tests.workflows.test_vna_bench_failures import fail, heal, HUNG
 from tests.workflows.test_vna_bench_checks import plugs
 from tests.identity.test_api_tokens import _csrf
 
@@ -453,29 +454,106 @@ def test_nothing_is_swept_yet_while_the_screen_of_the_check_is_being_set(weekly)
     assert (check["status"], check["phases"][0]["status"]) == ("running", "running")
 
 
+def connector(env, series):  # noqa: F811
+    """The card of the cable at port 2 is corrected: its end is of this series now."""
+    with env["sessions"]() as session:
+        session.scalar(select(RfInterfaceRow).where(RfInterfaceRow.instrument_id == env["ids"]["cable2"], RfInterfaceRow.series != "N")).series = series
+        session.commit()
+
+
+OTHER = "порт 2: кривая снята на SMA вилка, штырь, сейчас 3,5 мм вилка, штырь"
+CHANGED_BEFORE = {"code": "other_planes", "message": (
+    f"Разъёмы стенда изменились после начала съёмки: {OTHER}. Верните прежние или снимите кривую заново")}
+NOT_OF_THIS_STAND = {"code": "other_planes", "message": (
+    f"Эталонная кривая к этому стенду не подходит: {OTHER}. Верните прежние разъёмы или снимите новую кривую")}
+
+
 def test_the_connectors_are_read_again_before_every_connection(weekly):
     """14.3.4: the card of a cable was corrected while the check went on. What is swept after it is not of the planes of the curve."""
-    def connector(series):   # of the cable's end at port 2
-        with weekly["sessions"]() as session:
-            session.scalar(select(RfInterfaceRow).where(RfInterfaceRow.instrument_id == weekly["ids"]["cable2"], RfInterfaceRow.series != "N")).series = series
-            session.commit()
-    other = "порт 2: кривая снята на SMA вилка, штырь, сейчас 3,5 мм вилка, штырь"
     appoint(weekly)
     kit_passed(weekly)
     take(weekly, 1.020)
-    connector("3.5mm")
-    assert connect(weekly, 1.022, expect=409)["detail"] == {"code": "other_planes", "message": (
-        f"Разъёмы стенда изменились после начала съёмки: {other}. Верните прежние или снимите кривую заново")}
-    connector("SMA")
+    connector(weekly, "3.5mm")
+    assert connect(weekly, 1.022, expect=409)["detail"] == CHANGED_BEFORE
+    connector(weekly, "SMA")
     connect(weekly, 1.022, 1.021)
     approve(weekly)
     begin(weekly, "compare")
-    connector("3.5mm")
-    assert connect(weekly, 1.021, expect=409)["detail"] == {"code": "other_planes", "message": (
-        f"Эталонная кривая к этому стенду не подходит: {other}. Верните прежние разъёмы или снимите новую кривую")}
+    connector(weekly, "3.5mm")
+    assert connect(weekly, 1.021, expect=409)["detail"] == NOT_OF_THIS_STAND
     assert len(journal(weekly)) == 1
-    connector("SMA")
+    connector(weekly, "SMA")
     assert connect(weekly, 1.021)["status"] == "passed"
+
+
+def lose_a_sweep(env, vswr):  # noqa: F811
+    """«Измерить», and the instrument does not answer: what the window shows then."""
+    env["stub"].sweep = sides(vswr, vswr)
+    fail(env, "capture", HUNG, times=1)
+    go_on(env, state(env))
+    env["stub"].drive()
+    heal(env)
+    view = state(env)
+    assert view["session"]["can_retry"] and view["session"]["failure"]["check_id"] == view["session"]["checks"][-1]["id"]
+    return view
+
+
+@pytest.mark.parametrize("mode", ["compare", REFERENCE])
+def test_a_lost_connection_is_repeated_only_between_the_connectors_of_its_curve(weekly, mode):
+    """«Повторить» sweeps as «Измерить» does: after the card of a cable was corrected the weekly verdict would be against a curve of
+    another connector, a new curve would go to the approval with the connectors it was begun at."""
+    appoint(weekly)
+    kit_passed(weekly)
+    if mode == "compare":
+        take(weekly)
+        approve(weekly)
+        begin(weekly, "compare")
+    else:
+        take(weekly, 1.020)
+    written, view = journal(weekly), lose_a_sweep(weekly, 1.021)
+    assert view["session"]["failure"]["mode"] == (REFERENCE if mode == REFERENCE else None)
+    connector(weekly, "3.5mm")
+    assert retry(weekly, view, 409)["detail"] == (CHANGED_BEFORE if mode == REFERENCE else NOT_OF_THIS_STAND)
+    after = state(weekly)["session"]
+    assert (after["version"], after["can_retry"], journal(weekly)) == (view["session"]["version"], True, written)
+    connector(weekly, "SMA")
+    retry(weekly, view)
+    weekly["stub"].drive()
+    check = state(weekly)["session"]["checks"][-1]
+    made = [p["status"] for p in check["phases"]]
+    assert (check["status"], made) == (("passed", ["passed"]) if mode == "compare" else ("pending", ["passed", "passed", "pending"]))
+
+
+def test_a_window_that_does_not_know_a_new_curve_does_not_repeat_its_lost_connection_either(weekly):
+    appoint(weekly)
+    kit_passed(weekly)
+    take(weekly, 1.020)
+    view = lose_a_sweep(weekly, 1.022)
+    refused = retry(weekly, view, 409, mode=None)["detail"]
+    assert refused["code"] == "other_window" and "снимают в новом окне стенда" in refused["message"]
+    assert [p["status"] for p in state(weekly)["session"]["checks"][-1]["phases"]] == ["passed", "pending", "pending"]
+    retry(weekly, view)
+    weekly["stub"].drive()
+    assert connect(weekly, 1.021)["status"] == "passed"
+
+
+def test_a_curve_is_begun_again_from_its_first_connection_and_only_by_a_window_that_has_seen_the_last(weekly):
+    """«Начать заново…» of the window: what was taken is not counted, and nothing else is left waiting."""
+    appoint(weekly)
+    kit_passed(weekly)
+    take(weekly, 1.020)
+    asked = state(weekly)
+    connect(weekly, 1.022)
+    body = {"version": asked["session"]["version"], "kind": "weekly", "mode": REFERENCE}
+    assert post(weekly, session_path(asked, "/checks"), body, 409)["detail"]["code"] == "stale"
+    check = state(weekly)["session"]["checks"][-1]
+    assert (check["id"], [p["status"] for p in check["phases"]]) == (asked["session"]["checks"][-1]["id"], ["passed", "passed", "pending"])
+    begin(weekly, REFERENCE)
+    before, now = state(weekly)["session"]["checks"][-2:]
+    assert (before["id"], before["refusal"]["code"], before["finished_at"]) == (check["id"], "stopped", None)
+    assert (now["status"], [p["status"] for p in now["phases"]]) == ("pending", ["pending"] * 3)
+    assert connect(weekly, 1.020, 1.022, 1.021)["approved"] is False
+    assert ask(weekly, f"{CARD}/control-adapter")["waiting"]["series"] == now["id"]
 
 
 def test_only_the_superadministrator_decides_and_an_administrator_learns_whom_to_ask(weekly):

@@ -2055,7 +2055,7 @@ function ChecksPanel({ state, session, canEdit, busy, act }: {
   const curve = session?.checks.some((check) => goesOn(check) && isCurveRun(check));
   const lastOf = (kind: VnaBenchCheckKind) => [...(session?.checks ?? [])].reverse().find((check) => check.kind === kind && check !== active && !isCurveRun(check));
   const stepsDone = session ? calibrationDone(session) : false;
-  const canStart = Boolean(session) && stepsDone && state.calibration.valid && !active;
+  const canStart = Boolean(session) && stepsDone && state.calibration.valid && !active && !curve;   // новая проверка бросила бы снятое
   return <div className="panel vna-bench-checks">
     <h2>Проверки</h2>
     {!session && <p className="muted-text">Проверки идут внутри сеанса для СИ и проверок — откройте сеанс.</p>}
@@ -2087,6 +2087,7 @@ function ActiveCheck({ check, session, canEdit, busy, act }: {
   const current = check.phases.find((phase) => phase.status === "pending" || phase.status === "running");
   return <div className="vna-bench-active-check">
     <h3>{CHECK_TITLES[check.kind]}</h3>
+    {check.shared && <p className="muted-text">Переход {check.number} служит и переходом стенда — применение совмещённое (СТО 14.7.2)</p>}
     {check.phases.length === 0 && <p className="muted-text">Агент читает описания мер из S2VNA…</p>}
     {check.phases.length > 0 && <table className="vna-bench-phases" aria-label="Ход проверки">
       <thead><tr><th scope="col">№</th><th scope="col">Что подключено</th><th scope="col">Подключение</th><th scope="col">Состояние</th><th scope="col">Итог</th></tr></thead>

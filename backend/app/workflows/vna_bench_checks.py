@@ -279,16 +279,25 @@ def out_text(rows: Sequence) -> str:
     last, kind = rows[-1].result, rows[-1].standard
     if last.get("ratio") is not None:
         symbol, unit = DEVIATIONS.get(kind, ("Δ отражения", " дБ"))
-        said = f"{symbol} {number_text(last['deviation'], 3)}{unit} при пределе {number_text(last['limit'], 3)}{unit}"
+        deviation, limit = _apart(last["deviation"], last["limit"])
+        said = f"{symbol} {deviation}{unit} при пределе {limit}{unit}"
     else:
         said = next(row.result["result_text"] for row in rows if (row.result.get("result_text") or "").endswith("не годен"))
     port = int(rows[-1].target[-1]) if rows[-1].target != "thru" else 0
     return f"{short_name(kind, port)}{', повтор' if last.get('again') else ''} — {said}"
 
 
+def _apart(deviation: float, limit: float) -> tuple[str, str]:
+    """A deviation and its limit in words, three digits each; over the limit — as many as tell them apart: «0,0351» and «0,035»."""
+    digits = 3
+    while digits < 6 and deviation > limit and number_text(deviation, digits) == number_text(limit, digits):
+        digits += 1
+    return number_text(deviation, digits), number_text(limit, digits)
+
+
 def share_text(share: float) -> str:
     """A share of the tolerance in words: «0,42», «1,31»; next to the limit with as many digits as tell it from the limit: 1,004
-    and 1,0004 are out and never read «1» (the screens write it the same way, `toleranceShare`)."""
+    and 1,0004 are out and never read «1» (the screens go by the same rule, `toleranceShare`)."""
     digits = 2
     while digits < 6 and number_text(share, digits) == "1":
         digits += 1
@@ -556,8 +565,10 @@ def _left_unfinished(uow, repository, row, now: datetime) -> dict | None:
         series.setdefault(made.group_id, []).append(made)
     if not series:
         return None
-    return dict(check_id=str(last.run_id), made=len(rows) - written, last_at=as_utc(bench.aware(last.created_at, now)).isoformat(),
-                out=[said for one in series.values() if (said := out_text(one))])
+    # Whose check it was, not who begins the new one: it may be of another session, of another person.
+    operator = uow.session.get(VnaSessionRow, last.session_id).snapshot["operator"]["name"]
+    return dict(session_id=str(last.session_id), check_id=str(last.run_id), operator=operator, made=len(rows) - written,
+                last_at=as_utc(bench.aware(last.created_at, now)).isoformat(), out=[said for one in series.values() if (said := out_text(one))])
 
 
 def _journal_choice(uow, principal, row, now, event_type: str, **details) -> None:
@@ -649,10 +660,14 @@ def _refuse_other_planes(curve: VnaReferenceCurveRow, planes: Sequence[Plane]) -
         raise Refusal("other_planes", f"Эталонная кривая к этому стенду не подходит: {problem}. Верните прежние разъёмы или снимите новую кривую")
 
 
-def _refuse_changed_planes(uow, row, run) -> None:
-    """14.3.4 once more before every connection: a card of the stand may have been changed since the run was begun. A run of the code
-    before the approved curves names neither its planes nor its curve; the journal does not take it anyway."""
+def refuse_weekly_sweep(uow, row, run, mode: str | None) -> None:
+    """Before every sweep of the weekly check or of a new curve, asked for by «Измерить» or by «Повторить» of a lost one (`run` — then
+    its step). A curve goes on only in a window that says it knows one (`mode`). 14.3.4 once more: a card of the stand may have been
+    changed since the run was begun. A run of the code before the approved curves names neither its planes nor its curve; the
+    journal does not take it anyway."""
     if run.get("mode") == REFERENCE:
+        if mode != REFERENCE:
+            raise Refusal("other_window", OTHER_WINDOW)
         begun = [Plane(plane["connector"], UUID(plane["card_id"])) for plane in run["planes"]]
         if problem := planes_problem(begun, _planes_now(uow, row, REFERENCE)):
             raise Refusal("other_planes", f"Разъёмы стенда изменились после начала съёмки: {problem}. Верните прежние или снимите кривую заново")
@@ -733,11 +748,9 @@ def check_next(session_id: UUID, check_id: str, payload: NextInput, principal: P
             raise KeyError("Проверка сеанса не найдена")
         if run["kind"] == "kit_standards" and _last_monthly(row) != check_id:
             raise Refusal("stale", NEWER_CHECK)
-        if run.get("mode") == REFERENCE and payload.mode != REFERENCE:
-            raise Refusal("other_window", OTHER_WINDOW)
-        _gates(uow, row, now, run["kind"])
         if run["kind"] == "control_standard":
-            _refuse_changed_planes(uow, row, run)
+            refuse_weekly_sweep(uow, row, run, payload.mode)
+        _gates(uow, row, now, run["kind"])
         commands = _commands(uow, row)
         rows = repository.items(row.id, check_id)
         counted = _series_rows(row, rows)
@@ -943,7 +956,8 @@ def compared_text(kind: str, deviation: float, limit: float, ratio: float) -> st
     symbol, unit = DEVIATIONS.get(kind, ("Δ отражения", " дБ"))
     if ratio == 0:   # no deviation at any point: the judging point (and its limit) is not defined
         return f"{symbol} {number_text(deviation, 3)}{unit}"
-    return f"{symbol} {number_text(deviation, 3)} {against(deviation, limit)} {number_text(limit, 3)}{unit}"
+    said, of = _apart(deviation, limit)
+    return f"{symbol} {said} {against(deviation, limit)} {of}{unit}"
 
 
 def _kit_text(kind: str, check) -> str:

@@ -326,6 +326,9 @@ export interface VnaBenchCheck {
   kind: VnaBenchCheckKind;
   /** `reference` — съёмка новой эталонной кривой: не проверка, и ведёт её новое окно. */
   mode?: "compare" | "reference";
+  /** Еженедельная: переход `number` служит и переходом стенда (проект изм. 3, 14.7.2). */
+  number?: string;
+  shared?: boolean;
   status: VnaBenchStatus;
   phases: VnaBenchCheckPhase[];
   result_text: string | null;
@@ -438,6 +441,8 @@ export interface VnaBenchFailureView {
   text: string; detail: string | null; go_on?: boolean;
   name?: string | null; target?: VnaBenchTarget | null; through?: string | null; chain_token?: string | null;
   capture?: KitCaptureInput | null; check_id?: string | null;
+  /** Потеряно подключение новой эталонной кривой: повторяет его новое окно. */
+  mode?: "reference" | null;
 }
 export interface VnaRetrySaid { target?: VnaBenchTarget | null; chain_token?: string | null; capture?: KitCaptureInput | null; check_id?: string | null }
 

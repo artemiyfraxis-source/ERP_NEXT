@@ -54,15 +54,18 @@ function MeasureKey({ check, session, closed, act }: { check: VnaBenchCheck; ses
 
 /** Подключения незаконченной проверки, которых нет в журнале: новая проверка их не возьмёт. */
 const unwritten = (check: VnaBenchCheck): number => check.phases.filter((phase) => isMeasured(phase) && (!check.journaled || phase.again)).length;
-/** Незаконченная ежемесячная проверка, вместо которой можно начать новую: в ней уже что-то сняли или решили повторить меру. */
-export const canLeave = (check: VnaBenchCheck | null): check is VnaBenchCheck => Boolean(check && check.kind === "monthly" && !check.finished_at
-  && (check.journaled || unwritten(check) > 0));
-/** Что пропадёт, если начать новую, не закончив эту. */
-export function leaveWords(check: VnaBenchCheck): string {
-  const made = unwritten(check), said = countLabel(made, ["подключение", "подключения", "подключений"]), out = piecesOut(checkPieces(check.phases));
-  if (check.journaled) return `Повтор меры останется незаконченным${made ? ` — ${said} не в счёт` : ""}. Прежняя проверка — в журнале, она не пройдена. Калибровка останется.`;
-  return `Всё снятое — ${said} из ${check.phases.length} — в новую проверку не войдёт. ${out.length ? `Вне допуска: ${out.join("; ")}; это назовёт журнал новой проверки. ` : ""}Калибровка останется.`;
+/** Незаконченная ежемесячная проверка или съёмка кривой, которую новая проверка бросит: в ней уже что-то сняли или решили повторить меру. */
+export const canLeave = (check: VnaBenchCheck | null | undefined): check is VnaBenchCheck => Boolean(check && !check.finished_at
+  && (check.kind === "monthly" && check.journaled || (check.kind === "monthly" || isCurveRun(check)) && unwritten(check) > 0));
+function lostWith(check: VnaBenchCheck): string {
+  const made = unwritten(check), said = countLabel(made, ["подключение", "подключения", "подключений"]);
+  if (isCurveRun(check)) return `Снятое для эталонной кривой — ${said} из ${check.phases.length} — в счёт не пойдёт.`;
+  if (check.journaled) return `Повтор меры останется незаконченным${made ? ` — ${said} не в счёт` : ""}. Прежняя проверка — в журнале, она не пройдена.`;
+  const out = piecesOut(checkPieces(check.phases));
+  return `Всё снятое — ${said} из ${check.phases.length} — в новую проверку не войдёт.${out.length ? ` Вне допуска: ${out.join("; ")}; это назовёт журнал новой проверки.` : ""}`;
 }
+/** Что пропадёт, если начать новую, не закончив эти. */
+export const leaveWords = (...left: VnaBenchCheck[]): string => [...left.map(lostWith), "Калибровка останется."].join(" ");
 
 function PiecesTable({ pieces, current }: { pieces: CheckPiece[]; current: VnaBenchCheckPhase | null }) {
   /** Само подключение вне допуска; состояние третьего — вердикт всей серии. */
@@ -216,6 +219,7 @@ export function WeeklyCheck({ check, session, calibration, due, control, fresh, 
     <Stopped check={check} />
     {noCalibration}
     {canEdit && <MeasureKey check={check} session={session} closed={closed} act={act} />}
+    {curve && canLeave(check) && anew("Начать заново…", "reference", false)}
   </section>;
 
   const result = <section className="vna-check-now" data-tone={failed ? "danger" : undefined} aria-label="Итог проверки">

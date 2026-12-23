@@ -67,6 +67,7 @@ const sameLinks = (failure: VnaBenchFailureView, chosen: BenchChosen) => {
 export function retriesChosen(failure: VnaBenchFailureView, chosen: BenchChosen): boolean {
   if (failure.target) return Boolean(chosen.target) && sameObject(chosen.target!, failure.target) && sameLinks(failure, chosen);
   if (failure.capture) return Boolean(chosen.capture) && captureKey(chosen.capture!) === captureKey(failure.capture);
+  if (failure.mode === "reference") return false;   // съёмку кривой ведёт новое окно
   if (failure.check_id) return !chosen.target && !chosen.capture && (chosen.checkId ?? failure.check_id) === failure.check_id;
   return true;
 }

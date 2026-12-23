@@ -136,6 +136,7 @@ it("«Повторить» belongs to the chosen object only when it is the lost
   // Потеряна проверка, а выбрано изделие — это уже не она; у калибровки и у старого ответа сверять нечего.
   expect([retriesChosen({ ...failure, check_id: "k" }, chosen(si)), retrySaid({ ...failure, check_id: "k" }, chosen(si))]).toEqual([false, { target: si }]);
   expect([retriesChosen({ ...failure, check_id: "k" }, chosen()), retrySaid({ ...failure, check_id: "k" }, chosen())]).toEqual([true, { check_id: "k" }]);
+  expect(retriesChosen({ ...failure, check_id: "k", mode: "reference" }, chosen())).toBe(false);   // подключение новой кривой повторяют в новом окне
   expect([retriesChosen({ text: "", detail: null }, chosen()), retrySaid({ text: "", detail: null }, chosen(si))]).toEqual([true, {}]);
 });
 
