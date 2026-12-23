@@ -456,8 +456,8 @@ def production_uow_factory(request: Request) -> Callable[[], UnitOfWork]:
 
 
 def production_read_uow_factory(request: Request) -> Callable[[], UnitOfWork]:
-    """GET screens only: a read-only unit of work without the production-resources lock, so a read never queues
-    behind a writer (prod 23.11). configure_database wires it next to the writer; a test app that wires only the
+    """GET screens, and a POST that only asks (`READS_BY_POST` in tests/production/test_read_uow.py): a read-only unit of
+    work without the production-resources lock, so a read never queues behind a writer (prod 23.11). configure_database wires it next to the writer; a test app that wires only the
     writer reads through it. Anything that writes, flushes or locks stays on production_uow_factory."""
     factory = getattr(request.app.state, "production_read_uow_factory", None)
     if callable(factory):
