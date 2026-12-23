@@ -17,7 +17,7 @@ import pytest
 from sqlalchemy import create_engine, event, func, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool, StaticPool
 from sqlalchemy.schema import CreateSchema, DropSchema
 
@@ -83,11 +83,7 @@ class Stand:
 
     def __init__(self, session: Session):
         self.session, self.control, self.journal = session, VnaControlRepository(session), VnaCheckRepository(session)
-        user = IdentityUserRow(id=uuid4(), login=f"qc-{uuid4()}", email=f"{uuid4()}@example.test", name="Контролёр",
-                               department="ОТК", role="staff", site="ЦАР", active=True)
-        session.add(user)
-        session.flush()
-        self.actor = Actor(id=user.id, name=user.name, department=user.department)
+        self.actor = self.person("Контролёр")
         self.vna = self.card("СИ.002", kind="Средство измерений", status="Поверка не подтверждена", vna_app="S2VNA")
         self.cables = [self.card(number, self.vna) for number in ("ВО.090", "ВО.091")]
         for cable in self.cables:
@@ -97,6 +93,12 @@ class Stand:
         self.spare, self.best = self.adapter("ВО.003"), self.adapter("ВО.004")
         self.calibration = self.check("session")
         self.bench = self.session_row()
+
+    def person(self, name: str) -> Actor:
+        user = IdentityUserRow(id=uuid4(), login=f"qc-{uuid4()}", email=f"{uuid4()}@example.test", name=name,
+                               department="ОТК", role="staff", site="ЦАР", active=True)
+        self.add(user)
+        return Actor(id=user.id, name=user.name, department=user.department)
 
     def on(self, session: Session) -> "Stand":
         """The same stand as another person's session sees it."""
@@ -144,8 +146,8 @@ class Stand:
     def check(self, kind: str, **changes) -> UUID:
         return self.add(self.check_row(kind, **changes))
 
-    def annul(self, check: UUID, reason: str = "мера была грязной", vna: UUID | None = None) -> VnaCheckRow:
-        return self.journal.annul(vna or self.vna, check, reason=reason, actor=self.actor, now=NOW)
+    def annul(self, check: UUID, reason: str = "мера была грязной", vna: UUID | None = None, by: Actor | None = None) -> VnaCheckRow:
+        return self.journal.annul(vna or self.vna, check, reason=reason, actor=by or self.actor, now=NOW)
 
     def stops(self, vna: UUID | None = None) -> list[str]:
         """The kinds of checks that stop the measurements of the VNA now, as `_gates` of the bench asks it."""
@@ -439,7 +441,7 @@ def test_only_the_check_that_stops_the_vna_is_annulled_once_and_with_a_reason(st
     row = stand.session.get(VnaCheckAnnulmentRow, stop)
     assert (row.reason, row.annulled_by, row.annulled_by_name, row.kind) == (
         "предел перемычки не учитывал её потерь", stand.actor.id, "Контролёр", "kit_standards")
-    with pytest.raises(ConcurrentProductionUpdate, match="уже аннулирована — решение: Контролёр"):
+    with pytest.raises(ConcurrentProductionUpdate, match=r"уже аннулирована \(Контролёр\)"):
         stand.annul(stop)
     assert stand.stops() == ["kit_standards"] and stand.annul(older).id == older   # its turn now
     assert stand.stops() == [] and stand.count(VnaCheckAnnulmentRow) == 2
@@ -460,6 +462,24 @@ def test_the_journal_says_who_annulled_a_check_and_never_calls_it_passed(stand):
     assert (monthly["status"], monthly["annulled"], monthly["status_label"]) == ("ok", True, "В срок")
     stand.check("kit_standards")
     assert stand.journal.due(stand.vna, NOW)[1]["annulled"] is False
+
+
+def test_the_check_that_stops_the_vna_is_in_the_journal_however_old(stand):
+    """A failed weekly row from before the release under months of calibrations: it is annulled in its row, so the row is there."""
+    curve = stored_curve(stand.session, stand.session.get(VnaSessionRow, stand.bench), stand.best, tuple(stand.port_adapters),
+                         NOW - timedelta(days=300))
+    weekly = stand.check("control_standard", passed=False, reference_id=curve, at=NOW - timedelta(days=200))
+    monthly = stand.check("kit_standards", passed=False, at=NOW - timedelta(days=100))
+    newer = [stand.check("session", at=NOW - timedelta(hours=hours)) for hours in (3, 2, 1)]
+
+    def rows(limit: int) -> list[str]:
+        return [item["id"] for item in stand.journal.journal(stand.vna, limit)]
+    latest = [str(check) for check in (stand.calibration, *reversed(newer))]
+    assert rows(4) == [*latest, str(monthly), str(weekly)] and rows(5) == rows(4)   # once, whether or not the limit reaches it
+    stand.annul(monthly)
+    assert rows(4) == [*latest, str(weekly)]
+    stand.annul(weekly)
+    assert rows(4) == latest
 
 
 def test_an_annulment_lifts_the_stop_but_proves_nothing_for_a_new_curve(stand):
@@ -634,13 +654,55 @@ def test_without_any_lock_the_key_still_stops_a_curve_over_a_closed_appointment(
 
 def test_two_people_annulling_at_once_leave_one_decision(engine, committed):
     stand = committed
+    first, second = stand.person("Иванов И."), stand.person("Петров П.")
     failed = stand.check("kit_standards", passed=False)
     stand.session.commit()
-    answer = _second_waits(engine, stand, lambda one: one.annul(failed, "первая причина, подробно"),
-                           lambda two: two.annul(failed, "вторая причина, подробно"))
-    assert answer == "Эта проверка уже аннулирована — решение: Контролёр. Обновите журнал"
+    answer = _second_waits(engine, stand, lambda one: one.annul(failed, "первая причина, подробно", by=first),
+                           lambda two: two.annul(failed, "вторая причина, подробно", by=second))
+    assert answer == "Эта проверка уже аннулирована (Иванов И.) — обновите журнал"
     stand.session.rollback()
-    assert stand.session.scalars(select(VnaCheckAnnulmentRow.reason)).all() == ["первая причина, подробно"]
+    assert stand.session.execute(select(VnaCheckAnnulmentRow.annulled_by, VnaCheckAnnulmentRow.reason)).all() == [
+        (first.id, "первая причина, подробно")]
+
+
+def test_a_key_broken_at_commit_is_refused_in_words_and_nothing_is_written(engine, committed, monkeypatch):
+    """The keys of the application wait for COMMIT in PostgreSQL (`migrations/env.py`), and a schema made from the models has them
+    immediate: this one is made to wait too. The rule of the journal is switched off, so a passed check reaches its key."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+    from app.shared.clock import shop_now
+    from app.shared.http_auth import Principal, authenticated_principal
+    from app.shared.persistence import AuditEventRow
+
+    stand = committed
+    passed = stand.check("kit_standards")
+    stand.session.commit()
+    key = "ALTER TABLE production_vna_check_annulments ALTER CONSTRAINT fk_vna_check_annulments_check"
+    sessions = sessionmaker(engine, expire_on_commit=False, class_=Session)
+    monkeypatch.setattr(app.state, "production_uow_factory", lambda: SqlAlchemyProductionUnitOfWork(sessions), raising=False)
+    monkeypatch.setitem(app.dependency_overrides, shop_now, lambda: NOW)
+    monkeypatch.setitem(app.dependency_overrides, authenticated_principal, lambda: Principal(
+        actor=stand.actor, email="boss@example.test", roles=frozenset({"superadmin"}), permissions={}))
+    monkeypatch.setattr(VnaCheckRepository, "stops", lambda journal, _vna, without=None: [journal.session.get(VnaCheckRow, passed)])
+    commits = []
+
+    def count(_connection):
+        commits.append(1)
+    with engine.begin() as connection:
+        connection.execute(text(f"{key} DEFERRABLE INITIALLY DEFERRED"))
+    event.listen(engine, "commit", count)
+    try:
+        answer = TestClient(app).post(f"/api/production/instruments/{stand.vna}/vna-checks/{passed}/annulment",
+                                      json={"reason": "предел перемычки не учитывал её потерь"})
+    finally:
+        event.remove(engine, "commit", count)
+        with engine.begin() as connection:
+            connection.execute(text(f"{key} NOT DEFERRABLE"))
+    assert (answer.status_code, answer.json()["detail"]) == (
+        409, "Журнал проверок ВАЦ изменён другим пользователем — обновите его")
+    assert len(commits) == 1   # the flush went through: the key spoke at COMMIT
+    assert (stand.count(VnaCheckAnnulmentRow), stand.count(AuditEventRow)) == (0, 0)
 
 
 def test_two_people_appointing_at_once_leave_one_control_adapter(engine, committed):

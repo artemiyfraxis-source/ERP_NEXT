@@ -919,7 +919,17 @@ it("words the server's flex, weekly and monthly phases and the due states", () =
   expect(phaseHint("monthly", phase("thru", "MA6666B (THRU), перемычка", 1)))
     .toBe("Соедините концы кабелей перемычкой из набора (MA6666B (THRU), перемычка). Подключение 1 из 3.");
   expect(dueText({ kind: "weekly", due_at: null, last_at: null, status: "due" }).text).toBe("ещё не выполнялась");
-  expect(dueText({ kind: "weekly", due_at: null, last_at: null, status: "due", annulled: true }).text).toBe("последняя аннулирована");
+});
+
+it("says in every state of the due that the last check was annulled", () => {
+  const due = { kind: "monthly" as const, last_at: "2026-12-03T10:00:00+01:00", due_at: "2027-01-03T10:00:00+01:00" };
+  const words = (annulled?: boolean) => [
+    dueText({ ...due, status: "ok", annulled }), dueText({ ...due, status: "overdue", annulled }), dueText({ ...due, status: "failed", annulled }),
+    dueText({ ...due, due_at: null, last_at: null, status: "due", annulled })].map(({ text, tone }) => `${text} · ${tone}`);
+  expect(words(true)).toEqual(["до 03.01, последняя аннулирована · tone-ok", "просрочена с 03.01, последняя аннулирована · tone-danger",
+    "не пройдена — замеры остановлены, последняя аннулирована · tone-danger", "последняя аннулирована · tone-warn"]);
+  const plain = ["до 03.01 · tone-ok", "просрочена с 03.01 · tone-danger", "не пройдена — замеры остановлены · tone-danger", "ещё не выполнялась · tone-warn"];
+  expect([words(false), words()]).toEqual([plain, plain]);   // прежний сервер поля не присылает
 });
 
 it("is switched on only when the server answers the bench state", async () => {

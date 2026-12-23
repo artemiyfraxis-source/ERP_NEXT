@@ -221,7 +221,7 @@ class VnaCheckRepository:
         if check is None or check.instrument_id != instrument_id:
             raise KeyError("Проверка не найдена в журнале этого ВАЦ")
         if (before := self.session.get(VnaCheckAnnulmentRow, check_id)) is not None:
-            raise ConcurrentProductionUpdate(f"Эта проверка уже аннулирована — решение: {before.annulled_by_name}. Обновите журнал")
+            raise ConcurrentProductionUpdate(f"Эта проверка уже аннулирована ({before.annulled_by_name}) — обновите журнал")
         if check.id not in {stop.id for stop in self.stops(instrument_id)}:
             raise ProductionValidationError(ONLY_THE_STOP)
         self.session.add(VnaCheckAnnulmentRow(check_id=check.id, instrument_id=instrument_id, kind=check.kind, annulled_at=now,
@@ -237,10 +237,14 @@ class VnaCheckRepository:
                                       weekly and (weekly.performed_at, weekly.passed), now)
 
     def journal(self, instrument_id: UUID, limit: int = 200) -> list[dict]:
-        """The rows, the latest first; an annulled one says by whom, when and why, and is the failed row it was."""
+        """The latest rows first, then a check that stops the VNA now and is older than all of them: it is annulled in its row. An
+        annulled one says by whom, when and why, and is the failed row it was."""
         row, annulled = VnaCheckRow, VnaCheckAnnulmentRow
-        rows = self.session.scalars(select(row).where(row.instrument_id == instrument_id)
-                                    .order_by(row.performed_at.desc(), row.recorded_at.desc()).limit(limit)).all()
+        rows = list(self.session.scalars(select(row).where(row.instrument_id == instrument_id)
+                                         .order_by(row.performed_at.desc(), row.recorded_at.desc()).limit(limit)))
+        shown = {item.id for item in rows}
+        rows += sorted((check for check in self.stops(instrument_id) if check.id not in shown),
+                       key=lambda check: check.performed_at, reverse=True)
         decisions = {one.check_id: dict(by=one.annulled_by_name, at=one.annulled_at, reason=one.reason)
                      for one in self.session.scalars(select(annulled).where(annulled.instrument_id == instrument_id))}
         return [{**record_result(item), "annulment": decisions.get(item.id)} for item in rows]

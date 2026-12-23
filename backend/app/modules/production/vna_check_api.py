@@ -35,8 +35,8 @@ Now = Annotated[datetime, Depends(shop_now)]
 
 
 def may_annul(principal: Principal) -> bool:
-    """The checks of `require_full_access` — signed in with a password, no token — narrowed to the superadministrator («Режим
-    админа» is not one), and himself, not «смотреть как»."""
+    """The superadministrator («Режим админа» is not one), himself: no API token and no «смотреть как». How he signed in is not
+    looked at: PIN sign-in ends for these levels in #1594, which is released first."""
     return principal.level == "superadmin" and not principal.service and principal.viewer is None
 
 

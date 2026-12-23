@@ -200,7 +200,7 @@ def test_the_superadministrator_annuls_the_check_that_stops_the_vna(stopped):
         assert (event.details["reason"], event.details["check_id"], event.details["kind"]) == (REASON, record["id"], "kit_standards")
         assert event.details["message"] == f"СИ.002: непройденная проверка «Меры 6650F27 (ежемесячно)» аннулирована — {REASON}"
     again = client.post(command_url, json={"reason": REASON})
-    assert again.status_code == 409 and "уже аннулирована — решение: Руководитель" in again.json()["detail"]
+    assert (again.status_code, again.json()["detail"]) == (409, "Эта проверка уже аннулирована (Руководитель) — обновите журнал")
 
 
 def test_an_administrator_sees_whom_to_ask_and_nobody_else_annuls(stopped):

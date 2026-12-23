@@ -749,10 +749,12 @@ function temperatureText(state: VnaBenchState): string {
 export function dueText(due: VnaBenchDue | undefined): { text: string; tone: string } {
   if (!due) return { text: "нет данных", tone: "tone-neutral" };
   const day = due.due_at ? formatMoment(due.due_at).slice(0, 5) : "";
-  if (due.status === "ok") return { text: `до ${day}`, tone: "tone-ok" };
-  if (due.status === "failed") return { text: "не пройдена — замеры остановлены", tone: "tone-danger" };
-  if (due.status === "due") return { text: day ? `сегодня, ${day}` : due.annulled ? "последняя аннулирована" : "ещё не выполнялась", tone: "tone-warn" };
-  return { text: day ? `просрочена с ${day}` : "просрочена", tone: "tone-danger" };
+  const annulled = due.annulled ? "последняя аннулирована" : "";
+  const said = (text: string, tone: string) => ({ text: [text, annulled].filter(Boolean).join(", "), tone });
+  if (due.status === "ok") return said(`до ${day}`, "tone-ok");
+  if (due.status === "failed") return said("не пройдена — замеры остановлены", "tone-danger");
+  if (due.status === "due") return said(day ? `сегодня, ${day}` : annulled ? "" : "ещё не выполнялась", "tone-warn");
+  return said(day ? `просрочена с ${day}` : "просрочена", "tone-danger");
 }
 
 /** Шапка рабочего места одной строкой (владелец 04.12.2026): прибор и сеанс слева, справа «Журнал замеров», «···» (всё

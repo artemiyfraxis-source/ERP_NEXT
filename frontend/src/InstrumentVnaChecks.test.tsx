@@ -98,7 +98,7 @@ it("an administrator sees the action closed and whom to ask; with nothing to ann
 });
 
 it("a refused annulment says why, keeps the typed reason, and warns when another failed check still holds the VNA", async () => {
-  const refusal = "Эта проверка уже аннулирована — решение: Иванов И. Обновите журнал";
+  const refusal = "Эта проверка уже аннулирована (Иванов И.) — обновите журнал";
   serve(stopped({ allowed: true, refusal: "", lifts: false }), json({ detail: refusal }, 409));
   render(<InstrumentVnaChecks instrumentId="vna" refreshKey={0} />);
   fireEvent.click(await screen.findByRole("button", { name: "Аннулировать…" }));
