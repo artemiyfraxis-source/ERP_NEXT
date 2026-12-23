@@ -15,6 +15,7 @@ from app.modules.production.vna_session_infrastructure import VnaArtifactRow, Vn
 from app.modules.production.vna_sessions import SessionConflict
 from app.shared.persistence import AuditEventRow
 from app.workflows import vna_measurement_api as api
+from tests.evidence_guards import evidence_unlocked
 from tests.identity.test_api_tokens import ADMIN_ID, OPERATOR_ID, _csrf, _login, tokens_api  # noqa: F401
 from tests.warehouse.test_vna_jobs import capture  # noqa: F401
 from tests.workflows.test_vna_measurement_api import (
@@ -224,7 +225,8 @@ def test_attempt_audit_and_session_transition_roll_back_together(env, documents,
     view = review(env)
     if failure == "checksum":
         with env[3]() as session:
-            session.get(VnaArtifactRow, UUID(view["artifacts"][0]["id"])).content = b"corrupted"
+            with evidence_unlocked(session, "production_vna_artifacts"):
+                session.get(VnaArtifactRow, UUID(view["artifacts"][0]["id"])).content = b"corrupted"
             session.commit()
     else:
         def fail(*args, **kwargs):

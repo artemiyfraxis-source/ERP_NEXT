@@ -2809,7 +2809,8 @@ def _free_station(uow, setup: _Setup, agent_id: str | None, now, *, lock: bool =
             raise Refusal("recovery_required", RECOVERY_TEXT)
         if not overdue:
             raise Refusal("device_busy", "Прибор занят активной сессией ВАЦ — закройте её или прервите")
-    repository.refuse_unrestored(setup.vna_id, setup.serial)   # `create` asks the same: the one fence of every session
+    if not lock:   # an opening is asked by `create`, the one fence of every session
+        repository.refuse_unrestored(setup.vna_id, setup.serial)
     return owner
 
 

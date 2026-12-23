@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from .instrument_norms import Norm
-from .vna_dsp import HOLD_FLOOR_HZ, HOLD_START_MAX_HZ
+from .vna_dsp import HOLD_FLOOR_HZ, HOLD_START_MAX_HZ, inside_band
 
 TOLERANCE_HZ = 1.0
 
@@ -50,7 +50,7 @@ def file_corrects(file_hz: tuple[float, float] | None, band_hz: tuple[float, flo
 
 def band_points(grid: Sequence[float], band_hz: tuple[float, float]) -> tuple[float, ...]:
     """The points of a sweep an item is judged by: those inside its band."""
-    return tuple(f for f in grid if band_hz[0] - TOLERANCE_HZ <= f <= band_hz[1] + TOLERANCE_HZ)
+    return tuple(f for f in grid if inside_band(f, *band_hz))
 
 
 def correction_ways(grid: Sequence[float], band_hz: tuple[float, float]) -> list[tuple[float, ...]]:
