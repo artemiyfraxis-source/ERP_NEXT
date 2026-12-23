@@ -157,9 +157,11 @@ check "it still stands, with its own reason" grep -q '"раньше"' "$home/sta
 
 case_name="cut off after the stop"
 setup cut; export STUB_KILL_AFTER_STOP=1; run_restore; unset STUB_KILL_AFTER_STOP
+for _ in $(seq 1 100); do ( PATH="$pybin:$PATH"; flock -n 7 ) 7>> "$home/status/update.lock" && break; sleep 0.1; done   # the last of the killed run is gone
 check "the site is down" api_is stopped
+# Windows kills only one of the two: what the other one leaves is not the state after a power cut.
 mark='{"state": "by-hand", "rev": "code123", "dump": "x", "under": null, "over": 0}'
-if [ -n "$(state)" ] || command -v cygpath >/dev/null 2>&1; then echo "$mark" > "$home/status/update-switch"; echo '{}' > "$home/status/update-hold"; fi
+if command -v cygpath >/dev/null 2>&1; then echo "$mark" > "$home/status/update-switch"; echo '{}' > "$home/status/update-hold"; fi
 check "HOLD and the mark are there" [ "$(state)" = by-hand ]
 export STUB_HEAD=0088_x; tick
 check "the 2-minute timer brings it up" api_is running

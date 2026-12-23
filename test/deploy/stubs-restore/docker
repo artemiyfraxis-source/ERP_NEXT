@@ -6,7 +6,7 @@
 # pg_dump/pg_restore stubs. Knobs: STUB_HEAD (alembic head of the image), STUB_RESTORE_RC (pg_restore -d fails after
 # a partial restore), STUB_MUTATE_SOURCE (pg_restore -d rewrites the source file), STUB_COUNT_SKEW (one row missing
 # after restore), STUB_INTEGRITY_RC, STUB_SAFETY_FAIL, STUB_RENAME_FAIL, STUB_HEALTH_RC (of the restored database),
-# STUB_KILL_AFTER_STOP (restore.sh is killed right after `stop api worker`).
+# STUB_KILL_AFTER_STOP (restore.sh and serverstate.py are killed right after `stop api worker`).
 set -u
 printf '%s\n' "$*" >> "$STUB_LOG"
 dbs=$STUB_STATE/dbs
@@ -105,7 +105,10 @@ case "$*" in
     [ -z "${STUB_INTEGRITY_RC:-}" ] || exit "$STUB_INTEGRITY_RC"
     printf '{}\n' > "${6%:/integrity}/restored.json"; exit 0 ;;   # run --rm --no-deps -T -v <dir>:/integrity
   "stop api worker") echo stopped > "$STUB_STATE/api"
-    [ -z "${STUB_KILL_AFTER_STOP:-}" ] || { kill -9 "$PPID"; sleep 1; }   # erp.sh has become this process: its parent is restore.sh
+    if [ -n "${STUB_KILL_AFTER_STOP:-}" ]; then   # erp.sh has become this process: its parent is restore.sh, and serverstate.py above it
+      machine=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d ' ')
+      kill -9 ${machine:+"$machine"} "$PPID"
+    fi
     exit 0 ;;
   "start api worker") echo running > "$STUB_STATE/api"; exit 0 ;;
   "exec -T api python - "*) cat > /dev/null; [ "$(cat "$STUB_STATE/api")" = running ] || exit 1
