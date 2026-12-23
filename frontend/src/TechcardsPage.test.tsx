@@ -1,4 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+// @ts-ignore — типы node в проекте не подключены, таблица стилей читается напрямую из src
+import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { TechcardsPage } from "./TechcardsPage";
 import type { Principal, ProjectTechcard } from "./api";
@@ -1106,4 +1108,22 @@ it("L16: the row offers «Удалить» only when the server says the card is
   expect(within(rows[1]).queryByRole("button")).toBeNull();
   expect(within(rows[1]).getByText("держит: резерв, заявка")).toBeInTheDocument();
   expect(within(rows[2]).queryByRole("button")).toBeNull();
+});
+
+it("the hold reason is whole: every holder in the cell text and in its title, nothing clips it", async () => {
+  const long = "готовая продукция по заданию не принята ОТК, остаток 12 шт";
+  listOf(
+    summary({ ...card, id: "long", project: "33МФ.2", item_index: "КБ1" }, { delete_holds: [long] }),
+    summary({ ...card, id: "many", project: "33МФ.2", item_index: "КБ2" }, { delete_holds: ["план проекта", "заявка", "готовая продукция", "отгрузка"] }),
+  );
+  window.history.replaceState({}, "", "/?section=techcards");
+  render(<TechcardsPage principal={engineer} view="projects" />);
+  const reason = await screen.findByText(`держит: ${long}`);
+  expect(reason).toHaveClass("tc-hold");
+  expect(reason).toHaveAttribute("title", `Удалить нельзя — держит: ${long}`);
+  expect(screen.getByText("держит: план проекта, заявка, готовая продукция, отгрузка")).toBeInTheDocument();
+  const techcardsCss = readFileSync(`${(globalThis as unknown as { process: { cwd(): string } }).process.cwd()}/src/techcards.css`, "utf8") as string;
+  const rule = techcardsCss.match(/\.data-table td \.tc-hold \{[^}]*\}/)?.[0] ?? "";
+  expect(rule).toContain("white-space: normal");
+  expect(techcardsCss.match(/[^{}]*tc-hold[^{]*\{[^}]*(ellipsis|line-clamp)/)).toBeNull();
 });

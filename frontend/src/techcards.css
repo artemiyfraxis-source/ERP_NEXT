@@ -48,3 +48,10 @@
 .data-table .tc-row-del { min-height: 24px; padding: 0 10px; border: 1px solid var(--tone-danger); border-radius: var(--control-radius); background: transparent; color: var(--tone-danger); font-size: 12px; cursor: pointer; }
 .data-table .tc-row-del:hover, .data-table .tc-row-del:focus-visible { background: var(--tone-danger); color: var(--card); }
 @media (pointer: coarse) { .data-table .tc-row-del { min-height: 40px; } }
+
+/* «держит: …» в строке списка: переносится и не режется — и в колонке, которую человек сузил мышью (`dt-clip`).
+   Ширина: на 1024 колонка узкая (чтобы причина не уехала за край таблицы), где место есть — шире, причина в меньше строк. */
+.data-table td .tc-hold { display: block; white-space: normal; overflow-wrap: break-word; }
+@media (min-width: 1300px) { .data-table td .tc-hold { min-width: 160px; } }
+@media (min-width: 1500px) { .data-table td .tc-hold { min-width: 209px; } }
+.data-table td .dt-clip > .tc-hold { min-width: 0; }
