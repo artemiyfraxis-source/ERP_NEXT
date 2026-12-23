@@ -33,8 +33,8 @@ function KbList({ rows, rights, onPrint }: { rows: KbRow[]; rights: CardRightsVi
   const shown = distinctKbNames(rows.map((row) => row.name));
   return <table className="kb-list"><tbody>{rows.map((row, at) => <tr key={row.index}>
     <td className="kb">{row.index}</td>{names && <td className="nm" title={row.name}>{shown[at]}</td>}<td className="n">{row.qty}{row.short && <span className="tone-warn kb-short" title="Заявка просит больше, чем есть на складе"> · {row.short}</span>}</td>
-    {grns && <td>{row.grns.map((grn, index) => <Fragment key={grn}>{index > 0 && ", "}<GrnLink grn={grn} canPrint={rights.canPrint} onPrint={onPrint} /></Fragment>)}</td>}
-    {notes && <td className="muted">{row.note}</td>}
+    {grns && <td className="grn">{row.grns.map((grn, index) => <Fragment key={grn}>{index > 0 && ", "}<GrnLink grn={grn} canPrint={rights.canPrint} onPrint={onPrint} /></Fragment>)}</td>}
+    {notes && <td className="muted note">{row.note}</td>}
     <td className="st">{row.pill && <span className={`pill ${row.pill.tone}`}>{row.pill.text}</span>}</td></tr>)}</tbody></table>;
 }
 
@@ -148,7 +148,7 @@ export function IntakeBoard({ cards, busy, rights, initial, picked, onOpen, onAc
 
   return <div className="board">
     <div className="board-tools">
-      <input type="search" className="board-search" aria-label="Поиск по доске" placeholder="Проект, КБ, ГРН, PL, DN, № УПД, трек, получатель"
+      <input type="search" className="board-search" aria-label="Поиск по доске" placeholder="Проект, КБ, ГРН, PL, УПД, получатель…"
         value={filter.query} onChange={(event) => set({ query: event.target.value })} />
       <button type="button" className={`board-chip${filter.mine ? " on" : ""}`} aria-pressed={filter.mine} onClick={() => set({ mine: !filter.mine })}>Мои действия</button>
       <button type="button" className={`board-chip${filter.gaps ? " on" : ""}`} aria-pressed={filter.gaps} onClick={() => set({ gaps: !filter.gaps })}>Только с пробелами</button>

@@ -25,6 +25,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import Boolean, CheckConstraint, DateTime, String, Text, Uuid, select, update
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from app.shared.clock import shop_ago, shop_ahead
 from app.shared.persistence import Base
 
 LIVE_FOR = timedelta(minutes=3)
@@ -203,7 +204,7 @@ def touch(uow, *, machine_id: str | None, host: str, ip_seen: str, now: datetime
                                      legacy=legacy, first_seen=now, last_seen=now))
         else:
             fresh = session.execute(select(ScanAgentRow.machine_id).where(
-                ScanAgentRow.machine_id == key, ScanAgentRow.last_seen >= now - TOUCH_EVERY)).first()
+                ScanAgentRow.machine_id == key, ScanAgentRow.last_seen >= shop_ago(now, TOUCH_EVERY))).first()
             if fresh is None:
                 row.last_seen = now
                 row.ip_seen = _clean(ip_seen, 64)
@@ -213,7 +214,7 @@ def touch(uow, *, machine_id: str | None, host: str, ip_seen: str, now: datetime
 
 def _live(session: Session, now: datetime, *, legacy: bool) -> list[ScanAgentRow]:
     return list(session.scalars(
-        select(ScanAgentRow).where(ScanAgentRow.legacy.is_(legacy), ScanAgentRow.last_seen >= now - LIVE_FOR)
+        select(ScanAgentRow).where(ScanAgentRow.legacy.is_(legacy), ScanAgentRow.last_seen >= shop_ago(now, LIVE_FOR))
         .order_by(ScanAgentRow.pc_name, ScanAgentRow.machine_id)))
 
 
@@ -266,7 +267,7 @@ def _hash(secret: str) -> str:
 def issue_install(uow, *, created_by: UUID, created_by_name: str, now: datetime) -> tuple[str, datetime]:
     """A fresh one-time install secret and when it dies."""
     secret = INSTALL_PREFIX + secrets.token_urlsafe(24)
-    expires = now + INSTALL_TTL
+    expires = shop_ahead(now, INSTALL_TTL)
     with uow:
         _session(uow).add(ScanAgentInstallRow(
             id=uuid4(), token_hash=_hash(secret), created_by=created_by, created_by_name=created_by_name[:255] or "—",
