@@ -382,7 +382,8 @@ def test_no_curve_under_a_calibration_kept_from_another_session(weekly):
     appoint(weekly)
     kit_passed(weekly)
     with weekly["sessions"]() as session:   # as if the session went on under one made before it (#1630)
-        session.execute(update(VnaCheckRow).where(VnaCheckRow.kind == "session").values(source=f"erp-vna-bench:{uuid4()}"))
+        with evidence_unlocked(session, "production_vna_checks"):
+            session.execute(update(VnaCheckRow).where(VnaCheckRow.kind == "session").values(source=f"erp-vna-bench:{uuid4()}"))
         session.commit()
     assert begin(weekly, REFERENCE, 409)["detail"]["message"] == f"Эталонную кривую снять нельзя: {OTHER_SESSION}"
     assert ask(weekly, BENCH)["reference_problem"] == f"Эталонную кривую снять нельзя: {OTHER_SESSION}"
