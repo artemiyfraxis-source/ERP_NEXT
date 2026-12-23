@@ -2,7 +2,8 @@
 # Update rehearsal on a copy of the production database (owner's rule: бэкап → прогон на копии → сверка → только потом прод).
 #   rehearse.sh <dump> <head-revision>   update.sh calls it when the new version brings migrations; exit 0 = green.
 #   rehearse.sh migrate-script           prints the in-container script update.sh also runs on production.
-#   rehearse.sh check-script             its second half alone: snapshot after, compare (recover.sh, a cut-off update).
+#   rehearse.sh check-script             finishes a migration that was cut off: upgrade head again, snapshot after, compare
+#                                        (recover.sh).
 #   rehearse.sh health-script            prints the Python probe for /api/health?db=1 (update.sh uses it too).
 # A run: throwaway compose project `erp-rehearsal` (docker-compose.rehearsal.yml: postgres:16 on an anonymous volume,
 # internal network, no secrets, no worker) → pg_restore of the fresh pre-update dump → app.db_integrity snapshot →
@@ -97,7 +98,10 @@ PY
 
 case "${1:-}" in
   migrate-script) migrate_script; exit 0 ;;
-  check-script) check_script; exit 0 ;;
+  check-script)
+    # A migration may have been cut off after its COMMIT, before env.py makes new foreign keys deferrable: run it again.
+    echo 'alembic upgrade head || exit 22'
+    check_script; exit 0 ;;
   health-script) health_script; exit 0 ;;
 esac
 

@@ -244,7 +244,32 @@ run_update
 check "exit 1" [ "$rc" = 1 ]
 check "api/worker stay stopped" prod_hasnt "start api worker"
 check "previous image not restored over the migrated database" hasnt "tag erp-next:previous erp-next:latest"
-check "result step compare, tells how to restore" bash -c "grep -q '\"step\": \"compare\"' '$ERP_HOME/status/update-result.json' && grep -q 'restore.sh' '$ERP_HOME/status/update-result.json'"
+check "result step compare, tells how to restore" bash -c "grep -q '\"step\": \"compare\"' '$ERP_HOME/status/update-result.json' && grep -q 'recover.sh --accept, вернуть копию — recover.sh --restore' '$ERP_HOME/status/update-result.json'"
+
+check "the wait for the owner is marked, with the dump to go back to" bash -c "grep -q -E '^hold new5678 0088_x 0089_y old1234 .*-final.dump$' '$ERP_HOME/status/update-switch'"
+
+case_name="prod check gave no answer after the migration committed"
+setup noanswer 0088_x $'head 0089_y\npending 0089_y 0'
+export STUB_PROD_MIGRATE_RC=23 STUB_PROD_MIGRATE_COMMITS=1
+run_update
+check "exit 1" [ "$rc" = 1 ]
+check "api/worker stay stopped" prod_hasnt "start api worker"
+check "recover.sh is left to ask again" bash -c "grep -q '^switching new5678 ' '$ERP_HOME/status/update-switch'"
+
+case_name="an earlier update is not in order"
+for state in switching hold; do
+  setup "unfinished-$state" 0088_x "head 0088_x"
+  echo "$state old1234 0087_w 0088_x older - " > "$ERP_HOME/status/update-switch"
+  run_update
+  check "$state: exit 1" [ "$rc" = 1 ]
+  check "$state: nothing of the production touched" [ -z "$(prod_calls)" ]
+  check "$state: its mark is not erased" bash -c "grep -q '^$state old1234' '$ERP_HOME/status/update-switch'"
+done
+setup unfinished-other 0088_x "head 0088_x"
+echo "hold other99 0087_w 0088_x older -" > "$ERP_HOME/status/update-switch"
+run_update
+check "a mark about code that is no longer here does not stop it" [ "$rc" = 0 ]
+check "and is gone" [ ! -e "$ERP_HOME/status/update-switch" ]
 
 case_name="health red without migrations"
 setup healthred 0088_x "head 0088_x"

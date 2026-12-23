@@ -64,6 +64,7 @@ trap 'die_here "$*"' EXIT
 case "$*" in
   "up -d")
     if [ -e "$STUB_STATE/site" ] && [ -z "${STUB_UP_FAILS:-}" ]; then echo up > "$STUB_STATE/site"; fi ;;
+  "exec -T caddy cat "*) cat "$ERP_HOME/app.prev/deploy/Caddyfile"; exit 0 ;;   # what it was started with
   "exec -T backup bash -s -- --pre-update "*)
     BACKUP_ROOT=$ERP_HOME/backups bash -s -- --pre-update "${!#}"; exit $? ;;
   "exec -T db psql"*datcollversion*) printf '%s\n' "${STUB_COLLATIONS-erp 2.41 2.41}"; exit 0 ;;

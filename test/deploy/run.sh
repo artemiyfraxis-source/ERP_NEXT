@@ -7,7 +7,7 @@ repo=$(cd "$here/../.." && pwd)
 scripts=(deploy/update.sh deploy/lan.sh deploy/rehearse.sh deploy/backup-loop.sh deploy/restore.sh deploy/bootstrap.sh
          deploy/auto-update.sh deploy/recover.sh deploy/update-request.sh deploy/backup-read.sh deploy/erp.sh deploy/load-real-data.sh
          test/deploy/auto-update.test.sh test/deploy/images.test.sh test/deploy/pull-backup.test.sh
-         test/deploy/recover.test.sh test/deploy/image-start.sh
+         test/deploy/recover.test.sh test/deploy/image-start.sh test/deploy/update-real.sh deploy/common.sh
          backend/docker-entrypoint.sh test/deploy/run.sh test/deploy/update.test.sh test/deploy/entrypoint.test.sh
          test/deploy/rehearse.test.sh test/deploy/stubs/docker test/deploy/stubs/pg_dump test/deploy/stubs/pg_restore
          test/deploy/backup.test.sh test/deploy/restore.test.sh test/deploy/restore-drill.test.sh

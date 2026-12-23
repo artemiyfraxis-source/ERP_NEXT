@@ -10,8 +10,9 @@ key=$ERP_HOME/config/github-deploy-key
 seen=$ERP_HOME/status/update-request.seen
 slug=${ERP_GITHUB_REPO:-$(printf '%s' "$REPO" | sed 's#^.*github\.com[:/]##; s#\.git$##')}
 github_api=${ERP_GITHUB_API:-https://api.github.com}
-# An update cut off half-way is repaired within 2 minutes, not at the next scheduled run. Never beside a running one.
-if grep -qs '^switching' "$ERP_HOME/status/update-switch"; then
+# An update cut off half-way is put in order within 2 minutes, not at the next scheduled run, and the banner says what
+# happened. Never beside a running one. An update that waits for the owner («hold») is left alone.
+if grep -qsE '^(switching|started)' "$ERP_HOME/status/update-switch"; then
   ( flock -n 9 || exit 0
     bash "$(cd "$(dirname "$0")" && pwd)/recover.sh" ) 9>>"$ERP_HOME/status/auto-update.lock"
 fi

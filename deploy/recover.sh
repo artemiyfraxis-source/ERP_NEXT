@@ -1,32 +1,45 @@
 #!/usr/bin/env bash
-# Is the site up — and was the last update cut off half-way (systemd's time limit, a power cut)? update.sh keeps
-# status/update-switch while it changes the production: «<state> <new code> <database before> <head> <1 — app/ was moved>».
-# auto-update.sh runs this before it looks at GitHub, the 2-minute update-request.sh when it finds an update cut off.
-#   switching  the update never finished. The database is as before → the previous code and image back, the site up (the
-#              next run tries the update again); it is at the new head → the data check that was cut off, green → the new
-#              version up; red or impossible → hold;
-#   started    the new version answered, only the steps after it were cut off → nothing to repair;
-#   hold       the data changed and its check is not green: api and worker stay stopped until the owner decides (README.md
-#              «Ручное восстановление»). Goes away by itself once the site answers;
+# Is the site up — and was the last update cut off half-way (systemd's time limit, a power cut) or stopped after the switch?
+# update.sh keeps status/update-switch from the switch to its last step (common.sh `mark`). auto-update.sh runs this before
+# it looks at GitHub and after a failed update, update-request.sh (every 2 minutes) when it finds the mark.
+#   switching  not finished. The database is as before → the previous code and image back, the site up. It has changed →
+#              the rest of the migration (`alembic upgrade head`: whatever is missing, and the deferrable foreign keys) and
+#              the data check; green → the new version up, anything else → hold;
+#   started    the new version answered, the steps after it were cut off → they run again (each may be repeated);
+#   hold       the data has changed and its check is not green: the NEW code and image stay, api and worker stay stopped, no
+#              update goes over it until the owner has looked:
+#                 recover.sh --accept    «проверил — поднять новую»: finishes the migration, starts the new version;
+#                 recover.sh --restore   «вернуть копию»: the previous code, and the database from the dump taken right
+#                                        before the migration (restore.sh); also when the new version does not come up.
+#              `./erp.sh up -d` starts the new version too; the site answers → the next run takes the hold off;
 #   no file    the site does not answer → `up -d`.
 # Exit: 0 — the site is up; 1 — it is not (the last line says why); 2 — hold. Never runs beside update.sh or restore.sh.
+# What happened goes to the banner (update-status.json), unless the caller goes on and speaks itself (ERP_RECOVER_QUIET=1).
 set -uo pipefail
 export ERP_HOME=${ERP_HOME:-/opt/erp}
 unset ERP_AUTO_MIGRATE
 here=$(cd "$(dirname "$0")" && pwd)
-prod=$ERP_HOME/app
-status_dir=$ERP_HOME/status
-marker=$status_dir/update-switch
+# shellcheck source=deploy/common.sh
+. "$here/common.sh"
 tries=${ERP_HEALTH_TRIES:-60}
 erp=$prod/deploy/erp.sh
 [ -f "$erp" ] || exit 0   # nothing installed yet
 health_py=$(bash "$here/rehearse.sh" health-script)
 check_sh=$(bash "$here/rehearse.sh" check-script)
+command=${1:-}
+case "$command" in '' | --accept | --restore) ;; *) echo "usage: recover.sh [--accept | --restore]" >&2; exit 64 ;; esac
 
-lost() { echo "САЙТ НЕ ПОДНЯТ: $1" >&2; exit 1; }
+tell() { [ -n "${ERP_RECOVER_QUIET:-}" ] || write_status "$@"; }   # kind reason what-next
+lost() {
+  tell start "САЙТ НЕ ПОДНЯТ: $1" "журнал на сервере: journalctl -u erp-update-request -u erp-auto-update"
+  echo "САЙТ НЕ ПОДНЯТ: $1" >&2
+  exit 1
+}
 hold() {
-  echo "hold $rev $was $head $moved" > "$marker"
-  echo "САЙТ НЕ ПОДНЯТ: $1 — api и worker остановлены, ждёт решения владельца" >&2
+  mark hold "$rev" "$was" "$head" "$old" "$dump"
+  local text="САЙТ НЕ ПОДНЯТ: $1. Решает владелец, на сервере: поднять новую — recover.sh --accept, вернуть копию базы и прежнюю версию — recover.sh --restore"
+  tell start "$text" ""
+  echo "$text" >&2
   exit 2
 }
 db_revision() {
@@ -46,20 +59,61 @@ answers() {  # tries → 0 when the site answers on the revision the database is
 image() { docker image inspect --format '{{.Id}}' "$1" 2>/dev/null; }
 raise() {  # what-went-before
   "$erp" up -d < /dev/null || lost "$1; контейнеры не запустились"
-  answers "$tries" || lost "$1; /api/health?db=1 не отвечает, журнал: ./erp.sh logs api"
+  answers "$tries" || lost "$1; /api/health?db=1 не отвечает"
+}
+revision_of() { cat "$1/REVISION" 2>/dev/null || echo "?"; }
+code_back() {  # the previous code and image; 1 — it is not here
+  local from
+  if [ "$old" != - ] && [ "$(revision_of "$prod")" = "$rev" ]; then
+    # Cut off right after the swap the previous code is still called app.new.
+    for from in "$ERP_HOME/app.new" "$ERP_HOME/app.prev"; do
+      if [ "$(revision_of "$from")" = "$old" ]; then break; fi
+      from=""
+    done
+    [ -n "$from" ] || return 1
+    exchange "$prod" "$from" || return 1
+    rm -rf "$ERP_HOME/app.failed"; mv "$from" "$ERP_HOME/app.failed"
+  fi
+  # Already promoted? Then the image that ran before is :previous.
+  if [ -n "$(image erp-next:previous)" ] && [ "$(image erp-next:latest)" = "$(image erp-next:candidate)" ]; then
+    docker tag erp-next:previous erp-next:latest
+  fi
+}
+finish_migration() {  # script → its exit code, inside a container of the new image
+  docker rm -f erp-migrate >/dev/null 2>&1 || true
+  "$erp" run --rm --no-deps -T --name erp-migrate -v "$status_dir/integrity:/integrity" -e INTEGRITY_DIR=/integrity api sh -s
+}
+new_is_up() {  # the new version answers: the steps after it, then everything is as after a whole update
+  mark started "$rev" "$was" "$head" "$old" "$dump"
+  post_steps "$erp"
+  rm -f "$marker" "$attempts_file" "$public_status"
+  echo "== работает новая версия $rev, завершающие шаги выполнены"
 }
 
-state="" rev="" was="" head="" moved=0
-if [ -f "$marker" ]; then read -r state rev was head moved < "$marker" || true; fi
-
+# The lock first, then the mark: an update by push.ps1 may be ending right now, and its mark is worth nothing after it.
 if command -v flock >/dev/null 2>&1; then
   exec 8>>"$status_dir/update.lock"
-  flock -n 8 || { echo "обновление идёт — сайт не трогаю"; exit 0; }
+  flock -n 8 || { echo "обновление идёт — сайт не трогаю"; [ -z "$command" ] || exit 1; exit 0; }
 fi
-if [ "$state" = started ]; then rm -f "$marker"; state=""; fi
-if [ "$state" = hold ]; then
-  if answers 1; then rm -f "$marker"; exit 0; fi
-  hold "сверка данных после миграции не прошла"
+state="" rev="" was="" head="" old=- dump=-
+if [ -f "$marker" ]; then read -r state rev was head old dump < "$marker" || true; fi
+
+case "$command:$state" in
+  :* | --accept:hold | --restore:hold | --restore:started | --restore:switching) ;;
+  *) echo "решать нечего: обновление не ждёт решения (status/update-switch)" >&2; exit 1 ;;
+esac
+if [ "$state" = hold ] && [ -z "$command" ]; then
+  if answers 1; then
+    if [ "$(revision_of "$prod")" = "$rev" ]; then new_is_up; else rm -f "$marker"; fi
+    exit 0
+  fi
+  hold "база обновлена до версии $rev, сверка данных не зелёная"
+fi
+if [ "$state" = started ] && [ -z "$command" ]; then
+  answers "$tries" || raise "завершающие шаги обновления до $rev прерваны"
+  echo "== $(date -Is) завершающие шаги обновления до $rev были прерваны — повторяю"
+  new_is_up
+  exit 0
 fi
 if [ -z "$state" ] && answers "${ERP_RECOVER_TRIES:-12}"; then exit 0; fi
 
@@ -68,6 +122,35 @@ if command -v flock >/dev/null 2>&1 && [ -d "$ERP_HOME/backups" ]; then
   exec 7>>"$ERP_HOME/backups/.lock"
   flock -w "${ERP_RECOVER_LOCK_WAIT:-900}" 7 || lost "идёт восстановление базы или копия"
 fi
+
+if [ "$command" = --accept ]; then
+  echo "== $(date -Is) владелец принял данные: поднимаю $rev"
+  echo 'alembic upgrade head' | finish_migration || hold "миграции до версии $rev не завершаются"
+  raise "версия $rev принята"
+  new_is_up
+  exit 0
+fi
+
+if [ "$command" = --restore ]; then
+  [ -s "$dump" ] || { echo "копии перед миграцией нет ($dump) — выбрать другую и восстановить: ./restore.sh <копия>" >&2; exit 1; }
+  echo "== $(date -Is) возвращаю версию $old и копию базы $dump"
+  code_back || { echo "прежнего кода $old на сервере нет — README.md «Ручное восстановление»" >&2; exit 1; }
+  exec 7>&-   # restore.sh takes this lock itself
+  code=0
+  bash "$prod/deploy/restore.sh" "$dump" || code=$?
+  if [ "$code" = 1 ]; then   # the database is as it was: so is everything else
+    exchange "$prod" "$ERP_HOME/app.failed" && rm -rf "$ERP_HOME/app.prev" && mv "$ERP_HOME/app.failed" "$ERP_HOME/app.prev"
+    docker tag erp-next:candidate erp-next:latest
+    hold "копия базы не восстановилась"
+  fi
+  rm -f "$marker"
+  [ "$code" = 0 ] || lost "база заменена копией, но сайт не запущен (restore.sh, код $code)"
+  # The same version is not tried again by itself.
+  if read -r full _ < "$attempts_file" 2>/dev/null; then echo "$full 3 $(date +%s)" > "$attempts_file"; fi
+  write_status update "Обновление до $rev отменено владельцем: база возвращена из копии, работает прежняя версия $old" "$(what_next)"
+  exit 0
+fi
+
 if [ -z "$state" ]; then
   echo "== $(date -Is) сайт не отвечает — запускаю контейнеры"
   raise "сайт не отвечал"
@@ -75,34 +158,28 @@ if [ -z "$state" ]; then
   exit 0
 fi
 
-echo "== $(date -Is) обновление до $rev было прервано"
-docker rm -f erp-migrate >/dev/null 2>&1 || true   # its transaction rolls back
-"$erp" up -d db < /dev/null || lost "не запустилась база"
+# --- switching -------------------------------------------------------------------------------------------------------
+echo "== $(date -Is) обновление до $rev не закончено"
+docker rm -f erp-migrate >/dev/null 2>&1 || true   # left running it would go on beside us; its transaction rolls back
+"$erp" up -d db < /dev/null || lost "обновление до $rev прервано; не запустилась база"
+now=""
 for _ in $(seq 1 30); do
   now=$(db_revision) && break
   sleep "${ERP_HEALTH_PAUSE:-5}"
 done
-[ -n "${now:-}" ] || lost "база не отвечает"
+[ -n "$now" ] || lost "обновление до $rev прервано; база не отвечает"
 
 if [ "$now" = "$was" ]; then
-  if [ "$moved" = 1 ] && [ "$(cat "$prod/REVISION" 2>/dev/null)" = "$rev" ] && [ -d "$ERP_HOME/app.prev" ]; then
-    rm -rf "$ERP_HOME/app.failed"
-    mv "$prod" "$ERP_HOME/app.failed" || lost "не убирается код $rev"
-    mv "$ERP_HOME/app.prev" "$prod" || { mv "$ERP_HOME/app.failed" "$prod"; lost "не возвращается прежний код"; }
-  fi
-  # Already promoted? Then the image that ran before is :previous.
-  new_image=$(image erp-next:candidate); old_image=$(image erp-next:previous)
-  if [ -n "$old_image" ] && [ "$(image erp-next:latest)" = "$new_image" ]; then docker tag erp-next:previous erp-next:latest; fi
+  code_back || lost "обновление до $rev прервано, база не менялась; прежний код не возвращается"
+  rm -f "$marker"   # code, image and database fit each other again: a fix on main may be installed even if the site is down
   raise "обновление до $rev прервано, база не менялась, прежняя версия возвращена"
-  rm -f "$marker"
-  echo "== база не менялась, работает прежняя версия $(cat "$prod/REVISION" 2>/dev/null)"
-elif [ "$now" = "$head" ]; then
-  [ -s "$status_dir/integrity/before.json" ] || hold "база обновлена до $head, снимка до миграции нет — сверить не с чем"
-  printf '%s\n' "$check_sh" | "$erp" run --rm --no-deps -T --name erp-migrate -v "$status_dir/integrity:/integrity" \
-    -e INTEGRITY_DIR=/integrity api sh -s || hold "база обновлена до $head, сверка данных не прошла"
-  raise "обновление до $rev прервано после миграции, сверка без расхождений"
-  rm -f "$marker"
-  echo "== миграции прошли, сверка без расхождений, работает новая версия $rev"
-else
-  hold "база на ревизии $now, не на прежней ($was) и не на новой ($head)"
+  text="Обновление до $rev прервано на середине: база не менялась, работает прежняя версия $(revision_of "$prod")"
+  tell update "$text" "$(what_next)"
+  echo "ПРЕРВАНО: $text"
+  exit 0
 fi
+[ -s "$status_dir/integrity/before.json" ] || hold "база обновлена до версии $rev, снимка до миграции нет — сверить не с чем"
+printf '%s\n' "$check_sh" | finish_migration || hold "база обновлена до версии $rev, сверка данных не прошла"
+mark started "$rev" "$was" "$head" "$old" "$dump"   # checked: from here it is an ordinary start of the new version
+raise "обновление до $rev прервано после миграции, сверка без расхождений"
+new_is_up

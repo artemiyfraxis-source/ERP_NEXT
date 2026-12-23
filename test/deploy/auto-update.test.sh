@@ -81,7 +81,7 @@ check "says so, without git's output" status_is 's["kind"] == "fetch" and s["rea
 # --- the site before GitHub: auto-update.sh beside a recover.sh of its own --------------------------------------------
 beside() {  # exit-code [last line] — the installed deploy/ with a recover.sh that answers so
   mkdir -p "$ERP_HOME/app/deploy"
-  cp "$repo/deploy/auto-update.sh" "$repo/deploy/update-request.sh" "$ERP_HOME/app/deploy/"
+  cp "$repo/deploy/auto-update.sh" "$repo/deploy/update-request.sh" "$repo/deploy/common.sh" "$ERP_HOME/app/deploy/"
   printf '#!/usr/bin/env bash\necho called >> "$ERP_HOME/recover.calls"\necho "%s"\nexit %s\n' "${2:-}" "$1" > "$ERP_HOME/app/deploy/recover.sh"
 }
 run_installed() { out=$(PATH="$bin:$PATH" ERP_GIT_REPO="$origin" bash "$ERP_HOME/app/deploy/auto-update.sh" 2>&1); rc=$?; }
@@ -107,11 +107,25 @@ check "exit 1" [ "$rc" = 1 ]
 check "a new version is not installed over it" no_update
 check "the reason says who decides" status_is '"решения владельца" in s["reason"]'
 
-case_name="the site is down and there is a new version"
-new_version down-new 'exit 0'
-beside 1 "САЙТ НЕ ПОДНЯТ: x"; run_installed
+case_name="the site is down and the fix is on main"
+new_version down-new 'cp "$ERP_HOME/status/update-status.json" "$ERP_HOME/seen" 2>/dev/null; exit 0'
+beside 1 "САЙТ НЕ ПОДНЯТ: x"; touch "$ERP_HOME/update-now"; run_installed
 check "the update goes on: exit 0" [ "$rc" = 0 ]
 check "it was unpacked" [ -d "$ERP_HOME/app.new" ]
+check "while it runs nothing fresh tells the button it has failed" [ ! -e "$ERP_HOME/seen" ]
+check "no banner is left" [ ! -e "$ERP_HOME/status/update-status.json" ]
+
+case_name="the site is down and the new version does not help"
+new_version down-bad 'echo "ОБНОВЛЕНИЕ ОСТАНОВЛЕНО (build): не собралась"; exit 1'
+beside 1 "САЙТ НЕ ПОДНЯТ: x"; run_installed
+check "exit 1" [ "$rc" = 1 ]
+check "the banner has both" status_is 's["kind"] == "start" and "не собралась" in s["reason"] and "САЙТ НЕ ПОДНЯТ: x" in s["reason"]'
+
+case_name="an update cut off earlier was put in order, GitHub does not answer"
+new_version repaired 'exit 0'; origin=$work/missing.git
+beside 0 "ПРЕРВАНО: Обновление до aaa прервано на середине"; run_installed
+check "exit 1" [ "$rc" = 1 ]
+check "the banner has both" status_is 's["kind"] == "fetch" and "прервано на середине" in s["reason"] and "GitHub" in s["reason"]'
 
 case_name="a run killed during the update is an attempt"
 new_version killed 'kill -9 $PPID'
@@ -121,6 +135,7 @@ check "three attempts are counted" [ "$(cut -d' ' -f2 "$ERP_HOME/status/auto-upd
 rm -rf "$ERP_HOME/app.new"; run_installed
 check "the fourth scheduled run does not start it" no_update
 check "but looks at the site" [ "$(wc -l < "$ERP_HOME/recover.calls")" -eq 4 ]
+check "and the banner says what to do" status_is '"не установилась" in s["reason"] and "erp-update now" in s["retry"] and "следующей версии" in s["retry"]'
 
 # --- update-request.sh -----------------------------------------------------------------------------------------------
 requests=$work/requests.git
@@ -150,7 +165,9 @@ timer; check "no mark: the site is left alone" calls 0
 echo "hold a b c 1" > "$ERP_HOME/status/update-switch"; timer
 check "waiting for the owner: left alone" calls 0
 echo "switching a b c 1" > "$ERP_HOME/status/update-switch"; timer
-check "cut off: repaired" calls 1
+check "cut off: put in order" calls 1
+echo "started a b c - -" > "$ERP_HOME/status/update-switch"; timer
+check "the last steps cut off: repeated" calls 2
 
 case_name="first run only remembers"
 new_home request; request "запрос"

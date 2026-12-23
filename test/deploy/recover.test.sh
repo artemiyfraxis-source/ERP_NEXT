@@ -23,6 +23,11 @@ setup() {  # name plan — the production runs old1234, new5678 is unpacked
   STUB_HEAD=$(printf '%s\n' "$2" | awk '$1 == "head" { print $2 }')
   export ERP_MIN_FREE_PCT=0 ERP_HEALTH_TRIES=1 ERP_HEALTH_PAUSE=0 ERP_RECOVER_TRIES=1 ERP_LAN_UNIT_DIR=$home/units
 }
+stopped_update() {  # update.sh runs to its own end
+  local script=$home/app.new/deploy/update.sh
+  PATH="$stubs:$PATH" bash -c "$(cat "$script")" "$script" > "$home/out.log" 2>&1
+  : > "$home/docker.log"
+}
 killed_update() {  # docker call (a pattern) at which update.sh dies
   local script=$home/app.new/deploy/update.sh
   export STUB_KILL_AT=$1
@@ -31,10 +36,10 @@ killed_update() {  # docker call (a pattern) at which update.sh dies
   unset STUB_KILL_AT
   : > "$home/docker.log"
 }
-recover() {
-  : > "$home/docker.log"
+recover() {  # [--accept | --restore]
+  : > "$home/docker.log"; rm -f "$home/status/update-status.json"
   local script=$home/app/deploy/recover.sh   # -c: it moves its own folder, see above
-  PATH="$stubs:$PATH" bash -c "$(cat "$script")" "$script" > "$home/recover.log" 2>&1; rc=$?
+  PATH="$stubs:$PATH" bash -c "$(cat "$script")" "$script" "$@" > "$home/recover.log" 2>&1; rc=$?
 }
 check() {  # description condition...
   local what=$1; shift
@@ -45,11 +50,17 @@ check() {  # description condition...
 }
 has() { grep -q -F -- "$1" "$home/docker.log"; }
 hasnt() { ! has "$1"; }
-said() { grep -q -F -- "$1" "$home/recover.log"; }
 raised() { grep -q -E '(^| )up -d$' "$home/docker.log"; }
 not_raised() { ! raised; }
 rev_is() { [ "$(cat "$home/$1/REVISION")" = "$2" ]; }
 marker() { cut -d' ' -f1 "$home/status/update-switch" 2>/dev/null; }
+banner() { grep -q -F -- "$1" "$home/status/update-status.json" 2>/dev/null; }
+no_banner() { [ ! -e "$home/status/update-status.json" ]; }
+snapshot() { mkdir -p "$home/status/integrity"; echo '{}' > "$home/status/integrity/before.json"; }
+fake_restore() {  # exit-code — the restore.sh of the previous code
+  # shellcheck disable=SC2016 # its own variables
+  printf '#!/usr/bin/env bash\necho "$1" > "$ERP_HOME/restored"\n[ %s != 0 ] || echo up > "$ERP_HOME/stub/site"\nexit %s\n' "$1" "$1" > "$home/app.prev/deploy/restore.sh"
+}
 image_is() { [ "$(cat "$home/stub/image_latest")" = "$1" ]; }
 
 # --- the site alone --------------------------------------------------------------------------------------------------
@@ -68,6 +79,7 @@ check "the next run finds it up" not_raised
 case_name="the site stays down"
 setup stays "head 0088_x"; echo down > "$home/stub/site"; export STUB_UP_FAILS=1; recover
 check "exit 1" [ "$rc" = 1 ]
+check "the banner says so" banner "САЙТ НЕ ПОДНЯТ: сайт не отвечал"
 check "the last line says so" bash -c "tail -1 '$home/recover.log' | grep -q '^САЙТ НЕ ПОДНЯТ: '"
 
 # --- an update killed half-way ---------------------------------------------------------------------------------------
@@ -81,6 +93,13 @@ check "its image was never replaced" image_is old
 check "a migration left running is stopped first" has "rm -f erp-migrate"
 check "the site is started" raised
 check "the mark is gone" [ -z "$(marker)" ]
+check "the banner tells what happened" banner "Обновление до new5678 прервано на середине: база не менялась, работает прежняя версия old1234"
+check "and what comes next" banner "erp-update now"
+
+case_name="killed between the swap of the folders and the next step"
+setup swap "$migration"; killed_update "stop api worker"; mv "$home/app.prev" "$home/app.new"; recover
+check "exit 0" [ "$rc" = 0 ]
+check "the previous code is found and back" rev_is app old1234
 
 case_name="killed inside the migration, nothing committed"
 setup migrating "$migration"; export STUB_PROD_MIGRATE_RC=137; killed_update "* api sh -s"
@@ -93,9 +112,11 @@ check "the site is started" raised
 
 case_name="killed after the migration, its check green"
 setup migrated "$migration"; killed_update "* api sh -s"
-echo down > "$home/stub/site"; mkdir -p "$home/status/integrity"; echo '{}' > "$home/status/integrity/before.json"; recover
+echo down > "$home/stub/site"; snapshot; recover
 check "exit 0" [ "$rc" = 0 ]
 check "the check that was cut off runs" has "INTEGRITY_DIR=/integrity api sh -s"
+check "so do the steps after an update" has "app.modules.identity.issue_logins"
+check "no banner over a working site" no_banner
 check "the new version stays" rev_is app new5678
 check "with its image" image_is new
 check "the site is started" raised
@@ -103,27 +124,75 @@ check "the mark is gone" [ -z "$(marker)" ]
 
 case_name="killed after the migration, its check red"
 setup red "$migration"; killed_update "* api sh -s"
-echo down > "$home/stub/site"; mkdir -p "$home/status/integrity"; echo '{}' > "$home/status/integrity/before.json"
+echo down > "$home/stub/site"; snapshot
 export STUB_PROD_MIGRATE_RC=24; recover; unset STUB_PROD_MIGRATE_RC
 check "exit 2" [ "$rc" = 2 ]
 check "the site is not started" not_raised
 check "it waits for the owner" [ "$(marker)" = hold ]
-check "and says so" said "ждёт решения владельца"
+check "the banner names both ways out" banner "поднять новую — recover.sh --accept, вернуть копию базы и прежнюю версию — recover.sh --restore"
+check "the new code stays" rev_is app new5678
+check "and the new image" image_is new
 recover
 check "the next run waits too" [ "$rc" = 2 ]
 check "and starts nothing" not_raised
 echo up > "$home/stub/site"; recover
 check "the owner started it: exit 0" [ "$rc" = 0 ]
 check "the wait is over" [ -z "$(marker)" ]
+check "the steps after an update run" has "app.modules.identity.issue_logins"
+
+red_check() {  # name — an update whose data check is red, stopped by itself
+  setup "$1" "$migration"; export STUB_PROD_MIGRATE_RC=24 STUB_PROD_MIGRATE_COMMITS=1
+  stopped_update; unset STUB_PROD_MIGRATE_RC STUB_PROD_MIGRATE_COMMITS
+  snapshot; echo down > "$home/stub/site"
+}
+case_name="a red check, then «поднять новую»"
+red_check accept; recover
+check "it waits: exit 2" [ "$rc" = 2 ]
+check "nothing started" not_raised
+recover --accept
+check "exit 0" [ "$rc" = 0 ]
+check "the migration is finished first" has "INTEGRITY_DIR=/integrity api sh -s"
+check "the new version is started" raised
+check "it is the new one" rev_is app new5678
+check "nothing to decide any more" [ -z "$(marker)" ]
+recover --accept
+check "a second time there is nothing to accept" [ "$rc" = 1 ]
+
+case_name="a red check, then «вернуть копию»"
+red_check restore; fake_restore 0; echo "abcdef 1 0" > "$home/status/auto-update.state"
+recover --restore
+check "exit 0" [ "$rc" = 0 ]
+check "from the dump taken right before the migration" bash -c "grep -q -E 'backups/pre-update/erp_.*-final.dump$' '$home/restored'"
+check "the previous code is back" rev_is app old1234
+check "with its image" image_is old
+check "nothing to decide any more" [ -z "$(marker)" ]
+check "the banner tells about it" banner "отменено владельцем: база возвращена из копии, работает прежняя версия old1234"
+check "the same version does not come back by itself" [ "$(cut -d' ' -f1,2 "$home/status/auto-update.state")" = "abcdef 3" ]
+
+case_name="a red check, the dump cannot be restored"
+red_check norestore; fake_restore 1; recover --restore
+check "exit 2" [ "$rc" = 2 ]
+check "everything is as it was: the new code" rev_is app new5678
+check "the new image" image_is new
+check "the previous code still kept" rev_is app.prev old1234
+check "still waits for the owner" [ "$(marker)" = hold ]
+
+case_name="the check gave no answer once"
+setup again "$migration"; export STUB_PROD_MIGRATE_RC=23 STUB_PROD_MIGRATE_COMMITS=1
+stopped_update; unset STUB_PROD_MIGRATE_RC STUB_PROD_MIGRATE_COMMITS; snapshot; echo down > "$home/stub/site"; recover
+check "asked again and green: exit 0" [ "$rc" = 0 ]
+check "the new version stays" rev_is app new5678
+check "and is started" raised
+
+case_name="the database does not answer"
+setup nodb "$migration"; killed_update "stop api worker"; : > "$home/stub/db_rev"; recover
+check "exit 1" [ "$rc" = 1 ]
+check "the mark stays for the next run" [ "$(marker)" = switching ]
+check "the code is not touched" rev_is app new5678
 
 case_name="killed after the migration, no snapshot to compare with"
 setup nosnapshot "$migration"; killed_update "* api sh -s"
 echo down > "$home/stub/site"; rm -rf "$home/status/integrity"; recover
-check "exit 2" [ "$rc" = 2 ]
-check "the site is not started" not_raised
-
-case_name="killed on another revision"
-setup between "$migration"; killed_update "stop api worker"; echo 0088_z > "$home/stub/db_rev"; recover
 check "exit 2" [ "$rc" = 2 ]
 check "the site is not started" not_raised
 
@@ -141,6 +210,7 @@ check "the update is marked as started" [ "$(marker)" = started ]
 recover
 check "exit 0" [ "$rc" = 0 ]
 check "the new version stays" rev_is app new5678
+check "the steps that were cut off run again" has "app.modules.identity.issue_logins"
 check "nothing started again" not_raised
 check "the mark is gone" [ -z "$(marker)" ]
 
