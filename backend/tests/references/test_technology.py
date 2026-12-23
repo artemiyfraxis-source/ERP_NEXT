@@ -684,7 +684,7 @@ def test_glued_to_the_value_before_it_the_word_may_belong_to_either_side(label):
     "22\n+20 AWG: 1,10", "22 AWG: 1,10 сдвоенный 20 AWG: 1,20",
     "22AWGx2: 1,10; 20 AWG: 1,20", "0,5мм²x2: 1,10; 20 AWG: 1,20", "AWG 22 + AWG 20: 1,10; 20 AWG: 1,20",
     "1,5+0,22+0,14 мм²: 1,10; 20 AWG: 1,20", "4+0,5: 1,10; 20 AWG: 1,20", "2 x 22 AWG: 1,10; инструмент 2151002-1 провод ПВХ; 20 AWG: 1,20", "0,5+0,5: 1,45", "22+20\n1,05",
-    "сплайс 22 AWG: 1,10; 20 AWG: 1,20", "cдвоенный 22 AWG: 1,10; 20 AWG: 1,20",  # a Latin «c»
+    "сплайс 22 AWG: 1,10; 20 AWG: 1,20", "несколько проводов 22 AWG: 1,10; 20 AWG: 1,20", "по 2 в контакт 22 AWG: 1,10; 20 AWG: 1,20", "cдвоенный 22 AWG: 1,10; 20 AWG: 1,20",  # a Latin «c»
     "сдвоенный провод ПВХ 22 AWG: 1,10\nпровод ФЭП 20 AWG: 1,20\n20 AWG: 1,20",
 ])
 def test_one_wire_takes_nothing_from_the_first_word_for_several_wires_on(cell):
@@ -708,6 +708,7 @@ def test_the_cell_says_when_it_is_for_one_wire_again():
     # It is said of what follows; in the brackets of an entry — of that entry.
     for cell, given in (("2 x 22 AWG: 1,10\n1,30 одиночный провод 20 AWG: 1,05", {20: "1,05", 24: ""}), ("2 x 22 AWG: 1,10; 24 AWG: 0,90 single 20 AWG: 1,05", {20: "1,05", 24: ""}),
                         ("2 x 22 AWG: 1,10; 24 AWG: 0,90 (одиночный); 20 AWG: 1,05", {24: "0,90", 20: "1,05"}),
+                        ("2 x 22 AWG: 1,10; одиночный провод 24 AWG: 0,90 +0,05; 20 AWG: 1,05", {24: "0,90 +0,05", 20: "1,05"}),
                         ("2 x 22 AWG: 1,10; 24 AWG: 0,90 UL1007 18 AWG: 1,30 (один провод); 20 AWG: 1,05", {24: "", 18: "", 20: "1,05"})):
         for record in _as_written_and_as_saved(cell):
             assert {awg: _joint(record, f"UL1007 {awg}AWG").crimp_height for awg in given} == given
@@ -782,7 +783,7 @@ def test_an_entry_for_several_wires_that_does_not_say_which_is_nobodys(label, li
 
 
 @pytest.mark.parametrize("label", ["провод ПВХ 22 AWG", "для 22 AWG", "22/20 AWG", "22 AWG (TXL)", "до 0,35 мм²", "0,35 мм² (FLU)", "провод ПВХ 24–20 AWG",
-                                   "22 AWG (max 2)", "22 AWG (7x0,25)", "22 AWG (7 жил)", "встроенный 22 AWG", "0,35 мм2 провод ПВХ", "0,35 мм² (провод UL1007)", "0,35 мм2*"])
+                                   "22 AWG (max 2)", "22 AWG (7x0,25)", "22 AWG (7 жил)", "встроенный 22 AWG", "0,35 мм2 провод ПВХ", "0,35 мм² (провод UL1007)", "0,35 мм2*", "многожильный 22 AWG"])
 def test_an_entry_with_other_words_is_not_taken_for_a_joint(label):
     """What else it asks for the cell alone cannot tell: no norm, never a guess (coordinator 23.12.2026)."""
     for record in _as_written_and_as_saved(f"24 AWG: 0,85; {label}: 1,10"):

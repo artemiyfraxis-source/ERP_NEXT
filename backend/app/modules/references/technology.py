@@ -259,11 +259,12 @@ _SIZES = rf"{_SIZE}(?:(?:(?:\s*{_UNIT})?\s*\+\s*{_SIZE}){{1,7}}|\s*[–—-]\s*{
 # «7 жил» are the strands of one), beside a times sign («2 x», «×2») or added up («22+20», `_PLUS`). Read by `_says_several`.
 _NUMBER_OF = r"(?<![\d.,мm])"  # a number of its own, not the «2» of «0,5 мм2 провод»
 _SEVERAL_WORDS = (
-    r"(?:(?:сдв|дво[йе]н|дв[уе]х|двуж|спар[ек]|парн|дубл|вдво|\bстро[ей]н|\bтро[йе]н|\bтр[её]х|\bчетыр|сплайс|splic|doubl|dupl|\btwin|\bdual|\btripl)\w*"
+    r"(?:(?:сдв|дво[йе]н|дв[уе]х|двуж|спар[ек]|парн|дубл|вдво|втро|нескольк|\bстро[ей]н|\bтро[йе]н|\bтр[её]х|\bчетыр|сплайс"
+    r"|splic|doubl|dupl|\btwin|\bdual|\btripl|\bsever|\bmultipl)\w*"
     r"|\b(?:сд|дв(?:а|е|ум|умя|ое|оих|оим|оими)?|пар(?:а|ы|у|е|ой|ою|ам|ами|ах)|тр(?:и|ём|ем|емя|ое|оих)|пят(?:ь|и|ью)|шест(?:ь|и|ью)"
     r"|dbl|two|pairs?|three|four)\b"
     rf"|{_NUMBER_OF}(?:[2-9]\s*-?\s*(?:[хx]\s*-?\s*)?(?:провод\w*|wire\w*|пр(?:ов)?\b)|[1-9]\d\s*провод(?:а|ов|ами|ам|ах)\b)"
-    rf"|{_NUMBER_OF}[2-6]\s*-?\s*(?:[хx]\s*-?\s*)?(?:жил\w*|шт\w*|в\b))")
+    rf"|{_NUMBER_OF}[2-6]\s*-?\s*(?:[хx]\s*-?\s*)?(?:жил\w*|шт\w*|в\s+(?:один|одн|контакт|терминал|наконечник|гильз|клемм)\w*))")
 _TIMES_SIGN = (rf"(?:{_NUMBER_OF}[2-6]\s*(?:[×✕✖]|\*(?=\s*(?:\d|$))|[хx](?:(?![^\W\d_])|(?=AWG)))"  # «2 x», «2xAWG 22»; not «2 хомута», not «мм 2*»
                r"|(?:[×✕✖*]|(?:(?<![^\W\d_])|(?<=AWG)|(?<=²))[хx])\s*[2-6](?![.,]?\d))")  # «x2», «22AWGx2»; not «x 2,5», not «max 2»
 _SEVERAL, _TIMES = re.compile(_SEVERAL_WORDS, re.IGNORECASE), re.compile(_TIMES_SIGN, re.IGNORECASE)
@@ -275,7 +276,7 @@ _SINGLE_WORDS = (r"(?:(?:одиночн|одинарн)\w*(?:\s+(?:провод|
                  r"|\bsingle\b(?![\s-]*wire[\s-]*seal)(?:[\s-]*wires?\b)?"
                  r"|(?:^|(?<=[(;])\s*|\b(?:для|на|под|в)\s+)1\s*-?\s*(?:провод\w*|пр(?:ов)?\b|жил[аеуы]?\b|жильн\w*)"  # not «2151002-1 провод ПВХ»
                  rf"|(?<![^\s(])1\s*[хx×*]\s*(?={_SIZE}\s*{_UNIT}))")
-_NOT_SINGLE = re.compile(r"\+|\b(?:не|кроме|вместо|not|non|except)\b", re.IGNORECASE)
+_NOT_SINGLE = re.compile(r"[^\W\d_]\s*\+|\+\s*[^\W\d_]|\b(?:не|кроме|вместо|not|non|except)\b", re.IGNORECASE)  # «1 провод + 1 провод»
 _SINGLE, _SINGLE_LABEL = re.compile(_SINGLE_WORDS, re.IGNORECASE), re.compile(rf"^{_SINGLE_WORDS}[\s:,.]*", re.IGNORECASE)
 _HOW_MANY = (("сд", 2), ("дв", 2), ("спар", 2), ("пар", 2), ("дубл", 2), ("вдв", 2), ("do", 2), ("du", 2), ("db", 2), ("tw", 2), ("pa", 2),
              ("стр", 3), ("тр", 3), ("th", 3), ("tr", 3), ("че", 4), ("fo", 4), ("пя", 5), ("ше", 6))  # by the beginning; «сплайс» does not say
@@ -294,7 +295,7 @@ _VALUED = re.compile(r"[\d—]")
 # What a line break or a «;» tears: «22 +» and «2 x» go on; «2» or «2-х» and, under it, «провода»; «22» and «+20 AWG»; «(2 провода)», «x2».
 _GOES_ON = re.compile(r"(?:\+|\b[2-6]\s*[хx×✕✖*])$", re.IGNORECASE)
 _COUNT_ALONE = re.compile(r"(?<![^\s(])(?<![хx×✕✖*±/+–—-]\s)[2-9](?:\s*-\s*[хx]?)?$", re.IGNORECASE)
-_ITS_NOUN = re.compile(r"-?\s*(?:[хx]\b\s*-?\s*)?(?:провод|жил|wire|шт|(?:пр(?:ов)?|в)\b)|[хx×✕✖*]", re.IGNORECASE)
+_ITS_NOUN = re.compile(r"-?\s*(?:[хx]\b\s*-?\s*)?(?:провод|жил|wire|шт|пр(?:ов)?\b)|[хx×✕✖*]", re.IGNORECASE)
 _OF_THE_ENTRY_ABOVE = re.compile(r"^(?:\(.*|[хx×✕✖*]\s*[2-6])$", re.IGNORECASE)
 _FORCE_NOTE = re.compile(rf"\(\s*({_SIZE}(?:\s*[–—-]\s*{_SIZE})?)\s*Н?\s*\)\s*$", re.IGNORECASE)
 
