@@ -44,6 +44,7 @@ from app.modules.production.infrastructure import (
     ProductionOperationOperatorRow,
     ProductionOutputRow,
     ProductionPlanEventRow,
+    ProductionQcInspectionRow,
     ProductionTaskRow,
     ProductionWorkSessionRow,
     ProductionWorkTimeLogRow,
@@ -252,6 +253,22 @@ def test_a_test_box_confirmed_and_taken_by_others_refuses(shop):
     assert "Мастер подтвердил(а) её" in text
     assert "уже взята в работу: Напарник" in text
     assert len(shop.rows(ProductionBoxRow)) == 2
+
+
+def test_a_test_box_accepted_by_qc_refuses_and_its_inspection_stays(shop):
+    """Приёмка ОТК не удаляется (0273) — откат говорит об этом до того, как спросит базу."""
+    work = shop.start(shop.cut, OWNER, ELINA, when=at(10, 5))
+    box = shop.submit(work, OWNER, ELINA, when=at(10, 30), good="4")
+    with shop.sessions() as session:
+        session.add(ProductionQcInspectionRow(id=uuid4(), box_id=box.id, inspector_id=MASTER.id, inspected_at=at(11), accepted=4,
+                                              rejected=0, defect_character="", defect_description=""))
+        session.commit()
+
+    text, code = shop.rollback(apply=True)
+
+    assert code == 1 and "из теста уже принята ОТК" in text
+    assert len(shop.rows(ProductionQcInspectionRow)) == len(shop.rows(ProductionBoxRow)) == 1
+    assert shop.rows(ProductionWorkTimeLogRow) != []
 
 
 def test_a_session_started_before_the_window_is_not_cut_in_half(shop):

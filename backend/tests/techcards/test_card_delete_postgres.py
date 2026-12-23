@@ -1,6 +1,6 @@
 """Удаление карточки ТК и проекта на настоящем PostgreSQL (блокировка проекта): против одновременной сборки, выдачи и правки
 ЭТК выигрывает одна из операций, строки-сироты и воскресшей карточки нет; замена базы сервера (scripts/sqlite_to_postgres.py)
-отказывается стирать выданные документы. Без ERP_TEST_POSTGRES_URL пропускается."""
+отказывается стирать выданные документы и журнал. Без ERP_TEST_POSTGRES_URL пропускается."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.pool import NullPool
@@ -32,7 +33,9 @@ from app.modules.techcards.infrastructure import (
 from app.modules.techcards.kitset_infrastructure import KitsetRow
 from app.modules.techcards.kitsets import KitAssembly, Kitset
 from app.modules.techcards.td_issues_infrastructure import TdIssueRow
-from app.shared.persistence import create_schema
+from app.shared.persistence import AuditEventRow, create_schema
+from app.modules.identity.infrastructure import IdentityUserRow
+from app.modules.production.baseline_infrastructure import ProductionPlanBaselineRow
 from app.modules.production.domain import ProductionOperation, ProductionTask
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.techcards.project_cards import TechcardValidationError
@@ -290,10 +293,16 @@ def test_two_edits_of_one_issued_etk_make_one_revision_and_one_conflict(pg_sessi
 # ── Замена базы сервера: scripts/sqlite_to_postgres.py --yes ─────────────
 
 
+def _administrator(name):
+    """The same login on the server and in the local base: one of the two rows has to go."""
+    return IdentityUserRow(id=uuid4(), login="admin", email="admin@example.test", name=name, department="Офис", role="admin",
+                           site=None, active=True)
+
+
 @pytest.fixture
 def replace_server(pg_sessions, tmp_path, monkeypatch):
-    """The script over the throwaway schema as the server and an empty SQLite base with one mark as the local ERP:
-    `replace_server("--yes")` replaces, `replace_server("--check")` only asks."""
+    """The script over the throwaway schema as the server and, as the local ERP, a SQLite base with one mark, one account and
+    one journal row: `replace_server("--yes")` replaces, `replace_server("--check")` only asks."""
     script = Path(__file__).parents[3] / "scripts" / "sqlite_to_postgres.py"
     spec = importlib.util.spec_from_file_location("sqlite_to_postgres", script)
     module = importlib.util.module_from_spec(spec)
@@ -301,6 +310,11 @@ def replace_server(pg_sessions, tmp_path, monkeypatch):
     source = tmp_path / "real.db"
     engine = create_engine(f"sqlite+pysqlite:///{source}", poolclass=NullPool)
     create_schema(engine)
+    with Session(engine) as session:
+        session.add_all([_administrator("Из локальной базы"), AuditEventRow(
+            id=uuid4(), aggregate_id=uuid4(), event_type="local", actor_id=uuid4(), actor_name="Тест", actor_department="",
+            occurred_at=NOW, details={})])
+        session.commit()
     engine.dispose()
     with closing(sqlite3.connect(source)) as local:
         local.execute("CREATE TABLE alembic_version (version_num VARCHAR(32))")
@@ -320,6 +334,7 @@ def replace_server(pg_sessions, tmp_path, monkeypatch):
         monkeypatch.setattr(sys, "argv", [script.name, *(["--check"] if mode == "--check" else ["--sqlite", str(source), mode, *zone])])
         return module.main()
 
+    run.script = module
     return run
 
 
@@ -328,26 +343,25 @@ def _marks(pg_sessions):
         return session.execute(text("SELECT key, value FROM operations_job_marks")).all()
 
 
-def _refused(replace_server, mode, cards, revisions, issues):
+def _refused(replace_server, mode, answer):
     with pytest.raises(SystemExit) as refused:
         replace_server(mode)
-    assert str(refused.value) == (
-        f"На сервере есть документы, которые хранят 5 лет: выданных ЭТК {cards}, ревизий ЭТК {revisions}, выпусков ТД {issues}. "
-        "Замена данных стёрла бы их — ничего не записано.")
+    assert str(refused.value) == f"{answer} — ничего не записано."
 
 
-def test_the_server_with_issued_documents_is_not_replaced_and_an_empty_one_still_is(pg_sessions, replace_server, capsys):
+def _documents(cards, revisions, issues):
+    return (f"На сервере есть документы, которые хранят 5 лет: выданных ЭТК {cards}, ревизий ЭТК {revisions}, выпусков ТД {issues}. "
+            "Замена данных стёрла бы их")
+
+
+def test_the_server_with_issued_documents_is_not_replaced(pg_sessions, replace_server):
     actor = Actor(id=uuid4(), name="Тест", department="")
     _staff(pg_sessions)
-    draft = _project_with_a_draft(pg_sessions, actor)
-    assert replace_server("--check") == 0 and "можно заменить" in capsys.readouterr().out  # nothing is issued yet
-    assert _count(pg_sessions, ProjectTechcardRow) == 1  # and the question changes nothing
-
-    _issue(pg_sessions, draft, actor)
-    _refused(replace_server, "--yes", 1, 1, 1)
+    _issue(pg_sessions, _project_with_a_draft(pg_sessions, actor), actor)
+    _refused(replace_server, "--yes", _documents(1, 1, 1))
     with pg_sessions() as reader:  # people work while the server is asked: the question waits for no lock of theirs
         reader.scalars(select(ProjectTechcardRow)).all()
-        _refused(replace_server, "--check", 1, 1, 1)
+        _refused(replace_server, "--check", _documents(1, 1, 1))
     assert _count(pg_sessions, TechcardRevisionRow) == _count(pg_sessions, TdIssueRow) == _count(pg_sessions, ProjectTechcardRow) == 1
 
     with pg_sessions() as session:  # an issued ETK without its revision and kit rows is an issued ETK all the same
@@ -355,12 +369,61 @@ def test_the_server_with_issued_documents_is_not_replaced_and_an_empty_one_still
             for row in session.scalars(select(model)):
                 session.delete(row)
         session.commit()
-    _refused(replace_server, "--check", 1, 0, 0)
-    _refused(replace_server, "--yes", 1, 0, 0)
+    _refused(replace_server, "--check", _documents(1, 0, 0))
+    _refused(replace_server, "--yes", _documents(1, 0, 0))
     assert _marks(pg_sessions) == []
 
-    with pg_sessions() as session:  # a new server: a project with nothing issued
-        session.delete(session.get(ProjectTechcardRow, draft.id))
+
+def test_a_server_where_people_have_worked_is_not_replaced(pg_sessions, replace_server):
+    """Nothing is issued, but the journal and the evidence tables hold rows, and the base lets nobody empty them (0273)."""
+    _project_with_a_draft(pg_sessions, Actor(id=uuid4(), name="Тест", department=""))
+    with pg_sessions() as session:
+        session.add(ProductionPlanBaselineRow(id=uuid4(), number=1, created_at=NOW, created_by_id=uuid4(), created_by="Тест", skipped=0))
         session.commit()
+    journal = _count(pg_sessions, AuditEventRow)
+    for mode in ("--check", "--yes"):
+        _refused(replace_server, mode, "На сервере уже есть журнал действий и записи под паспортами: "
+                                       f"audit_events {journal}, production_plan_baselines 1. Их база не отдаёт: "
+                                       "перенос возможен только в новую пустую базу")
+    assert _marks(pg_sessions) == [] and _count(pg_sessions, AuditEventRow) == journal > 0
+    assert _count(pg_sessions, KitsetRow) == _count(pg_sessions, ProjectTechcardRow) == 1
+
+
+def test_nobody_writes_to_the_server_between_the_count_and_the_commit(pg_sessions, replace_server, monkeypatch):
+    """A row of the old server written after its journal was counted would stay in the new base."""
+    counted = replace_server.script.refuse_to_drop_evidence
+
+    def count_and_let_another_write(conn):
+        counted(conn)
+        for late in (AuditEventRow(id=uuid4(), aggregate_id=uuid4(), event_type="late", actor_id=uuid4(), actor_name="Тест",
+                                   actor_department="", occurred_at=NOW, details={}), _administrator("Опоздавший")):
+            with pg_sessions() as session, pytest.raises(DBAPIError) as waited:
+                session.execute(text("SET LOCAL lock_timeout = '200ms'"))
+                session.add(late)
+                session.flush()
+            assert waited.value.orig.sqlstate == "55P03"  # lock_not_available: the writer waits for the replacement
+
+    monkeypatch.setattr(replace_server.script, "refuse_to_drop_evidence", count_and_let_another_write)
+    assert replace_server("--yes") == 0
+    with pg_sessions() as session:
+        assert session.scalars(select(AuditEventRow.event_type)).all() == ["local"]
+
+
+def test_a_new_server_gets_the_local_base_with_its_journal(pg_sessions, replace_server, capsys):
+    """An account and a project card, nothing in the journal. The account goes by DELETE: signatures refer to accounts, and a
+    TRUNCATE would reach them."""
+    with SqlAlchemyTechcardsUnitOfWork(pg_sessions) as uow:
+        uow.kitsets.save(Kitset(project="621К.2", customer="", calc_source="", updated_at=NOW, updated_by="Тест", created_at=NOW,
+                                assemblies=(KitAssembly(index="КБ1", name="Жгут", run=Decimal(5)),)))
+        uow.commit()
+    with pg_sessions() as session:
+        session.add(_administrator("С нового сервера"))
+        session.commit()
+    assert replace_server("--check") == 0 and "можно заменить" in capsys.readouterr().out
+    assert (_marks(pg_sessions), _count(pg_sessions, KitsetRow)) == ([], 1)  # the question changes nothing
+
     assert replace_server("--yes") == 0
     assert _marks(pg_sessions) == [("from", "local")] and _count(pg_sessions, KitsetRow) == 0
+    with pg_sessions() as session:
+        assert session.scalars(select(IdentityUserRow.name)).all() == ["Из локальной базы"]
+        assert session.scalars(select(AuditEventRow.event_type)).all() == ["local"]

@@ -11,6 +11,9 @@ import time
 from pathlib import Path
 
 import pytest
+from sqlalchemy import Table, event
+
+from tests.evidence_guards import guard_created_table
 
 _PREFIX = "erp-pytest-"
 _STALE_AFTER_SECONDS = 24 * 60 * 60
@@ -50,6 +53,9 @@ def _remove_stale_runs(root: Path) -> None:
                 shutil.rmtree(path, ignore_errors=True)
         except OSError:
             continue
+
+
+event.listen(Table, "after_create", guard_created_table)   # migration 0273 on every schema built from the models
 
 
 @pytest.fixture(autouse=True)

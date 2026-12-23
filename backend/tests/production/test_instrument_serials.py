@@ -19,6 +19,7 @@ from app.modules.production.rf_interfaces import RfDetails, RfInterface
 from app.modules.production.traceability import InstrumentKind, InstrumentStatus, MeasurementInstrument
 from app.shared.persistence import AuditEventRow
 from app.workflows.instrument_serials import assign_serials, main
+from tests.evidence_guards import evidence_unlocked
 from tests.factories import Actor
 from tests.production.test_api import production_api  # noqa: F401
 from tests.production.test_instruments_api import _as
@@ -116,12 +117,14 @@ def test_api_cli_and_assignment_share_audit_year_and_structured_ends(production_
     item_id = UUID(item["id"])
     with sessions().begin() as session:
         registration = session.scalar(select(AuditEventRow).where(AuditEventRow.aggregate_id == item_id))
-        if source == "none":
-            session.delete(registration)
-        else:
-            registration.occurred_at = datetime(2024, 1, 2)
-            if source == "first_audit":
-                registration.event_type = "production.instrument_updated"
+        with evidence_unlocked(session, "audit_events"):   # a card from before the journal, or registered in another year
+            if source == "none":
+                session.delete(registration)
+            else:
+                registration.occurred_at = datetime(2024, 1, 2)
+                if source == "first_audit":
+                    registration.event_type = "production.instrument_updated"
+        if source != "none":
             session.add(AuditEventRow(id=uuid4(), aggregate_id=item_id,
                 event_type="production.instrument_imported", actor_id=ACTOR.id, actor_name=ACTOR.name,
                 actor_department=ACTOR.department, occurred_at=datetime(2022, 3, 4), details={}))
