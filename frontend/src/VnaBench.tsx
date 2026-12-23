@@ -491,14 +491,14 @@ function ArinstCalibration({ reason, session, act, result, panelRef, kits, pinne
 }
 
 /** `otkSerial` — заводской номер изделия из карточки ОТК (ссылка `otk_serial`): рабочее место находит его само, как при скане. */
-export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onClassic, fresh = false }: {
+export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onClassic, fresh = "" }: {
   canEdit: boolean; connection?: (device: VnaBenchDevice) => ReactNode; otkSerial?: string;
   /** Карточка прибора отдаёт шапку рабочему месту (владелец 04.12.2026): «Журнал замеров» и «Закрыть» — в одной строке. */
   close?: () => void; onJournal?: () => void;
   /** Временно, до проверки этого окна на приборе: открыть старое (`vnaClassic`). */
   onClassic?: () => void;
-  /** Окно только что сменили: изделие выбирают заново — на кабелях могло быть не последнее измеренное. */
-  fresh?: boolean;
+  /** Окно сменили или открыли заново после сбоя: изделие выбирают заново — на кабелях могло быть не последнее измеренное. Какими словами попросить. */
+  fresh?: string;
 }) {
   const [state, setState] = useState<VnaBenchState | null>(null);
   const [error, setError] = useState("");
@@ -580,8 +580,11 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onC
     });
     if (text && after) turned?.(text, after);
   };
+  // Окно закрыли или сменили, пока ждали ответ: дальше отсюда ничего не уходит — на экране уже другое, и прибор показал бы не то изделие.
+  const gone = useRef(false);
+  useEffect(() => { gone.current = false; return () => { gone.current = true; }; }, []);
   const act: Act = async (key, operation) => {
-    if (operationPending.current) return false;
+    if (operationPending.current || gone.current) return false;
     operationPending.current = true;
     stateGeneration.current += 1;
     stateRequest.current = null;
@@ -946,14 +949,14 @@ export const fixtureSummary = (target: Extract<VnaBenchTarget, { kind: "instrume
   return [chain, pair].filter(Boolean).join(" · ");
 };
 /** Норма объекта одной строкой (один раз на экране): «норма КСВН ≤ 1,298, 1–4 000 МГц (IEC 61169-8)». */
-function ObjectPanel({ fresh = false, linkedNumber, state, session, calibrationValid, canEdit, busy, blockedStart, act, open, header, visible, freshReadings, view, loadError,
+function ObjectPanel({ fresh = "", linkedNumber, state, session, calibrationValid, canEdit, busy, blockedStart, act, open, header, visible, freshReadings, view, loadError,
   openChecks, checkSteps = 0, abort, abortBusy = false, onPlan, openError = "", latest, reload, adapterChoice, onAdapter }: {
   openError?: string;
   /** Последний ответ сервера: может быть новее `state` этого рендера. */
   latest: { current: VnaBenchState | null };
   reload: () => Promise<VnaBenchState | null>;
   adapterChoice: StandPortChoice | null; onAdapter: (port: 1 | 2, off: boolean) => void;
-  fresh?: boolean; linkedNumber?: string; state: VnaBenchState; visible: boolean; loadError?: string;
+  fresh?: string; linkedNumber?: string; state: VnaBenchState; visible: boolean; loadError?: string;
   /** Шапка и полосы над рабочим местом: поле скана и что выбрано на экране — полоса неудачи сверяет с потерянным и может вернуть его
    *  переходы на схему. */
   header: (scan: ReactNode, chosen: BenchChosen, restoreLinks: () => void) => ReactNode;
@@ -1009,7 +1012,7 @@ function ObjectPanel({ fresh = false, linkedNumber, state, session, calibrationV
     : !fresh && session?.items.at(-1) ? modeOf(session.items.at(-1)!.target) : null);
   const [passportError, setPassportError] = useState("");
   // Замер не начат: сервер назвал, что в цепочке изменилось с тех пор, как план показан.
-  const [chainNotice, setChainNotice] = useState(fresh ? "Окно сменили — отсканируйте изделие заново" : "");
+  const [chainNotice, setChainNotice] = useState(fresh);
   // «Заводской №» своей сборки для следующего замера (владелец 17.12.2026): как набран; после перезагрузки — номер последней.
   const [adhocNumber, setAdhocNumber] = useState(() => {
     const last = fresh ? null : session?.failure?.target ?? session?.items.at(-1)?.target;
@@ -1069,8 +1072,11 @@ function ObjectPanel({ fresh = false, linkedNumber, state, session, calibrationV
   occupied.current = busy;
   const shownSession = useRef(session);
   shownSession.current = session;
+  const gone = useRef(false);
+  useEffect(() => { gone.current = false; return () => { gone.current = true; }; }, []);
   /** `after` — состояние сразу после записи стенда: план идёт по нему, а не по прежнему сеансу этого рендера. */
   async function loadPlan(asked: VnaBenchTarget, after?: VnaBenchState): Promise<VnaBenchPlan | null> {
+    if (gone.current) return null;   // окно уже сменили
     const newest = after ?? latest.current ?? state, live = newest.session?.status === "open" ? newest.session : session;
     setPlanError(""); setPlanned(null);
     const request = ++planRequest.current;   // и для набора: поздний план прежнего изделия ему не достанется
@@ -1089,7 +1095,7 @@ function ObjectPanel({ fresh = false, linkedNumber, state, session, calibrationV
     if (paired) setSuggested(null);   // подбор до выбора пары к ней не относится
     try {
       const result = settledPlan(await vnaBenchApi.plan(sid, next));
-      if (request !== planRequest.current) return null;
+      if (gone.current || request !== planRequest.current) return null;
       // Пока план считался, стенд сменился: его ответ — о прежних сторонах. Не берём, читаем заново.
       if (single && latest.current && standSign(latest.current) !== stand) { const again = followStand(next, latest.current); setSuggested(null); setTarget(again); return await loadPlan(again); }
       // Сторона в запросе — не та, что на стенде: чертёж ещё прежний. Берём стенд и сторону из ответа и спрашиваем заново.

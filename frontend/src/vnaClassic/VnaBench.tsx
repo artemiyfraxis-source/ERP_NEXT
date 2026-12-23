@@ -17,6 +17,7 @@ import { buildStandChain, deriveStandStatus } from "./vnaStandModel";
 import { qualityApi, type PassportQueue } from "../qualityApi";
 import { latestVerdict, verdictBig } from "../vswrLegacyBorder";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
+import { useTyped } from "./typed";
 import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, kitDefaultFixtures, kitMainAction, linksKey, linksNamed, openCheck, sameObject, withLinks, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
 import {
   CALIBRATION_REFUSALS,
@@ -485,9 +486,9 @@ function ArinstCalibration({ reason, session, act, result, panelRef, kits, pinne
 }
 
 /** `otkSerial` — заводской номер изделия из карточки ОТК (ссылка `otk_serial`): рабочее место находит его само, как при скане. */
-export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, fresh = false }: {
-  /** Не из `main`: окно только что сменили — изделие выбирают заново. */
-  fresh?: boolean;
+export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, fresh = "" }: {
+  /** Не из `main`: окно сменили или открыли заново после сбоя — изделие выбирают заново; здесь — какими словами попросить. */
+  fresh?: string;
   canEdit: boolean; connection?: (device: VnaBenchDevice) => ReactNode; otkSerial?: string;
   /** Карточка прибора отдаёт шапку рабочему месту (владелец 04.12.2026): «Журнал замеров» и «Закрыть» — в одной строке. */
   close?: () => void; onJournal?: () => void;
@@ -540,8 +541,11 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, fre
       ? refusalText({ code: detail.code, message: typeof detail.message === "string" ? detail.message : "" })
       : failureText(reason, "")) || REFUSAL_FALLBACK;
   };
+  // Окно закрыли или сменили, пока ждали ответ: дальше отсюда ничего не уходит — на экране уже другое, и прибор показал бы не то изделие.
+  const gone = useRef(false);
+  useEffect(() => { gone.current = false; return () => { gone.current = true; }; }, []);
   const act: Act = async (key, operation) => {
-    if (operationPending.current) return false;
+    if (operationPending.current || gone.current) return false;
     operationPending.current = true;
     stateGeneration.current += 1;
     stateRequest.current = null;
@@ -929,9 +933,9 @@ function FixtureChain({ side, options, value, onChange, disabled }: {
 
 
 /** Норма объекта одной строкой (один раз на экране): «норма КСВН ≤ 1,298, 1–4 000 МГц (IEC 61169-8)». */
-function ObjectPanel({ fresh = false, linkedNumber, state, session, calibrationValid, canEdit, busy, blockedStart, act, open, header, visible, freshReadings, view, loadError,
+function ObjectPanel({ fresh = "", linkedNumber, state, session, calibrationValid, canEdit, busy, blockedStart, act, open, header, visible, freshReadings, view, loadError,
   openChecks, checkSteps = 0, abort, abortBusy = false }: {
-  fresh?: boolean; linkedNumber?: string; state: VnaBenchState; visible: boolean; loadError?: string;
+  fresh?: string; linkedNumber?: string; state: VnaBenchState; visible: boolean; loadError?: string;
   /** Шапка над рабочим местом: полоса состояния и что выбрано на экране — полоса неудачи сверяет с потерянным и может вернуть его
    *  переходы на схему. */
   header: (strip: ReactNode, chosen: BenchChosen, restoreLinks: () => void) => ReactNode;
@@ -955,7 +959,7 @@ function ObjectPanel({ fresh = false, linkedNumber, state, session, calibrationV
   const [planSession, setPlanSession] = useState<string | null>(null);
   // Прочитанный план, экран которого на ВАЦ ещё не отправлен: прибор был занят.
   const [planned, setPlanned] = useState<{ target: VnaBenchTarget; request: number } | null>(null);
-  const [error, setError] = useState(fresh ? "Окно сменили — отсканируйте изделие заново" : "");
+  const [error, setError] = useState(fresh);
   const [looking, setLooking] = useState(false);
   const [missing, setMissing] = useState("");
   const [fixtures, setFixtures] = useState<ProductionInstrument[] | null>(null);
@@ -981,6 +985,9 @@ function ObjectPanel({ fresh = false, linkedNumber, state, session, calibrationV
   const [remeasureReason, setRemeasureReason] = useState("");
   const [remeasureAsked, setRemeasureAsked] = useState(false);
   const [overview, setOverview] = useState<VswrTaskOverview | null>(null);
+  const measured = target?.kind === "adhoc" ? benchItem(session, target) : null;
+  useTyped(target?.kind === "adhoc" ? !measured?.recorded_at || adhocNumber.trim() !== ((measured.target as { factory_number?: string | null }).factory_number ?? "") : Boolean(adhocNumber.trim()));
+  useTyped(Boolean(remeasureReason.trim() || confirmReason.trim() || fmaxText.trim() || kitSelected || kitFixtures.some(Boolean)));
   // Подбор переходов СИ по разъёмам: что подставлено само и что ещё подходит (для «заменить ▾»), по СИ.
   const [suggested, setSuggested] = useState<{ instrumentId: string; ids: Set<string>; choices: Record<"left" | "right", VnaBenchFixtureChoice[]> } | null>(null);
   const scanRef = useRef<HTMLInputElement>(null);
@@ -1010,13 +1017,15 @@ function ObjectPanel({ fresh = false, linkedNumber, state, session, calibrationV
   const live = useRef({ session, busy });
   live.current = { session, busy };
 
+  const gone = useRef(false);
+  useEffect(() => { gone.current = false; return () => { gone.current = true; }; }, []);
   async function loadPlan(next: VnaBenchTarget) {
-    if (!sessionId || (next.kind === "instrument" && next.kit)) return;   // a kit has no adapter plan
+    if (gone.current || !sessionId || (next.kind === "instrument" && next.kit)) return;   // a kit has no adapter plan
     const request = ++planRequest.current;
     setPlan(null); setPlanned(null); setError("");
     try {
       const result = await vnaBenchApi.plan(sessionId, next);
-      if (request !== planRequest.current) return;
+      if (gone.current || request !== planRequest.current) return;
       const suggestion = result.fixture_suggestion;
       if (next.kind === "instrument" && suggestion) {
         setSuggested((current) => ({ instrumentId: next.instrument_id, choices: suggestion.choices,
@@ -1629,7 +1638,7 @@ function ObjectPanel({ fresh = false, linkedNumber, state, session, calibrationV
       {target.kind === "adhoc" && plan.chain && <ManualChain chain={plan.chain} locked={!canEdit || Boolean(busy) || inProgress} onChain={setChain} />}
     </>}
     {session && session.steps.length > 1 && !ready && <StepList session={session} calibrationValid={calibrationValid} calibrationReason={state.calibration.reason} />}
-    {error && <div className="error-banner" role="alert">{error}</div>}
+    {error && <div className="error-banner" role="alert">{!session && error === fresh ? "Откройте сеанс и отсканируйте изделие" : error}</div>}
     {passportError && <div className="error-banner" role="alert">{passportError}</div>}
     {passportOpen && session && item && item.target.kind === "adhoc" && <AdhocPassportWindow sessionId={session.id} item={item}
       close={() => setPassportOpen(false)} refresh={() => act("passport", () => vnaBenchApi.state())} />}

@@ -1,5 +1,6 @@
-import { useLayoutEffect, useRef, useState, type ComponentProps, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { useConfirm } from "../useConfirm";
+import { Typed } from "./typed";
 import { VnaBench } from "./VnaBench";
 import "./VnaClassic.css";
 import standCss from "./VnaStand.css?url";
@@ -7,22 +8,15 @@ import wizardCss from "./VnaWizard.css?url";
 
 const CSS_WAIT_MS = 5000;
 
-type Field = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
-/** Набрано и ещё на экране: причина, номер, мера, частота; галочки и поле скана — не в счёт. */
-const holds = (field: Field) => field.isConnected && field.name !== "vna-object" && field.type !== "checkbox" && (field.type === "radio" ? (field as HTMLInputElement).checked : field.value.trim() !== "");
-
 /** Старое окно стенда ВАЦ. Его таблицы подключены, только пока оно открыто, и стоят раньше общих: при равном весе правил побеждает
  *  styles.css — как и на `main`, где стили экранов собраны до него. Метка `.vna-classic` стоит на `body`: окна ERP рисуются порталом, рядом
  *  с приложением, а не внутри этого блока. */
 export default function VnaClassic({ onNew, ...bench }: ComponentProps<typeof VnaBench> & { onNew: () => void }) {
   const [styled, setStyled] = useState(false);
   const [ask, askWindow] = useConfirm();
-  const box = useRef<HTMLDivElement>(null), touched = useRef(new Set<Field>());
-  const touch = (event: FormEvent) => { if (/^(INPUT|SELECT|TEXTAREA)$/u.test((event.target as Element).tagName)) touched.current.add(event.target as Field); };
+  const typed = useRef(new Set<object>());
   const toNew = async () => {
-    // Своя сборка выбирается кнопками: заполненная видна по ним, а не по полям.
-    const typed = [...touched.current].some(holds) || box.current?.querySelector(".vnac-pick-button:not(.empty)");
-    if (typed && !await ask({ title: "Перейти в новое окно?", action: "Перейти в новое окно", text: "Набранное в этом окне не сохранится: своя сборка, причина, выбранная мера." })) return;
+    if (typed.current.size && !await ask({ title: "Перейти в новое окно?", action: "Перейти в новое окно", text: "Набранное в этом окне не сохранится: своя сборка, причина, выбранная мера." })) return;
     onNew();
   };
   useLayoutEffect(() => {
@@ -44,6 +38,6 @@ export default function VnaClassic({ onNew, ...bench }: ComponentProps<typeof Vn
   return <>
     <p className="vna-classic-line" role="note">Старое окно стенда — временно, до проверки нового на приборе · <button type="button" className="link-button" onClick={() => void toNew()}>Новое окно</button></p>
     {askWindow}
-    {styled ? <div className="vna-classic-box" ref={box} onInputCapture={touch} onChangeCapture={touch}><VnaBench {...bench} /></div> : <p className="empty" role="status">Загрузка…</p>}
+    {styled ? <Typed.Provider value={typed.current}><VnaBench {...bench} /></Typed.Provider> : <p className="empty" role="status">Загрузка…</p>}
   </>;
 }

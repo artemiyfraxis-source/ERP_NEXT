@@ -5,6 +5,7 @@ import { VnaTargetList } from "./VnaTargetList";
 import { CablePicker, ConnectorPicker, connectorNote } from "./VnaPickers";
 import { otkTarget } from "./VnaWizard";
 import { benchTargetKey } from "./vnaBenchWorkflow";
+import { useTyped } from "./typed";
 import { countedMeasure, latestVerdict } from "../vswrLegacyBorder";
 import { vnaBenchApi, type AdhocChoices, type AdhocNorm, type VnaBenchAdapterChoice, type VnaBenchPlan, type VnaBenchTarget } from "./vnaBenchApi";
 
@@ -247,6 +248,7 @@ export function AdhocRow({ target, locked, onPick, number = "", onNumber, focus 
   const picked = useRef(target ? benchTargetKey(target) : "");
   // Only the operator's edits pick or drop the assembly — a restored one stays while the base loads.
   const dirty = useRef(false);
+  useTyped(!target && Boolean(draft.a || draft.b || draft.length.trim()));   // кабель подставляется и сам
   const edit = (change: Partial<typeof draft>) => { dirty.current = true; setDraft({ ...draft, ...change }); };
   useEffect(() => {
     let live = true;
