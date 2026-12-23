@@ -3990,6 +3990,8 @@ def _card_missing_mark() -> str:
 # Why a crimp has no norm (`techcard_build.enrich_terminal_norms`): a note inside `terminalNorm` / `terminalNormB`, one
 # warning each. The generator's comparison leaves it out (`etk_derive.comparable_document`): the norm itself is compared.
 NORM_GAPS_KEY = "gaps"
+_WIRE_UNKNOWN, _WIRE_NOT_IN_BASE, _ROW_EMPTY = "сечение провода не определено", "сечения провода нет в базе", "в строке базы она не заполнена"
+_NO_ENTRY, _NO_ENTRIES = "в строке нет значения для этого сечения", "в строке нет значения для этих сечений"  # of one section, of several
 
 
 def _quoted(names: object) -> str:
@@ -4011,10 +4013,10 @@ def _norm_gap_words(gap: Mapping[str, Any]) -> tuple[str, str] | None:
                          else f"сумма сечений отличается от ближайшего сечения строки, {nearest}, больше чем на 10 %" if nearest
                          else f"сумма сечений вне диапазона производителя {limit} (допуск ±10 %)" if joint
                          else f"вне диапазона производителя {limit}"),
-        "no_value": (section, UNTOLD_NORM_WARNINGS[2]),
-        "no_section": (together, f"сечение не определено: {wires}") if joint else (wires, UNTOLD_NORM_WARNINGS[0]),
-        "section_from_name": (together if joint else wires, f"сечения {wires if joint else 'провода'} нет в базе, в названии {proposed}: "
-                                                            "внесите его в строку провода"),
+        "no_value": (section, _ROW_EMPTY), "no_entry": (section, _NO_ENTRY), "no_range": (section, "диапазон в строке не заполнен"),
+        "no_section": (together, f"сечение не определено: {wires}") if joint else (wires, _WIRE_UNKNOWN),
+        "section_from_name": (together if joint else wires, (f"сечения {wires} нет в базе" if joint else _WIRE_NOT_IN_BASE)
+                              + f", в названии {proposed}: внесите его в строку провода"),
         "pairing_unknown": (together, f"не указано, какие из них в одном терминале: {wires}"),
         "pairing_differs": (together, f"на листе и по контактам они сведены по-разному: {wires}"),
     }.get(str(gap.get("reason") or ""))
@@ -4030,7 +4032,11 @@ def _norm_gap_warnings(head: str, terminal: str, gaps: Sequence[Mapping[str, Any
             texts.append(f"{head}сечение провода {_quoted(gap.get('wires'))} не подтверждено базой — норма терминала {terminal} по строке без сечения")
         elif words := _norm_gap_words(gap):
             told.setdefault(words[1], []).append(words[0])
-    return [f"{head}{MISSING_TERMINAL_NORM} {terminal} для {', '.join(dict.fromkeys(of))} — {why}" for why, of in told.items()] + texts
+    said = []
+    for why, named in told.items():
+        of = list(dict.fromkeys(named))
+        said.append(f"{head}{MISSING_TERMINAL_NORM} {terminal} для {', '.join(of)} — {_NO_ENTRIES if why == _NO_ENTRY and len(of) > 1 else why}")
+    return said + texts
 
 
 def _terminal_warnings(op: Mapping[str, Any], position: int, code: str) -> list[str]:
@@ -4065,10 +4071,11 @@ NO_PINOUT_WARNING = "нет распиновки"
 WIRE_SIMILAR_WARNING = "не найден в БД; похож"
 # A wire Ø typed in the card that the base gives otherwise (review #1452): the typed one stays, the warning says both.
 WIRE_TYPED_WARNING = "оставлено введённое в карте"
-# Missing norms nothing told of before 23.12.2026: of a wire of unknown section, of a row the base keeps empty. Their crimps
-# never had a number: one that loses it changes in more than its warnings.
-UNTOLD_NORM_WARNINGS = ("сечение провода не определено", "сечения провода нет в базе", "в строке базы она не заполнена")
+# Missing norms nothing told of before 23.12.2026: of a wire of unknown section, of a row the base keeps empty or fills for other
+# sections. Their crimps never had a number: one that loses it changes in more than its warnings.
+UNTOLD_NORM_WARNINGS = (_WIRE_UNKNOWN, _WIRE_NOT_IN_BASE, _ROW_EMPTY, _NO_ENTRY, _NO_ENTRIES)
 SECTION_UNCONFIRMED_WARNING = "не подтверждено базой"
+_UNCONFIRMED = re.compile(rf"^(Операция \d+ \(.+?\): сечение провода «.+?») {SECTION_UNCONFIRMED_WARNING}")
 QUIET_WARNINGS = (NO_PINOUT_WARNING, WIRE_SIMILAR_WARNING, WIRE_TYPED_WARNING, *UNTOLD_NORM_WARNINGS, SECTION_UNCONFIRMED_WARNING)
 _QUIET_IDENTITY = (
     # «Провод «X» не найден в БД; похожая строка: …» — the wire and the kind; the similar marks may change with the base.
@@ -4077,16 +4084,23 @@ _QUIET_IDENTITY = (
     re.compile(r"^((?:Ø|Ø жилы) провода «.*?») в карте .*, в БД "),
     # «Операция 5 (PRS_…): нет нормы терминала X для «Y» — сечение провода не определено» — the operation and the wire.
     re.compile(rf"^(Операция \d+ \(.+?\): {MISSING_TERMINAL_NORM} .+?) — (?:{'|'.join(UNTOLD_NORM_WARNINGS)})"),
-    re.compile(rf"^(Операция \d+ \(.+?\): сечение провода «.+?») {SECTION_UNCONFIRMED_WARNING}"),
+    _UNCONFIRMED,
 )
-_MISSING_NORM = re.compile(rf"(Операция \d+ \([^;]+?\): {MISSING_TERMINAL_NORM} .+?)(?= для | — |;|$)")
+_MISSING_NORM = re.compile(rf"(Операция \d+ \([^;]+?\): {MISSING_TERMINAL_NORM} .+?)(?: для (.+?))?(?= — |; Операция \d|$)")
 
 
-def missing_norms(warnings: Iterable[str]) -> frozenset[str]:
-    """«Операция 5 (PRS_…): нет нормы терминала X» of every missing norm the warnings tell, without for what and why: the
-    same ones before and after are the same missing norms in other words (coordinator 23.12.2026: an issued card is revised
-    when its norm changes, not when the reason is told)."""
-    return frozenset(item for text in warnings for item in _MISSING_NORM.findall(text))
+def missing_norms(warnings: Iterable[str]) -> frozenset[tuple[str, str]]:
+    """(«Операция 5 (PRS_…): нет нормы терминала X», «30 AWG») of every crimp the warnings tell to have no norm, without why:
+    the same ones before and after are the same missing norms in other words (coordinator 23.12.2026: an issued card is
+    revised when its norm changes, not when the reason is told). For what is part of it: one more wire of the terminal
+    without a norm is another missing norm."""
+    return frozenset((named, section) for text in warnings for named, sections in _MISSING_NORM.findall(text)
+                     for section in sections.split(", "))
+
+
+def tells_of_norm(text: str) -> bool:
+    """A warning about the norm of a crimp: there is none, or it stands for a wire whose section no base confirms."""
+    return bool(missing_norms([text])) or _UNCONFIRMED.match(text) is not None
 
 
 def quiet_warning_identity(text: str) -> str | None:

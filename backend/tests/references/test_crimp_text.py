@@ -18,6 +18,16 @@ def test_normalize_writes_one_canonical_format():
     assert norm("single-wire-seal 964971-1, insulation-Ø 1,2 - 1,6 мм") == "single-wire-seal 964971-1, insulation-Ø 1,2–1,6 мм"
 
 
+def test_a_label_is_never_cut_in_two():
+    """The form of the «Терминалы» screen saves what it shows: «22 +; 20 AWG: …» would be a norm of ONE 20 AWG wire (review of #1622)."""
+    for written in ("22 + 20 AWG: 1,05-1,15", "22 +20 AWG: 1,05 - 1,15", "22+20 AWG : 1.05–1.15"):
+        assert norm(written) == "22+20 AWG: 1,05–1,15" and parse_crimp_profiles(written) == parse_crimp_profiles(norm(written)) == ()
+    assert norm("22 + 22 + 22 AWG: 1,3 20 AWG: 0,9") == "22+22+22 AWG: 1,3; 20 AWG: 0,9"
+    assert norm("28 - 24 AWG: 0,55 - 0,70") == "28–24 AWG: 0,55–0,70"
+    assert [(p.awg_high, p.awg_low, p.height) for p in parse_crimp_profiles("28 - 24 AWG: 0,55 22 AWG: 0,7")] == [(28, 24, "0,55"), (22, 22, "0,7")]
+    assert norm("сдвоенный провод 1,0 + 0,5 мм²: 1,52 ± 0,05") == "сдвоенный провод 1,0+0,5 мм²: 1,52 ± 0,05"
+
+
 def test_terminal_fields_are_normalized_only_in_the_crimp_columns():
     fields = {"Высота обжима проводника , мм": "22 AWG: 0,66 - 0,72", "Усилие обрыва контакта, N": "30 AWG: 5,9 28 AWG: 10",
               "Источник высоты обжима": "Table 1 - 2", "terCrimpHeight": "0,85 - 0,90"}

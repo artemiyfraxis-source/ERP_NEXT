@@ -7,6 +7,8 @@ import pytest
 from app.modules.references.technology import (
     AMBIGUOUS_ROW,
     ARCHIVED_TWIN,
+    NO_ENTRY,
+    NO_RANGE,
     NO_ROW,
     NO_SECTION,
     NO_VALUE,
@@ -575,10 +577,10 @@ def test_a_list_of_wires_together_is_no_norm_of_one_wire_nor_of_an_unknown_one()
     row = _joint(both, "UL1007 20AWG", "UL1007 20AWG")
     assert (row.crimp_height, row.pull_force) == ("1,2", "")
     assert _joint(both, "UL1007 22AWG", "UL1007 26AWG").listed == "20+20 AWG"  # 0,46 мм²: near 20 AWG, but the maker lists his joints
-    assert _joint(both, "UL1007 18AWG").reason == NO_VALUE
+    assert _joint(both, "UL1007 18AWG").reason == NO_ENTRY
 
 
-def test_wires_together_are_known_by_their_awg_only_with_its_copper():
+def test_wires_together_are_known_each_by_its_copper():
     """1 мм² is «18 AWG» for the lists of one wire, but two of them are 2 мм², a fifth over 18+18 AWG (coordinator 22.12.2026: ±10 %)."""
     wide = replace(PAIRS, awg_from="20", awg_to="18", mm2_from="0,5", mm2_to="1", crimp_height="18+18 AWG: 1,5", pull_force_min="")
     assert (_joint(wide, "НВ4 0,75", "НВ4 0,75").crimp_height, _joint(wide, "НВ4 1", "НВ4 1").crimp_height) == ("1,5", "")
@@ -586,10 +588,92 @@ def test_wires_together_are_known_by_their_awg_only_with_its_copper():
     force = replace(wide, crimp_height="", pull_force_min="18+18 AWG: 90")
     assert (_joint(force, "НВ4 0,75", "НВ4 0,75").pull_force, _joint(force, "НВ4 0,75", "НВ4 0,75").found) == ("90", True)
     assert _joint(replace(force, crimp_height="20+20 AWG: 1,2"), "НВ4 0,75", "НВ4 0,75").pull_force == ""
-    assert _joint(replace(wide, crimp_height="18+18 AWG: —"), "НВ4 0,75", "НВ4 0,75").reason == OUT_OF_RANGE
-    # A row may write the wires in either order.
-    turned = replace(PAIRS, crimp_height="20+22 AWG: 1,05–1,15", pull_force_min="")
-    assert (_joint(turned, "UL1007 22AWG", "UL1007 20AWG").crimp_height, _joint(turned, "НВ4 0,5", "НВ4 0,5").listed) == ("1,05–1,15", "22+20 AWG")
+    dash = _joint(replace(wide, crimp_height="18+18 AWG: —"), "НВ4 0,75", "НВ4 0,75")
+    assert (dash.reason, dash.listed) == (NO_ENTRY, "")
+    # A row may write the wires in either order, and apart; the reason names them as the row does.
+    for label in ("20+22 AWG", "22 + 20 AWG"):
+        turned = replace(PAIRS, crimp_height=f"{label}: 1,05–1,15", pull_force_min="")
+        assert _joint(turned, "UL1007 22AWG", "UL1007 20AWG").crimp_height == "1,05–1,15"
+        assert _joint(turned, "НВ4 0,5", "НВ4 0,5").listed == label.replace(" + ", "+")
+
+
+# TE 114-20045, the row of the repository's mirror: one wire by AWG, two wires by their мм².
+SPLICED = TerminalRecord(article="284263-1", maker="TE", strip="3,0 - 3,5", awg_from="17", awg_to="16", mm2_from="1", mm2_to="1,5",
+                         crimp_height="17 AWG: 1,45 ± 0,05\n16 AWG: 1,52 ± 0,05\nсдвоенный провод 0,5+0,5 мм²: 1,45 ± 0,05\n"
+                                      "сдвоенный провод 1,0+0,5 мм²: 1,52 ± 0,05")
+
+
+@pytest.mark.parametrize(("wires", "height"), [
+    (("НВ4 0,5", "НВ4 0,5"), "1,45 ± 0,05"), (("UL1007 20AWG", "UL1007 20AWG"), "1,45 ± 0,05"),
+    (("НВ4 0,5", "НВ4 1"), "1,52 ± 0,05"), (("НВ4 1", "НВ4 0,5"), "1,52 ± 0,05"),
+    (("НВ4 0,75", "НВ4 0,75"), ""),  # 1,5 мм² together, as 1,0+0,5 — other wires
+    (("НВ4 0,5", "НВ4 0,75"), ""),  # 1,25 мм²: near 16 AWG, but the maker lists his joints
+])
+def test_wires_together_are_read_by_their_mm2_too(wires, height):
+    row = _joint(SPLICED, *wires)
+    assert (row.crimp_height, row.found) == (height, bool(height))
+    assert (row.reason, row.listed) == (("", "") if height else (OUT_OF_RANGE, "0,5+0,5 мм², 1,0+0,5 мм²"))
+
+
+def test_one_wire_of_that_row_is_read_by_its_awg_as_before():
+    assert _joint(SPLICED, "НВ4 1,5").crimp_height == "1,52 ± 0,05"
+    # 1 мм² is «18 AWG» for a crimp: the row's range holds it, its list does not — the cell is not empty.
+    assert (_joint(SPLICED, "НВ4 1").reason, _joint(SPLICED, "НВ4 1").found) == (NO_ENTRY, False)
+
+
+# TE 114-18081, the mirror's row: every height by a section in мм².
+BY_MM2 = TerminalRecord(article="962942-1", maker="TE", awg_from="24", awg_to="20", mm2_from="0,2", mm2_to="0,5",
+                        crimp_height="0,20 мм2: 0,95 - 1,01\n0,25 мм2: 0,97 - 1,03\n0,35 мм2: 1,02 - 1,08\n0,50 мм2: 1,09 - 1,15")
+
+
+@pytest.mark.parametrize(("wires", "height", "nearest"), [
+    (("НВ4 0,25", "НВ4 0,25"), "1,09 - 1,15", ""), (("НВ4 0,2", "НВ4 0,14"), "1,02 - 1,08", ""),
+    (("НВ4 0,2", "НВ4 0,2"), "", "0,35 мм²"),  # 0,4 мм²: none of the four heights is for it
+])
+def test_a_joint_takes_from_a_list_by_mm2_only_the_height_of_its_section(wires, height, nearest):
+    row = _joint(BY_MM2, *wires)
+    assert (row.crimp_height, row.found, row.nearest) == (height, bool(height), nearest)
+    assert row.reason == ("" if height else OUT_OF_RANGE)
+
+
+def test_a_label_of_awg_and_mm2_names_the_mm2_the_maker_says():
+    contact = TerminalRecord(article="282110-1", maker="TE", awg_from="18", awg_to="16", mm2_from="0,75", mm2_to="1,5",
+                             crimp_height="18 AWG (0,75 мм²): 1,14 ± 0,05; 17 AWG (1,0 мм²): 1,22 ± 0,05; 16 AWG (1,5 мм²) : 1,40 ± 0,05")
+    assert (_joint(contact, "НВ4 0,75", "НВ4 0,75").crimp_height, _joint(contact, "НВ4 0,5", "НВ4 0,5").crimp_height) == ("1,40 ± 0,05", "1,22 ± 0,05")
+    assert _joint(contact, "НВ4 0,75", "НВ4 0,5").nearest == "16 AWG (1,5 мм²)"  # 1,25 мм²
+
+
+def test_a_cell_without_a_list_is_a_joints_only_in_a_row_of_its_one_section():
+    """A height for the whole range says of no section that it is its own (coordinator 23.12.2026)."""
+    one = TerminalRecord(article="45750-3111", maker="Molex", awg_from="16", awg_to="16", crimp_height="1,14 - 1,24", pull_force_min="68", pull_force_max="75")
+    row = _joint(one, "UL1007 18AWG", "UL1007 20AWG")  # 1,34 мм²: 16 AWG is 1,31
+    assert (row.crimp_height, row.pull_force, row.found) == ("1,14 - 1,24", "68 - 75", True)
+    assert _joint(one, "UL1007 20AWG", "UL1007 20AWG").reason == OUT_OF_RANGE
+    # Its мм² cells say what fits it, not whose the value is: 1,5 мм² is 14,5 % over 16 AWG (1,31), 1,42 is not.
+    both = replace(one, mm2_from="1,5", mm2_to="1,5")
+    assert (_joint(both, "НВ4 0,75", "НВ4 0,75").reason, _joint(both, "UL1007 18AWG", "НВ4 0,6").crimp_height) == (NO_ENTRY, "1,14 - 1,24")
+    many = replace(one, awg_from="22", awg_to="16")
+    row = _joint(many, "UL1007 18AWG", "UL1007 20AWG")
+    assert (row.crimp_height, row.pull_force, row.found, row.reason) == ("", "", False, NO_ENTRY)
+    assert _joint(many, "UL1007 18AWG").crimp_height == "1,14 - 1,24"  # one wire — as before
+    lug = TerminalRecord(article="НШВИ 1,5-8", maker="КВТ", kind="обжимная клемма", mm2_from="1,5", mm2_to="1,5", pull_force_min="135")
+    assert (_joint(lug, "НВ4 0,75", "НВ4 0,75").pull_force, _joint(lug, "НВ4 0,5", "НВ4 0,5").pull_force) == ("135", "")
+
+
+def test_what_the_row_lacks_is_named_as_it_is():
+    """«Не заполнена» only of an empty cell; a filled one has no value for this section, or no range (coordinator 23.12.2026)."""
+    half = TerminalRecord(article="1241844-2", maker="TE", awg_from="17", mm2_from="1", crimp_height="17 AWG: 1,31–1,41; 16 AWG: 1,50–1,71", pull_force_min="17 AWG: 100")
+    for wires in (("НВ4 1,5",), ("НВ4 0,75", "НВ4 0,75")):
+        assert _joint(half, *wires).reason == NO_RANGE
+        assert _joint(replace(half, crimp_height="", pull_force_min=""), *wires).reason == NO_VALUE
+        ranged = replace(half, awg_to="14", mm2_to="2,5", crimp_height="17 AWG: 1,31–1,41", pull_force_min="")
+        assert _joint(ranged, *wires).reason == (NO_ENTRY if len(wires) == 1 else OUT_OF_RANGE)
+        assert _joint(replace(ranged, crimp_height=""), *wires).reason == NO_VALUE
+    # The cell names the section of the two wires and says it has no value for it.
+    dash = replace(half, awg_to="14", mm2_to="2,5", crimp_height="17 AWG: 1,31–1,41; 16 AWG: —", pull_force_min="16 AWG: 98")
+    assert _joint(dash, "UL1007 18AWG", "UL1007 20AWG").reason == NO_ENTRY
+    # A force of other sections in a row without heights: the row was «found» without a word before.
+    assert (_joint(replace(LUG, awg_to="12", mm2_to="4"), "НВ4 4").found, _joint(replace(LUG, awg_to="12", mm2_to="4"), "НВ4 4").reason) == (False, NO_ENTRY)
 
 
 def test_two_joints_that_read_the_same_do_not_take_each_others_norm():
@@ -612,9 +696,10 @@ def test_a_joint_takes_the_narrowest_statement_of_the_rows():
     per_awg = tuple(replace(SYM, awg_from=awg, awg_to=awg, crimp_height=f"{awg} AWG: 0,{awg}") for awg in ("24", "22"))
     assert _joint(per_awg, "UL1007 26AWG", "UL1007 26AWG").reason == OUT_OF_RANGE
     assert _joint(per_awg, "UL1007 26AWG", "UL1007 28AWG").crimp_height == "0,24"
-    # One value for the whole range is the norm of everything in it; a size of its own goes before a range that holds it.
-    whole = replace(SYM, crimp_height="0,9", pull_force_min="28–22 AWG: 20")
-    assert (_joint(whole, "UL1007 26AWG", "UL1007 26AWG").crimp_height, _joint(whole, "UL1007 26AWG", "UL1007 26AWG").pull_force) == ("0,9", "20")
+    # A value the maker gives for a range of sizes is that of everything in it; a size of its own goes before a range that holds it.
+    whole = replace(SYM, crimp_height="28–22 AWG: 0,9", pull_force_min="28–22 AWG: 20")
+    row = _joint(whole, "UL1007 26AWG", "UL1007 26AWG")
+    assert (row.crimp_height, row.pull_force, row.range_only) == ("0,9", "20", True)
     both = replace(SYM, crimp_height="28–24 AWG: 0,7; 24 AWG: 0,8 (15 Н)", pull_force_min="")
     row = _joint(both, "UL1007 26AWG", "UL1007 28AWG")
     assert (row.crimp_height, row.pull_force, row.range_only) == ("0,8", "15", False)
@@ -662,16 +747,17 @@ def test_an_empty_norm_says_why():
     assert reason((SYM,), "NOPE", thin) == reason((SYM,), "NOPE", _wires("UL1007 30AWG", "UL1007 30AWG")) == NO_ROW
     assert reason((replace(SYM, awg_from="28", awg_to="26", crimp_height="28 AWG: 0,76; 26 AWG: 0,80"),), "SYM-001T-P0.6", thin) == OUT_OF_RANGE
     assert reason((LUG,), "НВИ 2,5-4", wire_section("НВ4 0,75", SIZES)) == OUT_OF_RANGE
-    # The row is there and covers the wire, the cell is empty — or the row states no range at all: not «out of range».
-    assert reason((replace(SYM, awg_to="20"),), "SYM-001T-P0.6", wire_section("UL1007 20AWG")) == NO_VALUE
-    assert reason((TerminalRecord(article="B-1", crimp_height="22 AWG: 0,9"),), "B-1", wire_section("UL1007 30AWG")) == NO_VALUE
+    # The row is there and covers the wire: its cell has no value for it, is empty — or the row states no range: not «out of range».
+    assert reason((replace(SYM, awg_to="20"),), "SYM-001T-P0.6", wire_section("UL1007 20AWG")) == NO_ENTRY
+    assert reason((replace(SYM, crimp_height="", pull_force_min=""),), "SYM-001T-P0.6", wire_section("UL1007 24AWG")) == NO_VALUE
+    assert reason((TerminalRecord(article="B-1", crimp_height="22 AWG: 0,9"),), "B-1", wire_section("UL1007 30AWG")) == NO_RANGE
     # 0,3 мм² between two rows of the sizes table has no AWG: inside SYM's range, only no line for it.
-    assert reason((SYM,), "SYM-001T-P0.6", row_wire_section({"Сечение, мм2": "0,3"}, SIZES)) == NO_VALUE
+    assert reason((SYM,), "SYM-001T-P0.6", row_wire_section({"Сечение, мм2": "0,3"}, SIZES)) == NO_ENTRY
     # The same for a joint: a row with nothing for it, a dash, or no range to judge it by.
     joint = _wires("НВ4 0,75", "НВ4 0,75")
-    for cell in ("", "16 AWG: —; 14 AWG: 200"):
-        assert reason((replace(LUG, pull_force_min=cell),), "НВИ 2,5-4", joint) == NO_VALUE
-    assert reason((TerminalRecord(article="B-1", crimp_height="0,9"),), "B-1", joint) == NO_VALUE
+    for cell, why in (("", NO_VALUE), ("16 AWG: —; 14 AWG: 200", NO_ENTRY)):
+        assert reason((replace(LUG, pull_force_min=cell),), "НВИ 2,5-4", joint) == why
+    assert reason((TerminalRecord(article="B-1", crimp_height="0,9"),), "B-1", joint) == NO_RANGE
     # A row with neither a height nor a force is no norm of one wire either: not a silent «found» (coordinator 23.12.2026).
     bare = resolve_terminal((replace(LUG, pull_force_min=""),), "НВИ 2,5-4", (wire_section("НВ4 1,5", SIZES),))
     assert (bare.by_section[0].found, bare.by_section[0].reason, bare.applicator) == (False, NO_VALUE, "M32")
