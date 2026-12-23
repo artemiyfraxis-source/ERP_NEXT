@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { failureText, shippingApi, type FinishedGood, type StockLot } from "./api";
 import { CarrierSelect, termsFor, termsText } from "./carriers";
 import { parseDecimal } from "./decimalInput";
@@ -75,11 +75,16 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
   const rows = useMemo(() => open.filter((good) => good.project === chosen), [open, chosen]);
   const customer = list.find((good) => good.project === chosen && good.customer)?.customer ?? "";
 
-  // Выбрали проект — реквизиты доставки из его карточки (только поля, которые руками ещё не правили) и запас без заказа по артикулам КБ.
-  useEffect(() => {
+  // Сменился проект — прежний ввод сбрасывается. До отрисовки (layout-эффект): обычный эффект шёл уже после появления строк
+  // и стирал набранное в них в первый же миг, и Esc после этого закрывал окно без вопроса.
+  useLayoutEffect(() => {
     setQuantities({}); setPicks({}); setLotsByGood({}); setLotsFailed(false); setCardError(""); setTried(false);
     dirty.current = new Set();
     setDraft((current) => ({ ...blank, deadline: current.deadline }));
+  }, [chosen]);
+
+  // Выбрали проект — реквизиты доставки из его карточки (только поля, которые руками ещё не правили) и запас без заказа по артикулам КБ.
+  useEffect(() => {
     if (!chosen) return;
     let live = true;
     shippingApi.addressees([chosen]).then((result) => {

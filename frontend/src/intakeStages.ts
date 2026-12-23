@@ -71,7 +71,7 @@ export const COUNTER_SCOPE = "Счётчики: КБ · Отгружено за 
 
 export function recentShipment(shipment: DispatchShipment, now: Date = shopNow()): boolean {
   const day = String(shipment.shipped_at ?? "").slice(0, 10);
-  // The shop's calendar days (Moscow): shipped_at is a Moscow date, and neither UTC nor a Berlin evening may move today.
+  // The shop's calendar days: shipped_at is a date of the shop, and neither UTC nor the zone of the browser may move today.
   return SHIPPED.includes(shipment.status) && day >= addDays(serverDay(now), -SHIPPED_DAYS) && day <= serverDay(now);
 }
 

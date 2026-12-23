@@ -21,13 +21,18 @@ export type GenSnapshot = {
   S: GenState;
   terEdits: Record<string, Record<string, string>>;
   coaxAdd: Record<string, Record<string, string>>;
+  /** «Проверьте перед выпуском» формы, восстановленной из сборки (genConfigRestore): список едет со снимком, пока карту не выпустили. */
+  lost?: string[];
 };
+
+/** Список «Проверьте перед выпуском» из снимка: нет его или записано не то — пустой. */
+const lostLines = (value: unknown): string[] => (Array.isArray(value) ? value.filter((line): line is string => typeof line === "string" && line.trim() !== "") : []);
 
 const kitKey = (c: Comp) => `${c.type || ""}|${c.art || c.name || ""}`.toLowerCase().trim();
 const isPlain = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
-export function genSnapshot(components: Comp[], S: GenState, terEdits: GenSnapshot["terEdits"], coaxAdd: GenSnapshot["coaxAdd"]): GenSnapshot {
-  return { v: FORMAT, kit: components.map((c) => ({ id: c.id, key: kitKey(c) })), S, terEdits, coaxAdd };
+export function genSnapshot(components: Comp[], S: GenState, terEdits: GenSnapshot["terEdits"], coaxAdd: GenSnapshot["coaxAdd"], lost: string[] = []): GenSnapshot {
+  return { v: FORMAT, kit: components.map((c) => ({ id: c.id, key: kitKey(c) })), S, terEdits, coaxAdd, ...(lost.length ? { lost } : {}) };
 }
 
 /** Сколько строк снимка есть в нынешнем составе (тип + артикул, дубли — по порядку) и сколько строк состава в снимке нет. */
@@ -43,11 +48,13 @@ export function snapshotKitMatch(components: Comp[], snap: GenSnapshot): { same:
 export function snapshotFromConfig(config: unknown): GenSnapshot | null {
   const raw = isPlain(config) ? config[GEN_STATE_KEY] : null;
   if (!isPlain(raw) || raw.v !== FORMAT || !Array.isArray(raw.kit) || !isPlain(raw.S) || !Array.isArray(raw.S.wires) || !Array.isArray(raw.S.endpoints)) return null;
+  const lost = lostLines(raw.lost);
   return {
     v: FORMAT, kit: (raw.kit as GenSnapshot["kit"]).filter((item) => isPlain(item) && typeof item.id === "string"),
-    S: withMarkPrinter(raw.S as unknown as GenState, config),
+    S: withVswrReason(withMarkPrinter(raw.S as unknown as GenState, config), config),
     terEdits: isPlain(raw.terEdits) ? (raw.terEdits as GenSnapshot["terEdits"]) : {},
     coaxAdd: isPlain(raw.coaxAdd) ? (raw.coaxAdd as GenSnapshot["coaxAdd"]) : {},
+    ...(lost.length ? { lost } : {}),
   };
 }
 
@@ -56,6 +63,16 @@ function withMarkPrinter(S: GenState, config: unknown): GenState {
   if (S.markPrint) return S;
   const printer = markPrinterFromConfig(config);
   return printer ? { ...S, markPrint: printer } : S;
+}
+
+/** «Почему КСВН не проверяется» (22.12): причину записали в сборку выданных карт, а снимка формы не коснулись — «Пересобрать» её
+ *  теряла. Снимок с «Не проверять» без своей причины берёт её из сборки той же карты; другой режим её не получает. */
+function withVswrReason(S: GenState, config: unknown): GenState {
+  if (S.coax?.vswrMode !== "none" || S.coax.vswrReason !== undefined) return S;
+  const coax = isPlain(config) && isPlain(config.coax) ? config.coax : null;
+  const control = coax && isPlain(coax.vswrControl) ? coax.vswrControl : null;
+  return control?.mode === "none" && typeof control.reason === "string" && control.reason.trim()
+    ? { ...S, coax: { ...S.coax, vswrReason: control.reason } } : S;
 }
 
 /** Cards predating form snapshots retain the saved cut length and recipe, not today's seed defaults. */
@@ -73,6 +90,9 @@ export function restoreCoaxFromConfig(seed: GenState, config: unknown): GenState
       ...(saved.kind ? { kind: saved.kind as NonNullable<GenState["coax"]["sideA"]>["kind"] } : {}),
       ...(Array.isArray(saved.parts) ? { parts: saved.parts as NonNullable<GenState["coax"]["sideA"]>["parts"] } : {}) };
   };
+  // Заводской номер на изделии и профиль этикетки (27.11): своё обозначение — только у «custom», у «КБ<n>» поле пустое.
+  const serial = isPlain(raw.serial) ? raw.serial : null;
+  const profile = isPlain(raw.labelProfile) ? raw.labelProfile : serial && isPlain(serial.profile) ? serial.profile : null;
   const pinA = isPlain(raw.sideA) ? text(raw.sideA.pinType, seed.coax.pinA) : seed.coax.pinA;
   const pinB = isPlain(raw.sideB) ? text(raw.sideB.pinType, seed.coax.pinB) : seed.coax.pinB;
   const covers = { coverA: "", coverB: "" };
@@ -109,6 +129,9 @@ export function restoreCoaxFromConfig(seed: GenState, config: unknown): GenState
     markProtect: raw.markProtect === true,
     marks: Array.isArray(raw.marks) ? raw.marks as GenState["coax"]["marks"] : undefined,
     connColor: isPlain(raw.connColor) ? raw.connColor as GenState["coax"]["connColor"] : undefined,
+    ...(profile ? { labelProfile: profile as GenState["coax"]["labelProfile"] } : {}),
+    ...(serial ? { serialMark: true, serialProduct: serial.productKind === "custom" ? text(serial.designation) : "",
+      ...(serial.carrier === "tube" ? { markTubeLen: text(serial.tubeLengthMm) } : {}) } : {}),
   };
   return { ...seed, tab: "coax", coaxLenFrom: undefined, coax: restoreCoaxState(seed.coax, saved) };
 }
@@ -177,7 +200,8 @@ export function restoreFromSnapshot(components: Comp[], seed: GenState, snap: Ge
   const posOf = (oldPos: number) => (oldActive[oldPos] === undefined ? -1 : newActive.indexOf(oldActive[oldPos]));
   const posList = (list: number[] | null) => (list === null ? null : list.map(posOf).filter((pos) => pos >= 0));
   S = {
-    ...S, wires, nextWireIdx, endpoints, nextEndpointId,
+    // «Длина взята из состава» у формы снимается, когда её набрали руками, — поля нет, и засев его не возвращает.
+    ...S, coaxLenFrom: snap.S.coaxLenFrom, wires, nextWireIdx, endpoints, nextEndpointId,
     ...(S.rework ? { rework: { ...S.rework, compId: keep(S.rework.compId) } } : {}),
     branches: S.branches?.filter((b) => live(b.main) && live(b.extra)),
     splices: S.splices?.map((sp) => ({ ...sp, ends: sp.ends.filter((e) => live(e.idx)) })).filter((sp) => sp.ends.length),

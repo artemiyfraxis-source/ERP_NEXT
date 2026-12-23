@@ -49,6 +49,7 @@ type Props = { user?: string; index?: string; document?: Record<string, unknown>
 /** Форма-стенд: засев при открытии КБ, как в генераторе (layout-эффект), поле ввода и «Создано» — успешная сборка. */
 function Form({ user = "u1", index = "КБ1", document = null, seed = "", auto, api, validate }: Props) {
   const [text, setText] = useState("");
+  const [reseeded, setReseeded] = useState("");
   const value = useMemo(() => ({ text }), [text]);
   const draft = useGeneratorDraft({ user, project: "P-1", index, document, value, apply: (next) => setText(next.text),
     server: api === undefined ? server : api, validate });
@@ -59,6 +60,7 @@ function Form({ user = "u1", index = "КБ1", document = null, seed = "", auto, 
     <input aria-label="Поле" value={text} onChange={(event) => setText(event.target.value)} />
     <GeneratorDraftNote draft={draft} />
     <button onClick={draft.clear}>Создано</button>
+    <button onClick={() => setReseeded(draft.reseed({ text: "уточнённый засев" }) ? "засев уточнён" : "черновика нет")}>Уточнить засев</button><output>{reseeded}</output>
   </div>;
 }
 
@@ -97,6 +99,22 @@ it("keeps what was typed through a tab switch (unmount before the debounce) and 
   expect(screen.queryByText(/Восстановлен/)).not.toBeInTheDocument();
   act(() => { vi.advanceTimersByTime(2000); });
   expect(stored()).toBeNull();
+});
+
+it("a seed refined under an open draft leaves the draft alone and is what «Отбросить» returns to; without a draft there is nothing to refine", () => {
+  const first = render(<Form seed="засев" />);
+  type("введено");
+  first.unmount();
+  render(<Form seed="засев" />);
+  fireEvent.click(screen.getByRole("button", { name: "Уточнить засев" }));
+  expect(screen.getByText("засев уточнён")).toBeInTheDocument();
+  expect(screen.getByLabelText("Поле")).toHaveValue("введено");
+  expect(stored()).toMatchObject({ value: { text: "введено" } });
+  fireEvent.click(screen.getByRole("button", { name: "Отбросить" }));
+  expect(screen.getByLabelText("Поле")).toHaveValue("уточнённый засев");
+  expect(stored()).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Уточнить засев" }));
+  expect(screen.getByText("черновика нет")).toBeInTheDocument();
 });
 
 it("clears the draft after a successful build", () => {
