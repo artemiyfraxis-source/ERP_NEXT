@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
-import { arinstBenchApi, chainChanged, standRefusal, vnaBenchApi, type VnaBenchPlan, type VnaBenchTarget } from "./vnaBenchApi";
+import { arinstBenchApi, chainChanged, sideDiffers, standRefusal, vnaBenchApi, type VnaBenchPlan, type VnaBenchTarget } from "./vnaBenchApi";
 
 afterEach(() => vi.restoreAllMocks());
 function requests() {
@@ -106,5 +106,10 @@ it("no sweep request is written past the one function that carries the token", (
 it("names what changed in the chain only for that refusal", () => {
   expect(chainChanged(new ApiError("x", 409, { code: "chain_changed", message: "Состав переходов изменился" }))).toBe("Состав переходов изменился");
   expect(chainChanged(new ApiError("x", 409, { code: "stale", message: "y" }))).toBe("");
+  // Переход развернули: тот же исход — план заново; «обновите страницу» окно уже сделало само.
+  const turned = new ApiError("x", 409, { code: "stand_side_differs", message: "Переход СИ.077 на стенде стоит стороной 2 к порту 1, а на странице — стороной 1: обновите страницу" });
+  expect(chainChanged(turned)).toBe("Переход СИ.077 на стенде стоит стороной 2 к порту 1, а на странице — стороной 1. Проверьте, как стоит переход, и повторите");
+  expect(sideDiffers(turned)).toBe(chainChanged(turned));
+  expect(sideDiffers(new ApiError("x", 409, { code: "chain_changed", message: "y" }))).toBe("");
   expect(chainChanged(new TypeError("Failed to fetch"))).toBe("");
 });

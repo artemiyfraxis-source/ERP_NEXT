@@ -170,6 +170,55 @@ it("«Оснастка развёрнута» turns the hint around and goes wit
   await waitFor(() => expect(captured).toHaveBeenCalledWith("s1", 5, { standard_id: "OPEN-male", fixtures: [{ instrument_id: "f8", reversed: true }] }));
 });
 
+it("the side of the fixture is the stand's until ticked here; refused for the side, the tick is dropped, nothing is captured by itself and the next press says the stand's side", async () => {
+  const fixtureCaptured = { captured_at: "2026-11-23T10:00:00+01:00", summary: "", current: true };
+  const pieces = ALL.map((item) => item.gender === "female" ? { ...item, captures: { low: capture() } } : item);
+  const opened = (reversed: boolean | null): VnaBenchState => ({ ...state(view({ pieces, fixtures: [{ instrument_id: "f8", number: "СИ.008", bands: { low: fixtureCaptured } }] })),
+    stand: { source: "session", ports: [], stored: true, links: [{ port: 1, unused: null, links: [{ instrument_id: "f8", number: "СИ.008", name: "", text: "", reversed, turnable: true, source: "picked", set_at: null, confirmed: true,
+      carried_over: false, status: null, f_max_ghz: null, resource_used: null, resource_limit: null, control_due: null, problem: null }] }, { port: 2, unused: null, links: [] }] } as VnaBenchState["stand"] });
+  let now = opened(null);
+  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => now);
+  const text = "Переход СИ.008 на стенде стоит стороной 1 к порту 1, а на странице — стороной 2";
+  const captured = vi.spyOn(vnaBenchApi, "kitCapture").mockImplementation(async () => now);
+  render(<VnaBench canEdit />);
+  const panel = await screen.findByRole("region", { name: "Характеристика мер" });
+  fireEvent.click(screen.getByRole("button", { name: "Снять OPEN-M" }));
+  await waitFor(() => expect(captured).toHaveBeenLastCalledWith("s1", 5, { standard_id: "OPEN-male", fixtures: [{ instrument_id: "f8" }] }));   // никто не говорил — и мы не говорим
+  await waitFor(() => expect(screen.getByRole("button", { name: "Снять OPEN-M" })).toBeEnabled());
+  const tick = () => within(panel).getByLabelText(/Оснастка развёрнута/) as HTMLInputElement;
+  fireEvent.click(tick());
+  expect(tick().checked).toBe(true);
+  now = opened(false);
+  captured.mockRejectedValueOnce(new ApiError(text, 409, { code: "stand_side_differs", message: `${text}: обновите страницу` }));
+  fireEvent.click(screen.getByRole("button", { name: "Снять OPEN-M" }));
+  expect(await within(panel).findByRole("alert")).toHaveTextContent(`${text}. Проверьте, как стоит переход, и повторите`);
+  expect(captured).toHaveBeenLastCalledWith("s1", 5, { standard_id: "OPEN-male", fixtures: [{ instrument_id: "f8", reversed: true }] });
+  expect(captured).toHaveBeenCalledTimes(2);
+  expect(tick().checked).toBe(false);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Снять OPEN-M" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Снять OPEN-M" }));
+  await waitFor(() => expect(captured).toHaveBeenLastCalledWith("s1", 5, { standard_id: "OPEN-male", fixtures: [{ instrument_id: "f8", reversed: false }] }));
+  await waitFor(() => expect(within(panel).queryByRole("alert")).not.toBeInTheDocument());
+});
+
+it("«Повторить» of a lost piece refused for the side of its fixture: the tick is dropped, the reason stays, nothing is repeated by itself", async () => {
+  const pieces = ALL.map((item) => item.gender === "female" ? { ...item, captures: { low: capture() } } : item);
+  const kit = view({ pieces, fixtures: [{ instrument_id: "f8", number: "СИ.008", bands: { low: { captured_at: "2026-11-23T10:00:00+01:00", summary: "", current: true } } }] });
+  const failure = { text: "Замер не выполнен. Нажмите «Повторить».", detail: null, go_on: true, name: "OPEN-M", capture: { standard_id: "OPEN-male", fixture_id: null, fixtures: [{ instrument_id: "f8", reversed: true }] } };
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state(kit, { session: session(kit, { state: "recovery_required", can_retry: true, failure } as unknown as Partial<VnaBenchSession>) }));
+  const text = "Переход СИ.008 на стенде стоит стороной 1 к порту 1, а на странице — стороной 2";
+  const retry = vi.spyOn(vnaBenchApi, "retry").mockRejectedValue(new ApiError(text, 409, { code: "stand_side_differs", message: `${text}: обновите страницу` }));
+  render(<VnaBench canEdit />);
+  const panel = await screen.findByRole("region", { name: "Характеристика мер" }), tick = () => within(panel).getByLabelText(/Оснастка развёрнута/) as HTMLInputElement;
+  fireEvent.click(tick());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Повторить: OPEN-M" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Повторить: OPEN-M" }));
+  expect(await within(panel).findByRole("alert")).toHaveTextContent(text);
+  expect(retry.mock.calls[0][2]).toMatchObject({ capture: { fixtures: [{ instrument_id: "f8", reversed: true }] } });
+  expect(tick().checked).toBe(false);
+  expect(retry).toHaveBeenCalledTimes(1);
+});
+
 /* Режим набора в окне стенда: выйти можно без сеанса и калибровки в жертву, отказы и шаги видны. */
 const KIT: VnaBenchTarget = { kind: "instrument", instrument_id: "kit", number: "СИ.004", name: "Набор SMA-MF06", serial_number: null, kit: "SMA-MF06" };
 const read = () => document.querySelector(".vb-read") as HTMLElement;

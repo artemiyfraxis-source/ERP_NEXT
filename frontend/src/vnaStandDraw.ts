@@ -49,7 +49,7 @@ export function planeOf(cable: [Face, Face] | null, adapter: [Face, Face] | null
 }
 /** Стыковка сторону не определяет (подходят обе или ни одна, концы неизвестны) — её решает оператор. */
 export const sideOpen = (faces: [Face, Face] | null, before: Face | null): boolean => !faces || mates(before, faces[0]) === mates(before, faces[1]);
-/** Можно ли развернуть переход: концы одинаковы. У разных концов сторону определяет стыковка. */
+/** Старый сервер не говорит, можно ли развернуть переход (`turnable`): тогда — если концы одинаковы. */
 export const turnable = (faces: [Face, Face] | null): boolean => !faces || sameFace(faces[0], faces[1]);
 
 /** Кабель и постоянный переход порта: к изделию смотрит конец, которым деталь не держится за соседнюю. */

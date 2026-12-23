@@ -322,7 +322,7 @@ function LinkWindow({ chain, pick, view, locked, declare, find, close }: {
   const notes = Boolean(list?.some((one) => one.note));
   const title = row ? `${row.number} на порту ${port}` : `Переход на порт ${port}`;
   const carried = view.rows.filter((one) => one.carried);
-  // #1624: сервер называет сторону подходящего перехода и тогда, когда выбрал её сам; станет присылать `reversed: null` — `withSide` её опустит, менять здесь нечего.
+  // Сторону подходящего перехода называет сервер — той он и встанет; не назвал — не отправляем.
   const put = (one: StandCandidate) => send(placed(withSide({ instrument_id: one.id, source: "picked" as const }, one.reversed)));
   return <PageWindow label={title} size="l" close={close} initialFocus='input[name="vna-stand-number"]'><div className="panel vna-window vb-window">
     <div className="vna-window-head"><h2>{title}</h2><button type="button" className="secondary" onClick={close} aria-label="Закрыть">×</button></div>
@@ -331,7 +331,7 @@ function LinkWindow({ chain, pick, view, locked, declare, find, close }: {
     {row && row.index !== null && <div className="vb-window-acts">
       {row.carried && <button type="button" className="primary" disabled={off} onClick={() => send(view.links)}>{carried.length > 1 ? `Подтвердить все ${carried.length}: ${carried.map((one) => one.number).join(", ")}` : `Подтвердить ${row.number}`}</button>}
       <button type="button" className="secondary" disabled={off} onClick={() => send(view.links.filter((_, at) => at !== index))}>Снять {row.number}</button>
-      {(turnable(row.faces) || row.sideOpen) && <button type="button" className="secondary" disabled={off} onClick={() => send(view.links.map((link, at) => at === index ? { ...link, reversed: !(link.reversed ?? row.reversed) } : link))}>Развернуть</button>}
+      {(row.turnable ?? (turnable(row.faces) || row.sideOpen)) && <button type="button" className="secondary" disabled={off} onClick={() => send(view.links.map((link, at) => at === index ? { ...link, reversed: !(link.reversed ?? row.reversed) } : link))}>Развернуть</button>}
     </div>}
     <h3>{row ? `Поставить вместо ${row.number}` : "Что поставить"}</h3>
     <form className="vb-window-find" aria-label={title} onSubmit={byNumber}>

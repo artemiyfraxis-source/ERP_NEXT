@@ -129,6 +129,7 @@ it("«Повторить» belongs to the chosen object only when it is the lost
   expect(retriesChosen({ ...failure, target: own }, chosen({ ...own, factory_number: null }))).toBe(false);
   // Ответ сервера пишет пустые поля как null, экран — не пишет вовсе.
   expect(retriesChosen({ ...failure, capture: { ...piece, fixture_id: null as unknown as undefined } }, chosen(null, piece))).toBe(true);
+  expect(retriesChosen({ ...failure, capture: piece }, { target: null, capture: { ...piece, fixtures: [{ instrument_id: "fa" }] } })).toBe(true);   // сторону не называли — её знает стенд
   for (const other of [null, { ...piece, standard_id: "short" }, { ...piece, fixtures: [{ instrument_id: "fa", reversed: true }] }, { fixture_id: "fa" }]) {
     expect(retriesChosen({ ...failure, capture: piece }, chosen(null, other))).toBe(false);
   }

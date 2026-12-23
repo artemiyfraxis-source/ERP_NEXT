@@ -41,6 +41,8 @@ export interface StandRow extends VnaBenchIdent {
   reversed?: boolean | null;
   /** Сторону решает оператор: стыковка её не определяет. */
   sideOpen?: boolean;
+  /** Встаёт любым концом — слово сервера; нет ключа — сервер старый, судим по концам. */
+  turnable?: boolean;
   /** «с 14:12», прежний день — «с 20.12»; у предложенного — "". */
   since: string;
   /** Звено ждёт подтверждения «из прошлого раза» (может быть и негодным — тогда `state` = unfit). */
@@ -271,6 +273,30 @@ export function withoutPorts(target: VnaBenchTarget): VnaBenchTarget {
   return next;
 }
 
+/** Стороны, которыми переходы цели стоят на самом деле: по ответу плана (`adapters`). Сами переходы и их порядок — прежние. */
+export function withAnswered(target: VnaBenchTarget, plan: VnaBenchPlan): VnaBenchTarget {
+  if (target.kind !== "instrument") return target;
+  const side = (value: typeof target.left, end: "A" | "B") => value == null ? value : fixtureChain(value).map((one) =>
+    withSide({ instrument_id: one.instrument_id }, one.reversed == null ? null : plan.adapters?.find((entry) => entry.end === end && entry.instrument_id === one.instrument_id)?.reversed ?? one.reversed));
+  return { ...target, ...(target.left !== undefined ? { left: side(target.left, "A") } : {}), ...(target.right !== undefined ? { right: side(target.right, "B") } : {}) };
+}
+/** Сторона перехода на порту, как её назвали на стенде; null — не называли, ждёт подтверждения или там его нет. */
+export const standSide = (state: VnaBenchState, port: number, id: string): boolean | null => {
+  const link = state.stand?.links?.find((entry) => entry.port === port)?.links.find((one) => one.instrument_id === id);
+  return link && link.turnable !== false && !link.carried_over ? link.reversed : null;
+};
+/** Те же переходы цели, но сторонами стенда: потерянный шаг держит свои переходы, меняется только то, как они стоят. */
+export function asStands(target: VnaBenchTarget, state: VnaBenchState): VnaBenchTarget {
+  if (target.kind !== "instrument") return target;
+  const side = (value: typeof target.left, port: number) => value == null ? value : fixtureChain(value).map((one) => withSide({ instrument_id: one.instrument_id }, standSide(state, port, one.instrument_id) ?? one.reversed));
+  return { ...target, ...(target.left !== undefined ? { left: side(target.left, 1) } : {}), ...(target.right !== undefined ? { right: side(target.right, 2) } : {}) };
+}
+/** Переход развернули после того, как план составлен: на стенде он той же позиции, а стороной другой. Сервер по такому плану не меряет
+ *  (`stand_side_differs`). Порт, который ждёт подтверждения «из прошлого раза», план в счёт не берёт; старый сервер сторон не говорит. */
+export const sidesDiffer = (plan: VnaBenchPlan | null, state: VnaBenchState): boolean => Boolean(plan && state.stand?.links?.some((entry) => !entry.links.some((link) => link.carried_over)
+  && entry.links.some((link) => link.turnable && link.reversed != null && plan.adapters?.some((one) => one.instrument_id === link.instrument_id && one.end === (entry.port === 1 ? "A" : "B")
+    && one.reversed != null && one.reversed !== link.reversed))));
+
 /** Стенд изменили — план снова выбирает сервер по стенду: прежняя цепочка цели (подбор СИ, ручная цепочка своей сборки)
  *  снимается. Паре переходов сервер цепочку не подбирает — ей отдаются звенья стенда как есть. */
 export function followStand(target: VnaBenchTarget, state: VnaBenchState): VnaBenchTarget {
@@ -302,7 +328,7 @@ export function followStand(target: VnaBenchTarget, state: VnaBenchState): VnaBe
 const standsSince = (moment: string | null): string => !moment ? ""
   : `с ${viewerDay(moment) === viewerDay(Date.now()) ? formatServerClock(moment) : formatDayMonth(serverDay(moment))}`;
 
-// #1624: сервер хранит не названную сторону как `false`, и мы возвращаем её как есть; станет присылать `reversed: null` — `withSide` её опустит, менять здесь нечего.
+/** Звено стенда для записи: сторону, которую никто не называл, не отправляем — сервер оставит её несказанной. */
 const inputOf = (link: VnaStandLink): VnaStandLinkInput => withSide({ instrument_id: link.instrument_id, source: link.source }, link.reversed);
 
 const linkReasons = (link: VnaStandLink): StandReason[] => {
@@ -377,7 +403,7 @@ export function buildStandChain(input: StandInput): StandChain {
   /** Цепочка, через которую пойдёт замер: у СИ — цепочка цели, у КБ и своей сборки — переходы плана. */
   const plannedOf = (port: 1 | 2): Drawn[] => {
     if (!target || !plan) return [];
-    if (target.kind === "instrument") return fixtureChain(target[port === 1 ? "left" : "right"]).map((fixture) => ({ id: fixture.instrument_id, ...nameOf(fixture.instrument_id), reversed: fixture.reversed }));
+    if (target.kind === "instrument") return fixtureChain(target[port === 1 ? "left" : "right"]).map((fixture) => ({ id: fixture.instrument_id, ...nameOf(fixture.instrument_id), reversed: saidSide((plan.adapters ?? []).find((one) => one.instrument_id === fixture.instrument_id && one.end === (port === 1 ? "A" : "B")), port) ?? fixture.reversed }));
     const walked = plan.chain?.ports.find((entry) => entry.port === port)?.adapters;
     return (plan.adapters ?? []).filter((adapter) => adapter.end === (port === 1 ? "A" : "B")).map((adapter) => ({ id: adapter.instrument_id, number: adapter.number,
       name: adapter.name, text: adapter.text || adapter.name, article: adapter.article, serial_number: adapter.serial_number, grn: adapter.grn,
@@ -396,7 +422,7 @@ export function buildStandChain(input: StandInput): StandChain {
   };
   const standing = (port: 1 | 2): StandRow[] => declaredOf(port).map((link, index) => ({ key: `${port}-${index}-${link.instrument_id}`, id: link.instrument_id, port, index,
     number: link.number, name: link.name, article: link.article, serial_number: link.serial_number, grn: link.grn, state: "kept", reasons: linkReasons(link), carried: link.carried_over, extra: false,
-    series: link.text, faces: parseFaces(link.text, link.status?.faces), reversed: link.reversed ?? planned[port].find((one) => one.id === link.instrument_id)?.reversed, since: standsSince(link.set_at), fMax: link.f_max_ghz, used: link.resource_used, limit: link.resource_limit,
+    series: link.text, faces: parseFaces(link.text, link.status?.faces), reversed: link.reversed ?? planned[port].find((one) => one.id === link.instrument_id)?.reversed, turnable: link.turnable, since: standsSince(link.set_at), fMax: link.f_max_ghz, used: link.resource_used, limit: link.resource_limit,
     due: link.control_due, ...resourceOf(port, link.instrument_id, link.number) }));
   const offered = (port: 1 | 2): StandRow[] => (byPlan ? planned[port] : []).filter((one) => !declaredOf(port).some((link) => link.instrument_id === one.id)).map((one) => ({
     key: `${port}-plan-${one.id}`, id: one.id, port, index: null, number: one.number, name: one.name || "", article: one.article, serial_number: one.serial_number, grn: one.grn, state: "proposed", reasons: [],
@@ -422,8 +448,8 @@ export function buildStandChain(input: StandInput): StandChain {
     const missing = rows.some((row) => row.index === null);
     return { port, line, rows, links: declaredOf(port).map(inputOf),
       proposal: ready && missing ? chain.map((one): VnaStandLinkInput => withSide({ instrument_id: one.id, source: "proposed-confirmed" as const },
-        // #1624: сервер хранит не названную сторону как `false`, и мы возвращаем её как есть; станет присылать `reversed: null` — `withSide` её опустит, а сторону плана скажет `plan.adapters[].reversed`.
-        one.reversed ?? declaredOf(port).find((link) => link.instrument_id === one.id)?.reversed)) : null };
+        // Стоящий — той стороной, которую назвали на стенде (план мог её ещё не знать); остальные — как их поставил план.
+        declaredOf(port).find((link) => link.instrument_id === one.id)?.reversed ?? one.reversed)) : null };
   };
   const both: [StandPortView, StandPortView] = [viewOf(1), viewOf(2)];
   const views = standLinks ? both : null;
@@ -458,7 +484,7 @@ export function buildStandChain(input: StandInput): StandChain {
       return options.length ? options.map((one) => view(one, `${one.usable ? "измерен" : one.characterized ? "файл не годен" : "без файла снятия"}${one.fits === false ? " · дальше не стыкуется" : ""}`)) : null;
     }
     const options = plan.adapter_choices?.[port === 1 ? "port1" : "port2"] ?? [];
-    return single && options.length ? options.map((one) => view(one, "")) : null;
+    return single && options.length ? options.map((one) => view(one, "", saidSide(one, port))) : null;
   }
   const item: StandItem | null = target ? {
     title: input.itemTitle, kind: target.kind,

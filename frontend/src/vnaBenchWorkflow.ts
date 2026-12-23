@@ -25,7 +25,9 @@ export const benchTargetKey = (target: VnaBenchTarget) => target.kind === "instr
  *  номер (`checkId`); `chainToken` — переходы, которые показывает план объекта; `planning` — план читается, схема ещё не та. */
 export interface BenchChosen { target: VnaBenchTarget | null; capture: KitCaptureInput | null; checkId?: string | null; chainToken?: string | null; planning?: boolean;
   /** Убрать изделие со схемы: фазу проверки повторяют без него. */
-  clear?: () => void }
+  clear?: () => void;
+  /** «Повторить» отказано: сторона перехода на странице не та, что на стенде, — исправить её и прочитать план заново. */
+  turned?: (text: string, after: VnaBenchState) => void }
 
 /** Незаконченная проверка сеанса: на кабелях её мера. */
 export const openCheck = (session: VnaBenchSession | null): VnaBenchCheck | null => {
@@ -36,8 +38,13 @@ export const openCheck = (session: VnaBenchSession | null): VnaBenchCheck | null
 const numberOf = (target: VnaBenchTarget) => target.kind === "adhoc" ? target.factory_number || "" : "";
 /** Сторона в ключе: «развёрнут», «не развёрнут» и «никто не говорил» — три разных ответа. */
 export const sideMark = (reversed: boolean | null | undefined) => reversed == null ? ":?" : reversed ? ":r" : "";
-const captureKey = (capture: KitCaptureInput) => capture.fixture_id ? `fixture:${capture.fixture_id}`
-  : `piece:${capture.standard_id}:${(capture.fixtures ?? []).map((one) => `${one.instrument_id}${sideMark(one.reversed)}`).join("+")}`;
+/** Та же мера через ту же оснастку; сторону, которую одна из записей не называет, знает стенд — спорить не с чем. */
+const sameCapture = (one: KitCaptureInput, other: KitCaptureInput) => {
+  const [here, there] = [one, other].map((capture) => capture.fixtures ?? []);
+  return one.fixture_id || other.fixture_id ? (one.fixture_id ?? "") === (other.fixture_id ?? "")
+    : one.standard_id === other.standard_id && here.length === there.length && here.every((fixture, at) => fixture.instrument_id === there[at].instrument_id
+      && (fixture.reversed == null || there[at].reversed == null || fixture.reversed === there[at].reversed));
+};
 /** То же изделие: у пары — оба перехода, у своей сборки — и номер. Переходы стенда не в счёт. */
 export const sameObject = (one: VnaBenchTarget, other: VnaBenchTarget) => benchTargetKey(one) === benchTargetKey(other) && numberOf(one) === numberOf(other);
 
@@ -75,7 +82,7 @@ const sameLinks = (failure: VnaBenchFailureView, chosen: BenchChosen) => {
  *  называет — сравнить не с чем. */
 export function retriesChosen(failure: VnaBenchFailureView, chosen: BenchChosen): boolean {
   if (failure.target) return Boolean(chosen.target) && sameObject(chosen.target!, failure.target) && sameLinks(failure, chosen);
-  if (failure.capture) return Boolean(chosen.capture) && captureKey(chosen.capture!) === captureKey(failure.capture);
+  if (failure.capture) return Boolean(chosen.capture) && sameCapture(chosen.capture!, failure.capture);
   if (failure.check_id) return !chosen.target && !chosen.capture && (chosen.checkId ?? failure.check_id) === failure.check_id;
   return true;
 }

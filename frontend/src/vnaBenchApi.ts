@@ -192,7 +192,10 @@ export interface VnaBenchPlan {
 
 /** Чем человек узнаёт прибор: артикул, заводской № и наш ГРН — каждое своим полем; пусто — не задано (не показывать). */
 export interface VnaBenchIdent { article?: string; serial_number?: string | null; grn?: string }
-export interface VnaBenchFixtureChoice extends VnaBenchIdent { instrument_id: string; number: string; name: string; text: string; reversed: boolean | null; measured: boolean; side_to_port?: 1 | 2 | null }
+/** Как переход стоит у порта — слова сервера: сторона, которой он на самом деле стоит, а не та, что назвал запрос; `side_to_port` — какой
+ *  стороной к порту (null — никто не сказал); `turnable` — встаёт любым концом, и сторону знает только человек. Старый сервер их не присылает. */
+export interface VnaAdapterSide { reversed?: boolean | null; side_to_port?: 1 | 2 | null; turnable?: boolean }
+export interface VnaBenchFixtureChoice extends VnaBenchIdent, VnaAdapterSide { instrument_id: string; number: string; name: string; text: string; reversed: boolean | null; measured: boolean }
 export interface VnaBenchFixtureSuggestion {
   left: VnaBenchFixture[]; right: VnaBenchFixture[];
   choices: { left: VnaBenchFixtureChoice[]; right: VnaBenchFixtureChoice[] };
@@ -204,12 +207,10 @@ export interface VnaItemPort { port: number; item_face: string | null; port_face
 export interface VnaItemStand { can_build: boolean | null; reason: string; ports: VnaItemPort[] }
 /** Парный переход реестра; частота, ресурс и контроль — как у звена стенда, старый сервер их не присылает. */
 export interface VnaPairChoice extends VnaBenchAdapterChoice { f_max_ghz?: number | null; resource_used?: number | null; resource_limit?: number | null; control_due?: string | null }
-export interface VnaBenchAdapterChoice extends VnaBenchIdent { instrument_id: string; number: string; name: string; text: string }
-export interface VnaBenchAdapter extends VnaBenchIdent { end: string; instrument_id: string; number: string; name: string; text: string; characterized: boolean;
+export interface VnaBenchAdapterChoice extends VnaBenchIdent, VnaAdapterSide { instrument_id: string; number: string; name: string; text: string }
+export interface VnaBenchAdapter extends VnaBenchIdent, VnaAdapterSide { end: string; instrument_id: string; number: string; name: string; text: string; characterized: boolean;
   /** Ручная цепочка: поправка на переход вносится (false — его отражение входит в результат). */
-  corrected?: boolean;
-  /** Как он стоит у порта: сторона словами сервера и какой стороной к порту (`side_to_port`); нет ключей — сервер не сказал. */
-  reversed?: boolean | null; side_to_port?: 1 | 2 | null }
+  corrected?: boolean }
 
 /** Переход, который можно поставить в это место ручной цепочки («Сменить…», «Добавить переход»). */
 export interface VnaChainOption extends VnaBenchIdent {
@@ -225,7 +226,7 @@ export interface VnaChainPort {
   /** Автоподбор остановился раньше: на порту не «напрямую», а «не подобрано». */
   unresolved?: boolean;
   /** `exclude` — цепочка порта без этого перехода, уже стыкующаяся (сервер убирает и то, что без него не встанет). */
-  adapters: (VnaChainOption & { corrected: boolean; reversed: boolean | null; side_to_port?: 1 | 2 | null; options: VnaChainOption[]; exclude?: string[] })[];
+  adapters: (VnaChainOption & VnaAdapterSide & { corrected: boolean; reversed: boolean | null; options: VnaChainOption[]; exclude?: string[] })[];
   add_options: VnaChainOption[];
 }
 export interface VnaChain { manual: boolean; warnings: string[]; ports: VnaChainPort[] }
@@ -431,9 +432,9 @@ export interface VnaStandLinkStatus {
   control_overdue: boolean; control_text: string; has_file: boolean; file_problem: string; file_text: string;
 }
 /** Звено, которое стоит на порту (от плоскости калибровки к изделию). */
-export interface VnaStandLink extends VnaBenchIdent {
+export interface VnaStandLink extends VnaBenchIdent, VnaAdapterSide {
   instrument_id: string; number: string; name: string; text: string;
-  /** Порт 1: сторона 2 перехода обращена к порту; порт 2: сторона 1 обращена к порту. */
+  /** Порт 1: сторона 2 перехода обращена к порту; порт 2: сторона 1 обращена к порту; null — сторону никто не называл. */
   reversed: boolean | null;
   source: VnaStandLinkSource; set_at: string | null; confirmed: boolean;
   /** «Из прошлого раза»: ждёт подтверждения, в подборе пока не участвует. */
@@ -895,8 +896,13 @@ export const REFUSAL_FALLBACK = "Команда ВАЦ не выполнена";
 export const CALIBRATION_REFUSALS = new Set(["calibration_required", "calibration_expired", "correction_lost", "profile_changed",
   "temperature_drift", "temperature_unknown", "acm_missing"]);
 
+/** Страница говорит о стороне перехода не то, что стенд (его развернули в другой вкладке): ничего не начато и не записано. */
+export const STAND_SIDE = "stand_side_differs";
+
 export function refusalText(refusal: VnaBenchRefusal | null | undefined): string {
   if (!refusal) return "";
+  // «Обновите страницу» окно делает само: стенд и план оно уже перечитало, человеку остаётся посмотреть на переход.
+  if (refusal.code === STAND_SIDE && refusal.message) return `${refusal.message.replace(/: обновите страницу\.?$/u, "")}. Проверьте, как стоит переход, и повторите`;
   if (DETAILED.has(refusal.code) && refusal.message) {
     const hint = PLAN_HINTS.find(([pattern]) => pattern.test(refusal.message))?.[1];
     return hint ? `${refusal.message.replace(/[.\s]+$/, "")}. ${hint}` : refusal.message;
@@ -915,15 +921,22 @@ export function standRefusal(reason: unknown): StandRefusal | null {
   return { text: typeof detail?.message === "string" && detail.message ? detail.message : reason.message || REFUSAL_FALLBACK, problems, stale: false };
 }
 
-/** Замер не начат: цепочка плана с тех пор изменилась — предложение сервера, что именно; "" — отказ другой. */
 /** Замер не начат: на столе собрано не то, что стыкуется (другой оператор сменил переход, окно показывало прежний план).
  *  "" — отказ другой: его показывает общая полоса. */
 export function standRefused(reason: unknown): string {
   const detail = reason instanceof ApiError ? reason.detail as { code?: unknown; message?: unknown } | undefined : undefined;
   return (detail?.code === "no_adapter" || detail?.code === "pair_invalid") && typeof detail.message === "string" ? detail.message : "";
 }
+/** Сторона перехода на странице — не та, что на стенде; "" — отказ другой. */
+export function sideDiffers(reason: unknown): string {
+  const detail = reason instanceof ApiError ? reason.detail as { code?: unknown; message?: unknown } | undefined : undefined;
+  return detail?.code === STAND_SIDE ? refusalText({ code: STAND_SIDE, message: typeof detail.message === "string" && detail.message ? detail.message : "Переход на стенде развёрнут иначе, чем на странице" }) : "";
+}
+/** Замер не начат, план на экране устарел — прочитать его заново: переходы с тех пор другие (`chain_changed`) или стоят другой стороной
+ *  (`stand_side_differs`). Предложение сервера, что именно; "" — отказ другой. */
 export function chainChanged(reason: unknown): string {
   const detail = reason instanceof ApiError ? reason.detail as { code?: unknown; message?: unknown } | undefined : undefined;
+  if (detail?.code === STAND_SIDE) return sideDiffers(reason);
   if (detail?.code !== "chain_changed") return "";
   return typeof detail.message === "string" && detail.message ? detail.message : "Переходы для этого изделия изменились — проверьте стенд";
 }
