@@ -1203,11 +1203,12 @@ def enrich_terminal_norms(
     What is judged is the crimp, not the wire (22.12.2026): the wires that share a contact (`double` with `perTerm`,
     `doublePins`) are one section, the sum of theirs (`_crimps`). A joint without a norm keeps its `bySection` row, without a
     number and, where its wires are not known, with an empty section: the ETK warns of it by that row.
-    `gaps` (`etk_derive.NORM_GAPS_KEY`) — why a crimp has no norm of its own, for the card's warning: [{section, reason,
-    wires}], the reasons and their words — `references.technology` (`NO_ROW` … `PAIRING_DIFFERS`). `section` is that of
-    the `bySection` row; "" — unknown (one wire of unknown section has no row at all). `rows` — the articles of
-    `ambiguous_row`; `proposed` — the core section the cable's name states, for its row in the base, never for a norm. No
-    gap — no key. It stands beside `bySection`, whose rows the ETK copies into the operation's fields, and the generator's
+    `gaps` (`etk_derive.NORM_GAPS_KEY`) — why a crimp has no norm of its own: [{section, reason, wires}], one warning of the
+    ETK each (`etk_builder._norm_gap_words`; the reasons — `references.technology`, `NO_ROW` … `PAIRING_DIFFERS`). `section`
+    is that of the `bySection` row; "" — unknown (one wire of unknown section has no row at all). `joint` — several wires in
+    one contact. For the words: `range` — the maker's, or `nearest` — the listed section nearest to a joint inside it;
+    `rows` — the articles of `ambiguous_row`; `proposed` — the core section the cable's name states, for its row in the
+    base, never for a norm. No gap — no key. It stands beside `bySection`, whose rows the ETK copies into the operation's fields, and the generator's
     comparison leaves it out: a card that only learns the reason gets no revision. An operation without `opKey` (an older
     card) has none: such a card knows its operations by the whole recipe, this norm included (`project_cards.
     operation_aliases`) — one more key and the next
@@ -1356,16 +1357,17 @@ def _unknown_sections(
     """The gaps of the crimps with a wire of unknown section, by the wires to blame (`unknown`). A cable whose name states its
     core section — apart, with the section to propose for its row. `row_value` — the operation shows the row's own number,
     given there without a section, and the reason says so (never beside a joint: `resolve_terminal`)."""
-    found: dict[tuple[str, str], list[str]] = {}
+    found: dict[tuple[str, str, bool], list[str]] = {}
     for section, wires in crimps:
         if section.copper or section.unknown not in ("", NO_SECTION):
             continue
         for wire in [wire for wire in wires if wire in unknown] or wires:
             proposed = WireSection(mm2=stated_core_section(wire)).label if wire in unknown else ""
             reason = SECTION_UNCONFIRMED if row_value else SECTION_FROM_NAME if proposed else NO_SECTION
-            found.setdefault((reason, proposed), []).append(wire)
-    return [{"section": "", "reason": reason, **({"proposed": proposed} if proposed else {}),
-             "wires": [wire for wire in dict.fromkeys(wires) if wire]} for (reason, proposed), wires in found.items()]
+            found.setdefault((reason, proposed, section.wires > 1), []).append(wire)
+    return [{"section": "", "reason": reason, "wires": [wire for wire in dict.fromkeys(wires) if wire],
+             **({"proposed": proposed} if proposed else {}), **({"joint": True} if joint else {})}
+            for (reason, proposed, joint), wires in found.items()]
 
 
 def _enrich_side(
@@ -1408,8 +1410,11 @@ def _enrich_side(
 
     def section_wires(key: str) -> list[str]:
         return list(dict.fromkeys(wire for section, crimped in crimps if section.key == key for wire in crimped if wire))
-    gaps = [{"section": item.section, "reason": item.reason, **({"rows": list(resolution.rivals)} if item.reason == AMBIGUOUS_ROW else {}),
-             "wires": section_wires(item.key)} for item in resolution.by_section if item.reason not in ("", NO_SECTION)]
+    gaps = [{"section": item.section, "reason": item.reason, "wires": section_wires(item.key),
+             **{name: value for name, value in (
+                 ("joint", by_key[item.key].wires > 1), ("range", item.range), ("nearest", item.nearest),
+                 ("rows", list(resolution.rivals) if item.reason == AMBIGUOUS_ROW else [])) if value}}
+            for item in resolution.by_section if item.reason not in ("", NO_SECTION)]
     gaps += _unknown_sections(crimps, {label for label, section in zip(labels, sections) if not section.label}, resolution.row_value)
     operation[norm_key] = {
         "applicator": resolution.applicator,

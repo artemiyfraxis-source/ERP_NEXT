@@ -259,7 +259,7 @@ def test_two_spellings_of_one_article_in_a_load_are_one_row(loader):
 
 
 def test_a_decimal_comma_in_a_load_is_the_stored_row_not_a_second_one(loader):
-    """The ETK reads «НВИ 1,5-3» and «НВИ 1.5-3» as one lug (`technology._normalized_article`), so does a load."""
+    """The ETK reads «НВИ 1,5-3» and «НВИ 1.5-3» as one lug (`technology.terminal_key`), so does a load."""
     sessions, _tokens, _client, load = loader
     report = load("ter", [{"fields": {"terArticle": "НВИ 1,5-3", "terStep": "3"}}]).json()
     assert report["created"] == report["refused"] == [] and [item["key"] for item in report["updated"]] == ["НВИ 1,5-3"], report
@@ -288,13 +288,12 @@ def test_two_rows_of_one_article_refuse_a_load_and_are_both_named(loader):
         uow.tech_operations.save(_record(TechOperationTab.TERMINAL, "КВТ | НВИ 1,5", {"terManufacturer": "КВТ", "terArticle": "НВИ 1,5-3"}, "z"))
         uow.commit()
     before = _dump(sessions)["records"]
-    report = load("ter", [{"fields": {"terArticle": "НВИ 1,5 3", "terStep": "3"}}]).json()
-    [refused] = report["refused"]
-    assert (report["created"], report["updated"], refused["key"]) == ([], [], "НВИ 1,5 3")
-    assert refused["reason"].startswith(AMBIGUOUS_REASON) and "«НВИ 1.5-3»" in refused["reason"] and "«НВИ 1,5-3»" in refused["reason"]
+    for named in ("НВИ 1,5 3", "НВИ 1,5-3", "НВИ 1.5-3"):  # letter by letter one of them too: the ETK takes neither row
+        report = load("ter", [{"fields": {"terArticle": named, "terStep": "3"}}]).json()
+        [refused] = report["refused"]
+        assert (report["created"], report["updated"], refused["key"]) == ([], [], named)
+        assert refused["reason"].startswith(AMBIGUOUS_REASON) and "«НВИ 1.5-3»" in refused["reason"] and "«НВИ 1,5-3»" in refused["reason"]
     assert _dump(sessions)["records"] == before
-    # Named letter by letter, it is that row.
-    assert [item["key"] for item in load("ter", [{"fields": {"terArticle": "НВИ 1,5-3", "terStep": "3"}}]).json()["updated"]] == ["НВИ 1,5-3"]
 
 
 def test_the_audit_names_the_token_and_the_source(loader):

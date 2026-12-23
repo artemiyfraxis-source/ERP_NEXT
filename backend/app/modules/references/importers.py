@@ -86,11 +86,11 @@ from .domain import (
     wire_color_rows,
 )
 from .technology import (
-    AWG, NUMBER_EXPECTED, _TECH_SCHEMA, _normalized_article, _range_indexes, _resolve_schema, awg_text, checked_numbers,
+    AWG, NUMBER_EXPECTED, _TECH_SCHEMA, _range_indexes, _resolve_schema, awg_text, checked_numbers,
     contact_gender,
     is_coax_cable_column, normalize_material,
     pull_force_newtons, schema_display_text, schema_keys, sync_schema_fields, terminal_card_fields,
-    terminal_card_indexes, terminal_card_problems, terminal_field_twins,
+    terminal_card_indexes, terminal_card_problems, terminal_field_twins, terminal_key,
 )
 
 HOOKUP_SEED_VERSION = 1
@@ -961,11 +961,10 @@ class _TechTable:
 
 
 def _ter_forms(values: tuple[str, ...]) -> tuple[tuple[str, object], ...]:
-    # The ETK's terminal lookup (technology.match_terminal): exact, then in any spelling (`_normalized_article`); a stored
-    # row is found by its REEL article or by its BAG one (`_TechTarget` indexes both).
-    article = values[0]
-    normalized = _normalized_article(article)
-    return (("exact", article.casefold().strip()),) + ((("normalized", normalized),) if len(normalized) >= 3 else ())
+    # The article in any spelling, as the ETK's norm lookup reads it (technology.match_terminal): two active rows of one
+    # article refuse the loaded row however it is written. A stored row is found by its REEL article or by its BAG one
+    # (`_TechTarget` indexes both).
+    return (("article", terminal_key(values[0])),)
 
 
 # The coax connector card (owner 13.10.2026, the 311 connectors of gsm-repiteri.ru): БД.КОАКС sheet columns a load may

@@ -9,6 +9,8 @@ import json
 from pathlib import Path
 import re
 
+import pytest
+
 from app.modules.techcards import etk_builder
 
 WORDS = json.loads((Path(__file__).resolve().parents[3] / "frontend" / "src" / "terminalNormWarnings.json")
@@ -56,3 +58,75 @@ def test_thinner_wire_warning_says_minus_ten_percent():
         "Операция 1 (CUT_WIRE+1crimp): норма терминала 39000079 для 1 мм² (18 AWG) расчётная, вне диапазона "
         "производителя — высота обжима от 16 AWG −10 %, отрыв из таблицы производителя; "
         "подтвердить на пробных образцах"]
+
+
+# ── 23.12.2026: why there is no norm, one sentence per reason (`terminalNorm.gaps`, `techcard_build.enrich_terminal_norms`) ──
+
+GAPS = [
+    ({"section": "22 AWG", "reason": "no_row", "wires": ["W1"]}, "нет нормы терминала T-1 для 22 AWG — терминала нет в базе"),
+    ({"section": "1,5 мм² (16 AWG)", "reason": "ambiguous_row", "wires": ["W1"], "rows": ["НВИ 2,5-4", "НВИ 2.5-4"]},
+     "нет нормы терминала T-1 для 1,5 мм² (16 AWG) — в базе несколько строк с этим артикулом: «НВИ 2,5-4», «НВИ 2.5-4»"),
+    ({"section": "0,75 мм² (18 AWG)", "reason": "out_of_range", "wires": ["W1"], "range": "1,5–2,5 мм²"},
+     "нет нормы терминала T-1 для 0,75 мм² (18 AWG) — вне диапазона производителя 1,5–2,5 мм²"),
+    ({"section": "3 мм² (два провода)", "reason": "out_of_range", "wires": ["W1", "W2"], "joint": True, "range": "1,5–2,5 мм²"},
+     "нет нормы терминала T-1 для 3 мм² (два провода) — сумма сечений вне диапазона производителя 1,5–2,5 мм² (допуск ±10 %)"),
+    ({"section": "0,26 мм² (два провода)", "reason": "out_of_range", "wires": ["W1", "W2"], "joint": True, "nearest": "22 AWG (0,33 мм²)"},
+     "нет нормы терминала T-1 для 0,26 мм² (два провода) — сумма сечений отличается от ближайшего сечения строки, 22 AWG (0,33 мм²), больше чем на 10 %"),
+    ({"section": "20 AWG", "reason": "no_value", "wires": ["W1"]}, "нет нормы терминала T-1 для 20 AWG — в строке базы она не заполнена"),
+    ({"section": "", "reason": "no_section", "wires": ["Жгут"]}, "нет нормы терминала T-1 для «Жгут» — сечение провода не определено"),
+    ({"section": "", "reason": "no_section", "wires": ["Жгут"], "joint": True}, "нет нормы терминала T-1 для соединения проводов — сечение не определено: «Жгут»"),
+    ({"section": "", "reason": "section_from_name", "wires": ["ВВГ 2x1,5"], "proposed": "1,5 мм²"},
+     "нет нормы терминала T-1 для «ВВГ 2x1,5» — сечения провода нет в базе, в названии 1,5 мм²: внесите его в строку провода"),
+    ({"section": "", "reason": "section_from_name", "wires": ["ВВГ 2x1,5"], "proposed": "1,5 мм²", "joint": True},
+     "нет нормы терминала T-1 для соединения проводов — сечения «ВВГ 2x1,5» нет в базе, в названии 1,5 мм²: внесите его в строку провода"),
+    ({"section": "", "reason": "section_unconfirmed", "wires": ["Жгут"]},
+     "сечение провода «Жгут» не подтверждено базой — норма терминала T-1 по строке без сечения"),
+    ({"section": "", "reason": "pairing_unknown", "wires": ["A", "B", "C", "D", "E", "F"], "joint": True},
+     "нет нормы терминала T-1 для соединения проводов — не указано, какие из них в одном терминале: «A», «B», «C», «D» и ещё 2"),
+    ({"section": "", "reason": "pairing_differs", "wires": ["A", "B"], "joint": True},
+     "нет нормы терминала T-1 для соединения проводов — на листе и по контактам они сведены по-разному: «A», «B»"),
+]
+
+
+def _told(*gaps: dict, rows: tuple[dict, ...] = ()) -> list[str]:
+    op = {"type": "prsTerm", "ep": {"termArt": "T-1"}, "terminalNorm": {"bySection": [*rows], "gaps": [*gaps]}}
+    return etk_builder._terminal_warnings(op, 2, "PRS_X")
+
+
+@pytest.mark.parametrize(("gap", "text"), GAPS)
+def test_every_reason_is_one_sentence_and_the_screen_recognises_it(gap, text):
+    row = {"section": gap["section"], "found": False}
+    assert _told(gap, rows=(row,) if gap["section"] or gap.get("joint") else ()) == [f"Операция 2 (PRS_X): {text}"]
+    if gap["reason"] != "section_unconfirmed":  # a number is there: no «нет нормы»
+        assert re.search(WORDS["missing"], text) and re.search(rf"{WORDS['missing']}\s+(.+?)\s+для\s", text)[1] == "T-1"
+
+
+def test_no_reason_of_the_norm_lookup_is_left_without_words():
+    from app.modules.references import technology
+    reasons = {value for name, value in vars(technology).items() if name in (
+        "NO_ROW", "AMBIGUOUS_ROW", "OUT_OF_RANGE", "NO_VALUE", "NO_SECTION", "SECTION_FROM_NAME", "SECTION_UNCONFIRMED", "PAIRING_UNKNOWN", "PAIRING_DIFFERS")}
+    assert len(reasons) == 9 and reasons == {gap["reason"] for gap, _text in GAPS}
+
+
+def test_sections_with_one_reason_share_a_sentence_and_the_untold_ones_keep_the_old_line():
+    span = "28–22 AWG (0,08–0,33 мм²)"
+    gaps = [{"section": section, "reason": "out_of_range", "wires": ["W"], "range": span} for section in ("30 AWG", "32 AWG")]
+    rows = tuple({"section": section, "found": False} for section in ("30 AWG", "32 AWG", "20 AWG", "18 AWG"))
+    assert _told(*gaps, {"section": "18 AWG", "reason": "from_the_future", "wires": ["W"]}, rows=rows) == [
+        "Операция 2 (PRS_X): нет нормы терминала T-1 для 20 AWG, 18 AWG",  # a reason the document does not say, or not known here
+        f"Операция 2 (PRS_X): нет нормы терминала T-1 для 30 AWG, 32 AWG — вне диапазона производителя {span}"]
+    # Both ends of a cut with one terminal and one reason: said once.
+    norm = {"bySection": [rows[0]], "gaps": gaps[:1]}
+    both = {"type": "cutWireCrimp", "ep": {"termArt": "T-1"}, "epB": {"termArt": "T-1"}, "terminalNorm": norm, "terminalNormB": norm}
+    assert len(etk_builder._terminal_warnings(both, 2, "X")) == 1
+    assert len(etk_builder._terminal_warnings({**both, "epB": {"termArt": "T-2"}}, 2, "X")) == 2
+
+
+def test_the_same_missing_norms_are_known_in_any_words():
+    old = "Операция 2 (X): нет нормы терминала A для 30 AWG; Операция 2 (X): нет нормы терминала B 1,5 для 30 AWG"
+    new = ["Операция 2 (X): нет нормы терминала A для 30 AWG — терминала нет в базе",
+           "Операция 2 (X): нет нормы терминала B 1,5 для соединения проводов — не указано, какие из них в одном терминале: «W»"]
+    assert etk_builder.missing_norms([old]) == etk_builder.missing_norms(new) == {
+        "Операция 2 (X): нет нормы терминала A", "Операция 2 (X): нет нормы терминала B 1,5"}
+    assert etk_builder.missing_norms(["Операция 3 (X): нет нормы терминала A для 30 AWG", "Операция 2 (X): не задана норма времени"]) == {
+        "Операция 3 (X): нет нормы терминала A"}

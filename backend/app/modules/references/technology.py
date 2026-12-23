@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -9,7 +10,7 @@ from functools import lru_cache
 from math import log
 import re
 from types import MappingProxyType
-from typing import Any, Collection, Iterable, Mapping, Sequence
+from typing import Any, Callable, Collection, Iterable, Mapping, Sequence
 
 from .equipment import parse_inventory
 from .lugs import LUG, ter_kind_of
@@ -313,7 +314,7 @@ def crimp_entry(value: str, awg: int) -> CrimpEntry:
     )
 
 
-# The mark `terminal_rows` puts on an archived row whose article an active row has too, in any spelling.
+# The mark `terminal_rows` puts on an archived row whose contact another row of the base is too.
 ARCHIVED_TWIN = "_archivedTwin"
 
 
@@ -349,7 +350,7 @@ class TerminalRecord:
     # the lug rule (`lugs.ter_kind_of`). Not the series (`terComponent`) and not the gender. The pull-off force of a
     # section is borrowed only from parts of the same kind (review #1382).
     kind: str = CONTACT_KIND
-    # An archived row («В архив») an active one replaces (`ARCHIVED_TWIN`): never taken where the active one is found.
+    # An archived row («В архив») that is not the only one of its contact (`ARCHIVED_TWIN`): never taken where an active one is.
     archived_twin: bool = False
 
     @classmethod
@@ -438,32 +439,50 @@ def terminal_record_for_section(
     return exact or (compatible[0] if compatible else None)
 
 
+_REEL_MARK = re.compile(r"\(\s*n\s*\)\s*$", re.IGNORECASE)
+
+
+def _spelling(article: object) -> str:
+    return "".join(str(article or "").casefold().split())
+
+
 @lru_cache(maxsize=16_384)  # every row's articles, for every crimp of every card of a refresh
-def _normalized_article(value: str) -> str:
-    """An article by any spelling: without case, spaces, / ( ) _ - and dots; the sign between two digits stays, comma and
-    dot alike — «НВИ 2,5-4» is «НВИ 2.5-4», but «НШВ 1,0-12» is not «НШВ 10-12» (22.12.2026, review of #1622)."""
-    return re.sub(r"[\s./()_-]", "", re.sub(r"(?<=\d)[.,](?=\d)", ",", str(value or "").casefold()))
+def terminal_key(article: str) -> str:
+    """What a contact or a lug is known by however its article is written — one key for the norm lookup, a load, the
+    uniqueness check and the archive: without case, spaces, / ( ) _ - and dots. The sign between two digits stays, comma
+    and dot alike: «НВИ 2,5-4» is «НВИ 2.5-4», but «НШВ 1,0-12» is not «НШВ 10-12» (coordinator 22.12.2026). An article
+    with less than three such signs is only itself."""
+    key = re.sub(r"[\s./()_-]", "", re.sub(r"(?<=\d)[.,](?=\d)", ",", str(article or "").casefold()))
+    return key if len(key) >= 3 else _spelling(article)
+
+
+def contact_key(article: str) -> str:
+    """`terminal_key` without JST's reel mark: «(N)» is another reel of the same contact (`_asked_texts`). «X» and «X(N)»
+    may both be rows of the base; the mark decides only between an archived row and an active one (coordinator
+    23.12.2026)."""
+    return terminal_key(_REEL_MARK.sub("", str(article or "")))
 
 
 def _own_articles(record: TerminalRecord) -> tuple[str, ...]:
-    return tuple(value for value in (record.article, record.article_bag) if value)
+    return tuple(value for value in (record.article, record.article_bag) if value.strip())
 
 
 def terminal_rows(records: Sequence[Any], archived: Collection[object]) -> tuple[Mapping[str, Any], ...]:
     """The fields of БД.ТЕР records for a norm lookup, `archived` — the ids of those «В архиве». An archived row is marked
-    (`ARCHIVED_TWIN`) when an active one has its article in any spelling; every other row is handed on as it is."""
-    keys = {record.id: {_normalized_article(value) for value in _own_articles(TerminalRecord.from_fields(record.fields))}
+    (`ARCHIVED_TWIN`) when another row is the same contact (`contact_key`) — an active one takes its place, of archived ones
+    the card's own spelling decides (`match_terminal`); every other row is handed on as it is."""
+    keys = {record.id: {key for value in _own_articles(TerminalRecord.from_fields(record.fields)) for key in (terminal_key(value), contact_key(value))}
             for record in records} if archived else {}
-    active = {key for record_id, own in keys.items() if record_id not in archived for key in own}
-    return tuple(MappingProxyType({**record.fields, ARCHIVED_TWIN: "1"} if record.id in archived and keys[record.id] & active
+    rows_of = Counter(key for own in keys.values() for key in own)
+    return tuple(MappingProxyType({**record.fields, ARCHIVED_TWIN: "1"} if record.id in archived and any(rows_of[key] > 1 for key in keys[record.id])
                                   else dict(record.fields)) for record in records)
 
 
 @dataclass(frozen=True)
 class TerminalMatch:
     rows: tuple[TerminalRecord, ...] = ()
-    # Two or more articles of the base read the same as the asked one and none is exactly it: which row is the terminal's
-    # nobody can say, so none is taken — the articles, for the refusal (`AMBIGUOUS_ROW`).
+    # The base has the terminal in two active rows whose articles are written differently: whose norm it is nobody can say,
+    # so none is taken, not even that of the row written exactly as asked — the articles, for the refusal (`AMBIGUOUS_ROW`).
     rivals: tuple[str, ...] = ()
 
 
@@ -472,38 +491,40 @@ def _asked_texts(article: str) -> tuple[str, ...]:
     text = str(article or "").strip()
     # JST «SYM-001T-P0.6(N)»: «(N)» — внутренняя пометка JST об изменении количества на катушке, контакт тот же
     # (в документации JST артикул без суффикса; 394К.10, 26.10.2026).
-    reel_free = re.sub(r"\(\s*n\s*\)\s*$", "", text, flags=re.IGNORECASE)
+    reel_free = _REEL_MARK.sub("", text)
     words = text.split()
     asked = [text, reel_free, " ".join(words[1:])]
     # Complete the documented SYM reel alias for a JST-prefixed article only after every existing path misses.
     # https://www.jst.com/resources/faq/ — (N) on SYM-001T-P0.6 changes the reel quantity, not the contact.
     if words and words[0].casefold() == "jst" and reel_free != text:
         alias = " ".join(reel_free.split()[1:])
-        if _normalized_article(alias) == _normalized_article("SYM-001T-P0.6"):
+        if terminal_key(alias) == terminal_key("SYM-001T-P0.6"):
             asked.append(alias)
     return tuple(dict.fromkeys(value for value in asked if value))
 
 
 def match_terminal(records: Iterable[TerminalRecord], article: str) -> TerminalMatch:
     """The rows of a terminal by its REEL or BAG article: by every text of `_asked_texts` in turn, in any spelling
-    (`_normalized_article`). An active row wins over an archived one of the same article, however the card writes it; an
-    archived one is taken only where no active one is (owner's archive, coordinator 22.12.2026). Then the row written
-    exactly so; without one, rows of two different articles are not one terminal: `rivals`. The stored articles keep
-    their spelling (owner 12.10.2026)."""
+    (`terminal_key`). An active row wins over an archived one of the same contact however the card writes it, «(N)» or not;
+    an archived one is taken only where no active one is — of several the one written so (coordinator 22–23.12.2026). Two
+    active rows of one article are refused (`rivals`); rows written the same are one terminal, a row per section. The
+    stored articles keep their spelling (owner 12.10.2026)."""
     records = tuple(records)
-    for text in _asked_texts(article):
-        key, exact = _normalized_article(text), text.casefold()
-        found: list[tuple[TerminalRecord, str]] = []
-        for record in records:
-            own = [value for value in _own_articles(record)
-                   if value.casefold().strip() == exact or (len(key) >= 3 and _normalized_article(value) == key)]
-            if own:
-                found.append((record, next((value for value in own if value.casefold().strip() == exact), own[0])))
-        found = [item for item in found if not item[0].archived_twin] or found
-        found = [item for item in found if item[1].casefold().strip() == exact] or found
-        rivals = tuple({value.casefold().strip(): value for _record, value in found}.values())
-        if found:
-            return TerminalMatch(rivals=rivals) if len(rivals) > 1 else TerminalMatch(tuple(record for record, _value in found))
+
+    def rows_of(key: str, key_of: Callable[[str], str]) -> list[tuple[TerminalRecord, str]]:
+        return [(record, own) for record in records
+                if (own := next((value for value in _own_articles(record) if key_of(value) == key), ""))]
+    for asked in _asked_texts(article):
+        found = rows_of(terminal_key(asked), terminal_key)
+        if not found:
+            continue
+        if all(record.archived_twin for record, _own in found):
+            found = ([item for item in rows_of(contact_key(asked), contact_key) if not item[0].archived_twin]
+                     or [item for item in found if _spelling(item[1]) == _spelling(asked)] or found)
+        else:
+            found = [item for item in found if not item[0].archived_twin]
+        rivals = tuple(sorted({_spelling(own): own.strip() for _record, own in found}.values()))  # in one order: a warning names them
+        return TerminalMatch(rivals=rivals) if len(rivals) > 1 else TerminalMatch(tuple(record for record, _own in found))
     return TerminalMatch()
 
 
@@ -512,18 +533,18 @@ def matching_terminal_records(records: Iterable[TerminalRecord], article: str) -
     return match_terminal(records, article).rows
 
 
-# Why a crimp has no norm of its own: `TerminalSectionResolution.reason`, `terminalNorm.gaps` of a card. The text beside each is
-# what the card may say of it (the warning is worded in `etk_builder`).
-NO_ROW = "no_row"  # «терминала нет в БД.ТЕР»
-AMBIGUOUS_ROW = "ambiguous_row"  # «в БД.ТЕР несколько строк с этим артикулом: «…», «…»» — `rows`, none is taken
-OUT_OF_RANGE = "out_of_range"  # «вне диапазона изготовителя»; several wires — also «дальше 10 % от сечений строки»
-NO_VALUE = "no_value"  # «в строке БД.ТЕР нормы на это сечение нет»: an empty cell, or a row that states no range
-NO_SECTION = "no_section"  # «сечение провода не определено»: of the wire, or of one of the wires of a joint
+# Why a crimp has no norm of its own: `TerminalSectionResolution.reason`, `terminalNorm.gaps` of a card. The words of each are
+# the warning's (`etk_builder._norm_gap_words`).
+NO_ROW = "no_row"  # the base has no row of the terminal
+AMBIGUOUS_ROW = "ambiguous_row"  # two active rows of the article (`TerminalMatch.rivals`): none is taken
+OUT_OF_RANGE = "out_of_range"  # the wire is outside the maker's range; several wires — also further than 10 % from a listed section
+NO_VALUE = "no_value"  # the row covers the section, or states no range, and gives neither a height nor a force for it
+NO_SECTION = "no_section"  # the section of the wire, or of one of the wires of a joint, is unknown
 SECTION_FROM_NAME = "section_from_name"  # the same, but the cable's name states one (`stated_core_section`): a base row to fill
 # One wire of unknown section where the operation still shows a number, the row's own, given there without a section:
-SECTION_UNCONFIRMED = "section_unconfirmed"  # «сечение не подтверждено базой — норма по строке без сечения»
-PAIRING_UNKNOWN = "pairing_unknown"  # «не указано, какие провода в одном терминале»: the card does not divide them into terminals
-PAIRING_DIFFERS = "pairing_differs"  # «провода одного терминала на листе и по контактам разные» (`etk_builder._double_crimp_rows`)
+SECTION_UNCONFIRMED = "section_unconfirmed"
+PAIRING_UNKNOWN = "pairing_unknown"  # the card does not divide the wires into the terminals in one way
+PAIRING_DIFFERS = "pairing_differs"  # the contacts pair the wires otherwise than the sheet lists them (`etk_builder._double_crimp_rows`)
 
 
 @dataclass(frozen=True)
@@ -549,6 +570,10 @@ class TerminalSectionResolution:
     pull_own_awg: int = 0
     # Neither found nor calculated: why (`NO_ROW` … `PAIRING_DIFFERS`); "" — there is a norm.
     reason: str = ""
+    # Of `OUT_OF_RANGE`: what the rows do give — the maker's range («1,5–2,5 мм²»), or, for several wires inside it, the
+    # listed section nearest to them («22 AWG (0,33 мм²)»).
+    range: str = ""
+    nearest: str = ""
 
     @property
     def key(self) -> str:
@@ -728,20 +753,37 @@ def _calculated(
     )
 
 
-def _gap_reason(candidates: Sequence[TerminalRecord], record: TerminalRecord | None, section: WireSection) -> str:
-    stated = any(_copper_range(item) for item in candidates)
-    return OUT_OF_RANGE if record is None and stated and not _within_range(candidates, section) else NO_VALUE
+def _mm2_words(*sections: Decimal) -> str:
+    return "–".join(dict.fromkeys(_comma(mm2.normalize()) for mm2 in sections)) + " мм²"
+
+
+def _range_words(records: Iterable[TerminalRecord]) -> str:
+    """The maker's range of the rows together, as they write it: «1,5–2,5 мм²»; of a contact with AWG cells — «28–22 AWG
+    (0,08–0,33 мм²)». No row states one — ""."""
+    ranged = [(record, stated) for record in records if (stated := _copper_range(record))]
+    if not ranged:
+        return ""
+    mm2 = _mm2_words(min(low for _record, (low, _high) in ranged), max(high for _record, (_low, high) in ranged))
+    sizes = [size for record, _stated in ranged for size in (_decimal(record.awg_from), _decimal(record.awg_to))]
+    if not all(sizes) or any(record.kind == LUG_KIND for record, _stated in ranged):
+        return mm2
+    return "–".join(dict.fromkeys(str(int(size)) for size in (max(sizes), min(sizes)))) + f" AWG ({mm2})"
+
+
+def _gap(
+    item: TerminalSectionResolution, candidates: Sequence[TerminalRecord], record: TerminalRecord | None, section: WireSection,
+) -> TerminalSectionResolution:
+    """Why one wire has no norm of a terminal the base has."""
+    beyond = record is None and _range_words(candidates) and not _within_range(candidates, section)
+    return replace(item, reason=OUT_OF_RANGE, range=_range_words(candidates)) if beyond else replace(item, reason=NO_VALUE)
 
 
 def _label_sections(record: TerminalRecord, awg: int, gost_awg: Mapping[str, int] | None) -> tuple[Decimal, ...]:
-    """The sections, mm², an AWG label in a row's cell stands for. At an end of the row's range — its own mm² cell. Inside
-    it — for a lug what the workshop's sizes table reads as this AWG (its rows are ГОСТ sections written as AWG: «18 AWG» is
-    0,75 and 1), for a contact the AWG itself."""
-    sizes = sorted((_decimal(record.awg_from), _decimal(record.awg_to)), reverse=True)
-    cells = sorted((_decimal(record.mm2_from), _decimal(record.mm2_to)))
-    own = [mm2 for size, mm2 in zip(sizes, cells) if size == awg] if all(sizes) and all(cells) else []
+    """The sections, mm², an AWG label in a row's cell stands for: of a contact — the AWG itself, at the ends of its range
+    too (the row's mm² cells say what fits the contact, not whose norm it is); of a lug — what the workshop's sizes table
+    reads as this AWG, its rows being ГОСТ sections written as AWG («18 AWG» is 0,75 and 1)."""
     listed = [mm2 for mm2, size in _section_table(gost_awg).items() if size == awg] if record.kind == LUG_KIND else []
-    return tuple(own or listed) or (_awg_copper(awg),)
+    return tuple(listed) or (_awg_copper(awg),)
 
 
 def _joint_entry(record: TerminalRecord, value: str, copper: Decimal, gost_awg: Mapping[str, int] | None) -> CrimpEntry | None:
@@ -756,6 +798,17 @@ def _joint_entry(record: TerminalRecord, value: str, copper: Decimal, gost_awg: 
         item = min(near, key=lambda entry: entry[0])[1]
         return CrimpEntry("" if item.height == "—" else item.height, item.pull_force, True, item.awg_low != item.awg_high)
     return None if parse_crimp_profiles(value) else crimp_entry(value, 0)
+
+
+def _nearest_words(records: Iterable[TerminalRecord], copper: Decimal, gost_awg: Mapping[str, int] | None) -> str:
+    """The section the rows list a value for that is nearest to `copper`: «22 AWG (0,33 мм²)», of a lug — «1,5 мм²»."""
+    listed = [(max(mm2 / copper, copper / mm2), awg, mm2, record.kind == LUG_KIND) for record in records
+              for item in (*parse_crimp_profiles(record.crimp_height), *parse_crimp_profiles(record.pull_force_min))
+              for awg in (item.awg_high, item.awg_low) for mm2 in _label_sections(record, awg, gost_awg) if mm2]
+    if not listed:
+        return ""
+    _off, awg, mm2, lug = min(listed)
+    return _mm2_words(mm2) if lug else f"{awg} AWG ({_mm2_words(mm2)})"
 
 
 def _joint_resolution(
@@ -781,7 +834,11 @@ def _joint_resolution(
         if height.height or (force and not height.listed):
             return replace(item, crimp_height=height.height, pull_force=force, applicator=record.applicator, found=True,
                            range_only=height.range if height.listed else _decimal(record.awg_from) != _decimal(record.awg_to))
-    return replace(item, reason=OUT_OF_RANGE if beyond else NO_VALUE)
+    if not beyond:
+        return replace(item, reason=NO_VALUE)
+    if holding:  # the range holds the joint, no listed section is near it
+        return replace(item, reason=OUT_OF_RANGE, nearest=_nearest_words((record for _width, record in holding), section.copper, gost_awg))
+    return replace(item, reason=OUT_OF_RANGE, range=_range_words(candidates))
 
 
 def _plain_pull(record: TerminalRecord) -> str:
@@ -825,37 +882,38 @@ def resolve_terminal(
             pull_force=pull_force,
             applicator=record.applicator if record else "",
             range_only=bool(record and height and (height.range if height.listed else awg_from and awg_from != awg_to)),
-            found=bool(record and height and (not height.listed or height.height)),
+            # A row with neither a height nor a force is no norm of it (coordinator 23.12.2026).
+            found=bool(record and height and (not height.listed or height.height) and (height.height or pull_force)),
         )
         if not item.found:
             item = _calculated(item, records, candidates, section)
         if not (item.found or item.calculated):
-            item = replace(item, reason=_gap_reason(candidates, record, section) if candidates
-                           else AMBIGUOUS_ROW if match.rivals else NO_ROW)
+            item = _gap(item, candidates, record, section) if candidates else replace(item, reason=AMBIGUOUS_ROW if match.rivals else NO_ROW)
         resolved.append(item)
 
     found = [item for item in resolved if item.found or item.calculated]
-    # A joint without a norm: what the operation shows for its other wires names their section, and no plain value stands
-    # in — read for the joint, it would be one wire's norm.
-    open_joint = any(item.reason for section, item in zip(unique_sections, resolved) if section.wires > 1)
+    # Beside a crimp without a norm the operation's text says whose the values are, and the row's plain value does not stand
+    # in for it (coordinator 22–23.12.2026).
+    missing = any(item.reason for item in resolved)
+    named = missing or any(not section.key for section in sections)
     heights = list(dict.fromkeys(item.crimp_height for item in found))
     pulls = [item.pull_force for item in found if item.pull_force]
-    # No row fits the section → the terminal's first row gives its plain height, applicator and pull force
-    # (`buildTerData_`: `terRecordForSection_(…) || recs[0]`); bySection keeps found=False for the warning.
+    # No wire has a known section → the terminal's first row gives its plain height and pull force (`row_value`); its
+    # applicator — in any case (`buildTerData_`: `terRecordForSection_(…) || recs[0]`).
     record = (terminal_record_for_section(candidates, unique_sections[0]) if unique_sections else None) or (
         candidates[0] if candidates else None
     )
-    plain = record if not open_joint else None
+    plain = record if not missing else None
     plain_height = plain.crimp_height if plain and not parse_crimp_profiles(plain.crimp_height) else ""
     plain_pull = _plain_pull(plain) if plain and not parse_crimp_profiles(plain.pull_force_min) else ""
     return TerminalResolution(
         applicator=record.applicator if record and record.applicator else NO_DATA_MARK,
         crimp_height=(
             "; ".join(f"{item.section}: {item.crimp_height}" for item in found if item.crimp_height)
-            if len(heights) > 1 or open_joint else heights[0] if heights else plain_height
+            if len(heights) > 1 or (named and found) else heights[0] if heights else plain_height
         ),
         pull_force=(
-            plain_pull if not pulls else pulls[0] if all(value == pulls[0] for value in pulls) and not open_joint
+            plain_pull if not pulls else pulls[0] if all(value == pulls[0] for value in pulls) and not named
             else "; ".join(f"{item.section}: {item.pull_force}" for item in found if item.pull_force)
         ),
         by_section=tuple(resolved),

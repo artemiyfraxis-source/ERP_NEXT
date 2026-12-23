@@ -54,7 +54,7 @@ from app.modules.references.domain import TERMINAL_TABS, ReferenceKind
 from app.modules.references.infrastructure import ETK_REFRESH_FLAG, ReferenceEntryRow, SqlAlchemyReferencesUnitOfWork
 from app.modules.references.coax_vswr import STATUS_OK, assembly_loss_norm
 from app.modules.techcards import etk_derive
-from app.modules.techcards.etk_builder import EQUIPMENT_ID, quiet_warning_identity
+from app.modules.techcards.etk_builder import EQUIPMENT_ID, missing_norms, quiet_warning_identity
 from app.modules.techcards.etk_derive import BUILD_FAILED, MISSING_OPERATION, NO_INPUTS, ROUTE_NOT_APPLIED, TEMPLATE_CHANGED
 from app.modules.techcards.infrastructure import ProjectTechcardRow, RefreshRequestRow, SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.project_cards import (
@@ -374,18 +374,23 @@ def evaluate(
 
 def _only_new_quiet_warnings(old: Mapping[str, Any] | None, new: Mapping[str, Any], changes: list[dict[str, str]]) -> bool:
     """The whole difference is the `warnings` list, every added warning is a quiet one (`QUIET_WARNINGS`: the pinout
-    one, the unknown wire name, a typed wire Ø) and nothing was removed. A wire warning whose text changed but is about
-    the same wire and kind (`quiet_warning_identity`: new similar marks in the base, other numbers) is not new; the
-    pinout warning is compared by its whole text, as before."""
+    one, the unknown wire name, a typed wire Ø, a wire of unknown section) and nothing was removed. A wire warning whose
+    text changed but is about the same wire and kind (`quiet_warning_identity`: new similar marks in the base, other
+    numbers) is not new; the same missing terminal norms in other words are not new either (`missing_norms`); the pinout
+    warning is compared by its whole text, as before."""
     if not changes or any(item["field"] != "Предупреждения сборки" for item in changes):
         return False
     before = [str(item) for item in (old or {}).get("warnings") or []]
     rest = [str(item) for item in new.get("warnings") or []]
-    changed = False
-    for item in before:
+    for item in tuple(before):
         if item in rest:
             rest.remove(item)
-            continue
+            before.remove(item)
+    lost, loud = missing_norms(before), [item for item in rest if quiet_warning_identity(item) is None]
+    changed = bool(lost) and missing_norms(loud) <= lost <= missing_norms(rest)
+    if changed:
+        before, rest = ([item for item in items if not missing_norms([item])] for items in (before, rest))
+    for item in before:
         identity = quiet_warning_identity(item)
         twin = next((other for other in rest if identity is not None and quiet_warning_identity(other) == identity), None)
         if twin is None:
@@ -615,9 +620,9 @@ def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], tech
     """«В архив» / «Вернуть из архива» window (L15b): what the action changes in the issued ETKs, said before it.
 
     The build reads the record differently after the action only when another record of the same key exists — active or
-    itself archived (`resolvable_records`, `records_of_key`) — or, a return, when the record takes the mark's / article's
-    cells from an active row (`bring_up_to_date_plan`, shown by its own quick answer `/return-plan`); neither — `touches` is False and no card is
-    affected, however it finds the record. Then every issued card naming the record's key by the same spelling
+    itself archived (`resolvable_records`, `records_of_key`; a contact or a lug — in any spelling of its article) — or, a
+    return, when the record takes the mark's / article's cells from an active row (`bring_up_to_date_plan`, shown by its own
+    quick answer `/return-plan`); neither — `touches` is False and no card is affected, however it finds the record. Then every issued card naming the record's key by the same spelling
     (`reference_usage`; a card the builder leads to it by a similar name is not among them — the window says so) is
     evaluated by the refresh itself (`evaluate`, nothing written) with the bases as they are and as they would be; a
     card is listed when only the second gives a revision. The evaluation stops at `budget` seconds: `checked` of `total`
@@ -654,8 +659,11 @@ def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], tech
         return {**result, "failed": True}
     after = shelved - {record_id} if returning else shelved | {record_id}
     replaced = {record_id: {**record.fields, **{edit.field: edit.value for edit in plan}}} if plan else None
+    ids, names = record_keys(record)
+    if record.tab in TERMINAL_TABS:  # a card that writes the article as another row of the key does takes this one's norm too
+        ids = ids.union(*(record_keys(other)[0] for other in same_key))
     try:
-        _count_reissued(result, record_keys(record), after, replaced, references_factory, techcards_factory,
+        _count_reissued(result, (ids, names), after, replaced, references_factory, techcards_factory,
                         now or moscow_now(), REISSUE_BUDGET_S if budget is None else budget)
     except Exception:  # information only: said on screen, the action stays possible
         logging.exception("«В архив»: the issued ETKs of record %s could not be checked", record_id)

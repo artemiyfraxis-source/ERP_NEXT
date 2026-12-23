@@ -33,7 +33,7 @@ from typing import Any
 
 from . import etk_builder, etk_heat_shrink, etk_live, etk_marking, etk_wording, operation_cards, project_cards
 from .domain import pf_split, route as route_domain
-from .etk_builder import NOT_ACCEPTABLE, _route_ops, build_etk
+from .etk_builder import NORM_GAPS_KEY, NOT_ACCEPTABLE, _route_ops, build_etk
 from .etk_live import VIEW_KEYS, stamp_templates
 from .etk_wording import end_letters_of
 from .operation_cards import OperationCardTemplate
@@ -316,6 +316,11 @@ def _other_fields(op: Mapping[str, Any]) -> dict[str, Any]:
     end = rest.get("coaxEnd")
     if isinstance(end, Mapping):
         rest["coaxEnd"] = {key: value for key, value in end.items() if key != "contactDepth"}
+    if isinstance(norms := rest.get("crimpBySection"), list):
+        # `found` of a row without a number is on no sheet: the base's empty row and no row at all are the same missing norm.
+        rest["crimpBySection"] = [{key: value for key, value in row.items() if key != "found"}
+                                  if isinstance(row, Mapping) and not (row.get("crimpHeight") or row.get("pullForce")) else row
+                                  for row in norms]
     return rest
 
 
@@ -358,9 +363,6 @@ NORM_UPDATES_KEY = "operationNormsFromReference"
 # norm never goes back to the stored one (review of #1536). The generator's comparison ignores it.
 ACCEPTED_NORMS_KEY = "operationNormsAccepted"
 NORM_WHY = "изменена в справочнике операций"
-# Why a crimp has no norm (`techcard_build.enrich_terminal_norms`): a note inside `terminalNorm` / `terminalNormB` for the
-# card's warning. The generator's comparison ignores it — the norm itself is compared.
-NORM_GAPS_KEY = "gaps"
 _TIME_PARTS = (("setup_seconds", "tPrep", "подготовка"), ("operation_seconds", "tOp", "на шт."),
                ("machine_seconds", "tMachine", "машинное"))
 

@@ -94,7 +94,7 @@ def test_an_active_row_gives_the_norm_whatever_spelling_the_archived_one_and_the
     rows = [("НВИ 2,5-4", "1"), ("НВИ 2.5-4", "135")]
     records, shelve = _base_of_lugs(sessions, *(rows if archived_first else rows[::-1]), ("НВИ 9,5-4", "9"))
     pull = lambda article: _norm(_op(article, "НВ4 1,5"), records())["pullForce"]  # noqa: E731
-    assert (pull("НВИ 2,5-4"), pull("НВИ 2.5-4"), pull("НВИ 9.5-4")) == ("1", "135", "9")  # both active: each its own spelling
+    assert (pull("НВИ 2,5-4"), pull("НВИ 2.5-4"), pull("НВИ 9.5-4")) == ("", "", "9")  # two active rows of one lug: neither's
     shelve("НВИ 2,5-4")
     shelve("НВИ 9,5-4")
     assert (pull("НВИ 2,5-4"), pull("НВИ 2.5-4"), pull("НВИ 2,5 4"), pull("НВИ 9.5-4")) == ("135", "135", "135", "9")
@@ -104,9 +104,10 @@ def test_an_active_row_gives_the_norm_whatever_spelling_the_archived_one_and_the
 
 def test_two_rows_that_read_as_one_article_give_no_norm_and_are_both_named(sessions):  # noqa: F811
     records, _shelve = _base_of_lugs(sessions, ("НВИ 2,5-4", "1"), ("НВИ 2.5-4", "135"), ("НВИ 25-4", "900"))
-    norm = _norm(_op("НВИ 2,5 4", "НВ4 1,5"), records())
-    assert (norm["pullForce"], norm["applicator"], norm["bySection"][0]["found"]) == ("", "⚠ НЕТ ДАННЫХ", False)
-    assert norm["gaps"] == [{"section": "1,5 мм² (16 AWG)", "reason": "ambiguous_row", "rows": ["НВИ 2,5-4", "НВИ 2.5-4"], "wires": ["НВ4 1,5"]}]
+    for asked in ("НВИ 2,5 4", "НВИ 2.5-4"):  # one of the two letter by letter as well
+        norm = _norm(_op(asked, "НВ4 1,5"), records())
+        assert (norm["pullForce"], norm["applicator"], norm["bySection"][0]["found"]) == ("", "⚠ НЕТ ДАННЫХ", False)
+        assert norm["gaps"] == [{"section": "1,5 мм² (16 AWG)", "reason": "ambiguous_row", "wires": ["НВ4 1,5"], "rows": ["НВИ 2,5-4", "НВИ 2.5-4"]}]
     # «25» is another lug: alone in the base it is not found by «2,5».
     alone = tuple(record for record in records() if record.article == "НВИ 25-4")
     assert [gap["reason"] for gap in _norm(_op("НВИ 2,5-4", "НВ4 1,5"), alone)["gaps"]] == ["no_row"]
@@ -120,7 +121,8 @@ def test_two_wires_in_one_lug_are_one_crimp_of_their_sum():
         {"section": "3 мм² (два провода)", "crimpHeight": "", "pullForce": "", "applicator": "", "rangeOnly": False, "found": False,
          "wires": ["НВ4 1,5 красный", "НВ4 1,5 черный"], "strip": "5–6"}]  # the strip is the lug's, whatever is crimped into it
     assert (norm["crimpHeight"], norm["pullForce"], norm["applicator"]) == ("", "", "M32")
-    assert norm["gaps"] == [{"section": "3 мм² (два провода)", "reason": "out_of_range", "wires": ["НВ4 1,5 красный", "НВ4 1,5 черный"]}]
+    assert norm["gaps"] == [{"section": "3 мм² (два провода)", "reason": "out_of_range", "wires": ["НВ4 1,5 красный", "НВ4 1,5 черный"],
+                             "joint": True, "range": "1,5–2,5 мм²"}]
     fits = _norm(_op("НВИ 6,0-4", "НВ4 1,5 красный", "НВ4 0,75 черный", double=True))  # perTerm not said: two
     assert (fits["pullForce"], fits["bySection"][0]["found"], fits["bySection"][0]["strip"], "gaps" in fits) == ("200", True, "5–6", False)
     # One wire beyond the range keeps the row it had, without a strip: its cards get no revision for it.
@@ -159,7 +161,7 @@ def test_wires_that_do_not_divide_into_the_terminals_in_one_way_have_no_norm(wir
     [row] = norm["bySection"]
     assert (row["section"], row["wires"]) == (UNKNOWN, list(dict.fromkeys(names)))
     assert (row["found"], row["pullForce"], row["strip"], norm["pullForce"], norm["applicator"]) == (False, "", "5–6", "", "M33")
-    assert norm["gaps"] == [{"section": UNKNOWN, "reason": "pairing_unknown", "wires": list(dict.fromkeys(names))}]
+    assert norm["gaps"] == [{"section": UNKNOWN, "reason": "pairing_unknown", "wires": list(dict.fromkeys(names)), "joint": True}]
 
 
 def _sheet(operation: dict) -> dict:
@@ -181,10 +183,11 @@ def test_contacts_that_pair_the_wires_otherwise_than_the_sheet_leave_no_norm():
     crossed = _op("НВИ 6,0-4", *wires, pins=["1", "2", "1", "2"], double=True)
     norm = _norm(crossed)
     assert (_rows(norm), norm["pullForce"]) == ({UNKNOWN: list(wires)}, "")
-    assert norm["gaps"] == [{"section": UNKNOWN, "reason": "pairing_differs", "wires": list(wires)}]
+    assert norm["gaps"] == [{"section": UNKNOWN, "reason": "pairing_differs", "wires": list(wires), "joint": True}]
     built = _sheet(crossed)
     assert [row["name"].split(", обжаты")[0] for row in built["operations"][0]["result"]] == [" + ".join(wires[:2]), " + ".join(wires[2:])]
-    assert [text for text in built["warnings"] if "нет нормы терминала НВИ 6,0-4 для сечение не определено" in text]  # not in silence
+    assert ("Операция 1 (PRS_X): нет нормы терминала НВИ 6,0-4 для соединения проводов — на листе и по контактам они сведены по-разному: "
+            "«НВ4 1,5 синий», «НВ4 0,5 синий», «НВ4 1,5 белый», «НВ4 0,5 белый»") in built["warnings"]
     # The sheets read the row as any crimp of an unknown section: the contact's strip and the wires, no text in place of a section.
     assert [(end["section"], end["wire"], end["pullForce"], end["strip"]) for end in built["operations"][0]["fields"]["crimpEnds"]] == [
         ("", "НВ4", "", "5–6")]
@@ -234,7 +237,7 @@ def test_a_doubled_contact_whose_wires_are_not_said_gives_none_of_them_a_norm_of
     wires = (("НВ4 0,2 красный", 2), "НВ4 0,2 чёрный")
     unsaid = _norm(_op("SYM-001T-P0.6", *wires, doublePins=[3]))
     assert _rows(unsaid) == {UNKNOWN: ["НВ4 0,2 красный", "НВ4 0,2 чёрный"]}
-    assert unsaid["gaps"] == [{"section": UNKNOWN, "reason": "pairing_unknown", "wires": ["НВ4 0,2 красный", "НВ4 0,2 чёрный"]}]
+    assert unsaid["gaps"] == [{"section": UNKNOWN, "reason": "pairing_unknown", "wires": ["НВ4 0,2 красный", "НВ4 0,2 чёрный"], "joint": True}]
     assert (unsaid["crimpHeight"], unsaid["pullForce"]) == ("", "")
     # The wire said to be alone in contact 1 keeps its norm; the one said to be in contact 3 is in the joint, with one of the rest.
     part = _norm(_op("SYM-001T-P0.6", "UL1007 26AWG", "UL1007 28AWG", "НВ4 0,2 белый", "НВ4 0,2 чёрный", pins=["1", "3", "", ""], doublePins=[3]))
@@ -251,7 +254,7 @@ def test_equal_ends_in_one_operation_are_crimped_each_by_its_own_table():
                  "groupEnds": ends((thin, "1"), (thick, "1"), (thick, "2"))}
     assert _rows(_norm(operation)) == {"2,25 мм² (два провода)": [thin, thick], "1,5 мм² (16 AWG)": [thick]}
     foreign = {**operation, "groupEnds": [*operation["groupEnds"], *ends(("НВ4 9", "1"), (thick, "1"), names=("e3",))]}
-    assert _norm(foreign)["gaps"] == [{"section": UNKNOWN, "reason": "no_section", "wires": [thick]}]
+    assert _norm(foreign)["gaps"] == [{"section": UNKNOWN, "reason": "no_section", "wires": [thick], "joint": True}]
     assert _rows(_norm(foreign))[UNKNOWN] == [thick]
 
     # A double crimp of each end: by its contacts, or by the order of its table — and as the sheet lists the wires.
@@ -281,7 +284,7 @@ def test_both_sides_of_a_cut_are_judged_each_by_its_own_contact():
 
 def test_an_empty_norm_says_why_beside_the_rows():
     norm = _norm(_op("SYM-001T-P0.6", "UL1007 30AWG", "UL1007 26AWG", "Сервопривод покупной"))
-    assert norm["gaps"] == [{"section": "30 AWG", "reason": "out_of_range", "wires": ["UL1007 30AWG"]},
+    assert norm["gaps"] == [{"section": "30 AWG", "reason": "out_of_range", "wires": ["UL1007 30AWG"], "range": "28–22 AWG (0,08–0,33 мм²)"},
                             {"section": "", "reason": "no_section", "wires": ["Сервопривод покупной"]}]
     assert not any({"gaps", "reason"} & set(row) for row in norm["bySection"])
     assert [gap["reason"] for gap in _norm(_op("НЕТ-1", "НВ4 1,5"))["gaps"]] == ["no_row"]
@@ -301,7 +304,7 @@ def test_a_section_read_from_a_cable_name_is_proposed_for_the_base_and_gives_no_
     assert (_rows(loaded), loaded["pullForce"], "gaps" in loaded) == ({"1,5 мм² (16 AWG по сечению)": [name]}, "135", False)
     # In a joint the cable to blame is named, not the wire beside it; the joint keeps its row, without a number.
     joint = _norm(_op("НВИ 2,5-4", "НВ4 0,75", name, double=True))
-    assert joint["gaps"] == [proposal]
+    assert joint["gaps"] == [{**proposal, "joint": True}]
     assert [(row["section"], row["wires"], row["found"], row["strip"]) for row in joint["bySection"]] == [(UNKNOWN, ["НВ4 0,75", name], False, "5–6")]
 
 
@@ -336,35 +339,73 @@ def _issued(inputs: dict, document: dict) -> ProjectTechcard:
                            issued_at=NOW, inputs=inputs)
 
 
-def _before_the_reasons(inputs: dict) -> dict:
-    """The document the release before this one stored: the same norms, no `gaps`."""
+def _before_the_reasons(inputs: dict, refs: Refs | None = None) -> dict:
+    """The document the release before this one stored: the same norms, no `gaps`; a row without a number was «found»."""
     def enrich(config):
-        enriched = with_technology(config, refs=_refs())[0]
+        enriched = with_technology(config, refs=refs or _refs())[0]
         for operation in enriched["ops"]:
             operation["terminalNorm"].pop("gaps", None)
+            for row in operation["terminalNorm"]["bySection"]:
+                if operation["ep"]["termArt"] == EMPTY_LUG["terArticle"]:
+                    row["found"] = True
         return enriched
     document, conflicts = etk_derive.derive(inputs, {}, enrich, CARDS)
     assert document is not None and conflicts == []
     return document
 
 
-@pytest.mark.parametrize("keyed", [True, False])
-def test_the_reason_alone_neither_revises_an_issued_card_nor_sends_it_to_the_technologist(keyed):
-    """A wire outside the contact's range (a gap before and after). A card older than `opKey` knows its operation by the whole
-    recipe, the norm included: one more key there would be «нужна проверка технолога»."""
-    operation = _op("SYM-001T-P0.6", ("UL1007 30AWG", 10))
+EMPTY_LUG = {**LUG, "terArticle": "НК 95-10", "terPullForceMin": "", "awgFrom": "", "awgTo": "", "mm2From": "95", "mm2To": "95"}
+GAPPY = {**SYM, "terArticle": "SYM-GAP", "terCrimpHeight": "24 AWG: 0,85 - 0,95", "terPullForceMin": "24 AWG: 19,6"}
+HEAD = "Операция 1 (PRS_X): нет нормы терминала"
+REWORDED = [
+    # The wire was outside the contact's range before and is now: the warning only says so.
+    (_op("SYM-001T-P0.6", ("UL1007 30AWG", 10)), [f"{HEAD} SYM-001T-P0.6 для 30 AWG"],
+     [f"{HEAD} SYM-001T-P0.6 для 30 AWG — вне диапазона производителя 28–22 AWG (0,08–0,33 мм²)"]),
+    # Two missing norms of one operation in one line — now each with its reason: the same two.
+    (_op("SYM-GAP", "UL1007 30AWG", "UL1007 26AWG"), [f"{HEAD} SYM-GAP для 30 AWG, 26 AWG"],
+     [f"{HEAD} SYM-GAP для 30 AWG — вне диапазона производителя 28–22 AWG (0,08–0,33 мм²)", f"{HEAD} SYM-GAP для 26 AWG — в строке базы она не заполнена"]),
+    # A wire of unknown section: nothing said so before.
+    (_op("SYM-001T-P0.6", "Жгут покупной"), [], [f"{HEAD} SYM-001T-P0.6 для «Жгут покупной» — сечение провода не определено"]),
+    # The base's row is empty: it was «found», without a number and without a word.
+    (_op("НК 95-10", "ПВ3 95 мм²"), [], [f"{HEAD} НК 95-10 для 95 мм² — в строке базы она не заполнена"]),
+]
+
+
+@pytest.mark.parametrize(("operation", "before", "after", "keyed"), [
+    # A card older than `opKey` knows its operation by the whole recipe, «found» of an empty row included; no issued one has such.
+    (*case, keyed) for case in REWORDED for keyed in (True, False) if keyed or case[0]["ep"]["termArt"] != EMPTY_LUG["terArticle"]])
+def test_new_words_of_a_missing_norm_alone_revise_no_issued_card(operation, before, after, keyed):
+    """An issued card is revised when its norm changes, not when the reason is told (coordinator 23.12.2026). Without `opKey`
+    one more key in the norm would be «нужна проверка технолога»: such a card keeps the words it had."""
+    operation = deepcopy(operation)
     if not keyed:
         operation.pop("opKey")
     inputs = _card(operation)
-    fresh = enrich_terminal_norms(deepcopy(inputs), RECORDS, SIZES)["ops"][0]["terminalNorm"]
-    assert ("gaps" in fresh) is keyed
-    refs = _refs()
+    refs = replace(_refs(), terminal_rows=(LUG, WIDE, SYM, EMPTY_LUG, GAPPY))
     context = etk_refresh.Context(refs=refs, templates=CARDS, commit="", snapshot=dict(refs.snapshot), builder="b",
                                   reason=etk_refresh.REASON_BUILDER, now=NOW)
-    stored = _issued(inputs, _before_the_reasons(inputs))
+    norms = lambda document: [text for text in document["warnings"] if "терминала" in text]  # noqa: E731
+    stored = _issued(inputs, _before_the_reasons(inputs, refs))
+    assert norms(stored.document) == before
+
     saved, revision, result = etk_refresh.evaluate(stored, context, saved_sketches=())
+
     assert (result.status, revision, result.conflicts) == ("unchanged", None, ())
     assert saved.document == stored.document and saved.review_note is None
+    built, _conflicts = etk_derive.derive(inputs, {}, lambda config: with_technology(config, refs=refs)[0], CARDS)
+    assert norms(built) == (after if keyed else before)  # the next manual build says it
+
+
+def test_a_norm_that_does_go_missing_still_revises_the_card():
+    """The words are quiet, the norm is not: the terminal's row lost its value for the wire."""
+    inputs = _card(_op("SYM-001T-P0.6", "UL1007 26AWG"))
+    context = lambda refs: etk_refresh.Context(refs=refs, templates=CARDS, commit="", snapshot=dict(refs.snapshot), builder="b",  # noqa: E731
+                                               reason=etk_refresh.REASON_REFERENCE, now=NOW)
+    document, _conflicts = etk_derive.derive(inputs, {}, lambda config: with_technology(config, refs=_refs())[0], CARDS)
+    emptied = replace(_refs(), terminal_rows=(LUG, WIDE, {**SYM, "terCrimpHeight": "24 AWG: 0,85 - 0,95", "terPullForceMin": ""}))
+    _saved, revision, result = etk_refresh.evaluate(_issued(inputs, document), context(emptied), saved_sketches=())
+    assert result.status == "revised"
+    assert "Операция 1 (PRS_X): нет нормы терминала SYM-001T-P0.6 для 26 AWG — в строке базы она не заполнена" in revision.document["warnings"]
 
 
 def test_an_issued_double_crimp_is_revised_to_the_norm_of_the_joint():

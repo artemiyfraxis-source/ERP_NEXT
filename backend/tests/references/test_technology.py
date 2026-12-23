@@ -68,13 +68,15 @@ def test_terminal_row_prefers_exact_section_over_compatible_range():
     assert terminal_record_for_section(rows, WireSection(24, Decimal("0.2"))) == rows[1]
 
 
-def test_section_thinner_than_terminal_rows_falls_back_to_first_row_plain_values():
+def test_a_section_outside_the_rows_takes_the_applicator_and_no_plain_value_of_the_first_row():
+    """The row's one height is of its own 26–22 AWG: printed for a wire of 28 AWG it would be somebody else's norm beside the
+    warning that there is none (coordinator 23.12.2026; before — the first row's plain values)."""
     plain = TerminalRecord(
         article="T-1", applicator="AP-1", awg_from="26", awg_to="22",
         crimp_height="0,85", pull_force_min="50", pull_force_max="70",
     )
     result = resolve_terminal((plain,), "T-1", (WireSection(28, Decimal("0.08")),))
-    assert (result.crimp_height, result.applicator, result.pull_force) == ("0,85", "AP-1", "50 - 70")
+    assert (result.crimp_height, result.applicator, result.pull_force) == ("", "AP-1", "")
     assert result.by_section[0].found is False
     assert result.by_section[0].calculated is False
 
@@ -167,11 +169,10 @@ def test_calculated_height_rounding_and_forms():
     assert scaled_crimp_height("1,15 ± 0,05") == "1,27 ± 0,05"
     assert scaled_crimp_height("0,85") == "0,94"
     assert scaled_crimp_height("по аппликатору") == ""
-    # A terminal with one plain height (no AWG profiles) keeps the old first-row fallback and is never calculated
-    # (review #1382, `test_auto_build_uses_workshop_gost_awg_map_from_references`).
+    # A terminal with one plain height (no AWG profiles) is never calculated (review #1382).
     plain = TerminalRecord(article="T-1", awg_from="26", awg_to="22", crimp_height="0,85", pull_force_min="50")
     result = resolve_terminal((plain,), "T-1", (WireSection(18, Decimal("0.75")),))
-    assert (result.crimp_height, result.by_section[0].crimp_height, result.by_section[0].calculated) == ("0,85", "", False)
+    assert (result.crimp_height, result.by_section[0].crimp_height, result.by_section[0].calculated) == ("", "", False)
 
 
 def test_the_section_is_resolved_once_and_a_maker_value_for_it_is_never_calculated():
@@ -407,41 +408,66 @@ def test_the_decimal_sign_is_part_of_the_size(whole, part, sign):
         assert matching_terminal_records((one, ten), asked) == (ten,)
 
 
-def test_two_articles_that_read_the_same_are_refused_and_both_named():
+def test_two_active_rows_of_one_article_are_refused_and_both_named():
+    """Whatever the card writes, one of them letter by letter too: whose norm it is nobody can say (coordinator 23.12.2026)."""
     comma, dot = replace(LUG, article="НВИ 2,5-4", mm2_to="2,5"), replace(LUG, article="НВИ 2.5-4", mm2_from="4", mm2_to="6")
     for records in ((comma, dot), (dot, comma)):
-        assert match_terminal(records, "НВИ 2,5 - 4").rows == () and set(match_terminal(records, "НВИ 2,5 - 4").rivals) == {"НВИ 2,5-4", "НВИ 2.5-4"}
-        # The card names one of them letter by letter: that one, as before.
-        assert matching_terminal_records(records, "НВИ 2,5-4") == (comma,) and matching_terminal_records(records, "НВИ 2.5-4") == (dot,)
-        refused = resolve_terminal(records, "НВИ 2,5 - 4", (wire_section("НВ4 1,5", SIZES), _wires("НВ4 1,5", "НВ4 0,75")))
+        for asked in ("НВИ 2,5 - 4", "НВИ 2,5-4", "НВИ 2.5-4", "КВТ НВИ 2.5-4"):
+            match = match_terminal(records, asked)
+            assert match.rows == () and set(match.rivals) == {"НВИ 2,5-4", "НВИ 2.5-4"}, asked
+        refused = resolve_terminal(records, "НВИ 2,5-4", (wire_section("НВ4 1,5", SIZES), _wires("НВ4 1,5", "НВ4 0,75")))
         assert [(item.found, item.pull_force, item.reason) for item in refused.by_section] == [(False, "", AMBIGUOUS_ROW)] * 2
-        assert (refused.pull_force, refused.applicator) == ("", "⚠ НЕТ ДАННЫХ")
+        assert (refused.pull_force, refused.applicator, set(refused.rivals)) == ("", "⚠ НЕТ ДАННЫХ", {"НВИ 2,5-4", "НВИ 2.5-4"})
     # Rows of one article, a section each, are one terminal.
     rows = tuple(replace(SYM, awg_from=awg, awg_to=awg) for awg in ("24", "22"))
     assert match_terminal(rows, "SYM 001T P0.6") == TerminalMatch(rows)
 
 
-def test_an_active_row_wins_over_an_archived_one_of_the_article_however_the_card_writes_it():
-    """Owner's archive (coordinator 22.12.2026): a card that wrote the archived row letter by letter takes the active one too."""
-    archived, active = replace(LUG, article="НВИ 2,5-4", archived_twin=True), replace(LUG, article="НВИ 2.5-4")
-    for records in ((archived, active), (active, archived)):
-        for asked in ("НВИ 2,5-4", "НВИ 2.5-4", "НВИ-2,5-4", "КВТ НВИ 2,5-4"):
-            assert matching_terminal_records(records, asked) == (active,), asked
-    assert matching_terminal_records((archived,), "НВИ 2,5-4") == (archived,)  # nobody else has it: the card keeps its norm
-    # The archived row is replaced by its reel article only; by its bag article nobody but it is found.
-    bag = replace(archived, article_bag="BAG-1")
-    assert matching_terminal_records((bag, active), "BAG-1") == (bag,)
-    assert "archived_twin" not in terminal_card({"terArticle": "НВИ 2,5-4"})  # not a cell of the contact card
+def _read(*rows: tuple[str, bool], bag: str = "") -> dict[str, TerminalRecord]:
+    """The rows of a base as the lookup gets them (`terminal_rows`): (article, is it in the archive)."""
+    base = [SimpleNamespace(id=number, fields={"terArticle": article, **({"terArticleBag": bag} if bag and archived else {})})
+            for number, (article, archived) in enumerate(rows)]
+    shelved = {item.id for item, (_article, archived) in zip(base, rows) if archived}
+    return {fields["terArticle"]: TerminalRecord.from_fields(fields) for fields in terminal_rows(base, shelved)}
 
 
-def test_only_an_archived_row_an_active_one_replaces_is_marked():
+@pytest.mark.parametrize(("archived", "active"), [
+    ("НВИ 2,5-4", "НВИ 2.5-4"), ("НВИ 2.5-4", "НВИ 2,5-4"), ("43030-0001", "430300001"),
+    ("SPH-002T-P0.5S(N)", "SPH-002T-P0.5S"), ("SPH-002T-P0.5S", "SPH-002T-P0.5S(N)"),  # JST's reel mark: the same contact
+])
+def test_an_active_row_wins_over_an_archived_one_of_the_same_terminal_however_the_card_writes_it(archived, active):
+    """Owner's archive (coordinator 22–23.12.2026): a card that wrote the archived row letter by letter takes the active one."""
+    for rows in (((archived, True), (active, False)), ((active, False), (archived, True))):
+        records = _read(*rows)
+        for asked in (archived, active, archived.lower(), archived.replace("-", " ")):
+            assert matching_terminal_records(records.values(), asked) == (records[active],), asked
+    alone = _read((archived, True))
+    assert matching_terminal_records(alone.values(), archived) == (alone[archived],)  # nobody else has it: the card keeps its norm
+    # Both in the archive: the one the card writes; by the bag article only the archived row has — that row.
+    both = _read((archived, True), (active, True))
+    assert matching_terminal_records(both.values(), archived) == (both[archived],)
+    bag = _read((archived, True), (active, False), bag="BAG-1")
+    assert matching_terminal_records(bag.values(), "BAG-1") == (bag[archived],)
+    assert "archived_twin" not in terminal_card({"terArticle": archived})  # not a cell of the contact card
+
+
+def test_the_reel_mark_alone_makes_no_second_row_of_two_active_ones():
+    """«X» and «X(N)» may both be rows of the base: each is found by its own article (as before, coordinator 23.12.2026)."""
+    rows = _read(("SPH-002T-P0.5S(N)", False), ("SPH-002T-P0.5S", False))
+    for article, row in rows.items():
+        assert match_terminal(rows.values(), article) == TerminalMatch((row,))
+
+
+def test_only_an_archived_row_that_is_not_alone_is_marked():
     row = lambda key, article, **cells: SimpleNamespace(id=key, fields={"terArticle": article, **cells})  # noqa: E731
-    rows = (row(1, "НВИ 2,5-4"), row(2, "НВИ 2.5-4"), row(3, "НВИ 25-4"), row(4, "НШВ 1-8", terArticleBag="нви 25 4"))
+    rows = (row(1, "НВИ 2,5-4"), row(2, "НВИ 2.5-4"), row(3, "НВИ 25-4"), row(4, "НШВ 1-8", terArticleBag="нви 25 4"), row(5, "SXH-1(N)"), row(6, "SXH-1"))
     assert [dict(fields) for fields in terminal_rows(rows, ())] == [item.fields for item in rows]
-    marked = lambda archived: [ARCHIVED_TWIN in fields for fields in terminal_rows(rows, archived)]  # noqa: E731
-    assert marked({1}) == [True, False, False, False]
-    assert marked({1, 2}) == [False] * 4  # both spellings are in the archive: nobody replaces them
-    assert marked({3}) == [False, False, True, False]  # by the bag article of an active row; «2.5» is no «25»
+    marked = lambda archived: [number for number, fields in enumerate(terminal_rows(rows, archived), 1) if ARCHIVED_TWIN in fields]  # noqa: E731
+    assert (marked({1}), marked({1, 2})) == ([1], [1, 2])
+    assert marked({3}) == [3]  # by the bag article of an active row; «2.5» is no «25»
+    assert (marked({5}), marked({6}), marked({5, 6})) == ([5], [6], [5, 6])  # JST's reel mark
+    alone = (*rows[:1], row(7, "НВИ 9,5-4"))
+    assert [ARCHIVED_TWIN in fields for fields in terminal_rows(alone, {1, 7})] == [False, False]
 
 
 def test_wires_of_one_contact_are_one_section_the_sum_of_theirs():
@@ -495,12 +521,24 @@ def test_a_joint_in_a_contact_takes_the_norm_of_an_awg_within_ten_percent_of_its
     assert (row.reason, row.calculated) == ("" if height else OUT_OF_RANGE, False)  # the «nearest +10 %» is for one wire
 
 
-def test_a_contacts_awg_is_a_size_and_the_ends_of_its_range_are_its_own_cells():
-    contact = replace(SYM, awg_from="22", awg_to="16", mm2_from="0,35", mm2_to="1,5", pull_force_min="",
-                      crimp_height="22 AWG: 1,0; 20 AWG: 1,1; 18 AWG: 1,2; 16 AWG: 1,3")
-    assert _joint(contact, "НВ4 0,75", "НВ4 0,75").crimp_height == "1,3"  # the row's own 1,5 мм² beside 16 AWG
-    assert _joint(contact, "НВ4 0,2", "НВ4 0,12").crimp_height == "1,0"  # its own 0,35
-    assert _joint(contact, "НВ4 0,5", "НВ4 0,5").reason == OUT_OF_RANGE  # «18 AWG» of a contact is 0,82: 1 мм² is a fifth over
+@pytest.mark.parametrize(("article", "awg", "mm2", "pull", "wires", "nearest"), [
+    # 1,5 мм² is 14,5 % over the 1,31 of 16 AWG, though the row's own cell ends at 1,5
+    ("SVH-41T-P1.1", ("20", "16"), ("0,5", "1,5"), "20 AWG: 63,7; 18 AWG: 78,4; 16 AWG: 98", ("НВ4 0,75", "НВ4 0,75"), "16 AWG (1,31 мм²)"),
+    # 0,7 мм² is 14,6 % under the 0,82 of 18 AWG, though within ±10 % of the cell 0,75
+    ("SVH-21T-P1.1", ("22", "18"), ("0,35", "0,75"), "22 AWG: 39,2; 20 AWG: 63,7; 18 AWG: 78,4", ("НВ4 0,35", "НВ4 0,35"), "18 AWG (0,82 мм²)"),
+])
+def test_a_contacts_awg_is_a_size_at_the_ends_of_its_range_too(article, awg, mm2, pull, wires, nearest):
+    """The mm² cells say what fits the contact, never whose norm it is (coordinator 23.12.2026)."""
+    contact = TerminalRecord(article=article, maker="JST", awg_from=awg[0], awg_to=awg[1], mm2_from=mm2[0], mm2_to=mm2[1], pull_force_min=pull)
+    row = _joint(contact, *wires)
+    assert (row.pull_force, row.found, row.reason, row.nearest, row.range) == ("", False, OUT_OF_RANGE, nearest, "")
+    # Beyond the cells the contact does not take the joint at all: the range is named, not a section of it.
+    beyond = _joint(contact, "НВ4 1", "НВ4 1")
+    assert (beyond.reason, beyond.nearest, beyond.range) == (OUT_OF_RANGE, "", f"{awg[0]}–{awg[1]} AWG ({mm2[0]}–{mm2[1]} мм²)")
+    assert _joint(contact, "НВ4 0,25", "НВ4 0,25").pull_force == "63,7"  # 0,5 мм²: 20 AWG (0,52) within ±10 %
+
+
+def test_a_joint_takes_the_narrowest_statement_of_the_rows():
     # Rows per AWG: 0,26 мм² is neither the 0,2 of one nor the 0,33 of the other, though the terminal spans both.
     per_awg = tuple(replace(SYM, awg_from=awg, awg_to=awg, crimp_height=f"{awg} AWG: 0,{awg}") for awg in ("24", "22"))
     assert _joint(per_awg, "UL1007 26AWG", "UL1007 26AWG").reason == OUT_OF_RANGE
@@ -516,8 +554,6 @@ def test_a_contacts_awg_is_a_size_and_the_ends_of_its_range_are_its_own_cells():
 
 def test_no_other_value_is_read_as_the_norm_of_a_joint_without_one():
     plain = TerminalRecord(article="T-1", applicator="AP-1", awg_from="26", awg_to="22", crimp_height="0,85", pull_force_min="50")
-    alone = resolve_terminal((plain,), "T-1", (wire_section("UL1007 18AWG"),))
-    assert (alone.crimp_height, alone.pull_force) == ("0,85", "50")  # one wire: the old first-row fallback stays
     for joint in (_wires("UL1007 22AWG", "UL1007 22AWG"), _wires("UL1007 26AWG", "Жгут покупной"), WireSection(wires=2, unknown=PAIRING_UNKNOWN)):
         two = resolve_terminal((plain,), "T-1", (joint,))
         assert (two.crimp_height, two.pull_force, two.applicator, two.row_value) == ("", "", "AP-1", False)
@@ -526,11 +562,17 @@ def test_no_other_value_is_read_as_the_norm_of_a_joint_without_one():
     half = replace(SYM, pull_force_min="28–22 AWG: 20")
     row = _joint(half, "UL1007 26AWG", "UL1007 26AWG")
     assert (row.crimp_height, row.pull_force, row.reason) == ("", "", OUT_OF_RANGE)
-    # Beside wires that have a norm the operation's text says whose it is.
-    single, joint = wire_section("UL1007 24AWG"), _wires("UL1007 24AWG", "UL1007 24AWG")
-    mixed = resolve_terminal((SYM,), "SYM-001T-P0.6", (single, joint))
-    assert (mixed.crimp_height, mixed.pull_force) == ("24 AWG: 0,85 - 0,95", "24 AWG: 19,6")
-    assert resolve_terminal((SYM,), "SYM-001T-P0.6", (single,)).crimp_height == "0,85 - 0,95"
+
+
+def test_beside_a_crimp_without_a_norm_the_operations_values_say_whose_they_are():
+    """The operation's one height reads for all its wires: with a wire or a joint that has none it is named (coordinator
+    23.12.2026)."""
+    single = wire_section("UL1007 24AWG")
+    for other in (wire_section("UL1007 32AWG"), _wires("UL1007 24AWG", "UL1007 24AWG"), WireSection()):  # thinner than all; a joint; unknown
+        mixed = resolve_terminal((SYM,), "SYM-001T-P0.6", (single, other))
+        assert (mixed.crimp_height, mixed.pull_force) == ("24 AWG: 0,85 - 0,95", "24 AWG: 19,6")
+    for sections in ((single,), (single, wire_section("НВ4 0,2", SIZES))):  # every wire has it
+        assert resolve_terminal((SYM,), "SYM-001T-P0.6", sections).crimp_height == "0,85 - 0,95"
 
 
 def test_a_number_given_without_a_section_is_known_for_what_it_is():
@@ -561,6 +603,14 @@ def test_an_empty_norm_says_why():
     for cell in ("", "16 AWG: —; 14 AWG: 200"):
         assert reason((replace(LUG, pull_force_min=cell),), "НВИ 2,5-4", joint) == NO_VALUE
     assert reason((TerminalRecord(article="B-1", crimp_height="0,9"),), "B-1", joint) == NO_VALUE
+    # A row with neither a height nor a force is no norm of one wire either: not a silent «found» (coordinator 23.12.2026).
+    bare = resolve_terminal((replace(LUG, pull_force_min=""),), "НВИ 2,5-4", (wire_section("НВ4 1,5", SIZES),))
+    assert (bare.by_section[0].found, bare.by_section[0].reason, bare.applicator) == (False, NO_VALUE, "M32")
+    # What the rows do give is told with «out of range», the way they write it.
+    ranges = lambda record, section: resolve_terminal((record,), record.article, (section,), SIZES).by_section[0].range  # noqa: E731
+    assert ranges(LUG, wire_section("НВ4 0,75", SIZES)) == ranges(LUG, _wires("НВ4 1,5", "НВ4 1,5")) == "1,5–2,5 мм²"
+    assert ranges(SYM, wire_section("UL1007 32AWG")) == "28–22 AWG (0,08–0,33 мм²)"
+    assert ranges(replace(SYM, awg_from="24", awg_to="24", crimp_height="0,9"), wire_section("UL1007 30AWG")) == "24 AWG (0,2 мм²)"
     # A maker's norm and a calculated one leave nothing to explain.
     assert reason((SYM,), "SYM-001T-P0.6", wire_section("UL1007 26AWG")) == ""
     assert reason((SYM,), "SYM-001T-P0.6", wire_section("UL1007 20AWG")) == ""

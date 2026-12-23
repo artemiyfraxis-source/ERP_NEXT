@@ -6,11 +6,14 @@
 from __future__ import annotations
 
 from datetime import datetime
+from uuid import uuid4
+
+import pytest
 
 from app.modules.references.application import (
     RecordArchiveCommand, archived_record_reasons, bring_up_to_date_plan, set_record_archived,
 )
-from app.modules.references.domain import TechOperationTab
+from app.modules.references.domain import ReferenceValidationError, TechOperationRecord, TechOperationTab
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.references.load_mirror import ACTOR
 from app.workflows.etk_refresh import reissue_preview, run_refresh
@@ -255,3 +258,77 @@ def test_a_terminal_that_states_a_pull_force_says_the_calculated_forces_of_other
     silent_twin = add("PULL-4")
     _set(base, add("PULL-4", terPullForceMin="20 AWG: 63,7"), True)
     assert ask(silent_twin) is True
+
+
+# ── A lug written with another decimal sign is the same lug (coordinator 23.12.2026) ──
+
+CRIMP = {"assemblyIndex": "КБ1", "assemblyName": "Жгут", "partQty": 1, "ops": [{
+    "type": "prsTerm", "opKey": "prsTermA1", "opNum": "PRS_X", "side": "A", "ep": {"termArt": "НВИ 92,5-4", "termName": "Наконечник"},
+    "wires": [{"art": "НВ4 1,5", "name": "НВ4 1,5", "qty": 1}]}]}
+
+
+def _lug(sessions, article: str, pull: str):
+    """A row written straight into the base: since 23.12.2026 the window refuses the second one of an article."""
+    record = TechOperationRecord.create(tab=TechOperationTab.LUG, display_text=article, search_text="", source_sheet="", sort_key=str(uuid4()), fields={
+        "terArticle": article, "terManufacturer": "КВТ", "awgFrom": "16", "awgTo": "14", "mm2From": "1,5", "mm2To": "2,5",
+        "terPullForceMin": f"16 AWG: {pull}"}, edited_in_erp=True)
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        uow.tech_operations.save(record)
+        uow.commit()
+    return record.id
+
+
+def _ask(sessions, record_id) -> dict:
+    return reissue_preview(record_id, lambda: SqlAlchemyReferencesUnitOfWork(sessions), _techcards(sessions), now=T2)
+
+
+def _refreshed(sessions) -> tuple[str, list[str]]:
+    """(the pull-off force the card shows after the queued refresh, its warnings of the norm)."""
+    assert [item.reason for item in _pending(sessions)] == ["reference"]
+    report = run_refresh(sessions, now=T2)
+    assert report.count("revised") == 1 and report.count("conflict") == 0, report.text()
+    document = _revisions(sessions)[-1].document
+    return document["operations"][0]["fields"]["pullForce"], [text for text in document["warnings"] if "нормы терминала" in text]
+
+
+def test_archiving_one_spelling_of_a_lug_says_and_queues_the_card_that_moves_to_the_other(base):
+    """«НВИ 92,5-4» to the archive: its card takes the norm of «НВИ 92.5-4» — the window says so before, the refresh is queued
+    with it; not a silent change that comes out with somebody else's refresh."""
+    comma = _lug(base, "НВИ 92,5-4", "1")
+    card = _store(base, _derive(base, config=CRIMP), inputs=CRIMP)
+    _settle(base)
+    dot = _lug(base, "НВИ 92.5-4", "135")  # a legacy pair: two active rows of one lug
+    assert _refreshed(base) == ("", [
+        "Операция 1 (PRS_X): нет нормы терминала НВИ 92,5-4 для 1,5 мм² (16 AWG) — в базе несколько строк с этим артикулом: «НВИ 92,5-4», «НВИ 92.5-4»"])
+
+    preview = _ask(base, comma)
+    assert (preview["touches"], preview["twin"], [item["card_id"] for item in preview["cards"]]) == (True, "НВИ 92.5-4", [str(card.id)])
+    _set(base, comma, True)
+    assert _refreshed(base) == ("135", [])
+
+    # Back beside the active row — refused, that row named, nothing written: the card would lose its norm again.
+    with pytest.raises(ReferenceValidationError, match="действующая запись с этим артикулом — «НВИ 92.5-4»"):
+        _set(base, comma, False)
+    with SqlAlchemyReferencesUnitOfWork(base) as uow:
+        assert set(archived_record_reasons(uow)) == {comma}
+    assert _pending(base) == []
+
+    # The active one goes too: the card, which writes the other spelling, is named and goes back to the row it writes.
+    preview = _ask(base, dot)
+    assert (preview["touches"], preview["twin"], [item["card_id"] for item in preview["cards"]]) == (True, "", [str(card.id)])
+    _set(base, dot, True)
+    assert _refreshed(base) == ("1", [])
+    _set(base, comma, False)  # nobody is active: it returns
+    assert run_refresh(base, now=T2).count("revised", "conflict") == 0
+
+
+def test_the_reel_mark_makes_a_twin_for_the_archive_but_no_second_row(base):
+    """JST «X(N)» beside «X»: both may be active; when one goes to the archive its cards move to the other — said and queued."""
+    plain, marked = _lug(base, "SPH-902T-P0.5S", "1"), _lug(base, "SPH-902T-P0.5S(N)", "2")
+    run_refresh(base, now=T2)
+    for record_id, twin in ((plain, "SPH-902T-P0.5S(N)"), (marked, "SPH-902T-P0.5S")):
+        assert (_ask(base, record_id)["touches"], _ask(base, record_id)["twin"]) == (True, twin)
+        _set(base, record_id, True)
+        assert [item.reason for item in _pending(base)] == ["reference"]
+        _set(base, record_id, False)
+        run_refresh(base, now=T2)

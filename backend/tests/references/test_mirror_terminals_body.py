@@ -11,10 +11,10 @@ from datetime import datetime
 from pathlib import Path
 
 from app.modules.references.domain import TERMINAL_TABS, TechOperationTab
-from app.modules.references.importers import _normalized_article, technologist_field
+from app.modules.references.importers import technologist_field
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.references.load_mirror import TER_EXPORT_KEYS, default_source, load_mirror, ter_import_rows
-from app.modules.references.technology import TER_CARD_KEYS
+from app.modules.references.technology import TER_CARD_KEYS, terminal_key
 from tests.identity.test_api_tokens import tokens_api  # noqa: F401  (fixture)
 from tests.identity.test_refs_tokens import refs_api  # noqa: F401  (fixture)
 from tests.references.test_import_api import fresh_limiter  # noqa: F401  (fixture)
@@ -43,7 +43,7 @@ def test_one_row_per_terminal_with_its_bag_article_and_articles_as_the_maker_wri
     assert len(rows) == 455 and sum(1 for row in rows if row["fields"].get("terArticleBag")) == 89
     articles = _articles(rows)
     # no REEL or BAG article repeats, even ignoring hyphens, spaces and case — the import's match key
-    assert len({_normalized_article(article) for article in articles}) == len(articles)
+    assert len({terminal_key(article) for article in articles}) == len(articles)
     by_reel = {row["fields"]["terArticle"]: row["fields"] for row in rows}
     assert by_reel["39000038"]["terArticleBag"] == "39000039"  # Mini-Fit Jr.: REEL and BAG in one row
     for molex in ("560023-0721", "08-52-0071", "19003-0129"):  # hyphens kept as in the datasheet and the warehouse
@@ -55,8 +55,8 @@ def test_one_row_per_terminal_with_its_bag_article_and_articles_as_the_maker_wri
 
 
 def test_the_body_shares_no_terminal_with_the_hirose_df1b_body():
-    mirror = {_normalized_article(article) for article in _articles(_rows())}
-    assert not mirror & {_normalized_article(article) for article in _articles(_rows(DF1B))}
+    mirror = {terminal_key(article) for article in _articles(_rows())}
+    assert not mirror & {terminal_key(article) for article in _articles(_rows(DF1B))}
 
 
 def test_on_the_production_base_the_body_only_fills_the_card_and_a_second_apply_changes_nothing(refs_api):

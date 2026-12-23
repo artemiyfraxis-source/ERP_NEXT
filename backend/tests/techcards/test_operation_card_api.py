@@ -1,7 +1,7 @@
 from datetime import datetime
 import base64
 import json
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,6 +11,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.main import app
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+from app.modules.references.application import SaveGaugeCommand, save_gauge
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, authenticated_principal
@@ -210,9 +211,10 @@ def test_auto_build_uses_workshop_gost_awg_map_from_references(operation_library
             },
         }],
     })
-    maps = operation_library_api.put("/api/references/maps", json={
-        "suppliers": [], "countries": [], "gost_awg": [{"key": "0,5", "value": "22"}],
-    })
+    # «Сечения AWG ↔ мм²» of the workshop: 0,5 мм² is 22 AWG here (the nearest size is 20 — outside the terminal's row).
+    save_gauge(SaveGaugeCommand(gauge_id=None, awg="22", section_mm2="0,5", conductor_d_mm="",
+                                actor=Actor(id=uuid4(), name="ОГТ", department=""), now=datetime(2026, 12, 23)),
+               app.state.references_uow_factory())
     created = operation_library_api.post(
         "/api/techcards/projects",
         json={"project": "P-202", "item_index": "КБ1", "product_name": "Жгут"},
@@ -229,7 +231,6 @@ def test_auto_build_uses_workshop_gost_awg_map_from_references(operation_library
         }},
     )
 
-    assert maps.status_code == 200
     assert built.status_code == 200
     assert built.json()["document"]["operations"][0]["fields"]["crimpHeight"] == "0,84 - 0,89"
 

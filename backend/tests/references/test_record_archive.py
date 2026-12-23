@@ -695,6 +695,42 @@ def test_a_load_takes_the_spelling_an_active_record_has(references_api, active_f
     assert _stored(sessions, str(shelved.id)).fields.get("terStep", "") == ""
 
 
+def test_a_second_row_of_a_lug_in_another_spelling_is_refused_and_the_first_one_named(references_api):  # noqa: F811
+    """The ETK gives neither of two active rows of one lug a norm: the second is not made (coordinator 23.12.2026). «92,5» is
+    not «925», and JST's «X(N)» stays a row of its own."""
+    client = references_api
+    lug = lambda article: client.post(URL, json={"tab": "lug", "fields": {"terArticle": article, "terSeries": "НВИ"}})  # noqa: E731
+    assert lug("НВИ 92.5-4").status_code == 201
+    for article in ("НВИ 92,5-4", "нви 92.5 4", "НВИ (92,5)-4"):
+        refused = lug(article)
+        assert refused.status_code == 422, article
+        assert f"«{article}» (в базе — «НВИ 92.5-4») уже есть в базе" in refused.json()["detail"]
+    for article in ("НВИ 925-4", "НВИ 9-2,5", "SPH-902T-P0.5S", "SPH-902T-P0.5S(N)"):
+        assert lug(article).status_code == 201, article
+    # In the archive it is still the one of its article: it comes back instead of a second one.
+    record = next(row for row in _list(client, "lug")["records"] if row["fields"]["terArticle"] == "НВИ 925-4")
+    assert _archive(client, record).status_code == 200
+    refused = lug("НВИ-925-4")
+    assert refused.status_code == 422 and "«НВИ-925-4» (в базе — «НВИ 925-4»)" in refused.json()["detail"] and "в архиве" in refused.json()["detail"]
+
+
+def test_two_rows_of_one_lug_already_in_the_base_stay_editable_but_no_new_pair_is_made(references_api):  # noqa: F811
+    from dataclasses import replace
+    client = references_api
+    sessions = _sessions(client)
+    first = _create(client, "lug", {"terArticle": "НВИ 92.5-4", "terSeries": "НВИ", "terStep": "1"})
+    seed = _stored(sessions, first["id"])
+    second = replace(seed, id=uuid4(), display_text="НВИ 92,5-4", fields={**seed.fields, "terArticle": "НВИ 92,5-4"})
+    _store(sessions, second)  # a legacy pair
+    other = _create(client, "lug", {"terArticle": "НВИ 7-4", "terSeries": "НВИ"})
+    edit = lambda record_id, name, old, value: client.patch(f"{URL}/{record_id}", json={"edits": [{"field": name, "old": old, "value": value}]})  # noqa: E731
+    assert edit(second.id, "terStep", "1", "2").status_code == 200  # a cell of a row that already collides
+    assert _stored(sessions, str(second.id)).fields["terStep"] == "2"
+    refused = edit(other["id"], "terArticle", "НВИ 7-4", "НВИ-92,5-4")  # a third one by a rename
+    assert refused.status_code == 422 and "уже есть в базе" in refused.json()["detail"]
+    assert edit(second.id, "terArticle", "НВИ 92,5-4", "НВИ 92,5-5").status_code == 200  # the way out of the pair
+
+
 @pytest.mark.parametrize("asked", ["НВИ 92,5-4", "НВИ 92.5-4", "нви 92,5 4"])
 @pytest.mark.parametrize("active_first", [True, False])
 def test_the_norm_of_a_terminal_is_the_active_records_in_any_spelling(references_api, active_first, asked):  # noqa: F811
