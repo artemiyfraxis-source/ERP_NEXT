@@ -481,3 +481,21 @@ it("a supplier rule does not fill a doubtful quantity: what it makes of the УП
   expect([asked.quantity, asked.read_quantity]).toEqual(["", "200"]);
   expect(applyLearning({ ...scan(null), quantity: "2" }, rule).quantity).toBe("200"); // typed or confirmed: as before
 });
+
+it("an empty doubtful cell is no edit: a rule switched off gives back the number that was read", () => {
+  const rule = { rule_id: "r", rule_version: 1, supplier_key: "inn:7707083893", active: true, article: "A-1", manufacturer: "", stock_unit: "м",
+    pack_size: "100", quantity_basis: "packs", quantity: "300", warning: "" } as unknown as WarehouseReceiptRule;
+  const original = { article: "RAW", name: "Провод", quantity: "3", unit: "рул", invoice_quantity: "3", invoice_unit: "рул" };
+  const scanned = { article: "RAW", name: "Провод", quantity: "3", unit: "рул", file_id: "f", source_line_key: "line:1", original, check: "проверьте количество по документу" };
+  const scan = (learning: WarehouseReceiptRule | null) => applyScan(emptyHeader(), [emptyLine()], {
+    scan_file: "f", note: "", recognised: { supplier: "П", inn: "7707083893" }, lines: [{ ...scanned, learning }],
+  } as unknown as WarehouseReceiptScan).lines[0];
+  const shown = (line: ReceiptLine) => [line.quantity, line.unit, line.read_quantity];
+  for (const withRule of [scan(rule), applyLearning(scan(null), rule)]) {
+    expect(shown(withRule)).toEqual(["", "м", "300"]);
+    expect(shown(deactivateLearning(withRule))).toEqual(["", "рул", "3"]);
+    expect(shown(applyLearning(withRule, null))).toEqual(["", "рул", "3"]); // another supplier
+    expect(shown(applyLearning(withRule, rule))).toEqual(["", "м", "300"]);
+    expect(shown(deactivateLearning({ ...withRule, quantity: "250" }))).toEqual(["250", "м", "300"]); // typed: his
+  }
+});

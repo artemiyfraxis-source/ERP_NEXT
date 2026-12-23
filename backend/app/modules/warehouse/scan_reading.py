@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 import tempfile
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -36,7 +36,7 @@ from .upd_lines import UpdLine, check_answer, expected_rows, parse_upd_lines
 
 MODEL_FAILED = "Модель распознавания не ответила — скан прочитан запасным способом, сверьте строки"
 PAGES_FAILED = "Модель не прочитала стр. {pages} — они прочитаны запасным способом, сверьте их строки"
-CHECK_ROWS = "Проверьте количество: строки № {rows} — кол-во × цена не равно сумме или прочитано не всё"
+CHECK_ROWS = "Проверьте количество: {rows} — кол-во × цена не равно сумме или прочитано не всё"
 NO_MONEY = "Цены или суммы не прочитаны ни в одной строке — сверьте количество каждой с документом"
 TEXT_ENGINE = "текст PDF"
 _HEADER = ("supplier", "inn", "upd_number", "upd_date", "invoice_number", "invoice_date", "prd_number", "prd_date")
@@ -99,19 +99,19 @@ def with_money_note(missing: str, unread: bool) -> str:
 
 
 def _checks(lines: Sequence[UpdLine]) -> tuple[str, ...]:
-    note = check_note(index for index, line in enumerate(lines, 1) if line.check)
+    note = check_note(sum(bool(line.check) for line in lines))
     return (note,) if note else ()
 
 
 def _missing(lines: Sequence[UpdLine]) -> str:
-    return missing_text([line.number for line in lines])
+    """…of a reading without the model: its rows say themselves whether a price and a sum were read."""
+    return with_money_note(missing_text([line.number for line in lines]), bool(lines) and all(line.unpriced for line in lines))
 
 
-def check_note(rows: Iterable[int]) -> str:
-    """The remark naming the rows to check by their place in the table on the screen (a row the reading missed moves
-    the document's own «№ п/п» away from it); «» — none."""
-    named = ", ".join(map(str, rows))
-    return CHECK_ROWS.format(rows=named) if named else ""
+def check_note(count: int) -> str:
+    """The remark about the rows to check; «» — none. How many, not which: they are marked in the table, whose own numbers
+    differ from the document's and from the scan's (a row missed, rows typed before the scan)."""
+    return CHECK_ROWS.format(rows=_rows_word(count)) if count else ""
 
 
 def _text_layer(content: bytes) -> ScanReading | None:
@@ -269,8 +269,8 @@ def reading_json(reading: ScanReading) -> str:
 
 
 def _line_json(line: UpdLine) -> dict:
-    values = {key: _plain(value) for key, value in asdict(line).items() if key not in ("check", "fits")}
-    return values | check_answer(line.check, line.fits)
+    values = {key: _plain(value) for key, value in asdict(line).items() if key not in ("check", "fits", "unpriced")}
+    return values | check_answer(line.check, line.fits) | ({"unpriced": True} if line.unpriced else {})
 
 
 def _decimal(value) -> Decimal | None:

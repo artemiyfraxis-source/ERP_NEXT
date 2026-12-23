@@ -134,6 +134,8 @@ class UpdLine:
     check: str = ""
     # The invoiced quantities that fit the row's sum as well as the one read («960…1043»), when there are several.
     fits: tuple[float, float] | None = None
+    # Read off plain text without a price and a sum: nothing on the row says whether the quantity is right.
+    unpriced: bool = False
 
 
 def with_check(line: UpdLine, check: RowCheck) -> UpdLine:
@@ -365,7 +367,8 @@ def parse_upd_lines(text: str) -> list[UpdLine]:
             _glue(parts), quantity, _unit(row["unit"], row.groupdict().get("okei")), supplier_code=row["code"] or "",
             number=row["no"],
         ))
-    return [with_check(line, check) for line, check in zip(found, check_rows(money, money_expected=False))]
+    return [with_check(replace(line, unpriced=row.price is None), check)
+            for line, row, check in zip(found, money, check_rows(money, money_expected=False))]
 
 
 def item_line(name: str, quantity: Decimal | None, unit: str, *, supplier_code: str = "", number: str = "",

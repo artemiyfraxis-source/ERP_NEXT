@@ -12,8 +12,9 @@ Every route is the receiving edit right (ID-6: a view-only «Приёмка» is
   check, read_quantity}], rows, unmatched, matched, orders}`.
   Read-only;
 - `POST /api/receiving/upd/accept` — «Провести поставку» (`/api/receiving/deliveries` payload, a line also with
-  `upd_rows: [{index, quantity}]`, `read_quantity`, `confirmed`: a quantity the reader doubted is taken only as the
-  storekeeper's word, `upd_quantities`) plus `scan_file` (the scan's link) and `recognised`: the scanned file becomes the УПД file of the accepted lines, the lines go through
+  `upd_rows: [{index}]`, `read_quantity`, `confirmed`: a quantity the reader doubted is taken only as the
+  storekeeper's word, `upd_quantities`; a refusal's `detail` is `{code, message, line_id, read_quantity}`) plus
+  `scan_file` (the scan's link), `unlinked_rows` (the УПД rows taken off the delivery by hand) and `recognised`: the scanned file becomes the УПД file of the accepted lines, the lines go through
   `accept_delivery` (all or nothing; lines of one purchasing supplier under different texts are allowed together when
   the УПД's seller or the suppliers' book says so), then the file goes to purchasing «Реестр УПД» (never fails the
   acceptance). Answer as «Провести поставку» plus `upd_file` and `registry`."""
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -30,6 +32,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from app.modules.purchasing import upd_scans
 from app.modules.receiving.api import (
     DeliveryLinePayload,
     DeliveryPayload,
@@ -66,14 +69,16 @@ from app.workflows.receiving_by_upd import (
     upd_registry_header,
     waiting_lines,
 )
+from app.workflows.stock_receipt import upd_document
 from app.workflows.upd_quantities import (
-    NO_QUANTITY,
+    NO_NUMBER,
     Claim,
     QuantityRefused,
     Verdict,
     check_delivery,
     confirm_in_registry,
-    stored_answer,
+    scan_answer_of,
+    with_registry_doubts,
 )
 
 router = APIRouter(prefix="/api/receiving/upd", tags=["receiving"])
@@ -174,7 +179,7 @@ async def proposal(payload: ProposalInput, request: Request, _principal: Editor,
 
 class UpdRowShare(BaseModel):
     index: int = Field(ge=0)
-    quantity: str = Field(default="", max_length=64)
+    quantity: str = Field(default="", max_length=64)  # sent by the screen, not used: the share is the server's
 
 
 class UpdDeliveryLine(DeliveryLinePayload):
@@ -190,6 +195,7 @@ class UpdAcceptInput(DeliveryPayload):
     lines: list[UpdDeliveryLine] = Field(min_length=1, max_length=200)
     scan_file: str = Field(default="", max_length=255)
     recognised: RecognisedInput = Field(default_factory=RecognisedInput)
+    unlinked_rows: list[int] = Field(default_factory=list, max_length=ROWS_LIMIT)
 
 
 def _scan_copy(request: Request, payload: UpdAcceptInput, principal: Principal, now: datetime,
@@ -211,27 +217,47 @@ def _scan_copy(request: Request, payload: UpdAcceptInput, principal: Principal, 
     return receiving_file_url(stored.id), file_id
 
 
-def _checked(request: Request, payload: UpdAcceptInput, answer: dict, header: UpdHeader, book: SupplierBook,
-             lines: dict[UUID, ReceivingLine], principal: Principal, receiving: Callable) -> Verdict:
-    """The quantities against the reading stored for the scan (`upd_quantities`); {} rows — nothing was read."""
+def _checked(request: Request, payload: UpdAcceptInput, answer: dict, file_id: UUID | None, header: UpdHeader,
+             book: SupplierBook, lines: dict[UUID, ReceivingLine], principal: Principal,
+             receiving: Callable) -> tuple[Verdict, str | None]:
+    """(what the document says of the quantities, the registry's document under the delivery's number). The scan's stored
+    answer is checked, with the doubts the registry holds of its rows; a УПД the registry holds under this number that is
+    not of the scan — or comes without one — by its own rows: the doubt is the document's, whatever the request says."""
     unsaid = next((item for item in payload.lines if item.upd_rows and item.document_quantity is None and item.id in lines), None)
     if unsaid is not None:  # the ordered number is never booked as the document's
-        raise HTTPException(status_code=422, detail=f"{lines[unsaid.id].legacy_id}: {NO_QUANTITY}")
-    rows = rows_from([line for line in answer.get("lines") or [] if isinstance(line, dict)])
-    if not rows or not lines:
-        return Verdict()
+        raise HTTPException(status_code=422, detail=f"{lines[unsaid.id].legacy_id}: {NO_NUMBER}")
+    if not lines:
+        return Verdict(), None
     first = next(iter(lines.values()))
-    proposal = propose(header, rows, waiting_lines(receiving, _factory(request, "procurement_uow_factory")), book,
-                       warehouse=payload.warehouse or first.warehouse, hint_supplier=first.supplier)
+    named = upd_document(_factory(request, "purchasing_uow_factory"), number=payload.document_number,
+                         day=payload.document_date, inn=payload.recognised.inn,
+                         seller=payload.recognised.supplier or first.supplier)
+    rows = rows_from([line for line in answer.get("lines") or [] if isinstance(line, dict)])
+    own = named is not None and named["id"] in (answer.get("registry_document"), upd_scans.document_id(str(file_id)))
     claims = [Claim(
         line=lines[item.id], document_quantity=item.document_quantity, confirmed=item.confirmed,
         read_quantity=decimal_or_none(item.read_quantity),
-        rows=None if item.upd_rows is None else tuple((row.index, decimal_or_none(row.quantity)) for row in item.upd_rows),
+        rows=None if item.upd_rows is None else tuple(row.index for row in item.upd_rows),
     ) for item in payload.lines if item.id in lines]
+    waiting = waiting_lines(receiving, _factory(request, "procurement_uow_factory"))
+
+    def check(rows, claims, unlinked=(), every_line=True) -> Verdict:
+        proposal = propose(header, rows, waiting, book, warehouse=payload.warehouse or first.warehouse, hint_supplier=first.supplier)
+        return check_delivery(claims, rows, proposal, principal.actor, unlinked, every_line=every_line)
+
+    verdict = Verdict()
     try:
-        return check_delivery(claims, rows, proposal, principal.actor)
+        if rows:
+            verdict = check(with_registry_doubts(rows, named["lines"]) if own else rows, claims, payload.unlinked_rows)
+        if named is not None and not (own and rows):
+            # The request's row numbers are of the scan, not of this document.
+            other = [replace(claim, rows=None) for claim in claims
+                     if not verdict.readings.get(claim.line.id, {}).get("unlinked")]
+            found = check(rows_from(named["lines"]), other, every_line=False)
+            verdict = verdict if verdict.readings else found
     except QuantityRefused as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
+        raise HTTPException(status_code=422, detail=error.detail()) from error
+    return verdict, named["id"] if named is not None else None
 
 
 def _accept(request: Request, payload: UpdAcceptInput, principal: Principal, now: datetime,
@@ -241,8 +267,9 @@ def _accept(request: Request, payload: UpdAcceptInput, principal: Principal, now
         lines = {line.id: line for line in (uow.receiving.get(item.id) for item in payload.lines) if line is not None}
     texts = [lines[item.id].supplier for item in payload.lines if item.id in lines]
     book = supplier_book(_factory(request, "purchasing_uow_factory"))
-    answer = stored_answer(_factory(request, "warehouse_uow_factory"), scan_file_id(payload.scan_file) if payload.scan_file else None)
-    verdict = _checked(request, payload, answer, header, book, lines, principal, receiving)
+    scanned = scan_file_id(payload.scan_file) if payload.scan_file else None
+    answer = scan_answer_of(_factory(request, "warehouse_uow_factory"), scanned, _factory(request, "purchasing_uow_factory"))
+    verdict, named = _checked(request, payload, answer, scanned, header, book, lines, principal, receiving)
     aliases = supplier_aliases(texts, header, book)
     url, file_id = _scan_copy(request, payload, principal, now, receiving)
     result = run_receiving(lambda: accept_delivery(
@@ -252,7 +279,7 @@ def _accept(request: Request, payload: UpdAcceptInput, principal: Principal, now
     ))
     registry = _push(request, payload, file_id, result.lines[0].warehouse if result.lines else "", principal, now)
     confirm_in_registry(_factory(request, "purchasing_uow_factory"),
-                        [answer.get("registry_document"), (registry or {}).get("document_id")], verdict, principal.actor, now)
+                        [answer.get("registry_document"), named, (registry or {}).get("document_id")], verdict, principal.actor, now)
     return {**delivery_view(result), "upd_file": url, "registry": registry}
 
 

@@ -34,7 +34,7 @@ from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, warehouse_edit_principal, warehouse_view_principal
 from app.shared.stored_files import file_response
 from app.workflows.receipt_upd_registry import push_after_accept
-from app.workflows.upd_quantities import confirm_in_registry, intake_verdict
+from app.workflows.upd_quantities import QuantityHeld, confirm_in_registry, intake_verdict
 from app.workflows.warehouse_grn_context import validate_warehouse_grn_context
 from .grn import GrnConflict, GrnCapacityExceeded
 from app.workflows.stock_receipt import awaited_by_article, expected_in_receiving
@@ -177,6 +177,8 @@ def _earlier(pairs) -> list[dict]:
 def _checked(operation):
     try:
         return operation()
+    except QuantityHeld as error:
+        raise HTTPException(status_code=422, detail=error.detail) from error
     except (WarehouseValidationError, GrnCapacityExceeded) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except (ReceiptConflict, ExpectedInReceiving, GrnConflict) as error:
@@ -292,10 +294,10 @@ def _factory(request: Request, name: str):
     return factory if callable(factory) else None
 
 
-def _into_registry(uow_factory: UowFactory, purchasing, receipt_id: UUID, document_id: str | None, verdict, actor, now) -> None:
+def _into_registry(uow_factory: UowFactory, purchasing, receipt_id: UUID, documents: list[str], verdict, actor, now) -> None:
     """The delivery's УПД file into «Реестр УПД», then the storekeeper's word about its doubtful quantities."""
     pushed = push_after_accept(uow_factory, purchasing, receipt_id, actor, now) or {}
-    confirm_in_registry(purchasing, [document_id, pushed.get("document_id")], verdict, actor, now)
+    confirm_in_registry(purchasing, [*documents, pushed.get("document_id")], verdict, actor, now)
 
 
 @router.post("/receipts/{receipt_id}/accept")
@@ -318,7 +320,8 @@ def accept_line(
         )
 
     item = payload.manual_item()
-    answer, verdict = _checked(lambda: intake_verdict(uow_factory, receipt_id, payload, item.quantity, item.unit, principal.actor))
+    purchasing = _factory(request, "purchasing_uow_factory")
+    documents, verdict = _checked(lambda: intake_verdict(uow_factory, purchasing, receipt_id, payload, item.quantity, item.unit, principal.actor))
     accepted = _checked(lambda: accept_receipt_line(
         AcceptLineCommand(
             receipt_id=receipt_id, item=item, labels=payload.labels,
@@ -332,8 +335,7 @@ def accept_line(
         context_validator=validate_warehouse_grn_context,
         awaited=lambda article: awaited_by_article(receiving, article),
     ))
-    background.add_task(_into_registry, uow_factory, _factory(request, "purchasing_uow_factory"), receipt_id,
-                        answer.get("registry_document"), verdict, principal.actor, now)
+    background.add_task(_into_registry, uow_factory, purchasing, receipt_id, documents, verdict, principal.actor, now)
     return {
         "lot": _accepted_lot(uow_factory(), accepted.lot, accepted.receipt),
         "label_job_id": str(accepted.label_job_id) if accepted.label_job_id else None,

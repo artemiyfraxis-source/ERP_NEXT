@@ -25,7 +25,7 @@ from app.shared.document_names import document_file_name
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
-from . import suppliers as directory
+from . import suppliers as directory, upd_doubts
 from .edo_xml import EdoDoc, Unsupported, UploadRejected, edo_document_id, parse_edo_xml, unpack_edo_upload
 from .infrastructure import DocumentFileRow, SupplierRow, UpdDocumentRow, UpdLineRow
 from .items import alias_key, part_key
@@ -180,9 +180,10 @@ def line_json(line: UpdLineRow) -> dict[str, Any]:
         "vat": line.vat, "gross": line.gross, "is_service": line.is_service,
         "product_type_code": line.product_type_code, "unit_code": line.unit_code, "excise": line.excise,
         "country_code": line.country_code, "country": line.country, "declaration": line.declaration,
-        # The buyer's lines are re-checked here; the parser's carry the parser's verdict.
-        "issues": line_issues(_line_facts(line)) if own else _split(line.issues),
-        "fixes": [] if own else _split(line.fixes),
+        # The buyer's lines are re-checked here; the parser's carry the parser's verdict. A doubtful quantity he left as
+        # it was read, or one the storekeeper confirmed, says so on both.
+        "issues": line_issues(_line_facts(line)) + upd_doubts.marks_of(line) if own else _split(line.issues),
+        "fixes": upd_doubts.words_of(line) if own else _split(line.fixes),
     }
 
 
@@ -412,7 +413,7 @@ def document_detail(session: Session, document_id: str) -> dict[str, Any]:
         "folder": row.folder, "tag": row.tag, "model": row.model, "basis": row.basis, "payment_doc": row.payment_doc,
         "file_amount": row.file_amount, "dup_of": row.dup_of, "drive_url": row.drive_url,
         "parser_updated": row.parser_updated, "synced_at": _iso(row.synced_at), "verified_at": _iso(row.verified_at),
-        "manual_saved_at": _iso(row.manual_saved_at),
+        "manual_saved_at": _iso(row.manual_saved_at), "confirmed_version": upd_doubts.words_version(lines),
         "header": effective_header(row), "parser_header": parser_header(row),
         "lines": [line_json(line) for line in lines if line.source == "manual"] if manual else parser_lines,
         "parser_lines": parser_lines,
@@ -533,21 +534,27 @@ def _line_row(document_id: str, source: str, **values: Any) -> UpdLineRow:
 
 def save_manual(
     uow, document_id: str, header: dict[str, Any], lines: list[dict[str, Any]], expected_parser_updated: str,
-    expected_saved_at: str | None, actor: Actor, now: datetime,
+    expected_saved_at: str | None, actor: Actor, now: datetime, expected_confirmed: str | None = None,
 ) -> UpdDocumentRow:
     """The buyer's own version of the document; the parser's data stays as it was. Refused when the document changed
-    since the card was opened (the parser read it again, or someone saved another version)."""
+    since the card was opened (the parser read it again, someone saved another version, or — `expected_confirmed`, None
+    from a screen that does not say — a storekeeper confirmed a quantity). A doubtful number he leaves as it was read
+    stays doubtful (`upd_doubts`)."""
     session = uow.session
     row = get_document(session, document_id)
     if row.parser_updated != expected_parser_updated:
         raise UpdError("Документ переразобран, пока вы его правили — откройте карточку заново", 409)
     if _iso(row.manual_saved_at) != (expected_saved_at or None):
         raise UpdError("Документ уже исправили — откройте карточку заново", 409)
+    before = upd_doubts.snapshot(session, row.id, row.origin)
+    if expected_confirmed is not None and upd_doubts.words_version(before.rows) != expected_confirmed:
+        raise UpdError("Кладовщик подтвердил количество, пока вы правили документ, — откройте карточку заново", 409)
     header = clean_header(header)
     lines = clean_lines(lines)
     session.execute(delete(UpdLineRow).where(UpdLineRow.document_id == row.id, UpdLineRow.source == "manual"))
     for line in lines:
         session.add(_line_row(row.id, "manual", **line))
+    upd_doubts.settle_card(session, row.id, row.origin, before)
     row.manual_header = header
     row.manual_saved_at, row.manual_saved_by, row.manual_based_on = now, actor.id, row.parser_updated
     session.flush()

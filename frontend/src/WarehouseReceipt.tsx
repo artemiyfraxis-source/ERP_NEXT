@@ -6,6 +6,7 @@ import { api, ApiError, failureText, receivingApi, warehouseApi, type WarehouseL
 import { knownUnit, plural, UNIT_CHOICES } from "./format";
 import { formatServerClock, formatServerMoment, shopNow } from "./serverTime";
 import { CloseDeliveryWindow, closeDeliveryApi } from "./CloseDeliveryWindow";
+import { ConfirmQuantity, quantityAsked } from "./ConfirmQuantity";
 import { labelsApi } from "./LabelPrint";
 import { PageWindow } from "./PageWindow";
 import { UpdDeliveryWindow, pluralLines, type UpdDelivery } from "./ReceivingDelivery";
@@ -19,7 +20,7 @@ import {
   GRID_COLUMNS, LABELS_MAX, MAIN_KEYS, placeCode, MORE_KEYS, RECEIPT_LIMIT, acceptanceId, applyHints, articleLooksLikeName, cellBad, copyPlaceDown, deliveryProblem, duplicateOf, earlierLines, twinWhere, joinHeader,
   listedType, applyLearning, deactivateLearning, applyReceiptPaste, applyScan, buildAccept, editCell, rowState, withGrn,
   DEFAULT_PURPOSE, emptyHeader, emptyLine, fillEmpty, headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot,
-  labelCount, lineFromLot as lotLine, lineTitle, ruleWords, loadUnresolved, mergeHeader, refusalCells, saveUnresolved, unresolvedReceipts, unresolvedRows, shortDate, splitArticleCell, withTrailingBlank,
+  labelCount, lineFromLot as lotLine, lineTitle, ruleWords, loadUnresolved, mergeHeader, refreshDoubts, refusalCells, saveUnresolved, unresolvedReceipts, unresolvedRows, shortDate, splitArticleCell, withTrailingBlank,
   type HeaderKey, type LineKey, type ReceiptHeader, type ReceiptLine, type RowState,
 } from "./warehouseReceiptLogic";
 
@@ -430,7 +431,9 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     const merged = await answerOf(await warehouseApi.mergeScans(pages));
     setScanPages(pages);
     const all = merged.lines ?? [];
-    applyScanResult({ ...merged, lines: all.slice(Math.min(scanLinesRef.current, all.length)) });
+    const known = Math.min(scanLinesRef.current, all.length);
+    linesRef.current = refreshDoubts(linesRef.current, all.slice(0, known));
+    applyScanResult({ ...merged, lines: all.slice(known) });
     scanLinesRef.current = all.length;
     checkExpected(merged, pages.length, false);
   }
@@ -874,6 +877,11 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
             } else {
               const text = failureText(reason, "Не удалось принять строку");
               const awaited = reason.status === 409 && text.startsWith(EXPECTED_409);
+              // the server doubts the quantity whatever the table shows: the row asks for the number, «Верно» beside it
+              const asked = quantityAsked(reason);
+              if (asked) {
+                patchById(id, (current) => ({ ...current, read_quantity: asked.read, quantity: "", error: "", problem: undefined, expected_conflict: false, unknown: false, sent: undefined }));
+              } else
               patchById(id, (current) => ({ ...current, error: text, problem: { text, cells: refusalCells(text) }, expected_conflict: awaited, unknown: false, sent: undefined }));
             }
           }
@@ -1114,8 +1122,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     } else if (state.kind === "problem" && state.problem.check) {
       head = <>
         <span className="wr-status-warn">{state.problem.text}</span>
-        {line.read_quantity && <button type="button" className="secondary small" disabled={rowLocked(line)} aria-label={`Верно, ${line.read_quantity} ${line.unit}, строка ${row + 1}`}
-          onClick={() => setCell(row, "quantity", line.read_quantity ?? "")}>Верно: {line.read_quantity} {line.unit}</button>}
+        {line.read_quantity && <ConfirmQuantity text={`${line.read_quantity} ${line.unit}`} label={`Верно, ${line.read_quantity} ${line.unit}, строка ${row + 1}`}
+          disabled={rowLocked(line)} onConfirm={() => setCell(row, "quantity", line.read_quantity ?? "")} />}
       </>;
     } else if (state.kind === "problem") {
       head = <>

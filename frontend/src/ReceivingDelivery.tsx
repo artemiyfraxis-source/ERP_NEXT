@@ -14,6 +14,7 @@ import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
 import { PageWindow } from "./PageWindow";
 import { ScanDeviceLine, useScanDevice } from "./ScanAgent";
 import { useCanScan } from "./rights";
+import { ConfirmQuantity, quantityAsked } from "./ConfirmQuantity";
 import { useConfirm } from "./useConfirm";
 import { useUpdScan } from "./useUpdScan";
 import {
@@ -160,6 +161,8 @@ interface DeliveryRow extends GrnInput {
   expiry: string;
   /** «Принять по УПД»: the УПД rows this line takes, how it was found, what to check */
   shares?: UpdShare[];
+  /** the server refused the line: the number it asks to confirm */
+  asked?: string;
   confidence?: string;
   warnings?: string[];
 }
@@ -169,7 +172,8 @@ interface DeliveryRow extends GrnInput {
 const documentOf = (row: DeliveryRow) => row.document.trim() || row.line.ordered_quantity;
 const factOf = (row: DeliveryRow) => row.fact.trim() || documentOf(row);
 /** Прочитанное из УПД количество под сомнением и ещё не введено: число (или "" — не прочитано), которое надо подтвердить. */
-const toCheck = (row: Pick<DeliveryRow, "document" | "shares">) => row.document === NO_QUANTITY ? doubtful(row.shares) : null;
+const readOf = (row: Pick<DeliveryRow, "shares" | "asked">) => row.asked ?? doubtful(row.shares);
+const toCheck = (row: Pick<DeliveryRow, "document" | "shares" | "asked">) => row.document === NO_QUANTITY ? readOf(row) : null;
 const noQuantity = (row: Pick<DeliveryRow, "line" | "document" | "fact">) => !isQuantity(documentOf(row as DeliveryRow)) || !isQuantity(factOf(row as DeliveryRow));
 
 /** Расхождение словом, знаком и цветом. УПД против заказа («недовоз», «сверх заказа») — жёлтым, пересчитанное против УПД
@@ -272,6 +276,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
   const dirty = edited && !done;
   const updRows = upd?.proposal.rows ?? [];
   const unmatched = updRows.filter((row) => rowTargets(rows, row.index).length === 0);
+  const unlinked = unmatched.filter((row) => row.lines.length > 0).map((row) => row.index);
   const lockedForm = busy || done;
 
   useUnsavedGuard(dirty, `Поставка: ${group.supplier}`);
@@ -319,7 +324,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
     try {
       const lines: UpdDeliveryLinePayload[] = chosen.map((row) => {
         // The field of a doubtful row starts empty, so whatever stands in it is the storekeeper's own word.
-        const read = doubtful(row.shares);
+        const read = upd ? readOf(row) : null;
         const place = row.place.trim() || commonPlace.trim();
         const grn = grnOf(row, common);
         return {
@@ -344,7 +349,9 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
         warehouse: group.warehouse,
       };
       const result = upd
-        ? await receivingApi.acceptByUpd({ ...payload, scan_file: upd.scan.scan_file, recognised: upd.scan.recognised })
+        ? await receivingApi.acceptByUpd({ ...payload, scan_file: upd.scan.scan_file, recognised: upd.scan.recognised,
+          // rows of the УПД the storekeeper took off their positions: a number typed for such a position is not the row's
+          ...(unlinked.length ? { unlinked_rows: unlinked } : {}) })
         : await receivingApi.acceptDelivery(payload);
       setResults(new Map(result.lines.map((line) => [line.id, line])));
       onDone(result.lines);
@@ -357,6 +364,8 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
         .sort((a, b) => b.line.legacy_id.length - a.line.legacy_id.length)[0];
       setError(named ? `${itemTitle(named.line)}${text.slice(named.line.legacy_id.length)}` : text);
       setBadLine(named?.line.id ?? "");
+      const asked = quantityAsked(reason);
+      if (asked?.lineId) setRows((current) => current.map((row) => row.line.id === asked.lineId ? { ...row, asked: asked.read, document: NO_QUANTITY } : row));
     } finally {
       setBusy(false);
     }
@@ -461,7 +470,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
                     </>}
                     <td id={`check-${id}`} data-label="Сверка" className={doubt !== null ? "mark rcv-check" : row.ticked && check.source === "none" ? "mark rcv-bad" : "mark"}>{doubt !== null ? <>
                       <span>проверьте количество по документу</span>
-                      {doubt && <button type="button" className="secondary small" disabled={locked} aria-label={`Верно, ${doubt} ${row.line.unit}: ${title}`} onClick={() => edit(id, { document: doubt })}>Верно: {formatNumber(doubt)} {row.line.unit}</button>}
+                      {doubt && <ConfirmQuantity text={`${formatNumber(doubt)} ${row.line.unit}`} label={`Верно, ${doubt} ${row.line.unit}: ${title}`} disabled={locked} onConfirm={() => edit(id, { document: doubt })} />}
                     </> : !row.ticked ? (toCheck(row) === "" ? "кол-во не прочитано" : "не пришло") : check.parts.length ? <CheckParts parts={check.parts} /> : check.note}</td>
                     {done ? <><td data-label="Категория">{row.ticked ? grn.grn_category : ""}</td><td data-label="Место">{row.ticked ? result?.storage_location || (result?.status === "Принято" ? "не разложено" : "") : ""}</td></> : <>
                       <td className="cat" data-label="Категория">

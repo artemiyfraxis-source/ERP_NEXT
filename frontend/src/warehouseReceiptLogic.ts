@@ -60,7 +60,7 @@ export type ReceiptLine = Record<LineKey, string> & GrnInput & {
   learning?: WarehouseReceiptLearningChoice;
   rule?: WarehouseReceiptRule | null;
   ruleApplied?: boolean;
-  beforeRule?: Pick<ReceiptLine, "article" | "manufacturer" | "unit" | "quantity">;
+  beforeRule?: Pick<ReceiptLine, "article" | "manufacturer" | "unit" | "quantity" | "read_quantity">;
   /** the «Принять» check that set `error`: its cells are marked instead of the whole row (none — a header field) */
   problem?: LineProblem;
   /** cells filled by the article lookup and not touched since — shown muted */
@@ -548,10 +548,30 @@ export function applyScan(header: ReceiptHeader, lines: ReceiptLine[], scan: War
       if (scanned.learning?.supplier_key === `inn:${nextHeader.supplier_inn}`) result = applyLearning(result, scanned.learning);
     }
     // a doubtful quantity (also one a supplier rule made of it) waits beside the empty cell
-    return !text(scanned.check) ? result : { ...result, read_quantity: result.quantity, quantity: "",
-      ...(result.beforeRule ? { beforeRule: { ...result.beforeRule, quantity: "" } } : {}) };
+    return text(scanned.check) ? inDoubt(result) : result;
   });
   return { header: nextHeader, lines: split, added: result.filled };
+}
+
+/** The row with its quantity in doubt: the cell is empty, the number read waits beside. */
+function inDoubt(line: ReceiptLine): ReceiptLine {
+  return { ...line, read_quantity: line.quantity, quantity: "",
+    ...(line.beforeRule ? { beforeRule: { ...line.beforeRule, read_quantity: line.beforeRule.quantity, quantity: "" } } : {}) };
+}
+
+/** «+ Страница»: the whole document is read again, and a row of an earlier sheet may turn out doubtful (its price is judged
+ *  by the rows of all the sheets). Such a row still holding the number that was read asks for it now; a number the
+ *  storekeeper typed is his. `earlier` — the merged answer's rows of the sheets already in the table. */
+export function refreshDoubts(lines: ReceiptLine[], earlier: WarehouseReceiptScan["lines"]): ReceiptLine[] {
+  const name = (value: string) => value.trim().replace(/\s+/g, " ").toLocaleLowerCase("ru");
+  const waiting = earlier.map((row) => ({ name: name(text(row.upd_name) || text(row.name)), check: Boolean(text(row.check)) }));
+  return lines.map((line) => {
+    const at = line.upd_name ? waiting.findIndex((row) => row.name === name(line.upd_name)) : -1;
+    if (at < 0) return line;
+    const [row] = waiting.splice(at, 1); // two rows of one name are two rows
+    const asRead = line.ruleApplied ? !learningPairEdited(line) : line.quantity === cellValue("quantity", text(line.original?.quantity));
+    return row.check && !line.accepted && !line.unknown && !line.stuck && line.read_quantity === undefined && line.quantity.trim() && asRead ? inDoubt(line) : line;
+  });
 }
 
 /** A server suggestion always uses invoice evidence, never the quantity already shown in the grid. */
@@ -566,8 +586,8 @@ export function applyLearning(line: ReceiptLine, rule: WarehouseReceiptRule | nu
   } };
   if (!rule?.active || rule.warning) return next;
   // a doubtful quantity the storekeeper has not typed stays empty; what the rule makes of it waits beside
-  const doubt = line.read_quantity !== undefined && !line.quantity.trim();
-  return { ...next, beforeRule: { article: line.article, manufacturer: line.manufacturer, unit: line.unit, quantity: line.quantity },
+  const doubt = awaitsWord(line);
+  return { ...next, beforeRule: { article: line.article, manufacturer: line.manufacturer, unit: line.unit, quantity: line.quantity, read_quantity: line.read_quantity },
     ...(doubt ? { read_quantity: rule.quantity ?? line.read_quantity } : {}),
     article: rule.article, manufacturer: rule.manufacturer, unit: keepPair ? line.unit : rule.stock_unit,
     quantity: keepPair || doubt ? line.quantity : (rule.quantity ?? line.quantity), ruleApplied: true,
@@ -576,10 +596,13 @@ export function applyLearning(line: ReceiptLine, rule: WarehouseReceiptRule | nu
   };
 }
 
+/** A doubtful quantity the storekeeper has not typed yet: the empty cell is no edit of his. */
+const awaitsWord = (line: ReceiptLine) => line.read_quantity !== undefined && !line.quantity.trim();
+
 /** Once either half is edited, the quantity and its unit belong to the storekeeper together. */
 function learningPairEdited(line: ReceiptLine): boolean {
   return Boolean(line.ruleApplied && line.rule && line.beforeRule
-    && (line.unit !== line.rule.stock_unit || line.quantity !== (line.rule.quantity ?? line.beforeRule.quantity)));
+    && (line.unit !== line.rule.stock_unit || (!awaitsWord(line) && line.quantity !== (line.rule.quantity ?? line.beforeRule.quantity))));
 }
 
 /** Clear only values the prior suggestion supplied; preserve later storekeeper edits. */
@@ -592,6 +615,7 @@ function restoreLearning(line: ReceiptLine): ReceiptLine {
   if (!learningPairEdited(line)) {
     values.unit = line.beforeRule.unit;
     values.quantity = line.beforeRule.quantity;
+    if (line.read_quantity !== undefined) values.read_quantity = line.beforeRule.read_quantity;
   }
   return { ...line, ...values, ruleApplied: false, beforeRule: undefined };
 }

@@ -4468,6 +4468,8 @@ export interface UpdProposal {
 
 export interface UpdAcceptPayload extends DeliveryPayload {
   scan_file: string;
+  /** the УПД rows the storekeeper took off this delivery («— не принимать —») */
+  unlinked_rows?: number[];
   recognised: WarehouseReceiptScan["recognised"];
 }
 

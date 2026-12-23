@@ -23,14 +23,15 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Select, delete, select
+from sqlalchemy import delete, select
 
 from app.shared.doc_reader import closing
+from app.shared.doc_reader.quantities import RowCheck
 from app.shared.identity import Actor
 from app.shared.inn import checked_inn
 from app.shared.pdf_text import undecoded_text
 
-from . import upd_parse
+from . import upd_doubts, upd_parse
 from .infrastructure import SupplierRow, UpdDocumentRow, UpdLineRow
 from .upd_registry import _audit, _cut, _line_row, _stored_file, relink_documents
 from .suppliers import inns_named
@@ -40,7 +41,6 @@ ORIGIN = "scan"
 PREFIX = "wh-"
 STATUS = "Требует проверки"
 KIND = "УПД"
-CONFIRMED = "количество подтвердил кладовщик"
 CHECK_NOTE = "Скан со склада: шапка — как сохранил кладовщик, строки — распознавание модели; сверьте с файлом"
 
 
@@ -51,6 +51,8 @@ class ScanLine:
     unit: str
     quantity: Decimal | None
     number: str = ""  # «№ п/п» as read; the line takes it as its seq when it is a free whole number
+    check: str = ""  # the reader's doubt about the quantity (`doc_reader.quantities`): the row keeps it
+    fits: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -88,6 +90,10 @@ def version(doc: ScanDocument) -> str:
     for name in ("pages", "undecoded"):
         if not fields[name]:
             fields.pop(name)
+    for line in fields["lines"]:
+        for name in ("check", "fits"):
+            if not line[name]:
+                line.pop(name)
     data = json.dumps(fields, ensure_ascii=False, sort_keys=True, default=str)
     return f"wh|{hashlib.sha1(data.encode('utf-8')).hexdigest()}"
 
@@ -150,82 +156,71 @@ def _values(doc: ScanDocument, parsed: closing.ParsedDoc | None, inn: str, md5: 
             "total_vat": values["total_vat"], "total_gross": values["total_gross"], "line_count": len(parsed.lines)}
 
 
-def confirmed(line: UpdLineRow) -> bool:
-    """The row's quantity is the storekeeper's word: he had the document in his hands when he took the goods."""
-    return CONFIRMED in (line.fixes or "")
+@dataclass(frozen=True)
+class Decision:
+    """The storekeeper's word about one row: the number itself, in the units the document prints."""
+
+    name: str  # as printed
+    nth: int  # of the rows of that name
+    quantity: Decimal
+    # The number is of the whole row. A lot may be a part of it: then another number than was read is taken only when
+    # quantity × price gives the row's sum with it.
+    whole: bool = True
 
 
-def _parsed_rows(document_id_: str) -> Select:
-    return select(UpdLineRow).where(UpdLineRow.document_id == document_id_, UpdLineRow.source == "google")
-
-
-def confirm_rows(uow, document_id_: str, decisions: Sequence[tuple[str, Decimal | None]], actor: Actor, now: datetime,
-                 *, of_a_lot: bool = False) -> int:
-    """The quantities of doubtful rows as the storekeeper typed or confirmed them at the acceptance: (the row's name as
-    printed, his number — None: as it was read). Written into the parser's rows with a mark, so the same УПД scanned
-    again asks nothing; the buyer's own rows are not touched. A name the document does not have, or has twice, is left. `of_a_lot` — the
-    number is of one lot, which may be a part of the row: another number than was read is taken only when quantity ×
-    price gives the row's sum with it."""
+def confirm_rows(uow, document_id_: str, decisions: Sequence[Decision], actor: Actor, now: datetime) -> int:
+    """The quantities of doubtful rows as the storekeeper typed or confirmed them at the acceptance, written into the
+    rows a reader made and into the buyer's, where he left the number as it was read — with a mark, so the same УПД scanned
+    again asks nothing. A row already confirmed keeps the first word."""
     session = uow.session
     # The document's lock: a new writing of its rows (`import_scan` updates the document first) and another storekeeper
     # wait here, so neither a number just confirmed nor the rows just written are lost.
-    session.get(UpdDocumentRow, document_id_, with_for_update=True)
-    rows = list(session.scalars(_parsed_rows(document_id_).with_for_update()))
+    document = session.get(UpdDocumentRow, document_id_, with_for_update=True)
+    if document is None or not decisions:
+        return 0
+    rows = list(session.scalars(select(UpdLineRow).where(UpdLineRow.document_id == document_id_)
+                                .order_by(UpdLineRow.seq).with_for_update()))
+    doubts = upd_doubts.doubts(document.origin, rows)
     written = []
-    for name, quantity in decisions:
-        found = [row for row in rows if _same_name(row.name, name)]
-        if len(found) != 1 or confirmed(found[0]):
-            continue
-        [row] = found
-        read = _number(row.quantity)
-        if quantity is not None and of_a_lot and not (row.price is not None and row.net is not None and abs(
-                quantity * row.price - Decimal(row.net) / 100) <= Decimal("0.011") + quantity * Decimal("0.005")):
-            continue
-        if quantity is not None:
-            row.quantity = quantity
-        _mark(row, f"{CONFIRMED} {actor.name.replace(';', ',')}: {_number(row.quantity)}, в разборе — {read or 'не прочитано'}")
-        written.append({"seq": row.seq, "read": read, "quantity": _number(row.quantity)})
+    for decision in decisions:
+        for source in (upd_doubts.READ, upd_doubts.MANUAL):
+            same = [row for row in rows if row.source == source and not row.is_service
+                    and upd_doubts.name_key(row.name) == upd_doubts.name_key(decision.name)]
+            if len(same) <= decision.nth or upd_doubts.confirmed(same[decision.nth]):
+                continue
+            row = same[decision.nth]
+            if source == upd_doubts.MANUAL and row.id not in doubts:
+                continue  # the buyer's own number
+            if decision.quantity != row.quantity and not decision.whole and not _gives_the_sum(row, decision.quantity):
+                continue
+            read = _number(row.quantity)
+            upd_doubts.confirm(row, decision.quantity, upd_doubts.word(actor.name, now, _number(decision.quantity), read))
+            written.append({"seq": row.seq, "read": read, "quantity": _number(row.quantity),
+                            **({"source": source} if source == upd_doubts.MANUAL else {})})
     if written:
         _audit(uow, document_id_, "scan_quantities_confirmed", actor, now, lines=written)
     return len(written)
 
 
-def _mark(row: UpdLineRow, mark: str) -> None:
-    row.fixes = "; ".join(part for part in (row.fixes, mark) if part)
-
-
-def _same_name(a: str | None, b: str | None) -> bool:
-    return " ".join(str(a or "").split()).casefold() == " ".join(str(b or "").split()).casefold()
+def _gives_the_sum(row: UpdLineRow, quantity: Decimal) -> bool:
+    return row.price is not None and row.net is not None and abs(
+        quantity * row.price - Decimal(row.net) / 100) <= Decimal("0.011") + quantity * Decimal("0.005")
 
 
 def _number(value: Decimal | None) -> str:
     return format(Decimal(value).normalize(), "f") if value is not None else ""
 
 
-def _keep_confirmed(session, document_id_: str, before: list[tuple[str, Decimal | None, str]]) -> None:
-    """The storekeeper's quantities survive a new writing of the same rows."""
-    if not before:
-        return
-    session.flush()
-    rows = list(session.scalars(_parsed_rows(document_id_)))
-    for name, quantity, mark in before:
-        found = [row for row in rows if _same_name(row.name, name)]
-        if len(found) == 1:
-            found[0].quantity = quantity
-            _mark(found[0], mark)
-
-
 def _write_lines(session, document_id_: str, doc: ScanDocument, parsed: closing.ParsedDoc | None) -> None:
     """The reading's lines in the parser's place (source «google», as an EDO XML's); the buyer's stay. Read by the
     model — with their money, as a registry PDF's; without it — name, code, unit and quantity as the warehouse read
-    them. A quantity the storekeeper confirmed stays his."""
-    kept = [(row.name, row.quantity, next(part for part in row.fixes.split("; ") if CONFIRMED in part))
-            for row in session.scalars(_parsed_rows(document_id_)) if confirmed(row)]
+    them, with its doubt. What was in doubt or confirmed before stays so (`upd_doubts`)."""
+    before = upd_doubts.snapshot(session, document_id_, ORIGIN)
     session.execute(delete(UpdLineRow).where(UpdLineRow.document_id == document_id_, UpdLineRow.source == "google"))
     if parsed is not None:
         for line in parsed.lines:
             session.add(_line_row(document_id_, "google", **upd_parse.line_values(line)))
-        _keep_confirmed(session, document_id_, kept)
+        upd_doubts.settle(session, document_id_, ORIGIN, before)
         return
     used: set[int] = set()
     for line in doc.lines:
@@ -235,9 +230,9 @@ def _write_lines(session, document_id_: str, doc: ScanDocument, parsed: closing.
         used.add(seq)
         session.add(_line_row(
             document_id_, "google", seq=seq, name=line.name, article=line.article, unit=_cut(line.unit, 64),
-            quantity=line.quantity, issues="", fixes="",
+            quantity=line.quantity, issues=upd_doubts.marks(RowCheck(line.check, line.fits), fits=True), fixes="",
         ))
-    _keep_confirmed(session, document_id_, kept)
+    upd_doubts.settle(session, document_id_, ORIGIN, before)
 
 
 def import_scan(uow, doc: ScanDocument, content: Callable[[], bytes], actor: Actor, now: datetime) -> dict[str, Any]:
@@ -268,6 +263,7 @@ def import_scan(uow, doc: ScanDocument, content: Callable[[], bytes], actor: Act
     session.flush()
     relink_documents(session, now)
     row = session.get(UpdDocumentRow, key)
+    upd_doubts.settle_copies(session, row)
     status = "twin" if row.twin_of else "updated" if previous is not None else "created"
     _audit(uow, key, "scan_imported", actor, now, status=status, number=doc.number,
            lines=len(parsed.lines) if parsed is not None else len(doc.lines), file=doc.file_key,

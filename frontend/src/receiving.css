@@ -97,6 +97,7 @@
   .rcv-table:not(.plain) td.name { width: 1%; }
   .rcv-table:not(.plain) td.name > span { display: block; width: max-content; max-width: 620px; }
   .rcv-table td.mark { min-width: 172px; }
+  .rcv-table .upd-found small { width: max-content; max-width: 420px; }
   .rcv-table td.cat select { width: 204px; }
 }
 @media (max-width: 1500px) { .rcv-table.with-upd td.cat select { width: 108px; } .rcv-table.with-upd td.deviation select { width: 96px; } .rcv-table.with-upd td.name { min-width: 130px; } }

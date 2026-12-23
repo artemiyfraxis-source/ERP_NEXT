@@ -715,7 +715,7 @@ def test_scan_takes_header_and_lines_of_the_upd_purchasing_already_holds(stand):
 OCR_ROWS = (Path(__file__).parent / "fixtures" / "upd-1788-ocr-rows.txt").read_text(encoding="utf-8")
 
 
-OCR_CHECK = ("Проверьте количество: строки № 1, 2, 3, 4, 5, 6 — кол-во × цена не равно сумме или прочитано не всё")  # made-up sums
+OCR_CHECK = ("Проверьте количество: 6 строк — кол-во × цена не равно сумме или прочитано не всё")  # made-up sums
 
 
 def test_scan_without_a_registry_upd_reads_the_rows_off_the_scan_and_snaps_known_articles(stand, monkeypatch):

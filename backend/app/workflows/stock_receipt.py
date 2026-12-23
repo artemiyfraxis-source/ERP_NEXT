@@ -21,12 +21,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
-from types import SimpleNamespace
 
 from sqlalchemy import distinct, or_, select
 
 from app.modules.procurement.infrastructure import ProcurementLineRow as PL
-from app.modules.purchasing import upd_scans
+from app.modules.purchasing import upd_doubts
 from app.modules.purchasing.doc_refs import norm_doc_number
 from app.modules.purchasing.infrastructure import ItemRow, UpdDocumentRow, UpdLineRow
 from app.modules.purchasing.upd_sellers import seller_name_key
@@ -186,32 +185,13 @@ def _quantity(value: Decimal | None) -> str:
     return text
 
 
-def _registry_checks(row: UpdDocumentRow, lines: list[UpdLineRow]) -> dict[int, dict]:
-    """The doubts about the rows a document was READ into, by their №: the same check as of a fresh scan. An ЭДО file
-    has its own numbers, and a quantity a storekeeper confirmed is his."""
-    if row.origin == "edo":
-        return {}
-    return {line.seq: check_answer(check.text, check.fits) for line, check in zip(lines, closing.row_checks(_as_read(lines)))
-            if not upd_scans.confirmed(line)}
-
-
-def _as_read(lines: list[UpdLineRow]) -> list[SimpleNamespace]:
-    """The registry's rows with the reader's field names, sums in rubles."""
-    return [SimpleNamespace(qty=_float(line.quantity), price=_float(line.price), net=_rubles(line.net), gross=_rubles(line.gross),
-                            vat_rate=line.vat_rate or "", fixes=line.fixes or "", is_service=line.is_service) for line in lines]
-
-
 def _missing(row: UpdDocumentRow, lines: list[UpdLineRow]) -> str:
     """What the scan has and its reading does not: rows, money."""
     grosses = [line.gross for line in lines]
     text = missing_text([str(line.seq) for line in lines], _rubles(row.total_gross),
                         _rubles(sum(grosses)) if grosses and None not in grosses else None)
     form = next((code for code, label in closing.KIND_LABELS.items() if label == row.kind), "")
-    return with_money_note(text, closing.money_unread(form, _as_read(lines)))
-
-
-def _float(value: Decimal | None) -> float | None:
-    return float(value) if value is not None else None
+    return with_money_note(text, closing.money_unread(form, upd_doubts.as_read(lines)))
 
 
 def _rubles(kopecks: int | None) -> float | None:
@@ -263,7 +243,7 @@ def upd_document(
                 select(UpdLineRow).where(UpdLineRow.document_id == row.id).order_by(UpdLineRow.seq)
             ))
             manual = [line for line in lines if line.source == "manual"]
-            checks = {} if manual else _registry_checks(row, lines)
+            checks = {key: check_answer(check.text, check.fits) for key, check in upd_doubts.doubts(row.origin, lines).items()}
             return {
                 "id": row.id,
                 # A document typed by the buyer or sent by ЭДО has all its rows; one read off a scan may miss some.
@@ -275,7 +255,7 @@ def upd_document(
                 "basis": row.basis or "",
                 "lines": [
                     {"article": line.article or "", "name": line.name or "", "quantity": _quantity(line.quantity),
-                     "unit": line.unit or "", **checks.get(line.seq, {})}
+                     "unit": line.unit or "", **checks.get(line.id, {})}
                     for line in (manual or lines) if not line.is_service
                 ],
             }

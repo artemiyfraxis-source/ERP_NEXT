@@ -1448,3 +1448,46 @@ it("a doubtful quantity of the УПД waits beside the empty cell: the row goes 
   expect(calls.filter((call) => call.path.endsWith("/accept")).map((call) => call.body!.upd_row)).toEqual([
     { source_line_key: "", read_quantity: "20", confirmed: true }, undefined, { source_line_key: "", read_quantity: "20", confirmed: true }]);
 });
+
+it("«+ Страница»: a row of the first sheet the whole document makes doubtful asks for its number; a typed one stays", async () => {
+  const check = "проверьте количество по документу";
+  const row = (article: string, extra: Record<string, unknown> = {}) => {
+    const read = { article, name: `Разъём ${article}`, upd_name: `Разъём ${article}`, quantity: "20", unit: "шт" };
+    return { ...read, original: read, file_id: "f", source_line_key: `line:${article}`, ...extra };
+  };
+  const head = { note: "", recognised: { supplier: "ООО Скан", inn: "", upd_number: "17" } };
+  mockApi({
+    "POST /api/stock/receipts/scan-jobs": () => json({ id: "p1", status: "pending" }),
+    "GET /api/stock/receipts/scan-jobs/p1": () => json({ id: "p1", status: "done", error: "", result: { ...head, scan_file: "p1.pdf", lines: [row("A-1"), row("A-2"), row("A-3")] } }),
+    "POST /api/stock/receipts/scan-merge": () => json(job("m1", { ...head, scan_file: "merged.pdf", lines: [row("A-1", { check }), row("A-2", { check }), row("A-3"), row("B-1")] })),
+  });
+  await openSupply();
+  fireEvent.click(screen.getByRole("button", { name: "Сканировать" }));
+  expect(await screen.findByText(/1 стр\./)).toBeInTheDocument();
+  type("Кол-во", "7", 2);
+  fireEvent.click(screen.getByRole("button", { name: "+ Страница" }));
+  expect(await screen.findByText(/2 стр\./)).toBeInTheDocument();
+  expect([1, 2, 3, 4].map((at) => (cellOf("Кол-во", at) as HTMLInputElement).value)).toEqual(["", "7", "20", "20"]);
+  const sure = screen.getByRole("button", { name: "Верно, 20 шт, строка 1" });
+  expect(fireEvent.keyDown(sure, { key: "Enter" })).toBe(false);
+  fireEvent.click(sure);
+  expect(cellOf("Кол-во", 1)).toHaveValue("20");
+});
+
+it("a row the server doubts always gets «Верно»: retyping is not the only way out", async () => {
+  let asked = 0;
+  const calls = mockApi({
+    "POST /api/stock/receipts/r1/accept": (call) => ++asked === 1
+      ? json({ detail: { code: "quantity_check", message: "Количество 20 под сомнением", read_quantity: "20" } }, 422)
+      : json({ lot: { ...lot, storage_location: String(call.body?.storage_location) }, label_job_id: null, label_error: "" }),
+  });
+  await openSupply();
+  type("Артикул", "A");
+  type("Кол-во", "20");
+  chooseCategories();
+  fireEvent.click(rowAccept(1));
+  fireEvent.click(await screen.findByRole("button", { name: "Верно, 20 шт, строка 1" }));
+  fireEvent.click(rowAccept(1));
+  await waitFor(() => expect(asked).toBe(2));
+  expect(calls.filter((call) => call.path.endsWith("/accept"))[1].body).toMatchObject({ quantity: "20", upd_row: { read_quantity: "20", confirmed: true } });
+});

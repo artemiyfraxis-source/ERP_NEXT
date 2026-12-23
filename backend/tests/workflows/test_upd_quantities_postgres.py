@@ -10,7 +10,7 @@ from threading import Event, Thread
 
 from sqlalchemy import select, text
 
-from app.modules.purchasing import upd_scans
+from app.modules.purchasing import upd_doubts, upd_scans
 from app.modules.purchasing.infrastructure import SqlAlchemyPurchasingUnitOfWork, UpdLineRow
 from app.shared.persistence import AuditEventRow
 from tests.factories import Actor
@@ -35,7 +35,7 @@ def write(sessions, document=DOCUMENT) -> None:  # noqa: F811
 
 def confirm(sessions, quantity: str, actor: Actor) -> int:  # noqa: F811
     with SqlAlchemyPurchasingUnitOfWork(sessions) as uow:
-        written = upd_scans.confirm_rows(uow, KEY, [(NAME, Decimal(quantity))], actor, NOW)
+        written = upd_scans.confirm_rows(uow, KEY, [upd_scans.Decision(NAME, 0, Decimal(quantity))], actor, NOW)
         uow.commit()
         return written
 
@@ -74,11 +74,11 @@ def row(sessions) -> UpdLineRow:  # noqa: F811
 def test_of_two_storekeepers_the_first_word_stays_and_is_written_once(sessions):  # noqa: F811
     write(sessions)
     answers = []
-    at_once(sessions, lambda uow: upd_scans.confirm_rows(uow, KEY, [(NAME, Decimal(10))], FIRST, NOW),
+    at_once(sessions, lambda uow: upd_scans.confirm_rows(uow, KEY, [upd_scans.Decision(NAME, 0, Decimal(10))], FIRST, NOW),
             lambda: answers.append(confirm(sessions, "12", SECOND)))
     assert answers == [0]
     kept = row(sessions)
-    assert kept.quantity == Decimal(10) and kept.fixes.count(upd_scans.CONFIRMED) == 1 and FIRST.name in kept.fixes
+    assert kept.quantity == Decimal(10) and kept.fixes.count(upd_doubts.CONFIRMED) == 1 and FIRST.name in kept.fixes
     with sessions() as session:
         events = session.scalars(select(AuditEventRow.event_type).where(AuditEventRow.event_type.contains("scan_quantities")))
         assert len(list(events)) == 1
@@ -87,9 +87,9 @@ def test_of_two_storekeepers_the_first_word_stays_and_is_written_once(sessions):
 def test_a_new_writing_of_the_rows_waits_for_the_word_and_keeps_it(sessions):  # noqa: F811
     write(sessions)
     again = replace(DOCUMENT, basis="Счёт № 1")
-    at_once(sessions, lambda uow: upd_scans.confirm_rows(uow, KEY, [(NAME, Decimal(10))], FIRST, NOW),
+    at_once(sessions, lambda uow: upd_scans.confirm_rows(uow, KEY, [upd_scans.Decision(NAME, 0, Decimal(10))], FIRST, NOW),
             lambda: write(sessions, again))
-    assert row(sessions).quantity == Decimal(10) and upd_scans.CONFIRMED in row(sessions).fixes
+    assert row(sessions).quantity == Decimal(10) and upd_doubts.CONFIRMED in row(sessions).fixes
 
 
 def test_the_word_waits_for_a_new_writing_and_goes_to_its_rows(sessions):  # noqa: F811

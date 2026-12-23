@@ -97,7 +97,7 @@ def scan_document(receipt: Mapping[str, Any], file: ReceiptFile, reading: ScanRe
             name=line.name, article=line.article or line.supplier_code,
             unit=line.invoice_unit if line.invoice_quantity is not None else line.unit,
             quantity=line.invoice_quantity if line.invoice_quantity is not None else line.quantity,
-            number=line.number,
+            number=line.number, check=line.check, fits=line.fits,
         )
         for line in (reading.lines if reading is not None else ())
     )

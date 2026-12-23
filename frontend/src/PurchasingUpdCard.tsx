@@ -490,7 +490,7 @@ function UpdEditor({ doc, onSaved, onCancel }: { doc: UpdDetail; onSaved: (next:
     setBusy(true);
     setMessage("");
     try {
-      onSaved(await updApi.saveManual(doc.id, { ...draft, parser_updated: doc.parser_updated, manual_saved_at: doc.manual_saved_at }));
+      onSaved(await updApi.saveManual(doc.id, { ...draft, parser_updated: doc.parser_updated, manual_saved_at: doc.manual_saved_at, confirmed_version: doc.confirmed_version }));
     } catch (reason) {
       setMessage(failureText(reason, "Своя версия не сохранилась"));
       setBusy(false);

@@ -370,4 +370,46 @@ describe("a doubtful quantity of the УПД", () => {
     await waitFor(() => expect(sentLines(calls)).toBeDefined());
     expect(sentLines(calls)!.map((item) => [item.id, item.document_quantity, item.fact_quantity])).toEqual([["l2", "6", "6"], ["l3", "8", "8"]]);
   });
+
+  it("«Верно» is not said by the Enter a scanner ends with", async () => {
+    await open();
+    const sure = screen.getByRole("button", { name: "Верно, 10 шт: XH-2P · Разъём XH" });
+    sure.focus();
+    expect(fireEvent.keyDown(sure, { key: "Enter" })).toBe(false); // the browser makes no click of a cancelled key
+    expect(screen.getByLabelText("По УПД: XH-2P · Разъём XH")).toHaveValue(null);
+    expect(fireEvent.keyDown(sure, { key: " " })).toBe(true);
+    fireEvent.click(sure);
+    expect(screen.getByLabelText("По УПД: XH-2P · Разъём XH")).toHaveValue(10);
+  });
+
+  it("a row taken off the delivery is named so: the number typed for its old position is not the document's", async () => {
+    const calls = await open();
+    fireEvent.change(screen.getByLabelText("Позиция приёмки для строки УПД 1"), { target: { value: "" } });
+    fireEvent.click(screen.getByLabelText("Пришло: XH-2P · Разъём XH"));
+    fireEvent.click(screen.getByRole("button", { name: "Принять 2 поз." }));
+    await waitFor(() => expect(sentLines(calls)).toBeDefined());
+    expect(sentLines(calls)![0]).toMatchObject({ id: "l1", document_quantity: "10", upd_rows: [] });
+    expect(sentLines(calls)![0].confirmed).toBeUndefined();
+    expect(calls.find((call) => call.path === "/api/receiving/upd/accept")!.body!.unlinked_rows).toEqual([0]);
+  });
+
+  it("a line the server alone doubts asks for the number, with «Верно» beside it", async () => {
+    let asked = 0;
+    const calls = mockApi({
+      "POST /api/receiving/upd/accept": (call) => ++asked === 1
+        ? json({ detail: { code: "quantity_check", message: "SM-01: количество 6 под сомнением (кол-во × цена ≠ сумма) — сверьте с документом", line_id: "l2", read_quantity: "6" } }, 422)
+        : json({ delivery_id: "d1", upd_file: "/f", registry: null,
+          lines: (call.body?.lines as { id: string }[]).map((item) => ({ ...lines.find((line) => line.id === item.id)!, status: "Принято", grn: "PPM-01" })) }),
+    });
+    await scanInReceiving();
+    fireEvent.change(screen.getByLabelText("Категория для всех"), { target: { value: "PPM" } });
+    fireEvent.click(screen.getByRole("button", { name: "Принять 2 поз." }));
+    expect(await screen.findByText(/количество 6 под сомнением/)).toBeInTheDocument();
+    expect(screen.getByLabelText("По УПД: PH-3 · Разъём PH")).toHaveValue(null);
+    fireEvent.click(screen.getByRole("button", { name: "Верно, 6 шт: PH-3 · Разъём PH" }));
+    fireEvent.click(screen.getByRole("button", { name: "Принять 2 поз." }));
+    await waitFor(() => expect(asked).toBe(2));
+    const sent = calls.filter((call) => call.path === "/api/receiving/upd/accept")[1].body!.lines as { id: string }[];
+    expect(sent.find((item) => item.id === "l2")).toMatchObject({ document_quantity: "6", read_quantity: "6", confirmed: true });
+  });
 });
