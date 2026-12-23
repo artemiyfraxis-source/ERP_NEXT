@@ -4052,7 +4052,7 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                 standing = [{**one, "characterized": one["characterized"] and one["instrument_id"] not in worn,
                              "reversed": link["reversed"]} for one, link in zip(_chain_view(chain), chain)]
                 return {**card_, **said, "adapters": standing, "adapter_choices": port_choices,
-                        "adapter_to_measure": _chain_view([first])[0] if first and not over else None,
+                        "adapter_to_measure": {**_chain_view([first])[0], "reversed": first["reversed"]} if first and not over else None,
                         "chain": dict(ports=walked["ports"], manual=any(manual), warnings=walked["warnings"])}, None
             for adapter in chain:
                 if not adapter.get("correction", True):
@@ -4202,7 +4202,7 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
         ports = {key: str(value) for key, value in wanted.items() if value is not None}
         if ports:
             assembly = _choose_ports(uow, row, assembly, wanted, port_choices, now)
-        turned = _turned_as_declared(uow, row, assembly)
+        turned, wrong_end = _turned_as_declared(uow, row, assembly)
         assembly = turned or assembly
         said = dict(choice_sides=_choice_sides(row, planned_links, port_choices)) if judge_again else {}   # the answer of `/plan`
 
@@ -4223,14 +4223,14 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
         sides = [a["side"] for a in adapters]
         chained = row.snapshot.get("assembly") and any(
             sides.count(a["side"]) > 1 for a in adapters if a["instrument_id"] in worn)
-        problem = _worn_refusal(adapters, worn, stand_api.ANOTHER_SESSION if chained else stand_api.ANOTHER_OF_THE_KIND)
+        problem = wrong_end or _worn_refusal(adapters, worn, stand_api.ANOTHER_SESSION if chained else stand_api.ANOTHER_OF_THE_KIND)
         if judge_again and not problem:
             try:
                 assembly = _revalidate_adapters(uow, row, assembly, now)
             except Refusal as refusal:
                 problem = refusal.message
         if problem:
-            card_, _ = refused("adapter_uncharacterized", problem)
+            card_, _ = refused("invalid" if wrong_end else "adapter_uncharacterized", problem)
             return {**card_, **said, "adapters": [{**one, "reversed": a["reversed"]} for one, a in zip(
                 shown(adapters, applied=False), adapters)],
                 "adapter_choices": _port_choices_view(port_choices, worn, adapters)}, None
@@ -4325,9 +4325,18 @@ def _assembly_port_choices(uow, adapters: list[dict], permanent: set | frozenset
 
 
 def _replacement_turned(details: dict, planned: dict, wanted: UUID) -> bool:
-    """How an adapter put in place of the plan's own one stands: by its interface order, as the planner put that one."""
-    same_order = _adapter_faces(details, wanted) == _adapter_faces(details, UUID(planned["instrument_id"]))
-    return planned["reversed"] if same_order else not planned["reversed"]
+    """How an adapter put in place of the plan's own one stands: with the end toward the port that the planner has put there. By
+    mating 3,5 мм and SMA of one gender take each other's place, so the very connector decides, first the one toward the port: a
+    SMA end does not get onto the precision plane because of a replacement. Nothing to tell its ends by — in the order of its
+    interfaces, as the plan's."""
+    own, new = (details[key].interfaces for key in (UUID(planned["instrument_id"]), wanted))
+    at = kc.cable_side(1 if planned["side"] == "left" else 2, planned["reversed"]) - 1
+
+    def likeness(way: bool) -> tuple[bool, bool, bool]:
+        toward, away = (new[at], new[1 - at]) if way == planned["reversed"] else (new[1 - at], new[at])
+        return (_face(toward) == _face(own[at]) and _face(away) == _face(own[1 - at]),
+                toward.series == own[at].series, away.series == own[1 - at].series)
+    return max((planned["reversed"], not planned["reversed"]), key=likeness)   # alike — the first one
 
 
 def _choice_sides(row, planned: list[dict], choices: dict) -> dict[tuple[int, str], bool]:
@@ -4381,30 +4390,34 @@ def _choose_ports(uow, row, assembly: dict, wanted_ports: dict, choices: dict, n
     return {**assembly, "adapters": adapters}
 
 
-def _turned_as_declared(uow, row, assembly: dict) -> dict | None:
-    """The КБ data with each adapter that can stand either way by the side said on the stand, the plan's own one and the chosen
-    one alike (the judgement does not depend on it: the bounds take the worse end). None — there is nothing to turn: the run
-    keeps what it kept. Refused: a 3,5 мм – SMA adapter turned with its SMA end onto the precision plane — the planner never
-    puts it so (owner 03.12.2026), and a КБ behind it is not measured."""
+def _turned_as_declared(uow, row, assembly: dict) -> tuple[dict | None, str]:
+    """(the КБ data with each adapter that can stand either way by the side said on the stand, why a КБ is not measured so or '').
+    The plan's own adapter and the chosen one alike; the judgement does not depend on the side: the bounds take the worse end.
+    None — there is nothing to turn: the run keeps what it kept. Refused: an adapter 3,5 мм – SMA that the stand has turned with
+    its SMA end onto the permanent adapter of the port — the planner never puts it there (`vna_planner._paths`, strict; owner
+    03.12.2026). The bare end of a port cable takes a SMA end by the plan as well (`_cable_routes`), and an adapter the stand has
+    not turned stands as planned."""
     adapters = assembly.get("adapters") or []
     turns = _stand_turns(row) if adapters else {}
     turned = [{**a, "reversed": turns.get((1 if a["side"] == "left" else 2, a["instrument_id"]), a["reversed"])}
               for a in adapters]
     if turned == adapters:
-        return None
-    details = RfRepository(uow.session).list()
-    for port, side in ((1, "left"), (2, "right")):
-        plane = _planes(row, details)[port - 1]
-        first = min((a for a in turned if a["side"] == side), key=lambda a: a["order"], default=None)
-        if first is None or plane.interface is None or plane.interface.series != PRECISION:
+        return None, ""
+    details, permanent, problems = RfRepository(uow.session).list(), _snapshot_permanent(row.snapshot), []
+    planes = _planes(row, details)
+    for planned, one in zip(adapters, turned):
+        port = 1 if one["side"] == "left" else 2
+        plane, first = planes[port - 1], min(a["order"] for a in turned if a["side"] == one["side"])
+        if (one["reversed"] == planned["reversed"] or one["order"] != first or plane.instrument_id not in permanent
+                or plane.interface is None or plane.interface.series != PRECISION):
             continue
-        facing = kc.cable_side(port, first["reversed"])
-        end = details[UUID(first["instrument_id"])].interfaces[facing - 1]
+        facing = kc.cable_side(port, one["reversed"])
+        end = details[UUID(one["instrument_id"])].interfaces[facing - 1]
         if end.series != PRECISION:
-            raise ValueError(f"{first['inventory_number']} на стенде стоит стороной {facing} ({_face_text(_face(end))}) к порту {port} "
-                             f"({plane.number}, {_face_text(_face(plane.interface))}) — обычный SMA на прецизионный разъём не ставят: "
-                             "разверните переход и отметьте это на стенде")
-    return {**assembly, "adapters": turned}
+            problems.append(f"{one['inventory_number']} на стенде стоит стороной {facing} ({_face_text(_face(end))}) к порту {port} "
+                            f"({plane.number}, {_face_text(_face(plane.interface))}) — обычный SMA на прецизионный разъём не ставят: "
+                            "разверните переход и отметьте это на стенде")
+    return {**assembly, "adapters": turned}, "; ".join(problems)
 
 
 def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
@@ -4679,6 +4692,8 @@ def _with_sides(uow, row, answer: dict, links: list[dict]) -> dict:
     if answer.get("adapters"):
         answer["adapters"] = [said(one, 1 if one["end"] == "A" else 2, at.get(one["instrument_id"], one)["reversed"])
                               for one in answer["adapters"]]
+    if first := answer.get("adapter_to_measure"):
+        answer["adapter_to_measure"] = said(first, 1 if first["end"] == "A" else 2, first["reversed"])
     if choices := answer.get("adapter_choices"):
         answer["adapter_choices"] = {f"port{port}": [said(one, port, counted.get((port, one["instrument_id"]))) for one in choices[
             f"port{port}"]] for port in (1, 2)}

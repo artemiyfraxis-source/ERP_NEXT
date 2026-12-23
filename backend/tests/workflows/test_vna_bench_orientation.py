@@ -32,12 +32,13 @@ from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, calibrate, calibrate
                                                 env as bench_env, port, post, session_path, state, straight)
 from tests.workflows.test_vna_bench_api_more import _adapter_assembly, _kb_session, _real_plan_setup, _stand_card, _thru_file
 from tests.workflows.test_vna_bench_chain_token import press, shown, worn_to
-from tests.workflows.test_vna_bench_stand import _declare_raw
+from tests.workflows.test_vna_bench_stand import _close, _declare_raw
 from tests.workflows.test_vna_fixture_chain import card, content_of, dut_network, embed, mating_totals, profile_points
 from tests.workflows.test_vna_pair_bench import half, pair_card
 
 OWN = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
 SIDES = pytest.mark.parametrize("port_no, turned", [(1, False), (1, True), (2, False), (2, True)])
+LATEST = select(VnaSessionRow).order_by(VnaSessionRow.created_at.desc())
 
 
 def lopsided(points):
@@ -60,7 +61,7 @@ def behind(env, port_no, *chain):  # noqa: F811
 def corrected(env):  # noqa: F811
     """The last item without its adapters — the data the server judges, all four parameters."""
     with app.state.production_uow_factory() as uow:
-        repository, row = VnaSessionRepository(uow.session), uow.session.scalar(select(VnaSessionRow))
+        repository, row = VnaSessionRepository(uow.session), uow.session.scalar(LATEST)
         last = repository.items(row.id)[-1]
         run = next(one for one in bench_api._runs(row) if one["run_id"] == str(last.run_id))
         raw, top = read_touchstone(bytes(repository.artifact(last.command_id).content), "raw.s2p"), run["plan"]["band_mhz"][1] * 1e6
@@ -95,7 +96,7 @@ def own_bench(env, monkeypatch, port_no, ends=None):  # noqa: F811
     calibrate(env)
     if ends is None:
         return card(env, "СИ.061", (port(), port()), data=lopsided(profile_points(env)))
-    # No norm covers a 3,5 мм – SMA pair: whether its file holds is not under test, how it is applied is.
+    # As in `sma_male_kb`: how the file is applied is under test, not whether it holds.
     monkeypatch.setattr(bench_api, "_adapter_file_problem", lambda *_args: "")
     monkeypatch.setattr(stand_api, "adapter_file_problem", lambda *_args: "")
     key = _stand_card(env, "СИ.061", "Переход", RfDetails(ends, "adapter", True, "Паспорт"))
@@ -304,27 +305,91 @@ def test_a_35_sma_adapter_is_corrected_from_the_declared_side_too(env, monkeypat
         assert ("прецизионный СИ.061" in "; ".join(found["chain"]["warnings"])) == turned
 
 
-def test_a_kb_is_not_measured_with_a_sma_end_on_the_precision_plane(env, monkeypatch):  # noqa: F811
-    """СИ.053 — 3,5 мм розетка – SMA розетка: the planner puts its 3,5 мм end on СИ.006. Said to stand the other way, it is
-    refused in words, not corrected as planned."""
+SMA_F = RfInterface("SMA", "розетка", "гнездо", 50, 18, True, "Паспорт")
+
+
+def precise_card(env, number, *ends):  # noqa: F811
+    """A lopsided 3,5 мм – SMA розетка – розетка."""
+    key = _stand_card(env, number, "Переход", RfDetails(ends, "adapter", True, "Паспорт", 0))
+    lopsided_file(env, key, number, WIDE)
+    return key
+
+
+def sma_male_kb(env, monkeypatch):  # noqa: F811
+    """The real planner for a КБ with a SMA вилка on both sides → its target. No norm covers a 3,5 мм – SMA pair: whether its file
+    holds is not under test, how it is applied is."""
+    monkeypatch.setattr(bench_api, "_adapter_file_problem", lambda *_args: "")
+    monkeypatch.setattr(stand_api, "adapter_file_problem", lambda *_args: "")
     task_id, *_ = _real_plan_setup(env, monkeypatch, [])
     rows, coax, rest = CoaxRefs.get(None)
     monkeypatch.setattr(CoaxRefs, "get", lambda self: (tuple({**one, "coaxType": "SMA male"} for one in rows), coax, rest))
-    ends = (port(male=False), RfInterface("SMA", "розетка", "гнездо", 50, 18, True, "Паспорт"))
-    ids = [_stand_card(env, number, "Переход", RfDetails(ends, "adapter", True, "Паспорт", 0)) for number in ("СИ.053", "СИ.057")]
-    for key, number in zip(ids, ("СИ.053", "СИ.057")):
-        lopsided_file(env, key, number, WIDE)
-    _kb_session(env, task_id)
-    target = dict(kind="assembly", task_id=str(task_id), position=1)
+    return dict(kind="assembly", task_id=str(task_id), position=1)
+
+
+def test_a_kb_is_not_measured_with_a_sma_end_on_the_precision_plane(env, monkeypatch):  # noqa: F811
+    """СИ.053 — 3,5 мм розетка – SMA розетка: the planner puts its 3,5 мм end on СИ.006. Said to stand the other way, it is
+    refused in words, not corrected as planned; the refusal names the chain as it stands and what may replace it."""
+    target = sma_male_kb(env, monkeypatch)
+    first, _second = (precise_card(env, number, port(male=False), SMA_F) for number in ("СИ.053", "СИ.057"))
+    _kb_session(env, UUID(target["task_id"]))
     planned = shown(env, target)
     assert planned["refusal"] is None and sides(planned) == [("СИ.053", False, 1, True), ("СИ.057", True, 1, True)]
-    declare(env, 1, (ids[0], True))
+    declare(env, 1, (first, True))
     text = ("СИ.053 на стенде стоит стороной 2 (SMA розетка) к порту 1 (СИ.006, 3,5 мм вилка) — обычный SMA на прецизионный разъём не "
             "ставят: разверните переход и отметьте это на стенде")
-    assert shown(env, target)["refusal"]["message"] == text
+    found = shown(env, target)
+    assert (found["refusal"]["code"], found["refusal"]["message"]) == ("invalid", text)
+    assert sides(found) == [("СИ.053", True, 2, True), ("СИ.057", True, 1, True)] and not any(a["characterized"] for a in found["adapters"])
+    assert {key: [one["number"] for one in found["adapter_choices"][key]] for key in ("port1", "port2")} == {
+        key: [one["number"] for one in planned["adapter_choices"][key]] for key in ("port1", "port2")}
     assert press(env, target, expect=409)["detail"]["message"] == text
-    declare(env, 1, (ids[0], False))
+    declare(env, 1, (first, False))
     assert shown(env, target)["chain_token"] == planned["chain_token"]
+
+
+def test_a_sma_end_on_a_bare_cable_is_the_plans_own(env, monkeypatch):  # noqa: F811
+    """No permanent adapters: the planner puts the SMA end of СИ.049 on the 3,5 мм end of the port cable, and that is no reason to
+    refuse — neither when the adapter of the other port is turned, nor when it is turned itself."""
+    target = sma_male_kb(env, monkeypatch)
+    first, second = precise_card(env, "СИ.049", SMA_F, port(male=False)), cards_of(env)["СИ.050"]
+    lopsided_file(env, second, "СИ.050", WIDE)
+    with env["sessions"]() as session:   # only these two are left to plan with
+        session.get(ProductionInstrumentRow, cards_of(env)["СИ.051"]).status = "Не используется"
+        session.commit()
+    post(env, "/sessions", {"assembly": {"task_id": target["task_id"]}, "without_port_adapter": [1, 2]})
+    env["stub"].drive()
+    calibrate_from_waiting(env, state(env))
+    planned = shown(env, target)
+    assert planned["refusal"] is None and sides(planned) == [("СИ.049", False, 1, True), ("СИ.050", True, 1, True)]
+    points = profile_points(env)
+    for port_no, links, really in ((2, (second, False), (False, False)), (1, (first, True), (True, False))):
+        declare(env, port_no, links)
+        embed(env, [(lopsided(points), really[0])], [(lopsided(points), really[1])])
+        found = measured(env, target)
+        assert sides(found) == [("СИ.049", really[0], 2 if really[0] else 1, True), ("СИ.050", False, 2, True)]
+        assert off(env) < 1e-3
+
+
+@pytest.mark.parametrize("port_no, turned", [(1, True), (2, False)])
+def test_a_replacement_keeps_the_connector_the_planner_has_put_on_the_port(env, monkeypatch, port_no, turned):  # noqa: F811
+    """СИ.058 lists its ends the other way round than the plan's «3,5 мм розетка – SMA розетка». By mating they are the same, but it
+    is its 3,5 мм end, side 2, that goes onto the permanent adapter: offered so, and so corrected while nobody says its side."""
+    target = sma_male_kb(env, monkeypatch)
+    for number in ("СИ.053", "СИ.057"):
+        precise_card(env, number, port(male=False), SMA_F)
+    other = precise_card(env, "СИ.058", SMA_F, port(male=False))
+    _kb_session(env, UUID(target["task_id"]))
+    planned = shown(env, target)
+    offered = {one["number"]: (one["reversed"], one["side_to_port"], one["turnable"]) for one in planned["adapter_choices"][f"port{port_no}"]}
+    plain = (port_no == 2, 1, True)   # their side 1, a 3,5 мм розетка, is on the port
+    assert offered == {"СИ.050": plain, "СИ.051": plain, "СИ.053": plain, "СИ.057": plain, "СИ.058": (turned, 2, True)}
+    points = profile_points(env)
+    here, there = [(lopsided(points), turned)], [(lopsided(points), port_no == 1)]
+    embed(env, *((here, there) if port_no == 1 else (there, here)))
+    chosen = measured(env, {**target, f"port{port_no}": str(other)})
+    assert sides(chosen)[port_no - 1] == ("СИ.058", turned, 2, True) and off(env) < 1e-3
+    declare(env, port_no, (other, None))   # the stand takes it, its side not said
+    assert shown(env, target)["chain_token"] == chosen["chain_token"]
 
 
 # ---- a side nobody has said is not «as measured» (the blocker of the review) --------------------------------------------------
@@ -388,6 +453,42 @@ def test_a_refused_plan_says_the_sides_as_well(env, monkeypatch):  # noqa: F811
     worn_to(env, adapter, 500, resource=500)
     found = shown(env, {**OWN, "port1": str(adapter)})
     assert found["refusal"]["code"] == "adapter_uncharacterized" and sides(found) == [("СИ.061", True, 2, True)]
+
+
+@pytest.mark.parametrize("said", [None, True])
+def test_the_adapter_to_measure_first_says_its_side(env, monkeypatch, said):  # noqa: F811
+    own_bench(env, monkeypatch, 1, ends=(port(), port()))
+    with env["sessions"]() as session:
+        adapter = cards_of(env)["СИ.061"]
+        for one in session.scalars(select(ProductionInstrumentFileRow).where(ProductionInstrumentFileRow.instrument_id == adapter)):
+            session.delete(one)
+        session.commit()
+    declare(env, 1, (adapter, said))
+    first = shown(env, OWN)["adapter_to_measure"]
+    assert (first["number"], first["reversed"], first["side_to_port"], first["turnable"]) == (
+        ("СИ.061", False, 1, True) if said is None else ("СИ.061", True, 2, True))
+
+
+def test_a_side_of_the_last_session_counts_once_it_is_confirmed(env, monkeypatch):  # noqa: F811
+    """«Из прошлого раза»: the next session is given the stand with its sides, and nobody has said that it still stands so. Till
+    then every engine works as with an empty stand and a request is heard; confirmed as it is, it is the stand's word again."""
+    adapter = own_bench(env, monkeypatch, 1)
+    item = card(env, "СИ.199", (port(male=False), port()))
+    declare(env, 1, (adapter, True))
+    assert sides(shown(env, OWN)) == [("СИ.061", True, 2, True)]
+    _close(env)
+    post(env, "/sessions")
+    env["stub"].drive()
+    calibrate_from_waiting(env, state(env))
+    carried, = state(env)["stand"]["links"][0]["links"]
+    assert (carried["number"], carried["reversed"], carried["confirmed"]) == ("СИ.061", True, False)
+    assert sides(shown(env, OWN)) == [("СИ.061", False, 1, True)]   # as measured
+    said = dict(kind="instrument", instrument_id=str(item), left=[dict(instrument_id=str(adapter), reversed=False)])
+    behind(env, 1, (lopsided(profile_points(env)), False))
+    assert sides(measured(env, said)) == [("СИ.061", False, 1, True)] and off(env) < 1e-3
+    declare(env, 1, (adapter, None))   # «на месте»: its side is the one said then
+    assert sides(shown(env, OWN)) == [("СИ.061", True, 2, True)]
+    assert shown(env, said)["refusal"]["code"] == "stand_side_differs"
 
 
 # ---- a side the connectors decide -----------------------------------------------------------------------------------------
