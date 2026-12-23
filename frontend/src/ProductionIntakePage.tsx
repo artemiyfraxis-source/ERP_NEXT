@@ -399,8 +399,8 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
         event.preventDefault(); openSection("customers");
       }}>Заказчики</a>
       <div className="page-actions">
-        {canManage && <button type="button" className="secondary small" title="Заявка на отгрузку" onClick={() => setHeader("request")}>+ Заявка</button>}
-        {canWarehouse && <button type="button" className="secondary small" title="Приход готовой продукции на склад" onClick={() => setHeader("good")}>+ Приход</button>}
+        {canManage && <button type="button" className="secondary small" aria-label="Заявка на отгрузку" title="Заявка на отгрузку" onClick={() => setHeader("request")}>+ Заявка</button>}
+        {canWarehouse && <button type="button" className="secondary small" aria-label="Приход ГП на склад" title="Приход ГП на склад" onClick={() => setHeader("good")}>+ Приход</button>}
         {/* Принтер и шаблон этикеток — складские настройки: видит тот, кому открыт склад, правит — кто его правит. */}
         {canSee(principal, "warehouse") && <button type="button" className="secondary small intake-gear" aria-label="Настройка печати" title="Настройка печати" onClick={() => setHeader("printer")}>⚙</button>}
       </div></header>

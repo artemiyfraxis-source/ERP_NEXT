@@ -615,8 +615,10 @@ describe("шапка: виды слева, создание и ⚙ справа"
     await load(both1);
     expect(within(screen.getByRole("tablist", { name: "Вид" })).getAllByRole("tab").map((item) => item.textContent)).toEqual(["Доска", "Отправки", "Журнал"]);
     const actions = document.querySelector(".page-actions") as HTMLElement;
-    expect(within(actions).getAllByRole("button").map((item) => item.getAttribute("aria-label") ?? item.textContent)).toEqual(["+ Заявка", "+ Приход", "Настройка печати"]);
-    fireEvent.click(within(actions).getByRole("button", { name: "+ Заявка" }));
+    expect(within(actions).getAllByRole("button").map((item) => item.getAttribute("aria-label") ?? item.textContent)).toEqual(["Заявка на отгрузку", "Приход ГП на склад", "Настройка печати"]);
+    expect(within(actions).getAllByRole("button").map((item) => item.textContent)).toEqual(["+ Заявка", "+ Приход", "⚙"]);
+    expect(within(actions).getAllByRole("button").map((item) => item.title)).toEqual(["Заявка на отгрузку", "Приход ГП на склад", "Настройка печати"]);
+    fireEvent.click(within(actions).getByRole("button", { name: "Заявка на отгрузку" }));
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
   });
 
@@ -673,17 +675,17 @@ describe("шапка: виды слева, создание и ⚙ справа"
 describe("«+ Приход»: приход ГП на склад", () => {
   it("кнопка есть у склада и заменяет «+ Позиция ГП»; у менеджера без права склада её нет", async () => {
     await load(warehouse);
-    expect(screen.getByRole("button", { name: "+ Приход" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Приход ГП на склад" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "+ Позиция ГП" })).toBeNull();
     cleanup();
     await load(manager);
-    expect(screen.queryByRole("button", { name: "+ Приход" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Приход ГП на склад" })).toBeNull();
     expect(screen.queryByRole("button", { name: "+ Позиция ГП" })).toBeNull();
   });
 
   it("кнопка открывает окно прихода", async () => {
     await load(warehouse);
-    fireEvent.click(screen.getByRole("button", { name: "+ Приход" }));
+    fireEvent.click(screen.getByRole("button", { name: "Приход ГП на склад" }));
     expect(await screen.findByRole("dialog", { name: "Приход готовой продукции" })).toBeInTheDocument();
   });
 });
