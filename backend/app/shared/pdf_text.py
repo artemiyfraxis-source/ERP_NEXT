@@ -12,7 +12,7 @@ joined in content-stream order, one output line per baseline. Encrypted or damag
 A code without a known character is UNREAD (U+FFFD), never skipped: «25,000» without its «2» would be «5,000». A caller
 takes no number from a text that `has_unread`: it reads the document another way or says that it was not read. The text
 of a form XObject (a block drawn by `Do`: the stamp of ЭДО on every page, sometimes the whole table) is not read here:
-the page gets a line FORM in its place, unread as well, and `pdf_layout.known_text` tells whether it matters.
+the page gets the mark FORM in its place, unread as well, and `pdf_layout.known_text` tells whether it matters.
 
 Reading is budgeted (audit F05, 10.10): a 20 MB upload of compressed zeros must not unpack into gigabytes. Each Flate
 stream unpacks to at most STREAM_LIMIT bytes, a document to DOCUMENT_LIMIT in all, at most OBJECT_LIMIT objects and
@@ -35,7 +35,7 @@ _ENCODING_REF = re.compile(rb"/Encoding\s+(\d+)\s+\d+\s+R")
 _DIFFERENCES = re.compile(rb"/Differences\s*\[(.*?)\]", re.S)
 _CP1251 = {code: bytes([code]).decode("cp1251", "replace") for code in range(256)}
 UNREAD = "\ufffd"  # a code without a known character
-FORM = "\ufffc" + UNREAD  # the text of a form XObject, on a line of its own
+FORM = "\ufffc" + UNREAD  # the text of a form XObject
 FORM_DEPTH = 4  # forms inside forms looked into; deeper — taken as text
 _SHOWS_TEXT = re.compile(rb"(?:[)>\]]|\s)\s*(?:Tj|TJ|['\"])(?![A-Za-z0-9])")
 _DO = re.compile(rb"/([^\s/<>\[\]()]+)\s+Do(?![A-Za-z0-9])")
@@ -58,8 +58,12 @@ def has_unread(text: str) -> bool:
 
 
 def without_forms(text: str) -> str:
-    """The text without its FORM lines — for a caller that has read the forms themselves (`pdf_layout`)."""
-    return "\n".join(line for line in text.split("\n") if line != FORM)
+    """The text without its FORM marks — for a caller that has read the forms themselves (`pdf_layout`)."""
+    return _tidy(text.replace(FORM, ""))
+
+
+def _tidy(text: str) -> str:
+    return "\n".join(line.strip() for line in text.split("\n") if line.strip())
 
 
 def glyph_character(name: str) -> str:
@@ -131,11 +135,11 @@ def _extract(data: bytes, budget: _Budget) -> str:
                 drawn = set(_DO.findall(stream))
                 forms = _forms(page, objects) if drawn else {}
                 if any(_form_shows_text(forms.get(name), objects) for name in drawn):
-                    lines.append(f"\n{FORM}\n")
+                    lines.append(FORM)  # breaks no line: without the mark the text is the same to a space
                 size += sum(len(part) for part in lines[start:])
         if size > MAX_TEXT:
             break  # the rest would be cut off anyway
-    return "\n".join(line.strip() for line in "".join(lines).split("\n") if line.strip())
+    return _tidy("".join(lines))
 
 
 def _objects(data: bytes, budget: _Budget) -> dict[int, bytes]:

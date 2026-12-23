@@ -430,3 +430,16 @@ def test_a_document_with_an_unread_part_says_so():
     # Codes without a character: the small reader skips them, «12345» would read «145» — its text is not used.
     skipped = read_supplier_document("счёт.pdf", composite_fonts_pdf(fonts, [("F3", 40, 700, ["12345"])]))
     assert (skipped.number, skipped.items, skipped.remark) == ("", (), remark) and skipped.hint
+
+
+def test_a_one_digit_number_inside_an_invoice_is_not_its_number_as_an_offer():
+    from app.modules.procurement.document_items import parse_document_pdf
+    from app.shared.pdf_layout import PdfLayout
+
+    title = "Счет на оплату № 12-А45 от 01.10.2026"
+    inside = f"{title}\nУсловия предложения № 9 в силе"
+    assert parse_document_pdf(inside, PdfLayout(text=inside), "kp").number == "12-А45"
+    offer = "Коммерческое предложение № 9 от 01.10.2026"
+    assert parse_document_pdf(offer, PdfLayout(text=offer), "kp").number == "9", "an offer without such a title keeps its own"
+    longer = f"{title}\nКоммерческое предложение № 77"
+    assert parse_document_pdf(longer, PdfLayout(text=longer), "kp").number == "77", "as before"
