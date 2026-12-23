@@ -23,6 +23,7 @@ from tests.workflows.test_vna_bench_api import ADHOC_ROWS, env, port, post, sess
 from tests.workflows.test_vna_bench_api_more import _port_adapters, _real_plan_setup, _stand_card, _thru_file
 from tests.workflows.test_vna_bench_band_correction import tnc_side
 from tests.workflows.test_vna_bench_item_ports import FF, NORMS, adapter, file_of
+from tests.workflows.test_vna_bench_orientation import declare, own_bench
 from tests.workflows.test_vna_fixture_chain import card, network
 
 OWN = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
@@ -149,6 +150,19 @@ def test_a_kb_is_planned_on_the_points_its_session_will_sweep(env, monkeypatch, 
         assert {a["number"]: a["characterized"] for a in found["adapters"]}["СИ.020"]
     else:
         assert found["refusal"]["code"] == "adapter_uncharacterized" and "не покрыто 10,998–11 ГГц" in found["refusal"]["message"]
+
+
+def test_what_was_left_on_the_ports_waits_for_a_word_before_the_session_too(env, monkeypatch):  # noqa: F811
+    """The next session begins with the stand of the last one, and takes nothing from it until the operator confirms it: the side
+    said yesterday of an adapter that can stand either way is not the side of today's plan — before the session or in it."""
+    left = own_bench(env, monkeypatch, 1)
+    declare(env, 1, (left, True))
+    view = state(env)
+    post(env, session_path(view, "/close"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    found = early(env, OWN)
+    assert [(a["number"], a["reversed"]) for a in found["adapters"]] == [("СИ.061", False)]
+    assert found == in_a_session(env, OWN)
 
 
 def test_it_is_answered_while_another_session_runs(env):  # noqa: F811
