@@ -1047,3 +1047,45 @@ def _attempt(run):
         return run()
     except Exception as error:  # noqa: BLE001 — the test reads what the writer got
         return error
+
+
+# --- coordinator 23.12.2026: one lug in two spellings — never two active rows of it, whoever comes at once ---
+
+@pytest.mark.parametrize("other", ["возврат второй", "новая запись", "смена артикула"])
+def test_a_return_and_another_writer_of_the_same_lug_leave_one_active_row(sessions, other):
+    """Both spellings are in the archive. One is being returned; whoever would make the second active row waits for it and is
+    refused — the archive is read after the wait, not before."""
+    from app.modules.references.application import EditRecordCommand, FieldEdit, edit_record
+    from app.modules.references.domain import ReferenceValidationError, TechOperationRecord
+    from app.modules.references.technology import terminal_key
+
+    def row(article):  # written straight into the base: the window refuses the second one of an article
+        record = TechOperationRecord.create(tab=TechOperationTab.TERMINAL, display_text=article, search_text="", source_sheet="", sort_key=article,
+                                            fields={"terArticle": article, "terSeries": "XH"}, edited_in_erp=True)
+        with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+            uow.tech_operations.save(record)
+            uow.commit()
+        return record
+
+    def shelve(record, archive, uow=None):
+        return set_record_archived(RecordArchiveCommand(record_id=record.id, reason="дубль", actor=ACTOR, now=NOW, archive=archive,
+                                                        brought=None if archive else ()), uow or SqlAlchemyReferencesUnitOfWork(sessions))
+    comma, dot, third = row("НВИ 92,5-4"), row("НВИ 92.5-4"), row("НВИ 7-4")
+    for record in (comma, dot):
+        shelve(record, True)
+    writers = {
+        "возврат второй": lambda: shelve(dot, False),
+        "новая запись": lambda: create_record(CreateRecordCommand(tab=TechOperationTab.TERMINAL, fields={"terArticle": "НВИ (92,5)-4", "terSeries": "XH"},
+                                                                  actor=ACTOR, now=NOW), SqlAlchemyReferencesUnitOfWork(sessions)),
+        "смена артикула": lambda: edit_record(EditRecordCommand(record_id=third.id, edits=(FieldEdit("terArticle", "НВИ 7-4", "НВИ 92.5 4"),),
+                                                                actor=ACTOR, now=NOW), SqlAlchemyReferencesUnitOfWork(sessions)),
+    }
+
+    result = _behind(sessions, lambda uow: shelve(comma, False, uow), writers[other])
+
+    assert isinstance(result, ReferenceValidationError) and "НВИ 92,5-4" in str(result), result
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        shelved = archived_record_reasons(uow)
+        active = [item.fields["terArticle"] for item in uow.tech_operations.list(tab=TechOperationTab.TERMINAL, query="", limit=1000)
+                  if item.id not in shelved and terminal_key(item.fields["terArticle"]) == terminal_key("НВИ 92,5-4")]
+    assert active == ["НВИ 92,5-4"]

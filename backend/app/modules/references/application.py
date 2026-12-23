@@ -12,7 +12,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field as dc_field, replace
 from datetime import datetime
-from typing import Collection, Iterable, Iterator, Mapping, Protocol, Sequence
+from typing import Iterable, Iterator, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.bulk_import import AUDIT_KEYS_MAX
@@ -437,6 +437,7 @@ def _check_unique(tab: TechOperationTab, fields: Mapping[str, str], uow: UnitOfW
         return
     for key in sorted(identities):  # one order for every writer: two writers never wait on each other's second key
         _lock_identity(uow, tab, key)
+    taken: list[tuple[str, TechOperationRecord]] = []
     for other in uow.tech_operations.list(tab=tab_family(tab), query="", limit=100_000):
         if other.id == self_id:
             continue
@@ -444,12 +445,15 @@ def _check_unique(tab: TechOperationTab, fields: Mapping[str, str], uow: UnitOfW
                   else {key for key, _words in _identities(other.tab, other.fields)})
         same = next((key for key in identities if key in others), None)
         if same is not None:
-            archived = archived_record_reasons(uow)
-            name = _written_otherwise(tab, fields, other)
-            if other.id in archived:  # one article, one row: the archived one comes back instead of a second one
-                raise ReferenceValidationError(f"{identities[same]}{name} {archived_message(archived[other.id])}")
-            raise ReferenceValidationError(
-                f"{identities[same]}{name} уже есть в базе — вторую такую запись не создаю, откройте имеющуюся")
+            taken.append((same, other))
+    if taken:
+        archived = archived_record_reasons(uow)
+        same, other = min(taken, key=lambda item: item[1].id in archived)  # an active one first: it is the one to open
+        name = _written_otherwise(tab, fields, other)
+        if other.id in archived:  # one article, one row: the archived one comes back instead of a second one
+            raise ReferenceValidationError(f"{identities[same]}{name} {archived_message(archived[other.id])}")
+        raise ReferenceValidationError(
+            f"{identities[same]}{name} уже есть в базе — вторую такую запись не создаю, откройте имеющуюся")
 
 
 def _written_otherwise(tab: TechOperationTab, fields: Mapping[str, str], other: TechOperationRecord) -> str:
@@ -1550,7 +1554,7 @@ def set_record_archived(command: RecordArchiveCommand, uow: UnitOfWork) -> dict[
             raise RecordArchiveConflict("Записи уже нет в архиве — список устарел, обновите его")
         others = {UUID(item) for item in current if item != key}
         if not command.archive:
-            _refuse_second_active(record, uow, others)
+            _refuse_second_active(record, uow)
         # With another record of the key — active or archived — the ETK build resolves it differently after this
         # (`resolvable_records`): the refresh is queued. Without one nothing a card reads changes — no request, no revision.
         same_key = records_of_key(record, uow)
@@ -1588,13 +1592,15 @@ def set_record_archived(command: RecordArchiveCommand, uow: UnitOfWork) -> dict[
     return {"id": key, "tab": record.tab.value, "archived": command.archive, "reason": reason, "brought_up_to_date": brought}
 
 
-def _refuse_second_active(record: TechOperationRecord, uow: UnitOfWork, archived: Collection[UUID]) -> None:
+def _refuse_second_active(record: TechOperationRecord, uow: UnitOfWork) -> None:
     """«Вернуть из архива» of a контакт / наконечник beside an active row of the same article in any spelling: the ETK would
     find two rows of one terminal and give neither's norm (`technology.TerminalMatch.rivals`) — refused, the active row
-    named (coordinator 23.12.2026). Read after the lock of the identity, as a new row is (`_check_unique`)."""
+    named (coordinator 23.12.2026). The rows and the archive are read after the lock of the identity, as for a new row
+    (`_check_unique`): of two returns at once the second sees the first one's row active."""
     identities = dict(_identities(record.tab, record.fields)) if record.tab in TERMINAL_TABS else {}
     for key in sorted(identities):
         _lock_identity(uow, record.tab, key)
+    archived = archived_record_reasons(uow)
     for other in uow.tech_operations.list(tab=tab_family(record.tab), query="", limit=100_000) if identities else ():
         if other.id != record.id and other.id not in archived and identities.keys() & dict(_identities(other.tab, other.fields)).keys():
             raise ReferenceValidationError(

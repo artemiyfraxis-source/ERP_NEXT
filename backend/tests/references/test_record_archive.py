@@ -712,6 +712,16 @@ def test_a_second_row_of_a_lug_in_another_spelling_is_refused_and_the_first_one_
     assert _archive(client, record).status_code == 200
     refused = lug("НВИ-925-4")
     assert refused.status_code == 422 and "«НВИ-925-4» (в базе — «НВИ 925-4»)" in refused.json()["detail"] and "в архиве" in refused.json()["detail"]
+    # Beside an active one of the article the archived one is not the answer: the active one is named, whichever is read first.
+    from dataclasses import replace
+    active = next(row for row in _list(client, "lug")["records"] if row["fields"]["terArticle"] == "НВИ 92.5-4")
+    twin = _stored(_sessions(client), active["id"])
+    for order in ("", "~"):
+        shelved = replace(twin, id=uuid4(), sort_key=order + twin.sort_key, fields={**twin.fields, "terArticle": "НВИ 92,5 - 4"})
+        _store(_sessions(client), shelved)
+        assert _archive(client, {"id": str(shelved.id)}).status_code == 200
+    refused = lug("НВИ-92,5-4").json()["detail"]
+    assert "(в базе — «НВИ 92.5-4») уже есть в базе" in refused and "архив" not in refused
 
 
 def test_two_rows_of_one_lug_already_in_the_base_stay_editable_but_no_new_pair_is_made(references_api):  # noqa: F811
