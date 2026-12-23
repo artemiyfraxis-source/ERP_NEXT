@@ -771,17 +771,17 @@ it("the pieces of the КБ could not be read: the banner reads them again", asyn
   await waitFor(() => expect(read.mock.calls.length).toBe(before + 1));
 });
 
-it("not calibrated and the plan could not be read: the lamp is about the calibration, the console says both", async () => {
+it("not calibrated and the plan could not be read: the lamp is about the calibration, the place of the plan says why it is empty", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue({ ...state([link("a1", "СИ.008")], [], { session: session({ steps: [{ key: "calibration", status: "pending", result_text: null, refusal: null, finished_at: null }] } as never) }), calibration: { valid: false, calibrated_at: null, valid_until: null, reason: null, temperatures: null } });
   render(<VnaBench canEdit />);
   const planned = await choose();
   planned.mockRejectedValue(new ApiError("Сервер не ответил", 503));
   fireEvent.change(screen.getByLabelText("Скан этикетки или номер"), { target: { value: "FRX.990К.КБ2.3" } });
   fireEvent.click(screen.getByRole("button", { name: "Найти" }));
-  await waitFor(() => expect(console_()).toHaveTextContent("План замера не прочитан: Сервер не ответил"));
+  await waitFor(() => expect(screen.getByRole("region", { name: "План замера" })).toHaveTextContent("План замера не прочитан: Сервер не ответил"));
   await lamp("Нужна калибровка");
   expect(mainKeys()).toEqual(["Откалибровать АКМ"]);
-  expect(screen.getByRole("button", { name: "Повторить чтение плана" })).toHaveClass("secondary");
+  expect(screen.getByRole("button", { name: "Повторить" })).toHaveClass("secondary");
 });
 
 const alone = { kind: "instrument", instrument_id: "x1", number: "СИ.050", name: "Переход", serial_number: null } as unknown as VnaBenchTarget;

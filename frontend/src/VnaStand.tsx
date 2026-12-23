@@ -81,7 +81,7 @@ const has = (row: StandRow, kind: string) => row.reasons.some((one) => one.row =
 /** «Стоит»: с какого времени, или что с переходом не так, если этого не видно в других строках (файл, реестр, отказ плана). */
 const stateWord = (row: StandRow) => has(row, "other") || has(row, "frequency") ? "не годится" : row.bare && (row.state === "kept" || row.state === "proposed") ? "без поправки" : STATE_WORD[row.state] || row.since || "стоит";
 
-const LABELS = ["Артикул", "Зав. №", "ГРН", "Частота", "Ресурс", "Контроль", "Стоит"];
+const LABELS = ["Артикул", "Зав. №", "ГРН", "Частота", "Ресурс", "Контроль", "Стоит"], AHEAD = ["Артикул", "Зав. №", "ГРН", "К порту", "Замер"];
 
 /** Ресурс: сколько выбрано и полоска; исчерпан — словом. */
 function Resource({ row, wide }: { row: StandRow; wide: boolean }) {
@@ -156,7 +156,7 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
   const spans: Record<string, Span> = {};
   names.reduce((from, name) => { const to = from + (name === "item" ? rest : widthOf(name)); spans[name] = { from, to }; return to; }, 0);
   const at = (name: string, row: number, tall = 1, wide = 1) => ({ gridArea: `${row} / ${names.indexOf(name) + 1} / span ${tall} / span ${wide}` });
-  const rows = calibrated && one.length + two.length > 0 ? 7 : 3, last = rows + 3;
+  const ahead = Boolean(chain.ahead), rows = ahead && (pair || one.length + two.length > 0) ? 5 : calibrated && one.length + two.length > 0 ? 7 : 3, last = rows + 3;
 
   // Что куда повёрнуто: от порта к изделию каждый следующий конец стыкуется с предыдущим.
   // До сеанса сервер не рисует переход, который открыть нельзя (один на два порта), но номер его называет; постоянный переход порта — всегда 3,5 мм розетка – вилка.
@@ -193,7 +193,10 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
     const words = row.reasons.map((reason) => reason.text).join("; ");
     return [<div key={`${name}-frame`} className="frame" data-state={row.state} data-fault={row.state === "unfit" || undefined} style={at(name, 1, last)} />,
       ends(name, ...(row.port === 1 ? [place.inner, place.outer] : [place.outer, place.inner]) as [Face | null, Face | null]),
-      cells(name, [row.article || "—", row.serial_number || "—", <Grn key="g" value={row.grn} />,
+      ahead ? cells(name, [row.article || "—", row.serial_number || "—", <Grn key="g" value={row.grn} />, row.facing ? `стороной ${row.facing}` : "—",
+        words ? <span className="bad">не годится</span> : row.corrected == null ? "—" : <span className={row.corrected ? undefined : "tone-warn"}>{row.corrected ? "с поправкой" : "без поправки"}</span>],
+        [row.article, row.serial_number ?? undefined, row.grn, undefined, words || undefined])
+      : cells(name, [row.article || "—", row.serial_number || "—", <Grn key="g" value={row.grn} />,
         row.fMax === null ? "" : <span className={has(row, "frequency") ? "bad" : undefined}>до {formatNumber(row.fMax, { digits: 1 })} ГГц</span>,
         <Resource key="r" row={row} wide={wide} />,
         row.due ? has(row, "control") ? <span className="bad">{((text) => columns.link >= 11.8 * size.row ? text : columns.link >= 9.5 * size.row ? text.replace(/\.\d{4}$/u, "") : `до ${formatDay(row.due!)}`)(row.reasons.find((one) => one.row === "control")!.text)}</span> : `до ${formatDay(row.due)}` : has(row, "control") ? <span className="bad">просрочен</span> : "",
@@ -205,7 +208,7 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
         onClick={() => setPick({ port: row.port, index: 0, row, replacing: true })}>Другой</button></div>];
   };
   const add = (port: 1 | 2) => { const view = chain.views?.[port - 1];
-    return can && view && !(chain.onePort && port === 2) && view.links.length < 3 && !view.rows.some((row) => row.index === null) ? <button type="button" className="add" data-wanted={chain.wanted.includes(port) || undefined} disabled={Boolean(locked)} aria-label={`Поставить переход на порт ${port}`}
+    return can && view && !(ahead && !chain.wanted.includes(port)) && !(chain.onePort && port === 2) && view.links.length < 3 && !view.rows.some((row) => row.index === null) ? <button type="button" className="add" data-wanted={chain.wanted.includes(port) || undefined} disabled={Boolean(locked)} aria-label={`Поставить переход на порт ${port}`}
       onClick={() => setPick({ port, index: view.links.length, row: null, replacing: false })}>{rest > (named ? 14.2 : 12.1) * size.row ? named ? `+ На порт ${port}` : "+ Переход" : "+"}</button> : <span />; };
 
   const lines = [...chain.warnings, ...(chain.views ?? []).flatMap((view) => [
@@ -217,15 +220,15 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
   const roomy = rest > 140 * size.row / 13 + size.nut * 0.6 + 6;   // обе стороны изделия в одну строку
   const marks: [string, string] = item?.kind === "instrument" ? flipped ? ["2", "1"] : ["1", "2"] : ["А", "Б"];
 
-  return <section className="vb-stand" aria-label="Стенд">
+  return <section className="vb-stand" aria-label={ahead ? "Схема замера" : "Стенд"} data-ahead={ahead || undefined}>
     {notice && <p className="error-banner" role="alert">{notice}</p>}
-    <div className="vb-scroll"><div ref={box} className="vb-scheme" role="group" aria-label="Цепочка подключения" data-stage={chain.stage} data-fold={fold} data-one={chain.onePort || undefined}
+    <div className="vb-scroll"><div ref={box} className="vb-scheme" role="group" aria-label={ahead ? "Цепочка замера" : "Цепочка подключения"} data-stage={chain.stage} data-fold={fold} data-one={chain.onePort || undefined}
       style={{ gridTemplateColumns: names.map((name) => name === "item" ? "minmax(0, 1fr)" : `${n(widthOf(name))}px`).join(" "), minWidth: size.width ? n(columns.needs) : undefined, ["--rows" as string]: rows }}>
       {known && ([1, 2] as const).map((port) => <div key={`z${port}`} className="zone" data-port={port} style={at(zoneOf(port).from, 1, last, zoneOf(port).wide)} />)}
       {known && calibrated && fold < 2 && ([1, 2] as const).map((port) => { const { from, wide: span } = zoneOf(port), tall = rows === 7;
         return <div key={`i${port}`} className="inside" data-port={port} style={at(from, tall ? 8 : last, tall ? 2 : 1, span)}><span>{chain.onePort && port === 2 ? "порт 2 свободен" : "внутри калибровки"}</span>{(!bare(port) || columns.cable > 142 * size.row / 13) && <span>плоскость калибровки</span>}</div>; })}
       {!calibrated && known && ([1, 2] as const).filter((port) => !off(port)).map((port) => <div key={`s${port}`} className="lab soft" data-port={port} style={at("item", 5)}>плоскость калибровки</div>)}
-      {LABELS.slice(0, rows).map((text, index) => <div key={text} className="lab" style={at("label", index + 3)}>{text}</div>)}
+      {(ahead ? AHEAD : LABELS).slice(0, rows).map((text, index) => <div key={text} className="lab" style={at("label", index + 3)}>{text}</div>)}
       {known && ([1, 2] as const).map((port) => <i key={`p${port}`} className="plane" data-soft={!calibrated || undefined} title="плоскость калибровки" style={off(port) ? { ...at(`adapter${port}`, 1, last), justifySelf: port === 1 ? "start" : "end" } : at(`plane${port}`, 1, last)} />)}
       {choice && <div className="lab choice-label" style={at("label", last)}>Переход</div>}
       <svg className="drawing" style={{ gridArea: "2 / 1 / span 1 / -1" }} viewBox={`0 0 ${n(width)} ${size.draw}`} aria-hidden="true">
@@ -260,10 +263,10 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
         {item.kind === "instrument" && [<div key="s" className="c" style={at("item", 4)}>{item.serial_number || ""}</div>, <div key="g" className="c" style={at("item", 5)}>{item.grn || ""}</div>]}</>
         : calibrated ? <div className="c middle" style={at("item", 3, 2)}>ещё не выбрано</div> : <div className="ends middle" style={at("item", 1)}><span>{acm ? `${acm}, ` : ""}к обоим портам</span></div>}
       {pair && (pair.partner ? [<div key="mf" className="frame" data-state={pair.fault || pair.open ? "unfit" : "kept"} data-fault={pair.fault || pair.open || undefined} style={at("mate", 1, last)} />, ends("mate", mateFaces[0], mateFaces[1]),
-        cells("mate", [pair.partner.article || "—", pair.partner.serial_number || "—", <Grn key="g" value={pair.partner.grn} />, ...mateFacts(pair.partner)]),
-        <div key="mw" className={`c mate-word${pair.fault || pair.open ? " bad" : ""}`} style={at("mate", 9)} title={pair.fault || pair.open || undefined}>{pair.fault ? "не годится" : pair.open ? "не стыкуется" : "в паре"}</div>]
+        cells("mate", [pair.partner.article || "—", pair.partner.serial_number || "—", <Grn key="g" value={pair.partner.grn} />, ...(ahead ? [] : mateFacts(pair.partner))]),
+        <div key="mw" className={`c mate-word${pair.fault || pair.open ? " bad" : ""}`} style={at("mate", ahead ? 7 : 9)} title={pair.fault || pair.open || undefined}>{pair.fault ? "не годится" : pair.open ? "не стыкуется" : "в паре"}</div>]
         : [<div key="mf" className="frame" data-state={pair.gap ? "wanted" : "spare"} style={at("mate", 1, last)} />,
-          <MateText key={`mw-${pair.refused}-${pair.choices.length}-${Math.round(columns.link)}-${size.row}`} pair={pair} style={at("mate", 3, 7)} />])}
+          <MateText key={`mw-${pair.refused}-${pair.choices.length}-${Math.round(columns.link)}-${size.row}`} pair={pair} style={at("mate", 3, ahead ? 5 : 7)} />])}
       {pair && editable && onPair && (pair.partner || pair.choices.length > 0) && <div className="act" style={at("mate", last)}><button type="button" disabled={Boolean(locked)} aria-label={pair.partner ? `Изменить пару ${pair.partner.number}` : "Выбрать парный переход на схеме"} onClick={() => onPairOpen?.(true)}>{pair.partner ? "Изменить" : "Выбрать"}</button></div>}
       {calibrated && <div className="adds" style={at("item", last)}>{add(1)}{add(2)}</div>}
       {choice && ([1, 2] as const).map((port) => { const one = choice.options[port], { from, wide: columns } = zoneOf(port);

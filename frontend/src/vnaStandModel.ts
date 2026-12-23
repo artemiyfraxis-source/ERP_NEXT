@@ -43,6 +43,8 @@ export interface StandRow extends VnaBenchIdent {
   sideOpen?: boolean;
   /** Встаёт любым концом — слово сервера; нет ключа — сервер старый, судим по концам. */
   turnable?: boolean;
+  /** План до калибровки: какой стороной к порту и вносится ли поправка; null — сервер не сказал. */
+  facing?: 1 | 2 | null; corrected?: boolean | null;
   /** «с 14:12», прежний день — «с 20.12»; у предложенного — "". */
   since: string;
   /** Звено ждёт подтверждения «из прошлого раза» (может быть и негодным — тогда `state` = unfit). */
@@ -85,6 +87,8 @@ export interface StandChain {
   /** Разъём в карточке не указан — слова сервера; замеру не мешает. */
   warnings: string[];
   stage: "closed" | "uncalibrated" | "calibrated";
+  /** Схема замера, который ещё впереди: стенд не объявлен, на портах — план. */
+  ahead?: boolean;
   /** Стенд собран на один порт: порт 2 свободен. */
   onePort: boolean;
   ports: [StandPort, StandPort];
@@ -497,6 +501,24 @@ export function buildStandChain(input: StandInput): StandChain {
   const wanted = ([1, 2] as const).filter((port) => (portOf(port)?.fits === false || port === 2 && Boolean(pair?.open)) && !(pair?.gap && pair.side === port));
   const warnings = ([1, 2] as const).flatMap((port) => { const one = portOf(port); return one && one.fits === null && one.reason ? [one.reason] : []; });
   return { source: base.source, pair, wanted, warnings, stage: !session ? "closed" : state?.calibration.valid ? "calibrated" : "uncalibrated", onePort: Boolean(session) && state?.stand?.mode === "one_port", ports: base.ports, drawn: { 1: drawnOf(1), 2: drawnOf(2) }, item, block, views, candidates };
+}
+
+/** Как стенд будет стоять при замере: постоянные переходы — как выбрано для калибровки, дальше — переходы плана и изделие. Что стояло на
+ *  портах раньше, не рисуется: перед калибровкой его снимут. */
+export function aheadStand(input: StandInput, choice: StandPortChoice | null): StandChain {
+  const { state, plan, session } = input;
+  const permanent = (port: 1 | 2, real: VnaBenchCablePart[] | undefined): VnaBenchCablePart[] => { const card = choice?.options[port];
+    return !card ? real ?? [] : choice.off[port] ? [] : real?.length ? real : [{ number: card.number ?? "", name: card.name, text: card.text, article: card.article, serial_number: card.serial_number, grn: card.grn } as VnaBenchCablePart]; };
+  const clean = state?.stand ? { ...state, stand: { ...state.stand, links: undefined, ports: session ? state.stand.ports : state.stand.ports?.map((entry) => ({ ...entry, permanent: permanent(entry.port === 2 ? 2 : 1, entry.permanent) })) } } : state;
+  const chain = buildStandChain({ ...input, state: clean as VnaBenchState | null | undefined });
+  const told = (row: StandRow): StandRow => { const one = plan?.adapters?.find((entry) => entry.instrument_id === row.id && entry.end === (row.port === 1 ? "A" : "B"));
+    return { ...row, ...(one ? { number: one.number || row.number, article: one.article || row.article, serial_number: one.serial_number || row.serial_number, grn: one.grn || row.grn } : {}), facing: one?.side_to_port ?? null, corrected: plan?.refusal ? null : one ? one.corrected ?? one.characterized : input.target?.kind === "instrument" ? true : null }; };   // СИ без файла перехода сервер не меряет: это был бы отказ
+  const drawn = { 1: chain.drawn[1].map(told), 2: chain.drawn[2].map(told) };
+  const view = (port: 1 | 2): StandPortView => ({ port, line: "", rows: drawn[port], links: [], proposal: null });
+  // Уже занятые планом — не предлагаются: один переход на два места не поставить.
+  const taken = (port: 1 | 2, id: string) => drawn[port].some((row) => row.id === id) ? "в плане" : drawn[port === 1 ? 2 : 1].some((row) => row.id === id) ? `по плану на порту ${3 - port}` : "";
+  const candidates: StandChain["candidates"] = (port, index, replacing) => chain.candidates(port, index, replacing)?.map((one) => ({ ...one, standing: taken(port, one.id) })) ?? null;
+  return { ...chain, drawn, candidates, views: [view(1), view(2)], stage: "calibrated", ahead: true };
 }
 
 /** Что сделать руками, чтобы стенд совпал с нужным замеру: по портам — снять и поставить; null — стенд такой, как нужно. */

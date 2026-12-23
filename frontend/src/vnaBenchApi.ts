@@ -166,6 +166,8 @@ export interface VnaBenchPlan {
   connection_hint: string | null;
   /** Почему замер по плану невозможен (нет полосы в ЭТК, на полосе ЭТК больше 10001 точки, другая калибровка). */
   refusal: VnaBenchRefusal | null;
+  /** Только в плане до сеанса: отказ самого изделия на этом наборе переходов портов, а `refusal` тогда — почему не открыть сеанс сейчас. */
+  target_refusal?: VnaBenchRefusal | null;
   /** Переходы между кабелями стенда (концы SMA) и разъёмами изделия; `characterized` — у перехода есть свой файл. */
   adapters?: VnaBenchAdapter[];
   /** КБ: почему поправка на переходы не вносится (или какой переход нужен). */
@@ -738,6 +740,8 @@ export const vnaBenchApi = {
   targets: () => api<{ targets: VnaBenchInstrumentTarget[] }>(`${BASE}/targets`),
   /** План замера объекта в этом сеансе: экран, полоса, точки, ПЧ, мощность, графики, шкалы, норма. */
   plan: (sessionId: string, target: VnaBenchTarget) => post<VnaBenchPlan>(`/sessions/${id(sessionId)}/plan`, { target }),
+  /** План до сеанса: тот же ответ, что дал бы сеанс, открытый с этими полями. Ничего не пишет и прибор не спрашивает. */
+  planBefore: (opens: VnaBenchSessionInput, target: VnaBenchTarget) => post<VnaBenchPlan>("/plan", { ...opens, target }),
   /** Начать замер объекта (подключение 1). */
   /** `reason` — причина «Измерить заново» (СТО ФРАК-002 п. 12.4.1): обязательна, если объект уже измерен. */
   measure: (sessionId: string, version: number, target: VnaBenchTarget, seen: VnaBenchPlan | null, reason = "") =>
