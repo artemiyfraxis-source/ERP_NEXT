@@ -9,6 +9,7 @@
 .vna-bench.vna-checks-window .status-chip { height: 1.7em; }
 .vna-checks-window .vna-window-head h2 { font-size: calc(var(--c-text) + 2px); }
 .vna-checks-window button.small { min-height: 44px; font-size: var(--c-note); }
+.vna-checks-window .error-banner { scroll-margin: 16px; }
 .vna-checks-window, .vna-checks-window .vna-bench-checks { display: grid; grid-template-columns: minmax(0, 1fr); }
 .vna-checks-window .vna-bench-checks { gap: 20px; }
 .vna-checks-window table.vna-bench-check-list { width: 100%; margin: 0; font-size: var(--c-note); }

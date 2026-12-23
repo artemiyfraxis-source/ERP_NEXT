@@ -589,6 +589,9 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onC
   const typed = useRef(new Set<object>());
   const gone = useRef(false);
   useEffect(() => { gone.current = false; return () => { gone.current = true; }; }, []);
+  // В проверках кнопки списка — внизу, слова об отказе — вверху: на телефоне нажатие осталось бы без ответа.
+  const refusal = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (panel === "checks" && error) refusal.current?.scrollIntoView?.({ block: "nearest" }); }, [error]);
   const act: Act = async (key, operation) => {
     if (operationPending.current || gone.current) return false;
     operationPending.current = true;
@@ -666,7 +669,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onC
   const closePanel = () => setPanel(null);
   /** Отказ и потеря связи — в том окне, которое открыто: под ним их не видно. */
   const messages = <>
-    {(error || session && openError) && <div className="error-banner" role="alert">{error || openError}</div>}
+    {(error || session && openError) && <div ref={refusal} className="error-banner" role="alert">{error || openError}</div>}
     {loadError && <div className="warning-inline" role="status">{loadError} Показано последнее известное состояние.</div>}
   </>;
   // Остановка закрывает сеанс, а с ним и калибровку — подтверждение одно на все кнопки (22.12.2026).

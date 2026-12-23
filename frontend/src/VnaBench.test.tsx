@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { ApiError, productionApi, rfInterfacesApi, vnaCaptureApi, type ProductionInstrument } from "./api";
 import { VnaBench, connectionPrompt, dueText, vswrSpread, phaseHint, targetTitle } from "./VnaBench";
 import {
@@ -875,9 +875,13 @@ it("a new check is begun instead of the one the question was about: gone on with
   await act(async () => { await vi.advanceTimersByTimeAsync(10_500); });
   expect(read.mock.calls.length).toBeGreaterThan(before);
   start.mockRejectedValueOnce(new ApiError("stale", 409, { code: "stale", message: "Состояние уже изменилось" }));
+  const scrolled = vi.fn();
+  Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: scrolled });
+  onTestFinished(() => { Reflect.deleteProperty(Element.prototype, "scrollIntoView"); });
   fireEvent.click(await screen.findByRole("button", { name: "Начать заново" }));
   await waitFor(() => expect(start).toHaveBeenCalledWith("s1", 3, { kind: "monthly" }));   // согласие было о трёх подключениях: решает сервер
-  expect(await screen.findByText("Состояние уже изменилось (другая вкладка или контролёр) — экран обновлён, повторите действие.")).toBeInTheDocument();
+  const said = await screen.findByText("Состояние уже изменилось (другая вкладка или контролёр) — экран обновлён, повторите действие.");
+  await waitFor(() => expect(scrolled.mock.contexts).toEqual([said]));   // кнопка — внизу окна, слова — вверху
   expect(start).toHaveBeenCalledTimes(1);
   await waitFor(() => expect(within(list).getByRole("button", { name: "Начать заново…" })).toBeEnabled());
   fireEvent.click(within(list).getByRole("button", { name: "Начать заново…" }));
