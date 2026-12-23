@@ -570,6 +570,16 @@ export type WarehouseScanJobStatus = "pending" | "claimed" | "done" | "failed";
 /** Сканер ПК: прежний ответ — строка-название, новый — {id, name}. */
 export type ScanAgentScanner = string | { id: string; name: string };
 export interface ScanAgentInfo { id: string; pc: string; scanners: ScanAgentScanner[]; version: string; live?: boolean; last_seen?: string }
+/** ПК с агентом: `old_key` — ключ выпущен до команд на один ПК, работает до переустановки или своего срока; `bench` — ПК
+ *  стенда ВАЦ; `key_state` — почему сервер откажет ключу (`active` — не откажет), `days_left` — целых дней у живого;
+ *  `unused` — ключ выдан, ПК с ним ещё не приходил (`repeatable` — его
+ *  команда ещё действует); `reinstall` — можно ли сейчас выпустить команду на этот ПК. */
+export type AgentKeyState = "active" | "expired" | "revoked" | "issuer_closed" | "none";
+export interface AgentPc {
+  pc: string; version: string; live: boolean; last_seen: string | null; bench: boolean; old_key: boolean; unused: boolean; repeatable: boolean; reinstall: boolean;
+  key_state: AgentKeyState; expires_at: string | null; days_left: number | null;
+}
+export interface AgentInstallCommand { command: string; expires_at: string; valid_minutes: number; pc_name?: string; key_kind?: "pc" | "vna" | "vna-old" }
 /** Ответ на «Сканировать»: задание — или «нет агента» (окно установки), или «выберите ПК». */
 export type WarehouseScanStart =
   | WarehouseScanJob
@@ -4642,9 +4652,11 @@ export const warehouseApi = {
     api<WarehouseScanStart>("/api/stock/receipts/scan-jobs", { method: "POST", body: JSON.stringify({ agent_id: agentId ?? "", ...(targetScanner ? { target_scanner: targetScanner } : {}) }) }),
   /** ПК с агентом и их сканеры: из них человек выбирает свой («Сменить сканер»). */
   scanAgents: () => api<{ agents: ScanAgentInfo[]; offline_devices?: OfflineScanner[] }>("/api/stock/scan/agents"),
-  /** Администратор: одноразовая команда установки агента на новый ПК (живёт час). */
-  scanAgentInstallToken: () =>
-    api<{ command: string; expires_at: string; valid_minutes: number }>("/api/stock/scan/agent/install-token", { method: "POST" }),
+  /** Администратору: все ПК с агентом и их ключи; `bench_ready` — можно ли уже переустановить ПК стенда ВАЦ. */
+  agentPcs: () => api<{ pcs: AgentPc[]; bench_ready: boolean }>("/api/stock/scan/agent/pcs"),
+  /** Одноразовая команда установки агента на названный ПК (минуты); `vnaControl` — ПК стенда ВАЦ. */
+  scanAgentInstallToken: (pcName: string, vnaControl = false) =>
+    api<AgentInstallCommand>("/api/stock/scan/agent/install-token", { method: "POST", body: JSON.stringify({ pc_name: pcName, vna_control: vnaControl }) }),
   scanJob: (id: string) => api<WarehouseScanJob>(`/api/stock/receipts/scan-jobs/${encodeURIComponent(id)}`),
   cancelScanJob: (id: string) => api<WarehouseScanJob>(`/api/stock/receipts/scan-jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
   writeOff: (lotId: string, version: number, quantity: string, purpose: string, reason: string, date?: string) =>
