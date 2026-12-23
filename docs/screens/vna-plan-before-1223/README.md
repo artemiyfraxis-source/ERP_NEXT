@@ -9,9 +9,14 @@
 | ВАЦ занят — слова сервера слева | [2560](ahead-busy-2560.webp) · [1366](ahead-busy-1366.webp) |
 | изделию переходы не нужны | [2560](ahead-bare-2560.webp) · [1366](ahead-bare-1366.webp) |
 | СИ, по переходу на порт; артикул и ГРН у него не заданы | [2560](ahead-si-2560.webp) · [1366](ahead-si-1366.webp) |
-| стороне нужен ещё один переход: стык перечёркнут, какой — сказано | [2560](ahead-add-2560.webp) · [1920](ahead-add-1920.webp) · [1366](ahead-add-1366.webp) · [1024](ahead-add-1024.webp) · [390](ahead-add-390.webp) |
-| нужна пара: какие подойдут — сказано, выбирают в сеансе | [2560](ahead-pair-2560.webp) · [1920](ahead-pair-1920.webp) · [1366](ahead-pair-1366.webp) · [1024](ahead-pair-1024.webp) · [390](ahead-pair-390.webp) |
-| файл перехода не покрывает полосу | [2560](ahead-nofile-2560.webp) · [1366](ahead-nofile-1366.webp) |
+| стороне нужен ещё один переход: стык перечёркнут | [2560](ahead-add-2560.webp) · [1920](ahead-add-1920.webp) · [1366](ahead-add-1366.webp) · [1024](ahead-add-1024.webp) · [390](ahead-add-390.webp) |
+| он выбран | [2560](ahead-add-taken-2560.webp) · [1366](ahead-add-taken-1366.webp) |
+| нужна пара | [2560](ahead-pair-2560.webp) · [1920](ahead-pair-1920.webp) · [1366](ahead-pair-1366.webp) · [1024](ahead-pair-1024.webp) · [390](ahead-pair-390.webp) |
+| выбор пары | [2560](ahead-pair-list-2560.webp) · [1366](ahead-pair-list-1366.webp) |
+| пара выбрана | [2560](ahead-pair-taken-2560.webp) · [1366](ahead-pair-taken-1366.webp) |
+| другой переход вместо подобранного | [2560](ahead-other-2560.webp) · [1366](ahead-other-1366.webp) |
+| файл перехода не покрывает полосу, другие порты не помогут | [2560](ahead-nofile-2560.webp) · [1366](ahead-nofile-1366.webp) |
+| то же, но без перехода порта 2 изделие меряется | [2560](ahead-ports-2560.webp) · [1920](ahead-ports-1920.webp) · [1366](ahead-ports-1366.webp) · [1024](ahead-ports-1024.webp) · [390](ahead-ports-390.webp) |
 | в ЭТК нет нормы | [2560](ahead-noetk-2560.webp) · [1920](ahead-noetk-1920.webp) · [1366](ahead-noetk-1366.webp) · [1024](ahead-noetk-1024.webp) · [390](ahead-noetk-390.webp) |
 | план не прочитан | [2560](ahead-lost-2560.webp) · [1366](ahead-lost-1366.webp) |
 | изделие не выбрано, очередь пуста | [2560](queue-empty-2560.webp) · [1366](queue-empty-1366.webp) |
