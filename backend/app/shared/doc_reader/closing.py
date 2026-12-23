@@ -191,6 +191,9 @@ class LineMoney:
     gross: float | None
 
 
+QUANTITY_PRICE = "кол-во × цена ≠ без НДС"
+
+
 def repair_line(line: LineMoney, price_may_include_vat: bool = False) -> tuple[LineMoney, list[str], list[str]]:
     """Fills and swaps a line's sums where it is unambiguous → (line, fixes, issues). `price_may_include_vat`: an act
     may print prices with VAT («в том числе НДС»); in УПД, СФ and ТОРГ-12 the price column is net by the form."""
@@ -239,7 +242,7 @@ def repair_line(line: LineMoney, price_may_include_vat: bool = False) -> tuple[L
         fixes.append("цена = без НДС / кол-во")
 
     if l.qty is not None and l.price is not None and l.net is not None and not _close(l.qty * l.price, l.net):
-        issues.append("кол-во × цена ≠ без НДС")
+        issues.append(QUANTITY_PRICE)
     if r is not None and r > 0 and l.net is not None and l.vat is not None and not _close(l.net * r / 100, l.vat):
         issues.append(f"НДС не равен ставке {_plain(r)}%")
     if l.net is not None and l.vat is not None and l.gross is not None and not _close(l.net + l.vat, l.gross):
@@ -301,6 +304,7 @@ class ParsedDoc:
     file_amount: float | None
     lines: list[ParsedLine] = field(default_factory=list)
     issues: list[str] = field(default_factory=list)
+    rows_total_differs: bool = False  # the rows do not add up to the document's total: one is missing or misread
     fixes: int = 0
 
     @property
@@ -423,6 +427,7 @@ def normalize(raw: dict | None, tag: str, file_name: str, *, keep_lines: bool = 
         if doc.total_gross is None:
             doc.total_gross = sum_gross
         elif abs(sum_gross - doc.total_gross) > max(1, doc.total_gross * 0.005):
+            doc.rows_total_differs = True
             doc.issues.append(f"сумма строк {_plain(sum_gross)} ≠ итог документа {_plain(doc.total_gross)}")
     if doc.file_amount is not None and doc.total_gross is not None and abs(doc.file_amount - doc.total_gross) > 1:
         doc.issues.append(f"сумма в имени файла {_plain(doc.file_amount)} ≠ итог {_plain(doc.total_gross)}")

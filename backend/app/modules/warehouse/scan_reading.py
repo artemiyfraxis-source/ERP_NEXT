@@ -27,7 +27,7 @@ from pathlib import Path
 
 from app.shared.doc_reader import closing
 from app.shared.doc_reader import reader as doc_reader
-from app.shared.pdf_text import PdfLimitExceeded, pdf_text
+from app.shared.pdf_text import PdfLimitExceeded, has_unread, pdf_text
 
 from . import receipt_llm, receipt_ocr
 from .item_types import ITEM_TYPES_CANON
@@ -36,6 +36,8 @@ from .upd_lines import UpdLine, parse_upd_lines
 
 MODEL_FAILED = "Модель распознавания не ответила — скан прочитан запасным способом, сверьте строки"
 PAGES_FAILED = "Модель не прочитала стр. {pages} — они прочитаны запасным способом, сверьте их строки"
+CHECK_ROWS = "Проверьте количество: строки № {rows} — кол-во × цена не равно сумме"
+CHECK_TOTAL = "Сумма строк не сходится с итогом документа — проверьте, все ли строки на месте и верны ли количества"
 TEXT_ENGINE = "текст PDF"
 _HEADER = ("supplier", "inn", "upd_number", "upd_date", "invoice_number", "invoice_date", "prd_number", "prd_date")
 
@@ -50,6 +52,8 @@ class ScanReading:
     # The document reader's answer per page (one entry for a text reading; None — a page no model read): what the
     # registry's money and links come from and what a merge of sheets re-checks. () — no model reading.
     pages: tuple[dict | None, ...] = ()
+    # What the document's own arithmetic says to check before accepting (`closing`), shown with the note.
+    checks: tuple[str, ...] = ()
 
     @property
     def complete(self) -> bool:
@@ -68,6 +72,8 @@ def _text_layer(content: bytes) -> ScanReading | None:
         text = pdf_text(content)
     except PdfLimitExceeded:
         return None
+    if has_unread(text):  # its numbers may miss digits: the file is read as a scan
+        return None
     found = parse_upd_text(text)
     return None if found.empty else ScanReading(found, tuple(parse_upd_lines(text)), header_note(found), "", TEXT_ENGINE)
 
@@ -78,7 +84,10 @@ def model_view(pages: Sequence[dict | None], types: Sequence[str] = ITEM_TYPES_C
     storekeeper sees what was read."""
     doc = closing.closing_doc(pages, keep_lines=True)
     found = receipt_llm.reading_header(doc)
-    return ScanReading(found, tuple(receipt_llm.reading_lines(doc, types)), header_note(found), "", engine, tuple(pages))
+    lines = tuple(receipt_llm.reading_lines(doc, types))
+    rows = ", ".join(line.number for line in lines if line.check)
+    checks = ((CHECK_ROWS.format(rows=rows),) if rows else ()) + ((CHECK_TOTAL,) if doc.rows_total_differs else ())
+    return ScanReading(found, lines, header_note(found), "", engine, tuple(pages), checks)
 
 
 def _model_reading(content: bytes, kind: str, config: receipt_llm.LlmConfig,
@@ -178,7 +187,8 @@ def merge_readings(readings: list[ScanReading], types: Sequence[str] = ITEM_TYPE
     if note == NO_TEXT and all(reading.note and reading.note != NO_TEXT for reading in readings):
         note = readings[0].note  # «Распознавание недоступно…» says more than «не распознан»
     pages = tuple(page for reading in readings for page in reading.pages) if all(r.pages for r in readings) else ()
-    return ScanReading(found, tuple(lines), note, warning, engine, pages)
+    checks = tuple(dict.fromkeys(check for reading in readings for check in reading.checks))
+    return ScanReading(found, tuple(lines), note, warning, engine, pages, checks)
 
 
 # --- kept with the file ------------------------------------------------------------------------------------------
@@ -196,7 +206,7 @@ def reading_json(reading: ScanReading) -> str:
         "found": {name: _plain(getattr(reading.found, name)) for name in _HEADER},
         "lines": [{key: _plain(value) for key, value in asdict(line).items()} for line in reading.lines],
         "note": reading.note, "warning": reading.warning, "engine": reading.engine,
-        "pages": list(reading.pages),
+        "pages": list(reading.pages), "checks": list(reading.checks),
     }, ensure_ascii=False)
 
 
@@ -232,8 +242,9 @@ def reading_from_json(text: str | None) -> ScanReading | None:
             **{name: _decimal(line.get(name)) for name in ("quantity", "invoice_quantity", "packs")},
         }) for line in data["lines"])
         pages = data.get("pages") if isinstance(data.get("pages"), list) else []
+        checks = data.get("checks") if isinstance(data.get("checks"), list) else []
         return ScanReading(header, lines, str(data.get("note") or ""), str(data.get("warning") or ""),
-                           str(data.get("engine") or ""), tuple(page if isinstance(page, dict) else None
-                                                                for page in pages))
+                           str(data.get("engine") or ""),
+                           tuple(page if isinstance(page, dict) else None for page in pages), tuple(map(str, checks)))
     except (ValueError, KeyError, TypeError, AttributeError):
         return None

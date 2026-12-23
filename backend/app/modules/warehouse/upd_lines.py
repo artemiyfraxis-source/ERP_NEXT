@@ -29,6 +29,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 
+from app.shared.pdf_text import has_unread
+
 from .word_search import article_key
 
 SOURCE = "скан УПД"
@@ -127,6 +129,10 @@ class UpdLine:
     short_name: str = ""
     item_type: str = ""
     manufacturer: str = ""
+    check: str = ""  # what the storekeeper checks on this row before accepting it (`CHECK_QUANTITY`)
+
+
+CHECK_QUANTITY = "проверьте количество"  # quantity × price is not the row's sum: one of the three was misread
 
 
 def number_text(value: Decimal | None) -> str:
@@ -322,6 +328,8 @@ def parse_upd_lines(text: str) -> list[UpdLine]:
         quantity = _number(row["qty"])
         if quantity is None or quantity <= 0:
             continue
+        if has_unread(row.string):  # a part of the row was not read: maybe a digit of the quantity
+            quantity = None
         parts = [_EDGES.sub("", row["name"])]
         for _ in range(_MAX_WRAPPED):
             if index >= len(lines):
@@ -422,5 +430,5 @@ def line_answer(line: UpdLine) -> dict:
         "quantity": number_text(line.quantity), "unit": line.unit,
         "invoice_quantity": number_text(line.invoice_quantity), "invoice_unit": line.invoice_unit,
         "packs": number_text(line.packs), "pack": line.pack, "pack_kind": line.pack_kind,
-        "supplier_code": line.supplier_code, "source": line.source, "number": line.number,
+        "supplier_code": line.supplier_code, "source": line.source, "number": line.number, "check": line.check,
     }

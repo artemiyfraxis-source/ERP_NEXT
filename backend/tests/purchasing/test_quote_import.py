@@ -5,6 +5,7 @@ from datetime import date
 from decimal import Decimal
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import select
 
 from app.modules.purchasing import quote_import as qi
@@ -155,9 +156,10 @@ def test_a_quote_whose_codes_have_no_characters_is_not_read_by_its_text_layer():
     row = "1 Разъём SHR-02V-S-B 200 шт 3,66 732,00"
     whole = composite_fonts_pdf({"F1": {"unicode": row}}, [("F1", 40, 700, [row])])
     assert "732,00" in qi.text_layer(whole)
-    # No «6» and «7» in the map: the row would read «3, … 32,00». Such a file goes the way of a scan.
+    # No «6» and «7» in the map: the row would read «3, … 32,00». Such a file is read by its pictures.
     holes = composite_fonts_pdf({"F1": {"unicode": row.replace("6", "").replace("7", "")}}, [("F1", 40, 700, [row])])
-    assert qi.text_layer(holes) == ""
+    with pytest.raises(qi.UnreadText):
+        qi.text_layer(holes)
 
 
 def test_import_text_matches_lines_and_converts_packs(rfq_api):

@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from app.shared.inn import inn_valid, inns_in_text
-from app.shared.pdf_text import PdfLimitExceeded, pdf_text
+from app.shared.pdf_text import PdfLimitExceeded, has_unread, pdf_text
 
 from . import closing
 from .transport import CALL_TIMEOUT, LlmConfig, ask, json_options
@@ -39,14 +39,17 @@ log = logging.getLogger(__name__)
 
 
 def text_layer(content: bytes) -> str:
-    """The PDF's own text when it is a real one (an electronic document, not a scan); '' otherwise."""
+    """The PDF's own text when it is a real one (an electronic document, not a scan); '' otherwise — also for a text
+    with codes without a known character: its numbers may miss digits, so the pages are read as pictures."""
     try:
         text = pdf_text(content)
     except PdfLimitExceeded:
         return ""
     except Exception:  # noqa: BLE001 — a broken text layer only means «read the pictures»
         return ""
-    return text if len(re.findall("[А-Яа-яЁё]", text or "")) >= MIN_TEXT_LETTERS else ""
+    if not text or has_unread(text):
+        return ""
+    return text if len(re.findall("[А-Яа-яЁё]", text)) >= MIN_TEXT_LETTERS else ""
 
 
 @dataclass(frozen=True)

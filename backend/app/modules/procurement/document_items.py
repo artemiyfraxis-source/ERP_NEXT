@@ -28,7 +28,7 @@ from xml.etree import ElementTree
 from app.shared.archive_limits import MB, ArchiveTooLarge, open_archive
 from app.shared.invoice_header import parse_invoice_text as read_invoice_header
 from app.shared.invoice_lines import InvoiceLine, InvoiceTable, parse_invoice_table
-from app.shared.invoice_reading import unread_issue
+from app.shared.invoice_reading import unread_issue, untrusted
 from app.shared.pdf_layout import PdfLayout, pdf_layout
 from app.shared.pdf_text import PdfLimitExceeded, pdf_text
 
@@ -149,11 +149,11 @@ def read_supplier_document(file_name: str, content: bytes, kind: str = "invoice"
             return SupplierDocument(hint=TOO_HEAVY)
         layout = pdf_layout(content)
         # Nothing of the page was laid out, but every code has its character: the small reader has read it all.
-        partly = layout.unread if layout.text.strip() or layout.unmapped else ()
-        remark = "; ".join(unread_issue(partly)).capitalize()
-        # pypdf opens what the small reader does not (an empty user password); the small reader skips the codes without
-        # a known character, so with those on a page its numbers may miss digits.
-        if not text.strip() or layout.unmapped:
+        partly = bool(layout.text.strip()) or untrusted(layout, text)
+        remark = "; ".join(unread_issue(layout, text)).capitalize() if partly else ""
+        # pypdf opens what the small reader does not (an empty user password); no number from a text with codes without
+        # a known character.
+        if not text.strip() or untrusted(layout, text):
             text = layout.text
         if not text.strip():
             return SupplierDocument(hint=UNREADABLE, remark=remark)

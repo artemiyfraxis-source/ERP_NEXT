@@ -28,7 +28,7 @@ from app.shared.article_maker import split_article_maker
 from app.shared.clock import shop_today
 from app.shared.identity import Actor
 from app.shared.pdf_layout import incomplete_font, pdf_layout
-from app.shared.pdf_text import PdfLimitExceeded, pdf_text
+from app.shared.pdf_text import PdfLimitExceeded, has_unread, pdf_text
 from app.workflows.article_key import code_key
 
 from . import items as items_repo
@@ -599,6 +599,10 @@ def match_lines(lines: list[ImportedLine], targets: Sequence[Target], aliases: d
 # ── entry point ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 
+class UnreadText(Refused):
+    """The text layer is there, but a part of its characters is not known."""
+
+
 def _incomplete_fonts(page) -> bool:
     resources = page.get("/Resources")
     fonts = resources.get_object().get("/Font") if resources is not None else None
@@ -626,8 +630,8 @@ def _layout_text(content: bytes) -> str:
 
 
 def text_layer(content: bytes) -> str:
-    """The PDF's text layer, laid out ('' — none that can be trusted: a scan, a protected file, a font whose codes have
-    no known characters; such a file is read as a scan)."""
+    """The PDF's text layer, laid out ('' — none: a scan or a protected file). UnreadText — codes without a known
+    character: its numbers may be other ones, the file is read by its pictures."""
     if len(content) > PDF_LIMIT:
         raise Refused("PDF больше 20 МБ — сожмите файл или вставьте текст")
     if b"%PDF" not in content[:1024]:
@@ -636,8 +640,9 @@ def text_layer(content: bytes) -> str:
         plain = pdf_text(content)
     except PdfLimitExceeded as error:
         raise Refused("PDF слишком сложный для чтения — вставьте текст КП или введите строки вручную") from error
-    if pdf_layout(content, LAYOUT_PAGES).unmapped:  # codes without a known character: the numbers may be other ones
-        return ""
+    layout = pdf_layout(content, LAYOUT_PAGES)
+    if layout.unmapped or (has_unread(plain) and not layout.complete):
+        raise UnreadText("Часть символов файла не читается — нужен разбор по картинке.")
     text = _layout_text(content)
     return text if text.strip() else plain
 

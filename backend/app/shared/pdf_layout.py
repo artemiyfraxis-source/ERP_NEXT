@@ -34,6 +34,7 @@ import codecs
 import io
 import logging
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -43,6 +44,7 @@ from pypdf.errors import PdfReadError
 from pypdf.generic import ContentStream
 
 from .invoice_lines import PdfWord
+from .pdf_text import UNREAD, glyph_character
 
 PINNED_PYPDF = "7.4.2"  # as requirements.txt (a test compares them)
 try:
@@ -64,10 +66,11 @@ NEGATIVE_SPACE = -0.2
 SPACE_IN_FLOW_MIN = 0.102
 SPACE_IN_FLOW_MAX = 0.6
 VERTICAL_SHIFT = 0.25
-UNREAD = "\ufffd"  # stands for each glyph of an unread string until its item is left out
+GLYPH_WIDTH_MAX = 0.7  # of the size: a digit's or a letter's width when the font's own is not known
 # Predefined CMaps whose codec pypdf knows and whose codes are characters of a national charset.
 _NATIONAL_CMAPS = frozenset({f"/{name}-{way}" for way in "HV" for name in (
     "GB-EUC", "GBpc-EUC", "GBK-EUC", "GBK2K", "ETen-B5", "ETenms-B5", "90ms-RKSJ")})
+_SUBSET = re.compile(r"/[A-Z]{6}\+")
 _NO_XREF_TAIL = b"\nstartxref\n0\n%%EOF\n"
 
 
@@ -81,6 +84,12 @@ class PdfLayout:
     unread: tuple[int, ...] = ()
     # Those of them where a code has no known character: no reader of the text layer can be trusted with their digits.
     unmapped: tuple[int, ...] = ()
+    whole: bool = False  # every page of the file was looked at (not only the first `max_pages`)
+
+    @property
+    def complete(self) -> bool:
+        """The whole file was read, every character of it."""
+        return self.whole and not self.unread and bool(self.text.strip())
 
 
 class _Items:
@@ -101,6 +110,7 @@ class _Items:
         self.pos = 0
         self.unread = False  # an item was left out: a part of it was not read
         # Items that touch each other (a font change splits a number into several) are read together or not at all.
+        self.holes: list[tuple[float, float, float, float]] = []  # unread strings: x from, x to, y, size on the page
         self.chain = 0  # where in `words` the items touching the current one begin
         self.chain_unread = False
 
@@ -135,6 +145,16 @@ class _Items:
 
     def space(self) -> None:
         self._save(" ")
+
+    def drop_numbers_at_holes(self) -> None:
+        """A number next to an unread string on the same line may be a part of one number with it, whatever font it is in
+        and in whatever order they are drawn («1 2» unread, «50,00» read): left out too."""
+        kept = [index for index, word in enumerate(self.words) if not (any(char.isdigit() for char in word.s) and any(
+            abs(word.y - y) <= size * VERTICAL_SHIFT * 2 and word.x <= right + SPACE_IN_FLOW_MAX * size
+            and word.x + (word.w or 0.0) >= left - SPACE_IN_FLOW_MAX * size for left, right, y, size in self.holes))]
+        if len(kept) < len(self.words):
+            self.unread = True
+            self.words, self.texts = [self.words[index] for index in kept], [self.texts[index] for index in kept]
 
     def glyph(self, x: float, y: float, width: float, text: str, size: float, scale: float, height: float) -> None:
         """A visible glyph starting at (x, y), `width` user units wide."""
@@ -193,9 +213,15 @@ def incomplete_font(font: Any) -> bool:
 
 def codes_are_characters(font: Any) -> bool:
     """Whether the codes of a font say the characters by themselves: a simple font's by its encoding, a composite one's
-    by a named Unicode or national CMap. Identity codes are glyph numbers: only /ToUnicode tells what they show."""
+    by a named Unicode or national CMap. Identity codes are glyph numbers: only /ToUnicode tells what they show. So are
+    the codes of a simple font without /Encoding that has a /ToUnicode or is an embedded subset («ABCDEF+Arial»), unless
+    the embedded font names them itself (Type1, read by pypdf)."""
     if font.get("/Subtype") != "/Type0":
-        return True
+        if font.get("/Encoding") is not None:
+            return True
+        descriptor = font.get("/FontDescriptor")
+        own = font.get("/Subtype") == "/Type1" and descriptor is not None and "/FontFile" in descriptor.get_object()
+        return own or not ("/ToUnicode" in font or _SUBSET.match(str(font.get("/BaseFont") or "")))
     encoding = font.get("/Encoding")
     encoding = encoding.get_object() if encoding is not None else None
     if not isinstance(encoding, str):
@@ -224,8 +250,11 @@ def _glyph_run(params: Any, value: bytes | str, characters: bool = True) -> tupl
     if isinstance(value, bytes) and isinstance(font.encoding, dict):
         encoding = font.encoding
         for code in value:
-            char = encoding.get(code, UNREAD)
-            text = mapping.get(char, char)
+            text = mapping.get(chr(code))
+            if text is None:
+                text = encoding.get(code, UNREAD) if characters else " " if code == 32 else UNREAD
+            if len(text) > 1 and text.startswith("/"):  # the glyph's name of /Differences, not known to pypdf
+                text = glyph_character(text[1:]) or UNREAD
             readable = readable and _known(text)
             glyph = size * widths.get(chr(code), default) / 1000 * scale
             out.append((text, glyph, glyph + (spacing + (word if code == 32 else 0.0)) * scale))
@@ -247,8 +276,8 @@ def _glyph_run(params: Any, value: bytes | str, characters: bool = True) -> tupl
 
 
 def _known(text: str) -> bool:
-    """Not a placeholder: U+FFFD, a NUL, or the private name of a glyph («/g48» of /Differences)."""
-    return UNREAD not in text and "\0" not in text and not (len(text) > 1 and text.startswith("/"))
+    """Not a placeholder: U+FFFD, a NUL, nothing at all."""
+    return bool(text) and UNREAD not in text and "\0" not in text
 
 
 class _Page:
@@ -350,12 +379,18 @@ class _Page:
             size = params.font_size
             scale = math.hypot(transform[0], transform[1])
             height = size * math.hypot(transform[2], transform[3])
+            start = x
             for text, glyph, advance in run:
-                if not text or text.isspace():
+                if text.isspace():
                     self.items.space()
                 else:
                     self.items.glyph(x, y, glyph * a, text, size, scale, height)
                 x += advance * a
+            if not readable:
+                width = abs(size * a)
+                if font is self.lost_font or id(font) in self.incomplete:  # its glyph widths are not known
+                    x = max(x, start + len(run) * GLYPH_WIDTH_MAX * width)
+                self.items.holes.append((min(start, x), max(start, x), y, width))
         self.advance(sum(advance for _, _, advance in run))
 
     def run(self, operations: list, fonts: dict[str, Any], resources: Any, form_depth: int) -> None:
@@ -441,8 +476,9 @@ class _Page:
             self.pop()
 
 
-def _pypdf_pages(content: bytes, max_pages: int) -> list[tuple[list[PdfWord], str, bool, bool]]:
-    """Each page: its words, its text, whether text on it was not read, whether because a code has no known character."""
+def _pypdf_pages(content: bytes, max_pages: int) -> tuple[list[tuple[list[PdfWord], str, bool, bool]], int]:
+    """Each of the first pages: its words, its text, whether text on it was not read, whether because a code has no known
+    character. And how many pages the file has."""
     try:
         reader = PdfReader(io.BytesIO(content))
     except PdfReadError:
@@ -450,7 +486,7 @@ def _pypdf_pages(content: bytes, max_pages: int) -> list[tuple[list[PdfWord], st
         # it can't follow.
         reader = PdfReader(io.BytesIO(content + _NO_XREF_TAIL))
     if reader.is_encrypted and not reader.decrypt(""):
-        return []
+        return [], 0
     out = []
     for page in reader.pages[:max_pages]:
         try:
@@ -471,11 +507,12 @@ def _pypdf_pages(content: bytes, max_pages: int) -> list[tuple[list[PdfWord], st
             log.info("invoice PDF: page text partly read", exc_info=True)
             runner.unread = True
         runner.items.flush()
+        runner.items.drop_numbers_at_holes()
         unread = runner.unread or runner.items.unread
         if unread:
             log.warning("PDF layout: page %d has text that was not read", len(out) + 1)
         out.append((runner.items.words, " ".join(runner.items.texts + runner.rotated), unread, runner.unmapped))
-    return out
+    return out, len(reader.pages)
 
 
 def pdf_layout(content: bytes, max_pages: int = MAX_PAGES) -> PdfLayout:
@@ -483,10 +520,11 @@ def pdf_layout(content: bytes, max_pages: int = MAX_PAGES) -> PdfLayout:
     if b"%PDF" not in content[:1024]:
         return PdfLayout()
     try:
-        pages = _pypdf_pages(content, max_pages)
+        pages, total = _pypdf_pages(content, max_pages)
     except Exception:  # noqa: BLE001 — pypdf raises many types on damaged files; the other reader takes over
         log.info("invoice PDF: layout text failed", exc_info=True)
         return PdfLayout()
+    whole = len(pages) == total
     return PdfLayout("".join(page[1] + "\n" for page in pages), [page[0] for page in pages],
                      tuple(number for number, page in enumerate(pages, start=1) if page[2]),
-                     tuple(number for number, page in enumerate(pages, start=1) if page[3]))
+                     tuple(number for number, page in enumerate(pages, start=1) if page[3]), whole)

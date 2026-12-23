@@ -6,8 +6,11 @@ supplier portals have one. A scan or a photo has none — the caller gets an emp
 № and date, as SUPPLYMAP asks when OCR fails.
 
 Deliberately small: indirect objects and object streams, Flate streams, fonts with a ToUnicode CMap (the
-Identity-H fonts of Cyrillic PDFs) and single-byte fonts read as cp1251. Text is joined in content-stream
-order, one output line per baseline. Encrypted or damaged files give ''.
+Identity-H fonts of Cyrillic PDFs) and single-byte fonts read as cp1251 (their /Differences by the glyph names). Text is
+joined in content-stream order, one output line per baseline. Encrypted or damaged files give ''.
+
+A code without a known character is UNREAD (U+FFFD), never skipped: «25,000» without its «2» would be «5,000». A caller
+takes no number from a text that `has_unread`: it reads the document another way or says that it was not read.
 
 Reading is budgeted (audit F05, 10.10): a 20 MB upload of compressed zeros must not unpack into gigabytes. Each Flate
 stream unpacks to at most STREAM_LIMIT bytes, a document to DOCUMENT_LIMIT in all, at most OBJECT_LIMIT objects and
@@ -24,6 +27,12 @@ _OBJECT = re.compile(rb"(\d+)\s+(\d+)\s+obj\b(.*?)\bendobj", re.S)
 _REF = re.compile(rb"(\d+)\s+\d+\s+R")
 _NAMED_REF = re.compile(rb"/([^\s/<>\[\]()]+)\s+(\d+)\s+\d+\s+R")
 _HEX = re.compile(rb"<([0-9A-Fa-f\s]*)>")
+_BASE_FONT = re.compile(rb"/BaseFont\s*/[A-Z]{6}\+")  # an embedded subset: its codes are often its own
+_NAMED_ENCODING = re.compile(rb"/Encoding\s*/([^\s/<>\[\]()]+)")
+_ENCODING_REF = re.compile(rb"/Encoding\s+(\d+)\s+\d+\s+R")
+_DIFFERENCES = re.compile(rb"/Differences\s*\[(.*?)\]", re.S)
+_CP1251 = {code: bytes([code]).decode("cp1251", "replace") for code in range(256)}
+UNREAD = "\ufffd"  # a code without a known character
 _DELIMITERS = b"()<>[]{}/%"
 _WHITESPACE = b" \t\r\n\f\x00"
 MAX_TEXT = 200_000
@@ -35,6 +44,27 @@ CMAP_LIMIT = 200_000  # ToUnicode codes over all fonts of the file
 
 class PdfLimitExceeded(ValueError):
     """The file needs more unpacking than the budget allows — «превышен лимит обработки», not «нет текста»."""
+
+
+def has_unread(text: str) -> bool:
+    """The text has codes without a known character: its numbers may miss digits or have others."""
+    return UNREAD in text
+
+
+def glyph_character(name: str) -> str:
+    """The character of a glyph name («five», «afii10017», «uni0035»); '' — a private name («g48»)."""
+    from fontTools import agl
+
+    return agl.toUnicode(name)
+
+
+class _Font:
+    """How one font's codes read: `width` bytes a code, `table` — code → text; `unicode` — a code is a UTF-16 unit."""
+
+    __slots__ = ("width", "table", "unicode")
+
+    def __init__(self, width: int, table: dict[int, str], unicode: bool = False) -> None:
+        self.width, self.table, self.unicode = width, table, unicode
 
 
 class _Budget:
@@ -152,15 +182,38 @@ def _fonts(objects: dict[int, bytes], budget: _Budget) -> dict:
         if not re.search(rb"/Type\s*/Font\b", head):
             continue
         cmap_ref = re.search(rb"/ToUnicode\s+(\d+)\s+\d+\s+R", head)
-        if cmap_ref:
-            fonts[number] = _cmap(_stream(objects.get(int(cmap_ref.group(1)), b""), budget), budget)
-        elif re.search(rb"/Subtype\s*/Type0", head):
-            fonts[number] = (2, {})
+        width, table = _cmap(_stream(objects.get(int(cmap_ref.group(1)), b""), budget), budget) if cmap_ref else (2, {})
+        named = _NAMED_ENCODING.search(head)
+        if re.search(rb"/Subtype\s*/Type0", head):
+            fonts[number] = _Font(width, table, bool(named and re.search(rb"UCS2|UTF16", named.group(1))))
         else:
-            fonts[number] = (1, None)
+            fonts[number] = _Font(1, {**_simple_codes(head, objects, bool(cmap_ref), bool(named)), **table})
     for body in objects.values():
         fonts["*"].update(_font_names(body, objects))
     return fonts
+
+
+def _simple_codes(head: bytes, objects: dict[int, bytes], mapped: bool, named: bool) -> dict[int, str]:
+    """What a single-byte font's codes say without its ToUnicode: cp1251 (1С names no encoding for it). With a ToUnicode
+    — only the ASCII of a named encoding; with neither in an embedded subset — nothing but the space. /Differences say
+    the rest by glyph names."""
+    ref = _ENCODING_REF.search(head)
+    encoding = _head(objects.get(int(ref.group(1)), b"")) if ref else head
+    if mapped:
+        codes = {code: _CP1251[code] for code in range(32, 127)} if named else {32: " "}
+    elif _BASE_FONT.search(head) and b"/Encoding" not in head:
+        codes = {32: " "}
+    else:
+        codes = dict(_CP1251)
+    differences = _DIFFERENCES.search(encoding)
+    code = 0
+    for token in re.findall(rb"/[^\s/\[\]<>()]+|\d+", differences.group(1)) if differences else ():
+        if token.startswith(b"/"):
+            codes[code] = glyph_character(token[1:].decode("latin-1"))
+            code += 1
+        else:
+            code = int(token)
+    return codes
 
 
 def _font_names(body: bytes, objects: dict[int, bytes]) -> dict[bytes, int]:
@@ -224,13 +277,16 @@ def _utf16(value: bytes) -> str:
     return _hex_bytes(value).decode("utf-16-be", "ignore")
 
 
-def _decode(raw: bytes, font) -> str:
-    if font is None or font[1] is None:
-        return raw.decode("cp1251", "replace")
-    width, table = font
-    return "".join(
-        table.get(int.from_bytes(raw[i:i + width], "big"), "") for i in range(0, len(raw) - width + 1, width)
-    )
+def _decode(raw: bytes, font: _Font | None) -> str:
+    if font is None:  # the font is not found: single bytes, as 1С writes them, or — with zeros — two-byte codes
+        return UNREAD * (len(raw) // 2) if b"\0" in raw else raw.decode("cp1251", "replace")
+    out = []
+    for i in range(0, len(raw), font.width):
+        unit = raw[i:i + font.width]
+        code = int.from_bytes(unit, "big")
+        char = font.table.get(code) or (chr(code) if font.unicode else "")
+        out.append(char if char and "\0" not in char and len(unit) == font.width else UNREAD)
+    return "".join(out)
 
 
 def _show(stream: bytes, names: dict[bytes, int], fonts: dict, out: list[str]) -> None:

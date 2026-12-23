@@ -229,7 +229,10 @@ def import_file(uow: Any, actor: Actor, rfq_id: UUID, content: bytes, supplier_i
         raise Refused("Файл больше 20 МБ — сожмите его или вставьте текст")
     text_refusal: str | None = None
     if kind == "application/pdf":
-        text = qi.text_layer(content)
+        try:
+            text = qi.text_layer(content)
+        except qi.UnreadText as error:  # not a scan, but only the pictures of its pages can be trusted
+            text, text_refusal = "", str(error)
         if text.strip():
             try:
                 return {**qi.parse_quote(uow, actor, rfq_id, text, supplier_id, "file", today), "reader": "text", "model": ""}

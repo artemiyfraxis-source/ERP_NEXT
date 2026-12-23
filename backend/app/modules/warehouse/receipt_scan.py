@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 from datetime import date
 
-from app.shared.pdf_text import PdfLimitExceeded, pdf_text
+from app.shared.pdf_text import PdfLimitExceeded, has_unread, pdf_text
 
 from . import receipt_ocr
 
@@ -142,8 +142,8 @@ def parse_upd_text(text: str) -> RecognisedUpd:
 
 def recognise_upd_text(content: bytes, kind: str | None) -> tuple[RecognisedUpd, str, str]:
     """What the file says, a note for the screen («» — everything that is looked for was found) and the text it was
-    read from (its item rows are read by `upd_lines`). The text layer of a PDF first; nothing recognised in it (or a
-    picture) — OCR; no OCR on this server — `OCR_MISSING`."""
+    read from (its item rows are read by `upd_lines`). The text layer of a PDF first; nothing recognised in it, codes in
+    it without a known character (its numbers may miss digits) or a picture — OCR; no OCR on this server — `OCR_MISSING`."""
     if kind not in RECOGNISED_KINDS:
         return RecognisedUpd(), NO_TEXT, ""
     text, heavy = "", False
@@ -152,6 +152,8 @@ def recognise_upd_text(content: bytes, kind: str | None) -> tuple[RecognisedUpd,
             text = pdf_text(content)
         except PdfLimitExceeded:
             heavy = True
+        if has_unread(text):
+            text = ""
     found = parse_upd_text(text)
     if found.empty:
         try:

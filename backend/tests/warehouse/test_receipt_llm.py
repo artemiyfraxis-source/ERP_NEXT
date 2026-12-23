@@ -613,3 +613,31 @@ def test_the_prompt_tells_lugs_from_terminals_and_a_seller_pack_code_from_an_art
     prompt = receipt_llm.page_prompt()
     assert "«Наконечник» — НШВ" in prompt and "«Терминал» — обжимной контакт" in prompt
     assert "«VLnhv-6.0-12(100)» — не артикул" in prompt and "без количества в упаковке" in prompt
+
+
+def test_the_documents_own_arithmetic_reaches_the_storekeeper():
+    """`closing` checks quantity × price and the total; the receiving screen used to show nothing of it."""
+    from app.modules.warehouse.scan_reading import CHECK_TOTAL
+    from app.modules.warehouse.scan_recognition import ScanSources, scan_answer
+
+    first, second = PAGE_1["lines"]
+    misread = {**PAGE_1, "lines": [first, {**second, "qty": 20}], "totalGross": 9999}
+    reading = model_view([misread], engine="m")
+    assert [line.check for line in reading.lines] == ["", "проверьте количество"]
+    assert reading.checks == ("Проверьте количество: строки № 2 — кол-во × цена не равно сумме", CHECK_TOTAL)
+    answer = scan_answer(ScanSources(), "/scan/1", reading)
+    assert answer["note"].endswith(f"{reading.checks[0]}. {CHECK_TOTAL}")
+    assert [row["check"] for row in answer["lines"]] == ["", "проверьте количество"]
+    assert [row["quantity"] for row in answer["lines"]][1] == "20", "the number stays: the price may be the misread one"
+
+    assert reading_from_json(reading_json(reading)) == reading
+    kept = json.loads(reading_json(reading))  # a reading kept before the checks
+    del kept["checks"]
+    for line in kept["lines"]:
+        del line["check"]
+    old = reading_from_json(json.dumps(kept))
+    assert old.checks == () and [line.check for line in old.lines] == ["", ""]
+
+    right = model_view([{**PAGE_1, "totalGross": 2074}], engine="m")
+    assert right.checks == () and "Проверьте" not in scan_answer(ScanSources(), "/scan/1", right)["note"]
+    assert merge_readings([reading, model_view([PAGE_2])]).checks[0] == reading.checks[0], "a merge checks anew"

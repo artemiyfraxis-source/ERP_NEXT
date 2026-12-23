@@ -246,3 +246,16 @@ def test_the_bridge_gives_upright_jpegs_of_a_photo_and_the_servers_settings(monk
     monkeypatch.setattr(receipt_ocr.shutil, "which", lambda name: None)
     with pytest.raises(vision_llm.PagesUnavailable):
         bridge.page_jpegs(SCAN, "application/pdf", 6)
+
+
+def test_a_quote_with_unread_codes_says_so_when_no_model_can_read_its_pictures(scan_api):
+    from tests.pdf_samples import composite_fonts_pdf
+
+    client, rfq, state, _install = scan_api
+    state["pages"] = None
+    row = "1 Разъём SHR-02V-S-B 200 шт 3,66 732,00"
+    holes = composite_fonts_pdf({"F1": {"unicode": row.replace("6", "")}}, [("F1", 40, 700, [row])])
+    answer = _send(client, rfq, holes)
+    assert answer.status_code == 422
+    assert answer.json()["detail"].startswith("Часть символов файла не читается — нужен разбор по картинке. Модель не помогла:")
+    assert "нет текстового слоя" not in answer.json()["detail"]

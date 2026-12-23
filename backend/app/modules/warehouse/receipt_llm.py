@@ -26,6 +26,7 @@ import re
 import time
 import urllib.request  # noqa: F401 — the calls go through urllib.request.urlopen (tests patch it from here)
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
@@ -58,7 +59,7 @@ from app.shared.doc_reader.transport import (  # noqa: F401 — re-exported: the
 
 from .item_types import ITEM_TYPES_CANON, type_key
 from .receipt_scan import PRD_NUMBER_LIMIT, RecognisedUpd, parse_upd_text, prd_refs, scan_day
-from .upd_lines import UpdLine, item_line, quantity_of, unit_of
+from .upd_lines import CHECK_QUANTITY, UpdLine, item_line, quantity_of, unit_of
 
 DOCUMENT_BUDGET = 200.0  # seconds for all pages; what is left after it goes to tesseract
 NAMES_BUDGET = 40.0  # an ЭДО file's names are read inside the upload request: under the proxy's minute
@@ -168,11 +169,12 @@ def reading_lines(doc: closing.ParsedDoc, types: Sequence[str] = ITEM_TYPES_CANO
         name, code = _text(row.name, 1000), _text(row.article, 64)
         if not (name or code):
             continue
-        lines.append(item_line(
+        line = item_line(
             name, _quantity(row.qty), unit_of(row.unit or row.unit_code), supplier_code=code, number=str(row.seq),
             article=_text(row.maker_article, 255), short_name=_text(row.short_name, 255),
             item_type=item_type_of(row.item_type, types), manufacturer=normalize_maker(_text(row.maker, 64)),
-        ))
+        )
+        lines.append(replace(line, check=CHECK_QUANTITY) if closing.QUANTITY_PRICE in row.issues else line)
     return lines
 
 
