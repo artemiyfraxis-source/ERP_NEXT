@@ -4,6 +4,8 @@ a number from such a text: a УПД is read as a scan, an invoice, a supplier's 
 The document of these tests is electronic, but its font does not say what the glyph of «2» is: «25,000» without it would
 be «5,000», «1 250,000» — «1 50,000», the row № 2 would vanish and УПД № 992177 would be № 99177."""
 
+from decimal import Decimal
+
 import pytest
 
 from app.modules.procurement.document_items import read_supplier_document
@@ -76,6 +78,16 @@ def simple_font_pdf(font: bytes, shown: bytes, cmap: bytes | None = None) -> byt
         objects.append(_stream(b"begincmap\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n1 beginbfchar\n" + cmap
                                + b"\nendbfchar\nendcmap\n"))
     return _pdf(objects)
+
+
+@pytest.mark.parametrize("cmap", [
+    b"<31> <31>\n<35> <0035>\n<37> <37>\n<20> <20>",
+    b"<31> <0031>\nendbfchar\n1 beginbfrange\n<35> <37> <35>\nendbfrange\n1 beginbfchar\n<20> <0020>"])
+def test_a_character_the_map_writes_in_one_byte_is_that_character(cmap):
+    """<30> is «0»: the digits and the Latin letters of a whole document were lost by it."""
+    font = b"/Subtype /TrueType /BaseFont /Arial /Encoding << /Differences [49 /g1 53 /g5 55 /g7] >> /ToUnicode 6 0 R"
+    content = simple_font_pdf(font, b"15 7", cmap)
+    assert pdf_text(content) == "15 7" and pdf_layout.pdf_layout(content).text == "15 7\n"
 
 
 @pytest.mark.parametrize(("font", "cmap", "expected"), [
@@ -190,6 +202,17 @@ def test_no_total_is_taken_from_the_number_behind_a_gap():
         assert (found.totals.sum, found.totals.vat, found.totals.sum_with_vat) == (None, None, None) and found.remark
 
 
+def test_the_vat_of_a_laid_out_invoice_is_its_own_never_the_nearest_number(monkeypatch):
+    """A font only the layout reader reads: its lines say «НДС» beside other numbers than the small reader's would."""
+    lines = ["Счет на оплату № 451 от 01.10.2026", "1 Корпус 4 шт 305,00 1 220,00", "Итого: 1 220,00 НДС 22%: 220,00 строк 3,14",
+             "Одна тысяча двести двадцать рублей 00 копеек"]
+    monkeypatch.setattr("app.modules.procurement.document_items.pdf_text", lambda content: UNREAD)
+    found = read_supplier_document("счёт.pdf", document(lines))
+    assert (found.totals.sum_with_vat, found.totals.vat, found.totals.sum) == (Decimal(1220), Decimal(220), Decimal(1000))
+    without = [lines[0], lines[1], "Итого: 1 220,00 в т.ч. НДС строк 3,14", lines[3]]
+    assert read_supplier_document("счёт.pdf", document(without)).totals.vat == Decimal(220), "22 % of the total"
+
+
 def test_a_quote_with_unread_codes_is_not_read_by_its_text(monkeypatch):
     assert "250" in qi.text_layer(document(INVOICE))
     for prepare in (lambda: None, lambda: broken_layout(monkeypatch)):
@@ -250,11 +273,34 @@ def test_the_text_of_a_form_is_a_gap_of_the_text_and_a_drawing_is_none():
     assert has_unread(pdf_text(with_form(document(UPD), b"~", b" /Filter /LZWDecode")))
 
 
-def test_a_upd_with_text_in_a_form_is_read_as_a_scan(monkeypatch):
+STAMP = b"BT /F9 7 Tf 40 60 Td (Diadoc 7F3A9C 21.12.2026 10:33 GMT+03:00) Tj 0 -9 Td (1 / 3) Tj ET"
+MONEY_ROW = b"BT /F9 10 Tf 40 500 Td (4 XHP-4 300,000 1,50 450,00) Tj ET"
+
+
+def test_a_stamp_drawn_as_a_form_leaves_the_upd_as_it_is(monkeypatch):
+    """ЭДО puts its stamp on every page as a form: the text is read as if it was not there, no picture is needed."""
+    monkeypatch.setattr(receipt_ocr, "ocr_text", lambda content, kind: pytest.fail("the file is not a scan"))
+    plain, stamped = document(UPD), with_form(document(UPD), STAMP, FONT)
+    assert pdf_layout.known_text(stamped, pdf_text(stamped)) == pdf_text(plain)
+    assert read_scan(stamped, "application/pdf", None) == read_scan(plain, "application/pdf", None)
+    assert recognise_upd_text(stamped, "application/pdf") == recognise_upd_text(plain, "application/pdf")
+    assert doc_reader.text_layer(stamped) == doc_reader.text_layer(plain) == pdf_text(plain)
+
+
+def test_rows_drawn_by_a_form_are_in_the_text_and_an_unknown_code_in_it_is_a_scan(monkeypatch):
     monkeypatch.setattr(receipt_ocr, "ocr_text", lambda content, kind: "\n".join(UPD))
-    assert read_scan(with_form(document(UPD), LOGO), "application/pdf", None).engine == "текст PDF"
-    assert read_scan(with_form(document(UPD), ROW, FONT), "application/pdf", None).engine == "tesseract"
-    assert doc_reader.text_layer(with_form(document(UPD), LOGO)) and not doc_reader.text_layer(with_form(document(UPD), ROW, FONT))
+    table = with_form(document(UPD), MONEY_ROW, FONT)
+    assert read_scan(table, "application/pdf", None).engine == "текст PDF"
+    assert "4 XHP-4 300,000 1,50 450,00" in doc_reader.text_layer(table).split("\n")
+    private = with_form(document(UPD), STAMP, FONT.replace(b"/Arial", b"/ABCDEF+Arial"))  # its codes are its own
+    assert read_scan(private, "application/pdf", None).engine == "tesseract" and doc_reader.text_layer(private) == ""
+
+
+@pytest.mark.parametrize(("line", "row"), [
+    ("Подписано 21.12.2026 10:33:05 GMT+03:00", False), ("Страница 1 из 3 · 7F3A9C-12.5", False), ("ИНН 7701234567 КПП 770101001", False),
+    ("4 XHP-4 300,000 1,50 450,00", True), ("Итого 1 200,00 240,00", True), ("Всего 1200.00 x 240.00", True)])
+def test_a_line_of_a_form_with_money_is_told_from_a_stamp(line, row):
+    assert bool(pdf_layout._ROW_OF_MONEY.search(line)) is row
 
 
 def test_an_invoice_with_text_in_a_form_loses_nothing_the_layout_reader_reads_forms():

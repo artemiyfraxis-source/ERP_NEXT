@@ -12,7 +12,8 @@ import re
 from dataclasses import dataclass
 from datetime import date
 
-from app.shared.pdf_text import PdfLimitExceeded, has_unread, pdf_text
+from app.shared.pdf_layout import known_text
+from app.shared.pdf_text import PdfLimitExceeded, pdf_text
 
 from . import receipt_ocr
 
@@ -149,11 +150,9 @@ def recognise_upd_text(content: bytes, kind: str | None) -> tuple[RecognisedUpd,
     text, heavy = "", False
     if kind == "application/pdf":
         try:
-            text = pdf_text(content)
+            text = known_text(content, pdf_text(content))
         except PdfLimitExceeded:
             heavy = True
-        if has_unread(text):
-            text = ""
     found = parse_upd_text(text)
     if found.empty:
         try:

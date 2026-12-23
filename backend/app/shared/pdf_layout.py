@@ -42,10 +42,18 @@ import pypdf
 from pypdf import PdfReader
 from pypdf.constants import FontFlags
 from pypdf.errors import PdfReadError
-from pypdf.generic import ContentStream, DictionaryObject, IndirectObject
+from pypdf.generic import (
+    ArrayObject,
+    ContentStream,
+    DictionaryObject,
+    FloatObject,
+    IndirectObject,
+    NameObject,
+    NumberObject,
+)
 
 from .invoice_lines import PdfWord
-from .pdf_text import UNREAD, glyph_character
+from .pdf_text import UNREAD, glyph_character, has_unread, without_forms
 
 PINNED_PYPDF = "7.4.2"  # as requirements.txt (a test compares them)
 try:
@@ -59,6 +67,7 @@ log = logging.getLogger(__name__)
 
 MAX_PAGES = 5
 MAX_FORM_DEPTH = 3
+KNOWN_PAGES = 30  # pages looked at to tell whether a text is whole; a longer document is read by its pictures
 MAX_STRINGS = 50_000  # shown strings per page; a real invoice page has hundreds
 # pdf.js getTextContent factors, in font sizes (text space).
 TRACKING_SPACE = 0.102
@@ -73,6 +82,8 @@ GLYPH_WIDTH_MAX = 0.7  # of the size: a digit's or a letter's width when the fon
 _NATIONAL_CMAPS = frozenset({f"/{name}-{way}" for way in "HV" for name in (
     "GB-EUC", "GBpc-EUC", "GBK-EUC", "GBK2K", "ETen-B5", "ETenms-B5", "90ms-RKSJ")})
 _SUBSET = re.compile(r"/[A-Z]{6}\+")
+# «3,000 350,00 1 050,00»: two numbers with decimals on a line; no date and no time of an ЭДО stamp is one.
+_ROW_OF_MONEY = re.compile(r"(?:(?<![\d.,:])\d[\d ]*[.,]\d{2,3}(?![\d.,:]).*?){2}")
 _NO_XREF_TAIL = b"\nstartxref\n0\n%%EOF\n"
 
 
@@ -89,11 +100,29 @@ class PdfLayout:
     unmapped: tuple[int, ...] = ()
     whole: bool = False  # every page of the file was looked at (not only the first `max_pages`)
     lines: str = ""  # the same text with a line per baseline, as `pdf_text` gives it
+    form_lines: str = ""  # those of them that a form XObject draws
 
     @property
     def complete(self) -> bool:
         """The whole file was read, every character of it."""
         return self.whole and not self.unread and bool(self.text.strip())
+
+
+def _joined(items: list[PdfWord]) -> tuple[str, str]:
+    texts: list[str] = []
+    lines: list[str] = []
+    before: PdfWord | None = None
+    for word in items:
+        same = before is not None and abs(word.y - before.y) <= SAME_LINE
+        if same and word.s == before.s == UNREAD:
+            continue
+        texts.append(word.s)
+        if same:
+            lines[-1] += " " + word.s
+        else:
+            lines.append(word.s)
+        before = word
+    return " ".join(texts), "\n".join(lines)
 
 
 class _Items:
@@ -102,6 +131,8 @@ class _Items:
     def __init__(self, view: tuple[float, float, float, float]) -> None:
         self.view = view
         self.items: list[PdfWord] = []  # UNREAD — an item that was left out
+        self.form = 0  # how many forms deep the page is drawn now
+        self.of_forms: list[PdfWord] = []
         self.parts: list[str] = []
         self.initialized = False
         self.x = self.y = 0.0
@@ -143,6 +174,8 @@ class _Items:
         elif text.strip():
             end = self.last[0] if self.last is not None else self.x
             self.items.append(PdfWord(text, self.x, self.y, end - self.x))
+            if self.form:
+                self.of_forms.append(self.items[-1])
         self.initialized = False
         self.parts = []
 
@@ -162,19 +195,7 @@ class _Items:
     def result(self) -> tuple[list[PdfWord], str, str]:
         """The words, their text in one line, their text with a line per baseline."""
         words = [word for word in self.items if word.s != UNREAD]
-        if not words:
-            return [], "", ""
-        texts: list[str] = []
-        lines = ""
-        before: PdfWord | None = None
-        for word in self.items:
-            same = before is not None and abs(word.y - before.y) <= SAME_LINE
-            if same and word.s == before.s == UNREAD:
-                continue
-            texts.append(word.s)
-            lines += (" " if same else "\n") * (before is not None) + word.s
-            before = word
-        return words, " ".join(texts), lines
+        return (words, *_joined(self.items)) if words else ([], "", "")
 
     def glyph(self, x: float, y: float, width: float, text: str, size: float, scale: float, height: float) -> None:
         """A visible glyph starting at (x, y), `width` user units wide."""
@@ -251,6 +272,23 @@ def numbers_in_place(font: Any) -> None:
                 value = part[key]
                 if isinstance(value, (int, float, str)):
                     part[key] = value
+
+
+def widths_by_character(font: Any) -> None:
+    """The /Widths of a single-byte font as the laid out text has always counted them: by the CHARACTER a code stands
+    for, not by the code. A Cyrillic letter has no width of its own then and takes the default one. The columns of that
+    text are counted in such widths, and so are the names cut by them, which the shop's learned names are compared with;
+    pypdf 7 takes the exact width and moves the columns."""
+    if font.get("/Subtype") == "/Type0" or "/Widths" not in font:
+        return
+    read = Font.from_font_resource(font)
+    if not read.interpretable or not isinstance(read.encoding, dict):
+        return
+    widths = read.character_widths
+    default = widths.get("default", 500)
+    font[NameObject("/FirstChar")] = NumberObject(0)
+    font[NameObject("/Widths")] = ArrayObject(
+        FloatObject(widths.get(read.encoding.get(code, chr(code)), default)) for code in range(256))
 
 
 def _space_width(font: Any) -> float:
@@ -526,15 +564,17 @@ class _Page:
         self.push()
         depth = self.depth
         self.state.add_cm(*[float(v) for v in matrix][:6])
+        self.items.form += 1
         self.run(operations, self.fonts(own, fonts), own, form_depth + 1)
         self.items.flush()
+        self.items.form -= 1
         while self.depth >= depth:
             self.pop()
 
 
-def _pypdf_pages(content: bytes, max_pages: int) -> tuple[list[tuple[list[PdfWord], str, bool, bool, str]], int]:
+def _pypdf_pages(content: bytes, max_pages: int) -> tuple[list[tuple[list[PdfWord], str, bool, bool, str, str]], int]:
     """Each of the first pages: its words, its text, whether text on it was not read, whether because a code has no known
-    character, its text by lines. And how many pages the file has."""
+    character, its text by lines, that of its forms. And how many pages the file has."""
     try:
         reader = PdfReader(io.BytesIO(content))
     except PdfReadError:
@@ -570,7 +610,7 @@ def _pypdf_pages(content: bytes, max_pages: int) -> tuple[list[tuple[list[PdfWor
         words, text, lines = runner.items.result()
         rotated = runner.rotated
         out.append((words, " ".join([text] * bool(text) + rotated), unread, runner.unmapped,
-                    "\n".join([lines] * bool(lines) + rotated)))
+                    "\n".join([lines] * bool(lines) + rotated), _joined(runner.items.of_forms)[1]))
     return out, len(reader.pages)
 
 
@@ -587,4 +627,17 @@ def pdf_layout(content: bytes, max_pages: int = MAX_PAGES) -> PdfLayout:
     return PdfLayout("".join(page[1] + "\n" for page in pages), [page[0] for page in pages],
                      tuple(number for number, page in enumerate(pages, start=1) if page[2]),
                      tuple(number for number, page in enumerate(pages, start=1) if page[3]), whole,
-                     "\n".join(page[4] for page in pages))
+                     "\n".join(page[4] for page in pages), "\n".join(page[5] for page in pages if page[5]))
+
+
+def known_text(content: bytes, plain: str) -> str:
+    """The text of a file when every character of it is known: `plain` — what `pdf_text` made of it — with the marks of
+    its forms gone, or this reader's lines when that one could not read a font or a form draws rows of the document.
+    '' — a character is not known to either: the file is read by its pictures."""
+    if not has_unread(plain):
+        return plain
+    layout = pdf_layout(content, KNOWN_PAGES)
+    if not layout.complete:
+        return ""
+    text = without_forms(plain)
+    return layout.lines if has_unread(text) or _ROW_OF_MONEY.search(layout.form_lines) else text

@@ -11,8 +11,8 @@ joined in content-stream order, one output line per baseline. Encrypted or damag
 
 A code without a known character is UNREAD (U+FFFD), never skipped: «25,000» without its «2» would be «5,000». A caller
 takes no number from a text that `has_unread`: it reads the document another way or says that it was not read. The text
-of a form XObject (a block drawn by `Do`: a stamp, sometimes the whole table) is not read here: the page gets a line
-FORM in its place, unread as well.
+of a form XObject (a block drawn by `Do`: the stamp of ЭДО on every page, sometimes the whole table) is not read here:
+the page gets a line FORM in its place, unread as well, and `pdf_layout.known_text` tells whether it matters.
 
 Reading is budgeted (audit F05, 10.10): a 20 MB upload of compressed zeros must not unpack into gigabytes. Each Flate
 stream unpacks to at most STREAM_LIMIT bytes, a document to DOCUMENT_LIMIT in all, at most OBJECT_LIMIT objects and
@@ -300,7 +300,7 @@ def _cmap(stream: bytes, budget: _Budget) -> tuple[int, dict[int, str]]:
                 for offset, item in enumerate(_HEX.findall(target)):
                     table[start + offset] = _utf16(item)
                 continue
-            base = _hex_bytes(target[1:-1])
+            base = _utf16_bytes(target[1:-1])
             first, size = int.from_bytes(base, "big"), len(base)
             for offset in range(min(stop - start, 0xFFFF) + 1):
                 # the whole target counts up, not its last byte alone: Tesseract's identity map <0000> <FFFF> <0000> crosses 0xFF
@@ -320,8 +320,14 @@ def _hex_bytes(value: bytes) -> bytes:
     return bytes.fromhex(digits.decode("ascii"))
 
 
+def _utf16_bytes(value: bytes) -> bytes:
+    """A character of the map, which some programs write in one byte: <30> is <0030>, «0»."""
+    data = _hex_bytes(value)
+    return b"\0" + data if len(data) == 1 else data
+
+
 def _utf16(value: bytes) -> str:
-    return _hex_bytes(value).decode("utf-16-be", "ignore")
+    return _utf16_bytes(value).decode("utf-16-be", "ignore")
 
 
 def _decode(raw: bytes, font: _Font | None) -> str:
