@@ -2672,18 +2672,9 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
         setup = _session_setup(payload, principal, now, factory, techcards_factory, refs_factory)
         with factory() as uow:
             snapshot = _session_snapshot(uow, setup, principal, now)
-            if payload.agent_id is not None and uow.session.get(ScanAgentRow, payload.agent_id) is None:
-                raise Refusal("agent_offline", "ПК агента не найден")
             vna_id, serial = setup.vna_id, setup.serial
-            owner = vna_jobs.control_station(uow.session, serial, now, machine_id=payload.agent_id,
-                                            methods={"acm"}, ops=set(bench.SESSION_OPS))
-            vna_jobs.refuse_open_capture(uow.session, vna_id, serial)
+            owner = _free_station(uow, setup, payload.agent_id, now)
             repository = VnaSessionRepository(uow.session)
-            if repository.active(vna_id, serial):
-                active = _session_row(uow, vna_id)
-                if active is not None and active.state == "recovery_required":
-                    raise Refusal("recovery_required", RECOVERY_TEXT)
-                raise Refusal("device_busy", "Прибор занят активной сессией ВАЦ — закройте её или прервите")
             try:
                 with uow.session.begin_nested():
                     row = repository.create(now=now, operator_id=principal.actor.id, machine_id=owner, purpose="bench",
@@ -2796,6 +2787,27 @@ def _session_setup(payload: SessionInput, principal, now, factory, techcards_fac
     return _Setup(vna_id=vna_id, serial=instrument["serial"], acm_id=acm_id, cable_ids=cable_ids, ends=ends,
                   without=tuple(payload.without_port_adapter), profile=profile, assembly=assembly,
                   characterization=characterization, chains=chains_for_check)
+
+
+def _free_station(uow, setup: _Setup, agent_id: str | None, now, *, lock: bool = True) -> str:
+    """The PC of the bench, with the VNA on it and free for a new session. `lock=False` — it is only asked (a plan before the
+    session): the binding is not taken, and what the opening does first — it closes a session idle for 12 h and puts one whose
+    command is lost into recovery (`_expire`) — is reckoned with, not done."""
+    if agent_id is not None and uow.session.get(ScanAgentRow, agent_id) is None:
+        raise Refusal("agent_offline", "ПК агента не найден")
+    owner = vna_jobs.control_station(uow.session, setup.serial, now, machine_id=agent_id, methods={"acm"},
+                                     ops=set(bench.SESSION_OPS), lock=lock)
+    vna_jobs.refuse_open_capture(uow.session, setup.vna_id, setup.serial)
+    repository = VnaSessionRepository(uow.session)
+    if repository.active(setup.vna_id, setup.serial):
+        active = _session_row(uow, setup.vna_id)
+        overdue = not lock and active is not None and repository.expiry_due(now, session_id=active.id)
+        if active is not None and (active.state == "recovery_required" or overdue and active.state != "ready"):
+            raise Refusal("recovery_required", RECOVERY_TEXT)
+        if not overdue:
+            raise Refusal("device_busy", "Прибор занят активной сессией ВАЦ — закройте её или прервите")
+    repository.refuse_unrestored(setup.vna_id, setup.serial)   # `create` asks the same: the one fence of every session
+    return owner
 
 
 def _session_snapshot(uow, setup: _Setup, principal, now) -> dict:
@@ -4856,31 +4868,56 @@ def plan_before_session(payload: PlanBeforeInput, principal: Person, now: Now, f
                         refs_factory: Refs):
     """The plan of an object before there is a session (coordinator, 23.12.2026): what `POST …/plan` would answer in the session
     `POST /sessions` opens with the same fields — the window advises «с переходами порта» or «без» before anybody calibrates.
-    Read only: the unit of work refuses any write; no session, no agent, no device is asked for. What would keep the session itself
-    from being opened (a КБ whose plan is not ready, the station) is a refused plan here as well, with nothing known of its grid."""
+    Read only: the unit of work refuses any write; nothing is asked of the agent or the device.
+
+    What an opening or a session refuses with 409 or 422 is a value of the answer here:
+    `target_refusal` — why the object is not measured on this set of port adapters: the station by its cards, a КБ whose plan is
+    not ready, the plan itself. The window compares the sets by it;
+    `refusal` — why it is not measured now: the same, and, when the station is described, first of all what keeps the session
+    from being opened — the agent is silent, the VNA is not connected, taken or not restored (`_free_station`).
+    Still errors: what ERP does not have (404), a request that is no plan of an object (422)."""
     with _refusals():
         if payload.characterization is not None or payload.arinst_profile is not None:
             raise ValueError("План до сеанса — для СИ, КБ и своей сборки: набор мер и Arinst планируются в своём сеансе")
+        target, row = payload.target, None
         try:
-            with factory() as uow:
-                if getattr(_station(uow, payload.instrument_id), "vna_app", None) == "Arinst VL":
-                    raise Refusal("commissioning_required", bench.ARINST_COMMISSIONING)
-            setup = _session_setup(payload, principal, now, factory, techcards_factory, refs_factory)
-            target, kb_plan = payload.target, None
-            if setup.assembly is None and target.kind == "assembly" and target.task_id is not None:   # a КБ on the СИ grid
-                kb_plan = _grid_kb_plan(factory, setup.vna_id, frozenset(setup.without), bench.session_grid(setup.profile), principal,
-                                        now, target, techcards_factory, refs_factory)
-            with factory() as uow:
-                row = VnaSessionRow(id=uuid4(), operator_id=principal.actor.id, instrument_id=setup.vna_id, instrument_serial=setup.serial,
-                                    purpose="bench", state="ready", version=1, step=0, steps=[], error="",
-                                    snapshot=_session_snapshot(uow, setup, principal, now), created_at=now, updated_at=now)
-                return _plan_answer(uow, row, target, refs_factory, now, kb_plan)   # `row` belongs to no database session
-        except Refusal as refusal:
-            with factory() as uow:
-                return dict(screen_name="", band_mhz=None, points=None, ifbw_hz=None, power_dbm=None, traces=[], norm_vswr=None,
-                            norm_source=None, uncertainty=None, connection_hint=None, refusal=dict(
-                                code=refusal.code, message=refusal.message,
-                                problems=stand_api.refusal_problems(uow, None, refusal.code, refusal.message)))
+            with _refusals():
+                with factory() as uow:
+                    if getattr(_station(uow, payload.instrument_id), "vna_app", None) == "Arinst VL":
+                        raise Refusal("commissioning_required", bench.ARINST_COMMISSIONING)
+                setup = _session_setup(payload, principal, now, factory, techcards_factory, refs_factory)
+                with factory() as uow:   # the session itself, but no row of the database
+                    row = VnaSessionRow(id=uuid4(), operator_id=principal.actor.id, instrument_id=setup.vna_id, instrument_serial=setup.serial,
+                                        purpose="bench", state="ready", version=1, step=0, steps=[], error="",
+                                        snapshot=_session_snapshot(uow, setup, principal, now), created_at=now, updated_at=now)
+                kb_plan = None
+                if setup.assembly is None and target.kind == "assembly" and target.task_id is not None:   # a КБ on the instrument grid
+                    kb_plan = _grid_kb_plan(factory, setup.vna_id, _opened_without(row.snapshot), bench.session_grid(setup.profile),
+                                            principal, now, target, techcards_factory, refs_factory)
+                with factory() as uow:
+                    answer = _plan_answer(uow, row, target, refs_factory, now, kb_plan)
+        except HTTPException as error:
+            answer = dict(screen_name="", band_mhz=None, points=None, ifbw_hz=None, power_dbm=None, traces=[], norm_vswr=None,
+                          norm_source=None, uncertainty=None, connection_hint=None, refusal=_refusal_value(factory, error))
+        answer["target_refusal"] = answer["refusal"]
+        if row is not None:
+            try:
+                with _refusals(), factory() as uow:
+                    _free_station(uow, setup, payload.agent_id, now, lock=False)
+            except HTTPException as error:
+                answer["refusal"] = _refusal_value(factory, error)
+        return answer
+
+
+def _refusal_value(factory, error: HTTPException) -> dict:
+    """A refusal as a plan carries it. What ERP does not have is not a refusal: 404 goes on."""
+    if error.status_code not in (409, 422):
+        raise error
+    # The one refusal without a code is `vna_plan`'s: the ЭТК cannot be read.
+    said = error.detail if isinstance(error.detail, dict) else dict(code="etk_unread", message=str(error.detail))
+    with factory() as uow:
+        return dict(code=said["code"], message=said["message"],
+                    problems=stand_api.refusal_problems(uow, None, said["code"], said["message"]))
 
 
 def _plan_answer(uow, row, target: Target, refs_factory, now, kb_plan) -> dict:

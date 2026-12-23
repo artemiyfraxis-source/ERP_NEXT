@@ -4,7 +4,9 @@ session that would not be opened is refused in the same words — and nothing is
 
 import hashlib
 import json
+from datetime import timedelta
 from types import SimpleNamespace
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import inspect, select
@@ -14,12 +16,16 @@ from app.modules.production.infrastructure import ProductionInstrumentRow
 from app.modules.production.vna_screen_infrastructure import VnaScreenRepository, VnaScreenRow
 from app.modules.production.vna_screens import LEGACY_ASSEMBLY_SPLIT, legacy_assembly_traces
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
+from app.modules.warehouse.devices import DeviceRow
+from app.modules.warehouse.scan_agents import ScanAgentRow
 from app.shared.persistence import Base
-from app.workflows import vna_band_correction, vna_bench_api as bench_api
+from app.workflows import vna_band_correction, vna_bench_api as bench_api, vna_plan_api
+from app.workflows.otk_sample import ETK_UNREAD_REFUSAL
 from tests.identity.test_api_tokens import tokens_api  # noqa: F401 — fixtures `env` depends on
 from tests.production.test_api import production_api  # noqa: F401
-from tests.warehouse.test_vna_jobs import capture  # noqa: F401
-from tests.workflows.test_vna_bench_api import ADHOC_ROWS, env, port, post, session_path, state  # noqa: F401
+from tests.warehouse.test_vna_jobs import S2_INSTRUMENT, capture, start  # noqa: F401
+from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, SERIAL, _close_without_vna, _stopped, _vna_gone, control_heartbeat,  # noqa: F401
+                                                env, port, post, session_path, state)
 from tests.workflows.test_vna_bench_api_more import _port_adapters, _real_plan_setup, _stand_card, _thru_file
 from tests.workflows.test_vna_bench_band_correction import tnc_side
 from tests.workflows.test_vna_bench_item_ports import FF, NORMS, adapter, file_of
@@ -32,31 +38,39 @@ WITHOUT = pytest.mark.parametrize("without", [[], [1], [2], [1, 2]], ids=lambda 
 
 
 def everything(env):  # noqa: F811
-    """Every row of the database: what a plan before a session must leave as it was."""
+    """Every row of the database but the login of who asks (its «last seen» goes with every request): what a plan before a session
+    must leave as it was."""
     digest = hashlib.sha256()
     with env["sessions"]() as session:
         have = set(inspect(session.connection()).get_table_names())
         for table in Base.metadata.sorted_tables:
-            if table.name in have:
+            if table.name in have and table.name != "identity_sessions":
                 rows = sorted(json.dumps([str(value) for value in row]) for row in session.execute(select(table)))
                 digest.update(json.dumps([table.name, rows]).encode())
     return digest.hexdigest()
 
 
-def early(env, target, **opens):  # noqa: F811
+def asked(env, target, **opens):  # noqa: F811
     before = everything(env)
     found = post(env, "/plan", {**opens, "target": target})
-    assert everything(env) == before and env["stub"].poll() is None
+    assert everything(env) == before
     return found
 
 
-def in_a_session(env, target, **opens):  # noqa: F811
+def early(env, target, **opens):  # noqa: F811
+    """The bench is free here: nothing but the plan can refuse, and both its refusals are one."""
+    found = asked(env, target, **opens)
+    assert env["stub"].poll() is None and found.pop("target_refusal") == found["refusal"]
+    return found
+
+
+def in_a_session(env, target, expect=200, **opens):  # noqa: F811
     """The session opened with the same fields, not calibrated: its own plan. Closed again: the next one may be opened."""
     post(env, "/sessions", opens)
     env["stub"].drive()
     view = state(env)
     assert not view["calibration"]["valid"]
-    found = post(env, session_path(view, "/plan"), {"target": target})
+    found = post(env, session_path(view, "/plan"), {"target": target}, expect)
     post(env, session_path(view, "/close"), {"version": view["session"]["version"]})
     env["stub"].drive()
     return found
@@ -150,6 +164,7 @@ def test_a_kb_is_planned_on_the_points_its_session_will_sweep(env, monkeypatch, 
         assert {a["number"]: a["characterized"] for a in found["adapters"]}["СИ.020"]
     else:
         assert found["refusal"]["code"] == "adapter_uncharacterized" and "не покрыто 10,998–11 ГГц" in found["refusal"]["message"]
+        assert said(found["refusal"]) == in_a_session(env, target, expect=409, step_mhz=4.5)["detail"]   # an error there, a value here
 
 
 def test_what_was_left_on_the_ports_waits_for_a_word_before_the_session_too(env, monkeypatch):  # noqa: F811
@@ -165,6 +180,112 @@ def test_what_was_left_on_the_ports_waits_for_a_word_before_the_session_too(env,
     assert found == in_a_session(env, OWN)
 
 
+def said(refusal) -> dict:
+    return {key: refusal[key] for key in ("code", "message")}
+
+
+def own_registry(env, monkeypatch):  # noqa: F811
+    """An own assembly that is planned without a refusal: СИ.061 between it and the cable of port 1."""
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (tuple(
+        {**one, "Тип/Серия": kind} for one, kind in zip(ADHOC_ROWS, ("SMA-female", "SMA-male"))), (), ()))
+    card(env, "СИ.061", (port(), port()), data=network(GRID, 1.0))
+
+
+def changed(env, change):  # noqa: F811
+    with env["sessions"]() as session:
+        change(session)
+        session.commit()
+
+
+def silent(env):  # noqa: F811
+    changed(env, lambda session: setattr(session.get(ScanAgentRow, "pc-1"), "last_seen", env["clock"].now - timedelta(minutes=4)))
+
+
+def unplugged(env):  # noqa: F811
+    changed(env, lambda session: setattr(session.get(DeviceRow, ("pc-1", "s2vna", SERIAL)), "present", False))
+
+
+def another_pc(env):  # noqa: F811
+    changed(env, lambda session: session.add(ScanAgentRow(machine_id="pc-2", pc_name="PC-2", first_seen=env["clock"].now,
+                                                          last_seen=env["clock"].now)))
+
+
+def busy(env):  # noqa: F811
+    post(env, "/sessions")
+    env["stub"].drive()
+
+
+def lost(env):  # noqa: F811
+    """The agent has taken the first command of the session and never answered: the next opening puts it into recovery."""
+    post(env, "/sessions")
+    assert env["stub"].poll() is not None
+    env["clock"].now += timedelta(minutes=4)
+    control_heartbeat(env["agent"])
+
+
+def in_recovery(env):  # noqa: F811
+    busy(env)
+    changed(env, lambda session: setattr(session.scalar(select(VnaSessionRow)), "state", "recovery_required"))
+
+
+def not_restored(env):  # noqa: F811
+    _stopped(env)
+    _vna_gone(env)
+    _close_without_vna(env, state(env))
+    control_heartbeat(env["agent"], version="2.15.0")
+
+
+CLOSED = {   # what keeps the session from being opened → (how it comes about, the fields asked with, the code)
+    "agent silent": (silent, {}, "agent_offline"), "VNA unplugged": (unplugged, {}, "vna_not_connected"),
+    "agent old": (lambda env: control_heartbeat(env["agent"], protocol=1), {}, "agent_old"),
+    "another PC": (another_pc, {"agent_id": "pc-2"}, "station_setup"), "unknown PC": (lambda env: None, {"agent_id": "pc-9"}, "agent_offline"),
+    "a trace is taken": (lambda env: start(env["admin"]), {}, "device_busy"), "a session runs": (busy, {}, "device_busy"),
+    "a command is lost": (lost, {}, "recovery_required"), "in recovery": (in_recovery, {}, "recovery_required"),
+    "not restored": (not_restored, {}, "vna_unrestored")}
+
+
+@pytest.mark.parametrize("why", list(CLOSED))
+def test_what_keeps_the_session_closed_is_said_beside_the_plan(env, monkeypatch, why):  # noqa: F811
+    """`refusal` is the very one the opening ends with. The plan itself stays in the answer, and `target_refusal` says that the
+    object fits: by it the window compares the sets of port adapters while the PC of the bench is off."""
+    own_registry(env, monkeypatch)
+    comes_about, opens, code = CLOSED[why]
+    planned = early(env, OWN)
+    comes_about(env)
+    found = asked(env, OWN, **opens)
+    assert found["refusal"]["code"] == code and found["refusal"]["problems"] and found.pop("target_refusal") is None
+    assert said(found["refusal"]) == post(env, "/sessions", opens, expect=409)["detail"]
+    assert planned["adapters"] and {**found, "refusal": None} == planned
+
+
+def test_an_idle_session_does_not_stand_in_the_way(env, monkeypatch):  # noqa: F811
+    """The opening closes a session idle for 12 h first: it refuses nobody, so neither does the plan."""
+    own_registry(env, monkeypatch)
+    busy(env)
+    assert asked(env, OWN)["refusal"]["code"] == "device_busy"
+    env["clock"].now += timedelta(hours=12, minutes=1)
+    control_heartbeat(env["agent"])
+    assert asked(env, OWN)["refusal"] is None
+    assert post(env, "/sessions")["session"]["state"] != "ready"   # a new one, on its first step
+
+
+def test_a_card_that_is_out_of_use_and_an_unread_etk_are_refusals_too(env, monkeypatch):  # noqa: F811
+    """The opening answers them with 422 and with a bare text; here they are a refusal like any other. What ERP does not have is
+    still an error."""
+    task_id, _operation, _cards = _real_plan_setup(env, monkeypatch, [])
+    kb = dict(kind="assembly", task_id=str(task_id), position=1)
+    own_band = {"assembly": {"task_id": str(task_id)}}
+    post(env, "/plan", {"target": {**kb, "task_id": str(uuid4())}}, expect=404)
+    with monkeypatch.context() as unread:
+        unread.setattr(vna_plan_api, "read_task_etk", lambda *_args, **_kw: SimpleNamespace(unread=True))
+        assert post(env, "/sessions", own_band, expect=409)["detail"] == ETK_UNREAD_REFUSAL
+        for opens in (own_band, {"step_mhz": 4.5}):   # on its own band the session does not open; on the instrument grid it does
+            assert said(early(env, kb, **opens)["refusal"]) == dict(code="etk_unread", message=ETK_UNREAD_REFUSAL)
+    changed(env, lambda session: setattr(session.get(ProductionInstrumentRow, UUID(S2_INSTRUMENT)), "status", "Не используется"))
+    found = early(env, kb)
+    assert said(found["refusal"]) == post(env, "/sessions", expect=422)["detail"] and found["band_mhz"] is None
+
+
 def test_it_is_answered_while_another_session_runs(env):  # noqa: F811
     """An open session has its ports for good: the window asks here what the other setup would give."""
     target = owners_registry(env)
@@ -172,8 +293,11 @@ def test_it_is_answered_while_another_session_runs(env):  # noqa: F811
     env["stub"].drive()
     with env["sessions"]() as session:
         kept = session.scalar(select(VnaSessionRow)).version
-    assert early(env, target)["stand"]["ports"][1]["on_port"] == "СИ.007"
-    assert early(env, target, without_port_adapter=[2]) == post(env, session_path(state(env), "/plan"), {"target": target})
+    assert asked(env, target)["stand"]["ports"][1]["on_port"] == "СИ.007"
+    found = asked(env, target, without_port_adapter=[2])
+    assert found["refusal"]["code"] == "device_busy"
+    found["refusal"] = found.pop("target_refusal")
+    assert found == post(env, session_path(state(env), "/plan"), {"target": target})
     with env["sessions"]() as session:
         assert session.scalar(select(VnaSessionRow)).version == kept
 

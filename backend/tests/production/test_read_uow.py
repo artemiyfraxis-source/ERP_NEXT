@@ -11,12 +11,13 @@ import base64
 import logging
 from contextlib import contextmanager
 from datetime import datetime, timedelta
-from uuid import UUID
+from types import SimpleNamespace
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, select, text
+from sqlalchemy import create_engine, event, inspect, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -47,12 +48,11 @@ WRITES_ON_READ = {
         "issue_mark_serials: открытие ЭТК выдаёт номера изделий для надписей меток (запись в той же транзакции)",
 }
 
-# POSTs that only read, because the question does not fit into a query string — each with the reason and a body to ask it with:
-# the sweep below runs them read-only like the GETs.
+# POSTs that only read, because the question does not fit into a query string: (method, path) → the reason. The sweep below asks
+# each in earnest (`_sweep_post`).
 READS_BY_POST = {
-    "/api/production/vna-bench/plan": (
+    ("POST", "/api/production/vna-bench/plan"):
         "план до сеанса ВАЦ: изделие и поля, с которыми откроют сеанс, — тело запроса, как у плана внутри сеанса",
-        {"target": {"kind": "instrument", "instrument_id": str(UUID(int=94))}, "without_port_adapter": [1]}),
 }
 
 # GETs on the writing unit of work nobody has reviewed yet. This list only shrinks: switch a GET to
@@ -260,9 +260,9 @@ def test_a_read_inside_a_writing_uow_on_the_same_thread_does_not_wait(tmp_path):
 def test_only_gets_use_the_read_dependency():
     routes = read_routes()
     assert len(routes) >= 30
-    writes = [(sorted(route.methods), route.path) for route in routes if route.methods - {"GET", "HEAD"} and route.path not in READS_BY_POST]
-    assert not writes, f"Пишущий маршрут на production_read_uow_factory: {writes}"
-    assert set(READS_BY_POST) <= {route.path for route in routes}, "Уже не на читающей единице работы — уберите из READS_BY_POST"
+    asked = {(method, route.path) for route in routes for method in route.methods - {"GET", "HEAD"}}
+    assert not asked - set(READS_BY_POST), f"Пишущий маршрут на production_read_uow_factory: {sorted(asked - set(READS_BY_POST))}"
+    assert set(READS_BY_POST) <= asked, "Уже не на читающей единице работы — уберите из READS_BY_POST"
 
 
 def test_every_get_on_the_writing_unit_of_work_is_accounted_for():
@@ -360,7 +360,7 @@ def seeded_app(engine, resources=None):
             "kind": "Паспорт", "file_name": "паспорт.pdf", "content_base64": base64.b64encode(b"%PDF-1.7\n").decode()})
         assert file.status_code == 200, file.text
         yield client, {
-            "task_id": task["id"], "operation_id": task["operations"][0]["id"], "box_id": submitted.json()["box"]["id"],
+            "sessions": sessions, "task_id": task["id"], "operation_id": task["operations"][0]["id"], "box_id": submitted.json()["box"]["id"],
             "instrument_id": instrument["id"], "file_id": file.json()["file"]["id"], "operation_key": "1",
             "session_id": str(UUID(int=99)), "item_id": "none",  # the bench passport of a session that does not exist: 404
             "group_id": str(UUID(int=98)),  # cutting group assign-options of a group that does not exist: 404
@@ -428,20 +428,89 @@ def sweep_switched_gets(client, ids) -> list[str]:
     return swept
 
 
+def _row_counts(sessions) -> dict[str, int]:
+    with sessions() as session:
+        return {table: session.scalar(text(f'SELECT count(*) FROM "{table}"'))
+                for table in inspect(session.connection()).get_table_names()}
+
+
+def _bench_to_plan_on(sessions, patch) -> list[dict]:
+    """The bench of the VNA as an accepted plan reads it: the station with its PC alive, the adapters with their files, a КБ whose
+    ЭТК and references are known (they come from other modules, so they are given). → a СИ and a КБ to ask for."""
+    from app.modules.production.infrastructure import ProductionInstrumentRow
+    from app.modules.production.rf_infrastructure import RfRepository
+    from app.modules.production.rf_interfaces import RfDetails
+    from app.modules.warehouse.devices import DeviceRow, VnaBindingRow, VnaControlRow
+    from app.modules.warehouse.scan_agents import ScanAgentRow
+    from tests.warehouse.test_vna_jobs import NAME, S2_INSTRUMENT
+    from tests.workflows.test_vna_bench_api import ACM_SERIAL, OPS, SERIAL, port
+    from tests.workflows.test_vna_bench_api_more import _real_plan_setup, _thru_file
+
+    vna, ids = UUID(S2_INSTRUMENT), dict(acm=uuid4(), cable1=uuid4(), cable2=uuid4())
+    with sessions() as session:
+        session.add(ProductionInstrumentRow(
+            id=vna, version=1, inventory_number="СИ.002", name="S2VNA", doc_designation="S50180", instrument_type="ВАЦ",
+            kind="Средство измерений", status="Действует", serial_number=SERIAL, verification_number="ПВ-1", vna_app="S2VNA",
+            verified_at=NOW - timedelta(days=1), verification_due=NOW + timedelta(days=300)))
+        session.flush()
+        for key, number, name, serial in (("acm", "СИ.104", "АКМ ACM2520", ACM_SERIAL), ("cable1", "СИ.100", "Кабель порта 1", ""),
+                                          ("cable2", "СИ.101", "Кабель порта 2", "")):
+            session.add(ProductionInstrumentRow(id=ids[key], version=1, inventory_number=number, name=name, instrument_type="Оснастка",
+                                                kind="Принадлежность", status="Действует", parent_id=vna, serial_number=serial))
+        session.flush()
+        registry = RfRepository(session)
+        registry.save(vna, RfDetails((port("N", False, 18), port("N", False, 18)), "vna", True, "Паспорт", 0.0001, 200001))
+        registry.save(ids["acm"], RfDetails((port(male=False), port(male=False)), "auto_calibration", True, "Паспорт"))
+        for key in ("cable1", "cable2"):
+            registry.save(ids[key], RfDetails((port("N"), port()), "test_cable", True, "Паспорт"))
+        session.add(ScanAgentRow(machine_id="pc-1", pc_name="ОТК-ВАЦ", version="2.17.0", first_seen=NOW, last_seen=NOW))
+        session.flush()
+        session.add_all([
+            VnaBindingRow(serial=SERIAL, machine_id="pc-1"),
+            DeviceRow(machine_id="pc-1", kind="s2vna", device_id=SERIAL, name=NAME, present=True, last_seen=NOW),
+            VnaControlRow(machine_id="pc-1", serial=SERIAL, source="s2vna", version=2, methods=["acm"], ops=OPS, reported_at=NOW)])
+        session.commit()
+    env = dict(sessions=sessions, ids=ids, clock=SimpleNamespace(now=NOW))
+    task_id, _operation, cards = _real_plan_setup(env, patch, [("СИ.054", 1), ("СИ.055", 1)])
+    for number, card_id in cards.items():
+        _thru_file(env, card_id, number, 10e6, NOW)
+    with sessions() as session:
+        between = session.scalar(select(ProductionInstrumentRow.id).where(ProductionInstrumentRow.inventory_number == "СИ.050"))
+    return [{"target": {"kind": "instrument", "instrument_id": str(between)}},
+            {"target": {"kind": "assembly", "task_id": str(task_id), "position": 1}, "step_mhz": 4.5}]
+
+
+def _sweep_post(client, ids, route: APIRoute) -> str:
+    """A POST that only asks: answered without a refusal — so everything an answer reads was read — by the reading unit of work
+    alone, and every table keeps its rows."""
+    with pytest.MonkeyPatch.context() as patch:
+        bodies = _bench_to_plan_on(ids["sessions"], patch)
+        before = _row_counts(ids["sessions"])
+        for body in bodies:
+            ProbedReadUnitOfWork.entered = 0
+            _as(MASTER, {"superadmin"}, {})
+            response = client.post(route.path, json=body)
+            assert response.status_code == 200, (route.path, response.status_code, response.text[:300])
+            assert response.json()["refusal"] is None, (route.path, response.json()["refusal"])
+            assert ProbedReadUnitOfWork.entered >= 1, f"{route.path}: не открыл единицу работы только для чтения"
+        assert _row_counts(ids["sessions"]) == before, f"{route.path}: после запроса строк стало другое число"
+    return route.path
+
+
 def _sweep_one(client, ids, route: APIRoute) -> str:
+    if any((method, route.path) in READS_BY_POST for method in route.methods):
+        return _sweep_post(client, ids, route)
     path = route.path.replace("{operation_key:path}", "{operation_key}").format(**ids)
     params = QUERY.get(route.path, {})
     missing = _required_query(route) - set(params)
     assert not missing, f"{route.path}: назовите обязательные параметры {sorted(missing)} в QUERY"
-    def ask():
-        return client.post(path, json=READS_BY_POST[route.path][1]) if route.path in READS_BY_POST else client.get(path, params=params)
     ProbedReadUnitOfWork.entered = 0
     _as(MASTER, {"superadmin"}, {})
-    response = ask()
+    response = client.get(path, params=params)
     if response.status_code == 403:  # the fitter's own screens: as the assigned fitter
         ProbedReadUnitOfWork.entered = 0
         _as(OPERATOR, {"operator"}, {"myops": "edit"})
-        response = ask()
+        response = client.get(path, params=params)
     assert response.status_code < 500, (route.path, response.status_code, response.text[:300])
     assert response.status_code not in {401, 403}, (route.path, response.status_code, response.text[:300])
     assert ProbedReadUnitOfWork.entered >= 1, f"{route.path}: не открыл единицу работы только для чтения"
