@@ -3,6 +3,7 @@
 СТО. The stub agent keeps «files» as agent 2.17.0 does: one per profile, found again only by their very hashes."""
 
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -11,6 +12,7 @@ from sqlalchemy import select
 from app.modules.production.infrastructure import ProductionInstrumentFileRow
 from app.modules.production.vna_check_infrastructure import VnaCheckRow
 from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaCommandRow, VnaSessionRow
+from app.shared.clock import SHOP_TZ, as_utc
 from app.workflows import vna_kept_calibration as keep
 from tests.workflows.test_vna_bench_api import (TEMPS, _events, _legacy_border_item, calibrate, capture, connect_next,  # noqa: F401
                                                 control_heartbeat, env, matings, measure, post, production_api, retry,
@@ -201,6 +203,26 @@ def test_it_goes_on_from_session_to_session_until_its_time_is_over(kept):
     view = recalibrate(env, view)
     assert view["calibration"]["valid"] and view["calibration"]["kept"] and "continued" not in view["calibration"]
     assert keep.continued(row_of(env, view)) is None
+
+
+@pytest.mark.parametrize("made, opened, goes_on", [
+    # 28.03.2027, 02:00 → 03:00: from 23:00 to 03:30 the wall clock counts four hours and a half, one more than have passed.
+    ((2027, 3, 27, 23, 0), (2027, 3, 28, 3, 30), True), ((2027, 3, 27, 22, 20), (2027, 3, 28, 3, 30), False),
+    # 31.10.2027, 03:00 → 02:00: half past two for the second time — from 23:20 the wall clock counts 3 h 10 min of 4 h 10 min.
+    ((2027, 10, 31, 0, 0), (2027, 10, 31, 2, 30), True), ((2027, 10, 30, 23, 20), (2027, 10, 31, 2, 30), False)],
+    ids=["spring, 3 h 30", "spring, 4 h 10", "autumn, 3 h 30", "autumn, 4 h 10"])
+def test_four_hours_are_real_hours_on_the_nights_the_clock_is_changed(kept, made, opened, goes_on):
+    env = kept
+    close(env, calibrate(env))
+    made, now = datetime(*made, tzinfo=SHOP_TZ), datetime(*opened, tzinfo=SHOP_TZ, fold=1)   # the second pass; in spring there is one
+    with env["sessions"]() as session:
+        row = session.scalar(select(VnaSessionRow))
+        snapshot = {k: v for k, v in row.snapshot.items() if k != keep.KEY}
+        row.updated_at, row.snapshot = made, {**snapshot, keep.KEY: {**row.snapshot[keep.KEY], "calibrated_at": as_utc(made).isoformat()}}
+        session.commit()
+        found = keep.find(SimpleNamespace(session=session), snapshot, instrument_id=row.instrument_id, serial=row.instrument_serial,
+                          machine_id=row.machine_id, now=now)
+    assert (found is not None and found["continued"]) == goes_on
 
 
 def test_a_calibration_of_each_profile_is_kept_on_its_own(kept):

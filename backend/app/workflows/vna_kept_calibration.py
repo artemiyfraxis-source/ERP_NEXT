@@ -34,7 +34,7 @@ from app.modules.production.vna_session_infrastructure import VnaCommandRow, Vna
 from app.modules.production.vna_sessions import Profile, fingerprint
 from app.modules.warehouse.agent_release import version_tuple
 from app.modules.warehouse.scan_agents import ScanAgentRow
-from app.shared.clock import as_utc
+from app.shared.clock import as_utc, shop_ago
 
 SWITCH = "VNA_CALIBRATION_KEEP"
 AGENT = "2.17.0"               # the first agent that keeps a calibration in a file and proves it when it comes back
@@ -108,7 +108,7 @@ def find(uow, snapshot: dict, *, instrument_id: UUID, serial: str, machine_id: s
     wanted, other_grid, since = bench.profile_hash(snapshot["profile"]), None, []
     for row in uow.session.scalars(select(VnaSessionRow).where(
             VnaSessionRow.instrument_id == instrument_id, VnaSessionRow.purpose == "bench",
-            VnaSessionRow.updated_at >= now - bench.CALIBRATION_VALID - bench.REQUEST_OVERLAP)
+            VnaSessionRow.updated_at >= shop_ago(now, bench.CALIBRATION_VALID + bench.REQUEST_OVERLAP))
             .order_by(VnaSessionRow.created_at.desc())):
         kept = row.snapshot.get(KEY)
         if not kept or kept["profile_hash"] != wanted:
