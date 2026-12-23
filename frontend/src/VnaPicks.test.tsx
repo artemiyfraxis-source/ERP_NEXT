@@ -27,7 +27,7 @@ type Kind = keyof typeof TARGETS;
 /** Стенд сеанса: `carried` — из прошлого раза, ещё не подтверждено. ВО.931 — контроль просрочен, ВО.932 — с изделием не стыкуется. */
 type Link = { id: string; reversed: boolean };
 let stand: Record<Port, { links: Link[]; carried: boolean }>, open: false | "ready", version: number, swept: Record<Port, Link[]> | null, items: object[], due: object[];
-const fileHolds = (id: string) => id !== "late", mates = (id: string) => id !== "bnc", idsOn = (port: Port) => stand[port].links.map((one) => one.id);
+const fileHolds = (id: string) => id !== "late", reaches = (id: string, ghz: number) => id !== "a6" || ghz <= 10, mates = (id: string) => id !== "bnc", idsOn = (port: Port) => stand[port].links.map((one) => one.id);
 const refuse = (code: string, message: string) => new ApiError(message, 409, { code, message });
 const DEVICE = { pc_name: "ПК", agent_online: true, vna_online: true, instrument_number: "ВО.902", instrument_id: "v", model: "Planar", serial: "1", s2vna_ready: true, warmup_min: 90, refusal: null };
 const portAdapter = (number: string) => ({ instrument_id: number, number, name: "Переход", text: "3,5 мм вилка – 3,5 мм розетка", article: "", serial_number: "", grn: "", with: { ok: true, reason: "" }, without: { ok: true, reason: "" }, now: open ? "with" : null });
@@ -55,9 +55,9 @@ function judge(target: VnaBenchTarget): { chain: Record<Port, Link[]>; refusal: 
   const chain = { 1: [], 2: [] } as Record<Port, Link[]>;
   for (const port of [1, 2] as const) chain[port] = said(port).map((one) => ({ id: one.instrument_id, reversed: stands(port, one.instrument_id) ?? one.reversed ?? false }));
   const every = [...chain[1], ...chain[2]].map((one) => one.id), other = ([1, 2] as const).flatMap((port) => said(port).filter((one) => one.reversed != null && stands(port, one.instrument_id) !== undefined && stands(port, one.instrument_id) !== one.reversed));
-  const wrong = every.find((id) => !mates(id)), stale = every.find((id) => !fileHolds(id)), gap = ([1, 2] as const).filter((port) => !chain[port].length);
+  const wrong = every.find((id) => !mates(id)), stale = every.find((id) => !fileHolds(id)), low = every.find((id) => !reaches(id, (target as { fmax_ghz?: number | null }).fmax_ghz ?? 6)), gap = ([1, 2] as const).filter((port) => !chain[port].length);
   return { chain, refusal: other.length ? { code: "stand_side_differs", message: "на стенде — другой стороной" } : new Set(every).size < every.length ? { code: "invalid", message: "Оснастка указана дважды — один экземпляр стоит в цепочке один раз" }
-    : wrong ? { code: "not_mating", message: `${NUMBER[wrong]} не стыкуется с ВО.950` } : stale ? { code: "adapter_uncharacterized", message: `Сначала померьте переход ${NUMBER[stale]} заново: контроль просрочен` }
+    : wrong ? { code: "not_mating", message: `${NUMBER[wrong]} не стыкуется с ВО.950` } : stale ? { code: "adapter_uncharacterized", message: `Сначала померьте переход ${NUMBER[stale]} заново: контроль просрочен` } : low ? { code: "adapter_uncharacterized", message: `Переход ${NUMBER[low]} снят только до 10 ГГц` }
       : gap.length ? { code: "no_adapter", message: `поставьте переход на порт ${gap.join(" и ")}` } : null };
 }
 const tokenOf = (chain: Record<Port, Link[]>) => JSON.stringify([chain[1], chain[2]]);
@@ -76,21 +76,21 @@ const usual = (target: VnaBenchTarget): VnaBenchPlan => target.kind === "instrum
 
 let measured: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
-  open = false; version = 1; swept = null; items = []; due = []; stand = { 1: { links: [], carried: false }, 2: { links: [], carried: false } };
+  open = false; version = 1; waiting = 0; swept = null; items = []; due = []; stand = { 1: { links: [], carried: false }, 2: { links: [], carried: false } };
   vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => state());
   vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [] });
   vi.spyOn(vnaBenchApi, "history").mockResolvedValue({ rows: [], truncated: false });
   vi.spyOn(productionApi, "vswrTask").mockImplementation(() => new Promise(() => {}));
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: Object.keys(NUMBER).map((id) => ({ id, inventory_number: NUMBER[id], name: "Переход", article: "ADP1A-35F-35F", serial_number: `TST-${NUMBER[id].slice(-3)}`, warehouse_grn: "", files: [] })) } as never);
-  vi.spyOn(vnaBenchApi, "planBefore").mockImplementation(async (_opens, target) => ({ ...usual(target), target_refusal: usual(target).refusal }) as unknown as VnaPlanBefore);
-  vi.spyOn(vnaBenchApi, "plan").mockImplementation(async (_id, target) => usual(target));
-  vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => state());
-  vi.spyOn(vnaBenchApi, "startSession").mockImplementation(async () => { open = "ready"; return state(); });
-  vi.spyOn(vnaBenchApi, "stand").mockImplementation(async (_id, seen, port, links: VnaStandLinkInput[]) => { const at = port as Port;
+  vi.spyOn(vnaBenchApi, "planBefore").mockImplementation(served(async (_opens, target) => ({ ...usual(target), target_refusal: usual(target).refusal }) as unknown as VnaPlanBefore));
+  vi.spyOn(vnaBenchApi, "plan").mockImplementation(served(async (_id, target) => usual(target)));
+  vi.spyOn(vnaBenchApi, "preview").mockImplementation(served(async () => state()));
+  vi.spyOn(vnaBenchApi, "startSession").mockImplementation(served(async () => { open = "ready"; return state(); }));
+  vi.spyOn(vnaBenchApi, "stand").mockImplementation(served(async (_id: string, seen: number, port: 1 | 2, links: VnaStandLinkInput[]) => { const at = port as Port;
     if (seen !== version) throw refuse("stale", "Сеанс уже изменился");
     if (links.some((one) => idsOn(at === 1 ? 2 : 1).includes(one.instrument_id))) throw new ApiError("стоит на другом порту", 422, { code: "stand_refused", message: "Переход стоит на другом порту", problems: [{ instrument_id: links[0].instrument_id, port, code: "taken", text: "Переход стоит на другом порту" }] });
-    stand[at] = { links: links.map((one) => ({ id: one.instrument_id, reversed: one.reversed ?? stand[at].links.find((was) => was.id === one.instrument_id)?.reversed ?? false })), carried: false }; version += 1; return state(); });
-  measured = vi.spyOn(vnaBenchApi, "measure").mockImplementation(async (_id, seen, target, plan) => {
+    stand[at] = { links: links.map((one) => ({ id: one.instrument_id, reversed: one.reversed ?? stand[at].links.find((was) => was.id === one.instrument_id)?.reversed ?? false })), carried: false }; version += 1; return state(); }));
+  measured = vi.spyOn(vnaBenchApi, "measure").mockImplementation(served(async (_id: string, seen: number, target: VnaBenchTarget, plan: VnaBenchPlan | null) => {
     if (seen !== version) throw refuse("stale", "Сеанс уже изменился");
     const { chain, refusal } = judge(target);
     if (refusal) throw refuse(refusal.code, refusal.message);
@@ -98,11 +98,14 @@ beforeEach(() => {
     swept = chain; version += 1;
     items = [{ id: `i${version}`, version: 1, target, plan, connections_total: 1, connections: [{ no: 1, status: "passed", max_vswr: 1.1, max_mhz: 900, measured_at: "2026-12-22T09:30:00+01:00" }], trace: [], verdict: { code: "pass", worst_vswr: 1.1, worst_mhz: 900, norm_vswr: 1.35, uncertainty: 0.02, reason: null, final: true },
       refusal: null, recorded_at: "2026-12-22T09:31:00+01:00", recorded_to: "карточка", label_instrument_id: null }];
-    return state(); });
+    return state(); }));
 });
 afterEach(() => { vi.restoreAllMocks(); });
 
-const tick = () => new Promise((resolve) => setTimeout(resolve, 15));
+/** Все ответы модели получены и отрисованы: ждём сами ответы, а не время. */
+let waiting = 0;
+const served = <A extends unknown[], T>(run: (...args: A) => Promise<T>) => async (...args: A): Promise<T> => { waiting += 1; try { return await run(...args); } finally { waiting -= 1; } };
+const quiet = async () => { do { await act(async () => {}); await waitFor(() => expect(waiting).toBe(0)); await act(async () => {}); } while (waiting); };
 const primary = () => Array.from(document.querySelectorAll<HTMLButtonElement>(".vna-bench button.primary:not(:disabled)"));
 // Поиск по роли в таком окне занимает десятки миллисекунд, а цепочек здесь полторы сотни.
 const all = (selector: string, root: ParentNode = document) => Array.from(root.querySelectorAll<HTMLElement>(selector));
@@ -146,25 +149,27 @@ async function openSession(left: string[], right: string[]) {
   stand = { 1: { links: left.map((id) => ({ id, reversed: false })), carried: left.length > 0 }, 2: { links: right.map((id) => ({ id, reversed: false })), carried: right.length > 0 } };
   fireEvent.click(await waitFor(() => { const key = primary()[0]; expect(key).toHaveTextContent(/^Открыть сеанс/); return key; }));
   await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
-  await tick();
+  await quiet();
 }
-/** Жмём главную клавишу, пока она не «Измерить»; по дороге проверяем правило. false — «Измерить» заперта, главной клавиши нет или она ходит по кругу. */
-async function toMeasure(ports: readonly Port[]): Promise<boolean> {
+/** Окно сказало, что мерить нельзя: лампа или отказ на пульте. */
+const stopped = () => /Замер невозможен/.test(document.querySelector(".vb-lamp")?.textContent ?? "") || document.querySelector(".vb-read .error-banner") ? document.querySelector(".vb-read")?.textContent ?? "" : "";
+/** Жмём главную клавишу, пока она не «Измерить»; по дороге проверяем правило. "" — измерено, иначе — чем окно объясняет, что мерить нельзя. */
+async function toMeasure(ports: readonly Port[]): Promise<string> {
   for (let press = 0; press < 6; press += 1) {
-    await tick(); await tick();
-    let key: HTMLButtonElement | undefined;
-    await waitFor(() => { const keys = primary(); expect(keys.length).toBeLessThanOrEqual(1); expect(document.querySelector(".vb-lamp")?.textContent).not.toContain("Считаю план"); key = keys[0]; });
-    if (!key) return false;
+    await quiet();
+    // Или клавиша, которую можно нажать, или слова, почему нельзя: пустое место — ни то ни другое, его ждём.
+    const key = await waitFor(() => { const keys = primary(); expect(keys.length).toBeLessThanOrEqual(1); if (!keys.length) expect(stopped()).not.toBe(""); return keys[0] as HTMLButtonElement | undefined; });
+    if (!key) return stopped();
     const text = key.textContent ?? "", wrong = ports.filter((port) => idsOn(port).join() !== CHOSEN[port]);
     if (text === "Подтвердить стенд") expect(wrong, "«Подтвердить стенд», пока выбор называет другой переход").toEqual([]);
     if (text.startsWith("Измерить")) expect(wrong, "«Измерить», пока выбранное не стоит").toEqual([]);
     fireEvent.click(key);
-    if (text.startsWith("Измерить")) { await waitFor(() => expect(measured).toHaveBeenCalled()); await tick(); return true; }
+    if (text.startsWith("Измерить")) { await waitFor(() => expect(swept).not.toBeNull()); await quiet(); return ""; }
   }
-  return false;
+  throw new Error(`клавиши ходят по кругу: ${primary().map((one) => one.textContent).join()} | ${JSON.stringify(stand)}`);
 }
 
-const BEFORE = { "пусто": [[], []], "тот же": [["a6"], ["a7"]], "другой": [["a4"], ["a5"]], "выбранные наоборот": [["a7"], ["a6"]], "контроль просрочен": [[], ["late"]], "не стыкуется": [["bnc"], []] } as Record<string, [string[], string[]]>;
+const BEFORE = { "пусто": [[], []], "тот же": [["a6"], ["a7"]], "другой": [["a4"], ["a5"]], "выбранные наоборот": [["a7"], ["a6"]], "подобранный и выбранный наоборот": [["a5"], ["a6"]], "контроль просрочен": [[], ["late"]], "не стыкуется": [["bnc"], []] } as Record<string, [string[], string[]]>;
 const chains = (["СИ", "пара"] as Kind[]).flatMap((kind) => Object.keys(BEFORE).flatMap((before) => ([[1], [2], [1, 2]] as Port[][]).flatMap((ports) => (["клавишей", "порт 1, потом 2", "порт 2, потом 1"] as const).map((how) => [kind, before, ports, how] as const))));
 it.each(chains)("%s; на стенде прошлого сеанса — %s; выбрано на порт %j; %s: only an adapter that stands and is confirmed is corrected for", async (kind, before, ports, how) => {
   await choose(kind, ports);
@@ -173,15 +178,15 @@ it.each(chains)("%s; на стенде прошлого сеанса — %s; в�
     // Свой переход порта: выбранный, иначе — тот, что показывает план. Стоит на другом порту — сервер откажет, окно скажет.
     const own = ports.includes(port) ? CHOSEN[port] : answer(vi.mocked(vnaBenchApi.plan).mock.calls.at(-1)![1]).adapters!.find((one) => one.end === (port === 1 ? "A" : "B"))?.instrument_id;
     if (own) await putOn(port, own);
-    await tick();
+    await quiet();
   }
-  const reached = await toMeasure(ports);
-  // Держится: оба выбранных поменялись портами (сервер не примет ни одного — отдельное изменение), и пара, у которой на нетронутом порту стоит негодное.
-  const unfit = BEFORE[before].some((ids, index) => ids.some((id) => !fileHolds(id) || !mates(id)) && !ports.includes((index + 1) as Port));
-  expect(reached).toBe(!(before === "выбранные наоборот" && ports.length === 2) && !(kind === "пара" && unfit));
-  expect(swept !== null).toBe(reached);
-  if (swept) for (const port of [1, 2] as const) {
-    expect(stand[port]).toEqual({ links: swept[port], carried: false });
+  const why = await toMeasure(ports);
+  // Держится одно: у пары на нетронутом порту стоит негодное. Окно называет его.
+  const unfit = kind === "пара" ? BEFORE[before].flatMap((ids, index) => ports.includes((index + 1) as Port) ? [] : ids.filter((id) => !fileHolds(id) || !mates(id))) : [];
+  if (unfit.length) { expect(why).toContain(NUMBER[unfit[0]]); expect(swept).toBeNull(); expect(measured).not.toHaveBeenCalled(); return; }
+  expect(why).toBe("");
+  for (const port of [1, 2] as const) {
+    expect(stand[port]).toEqual({ links: swept![port], carried: false });
     if (ports.includes(port)) expect(idsOn(port)).toEqual([CHOSEN[port]]);
   }
 }, 20000);
@@ -192,22 +197,61 @@ it.each(["КБ", "своя сборка"])("%s: before a session the window only
   expect(primary().map((one) => one.textContent)).toEqual([kind === "КБ" ? "Открыть сеанс для КБ" : "Открыть сеанс"]);
   await openSession([], []);
   expect(vi.mocked(vnaBenchApi.plan).mock.calls.every((call) => JSON.stringify(call[1]) === JSON.stringify(TARGETS[kind]))).toBe(true);
-});
+});   // запросы сеанса целиком — в VnaSessionKeys.test.tsx, он проходит и на прежнем окне
 
 const note = () => all(".vb-stand .vb-locked[role=status]").map((one) => one.textContent).join();
 const lastPlan = () => vi.mocked(vnaBenchApi.plan).mock.calls.at(-1)![1];
 const lastBefore = () => vi.mocked(vnaBenchApi.planBefore).mock.calls.at(-1)![1];
 
+/** «Верхняя частота» в настройках замера. */
+const setTop = async (ghz: string) => { const field = await waitFor(() => { const one = all("input").find((entry) => /^Верхняя частота/.test(entry.closest("label")?.textContent ?? "")); expect(one).toBeDefined(); return one!; });
+  fireEvent.change(field, { target: { value: ghz } }); fireEvent.blur(field); await quiet(); };
+
 it("the upper frequency of a pair is edited in the session: the choice made before it stays", async () => {
   await choose("пара", [1]);
   await openSession(["a4"], ["a5"]);
-  const field = await waitFor(() => { const one = document.querySelector<HTMLInputElement>("input[name=vna-bench-fmax], input[id=vna-bench-fmax]") ?? all("input").find((entry) => /^Верхняя частота/.test(entry.closest("label")?.textContent ?? "")); expect(one).toBeTruthy(); return one!; });
-  fireEvent.change(field, { target: { value: "5" } }); fireEvent.blur(field);
+  await setTop("5");
   await waitFor(() => expect((lastPlan() as { fmax_ghz?: number }).fmax_ghz).toBe(5));
-  await tick();
+  await quiet();
   expect(named(lastPlan(), 1)).toEqual(["a6"]);
-  expect(await toMeasure([1])).toBe(true);
+  expect(await toMeasure([1])).toBe("");
   expect(idsOn(1)).toEqual(["a6"]);
+});
+
+it("one adapter is chosen, and it stands on the other port, while the one picked for that port stands here: one press puts both, freeing a port first", async () => {
+  await choose("СИ", [1]);
+  await openSession(["a5"], ["a6"]);
+  await quiet();
+  expect(document.querySelector(".vb-swap")).toHaveTextContent(/порт 1ВО\.915ВО\.946.*порт 2ВО\.946ВО\.915/);
+  fireEvent.click(button("Подтвердить замену")!);
+  await quiet();
+  expect(vi.mocked(vnaBenchApi.stand).mock.calls.map((call) => [call[2], call[3].map((one) => one.instrument_id)])).toEqual([[2, []], [1, ["a6"]], [2, ["a5"]]]);
+  expect(document.querySelector(".vb-read .error-banner")).toBeNull();
+  expect(await toMeasure([1])).toBe("");
+});
+
+it("the frequency is raised in the session above what the chosen adapter was measured to: the window says where to replace it — the scheme draws the one that stands", async () => {
+  await choose("пара", [1]);
+  await openSession(["a4"], []);
+  await setTop("12");
+  await waitFor(() => expect(document.querySelector(".vb-read")).toHaveTextContent("Выбранный до сеанса ВО.946 не годится: на порт 1 поставьте другой вместо ВО.914."));
+  expect(primary()).toEqual([]);
+  expect(await putOn(1, "a8")).toBe(true);   // именно там его и меняют
+  await quiet();
+  expect(note()).toBe("Порт 1: вместо выбранного до сеанса ВО.946 — то, что записано на стенде");
+});
+
+it("everything of a pair is placed, then the operator takes an adapter off: the window asks what to put there, as it always did, and does not bring the former one back", async () => {
+  await choose("пара", [1]);
+  await openSession([], []);
+  await quiet();
+  fireEvent.click(button("Подтвердить установку")!);
+  await quiet();
+  expect([idsOn(1), idsOn(2)]).toEqual([["a6"], ["a5"]]);   // подобранный для порта 2 приехал вместе с выбранным
+  fireEvent.click(button("Изменить ВО.915", scheme())!);
+  fireEvent.click(await waitFor(() => { const one = button("Снять ВО.915"); expect(one).toBeDefined(); return one!; }));
+  await quiet();
+  await waitFor(() => expect(primary().map((one) => one.textContent)).toEqual(["Поставить переход на порт 2"]));
 });
 
 it.each(["СИ", "пара"])("%s: «на кабеле / снят» after «Другой»: the choice is reset, and the scheme says so; the pair stays", async (kind) => {
@@ -230,7 +274,7 @@ it("in the session another adapter is put where one was chosen: the operator cha
   await waitFor(() => expect(note()).toBe("Порт 1: вместо выбранного до сеанса ВО.946 — то, что записано на стенде"));
   expect(named(lastPlan(), 2)).toEqual(["a7"]);   // выбор другого порта остался
   await waitFor(() => expect(named(lastPlan(), 1)).toEqual(["a8"]));
-  expect(await toMeasure([2])).toBe(true);
+  expect(await toMeasure([2])).toBe("");
   expect([idsOn(1), idsOn(2)]).toEqual([["a8"], ["a7"]]);
   await waitFor(() => expect(note()).toBe(""));   // измерено — прежний выбор уже ни при чём
 });
@@ -239,8 +283,8 @@ it("in the session the same СИ is scanned again: the choice made before it sta
   await choose("СИ", [1]);
   await openSession(["a4"], []);
   await scan(TARGETS["СИ"]);
-  await tick();
-  expect(await toMeasure([1])).toBe(true);
+  await quiet();
+  expect(await toMeasure([1])).toBe("");
   expect(idsOn(1)).toEqual(["a6"]);
 });
 
@@ -253,7 +297,7 @@ it("another tab confirms another adapter where one was chosen: the window still 
     await act(async () => { await vi.advanceTimersByTimeAsync(10500); });   // опрос состояния
     await waitFor(() => expect(document.querySelector(".vb-swap")).toHaveTextContent("порт 1ВО.948ВО.946"));
     expect(named(lastPlan(), 1)).toEqual(["a6"]);
-    expect(await toMeasure([1])).toBe(true);
+    expect(await toMeasure([1])).toBe("");
   } finally { vi.useRealTimers(); }
 }, 20000);
 
@@ -276,7 +320,7 @@ it("the item is taken off the scheme (a check of the ВАЦ is started): its cho
   fireEvent.click(await waitFor(() => { const one = all("[role=dialog] button").find((entry) => entry.textContent === "Начать") as HTMLButtonElement; expect(one).toBeEnabled(); return one; }));
   await waitFor(() => expect(start).toHaveBeenCalled());
   fireEvent.click(button("Закрыть", all("[role=dialog]")[0])!);
-  await tick();
+  await quiet();
   await scan(TARGETS["СИ"]);
   await waitFor(() => expect(primary().map((one) => one.textContent)).toEqual(["Подтвердить стенд"]));   // как и без всякого выбора
   expect(named(lastPlan(), 1)).toEqual(["a4"]);
@@ -297,7 +341,7 @@ async function chooseSlowly(kind: Kind = "СИ") {
   await choose(kind, []);
   let reply: () => void = () => {};
   const late = new Promise<void>((resolve) => { reply = resolve; });
-  vi.mocked(vnaBenchApi.planBefore).mockImplementationOnce(async (_opens, target) => { await late; return { ...answer(target), target_refusal: answer(target).refusal } as unknown as VnaPlanBefore; });
+  vi.mocked(vnaBenchApi.planBefore).mockImplementationOnce(served(async (_opens: unknown, target: VnaBenchTarget) => { await late; return { ...answer(target), target_refusal: answer(target).refusal } as unknown as VnaPlanBefore; }));
   fireEvent.click(button("Другой вместо ВО.914", scheme())!);
   const dialog = () => all("[role=dialog]")[0];
   await waitFor(() => expect(dialog()).toBeDefined());
@@ -313,7 +357,7 @@ it("the window of the choice is closed before the answer: nothing is chosen", as
   fireEvent.click(button("Закрыть", dialog())!);
   await waitFor(() => expect(dialog()).toBeUndefined());
   reply();
-  await tick(); await tick();
+  await quiet();
   expect(scheme()).toHaveTextContent("TST-914");
   await openSession([], []);
   expect(named(lastPlan(), 1)).toEqual(["a4"]);
@@ -324,7 +368,7 @@ it("the choice of a pair takes two questions: the window is closed between them 
   await choose("пара", [1]);   // порт 2 подобран: назвали только порт 1 — сервер скажет, чем закрыть второй
   let reply: () => void = () => {};
   const late = new Promise<void>((resolve) => { reply = resolve; }), before = vi.mocked(vnaBenchApi.planBefore).mock.calls.length;
-  vi.mocked(vnaBenchApi.planBefore).mockImplementationOnce(async (_opens, target) => { await late; const short = { ...target, right: null } as VnaBenchTarget; return { ...answer(short), target_refusal: answer(short).refusal } as unknown as VnaPlanBefore; });
+  vi.mocked(vnaBenchApi.planBefore).mockImplementationOnce(served(async (_opens: unknown, target: VnaBenchTarget) => { await late; const short = { ...target, right: null } as VnaBenchTarget; return { ...answer(short), target_refusal: answer(short).refusal } as unknown as VnaPlanBefore; }));
   fireEvent.click(button("Другой вместо ВО.946", scheme())!);
   const dialog = () => all("[role=dialog]")[0];
   await waitFor(() => expect(dialog()).toBeDefined());
@@ -334,7 +378,7 @@ it("the choice of a pair takes two questions: the window is closed between them 
   await waitFor(() => expect(vi.mocked(vnaBenchApi.planBefore).mock.calls.length).toBe(before + 1));
   fireEvent.click(button("Закрыть", dialog())!);
   reply();
-  await tick(); await tick();
+  await quiet();
   expect(vi.mocked(vnaBenchApi.planBefore).mock.calls.length).toBe(before + 1);
   expect(scheme()).toHaveTextContent("TST-946");
 });
@@ -344,7 +388,7 @@ it("another item is scanned while the choice is on its way: the late answer is n
   await scan({ ...TARGETS["СИ"], instrument_id: "x2", number: "ВО.951" } as VnaBenchTarget);
   await waitFor(() => expect((lastBefore() as { instrument_id?: string }).instrument_id).toBe("x2"));
   reply();
-  await tick(); await tick();
+  await quiet();
   expect(scheme()).not.toHaveTextContent("TST-946");
   await openSession([], []);
   expect(lastPlan()).toMatchObject({ instrument_id: "x2" });

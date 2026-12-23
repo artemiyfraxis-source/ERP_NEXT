@@ -442,6 +442,15 @@ it("an adapter that is measured without the correction says so, with what it mea
   expect(await cells()).toContain("без поправки");
 });
 
+it("a КБ: an adapter close to the end of its resource is named under the scheme before a session, once; with an unknown resource — in the list", async () => {
+  serve(async () => early(plan({ resource_warnings: [{ instrument_id: "a4", number: "ВО.914", port: 1, used: 440, limit: 500, text: "ВО.914: ресурс: осталось 60 из 500", status: "warning" }, { instrument_id: "a5", number: "ВО.915", port: 2, used: 0, limit: null, text: "ВО.915: ресурс не задан", status: "unknown" }] })));
+  render(<VnaBench canEdit />);
+  await scan(kb);
+  await waitFor(async () => expect((await ahead()).querySelector(".vb-lines")).toHaveTextContent("ВО.914 на порту 1: ресурс: осталось 60 из 500"));
+  expect(screen.getAllByText(/осталось 60 из 500/)).toHaveLength(1);
+  expect(screen.getByText("ВО.915: ресурс не задан")).toBeInTheDocument();
+});
+
 it("a session is open: the window asks nothing before a session and draws no plan of it", async () => {
   now = state({ session: session() });
   const api = serve(async () => early(plan()));

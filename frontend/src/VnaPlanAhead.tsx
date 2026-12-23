@@ -31,7 +31,8 @@ export function VnaPlanAhead({ found, chain, scheme, error, numberOf, note, retr
       {correction && line("Поправка", correction)}
       {plan.no_norm_reason && !refusal && line("Норма", { text: plan.no_norm_reason, tone: "warn" })}
       {note && line("Заметьте", { text: note })}
-      {(plan.resource_warnings ?? []).map((one) => line(`Ресурс ${one.number}`, { text: one.text, tone: "warn" }))}
+      {/* О тех, что на схеме, говорит строка под ней. */}
+      {(plan.resource_warnings ?? []).filter((one) => !chain.views?.some((view) => view.port === one.port && view.rows.some((row) => row.id === one.instrument_id && row.warning))).map((one) => line(`Ресурс ${one.number}`, { text: one.text, tone: "warn" }))}
     </dl>}
   </section>;
 }

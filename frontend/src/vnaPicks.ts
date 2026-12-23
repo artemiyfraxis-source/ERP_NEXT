@@ -13,7 +13,7 @@ type Instrument = Extract<VnaBenchTarget, { kind: "instrument" }>;
 /** `ids` — что выбрано, `rows` — вся цепочка порта с ним. */
 export interface PortPick { ids: string[]; rows: StandChosen[] }
 export interface Picks { key: string; ports: Partial<Record<Port, PortPick>>;
-  /** Что подобрано порту, которого человек не трогал. */
+  /** Что показано для порта, которого человек не трогал: предложение, пока на порт ничего не записали. */
   rest: { left: VnaBenchFixture[] | null; right: VnaBenchFixture[] | null } }
 const PORTS = [1, 2] as const, sideOf = (port: Port) => port === 1 ? "left" as const : "right" as const;
 const linksOf = (state: VnaBenchState | null | undefined, port: Port) => state?.session?.status === "open" ? state.stand?.links?.find((entry) => entry.port === port)?.links ?? [] : [];
@@ -47,6 +47,8 @@ export function pickPort(was: Picks | null, next: Instrument, plan: VnaPlanParts
   const key = benchTargetKey(next), before = was?.key === key ? was.ports : {}, all = rows.map((row) => row.id), fresh = all.filter((id) => !stood.has(id));
   return { key, ports: { ...before, [port]: { ids: [...new Set([...(fresh.length ? fresh : all), ...(before[port]?.ids ?? []).filter((id) => all.includes(id))])], rows } }, rest: { left: saidLinks(next.left), right: saidLinks(next.right) } };
 }
+/** Сеанс открыт: для порта, которого человек не трогал, предложением остаётся то, что схема показывала последним. */
+export const withShown = (picks: Picks, shown: VnaBenchTarget | null): Picks => shown?.kind === "instrument" && benchTargetKey(shown) === picks.key ? { ...picks, rest: { left: saidLinks(shown.left), right: saidLinks(shown.right) } } : picks;
 /** Порты записаны на стенд. Поставили выбранное — дальше ведёт стенд; сняли — выбранное ещё впереди; поставили другое — человек передумал,
  *  и окно говорит об этом (`said`). */
 export function afterWrite(picks: Picks, target: VnaBenchTarget, written: ReadonlyMap<Port, readonly { instrument_id: string }[]>): { picks: Picks | null; said: string } {
@@ -55,7 +57,9 @@ export function afterWrite(picks: Picks, target: VnaBenchTarget, written: Readon
     if (!pick || !links.length) continue;
     if (!has(links, pick.ids)) said.push(`порт ${port}: вместо выбранного до сеанса ${numbersOf(pick)} — то, что записано на стенде`);
     delete ports[port]; }
-  return { picks: ports[1] || ports[2] || target.kind === "instrument" && target.pair_with ? { ...picks, ports } : null, said: capital(said.join("; ")) };
+  // Порт записан — дальше, как всегда, ведёт стенд: снимут с него переход — окно предложит выбрать, а не вернуть прежний.
+  const left = (port: Port) => target.kind === "instrument" && target.pair_with && !written.get(port)?.length ? picks.rest[sideOf(port)] : null, rest = { left: left(1), right: left(2) };
+  return { picks: ports[1] || ports[2] || rest.left || rest.right ? { ...picks, ports, rest } : null, said: capital(said.join("; ")) };
 }
 const numbersOf = (pick: PortPick) => pick.rows.filter((row) => pick.ids.includes(row.id)).map((row) => row.number).join(", ");
 const capital = (text: string) => text && `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
