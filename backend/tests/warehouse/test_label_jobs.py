@@ -14,9 +14,12 @@ from sqlalchemy.exc import IntegrityError
 
 from app.main import app
 from app.modules.warehouse.domain import StockLot
-from app.modules.warehouse.label_jobs import LEASE, LabelJobRow, claim, enqueue, report
+from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
+from app.modules.warehouse.label_jobs import (
+    EXPIRED, LEASE, LabelJobRow, add_job, claim, enqueue, instrument_job_states, report, retire_printing,
+)
 from app.modules.warehouse.labels_api import AGENT_ONLY
-from app.shared.clock import SHOP_TZ
+from app.shared.clock import SHOP_TZ, as_utc
 from tests.identity.test_api_tokens import _bearer, _csrf, _issue, _login, tokens_api  # noqa: F401  (fixture)
 
 CLAIM = "/api/stock/labels/agent/claim"
@@ -211,3 +214,33 @@ def test_the_database_takes_every_possible_job(queue, good):
     with sessions() as session:
         session.add(LabelJobRow(id=uuid4(), **{**GOOD, **good}))
         session.flush()
+
+
+SWITCH_MORNINGS = (datetime(2027, 3, 28, 10, tzinfo=SHOP_TZ), datetime(2027, 10, 31, 10, tzinfo=SHOP_TZ))
+
+
+def instrument_label_waits_twelve_real_hours(sessions, now):
+    """Also called on PostgreSQL (test_instrument_label_queue_postgres)."""
+    def job(session, at):
+        return add_job(session, tspl=b"SI", copies=1, kind="instrument", lot_id=None, created_by="ОТК", now=at)
+
+    def take(at):
+        return claim(SqlAlchemyWarehouseUnitOfWork(sessions), printer="TSC", host="Склад", now=at)
+    limit = as_utc(now) - timedelta(hours=12)
+    with sessions.begin() as session:
+        older = job(session, (limit - timedelta(minutes=1)).astimezone(SHOP_TZ))
+        younger = job(session, (limit + timedelta(minutes=1)).astimezone(SHOP_TZ))
+    with sessions() as session:
+        states = instrument_job_states(session, [older, younger], now)
+    assert {key: status for key, (status, _error) in states.items()} == {str(older): EXPIRED, str(younger): "pending"}
+    assert take(now).id == younger and take(now) is None                # старая удалена, а не напечатана
+    with sessions.begin() as session:                                   # устаревшая в руках агента: после аренды не вернётся
+        retire_printing(session, [younger], now)
+    assert take((as_utc(now) + LEASE + timedelta(seconds=1)).astimezone(SHOP_TZ)) is None
+    with sessions() as session:
+        assert not session.scalars(select(LabelJobRow.id).where(LabelJobRow.id.in_([older, younger]))).all()
+
+
+@pytest.mark.parametrize("now", SWITCH_MORNINGS, ids=("to-summer", "to-winter"))
+def test_an_instrument_label_waits_twelve_real_hours_on_the_switch_nights(queue, now):
+    instrument_label_waits_twelve_real_hours(queue[4], now)
