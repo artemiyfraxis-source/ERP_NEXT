@@ -46,16 +46,19 @@ export const benchKey = ({ device, restore_fence }: VnaBenchState): string => JS
 const looksFree = ({ device, restore_fence }: VnaBenchState) => device.agent_online && device.vna_online !== false && !device.refusal && !restore_fence;
 
 interface Asked { found: PlanBefore | null; error: string; at: VnaBenchState | null;
-  /** Сеанс не открылся, а план говорит, что открыть можно: переспросим ещё раз, прежде чем убрать отказ. */
-  doubt: boolean }
-const NOTHING: Asked = { found: null, error: "", at: null, doubt: false };
+  /** Сеанс не открылся, а план говорит, что открыть можно: переспросим ещё раз, прежде чем убрать отказ. С какого момента (0 — нет): сразу
+   *  после отказа состояние читается вне очереди, и без паузы слова мелькнули бы на долю секунды. */
+  doubt: number }
+/** Сколько отказ стоит самое меньшее; следующее чтение состояния — через 10 с. */
+const READ_MS = 5000;
+const NOTHING: Asked = { found: null, error: "", at: null, doubt: 0 };
 /** `target` null — показывать нечего (сеанс открыт, изделие не выбрано). План спрашивается, когда выбрали изделие или сменили «на кабеле / снят»;
  *  ещё раз — когда изменилось состояние стенда или сеанс не открылся. Запись трассы с карточки прибора в состоянии не видна: пока отказ
  *  стоит, а стенд с виду свободен, он перепроверяется вместе с чтением состояния; на скрытой странице — нет. `freed` — отказ снят. */
 export function usePlanBefore(target: VnaBenchTarget | null, fields: VnaBenchSessionInput, state: VnaBenchState, openError: string, freed: () => void) {
   const [seen, setSeen] = useState<Asked>(NOTHING), [known, setKnown] = useState(true), [attempt, setAttempt] = useState(0), [hidden, setHidden] = useState(() => document.hidden);
   const about = target && known ? bareTarget(target) : null, bench = benchKey(state);
-  const now = { key: about ? JSON.stringify([about, fields, attempt]) : "", bench, openError, tick: (seen.found?.closed || seen.doubt && openError) && !hidden && looksFree(state) && state !== seen.at ? state : null };
+  const now = { key: about ? JSON.stringify([about, fields, attempt]) : "", bench, openError, tick: (seen.found?.closed || seen.doubt && openError && Date.now() - seen.doubt >= READ_MS) && !hidden && looksFree(state) && state !== seen.at ? state : null };
   const was = useRef<typeof now>({ ...now, key: "" }), request = useRef(0), waiting = useRef(false);
   useEffect(() => () => { request.current += 1; }, []);
   useEffect(() => { const look = () => setHidden(document.hidden); document.addEventListener("visibilitychange", look); return () => document.removeEventListener("visibilitychange", look); }, []);
@@ -71,7 +74,7 @@ export function usePlanBefore(target: VnaBenchTarget | null, fields: VnaBenchSes
     // Тот же вопрос ещё раз: прежний план остаётся на экране, пока нет нового ответа.
     (old ? vnaBenchApi.planBefore(fields, old.target).then((answer): PlanBefore => ({ ...old, ...readAhead(answer) })) : planAhead(vnaBenchApi.planBefore, about, fields)).then((found) => {
       if (!still()) return;
-      setSeen({ found, error: "", at: state, doubt: !found.closed && changed && Boolean(now.openError) });
+      setSeen({ found, error: "", at: state, doubt: !found.closed && changed && now.openError ? Date.now() : 0 });
       if (!found.closed && (old?.closed || !fresh && !changed && seen.doubt)) freed();
     }, (reason) => {
       if (!still()) return;
