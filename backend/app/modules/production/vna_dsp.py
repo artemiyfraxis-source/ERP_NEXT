@@ -255,6 +255,14 @@ def same_frequency(a: float, b: float) -> bool:
     return abs(a - b) <= max(1.0, abs(a) * 1e-9)
 
 
+BAND_EDGE_HZ = 0.5   # a point this far outside a band is on its edge: the sub-hertz precision of an export, not a wider band
+
+
+def inside_band(hz: float, low_hz: float, high_hz: float) -> bool:
+    """The one rule of which points of a sweep belong to a band: a record, its passport and the correction of a КБ ask it."""
+    return low_hz - BAND_EDGE_HZ <= hz <= high_hz + BAND_EDGE_HZ
+
+
 def linear_grid(start_hz: float, stop_hz: float, points: int) -> tuple[float, ...]:
     """The frequencies S2VNA sweeps on a linear profile."""
     step = (stop_hz - start_hz) / (points - 1)

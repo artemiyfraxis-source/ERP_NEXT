@@ -27,7 +27,7 @@ from app.modules.production.vna_dsp import TRACES, TwoPort, cascade, read_touchs
 from app.modules.production.vna_planner import RfAsset, plan_connections
 from app.modules.production.vswr import RecordVswrCommand, VswrVerdict, preview_vswr
 from app.shared.identity import Actor
-from app.workflows import vna_band_correction, vna_bench_api as bench_api, vna_plan_api
+from app.workflows import coax_vswr_api, vna_band_correction, vna_bench_api as bench_api, vna_plan_api
 from app.workflows.coax_passport_pdf import calibration_text
 from app.workflows.coax_public_passport import public_item_passport
 from app.workflows.coax_vswr_api import CoaxRefs
@@ -212,14 +212,20 @@ def test_a_kb_that_passed_by_the_widened_u_only_is_rejected_when_corrected(env, 
         assert record.verdict_reason == f"КСВН {record.max_vswr:f} выше нормы 1,5 с погрешностью ВАЦ ±0,045".replace(".", ",")
 
 
-@pytest.mark.parametrize("band, file_from, first, last", [
-    ((1.0, 6000.0), 1e6, 1.0, 5994.667),      # ends lower than the file
-    ((100.0, 11000.0), 50e6, 108.994, LAST)])   # begins above the start of the file, the sweep below it
-def test_the_file_has_to_cover_the_band_only(env, monkeypatch, band, file_from, first, last):  # noqa: F811
+@pytest.mark.parametrize("band, file_from, first, last, line", [
+    # ends lower than the file
+    ((1.0, 6000.0), 1e6, 1.0, 5994.667, ("667 точек, 1,0 МГц – 5,995 ГГц.", "0,001 – 5,995 ГГц", 667)),
+    # begins above the start of the file, the sweep below it
+    ((100.0, 11000.0), 50e6, 108.994, LAST, ("1211 точек, 109 МГц – 10,998 ГГц.", "0,109 – 10,998 ГГц", 1211))])
+def test_the_file_has_to_cover_the_band_only(env, monkeypatch, band, file_from, first, last, line):  # noqa: F811
     target, adapter = tnc_kb(env, monkeypatch, 1, band_mhz=band, file_from_hz=file_from)
     _found, _item, record, data = recorded(env, target, adapter, 1)
     assert apart(data, kb) < 1e-6 and [data.frequencies[0], data.frequencies[-1]] == pytest.approx([first * 1e6, last * 1e6], abs=1e3)
     assert record.complete and record.verdict == "pass" and [float(record.band_from_mhz), float(record.band_to_mhz)] == list(band)
+    # Every point of the sweep in the band is there: the passport never calls it a part of the norm's band, its file read or not.
+    assert printed(env, target) == line
+    monkeypatch.setattr(coax_vswr_api, "_judged", lambda *_args: None)
+    assert printed(env, target) == line
 
 
 @pytest.mark.parametrize("on", [True, False])

@@ -1111,7 +1111,10 @@ def _judged(uow, item: VswrMeasurement) -> dict[str, Any] | None:
     """По чему судили замер — из его файла: сколько точек в полосе (`points`), какую часть полосы файл покрыл (`band_mhz`) и
     сами кривые, только внутри неё. Паспорт печатает и рисует это, а не `trace` записи: там не больше 500 точек на всю
     развёртку (`vswr.TRACE_LIMIT`), первая из них в полосе — не первая точка файла, а последняя может лежать выше полосы.
-    Файла не прочитать — None: паспорт строится по записи, как раньше."""
+    Файла не прочитать — None: паспорт строится по записи, как раньше.
+
+    Замер до 0226 затухания не записал (`loss_peak_db`): число на его паспорте — с кривой записи, и её же рисует график. По
+    файлу оно было бы другим, а решения по нему нет, — поэтому кривых затухания здесь у него нет."""
     curves = uow.vswr.samples(item.id) or _file_curves(uow, item.id)
     low, high = item.band_from_mhz, item.band_to_mhz
     inside = {name: judged_points(points, low, high) for name, points in curves.items()}
@@ -1124,7 +1127,8 @@ def _judged(uow, item: VswrMeasurement) -> dict[str, Any] | None:
         "band_mhz": covered_band([curves[name] for name in ends], low, high),
         # Кривые те же, что у записи; у решения контролёра и у замера до 0182 она одна, без имени.
         **({"traces": [{"name": row.name, "quantity": row.quantity,
-                        "trace": _drawn(inside.get(row.name, ()), "value", lowest=row.quantity == "magnitude")} for row in item.traces]}
+                        "trace": _drawn(inside.get(row.name, ()), "value", lowest=row.quantity == "magnitude")}
+                       for row in item.traces if row.quantity == "vswr" or item.loss_peak_db is not None]}
            if item.traces else {"trace": _drawn(inside[summary if summary in ends else ends[0]], "vswr")}),
     }
 

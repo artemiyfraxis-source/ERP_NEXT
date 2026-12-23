@@ -6,12 +6,14 @@ import math
 
 import pytest
 
+from app.modules.production import vswr
 from app.modules.production.infrastructure import SqlAlchemyVswrRepository
 from app.modules.production.vswr import TRACE_LIMIT
+from app.shared.public_url import item_passport_path, public_settings
 from app.workflows import coax_public_passport as public_api, coax_vswr_api
-from app.workflows.coax_passport_pdf import calibration_text, chart_panels, loss_series, peak, vswr_series
+from app.workflows.coax_passport_pdf import calibration_text, chart_panels, coax_passport_pdf, loss_series, peak, vswr_series
 from tests.production.test_api import production_api  # noqa: F401
-from tests.workflows.test_coax_passport_pdf import TEST_SECRET, _accept, _text
+from tests.workflows.test_coax_passport_pdf import TEST_SECRET, _accept, _anonymous, _text
 from tests.workflows.test_coax_vswr_api import NORM, _as, _body, _card, _confirm_held, _hold, _instrument, _launch
 
 GRID = [1e6 + (18e9 - 1e6) / 2000 * i for i in range(2001)]   # the shop's grid: … 10 998,389 and 11 007,388 МГц
@@ -111,16 +113,68 @@ def test_a_file_that_cannot_be_read_leaves_the_passport_as_it_was(production_api
     assert "judged" not in passport["checks"][0] and said(passport)[0].startswith("306 точек, замер ")
 
 
-def test_an_issued_passport_stays_the_document_it_was(production_api, monkeypatch):  # noqa: F811
-    """Its PDF comes from the archive, byte for byte: the new line is for passports issued from now on."""
+def words(content: bytes) -> str:
+    return " ".join(_text(content).replace("\u00a0", " ").split())
+
+
+def test_a_measurement_from_before_0226_keeps_the_loss_it_was_printed_with(production_api, monkeypatch):  # noqa: F811
+    """It stored no loss: the number of its passport was read off the curve of the record, and nothing was decided by it. By the file
+    it would be another one, so it is left alone, in the line and over the charts; the band and the points are the file's."""
+    client, _ = production_api
+    with monkeypatch.context() as before:
+        before.setattr(vswr, "loss_result", lambda *_args: vswr.LossResult())
+        task, record = measured(client, sweep())
+    assert record["loss"] is None
+    passport = passport_of(client, task)
+    check, = passport["checks"]
+    assert said(passport) == ("1223 точки, 1,0 МГц – 11 ГГц.", "0,001 – 11 ГГц")
+    assert [one["name"] for one in check["judged"]["traces"]] == ["S11", "S22"]
+    drawn = peak(loss_series({"measurement": record}))   # as the passport took it until now
+    assert drawn[0] > 11000 and check["loss"] == dict(peak_db=round(drawn[1], 3), peak_mhz=drawn[0], norm_db=1.3, verdict=None)
+    assert peak(loss_series(check)) == drawn and max(point[0] for panel in chart_panels(passport)[:2] for point in panel.points) == 10998.389
+    assert "Затухание пик 1,14 дБ (на 11,04 ГГц), норма ≤ 1,3 дБ" in words(coax_passport_pdf(passport))
+
+
+@pytest.mark.parametrize("old", [True, False], ids=["issued before", "issued now"])
+def test_the_electronic_passport_repeats_the_paper_one(production_api, monkeypatch, old):  # noqa: F811
+    """A passport issued by the curve of the record stays that document, and its page says the same until it is issued again. The
+    sheet itself tells how it was drawn; one issued from now on has the line of the file on both."""
     client, _ = production_api
     task, _record = measured(client, sweep())
     _accept(task)
-    url = f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf"
+    url = f"/api/production/vswr/tasks/{task['id']}/serials/1/passport"
+
+    def paper() -> bytes:
+        _as({"quality": "edit", "production": "edit"})
+        answer = client.get(url + ".pdf")
+        assert answer.status_code == 200, answer.text
+        return answer.content
+
+    def page() -> str:
+        address = item_passport_path(passport_of(client, task)["product"]["factory_number"], public_settings())
+        _anonymous()
+        answer = client.get(address)
+        assert answer.status_code == 200, answer.text
+        _as({"quality": "edit", "production": "edit"})
+        return answer.text
+
+    by_record, by_file = ("306 точек, замер 28 МГц – 11,034 ГГц из полосы нормы 1,0 МГц – 11 ГГц", "0,028 – 11,034 ГГц"), (
+        "1223 точки, 1,0 МГц – 11 ГГц", "0,001 – 11 ГГц")
     with monkeypatch.context() as before:
-        before.setattr(coax_vswr_api, "_judged", lambda *_args: None)   # as it was issued until now
-        issued = client.get(url)
-    assert issued.status_code == 200, issued.text
-    assert "306 точек, замер" in " ".join(_text(issued.content).replace("\u00a0", " ").split())
-    assert client.get(url).content == issued.content
-    assert said(passport_of(client, task))[0] == "1223 точки, 1,0 МГц – 11 ГГц."
+        if old:
+            before.setattr(coax_vswr_api, "_judged", lambda *_args: None)   # as it was issued until now
+        issued, shown = paper(), page()
+    line, band = by_record if old else by_file
+    assert line in words(issued) and band in shown
+    assert paper() == issued and page() == shown   # the same document and the same page, whatever the code does now
+    again = client.post(url + "/reissue", json={"reason": "строка полосы по файлу"})
+    assert again.status_code == 200, again.text
+    assert by_file[0] in words(paper()) and by_file[1] in page()
+
+
+def test_a_band_with_one_point_of_the_sweep_says_so(production_api):  # noqa: F811
+    client, _ = production_api
+    task, record = measured(client, sweep(), {**BAND, "bandMhz": [1570, 1580]})
+    passport = passport_of(client, task)
+    assert record["complete"] and said(passport) == ("1 точка, 1,57 ГГц – 1,58 ГГц.", "1,57 – 1,58 ГГц")
+    assert "1 точка, 1,57 ГГц – 1,58 ГГц." in words(coax_passport_pdf(passport))
