@@ -12,7 +12,9 @@ from app.modules.production.infrastructure import SqlAlchemyVswrRepository
 from app.modules.production.vswr import TRACE_LIMIT
 from app.shared.public_url import item_passport_path, public_settings
 from app.workflows import coax_public_passport as public_api, coax_vswr_api
-from app.workflows.coax_passport_pdf import calibration_text, chart_panels, coax_passport_pdf, loss_series, peak, vswr_series
+from app.workflows.coax_passport_pdf import (
+    calibration_text, chart_panels, coax_passport_pdf, drawn_from_file, loss_series, peak, vswr_series,
+)
 from tests.production.test_api import production_api  # noqa: F401
 from tests.workflows.test_coax_passport_pdf import TEST_SECRET, _accept, _anonymous, _text
 from tests.workflows.test_coax_vswr_api import NORM, _as, _body, _card, _confirm_held, _hold, _instrument, _launch
@@ -177,6 +179,11 @@ def test_the_electronic_passport_repeats_the_paper_one(production_api, monkeypat
     again = client.post(url + "/reissue", json={"reason": "строка полосы по файлу"})
     assert again.status_code == 200, again.text
     assert by_file[0] in words(paper()) and on_page(page()) == by_file[1]
+
+
+def test_an_archived_sheet_that_cannot_be_read_counts_as_an_old_one():
+    """The page of its item is drawn as before and never fails because of it."""
+    assert not any(drawn_from_file(content) for content in (b"", b"%PDF-1.4 broken", b"%PDF-1.4\n%%EOF"))
 
 
 def test_a_band_with_one_point_of_the_sweep_says_so(production_api):  # noqa: F811
