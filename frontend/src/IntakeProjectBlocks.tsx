@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { DeliveryValues, ProjectAddressee } from "./api";
 import { isPickup, termsText } from "./carriers";
-import { formatDay } from "./format";
+import { formatDay, formatDayMonth } from "./format";
 import { updLabel } from "./ShipmentData";
 import "./deliveryFields.css";
 
@@ -26,9 +26,11 @@ function Panel({ title, onEdit, children, className = "intake-panel" }: { title:
 
 export interface DeliveryGroup { delivery: DeliveryValues; items: string[] }
 
-export function IntakeProjectBlocks({ groups, projectCard, canEdit, onEditDelivery, onEditPlan }: {
+export function IntakeProjectBlocks({ groups, projectCard, projectDeadline, canEdit, onEditDelivery, onEditPlan }: {
   groups: DeliveryGroup[];
   projectCard: ProjectAddressee | null | undefined;
+  /** Срок проекта: показывается, пока своего срока отправки не задали. */
+  projectDeadline?: string | null;
   canEdit: boolean;
   /** `items` — КБ группы: «Доставка КБ» открывается на них. */
   onEditDelivery: (items: string[]) => void;
@@ -44,7 +46,8 @@ export function IntakeProjectBlocks({ groups, projectCard, canEdit, onEditDelive
   });
   const plan = <Panel title="Срок и комментарии" className="intake-panel intake-strip-section" onEdit={canEdit ? onEditPlan : undefined}>
     <div className="intake-strip">
-      <Field label="Срок">{projectCard?.plan_date ? formatDay(projectCard.plan_date) : dash}</Field>
+      <Field label="Срок">{projectCard?.plan_date ? formatDay(projectCard.plan_date)
+        : projectDeadline ? <span title={`Срок проекта ${formatDay(projectDeadline)}; свой срок отправки не задан`}>{formatDayMonth(projectDeadline)} (проект)</span> : dash}</Field>
       <Field label="Комментарий для склада">{projectCard?.note?.trim() || dash}</Field>
       <Field label="Для перевозчика"><span className="muted">после упаковки</span></Field>
       <Field label="Организация">{organizations.length ? organizations.join("; ") : dash}</Field>

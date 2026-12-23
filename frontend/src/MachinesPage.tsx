@@ -348,6 +348,7 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
     {hasSource && resolved?.route !== route && <p className="empty">Проверка задания…</p>}
     {equipment && sourceReady && data && !opened && <p className="error-banner" role="alert">Станок из ссылки не найден — откройте инструкцию заново</p>}
     {error && <div className="error-banner" role="alert">{error}</div>}
+    {data?.notice && <p className="warning-inline" role="status">{data.notice}</p>}
     {!data && !error
       ? <p className="empty">Загрузка…</p>
       : <>

@@ -69,6 +69,8 @@ export interface MachinesList {
   rows: MachineRow[];
   /** Порядок семейств станков. */
   families?: string[];
+  /** Что не так в настройке сервера для станков; нет поля — всё в порядке или старый сервер. */
+  notice?: string;
 }
 
 /** Часть «Наладка» карточки станка: модель наладки, что стоит сейчас, эталоны, открытые задания, журнал. */
@@ -170,6 +172,8 @@ interface MachineCardBase {
   error_raw?: string | null;
   /** Когда ПЛК отвечал в последний раз (ISO); null — не отвечал. */
   plc_seen_at?: string | null;
+  /** Чем агент станка подтверждает обмен с сервером: подписью или прежним токеном; нет поля — старый сервер. */
+  channel?: { signed: boolean; signed_only: boolean; text: string };
 }
 
 export interface MachineCard extends MachineCardBase {
