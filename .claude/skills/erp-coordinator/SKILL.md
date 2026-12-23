@@ -165,6 +165,25 @@ them by absolute path.
 - «что по сессиям» → from live state: per lane task, stage, next step, blocker; then the owner's open items. Russian,
   short.
 
+## What the night of 22–23.12.2026 cost — now rules
+- Release what is READY, looked at and green; never hold a batch for a lane that is not there yet (an hour lost
+  waiting for one window). The owner, 23.12: a button release in shift is fine.
+- A draft hides red CI: once a PR is READY by code, mark it ready to RUN the gate, merge only on three yeses (gate on
+  the exact SHA, review, your look); a ready PR that must not merge yet goes back to draft.
+- Second FIX on one PR → stop patching: split it by risk class, or cut it to «as `main` plus a flag or a remark» and
+  move the clever part to its own PR. Third FIX on one class of defect → replace case fixes with one fail-safe rule
+  and demand a property or enumeration test that closes the class.
+- A line of your fix list that changes existing behaviour cites the owner's decision (date) or says «mine» — check
+  memory first; a worker caught one that contradicted the owner.
+- Production-copy runs start DETACHED on the server (`nohup` + poll, the `run-*.sh` wrappers in `erp-tools`): the
+  laptop's link drops and a killed run leaves a half-restored copy that fails the next one. A look script that did
+  not reach the target state is not a look — read its log before you call a screen seen.
+- Never start a release while a rehearsal script is between its two images: wait for no rehearsal CONTAINER and no
+  rehearsal SCRIPT on the server.
+- After a power-off: `git fsck` (twice — the first run may race the agents), push every branch with unpushed commits
+  to `backup-<date>/<branch>`, resume agents asking for `git status` first, and verify a release that was in flight
+  (`gh run view`, prod `/version.json`) before anything else.
+
 ## Workflows (`.claude/workflows/`, call by name; `repo` = the main checkout, forward slashes)
 - `review-pr` — args `repo`, `pr`, `branch`, `dims`, `note`; valid `dims` are exactly `bugs`, `domain`, `rules`,
   `tests` (anything else fails the run).
