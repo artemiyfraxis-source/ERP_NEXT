@@ -14,7 +14,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from app.shared.persistence import Base
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
-from app.shared.clock import as_utc
+from app.shared.clock import as_utc, elapsed, shop_ago
 
 from .scan_agents import LIVE_FOR, ScanAgentRow, strict_scanner_version
 from .scan_jobs import FAILED, OPEN_STATUSES, ScanJobClosed, ScanJobRow, _session
@@ -99,7 +99,7 @@ def queued_jobs(row: PrinterRow) -> set[str]:
 
 
 def _online(now, kind):
-    return (PrinterRow.kind == kind, PrinterRow.present.is_(True), PrinterRow.last_seen >= now - LIVE_FOR,
+    return (PrinterRow.kind == kind, PrinterRow.present.is_(True), PrinterRow.last_seen >= shop_ago(now, LIVE_FOR),
             ScanAgentRow.legacy.is_(False))
 
 
@@ -177,19 +177,14 @@ def instrument_identity(session, instrument_id: UUID) -> VnaIdentityRow | None:
     return session.get(VnaIdentityRow, instrument_id)
 
 
-def _observed_utc(value: datetime, now: datetime) -> datetime:
-    # SQLite strips offsets from the ERP clock's shop wall time.
-    return as_utc(value if value.tzinfo else value.replace(tzinfo=now.tzinfo))
-
-
 def associate_vna(uow, *, instrument_id: UUID, serial: str, machine_id: str, actor: Actor, now: datetime) -> None:
     with uow:
         session = _session(uow)
         control = session.get(VnaControlRow, (machine_id, serial))
         device = session.get(DeviceRow, (machine_id, "arinst", serial))
         if (not control or control.source != "arinst" or not control.identity_verified or not device or not device.present
-                or _observed_utc(control.reported_at, now) < as_utc(now) - LIVE_FOR
-                or _observed_utc(device.last_seen, now) < as_utc(now) - LIVE_FOR):
+                or elapsed(control.reported_at, now) > LIVE_FOR
+                or elapsed(device.last_seen, now) > LIVE_FOR):
             raise ScanJobClosed("Сначала подтвердите UID подключённого Arinst через агент ERP")
         existing = instrument_identity(session, instrument_id)
         if existing:
@@ -254,7 +249,7 @@ def control_heartbeat(uow, machine_id: str, capability: dict | None, now: dateti
             owned = list(session.scalars(select(DeviceRow).join(VnaBindingRow,
                 (DeviceRow.device_id == VnaBindingRow.serial) & (DeviceRow.machine_id == VnaBindingRow.machine_id)).where(
                 DeviceRow.machine_id == machine_id, DeviceRow.kind == "s2vna", DeviceRow.present.is_(True),
-                DeviceRow.last_seen >= now - LIVE_FOR)))
+                DeviceRow.last_seen >= shop_ago(now, LIVE_FOR))))
             reports = [{**capability, "serial": owned[0].device_id, "name": owned[0].name, "source": "s2vna", "control_ready": True,
                         "identity_verified": True}] if capability and len(owned) == 1 else []
         for item in reports:
@@ -309,15 +304,13 @@ def _control(session, machine_id, serial, source):
 def control_capability(session, machine_id: str, now: datetime, *, serial: str = "", source: str = "s2vna") -> list[str]:
     pc, control = session.get(ScanAgentRow, machine_id), _control(session, machine_id, serial, source)
     reported = control.reported_at if control else None
-    if reported is not None and reported.tzinfo is None:
-        reported = reported.replace(tzinfo=now.tzinfo)  # SQLite drops timezone information.
     try:
         installed = tuple(int(p) for p in pc.version.split(".")) if pc else ()
     except ValueError:
         installed = ()
     # Protocol 2 is a superset of 1: a v2 agent still serves v1 session commands.
     if (not pc or pc.legacy or len(installed) != 3 or installed <= (2, 7, 0) or not control
-            or control.version not in ((3,) if source == "arinst" else (1, 2)) or reported < now - LIVE_FOR):
+            or control.version not in ((3,) if source == "arinst" else (1, 2)) or elapsed(reported, now) > LIVE_FOR):
         raise ScanJobClosed("Агент не поддерживает актуальный протокол vna_control версии 1 или 2")
     if source == "arinst":
         if not control.control_ready or not control.identity_verified or control.license_state != "not_required":
@@ -366,7 +359,7 @@ def scanner_agents(uow, now: datetime) -> list[dict]:
         session = _session(uow)
         rows = session.execute(select(ScanAgentRow, DeviceRow).join(DeviceRow).where(
             ScanAgentRow.legacy.is_(False), DeviceRow.kind == "scan", DeviceRow.present.is_(True),
-            DeviceRow.last_seen >= now - LIVE_FOR,
+            DeviceRow.last_seen >= shop_ago(now, LIVE_FOR),
         ).order_by(ScanAgentRow.pc_name, DeviceRow.name, DeviceRow.device_id))
         agents = {}
         for pc, device in rows:
@@ -384,7 +377,7 @@ def offline_scanners(uow, now: datetime) -> list[dict]:
     with uow:
         rows = _session(uow).execute(select(ScanAgentRow, DeviceRow).join(DeviceRow).where(
             ScanAgentRow.legacy.is_(False), DeviceRow.kind == "scan",
-            or_(DeviceRow.present.is_(False), DeviceRow.last_seen < now - LIVE_FOR)))
+            or_(DeviceRow.present.is_(False), DeviceRow.last_seen < shop_ago(now, LIVE_FOR))))
         return [{"agent_id": pc.machine_id, "scanner_id": device.device_id,
                  "name": device.name, "pc": pc.pc_name or pc.machine_id} for pc, device in rows]
 
@@ -402,7 +395,7 @@ def transfer_vna(uow, *, serial: str, owner: str, target: str, instrument_id: UU
         session = _session(uow)
         target_device = session.scalar(select(DeviceRow).where(
             DeviceRow.machine_id == target, DeviceRow.kind == source, DeviceRow.device_id == serial,
-            DeviceRow.present.is_(True), DeviceRow.last_seen >= now - LIVE_FOR))
+            DeviceRow.present.is_(True), DeviceRow.last_seen >= shop_ago(now, LIVE_FOR)))
         if target == owner or target_device is None:
             raise ScanJobClosed("Выберите другой ПК, который сейчас сообщает этот серийный номер ВАЦ")
         moved = session.execute(update(VnaBindingRow).where(
@@ -437,7 +430,7 @@ def vna_agents(uow, now: datetime, source: str, serial: str = "", *, online: boo
             # The explicitly labelled legacy import route has no verified hardware identity.
             query = query.where(DeviceRow.device_id == "arinst")
         if online:
-            query = query.where(DeviceRow.present.is_(True), DeviceRow.last_seen >= now - LIVE_FOR)
+            query = query.where(DeviceRow.present.is_(True), DeviceRow.last_seen >= shop_ago(now, LIVE_FOR))
         rows = _session(uow).execute(query.order_by(DeviceRow.last_seen.desc(), ScanAgentRow.pc_name))
         return [{"id": pc.machine_id, "pc": pc.pc_name or pc.machine_id, "version": pc.version,
                  "vna": {"name": device.name, "ready": True, "reason": ""} if source == "s2vna" else None,

@@ -512,6 +512,21 @@ it("allows at most three fixtures per side and counts them in the summary", asyn
   expect(screen.getByRole("group", { name: "Порт 2 → изделие" })).toBeInTheDocument();
 });
 
+it("the tick of a fixture names the side it brings to the VNA: side 2 at port 1, side 1 at port 2", async () => {
+  // `reversed` на порту 2 — к порту сторона 1; под прежней подписью «сторона 2 к ВАЦ» отметка давала обратную поправку.
+  const planned = await openChain(si035, chainFixtures());
+  await screen.findAllByRole("option", { name: "СИ.008 · Переход СИ.008" });
+  fireEvent.change(screen.getByLabelText(/^Оснастка слева/), { target: { value: "si-008" } });
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: [{ instrument_id: "si-008", reversed: false }] }));
+  fireEvent.change(await screen.findByLabelText(/^Оснастка справа/), { target: { value: "si-041" } });
+  await screen.findByLabelText("1) Оснастка справа");
+  expect(screen.getAllByLabelText(/сторона [12] к ВАЦ/).map((tick) => [tick.getAttribute("name"), tick.parentElement?.textContent?.trim()]))
+    .toEqual([["vna-fixture-left-1-reversed", "сторона 2 к ВАЦ"], ["vna-fixture-right-1-reversed", "сторона 1 к ВАЦ"]]);
+  fireEvent.click(screen.getByLabelText("сторона 1 к ВАЦ"));
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: [{ instrument_id: "si-008", reversed: false }],
+    right: [{ instrument_id: "si-041", reversed: true }] }));
+});
+
 it("renders an old plan target with a single fixture object and rewrites it as a list on change", async () => {
   const old = { ...si035, left: { instrument_id: "si-008", reversed: true }, right: null } as unknown as VnaBenchTarget;
   const planned = await openChain(old, chainFixtures());

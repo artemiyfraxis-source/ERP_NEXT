@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
@@ -9,6 +9,7 @@ from app.modules.equipment_setup.application import ConcurrentSetupUpdate, Setup
 from app.modules.equipment_setup.domain import SetupValidationError
 from app.modules.equipment_setup.recipe_application import PublishRecipeCommand, RecordTrialCommand, publish_recipe, record_trial
 from app.modules.equipment_setup.recipes import RecipeField
+from app.shared.clock import SHOP_TZ, as_utc
 from tests.equipment_setup.test_application import NOW, U2, assign, change, env, principal
 
 
@@ -82,6 +83,24 @@ def test_other_site_master_and_technician_cannot_publish(recipe_env, index):
 
 def trial_command(task):
     return RecordTrialCommand(uuid4(), task.id, task.version, "Диаметр", Decimal("2.0100"), "мм")
+
+
+@pytest.mark.parametrize("now", (datetime(2026, 12, 22, 10, tzinfo=SHOP_TZ), datetime(2027, 10, 31, 2, 0, 5, tzinfo=SHOP_TZ, fold=1)),
+                         ids=("weekday", "second-pass"))
+def test_a_trial_is_compared_with_the_task_by_real_time(recipe_env, now):
+    """31.10, второй проход 02:00–03:00: задание изменили в 02:59:55 первого прохода — измерение через 10 с не «раньше» его, а два
+    измерения в один миг идут по порядку."""
+    uow = recipe_env[0]
+    task = change(recipe_env, assign(recipe_env), SetupAction.START)
+    ago = lambda seconds: (as_utc(now) + timedelta(seconds=-seconds)).astimezone(SHOP_TZ)  # noqa: E731
+    uow.tasks.items[task.id] = task = replace(task, updated_at=ago(10))
+    first = record_trial(trial_command(task), uow, principal=principal(recipe_env[2]), now=now)
+    assert as_utc(first.measured_at) == as_utc(now)
+    second = record_trial(trial_command(uow.tasks.get(task.id)), uow, principal=principal(recipe_env[2]), now=now)
+    assert as_utc(second.measured_at) - as_utc(first.measured_at) == timedelta(microseconds=1)
+    uow.tasks.items[task.id] = task = replace(uow.tasks.get(task.id), updated_at=ago(-10))
+    with pytest.raises(SetupValidationError, match="раньше изменения"):
+        record_trial(trial_command(task), uow, principal=principal(recipe_env[2]), now=now)
 
 
 def test_trial_is_pinned_to_task_and_cas_idempotent_without_qc_verdict(recipe_env):

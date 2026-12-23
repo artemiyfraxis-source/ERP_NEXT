@@ -52,7 +52,7 @@ from app.modules.warehouse.domain import WarehouseValidationError
 from app.modules.warehouse.label_jobs import LabelAgentRow
 from app.modules.warehouse.mfp_names import is_network_port, physical_groups
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
-from app.shared.clock import shop_now
+from app.shared.clock import elapsed, shop_now
 from app.shared.http_auth import Principal, projects_view_principal, require_section
 
 log = logging.getLogger(__name__)
@@ -207,10 +207,7 @@ def project_drawings(request: Request, project: str, only: set[UUID] | None = No
 
 
 def _fresh(moment: datetime | None, now: datetime) -> bool:
-    if moment is None:
-        return False
-    moment = moment.replace(tzinfo=now.tzinfo) if moment.tzinfo is None else moment
-    return moment >= now - LIVE_FOR
+    return moment is not None and elapsed(moment, now) <= LIVE_FOR
 
 
 def printers(warehouse_factory, actor_id: UUID | None, now: datetime) -> tuple[list[dict], dict | None]:

@@ -15,6 +15,8 @@ import hashlib
 import json
 from typing import Any, Literal, Mapping
 
+from app.shared.clock import elapsed
+
 from .snapshot import SCHEMA_VERSION, dump_design, parse_design
 
 # The harness drawing (TECHMAP-GRAPHER design document, schemaVersion 1) kept as a КД row of its position.
@@ -72,10 +74,7 @@ class HarnessRevision:
         """An autosave of `saved_by` at `now` folds into this row instead of starting a new one."""
         if self.kind != "saved" or self.closed or self.saved_by != saved_by or self.started_at is None:
             return False
-        started, moment = self.started_at, now
-        if (started.tzinfo is None) != (moment.tzinfo is None):  # SQLite hands times back without the zone
-            started, moment = started.replace(tzinfo=None), moment.replace(tzinfo=None)
-        return timedelta(0) <= moment - started <= FOLD_WINDOW
+        return timedelta(0) <= elapsed(self.started_at, now) <= FOLD_WINDOW
 
 
 def plain(value: Any) -> Any:
