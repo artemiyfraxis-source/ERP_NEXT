@@ -234,6 +234,8 @@ it("reads what was decided about a check of the VNA: the piece taken once more a
   expect(auditDetails({ ...left, out: ["ХХ п.1 — Δ отражения 0,8 дБ при пределе 0,61 дБ", "СН п.1 — |Г| 0,5 при пределе 0,25"] }, "production.vna_check_abandoned"))
     .toBe("снято подключений: 7 · вне допуска: ХХ п.1 — Δ отражения 0,8 дБ при пределе 0,61 дБ; СН п.1 — |Г| 0,5 при пределе 0,25");
   expect(auditDetails({ ...left, out: [] }, "production.vna_check_abandoned")).toBe("снято подключений: 7 · всё снятое в допуске");
+  const last_at = new Date(2026, 11, 23, 14, 5).toISOString();   // проверку могли бросить задолго до новой, в закрытом сеансе
+  expect(auditDetails({ ...left, last_at, out: [] }, "production.vna_check_abandoned")).toBe("снято подключений: 7, последнее 23.12.2026 14:05 · всё снятое в допуске");
 });
 
 it("reads the reference value correction from a maintenance script", () => {

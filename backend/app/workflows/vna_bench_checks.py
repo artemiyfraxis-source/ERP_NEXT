@@ -318,6 +318,7 @@ FLEX_DROPPED = "Шевеление кабелей отменено владел�
 NEWER_CHECK = "После этой проверки начата новая — продолжайте её"
 KIT_AGENT = "2.16.1"   # an older one drops the short S2VNA answers for as «SHOR»: the kit would look broken
 FIX_THE_CARD = "Исправьте карточку или закройте сеанс"
+ABANDONED = "production.vna_check_abandoned"
 OTHER_WINDOW = ("Эталонную кривую снимают в новом окне стенда: между подключениями переход отключают и поворачивают на 120°. "
                 "Обновите страницу (F5) и продолжите в нём")
 
@@ -536,21 +537,27 @@ def _left_out(uow, row, own: Collection[UUID], now: datetime) -> list[str]:
     return found
 
 
-def _left_unfinished(uow, repository, row) -> dict | None:
-    """What a new monthly check leaves behind in the last one of the session: the connections no row of the journal speaks of
-    and what was out of tolerance among them; None — nothing. They stay in the base, but nobody goes on from them
-    (`_last_monthly`)."""
-    run = next((run for run in reversed(_runs(row)) if run["kind"] == "kit_standards"), None)
-    if run is None:
+def _left_unfinished(uow, repository, row, now: datetime) -> dict | None:
+    """What a new monthly check leaves behind in the last one of this VNA: the connections no row of the journal speaks of and what
+    was out of tolerance among them; None — nothing, or it was said already. The last one may be of another session, closed in the
+    middle of the check: nobody goes on from it either (`_last_monthly`)."""
+    item = VnaBenchItemRow
+    last = uow.session.scalar(
+        select(item).join(VnaSessionRow, VnaSessionRow.id == item.session_id).join(VnaCommandRow, VnaCommandRow.id == item.command_id)
+        .where(VnaSessionRow.instrument_id == row.instrument_id, item.kind == "kit_standards")
+        .order_by(item.created_at.desc(), VnaCommandRow.expected_version.desc()).limit(1))
+    if last is None or any(told.details.get("check_id") == str(last.run_id)
+                           for told in uow.audit.for_aggregate(row.instrument_id, (ABANDONED,))):
         return None
-    rows = repository.items(row.id, run["run_id"])
+    rows = repository.items(last.session_id, last.run_id)
     written = next((n for n in range(len(rows), 0, -1) if rows[n - 1].result.get("check_id")), 0)
     series: dict[UUID, list] = {}
     for made in rows[written:]:
         series.setdefault(made.group_id, []).append(made)
     if not series:
         return None
-    return dict(check_id=run["run_id"], made=len(rows) - written, out=[said for one in series.values() if (said := out_text(one))])
+    return dict(check_id=str(last.run_id), made=len(rows) - written, last_at=as_utc(bench.aware(last.created_at, now)).isoformat(),
+                out=[said for one in series.values() if (said := out_text(one))])
 
 
 def _journal_choice(uow, principal, row, now, event_type: str, **details) -> None:
@@ -710,8 +717,8 @@ def start_check(session_id: UUID, payload: CheckInput, principal: Person, now: N
                              selection=payload.selection)
             steps = bench.item_steps(profile, bench_screen(_screen(uow, "engineer")), None, meta)
             steps.append(bench.step("read_kit", dict(label=payload.label), item=meta))
-            if left := _left_unfinished(uow, repository, row):
-                _journal_choice(uow, principal, row, now, "production.vna_check_abandoned", **left)
+            if left := _left_unfinished(uow, repository, row, now):
+                _journal_choice(uow, principal, row, now, ABANDONED, **left)
         repository.append(row, steps, now, error="")
     return _act(factory, session_id, principal, now, action, disconnects=True)
 

@@ -17,7 +17,7 @@ from app.modules.production.rf_interfaces import RfInterface
 from app.modules.production.vna_check_infrastructure import VnaCheckRow
 from app.modules.production.vna_port_adapters import PortPlane
 from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaSessionRow
-from app.shared.clock import shop_moment
+from app.shared.clock import as_utc, shop_moment
 from app.shared.persistence import AuditEventRow
 from app.workflows import vna_bench_checks as checks
 from tests.workflows import test_vna_bench_api as stand
@@ -523,19 +523,21 @@ def test_a_check_left_for_a_new_one_is_journaled_with_what_was_out_and_its_rows_
     """Two pieces out: the check cannot pass any more. The operator begins anew under the same calibration."""
     begin(monthly)
     begin(monthly)
-    assert told(monthly, "production.vna_check_abandoned") == []   # nothing was connected in the first one
+    assert told(monthly, checks.ABANDONED) == []   # nothing was connected in the first one
     press(monthly, wrong={"open_p1", "short_p1"}, times=5)
     left = check_of(monthly)["id"]
     begin(monthly)
-    assert told(monthly, "production.vna_check_abandoned") == [("Admin", {"made": 5, "out": [
+    assert told(monthly, checks.ABANDONED) == [("Admin", {"made": 5, "last_at": as_utc(monthly["clock"].now).isoformat(), "out": [
         "ХХ п.1 — Δ отражения N дБ при пределе N дБ", "КЗ п.1 — Δ отражения N дБ при пределе N дБ"]})]   # the short by two connections of three
+    begin(monthly)   # over one with nothing connected yet: what was left before it has been said
+    assert len(told(monthly, checks.ABANDONED)) == 1
     with monthly["sessions"]() as session:
         assert session.scalar(select(func.count()).select_from(VnaBenchItemRow).where(VnaBenchItemRow.run_id == UUID(left))) == 5
     press(monthly)
     assert check_of(monthly)["status"] == "passed"
     assert len(left_out(journal(monthly)[-1][1])) == 2   # and the row of the new one names them
     begin(monthly)
-    assert len(told(monthly, "production.vna_check_abandoned")) == 1   # a check that is over is left behind by nobody
+    assert len(told(monthly, checks.ABANDONED)) == 1   # a check that is over is left behind by nobody
 
 
 def test_a_repeat_left_for_a_new_check_is_journaled_the_failed_check_is_already_in_the_journal(monthly):
@@ -544,7 +546,7 @@ def test_a_repeat_left_for_a_new_check_is_journaled_the_failed_check_is_already_
     repeat(monthly, "thru")
     press(monthly, times=2)
     begin(monthly)
-    assert told(monthly, "production.vna_check_abandoned") == [("Admin", {"made": 2, "out": []})]
+    assert told(monthly, checks.ABANDONED) == [("Admin", {"made": 2, "last_at": as_utc(monthly["clock"].now).isoformat(), "out": []})]
     assert [passed for passed, _note in journal(monthly)] == [False]
 
 
@@ -904,6 +906,9 @@ def test_a_failure_left_in_an_unfinished_check_is_named_by_the_next_one_and_only
         calibrate_from_waiting(monthly, state(monthly))
         calibrated = clock.now
     begin(monthly)
+    # The audit of the VNA too, whichever session it was left in: closed in the middle of the check, that one cannot say it any more.
+    left = [] if where == "another VNA" else [("Admin", {"made": 6, "last_at": as_utc(at).isoformat(), "out": ["КЗ п.1 — Δ отражения N дБ при пределе N дБ"]})]
+    assert told(monthly, checks.ABANDONED) == left
     press(monthly)
     [(passed, note)] = journal(monthly)
     before = f"до калибровки от {shop(calibrated)}" if calibrated else "в незаконченной проверке"
@@ -911,7 +916,7 @@ def test_a_failure_left_in_an_unfinished_check_is_named_by_the_next_one_and_only
         f"КЗ п.1 — Δ отражения N дБ при пределе N дБ, {shop(at)}, {before}"])
     begin(monthly)
     press(monthly)
-    assert left_out(journal(monthly)[1][1]) == []   # the row before has said it
+    assert left_out(journal(monthly)[1][1]) == [] and told(monthly, checks.ABANDONED) == left   # the row before has said it
 
 
 def test_the_row_of_the_journal_is_never_cut_however_much_it_has_to_name(monthly, monkeypatch):
