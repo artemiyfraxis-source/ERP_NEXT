@@ -2395,8 +2395,9 @@ def purge_project_tails(
 
     The project's journal in the production plan goes whole — blockers, deadlines, comments, «Проверка ТК»,
     «Отметка плана» — so a project created again under the same number does not show the old one (owner 04.10).
-    Production tasks without recorded work (no box, session, output, defect, «взял/закончил») and not handed to a
-    site whole; kit requests with nothing issued and not picked — their reserve goes back to the lot; purchase
+    Production tasks without recorded work (no box, session, output, defect, «взял/закончил»), with no item measured or
+    inspected and not handed to a site whole; kit requests with nothing issued and not picked — their reserve goes back
+    to the lot; purchase
     requests together with all their procurement lines while nothing moved there (`removal_blocker`: no supplier
     order, invoice, КП money, payment, receipt or «Со склада» reserve — owner 04.10), or still «Новый» with no
     line at all. The project is matched exactly after normalisation
@@ -2421,6 +2422,7 @@ def purge_project_tails(
                             if normalize_project_number(task.project) == canon), key=lambda task: task.number)
             worked = uow.production.worked([task.id for task in tasks]) if tasks else set()
             printed = uow.production.printed_factory_numbers([task.id for task in tasks]) if tasks else {}
+            evidenced = uow.production.evidenced([task.id for task in tasks]) if tasks else set()
             for task in tasks:
                 label = f"{task.number} · {task.item}"
                 if task.id in worked:
@@ -2428,6 +2430,9 @@ def purge_project_tails(
                 elif task.id in printed:
                     # 0222: напечатанный заводской номер не освобождается — задание только отменяют.
                     reason = f"напечатан заводской номер {printed[task.id]}, номер не освобождается"
+                elif task.id in evidenced:
+                    # 0273: замер и проверка ОТК не удаляются, значит, остаётся и задание.
+                    reason = "изделия уже измерены или проверены ОТК"
                 elif task.handed_to:
                     reason = f"отдано в {task.handed_to}, там работу в ERP не отмечают"
                 else:

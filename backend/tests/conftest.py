@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import gc
+import importlib.util
 import os
 import shutil
 import sys
 import tempfile
 import time
+from functools import lru_cache
 from pathlib import Path
 
 import pytest
+from sqlalchemy import Table, event
 
 _PREFIX = "erp-pytest-"
 _STALE_AFTER_SECONDS = 24 * 60 * 60
@@ -50,6 +53,27 @@ def _remove_stale_runs(root: Path) -> None:
                 shutil.rmtree(path, ignore_errors=True)
         except OSError:
             continue
+
+
+@lru_cache(maxsize=1)
+def _evidence_guards():
+    """Migration 0273 as a module: the trigger texts exist only there. A later migration that changes them is named here."""
+    [path] = (Path(__file__).parents[1] / "migrations" / "versions").glob("*_evidence_rows_immutable.py")
+    spec = importlib.util.spec_from_file_location("evidence_guards", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@event.listens_for(Table, "after_create")
+def _guard_evidence_rows(table: Table, connection, **_options) -> None:
+    """Most suites build their schema from the models, which know no triggers. With this it refuses what production
+    refuses: code that changes or deletes an evidence row fails here, not in the shop."""
+    persistence = sys.modules.get("app.shared.persistence")
+    if persistence is None or table.metadata is not persistence.Base.metadata:
+        return  # a test's own copy of the table: an older schema, which it dresses itself
+    for statement in _evidence_guards().statements(connection.dialect.name, table.name):
+        connection.exec_driver_sql(statement)
 
 
 @pytest.fixture(autouse=True)

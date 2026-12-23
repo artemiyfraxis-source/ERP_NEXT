@@ -10,7 +10,8 @@
   задания, уходит с ним. «Запущено» по КБ (`launched_quantity`) и этап КБ «Распланировано» не хранятся — они
   считаются по заданиям и возвращаются сами. Записей журнала «Этап КБ» запуск не пишет. Уведомления остаются;
 * задание удаляется, только если по нему нет следа работы: коробка, смена, журнал времени, выработка (и всё, что от неё:
-  расход входов, брак, ОТК, ГП), «Сдано» площадки, «взял/закончил» в доле, простой; не отдано площадке; «Запущено».
+  расход входов, брак, ОТК, ГП), «Сдано» площадки, «взял/закончил» в доле, простой; изделия не измеряли и не проверяли
+  в ОТК; не отдано площадке; «Запущено».
   Иначе задание остаётся с причиной (остальное откатывается);
 * у заданий, запущенных ДО окна (ПЗ-0007 и др.), назначения и плановые окна, поставленные автопланом (`assigned_by`
   «Автоплан · …») или сдвинутые в окне (`production.replanned`), возвращаются к «до». Значения «до» журнал не хранит
@@ -53,7 +54,7 @@ from app.modules.production.launchable import stage_name
 from app.shared.clock import shop_moment, shop_now
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
-from app.shared.persistence import AuditEventRow, SqlAlchemyAuditRepository
+from app.shared.persistence import AuditEventRow, SqlAlchemyAuditRepository, purge_allowed
 from app.workflows.test_rollback import RollbackError, _at, _db, parse_moment
 
 EVENT_TYPE = "autoplan_rollback"
@@ -116,6 +117,8 @@ def _work_reason(session: Session, repository: SqlAlchemyProductionRepository, r
         return "по нему отмечена работа (коробка, смена, выработка, брак, «Сдано» или «взял/закончил»)"
     if row.id in repository.marks_issued([row.id]):
         return "по нему выданы номера меток — надписи «№ изделия» могли напечатать"
+    if row.id in repository.evidenced([row.id]):
+        return "его изделия уже измерены или проверены ОТК"
     if session.scalar(select(ProductionWorkTimeLogRow.id).where(ProductionWorkTimeLogRow.task_id == row.id).limit(1)):
         return "в журнале времени есть строки"
     if session.scalar(select(ProductionDowntimeRow.id).where(ProductionDowntimeRow.task_id == row.id).limit(1)):
@@ -326,7 +329,8 @@ def execute(session: Session, plan: Plan, window: Window, now: datetime, resourc
     repository = SqlAlchemyProductionRepository(session, resources)
     repository.lock_projects(tuple(plan.delete_tasks.keys() | plan.clear_operations.keys()))
     for task_id in plan.delete_tasks:
-        session.execute(delete(ProductionPlanBaselineLineRow).where(ProductionPlanBaselineLineRow.task_id == task_id))
+        with purge_allowed(session, EVENT_TYPE):
+            session.execute(delete(ProductionPlanBaselineLineRow).where(ProductionPlanBaselineLineRow.task_id == task_id))
         repository.delete(task_id)
     for task_id, operation_ids in plan.clear_operations.items():
         task = repository.get(task_id)
@@ -337,7 +341,8 @@ def execute(session: Session, plan: Plan, window: Window, now: datetime, resourc
         )
         repository.add(replace(task, operations=operations, version=task.version + 1))
     if plan.plan_event_rows:
-        session.execute(delete(ProductionPlanEventRow).where(ProductionPlanEventRow.id.in_(plan.plan_event_rows)))
+        with purge_allowed(session, EVENT_TYPE):
+            session.execute(delete(ProductionPlanEventRow).where(ProductionPlanEventRow.id.in_(plan.plan_event_rows)))
     actor_id = plan.actor_id or uuid4()
     SqlAlchemyAuditRepository(session).add(AuditEvent(
         id=uuid4(), aggregate_id=actor_id, event_type=EVENT_TYPE,
