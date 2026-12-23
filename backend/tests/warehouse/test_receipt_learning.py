@@ -343,3 +343,41 @@ def test_concurrent_retry_uses_one_transaction_result(tmp_path):
         assert split.lot.id != results[0].lot.id
     finally:
         engine.dispose()
+
+
+def test_the_windows_doubt_is_no_evidence_and_leaves_the_rows_keys_as_they_were(stand):
+    """The mark of the acceptance window (`check`, `fits`) is not stored with a confirmation and not in the row's key."""
+    from decimal import Decimal
+
+    from app.modules.warehouse.upd_lines import item_line, line_answer, with_check
+    from app.shared.doc_reader.quantities import CHECK_QUANTITY, RowCheck
+
+    plain = item_line("Разъём XH-2P", Decimal(6), "шт", number="1")
+
+    def rows(line):
+        return learning.with_provenance({
+            "scan_file": "/f/00000000-0000-0000-0000-000000000001", "recognised": {"supplier": "Поставщик", "inn": "7707083893"},
+            "lines": [{**line_answer(line), "original": line_answer(line)}]})["lines"]
+
+    [ordinary] = rows(plain)
+    assert ordinary["source_line_key"] == "line:1:98dc153da617bcd05c79dfdb", "the key this row had before the marks"
+    for check in (RowCheck(CHECK_QUANTITY), RowCheck(fits=(5.0, 7.0))):
+        [marked] = rows(with_check(plain, check))
+        assert marked["source_line_key"] == ordinary["source_line_key"] and marked["original"] == ordinary["original"]
+        assert marked.get("check") or marked.get("fits"), "the window still has it"
+
+    client, sessions = stand
+    row = source(sessions)
+    with sessions() as session:  # a stored answer of a marked row
+        job = session.query(ScanJobRow).one()
+        answer = json.loads(job.result)
+        answer = learning.with_provenance({**answer, "lines": [{**answer["lines"][0], "check": CHECK_QUANTITY, "fits": [1.0, 3.0],
+                                                                "original": {**answer["lines"][0]["original"], "check": CHECK_QUANTITY, "fits": [1.0, 3.0]}}]})
+        assert answer["lines"][0]["source_line_key"] == row["source_line_key"]
+        job.result = json.dumps(answer)
+        session.commit()
+    receipt = _receipt(client, supplier="Поставщик", supplier_inn=INN)
+    assert accept(client, receipt, row).status_code == 200
+    with sessions() as session:
+        original = session.query(ReceiptLineConfirmationRow).one().original
+    assert "check" not in original and "fits" not in original and original["number"] == "7"

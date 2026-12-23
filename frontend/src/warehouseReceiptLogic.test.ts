@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import {
   applyHints, applyLearning, articleLooksLikeName, deactivateLearning, lineProblem, listedType, withTrailingBlank, applyReceiptPaste, applyScan, buildAccept, canAccept, editCell, emptyHeader, emptyLine, fillEmpty,
   headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot, lineSummary, lineTitle, mergeHeader, normalizeMaker, receiptLine,
-  splitArticleCell, splitArticleMaker, type ReceiptLine, copyPlaceDown, deliveryProblem, duplicateOf, joinHeader, placeCode, labelCount, ruleWords, placeProblem, refusalCells, rowState, withGrn, oldProblem,
+  splitArticleCell, splitArticleMaker, refreshDoubts, takeOffer, type ReceiptLine, copyPlaceDown, deliveryProblem, duplicateOf, joinHeader, placeCode, labelCount, ruleWords, placeProblem, refusalCells, rowState, withGrn, oldProblem,
 } from "./warehouseReceiptLogic";
 import type { WarehouseReceipt, WarehouseReceiptScan, WarehouseReceiptRule } from "./api";
 
@@ -479,7 +479,18 @@ it("a supplier rule does not fill a doubtful quantity: what it makes of the УП
   expect([withRule.quantity, withRule.read_quantity]).toEqual(["", "200"]);
   const asked = applyLearning(scan(null), rule); // «Проверить правило» pressed on the row later
   expect([asked.quantity, asked.read_quantity]).toEqual(["", "200"]);
-  expect(applyLearning({ ...scan(null), quantity: "2" }, rule).quantity).toBe("200"); // typed or confirmed: as before
+  const confirmed = applyLearning({ ...scan(null), quantity: "2" }, rule); // «Верно: 2»: the rule counts from it
+  expect([confirmed.quantity, confirmed.unit, confirmed.read_quantity, confirmed.ruleOffer]).toEqual(["200", "шт", "200", undefined]);
+  // he typed 3: the rule still counts from the 2 that was read — his number stays, the rule's is only offered
+  const his = applyLearning({ ...scan(null), quantity: "3" }, rule);
+  expect([his.quantity, his.unit, his.read_quantity, his.ruleOffer]).toEqual(["3", "упак", "2", { quantity: "200", unit: "шт" }]);
+  expect(buildAccept(his, emptyHeader(), "", 1, false)).toMatchObject({ quantity: "3", read_quantity: "2" });
+  const taken = takeOffer(his);
+  expect([taken.quantity, taken.unit, taken.read_quantity, taken.ruleOffer]).toEqual(["200", "шт", "200", undefined]);
+  const back = deactivateLearning(taken);
+  expect([back.quantity, back.unit, back.read_quantity]).toEqual(["3", "упак", "2"]);
+  expect(editCell(his, "quantity", "4").ruleOffer).toBeUndefined();
+  expect(deactivateLearning(his)).toMatchObject({ quantity: "3", unit: "упак", ruleOffer: undefined });
 });
 
 it("an empty doubtful cell is no edit: a rule switched off gives back the number that was read", () => {
@@ -498,4 +509,16 @@ it("an empty doubtful cell is no edit: a rule switched off gives back the number
     expect(shown(applyLearning(withRule, rule))).toEqual(["", "м", "300"]);
     expect(shown(deactivateLearning({ ...withRule, quantity: "250" }))).toEqual(["250", "м", "300"]); // typed: his
   }
+});
+
+it("«+ Страница» clears a mark the whole document clears — not one the registry's rows know nothing of, nor a typed number", () => {
+  const row = (extra: Record<string, unknown>) => ({ article: "A", name: "Разъём", upd_name: "Разъём", quantity: "20", unit: "шт", ...extra });
+  const [marked] = applyScan(emptyHeader(), [emptyLine()], {
+    scan_file: "f", note: "", recognised: { supplier: "П" }, lines: [row({ source: "скан УПД", check: "проверьте количество по документу" })],
+  } as unknown as WarehouseReceiptScan).lines;
+  const after = (line: ReceiptLine, extra: Record<string, unknown>) => refreshDoubts([line], [row(extra)] as unknown as WarehouseReceiptScan["lines"])[0];
+  expect(after(marked, { source: "скан УПД" })).toMatchObject({ quantity: "20", read_quantity: undefined });
+  expect(after(marked, {})).toBe(marked); // served from the registry
+  const typed = { ...marked, quantity: "7" };
+  expect(after(typed, { source: "скан УПД" })).toBe(typed);
 });

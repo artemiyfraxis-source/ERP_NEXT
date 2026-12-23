@@ -55,7 +55,6 @@ from app.workflows import receipt_upd_registry
 from app.workflows.receiving_by_upd import (
     ROWS_LIMIT,
     header_from,
-    number_text,
     propose,
     proposal_view,
     rows_from,
@@ -163,9 +162,9 @@ async def proposal(payload: ProposalInput, request: Request, _principal: Editor,
 
 class UpdDeliveryLine(DeliveryLinePayload):
     """`read_quantity` — the quantity the reader doubted, as the window showed it («» — not read), when the storekeeper
-    answered it there: for the journal only, nothing is checked by it."""
+    answered it there: for the journal only, nothing is checked by it — a bad note is dropped, never a refusal."""
 
-    read_quantity: str | None = Field(default=None, max_length=64)
+    read_quantity: Any = None
 
 
 class UpdAcceptInput(DeliveryPayload):
@@ -207,7 +206,7 @@ def _accept(request: Request, payload: UpdAcceptInput, principal: Principal, now
     result = run_receiving(lambda: accept_delivery(
         replace(delivery_command(payload, principal, now, shipping_document_url=url or None, supplier_aliases=aliases), readings={
             item.id: answered for item in payload.lines
-            if (answered := window_answer(item.read_quantity, number_text(item.document_quantity)))}),
+            if (answered := window_answer(item.read_quantity, item.document_quantity))}),
         receiving(),
     ))
     registry = _push(request, payload, file_id, result.lines[0].warehouse if result.lines else "", principal, now)

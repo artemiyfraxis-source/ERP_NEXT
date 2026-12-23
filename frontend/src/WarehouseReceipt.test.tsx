@@ -1472,3 +1472,21 @@ it("«+ Страница»: a row of the first sheet the whole document makes do
   fireEvent.click(sure);
   expect(cellOf("Кол-во", 1)).toHaveValue("20");
 });
+
+it("«Продолжить» another delivery drops what was said of the scan before it", async () => {
+  const missing = "В документе 7 строк, прочитано 6 — недостающие строки сверьте с документом";
+  const open = { ...receipt, id: "r7", supplier: "ООО Другой", continuable: true };
+  mockApi({
+    "GET /api/stock/receipts": () => json({ receipts: [open] }),
+    "GET /api/stock/receipts/r7": () => json({ receipt: open, lots: [] }),
+    "GET /api/stock/receipts/r7/unaccepted": () => json({ finished: false }),
+    "POST /api/stock/receipts/scan": () => json({ id: "scan", status: "done", result: {
+      scan_file: "/f", note: "", missing, recognised: { supplier: "Поставщик", inn: "", upd_number: "7" }, lines: [] } }),
+  });
+  await openSupply();
+  fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: [new File(["x"], "upd.pdf", { type: "application/pdf" })] } });
+  expect(await screen.findByText(missing)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /^Продолжить поставку/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить: / }));
+  await waitFor(() => expect(screen.queryByText(missing)).toBeNull());
+});

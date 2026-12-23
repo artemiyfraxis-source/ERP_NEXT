@@ -20,7 +20,7 @@ import {
   GRID_COLUMNS, LABELS_MAX, MAIN_KEYS, placeCode, MORE_KEYS, RECEIPT_LIMIT, acceptanceId, applyHints, articleLooksLikeName, cellBad, copyPlaceDown, deliveryProblem, duplicateOf, earlierLines, twinWhere, joinHeader,
   listedType, applyLearning, deactivateLearning, applyReceiptPaste, applyScan, buildAccept, editCell, rowState, withGrn,
   DEFAULT_PURPOSE, emptyHeader, emptyLine, fillEmpty, headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot,
-  labelCount, lineFromLot as lotLine, lineTitle, ruleWords, loadUnresolved, mergeHeader, refreshDoubts, refusalCells, saveUnresolved, unresolvedReceipts, unresolvedRows, shortDate, splitArticleCell, withTrailingBlank,
+  labelCount, lineFromLot as lotLine, lineTitle, ruleWords, takeOffer, loadUnresolved, mergeHeader, refreshDoubts, refusalCells, saveUnresolved, unresolvedReceipts, unresolvedRows, shortDate, splitArticleCell, withTrailingBlank,
   type HeaderKey, type LineKey, type ReceiptHeader, type ReceiptLine, type RowState,
 } from "./warehouseReceiptLogic";
 
@@ -529,7 +529,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
 
   /** «Сканировать»: задание уходит на ПК склада, ответ опрашиваем каждые 1,5 с, не дольше 130 с. */
   async function scanFromScanner(fresh = false) {
-    if (fresh) { setScanPages([]); setScanFile(""); setScanEdo(false); setExpected(null); }
+    if (fresh) { setScanPages([]); setScanMissing(""); setScanFile(""); setScanEdo(false); setExpected(null); }
     setScanning(true);
     setError("");
     setScanError("");
@@ -590,6 +590,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
       setReceiptDoc(saved);
       setHeader(headerFromReceipt(saved));
       setScanFile(saved.scan_file ?? "");
+      setScanNote(""); // of the scan taken before, not of this delivery
+      setScanMissing("");
       setScanPages([]);
       setScanEdo(false);
       const next = withTrailingBlank([...lots.map(lineFromLot), ...restored].slice(0, RECEIPT_LIMIT));
@@ -1142,8 +1144,13 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     const ok = ready ? <span className="wr-status-ok" aria-label="готова">✓</span> : null;
     const remark = warning ? <span className="wr-status-warn">{warning}</span> : null;
     if (!line.learning) return <span className="wr-status">{head}{ok}{remark}</span>;
+    const offer = line.ruleOffer && !line.accepted ? <>
+      <span className="wr-status-warn">по правилу из прочитанного: {line.ruleOffer.quantity} {line.ruleOffer.unit}</span>
+      <ConfirmQuantity text={`${line.ruleOffer.quantity} ${line.ruleOffer.unit}`} label={`Верно, ${line.ruleOffer.quantity} ${line.ruleOffer.unit}, строка ${row + 1}`}
+        disabled={rowLocked(line)} onConfirm={() => patchLine(row, takeOffer)} />
+    </> : null;
     return <span className="wr-status wr-status-rule">
-      {(head || remark) && <span className="wr-rule-line">{head}{remark}</span>}
+      {(head || remark || offer) && <span className="wr-rule-line">{head}{remark}{offer}</span>}
       {ruleControls(row, line, ok)}
     </span>;
   }

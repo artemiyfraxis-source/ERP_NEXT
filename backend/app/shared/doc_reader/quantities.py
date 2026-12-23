@@ -13,8 +13,10 @@ Pure; used for a fresh reading (`closing.ParsedLine`) and for the rows read off 
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 
 VAT_RATES = (5.0, 7.0, 10.0, 18.0, 20.0, 22.0)  # tried when the row does not say its own
 KOPECK = 0.011  # a printed sum is rounded to a kopeck
@@ -145,7 +147,33 @@ def check_rows(rows: Sequence[RowMoney], *, money_expected: bool = True) -> list
     return found
 
 
-def window_answer(read: str | None, accepted: str) -> dict | None:
-    """The journal's note of a doubtful quantity answered in the window: the number read, the number accepted. None — the
-    window asked nothing (or an API request said nothing): the event is as it always was."""
-    return None if read is None else {"read": read.strip() or "не прочитано", "accepted": accepted, "answer": "подтверждено в окне"}
+_NOTE = re.compile(r"[\d\s.,]{0,64}", re.ASCII)
+
+
+def _number(value: object) -> Decimal | None:
+    try:
+        number = Decimal(str(value).strip().replace(",", "."))
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() else None
+
+
+def _text(value: object) -> str:
+    number = _number(value)
+    return str(value).strip() if number is None else format(number.normalize(), "f")
+
+
+def window_answer(read: object, answered: object) -> dict | None:
+    """What the storekeeper answered in the window about a doubtful quantity, for the journal: the number read, and
+    whether he confirmed it or typed another. None — the window asked nothing, or the note is not a number: the event is as
+    it always was, the acceptance never depends on it."""
+    note = str(read) if isinstance(read, (str, int, float)) and not isinstance(read, bool) else None
+    if note is None or not _NOTE.fullmatch(note):
+        return None
+    same = _number(note) is not None and _number(note) == _number(answered)
+    return {"read": _text(note) or "не прочитано", "answer": "подтверждено" if same else f"введено {_text(answered)}"}
+
+
+def journal_note(answered: dict, accepted: object) -> dict:
+    """…with what really went to stock: the counted number may differ from the document's."""
+    return {**answered, "accepted": _text(accepted)}

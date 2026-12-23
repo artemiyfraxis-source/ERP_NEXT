@@ -24,6 +24,7 @@ from sqlalchemy import text
 from app.shared.advisory_lock import lock_key
 from app.shared.clock import SHOP_TZ, as_utc
 from app.shared.doc_reader.pages import PICTURE_FORMATS, PIXELS_MAX, PictureTooLarge, check_picture
+from app.shared.doc_reader.quantities import journal_note
 from app.shared.pdf_pages import more_pages_than
 from app.shared.events import AuditEvent
 from app.shared.rack_layout_lock import is_postgres
@@ -485,7 +486,7 @@ def accept_receipt_line(
             details={"receipt_id": str(receipt.id), "acceptance_id": str(command.acceptance_id),
                      "lot_id": str(placed.lot.id), "request_fingerprint": request_fingerprint,
                      "label_job_id": str(job_id) if job_id else "", "label_error": label_error,
-                     **({"reading": command.reading} if command.reading else {})}))
+                     **({"reading": journal_note(command.reading, placed.lot.inbound)} if command.reading else {})}))
         uow.commit()
     return AcceptedLine(receipt=receipt, lot=placed.lot, label_job_id=job_id, label_error=label_error)
 

@@ -22,7 +22,7 @@ import re
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
@@ -128,8 +128,8 @@ class AcceptPayload(StockItemInput):
     acceptance_id: UUID
     learning: LearningPayload | None = None
     # The quantity the reader doubted, as the window showed it («» — not read), when the storekeeper answered it there:
-    # for the journal only, nothing is checked by it.
-    read_quantity: str | None = Field(default=None, max_length=64)
+    # for the journal only, nothing is checked by it — a bad note is dropped, never a refusal.
+    read_quantity: Any = None
 
     def manual_item(self, warehouse: str = "") -> ManualStockItem:
         return replace(super().manual_item(warehouse), upd_name=self.upd_name)
@@ -309,7 +309,7 @@ def accept_line(
             confirm_expected=payload.confirm_expected, actor=principal.actor, now=now,
             acceptance_id=payload.acceptance_id,
             learning=receipt_learning.LearningChoice(**payload.learning.model_dump()) if payload.learning else None,
-            reading=window_answer(payload.read_quantity, str(payload.quantity)),
+            reading=window_answer(payload.read_quantity, payload.quantity),
         ),
         uow_factory(),
         expected,

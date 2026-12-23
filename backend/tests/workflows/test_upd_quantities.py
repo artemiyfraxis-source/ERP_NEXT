@@ -147,9 +147,30 @@ def test_what_the_window_was_answered_is_in_the_journal_and_nowhere_else(shop):
     done = accept(client, link, answer, {"id": first, "document_quantity": "10", "read_quantity": "20"}, {"id": second, "document_quantity": "6"})
     assert done.status_code == 200, done.text
     answered, ordinary = delivery_event(sessions)["lines"]
-    assert answered["reading"] == {"read": "20", "accepted": "10", "answer": "подтверждено в окне"} and "reading" not in ordinary
+    assert answered["reading"] == {"read": "20", "answer": "введено 10", "accepted": "10"} and "reading" not in ordinary
     row = registry_rows(sessions, link)[0]
     assert (row.quantity, row.issues, row.fixes) == (Decimal(20), "кол-во × цена ≠ без НДС", VAT), "nothing is written into the document"
+
+
+def test_the_journal_says_what_went_to_stock_not_what_the_document_says(shop):
+    client, sessions, first, _second = shop
+    link, answer = scanned(sessions, page(MISREAD, RIGHT))
+    done = accept(client, link, answer, {"id": first, "document_quantity": "10", "fact_quantity": "8", "read_quantity": "10.000"})
+    assert done.status_code == 200, done.text
+    [line] = delivery_event(sessions)["lines"]
+    assert line["reading"] == {"read": "10", "answer": "подтверждено", "accepted": "8"}
+
+
+BAD_NOTES = ("9" * 65, "двадцать", "2\u00000", "\ud800", {"a": 1}, [1, 2], True)
+
+
+@pytest.mark.parametrize("note", BAD_NOTES, ids=range(len(BAD_NOTES)))
+def test_a_bad_note_for_the_journal_never_refuses_an_accept(shop, note):
+    client, sessions, first, _second = shop
+    link, answer = scanned(sessions, page(MISREAD, RIGHT))
+    done = accept(client, link, answer, {"id": first, "document_quantity": "10", "read_quantity": note})
+    assert done.status_code == 200, done.text
+    assert "reading" not in delivery_event(sessions)["lines"][0]
 
 
 def test_a_rescan_the_registry_answers_knows_no_mark(shop):
@@ -185,7 +206,9 @@ def test_the_intake_route_takes_the_row_as_before_and_notes_the_answer(stand):  
     with sessions() as session:
         events = [details.get("reading") for details in session.scalars(select(AuditEventRow.details).where(
             AuditEventRow.event_type == "grn.receipt_accepted"))]
-    assert sorted(events, key=bool) == [None, {"read": "не прочитано", "accepted": "3", "answer": "подтверждено в окне"}]
+    assert sorted(events, key=bool) == [None, {"read": "не прочитано", "answer": "введено 3", "accepted": "3"}]
+    for note in BAD_NOTES:
+        assert intake(client, receipt_id, second, "3", read_quantity=note).status_code == 200, note
 
 
 # --- the readers without a model ---------------------------------------------------------------------------------------
