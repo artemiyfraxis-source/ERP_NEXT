@@ -399,3 +399,18 @@ def test_pdf_without_a_positions_table_keeps_erp_text_reading():
         "Провод ПуГВ 1х0,75 красный", "Провод ПуГВ 1х0,75 черный", "Трубка термоусадочная ТУТ 6/3 черная",
     ]
     assert (document.number, document.seller_name) == ("145", 'ООО "Кабель-Профи"')
+
+
+def test_a_docx_and_an_xlsx_are_measured_before_they_are_unpacked():
+    from app.modules.procurement import document_items
+
+    for name, part in (("КП.docx", "word/media/plan.bmp"), ("КП.xlsx", "xl/media/plan.bmp")):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("word/document.xml", "<w/>")
+            with archive.open(part, "w", force_zip64=True) as entry:
+                for _ in range(201):
+                    entry.write(bytes(1024 * 1024))
+        found = read_supplier_document(name, buffer.getvalue())
+        assert found.items == () and found.hint == "Архив распаковывается в 201,1 МБ — больше 200 МБ"
+    assert document_items.MAX_UNPACKED_BYTES == 200 * 1024 * 1024

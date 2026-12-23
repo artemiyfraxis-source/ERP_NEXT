@@ -46,6 +46,7 @@ from app.shared.doc_reader import pages as doc_pages
 from app.shared.doc_reader import reader as doc_reader
 from app.shared.doc_reader.transport import LlmConfig, LlmError, llm_config as config_of
 from app.shared.identity import Actor
+from app.shared.pdf_text import undecoded_remark
 
 log = logging.getLogger(__name__)
 
@@ -80,13 +81,16 @@ def read_pdf(content: bytes, file_name: str, tag: str, config: LlmConfig) -> tup
     nothing read at all — ParseFailed with the models' answers."""
     if not config.ready:
         raise ParseFailed(NO_KEY)
-    reading = doc_reader.read_closing(config, text=text_layer(content), pictures=lambda: page_pictures(content),
+    text = text_layer(content)
+    reading = doc_reader.read_closing(config, text=text, pictures=lambda: page_pictures(content),
                                       tag=tag, budget=BUDGET, call_timeout=CALL_TIMEOUT)
     if not reading.pages:
         raise ParseFailed(NO_PAGES)
     if not reading.read:
         raise ParseFailed("; ".join(reading.errors) or "модель не ответила")
-    return reading.doc(tag, file_name), reading.model
+    doc = reading.doc(tag, file_name)
+    doc.remark = undecoded_remark(content) if text else ""  # read by its pictures, the text's codes mean nothing
+    return doc, reading.model
 
 
 Reader = Callable[[bytes, str, str, LlmConfig], tuple[upd_parse.ParsedDoc, str]]
