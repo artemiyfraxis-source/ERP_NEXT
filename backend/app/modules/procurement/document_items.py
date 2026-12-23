@@ -25,8 +25,10 @@ from dataclasses import dataclass, field, replace
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from xml.etree import ElementTree
 
+from app.shared.archive_limits import MB, ArchiveTooLarge, open_archive
 from app.shared.invoice_header import parse_invoice_text as read_invoice_header
 from app.shared.invoice_lines import InvoiceLine, InvoiceTable, parse_invoice_table
+from app.shared.invoice_reading import unread_issue
 from app.shared.pdf_layout import PdfLayout, pdf_layout
 from app.shared.pdf_text import PdfLimitExceeded, pdf_text
 
@@ -38,6 +40,7 @@ RUB = "RUB"
 DEFAULT_VAT = Decimal("22")
 KNOWN_RATES = (Decimal("22"), Decimal("20"), Decimal("10"), Decimal("18"), Decimal("12"), Decimal("7"), Decimal("5"))
 HEADER_SCAN_ROWS = 40
+MAX_UNPACKED_BYTES = 200 * MB  # a .docx / .xlsx: ten full uploads
 _MAX_SEGMENTATIONS = 64
 _MAX_ROW_TOKENS = 14
 
@@ -86,6 +89,7 @@ class SupplierDocument:
     # «pdf_table» — the items came from the PDF table by word positions (Roller_Buyer's reader); «text» — from ERP's
     # reading of the text layer; «grid» — .xlsx / .csv / .docx.
     reader: str = ""
+    remark: str = ""  # pages of the PDF with text that was not read: shown next to the hint
 
 
 @dataclass
@@ -144,15 +148,22 @@ def read_supplier_document(file_name: str, content: bytes, kind: str = "invoice"
         except PdfLimitExceeded:
             return SupplierDocument(hint=TOO_HEAVY)
         layout = pdf_layout(content)
+        # Nothing of the page was laid out, but every code has its character: the small reader has read it all.
+        partly = layout.unread if layout.text.strip() or layout.unmapped else ()
+        remark = "; ".join(unread_issue(partly)).capitalize()
+        # pypdf opens what the small reader does not (an empty user password); the small reader skips the codes without
+        # a known character, so with those on a page its numbers may miss digits.
+        if not text.strip() or layout.unmapped:
+            text = layout.text
         if not text.strip():
-            text = layout.text  # pypdf opens what the small reader does not (an empty user password)
-        if not text.strip():
-            return SupplierDocument(hint=UNREADABLE)
-        return parse_document_pdf(text, layout, kind)
+            return SupplierDocument(hint=UNREADABLE, remark=remark)
+        return replace(parse_document_pdf(text, layout, kind), remark=remark)
     if content[:2] == b"PK":
         try:
-            archive = zipfile.ZipFile(io.BytesIO(content))
+            archive = open_archive(content, MAX_UNPACKED_BYTES)
             names = set(archive.namelist())
+        except ArchiveTooLarge as error:
+            return SupplierDocument(hint=str(error))
         except zipfile.BadZipFile:
             return SupplierDocument(hint=UNKNOWN_FORMAT)
         if "word/document.xml" in names:

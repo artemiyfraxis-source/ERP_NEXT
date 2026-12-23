@@ -160,6 +160,8 @@ def recognise_invoice_file(content: bytes) -> InvoiceRecognition:
         reading = read_invoice(content, plain=text)
     except PdfLimitExceeded:  # bigger than the reader's limit: № and date as read, no positions
         reading = InvoiceReading()
+    if reading.unmapped:  # the text above skips codes without a known character: № and date from the full reading only
+        info = InvoiceInfo()
     # A text only pypdf reads (the small reader can't decode the font): № and date from the full reading.
     if not info.number and not info.date and reading.header.number and reading.header.date:
         info = InvoiceInfo(number=reading.header.number, date=_dmy(reading.header.date))

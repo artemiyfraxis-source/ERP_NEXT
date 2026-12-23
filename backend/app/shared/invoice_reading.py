@@ -31,7 +31,7 @@ _CYRILLIC = re.compile(r"[А-Яа-яЁё]")
 NO_SELLER = "поставщик не найден в тексте (скан?)"
 NO_TOTAL = "сумма не найдена"
 NO_LINES = "позиции не прочитаны"
-UNREAD_PAGES = "текст не прочитан на стр. {pages}"
+UNREAD_PAGES = "текст прочитан не полностью на стр. {pages} — сверьте с файлом"
 
 
 def line_json(line: InvoiceLine) -> dict:
@@ -50,6 +50,7 @@ class InvoiceReading:
     text: str = ""  # the text layer the header was read from; '' for a scan
     scan: bool = True  # no text layer to read
     issues: tuple[str, ...] = ()
+    unmapped: bool = False  # codes without a known character: the text of `pdf_text` skips them, its numbers are not used
 
     def as_json(self) -> dict:
         h = self.header
@@ -72,8 +73,8 @@ def reading_issues(header: InvoiceHeader, lines: tuple[InvoiceLine, ...] | list[
     return tuple(issues)
 
 
-def _unread_issue(unread: tuple[int, ...]) -> tuple[str, ...]:
-    """The remark on pages that show text neither reader decoded: they are not empty, somebody has to look."""
+def unread_issue(unread: tuple[int, ...]) -> tuple[str, ...]:
+    """The remark on pages with text the layout reader did not read (`PdfLayout.unread`): somebody has to look."""
     return (UNREAD_PAGES.format(pages=", ".join(map(str, unread))),) if unread else ()
 
 
@@ -85,11 +86,13 @@ def read_invoice(content: bytes, plain: str | None = None) -> InvoiceReading:
     if plain is None:
         plain = pdf_text(content)
     layout = pdf_layout(content)
-    text, pages, unread = layout.text, layout.pages, layout.unread
-    if len(_CYRILLIC.findall(text)) < 10 <= len(_CYRILLIC.findall(plain)):
-        text, pages, unread = plain, [], ()  # the other reader has read the text
+    text, pages, unread, unmapped = layout.text, layout.pages, layout.unread, bool(layout.unmapped)
+    if not unmapped and len(_CYRILLIC.findall(text)) < 10 <= len(_CYRILLIC.findall(plain)):
+        text, pages, unread = plain, [], ()  # the other reader has read every code of it
     if len(text.strip()) < SCAN_TEXT:
-        return InvoiceReading(issues=reading_issues(InvoiceHeader(), ()) + _unread_issue(unread))
+        return InvoiceReading(issues=reading_issues(InvoiceHeader(), ()) + unread_issue(unread),
+                              unmapped=unmapped)
     header = parse_invoice_text(text)
     lines = tuple(parse_invoice_lines(pages))
-    return InvoiceReading(header, lines, text[:MAX_TEXT], False, reading_issues(header, lines) + _unread_issue(unread))
+    return InvoiceReading(header, lines, text[:MAX_TEXT], False,
+                          reading_issues(header, lines) + unread_issue(unread), unmapped)

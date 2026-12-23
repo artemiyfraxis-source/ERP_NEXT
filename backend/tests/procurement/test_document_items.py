@@ -399,3 +399,34 @@ def test_pdf_without_a_positions_table_keeps_erp_text_reading():
         "Провод ПуГВ 1х0,75 красный", "Провод ПуГВ 1х0,75 черный", "Трубка термоусадочная ТУТ 6/3 черная",
     ]
     assert (document.number, document.seller_name) == ("145", 'ООО "Кабель-Профи"')
+
+
+def test_a_docx_and_an_xlsx_are_measured_before_they_are_unpacked():
+    from app.modules.procurement import document_items
+
+    for name, part in (("КП.docx", "word/media/plan.bmp"), ("КП.xlsx", "xl/media/plan.bmp")):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("word/document.xml", "<w/>")
+            with archive.open(part, "w", force_zip64=True) as entry:
+                for _ in range(201):
+                    entry.write(bytes(1024 * 1024))
+        found = read_supplier_document(name, buffer.getvalue())
+        assert found.items == () and found.hint == "Архив распаковывается в 201,1 МБ — больше 200 МБ"
+    assert document_items.MAX_UNPACKED_BYTES == 200 * 1024 * 1024
+
+
+def test_a_document_with_an_unread_part_says_so():
+    from tests.pdf_samples import composite_fonts_pdf
+
+    letters = "Счёт на оплату № 45 от 01.10.2026 ООО Пример 0123456789"
+    fonts = {"F1": {"unicode": letters}, "F2": {"unicode": letters, "descendant": False}, "F3": {"unicode": "0145"}}
+    title = ("F1", 40, 700, ["Счёт на оплату № 45 от 01.10.2026"])
+    remark = "Текст прочитан не полностью на стр. 1 — сверьте с файлом"
+    assert read_supplier_document("счёт.pdf", composite_fonts_pdf(fonts, [title])).remark == ""
+    # A font without its widths: the small reader still has every character — the number stays, the remark is there.
+    damaged = read_supplier_document("счёт.pdf", composite_fonts_pdf(fonts, [title, ("F2", 300, 700, ["17"])]))
+    assert (damaged.number, damaged.remark) == ("45", remark)
+    # Codes without a character: the small reader skips them, «12345» would read «145» — its text is not used.
+    skipped = read_supplier_document("счёт.pdf", composite_fonts_pdf(fonts, [("F3", 40, 700, ["12345"])]))
+    assert (skipped.number, skipped.items, skipped.remark) == ("", (), remark) and skipped.hint

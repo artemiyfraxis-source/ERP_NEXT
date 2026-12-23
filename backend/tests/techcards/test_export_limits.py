@@ -10,8 +10,9 @@ from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZIP_STORED, ZipFile
 import pytest
 
 from app.modules.techcards.grapher_import import GrapherImportError, read_export
-from app.modules.techcards.harness import exchange
-from app.modules.techcards.harness.exchange import MAX_ENTRIES, SNAPSHOT_PATH, design_from_export, snapshot_bytes
+from app.shared import archive_limits
+from app.shared.archive_limits import MAX_ENTRIES
+from app.modules.techcards.harness.exchange import SNAPSHOT_PATH, design_from_export, snapshot_bytes
 from app.modules.techcards.harness.schema import HarnessError
 
 from . import grapher_fixture as fx
@@ -67,7 +68,7 @@ def test_a_huge_file_next_to_the_snapshot_is_refused():
 
 def test_many_small_files_are_refused_before_the_archive_is_listed(monkeypatch):
     content = _archive((SNAPSHOT_PATH, SNAPSHOT), *((f"attachments/{number}.txt", b"") for number in range(MAX_ENTRIES)))
-    monkeypatch.setattr(exchange, "ZipFile", lambda *_args: pytest.fail("the archive must not be listed"))
+    monkeypatch.setattr(archive_limits, "ZipFile", lambda *_args: pytest.fail("the archive must not be listed"))
     assert _refusal(content) == "В архиве 5001 файлов — больше 5000"
 
 
@@ -96,7 +97,8 @@ def test_damaged_and_unusual_archives_are_refused_in_russian():
     for signature, offset in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):  # the «encrypted» flag
         locked[locked.index(signature) + offset] |= 1
     deep = _archive((SNAPSHOT_PATH, b"[" * 200_000))
-    for content in (bytes(broken), bytes(locked), deep, _archive((SNAPSHOT_PATH, SNAPSHOT), method=ZIP_BZIP2)):
+    long = _archive((SNAPSHOT_PATH, b'{"harnesses": [' + b"9" * 5_000 + b"]}"))  # longer than Python reads into an int
+    for content in (long, bytes(broken), bytes(locked), deep, _archive((SNAPSHOT_PATH, SNAPSHOT), method=ZIP_BZIP2)):
         assert _refusal(content) == "Не удалось разобрать экспорт TECHMAP-GRAPHER"
 
 

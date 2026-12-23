@@ -446,16 +446,20 @@ def test_a_pdf_without_text_is_rasterised_up_to_ten_pages_at_300_dpi(programs):
     assert len(tesseract) == 2
 
 
-@pytest.mark.parametrize("sheet, dpi", [
-    ((2384, 3370), "300"),  # A0: 140 million pixels at 300 dpi
-    ((14400, 14400), "66"),  # the largest page of the PDF format: 174 million at 66 dpi
-])
-def test_a_page_too_large_at_300_dpi_is_drawn_at_a_lower_resolution(programs, sheet, dpi):
-    programs.boxes = [(595, 842), sheet]
+def test_only_the_page_too_large_at_300_dpi_is_drawn_at_a_lower_resolution(programs):
+    # A0 is 140 million pixels at 300 dpi; the largest page of the PDF format — 174 million at 66 dpi.
+    programs.boxes = [(595, 842), (14400, 14400), (2384, 3370)]
     assert recognise_upd(identity_pdf([]), "application/pdf")[0].upd_number == "992177"
-    pdftoppm = next(arguments for arguments, _ in programs.calls if arguments[0].endswith("pdftoppm"))
-    assert pdftoppm[1:3] == ["-r", dpi]
-    assert (sheet[0] / 72 * int(dpi)) * (sheet[1] / 72 * int(dpi)) <= PIXELS_MAX
+    draws = [arguments[1:7] for arguments, _ in programs.calls if arguments[0].endswith("pdftoppm")]
+    assert draws == [["-r", "300", "-f", "1", "-l", "1"], ["-r", "66", "-f", "2", "-l", "2"],
+                     ["-r", "300", "-f", "3", "-l", "3"]]
+    assert (14400 / 72 * 66) ** 2 <= PIXELS_MAX < (14400 / 72 * 67) ** 2
+
+    programs.calls.clear()
+    programs.boxes = [(595, 842), (2384, 3370)]
+    recognise_upd(identity_pdf([]), "application/pdf")
+    [draw] = [arguments[1:7] for arguments, _ in programs.calls if arguments[0].endswith("pdftoppm")]
+    assert draw == ["-r", "300", "-f", "1", "-l", "10"]
 
 
 def test_without_an_answer_from_pdfinfo_the_pages_are_drawn_at_300_dpi(programs):

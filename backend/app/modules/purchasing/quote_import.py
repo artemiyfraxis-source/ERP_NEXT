@@ -27,7 +27,7 @@ from sqlalchemy import or_, select
 from app.shared.article_maker import split_article_maker
 from app.shared.clock import shop_today
 from app.shared.identity import Actor
-from app.shared.pdf_layout import incomplete_font
+from app.shared.pdf_layout import incomplete_font, pdf_layout
 from app.shared.pdf_text import PdfLimitExceeded, pdf_text
 from app.workflows.article_key import code_key
 
@@ -626,7 +626,8 @@ def _layout_text(content: bytes) -> str:
 
 
 def text_layer(content: bytes) -> str:
-    """The PDF's text layer, laid out ('' — none: a scan or a protected file)."""
+    """The PDF's text layer, laid out ('' — none that can be trusted: a scan, a protected file, a font whose codes have
+    no known characters; such a file is read as a scan)."""
     if len(content) > PDF_LIMIT:
         raise Refused("PDF больше 20 МБ — сожмите файл или вставьте текст")
     if b"%PDF" not in content[:1024]:
@@ -635,6 +636,8 @@ def text_layer(content: bytes) -> str:
         plain = pdf_text(content)
     except PdfLimitExceeded as error:
         raise Refused("PDF слишком сложный для чтения — вставьте текст КП или введите строки вручную") from error
+    if pdf_layout(content, LAYOUT_PAGES).unmapped:  # codes without a known character: the numbers may be other ones
+        return ""
     text = _layout_text(content)
     return text if text.strip() else plain
 

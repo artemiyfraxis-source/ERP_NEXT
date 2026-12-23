@@ -9,7 +9,7 @@ pdftoppm is missing, OcrUnavailable; without tesseract a page goes as it lies. A
 timeout gives nothing. Tesseract's own text (the fallback reading of a page) stays with the warehouse.
 
 A page is measured before it is drawn: one that would take more than PIXELS_MAX at 300 dpi (`pdfinfo`, of the same
-poppler-utils) makes the document drawn at a lower resolution; a picture over PIXELS_MAX is PictureTooLarge."""
+poppler-utils) is drawn at a lower resolution, the others as usual; a picture over PIXELS_MAX is PictureTooLarge."""
 
 from __future__ import annotations
 
@@ -92,27 +92,32 @@ def _words(text: str) -> int:
 _MEDIA_BOX = re.compile(rb"^Page\s+\d+ MediaBox:\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)", re.MULTILINE)
 
 
-def _dpi(source: Path) -> int:
-    """DPI, or as much of it as keeps the largest of the pages to draw within PIXELS_MAX. No pdfinfo, or no answer
-    from it — DPI."""
+def _resolutions(source: Path) -> list[int]:
+    """DPI of each page to draw, or as much of it as keeps that page within PIXELS_MAX. No pdfinfo, or no answer from
+    it — []."""
     pdfinfo = shutil.which("pdfinfo")
     out = _run([pdfinfo, "-box", "-f", "1", "-l", str(PAGES), str(source)]) if pdfinfo else None
-    largest = 0.0  # square points
+    found = []
     for box in _MEDIA_BOX.findall(out or b""):
         try:
             left, bottom, right, top = map(float, box)
         except ValueError:
-            continue
-        largest = max(largest, abs(right - left) * abs(top - bottom))
-    pixels = largest * (DPI / 72) ** 2
-    return DPI if pixels <= PIXELS_MAX else max(1, math.floor(DPI * math.sqrt(PIXELS_MAX / pixels)))
+            return []
+        pixels = abs(right - left) * abs(top - bottom) * (DPI / 72) ** 2
+        found.append(DPI if pixels <= PIXELS_MAX else max(1, math.floor(DPI * math.sqrt(PIXELS_MAX / pixels))))
+    return found
 
 
 def _pdf_pages(content: bytes, folder: Path) -> list[Path]:
     pdftoppm = _program("pdftoppm")
     source = folder / "scan.pdf"
     source.write_bytes(content)
-    _run([pdftoppm, "-r", str(_dpi(source)), "-f", "1", "-l", str(PAGES), "-png", str(source), str(folder / "page")])
+    resolutions = _resolutions(source)
+    # Usually one call draws all the pages; with a page too large each is drawn on its own (the file names are the same).
+    draws = ([(DPI, 1, PAGES)] if all(dpi == DPI for dpi in resolutions)
+             else [(dpi, number, number) for number, dpi in enumerate(resolutions, start=1)])
+    for dpi, first, last in draws:
+        _run([pdftoppm, "-r", str(dpi), "-f", str(first), "-l", str(last), "-png", str(source), str(folder / "page")])
     return sorted(folder.glob("page*.png"))[:PAGES]
 
 

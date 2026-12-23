@@ -17,30 +17,23 @@ from uuid import NAMESPACE_URL, uuid5
 from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
 import zlib
 
+from app.shared.archive_limits import MB, ArchiveTooLarge, megabytes, open_archive
+
 from .schema import COMPONENT_GRAPH_KEYS, COMPONENT_PLACEMENTS, COMPONENT_SNAPSHOTS, HarnessError, plain
 from .snapshot import SCHEMA_VERSION
 
 SNAPSHOT_PATH = "project/snapshot.json"
 SNAPSHOT_FORMAT = 4
-_MB = 1024 * 1024
-MAX_EXPORT_BYTES = 30 * _MB
+MAX_EXPORT_BYTES = 30 * MB
 # The archive is measured by its own headers before anything in it is unpacked. The snapshot — as much as the same
 # snapshot.json uploaded without an archive; the other entries (attachments, never read here) — ten full uploads.
-MAX_SNAPSHOT_BYTES = 30 * _MB
-MAX_UNPACKED_BYTES = 300 * _MB
-MAX_ENTRIES = 5_000
-_ENTRY_HEADER = b"PK\x01\x02"  # one per file in the archive's directory
+MAX_SNAPSHOT_BYTES = 30 * MB
+MAX_UNPACKED_BYTES = 300 * MB
 UNREADABLE = "Не удалось разобрать экспорт TECHMAP-GRAPHER"
 
 
 class ExportRefused(ValueError):
     """The export is too large or not an archive ERP can read (the reason in Russian)."""
-
-
-def _megabytes(size: int) -> str:
-    """«30» / «30,1»: rounded up, so a file over the limit never reads as the limit itself."""
-    tenths = -(-size * 10 // _MB)
-    return f"{tenths // 10},{tenths % 10}" if tenths % 10 else str(tenths // 10)
 
 
 def snapshot_bytes(content: bytes, file_name: str) -> bytes | None:
@@ -49,25 +42,18 @@ def snapshot_bytes(content: bytes, file_name: str) -> bytes | None:
     if not content:
         raise ExportRefused("Файл пустой")
     if len(content) > MAX_EXPORT_BYTES:
-        raise ExportRefused(f"Файл {_megabytes(len(content))} МБ — больше {_megabytes(MAX_EXPORT_BYTES)} МБ")
+        raise ExportRefused(f"Файл {megabytes(len(content))} МБ — больше {megabytes(MAX_EXPORT_BYTES)} МБ")
     if file_name.lower().endswith(".json"):
         return content
-    entries = content.count(_ENTRY_HEADER)  # before ZipFile lists them; an uncompressed inner archive counts too
-    if entries > MAX_ENTRIES:
-        raise ExportRefused(f"В архиве {entries} файлов — больше {MAX_ENTRIES}")
     try:
-        with ZipFile(BytesIO(content)) as archive:
-            unpacked = sum(entry.file_size for entry in archive.infolist())
+        with open_archive(content, MAX_UNPACKED_BYTES) as archive:
             try:
                 entry = archive.getinfo(SNAPSHOT_PATH)
             except KeyError:
                 entry = None
             if entry is not None and entry.file_size > MAX_SNAPSHOT_BYTES:
-                raise ExportRefused(f"{SNAPSHOT_PATH} в архиве — {_megabytes(entry.file_size)} МБ после распаковки, "
-                                    f"больше {_megabytes(MAX_SNAPSHOT_BYTES)} МБ")
-            if unpacked > MAX_UNPACKED_BYTES:
-                raise ExportRefused(f"Архив распаковывается в {_megabytes(unpacked)} МБ — больше "
-                                    f"{_megabytes(MAX_UNPACKED_BYTES)} МБ")
+                raise ExportRefused(f"{SNAPSHOT_PATH} в архиве — {megabytes(entry.file_size)} МБ после распаковки, "
+                                    f"больше {megabytes(MAX_SNAPSHOT_BYTES)} МБ")
             if entry is None:
                 return None
             if entry.compress_type not in (ZIP_STORED, ZIP_DEFLATED):  # the only ones read in bounded portions
@@ -79,6 +65,8 @@ def snapshot_bytes(content: bytes, file_name: str) -> bytes | None:
             return payload
     except ExportRefused:
         raise
+    except ArchiveTooLarge as error:
+        raise ExportRefused(str(error)) from error
     except (BadZipFile, RuntimeError, ValueError, OSError, EOFError, zlib.error) as error:
         raise ExportRefused(UNREADABLE) from error
 
@@ -86,7 +74,7 @@ def snapshot_bytes(content: bytes, file_name: str) -> bytes | None:
 def parse_snapshot(payload: bytes) -> Any:
     try:
         return json.loads(payload.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
+    except (ValueError, RecursionError) as error:  # not UTF-8, not JSON, a number Python refuses to read
         raise ExportRefused(UNREADABLE) from error
 
 
