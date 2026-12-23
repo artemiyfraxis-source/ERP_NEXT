@@ -869,6 +869,7 @@ const REFERENCE_TAB_TITLES: Record<string, string> = (() => {
 const TOKEN_SCOPES: Record<string, string> = {
   tcgen: "Генератор техкарт", assembly: "Черновики сборки", "refs:read": "Чтение базы данных", "refs:write": "Загрузка в базу данных",
   "labels:print": "Печать этикеток (агент склада)", "scan:upload": "Сканирование УПД (агент склада)", "machine:report": "Снимки станка (мост на ПК станка)",
+  "vna:control": "Управление ВАЦ (агент ПК стенда)",
 };
 
 /** Детали события одной строкой: русские подписи, без UUID, служебных id, ключей клиента и хешей. Ключ без подписи

@@ -882,6 +882,7 @@ API_TOKEN_SCOPES: dict[str, str] = {
     # Мост станка на его ПК (owner 18.11.2026, «Станки»): only POST /api/production/machines/agent/report — read-only
     # snapshots of the PLC; the first report binds the token and the PC to the ОБ.
     "machine:report": "Снимки станка (мост на ПК станка)",
+    "vna:control": "Управление ВАЦ (агент ПК стенда)",
 }
 API_TOKEN_MAX_DAYS = 365
 API_TOKEN_NAME_MAX = 128
