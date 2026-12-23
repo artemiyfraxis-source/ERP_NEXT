@@ -82,17 +82,17 @@ export function VnaConfigurator({ mode, onMode, target, plan, locked, sessionId,
   const otkChosen = shown === "otk" && target?.kind === "assembly" && !editing;
   const siChosen = shown === "si" && target?.kind === "instrument" && !editing;
   const adhocChosen = shown === "adhoc" && target?.kind === "adhoc" && !editing;
-  return <section className="machine-block machine-what vna-config" aria-label="Что меряем" data-chosen={otkChosen || siChosen || adhocChosen || undefined}>
-    <div className="vna-config-head">
+  return <section className="machine-block machine-what vnac-config" aria-label="Что меряем" data-chosen={otkChosen || siChosen || adhocChosen || undefined}>
+    <div className="vnac-config-head">
       <h3>Что меряем</h3>
       <div className="seg-tabs" role="group" aria-label="Что меряем: откуда">
         {MODES.map((item) => <button key={item.id} type="button" className={shown === item.id ? "on" : ""} aria-pressed={shown === item.id}
           disabled={locked} onClick={() => { setEditing(false); onMode(item.id); }}>{item.title}</button>)}
       </div>
       {locked && <span className="machine-muted">идёт замер — выбор не меняется</span>}
-      <div className="vna-config-scan">{scan}</div>
+      <div className="vnac-config-scan">{scan}</div>
     </div>
-    {kitLabel ? <p className="vna-config-line">{kitLabel}</p>
+    {kitLabel ? <p className="vnac-config-line">{kitLabel}</p>
       : !shown ? <p className="machine-muted">Выберите: изделие из задания ОТК, свою сборку из базы или СИ — или отсканируйте этикетку.</p>
         : shown === "otk" ? (otkChosen && target?.kind === "assembly"
           ? <OtkProfile target={target} plan={plan} locked={locked} refresh={refresh} onPick={onPick} onOverview={onOverview}
@@ -100,22 +100,22 @@ export function VnaConfigurator({ mode, onMode, target, plan, locked, sessionId,
           : <OtkPicker onPick={onPick} />)
           : shown === "adhoc" ? (adhocChosen && target?.kind === "adhoc"
             // Сборка выбрана — одной строкой (VNA-T1b); поля кабеля и разъёмов — по «Изменить сборку».
-            ? <div className="vna-config-profile">
-              <span className="vna-config-line">{targetLine(target, plan)}</span>
-              {plan?.norm_source && !plan.refusal && <span className="vna-config-src">норма: {plan.norm_source}</span>}
-              {plan && !plan.refusal && plan.norm_vswr === null && plan.no_norm_reason && <span className="vna-config-src tone-warn">{plan.no_norm_reason}</span>}
-              {onAdhocNumber && <label className="vna-config-number">Заводской №
+            ? <div className="vnac-config-profile">
+              <span className="vnac-config-line">{targetLine(target, plan)}</span>
+              {plan?.norm_source && !plan.refusal && <span className="vnac-config-src">норма: {plan.norm_source}</span>}
+              {plan && !plan.refusal && plan.norm_vswr === null && plan.no_norm_reason && <span className="vnac-config-src tone-warn">{plan.no_norm_reason}</span>}
+              {onAdhocNumber && <label className="vnac-config-number">Заводской №
                 <input name="vna-adhoc-number" autoComplete="off" spellCheck={false} maxLength={64} placeholder="не обязательно"
                   value={adhocNumber} disabled={locked} onChange={(event) => onAdhocNumber(event.target.value)} />
               </label>}
-              {!locked && <button type="button" className="secondary small vna-config-change" onClick={() => setEditing(true)}>Изменить сборку</button>}
+              {!locked && <button type="button" className="secondary small vnac-config-change" onClick={() => setEditing(true)}>Изменить сборку</button>}
             </div>
             : <AdhocRow key={focusKey} target={target?.kind === "adhoc" ? target : null} locked={locked} onPick={onPick}
               number={adhocNumber} onNumber={onAdhocNumber} focus={focusKey > 0} />)
-            : siChosen && target?.kind === "instrument" ? <div className="vna-config-profile">
-              <span className="vna-config-line">{targetLine(target, plan)}</span>
-              {plan?.norm_source && !plan.refusal && <span className="vna-config-src">норма: {plan.norm_source}</span>}
-              {!locked && <button type="button" className="secondary small vna-config-change" onClick={() => setEditing(true)}>Другое СИ</button>}
+            : siChosen && target?.kind === "instrument" ? <div className="vnac-config-profile">
+              <span className="vnac-config-line">{targetLine(target, plan)}</span>
+              {plan?.norm_source && !plan.refusal && <span className="vnac-config-src">норма: {plan.norm_source}</span>}
+              {!locked && <button type="button" className="secondary small vnac-config-change" onClick={() => setEditing(true)}>Другое СИ</button>}
             </div> : null}
     {shown === "si" && !siChosen && !kitLabel && <VnaTargetList sessionId={sessionId} query={query} visible={!looking}
       onPick={(next) => onPick(next)} />}
@@ -145,10 +145,10 @@ function OtkProfile({ target, plan, locked, refresh, onPick, onOverview, onOther
     ? `, ред. ${overview.etk.revision}` : ""}` : "по ЭТК задания";
   // Одна строка (VNA-T1b): профиль с нормой и одним источником, изделие, счётчик и «Другое КБ».
   return <>
-    <div className="vna-config-profile">
-      <span className="vna-config-line">{otkProfileLine(overview, plan)}</span>
-      <span className="vna-config-src">{source}</span>
-      <label className="vna-config-inline">Изделие
+    <div className="vnac-config-profile">
+      <span className="vnac-config-line">{otkProfileLine(overview, plan)}</span>
+      <span className="vnac-config-src">{source}</span>
+      <label className="vnac-config-inline">Изделие
         <select name="vna-otk-serial" value={String(target.position)} disabled={locked}
           onChange={(event) => {
             const serial = overview.serials.find((row) => String(row.position) === event.target.value);
@@ -158,8 +158,8 @@ function OtkProfile({ target, plan, locked, refresh, onPick, onOverview, onOther
             {serialName(serial)} — {serialState(serial)}</option>)}
         </select>
       </label>
-      <span className="vna-config-note num">{measured} из {overview.serials.length} измерено</span>
-      {!locked && <button type="button" className="secondary small vna-config-change" onClick={onOther}>Другое КБ</button>}
+      <span className="vnac-config-note num">{measured} из {overview.serials.length} измерено</span>
+      {!locked && <button type="button" className="secondary small vnac-config-change" onClick={onOther}>Другое КБ</button>}
     </div>
   </>;
 }
@@ -193,7 +193,7 @@ export function OtkPicker({ onPick }: { onPick: (target: VnaBenchTarget) => void
     <button type="button" className="secondary small" onClick={() => setAttempt((value) => value + 1)}>Повторить</button></div>;
   if (!tasks) return <p className="empty" role="status">Загрузка заданий ОТК…</p>;
   if (!tasks.length) return <p className="empty">Нет заданий с контролем КСВН — изделия появятся после запуска КБ с коаксиальной ЭТК.</p>;
-  return <div className="vna-config-row vna-config-otk">
+  return <div className="vnac-config-row vnac-config-otk">
     <label>Проект
       <select name="vna-otk-project" value={project} onChange={(event) => { setProject(event.target.value); setTaskId(""); }}>
         <option value="">Выберите проект</option>
@@ -287,16 +287,16 @@ export function AdhocRow({ target, locked, onPick, number = "", onNumber, focus 
   if (error) return <div className="error-banner" role="alert">{error}</div>;
   if (!choices) return <p className="empty" role="status">Загрузка разъёмов и кабелей…</p>;
   return <>
-    <div ref={row} className="vna-config-row vna-config-adhoc">
-      <div className="vna-config-field" role="group" aria-label="Кабель"><span className="vna-config-label">Кабель</span>
+    <div ref={row} className="vnac-config-row vnac-config-adhoc">
+      <div className="vnac-config-field" role="group" aria-label="Кабель"><span className="vnac-config-label">Кабель</span>
         <CablePicker choices={choices} cable={draft.cable} disabled={locked} onCable={(cable) => edit({ cable })} />
       </div>
-      <div className="vna-config-field" role="group" aria-label="Разъём А (порт 1)"><span className="vna-config-label">Разъём А (порт 1)</span>
+      <div className="vnac-config-field" role="group" aria-label="Разъём А (порт 1)"><span className="vnac-config-label">Разъём А (порт 1)</span>
         <ConnectorPicker side="А" choices={choices} article={draft.a} cableType={cableType} disabled={locked}
           onArticle={(article) => edit({ a: article })} />
         <span className="machine-muted">{connectorNote(a)}</span>
       </div>
-      <div className="vna-config-field" role="group" aria-label="Разъём Б (порт 2)"><span className="vna-config-label">Разъём Б (порт 2)</span>
+      <div className="vnac-config-field" role="group" aria-label="Разъём Б (порт 2)"><span className="vnac-config-label">Разъём Б (порт 2)</span>
         <ConnectorPicker side="Б" choices={choices} article={draft.b} cableType={cableType} disabled={locked}
           onArticle={(article) => edit({ b: article })} same={{ article: draft.a, onSame: () => edit({ b: draft.a }) }} />
         <span className="machine-muted">{connectorNote(b)}</span>
@@ -313,7 +313,7 @@ export function AdhocRow({ target, locked, onPick, number = "", onNumber, focus 
     {missing ? <p className="machine-muted" id="vna-adhoc-missing">{missing}</p>
       : normError ? <div className="error-banner" role="alert">{normError}</div>
         : !norm ? <p className="machine-muted" role="status">Считаю норму…</p>
-          : norm.status === "ok" ? <p className="vna-config-norm">Норма по комплектующим: <b className="num">{normLine(norm)}</b>
+          : norm.status === "ok" ? <p className="vnac-config-norm">Норма по комплектующим: <b className="num">{normLine(norm)}</b>
             {norm.s21Db !== null ? <span className="num"> · затухание S21 ≈ {formatNumber(norm.s21Db, { digits: 2 })} дБ (справочно)</span> : null}</p>
             : <p className="warning-inline" role="status">Норма не определена — {norm.reason || "нет данных разъёмов"}. Измерить можно: ERP снимет КСВН без оценки, а годность решит контролёр.</p>}
   </>;

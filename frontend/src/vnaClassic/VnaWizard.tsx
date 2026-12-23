@@ -5,7 +5,6 @@ import { formatNumber } from "../format";
 import { VswrChart } from "../VswrChart";
 import { type VnaBenchItem, type VnaBenchPlan, type VnaBenchTarget, type VnaInstrumentCheck } from "./vnaBenchApi";
 import { countedMeasure, latestVerdict, verdictBig } from "../vswrLegacyBorder";
-import "./VnaWizard.css";
 import { parseServerTime } from "../serverTime";
 
 /* Рабочее место ВАЦ (владелец 02.12.2026): шагов нет — сверху «Что меряем» (VnaConfigurator.tsx), под ним одна главная
@@ -55,19 +54,19 @@ export function TaskTiles({ taskId, current, refresh = "", onPick, onOverview }:
   // Выборочный контроль ОТК: на стенд идут только изделия выборки (и уже измеренные).
   const serials = overview.serials.filter((serial) => serial.in_sample !== false || serial.latest);
   const measured = serials.filter(countedMeasure).length;   // замер до доработки не в счёт
-  return <section className="vna-kb" aria-label={`Изделия ${kbName(task)}`}>
-    <div className="vna-kb-head">
+  return <section className="vnac-kb" aria-label={`Изделия ${kbName(task)}`}>
+    <div className="vnac-kb-head">
       <strong>{kbName(task)}: {measured} из {serials.length} измерено</strong>
-      <span className="vna-kb-bar" aria-hidden="true">{serials.map((serial) => <i key={serial.position}
+      <span className="vnac-kb-bar" aria-hidden="true">{serials.map((serial) => <i key={serial.position}
         data-tone={countedMeasure(serial) ? latestVerdict(countedMeasure(serial)!).tone : undefined} />)}</span>
       {otk && otk.mode !== "all" ? <span className="muted-text">контроль ОТК: {otk.text}</span>
         : required.total < serials.length && <span className="muted-text">выборка: обязательно {required.total}</span>}
     </div>
-    <div className="vna-kb-tiles">
+    <div className="vnac-kb-tiles">
       {serials.map((serial) => {
         const latest = countedMeasure(serial);
-        return <div key={serial.position} className={`vna-kb-tile${serial.position === current ? " on" : ""}`}>
-          <button type="button" className="vna-kb-pick" aria-pressed={serial.position === current}
+        return <div key={serial.position} className={`vnac-kb-tile${serial.position === current ? " on" : ""}`}>
+          <button type="button" className="vnac-kb-pick" aria-pressed={serial.position === current}
             onClick={() => onPick(otkTarget(task, serial))}>
             <strong>{serialName(serial)}</strong>
             <span>{latest ? <><span className="status-chip" data-tone={latestVerdict(latest).tone}>{latestVerdict(latest).word}</span>
@@ -99,24 +98,24 @@ export function VerdictBoard({ item, plan, running, hint }: {
     : verdict?.confirmation_needed ? { word: "ЖДЁТ КОНТРОЛЁРА", tone: "warn" }
       : verdict ? verdictBig(verdict, item?.target.kind === "instrument") : { word: "ЖДЁТ ЗАМЕРА", tone: "neutral" };
   const margin = verdict?.worst_vswr != null && norm !== null ? norm - verdict.worst_vswr : null;
-  return <section className="vna-verdict" data-tone={big.tone} aria-label="Результат замера">
-    <div className="vna-verdict-head" role="status">
-      <strong className="vna-verdict-word">{big.word}</strong>
-      <div className="vna-verdict-numbers">
+  return <section className="vnac-verdict" data-tone={big.tone} aria-label="Результат замера">
+    <div className="vnac-verdict-head" role="status">
+      <strong className="vnac-verdict-word">{big.word}</strong>
+      <div className="vnac-verdict-numbers">
         {verdict?.worst_vswr != null ? <>
-          <span className="vna-verdict-vswr num">КСВН {vswrText(verdict.worst_vswr)}
+          <span className="vnac-verdict-vswr num">КСВН {vswrText(verdict.worst_vswr)}
             {verdict.worst_mhz != null && <small> на {mhzText(verdict.worst_mhz)} МГц</small>}</span>
           <span className="num">Худшая точка{norm !== null ? `, норма ≤ ${vswrText(norm)}` : ""}
             {margin !== null ? (margin >= 0 ? ` · запас до нормы ${vswrText(margin)}` : ` · выше нормы на ${vswrText(-margin)}`) : ""}
             {verdict.uncertainty != null ? ` · U ${formatNumber(verdict.uncertainty, { digits: 3 })}` : ""}</span>
         </> : <span className="num">{norm !== null ? `Норма КСВН ≤ ${vswrText(norm)}` : "Норма не задана — вердикт не ставится"}
           {plan ? ` · ${mhzText(plan.band_mhz[0])}–${mhzText(plan.band_mhz[1])} МГц` : ""}</span>}
-        {verdict?.reason && <span className="vna-verdict-reason">{verdict.reason}</span>}
+        {verdict?.reason && <span className="vnac-verdict-reason">{verdict.reason}</span>}
         {verdict?.confirmation_needed && verdict.confirmation_text
-          && <span className="vna-verdict-reason tone-warn">Годен по замеру, но {verdict.confirmation_text}</span>}
-        {verdict?.confirmed_by && <span className="vna-verdict-reason">{verdict.confirmed_by.reason} — {verdict.confirmed_by.name}</span>}
+          && <span className="vnac-verdict-reason tone-warn">Годен по замеру, но {verdict.confirmation_text}</span>}
+        {verdict?.confirmed_by && <span className="vnac-verdict-reason">{verdict.confirmed_by.reason} — {verdict.confirmed_by.name}</span>}
         {verdict?.instrument_check && <InstrumentCheckLine check={verdict.instrument_check} />}
-        {hint && <span className="vna-verdict-hint">{hint}</span>}
+        {hint && <span className="vnac-verdict-hint">{hint}</span>}
       </div>
     </div>
     {item && item.trace.length > 0 && <VswrChart trace={item.trace} normMax={norm} rejectZone fineScale={norm !== null && norm < 1.2}
@@ -126,7 +125,7 @@ export function VerdictBoard({ item, plan, running, hint }: {
 
 /** Сверка поправки S2VNA с расчётом ERP: спокойно, когда сходится; жёлтым — когда нет (вердикт от неё не зависит). */
 export function InstrumentCheckLine({ check }: { check: VnaInstrumentCheck }) {
-  return <span className={check.status === "ok" ? "vna-verdict-reason" : "vna-verdict-reason tone-warn"}
+  return <span className={check.status === "ok" ? "vnac-verdict-reason" : "vnac-verdict-reason tone-warn"}
     data-check={check.status}>{check.line}</span>;
 }
 
@@ -139,7 +138,7 @@ export function CalibrationProgress({ since }: { since: string }) {
   }, []);
   const started = parseServerTime(since)?.getTime() ?? Number.NaN;
   const seconds = Number.isFinite(started) ? Math.max(0, Math.round((now - started) / 1000)) : 0;
-  return <div className="vna-progress" role="status">
+  return <div className="vnac-progress" role="status">
     <strong>Калибровка АКМ: {seconds} с</strong>
     <span>Обычно 20–60 с. Не трогайте кабели стенда и АКМ до конца.</span>
     <progress max={60} value={Math.min(seconds, 60)} aria-label="Ход калибровки" />

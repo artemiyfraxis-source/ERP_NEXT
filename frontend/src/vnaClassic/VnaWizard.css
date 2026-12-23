@@ -1,351 +1,351 @@
 /* Рабочее место ВАЦ (VnaBench.tsx, VnaConfigurator.tsx; владелец 02.12.2026): «Что меряем» сверху, одна главная кнопка, результат. */
 
-:where(.vna-classic) .vna-step { display: grid; gap: 12px; padding: 16px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
-:where(.vna-classic) .vna-step > h2 { margin: 0; font-size: 18px; font-weight: 600; }
-:where(.vna-classic) .vna-step-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
-:where(.vna-classic) .vna-step-head > h2 { margin: 0; font-size: 18px; font-weight: 600; }
-:where(.vna-classic) .vna-step-lead { max-width: 960px; font-size: 14px; line-height: 1.5; margin: 0; }
-:where(.vna-classic) .vna-step-action { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-:where(.vna-classic) .vna-step-action > span { font-size: 13px; max-width: 520px; }
-:where(.vna-classic) .vna-bench button.vna-big { min-height: 64px; min-width: 280px; padding: 0 32px; font-size: 18px; font-weight: 600; border-radius: 8px; }
-:where(.vna-classic) .vna-step-checks { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; font-size: 14px; }
-:where(.vna-classic) .vna-step-checks label { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
-:where(.vna-classic) .vna-step-checks input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary); }
+:where(.vna-classic) .vnac-step { display: grid; gap: 12px; padding: 16px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
+:where(.vna-classic) .vnac-step > h2 { margin: 0; font-size: 18px; font-weight: 600; }
+:where(.vna-classic) .vnac-step-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+:where(.vna-classic) .vnac-step-head > h2 { margin: 0; font-size: 18px; font-weight: 600; }
+:where(.vna-classic) .vnac-step-lead { max-width: 960px; font-size: 14px; line-height: 1.5; margin: 0; }
+:where(.vna-classic) .vnac-step-action { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+:where(.vna-classic) .vnac-step-action > span { font-size: 13px; max-width: 520px; }
+:where(.vna-classic) .vna-bench button.vnac-big { min-height: 64px; min-width: 280px; padding: 0 32px; font-size: 18px; font-weight: 600; border-radius: 8px; }
+:where(.vna-classic) .vnac-step-checks { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; font-size: 14px; }
+:where(.vna-classic) .vnac-step-checks label { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
+:where(.vna-classic) .vnac-step-checks input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary); }
 
-:where(.vna-classic) .vna-progress { display: grid; gap: 4px; max-width: 640px; padding: 12px 16px; border-radius: 8px; background: var(--bg-green-3); }
-:where(.vna-classic) .vna-progress strong { font-size: 20px; color: var(--tone-ok); font-variant-numeric: tabular-nums; }
-:where(.vna-classic) .vna-progress span { font-size: 13px; }
-:where(.vna-classic) .vna-progress progress { width: 100%; height: 8px; appearance: none; border: 0; border-radius: 4px; background: var(--card); overflow: hidden; }
-:where(.vna-classic) .vna-progress progress::-webkit-progress-bar { background: var(--card); }
-:where(.vna-classic) .vna-progress progress::-webkit-progress-value { background: var(--primary); }
-:where(.vna-classic) .vna-progress progress::-moz-progress-bar { background: var(--primary); }
+:where(.vna-classic) .vnac-progress { display: grid; gap: 4px; max-width: 640px; padding: 12px 16px; border-radius: 8px; background: var(--bg-green-3); }
+:where(.vna-classic) .vnac-progress strong { font-size: 20px; color: var(--tone-ok); font-variant-numeric: tabular-nums; }
+:where(.vna-classic) .vnac-progress span { font-size: 13px; }
+:where(.vna-classic) .vnac-progress progress { width: 100%; height: 8px; appearance: none; border: 0; border-radius: 4px; background: var(--card); overflow: hidden; }
+:where(.vna-classic) .vnac-progress progress::-webkit-progress-bar { background: var(--card); }
+:where(.vna-classic) .vnac-progress progress::-webkit-progress-value { background: var(--primary); }
+:where(.vna-classic) .vnac-progress progress::-moz-progress-bar { background: var(--primary); }
 
 
 
-:where(.vna-classic) .vna-kb { display: grid; gap: 8px; }
-:where(.vna-classic) .vna-kb-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 15px; }
-:where(.vna-classic) .vna-kb-bar { display: inline-flex; gap: 4px; }
-:where(.vna-classic) .vna-kb-bar i { display: block; width: 32px; height: 8px; border-radius: 4px; background: var(--accent); }
-:where(.vna-classic) .vna-kb-bar i[data-tone="success"] { background: var(--tone-ok); }
-:where(.vna-classic) .vna-kb-bar i[data-tone="danger"] { background: var(--tone-danger); }
-:where(.vna-classic) .vna-kb-bar i[data-tone="warning"] { background: var(--tone-warn); }
-:where(.vna-classic) .vna-kb-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
-:where(.vna-classic) .vna-kb-tile { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
-:where(.vna-classic) .vna-kb-tile.on { border: 2px solid var(--primary); padding: 7px 11px; }
-:where(.vna-classic) .vna-bench .vna-kb-pick { flex: 1 1 auto; display: grid; gap: 4px; min-height: 48px; padding: 0; text-align: left; background: none;
+:where(.vna-classic) .vnac-kb { display: grid; gap: 8px; }
+:where(.vna-classic) .vnac-kb-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 15px; }
+:where(.vna-classic) .vnac-kb-bar { display: inline-flex; gap: 4px; }
+:where(.vna-classic) .vnac-kb-bar i { display: block; width: 32px; height: 8px; border-radius: 4px; background: var(--accent); }
+:where(.vna-classic) .vnac-kb-bar i[data-tone="success"] { background: var(--tone-ok); }
+:where(.vna-classic) .vnac-kb-bar i[data-tone="danger"] { background: var(--tone-danger); }
+:where(.vna-classic) .vnac-kb-bar i[data-tone="warning"] { background: var(--tone-warn); }
+:where(.vna-classic) .vnac-kb-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
+:where(.vna-classic) .vnac-kb-tile { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+:where(.vna-classic) .vnac-kb-tile.on { border: 2px solid var(--primary); padding: 7px 11px; }
+:where(.vna-classic) .vna-bench .vnac-kb-pick { flex: 1 1 auto; display: grid; gap: 4px; min-height: 48px; padding: 0; text-align: left; background: none;
   border: 0; color: var(--foreground); cursor: pointer; min-width: 0; }
-:where(.vna-classic) .vna-kb-pick strong { font-size: 15px; overflow-wrap: anywhere; }
+:where(.vna-classic) .vnac-kb-pick strong { font-size: 15px; overflow-wrap: anywhere; }
 /* «Ждёт решения контролёра» (старый «на границе», 08.12.2026) длиннее «Годен»: чип переносится, а не обрезается. */
-:where(.vna-classic) .vna-kb-pick .status-chip { white-space: normal; height: auto; min-height: 20px; line-height: 16px; padding: 2px 8px; border-radius: 10px; }
-:where(.vna-classic) .vna-kb-tile > button.secondary { flex: none; min-height: 40px; }
+:where(.vna-classic) .vnac-kb-pick .status-chip { white-space: normal; height: auto; min-height: 20px; line-height: 16px; padding: 2px 8px; border-radius: 10px; }
+:where(.vna-classic) .vnac-kb-tile > button.secondary { flex: none; min-height: 40px; }
 
 
-:where(.vna-classic) .vna-measure { display: grid; gap: 12px; }
-:where(.vna-classic) .vna-measure-object { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
-:where(.vna-classic) .vna-measure-object h2 { margin: 0; font-size: 22px; font-weight: 700; overflow-wrap: anywhere; }
-:where(.vna-classic) .vna-measure-object .muted-text { font-size: 14px; }
-:where(.vna-classic) .vna-measure-grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 12px; align-items: start; }
-:where(.vna-classic) .vna-measure-grid > * { min-width: 0; }
-:where(.vna-classic) .vna-commands { display: grid; gap: 8px; overflow-wrap: anywhere; }
-:where(.vna-classic) .vna-commands .vna-bench-connections { width: 100%; table-layout: fixed; font-size: 12px; }
-:where(.vna-classic) .vna-commands .vna-bench-connections th, :where(.vna-classic) .vna-commands .vna-bench-connections td { white-space: normal; }
-:where(.vna-classic) .vna-commands .vna-bench-connections .status-chip { white-space: normal; height: auto; line-height: 1.3; }
-:where(.vna-classic) .vna-bench .vna-commands button { width: 100%; min-height: 56px; font-size: 16px; font-weight: 600; border-radius: 8px; }
-:where(.vna-classic) .vna-bench .vna-commands button.primary { min-height: 96px; font-size: 20px; }
-:where(.vna-classic) .vna-commands .vna-command-note { font-size: 13px; line-height: 1.4; }
-:where(.vna-classic) .vna-commands .vna-decision { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
-:where(.vna-classic) .vna-bench .vna-commands .vna-decision button { min-width: 0; }
+:where(.vna-classic) .vnac-measure { display: grid; gap: 12px; }
+:where(.vna-classic) .vnac-measure-object { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+:where(.vna-classic) .vnac-measure-object h2 { margin: 0; font-size: 22px; font-weight: 700; overflow-wrap: anywhere; }
+:where(.vna-classic) .vnac-measure-object .muted-text { font-size: 14px; }
+:where(.vna-classic) .vnac-measure-grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 12px; align-items: start; }
+:where(.vna-classic) .vnac-measure-grid > * { min-width: 0; }
+:where(.vna-classic) .vnac-commands { display: grid; gap: 8px; overflow-wrap: anywhere; }
+:where(.vna-classic) .vnac-commands .vnac-bench-connections { width: 100%; table-layout: fixed; font-size: 12px; }
+:where(.vna-classic) .vnac-commands .vnac-bench-connections th, :where(.vna-classic) .vnac-commands .vnac-bench-connections td { white-space: normal; }
+:where(.vna-classic) .vnac-commands .vnac-bench-connections .status-chip { white-space: normal; height: auto; line-height: 1.3; }
+:where(.vna-classic) .vna-bench .vnac-commands button { width: 100%; min-height: 56px; font-size: 16px; font-weight: 600; border-radius: 8px; }
+:where(.vna-classic) .vna-bench .vnac-commands button.primary { min-height: 96px; font-size: 20px; }
+:where(.vna-classic) .vnac-commands .vnac-command-note { font-size: 13px; line-height: 1.4; }
+:where(.vna-classic) .vnac-commands .vnac-decision { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+:where(.vna-classic) .vna-bench .vnac-commands .vnac-decision button { min-width: 0; }
 
-:where(.vna-classic) .vna-verdict { display: grid; gap: 8px; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--card); overflow: hidden; }
-:where(.vna-classic) .vna-verdict-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 32px; padding: 16px 24px; background: var(--panel-soft); }
-:where(.vna-classic) .vna-verdict[data-tone="ok"] .vna-verdict-head { background: var(--bg-green-3); }
-:where(.vna-classic) .vna-verdict[data-tone="danger"] .vna-verdict-head { background: var(--bg-red-5); }
-:where(.vna-classic) .vna-verdict[data-tone="warn"] .vna-verdict-head { background: var(--warn-soft); }
-:where(.vna-classic) .vna-verdict-word { font-size: 72px; line-height: 1; font-weight: 800; letter-spacing: 0.02em; color: var(--muted-foreground); }
-:where(.vna-classic) .vna-verdict[data-tone="ok"] .vna-verdict-word { color: var(--tone-ok); }
-:where(.vna-classic) .vna-verdict[data-tone="danger"] .vna-verdict-word { color: var(--tone-danger); }
-:where(.vna-classic) .vna-verdict[data-tone="warn"] .vna-verdict-word { color: var(--tone-warn); }
-:where(.vna-classic) .vna-verdict-numbers { display: grid; gap: 4px; min-width: 0; font-size: 14px; }
-:where(.vna-classic) .vna-verdict-vswr { font-size: 32px; font-weight: 700; }
-:where(.vna-classic) .vna-verdict-vswr small { font-size: 18px; font-weight: 600; }
-:where(.vna-classic) .vna-verdict-reason { color: var(--muted-foreground); font-size: 13px; }
+:where(.vna-classic) .vnac-verdict { display: grid; gap: 8px; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--card); overflow: hidden; }
+:where(.vna-classic) .vnac-verdict-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 32px; padding: 16px 24px; background: var(--panel-soft); }
+:where(.vna-classic) .vnac-verdict[data-tone="ok"] .vnac-verdict-head { background: var(--bg-green-3); }
+:where(.vna-classic) .vnac-verdict[data-tone="danger"] .vnac-verdict-head { background: var(--bg-red-5); }
+:where(.vna-classic) .vnac-verdict[data-tone="warn"] .vnac-verdict-head { background: var(--warn-soft); }
+:where(.vna-classic) .vnac-verdict-word { font-size: 72px; line-height: 1; font-weight: 800; letter-spacing: 0.02em; color: var(--muted-foreground); }
+:where(.vna-classic) .vnac-verdict[data-tone="ok"] .vnac-verdict-word { color: var(--tone-ok); }
+:where(.vna-classic) .vnac-verdict[data-tone="danger"] .vnac-verdict-word { color: var(--tone-danger); }
+:where(.vna-classic) .vnac-verdict[data-tone="warn"] .vnac-verdict-word { color: var(--tone-warn); }
+:where(.vna-classic) .vnac-verdict-numbers { display: grid; gap: 4px; min-width: 0; font-size: 14px; }
+:where(.vna-classic) .vnac-verdict-vswr { font-size: 32px; font-weight: 700; }
+:where(.vna-classic) .vnac-verdict-vswr small { font-size: 18px; font-weight: 600; }
+:where(.vna-classic) .vnac-verdict-reason { color: var(--muted-foreground); font-size: 13px; }
 /* Заводской № своей сборки в поле итога (17.12.2026): номер крупно, «изменить» рядом; окно правки — поле и «Сохранить». */
-:where(.vna-classic) .vna-adhoc-number { display: grid; gap: 4px; }
-:where(.vna-classic) .vna-adhoc-number-line { margin: 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; font-size: 15px; }
-:where(.vna-classic) .vna-adhoc-number-line b { font-size: 17px; overflow-wrap: anywhere; }
-:where(.vna-classic) .vna-adhoc-number-form { display: grid; gap: 12px; }
-:where(.vna-classic) .vna-adhoc-number-form label { display: grid; gap: 4px; }
-:where(.vna-classic) .vna-adhoc-number-form p { margin: 0; }
-:where(.vna-classic) .vna-adhoc-number-actions { display: flex; gap: 8px; }
-:where(.vna-classic) .vna-verdict-hint { font-size: 15px; font-weight: 600; }
-:where(.vna-classic) .vna-verdict .vswr-chart { padding: 0 16px 8px; }
+:where(.vna-classic) .vnac-adhoc-number { display: grid; gap: 4px; }
+:where(.vna-classic) .vnac-adhoc-number-line { margin: 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; font-size: 15px; }
+:where(.vna-classic) .vnac-adhoc-number-line b { font-size: 17px; overflow-wrap: anywhere; }
+:where(.vna-classic) .vnac-adhoc-number-form { display: grid; gap: 12px; }
+:where(.vna-classic) .vnac-adhoc-number-form label { display: grid; gap: 4px; }
+:where(.vna-classic) .vnac-adhoc-number-form p { margin: 0; }
+:where(.vna-classic) .vnac-adhoc-number-actions { display: flex; gap: 8px; }
+:where(.vna-classic) .vnac-verdict-hint { font-size: 15px; font-weight: 600; }
+:where(.vna-classic) .vnac-verdict .vswr-chart { padding: 0 16px 8px; }
 
-:where(.vna-classic) .vna-status-line { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--muted-foreground); }
+:where(.vna-classic) .vnac-status-line { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--muted-foreground); }
 
 :where(.vna-classic) .vna-method { max-width: 920px; font-size: 14px; line-height: 1.55; }
 :where(.vna-classic) .vna-method h1 { margin: 0 0 8px; font-size: 22px; }
 :where(.vna-classic) .vna-method h2 { margin: 16px 0 8px; font-size: 16px; font-weight: 600; }
 :where(.vna-classic) .vna-method ul, :where(.vna-classic) .vna-method ol { margin: 0; padding-left: 24px; display: grid; gap: 4px; }
-:where(.vna-classic) .vna-method-lead { color: var(--muted-foreground); }
+:where(.vna-classic) .vnac-method-lead { color: var(--muted-foreground); }
 :where(.vna-classic) .vna-method-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 :where(.vna-classic) .vna-method-table th, :where(.vna-classic) .vna-method-table td { padding: 4px 8px; border: 1px solid var(--border); text-align: left; vertical-align: top; }
 :where(.vna-classic) .vna-method-table th { background: var(--table-head); color: var(--table-head-fg); font-weight: 500; }
-:where(.vna-classic) .vna-method-window { padding: 16px 24px 24px; }
-:where(.vna-classic) .vna-method-close { position: sticky; top: -16px; z-index: 1; display: flex; justify-content: flex-end; margin: -16px -24px 0; padding: 12px 24px 4px; background: var(--card); }
+:where(.vna-classic) .vnac-method-window { padding: 16px 24px 24px; }
+:where(.vna-classic) .vnac-method-close { position: sticky; top: -16px; z-index: 1; display: flex; justify-content: flex-end; margin: -16px -24px 0; padding: 12px 24px 4px; background: var(--card); }
 :where(.vna-classic) .vna-method-table { table-layout: fixed; }
 :where(.vna-classic) .vna-method .vna-method-table th, :where(.vna-classic) .vna-method .vna-method-table td { white-space: normal; overflow-wrap: anywhere; }
 :where(.vna-classic) .vna-method-table th:nth-child(1) { width: 42%; }
 :where(.vna-classic) .vna-method-table th:nth-child(2) { width: 16%; }
 
 @media (max-width: 1400px) {
-  :where(.vna-classic) .vna-measure-grid { grid-template-columns: minmax(0, 1fr) 260px; }
-  :where(.vna-classic) .vna-verdict-word { font-size: 56px; }
+  :where(.vna-classic) .vnac-measure-grid { grid-template-columns: minmax(0, 1fr) 260px; }
+  :where(.vna-classic) .vnac-verdict-word { font-size: 56px; }
 }
 @media (max-width: 1000px) {
-  :where(.vna-classic) .vna-measure-grid { grid-template-columns: 1fr; }
+  :where(.vna-classic) .vnac-measure-grid { grid-template-columns: 1fr; }
 }
-:where(.vna-classic) .vna-method-steps { margin: 12px 0 0; padding-left: 0; list-style: none; display: grid; gap: 12px; }
-:where(.vna-classic) .vna-method-steps h2 { margin: 0 0 4px; font-size: 15px; }
-:where(.vna-classic) .vna-method-steps p { margin: 0; }
-:where(.vna-classic) .vna-method-clause { margin-left: 8px; padding: 0 6px; border-radius: 4px; background: var(--accent); color: var(--muted-foreground); font-size: 12px; font-weight: 500; white-space: nowrap; }
-:where(.vna-classic) .vna-sto h1 { font-size: 20px; }
-:where(.vna-classic) .vna-sto h2 { font-size: 16px; margin-top: 20px; }
-:where(.vna-classic) .vna-sto h3, :where(.vna-classic) .vna-sto h4 { font-size: 14px; }
-:where(.vna-classic) .vna-sto code { font-family: var(--font-mono); font-size: 12px; }
-:where(.vna-classic) .vna-measure-task { margin: 0; font-size: 12px; }
-:where(.vna-classic) .vna-adapters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0; font-size: 14px; }
+:where(.vna-classic) .vnac-method-steps { margin: 12px 0 0; padding-left: 0; list-style: none; display: grid; gap: 12px; }
+:where(.vna-classic) .vnac-method-steps h2 { margin: 0 0 4px; font-size: 15px; }
+:where(.vna-classic) .vnac-method-steps p { margin: 0; }
+:where(.vna-classic) .vnac-method-clause { margin-left: 8px; padding: 0 6px; border-radius: 4px; background: var(--accent); color: var(--muted-foreground); font-size: 12px; font-weight: 500; white-space: nowrap; }
+:where(.vna-classic) .vnac-sto h1 { font-size: 20px; }
+:where(.vna-classic) .vnac-sto h2 { font-size: 16px; margin-top: 20px; }
+:where(.vna-classic) .vnac-sto h3, :where(.vna-classic) .vnac-sto h4 { font-size: 14px; }
+:where(.vna-classic) .vnac-sto code { font-family: var(--font-mono); font-size: 12px; }
+:where(.vna-classic) .vnac-measure-task { margin: 0; font-size: 12px; }
+:where(.vna-classic) .vnac-adapters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0; font-size: 14px; }
 /* Над шагами: мелкие подсказки слева, действия сеанса и «ⓘ» справа — без отдельного блока состояния (владелец 01.12.2026). */
-:where(.vna-classic) .vna-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; min-height: 32px; }
-:where(.vna-classic) .vna-tools-hints { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--muted-foreground); }
-:where(.vna-classic) .vna-tools-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-:where(.vna-classic) .vna-more { position: relative; }
-:where(.vna-classic) .vna-more > summary { list-style: none; display: inline-flex; align-items: center; justify-content: center; min-width: 36px; min-height: 36px;
+:where(.vna-classic) .vnac-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; min-height: 32px; }
+:where(.vna-classic) .vnac-tools-hints { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--muted-foreground); }
+:where(.vna-classic) .vnac-tools-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+:where(.vna-classic) .vnac-more { position: relative; }
+:where(.vna-classic) .vnac-more > summary { list-style: none; display: inline-flex; align-items: center; justify-content: center; min-width: 36px; min-height: 36px;
   padding: 0 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); cursor: pointer; font-weight: 600; }
-:where(.vna-classic) .vna-more > summary::-webkit-details-marker { display: none; }
-:where(.vna-classic) .vna-more-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; display: grid; gap: 8px; width: 360px; padding: 12px;
+:where(.vna-classic) .vnac-more > summary::-webkit-details-marker { display: none; }
+:where(.vna-classic) .vnac-more-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; display: grid; gap: 8px; width: 360px; padding: 12px;
   border: 1px solid var(--border); border-radius: 8px; background: var(--card); box-shadow: 0 8px 24px rgba(0, 0, 0, .12); font-size: 13px; }
-:where(.vna-classic) .vna-info-menu { width: min(640px, 90vw); }
-:where(.vna-classic) .vna-info-menu .vna-bench-facts { display: grid; gap: 4px; }
-:where(.vna-classic) .vna-window { display: grid; gap: 8px; }
-:where(.vna-classic) .vna-window-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-:where(.vna-classic) .vna-window-head h2 { margin: 0; font-size: 16px; }
+:where(.vna-classic) .vnac-info-menu { width: min(640px, 90vw); }
+:where(.vna-classic) .vnac-info-menu .vna-bench-facts { display: grid; gap: 4px; }
+:where(.vna-classic) .vnac-window { display: grid; gap: 8px; }
+:where(.vna-classic) .vnac-window-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+:where(.vna-classic) .vnac-window-head h2 { margin: 0; font-size: 16px; }
 :where(.vna-classic) .analyser-head-actions { display: flex; align-items: center; gap: 8px; }
 
 /* «Что меряем» (как «Что режем» у ОБ.019): режим, профиль одной строкой или поля своей сборки, переходы на портах. */
-:where(.vna-classic) .vna-config { display: grid; gap: 10px; padding: 10px 16px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
-:where(.vna-classic) .vna-config-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-:where(.vna-classic) .vna-config-head h3 { margin: 0; font-size: 15px; font-weight: 600; }
-:where(.vna-classic) .vna-config-head .seg-tabs { margin: 0; }
-:where(.vna-classic) .vna-config-scan { margin-left: auto; }
-:where(.vna-classic) .vna-config-scan .vna-bench-find { display: flex; gap: 8px; align-items: center; margin: 0; }
-:where(.vna-classic) .vna-config-scan input { width: 300px; height: 36px; }
-:where(.vna-classic) .vna-config-row { display: grid; grid-template-columns: minmax(240px, 1.5fr) minmax(170px, 1fr) minmax(170px, 1fr) 120px; gap: 8px 12px; align-items: start; }
-:where(.vna-classic) .vna-config-row.vna-config-otk { grid-template-columns: minmax(160px, 0.7fr) minmax(280px, 2fr) minmax(240px, 1.2fr); }
-:where(.vna-classic) .vna-config-row label { display: grid; gap: 4px; font-size: 12px; color: var(--muted-foreground); min-width: 0; }
-:where(.vna-classic) .vna-config-row input, :where(.vna-classic) .vna-config-row select { height: 36px; font-size: 14px; color: var(--foreground); width: 100%; min-width: 0; }
-:where(.vna-classic) .vna-config-row .machine-muted { font-size: 12px; overflow-wrap: anywhere; }
-:where(.vna-classic) .vna-config-norm { margin: 0; font-size: 14px; }
-:where(.vna-classic) .vna-config-profile { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; min-width: 0; }
-:where(.vna-classic) .vna-config-profile label, :where(.vna-classic) .vna-config-ports label { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
-:where(.vna-classic) .vna-config-profile select, :where(.vna-classic) .vna-config-ports select { height: 36px; min-width: 260px; font-size: 14px; color: var(--foreground); }
-:where(.vna-classic) .vna-config-line { margin: 0; font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-:where(.vna-classic) .vna-config-src, :where(.vna-classic) .vna-config-note { font-size: 12px; color: var(--muted-foreground); }
-:where(.vna-classic) .vna-config-change { margin-left: auto; }
-:where(.vna-classic) .vna-config-ports { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding-top: 8px; border-top: 1px dashed var(--border); }
-:where(.vna-classic) .vna-config-ports .machine-muted { font-size: 12px; }
+:where(.vna-classic) .vnac-config { display: grid; gap: 10px; padding: 10px 16px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
+:where(.vna-classic) .vnac-config-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+:where(.vna-classic) .vnac-config-head h3 { margin: 0; font-size: 15px; font-weight: 600; }
+:where(.vna-classic) .vnac-config-head .seg-tabs { margin: 0; }
+:where(.vna-classic) .vnac-config-scan { margin-left: auto; }
+:where(.vna-classic) .vnac-config-scan .vna-bench-find { display: flex; gap: 8px; align-items: center; margin: 0; }
+:where(.vna-classic) .vnac-config-scan input { width: 300px; height: 36px; }
+:where(.vna-classic) .vnac-config-row { display: grid; grid-template-columns: minmax(240px, 1.5fr) minmax(170px, 1fr) minmax(170px, 1fr) 120px; gap: 8px 12px; align-items: start; }
+:where(.vna-classic) .vnac-config-row.vnac-config-otk { grid-template-columns: minmax(160px, 0.7fr) minmax(280px, 2fr) minmax(240px, 1.2fr); }
+:where(.vna-classic) .vnac-config-row label { display: grid; gap: 4px; font-size: 12px; color: var(--muted-foreground); min-width: 0; }
+:where(.vna-classic) .vnac-config-row input, :where(.vna-classic) .vnac-config-row select { height: 36px; font-size: 14px; color: var(--foreground); width: 100%; min-width: 0; }
+:where(.vna-classic) .vnac-config-row .machine-muted { font-size: 12px; overflow-wrap: anywhere; }
+:where(.vna-classic) .vnac-config-norm { margin: 0; font-size: 14px; }
+:where(.vna-classic) .vnac-config-profile { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; min-width: 0; }
+:where(.vna-classic) .vnac-config-profile label, :where(.vna-classic) .vnac-config-ports label { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
+:where(.vna-classic) .vnac-config-profile select, :where(.vna-classic) .vnac-config-ports select { height: 36px; min-width: 260px; font-size: 14px; color: var(--foreground); }
+:where(.vna-classic) .vnac-config-line { margin: 0; font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+:where(.vna-classic) .vnac-config-src, :where(.vna-classic) .vnac-config-note { font-size: 12px; color: var(--muted-foreground); }
+:where(.vna-classic) .vnac-config-change { margin-left: auto; }
+:where(.vna-classic) .vnac-config-ports { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding-top: 8px; border-top: 1px dashed var(--border); }
+:where(.vna-classic) .vnac-config-ports .machine-muted { font-size: 12px; }
 /* Одна главная кнопка по состоянию и строка «почему» рядом; мелкие действия справа. */
-:where(.vna-classic) .vna-act { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 12px 16px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
-:where(.vna-classic) .vna-act-why { display: grid; gap: 2px; flex: 1 1 360px; font-size: 14px; max-width: 760px; min-width: 0; overflow-wrap: anywhere; }
-:where(.vna-classic) .vna-act-why .machine-muted { font-size: 13px; }
-:where(.vna-classic) .vna-act-checks { display: flex; flex-wrap: wrap; gap: 4px 20px; font-size: 14px; align-items: center; flex-basis: 100%; }
-:where(.vna-classic) .vna-act-checks label { display: flex; align-items: center; gap: 8px; min-height: 40px; cursor: pointer; }
-:where(.vna-classic) .vna-act-checks input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary); }
-:where(.vna-classic) .vna-act-small { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+:where(.vna-classic) .vnac-act { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 12px 16px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
+:where(.vna-classic) .vnac-act-why { display: grid; gap: 2px; flex: 1 1 360px; font-size: 14px; max-width: 760px; min-width: 0; overflow-wrap: anywhere; }
+:where(.vna-classic) .vnac-act-why .machine-muted { font-size: 13px; }
+:where(.vna-classic) .vnac-act-checks { display: flex; flex-wrap: wrap; gap: 4px 20px; font-size: 14px; align-items: center; flex-basis: 100%; }
+:where(.vna-classic) .vnac-act-checks label { display: flex; align-items: center; gap: 8px; min-height: 40px; cursor: pointer; }
+:where(.vna-classic) .vnac-act-checks input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary); }
+:where(.vna-classic) .vnac-act-small { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 /* «Подтвердить годность» (СТО ФРАК-002): причина контролёра и кнопка — в одной строке с главными кнопками. */
-:where(.vna-classic) .vna-confirm { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; flex: 1 1 560px; }
-:where(.vna-classic) .vna-confirm label { display: grid; gap: 4px; flex: 1 1 320px; font-size: 13px; color: var(--muted-foreground); }
-:where(.vna-classic) .vna-confirm input { min-height: 44px; font-size: 15px; color: var(--foreground); }
-:where(.vna-classic) .vna-act .vna-progress { flex-basis: 100%; }
-:where(.vna-classic) .vna-result { display: grid; gap: 12px; min-width: 0; }
-@media (max-width: 1400px) { :where(.vna-classic) .vna-config-scan input { width: 220px; } :where(.vna-classic) .vna-config-row.vna-config-otk { grid-template-columns: 1fr 1fr; } }
-@media (pointer: coarse) { :where(.vna-classic) .vna-config-row input, :where(.vna-classic) .vna-config-row select, :where(.vna-classic) .vna-config-profile select, :where(.vna-classic) .vna-config-ports select, :where(.vna-classic) .vna-config-scan input { height: 44px; } }
+:where(.vna-classic) .vnac-confirm { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; flex: 1 1 560px; }
+:where(.vna-classic) .vnac-confirm label { display: grid; gap: 4px; flex: 1 1 320px; font-size: 13px; color: var(--muted-foreground); }
+:where(.vna-classic) .vnac-confirm input { min-height: 44px; font-size: 15px; color: var(--foreground); }
+:where(.vna-classic) .vnac-act .vnac-progress { flex-basis: 100%; }
+:where(.vna-classic) .vnac-result { display: grid; gap: 12px; min-width: 0; }
+@media (max-width: 1400px) { :where(.vna-classic) .vnac-config-scan input { width: 220px; } :where(.vna-classic) .vnac-config-row.vnac-config-otk { grid-template-columns: 1fr 1fr; } }
+@media (pointer: coarse) { :where(.vna-classic) .vnac-config-row input, :where(.vna-classic) .vnac-config-row select, :where(.vna-classic) .vnac-config-profile select, :where(.vna-classic) .vnac-config-ports select, :where(.vna-classic) .vnac-config-scan input { height: 44px; } }
 
 /* «Своя сборка»: выбор в два шага — тип кабеля → изготовитель, серия → артикул (VnaPickers.tsx, владелец 02.12.2026). */
 /* Кабель, длина и заводской № — первой строкой, разъёмы А и Б — второй; на 27" — одной строкой. */
-:where(.vna-classic) .vna-config-row.vna-config-adhoc { grid-template-columns: minmax(0, 1fr) 140px minmax(160px, 240px); }
-:where(.vna-classic) .vna-config-adhoc > :nth-child(1) { order: 1; } :where(.vna-classic) .vna-config-adhoc > :nth-child(4) { order: 2; }
-:where(.vna-classic) .vna-config-adhoc > :nth-child(5) { order: 3; }
-:where(.vna-classic) .vna-config-adhoc > :nth-child(2) { order: 4; grid-column: 1; } :where(.vna-classic) .vna-config-adhoc > :nth-child(3) { order: 5; grid-column: 2 / span 2; }
-@media (min-width: 2000px) { :where(.vna-classic) .vna-config-row.vna-config-adhoc { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.5fr) minmax(0, 1.5fr) 120px 220px; }
-  :where(.vna-classic) .vna-config-adhoc > * { order: 0 !important; grid-column: auto !important; } }
-:where(.vna-classic) .vna-config-field { display: grid; gap: 4px; align-content: start; min-width: 0; }
-:where(.vna-classic) .vna-config-label { font-size: 12px; color: var(--muted-foreground); }
-:where(.vna-classic) .vna-pick-pair { display: flex; gap: 6px; align-items: center; min-width: 0; }
-:where(.vna-classic) .vna-pick { position: relative; flex: 0 0 124px; min-width: 0; }
-:where(.vna-classic) .vna-pick.wide { flex: 1 1 auto; }
-:where(.vna-classic) .vna-bench .vna-pick-button { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; height: 36px;
+:where(.vna-classic) .vnac-config-row.vnac-config-adhoc { grid-template-columns: minmax(0, 1fr) 140px minmax(160px, 240px); }
+:where(.vna-classic) .vnac-config-adhoc > :nth-child(1) { order: 1; } :where(.vna-classic) .vnac-config-adhoc > :nth-child(4) { order: 2; }
+:where(.vna-classic) .vnac-config-adhoc > :nth-child(5) { order: 3; }
+:where(.vna-classic) .vnac-config-adhoc > :nth-child(2) { order: 4; grid-column: 1; } :where(.vna-classic) .vnac-config-adhoc > :nth-child(3) { order: 5; grid-column: 2 / span 2; }
+@media (min-width: 2000px) { :where(.vna-classic) .vnac-config-row.vnac-config-adhoc { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.5fr) minmax(0, 1.5fr) 120px 220px; }
+  :where(.vna-classic) .vnac-config-adhoc > * { order: 0 !important; grid-column: auto !important; } }
+:where(.vna-classic) .vnac-config-field { display: grid; gap: 4px; align-content: start; min-width: 0; }
+:where(.vna-classic) .vnac-config-label { font-size: 12px; color: var(--muted-foreground); }
+:where(.vna-classic) .vnac-pick-pair { display: flex; gap: 6px; align-items: center; min-width: 0; }
+:where(.vna-classic) .vnac-pick { position: relative; flex: 0 0 124px; min-width: 0; }
+:where(.vna-classic) .vnac-pick.wide { flex: 1 1 auto; }
+:where(.vna-classic) .vna-bench .vnac-pick-button { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; height: 36px;
   padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--foreground);
   font-size: 14px; font-weight: 400; text-align: left; cursor: pointer; }
-:where(.vna-classic) .vna-pick-button > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-:where(.vna-classic) .vna-pick-button.empty > span:first-child { color: var(--muted-foreground); }
-:where(.vna-classic) .vna-pick-button:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
-:where(.vna-classic) .vna-pick-pop { position: absolute; z-index: 60; top: calc(100% + 4px); left: 0; display: grid; grid-template-rows: auto auto minmax(0, 1fr); gap: 6px; width: max(100%, 560px);
+:where(.vna-classic) .vnac-pick-button > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:where(.vna-classic) .vnac-pick-button.empty > span:first-child { color: var(--muted-foreground); }
+:where(.vna-classic) .vnac-pick-button:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+:where(.vna-classic) .vnac-pick-pop { position: absolute; z-index: 60; top: calc(100% + 4px); left: 0; display: grid; grid-template-rows: auto auto minmax(0, 1fr); gap: 6px; width: max(100%, 560px);
   max-width: min(720px, 90vw); padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--card);
   box-shadow: 0 8px 24px rgba(0, 0, 0, .14); }
-:where(.vna-classic) .vna-pick:not(.wide) .vna-pick-pop { width: 240px; }
-:where(.vna-classic) .vna-pick-search { height: 34px; font-size: 14px; }
-:where(.vna-classic) .vna-pick-head, :where(.vna-classic) .vna-pick-row { display: grid; grid-template-columns: minmax(150px, 1.3fr) minmax(130px, 1.2fr) minmax(90px, 0.8fr) minmax(80px, 0.8fr);
+:where(.vna-classic) .vnac-pick:not(.wide) .vnac-pick-pop { width: 240px; }
+:where(.vna-classic) .vnac-pick-search { height: 34px; font-size: 14px; }
+:where(.vna-classic) .vnac-pick-head, :where(.vna-classic) .vnac-pick-row { display: grid; grid-template-columns: minmax(150px, 1.3fr) minmax(130px, 1.2fr) minmax(90px, 0.8fr) minmax(80px, 0.8fr);
   gap: 8px; align-items: center; }
-:where(.vna-classic) .vna-pick:not(.wide) .vna-pick-row { grid-template-columns: 1fr auto; }
-:where(.vna-classic) .vna-pick-head { padding: 0 8px; font-size: 12px; color: var(--muted-foreground); }
-:where(.vna-classic) .vna-pick-list { margin: 0; padding: 0; list-style: none; max-height: 360px; min-height: 0; overflow-y: auto; }
-:where(.vna-classic) .vna-pick-row { min-height: 34px; padding: 4px 8px; border-radius: 6px; font-size: 13px; cursor: pointer; font-variant-numeric: tabular-nums; }
-:where(.vna-classic) .vna-pick-row > span { min-width: 0; overflow-wrap: anywhere; }
-:where(.vna-classic) .vna-pick-row.active { background: var(--accent); }
-:where(.vna-classic) .vna-pick-row[aria-selected="true"] { outline: 1px solid var(--primary); }
-:where(.vna-classic) .vna-pick-section { padding: 6px 8px 2px; font-size: 12px; color: var(--muted-foreground); border-top: 1px dashed var(--border); margin-top: 4px; }
-:where(.vna-classic) .vna-pick-section:first-child { border-top: 0; margin-top: 0; }
-:where(.vna-classic) .vna-pick-none { padding: 8px; font-size: 13px; color: var(--muted-foreground); }
-:where(.vna-classic) .vna-bench .vna-pick-same { flex: none; height: 36px; }
-@media (pointer: coarse) { :where(.vna-classic) .vna-bench .vna-pick-button, :where(.vna-classic) .vna-bench .vna-pick-same { height: 44px; } :where(.vna-classic) .vna-pick-row { min-height: 44px; } }
+:where(.vna-classic) .vnac-pick:not(.wide) .vnac-pick-row { grid-template-columns: 1fr auto; }
+:where(.vna-classic) .vnac-pick-head { padding: 0 8px; font-size: 12px; color: var(--muted-foreground); }
+:where(.vna-classic) .vnac-pick-list { margin: 0; padding: 0; list-style: none; max-height: 360px; min-height: 0; overflow-y: auto; }
+:where(.vna-classic) .vnac-pick-row { min-height: 34px; padding: 4px 8px; border-radius: 6px; font-size: 13px; cursor: pointer; font-variant-numeric: tabular-nums; }
+:where(.vna-classic) .vnac-pick-row > span { min-width: 0; overflow-wrap: anywhere; }
+:where(.vna-classic) .vnac-pick-row.active { background: var(--accent); }
+:where(.vna-classic) .vnac-pick-row[aria-selected="true"] { outline: 1px solid var(--primary); }
+:where(.vna-classic) .vnac-pick-section { padding: 6px 8px 2px; font-size: 12px; color: var(--muted-foreground); border-top: 1px dashed var(--border); margin-top: 4px; }
+:where(.vna-classic) .vnac-pick-section:first-child { border-top: 0; margin-top: 0; }
+:where(.vna-classic) .vnac-pick-none { padding: 8px; font-size: 13px; color: var(--muted-foreground); }
+:where(.vna-classic) .vna-bench .vnac-pick-same { flex: none; height: 36px; }
+@media (pointer: coarse) { :where(.vna-classic) .vna-bench .vnac-pick-button, :where(.vna-classic) .vna-bench .vnac-pick-same { height: 44px; } :where(.vna-classic) .vnac-pick-row { min-height: 44px; } }
 
 /* Рабочее место по экранам 04.12.2026 (docs/design/vna-bench-2026-12-04): шапка одной строкой, объект, цепочка
    подключения прямоугольниками, строка действия с «Видом на ВАЦ», итог слева и график справа, настройки одной строкой. */
-:where(.vna-classic) .vna-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
-:where(.vna-classic) .vna-head-title { display: grid; gap: 2px; min-width: 0; }
-:where(.vna-classic) .vna-bench .vna-head-title h2 { margin: 0; font-size: 18px; font-weight: 700; }
-:where(.vna-classic) .vna-head-title .machine-muted { font-size: 13px; }
-:where(.vna-classic) .vna-head-hints { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
-:where(.vna-classic) .vna-head-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-:where(.vna-classic) .vna-head-actions > button, :where(.vna-classic) .vna-head-actions .vna-more > summary { min-height: 40px; }
-:where(.vna-classic) .vna-head .vna-more-menu { width: 280px; gap: 2px; padding: 6px; }
-:where(.vna-classic) .vna-more-menu > button { display: block; width: 100%; min-height: 40px; padding: 6px 12px; border: 0; border-radius: 6px; background: none;
+:where(.vna-classic) .vnac-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+:where(.vna-classic) .vnac-head-title { display: grid; gap: 2px; min-width: 0; }
+:where(.vna-classic) .vna-bench .vnac-head-title h2 { margin: 0; font-size: 18px; font-weight: 700; }
+:where(.vna-classic) .vnac-head-title .machine-muted { font-size: 13px; }
+:where(.vna-classic) .vnac-head-hints { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+:where(.vna-classic) .vnac-head-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+:where(.vna-classic) .vnac-head-actions > button, :where(.vna-classic) .vnac-head-actions .vnac-more > summary { min-height: 40px; }
+:where(.vna-classic) .vnac-head .vnac-more-menu { width: 280px; gap: 2px; padding: 6px; }
+:where(.vna-classic) .vnac-more-menu > button { display: block; width: 100%; min-height: 40px; padding: 6px 12px; border: 0; border-radius: 6px; background: none;
   text-align: left; font-size: 14px; color: var(--foreground); cursor: pointer; }
-:where(.vna-classic) .vna-more-menu > button:hover:not(:disabled), :where(.vna-classic) .vna-more-menu > button:focus-visible { background: var(--accent); }
-:where(.vna-classic) .vna-more-menu > button:disabled { color: var(--muted-foreground); cursor: default; }
-:where(.vna-classic) .vna-more-menu > button.danger-text { color: var(--tone-danger); }
-:where(.vna-classic) .vna-more-menu > hr { margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
-:where(.vna-classic) .vna-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 2px 10px; border-radius: 999px; font-size: 13px;
+:where(.vna-classic) .vnac-more-menu > button:hover:not(:disabled), :where(.vna-classic) .vnac-more-menu > button:focus-visible { background: var(--accent); }
+:where(.vna-classic) .vnac-more-menu > button:disabled { color: var(--muted-foreground); cursor: default; }
+:where(.vna-classic) .vnac-more-menu > button.danger-text { color: var(--tone-danger); }
+:where(.vna-classic) .vnac-more-menu > hr { margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
+:where(.vna-classic) .vnac-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 2px 10px; border-radius: 999px; font-size: 13px;
   border: 1px solid var(--border); background: var(--panel-soft); color: var(--foreground); white-space: nowrap; }
-:where(.vna-classic) .vna-chip[data-tone="warn"] { background: var(--warn-soft); border-color: var(--warn-border); color: var(--tone-warn); }
-:where(.vna-classic) .vna-chip[data-tone="danger"] { background: var(--bg-red-5); border-color: var(--bg-red-9); color: var(--tone-danger); }
-:where(.vna-classic) .vna-chip[data-tone="ok"] { background: var(--bg-green-3); border-color: var(--bg-green-7); color: var(--tone-ok); }
-:where(.vna-classic) .vna-chip .link-button { padding: 0; min-height: 0; font-size: inherit; color: inherit; text-decoration: underline; }
+:where(.vna-classic) .vnac-chip[data-tone="warn"] { background: var(--warn-soft); border-color: var(--warn-border); color: var(--tone-warn); }
+:where(.vna-classic) .vnac-chip[data-tone="danger"] { background: var(--bg-red-5); border-color: var(--bg-red-9); color: var(--tone-danger); }
+:where(.vna-classic) .vnac-chip[data-tone="ok"] { background: var(--bg-green-3); border-color: var(--bg-green-7); color: var(--tone-ok); }
+:where(.vna-classic) .vnac-chip .link-button { padding: 0; min-height: 0; font-size: inherit; color: inherit; text-decoration: underline; }
 
-:where(.vna-classic) .vna-object { display: grid; grid-template-columns: minmax(280px, 420px) minmax(0, 1fr); gap: 8px 24px; align-items: center; }
-:where(.vna-classic) .vna-object .vna-bench-find { margin: 0; flex-wrap: nowrap; align-items: center; }
-:where(.vna-classic) .vna-object .vna-bench-find input { flex: 1 1 auto; width: auto; min-width: 0; height: 40px; font-size: 15px; }
-:where(.vna-classic) .vna-object .vna-bench-find button { min-height: 40px; }
-:where(.vna-classic) .vna-object-chosen { display: grid; gap: 2px; min-width: 0; }
-:where(.vna-classic) .vna-bench .vna-object-chosen h2 { margin: 0; font-size: 20px; font-weight: 700; overflow-wrap: anywhere; }
-:where(.vna-classic) .vna-bench .vna-object-chosen h2.machine-muted { font-weight: 500; font-size: 16px; }
-:where(.vna-classic) .vna-object-chosen p { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
-:where(.vna-classic) .vna-object-chosen .link-button { padding: 0; min-height: 0; font-size: 14px; }
+:where(.vna-classic) .vnac-object { display: grid; grid-template-columns: minmax(280px, 420px) minmax(0, 1fr); gap: 8px 24px; align-items: center; }
+:where(.vna-classic) .vnac-object .vna-bench-find { margin: 0; flex-wrap: nowrap; align-items: center; }
+:where(.vna-classic) .vnac-object .vna-bench-find input { flex: 1 1 auto; width: auto; min-width: 0; height: 40px; font-size: 15px; }
+:where(.vna-classic) .vnac-object .vna-bench-find button { min-height: 40px; }
+:where(.vna-classic) .vnac-object-chosen { display: grid; gap: 2px; min-width: 0; }
+:where(.vna-classic) .vna-bench .vnac-object-chosen h2 { margin: 0; font-size: 20px; font-weight: 700; overflow-wrap: anywhere; }
+:where(.vna-classic) .vna-bench .vnac-object-chosen h2.machine-muted { font-weight: 500; font-size: 16px; }
+:where(.vna-classic) .vnac-object-chosen p { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+:where(.vna-classic) .vnac-object-chosen .link-button { padding: 0; min-height: 0; font-size: 14px; }
 
-:where(.vna-classic) .vna-chain { display: flex; flex-wrap: nowrap; align-items: stretch; padding: 12px; border-radius: 8px; background: var(--panel-soft); min-width: 0; }
-:where(.vna-classic) .vna-chain-step { display: flex; align-items: stretch; flex: 1 1 0; min-width: 0; }
-:where(.vna-classic) .vna-chain-step:last-child { flex: none; }
-:where(.vna-classic) .vna-chain-step > .vna-chain-box { flex: 1 1 auto; }
-:where(.vna-classic) .vna-chain-arrow { display: flex; align-items: center; flex: none; padding: 0 6px; color: var(--muted-foreground); font-size: 16px; }
-:where(.vna-classic) .vna-chain-port { display: grid; align-content: center; justify-items: center; flex: none; min-width: 64px; padding: 8px 12px; border-radius: 6px;
+:where(.vna-classic) .vnac-chain { display: flex; flex-wrap: nowrap; align-items: stretch; padding: 12px; border-radius: 8px; background: var(--panel-soft); min-width: 0; }
+:where(.vna-classic) .vnac-chain-step { display: flex; align-items: stretch; flex: 1 1 0; min-width: 0; }
+:where(.vna-classic) .vnac-chain-step:last-child { flex: none; }
+:where(.vna-classic) .vnac-chain-step > .vnac-chain-box { flex: 1 1 auto; }
+:where(.vna-classic) .vnac-chain-arrow { display: flex; align-items: center; flex: none; padding: 0 6px; color: var(--muted-foreground); font-size: 16px; }
+:where(.vna-classic) .vnac-chain-port { display: grid; align-content: center; justify-items: center; flex: none; min-width: 64px; padding: 8px 12px; border-radius: 6px;
   background: var(--foreground); color: var(--card); }
-:where(.vna-classic) .vna-chain-port b { font-size: 15px; }
-:where(.vna-classic) .vna-chain-port span { font-size: 11px; opacity: .8; }
-:where(.vna-classic) .vna-chain-box { display: grid; align-content: start; gap: 2px; min-width: 0; padding: 8px 10px; border: 1px solid var(--border);
+:where(.vna-classic) .vnac-chain-port b { font-size: 15px; }
+:where(.vna-classic) .vnac-chain-port span { font-size: 11px; opacity: .8; }
+:where(.vna-classic) .vnac-chain-box { display: grid; align-content: start; gap: 2px; min-width: 0; padding: 8px 10px; border: 1px solid var(--border);
   border-radius: 6px; background: var(--card); font-size: 13px; }
-:where(.vna-classic) .vna-chain-box b { font-size: 15px; }
-:where(.vna-classic) .vna-chain-label { font-size: 12px; color: var(--muted-foreground); }
-:where(.vna-classic) .vna-chain-text { color: var(--muted-foreground); overflow-wrap: anywhere; }
-:where(.vna-classic) .vna-chain-number { display: flex; align-items: baseline; gap: 8px; }
-:where(.vna-classic) .vna-chain-step:has(.vna-chain-item) { flex-grow: 1.4; }
-:where(.vna-classic) .vna-chain-item { border: 2px solid var(--primary); background: var(--bg-green-1); }
-:where(.vna-classic) .vna-chain-direct { border-style: dashed; background: none; }
-:where(.vna-classic) .vna-chain-box .vna-chip { justify-self: start; margin-top: 4px; font-size: 12px; }
-:where(.vna-classic) .vna-replace { position: relative; }
-:where(.vna-classic) .vna-replace > summary { list-style: none; cursor: pointer; font-size: 12px; color: var(--primary); text-decoration: underline; white-space: nowrap; }
-:where(.vna-classic) .vna-replace > summary::-webkit-details-marker { display: none; }
-:where(.vna-classic) .vna-replace-menu { position: absolute; left: 0; top: calc(100% + 6px); z-index: 6; display: grid; gap: 2px; width: max-content; max-width: min(900px, 92vw); padding: 6px;
+:where(.vna-classic) .vnac-chain-box b { font-size: 15px; }
+:where(.vna-classic) .vnac-chain-label { font-size: 12px; color: var(--muted-foreground); }
+:where(.vna-classic) .vnac-chain-text { color: var(--muted-foreground); overflow-wrap: anywhere; }
+:where(.vna-classic) .vnac-chain-number { display: flex; align-items: baseline; gap: 8px; }
+:where(.vna-classic) .vnac-chain-step:has(.vnac-chain-item) { flex-grow: 1.4; }
+:where(.vna-classic) .vnac-chain-item { border: 2px solid var(--primary); background: var(--bg-green-1); }
+:where(.vna-classic) .vnac-chain-direct { border-style: dashed; background: none; }
+:where(.vna-classic) .vnac-chain-box .vnac-chip { justify-self: start; margin-top: 4px; font-size: 12px; }
+:where(.vna-classic) .vnac-replace { position: relative; }
+:where(.vna-classic) .vnac-replace > summary { list-style: none; cursor: pointer; font-size: 12px; color: var(--primary); text-decoration: underline; white-space: nowrap; }
+:where(.vna-classic) .vnac-replace > summary::-webkit-details-marker { display: none; }
+:where(.vna-classic) .vnac-replace-menu { position: absolute; left: 0; top: calc(100% + 6px); z-index: 6; display: grid; gap: 2px; width: max-content; max-width: min(900px, 92vw); padding: 6px;
   border: 1px solid var(--border); border-radius: 8px; background: var(--card); box-shadow: 0 8px 24px rgba(0, 0, 0, .12); }
-:where(.vna-classic) .vna-replace-menu > button { display: grid; grid-template-columns: 64px 140px 104px 150px minmax(230px, 1fr) auto; align-items: baseline; gap: 8px; min-height: 40px;
+:where(.vna-classic) .vnac-replace-menu > button { display: grid; grid-template-columns: 64px 140px 104px 150px minmax(230px, 1fr) auto; align-items: baseline; gap: 8px; min-height: 40px;
   padding: 6px 10px; border: 0; border-radius: 6px; background: none; text-align: left; font-size: 13px; color: var(--foreground); cursor: pointer; }
-:where(.vna-classic) .vna-replace-menu > button:hover, :where(.vna-classic) .vna-replace-menu > button:focus-visible, :where(.vna-classic) .vna-replace-menu > button.on { background: var(--bg-green-3); }
-:where(.vna-classic) .vna-replace-menu > button .machine-muted { font-size: 12px; }
-:where(.vna-classic) .vna-replace-cell { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-:where(.vna-classic) .vna-chain-article { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
-:where(.vna-classic) .vna-chain-ident { font-size: 12px; color: var(--muted-foreground); overflow-wrap: anywhere; }
-:where(.vna-classic) .vna-chain-labelrow { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+:where(.vna-classic) .vnac-replace-menu > button:hover, :where(.vna-classic) .vnac-replace-menu > button:focus-visible, :where(.vna-classic) .vnac-replace-menu > button.on { background: var(--bg-green-3); }
+:where(.vna-classic) .vnac-replace-menu > button .machine-muted { font-size: 12px; }
+:where(.vna-classic) .vnac-replace-cell { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:where(.vna-classic) .vnac-chain-article { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+:where(.vna-classic) .vnac-chain-ident { font-size: 12px; color: var(--muted-foreground); overflow-wrap: anywhere; }
+:where(.vna-classic) .vnac-chain-labelrow { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 
-:where(.vna-classic) .vna-act-view { margin-left: auto; }
-:where(.vna-classic) .vna-view-switch { display: grid; justify-items: end; gap: 4px; }
-:where(.vna-classic) .vna-view-label { font-size: 12px; color: var(--muted-foreground); }
-:where(.vna-classic) .vna-view-switch .seg-tabs { margin: 0; }
-:where(.vna-classic) .vna-view-switch .seg-tabs button { min-height: 40px; min-width: 88px; }
+:where(.vna-classic) .vnac-act-view { margin-left: auto; }
+:where(.vna-classic) .vnac-view-switch { display: grid; justify-items: end; gap: 4px; }
+:where(.vna-classic) .vnac-view-label { font-size: 12px; color: var(--muted-foreground); }
+:where(.vna-classic) .vnac-view-switch .seg-tabs { margin: 0; }
+:where(.vna-classic) .vnac-view-switch .seg-tabs button { min-height: 40px; min-width: 88px; }
 
-:where(.vna-classic) .vna-outcome { display: grid; grid-template-columns: minmax(320px, 420px) minmax(0, 1fr); gap: 16px; align-items: stretch; }
-:where(.vna-classic) .vna-outcome > * { min-width: 0; }
-:where(.vna-classic) .vna-outcome-card { display: grid; align-content: start; gap: 8px; padding: 16px 20px; border: 1px solid var(--border); border-radius: 8px;
+:where(.vna-classic) .vnac-outcome { display: grid; grid-template-columns: minmax(320px, 420px) minmax(0, 1fr); gap: 16px; align-items: stretch; }
+:where(.vna-classic) .vnac-outcome > * { min-width: 0; }
+:where(.vna-classic) .vnac-outcome-card { display: grid; align-content: start; gap: 8px; padding: 16px 20px; border: 1px solid var(--border); border-radius: 8px;
   background: var(--panel-soft); overflow-wrap: anywhere; }
-:where(.vna-classic) .vna-outcome-card[data-tone="ok"] { background: var(--bg-green-2); border-color: var(--bg-green-7); }
-:where(.vna-classic) .vna-outcome-card[data-tone="danger"] { background: var(--bg-red-5); border-color: var(--bg-red-9); }
-:where(.vna-classic) .vna-outcome-card[data-tone="warn"] { background: var(--warn-soft); border-color: var(--warn-border); }
-:where(.vna-classic) .vna-outcome-card .vna-verdict-word { font-size: 56px; }
-:where(.vna-classic) .vna-outcome-card[data-tone="ok"] .vna-verdict-word { color: var(--tone-ok); }
-:where(.vna-classic) .vna-outcome-card[data-tone="danger"] .vna-verdict-word { color: var(--tone-danger); }
-:where(.vna-classic) .vna-outcome-card[data-tone="warn"] .vna-verdict-word { color: var(--tone-warn); }
-:where(.vna-classic) .vna-outcome-wait { font-size: 26px; font-weight: 700; color: var(--muted-foreground); }
-:where(.vna-classic) .vna-outcome-numbers { margin: 0; font-size: 15px; }
-:where(.vna-classic) .vna-outcome-numbers b { font-size: 24px; }
-:where(.vna-classic) .vna-outcome-card .vna-bench-result { display: grid; gap: 6px; font-size: 13px; }
-:where(.vna-classic) .vna-outcome-card .vna-bench-result p { margin: 0; }
-:where(.vna-classic) .vna-outcome-next { display: grid; gap: 10px; margin-top: 4px; }
-:where(.vna-classic) .vna-bench .vna-outcome-next button.vna-big { width: 100%; min-width: 0; }
-:where(.vna-classic) .vna-outcome-links { display: flex; flex-wrap: wrap; gap: 8px 20px; }
-:where(.vna-classic) .vna-outcome-links .link-button { padding: 0; min-height: 32px; font-size: 14px; }
-:where(.vna-classic) .vna-outcome-chart { display: grid; align-content: start; gap: 4px; padding: 12px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
-:where(.vna-classic) .vna-chart-title { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; font-size: 14px; }
-:where(.vna-classic) .vna-chart-title .machine-muted { font-size: 12px; }
-:where(.vna-classic) .vna-chart-empty { display: grid; place-items: center; min-height: 260px; margin: 0; border: 1px dashed var(--border); border-radius: 6px; }
+:where(.vna-classic) .vnac-outcome-card[data-tone="ok"] { background: var(--bg-green-2); border-color: var(--bg-green-7); }
+:where(.vna-classic) .vnac-outcome-card[data-tone="danger"] { background: var(--bg-red-5); border-color: var(--bg-red-9); }
+:where(.vna-classic) .vnac-outcome-card[data-tone="warn"] { background: var(--warn-soft); border-color: var(--warn-border); }
+:where(.vna-classic) .vnac-outcome-card .vnac-verdict-word { font-size: 56px; }
+:where(.vna-classic) .vnac-outcome-card[data-tone="ok"] .vnac-verdict-word { color: var(--tone-ok); }
+:where(.vna-classic) .vnac-outcome-card[data-tone="danger"] .vnac-verdict-word { color: var(--tone-danger); }
+:where(.vna-classic) .vnac-outcome-card[data-tone="warn"] .vnac-verdict-word { color: var(--tone-warn); }
+:where(.vna-classic) .vnac-outcome-wait { font-size: 26px; font-weight: 700; color: var(--muted-foreground); }
+:where(.vna-classic) .vnac-outcome-numbers { margin: 0; font-size: 15px; }
+:where(.vna-classic) .vnac-outcome-numbers b { font-size: 24px; }
+:where(.vna-classic) .vnac-outcome-card .vna-bench-result { display: grid; gap: 6px; font-size: 13px; }
+:where(.vna-classic) .vnac-outcome-card .vna-bench-result p { margin: 0; }
+:where(.vna-classic) .vnac-outcome-next { display: grid; gap: 10px; margin-top: 4px; }
+:where(.vna-classic) .vna-bench .vnac-outcome-next button.vnac-big { width: 100%; min-width: 0; }
+:where(.vna-classic) .vnac-outcome-links { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+:where(.vna-classic) .vnac-outcome-links .link-button { padding: 0; min-height: 32px; font-size: 14px; }
+:where(.vna-classic) .vnac-outcome-chart { display: grid; align-content: start; gap: 4px; padding: 12px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+:where(.vna-classic) .vnac-chart-title { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; font-size: 14px; }
+:where(.vna-classic) .vnac-chart-title .machine-muted { font-size: 12px; }
+:where(.vna-classic) .vnac-chart-empty { display: grid; place-items: center; min-height: 260px; margin: 0; border: 1px dashed var(--border); border-radius: 6px; }
 
-:where(.vna-classic) .vna-settings-row { border-top: 1px solid var(--border); padding-top: 8px; }
-:where(.vna-classic) .vna-settings-row > summary { cursor: pointer; font-size: 14px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-height: 32px; }
-:where(.vna-classic) .vna-settings-row > summary .machine-muted { font-size: 13px; }
-:where(.vna-classic) .vna-settings-body { display: grid; gap: 12px; padding: 12px 0 4px; }
+:where(.vna-classic) .vnac-settings-row { border-top: 1px solid var(--border); padding-top: 8px; }
+:where(.vna-classic) .vnac-settings-row > summary { cursor: pointer; font-size: 14px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-height: 32px; }
+:where(.vna-classic) .vnac-settings-row > summary .machine-muted { font-size: 13px; }
+:where(.vna-classic) .vnac-settings-body { display: grid; gap: 12px; padding: 12px 0 4px; }
 
 @media (max-width: 1400px) {
-  :where(.vna-classic) .vna-outcome { grid-template-columns: minmax(280px, 360px) minmax(0, 1fr); }
+  :where(.vna-classic) .vnac-outcome { grid-template-columns: minmax(280px, 360px) minmax(0, 1fr); }
 }
 @media (max-width: 1000px) {
-  :where(.vna-classic) .vna-object, :where(.vna-classic) .vna-outcome { grid-template-columns: 1fr; }
-  :where(.vna-classic) .vna-chain { flex-wrap: wrap; gap: 8px 0; }
+  :where(.vna-classic) .vnac-object, :where(.vna-classic) .vnac-outcome { grid-template-columns: 1fr; }
+  :where(.vna-classic) .vnac-chain { flex-wrap: wrap; gap: 8px 0; }
 }
 
 /* После итога «Вид на ВАЦ» — в строке заголовка графика, одной строкой: график не сжимается. */
-:where(.vna-classic) .vna-chart-title { align-items: center; }
-:where(.vna-classic) .vna-chart-title .vna-act-view .vna-view-switch { display: flex; align-items: center; gap: 8px; }
-:where(.vna-classic) .vna-chart-title .vna-view-switch .seg-tabs button { min-height: 34px; min-width: 76px; }
-@media (pointer: coarse) { :where(.vna-classic) .vna-chart-title .vna-view-switch .seg-tabs button { min-height: 40px; } }
+:where(.vna-classic) .vnac-chart-title { align-items: center; }
+:where(.vna-classic) .vnac-chart-title .vnac-act-view .vnac-view-switch { display: flex; align-items: center; gap: 8px; }
+:where(.vna-classic) .vnac-chart-title .vnac-view-switch .seg-tabs button { min-height: 34px; min-width: 76px; }
+@media (pointer: coarse) { :where(.vna-classic) .vnac-chart-title .vnac-view-switch .seg-tabs button { min-height: 40px; } }
 /* Строка «Настройки замера» — с треугольником раскрытия, как у прочих свёрнутых блоков. */
-:where(.vna-classic) .vna-settings-row > summary { list-style: none; }
-:where(.vna-classic) .vna-settings-row > summary::-webkit-details-marker { display: none; }
-:where(.vna-classic) .vna-settings-row > summary::before { content: "▸"; color: var(--muted-foreground); }
-:where(.vna-classic) .vna-settings-row[open] > summary::before { content: "▾"; }
-:where(.vna-classic) .vna-chart-title .vna-view-hint { display: none; }
+:where(.vna-classic) .vnac-settings-row > summary { list-style: none; }
+:where(.vna-classic) .vnac-settings-row > summary::-webkit-details-marker { display: none; }
+:where(.vna-classic) .vnac-settings-row > summary::before { content: "▸"; color: var(--muted-foreground); }
+:where(.vna-classic) .vnac-settings-row[open] > summary::before { content: "▾"; }
+:where(.vna-classic) .vnac-chart-title .vnac-view-hint { display: none; }
 
 /* Своя сборка: ручная цепочка переходов по портам (владелец 17.12.2026) — у каждого «Сменить…» и «Исключить». */
-:where(.vna-classic) .vna-manual-chain { display: grid; gap: 8px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
-:where(.vna-classic) .vna-manual-chain-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; }
-:where(.vna-classic) .vna-manual-port { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; align-items: center; gap: 10px; }
-:where(.vna-classic) .vna-manual-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
-:where(.vna-classic) .vna-manual-step { display: inline-flex; align-items: center; gap: 6px; }
-:where(.vna-classic) .vna-manual-plane { border: 1px dashed var(--border); border-radius: 6px; padding: 4px 8px; font-size: 13px; color: var(--muted-foreground); }
-:where(.vna-classic) .vna-manual-adapter { display: grid; gap: 2px; border: 1px solid var(--border); border-radius: 6px; padding: 5px 9px; min-width: 180px; }
-:where(.vna-classic) .vna-manual-adapter[data-tone="warn"] { border-color: var(--warn-border); background: var(--warn-soft); }
-:where(.vna-classic) .vna-manual-text { font-size: 12px; color: var(--muted-foreground); }
-:where(.vna-classic) .vna-manual-actions { display: flex; gap: 12px; align-items: center; font-size: 13px; }
-:where(.vna-classic) .vna-manual-actions .link-button { font-size: 12px; }
-:where(.vna-classic) .vna-manual-item { border: 1.5px solid var(--primary); border-radius: 6px; padding: 4px 8px; font-weight: 600; font-size: 13px; }
-:where(.vna-classic) .vna-manual-port > .vna-replace > summary { font-size: 13px; }
-:where(.vna-classic) .vna-manual-warnings { margin: 0; padding: 6px 10px 6px 26px; }
-:where(.vna-classic) .vna-stuck-actions { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-:where(.vna-classic) .vna-stuck-actions .vna-replace > summary { font-size: 14px; }
-@media (pointer: coarse) { :where(.vna-classic) .vna-manual-actions .link-button, :where(.vna-classic) .vna-manual-actions summary { min-height: 40px; display: inline-flex; align-items: center; } }
+:where(.vna-classic) .vnac-manual-chain { display: grid; gap: 8px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+:where(.vna-classic) .vnac-manual-chain-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; }
+:where(.vna-classic) .vnac-manual-port { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; align-items: center; gap: 10px; }
+:where(.vna-classic) .vnac-manual-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+:where(.vna-classic) .vnac-manual-step { display: inline-flex; align-items: center; gap: 6px; }
+:where(.vna-classic) .vnac-manual-plane { border: 1px dashed var(--border); border-radius: 6px; padding: 4px 8px; font-size: 13px; color: var(--muted-foreground); }
+:where(.vna-classic) .vnac-manual-adapter { display: grid; gap: 2px; border: 1px solid var(--border); border-radius: 6px; padding: 5px 9px; min-width: 180px; }
+:where(.vna-classic) .vnac-manual-adapter[data-tone="warn"] { border-color: var(--warn-border); background: var(--warn-soft); }
+:where(.vna-classic) .vnac-manual-text { font-size: 12px; color: var(--muted-foreground); }
+:where(.vna-classic) .vnac-manual-actions { display: flex; gap: 12px; align-items: center; font-size: 13px; }
+:where(.vna-classic) .vnac-manual-actions .link-button { font-size: 12px; }
+:where(.vna-classic) .vnac-manual-item { border: 1.5px solid var(--primary); border-radius: 6px; padding: 4px 8px; font-weight: 600; font-size: 13px; }
+:where(.vna-classic) .vnac-manual-port > .vnac-replace > summary { font-size: 13px; }
+:where(.vna-classic) .vnac-manual-warnings { margin: 0; padding: 6px 10px 6px 26px; }
+:where(.vna-classic) .vnac-stuck-actions { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+:where(.vna-classic) .vnac-stuck-actions .vnac-replace > summary { font-size: 14px; }
+@media (pointer: coarse) { :where(.vna-classic) .vnac-manual-actions .link-button, :where(.vna-classic) .vnac-manual-actions summary { min-height: 40px; display: inline-flex; align-items: center; } }

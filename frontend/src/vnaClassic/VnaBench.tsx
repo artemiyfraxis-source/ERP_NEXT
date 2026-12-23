@@ -578,8 +578,8 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
 
   if (!state) {
     return <section className="vna-bench" aria-label="ВАЦ — рабочее место">
-      {(close || onJournal) && <div className="vna-head"><div className="vna-head-title"><h2>ВАЦ</h2></div>
-        <div className="vna-head-actions">{close && <button type="button" className="secondary" onClick={close}>Закрыть</button>}</div></div>}
+      {(close || onJournal) && <div className="vnac-head"><div className="vnac-head-title"><h2>ВАЦ</h2></div>
+        <div className="vnac-head-actions">{close && <button type="button" className="secondary" onClick={close}>Закрыть</button>}</div></div>}
       {loadError ? <>
         <div className="error-banner" role="alert">{loadError}</div>
         <button type="button" className="secondary small" onClick={() => setAttempt((value) => value + 1)}>Повторить</button>
@@ -712,8 +712,8 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
     </>} />
     {stopping && session && <StopWindow session={session} calibration={state.calibration} busy={Boolean(busy)} onConfirm={stopSession} close={() => setStopping(false)} />}
     {panel === "checks" && session && <PageWindow label="Проверки ВАЦ" close={closePanel} size="table">
-      <div className="panel vna-window">
-        <div className="vna-window-head"><h2>Проверки ВАЦ</h2>
+      <div className="panel vnac-window">
+        <div className="vnac-window-head"><h2>Проверки ВАЦ</h2>
           <button type="button" className="secondary small" onClick={closePanel}>Закрыть</button></div>
         <p className="machine-muted">{CHECKS_WHAT}</p>
         <ChecksPanel state={state} session={session} canEdit={canAct} busy={Boolean(busy)}
@@ -721,15 +721,15 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
       </div>
     </PageWindow>}
     {panel === "screens" && session && <PageWindow label="Экраны ВАЦ" close={closePanel} size="table">
-      <div className="panel vna-window">
-        <div className="vna-window-head"><h2>Экраны ВАЦ</h2>
+      <div className="panel vnac-window">
+        <div className="vnac-window-head"><h2>Экраны ВАЦ</h2>
           <button type="button" className="secondary small" onClick={closePanel}>Закрыть</button></div>
         <VnaScreensEditor session={session} calibrationValid={state.calibration.valid} canEdit={canEdit} show={showScreen} />
       </div>
     </PageWindow>}
     {panel === "info" && <PageWindow label="Подключение ВАЦ" close={closePanel} size="m">
-      <div className="panel vna-window">
-        <div className="vna-window-head"><h2>Подключение ВАЦ</h2>
+      <div className="panel vnac-window">
+        <div className="vnac-window-head"><h2>Подключение ВАЦ</h2>
           <button type="button" className="secondary small" onClick={closePanel}>Закрыть</button></div>
         <BenchInfo state={state} connection={connection?.(state.device)} />
         <p className="machine-muted">{CHECKS_WHAT}</p>
@@ -766,16 +766,16 @@ function BenchHead({ state, session, close, onJournal, menu }: {
   const closeMenu = (event: React.MouseEvent<HTMLDivElement>) => {
     if ((event.target as HTMLElement).closest("button")) (event.currentTarget.closest("details") as HTMLDetailsElement | null)?.removeAttribute("open");
   };
-  return <div className="vna-head">
-    <div className="vna-head-title">
+  return <div className="vnac-head">
+    <div className="vnac-head-title">
       <h2>ВАЦ {device.instrument_number} · {device.model}</h2>
       <span className="machine-muted">{line}</span>
     </div>
-    <div className="vna-head-actions">
+    <div className="vnac-head-actions">
       {onJournal && <button type="button" className="secondary" onClick={onJournal}>Журнал замеров</button>}
-      <details className="vna-more">
+      <details className="vnac-more">
         <summary aria-label="Ещё" title="Ещё">···</summary>
-        <div className="vna-more-menu" role="group" aria-label="Ещё" onClick={closeMenu}>{menu}</div>
+        <div className="vnac-more-menu" role="group" aria-label="Ещё" onClick={closeMenu}>{menu}</div>
       </details>
       {close && <button type="button" className="secondary" onClick={close}>Закрыть</button>}
     </div>
@@ -1353,16 +1353,16 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     && overview.serials.filter((serial) => serial.in_sample !== false).every((serial) => serial.latest && !serial.vswr_gap);
   function primary(): ReactNode {
     if (!canEdit) return <p className="muted-text">Управлять ВАЦ может сотрудник ОТК с правом правки.</p>;
-    if (confirmationNeeded) return <form className="vna-confirm" onSubmit={(event) => { event.preventDefault(); void confirmPass(); }}>
+    if (confirmationNeeded) return <form className="vnac-confirm" onSubmit={(event) => { event.preventDefault(); void confirmPass(); }}>
       <label>Причина подтверждения
         <input name="confirm-reason" value={confirmReason} maxLength={500} autoComplete="off" required
           placeholder="Например: переход проверен по паспорту поставщика" onChange={(event) => setConfirmReason(event.target.value)} />
       </label>
-      <button type="submit" className="primary vna-big" disabled={busy || !confirmReason.trim()}>Подтвердить годность</button>
+      <button type="submit" className="primary vnac-big" disabled={busy || !confirmReason.trim()}>Подтвердить годность</button>
     </form>;
     if (decisionNeeded) return <>
-      <button type="button" className="primary vna-big" disabled={busy} onClick={() => void decide("accept")}>{verdict?.code === "not_assessed" ? "Годен" : "Принять"}</button>
-      <button type="button" className="secondary vna-big" disabled={busy} onClick={() => void decide("reject")}>Брак</button>
+      <button type="button" className="primary vnac-big" disabled={busy} onClick={() => void decide("accept")}>{verdict?.code === "not_assessed" ? "Годен" : "Принять"}</button>
+      <button type="button" className="secondary vnac-big" disabled={busy} onClick={() => void decide("reject")}>Брак</button>
     </>;
     // Повторный замер КБ, у изделия которой замер уже записан (СТО ФРАК-002 п. 12.4.1): сначала причина.
     // Повторный замер (СТО ФРАК-002 п. 12.4.1): КБ с записанным замером — сразу форма причины; после отказа сервера
@@ -1371,7 +1371,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     if (finalShown) return null;
     // Пока не выбрано, что меряем, кнопки «Измерить» нет: причина — строкой рядом (рендер владельца 21.12.2026).
     if (!target && action.kind === "measure") return null;
-    return <button type="button" className="primary vna-big" disabled={Boolean(actionReason) || action.kind === "wait"}
+    return <button type="button" className="primary vnac-big" disabled={Boolean(actionReason) || action.kind === "wait"}
       aria-describedby={actionReason ? "vna-action-reason" : undefined} onClick={() => void execute()}>{action.label}</button>;
   }
   const remeasure = canEdit && session && plan && !plan.refusal && target ? () => setRemeasureAsked(true) : null;
@@ -1403,10 +1403,10 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
    *  первым. «Записать в карточку» (запись СИ не удалась) — всегда главная: без неё замер потерян. */
   function nextActions(): ReactNode {
     if (!finalShown || !canEdit || !target) return null;
-    if (remeasureAsked) return <div className="vna-outcome-next">{remeasureForm()}</div>;
+    if (remeasureAsked) return <div className="vnac-outcome-next">{remeasureForm()}</div>;
     const failed = verdict?.code === "fail" || Boolean(verdict?.loss_fail);
-    const tone = failed ? "secondary vna-big" : "primary vna-big";
-    const again = remeasure ? <button key="again" type="button" className={failed ? "primary vna-big" : "secondary vna-big"}
+    const tone = failed ? "secondary vnac-big" : "primary vnac-big";
+    const again = remeasure ? <button key="again" type="button" className={failed ? "primary vnac-big" : "secondary vnac-big"}
       disabled={busy || blockedStart} onClick={remeasure}>Перемерить</button> : null;
     const links: ReactNode[] = [];
     let main: ReactNode = null;
@@ -1414,7 +1414,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     if (target.kind === "instrument") {
       record = action.kind === "record";
       main = record
-        ? <button type="button" className="primary vna-big" disabled={Boolean(actionReason)} onClick={() => void execute()}>{action.label}</button>
+        ? <button type="button" className="primary vnac-big" disabled={Boolean(actionReason)} onClick={() => void execute()}>{action.label}</button>
         : <button type="button" className={tone} onClick={scanNext}>Следующее СИ — сканируйте</button>;
     } else if (target.kind === "assembly") {
       main = next ? <button type="button" className={tone} disabled={busy}
@@ -1429,17 +1429,17 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
         : <button type="button" className={tone} onClick={nextAdhoc}>Следующая сборка — выберите</button>;
     }
     const buttons = failed && !record ? [again, main] : [main, again];
-    return <div className="vna-outcome-next">{buttons.map((node, index) => node ? <span key={index} className="vna-outcome-slot">{node}</span> : null)}
-      {links.length > 0 && <div className="vna-outcome-links">{links}</div>}</div>;
+    return <div className="vnac-outcome-next">{buttons.map((node, index) => node ? <span key={index} className="vnac-outcome-slot">{node}</span> : null)}
+      {links.length > 0 && <div className="vnac-outcome-links">{links}</div>}</div>;
   }
   const ownSerial = overview && target?.kind === "assembly" && overview.task.id === target.task_id
     ? overview.serials.find((serial) => serial.position === target.position) : undefined;
   const serialLatest = ownSerial?.latest ?? null;
   /** Поле итога: ждёт замера / замер / ГОДЕН · НЕ ГОДЕН крупно, с худшим КСВН, частотой, нормой и погрешностью. */
   function outcome(): ReactNode {
-    if (running) return <div className="vna-outcome-card" role="status"><strong className="vna-outcome-wait">Замер…</strong>
+    if (running) return <div className="vnac-outcome-card" role="status"><strong className="vnac-outcome-wait">Замер…</strong>
       <span className="machine-muted">{plan ? `${plan.traces.length ? `${plan.traces.map((trace) => trace.label.replace(/^(КСВН|Модуль) /, "")).join(", ")} · ` : ""}${formatNumber(plan.points, { digits: 0 })} точек` : ""}</span></div>;
-    if (!item) return <div className="vna-outcome-card" role="status"><strong className="vna-outcome-wait">Ждёт замера</strong>
+    if (!item) return <div className="vnac-outcome-card" role="status"><strong className="vnac-outcome-wait">Ждёт замера</strong>
       <span className="machine-muted">Итог и график — после замера.</span>
       {serialLatest && <p className="num">Прошлый замер: <b>{latestVerdict(serialLatest).word}</b>
         {serialLatest.max_vswr != null ? `, КСВН ${vswr(serialLatest.max_vswr)}` : ""}
@@ -1448,20 +1448,20 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
         {ownSerial?.vswr_gap && <span className="tone-warn"> · {ownSerial.vswr_gap}</span>}</p>}</div>;
     const big = verdict?.confirmation_needed ? { word: "ЖДЁТ КОНТРОЛЁРА", tone: "warn" }
       : verdict ? verdictBig(verdict, item.target.kind === "instrument") : null;
-    return <div className="vna-outcome-card" data-tone={big?.tone ?? (item.refusal ? "danger" : undefined)}>
-      <strong className="vna-verdict-word" role="status">{big?.word ?? (item.refusal ? "ЗАМЕР НЕ ВЫПОЛНЕН" : "Ждёт результата")}</strong>
-      {verdict?.worst_vswr != null && <p className="vna-outcome-numbers num"><b>КСВН {vswr(verdict.worst_vswr)}</b>
+    return <div className="vnac-outcome-card" data-tone={big?.tone ?? (item.refusal ? "danger" : undefined)}>
+      <strong className="vnac-verdict-word" role="status">{big?.word ?? (item.refusal ? "ЗАМЕР НЕ ВЫПОЛНЕН" : "Ждёт результата")}</strong>
+      {verdict?.worst_vswr != null && <p className="vnac-outcome-numbers num"><b>КСВН {vswr(verdict.worst_vswr)}</b>
         {verdict.worst_mhz != null ? ` на ${formatNumber(verdict.worst_mhz, { digits: 0 })} МГц` : ""}
         {verdict.norm_vswr !== null ? ` · норма ≤ ${vswr(verdict.norm_vswr)}` : ""}
         {verdict.uncertainty !== null ? ` · погрешность ${formatNumber(verdict.uncertainty, { digits: 3, minDigits: 2 })}` : ""}</p>}
-      {verdict?.reason && <span className="vna-verdict-reason">{verdict.reason}</span>}
-      {verdict?.loss_fail && <span className="vna-verdict-reason tone-danger" role="status">Паспорт не выдаётся: {verdict.loss_fail}</span>}
-      {item.remeasure_reason && <span className="vna-verdict-reason">Измерено повторно: {item.remeasure_reason}</span>}
-      {uncorrectedNote(item.plan) && <span className="vna-verdict-reason tone-warn">Измерено {uncorrectedNote(item.plan)}: его отражение вошло в результат</span>}
+      {verdict?.reason && <span className="vnac-verdict-reason">{verdict.reason}</span>}
+      {verdict?.loss_fail && <span className="vnac-verdict-reason tone-danger" role="status">Паспорт не выдаётся: {verdict.loss_fail}</span>}
+      {item.remeasure_reason && <span className="vnac-verdict-reason">Измерено повторно: {item.remeasure_reason}</span>}
+      {uncorrectedNote(item.plan) && <span className="vnac-verdict-reason tone-warn">Измерено {uncorrectedNote(item.plan)}: его отражение вошло в результат</span>}
       {verdict?.confirmation_needed && verdict.confirmation_text
-        && <span className="vna-verdict-reason tone-warn">Годен по замеру, но {verdict.confirmation_text}</span>}
-      {verdict?.confirmed_by && <span className="vna-verdict-reason">{verdict.confirmed_by.reason} — {verdict.confirmed_by.name}</span>}
-      {hint && <span className="vna-verdict-hint">{hint}</span>}
+        && <span className="vnac-verdict-reason tone-warn">Годен по замеру, но {verdict.confirmation_text}</span>}
+      {verdict?.confirmed_by && <span className="vnac-verdict-reason">{verdict.confirmed_by.reason} — {verdict.confirmed_by.name}</span>}
+      {hint && <span className="vnac-verdict-hint">{hint}</span>}
       {item.target.kind === "adhoc" && <AdhocNumber item={item} editable={canEdit && Boolean(session) && !running && !busy}
         save={async (value) => {
           if (!session) return;
@@ -1474,18 +1474,18 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     </div>;
   }
   /** «Замер»: поле итога и график рядом. С итогом — сразу под схемой, на месте строки действия (VNA-T1b); до итога — внизу. */
-  const resultSection = (up: boolean) => !target ? null : <section className="vna-result" data-up={up || undefined} aria-label="Замер">
+  const resultSection = (up: boolean) => !target ? null : <section className="vnac-result" data-up={up || undefined} aria-label="Замер">
       {!plan && !error && !up && <p className="empty" role="status">Составляю план замера…</p>}
-      {!wrongCalibration && <div className="vna-outcome">
+      {!wrongCalibration && <div className="vnac-outcome">
         {outcome()}
-        <div className="vna-outcome-chart" aria-label="График КСВН">
-          <div className="vna-chart-title"><b>КСВН{plan ? `, ${bandMhz(plan.band_mhz[0], plan.band_mhz[1])}` : ""}</b>
+        <div className="vnac-outcome-chart" aria-label="График КСВН">
+          <div className="vnac-chart-title"><b>КСВН{plan ? `, ${bandMhz(plan.band_mhz[0], plan.band_mhz[1])}` : ""}</b>
             <span className="machine-muted">затухание — на экране ВАЦ</span>
             {/* После итога строки действия нет: «Вид на ВАЦ» — над графиком. */}
-            {finalShown && view && <div className="vna-act-view">{view(target.kind !== "instrument")}</div>}</div>
+            {finalShown && view && <div className="vnac-act-view">{view(target.kind !== "instrument")}</div>}</div>
           {item && item.trace.length > 0 ? <VswrChart trace={item.trace} normMax={norm} rejectZone fineScale={norm !== null && norm < 1.2}
             maxVswr={verdict?.worst_vswr ?? null} maxMhz={verdict?.worst_mhz ?? null} uncertainty={item.plan?.uncertainty ?? null} {...(up ? { width: 900, height: 220 } : { height: 300 })} />
-            : <p className="vna-chart-empty machine-muted">{running ? "Идёт развёртка — график появится по её окончании" : "График появится после замера"}</p>}
+            : <p className="vnac-chart-empty machine-muted">{running ? "Идёт развёртка — график появится по её окончании" : "График появится после замера"}</p>}
         </div>
       </div>}
     </section>;
@@ -1494,9 +1494,9 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       {target.kind === "assembly" && <TaskTiles taskId={target.task_id} current={target.position}
         refresh={`${item?.id ?? ""}:${verdict?.code ?? ""}:${item?.connections.length ?? 0}:${verdict?.final ?? ""}`}
         onPick={(picked) => void pick(picked)} onOverview={setOverview} />}
-      {plan && !wrongCalibration && <details className="vna-settings-row">
+      {plan && !wrongCalibration && <details className="vnac-settings-row">
         <summary><b>Настройки замера</b> <span className="machine-muted">{planSummary(plan)}{target.kind === "instrument" ? ` · ${fixtureSummary(target)}` : ""}</span></summary>
-        <div className="vna-settings-body">
+        <div className="vnac-settings-body">
           <PlanDetails plan={plan} />
           {target.kind === "instrument" && <div className="vna-bench-chain">
             {fixtureError && <p className="error-banner" role="alert">{fixtureError} <button type="button" className="secondary" onClick={() => setFixtureAttempt((value) => value + 1)}>Повторить загрузку оснастки</button></p>}
@@ -1572,30 +1572,30 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const measuringName = measuringOther ? (measuringOther.kind === "assembly" ? String(measuringOther.serial || measuringOther.name)
     : measuringOther.kind === "instrument" ? measuringOther.number : measuringOther.factory_number || "своей сборки") : "";
   /** Строка действия под схемой: кнопка и её причина; идёт замер — «Прервать» (≥ 44 px) здесь же, без второй серой полосы. */
-  const actionRow = <section className="vna-act" aria-label="Действие">
+  const actionRow = <section className="vnac-act" aria-label="Действие">
       {running || measuringOther ? <>
-        {abort && <button type="button" className="secondary vna-big" disabled={abortBusy} onClick={abort}>Прервать</button>}
-        <div className="vna-act-why"><strong>{measuringOther ? `Идёт замер ${measuringName} — не трогайте изделие и кабели до конца развёртки.` : hint}</strong>
+        {abort && <button type="button" className="secondary vnac-big" disabled={abortBusy} onClick={abort}>Прервать</button>}
+        <div className="vnac-act-why"><strong>{measuringOther ? `Идёт замер ${measuringName} — не трогайте изделие и кабели до конца развёртки.` : hint}</strong>
           <span className="machine-muted">{session?.command ? `${session.command.label}${session.command.state === "queued" ? " — ждёт агента" : ""}${since ? `, с ${since}` : ""}` : ""}</span></div>
       </> : <>
         {primary()}
-        {(whyText || buttonReason) && <div className="vna-act-why">
+        {(whyText || buttonReason) && <div className="vnac-act-why">
           {whyText}
-          {buttonReason && buttonReason !== refusalText(plan?.refusal) && <span className={block ? "vna-act-reason" : "machine-muted"} data-tone={block?.kind === "incomplete" ? "warn" : undefined} id="vna-action-reason">{buttonReason}</span>}
+          {buttonReason && buttonReason !== refusalText(plan?.refusal) && <span className={block ? "vnac-act-reason" : "machine-muted"} data-tone={block?.kind === "incomplete" ? "warn" : undefined} id="vna-action-reason">{buttonReason}</span>}
           {buttonReason && buttonReason === refusalText(plan?.refusal) && <strong id="vna-action-reason" className="tone-danger">{buttonReason}</strong>}
         </div>}
       </>}
       {session && !running && !measuringOther && (calibrationAction || calibrating) && (calibrating && session.command
         ? <CalibrationProgress since={session.command.since} />
-        : <div className={`vna-act-checks${!freshReadings ? " machine-muted" : ""}`} role="group" aria-label="Готовность к калибровке">
+        : <div className={`vnac-act-checks${!freshReadings ? " machine-muted" : ""}`} role="group" aria-label="Готовность к калибровке">
           <span>{!freshReadings ? "○ АКМ: нет свежих данных" : state.device.acm ? "✓ АКМ подключён" : "○ Подключите АКМ по USB"}</span>
           <label><input type="checkbox" name="vna-cleaned" checked={cleaned} disabled={!canEdit || busy}
             onChange={(event) => setCleaned(event.target.checked)} /> Разъёмы осмотрены и почищены</label>
         </div>)}
-      {view && target && !kitMode && !running && !measuringOther && <div className="vna-act-view">{view(target.kind !== "instrument")}</div>}
+      {view && target && !kitMode && !running && !measuringOther && <div className="vnac-act-view">{view(target.kind !== "instrument")}</div>}
     </section>;
   /** Отказ со звеном, у которого есть замена: подходящие — строками с «поставить» прямо под схемой (одно значение в колонке). */
-  const swapRows = canEdit && !chainLocked ? swappable.map((link) => <section key={link.key} className="vna-swap" aria-label={`Замена ${link.number}`}>
+  const swapRows = canEdit && !chainLocked ? swappable.map((link) => <section key={link.key} className="vnac-swap" aria-label={`Замена ${link.number}`}>
       <h3>Замена {link.number}: подходят по разъёмам</h3>
       <ReplaceTable items={link.replace!.items} label={link.replace!.label} />
     </section>) : null;
@@ -1631,19 +1631,19 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     {passportError && <div className="error-banner" role="alert">{passportError}</div>}
     {passportOpen && session && item && item.target.kind === "adhoc" && <AdhocPassportWindow sessionId={session.id} item={item}
       close={() => setPassportOpen(false)} refresh={() => act("passport", () => vnaBenchApi.state())} />}
-    {session && kitMode && <section className="vna-step" aria-label="Набор мер">
+    {session && kitMode && <section className="vnac-step" aria-label="Набор мер">
       {kitView && kitSession && <KitPanel view={kitView} session={session} canEdit={canEdit} busy={busy} act={act}
         selected={kitSelected} select={setKitSelected} fixtures={fixturesInUse} setFixtures={setKitFixtures}
         reversed={kitReversed} setReversed={setKitReversed} />}
       {!kitSession && kitTarget && <p className="vna-bench-hint">{kitTarget.number} — набор мер SMA-MF06. Сеанс откроется на сетке 1 МГц: проход «до 3 ГГц»
         (2–3000 МГц), затем «3–6 ГГц», каждый со своей калибровкой АКМ. Текущий сеанс закроется.</p>}
     </section>}
-    {!kitMode && <div className="vna-stand-lower">
+    {!kitMode && <div className="vnac-stand-lower">
       <RecentMeasures refresh={recentKey} />
-      <div className="vna-stand-lower-main">
-        {session && target ? <>{!resultUp && resultSection(false)}{extras()}</> : <section className="vna-result-idle" aria-label="Замер">
-          <div className="vna-chart-title"><b>КСВН</b><span className="machine-muted">итог и график — после замера</span></div>
-          <p className="vna-chart-empty machine-muted">{session ? "Отсканируйте изделие или СИ — итог и график появятся после замера" : "Откройте сеанс — итог и график появятся после замера"}</p>
+      <div className="vnac-stand-lower-main">
+        {session && target ? <>{!resultUp && resultSection(false)}{extras()}</> : <section className="vnac-result-idle" aria-label="Замер">
+          <div className="vnac-chart-title"><b>КСВН</b><span className="machine-muted">итог и график — после замера</span></div>
+          <p className="vnac-chart-empty machine-muted">{session ? "Отсканируйте изделие или СИ — итог и график появятся после замера" : "Откройте сеанс — итог и график появятся после замера"}</p>
         </section>}
       </div>
     </div>}
@@ -1693,27 +1693,27 @@ const optionNote = (option: VnaChainOption) => `${option.usable
 function ManualChain({ chain, locked, onChain }: { chain: VnaChain; locked: boolean; onChain: (lists: [string[], string[]] | null) => void }) {
   const lists = chainLists(chain);
   const change = (port: 1 | 2, ids: string[]) => onChain(port === 1 ? [ids, lists[1]] : [lists[0], ids]);
-  return <section className="vna-manual-chain" aria-label="Переходы по портам">
-    <div className="vna-manual-chain-head"><b>Переходы</b>
+  return <section className="vnac-manual-chain" aria-label="Переходы по портам">
+    <div className="vnac-manual-chain-head"><b>Переходы</b>
       <span className="machine-muted">от порта к изделию · {chain.manual ? "ручная цепочка" : "автоподбор"}</span>
       {chain.manual && <button type="button" className="link-button" disabled={locked} onClick={() => onChain(null)}>Вернуть автоподбор</button>}</div>
     {chain.ports.map((port) => {
       const ids = lists[port.port - 1];
-      return <div className="vna-manual-port" key={port.port} role="group" aria-label={`Порт ${port.port}`}>
+      return <div className="vnac-manual-port" key={port.port} role="group" aria-label={`Порт ${port.port}`}>
         <b>Порт {port.port}</b>
-        <div className="vna-manual-row">
-          <span className="vna-manual-plane">{port.plane}</span>
+        <div className="vnac-manual-row">
+          <span className="vnac-manual-plane">{port.plane}</span>
           {port.adapters.length === 0 && <><span aria-hidden="true">→</span>{port.unresolved
             ? <span className="tone-warn">не подобрано — добавьте переход</span>
             : <span className="machine-muted">напрямую к {port.plane}</span>}</>}
-          {port.adapters.map((adapter, index) => <span className="vna-manual-step" key={`${adapter.instrument_id}-${index}`}>
+          {port.adapters.map((adapter, index) => <span className="vnac-manual-step" key={`${adapter.instrument_id}-${index}`}>
             <span aria-hidden="true">→</span>
-            <span className="vna-manual-adapter" data-tone={adapter.corrected ? undefined : "warn"}>
+            <span className="vnac-manual-adapter" data-tone={adapter.corrected ? undefined : "warn"}>
               <b>{adapter.number}</b>
-              <span className="vna-manual-text">{[adapter.article, adapter.text, identLine(adapter)].filter(Boolean).join(" · ")}</span>
-              <span className="vna-chip" data-tone={adapter.corrected ? "ok" : "warn"}>{adapter.corrected ? "поправка учтена"
+              <span className="vnac-manual-text">{[adapter.article, adapter.text, identLine(adapter)].filter(Boolean).join(" · ")}</span>
+              <span className="vnac-chip" data-tone={adapter.corrected ? "ok" : "warn"}>{adapter.corrected ? "поправка учтена"
                 : adapter.usable ? "без поправки — ближе к порту переход без поправки" : adapter.characterized ? "файл не годен — без поправки" : "без файла — без поправки"}</span>
-              {!locked && <span className="vna-manual-actions">
+              {!locked && <span className="vnac-manual-actions">
                 <ReplaceMenu label={`Сменить ${adapter.number}`} summary="Сменить…" items={adapter.options.map((option) => ({
                   key: option.instrument_id, number: option.number, text: option.text, ident: option, note: optionNote(option),
                   on: option.instrument_id === adapter.instrument_id,
@@ -1722,14 +1722,14 @@ function ManualChain({ chain, locked, onChain }: { chain: VnaChain; locked: bool
               </span>}
             </span>
           </span>)}
-          <span aria-hidden="true">→</span><span className="vna-manual-item">{port.item}</span>
+          <span aria-hidden="true">→</span><span className="vnac-manual-item">{port.item}</span>
         </div>
         {!locked && port.add_options.length > 0 ? <ReplaceMenu label={`Добавить переход на порт ${port.port}`} summary="Добавить переход"
           items={port.add_options.map((option) => ({ key: option.instrument_id, number: option.number, text: option.text, ident: option,
             note: optionNote(option), on: false, pick: () => change(port.port, [...ids, option.instrument_id]) }))} /> : <span />}
       </div>;
     })}
-    {chain.warnings.length > 0 && <ul className="warning-inline vna-manual-warnings" aria-label="Предупреждения цепочки">
+    {chain.warnings.length > 0 && <ul className="warning-inline vnac-manual-warnings" aria-label="Предупреждения цепочки">
       {chain.warnings.map((warning) => <li key={warning}>{warning}</li>)}
       {chain.manual && <li>Перед замером спросим подтверждение.</li>}
     </ul>}
@@ -1745,7 +1745,7 @@ function StuckAdapter({ chain, id, onChain }: { chain: VnaChain; id: string; onC
   const adapter = port.adapters[index];
   const set = (ids: string[]) => onChain(validLists(chain, port.port === 1 ? [ids, lists[1]] : [lists[0], ids]));
   const ids = lists[port.port - 1];
-  return <span className="vna-stuck-actions">
+  return <span className="vnac-stuck-actions">
     <ReplaceMenu label={`Сменить ${adapter.number}`} summary={`Сменить ${adapter.number}…`} items={adapter.options.map((option) => ({
       key: option.instrument_id, number: option.number, text: option.text, ident: option, note: optionNote(option), on: option.instrument_id === id,
       pick: () => set(ids.map((one, at) => at === index ? option.instrument_id : one)) }))} />
@@ -1767,18 +1767,18 @@ function AdapterChips({ target, plan, fixtures, names, measureFirst, onChain }: 
     const numbers = ids.map((id) => [...(names?.left ?? []), ...(names?.right ?? [])].find((item) => item.instrument_id === id)?.number
       ?? fixtures?.find((item) => item.id === id)?.inventory_number ?? "").filter(Boolean);
     if (!ids.length && !plan.adapter_note) return null;
-    return <div className="vna-adapters">
-      {ids.length > 0 && !plan.refusal && <span className="vna-chip">✓ Поправка на оснастку {numbers.join(", ")} учтена</span>}
+    return <div className="vnac-adapters">
+      {ids.length > 0 && !plan.refusal && <span className="vnac-chip">✓ Поправка на оснастку {numbers.join(", ")} учтена</span>}
       {plan.adapter_note && <span className="machine-muted">{plan.adapter_note}</span>}
     </div>;
   }
   const adapters = plan.adapters ?? [];
   const first = plan.adapter_to_measure ?? null;
-  if (!adapters.length && !first && !plan.adapter_note) return <p className="muted-text vna-adapters">Напрямую к кабелям стенда — без переходов.</p>;
+  if (!adapters.length && !first && !plan.adapter_note) return <p className="muted-text vnac-adapters">Напрямую к кабелям стенда — без переходов.</p>;
   const all = adapters.length > 0 && adapters.every((adapter) => adapter.characterized);
-  return <div className="vna-adapters">
+  return <div className="vnac-adapters">
     {first ? <button type="button" className="secondary" onClick={() => measureFirst(first)}>Померить переход {first.number}</button>
-      : all ? <span className="vna-chip">✓ Поправка на переходы {adapters.map((adapter) => adapter.number).join(", ")} учтена</span> : null}
+      : all ? <span className="vnac-chip">✓ Поправка на переходы {adapters.map((adapter) => adapter.number).join(", ")} учтена</span> : null}
     {first && target.kind === "adhoc" && plan.chain && onChain && <StuckAdapter chain={plan.chain} id={first.instrument_id} onChain={onChain} />}
     {plan.adapter_note && <span className="machine-muted">{plan.adapter_note}</span>}
   </div>;
@@ -1889,7 +1889,7 @@ function AdhocPassportWindow({ sessionId, item, close, refresh }: {
   }
   const state = job ? `${PASSPORT_JOB[job.status] ?? job.status}${job.status === "failed" && job.error ? `: ${job.error}` : ""}` : "";
   return <PageWindow label="Паспорт сборки" close={close} size="s">
-    <section className="panel machine-card vna-adhoc-number-form">
+    <section className="panel machine-card vnac-adhoc-number-form">
       <header className="machine-card-head"><h2>Паспорт {number ? `№ ${number}` : "без заводского №"}</h2>
         <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
       <p className="machine-muted">{name}</p>
@@ -1899,13 +1899,13 @@ function AdhocPassportWindow({ sessionId, item, close, refresh }: {
       {noPrinter && <p className="warning-inline" role="status">Принтер паспортов ОТК не выбран — <a href={PASSPORT_PRINTER_SETUP}>выбрать в «Оборудование» → МФУ ПК ОТК</a>. PDF можно открыть и сейчас.</p>}
       {issued ? <>
         <p>Выдан {formatMoment(issued.at)} — {issued.by}.</p>
-        <div className="vna-adhoc-number-actions">
+        <div className="vnac-adhoc-number-actions">
           <button type="button" className="primary" disabled={busy} onClick={() => void print(false)}>{issued.printed || job ? "Напечатать ещё раз" : "Напечатать"}</button>
           <a className="secondary button-link" href={pdf} target="_blank" rel="noreferrer">Открыть PDF</a>
         </div>
       </> : <>
         <p className="machine-muted">После выдачи номер не изменить.</p>
-        <div className="vna-adhoc-number-actions">
+        <div className="vnac-adhoc-number-actions">
           <a className="secondary button-link" href={pdf} target="_blank" rel="noreferrer">Посмотреть</a>
           <button type="button" className="primary" disabled={busy} onClick={() => void print(true)}>Выдать и напечатать</button>
         </div>
@@ -1932,13 +1932,13 @@ function AdhocNumber({ item, editable, save }: { item: VnaBenchItem; editable: b
   const other = (entry: VnaSameNumber) => entry.kind === "assembly"
     ? `изделие КБ ${entry.name}${entry.task_number ? `, задание ${entry.task_number}` : ""}${entry.position ? `, позиция ${entry.position}` : ""}`
     : `замер ${entry.measured_at ? formatMoment(entry.measured_at) : ""} — ${entry.name}`;
-  return <div className="vna-adhoc-number">
-    <p className="vna-adhoc-number-line">Заводской № {number ? <b>{number}</b> : <span className="machine-muted">не указан</span>}
+  return <div className="vnac-adhoc-number">
+    <p className="vnac-adhoc-number-line">Заводской № {number ? <b>{number}</b> : <span className="machine-muted">не указан</span>}
       {!issued && measured && editable && <button type="button" className="link-button" onClick={open}>{number ? "изменить" : "указать"}</button>}</p>
     {issued && <span className="machine-muted">паспорт выдан {formatMoment(issued.at)} — номер не меняется</span>}
     {number && others.length > 0 && <p className="warning-inline" role="status">Этот номер уже есть: {others.map(other).join("; ")}</p>}
     {editing && <PageWindow label="Заводской № сборки" close={() => setEditing(false)} size="s">
-      <form className="panel machine-card vna-adhoc-number-form" onSubmit={(event) => void submit(event)}>
+      <form className="panel machine-card vnac-adhoc-number-form" onSubmit={(event) => void submit(event)}>
         <header className="machine-card-head"><h2>Заводской № сборки</h2>
           <button type="button" className="secondary small" onClick={() => setEditing(false)}>Закрыть</button></header>
         <p className="machine-muted">{item.target.kind === "adhoc" ? item.target.name : ""}</p>
@@ -1947,7 +1947,7 @@ function AdhocNumber({ item, editable, save }: { item: VnaBenchItem; editable: b
             placeholder="пусто — без номера" onChange={(event) => setText(event.target.value)} />
         </label>
         <p className="machine-muted">После выдачи паспорта номер не меняется.</p>
-        <div className="vna-adhoc-number-actions"><button type="submit" className="primary">Сохранить</button></div>
+        <div className="vnac-adhoc-number-actions"><button type="submit" className="primary">Сохранить</button></div>
       </form>
     </PageWindow>}
   </div>;
@@ -1997,7 +1997,7 @@ function ItemResult({ item, busy, retryLabel }: { item: VnaBenchItem; busy: bool
     <PairHalves item={item} />
     {verdict?.instrument_check && <p><InstrumentCheckLine check={verdict.instrument_check} /></p>}
     {item.target.kind === "instrument" && item.target.ports && <p className="muted-text">Порты ВАЦ: {item.target.ports}</p>}
-    {item.connections.length > 1 && <table className="vna-bench-connections" aria-label="Подключения">
+    {item.connections.length > 1 && <table className="vnac-bench-connections" aria-label="Подключения">
       <thead><tr><th scope="col">№</th><th scope="col" className="num">КСВН</th><th scope="col" className="num">МГц</th><th scope="col">Итог</th></tr></thead>
       <tbody>{item.connections.filter((connection) => !verdict?.decision_needed || connection.status !== "pending").map((connection) => <tr key={connection.no}>
         <td>{connectionName(item, connection.no)}</td><td className="num">{fine

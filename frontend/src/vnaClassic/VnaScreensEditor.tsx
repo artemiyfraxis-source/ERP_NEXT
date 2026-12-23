@@ -513,8 +513,8 @@ export function ViewSwitch({ session, screens, assembly, disabled, show }: {
   const current = session.view_screen_id ?? null;
   // Экран замера ставит сам замер: пока оператор не выбрал вид, на приборе — «ОТК».
   const on = views.find((view) => view.screen && view.screen.id === current)?.key ?? (current ? "" : "otk");
-  return <div className="vna-view-switch">
-    <span className="vna-view-label" aria-hidden="true">Вид на ВАЦ<span className="vna-view-hint"> — переключается сразу</span></span>
+  return <div className="vnac-view-switch">
+    <span className="vnac-view-label" aria-hidden="true">Вид на ВАЦ<span className="vnac-view-hint"> — переключается сразу</span></span>
     <div className="seg-tabs" role="group" aria-label="Вид на ВАЦ — переключается сразу">
       {views.map((view) => <button key={view.key} type="button" className={on === view.key ? "on" : ""} aria-pressed={on === view.key}
         disabled={disabled || !view.screen || Boolean(sending)} title={view.screen?.name}

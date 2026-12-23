@@ -33,7 +33,8 @@ function serve(links: object[] = []) {
 }
 const card = () => render(<AnalyserCard row={null} benchNumber="ВО.902" canQuality close={() => {}} />);
 const isNew = () => waitFor(() => expect(document.querySelector(".vb")).not.toBeNull());
-const isClassic = () => waitFor(() => { expect(screen.getByRole("note")).toHaveTextContent(NOTE); expect(document.querySelector(".vna-strip")).not.toBeNull(); expect(document.querySelector(".vb")).toBeNull(); }, { timeout: 15000 });
+const isClassic = () => waitFor(() => { for (const css of Array.from(document.querySelectorAll("link[data-vna-classic]"))) fireEvent.load(css);   // jsdom таблиц не грузит
+  expect(screen.getByRole("note")).toHaveTextContent(NOTE); expect(document.querySelector(".vnac-strip")).not.toBeNull(); expect(document.querySelector(".vb")).toBeNull(); }, { timeout: 15000 });
 const old = () => screen.findByRole("button", { name: "Старое окно", hidden: true });
 
 beforeEach(() => { window.localStorage.clear(); window.history.replaceState({}, "", "/?section=quality&tab=vna"); });
@@ -48,9 +49,11 @@ it("switches there and back on the same session: nothing is sent to the bench, t
   await isClassic();   // стенд пуст — без вопроса
   expect(screen.queryByRole("dialog", { name: "Перейти в старое окно?" })).not.toBeInTheDocument();
   expect(document.body).toHaveClass("vna-classic");
+  expect(document.head.querySelectorAll("link[data-vna-classic]")).toHaveLength(2);
   expect(chosenVnaWindow()).toBe("classic");
   unmount();
   expect(document.body).not.toHaveClass("vna-classic");
+  expect(document.head.querySelector("link[data-vna-classic]")).toBeNull();   // старых стилей на странице не осталось
   window.history.replaceState({}, "", "/?section=quality&tab=vna");   // открыли заново из меню — адрес без выбора
   card();
   await isClassic();
@@ -134,11 +137,11 @@ it("the styles do not mix: every old rule lives under `.vna-classic`, and no rul
   expect(classic.length).toBeGreaterThan(400);
   expect(classic.map((rule) => rule.selector).filter((selector) => !selector.startsWith(SCOPE) && !selector.startsWith(".vna-classic-line"))).toEqual([]);
   // Правило нового окна, все классы которого есть в разметке старого, а такого же правила у старого нет.
-  const markup = files(`${SRC}/vnaClassic`).filter((path) => /\.tsx$/u.test(path)).map(read).join("\n"), words = new Set(markup.match(/[A-Za-z][\w-]+/gu)), stems = [...words].filter((word) => word.length > 4 && word.endsWith("-"));
+  const markup = files(`${SRC}/vnaClassic`).filter((path) => /\.tsx$/u.test(path)).map(read).join("\n").replace(/\b(?:name|id|htmlFor)="[^"]*"/gu, ""), words = new Set(markup.match(/[A-Za-z][\w-]+/gu)), stems = [...words].filter((word) => word.length > 4 && word.endsWith("-"));
   const known = new Set(classic.map((rule) => `${rule.selector.slice(SCOPE.length)}{${rule.body}`));
   const reaches = SHEETS.flatMap((name) => rules(read(`${SRC}/${name}`))).filter((rule) => !known.has(`${rule.selector}{${rule.body}`))
     .filter((rule) => [...rule.selector.matchAll(/\.([A-Za-z][\w-]*)/gu)].every(([, name]) => words.has(name) || stems.some((stem) => name.startsWith(stem)))).map((rule) => rule.selector);
-  // Числа итога в старом окне — абзац, списка `dl` внутри нет.
-  expect(reaches).toEqual([".vna-outcome-numbers dl", ".vna-outcome-numbers dd"]);
-  expect(markup).toContain('<p className="vna-outcome-numbers num">');
+  expect(reaches).toEqual([]);
+  // Имена старых таблиц — `vnac-…`: в разметке нового окна их нет.
+  expect(files(SRC).filter((path) => /\.tsx?$/u.test(path) && !path.includes("/vnaClassic/") && !/\.test\./u.test(path) && read(path).includes("vnac-"))).toEqual([]);
 });

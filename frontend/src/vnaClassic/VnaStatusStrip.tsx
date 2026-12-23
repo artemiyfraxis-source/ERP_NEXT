@@ -2,7 +2,6 @@ import { formatNumber } from "../format";
 import { formatServerClock } from "../serverTime";
 import type { VnaBenchState } from "./vnaBenchApi";
 import { calibrationLeft, type StandStatus } from "./vnaStandModel";
-import "./VnaStand.css";
 
 /** Одна строка состояния под шапкой (машинный экран, правило «статус один раз и сверху»): слева одним предложением, что со
  *  стендом; справа — ВАЦ на связи, прогрев, калибровка АКМ с полоской оставшегося времени и «Пора проверить ВАЦ» (из шапки
@@ -18,18 +17,18 @@ export function VnaStatusStrip({ status, state, now, onChecks }: { status: Stand
   const due = checks.some((due) => due.status === "due" || due.status === "overdue");
   const warmup = device.warmup_min === null || device.warmup_min === undefined || device.warmup_min >= 40 ? ""
     : `прогрев ${formatNumber(device.warmup_min)} из 40 мин`;
-  return <div className="vna-strip" data-tone={status.tone} role="status">
-    <span className="vna-strip-dot" aria-hidden="true" />
-    <strong className="vna-strip-text">{status.text}</strong>
-    <span className="vna-strip-side">
+  return <div className="vnac-strip" data-tone={status.tone} role="status">
+    <span className="vnac-strip-dot" aria-hidden="true" />
+    <strong className="vnac-strip-text">{status.text}</strong>
+    <span className="vnac-strip-side">
       <span className={online ? undefined : "tone-danger"}>ВАЦ {online ? "на связи" : "не на связи"}</span>
       {warmup && <span className="tone-warn">{warmup}</span>}
       {calibration.valid && calibration.valid_until
-        ? <span className="vna-strip-calibration">Калибровка АКМ{calibration.calibrated_at ? ` ${formatServerClock(calibration.calibrated_at)} →` : ""} до <b>{formatServerClock(calibration.valid_until)}</b>
-          {left !== null && <span className="vna-strip-bar" aria-hidden="true"><i style={{ width: `${Math.round(left * 100)}%` }} /></span>}</span>
+        ? <span className="vnac-strip-calibration">Калибровка АКМ{calibration.calibrated_at ? ` ${formatServerClock(calibration.calibrated_at)} →` : ""} до <b>{formatServerClock(calibration.valid_until)}</b>
+          {left !== null && <span className="vnac-strip-bar" aria-hidden="true"><i style={{ width: `${Math.round(left * 100)}%` }} /></span>}</span>
         : <span className="machine-muted">Калибровки нет</span>}
-      {failed ? <span className="tone-danger vna-strip-due">проверка ВАЦ не пройдена — замеры остановлены</span>
-        : due ? <span className="tone-warn vna-strip-due">⚠ Пора проверить ВАЦ{onChecks
+      {failed ? <span className="tone-danger vnac-strip-due">проверка ВАЦ не пройдена — замеры остановлены</span>
+        : due ? <span className="tone-warn vnac-strip-due">⚠ Пора проверить ВАЦ{onChecks
           ? <> — <button type="button" className="link-button" onClick={onChecks}>проверить</button></> : null}</span> : null}
     </span>
   </div>;

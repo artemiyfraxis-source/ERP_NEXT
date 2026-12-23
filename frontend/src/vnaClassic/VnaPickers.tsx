@@ -68,29 +68,29 @@ export function ListPicker({ label, value, placeholder, options, onPick, disable
     else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); event.nativeEvent.stopImmediatePropagation(); setOpen(false); }
   }
   let section = "";
-  return <div className={`vna-pick${wide ? " wide" : ""}`} ref={root}>
-    <button type="button" ref={button} className={`vna-pick-button${value ? "" : " empty"}`} aria-haspopup="listbox" aria-expanded={open}
+  return <div className={`vnac-pick${wide ? " wide" : ""}`} ref={root}>
+    <button type="button" ref={button} className={`vnac-pick-button${value ? "" : " empty"}`} aria-haspopup="listbox" aria-expanded={open}
       aria-label={`${label}: ${value || placeholder}`} disabled={disabled}
       onClick={() => setOpen((now) => !now)} onKeyDown={(event) => {
         if (!open && (event.key === "ArrowDown" || event.key === "Enter")) { event.preventDefault(); setOpen(true); }
       }}>
       <span>{value || placeholder}</span><span aria-hidden="true">▾</span>
     </button>
-    {open && <div className="vna-pick-pop" role="dialog" aria-label={label}
+    {open && <div className="vnac-pick-pop" role="dialog" aria-label={label}
       style={place ? { position: "fixed", left: Math.min(place.left, window.innerWidth - 16 - (wide ? 560 : 240)), top: place.top, bottom: place.bottom,
         maxHeight: place.maxHeight } : undefined}>
-      <input autoFocus className="vna-pick-search" aria-label={`${label}: поиск`} placeholder="Поиск: артикул, изготовитель…"
+      <input autoFocus className="vnac-pick-search" aria-label={`${label}: поиск`} placeholder="Поиск: артикул, изготовитель…"
         role="combobox" aria-expanded="true" aria-controls={id} aria-activedescendant={shown[active] ? `${id}-${active}` : undefined}
         value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={keys} autoComplete="off" spellCheck={false} />
-      {header && <div className="vna-pick-head" aria-hidden="true">{header.map((title) => <span key={title}>{title}</span>)}</div>}
-      <ul className="vna-pick-list" role="listbox" id={id} aria-label={label} ref={list}>
-        {shown.length === 0 && <li className="vna-pick-none" role="presentation">Ничего не найдено — измените поиск</li>}
+      {header && <div className="vnac-pick-head" aria-hidden="true">{header.map((title) => <span key={title}>{title}</span>)}</div>}
+      <ul className="vnac-pick-list" role="listbox" id={id} aria-label={label} ref={list}>
+        {shown.length === 0 && <li className="vnac-pick-none" role="presentation">Ничего не найдено — измените поиск</li>}
         {shown.flatMap((option, index) => {
           const divider = option.section && option.section !== section
-            ? <li key={`s-${option.section}`} className="vna-pick-section" role="presentation">{option.section}</li> : null;
+            ? <li key={`s-${option.section}`} className="vnac-pick-section" role="presentation">{option.section}</li> : null;
           section = option.section ?? section;
           const row = <li key={option.key} id={`${id}-${index}`} data-index={index} role="option" aria-selected={index === active}
-            className={`vna-pick-row${index === active ? " active" : ""}`} onMouseEnter={() => setActive(index)}
+            className={`vnac-pick-row${index === active ? " active" : ""}`} onMouseEnter={() => setActive(index)}
             onMouseDown={(event) => { event.preventDefault(); choose(option.key); }}>
             {option.cells.map((cell, cellIndex) => <span key={cellIndex}>{cell}</span>)}
           </li>;
@@ -132,7 +132,7 @@ export function CablePicker({ choices, cable, onCable, disabled }: {
     const card = group.cards.find((item) => item.name === name);
     return card ? `${card.maker} ${card.article}`.trim() : name;
   };
-  return <div className="vna-pick-pair">
+  return <div className="vnac-pick-pair">
     <ListPicker label="Тип кабеля" value={kind} placeholder="тип" disabled={disabled} onPick={pickType}
       options={types.map((item) => ({ key: item.type, search: `${item.type} ${item.cards.map((card) => `${card.maker} ${card.article}`).join(" ")}`,
         cells: [item.type, item.cards.length ? `${item.cards.length} изг.` : ""] }))} />
@@ -178,13 +178,13 @@ export function ConnectorPicker({ side, choices, article, cableType, onArticle, 
     const fitting = choices.connectors.filter((item) => item.series === next && !item.generic && fits(item));
     onArticle(fitting.length === 1 ? fitting[0].article : "");
   }
-  return <div className="vna-pick-pair">
+  return <div className="vnac-pick-pair">
     <ListPicker label={`Серия разъёма ${side}`} value={series} placeholder="серия" disabled={disabled} onPick={pickSeries}
       options={allSeries.map((name) => ({ key: name, search: name, cells: [name] }))} />
     <ListPicker label={`Разъём ${side}`} value={current ? connectorLabel(current) : ""} wide
       placeholder={series ? "артикул" : "сначала серия"} disabled={disabled || !series} options={options} onPick={onArticle}
       header={["Тип", "Артикул", "Изготовитель", "Кабель"]} />
-    {same && <button type="button" className="secondary small vna-pick-same" disabled={disabled || !same.article}
+    {same && <button type="button" className="secondary small vnac-pick-same" disabled={disabled || !same.article}
       onClick={same.onSame}>как А</button>}
   </div>;
 }
