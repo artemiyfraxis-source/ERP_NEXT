@@ -95,8 +95,10 @@ it("never takes the VNA by itself: one button prepares it for the task, then AKM
   await waitFor(() => expect(started).toHaveBeenCalledWith({ assembly: { task_id: "t1" } }));
   fireEvent.click(await screen.findByRole("button", { name: "Откалибровать АКМ" }));
   await waitFor(() => expect(calibrated).toHaveBeenCalledWith("bench-1", 2, "calibration"));
-  fireEvent.click(await screen.findByRole("button", { name: "Измерить: FRX.831К.КБ1.3" }));
-  await waitFor(() => expect(measured).toHaveBeenCalledWith("bench-1", 3, target));
+  const press = await screen.findByRole("button", { name: "Измерить: FRX.831К.КБ1.3" });
+  await waitFor(() => expect(press).toBeEnabled());   // the plan first
+  fireEvent.click(press);
+  await waitFor(() => expect(measured).toHaveBeenCalledWith("bench-1", 3, target, plan));
   expect(vnaBenchApi.resolve).toHaveBeenCalledWith("FRX.831К.КБ1.3");
 });
 
@@ -158,12 +160,15 @@ it("closes a calibrated session only after naming what is lost, and drops an unt
     calibration: { valid: true, calibrated_at: "2026-11-27T14:30:00+01:00", valid_until: "2026-11-27T18:30:00+01:00", reason: null, temperatures: null } });
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(calibrated);
   const closed = vi.spyOn(vnaBenchApi, "close").mockResolvedValue(bench());
-  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   open();
   fireEvent.click(await screen.findByRole("button", { name: "Закрыть сеанс" }));
-  expect(confirm).toHaveBeenLastCalledWith(expect.stringMatching(/Будет потеряно: калибровка АКМ от 27\.11 14:30/));
+  const ask = await screen.findByRole("dialog", { name: "Закрыть сеанс ВАЦ?" });
+  expect(ask).toHaveTextContent(/Будет потеряно: калибровка АКМ от 27\.11 14:30/);
+  fireEvent.click(within(ask).getByRole("button", { name: "Отмена" }));
+  await waitFor(() => expect(ask).not.toBeInTheDocument());
   expect(closed).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Закрыть сеанс" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Закрыть сеанс ВАЦ?" })).getByRole("button", { name: "Закрыть сеанс" }));
   await waitFor(() => expect(closed).toHaveBeenCalledWith("bench-1", 2));
 });
 
