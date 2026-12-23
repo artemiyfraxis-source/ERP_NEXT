@@ -46,6 +46,7 @@ from app.shared.persistence import AuditEventRow, OutboxMessageRow, SqlAlchemyOu
 from app.workflows import (
     equipment_setup_model, instrument_labels, marking_labels, project_drawings_print, qc_items_api, warehouse_stations,
 )
+from tests.evidence_guards import evidence_unlocked
 from tests.production.test_vna_failures_postgres import bench_session
 from tests.shared.switch_nights import in_python, later, on_switch_nights
 from tests.warehouse.test_marking_agent import _batch
@@ -100,7 +101,8 @@ def database():
 def sessions(database):
     factory = sessionmaker(database, expire_on_commit=False)
     yield factory
-    with factory.begin() as session:
+    with (factory.begin() as session, evidence_unlocked(session, AuditEventRow.__tablename__),
+          evidence_unlocked(session, ScanAgentInstallRow.__tablename__)):
         for row in TOUCHED:
             session.execute(delete(row))
 

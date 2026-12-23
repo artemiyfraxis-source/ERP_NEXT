@@ -15,6 +15,7 @@ from app.modules.techcards.infrastructure import ProjectTechcardRow, SqlAlchemyT
 from app.shared.clock import shop_now
 from app.shared.persistence import AuditEventRow, create_schema
 from app.workflows import etk_refresh, techcard_holds
+from tests.evidence_guards import evidence_unlocked
 
 NOW = datetime(2026, 12, 21, 10, 0)
 DOCUMENT = {"schema_version": 1, "operations": [{"code": "10", "connector": "A", "name": "Обработка A", "time": 10}]}
@@ -218,7 +219,8 @@ def test_holders_are_found_by_the_text_key_in_any_spelling(env, which):
     refused = _delete(client, card)
     assert refused.status_code == 422 and "КБ1" in refused.json()["detail"]
     with sessions() as session:
-        session.delete(session.get(model, row_id))
+        with evidence_unlocked(session, model.__tablename__):
+            session.delete(session.get(model, row_id))
         session.commit()
     assert _delete(client, card).status_code == 200
 

@@ -20,6 +20,7 @@ from app.modules.warehouse.label_jobs import LabelJobRow
 from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
+from tests.evidence_guards import evidence_unlocked
 from tests.factories import Actor
 from tests.warehouse.test_receipts import NOW, _STATE, _accept, _receipt, stand  # noqa: F401  (the `stand` fixture)
 
@@ -116,7 +117,8 @@ def test_old_jobs_without_a_journal_record_show_in_the_lot_history_read_only(sta
     client, sessions = stand
     lot_id = _accept(client, _receipt(client)["id"], labels=3).json()["lot"]["id"]
     with sessions() as session:  # a job of before every print was journaled: its record is gone, and it is older
-        session.execute(AuditEventRow.__table__.delete().where(AuditEventRow.event_type == "warehouse.lot_label_requested"))
+        with evidence_unlocked(session, "audit_events"):
+            session.execute(AuditEventRow.__table__.delete().where(AuditEventRow.event_type == "warehouse.lot_label_requested"))
         job = session.scalars(select(LabelJobRow)).one()
         job.created_at = NOW - timedelta(days=1)
         session.commit()

@@ -18,6 +18,7 @@ from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow
 from app.workflows.coax_passport_pdf import coax_passport_pdf
+from tests.evidence_guards import evidence_unlocked
 from tests.identity.test_api_tokens import _csrf, tokens_api  # noqa: F401 — fixtures `env` depends on
 from tests.production.test_api import production_api  # noqa: F401
 from tests.warehouse.test_vna_jobs import capture  # noqa: F401
@@ -267,8 +268,9 @@ def test_an_issued_passport_does_not_drift_with_todays_cards_calibration_or_file
         row.calibrated_at = row.calibrated_at + timedelta(days=3)
         for card in session.scalars(select(ProductionInstrumentRow)):
             card.name = card.name + " (переименован)"
-        for artifact in session.scalars(select(VnaArtifactRow)):
-            artifact.content = b"garbage"
+        with evidence_unlocked(session, "production_vna_artifacts"):
+            for artifact in session.scalars(select(VnaArtifactRow)):
+                artifact.content = b"garbage"
         session.commit()
     assert pdf(otk, item) == before and "переименован" not in before
     assert print_(otk, item, key="key-00000077", issue=False)["job"]["printer"] == PRINTER
@@ -333,8 +335,9 @@ def test_an_unreadable_measurement_is_a_refusal_before_issue(otk):
     choose(otk)
     item = measured(otk)
     with otk["sessions"]() as session:
-        for artifact in session.scalars(select(VnaArtifactRow)):
-            artifact.content = b"garbage"
+        with evidence_unlocked(session, "production_vna_artifacts"):
+            for artifact in session.scalars(select(VnaArtifactRow)):
+                artifact.content = b"garbage"
         session.commit()
     refused = otk["admin"].get(URL + session_path(state(otk), f"/items/{item['id']}/passport.pdf"))
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "unreadable"
