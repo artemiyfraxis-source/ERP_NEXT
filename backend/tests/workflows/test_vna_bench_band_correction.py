@@ -196,7 +196,7 @@ def test_without_the_switch_everything_is_as_before(env, monkeypatch, switch, va
     assert "item_band" not in settings and "deembedding" not in settings and len(data.frequencies) == len(GRID) == record.points
     assert record.file_meta["uncertainty_extra"] == 0.5124 and float(record.uncertainty) == 0.5574
     assert record.complete and record.verdict == "pass" == item["verdict"]["code"]
-    assert printed(env, target) == ("1223 точки, 1,0 МГц – 11 ГГц.", "0,001 – 11 ГГц", 1223)   # of the 2001 of the file, those judged
+    assert printed(env, target) == ("1223 точки, 1,0 МГц – 11 ГГц.", "0,001 – 11 ГГц", 2001)   # those judged; the sweep has 2001
 
 
 @pytest.mark.parametrize("on, verdict, widened", [(False, "pass", 0.5574), (True, "fail", 0.045)])

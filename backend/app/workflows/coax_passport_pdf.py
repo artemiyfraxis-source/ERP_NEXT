@@ -234,11 +234,18 @@ def in_band(points: Sequence[tuple[float, float]], band: Sequence[Any] | None) -
     return [point for point in points if low * (1 - BAND_TOLERANCE) <= point[0] <= high * (1 + BAND_TOLERANCE)]
 
 
+def _curves(check: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    """Откуда паспорт берёт кривые: из файла замера (`judged`, `coax_vswr_api._judged`) — все точки в полосе, по которым судили.
+    Своя сборка и файл, который не прочитать, — из самой записи."""
+    return (check or {}).get("judged") or (check or {}).get("measurement") or {}
+
+
 def vswr_series(check: Mapping[str, Any] | None) -> list[tuple[str, list[tuple[float, float]]]]:
     """Кривые КСВН замера: по концам сборки (`traces` с величиной vswr), иначе общая `trace`. Точки — (МГц, КСВН)."""
     measurement = (check or {}).get("measurement") or {}
+    curves = _curves(check)
     series = []
-    for trace in measurement.get("traces") or ():
+    for trace in curves.get("traces") or ():
         if trace.get("quantity") != "vswr" or not trace.get("trace"):
             continue
         label = str(trace.get("name") or "")
@@ -247,8 +254,8 @@ def vswr_series(check: Mapping[str, Any] | None) -> list[tuple[str, list[tuple[f
         points = in_band(points, measurement.get("band_mhz"))
         if points:
             series.append((label, points))
-    if not series and measurement.get("trace"):
-        points = [(float(point["mhz"]), float(point["vswr"])) for point in measurement["trace"]
+    if not series and curves.get("trace"):
+        points = [(float(point["mhz"]), float(point["vswr"])) for point in curves["trace"]
                   if point.get("mhz") is not None and point.get("vswr") is not None]
         points = in_band(points, measurement.get("band_mhz"))
         if points:
@@ -340,7 +347,7 @@ def loss_series(check: Mapping[str, Any] | None) -> list[tuple[str, list[tuple[f
     """Кривые затухания замера: |S21| и |S12| (`traces` с величиной magnitude) → вносимые потери −20·lg|S|, дБ."""
     measurement = (check or {}).get("measurement") or {}
     series = []
-    for trace in measurement.get("traces") or ():
+    for trace in _curves(check).get("traces") or ():
         name = str(trace.get("name") or "")
         if trace.get("quantity") != "magnitude" or not name.endswith(("S21", "S12")):
             continue
@@ -717,9 +724,9 @@ _legal = legal
 
 
 def measured_band(check: Mapping[str, Any]) -> tuple[float, float] | None:
-    """Полоса, которую замер действительно покрыл, — по файлу (`judged`, `coax_vswr_api._judged_curves`); своя сборка и
-    паспорта, выданные раньше, — первая и последняя точки кривых КСВН внутри полосы замера; кривых нет — None."""
-    if judged := (check.get("measurement") or {}).get("judged"):
+    """Полоса, которую замер действительно покрыл, — по его файлу (`judged`); без него — первая и последняя точки кривых КСВН
+    внутри полосы замера; кривых нет — None."""
+    if judged := check.get("judged"):
         return judged["band_mhz"][0], judged["band_mhz"][1]
     frequencies = [mhz for _label, points in vswr_series(check) for mhz, _value in points]
     return (min(frequencies), max(frequencies)) if frequencies else None
@@ -739,7 +746,7 @@ def sweep_band_text(check: Mapping[str, Any], norm_band: Sequence[Any] | None = 
     if found is None or not whole:
         return (f"{whole}; {stand}" if whole and stand else whole), None
     low, high = float(judged[0]), float(judged[1])
-    counted = measurement.get("judged")   # по файлу; без него — по кривым
+    counted = check.get("judged")   # по файлу; без него — по кривым
     short = found[0] > low * (1 + BAND_TOLERANCE) or found[1] < high * (1 - BAND_TOLERANCE)
     shown = band_text(found) if short or counted else whole
     if not short:
