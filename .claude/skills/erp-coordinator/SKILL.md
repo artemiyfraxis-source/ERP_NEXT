@@ -99,7 +99,11 @@ them by absolute path.
   four dimensions (or `erp-reviewer` on opus · high when no Workflow tool); read the migration and quantity hunks
   yourself too. Findings are de-duplicated; only serious ones are verified. Turn the result into a findings file with
   `python -X utf8 -I <main checkout>/../erp-tools/review-to-md.py <workflow output json> <out.md>`; the author gets
-  the path plus your decided fix list in ONE message.
+  the path plus your decided fix list in ONE message. A line of that list that changes existing behaviour cites the
+  owner's decision (date) or says «mine» — check memory first.
+- A review verdict «правки / блокер» for the second time on one PR → stop patching: split it by risk class, or cut it
+  to «as `main` plus a flag or a remark» and move the clever part to its own PR. The same kind of finding for the
+  third time → one fail-safe rule instead of case fixes, with a property or enumeration test that closes the kind.
 - Read-model change: the review brief asks which frontend files read each changed field and whether any assumes the
   old type (`string → null` broke «Данные отправок», release 92).
 - Screen PRs: open every after-shot yourself and judge «how would a person work here» — distance from data to its
@@ -113,19 +117,25 @@ them by absolute path.
   to the author «#N: <what> in <file:line> — <why>».
 
 ## Merge and release
-1. Review clean → `gh pr ready <N>` → wait in the background → `scripts/ops/pr-gate.sh <N>` (exit 0 only when every
+1. Code READY by review → `gh pr ready <N>` to run the gate (a draft hides red CI); merge only with the gate on the
+   exact SHA + review + your after-shot look for a screen or read-model PR; a ready PR that must still wait →
+   `gh pr ready <N> --undo`. Then wait in the background → `scripts/ops/pr-gate.sh <N>` (exit 0 only when every
    job of the newest `pull_request` run of `check.yml` on the current head is SUCCESS; manual runs do not count;
    skipped is not green — a draft's run is all SKIPPED and `gh pr checks` calls it successful). Behind `main` → update, gate the new head. Migration PR: body
    carries the prod-copy rehearsal row counts (RULES.md); renumber if `main` gained a migration; `alembic heads` = 1.
 2. `gh pr merge <N> --merge --delete-branch --match-head-commit <full SHA printed by the gate>` — never a SHA typed
    from memory. The workers' «decided» lines stay in each PR body «Решено агентом — проверить»; read them there.
-3. Release = one batch; a migration preferably alone; no rehearsal running on the server and no active
+3. Release = one batch, within the user's task scope: release each ready batch, do not wait for unfinished lanes;
+   releasing during the shift is fine (owner 23.12.2026). A migration preferably alone; no `erp-reh*` container AND no
+   rehearsal script process on the server (a two-image script has a gap with no container) and no active
    `update-server.yml` run → `gh workflow run
    update-server.yml`, wait in the background, then open every tab of the changed section on prod read-only (memory
    `prod-screen-check`). Broken → tell the owner at once. Prod-copy rehearsals run in parallel with each other (each
    its own `erp-reh<PR>` compose project); never start one while `update.sh` runs; only a release and a prod data
    write are exclusive. A rehearsal script takes no
-   stdin (one that reads credentials hangs silently) and gets branch and SHAs as arguments.
+   stdin (one that reads credentials hangs silently) and gets branch and SHAs as arguments; start it DETACHED on the
+   server (`nohup … &`, then poll with short ssh calls) — the laptop's link drops, and a killed run leaves a
+   half-restored copy that fails the next one. A look counts only when its log shows the target state was reached.
 4. Production DATA fixes — you approve one when it runs through the application's own journaled commands and passed
    the live-data protocol of RULES.md: a fresh backup named, a dry run, apply AND revert rehearsed on a prod copy with
    before/after counts, a fresh dry run right before the apply. The session reports «ready to apply» with the numbers;
@@ -161,28 +171,12 @@ them by absolute path.
   `wc -c TASKS.md`, `ListAgents` for new sessions, idle lanes with work left, green unmerged PRs, a hanging release.
   Never re-read transcripts.
 - Limit hit: a one-shot `CronCreate` wake-up just after the reported reset; its id goes into the NOW block.
+- After a power-off: memory `power-loss-recovery`, then `git fsck` twice (the first run races the resumed agents),
+  push own-prefix branches with unpushed commits to `backup-<date>/<branch>` (never `vitya/*`), resume agents asking
+  for `git status` first, and verify a release that was in flight (`gh run view`, prod `/version.json`).
 - Overnight: a morning summary for the owner (done / needs him physically / blockers).
 - «что по сессиям» → from live state: per lane task, stage, next step, blocker; then the owner's open items. Russian,
   short.
-
-## What the night of 22–23.12.2026 cost — now rules
-- Release what is READY, looked at and green; never hold a batch for a lane that is not there yet (an hour lost
-  waiting for one window). The owner, 23.12: a button release in shift is fine.
-- A draft hides red CI: once a PR is READY by code, mark it ready to RUN the gate, merge only on three yeses (gate on
-  the exact SHA, review, your look); a ready PR that must not merge yet goes back to draft.
-- Second FIX on one PR → stop patching: split it by risk class, or cut it to «as `main` plus a flag or a remark» and
-  move the clever part to its own PR. Third FIX on one class of defect → replace case fixes with one fail-safe rule
-  and demand a property or enumeration test that closes the class.
-- A line of your fix list that changes existing behaviour cites the owner's decision (date) or says «mine» — check
-  memory first; a worker caught one that contradicted the owner.
-- Production-copy runs start DETACHED on the server (`nohup` + poll, the `run-*.sh` wrappers in `erp-tools`): the
-  laptop's link drops and a killed run leaves a half-restored copy that fails the next one. A look script that did
-  not reach the target state is not a look — read its log before you call a screen seen.
-- Never start a release while a rehearsal script is between its two images: wait for no rehearsal CONTAINER and no
-  rehearsal SCRIPT on the server.
-- After a power-off: `git fsck` (twice — the first run may race the agents), push every branch with unpushed commits
-  to `backup-<date>/<branch>`, resume agents asking for `git status` first, and verify a release that was in flight
-  (`gh run view`, prod `/version.json`) before anything else.
 
 ## Workflows (`.claude/workflows/`, call by name; `repo` = the main checkout, forward slashes)
 - `review-pr` — args `repo`, `pr`, `branch`, `dims`, `note`; valid `dims` are exactly `bugs`, `domain`, `rules`,
