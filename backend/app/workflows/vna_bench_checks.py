@@ -318,6 +318,8 @@ FLEX_DROPPED = "Шевеление кабелей отменено владел�
 NEWER_CHECK = "После этой проверки начата новая — продолжайте её"
 KIT_AGENT = "2.16.1"   # an older one drops the short S2VNA answers for as «SHOR»: the kit would look broken
 FIX_THE_CARD = "Исправьте карточку или закройте сеанс"
+OTHER_WINDOW = ("Эталонную кривую снимают в новом окне стенда: между подключениями переход отключают и поворачивают на 120°. "
+                "Обновите страницу (F5) и продолжите в нём")
 
 
 class CheckInput(Version):
@@ -326,6 +328,11 @@ class CheckInput(Version):
     instrument_id: UUID | None = None                                # the 6650F27 card; default — the only one. Weekly: the appointed
     label: str = Field(default=bench.KIT_LABEL, min_length=1, max_length=64)
     selection: dict[str, str] = Field(default_factory=dict, max_length=7)   # OPEN_1 … THRU → label, when S2VNA's do not tell
+
+
+class NextInput(Version):
+    """`mode` — said by a window that knows what a new curve asks of the person between its connections."""
+    mode: Literal["reference"] | None = None
 
 
 class RepeatInput(Version):
@@ -443,11 +450,15 @@ def _check_view(uow, row, run, all_runs, items, commands):
     approved, text = None, said.get("check_text") or said.get("result_text")
     if said.get("curve_measured"):
         approved, text = _measured_curve(uow, row, run, finals[-1])
-    return dict(id=run["run_id"], version=row.version, kind=CHECK_NAMES[run["kind"]], status=status, phases=view,
+    # A new curve goes by its own name: a window that does not know it (the old one, a page opened before the release) must not take
+    # its result for a passed weekly check, nor go on with it (`check_next`).
+    kind = REFERENCE if run.get("mode") == REFERENCE else CHECK_NAMES[run["kind"]]
+    return dict(id=run["run_id"], version=row.version, kind=kind, status=status, phases=view,
                 result_text=text, refusal=refusal,
                 started_at=started, finished_at=finals[-1].created_at if finished else None,
                 **({"journaled": bool(finals), **_repeat_view(row, run, made, rows, series)} if monthly
-                   else dict(mode=run.get("mode") or "compare", number=run["number"], limits_note=LIMITS_NOTE, approved=approved) if weekly else {}))
+                   else dict(mode=run.get("mode") or "compare", number=run["number"], limits_note=LIMITS_NOTE, approved=approved,
+                             shared=run.get("stand_use") == "shared") if weekly else {}))
 
 
 def _shares(done) -> dict:
@@ -596,6 +607,22 @@ def control_of(uow, row, now, mode: str) -> Control:
     card, rf = _card(uow, standard.adapter_id)
     if problems := repository.problems(standard):
         raise Refusal("control_unfit", f"Контрольный переход {card.inventory_number}: {'; '.join(problems)} — назначьте другой в карточке ВАЦ")
+    planes = _planes_now(uow, row, mode)
+    curve = repository.reference(standard.id)
+    if mode == REFERENCE:
+        if problem := (repository.calibration_problem(row.id, row.calibration_check_id)
+                       or VnaCheckRepository(uow.session).reference_basis(row.instrument_id, now)[1]):
+            raise Refusal("no_basis", f"Эталонную кривую снять нельзя: {problem}")
+    elif curve is None:
+        raise Refusal("no_reference", f"Эталонная кривая перехода {card.inventory_number} снята и ждёт утверждения в карточке ВАЦ"
+                      if waiting_series(uow, standard, None) else f"У контрольного перехода {card.inventory_number} нет эталонной кривой — снимите её")
+    else:
+        _refuse_other_planes(curve, planes)
+    return Control(standard, card, rf, (planes[0], planes[1]), curve)
+
+
+def _planes_now(uow, row, mode: str) -> list[Plane]:
+    """The connectors of ports 1 and 2 the control adapter goes on, as their cards say it now."""
     planes = []
     for port, plane in enumerate(_session_planes(uow, row), start=1):
         face = plane.interface
@@ -606,18 +633,24 @@ def control_of(uow, row, now, mode: str) -> Control:
             raise Refusal("other_planes", f"Порт {port}: у {plane.number} {_shown(face.label)} — контрольный переход розетка – розетка "
                                           "ставят на вилку 3,5 мм или SMA")
         planes.append(Plane(face.label, UUID(plane.instrument_id)))
-    curve = repository.reference(standard.id)
-    if mode == REFERENCE:
-        if problem := (repository.calibration_problem(row.id, row.calibration_check_id)
-                       or VnaCheckRepository(uow.session).reference_basis(row.instrument_id, now)[1]):
-            raise Refusal("no_basis", f"Эталонную кривую снять нельзя: {problem}")
-    elif curve is None:
-        raise Refusal("no_reference", f"Эталонная кривая перехода {card.inventory_number} снята и ждёт утверждения в карточке ВАЦ"
-                      if waiting_series(uow, standard, None) else f"У контрольного перехода {card.inventory_number} нет эталонной кривой — снимите её")
-    elif problem := planes_problem([Plane(curve.port1_connector, curve.port1_card_id), Plane(curve.port2_connector, curve.port2_card_id)],
-                                   planes):
+    return planes
+
+
+def _refuse_other_planes(curve: VnaReferenceCurveRow, planes: Sequence[Plane]) -> None:
+    if problem := planes_problem([Plane(curve.port1_connector, curve.port1_card_id), Plane(curve.port2_connector, curve.port2_card_id)],
+                                 planes):
         raise Refusal("other_planes", f"Эталонная кривая к этому стенду не подходит: {problem}. Верните прежние разъёмы или снимите новую кривую")
-    return Control(standard, card, rf, (planes[0], planes[1]), curve)
+
+
+def _refuse_changed_planes(uow, row, run) -> None:
+    """14.3.4 once more before every connection: a card of the stand may have been changed since the run was begun. A run of the code
+    before the approved curves names neither its planes nor its curve; the journal does not take it anyway."""
+    if run.get("mode") == REFERENCE:
+        begun = [Plane(plane["connector"], UUID(plane["card_id"])) for plane in run["planes"]]
+        if problem := planes_problem(begun, _planes_now(uow, row, REFERENCE)):
+            raise Refusal("other_planes", f"Разъёмы стенда изменились после начала съёмки: {problem}. Верните прежние или снимите кривую заново")
+    elif run.get("curve_id"):
+        _refuse_other_planes(uow.session.get(VnaReferenceCurveRow, UUID(run["curve_id"])), _planes_now(uow, row, "compare"))
 
 
 def _weekly_steps(uow, row, profile, payload: CheckInput, now) -> list[dict]:
@@ -625,7 +658,7 @@ def _weekly_steps(uow, row, profile, payload: CheckInput, now) -> list[dict]:
     found = control_of(uow, row, now, payload.mode)
     if payload.instrument_id not in (None, found.card.id):
         raise Refusal("not_control", f"Контрольный переход этого ВАЦ — {found.card.inventory_number}: другим проверку не проводят")
-    about = dict(instrument_id=str(found.card.id), number=found.card.inventory_number, mode=payload.mode)
+    about = dict(instrument_id=str(found.card.id), number=found.card.inventory_number, mode=payload.mode, stand_use=found.standard.stand_use)
     if payload.mode == REFERENCE:
         top = profile.stop_hz
         meta = bench.run("control_standard", **about, standard_id=str(found.standard.id),
@@ -684,7 +717,7 @@ def start_check(session_id: UUID, payload: CheckInput, principal: Person, now: N
 
 
 @router.post(PREFIX + "/sessions/{session_id}/checks/{check_id}/next")
-def check_next(session_id: UUID, check_id: str, payload: Version, principal: Person, now: Now, factory: Factory):
+def check_next(session_id: UUID, check_id: str, payload: NextInput, principal: Person, now: Now, factory: Factory):
     """The operator connected what the current phase says: sweep it (the bend check memorizes the straight thru)."""
     def action(uow, repository, row):
         _version(row, payload.version)
@@ -693,7 +726,11 @@ def check_next(session_id: UUID, check_id: str, payload: Version, principal: Per
             raise KeyError("Проверка сеанса не найдена")
         if run["kind"] == "kit_standards" and _last_monthly(row) != check_id:
             raise Refusal("stale", NEWER_CHECK)
+        if run.get("mode") == REFERENCE and payload.mode != REFERENCE:
+            raise Refusal("other_window", OTHER_WINDOW)
         _gates(uow, row, now, run["kind"])
+        if run["kind"] == "control_standard":
+            _refuse_changed_planes(uow, row, run)
         commands = _commands(uow, row)
         rows = repository.items(row.id, check_id)
         counted = _series_rows(row, rows)

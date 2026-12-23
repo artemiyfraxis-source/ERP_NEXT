@@ -324,6 +324,8 @@ export interface VnaBenchCheck {
   id: string;
   version: number;
   kind: VnaBenchCheckKind;
+  /** `reference` — съёмка новой эталонной кривой: не проверка, и ведёт её новое окно. */
+  mode?: "compare" | "reference";
   status: VnaBenchStatus;
   phases: VnaBenchCheckPhase[];
   result_text: string | null;
@@ -799,7 +801,7 @@ const REFUSALS: Record<string, string> = {
   stopped: "Прервано — начат следующий объект или проверка.",
   station_setup: "Рабочее место не собрано в реестре СИ: у карточки ВАЦ нужны АКМ и два тестовых кабеля.",
   no_fixture_file: "У оснастки нет своего файла .s2p — замер с ней не выполняют (СТО п. 12.2).",
-  no_reference: "У контрольной меры нет эталонной кривой — отметьте файл в её карточке СИ.",
+  no_reference: "У контрольного перехода нет эталонной кривой — снимите её в новом окне стенда.",
   kit_choice: "В наборе несколько мер одного типа — укажите, какую подключаете.",
   conflict: "Действие не выполнено: сеанс в другом состоянии. Экран обновлён.",
   invalid: "Данные не приняты сервером.",

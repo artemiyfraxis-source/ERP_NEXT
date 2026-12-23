@@ -45,8 +45,10 @@ function Stopped({ check }: { check: VnaBenchCheck }) {
 /** «Измерить». Нажатие отпускает фокус, удержанная клавиша не повторяется: следующее подключение снимает только новое нажатие, сделанное после
  *  того, как меру переставили. Скан в этом окне клавиш не нажимает (`scanRefusal` окна). */
 function MeasureKey({ check, session, closed, act }: { check: VnaBenchCheck; session: VnaBenchSession; closed: boolean; act: Act }) {
+  // Съёмку кривой окно называет само: перед этой кнопкой оно попросило отключить и повернуть переход.
+  const measure = () => isCurveRun(check) ? vnaBenchApi.checkNext(session.id, check.id, check.version, "reference") : vnaBenchApi.checkNext(session.id, check.id, check.version);
   return <button type="button" className="primary vna-big" disabled={closed} onKeyDown={(event) => { if (event.repeat) event.preventDefault(); }}
-    onClick={(event) => { event.currentTarget.blur(); void act("check-next", () => vnaBenchApi.checkNext(session.id, check.id, check.version)); }}>
+    onClick={(event) => { event.currentTarget.blur(); void act("check-next", measure); }}>
     {session.command || check.status === "running" ? "Выполняется…" : "Измерить"}</button>;
 }
 
@@ -176,8 +178,9 @@ export function MonthlyCheck({ check, session, calibration, due, canEdit, busy, 
 
 const WITH_WHAT = ["Подключение 1", "Подключение 2 с первым", "Подключение 3 со средним первых двух"];
 
-export function WeeklyCheck({ check, session, calibration, due, control, vna, canEdit, busy, act, start }: {
-  check: VnaBenchCheck; session: VnaBenchSession; calibration: VnaBenchState["calibration"]; due?: VnaBenchDue; control: VnaBenchControl | null;
+/** `control` — последнее, что известно о контрольном переходе; `fresh` — прочитано уже после этой проверки, а не до неё. */
+export function WeeklyCheck({ check, session, calibration, due, control, fresh, vna, canEdit, busy, act, start }: {
+  check: VnaBenchCheck; session: VnaBenchSession; calibration: VnaBenchState["calibration"]; due?: VnaBenchDue; control: VnaBenchControl | null; fresh: boolean;
   vna: string; canEdit: boolean; busy: boolean; act: Act; start: (mode?: "reference") => void;
 }) {
   const curve = isCurveRun(check), failed = check.status === "failed", stops = due?.status === "failed", inForce = control?.curve ?? null;
@@ -186,7 +189,8 @@ export function WeeklyCheck({ check, session, calibration, due, control, vna, ca
   const closed = busy || Boolean(session.command) || !calibration.valid;
   const turned = check.phases.some((phase) => phase.reversed);
   // После непройденной еженедельной сервер разрешает новую кривую только с пройденными мерами: ВАЦ верен — изменился переход (14.5.3).
-  const changed = stops && !turned && control?.reference_problem === "";
+  // Его ответ, прочитанный до этой проверки, о ней ничего не знает: до нового совет — обычный.
+  const changed = stops && !turned && fresh && control?.reference_problem === "";
   /** Что делать после непройденной еженедельной, от простого к дорогому (14.5). */
   const advice = !stops && due?.annulled ? "Результат аннулирован: замеры разрешены, но проверку нужно провести заново."
     : turned ? "Похоже, переход стоит не той стороной, что при съёмке кривой. Переверните его — сторона с точкой к порту 1 — и проведите проверку заново."
@@ -217,7 +221,7 @@ export function WeeklyCheck({ check, session, calibration, due, control, vna, ca
   const result = <section className="vna-check-now" data-tone={failed ? "danger" : undefined} aria-label="Итог проверки">
     {curve && !failed && <>
       <h3>Кривая снята — ждёт утверждения</h3>
-      <p>Утверждает суперадминистратор: карточка ВАЦ {vna}, «Контрольный переход». {inForce ? "До этого проверяют по прежней кривой." : "До этого еженедельной проверки нет."}{stops && " Замеры пойдут после утверждения."}</p>
+      <p>Утверждает суперадминистратор: карточка ВАЦ {vna}, «Контрольный переход».{control && (inForce ? " До этого проверяют по прежней кривой." : " До этого еженедельной проверки нет.")}{stops && " Замеры пойдут после утверждения."}</p>
       {waiting?.problem && <p className="tone-warn">Утвердить сейчас нельзя: {waiting.problem}.</p>}
       <p><a href={`${REGISTRY_HREF}&si=${encodeURIComponent(vna)}`} target="_blank" rel="noreferrer">Открыть карточку ВАЦ</a></p>
     </>}
@@ -244,6 +248,7 @@ export function WeeklyCheck({ check, session, calibration, due, control, vna, ca
     {check.finished_at ? result : step}
     <div className="vna-check-table">
       <p className="muted-text">Наибольшее отличие по полосе и предел в той же точке{check.limits_note && `. ${check.limits_note}`}</p>
+      {check.shared && !curve && <p className="muted-text">Переход {check.number} служит и переходом стенда — применение совмещённое (СТО 14.7.2)</p>}
       <VnaDeviations label="Ход проверки" className="vna-check-pieces vna-check-deviations" rows={check.phases.map((phase, index) => ({
         name: curve ? WITH_WHAT[index] : `Переход с эталонной кривой${inForce?.measured_at ? ` от ${formatDay(viewerDay(inForce.measured_at))}` : ""}`,
         values: phase, note: curve && index === 0 && isMeasured(phase) ? "снято" : undefined, current: phase === current }))} />

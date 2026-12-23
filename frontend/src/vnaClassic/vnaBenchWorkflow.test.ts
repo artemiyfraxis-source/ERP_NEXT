@@ -182,6 +182,18 @@ it("«Повторить» measures the lost object through its own adapters: th
   }
 });
 
+it("while a new reference curve waits for a connection, the main key says where it is taken; a weekly check waits as before", () => {
+  const action = (mode: "compare" | "reference", status: "pending" | "running" | "refused", command: NonNullable<VnaBenchState["session"]>["command"] = null) => {
+    const value = state();
+    value.session = { ...value.session!, command, checks: [{ id: "c", version: 1, kind: "weekly", mode, status, phases: [], result_text: null, refusal: null, started_at: "", finished_at: null }] };
+    return benchMainAction(value, target, plan);
+  };
+  expect(action("reference", "pending")).toEqual({ kind: "wait", label: "Измерить", reason: "Кривую снимают в новом окне — закончите её там" });
+  expect(action("reference", "running", { label: "развёртка", state: "running", since: "" }).label).toBe("Выполняется…");
+  expect(action("compare", "pending").label).toBe("Выполняется…");
+  expect(action("reference", "refused")).toEqual({ kind: "measure", label: "Измерить" });   // её прервали: стенд свободен
+});
+
 it("the check the screen is in: the last one that has not finished, a lost sweep of its phase included", () => {
   const check = (id: string, status: "refused" | "pending" | "passed", finished_at: string | null) =>
     ({ id, version: 1, kind: "weekly" as const, status, phases: [], result_text: null, refusal: null, started_at: "", finished_at });

@@ -119,10 +119,10 @@ const CHECKS: { kind: VnaBenchCheckKind; title: string; what: string }[] = [
   { kind: "weekly", title: "Еженедельная — контрольный переход", what: "Одно подключение: КСВН и S21 перехода отличаются от его эталонной кривой не больше погрешности ВАЦ." },
   { kind: "monthly", title: "Ежемесячная — меры 6650F27", what: `ХХ, КЗ и СН на каждом порту и перемычка: ${dbm(BENCH_POWER_DBM)}, ПЧ 1 кГц, три подключения с поворотом на 120°.` },
 ];
-const CHECK_TITLES = { flex: "Шевеление кабелей", ...Object.fromEntries(CHECKS.map((check) => [check.kind, check.title])) } as Record<VnaBenchCheckKind, string>;
+const CHECK_TITLES = { flex: "Шевеление кабелей", reference: "Съёмка эталонной кривой", ...Object.fromEntries(CHECKS.map((check) => [check.kind, check.title])) } as Record<VnaBenchCheck["kind"], string>;
 
 /** Что сделать руками на фазе проверки — словами владельца; ключи фаз задаёт сервер, незнакомая — его название. */
-export function phaseHint(kind: VnaBenchCheckKind, phase: VnaBenchCheckPhase): string {
+export function phaseHint(kind: VnaBenchCheck["kind"], phase: VnaBenchCheckPhase): string {
   const turn = phase.connection_no && phase.connections_total && phase.connections_total > 1
     ? ` Подключение ${phase.connection_no} из ${phase.connections_total}${phase.connection_no > 1 ? " — отключите, поверните меру на 120° и подключите снова" : ""}.` : "";
   if (kind === "flex") {
@@ -2385,20 +2385,27 @@ function ItemResult({ item, busy, retryLabel }: { item: VnaBenchItem; busy: bool
   </div>;
 }
 
+/** От чего в состоянии прибора зависит ответ о контрольном переходе: сеанс, калибровка, сроки и итоги проверок. */
+const controlBasis = ({ session, calibration, due }: VnaBenchState) => JSON.stringify([session?.id, calibration.valid, calibration.calibrated_at,
+  due.map(({ kind, status, last_at }) => [kind, status, last_at]), session?.checks.map(({ id, finished_at, approved }) => [id, finished_at, approved])]);
+
 /** Контрольный переход ВАЦ и почему проверку им не начать: читается, когда окно открыли, и с каждым состоянием прибора, пока команды нет.
- *  null — ещё не прочитан или прежний сервер его не знает: проверку тогда решает сам сервер. */
-function useVnaControl(state: VnaBenchState, waits: boolean): VnaBenchControl | null {
-  const [control, setControl] = useState<VnaBenchControl | null>(null);
-  const asked = useRef(false);
+ *  `control` — последнее известное; null — ещё не прочитан или прежний сервер его не знает: проверку тогда решает сам сервер. `fresh` — оно о
+ *  нынешнем состоянии: с тех пор проверка не кончилась и калибровку не сменили. `error` — почему прочитать не вышло: опрос идёт чаще, чем
+ *  истекает срок ответа, поэтому считается и ответ на прошлый вопрос, если на новый ещё не ответили. */
+function useVnaControl(state: VnaBenchState, waits: boolean): { control: VnaBenchControl | null; fresh: boolean; error: string } {
+  const [read, setRead] = useState<{ control: VnaBenchControl; basis: string } | null>(null);
+  const [error, setError] = useState("");
+  const asked = useRef(0), answered = useRef(0), open = useRef(true), basis = controlBasis(state);
+  useEffect(() => { open.current = true; return () => { open.current = false; }; }, []);
   useEffect(() => {
     if (waits && asked.current) return;
-    asked.current = true;
-    let active = true;
-    // Обрыв связи не мешает: на экране — последнее известное, а об обрыве говорит само состояние прибора.
-    vnaControlApi.bench().then((next) => { if (active) setControl(next); }, () => undefined);
-    return () => { active = false; };
+    const turn = asked.current += 1;
+    const settle = (apply: () => void) => { if (open.current && turn > answered.current) { answered.current = turn; apply(); } };
+    vnaControlApi.bench().then((control) => settle(() => { setRead({ control, basis }); setError(""); }),
+      (reason) => settle(() => setError(reason instanceof ApiError && reason.status === 404 ? "" : failureText(reason, "сервер не ответил"))));
   }, [state, waits]);
-  return control;
+  return { control: read?.control ?? null, fresh: read?.basis === basis, error };
 }
 
 interface CheckRow {
@@ -2411,15 +2418,14 @@ interface CheckRow {
 function ChecksPanel({ state, session, canEdit, busy, act }: {
   state: VnaBenchState; session: VnaBenchSession; canEdit: boolean; busy: boolean; act: Act;
 }) {
-  const control = useVnaControl(state, Boolean(session.command)), adapter = control?.adapter, curve = control?.curve;
+  const { control, fresh, error } = useVnaControl(state, Boolean(session.command)), adapter = control?.adapter, curve = control?.curve;
   const dueOf = (kind: VnaBenchCheckKind) => state.due.find((entry) => entry.kind === kind);
   const working = workingCheck(session, dueOf("weekly"));
   const goesOn = working?.status === "pending" || working?.status === "running";
   const byPiece = working?.kind === "monthly" && working.phases.every((phase) => phase.piece);
   // Неоконченная — в блоке выше: «прервано» в этой строке спорило бы с её кнопкой.
   const inBlock = (check: VnaBenchCheck) => check === working && !check.finished_at && (byPiece || goesOn || Boolean(check.mode));
-  const lastOf = (kind: VnaBenchCheckKind, curveRun = false) => [...session.checks].reverse()
-    .find((check) => check.kind === kind && isCurveRun(check) === curveRun && !inBlock(check));
+  const lastOf = (kind: VnaBenchCheck["kind"]) => [...session.checks].reverse().find((check) => check.kind === kind && !inBlock(check));
   const stepsDone = calibrationDone(session);
   const [ask, askWindow] = useConfirm();
   // Пока отвечают на вопрос, состояние могло смениться: начинаем с последним.
@@ -2441,14 +2447,15 @@ function ChecksPanel({ state, session, canEdit, busy, act }: {
     what: "Три подключения; с ней сравнивает еженедельная проверка. Действует после утверждения в карточке ВАЦ.", dueLabel: "Действует",
     due: control.waiting ? { text: "ждёт утверждения", tone: "tone-warn" } : curve ? { text: `от ${formatDay(viewerDay(curve.measured_at ?? curve.approved_at))}`, tone: "tone-ok" }
       : { text: "ещё не снята", tone: "tone-warn" },
-    last: lastOf("weekly", true), start: () => start("weekly", "reference"), problem: control.reference_problem });
+    last: lastOf("reference"), start: () => start("weekly", "reference"), problem: control.reference_problem });
   return <div className="vna-bench-checks">
     {askWindow}
     {working && (byPiece ? <MonthlyCheck key={working.id} check={working} due={dueOf("monthly")} startAnew={() => void startMonthly()} {...shared} />
-      : working.mode ? <WeeklyCheck key={working.id} check={working} due={dueOf("weekly")} control={control} vna={state.device.instrument_number}
+      : working.mode ? <WeeklyCheck key={working.id} check={working} due={dueOf("weekly")} control={control} fresh={fresh} vna={state.device.instrument_number}
         start={(mode) => start("weekly", mode)} {...shared} />
         : goesOn && <ActiveCheck check={working} session={session} canEdit={canEdit} busy={busy} act={act} />)}
     {!stepsDone && <p className="tone-warn">Сначала выполните калибровку АКМ.</p>}
+    {error && <div className="error-banner" role="alert">Контрольный переход не прочитан: {error}</div>}
     <table className="vna-bench-check-list" aria-label="Проверки ВАЦ">
       <thead><tr><th scope="col">Проверка</th><th scope="col">Что и критерий</th><th scope="col">Срок</th><th scope="col">В этом сеансе</th><th scope="col" aria-label="Действие" /></tr></thead>
       <tbody>{rows.map(({ key, title, what, due, dueLabel, last, action, start: begin, problem, open }) => <tr key={key}>

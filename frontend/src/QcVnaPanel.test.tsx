@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
 import { qualityApi } from "./qualityApi";
-import { QcVnaPanel } from "./QcVnaPanel";
+import { QcVnaPanel, sessionLosses } from "./QcVnaPanel";
 import { vnaBenchApi, type VnaBenchItem, type VnaBenchPlan, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
 
 // 0258, СТО ФРАК-002 п. 12.4.1 (ревью #1273): панель ВАЦ в окне изделия ОТК — «Измерить заново» только с причиной, та же
@@ -102,4 +102,11 @@ it("a check of the VNA that waits is finished at the bench: the panel says so an
   expect(await screen.findByText("Проверка ВАЦ не закончена. Продолжите её в окне стенда: «Проверить ВАЦ».")).toBeInTheDocument();
   await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
   expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Закрыть сеанс"]);
+});
+
+it("names what closing the session would lose: the calibration, each check, a reference curve that is being measured", () => {
+  const state = bench([]), check = (kind: "weekly" | "reference", id: string) => ({ id, version: 3, kind, status: "pending" as const, phases: [], result_text: null, refusal: null,
+    started_at: "2026-12-08T10:05:00+01:00", finished_at: null });
+  state.session!.checks = [check("weekly", "a"), check("reference", "b"), check("reference", "c")];
+  expect(sessionLosses(state, state.session!).slice(1)).toEqual(["еженедельная проверка ВАЦ", "съёмка эталонной кривой ВАЦ"]);
 });

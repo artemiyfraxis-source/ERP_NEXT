@@ -3,6 +3,7 @@ control adapter in the VNA's card, whoever works at the bench measures the refer
 from then on the bench compares with it — with the stub agent and the sign-in of the bench tests."""
 
 from datetime import timedelta
+import hashlib
 from uuid import UUID, uuid4
 
 import pytest
@@ -16,7 +17,7 @@ from app.modules.production.vna_check_infrastructure import NO_REFERENCE, VnaChe
 from app.modules.production.vna_control_infrastructure import VnaControlStandardRow, VnaReferenceCurveRow
 from app.modules.production.vna_control_standard import FIRST_CURVE, OTHER_SESSION
 from app.modules.production.vna_dsp import read_touchstone
-from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaSessionRow
+from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaSessionRepository, VnaSessionRow
 from app.shared.persistence import AuditEventRow
 from app.workflows import vna_control_api as control
 from app.workflows.vna_bench_checks import LIMITS_NOTE, REFERENCE
@@ -101,22 +102,31 @@ def begin(env, mode, expect=200, **more):  # noqa: F811
     return answer
 
 
-def sides(first, second):
-    """What the bench sweeps of an adapter with these КСВН at its sides 1 and 2."""
+def sides(first, second, forward=0.99, back=0.99):
+    """What the bench sweeps of an adapter with these КСВН at its sides 1 and 2, |S21| and |S12|."""
     def sweep(profile):
         points = grid(profile)
-        return touchstone(points, [gamma(first)] * len(points), [0.99 + 0j] * len(points), None, [gamma(second)] * len(points))
+        return touchstone(points, *([value] * len(points) for value in (gamma(first), forward + 0j, back + 0j, gamma(second))))
     return sweep
 
 
-def connect(env, *vswrs, expect=200):  # noqa: F811
-    """«Измерить» once for each value: the КСВН the control adapter shows in this connection, one for both sides or (side 1, side 2)."""
-    for value in vswrs:
-        one, two = value if isinstance(value, tuple) else (value, value)
-        env["stub"].sweep = sides(one, two)
-        view = state(env)
-        check = view["session"]["checks"][-1]
-        answer = post(env, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]}, expect)
+# One value alone out of U, the others as they were: the transmission one way 0,15 дБ lower (U is 0,1 дБ), the КСВН of side 2.
+LOWER = 0.99 * 10 ** (-0.15 / 20)
+ONE_OUT = {"S21": (1.02, 1.02, LOWER, 0.99), "S12": (1.02, 1.02, 0.99, LOWER), "S22": (1.02, 1.06)}
+
+
+def go_on(env, view, expect=200):  # noqa: F811
+    """«Измерить» of today's window: a new curve it names with every connection."""
+    check = view["session"]["checks"][-1]
+    return post(env, session_path(view, f"/checks/{check['id']}/next"), {
+        "version": view["session"]["version"], **({"mode": REFERENCE} if check["mode"] == REFERENCE else {})}, expect)
+
+
+def connect(env, *values, expect=200):  # noqa: F811
+    """«Измерить» once for each value: the КСВН the control adapter shows in this connection — one for both sides, or what `sides` takes."""
+    for value in values:
+        env["stub"].sweep = sides(*(value if isinstance(value, tuple) else (value, value)))
+        answer = go_on(env, state(env), expect)
         if expect != 200:
             return answer
         env["stub"].drive()
@@ -187,6 +197,7 @@ def test_from_the_appointment_to_a_weekly_check_in_the_journal(weekly):
     begin(weekly, "compare")   # a week later the bench compares with it by itself
     check = connect(weekly, 1.023)
     assert (check["status"], check["mode"], check["phases"][0]["vswr_dev"]) == ("passed", "compare", pytest.approx(0.002, abs=1e-5))
+    assert (check["kind"], check["shared"]) == ("weekly", True)   # 14.7.2: the adapter is a link of the stand too, said with every check
     assert [(passed, str(reference)) for passed, reference, _note in journal(weekly)] == [(True, curve["id"])] * 2
 
 
@@ -239,6 +250,61 @@ def test_a_curve_measured_before_the_failure_is_not_approved_after_it(weekly):
     assert state(weekly)["due"][0]["status"] == "ok"
 
 
+def test_a_window_that_does_not_know_a_new_curve_neither_goes_on_with_it_nor_shows_it_as_a_check(weekly):
+    """The session is shared with the old window and with a page opened before the release. Their «Измерить» asks nobody to take the
+    adapter off and turn it: three sweeps of one connection would go to the approval. And a measured curve, not approved by anyone, would
+    read there as a weekly check passed."""
+    def weekly_ones():
+        return [one for one in state(weekly)["session"]["checks"] if one["kind"] == "weekly"]
+    appoint(weekly)
+    kit_passed(weekly)
+    begin(weekly, REFERENCE)
+    seen, before = state(weekly), matings(weekly, weekly["ids"]["control"])
+    check = seen["session"]["checks"][-1]
+    assert (check["kind"], check["mode"], check["status"], weekly_ones()) == (REFERENCE, REFERENCE, "pending", [])
+    refused = post(weekly, session_path(seen, f"/checks/{check['id']}/next"), {"version": seen["session"]["version"]}, 409)["detail"]
+    assert refused["code"] == "other_window" and "снимают в новом окне стенда" in refused["message"]
+    after = state(weekly)["session"]
+    assert (after["version"], [p["status"] for p in after["checks"][-1]["phases"]]) == (seen["session"]["version"], ["pending"] * 3)
+    assert matings(weekly, weekly["ids"]["control"]) == before
+    connect(weekly, 1.020, 1.022, 1.021)   # the window that asks for the turn goes on
+    assert matings(weekly, weekly["ids"]["control"]) == before + 6
+    assert (state(weekly)["session"]["checks"][-1]["approved"], weekly_ones(), state(weekly)["due"][0]["status"]) == (False, [], "due")
+    approve(weekly)
+    begin(weekly, "compare")
+    view = state(weekly)   # the weekly check itself any window makes
+    post(weekly, session_path(view, f"/checks/{view['session']['checks'][-1]['id']}/next"), {"version": view["session"]["version"]})
+    weekly["stub"].drive()
+    assert [one["status"] for one in weekly_ones()] == ["passed"]
+
+
+@pytest.mark.parametrize("trace", ONE_OUT)
+def test_one_value_out_of_its_limit_fails_the_weekly_check(weekly, trace):
+    appoint(weekly)
+    kit_passed(weekly)
+    take(weekly)
+    approve(weekly)
+    begin(weekly, "compare")
+    check = connect(weekly, ONE_OUT[trace])
+    [made] = check["phases"]
+    over = (made["vswr_dev"] > made["vswr_limit"], made["s21_dev_db"] > made["s21_limit_db"])
+    assert (check["status"], over, made["reversed"]) == ("failed", (trace == "S22", trace != "S22"), False)
+    assert state(weekly)["due"][0]["status"] == "failed" and [passed for passed, *_rest in journal(weekly)] == [True, False]
+
+
+@pytest.mark.parametrize("number", [2, 3])
+@pytest.mark.parametrize("trace", ONE_OUT)
+def test_one_value_out_of_its_limit_leaves_the_curve_not_taken(weekly, trace, number):
+    appoint(weekly)
+    kit_passed(weekly)
+    check = take(weekly, *[1.02] * (number - 1), ONE_OUT[trace])
+    made = check["phases"][number - 1]
+    over = (made["vswr_dev"] > made["vswr_limit"], made["s21_dev_db"] > made["s21_limit_db"])
+    assert (check["status"], made["status"], over) == ("failed", "failed", (trace == "S22", trace != "S22"))
+    assert f"подключение {number} отличается" in check["result_text"]
+    assert ask(weekly, f"{CARD}/control-adapter")["waiting"] is None and journal(weekly) == []
+
+
 @pytest.mark.parametrize(("vswrs", "number", "with_what"), [
     ((1.02, 1.06), 2, "первого"), ((1.02, 1.021, 1.06), 3, "среднего первых двух")])
 def test_connections_that_disagree_give_no_curve_and_stop_nothing(weekly, vswrs, number, with_what):
@@ -248,8 +314,7 @@ def test_connections_that_disagree_give_no_curve_and_stop_nothing(weekly, vswrs,
     assert (check["status"], check["approved"]) == ("failed", None)
     assert check["result_text"] == f"кривая не снята: подключение {number} отличается от {with_what} больше погрешности ВАЦ"
     view = state(weekly)
-    assert post(weekly, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]}, 409)["detail"]["message"] == (
-        "Проверка уже завершена")
+    assert go_on(weekly, view, 409)["detail"]["message"] == "Проверка уже завершена"
     assert ask(weekly, f"{CARD}/control-adapter")["waiting"] is None and journal(weekly) == []
     assert "уже не ждёт утверждения" in approve(weekly, expect=409)["detail"]
     assert view["due"][0]["status"] == "due"
@@ -383,10 +448,34 @@ def test_nothing_is_swept_yet_while_the_screen_of_the_check_is_being_set(weekly)
     check = state(weekly)["session"]["checks"][-1]
     assert (check["status"], check["phases"][0]["status"]) == ("running", "pending")   # the adapter may already go on the ports
     weekly["stub"].drive()
-    view = state(weekly)
-    post(weekly, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]})
+    go_on(weekly, state(weekly))
     check = state(weekly)["session"]["checks"][-1]
     assert (check["status"], check["phases"][0]["status"]) == ("running", "running")
+
+
+def test_the_connectors_are_read_again_before_every_connection(weekly):
+    """14.3.4: the card of a cable was corrected while the check went on. What is swept after it is not of the planes of the curve."""
+    def connector(series):   # of the cable's end at port 2
+        with weekly["sessions"]() as session:
+            session.scalar(select(RfInterfaceRow).where(RfInterfaceRow.instrument_id == weekly["ids"]["cable2"], RfInterfaceRow.series != "N")).series = series
+            session.commit()
+    other = "порт 2: кривая снята на SMA вилка, штырь, сейчас 3,5 мм вилка, штырь"
+    appoint(weekly)
+    kit_passed(weekly)
+    take(weekly, 1.020)
+    connector("3.5mm")
+    assert connect(weekly, 1.022, expect=409)["detail"] == {"code": "other_planes", "message": (
+        f"Разъёмы стенда изменились после начала съёмки: {other}. Верните прежние или снимите кривую заново")}
+    connector("SMA")
+    connect(weekly, 1.022, 1.021)
+    approve(weekly)
+    begin(weekly, "compare")
+    connector("3.5mm")
+    assert connect(weekly, 1.021, expect=409)["detail"] == {"code": "other_planes", "message": (
+        f"Эталонная кривая к этому стенду не подходит: {other}. Верните прежние разъёмы или снимите новую кривую")}
+    assert len(journal(weekly)) == 1
+    connector("SMA")
+    assert connect(weekly, 1.021)["status"] == "passed"
 
 
 def test_only_the_superadministrator_decides_and_an_administrator_learns_whom_to_ask(weekly):
@@ -473,6 +562,23 @@ def test_the_approval_judges_the_stored_sweeps_and_not_the_words_beside_them(wee
     assert journal(weekly) == [] and ask(weekly, f"{CARD}/control-adapter")["curve"] is None
 
 
+@pytest.mark.parametrize("number", [2, 3])
+@pytest.mark.parametrize("trace", ONE_OUT)
+def test_the_approval_judges_every_value_of_every_stored_sweep(weekly, trace, number):
+    appoint(weekly)
+    kit_passed(weekly)
+    take(weekly)
+    with weekly["sessions"]() as session:
+        row = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.connection_no == number)).one()
+        profile = session.get(VnaSessionRow, row.session_id).snapshot["profile"]
+        stored = VnaSessionRepository(session).artifact(row.command_id)
+        stored.content = sides(*ONE_OUT[trace])(profile)
+        stored.sha256 = hashlib.sha256(stored.content).hexdigest()
+        session.commit()
+    assert approve(weekly, expect=422)["detail"] == "Подключения расходятся больше погрешности ВАЦ — снимите кривую заново"
+    assert journal(weekly) == [] and ask(weekly, f"{CARD}/control-adapter")["curve"] is None
+
+
 def test_a_check_begun_before_the_release_is_refused_by_the_journal_and_the_session_goes_on(weekly):
     """The run in the session was made by the marked file (before C4b): it names no curve in force."""
     appoint(weekly)
@@ -482,11 +588,12 @@ def test_a_check_begun_before_the_release_is_refused_by_the_journal_and_the_sess
     begin(weekly, "compare")
     with weekly["sessions"]() as session:
         row = session.scalars(select(VnaSessionRow)).one()
-        row.steps = [{**step, "item": {key: value for key, value in (step.get("item") or {}).items() if key not in ("mode", "curve_id")} or None}
+        row.steps = [{**step, "item": {key: value for key, value in (step.get("item") or {}).items() if key not in ("mode", "curve_id", "stand_use")} or None}
                      for step in row.steps]
         session.commit()
     check = connect(weekly, 1.021)
     assert (check["status"], check["mode"], check["refusal"]["message"]) == ("refused", "compare", NO_REFERENCE)
+    assert (check["kind"], check["shared"]) == ("weekly", False)   # it did not say how the adapter was used: nothing is claimed
     begin(weekly, "compare")
     assert connect(weekly, 1.021)["status"] == "passed"
 

@@ -368,7 +368,9 @@ export type VnaBenchRepeated = VnaBenchRepeat & { reason: string; by: string; at
 export interface VnaBenchCheck {
   id: string;
   version: number;
-  kind: VnaBenchCheckKind;
+  /** `reference` — съёмка новой эталонной кривой: не проверка, и под своим именем — окно, которое её не знает, не примет её за
+   *  пройденную еженедельную. */
+  kind: VnaBenchCheckKind | "reference";
   status: VnaBenchStatus;
   phases: VnaBenchCheckPhase[];
   result_text: string | null;
@@ -384,11 +386,12 @@ export interface VnaBenchCheck {
   dropped?: (VnaBenchRepeated & { made: number })[];
   /** Еженедельная: `compare` — сравнение контрольного перехода с его кривой, `reference` — съёмка новой кривой; прежний сервер поля не
    *  присылает. `approved` — снятая кривая утверждена (false — ждёт; null — ждать нечего: не снята, сравнение или переход уже сменили),
-   *  `limits_note` — оговорка о пределах. */
+   *  `limits_note` — оговорка о пределах, `shared` — переход служит и переходом стенда (проект изм. 3, 14.7.2). */
   mode?: "compare" | "reference";
   number?: string;
   approved?: boolean | null;
   limits_note?: string;
+  shared?: boolean;
 }
 
 export interface VnaBenchSession {
@@ -817,9 +820,10 @@ export const vnaBenchApi = {
   /** Начать проверку: еженедельную контрольным переходом (или съёмку его новой кривой), ежемесячную мерами 6650F27. */
   startCheck: (sessionId: string, version: number, input: VnaBenchCheckInput) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/checks`, { version, ...input }),
-  /** Выполнить текущую фазу проверки (после того, как оператор подключил то, что сказано). */
-  checkNext: (sessionId: string, checkId: string, version: number) =>
-    post<VnaBenchState>(`/sessions/${id(sessionId)}/checks/${id(checkId)}/next`, { version }),
+  /** Выполнить текущую фазу проверки (после того, как оператор подключил то, что сказано). Съёмку кривой сервер продолжает, только если окно
+   *  само её назвало (`mode`): оно просит отключить и повернуть переход перед каждым подключением. */
+  checkNext: (sessionId: string, checkId: string, version: number, mode?: "reference") =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/checks/${id(checkId)}/next`, { version, ...(mode && { mode }) }),
   /** Повтор одной меры ежемесячной проверки: по три подключения везде, где она вне допуска. Развёртки здесь нет — её снимет «Измерить». */
   repeatMeasure: (sessionId: string, checkId: string, version: number, measure: string, reason: string) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/checks/${id(checkId)}/repeat`, { version, measure, reason }),

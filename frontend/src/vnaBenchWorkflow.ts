@@ -36,8 +36,8 @@ export const openCheck = (session: VnaBenchSession | null): VnaBenchCheck | null
 };
 
 const goesOn = (check: VnaBenchCheck) => check.status === "pending" || check.status === "running";
-/** Съёмка новой эталонной кривой: для сервера это та же еженедельная проверка. */
-export const isCurveRun = (check: VnaBenchCheck) => check.mode === "reference";
+/** Съёмка новой эталонной кривой — не проверка. */
+export const isCurveRun = (check: VnaBenchCheck) => check.kind === "reference";
 /** Проверка, с которой работают в окне «Проверки ВАЦ»: идёт или ждёт подключения. Нет такой — последняя, с которой ещё есть что делать:
  *  ежемесячная, пока не пройдена (неоконченную сервер продолжит с того же шага и после другого ряда или сбоя — состояние у неё тогда
  *  «refused», у непройденной можно повторить меру); еженедельная непройденная, пока журнал не знает пройденной (`weekly` — её срок); новая
@@ -51,7 +51,7 @@ export const workingCheck = (session: VnaBenchSession | null, weekly?: VnaBenchD
     return check.status === "passed" ? check.approved === false : last && check.phases.some(isMeasured);
   };
   return checks.find(goesOn) ?? [...checks].reverse().find((check, index, latest) => left(check, index === 0)
-    && !latest.slice(0, index).some((one) => one.kind === check.kind && isCurveRun(one) === isCurveRun(check))) ?? null;
+    && !latest.slice(0, index).some((one) => one.kind === check.kind)) ?? null;
 };
 
 /** Мера ежемесячной проверки в своём месте: три подключения; повтор — отдельным рядом сразу после первого. */

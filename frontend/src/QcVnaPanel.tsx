@@ -10,7 +10,8 @@ import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
 import { benchItem, benchMainAction, benchTargetKey } from "./vnaBenchWorkflow";
 
 const POLL_MS = 2000;
-const CHECK_NAMES: Record<string, string> = { weekly: "еженедельная проверка ВАЦ", monthly: "ежемесячная проверка ВАЦ", flex: "проверка шевелением кабелей" };
+const CHECK_NAMES: Record<string, string> = { weekly: "еженедельная проверка ВАЦ", monthly: "ежемесячная проверка ВАЦ", flex: "проверка шевелением кабелей",
+  reference: "съёмка эталонной кривой ВАЦ" };
 
 const vswr = (value: number | null | undefined) => (value == null ? "—" : formatNumber(value, { digits: 2 }));
 

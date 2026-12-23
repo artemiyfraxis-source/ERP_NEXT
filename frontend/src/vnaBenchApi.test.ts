@@ -113,3 +113,12 @@ it("names what changed in the chain only for that refusal", () => {
   expect(sideDiffers(new ApiError("x", 409, { code: "chain_changed", message: "y" }))).toBe("");
   expect(chainChanged(new TypeError("Failed to fetch"))).toBe("");
 });
+
+it("names a new reference curve with every connection of it, and says nothing new to a server about any other check", async () => {
+  const fetch = requests();
+  await vnaBenchApi.checkNext("s1", "c1", 7, "reference");
+  await vnaBenchApi.checkNext("s1", "c2", 8);
+  expect(fetch.mock.calls.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
+    ["/api/production/vna-bench/sessions/s1/checks/c1/next", { version: 7, mode: "reference" }],
+    ["/api/production/vna-bench/sessions/s1/checks/c2/next", { version: 8 }]]);
+});

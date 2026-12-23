@@ -18,7 +18,7 @@ import { qualityApi, type PassportQueue } from "../qualityApi";
 import { latestVerdict, verdictBig } from "../vswrLegacyBorder";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
 import { useByHand, useTyped } from "../vnaTyped";
-import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, kitDefaultFixtures, kitMainAction, linksKey, linksNamed, openCheck, sameObject, withLinks, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
+import { CURVE_ELSEWHERE, benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, isCurveRun, kitDefaultFixtures, kitMainAction, linksKey, linksNamed, openCheck, sameObject, withLinks, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
 import {
   CALIBRATION_REFUSALS,
   arinstBenchApi,
@@ -2050,8 +2050,10 @@ function ItemResult({ item, busy, retryLabel }: { item: VnaBenchItem; busy: bool
 function ChecksPanel({ state, session, canEdit, busy, act }: {
   state: VnaBenchState; session: VnaBenchSession | null; canEdit: boolean; busy: boolean; act: Act;
 }) {
-  const active = session?.checks.find((check) => check.status === "pending" || check.status === "running") ?? null;
-  const lastOf = (kind: VnaBenchCheckKind) => [...(session?.checks ?? [])].reverse().find((check) => check.kind === kind && check !== active);
+  const goesOn = (check: VnaBenchCheck) => check.status === "pending" || check.status === "running";
+  const active = session?.checks.find((check) => goesOn(check) && !isCurveRun(check)) ?? null;
+  const curve = session?.checks.some((check) => goesOn(check) && isCurveRun(check));
+  const lastOf = (kind: VnaBenchCheckKind) => [...(session?.checks ?? [])].reverse().find((check) => check.kind === kind && check !== active && !isCurveRun(check));
   const stepsDone = session ? calibrationDone(session) : false;
   const canStart = Boolean(session) && stepsDone && state.calibration.valid && !active;
   return <div className="panel vna-bench-checks">
@@ -2075,6 +2077,7 @@ function ChecksPanel({ state, session, canEdit, busy, act }: {
       })}</tbody>
     </table>
     {active && session && <ActiveCheck check={active} session={session} canEdit={canEdit} busy={busy} act={act} />}
+    {curve && <p className="tone-warn" role="status">Идёт съёмка эталонной кривой контрольного перехода. {CURVE_ELSEWHERE}: закройте «Проверки ВАЦ» и нажмите «Новое окно» вверху.</p>}
   </div>;
 }
 

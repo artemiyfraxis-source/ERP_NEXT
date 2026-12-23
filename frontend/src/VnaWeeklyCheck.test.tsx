@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { WeeklyCheck, adapterHint } from "./VnaCheckWork";
-import { deviationText } from "./VnaDeviations";
+import { deviationText, isOver } from "./VnaDeviations";
 import { vnaBenchApi, type VnaBenchCheck, type VnaBenchCheckPhase, type VnaBenchDue, type VnaBenchSession, type VnaBenchState, type VnaWeeklyValues } from "./vnaBenchApi";
 import { workingCheck } from "./vnaBenchWorkflow";
 import type { VnaBenchControl, VnaReferenceCurve, VnaWaitingCurve } from "./vnaControlApi";
@@ -13,15 +13,17 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 const NONE: VnaWeeklyValues = { vswr_dev: null, vswr_limit: null, s21_dev_db: null, s21_limit_db: null };
 const NEAR: VnaWeeklyValues = { vswr_dev: 0.0018, vswr_limit: 0.0156, s21_dev_db: 0.012, s21_limit_db: 0.1 };
 const FAR: VnaWeeklyValues = { vswr_dev: 0.0261, vswr_limit: 0.0156, s21_dev_db: 0.012, s21_limit_db: 0.1 };
+const LOSSY: VnaWeeklyValues = { ...NEAR, s21_dev_db: 0.148 };   // вышла одна передача
 type Made = VnaWeeklyValues | "running" | null;
+const out = (made: Made) => made !== null && made !== "running" && isOver(made);
 const phase = (made: Made, no: number | null): VnaBenchCheckPhase => ({ key: "si009", label: "Контрольный переход ВО.004", torque: "0,56 Н·м", connection_no: no, connections_total: no && 3,
-  result_text: null, status: made === null ? "pending" : made === "running" ? "running" : made === FAR ? "failed" : "passed", ...(made === null || made === "running" ? NONE : made) });
+  result_text: null, status: made === null ? "pending" : made === "running" ? "running" : out(made) ? "failed" : "passed", ...(made === null || made === "running" ? NONE : made) });
 const weekly = (extra: Partial<VnaBenchCheck>): VnaBenchCheck => ({ id: "w1", version: 5, kind: "weekly", status: "pending", result_text: null, refusal: null, started_at: "2026-12-23T12:00:00+01:00",
   finished_at: null, phases: [], number: "ВО.004", approved: null, limits_note: "Пределы предварительные — до сверки на стенде", ...extra });
-const ended = (made: Made): Partial<VnaBenchCheck> => ({ status: made === FAR ? "failed" : "passed", finished_at: "2026-12-23T12:06:00+01:00" });
+const ended = (made: Made): Partial<VnaBenchCheck> => ({ status: out(made) ? "failed" : "passed", finished_at: "2026-12-23T12:06:00+01:00" });
 const compare = (made: Made = null, extra: Partial<VnaBenchCheck> = {}) => weekly({ mode: "compare", phases: [phase(made, null)], ...(made && made !== "running" && ended(made)), ...extra });
-const curveRun = (made: Made[], extra: Partial<VnaBenchCheck> = {}) => weekly({ mode: "reference", phases: [0, 1, 2].map((index) => phase(made[index] ?? null, index + 1)),
-  ...(made.includes(FAR) ? ended(FAR) : made.length === 3 && !made.includes("running") && { ...ended(NEAR), approved: false }), ...extra });
+const curveRun = (made: Made[], extra: Partial<VnaBenchCheck> = {}) => weekly({ kind: "reference", mode: "reference", phases: [0, 1, 2].map((index) => phase(made[index] ?? null, index + 1)),
+  ...(made.some(out) ? ended(FAR) : made.length === 3 && !made.includes("running") && { ...ended(NEAR), approved: false }), ...extra });
 
 const CURVE: VnaReferenceCurve = { ...NEAR, id: "k1", approved_at: "2026-12-16T14:00:00+01:00", approved_by: "Орлов", reason: "первая", measured_at: "2026-12-16T12:00:00+01:00", measured_by: "Петрова",
   ports: ["3,5 мм вилка, штырь (ВО.007)", "3,5 мм вилка, штырь (ВО.008)"], file: { id: "f1", name: "Эталонная кривая ВАЦ.s2p" } };
@@ -38,7 +40,7 @@ const UNPROVEN = "Эталонную кривую снять нельзя: по�
 function show(check: VnaBenchCheck, extra: Partial<Parameters<typeof WeeklyCheck>[0]> = {}) {
   cleanup();
   const start = vi.fn(), act = vi.fn(async (_key: string, operation: () => Promise<VnaBenchState>) => { await operation(); return true; });
-  render(<WeeklyCheck check={check} session={session()} calibration={calibration} due={due("ok")} control={control()} vna="СИ.002" canEdit busy={false} act={act} start={start} {...extra} />);
+  render(<WeeklyCheck check={check} session={session()} calibration={calibration} due={due("ok")} control={control()} fresh vna="СИ.002" canEdit busy={false} act={act} start={start} {...extra} />);
   return { start };
 }
 const block = (name: string) => screen.getByRole("region", { name });
@@ -57,8 +59,23 @@ it("the weekly check: which adapter, which side to which port, one key, and what
   expect(next).toHaveBeenCalledWith("s1", "w1", 5);
 });
 
+it("an adapter that is a link of the stand too is said so with every weekly check (14.7.2), and only then", () => {
+  const said = "Переход ВО.004 служит и переходом стенда — применение совмещённое (СТО 14.7.2)";
+  show(compare(null, { shared: true }));
+  expect(screen.getByText(said)).toBeInTheDocument();
+  show(compare(FAR, { shared: true }), { due: due("failed") });
+  expect(screen.getByText(said)).toBeInTheDocument();
+  for (const one of [compare(null, { shared: false }), compare(), curveRun([], { shared: true })]) {
+    show(one);
+    expect(screen.queryByText(/служит и переходом/)).toBeNull();
+  }
+});
+
 it("a new curve: three connections, turned before the second and the third, each against what came before", () => {
+  const next = vi.spyOn(vnaBenchApi, "checkNext").mockResolvedValue({} as VnaBenchState);
   show(curveRun([NEAR, NEAR], { limits_note: "" }));
+  fireEvent.click(screen.getByRole("button", { name: "Измерить" }));
+  expect(next).toHaveBeenCalledWith("s1", "w1", 5, "reference");   // без этого сервер откажет: окно могло не попросить повернуть
   const now = block("Что подключить");
   expect(now).toHaveTextContent("Новая эталонная кривая, подключение 3 из 3");
   expect(now).toHaveTextContent("Отсоедините переход от обоих портов, поверните на 120° и подключите снова, стороной с точкой к порту 1. Ключ: 0,56 Н·м.");
@@ -106,6 +123,26 @@ it("a failed weekly check says what to do in order, and only with the measures p
   expect(keys()).toEqual(["Провести проверку заново!"]);
 });
 
+it("what was read of the adapter before the check says nothing of it: no new curve until the server has answered after it", () => {
+  show(compare(FAR), { due: due("failed"), fresh: false });   // «можно снять» — ответ до непройденной проверки
+  expect(block("Итог проверки")).toHaveTextContent("Почистите разъёмы перехода и стенда");
+  expect(screen.queryByText(/изменился сам переход/)).toBeNull();
+  expect(keys()).toEqual(["Провести проверку заново!"]);
+});
+
+it("the transmission alone out of its limit fails a check and a connection of a curve, and only it is red", () => {
+  show(compare(LOSSY), { due: due("failed"), control: control({ reference_problem: UNPROVEN }) });
+  expect(block("Итог проверки")).toHaveTextContent("Проверка не пройдена");
+  expect(rows()).toEqual([["Переход с эталонной кривой от 16.12.2026", "0,0018 ≤ 0,0156", "0,148 > 0,100", "больше предела"]]);
+  expect(screen.getByRole("cell", { name: /^0,148 >\s0,100$/ })).toHaveClass("tone-danger");
+  expect(screen.getByRole("cell", { name: /^0,0018 ≤\s0,0156$/ })).not.toHaveClass("tone-danger");
+  for (const made of [[NEAR, LOSSY], [NEAR, NEAR, LOSSY]]) {
+    show(curveRun(made));
+    expect(block("Итог проверки")).toHaveTextContent(`Подключение ${made.length} отличается от`);
+    expect(rows()[made.length - 1].slice(2)).toEqual(["0,148 > 0,100", "больше предела"]);
+  }
+});
+
 it("an adapter that seems to stand the other way round is turned first: not cleaning, not the measures, not a new curve", () => {
   const { start } = show(compare(FAR, { phases: [{ ...phase(FAR, null), reversed: true }] }), { due: due("failed") });
   expect(block("Итог проверки")).toHaveTextContent("Замеры этим ВАЦ остановлены.Похоже, переход стоит не той стороной, что при съёмке кривой. Переверните его — сторона с точкой к порту 1 — и проведите проверку заново.");
@@ -149,6 +186,9 @@ it("a measured curve waits: who approves it and where, and what holds until then
   show(curveRun([NEAR, NEAR, NEAR]), { due: due("failed"), control: control({ curve: null, waiting: { ...WAITING, problem: "ежемесячная проверка ВАЦ мерами 6650F27 просрочена" } }) });
   expect(block("Итог проверки")).toHaveTextContent("До этого еженедельной проверки нет. Замеры пойдут после утверждения.");
   expect(screen.getByText("Утвердить сейчас нельзя: ежемесячная проверка ВАЦ мерами 6650F27 просрочена.")).toHaveClass("tone-warn");
+  show(curveRun([NEAR, NEAR, NEAR]), { control: null });   // ещё не прочитано, есть ли прежняя кривая
+  expect(block("Итог проверки")).toHaveTextContent("«Контрольный переход».");
+  expect(screen.queryByText(/До этого/)).toBeNull();
   show(curveRun([NEAR, NEAR, NEAR]), { control: control({ waiting: { ...WAITING, series: "другая", problem: "просрочена" } }) });
   expect(screen.queryByText(/Утвердить сейчас нельзя/)).toBeNull();   // это о другой съёмке
 });

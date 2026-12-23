@@ -899,6 +899,33 @@ it("starts a check by kind", async () => {
   await waitFor(() => expect(start).toHaveBeenCalledWith("s1", 3, { kind: "weekly" }));
 });
 
+// Сеанс общий с новым окном: там снимают эталонную кривую — три подключения с поворотом. Имя сервер даёт ей своё; узнаём и по `mode`.
+it.each(["reference", "weekly"])("a new reference curve is neither a weekly check here nor goes on here (kind %s)", async (kind) => {
+  const phases = (made: number) => [1, 2, 3].map((no) => ({ key: "si009", label: "Контрольный переход ВО.004", status: no <= made ? "passed" as const : "pending" as const, connection_no: no,
+    connections_total: 3, result_text: null }));
+  const curve = (made: number) => ({ id: "c1", version: 4, kind: kind as "weekly", mode: "reference" as const, status: made === 3 ? "passed" as const : "pending" as const, refusal: null,
+    result_text: made === 3 ? "кривая снята — ждёт утверждения суперадминистратора в карточке ВАЦ" : null, started_at: "2026-12-23T12:00:00+01:00",
+    finished_at: made === 3 ? "2026-12-23T12:06:00+01:00" : null, phases: phases(made) });
+  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, checks: [curve(1)] }) }));
+  const next = vi.spyOn(vnaBenchApi, "checkNext");
+  const first = render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Проверки ВАЦ (неделя, месяц)" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Проверки ВАЦ" })), weekly = () => dialog.getByText("Еженедельная — контрольный переход ADP1A").closest("tr")!;
+  expect(dialog.getByRole("status")).toHaveTextContent("Идёт съёмка эталонной кривой контрольного перехода. Кривую снимают в новом окне: закройте «Проверки ВАЦ» и нажмите «Новое окно» вверху.");
+  expect(dialog.queryByRole("button", { name: "Измерить" })).toBeNull();
+  expect(dialog.queryByText(/Подключите контрольный переход/)).toBeNull();
+  expect(within(weekly()).getByText("—")).toBeInTheDocument();
+  first.unmount();
+  read.mockResolvedValue(state({ session: session({ steps: allPassed, checks: [curve(3)] }) }));
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Проверки ВАЦ (неделя, месяц)" }));
+  const again = within(await screen.findByRole("dialog", { name: "Проверки ВАЦ" }));
+  expect(again.queryByText("Годен")).toBeNull();   // снята, но никем не утверждена — и это не проверка
+  expect(again.queryByText(/кривая снята/)).toBeNull();
+  expect(again.queryByRole("status")).toBeNull();
+  expect(next).not.toHaveBeenCalled();
+});
+
 it("still shows a bend check started before it was dropped (old open session)", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, checks: [{
     id: "c0", version: 2, kind: "flex", status: "running", result_text: null, refusal: null, started_at: "2026-11-19T15:00:00+01:00", finished_at: null,
