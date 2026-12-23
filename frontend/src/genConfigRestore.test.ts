@@ -12,7 +12,7 @@ import {
   addEndpoint, complexByHand, emptyRework, emptyState, ensureSeparateLengths, initState, makeGen, switchGenTab, toggleLengthMode, updateEndpoint,
   type Comp, type GenData, type GenState,
 } from "./tcGenLogic";
-import { MARK_KIND_TP80E, newMarkRow } from "./tcGenMarks";
+import { KD_PRINT_KEY, MARK_KIND_TP80E, newMarkRow } from "./tcGenMarks";
 
 /*
  * TC-N01: выданная ЭТК без снимка формы. Приёмка — круговая: форма, собранная обратно из `build_config`, строит ту же
@@ -107,7 +107,8 @@ describe("round trip: inter tab, twist, tin and strip", () => {
     S = { ...S, twist: { ...S.twist, enabled: true, mode: "all", wires: null, pitch: "15" }, tin: { enabled: true, wires: null, stripLen: "4" } };
     const { cfg, back, again } = roundTrip(data, S);
     expect((cfg.twist as Row).enabled).toBe(true);
-    expect(back.lost).toEqual([]);
+    // 3 мм набрал технолог, но в сборке без снимка это не записано: число остаётся как в карте и названо — в БД.ТЕР другое.
+    expect(back.lost).toEqual(["зачистка у конца А1 — 3 мм по карте, в БД.ТЕР у «SXH-001T-P0.6» — 2 мм; в форме оставлено по карте"]);
     expect(again).toEqual(cfg);
   });
 
@@ -200,25 +201,36 @@ describe("КБ6-shaped card: lugs, strip 6/6, printed marks", () => {
     const built = { ops: [op("c"), op("b", { tPrep: "5" }), op("a", { wrapLen: "20", tutParts: [2], sleeves: [2], mystery: 2 })], topology: { x: 2 }, oddTop: 2 };
     const lost = restoreLosses(built, target);
     expect(lost).toEqual([
-      "операция «Операция a»: длина ленты/оплётки, отрезки трубок, гильзы сростков, прочие параметры операции",
-      "операция «Операция b»: время ПЗ",
-      "порядок операций",
-      "раскладка жгута",
-      "прочие параметры сборки",
+      "операция «Операция a»: не как в карте — длина ленты/оплётки, отрезки трубок, гильзы сростков, прочие параметры операции",
+      "операция «Операция b»: не как в карте — время ПЗ",
+      "порядок операций — не как в карте",
+      "раскладка жгута — не как в карте",
+      "прочие параметры сборки — не как в карте",
     ]);
     expect(lost.join(" ")).not.toMatch(/[a-z]{3,}/);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("«mystery»"));
     warn.mockRestore();
   });
 
-  it("the notice lists every item: up to six in the sentence, more as a full list", () => {
+  it("the notice lists every item: up to six as sentences, more as a full list; an edited form asks for the same check", () => {
     const six = Array.from({ length: 6 }, (_, i) => `пункт ${i + 1}`);
     expect(restoreNote(six)).toEqual({ warn: true, items: [],
-      text: `Форма восстановлена из выданной ЭТК; не восстановлено: ${six.join("; ")} — проверьте перед выпуском.` });
+      text: "Форма восстановлена из выданной ЭТК. Проверьте перед выпуском: пункт 1. Пункт 2. Пункт 3. Пункт 4. Пункт 5. Пункт 6." });
     const nine = [...six, "пункт 7", "пункт 8", "пункт 9"];
-    expect(restoreNote(nine)).toEqual({ warn: true, items: nine,
-      text: "Форма восстановлена из выданной ЭТК; не восстановлено — 9 пунктов (список ниже), проверьте перед выпуском." });
-    expect(restoreNote(["пункт 1"], true).text).toBe("Форма восстановлена из выданной ЭТК и изменена; при открытии не восстановлено: пункт 1 — проверьте перед выпуском.");
+    expect(restoreNote(nine)).toEqual({ warn: true, items: nine.map((line) => line.replace("п", "П")),
+      text: "Форма восстановлена из выданной ЭТК. Проверьте перед выпуском 9 пунктов — список ниже." });
+    expect(restoreNote(["пункт 1"], true)).toEqual(restoreNote(["пункт 1"]));
+    expect(restoreNote([], true).text).toBe("Форма восстановлена из выданной ЭТК. Что изменится в ЭТК — вместе с данными справочников и нормами — покажет „Проверка“.");
+    expect(restoreNote(["пункт 1"], true, "собранной").text).toBe("Форма восстановлена из собранной ЭТК. Проверьте перед выпуском: пункт 1.");
+  });
+
+  it("the saved form carries the list only when there is one; without it, or with something else in its place, it opens as before", () => {
+    const plain = genSnapshot(KB6, kb6(data), {}, {});
+    expect(JSON.stringify(genSnapshot(KB6, kb6(data), {}, {}, []))).toBe(JSON.stringify(plain));
+    expect(Object.keys(plain)).toEqual(["v", "kit", "S", "terEdits", "coaxAdd"]);
+    const saved = (lost: unknown) => ({ gen_state: JSON.parse(JSON.stringify({ ...plain, lost })) });
+    expect(snapshotFromConfig(saved(["пункт 1", "", 5, "пункт 2"]))!.lost).toEqual(["пункт 1", "пункт 2"]);
+    for (const other of [undefined, null, "пункт", {}, []]) expect(snapshotFromConfig(saved(other))).not.toHaveProperty("lost");
   });
 
   it("the backend release test sends the config of the RESTORED form (__fixtures__/tcN01RestoreRelease.json)", () => {
@@ -230,15 +242,18 @@ describe("КБ6-shaped card: lugs, strip 6/6, printed marks", () => {
   it("the fitting is capped: a spent budget says so, the residue stays in the list", () => {
     const { cfg } = roundTrip(data, kb6(data));
     const stored = { ...cfg, ops: [...(cfg.ops as Row[]), { type: "custom", opKey: "demoExtra", label: "Операция демо" }] };
-    const back = stateFromConfig(data, stored, { builds: 0 })!;
+    const back = stateFromConfig(data, stored, { builds: 0, ms: Infinity })!;
     expect(back.lost[0]).toBe(FIT_STOPPED);
     expect(back.lost).toContain("операция «Операция демо» не повторяется");
   });
 
-  it("the time cap is the only thing that leaves the full harness unrestored (the CI flake: a slow runner spends FIT_MS)", () => {
+  it("the full harness is read, not searched for: it comes back whole even with no time left (a slow runner spent FIT_MS here)", () => {
     const cfg = issued(DSA, fullHarness(DSA));
-    expect(stateFromConfig(DSA, cfg, { ms: 0 })!.lost[0]).toBe(FIT_STOPPED);
-    expect(restoreOf(DSA, cfg)!.lost).toEqual([]);
+    for (const limits of [{ ms: 0 }, { ms: Infinity }]) {
+      const back = stateFromConfig(DSA, cfg, limits)!;
+      expect(back.lost).toEqual([]);
+      expect(formConfig(DSA, back.S)).toEqual(cfg);
+    }
   });
 
   it("one edit — one wire length — changes only that wire's lengths", () => {
@@ -263,8 +278,20 @@ describe("КБ6-shaped card: lugs, strip 6/6, printed marks", () => {
     const { cfg } = roundTrip(data, kb6(data));
     const back = restoreOf({ ...data, components: KB6.filter((c) => c.id !== "kit-0") }, cfg)!;
     expect(back.lost[0]).toBe("кабеля «НВ4 1,5 красный» нет в составе");
-    expect(restoreNote(back.lost).text).toMatch(/^Форма восстановлена из выданной ЭТК; не восстановлено: кабеля «НВ4 1,5 красный» нет в составе;.* — проверьте перед выпуском\.$/);
+    expect(restoreNote(back.lost).text).toMatch(/^Форма восстановлена из выданной ЭТК\. Проверьте перед выпуском: кабеля «НВ4 1,5 красный» нет в составе\. [А-Я].*\.$/);
     expect(back.lost.filter((line) => line.includes("НВ4 1,5 красный") && line.includes("составе"))).toHaveLength(1);
+  });
+
+  it("the marks on a wire that left the kit: the tube grows to Ø 6 and both the list and the form say so; the wire picked from the kit brings the card's tube back", () => {
+    const wire = (id: string, art: string): Comp => ({ id, type: "Провод", name: art, art, qty: 0.42 });
+    const before = { ...data, wireDia: DSA.wireDia, components: [wire("kit-0", "НВ4 0,2 белый"), KB6[1]] }, now = { ...before, components: [wire("kit-9", "НВ4 0,2 черный"), KB6[1]] };
+    const { cfg } = roundTrip(before, kb6(before)), back = restoreOf(now, cfg)!;
+    const seen = (S: GenState) => { const gen = makeGen(now, S); return [gen.getActiveOps().find((op) => op.opKey === KD_PRINT_KEY)!.label.match(/Ø [\d,]+/g), gen.validate().warnings.filter((line) => line.startsWith("Ø под меткой"))]; };
+    expect(back.S.wires.map((w) => w.compId)).toEqual([""]);
+    expect(back.lost[0]).toBe("кабеля «НВ4 0,2 белый» нет в составе");
+    expect(back.lost.filter((line) => /«Печать маркировки .* Ø 3,2 .*: теперь — «Печать маркировки .* Ø 6 /.test(line))).toHaveLength(1);
+    expect(seen(back.S)).toEqual([["Ø 6", "Ø 6"], [`Ø под меткой «${kb6(before).markRows[0].text}» неизвестен — взята трубка Ø 6`, "Ø под меткой «DCIN / 02.207» неизвестен — взята трубка Ø 6"]]);
+    expect(seen({ ...back.S, wires: back.S.wires.map((w) => ({ ...w, compId: "kit-9" })) })).toEqual([["Ø 3,2", "Ø 3,2"], []]);
   });
 
   it("old marks shape (an «insMark» op with its marks, no TP80E print) comes back as mark rows", () => {
