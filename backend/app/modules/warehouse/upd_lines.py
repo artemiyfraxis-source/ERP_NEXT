@@ -25,9 +25,11 @@ Pure: no I/O."""
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
+
+from app.shared.doc_reader.quantities import RowCheck, RowMoney, check_rows
 
 from .word_search import article_key
 
@@ -127,6 +129,33 @@ class UpdLine:
     short_name: str = ""
     item_type: str = ""
     manufacturer: str = ""
+    # What the storekeeper checks on this row before accepting it (`doc_reader.quantities`): the number is shown to him,
+    # never put into the quantity by itself.
+    check: str = ""
+    # The invoiced quantities that fit the row's sum as well as the one read («960…1043»), when there are several.
+    fits: tuple[float, float] | None = None
+    # Read off plain text without a price and a sum: nothing on the row says whether the quantity is right.
+    unpriced: bool = False
+
+
+def with_check(line: UpdLine, check: RowCheck) -> UpdLine:
+    return replace(line, check=check.text, fits=check.fits) if check.text or check.fits else line
+
+
+# What stands after the quantity in a row of the form: price, sum without VAT, «без акциза», the rate, VAT, sum with VAT.
+_MONEY = re.compile(r"(?<![\d,.])\d{1,3}(?: \d{3})*[.,]\d{2,4}(?![\d,.])|(?<![\d,.])\d+[.,]\d{2,4}(?![\d,.])")
+_RATE = re.compile(r"(?<!\d)(\d{1,2})\s*%")
+
+
+def _row_money(row: re.Match, quantity: Decimal | None) -> RowMoney:
+    """The price and the sums of a row of plain text; fewer than two numbers after the quantity say nothing."""
+    tail = row.string[row.end():]
+    rate = _RATE.search(tail)
+    money = [float(_number(found.group())) for found in _MONEY.finditer(tail)]
+    if len(money) < 2:
+        return RowMoney(float(quantity) if quantity else None, None, None, None)
+    gross = money[-1] if rate and len(money) >= 4 else None
+    return RowMoney(float(quantity) if quantity else None, money[0], money[1], gross, rate[1] if rate else "")
 
 
 def number_text(value: Decimal | None) -> str:
@@ -313,6 +342,7 @@ def parse_upd_lines(text: str) -> list[UpdLine]:
     """The item rows of a УПД's recognised text, in their order; no rows found → []."""
     lines = _DASHES.sub("-", _SPACES.sub(" ", str(text or ""))).splitlines()
     found: list[UpdLine] = []
+    money: list[RowMoney] = []
     index = 0
     while index < len(lines):
         row = _row(lines[index])
@@ -332,11 +362,13 @@ def parse_upd_lines(text: str) -> list[UpdLine]:
             index += 1
             if _LETTER.search(line):
                 parts.append(_wrapped_part(line))
+        money.append(_row_money(row, quantity))
         found.append(item_line(
             _glue(parts), quantity, _unit(row["unit"], row.groupdict().get("okei")), supplier_code=row["code"] or "",
             number=row["no"],
         ))
-    return found
+    return [with_check(replace(line, unpriced=row.price is None), check)
+            for line, row, check in zip(found, money, check_rows(money, money_expected=False))]
 
 
 def item_line(name: str, quantity: Decimal | None, unit: str, *, supplier_code: str = "", number: str = "",
@@ -374,6 +406,13 @@ def line_from_item(name: str, code: str, unit_word: str, okei: str, quantity: De
     line = item_line(name, quantity, _unit(unit_word, okei), supplier_code=code, **model)
     article = line.article or (code[:64] if _is_code(code) else "")
     return replace(line, article=article, source="файл ЭДО")
+
+
+def expected_rows(numbers: Sequence[str]) -> int | None:
+    """How many rows the document has by its «№ п/п», when more than were read; None — all of them, or the numbers do
+    not say (a misread number far from the count is no evidence)."""
+    last = max((int(number) for number in numbers if number.isdigit()), default=0)
+    return last if len(numbers) < last <= len(numbers) + max(3, len(numbers) // 2) else None
 
 
 def quantity_of(text: str | None) -> Decimal | None:
@@ -422,5 +461,10 @@ def line_answer(line: UpdLine) -> dict:
         "quantity": number_text(line.quantity), "unit": line.unit,
         "invoice_quantity": number_text(line.invoice_quantity), "invoice_unit": line.invoice_unit,
         "packs": number_text(line.packs), "pack": line.pack, "pack_kind": line.pack_kind,
-        "supplier_code": line.supplier_code, "source": line.source, "number": line.number,
+        "supplier_code": line.supplier_code, "source": line.source, "number": line.number, **check_answer(line.check, line.fits),
     }
+
+
+def check_answer(check: str, fits: tuple[float, float] | None) -> dict:
+    """The doubt about a row in an answer; nothing for a row without one."""
+    return ({"check": check} if check else {}) | ({"fits": [round(value, 3) for value in fits]} if fits else {})

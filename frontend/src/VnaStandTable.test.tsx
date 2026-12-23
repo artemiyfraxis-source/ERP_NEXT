@@ -220,6 +220,49 @@ it("a stand that differs from the plan: what to take off and put on, one key for
   expect(declared.mock.calls.map((call) => [call[1], call[2], call[3].map((one) => one.instrument_id)])).toEqual([[3, 1, ["a5"]], [4, 2, ["a1"]]]);
 });
 
+/** Стенд: СИ.008 на порту 1, СИ.044 на порту 2; план — наоборот. Сервер не примет переход, пока он стоит на другом порту. */
+async function swapped(refuse: (call: number) => ApiError | null) {
+  const names: Record<string, string> = { a1: "СИ.008", a4: "СИ.044" }, on: Record<1 | 2, string[]> = { 1: ["a1"], 2: ["a4"] };
+  let version = 3;
+  const now = () => state(on[1].map((id) => link(id, names[id])), on[2].map((id) => link(id, names[id])), { session: session({ version }) });
+  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => now());
+  const declared = vi.spyOn(vnaBenchApi, "stand").mockImplementation(async (_id, seen, port, links) => {
+    const no = refuse(declared.mock.calls.length), ids = links.map((one) => one.instrument_id), at = port as 1 | 2;
+    if (no) throw no;
+    if (seen !== version) throw new ApiError("x", 409, { code: "stale", message: "Сеанс уже изменился" });
+    if (ids.some((id) => on[at === 1 ? 2 : 1].includes(id))) throw new ApiError("x", 422, { code: "invalid", message: "Переход стоит на другом порту", problems: [] });
+    on[at] = ids; version += 1; return now(); });
+  render(<VnaBench canEdit />);
+  const planned = await choose();
+  planned.mockResolvedValue({ ...plan, adapters: [{ ...plan.adapters![0], instrument_id: "a4", number: "СИ.044" }, { ...plan.adapters![0], end: "B", instrument_id: "a1", number: "СИ.008" }] } as VnaBenchPlan);
+  await waitFor(() => expect(screen.getByLabelText("Скан этикетки или номер")).toHaveValue(""));
+  fireEvent.change(screen.getByLabelText("Скан этикетки или номер"), { target: { value: "FRX.990К.КБ2.3" } });
+  fireEvent.click(screen.getByRole("button", { name: "Найти" }));
+  await waitFor(() => expect(console_()).toHaveTextContent("порт 1СИ.008СИ.044порт 2СИ.044СИ.008"));
+  fireEvent.click(screen.getByRole("button", { name: "Подтвердить замену" }));
+  return { on, declared, writes: () => declared.mock.calls.map((call) => [call[1], call[2], call[3].map((one) => one.instrument_id)]) };
+}
+
+it("two adapters change places: one port is freed first, then both are written; each request carries the version of the answer before it", async () => {
+  const { on, writes } = await swapped(() => null);
+  await waitFor(() => expect(writes()).toEqual([[3, 2, []], [4, 1, ["a4"]], [5, 2, ["a1"]]]));
+  expect(on).toEqual({ 1: ["a4"], 2: ["a1"] });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Измерить" })).toBeEnabled());
+});
+
+it("two adapters change places and the server refuses in the middle: the freed port is empty on the record, the stand says what is left to do, nothing is measured", async () => {
+  const { on, writes, declared } = await swapped((call) => call === 2 ? new ApiError("x", 422, { code: "invalid", message: "СИ.044: снят с использования", problems: [] }) : null);
+  await waitFor(() => expect(within(console_()).getByRole("alert")).toHaveTextContent("СИ.044: снят с использования"));
+  expect(writes()).toEqual([[3, 2, []], [4, 1, ["a4"]]]);   // третья запись не уходит
+  expect(on).toEqual({ 1: ["a1"], 2: [] });
+  await waitFor(() => expect(console_()).toHaveTextContent("порт 1СИ.008СИ.044порт 2—СИ.008"));   // снять с порта 1, поставить на оба
+  expect(screen.getByRole("button", { name: "Измерить" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Подтвердить замену" }));   // порт 2 уже пуст — освобождать нечего
+  await waitFor(() => expect(declared).toHaveBeenCalledTimes(4));
+  expect(writes().slice(2)).toEqual([[4, 1, ["a4"]], [5, 2, ["a1"]]]);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Измерить" })).toBeEnabled());
+});
+
 it("the first refusal stops the pair of requests and stands on the console", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([link("a1", "СИ.008", carried)], [link("a2", "СИ.041", carried)]));
   const declared = vi.spyOn(vnaBenchApi, "stand").mockRejectedValue(new ApiError("x", 422, { code: "invalid", message: "СИ.008: снят с использования", problems: [] }));

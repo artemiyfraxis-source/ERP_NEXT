@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Iterable, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
+from app.shared.doc_reader.quantities import journal_note
 from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.file_types import stored_content_type
 from app.shared.identity import Actor
@@ -1104,6 +1105,8 @@ class AcceptDeliveryCommand:
     # aliases («Элитан» and «ООО «Элитан»» on two orders). Empty — one exact supplier text, as before.
     supplier_aliases: frozenset[str] = frozenset()
     quality_authorized: bool = False
+    # What the storekeeper answered in the window about a quantity the reader doubted — for the journal only.
+    readings: dict[UUID, dict] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1265,6 +1268,8 @@ def accept_delivery(command: AcceptDeliveryCommand, uow: UnitOfWork) -> Delivery
                             "status": line.status.value,
                             "grn": line.grn,
                             "accepted_quantity": str(line.accepted_quantity),
+                            **({"reading": journal_note(command.readings[line.id], line.accepted_quantity)}
+                               if line.id in command.readings else {}),
                         }
                         for line in results
                     ],

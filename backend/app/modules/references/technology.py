@@ -7,7 +7,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from math import log
 import re
-from typing import Iterable, Mapping, Sequence
+from typing import Callable, Iterable, Mapping, Sequence
 
 from .equipment import parse_inventory
 from .lugs import LUG, ter_kind_of
@@ -353,13 +353,31 @@ def _normalized_article(value: str) -> str:
     return re.sub(r"[\s./()_-]", "", str(value or "").casefold())
 
 
-def matching_terminal_records(
-    records: Iterable[TerminalRecord], article: str,
-) -> tuple[TerminalRecord, ...]:
-    """The rows of a terminal by its REEL or BAG article: exact, then without spaces . / ( ) _ - and case, then
-    without a leading manufacturer word. The stored articles keep their spelling (owner 12.10.2026)."""
-    records = tuple(records)
+def _decimal_article(value: str) -> str:
+    """An article by its numbers: the sign between two digits stays, comma and dot alike, and so does the boundary between two numbers.
+    «НВИ 2,5-4» is «НВИ 2.5-4»; it is neither «НВИ 25-4» nor «НВИ 2.54», and «X1, 2», a list, is not «X1.2»."""
+    text = re.sub(r"(?<=\d)[.,](?=\d)", "·", str(value or ""))
+    return _normalized_article(re.sub(r"(?<=\d)[\s./()_-]+(?=\d)", "|", text))
 
+
+def matching_terminal_records(
+    records: Iterable[TerminalRecord], article: str, *, any_sign: bool = False,
+) -> tuple[TerminalRecord, ...]:
+    """The rows of a terminal by its REEL or BAG article (`_terminal_records_by`). `any_sign` — an article no row has is asked once
+    more by its decimal sign: a card writes «2,5» where the base has «2.5», and the other way round (coordinator 22–23.12.2026); rows
+    of several articles are none, whose terminal it is nobody can say. An article that is found without it is found as before. Only for
+    one wire in one contact (`techcard_build._one_wire_per_contact`): the lookup knows no other norm."""
+    records = tuple(records)
+    found = _terminal_records_by(_normalized_article, records, article)
+    if found or not any_sign:
+        return found
+    found = _terminal_records_by(_decimal_article, records, article)
+    return found if len({record.article.casefold().strip() for record in found}) == 1 else ()
+
+
+def _terminal_records_by(key: Callable[[str], str], records: tuple[TerminalRecord, ...], article: str) -> tuple[TerminalRecord, ...]:
+    """Exact, then by the key — without spaces . / ( ) _ - and case —, then without a leading manufacturer word. The stored articles
+    keep their spelling (owner 12.10.2026)."""
     def articles(item: TerminalRecord) -> tuple[str, ...]:
         return tuple(value for value in (item.article, item.article_bag) if value)
 
@@ -367,32 +385,30 @@ def matching_terminal_records(
     matches = tuple(item for item in records if any(value.casefold().strip() == exact for value in articles(item)))
     if matches:
         return matches
-    normalized = _normalized_article(article)
+    normalized = key(article)
     if len(normalized) >= 3:
-        matches = tuple(item for item in records if any(_normalized_article(value) == normalized
-                                                         for value in articles(item)))
+        matches = tuple(item for item in records if any(key(value) == normalized for value in articles(item)))
         if matches:
             return matches
     # JST «SYM-001T-P0.6(N)»: «(N)» — внутренняя пометка JST об изменении количества на катушке, контакт тот же
     # (в документации JST артикул без суффикса; 394К.10, 26.10.2026).
-    reel_free = _normalized_article(re.sub(r"\(\s*n\s*\)\s*$", "", str(article or "").strip(), flags=re.IGNORECASE))
+    reel_free = key(re.sub(r"\(\s*n\s*\)\s*$", "", str(article or "").strip(), flags=re.IGNORECASE))
     if len(reel_free) >= 3 and reel_free != normalized:
-        matches = tuple(item for item in records if any(_normalized_article(value) == reel_free for value in articles(item)))
+        matches = tuple(item for item in records if any(key(value) == reel_free for value in articles(item)))
         if matches:
             return matches
     words = str(article or "").strip().split()
-    without_manufacturer = _normalized_article(" ".join(words[1:])) if len(words) > 1 else ""
+    without_manufacturer = key(" ".join(words[1:])) if len(words) > 1 else ""
     if len(without_manufacturer) >= 3:
-        matches = tuple(item for item in records if any(_normalized_article(value) == without_manufacturer
-                                                        for value in articles(item)))
+        matches = tuple(item for item in records if any(key(value) == without_manufacturer for value in articles(item)))
         if matches:
             return matches
     # Complete the documented SYM reel alias for a JST-prefixed article only after every existing path misses.
     # https://www.jst.com/resources/faq/ — (N) on SYM-001T-P0.6 changes the reel quantity, not the contact.
     if words and words[0].casefold() == "jst" and re.search(r"\(\s*n\s*\)\s*$", article, re.IGNORECASE):
-        base = _normalized_article(re.sub(r"\(\s*n\s*\)\s*$", "", " ".join(words[1:]), flags=re.IGNORECASE))
-        if base == "sym001tp06":
-            return tuple(item for item in records if any(_normalized_article(value) == base for value in articles(item)))
+        base = key(re.sub(r"\(\s*n\s*\)\s*$", "", " ".join(words[1:]), flags=re.IGNORECASE))
+        if base == key("SYM-001T-P0.6"):
+            return tuple(item for item in records if any(key(value) == base for value in articles(item)))
     return ()
 
 
@@ -592,9 +608,11 @@ def resolve_terminal(
     records: Iterable[TerminalRecord],
     article: str,
     sections: Iterable[WireSection],
+    *,
+    any_sign: bool = False,
 ) -> TerminalResolution:
     records = tuple(records)
-    candidates = matching_terminal_records(records, article)
+    candidates = matching_terminal_records(records, article, any_sign=any_sign)
     unique_sections = tuple(dict.fromkeys(section for section in sections if section.label))
     resolved = []
     for section in unique_sections:
