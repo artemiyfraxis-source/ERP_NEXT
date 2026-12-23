@@ -18,8 +18,10 @@ the default width), and a file without a usable startxref is read by scanning, a
 The first `max_pages` pages only (5, as Roller_Buyer), at most `MAX_STRINGS` shown strings a page, form XObjects
 `MAX_FORM_DEPTH` deep. Never raises: a damaged, encrypted (with a real password) or exotic file gives an empty layout,
 and the caller keeps its other reader. The caller runs the budgeted `app.shared.pdf_text` first (audit F05): a file that
-unpacks past the budget never gets here. pypdf's text-state classes are private (`pypdf._font`,
-`pypdf._text_extraction._layout_mode`); requirements pin pypdf.
+unpacks past the budget never gets here. pypdf's text-state classes are private (`pypdf.generic._font`,
+`pypdf._text_extraction._layout_mode`); requirements pin pypdf, and they are imported with this module: a pypdf that
+moved them stops the start of the application and the tests, instead of leaving every invoice to the other reader. A
+page that shows text of which nothing was decoded is named in `PdfLayout.unread` and in the log.
 """
 
 from __future__ import annotations
@@ -29,6 +31,12 @@ import logging
 import math
 from dataclasses import dataclass, field
 from typing import Any
+
+from pypdf import PdfReader
+from pypdf._text_extraction._layout_mode._text_state_manager import TextStateManager
+from pypdf.errors import PdfReadError
+from pypdf.generic import ContentStream
+from pypdf.generic._font import Font
 
 from .invoice_lines import PdfWord
 
@@ -53,6 +61,8 @@ class PdfLayout:
     text: str = ""
     # Each page's items with their positions, for reading tables.
     pages: list[list[PdfWord]] = field(default_factory=list)
+    # Numbers (from 1) of the pages that show text of which nothing was decoded: not empty pages, unread ones.
+    unread: tuple[int, ...] = ()
 
 
 class _Items:
@@ -143,13 +153,20 @@ class _Items:
         self.parts.append(text)
 
 
+def incomplete_font(font: Any) -> bool:
+    """A composite font without the descendant that holds its glyph widths: the file is damaged, its text is read by the
+    other reader (`pdf_text`), never with made-up widths."""
+    return font.get("/Subtype") == "/Type0" and "/DescendantFonts" not in font
+
+
 def _glyph_run(params: Any, value: bytes | str) -> list[tuple[str, float, float]]:
     """Each glyph of a shown string: its text, its own width and its advance (Tc and Tw added), in text space with the
     font size and Tz applied. pdf.js measures gaps from the glyph's own width, the text position moves by the advance.
 
     pypdf keys the widths of a simple font by the character CODE (`chr(code)`) but looks them up by the DECODED
     character, so every glyph of a Cyrillic single-byte font (code ≥ 128, /Differences) would take the default width;
-    simple fonts are therefore walked byte by byte here. Composite fonts decode to `chr(CID)`, which is their width key.
+    simple fonts are therefore walked byte by byte here. Composite fonts (their `encoding` is a codec name) decode to
+    `chr(CID)`, which is their width key.
     """
     font = params.font
     widths = font.character_widths
@@ -164,7 +181,12 @@ def _glyph_run(params: Any, value: bytes | str) -> list[tuple[str, float, float]
             glyph = size * widths.get(chr(code), default) / 1000 * scale
             out.append((mapping.get(char, char), glyph, glyph + (spacing + (word if code == 32 else 0.0)) * scale))
         return out
-    decoded = params._decoded_value if isinstance(value, bytes) else value
+    decoded = value
+    if isinstance(value, bytes):
+        try:
+            decoded = value.decode(font.encoding, "surrogatepass")
+        except UnicodeDecodeError:
+            decoded = value.decode("utf-8", "replace")
     for char in decoded:
         glyph = size * (font.space_width if char == font.space_char else widths.get(char, default)) / 1000 * scale
         out.append((mapping.get(char, char), glyph, glyph + spacing * scale))
@@ -185,6 +207,7 @@ class _Page:
         self.font_name: Any = None
         self.trm_dx = 0.0
         self.count = 0
+        self.shown = self.decoded = False  # the page shows text / some of it was decoded
         self.font_cache: dict[int, Any] = {}
 
     def fonts(self, resources: Any, inherited: dict[str, Any]) -> dict[str, Any]:
@@ -195,6 +218,8 @@ class _Page:
                 table = table.get_object()
                 for name in table:
                     obj = table[name].get_object()
+                    if incomplete_font(obj):
+                        raise ValueError(f"composite font {name} without /DescendantFonts")
                     key = id(obj)
                     if key not in self.font_cache:
                         self.font_cache[key] = self.font_type.from_font_resource(obj)
@@ -230,6 +255,7 @@ class _Page:
     def show(self, value: Any) -> None:
         if not isinstance(value, (bytes, str)):
             return
+        self.shown = self.shown or bool(value)
         try:
             params = self.state.text_state_params(value)
         except Exception:  # noqa: BLE001 — no Tf before the text, an unreadable font
@@ -237,6 +263,7 @@ class _Page:
         self.count += 1
         run = _glyph_run(params, value)
         if params.font.interpretable:
+            self.decoded = self.decoded or any(text for text, _, _ in run)
             transform = params.transform
             if params.rotated:
                 text = "".join(text for text, _, _ in run)
@@ -322,8 +349,6 @@ class _Page:
             xobject = xobjects[name].get_object() if xobjects is not None and name in xobjects else None
             if xobject is None or xobject.get("/Subtype") != "/Form":
                 return
-            from pypdf.generic import ContentStream
-
             own = xobject.get("/Resources")
             own = own.get_object() if own is not None else resources
             operations = ContentStream(xobject, self.reader, "bytes").operations
@@ -339,13 +364,8 @@ class _Page:
             self.pop()
 
 
-def _pypdf_pages(content: bytes, max_pages: int) -> list[tuple[list[PdfWord], str]]:
-    from pypdf import PdfReader
-    from pypdf._font import Font
-    from pypdf._text_extraction._layout_mode._text_state_manager import TextStateManager
-    from pypdf.errors import PdfReadError
-    from pypdf.generic import ContentStream
-
+def _pypdf_pages(content: bytes, max_pages: int) -> list[tuple[list[PdfWord], str, bool]]:
+    """Each page: its words, its text, and whether it shows text of which nothing was decoded."""
     try:
         reader = PdfReader(io.BytesIO(content))
     except PdfReadError:
@@ -373,7 +393,10 @@ def _pypdf_pages(content: bytes, max_pages: int) -> list[tuple[list[PdfWord], st
         except Exception:  # noqa: BLE001 — what was read before the damage stays
             log.info("invoice PDF: page text partly read", exc_info=True)
         runner.items.flush()
-        out.append((runner.items.words, " ".join(runner.items.texts + runner.rotated)))
+        unread = runner.shown and not runner.decoded
+        if unread:
+            log.warning("PDF layout: page %d shows text, none of it was decoded", len(out) + 1)
+        out.append((runner.items.words, " ".join(runner.items.texts + runner.rotated), unread))
     return out
 
 
@@ -386,4 +409,5 @@ def pdf_layout(content: bytes, max_pages: int = MAX_PAGES) -> PdfLayout:
     except Exception:  # noqa: BLE001 — pypdf raises many types on damaged files; the other reader takes over
         log.info("invoice PDF: layout text failed", exc_info=True)
         return PdfLayout()
-    return PdfLayout("".join(text + "\n" for _, text in pages), [words for words, _ in pages])
+    return PdfLayout("".join(text + "\n" for _, text, _ in pages), [words for words, _, _ in pages],
+                     tuple(number for number, (_, _, unread) in enumerate(pages, start=1) if unread))

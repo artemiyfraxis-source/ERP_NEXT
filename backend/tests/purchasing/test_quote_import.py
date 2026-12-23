@@ -1,6 +1,7 @@
 """«КП из PDF и текста»: pack rules (port of Roller_Buyer quote-import.test.ts), text lines, and the import endpoint."""
 
 import base64
+from datetime import date
 from decimal import Decimal
 from uuid import uuid4
 
@@ -132,6 +133,22 @@ def test_a_pdf_protected_with_an_empty_password_is_read_laid_out():
     assert pdf_text(content) == ""
     [read] = qi.read_text_lines(qi.text_of_pdf(content))[0]
     assert (read.source_article, read.qty, read.price) == ("0029110063", 25, Decimal("111.55"))
+
+
+def test_a_font_without_its_widths_leaves_the_pdf_to_the_small_extractor():
+    """`identity_pdf`'s composite font names no descendant (no glyph widths): laid out with made-up widths, a name would
+    fall apart into columns — the name and the date come from the small extractor's text."""
+    text = qi.text_of_pdf(identity_pdf([
+        "Счет на оплату № ЭТ-10234 от 2 октября 2026 г.",
+        "1 SHR-02V-S-B Корпус разъёма SHR-02V-S-B (JST) 200 шт 3,66 732,00",
+        "2 510471000 Разъём Molex 51047-1000 Picoblade 10 pin 50 шт 12,20 610,00",
+    ]))
+    header = qi.read_header(text, date(2026, 12, 23))
+    assert (header["number"], header["date"]) == ("ЭТ-10234", "2026-10-02")
+    assert [(line.source_name, line.qty, line.price) for line in qi.read_rows(text)[0][0]] == [
+        ("SHR-02V-S-B Корпус разъёма SHR-02V-S-B (JST)", 200, Decimal("3.66")),
+        ("510471000 Разъём Molex 51047-1000 Picoblade 10 pin", 50, Decimal("12.20")),
+    ]
 
 
 def test_import_text_matches_lines_and_converts_packs(rfq_api):

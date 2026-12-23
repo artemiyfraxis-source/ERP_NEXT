@@ -1,5 +1,7 @@
 """Слова PDF с координатами (как pdf.js в Roller_Buyer) и полный разбор счёта: шапка, деньги, позиции, замечания."""
 
+from pathlib import Path
+
 import pytest
 
 from app.shared.invoice_reading import MAX_BYTES, NO_LINES, NO_SELLER, NO_TOTAL, read_invoice
@@ -107,3 +109,102 @@ def test_remarks_for_a_scan_and_for_a_text_without_table():
     assert read_invoice(b"\xff\xd8\xff\xe0 jpeg").issues == (NO_SELLER, NO_TOTAL)
     text_only = read_invoice(cells_pdf(INVOICE_CELLS[:5] + INVOICE_CELLS[-1:]))
     assert (text_only.header.seller_inn, text_only.lines, text_only.issues) == ("7701234567", (), (NO_LINES,))
+
+
+# --- what the layout reader takes from inside pypdf (a new version must not empty the pages without a word) -------
+
+
+DEJAVU = Path(__file__).resolve().parents[2] / "app" / "assets" / "fonts" / "DejaVuSans.ttf"
+
+
+def composite_pdf(lines: list[str]) -> bytes:
+    """An embedded TrueType font as every office program writes it: Type0, two-byte codes, /W widths, ToUnicode."""
+    from fpdf import FPDF
+
+    pdf = FPDF(format="A4")
+    pdf.add_font("DejaVu", "", str(DEJAVU))
+    pdf.set_font("DejaVu", "", 10)
+    pdf.add_page()
+    for number, line in enumerate(lines):
+        pdf.text(20, 30 + 8 * number, line)
+    return bytes(pdf.output())
+
+
+INVOICE = ["Счёт на оплату № 45 от 01.10.2026", "Поставщик: ООО «Пример», ИНН 7701234567", "Итого 1 142,00"]
+
+
+def test_the_layout_reader_stands_on_the_pinned_pypdf():
+    """pypdf's private classes and every attribute of them the reader uses. They are imported with the module: a version
+    that moved them stops the application at the start, never leaves the invoices to the other reader."""
+    import inspect
+    from importlib.metadata import version
+
+    from pypdf import PdfReader
+    from pypdf._text_extraction._layout_mode._text_state_manager import TextStateManager
+    from pypdf.generic._font import Font
+
+    from app.shared import pdf_layout as module
+
+    assert (module.Font, module.TextStateManager) == (Font, TextStateManager)
+    assert "import" not in inspect.getsource(module._pypdf_pages) + inspect.getsource(module.pdf_layout)
+    backend = Path(__file__).resolve().parents[2]
+    for name in ("requirements.txt", "requirements.lock.txt"):
+        pins = dict(line.split("==") for line in (backend / name).read_text("utf-8").splitlines() if "==" in line)
+        assert pins["pypdf"] == version("pypdf"), name
+
+    from io import BytesIO
+
+    page = PdfReader(BytesIO(composite_pdf(INVOICE))).pages[0]
+    [font_resource] = page["/Resources"]["/Font"].values()
+    font = Font.from_font_resource(font_resource.get_object())
+    assert isinstance(font.encoding, str), "a composite font names its codec"
+    for name in ("character_widths", "character_map", "encoding", "space_width", "space_char", "interpretable"):
+        assert hasattr(font, name), name
+    state = TextStateManager()
+    for name in ("add_q", "remove_q", "add_cm", "add_tm", "add_trm", "reset_tm", "reset_trm", "set_font", "set_state_param",
+                 "text_state_params", "font_size", "TL"):
+        assert hasattr(state, name), name
+    state.set_font(font, 10)
+    params = state.text_state_params("А")
+    for name in ("font", "font_size", "Tc", "Tw", "Tz", "transform", "rotated", "ty"):
+        assert hasattr(params, name), name
+
+
+def test_a_composite_font_and_a_simple_one_are_read_with_their_widths():
+    layout = pdf_layout(composite_pdf(INVOICE))
+    assert layout.text == " ".join(INVOICE) + "\n" and layout.unread == ()
+    assert [word.s for word in layout.pages[0]] == INVOICE
+    from fpdf import FPDF
+
+    ruler = FPDF(unit="pt")
+    ruler.add_font("DejaVu", "", str(DEJAVU))
+    ruler.set_font("DejaVu", "", 10)
+    for word in layout.pages[0]:  # the /W widths of the font, not the default ones
+        assert word.w == pytest.approx(ruler.get_string_width(word.s), abs=0.1), word.s
+    simple = pdf_layout(cells_pdf([(40, 700, "Счёт № 5")]))
+    assert (simple.text, simple.unread) == ("Счёт № 5\n", ())
+
+
+def test_a_page_whose_text_was_not_decoded_is_named_not_returned_empty(monkeypatch, caplog):
+    from app.shared import pdf_layout as module
+
+    content = composite_pdf(INVOICE)
+
+    def broken(params, value):
+        raise AttributeError("moved in a new pypdf")
+
+    monkeypatch.setattr(module, "_glyph_run", broken)
+    with caplog.at_level("WARNING", logger="app.shared.pdf_layout"):
+        assert pdf_layout(content).unread == (1,)
+    assert "page 1 shows text, none of it was decoded" in caplog.text
+    reading = read_invoice(content, plain="")  # the other reader has not read it either
+    assert reading.scan and reading.issues == (NO_SELLER, NO_TOTAL, "текст не прочитан на стр. 1")
+    # The other reader's text makes the document read: no remark about the page, the positions are named as before.
+    assert read_invoice(content, plain="\n".join(INVOICE)).issues[-1] == NO_LINES
+
+
+def test_an_empty_page_is_not_an_unread_one():
+    blank = _pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                  b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>"])
+    assert pdf_layout(blank).unread == () and pdf_layout(blank).text == "\n"
+    assert pdf_layout(identity_pdf(["Счёт № 5"])).unread == (1,), "a font without its widths is left to the other reader"
