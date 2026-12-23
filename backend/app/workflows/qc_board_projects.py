@@ -249,7 +249,7 @@ class BoardRules:
 
 
 def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UUID, Any],
-                   per_task: Mapping[UUID, tuple], boxes: Sequence[Any], shipped: set[UUID],
+                   per_task: Mapping[UUID, tuple], boxes: Sequence[Any], shipped: set[UUID], coverage: dict,
                    board_reviews: Sequence[QcReview], rules: BoardRules) -> dict[str, Any]:
     """`projects`, `today`, `batch_history` доски. `tasks`/`per_task`/`shipped` — уже прочитанное доской (без повторных
     запросов); недостающее дочитывается одним проходом: приёмки коробок (2 запроса), остальные задания проектов
@@ -279,7 +279,7 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
                 loaded.members.setdefault(key, []).append(task_id)
         used = [i for ids in loaded.members.values() for i in ids]
         new = [i for i in used if i not in loaded.per_task]
-        loaded.shipped |= shipped_task_ids(uow, [loaded.tasks[i] for i in new])
+        loaded.shipped |= shipped_task_ids(uow, [loaded.tasks[i] for i in new], coverage)
         for task_id in new:
             task = loaded.tasks[task_id]
             serials = list(uow.serials.list_for_task(task_id))

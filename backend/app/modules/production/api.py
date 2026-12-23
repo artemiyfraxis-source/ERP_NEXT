@@ -66,7 +66,7 @@ from .application import (
     update_flow,
 )
 from .domain import (
-    FLOW_MODE_NAMES, FlowMode, OperationFlow, OperatorSkill, ProductionStatus, ProductionTask, ProductionValidationError, TaskDelivery,
+    FLOW_MODE_NAMES, FinishBasis, FlowMode, OperationFlow, OperatorSkill, ProductionStatus, ProductionTask, ProductionValidationError, TaskDelivery,
     WorkShift,
     delivered_total, has_numbered_marks, reachable_units,
 )
@@ -1706,41 +1706,46 @@ def boxes(
     return {"boxes": result}
 
 
-def shipped_task_ids(uow: UnitOfWork, tasks) -> set[UUID]:
+def shipped_task_ids(uow: UnitOfWork, tasks, covered: dict[str, set[UUID] | None] | None = None) -> set[UUID]:
     """Задания, уехавшие с завода: КБ отгружена целиком (по ГП отгружено `sent` — отправки «Отгружена»/«Закрыта», в т. ч.
     «Отгрузить без данных» и до ERP — не меньше заказанного, заказ известен) и отгруженного хватило на это задание.
     Строка ГП одна на «проект + КБ», а заданий у КБ бывает несколько: `sent` раздаётся им по очереди сдачи в ОТК
-    (`_covered_by_shipment`), и то, что сверх него, физически ещё здесь — остаётся в очереди ОТК и в замерах. Запуск
-    задания `ordered` не меняет (его пишет карточка проекта и ручная строка ГП). Владелец 18.11: отгруженное не висит в
-    очереди ОТК и в замерах КСВН. ГП и задания читаются по запросу на проект (задания — только где есть отгруженная КБ)."""
+    (`_covered_by_shipment`), и задания, на которые его не хватило, остаются в очереди ОТК и в замерах. Известный предел (так
+    было и раньше): в `sent` входят и штуки не из заданий — отгруженное до ERP, переданное из запаса, принятое без задания;
+    они тоже занимают место, и лежащее здесь задание может считаться уехавшим. Запуск задания `ordered` не меняет (его пишет
+    карточка проекта и ручная строка ГП). Владелец 18.11: отгруженное не висит в очереди ОТК и в замерах КСВН. ГП и задания
+    читаются по запросу на проект (задания — только где есть отгруженная КБ). `covered` — раздача по КБ, уже посчитанная в
+    этом запросе (доска считает её дважды): КБ → уехавшие задания, None — КБ целиком не отгружена; дополняется здесь."""
+    covered = {} if covered is None else covered
     goods_by_project: dict[str, dict] = {}
     tasks_by_project: dict[str, list] = {}
-    covered: dict[str, set[UUID]] = {}
     shipped: set[UUID] = set()
     for task in tasks:
-        canon = kit_stage_key(task.project, "")
-        if canon not in goods_by_project:
-            goods_by_project[canon] = {kit_stage_key(good.project, good.item_index): good for good in uow.goods.for_project(task.project)}
         key = kit_stage_key(task.project, task.item)
-        good = goods_by_project[canon].get(key)
-        if good is None or not (good.ordered > 0 and good.sent >= good.ordered):
-            continue
         if key not in covered:
-            if canon not in tasks_by_project:
-                tasks_by_project[canon] = uow.production.for_project(task.project)
-            covered[key] = _covered_by_shipment(uow, [other for other in tasks_by_project[canon]
-                                                      if other.status is not ProductionStatus.CANCELLED
-                                                      and kit_stage_key(other.project, other.item) == key], good.sent)
+            canon = kit_stage_key(task.project, "")
+            if canon not in goods_by_project:
+                goods_by_project[canon] = {kit_stage_key(good.project, good.item_index): good for good in uow.goods.for_project(task.project)}
+            good = goods_by_project[canon].get(key)
+            if good is None or not (good.ordered > 0 and good.sent >= good.ordered):
+                covered[key] = None
+            else:
+                if canon not in tasks_by_project:
+                    tasks_by_project[canon] = uow.production.for_project(task.project)
+                covered[key] = _covered_by_shipment(uow, [other for other in tasks_by_project[canon]
+                                                          if other.status is not ProductionStatus.CANCELLED
+                                                          and kit_stage_key(other.project, other.item) == key], good.sent)
         # Отменённое задание штук не берёт и, как раньше, уезжает вместе с КБ.
-        if task.status is ProductionStatus.CANCELLED or task.id in covered[key]:
+        if covered[key] is not None and (task.status is ProductionStatus.CANCELLED or task.id in covered[key]):
             shipped.add(task.id)
     return shipped
 
 
 def _covered_by_shipment(uow: UnitOfWork, tasks, sent: Decimal) -> set[UUID]:
     """Какие из заданий одной КБ целиком помещаются в отгруженные `sent` штук: по очереди — кто раньше сдал коробку
-    финальной операции (без коробок — кто раньше «Выполнено»; не сдавшие ничего — последними, по запуску); первое не
-    поместившееся и все после него не уехали. Тираж «Выполнено» с подтверждённой недостачей — без неё, как у запуска."""
+    финальной операции (без коробок — кто раньше «Выполнено», а закрытое самой отгрузкой — по запуску; не сдавшие ничего —
+    последними, по запуску); первое не поместившееся и все после него не уехали. Тираж «Выполнено» с подтверждённой
+    недостачей — без неё, как у запуска."""
     def run(task) -> int:
         return task.quantity - (task.finished_short if task.status is ProductionStatus.DONE else 0)
 
@@ -1752,7 +1757,8 @@ def _covered_by_shipment(uow: UnitOfWork, tasks, sent: Decimal) -> set[UUID]:
         handed = min((moment(box.closed_at or box.created_at) for box in uow.boxes.list(task_id=task.id)
                       if box.operation_id == final and box.status not in (BoxStatus.OPEN, BoxStatus.RETURNED)), default=None)
         if handed is None and task.finished_at is not None:
-            handed = moment(task.finished_at)
+            # Закрытое самой отгрузкой: `finished_at` — момент отгрузки, а не сдачи, он поставил бы задание после лежащего здесь.
+            handed = moment(task.created_at if task.finish_basis == FinishBasis.SHIPMENT else task.finished_at)
         return handed is None, handed or moment(task.created_at), moment(task.created_at), str(task.id)
 
     left, fits = sent, set()

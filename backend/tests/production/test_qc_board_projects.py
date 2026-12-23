@@ -309,7 +309,7 @@ def test_project_rows_carry_the_normalized_key(production_api):  # noqa: F811
 def _ship(monkeypatch, *tasks):
     """Склад отгрузил КБ этих заданий целиком (`shipped_task_ids`) — и доска, и проекты видят одно и то же."""
     ids = {UUID(task["id"]) for task in tasks}
-    shipped = lambda uow, found: {item.id for item in found if item.id in ids}  # noqa: E731
+    shipped = lambda uow, found, *_: {item.id for item in found if item.id in ids}  # noqa: E731
     monkeypatch.setattr("app.workflows.qc_items_api.shipped_task_ids", shipped)
     monkeypatch.setattr(projects_module, "shipped_task_ids", shipped)
 
@@ -369,12 +369,12 @@ def test_items_kb_shipped_counts_queued_unhanded_and_unnumbered_pieces_as_withou
     assert kb["done"] is True and kb["last_accepted_at"] == before["last_accepted_at"]
 
 
-def _goods(project, index, ordered, sent):
+def _goods(project, index, ordered, sent, before_erp=0):
     """Строка ГП «проект + КБ»: отгружено `sent` из заказанных `ordered`."""
     with app.state.production_uow_factory() as uow:
         uow.session.add(FinishedGoodRow(id=uuid4(), version=1, project=project, item_index=index, customer="ООО Заказчик",
                                         article="", name="Кабель ВЧ", ordered=ordered, unit="шт", accepted=sent, shipped=sent,
-                                        sent=sent, note=""))
+                                        sent=sent, before_erp=before_erp, note=""))
         uow.commit()
 
 
@@ -406,6 +406,61 @@ def test_a_second_task_of_a_shipped_kb_stays_in_the_otk_queue(production_api):  
     assert kb_shipped == {first["id"]: True, second["id"]: False}
 
 
+def test_a_task_closed_by_the_shipment_itself_does_not_jump_behind_the_one_lying_here(production_api):  # noqa: F811
+    """Ревью #1653: у A (10 шт) коробок нет — склад принял; B (2 шт, запущено позже) сдано коробкой до отгрузки; отгружено
+    10, и автозакрытие ставит A «Выполнено» моментом отгрузки. По нему B встала бы первой и «уехала», лёжа здесь."""
+    client, _ = production_api
+    _as(QUALITY)
+    card = _etk("720К.1", "КБ1", vswr="none", run=12)
+    first = _launch(client, card, key="a", quantity=10)
+    second = _launch(client, card, key="b", quantity=2)
+    _hand(second, 2, minutes=30)
+    _goods("720К.1", "КБ1", 10, 10)
+    with app.state.production_uow_factory() as uow:
+        for item in (first, second):   # отгрузка закрывает все «Запущено» задания КБ (`shipped_tasks`)
+            uow.production.add(uow.production.get(UUID(item["id"])).close_by_shipment(at=NOW + timedelta(hours=5), by="Склад"))
+        uow.commit()
+    with app.state.production_uow_factory() as uow:
+        tasks = uow.production.get_many([UUID(first["id"]), UUID(second["id"])])
+        assert shipped_task_ids(uow, list(tasks.values())) == {UUID(first["id"])}
+    counts = {kb["task_id"]: kb["counts"] for kb in _project(_board(client), "720К.1")["kbs"]}
+    assert counts == {first["id"]: _counts(items=10, without_qc=10), second["id"]: _counts(items=2, waiting=2)}
+
+
+def test_known_limit_pieces_sent_from_before_the_erp_free_room_for_a_task(production_api):  # noqa: F811
+    """Известный предел (так и по прежнему правилу): 4 из 10 отгружены до ERP, A (6 шт) отгружено, B (2 шт) сдано и ждёт —
+    6 + 2 ≤ 10, и B считается уехавшим. `before_erp` не вычитается: иначе вернулись бы задания, запущенные на весь тираж."""
+    client, _ = production_api
+    _as(QUALITY)
+    card = _etk("721К.2", "КБ1", vswr="none", run=12)
+    first = _launch(client, card, key="a", quantity=6)
+    _hand(first, 6)
+    _goods("721К.2", "КБ1", 10, 10, before_erp=4)
+    second = _launch(client, card, key="b", quantity=2)
+    _hand(second, 2, minutes=30)
+    with app.state.production_uow_factory() as uow:
+        tasks = uow.production.get_many([UUID(first["id"]), UUID(second["id"])])
+        assert shipped_task_ids(uow, list(tasks.values())) == set(tasks)
+
+
+def test_the_board_allocates_what_was_sent_once_per_kb_in_a_request(production_api, monkeypatch):  # noqa: F811
+    from app.modules.production import api as production_module
+
+    client, _ = production_api
+    _as(QUALITY)
+    card = _etk("722К.3", "КБ1", vswr="none", run=12)
+    first = _launch(client, card, key="a", quantity=10)
+    _launch(client, card, key="b", quantity=2)          # не на доске: его читают проекты доски
+    _hand(first, 10)                                    # на доске — только это
+    _goods("722К.3", "КБ1", 10, 10)
+    _hand(_task(client, "722К.3", "КБ2", quantity=2), 2, minutes=7)   # активная сестра
+    calls = []
+    real = production_module._covered_by_shipment
+    monkeypatch.setattr(production_module, "_covered_by_shipment", lambda uow, tasks, sent: calls.append(sent) or real(uow, tasks, sent))
+    project = _project(_board(client), "722К.3")
+    assert len(project["kbs"]) == 3 and len(calls) == 1, calls
+
+
 def _fake(tasks, boxes, *, ordered, sent):
     """Единица работы ровно с тем, что читает `shipped_task_ids`: ГП проекта, задания проекта, коробки задания."""
     good = SimpleNamespace(project="900К.", item_index="КБ1", ordered=Decimal(ordered), sent=Decimal(sent))
@@ -414,9 +469,9 @@ def _fake(tasks, boxes, *, ordered, sent):
                            boxes=SimpleNamespace(list=lambda task_id: boxes.get(task_id, [])))
 
 
-def _job(quantity, launched=0, status=ProductionStatus.RUNNING, short=0, finished=None):
+def _job(quantity, launched=0, status=ProductionStatus.RUNNING, short=0, finished=None, basis=None):
     return SimpleNamespace(id=uuid4(), project="900К.", item="КБ1", quantity=quantity, status=status,
-                           finished_short=short, finished_at=finished, created_at=NOW + timedelta(hours=launched),
+                           finished_short=short, finished_at=finished, finish_basis=basis, created_at=NOW + timedelta(hours=launched),
                            final_operation=SimpleNamespace(id="last"))
 
 
