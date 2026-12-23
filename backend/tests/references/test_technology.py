@@ -628,7 +628,7 @@ def test_one_wire_of_that_row_is_read_by_its_awg_as_before():
 # Whatever the layout; the property over a grammar of cells — `test_crimp_cells.py`.
 
 TWO_AWG = ["сдвоенный провод 22 AWG", "Сдвоенный 22 AWG", "сдв. провод 22 AWG", "двойной обжим 22 AWG", "2 x 22 AWG", "2х22 AWG", "2 × 22 AWG", "два провода 22 AWG",
-           "2 провода по 22 AWG", "2-х проводов 22 AWG", "двумя проводами 22 AWG", "2пр 22 AWG", "2 жилы 22 AWG", "две жилы 22 AWG", "пара 22 AWG", "парный провод 22 AWG",
+           "2 провода по 22 AWG", "2*22 AWG", "2-х проводов 22 AWG", "двумя проводами 22 AWG", "2пр 22 AWG", "2 жилы 22 AWG", "две жилы 22 AWG", "пара 22 AWG", "парный провод 22 AWG",
            "double wire 22 AWG", "twin 22 AWG", "dual 22 AWG", "two wires 22 AWG", "22 AWG (2 провода)", "22 AWG x2", "2 x 22 AWG (0,33 мм²)", "22+22 AWG", "22 AWG + 22 AWG"]
 TWO_MM2 = ["сдвоенный провод 0,5 мм²", "2 x 0,5 мм²", "2х0,5 мм2", "два провода 0,5 мм²", "0,5 мм² (сдвоенный провод)", "сдвоенный провод 0,5 + 0,5 мм²"]
 BOTH = replace(SPLICED, awg_from="24", awg_to="18", mm2_from="0,2", mm2_to="1", applicator="AP-1")
@@ -749,8 +749,9 @@ def test_a_note_for_two_wires_may_be_said_of_any_value_of_the_cell(cell):
             row = _joint(record, *wires)
             assert (row.crimp_height, row.found) == ("", False) and row.reason, record.crimp_height
         assert _joint(record, "UL1007 22AWG").reason == FOR_SEVERAL
-    # An empty heading is no note; a footnote about something else holds nothing back.
-    for cell in ("22 AWG: 1,10\nСдвоенный провод:", "22 AWG: 1,10*\n* справочно", "22 AWG: 1,10\nсправочно"):
+    # An empty heading is no note, nor is a numbered one; a footnote about something else holds nothing back.
+    for cell in ("22 AWG: 1,10\nСдвоенный провод:", "22 AWG: 1,10*\n* справочно", "22 AWG: 1,10\nсправочно", "1) Одиночный провод:\n22 AWG: 1,10\n2) Сдвоенный провод:\n22 AWG: 1,45",
+                 "* Один провод:\n22 AWG: 1,10\n* Два провода:\n22 AWG: 1,45"):
         assert _joint(replace(BOTH, crimp_height=cell), "UL1007 22AWG").crimp_height.startswith("1,10")
 
 

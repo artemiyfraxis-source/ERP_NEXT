@@ -52,6 +52,20 @@ def test_an_entry_ends_with_its_value_and_never_after_a_word():
     assert norm("Обжим: 2 x 2,5 мм²: 1,1, 24 AWG: 0,85. 22 AWG: 1,2") == "Обжим: 2 x 2,5 мм²: 1,1; 24 AWG: 0,85; 22 AWG: 1,2"
 
 
+def test_a_line_break_inside_a_pair_or_a_count_is_mended_and_a_footnote_stays_a_line():
+    for written, shown in (
+        ("22 /\n20 AWG: 1,1", "22 / 20 AWG: 1,1"), ("22\n& 20 AWG: 1,1", "22 & 20 AWG: 1,1"), ("22 AWG и\n22 AWG: 1,1", "22 AWG и 22 AWG: 1,1"), ("AWG 22\n+ AWG 20: 1,1", "AWG 22 + AWG 20: 1,1"),
+        ("2\nкабеля 22 AWG: 1,1", "2 кабеля 22 AWG: 1,1"), ("2\nв 1: 22 AWG: 1,1", "2 в 1: 22 AWG: 1,1"), ("2 в\n1: 22 AWG: 1,1", "2 в 1: 22 AWG: 1,1"), (">1\nпровода 22 AWG: 1,1", ">1 провода 22 AWG: 1,1"),
+        ("24 AWG: 0,9 22\n+ 20 AWG: 1,1", "24 AWG: 0,9; 22+20 AWG: 1,1"), ("22 AWG: 1,1\nx\n2", "22 AWG: 1,1 x 2"),
+        # Two whole entries, a footnote, a line of words: each on its own.
+        ("22 AWG: 1,1 и\n20 AWG: 1,2", "22 AWG: 1,1 и; 20 AWG: 1,2"), ("22 AWG: 1,1\nи 20 AWG: 1,2", "22 AWG: 1,1; и 20 AWG: 1,2"), ("22 AWG: 1,1*\n(1) для двух проводов", "22 AWG: 1,1*; (1) для двух проводов"),
+        ("30 AWG: 5*\n28 AWG: 9\n* справочно", "30 AWG: 5*; 28 AWG: 9; * справочно"), ("22 AWG: 1,1 2 x\nпровод ПВХ", "22 AWG: 1,1 2 x; провод ПВХ"),
+    ):
+        assert norm(written) == norm(shown) == shown
+    # A sign of a footnote on a force of one digit is no times sign: both are read, as on main.
+    assert [(p.awg_low, p.height) for p in parse_crimp_profiles("30 AWG: 5*\n28 AWG: 9\n* справочно")] == [(30, "5*"), (28, "9")]
+
+
 @pytest.mark.parametrize("cell", [
     ": " + "1/" * 400, ": " + "1 - " * 400, ": 1" + " (a)" * 400, ": —" * 400, ":" + " " * 4000 + "1", "22 AWG " * 400, "22 + " * 400, "2 x " * 400, "сдвоенный провод " * 400,
     "24 AWG: 0,85 сдвоенный провод 2 x 22 AWG " * 200, ": 1 " + "сдвоенный 2 x " * 400,

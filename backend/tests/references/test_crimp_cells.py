@@ -23,13 +23,18 @@ from app.modules.references.technology import (
 from tests.references.one_wire_norms import one_wire_norms, read, terminals, wires
 
 SIZES = {"0.2": 24, "0.35": 22, "0.5": 20, "0.75": 18, "1": 17, "1.5": 16}
-# Each spelling in a word a technologist would write: the coordinator's lists of rounds 5 and 6, and their kin.
-SEVERAL = ["сдвоенный провод", "Сдвоенный", "сдвоенных", "сдв.", "сдв. провод", "двойной обжим", "двойных проводов", "2пр", "2 пр.", "x2", "х2", "×2", "X2", "x 2", "2x", "2х", "2×", "2 x", "2 Х",
-           "парный провод", "парных", "пара", "Пара проводов", "двумя проводами", "два провода", "Два провода", "две жилы", "2 жилы", "2 провода", "2-х проводов", "double", "Double wire", "twin", "dual",
-           "two wires", "сплайс", "Сплайс", "три провода", "3 x", "более одного провода", "Более одного", "больше одного провода", "свыше одного", "более чем один провод", "оба провода", "Оба", "обе жилы",
-           "обоих проводов", "провода вместе", "Вместе", "совместный обжим", "Совместно", "групповой обжим", "группа проводов", "2 в 1", "по 2", "По 2 шт", "multi-wire", "Multi-wire", "multiple wires",
-           "2 кабеля", "3 кабеля", "2 pcs", "2 pcs.", "2 conductors", "conductors", "both wires", "together", "more than one wire", "параллельно", "попарно", "соединение проводов", "суммарное сечение",
-           "общее сечение", "каждый провод", "скрутка", "пучок", "связка проводов", "мультиобжим", "cдвоенный провод", "двa провода", "oба провода"]  # the last three — with a Latin letter in them
+# Each spelling in a word a technologist would write: the coordinator's lists of rounds 5 and 6, and their kin. The last three have a
+# Latin letter in them.
+SEVERAL = [mark.strip() for mark in """
+    сдвоенный провод, Сдвоенный, сдвоенных, сдв., сдв. провод, сд, двойной обжим, двойных проводов, двухпроводный, двужильный, два провода, Два провода, две жилы, двух проводов, двумя проводами,
+    двум проводам, двое, спаренный провод, парный провод, парных, попарно, пара, Пара проводов, пары, паре, дубль, дуплекс, вдвоём, втроём, вчетвером, строенный провод, тройной обжим, три провода,
+    трёх проводов, тремя проводами, четыре провода, пять проводов, шесть проводов, несколько проводов, много проводов, второй провод, каждый провод, оба провода, Оба, обе жилы, обоих проводов,
+    провода вместе, Вместе, совместный обжим, Совместно, групповой обжим, группа проводов, комбинированный обжим, параллельно, соединение проводов, сращивание, скрутка, скрученные, пучок, связка проводов,
+    сплайс, Сплайс, мультиобжим, сумма сечений, суммарное сечение, общее сечение, общая площадь, более одного провода, Более одного, больше одного провода, больше 1 провода, >1 провода, свыше одного,
+    более чем один провод, 2пр, 2 пр., 2 пров., 2 провода, 2-х проводов, 2 жилы, 2-х жил, 2 кабеля, 3 кабеля, 2 пары, 2 шт, 2 шт., 2 в 1, 2 в один контакт, 2 в контакт, по 2, По 2 шт,
+    x2, х2, ×2, X2, x 2, 2x, 2х, 2×, 2 x, 2 Х, 3 x, 2 @, double, Double wire, dbl, twin, dual, duplex, two wires, three wires, four wires, triple, both wires, pair, pairs, couple, several wires,
+    multi-wire, Multi-wire, multiple wires, together, joined, splice, bundle, combined, parallel, grouped, each wire, more than one wire, more than 1 wire, total section, 2 wires, 2-wire,
+    2 pcs, 2 pcs., pcs, 2 pieces, 2 conductors, conductors, 2 cores, cдвоенный провод, двa провода, oба провода""".split(",")]
 WORDS = ["провод ПВХ", "без уплотнителя", "медный", "UL1007", "FLRY", "по каталогу", "инструмент 2151002-1", "справочно", "TE 114-18081", "лужёный провод",
          # said of one wire, or of the make of it: none of them gives the cell back
          "одиночный провод", "Одиночный", "один провод", "1 провод", "single", "Single wire", "Одинарная изоляция", "1-жильный", "одиночный — 1,05", "1 x", "7 жил", "многожильный", "не более 1,10",
@@ -146,14 +151,17 @@ class Grammar:
 
 def _said_of_all(lines: list[list[Item]]) -> bool:
     """A word for several wires that may be said of the whole cell: in a footnote, or in its last lines, with no value and no colon after
-    it. «x2» alone is said of the entry above it."""
+    it. «x2» alone is said of the line above it: of that entry — or it makes a note of the words there."""
     if any(item.footnote for line in lines for item in line):
         return True
+    times = False
     for line in reversed(lines):
         text = " ".join(item.text for item in line)
-        if any(item.value for item in line) or text.endswith(":") or re.search(r"\d,\d|\b1 x|\d (?:AWG|мм)|\d/\d", text):
+        if any(item.value for item in line) or re.search(r"\d,\d|\b1 x|\d (?:AWG|мм)|\d/\d", text) or (text.endswith(":") and not times):
             return False
-        if any(item.several for item in line) and not re.fullmatch(r"[xх×]\s?2", text, re.IGNORECASE):
+        if re.fullmatch(r"[xх×]\s?2", text, re.IGNORECASE):
+            times = True
+        elif times or any(item.several for item in line):
             return True
     return False
 
@@ -236,7 +244,7 @@ def test_what_stands_before_the_first_word_for_several_is_read_as_on_main():
 
 def test_every_spelling_is_tried():
     grammar = Grammar(1622)
-    said = " ".join(item.text.replace("\n", " ") for _ in range(6000) for item in grammar.cell())
+    said = " ".join(item.text.replace("\n", " ") for _ in range(9000) for item in grammar.cell())
     assert [mark for mark in [*SEVERAL, *TOGETHER, *WORDS, *(note for _sign, note in FOOTNOTES)] if mark not in said] == []
 
 

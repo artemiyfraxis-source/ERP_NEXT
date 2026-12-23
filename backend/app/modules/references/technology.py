@@ -276,9 +276,10 @@ _SEVERAL_WORDS = "|".join((
     # the American way: «(2) 22 AWG», «2-22 AWG» (a range of sizes is not so wide)
     r"\(\s*[2-6]\s*\)\s*#?\s*\d{1,2}\s*AWG|(?<![\d.,])[2-6]\s*[–—-]\s*#?\s*(?:1[4-9]|2\d|3\d)\s*AWG",
 ))
-_TIMES_SIGN = (rf"(?:{_NUMBER_OF}[2-6]\s*(?:[×✕✖@]|\*(?=\s*(?:\d|$))|[хx](?:(?![^\W\d_])|(?=AWG)))"  # «2 x», «2xAWG 22»; not «2 хомута», not «мм 2*»
+_TIMES_SIGN = (rf"(?:{_NUMBER_OF}[2-6]\s*(?:[×✕✖@]|\*(?=\s*\d)|[хx](?:(?![^\W\d_])|(?=AWG)))"  # «2 x», «2xAWG 22»; not «2 хомута», not «5*», a force with a footnote
                r"|(?:[×✕✖*]|(?:(?<![^\W\d_])|(?<=AWG)|(?<=²))[хx])\s*[2-6](?![.,]?\d))")  # «x2», «22AWGx2»; not «x 2,5», not «max 2»
 _SEVERAL, _TIMES = re.compile(_SEVERAL_WORDS, re.IGNORECASE), re.compile(_TIMES_SIGN, re.IGNORECASE)
+_TIMES_OF_LABEL = re.compile(rf"{_TIMES_SIGN}|{_NUMBER_OF}[2-6]\s*\*\s*$", re.IGNORECASE)  # in the words of a label its size is cut off: «2*»
 # Sizes side by side: added up — «22+20 AWG», «2,5+0,22+0,14 мм²» — or as a pair, «22/22», «22&20 AWG», «22 и 22 AWG», «22-22 AWG».
 _SUM = re.compile(rf"{_SIZE}(?:\s*{_UNIT})?(?:\s*\+\s*(?:{_UNIT}\s*)?{_SIZE}(?:\s*{_UNIT})?){{1,7}}", re.IGNORECASE)
 _SHORT = r"\d{1,2}(?:[.,]\d+)?"
@@ -286,9 +287,10 @@ _PAIR = re.compile(rf"(?<![\d.,/-])(?=({_SHORT})\s*({_UNIT})?\s*(/|&|\bи\b|\ban
 _LATIN, _CYRILLIC = "aceopxykmtbhACEOPXYKMTBH", "асеорхукмтвнАСЕОРХУКМТВН"  # one letter to the eye
 _LOOKALIKES = (str.maketrans(_LATIN, _CYRILLIC), str.maketrans(_CYRILLIC, _LATIN))
 _INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u200b\u200c\u200d\u2060\ufeff"))  # a soft hyphen, marks without a width
-# A mark of a footnote: «1,10*», «* для двух проводов», «1,10¹», «1) для двух проводов», «см. прим.»; not the times sign of «2*22 AWG».
+# A mark of a footnote: «1,10*», «* для двух проводов», «1,10¹», «1) для двух проводов», «см. прим.»; not the times sign of «2*22 AWG»,
+# not the number of a heading, «2) Сдвоенный провод:».
 _NOTE_SIGN = r"(?:[*†‡#¹²³⁰⁴-⁹]|[(\[]?(?:\d{1,2}|[a-zа-я])[)\]](?!\s*#?\d{1,2}\s*AWG))"
-_FOOTNOTE = re.compile(rf"(?:^|[\n;])\s*{_NOTE_SIGN}|[*†‡#](?![^\S\n]*\d)|(?<=[\d)])\s*[¹²³⁰⁴-⁹]|(?<=\d\s)\d{{1,2}}\)"
+_FOOTNOTE = re.compile(rf"(?:^|[\n;])\s*{_NOTE_SIGN}[^\n;]*(?<![:\s])\s*(?=$|[\n;])|(?<=[^\s;])[^\S\n]*[*†‡#](?![^\S\n]*\d)|(?<=[\d)])\s*[¹²³⁰⁴-⁹]|(?<=\d[^\S\n])\d{{1,2}}\)"
                        r"|\bприм(?:еч\w*)?\b|\bсноск|\bnote\b", re.IGNORECASE)
 _NOTE_FIRST = re.compile(rf"(?!\*\s*\d){_NOTE_SIGN}|\b(?:прим|сноск|note\b)", re.IGNORECASE)
 _HOW_MANY = (("паралл", 0), ("общ", 0), ("parallel", 0),  # of what the word begins with; «сплайс», «вместе» do not say
@@ -308,14 +310,17 @@ _VALUE_FIRST, _WHOLE_VALUE = re.compile(_VALUE, re.IGNORECASE), re.compile(rf"\s
 _GLUED = re.compile(rf"(:\s*{_VALUE})[.,]?\s+(?={_SIZES}[^:;\n]{{0,120}}:)", re.IGNORECASE)
 # A value in it: not digits inside a name («UL1007», «TE 114-18081»), not a count («1 провод»), not a dash between words.
 _VALUED = re.compile(r"—(?=\s*(?:$|[;()]))|\d[.,]\d|(?<![\w-])\d{1,4}(?:-\d{1,4})?(?![\d-])(?!\s*(?:провод|жил|wire|core|шт|пр(?:ов)?\b))", re.IGNORECASE)
-# What a line break or a «;» tears: «22 +» and «2 x» go on; «2» or «2-х» and, under it, «провода»; «22» and «+20 AWG», «/ 20 AWG»; «(2 провода)», «x2».
-_GOES_ON = re.compile(r"(?:\+|\b[2-6]\s*(?:[хx×✕✖*]|в))$", re.IGNORECASE)
-_TIMES_LAST, _COUNT_FIRST = re.compile(r"(?:^|\s)[хx×✕✖*]$", re.IGNORECASE), re.compile(r"[2-6]\b(?![.,]\d)")
+# What a line break or a «;» tears in two: how the line above ends, how the one under it begins.
+_NOUN, _INTO = r"провод|жил|кабел|wire|conductor|core|pcs|piece|шт|пр(?:ов)?\b", r"1\b|один|одн|контакт|терминал|наконечник|гильз|клемм"
+_TEARS = tuple((re.compile(rf"(?:{above})$", re.IGNORECASE), re.compile(below, re.IGNORECASE)) for above, below in (
+    (r"\+", r"(?:AWG\s*)?\d"), (r"", r"\+\s*(?:AWG\s*)?\d"), (r"\b[2-6]\s*[хx×✕✖@]|^[2-6]\s*\*", rf"AWG\s*\d|{_SIZES}"),  # «22 +» and «20 AWG»; «22» and «+ 20 AWG»; «2 x» and «22 AWG»
+    (r"^[хx×✕✖]|\bпо", r"[2-6]\b(?![.,]\d)"), (r"\b[2-9]\s*в", _INTO), (r">\s*1", _NOUN),  # «x», «по» and «2»; «2 в» and «1»; «>1» and «провода»
+))
+_COUNT_ALONE = re.compile(r"(?<![^\s(])(?<![хx×✕✖*±/+–—-]\s)[2-9](?:\s*-\s*[хx]?)?$", re.IGNORECASE)  # «2», «2-х» and, under it, «проводов»
+_ITS_NOUN = re.compile(rf"-?\s*(?:[хx]\b\s*-?\s*)?(?:{_NOUN}|в\s+(?:{_INTO}))|[хx×✕✖*@]", re.IGNORECASE)
 _SIGN_LAST, _SIGN_FIRST = re.compile(r"\s*(?:[/&]|\bи|\band)$", re.IGNORECASE), re.compile(r"(?:[/&]|и\b|and\b)\s*(?:AWG\s*)?\d", re.IGNORECASE)
 _SIZE_LAST = re.compile(rf"\d\s*(?:{_UNIT})?$", re.IGNORECASE)
-_COUNT_ALONE = re.compile(r"(?<![^\s(])(?<![хx×✕✖*±/+–—-]\s)[2-9](?:\s*-\s*[хx]?)?$", re.IGNORECASE)
-_ITS_NOUN = re.compile(r"-?\s*(?:[хx]\b\s*-?\s*)?(?:провод|жил|кабел|wire|conductor|core|pcs|piece|шт|пр(?:ов)?\b|в\s+(?:1\b|один|одн|контакт|терминал|наконечник|гильз|клемм))|[хx×✕✖*]", re.IGNORECASE)
-_OF_THE_ENTRY_ABOVE = re.compile(r"^(?:\((?!\s*\d{1,2}\s*\)).*|[хx×✕✖*]\s*[2-6])$", re.IGNORECASE)  # not «(1) для двух проводов», a footnote
+_OF_THE_ENTRY_ABOVE = re.compile(r"^(?:\((?!\s*\d{1,2}\s*\)).*|[хx×✕✖*]\s*[2-6])$", re.IGNORECASE)  # «(2 провода)», «x2»; not «(1) для двух проводов»
 _DIGITS = re.compile(r"\d+")
 _FORCE_NOTE = re.compile(rf"\(\s*({_SIZE}(?:\s*[–—-]\s*{_SIZE})?)\s*Н?\s*\)\s*$", re.IGNORECASE)
 
@@ -352,8 +357,9 @@ def _torn(above: str, part: str) -> bool:
     if (size := _SIGN_LAST.sub("", above)) != above or _SIGN_FIRST.match(part):
         # «22 /» and «20 AWG: 1,05»; not «22 AWG: 1,10 и» and «20 AWG: 1,20»: two entries, the first has its whole value
         return bool(_SIZE_LAST.search(size)) and not ((entry := _ENTRY.match(size)) and _WHOLE_VALUE.match(entry[4]))
-    return bool(_GOES_ON.search(above) or re.match(r"\+\s*(?:AWG\s*)?\d", part, re.IGNORECASE) or (_TIMES_LAST.search(above) and _COUNT_FIRST.match(part))
-                or (_OF_THE_ENTRY_ABOVE.match(part) and _says_several(part) and not _ENTRY.match(part)))
+    if _OF_THE_ENTRY_ABOVE.match(part) and not _ENTRY.match(part):
+        return _says_several(part)
+    return any(ends.search(above) and begins.match(part) for ends, begins in _TEARS)
 
 
 def _cell_parts(value: object) -> list[str]:
@@ -396,7 +402,7 @@ def _cell_sides(value: object) -> tuple[tuple[tuple[str, ...], ...], tuple[tuple
     texts = ["; ".join(group) for group in groups]
     said = list(map(_says_several, texts))
     for number, (above, below) in enumerate(zip(texts, texts[1:])):  # a line break may tear two words: «более» and, under it, «одного провода»
-        said[number] = said[number] or (not said[number + 1] and _says_several(f"{re.split(_DIGITS, above)[-1]} {below}"))
+        said[number] = said[number] or (not said[number + 1] and _says_several(f"{_DIGITS.split(above)[-1]} {below}"))
     notes = sum(1 for _text in takewhile(lambda text: _words_alone(text) and not text.endswith(":"), reversed(texts)))
     whole = any(said) and (any(said[len(said) - notes:]) or _FOOTNOTE.search(str(value or "").replace("\\n", "\n")))
     first = 0 if whole else said.index(True) if any(said) else len(said)
@@ -1086,11 +1092,11 @@ def _label(part: str) -> _Label | None:
     noted = tuple(_decimal(size) for size in re.findall(_SIZE, note[1])) if note else ()
     noted = noted if len(noted) == len(given) else ()
     words, bracketed = before + (after.replace(note[0], " ") if noted else after), " ".join(re.findall(r"\([^()]*\)", value))
-    times = _TIMES.findall(words)
+    times = _TIMES_OF_LABEL.findall(words)
     counts = _how_many([*times, *_SEVERAL.findall(words), *_SEVERAL.findall(bracketed), *_TIMES.findall(bracketed)]) | ({len(given)} if "+" in written else set())
     counts = counts - {0} or counts  # «провода вместе 22+20 AWG»: the sizes say it
     together = _says_several(part)
-    rest = _BESIDE_SEVERAL.sub("", _SEVERAL.sub("", _TIMES.sub("", words))) or _CABLE.search(words) if together else words.strip()
+    rest = _BESIDE_SEVERAL.sub("", _SEVERAL.sub("", _TIMES_OF_LABEL.sub("", words))) or _CABLE.search(words) if together else words.strip()
     # «1,10 (2 провода)» is said of this entry; «1,10 сдвоенный провод» may begin the next one, «1,10 x 2» may be a width.
     loose = _LABEL_WITHIN.search(value) or _says_several(re.sub(r"\([^()]*\)", " ", value))
     return _Label(
