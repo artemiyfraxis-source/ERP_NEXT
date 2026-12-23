@@ -135,6 +135,20 @@ def test_mixed_delivery_has_per_line_category_and_atomic_replay(erp):
     assert counts(receiving) == (2, 0)
 
 
+def test_the_journals_note_does_not_make_a_resent_delivery_another_one(erp):
+    receiving, _, _ = erp
+    line = consume_receiving_expected(expected_message(), receiving())
+    note = {line.id: {"read": "250", "answer": "введено 10"}}
+    command = AcceptDeliveryCommand(lines=(DeliveryLineInput(line.id, 1, grn_category="PPM", document_quantity=Decimal(10)),),
+                                    document_number="", document_date=None, actor=RECEIVER, now=NOW, readings=note)
+    first = accept_delivery(command, receiving())
+    for readings in ({}, {line.id: {"read": "10", "answer": "подтверждено"}}):
+        assert accept_delivery(replace(command, readings=readings), receiving()).delivery_id == first.delivery_id
+    with pytest.raises(ConcurrentReceivingUpdate):
+        accept_delivery(replace(command, lines=(replace(command.lines[0], document_quantity=Decimal(9)),)), receiving())
+    assert counts(receiving) == (1, 0)
+
+
 def test_batch_categories_and_retry_preserve_physical_batch_ids(erp):
     receiving, _, _ = erp
     line = consume_receiving_expected(expected_message(), receiving())

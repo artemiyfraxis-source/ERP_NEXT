@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema, DropSchema
 
+from app.modules.references import technology
 from app.modules.references.application import EditRecordCommand, FieldEdit, coax_dia_rows, edit_record
 from app.modules.references.domain import StaleRecordError, TechOperationRecord, TechOperationTab
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
@@ -285,13 +286,14 @@ def test_the_lug_group_follows_the_real_enrichment(base, capsys):
 
 
 def enrichment(monkeypatch, *, comma: bool, total: bool):
-    """The real enrichment, given what lane N1 changes: the comma of the article ignored; the wires of a joint summed."""
+    """The real enrichment without what #1622 brought (the comma of the article ignored), or given what lane N1 still has to change
+    (the wires of a joint summed)."""
     real = script.enrich_terminal_norms
+    if not comma:
+        monkeypatch.setattr(technology, "_decimal_article", technology._normalized_article)
 
     def patched(config, records):
         [op] = deepcopy(config)["ops"]
-        if comma:
-            op["ep"]["termArt"] = op["ep"]["termArt"].replace(",", ".")
         if total and op["ep"]["double"]:
             op["wires"] = [{"art": "НВ4 3,0 красный", "qty": 1}]
         return real({"ops": [op]}, records)

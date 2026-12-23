@@ -60,7 +60,7 @@ from app.shared.persistence import AuditEventRow, Base, purge_allowed
 from app.workflows import autoplan_rollback, purge_project_tails as purge_command, test_rollback
 from app.workflows.project_kitset import purge_project_tails
 from app.workflows.rename_project import rename_project
-from tests.evidence_guards import evidence_migration, evidence_unlocked
+from tests.evidence_guards import GUARDS, evidence_migration, evidence_unlocked
 from tests.migrations.seed_any_revision import seed
 
 BACKEND = Path(__file__).parents[2]
@@ -611,7 +611,8 @@ def test_a_schema_built_from_the_models_has_the_same_guards(shop):
     """`tests/evidence_guards.py`: otherwise most suites would pass without the guards production has."""
     dialect = shop.engine.dialect.name
     triggers = {name for kind, name in _guards(shop.engine) if kind == "trigger"}
-    assert triggers == {statement.split()[2] for statement in MIGRATION.statements(dialect) if statement.startswith("CREATE TRIGGER")}
+    assert triggers == {statement.split()[2] for name in GUARDS for statement in evidence_migration(name).statements(dialect)
+                        if statement.startswith("CREATE TRIGGER")}
     if dialect == "postgresql":   # an empty table is no exception
         assert _rows(shop.engine, "production_vna_artifacts") == []
         _refused(shop.engine, REFUSALS["production_vna_artifacts"][1], "TRUNCATE production_vna_artifacts CASCADE")

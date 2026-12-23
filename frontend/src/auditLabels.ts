@@ -780,6 +780,19 @@ function trimNumber(value: string): string {
   return /^-?\d+\.\d+$/.test(value) ? value.replace(/\.?0+$/, "").replace(".", ",") : value;
 }
 
+/** Ответ кладовщика в окне приёмки о сомнительном количестве УПД: «прочитано 250, подтверждено», «прочитано 250, принято 205»;
+ *  принято не то, что он ввёл по документу (факт меньше), — названы оба числа. */
+function quantityAnswer(value: unknown): string {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return "";
+  const { read, answer, accepted } = value as Record<string, unknown>;
+  const [was, said, took] = [read, answer, accepted].map((item) => typeof item === "string" ? item.trim() : "");
+  if (!was || !said) return "";
+  const shownRead = /^\d/.test(was) ? `прочитано ${trimNumber(was)}` : was;
+  const expected = said === "подтверждено" ? was : said.replace(/^введено /, "");
+  const taken = took && took !== expected ? `, принято ${trimNumber(took)}` : "";
+  return said === "подтверждено" ? `${shownRead}, подтверждено${taken}` : taken ? `${shownRead}, ${said}${taken}` : `${shownRead}, принято ${trimNumber(expected)}`;
+}
+
 /** «changes» — JSON-строка (или объект) вида {поле: [было, стало]}: «площадка: ЦАР → ЖУК»; пустое — ничего. */
 function changeText(value: unknown, modeWords: Record<string, string> = MODE_WORDS): string {
   let data = value;
@@ -897,6 +910,7 @@ export function auditDetails(details: Record<string, unknown>, eventType = ""): 
   const parts: string[] = [];
   for (const [key, value] of entries) {
     if (HIDDEN_KEY.test(key) || NOISE_KEYS.has(key) || UUID.test(key) || (replay && key === "key")) continue;
+    if (key === "reading") { const text = quantityAnswer(value); if (text) { parts.push(text); continue; } }
     if (key === "beyond_tasks") { const text = beyondTasks(value); if (text) parts.push(text); continue; }
     const label = labelOf(key);
     const text = key === "changes" ? changeText(value, eventType === "identity.user_access_saved" ? PERSON_MODE_WORDS : MODE_WORDS)
@@ -908,6 +922,11 @@ export function auditDetails(details: Record<string, unknown>, eventType = ""): 
     if (!text) continue;
     if (label !== undefined) parts.push(`${label}: ${text}`);
     else if (!SECRET_KEY.test(key)) rest.push(text);
+  }
+  if (Array.isArray(details.lines)) for (const line of details.lines as unknown[]) {
+    const item = line && typeof line === "object" ? line as Record<string, unknown> : {};
+    const text = quantityAnswer(item.reading);
+    if (text) parts.push([shown(item.legacy_id), text].filter(Boolean).join(": "));
   }
   if (rest.length) parts.push(`прочее: ${rest.join(", ")}`);
   if (keyed) parts.push(`строк: ${keyed}`);
