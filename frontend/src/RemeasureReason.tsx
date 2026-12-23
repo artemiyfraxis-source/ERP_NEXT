@@ -28,7 +28,7 @@ export function RemeasurePresets({ reason, onPick }: { reason: string; onPick: (
   </div>;
 }
 
-export function RemeasureReasonForm({ reason, onReason, onSubmit, onCancel, busy = false, disabled = false }: {
+export function RemeasureReasonForm({ reason, onReason, onSubmit, onCancel, busy = false, disabled = false, second = false }: {
   reason: string;
   onReason: (text: string) => void;
   onSubmit: () => void;
@@ -37,6 +37,8 @@ export function RemeasureReasonForm({ reason, onReason, onSubmit, onCancel, busy
   busy?: boolean;
   /** Прибор не готов: кнопка неактивна, текст причины сохраняется. */
   disabled?: boolean;
+  /** Главная клавиша сейчас другая (на экране она одна) — «Измерить заново» второстепенная. */
+  second?: boolean;
 }) {
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { input.current?.focus(); }, []);
@@ -50,7 +52,7 @@ export function RemeasureReasonForm({ reason, onReason, onSubmit, onCancel, busy
         <input ref={input} name="remeasure-reason" value={reason} maxLength={500} autoComplete="off" required
           placeholder="Своими словами" onChange={(event) => onReason(event.target.value)} />
       </label>
-      <button type="submit" className="primary vna-remeasure-go" disabled={busy || disabled || !reason.trim()}>Измерить заново</button>
+      <button type="submit" className={`${second ? "secondary" : "primary"} vna-remeasure-go`} disabled={busy || disabled || !reason.trim()}>Измерить заново</button>
       <button type="button" className="secondary vna-remeasure-cancel" onClick={onCancel}>Отмена</button>
     </div>
   </form>;
