@@ -151,7 +151,7 @@ def test_one_wire_never_gets_a_value_said_for_several(breaks):
 
 
 def _main_reading(cell: str, awg: int) -> str:
-    """What origin/main (6e0274bf3) prints for one wire of this AWG: `technology.parse_crimp_profiles` and `crimp_entry` of that commit."""
+    """What origin/main (a967be467) prints for one wire of this AWG: `technology.parse_crimp_profiles` and `crimp_entry` of that commit."""
     profiles = []
     for part in re.split(r"\n|;", cell):
         if match := re.match(r"^\s*(\d+)(?:\s*[–—-]\s*(\d+))?\s*AWG\s*:\s*(.*)$", part, re.IGNORECASE):

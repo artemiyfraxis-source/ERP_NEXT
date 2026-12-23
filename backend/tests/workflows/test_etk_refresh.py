@@ -525,8 +525,11 @@ def test_a_wire_warning_is_the_same_warning_when_only_its_similar_marks_or_numbe
 NO_SECTION = "Операция 2 (PRS_TERMINAL_auto): нет нормы терминала SMA-C174P для «Жгут покупной» — сечение провода не определено"
 UNCONFIRMED = "Операция 3 (PRS_TERMINAL_auto): сечение провода «Жгут покупной» не подтверждено базой — норма терминала T-1 по строке без сечения"
 
+FOR_SEVERAL = ("Операция 2 (PRS_TERMINAL_auto): нет нормы терминала SLF-42T-P1.3E для 22 AWG — в ячейке есть нормы для нескольких проводов — "
+               "нормы для одного провода нет")
 
-@pytest.mark.parametrize("text", [NO_SECTION, UNCONFIRMED])
+
+@pytest.mark.parametrize("text", [NO_SECTION, UNCONFIRMED, FOR_SEVERAL])
 def test_a_reason_named_for_the_first_time_is_told_without_a_revision(base, monkeypatch, text):
     """Coordinator 23.12.2026: no revision for the reason alone — but it reaches the card, the report and the journal at once."""
     _store(base, _derive(base))
@@ -564,7 +567,7 @@ def test_a_reason_named_for_the_first_time_is_told_without_a_revision(base, monk
     assert journal() == written  # told once: the second run adds nothing to the journal
 
 
-@pytest.mark.parametrize("text", [NO_SECTION, UNCONFIRMED, PINOUT, SIMILAR_WIRE])
+@pytest.mark.parametrize("text", [NO_SECTION, UNCONFIRMED, FOR_SEVERAL, PINOUT, SIMILAR_WIRE])
 def test_a_draft_gets_every_warning_at_once(base, monkeypatch, text):
     """No quiet warning is kept back from a draft: it would be issued without it (coordinator 23.12.2026)."""
     _store(base, _derive(base), issued=False)
