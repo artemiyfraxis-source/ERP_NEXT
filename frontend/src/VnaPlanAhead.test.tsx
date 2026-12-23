@@ -133,6 +133,111 @@ it("a trace is being recorded from the card — the state of the bench does not 
   expect(api.preview).not.toHaveBeenCalled();
 }));
 
+/** «Открыть сеанс» не прошёл: слова сервера — на пульте. */
+const read = () => document.querySelector(".vb-read") as HTMLElement;
+const pressOpen = async (words: string | RegExp) => { fireEvent.click(await screen.findByRole("button", { name: "Открыть сеанс для КБ" }));
+  await waitFor(() => expect(within(read()).getByRole("alert")).toHaveTextContent(words)); };
+const BUSY = { code: "device_busy", message: TRACE };
+
+it("one re-ask fails while the ВАЦ is still taken: the words stay, the next reading of the state asks again", () => timed(async () => {
+  let closed: object | null = BUSY;
+  const api = serve(async () => early(plan(), closed));
+  render(<VnaBench canEdit />);
+  await scan(kb);
+  await screen.findByText(`${TRACE}.`);
+  api.before.mockRejectedValueOnce(new ApiError("Сервер не ответил", 503));
+  await polls();
+  await waitFor(() => expect(api.before).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(read()).toHaveTextContent(TRACE));
+  expect(await cells()).toContain("TST-914");
+  await polls();
+  await waitFor(() => expect(api.before).toHaveBeenCalledTimes(3));
+  expect(read()).toHaveTextContent(TRACE);
+  closed = null;
+  await polls();
+  await waitFor(() => expect(read()).not.toHaveTextContent(TRACE));
+}));
+
+it("the recording ends between the refused opening and the first re-ask: the plan is asked once more, then the refusal goes", () => timed(async () => {
+  const api = serve(async () => early(plan()));
+  api.open.mockRejectedValue(new ApiError(TRACE, 409, BUSY));
+  render(<VnaBench canEdit />);
+  await scan(kb);
+  await scheme();
+  await pressOpen(/^ВАЦ занят/);
+  await waitFor(() => expect(api.before).toHaveBeenCalledTimes(2));
+  expect(read()).toHaveTextContent("ВАЦ занят");   // слова не мелькают: человек их прочтёт
+  await polls(2);
+  await waitFor(() => expect(read()).not.toHaveTextContent("ВАЦ занят"));
+  expect(api.before).toHaveBeenCalledTimes(3);
+  await polls(3);
+  expect(api.before).toHaveBeenCalledTimes(3);
+}));
+
+it("the page is hidden: nothing is re-asked; it is shown again — asked at once", () => timed(async () => {
+  let hidden = false;
+  vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+  const turn = async (value: boolean) => { hidden = value; fireEvent(document, new Event("visibilitychange")); await vi.advanceTimersByTimeAsync(50); };
+  const api = serve(async () => early(plan(), BUSY));
+  render(<VnaBench canEdit />);
+  await scan(kb);
+  await screen.findByText(`${TRACE}.`);
+  await turn(true);
+  const asked = api.before.mock.calls.length;
+  await polls(6);
+  expect(api.before).toHaveBeenCalledTimes(asked);
+  await turn(false);
+  await waitFor(() => expect(api.before).toHaveBeenCalledTimes(asked + 1));
+}));
+
+it("«Открыть сеанс» was refused, then the adapter of a port is taken off: the old refusal is gone, the plan of the new set speaks", async () => {
+  const other = "Станция не описана для порта без перехода";
+  const api = serve(async (opens) => early(opens.without_port_adapter ? plan({ adapters: [], refusal: { code: "station_setup", message: other } }) : plan()));
+  api.open.mockRejectedValue(new ApiError("Переход не найден", 409, { code: "station_setup", message: "Переход порта 2 не найден" }));
+  render(<VnaBench canEdit />);
+  await scan(kb);
+  await scheme();
+  await pressOpen("Переход порта 2 не найден");
+  fireEvent.click(within(await screen.findByRole("group", { name: /^Калибровка порта 2/ })).getByRole("button", { name: "снят" }));
+  await waitFor(() => expect(read()).toHaveTextContent(other));
+  expect(read()).not.toHaveTextContent("Переход порта 2 не найден");
+});
+
+it("a session is opened while the plan is on its way: the late answer is dropped — in the session and after it", async () => {
+  const answers: ((value: VnaPlanBefore) => void)[] = [];
+  const api = serve(() => new Promise((resolve) => { answers.push(resolve); }));
+  vi.spyOn(vnaBenchApi, "close").mockImplementation(async () => (now = state()));
+  render(<VnaBench canEdit />);
+  await scan(kb);
+  await waitFor(() => expect(answers).toHaveLength(1));
+  fireEvent.click(await screen.findByRole("button", { name: "Открыть сеанс для КБ" }));
+  await waitFor(() => expect(api.plan).toHaveBeenCalledTimes(1));
+  answers[0](early(plan()));
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(screen.queryByRole("region", { name: "План замера" })).not.toBeInTheDocument();
+  expect(api.plan).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть сеанс", hidden: true }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Закрыть сеанс?" })).getByRole("button", { name: "Закрыть сеанс" }));
+  await waitFor(() => expect(answers).toHaveLength(2));
+  expect(await ahead()).toHaveTextContent("Считаю план замера…");
+  expect(await ahead()).not.toHaveTextContent("TST-914");
+});
+
+it("a session is closed: the norm and the band are those of the plan before the next one, not of the former session", async () => {
+  now = state({ session: session() });
+  const api = serve(async () => early(plan({ norm_vswr: 1.5, band_mhz: [1, 3000] })));
+  vi.spyOn(vnaBenchApi, "close").mockImplementation(async () => (now = state()));
+  render(<VnaBench canEdit />);
+  await scan(kb);
+  await waitFor(() => expect(api.plan).toHaveBeenCalled());
+  const fields = () => document.querySelector(".vb-item")!;
+  await waitFor(() => expect(fields()).toHaveTextContent("≤ 1,35"));
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть сеанс", hidden: true }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Закрыть сеанс?" })).getByRole("button", { name: "Закрыть сеанс" }));
+  await waitFor(() => expect(fields()).toHaveTextContent("≤ 1,5"));
+  expect(fields()).toHaveTextContent("3 000 МГц");
+});
+
 it("«Открыть сеанс» was refused, then a КБ without a norm is scanned: the old refusal is gone, the reason of this item stands", async () => {
   const noNorm = "План замера КБ не готов: в ЭТК нет нормы КСВН";
   const api = serve(async (_opens, target) => early((target as { position?: number }).position === 4 ? plan({ adapters: [], refusal: { code: "no_norm", message: noNorm } }) : plan()));
@@ -141,7 +246,6 @@ it("«Открыть сеанс» was refused, then a КБ without a norm is sca
   await scan(kb);
   await scheme();
   fireEvent.click(screen.getByRole("button", { name: "Открыть сеанс для КБ" }));
-  const read = () => document.querySelector(".vb-read") as HTMLElement;
   await waitFor(() => expect(within(read()).getByRole("alert")).toHaveTextContent("ВАЦ занят"));
   await scan({ ...kb, position: 4, serial: "FRX.990К.КБ2.4" } as VnaBenchTarget);
   await waitFor(() => expect(read()).toHaveTextContent(noNorm));

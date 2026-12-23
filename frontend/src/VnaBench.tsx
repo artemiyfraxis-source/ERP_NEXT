@@ -733,7 +733,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onC
       freshReadings={!loadError && state.device.agent_online && state.device.vna_online !== false}
       view={session && canAct && state.calibration.valid ? (assembly: boolean) => <ViewSwitch session={session} screens={screens} assembly={assembly}
         disabled={Boolean(busy) || Boolean(session.command)} show={showScreen} /> : undefined}
-      loadError={loadError} openError={session ? "" : openError} forgetOpenError={() => setOpenError("")} adapterChoice={adapterChoice} onAdapter={(port, off) => setBareWanted((now) => [...now.filter((one) => one !== port), ...(off ? [port] : [])])}
+      loadError={loadError} openError={session ? "" : openError} forgetOpenError={() => setOpenError("")} adapterChoice={adapterChoice} onAdapter={(port, off) => { setOpenError(""); setBareWanted((now) => [...now.filter((one) => one !== port), ...(off ? [port] : [])]); }}
       openChecks={session && canAct ? () => setPanel("checks") : undefined} checkSteps={checkSteps}
       abort={session?.command && canRecover && session.state !== "aborting" ? abortCommand : undefined} abortBusy={Boolean(busy)}
       onPlan={(target, plan) => { if (session) seenPlans.current.set(seenKey(session.id, target), plan); }}
@@ -1907,7 +1907,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
   function itemFields(): ReactNode {
     if (!target || kitMode) return null;
     const field = (name: string, value: ReactNode, kind = "") => value ? <div key={name} className={kind || undefined}><dt>{name}</dt><dd>{value}</dd></div> : null;
-    const told = plan ?? earlyPlan, limit = norm ?? earlyPlan?.norm_vswr ?? batch?.norm.vswr_max ?? null, band = told && !told.refusal ? told.band_mhz : batch?.norm.band_mhz ?? null;
+    const told = earlyPlan ?? plan, limit = (earlyPlan ? earlyPlan.norm_vswr : norm) ?? batch?.norm.vswr_max ?? null, band = told && !told.refusal ? told.band_mhz : batch?.norm.band_mhz ?? null;
     const common = [field("Норма КСВН", limit !== null ? `≤ ${vswr(limit)}` : told && !told.refusal ? "не определена" : aheadChain && earlyPlan ? "—" : "", "limit"), field("Полоса", band && band[0] != null && band[1] != null ? bandMhz(band[0], band[1]) : "")];
     if (target.kind === "assembly") { const serials = batch?.serials.filter((serial) => serial.in_sample !== false || serial.latest) ?? [], done = serials.filter(countedMeasure).length;
       return <dl className="vb-item">{field("Изделие", target.serial || `изделие № ${target.position}`, "no")}{field("Наименование", target.name, "name")}{field("Проект", batch?.task.project)}{field("КБ", batch?.task.item?.trim() || target.item)}

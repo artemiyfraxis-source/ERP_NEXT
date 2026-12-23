@@ -45,17 +45,20 @@ export const unknownRoute = (reason: unknown): boolean => reason instanceof ApiE
 export const benchKey = ({ device, restore_fence }: VnaBenchState): string => JSON.stringify([device.bound_agent_id ?? "", device.agent_online, device.vna_online ?? null, device.s2vna_ready, device.refusal?.code ?? "", Boolean(restore_fence)]);
 const looksFree = ({ device, restore_fence }: VnaBenchState) => device.agent_online && device.vna_online !== false && !device.refusal && !restore_fence;
 
-interface Asked { found: PlanBefore | null; error: string; at: VnaBenchState | null }
-const NOTHING: Asked = { found: null, error: "", at: null };
+interface Asked { found: PlanBefore | null; error: string; at: VnaBenchState | null;
+  /** Сеанс не открылся, а план говорит, что открыть можно: переспросим ещё раз, прежде чем убрать отказ. */
+  doubt: boolean }
+const NOTHING: Asked = { found: null, error: "", at: null, doubt: false };
 /** `target` null — показывать нечего (сеанс открыт, изделие не выбрано). План спрашивается, когда выбрали изделие или сменили «на кабеле / снят»;
  *  ещё раз — когда изменилось состояние стенда или сеанс не открылся. Запись трассы с карточки прибора в состоянии не видна: пока отказ
- *  стоит, а стенд с виду свободен, он перепроверяется вместе с чтением состояния. `freed` — отказ снят. */
+ *  стоит, а стенд с виду свободен, он перепроверяется вместе с чтением состояния; на скрытой странице — нет. `freed` — отказ снят. */
 export function usePlanBefore(target: VnaBenchTarget | null, fields: VnaBenchSessionInput, state: VnaBenchState, openError: string, freed: () => void) {
-  const [seen, setSeen] = useState<Asked>(NOTHING), [known, setKnown] = useState(true), [attempt, setAttempt] = useState(0);
+  const [seen, setSeen] = useState<Asked>(NOTHING), [known, setKnown] = useState(true), [attempt, setAttempt] = useState(0), [hidden, setHidden] = useState(() => document.hidden);
   const about = target && known ? bareTarget(target) : null, bench = benchKey(state);
-  const now = { key: about ? JSON.stringify([about, fields, attempt]) : "", bench, openError, tick: seen.found?.closed && looksFree(state) && state !== seen.at ? state : null };
+  const now = { key: about ? JSON.stringify([about, fields, attempt]) : "", bench, openError, tick: (seen.found?.closed || seen.doubt && openError) && !hidden && looksFree(state) && state !== seen.at ? state : null };
   const was = useRef<typeof now>({ ...now, key: "" }), request = useRef(0), waiting = useRef(false);
   useEffect(() => () => { request.current += 1; }, []);
+  useEffect(() => { const look = () => setHidden(document.hidden); document.addEventListener("visibilitychange", look); return () => document.removeEventListener("visibilitychange", look); }, []);
   useEffect(() => {
     const before = was.current;
     was.current = now;
@@ -68,13 +71,13 @@ export function usePlanBefore(target: VnaBenchTarget | null, fields: VnaBenchSes
     // Тот же вопрос ещё раз: прежний план остаётся на экране, пока нет нового ответа.
     (old ? vnaBenchApi.planBefore(fields, old.target).then((answer): PlanBefore => ({ ...old, ...readAhead(answer) })) : planAhead(vnaBenchApi.planBefore, about, fields)).then((found) => {
       if (!still()) return;
-      setSeen({ found, error: "", at: state });
-      if (old?.closed && !found.closed) freed();
+      setSeen({ found, error: "", at: state, doubt: !found.closed && changed && Boolean(now.openError) });
+      if (!found.closed && (old?.closed || !fresh && !changed && seen.doubt)) freed();
     }, (reason) => {
       if (!still()) return;
       if (unknownRoute(reason)) setKnown(false);
-      // Стенд другой, а ответа нет: план об изделии прежний, прежняя причина — уже нет.
-      else setSeen(old ? { found: { ...old, closed: "" }, error: "", at: state } : { found: null, error: failureText(reason, "Не удалось составить план замера"), at: null });
+      // Ответа нет, план об изделии прежний. Стенд другой — прежняя причина уже ни при чём; тот же — она стоит, и следующее чтение переспросит.
+      else setSeen((shown) => old ? { ...shown, found: { ...old, closed: changed ? "" : old.closed }, at: state } : { ...NOTHING, error: failureText(reason, "Не удалось составить план замера") });
     }).finally(() => { if (still()) waiting.current = false; });
   }, [now.key, now.bench, now.openError, now.tick]);
   return { found: about ? seen.found : null, error: about ? seen.error : "", known, retry: () => setAttempt((value) => value + 1) };
