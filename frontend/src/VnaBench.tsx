@@ -491,12 +491,14 @@ function ArinstCalibration({ reason, session, act, result, panelRef, kits, pinne
 }
 
 /** `otkSerial` — заводской номер изделия из карточки ОТК (ссылка `otk_serial`): рабочее место находит его само, как при скане. */
-export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onClassic }: {
+export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onClassic, fresh = false }: {
   canEdit: boolean; connection?: (device: VnaBenchDevice) => ReactNode; otkSerial?: string;
   /** Карточка прибора отдаёт шапку рабочему месту (владелец 04.12.2026): «Журнал замеров» и «Закрыть» — в одной строке. */
   close?: () => void; onJournal?: () => void;
   /** Временно, до проверки этого окна на приборе: открыть старое (`vnaClassic`). */
   onClassic?: () => void;
+  /** Окно только что сменили: изделие выбирают заново — на кабелях могло быть не последнее измеренное. */
+  fresh?: boolean;
 }) {
   const [state, setState] = useState<VnaBenchState | null>(null);
   const [error, setError] = useState("");
@@ -684,12 +686,13 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onC
     if (!screen) return;
     void showScreen(screen.id).then(setMenuError);
   };
-  /** Старое окно стенда не ведёт: переходы, поставленные на этой схеме, оно не сменит — об этом до перехода. */
+  /** Старое окно стенда не ведёт: переходы, поставленные на этой схеме, оно не сменит — об этом до перехода. Стенд сеанса записан
+   *  здесь — сервер не примет выбор старого окна и тогда, когда со схемы всё снято: только новый сеанс начинается без него. */
   const toClassic = async () => {
-    const put = (state.stand?.links ?? []).some((entry) => entry.links.length > 0);
+    const put = Boolean(state.stand?.stored) || (state.stand?.links ?? []).some((entry) => entry.links.length > 0);
     if (put && !await ask({ title: "Перейти в старое окно?", action: "Перейти в старое окно", text: <>
-      <p>Перед переходом снимите переходы со схемы («Снять») — старое окно не умеет менять переходы, поставленные здесь.</p>
-      <p>Заменить там переход у КБ не получится: сервер откажет. Отказ из-за стороны перехода оно только покажет словами, план заново не прочитает.</p>
+      <p>Старое окно не умеет менять переходы, поставленные здесь. Перед переходом снимите переходы на обоих портах («Снять»), закройте сеанс и откройте новый.</p>
+      <p>Иначе заменить там переход у КБ не получится: сервер откажет до конца сеанса. Отказ из-за стороны перехода оно только покажет словами, план заново не прочитает.</p>
     </> })) return;
     onClassic?.();
   };
@@ -711,7 +714,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onC
       {session && canAct && <><hr /><button type="button" className="danger-text" disabled={Boolean(busy) || Boolean(session.command)} onClick={closeSession}>Закрыть сеанс</button></>}
     </>} />;
   return <section className="vna-bench vb" aria-label="ВАЦ — рабочее место">
-    <ObjectPanel latest={stateNow} reload={reload} linkedNumber={otkSerial} state={state} session={session} calibrationValid={state.calibration.valid} canEdit={canAct}
+    <ObjectPanel fresh={fresh} latest={stateNow} reload={reload} linkedNumber={otkSerial} state={state} session={session} calibrationValid={state.calibration.valid} canEdit={canAct}
       busy={Boolean(busy) || commandBusy} blockedStart={notReady} act={act} open={open}
       freshReadings={!loadError && state.device.agent_online && state.device.vna_online !== false}
       view={session && canAct && state.calibration.valid ? (assembly: boolean) => <ViewSwitch session={session} screens={screens} assembly={assembly}
@@ -943,14 +946,14 @@ export const fixtureSummary = (target: Extract<VnaBenchTarget, { kind: "instrume
   return [chain, pair].filter(Boolean).join(" · ");
 };
 /** Норма объекта одной строкой (один раз на экране): «норма КСВН ≤ 1,298, 1–4 000 МГц (IEC 61169-8)». */
-function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, busy, blockedStart, act, open, header, visible, freshReadings, view, loadError,
+function ObjectPanel({ fresh = false, linkedNumber, state, session, calibrationValid, canEdit, busy, blockedStart, act, open, header, visible, freshReadings, view, loadError,
   openChecks, checkSteps = 0, abort, abortBusy = false, onPlan, openError = "", latest, reload, adapterChoice, onAdapter }: {
   openError?: string;
   /** Последний ответ сервера: может быть новее `state` этого рендера. */
   latest: { current: VnaBenchState | null };
   reload: () => Promise<VnaBenchState | null>;
   adapterChoice: StandPortChoice | null; onAdapter: (port: 1 | 2, off: boolean) => void;
-  linkedNumber?: string; state: VnaBenchState; visible: boolean; loadError?: string;
+  fresh?: boolean; linkedNumber?: string; state: VnaBenchState; visible: boolean; loadError?: string;
   /** Шапка и полосы над рабочим местом: поле скана и что выбрано на экране — полоса неудачи сверяет с потерянным и может вернуть его
    *  переходы на схему. */
   header: (scan: ReactNode, chosen: BenchChosen, restoreLinks: () => void) => ReactNode;
@@ -969,7 +972,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<VnaBenchTarget[] | null>(null);
   // Страницу открыли заново: на неудачном шаге на экране потерянное, с его переходами; на фазе проверки на кабелях её мера.
-  const [target, showTarget] = useState<VnaBenchTarget | null>(() => { const last = session?.failure?.target ? withLinks(session.failure.target, session.failure.target)
+  const [target, showTarget] = useState<VnaBenchTarget | null>(() => { if (fresh) return null; const last = session?.failure?.target ? withLinks(session.failure.target, session.failure.target)
     : (session?.failure?.check_id || openCheck(session)?.status === "running" ? null : session?.items.at(-1)?.target ?? null); return last ? pairLinks(withoutPorts(last), state) : null; });
   // Что на схеме СЕЙЧАС: пока сервер отвечает, оператор уже мог отсканировать другое изделие — поздний ответ его не возвращает.
   const failedStep = session?.state === "recovery_required" && !session.command;
@@ -1003,13 +1006,13 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const [kitFixtures, setKitFixtures] = useState<KitFixtures>([null, null]);
   const [kitReversed, setKitReversed] = useState<KitReversed>([null, null]);   // null — сторону здесь не называли: её говорит стенд
   const [choice, setChoice] = useState<ConfigMode | null>(() => linkedNumber ? "otk"
-    : session?.items.at(-1) ? modeOf(session.items.at(-1)!.target) : null);
+    : !fresh && session?.items.at(-1) ? modeOf(session.items.at(-1)!.target) : null);
   const [passportError, setPassportError] = useState("");
   // Замер не начат: сервер назвал, что в цепочке изменилось с тех пор, как план показан.
-  const [chainNotice, setChainNotice] = useState("");
+  const [chainNotice, setChainNotice] = useState(fresh ? "Окно сменили — отсканируйте изделие заново" : "");
   // «Заводской №» своей сборки для следующего замера (владелец 17.12.2026): как набран; после перезагрузки — номер последней.
   const [adhocNumber, setAdhocNumber] = useState(() => {
-    const last = session?.failure?.target ?? session?.items.at(-1)?.target;
+    const last = fresh ? null : session?.failure?.target ?? session?.items.at(-1)?.target;
     return last?.kind === "adhoc" ? last.factory_number ?? "" : "";
   });
   // Причина подтверждения «Годно» через переход без подтверждённых данных (СТО ФРАК-002) — пишется в замер и журнал.

@@ -8,3 +8,6 @@
 
 Удалять вместе: эту папку, `vnaWindowChoice.ts` с тестом `VnaClassic.test.tsx`, выбор в `PlanarWork` (`AnalyserCard.tsx`) и
 `onClassic` в `VnaBench.tsx`.
+
+Не из `main`: `fresh` в `VnaBench.tsx` (после смены окна изделие выбирают заново) и сам `VnaClassic.*`. Рядом — тесты окна с `main` в том же
+виде (пути импортов и имена классов); вне папки удалить ещё `VnaWindowGuard.tsx` с тестом, `fresh` в новом `VnaBench.tsx` и `vna` в `MachinesPage.tsx`.

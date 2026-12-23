@@ -192,6 +192,21 @@ it("«Журнал замеров» in the card header opens its own window: mea
   await waitFor(() => expect(calls).toContain("GET /api/production/vna-bench/history?date_from=2026-11-27&date_to=2026-11-28"));
 });
 
+it("a link with `?vna=classic` opens the old window; closing the card takes it out of the address, and the browser does not remember it", async () => {
+  serve([]);
+  window.history.replaceState({}, "", "/?section=machines&tab=vna&vna=classic");
+  render(<MachinesPage canQuality />);
+  const card = await screen.findByRole("dialog", { name: /СИ\.002/ });
+  expect(await within(card).findByText(/Старое окно стенда — временно/, {}, { timeout: 15000 })).toBeInTheDocument();
+  expect(window.location.search).toContain("vna=classic");
+  document.querySelectorAll("link[data-vna-classic]").forEach((one) => fireEvent.load(one));
+  await waitFor(() => expect(card.querySelector(".vnac-strip")).not.toBeNull());
+  fireEvent.click(within(card).getByRole("button", { name: "Закрыть" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  await waitFor(() => expect(window.location.search).toBe("?section=machines"));
+  expect(window.localStorage.getItem("erp-vna-window")).toBeNull();
+}, 30000);
+
 it("a second otk_serial link on the open page searches the new number", async () => {
   const calls: string[] = [];
   serve(calls);

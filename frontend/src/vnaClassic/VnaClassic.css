@@ -1,6 +1,8 @@
 /* Строка над старым окном стенда: что это и как вернуться. */
 .vna-classic-line { margin: 0; padding: 4px; font-size: 13px; color: var(--muted-foreground); }
 .vna-classic-line .link-button { padding: 0; min-height: 0; font-size: 13px; }
+/* Только ловит набранное — раскладку не меняет. */
+.vna-classic-box { display: contents; }
 /* Правила старого окна, которых в styles.css больше нет. */
 :where(.vna-classic) .vna-bench-pair select { min-width: 280px; max-width: 340px; }
 :where(.vna-classic) .vna-bench-fixture-chain { display: grid; gap: 4px; align-content: start; }
