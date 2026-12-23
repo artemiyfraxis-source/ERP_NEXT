@@ -192,9 +192,11 @@ BREAKS = ["; ", ";", "\n", " \n", "\n\n", "; \n"]
 
 @pytest.mark.parametrize("breaks", [BREAKS, [*BREAKS, " ", "  ", ", "]], ids=["by lines", "glued too"])
 def test_one_wire_never_gets_a_value_said_for_several(breaks):
-    grammar, served, refused = Grammar(1622), 0, 0
+    grammar, tried, served, refused = Grammar(1622), "", 0, 0
     for turn in range(3000):
-        cell, lines = grammar.joined(grammar.cell(), breaks)
+        items = grammar.cell()
+        tried += " ".join(item.text.replace("\n", " ") for item in items)
+        cell, lines = grammar.joined(items, breaks)
         allowed = _allowed(lines)
         place = ("height", "height", "force", "upper force")[turn % 4]
         saved = normalize_crimp_text(cell)
@@ -205,6 +207,7 @@ def test_one_wire_never_gets_a_value_said_for_several(breaks):
                 assert given <= allowed, (text, wire, given - allowed)
                 served, refused = served + bool(given), refused + (not given)
     assert served > 5000 and refused > 5000  # neither an empty promise nor a refusal of everything
+    assert [mark for mark in [*SEVERAL, *TOGETHER, *WORDS, *(note for _sign, note in FOOTNOTES)] if mark not in tried] == []
 
 
 def _main_reading(cell: str, awg: int) -> str:
@@ -242,12 +245,6 @@ def test_what_stands_before_the_first_word_for_several_is_read_as_on_main():
                 assert normalize_crimp_text(row.crimp_height) in map(normalize_crimp_text, expected), (cell, awg)
                 whole += bool(expected[0])
     assert whole > 4000
-
-
-def test_every_spelling_is_tried():
-    grammar = Grammar(1622)
-    said = " ".join(item.text.replace("\n", " ") for _ in range(12000) for item in grammar.cell())
-    assert [mark for mark in [*SEVERAL, *TOGETHER, *WORDS, *(note for _sign, note in FOOTNOTES)] if mark not in said] == []
 
 
 def test_one_wire_takes_from_every_row_of_the_mirror_what_it_takes_on_main():
