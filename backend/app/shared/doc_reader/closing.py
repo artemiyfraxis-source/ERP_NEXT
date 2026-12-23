@@ -346,6 +346,7 @@ class ParsedDoc:
     issues: list[str] = field(default_factory=list)
     rows_gross: float | None = None  # the rows with VAT added up; None — a row has no sum
     fixes: int = 0
+    remark: str = ""  # of the file, not of the reading: shown with the issues, the verdict does not depend on it
 
     @property
     def status(self) -> str:

@@ -155,6 +155,35 @@ def test_the_columns_of_a_cyrillic_single_byte_font_are_counted_as_before():
     assert [float(font["/Widths"][code]) for code in (ord("A"), ord("7"), 192, 193)] == [365, 355, 600, 493]
 
 
+def test_the_space_of_a_font_is_left_as_the_font_states_it():
+    """The space's width decides which pieces of a line are put together: with a made-up one the name of a row went to
+    the end of the row before it."""
+    from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject, NumberObject
+
+    from app.shared.pdf_layout import widths_by_character
+
+    composite = DictionaryObject({
+        NameObject("/Subtype"): NameObject("/Type0"), NameObject("/BaseFont"): NameObject("/ABCDEF+Arial"),
+        NameObject("/Encoding"): NameObject("/Identity-H"),
+        NameObject("/DescendantFonts"): ArrayObject([DictionaryObject({
+            NameObject("/Subtype"): NameObject("/CIDFontType2"), NameObject("/DW"): NumberObject(1000),
+            NameObject("/W"): ArrayObject([NumberObject(36), ArrayObject([NumberObject(667)])])})])})
+    before = repr(composite)
+    widths_by_character(composite)
+    assert repr(composite) == before
+
+    names = DecodedStreamObject()  # a subset font renumbers its glyphs: code 33 is the space, 32 is «A»
+    names.set_data(b"begincmap\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+                   b"2 beginbfchar\n<20> <0041>\n<21> <0020>\nendbfchar\nendcmap")
+    subset = DictionaryObject({
+        NameObject("/Subtype"): NameObject("/TrueType"), NameObject("/BaseFont"): NameObject("/ABCDEF+Arial"),
+        NameObject("/FirstChar"): NumberObject(32), NameObject("/ToUnicode"): names,
+        NameObject("/Widths"): ArrayObject([NumberObject(667), NumberObject(278)]),
+        NameObject("/FontDescriptor"): DictionaryObject({NameObject("/MissingWidth"): NumberObject(750)})})
+    widths_by_character(subset)
+    assert [float(subset["/Widths"][code]) for code in (32, 33)] == [667, 278]
+
+
 def test_a_font_without_its_widths_leaves_the_pdf_to_the_small_extractor():
     """`identity_pdf`'s composite font names no descendant (no glyph widths): laid out with made-up widths, a name would
     fall apart into columns — the name and the date come from the small extractor's text."""

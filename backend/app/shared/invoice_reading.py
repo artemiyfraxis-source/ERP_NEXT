@@ -79,12 +79,12 @@ def read_invoice(content: bytes, plain: str | None = None) -> InvoiceReading:
     if plain is None:
         plain = pdf_text(content)
     layout = pdf_layout(content)
-    undecoded = tuple(filter(None, (undecoded_remark(content),)))
     text, pages = layout.text, layout.pages
     if len(_CYRILLIC.findall(text)) < 10 <= len(_CYRILLIC.findall(plain)):
         text, pages = plain, []
     if len(text.strip()) < SCAN_TEXT:
-        return InvoiceReading(issues=reading_issues(InvoiceHeader(), ()) + undecoded)
+        return InvoiceReading(issues=reading_issues(InvoiceHeader(), ()))
     header = parse_invoice_text(text)
     lines = tuple(parse_invoice_lines(pages))
+    undecoded = tuple(filter(None, (undecoded_remark(content),)))
     return InvoiceReading(header, lines, text[:MAX_TEXT], False, reading_issues(header, lines) + undecoded)

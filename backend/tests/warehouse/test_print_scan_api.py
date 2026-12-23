@@ -854,3 +854,35 @@ def test_a_canon_on_a_network_port_makes_no_card_on_that_pc(stand):
         shown = stations(session, rows, now)
     assert [row["name"] for row in shown] == ["Принтер документов Pantum BM2300"]
     assert shown[0]["station"]["printers"] == ["Pantum BM2300"]
+
+
+def test_a_plain_scan_and_a_stitched_drawing_are_counted_before_their_pages_are_read(monkeypatch):
+    from pypdf import PdfReader as Reader
+
+    from app.modules.techcards.drawing_merge import DrawingMergeError, merge_pdfs
+    from app.modules.warehouse.domain import WarehouseValidationError
+    from app.modules.warehouse.plain_scans import _joined, _pdf_pages
+
+    sheet = _page_tree_pdf(120)
+    assert _pdf_pages(sheet) == 120 and _pdf_pages(b"%PDF broken") == 1
+    assert _pdf_pages(_joined(sheet, _page_tree_pdf(80))) == 200
+    assert merge_pdfs([("а.pdf", sheet), ("б.pdf", sheet)]).pages == [("а.pdf", 120), ("б.pdf", 120)]
+    with pytest.raises(WarehouseValidationError, match="больше 200 страниц"):
+        _joined(sheet, _page_tree_pdf(81))
+    with pytest.raises(DrawingMergeError, match="больше 500 страниц — «б.pdf» не помещается"):
+        merge_pdfs([("а.pdf", _page_tree_pdf(400)), ("б.pdf", sheet)])
+    monkeypatch.setattr(Reader, "get_num_pages", lambda self: pytest.fail("the pages must not be read"))
+    with pytest.raises(WarehouseValidationError, match="больше 200 страниц"):
+        _pdf_pages(_page_tree_pdf(20_000, count=1))
+
+
+def test_a_page_tree_too_tangled_to_count_is_over_any_limit():
+    from io import BytesIO
+
+    from pypdf import PdfReader
+
+    from app.shared import pdf_pages as module
+
+    tangled = _page_tree_pdf(3).replace(b"[3 0 R", b"[" + b"2 0 R " * 60_000 + b"3 0 R")
+    tangled = tangled[:tangled.index(b"xref\n")] + b"trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+    assert module.more_pages_than(PdfReader(BytesIO(tangled + b"startxref\n0\n%%EOF\n")), 100)

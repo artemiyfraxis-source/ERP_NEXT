@@ -31,6 +31,7 @@ from __future__ import annotations
 import io
 import logging
 import math
+import re
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -199,13 +200,29 @@ def numbers_in_place(font: Any) -> None:
                 value = part[key]
                 if isinstance(value, (int, float, str)):
                     part[key] = value
+    if font.get("/Subtype") == "/Type3":
+        _type3_widths(font)
+
+
+def _type3_widths(font: Any) -> None:
+    """The /Widths of a Type3 font are in the units of its own /FontMatrix. pypdf 6.19 took them as thousandths, whole,
+    like any other font's; pypdf 7 converts them, and once more when they are written back (`widths_by_character`):
+    «200» sixty points wide swallowed the «3,66» beside it. With this matrix there is nothing to convert."""
+    font[NameObject("/FontMatrix")] = ArrayObject(FloatObject(value) for value in ("0.001", 0, 0, "0.001", 0, 0))
+    widths = font.get("/Widths")
+    widths = widths.get_object() if widths is not None else None
+    if isinstance(widths, ArrayObject):
+        font[NameObject("/Widths")] = ArrayObject(NumberObject(int(width.get_object())) for width in widths)
 
 
 def widths_by_character(font: Any) -> None:
     """The /Widths of a single-byte font as the laid out text has always counted them: by the CHARACTER a code stands
     for, not by the code. A Cyrillic letter has no width of its own then and takes the default one. The columns of that
     text are counted in such widths, and so are the names cut by them, which the shop's learned names are compared with;
-    pypdf 7 takes the exact width and moves the columns."""
+    pypdf 7 takes the exact width and moves the columns.
+
+    A space the font states no width for is left to pypdf: a width written here also decides which pieces of a line
+    pypdf puts together, and rows of real offers came apart."""
     if font.get("/Subtype") == "/Type0" or "/Widths" not in font:
         return
     read = Font.from_font_resource(font)
@@ -226,6 +243,18 @@ def _space_width(font: Any) -> float:
         return own
     default = font.character_widths["default"]
     return default if font.font_descriptor.flags & FontFlags.FIXED_PITCH else default // 2
+
+
+_KNOWN_CMAPS = re.compile(r"/Identity-|UCS2|UTF16")
+
+
+def _codec(resource: Any, font: Any) -> Any:
+    """The font's encoding; for a composite one named by a CMap pypdf does not know — that name, no codec: pypdf 6.19
+    skipped its strings, pypdf 7 reads them as UTF-16, which they may not be."""
+    name = resource.get("/Encoding")
+    unknown = (resource.get("/Subtype") == "/Type0" and font.encoding == "utf-16-be" and isinstance(name, str)
+               and not _KNOWN_CMAPS.search(name))
+    return str(name) if unknown else font.encoding
 
 
 def _characters(font: Any, value: bytes) -> str:
@@ -294,7 +323,7 @@ class _Page:
                             raise KeyError("/DescendantFonts")  # as pypdf 6.19: the table is broken from here on
                         numbers_in_place(obj)
                         font = self.font_type.from_font_resource(obj)
-                        self.font_cache[key] = replace(font, space_width=_space_width(font))
+                        self.font_cache[key] = replace(font, space_width=_space_width(font), encoding=_codec(obj, font))
                     out[name] = self.font_cache[key]
         except Exception:  # noqa: BLE001 — a broken font table: the text of other fonts is still read
             log.debug("invoice PDF: font table not read", exc_info=True)

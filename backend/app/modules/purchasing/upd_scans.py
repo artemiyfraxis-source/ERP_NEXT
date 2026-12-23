@@ -28,7 +28,7 @@ from sqlalchemy import Select, delete, select
 from app.shared.doc_reader import closing
 from app.shared.identity import Actor
 from app.shared.inn import checked_inn
-from app.shared.pdf_text import UNDECODED
+from app.shared.pdf_text import undecoded_text
 
 from . import upd_parse
 from .infrastructure import SupplierRow, UpdDocumentRow, UpdLineRow
@@ -72,6 +72,7 @@ class ScanDocument:
     # The document reader's answer per page, as the warehouse keeps it with the file (None — a page no model read);
     # () — the scan was read without the model: the lines above, no money.
     pages: tuple[dict | None, ...] = ()
+    undecoded: str = ""  # where the PDF's text has codes without a character: a remark, the verdict stays
 
 
 def document_id(file_key: str) -> str:
@@ -84,8 +85,9 @@ def version(doc: ScanDocument) -> str:
     (no `pages`) digests as before the pages were kept (27.10.2026): its document is not marked «changed after the
     buyer's check» by the merge alone."""
     fields = asdict(doc)
-    if not fields["pages"]:
-        fields.pop("pages")
+    for name in ("pages", "undecoded"):
+        if not fields[name]:
+            fields.pop(name)
     data = json.dumps(fields, ensure_ascii=False, sort_keys=True, default=str)
     return f"wh|{hashlib.sha1(data.encode('utf-8')).hexdigest()}"
 
@@ -134,16 +136,15 @@ def _values(doc: ScanDocument, parsed: closing.ParsedDoc | None, inn: str, md5: 
         "parser_updated": version(doc), "synced_at": now,
     }
     if parsed is None:
-        issues = [CHECK_NOTE] + [remark for remark in (doc.warning, inn_remark) if remark]
+        issues = [CHECK_NOTE] + [remark for remark in (doc.warning, inn_remark, undecoded_text(doc.undecoded)) if remark]
         return {**common, "status": STATUS, "kind": KIND, "issues": "; ".join(issues), "seller_kpp": "",
                 "buyer_inn": "", "total_net": None, "total_vat": None, "total_gross": None,
                 "line_count": len(doc.lines)}
     # The reader's own remarks: a page the model did not read is named there («их строк в разборе нет») — the
     # warehouse's fallback note about it would only repeat it.
     values = upd_parse.header_values(parsed)
-    undecoded = doc.warning[doc.warning.index(UNDECODED):] if UNDECODED in doc.warning else ""  # it goes last there
-    issues = "; ".join(part for part in (inn_remark, values["issues"], undecoded) if part)
-    status = closing.CHECK if (inn_remark or undecoded) and values["status"] == closing.OK else values["status"]
+    issues = "; ".join(part for part in (inn_remark, values["issues"], undecoded_text(doc.undecoded)) if part)
+    status = closing.CHECK if inn_remark and values["status"] == closing.OK else values["status"]
     return {**common, "status": status, "kind": values["kind"], "issues": issues,
             "seller_kpp": values["seller_kpp"], "buyer_inn": values["buyer_inn"], "total_net": values["total_net"],
             "total_vat": values["total_vat"], "total_gross": values["total_gross"], "line_count": len(parsed.lines)}

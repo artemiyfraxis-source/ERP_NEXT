@@ -2,10 +2,11 @@
 
 import base64
 
-from sqlalchemy import select
+import pytest
+from sqlalchemy import func, select
 
 from app.modules.procurement.application import consume_procurement_requested
-from app.modules.procurement.infrastructure import SqlAlchemyProcurementUnitOfWork
+from app.modules.procurement.infrastructure import ProcurementFileRow, SqlAlchemyProcurementUnitOfWork
 from app.shared.events import OutboxMessage
 from app.shared.persistence import AuditEventRow
 from tests.pdf_samples import fpdf_pages_pdf, identity_pdf
@@ -222,6 +223,33 @@ def test_offer_prices_without_vat_keep_rows_awaiting_invoice(procurement_api):
     ]
     assert all(line["invoice_url"] is None for line in result)
     assert not events(sessions, "procurement.invoice_recorded")
+
+
+@pytest.mark.parametrize(("name", "part", "message"), [
+    ("КП.xlsx", "xl/media/plan.bmp", "Архив распаковывается в 201,1 МБ — больше 200 МБ"),
+    ("КП.docx", "word/document.xml", "word/document.xml в архиве — 33 МБ после распаковки, больше 32 МБ")])
+def test_a_file_over_a_limit_is_refused_and_nothing_of_it_is_kept(procurement_api, name, part, message):
+    import io
+    import zipfile
+
+    client, _, sessions = procurement_api
+    number, _lines = order(client, sessions, PARTS[:1])
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", "x" * 1000)
+        with archive.open(part, "w", force_zip64=True) as entry:
+            for _ in range(33 if part.endswith(".xml") else 201):
+                entry.write(bytes(1024 * 1024))
+
+    def kept() -> tuple[int, int]:
+        with sessions() as session:
+            return (session.scalar(select(func.count()).select_from(ProcurementFileRow)),
+                    session.scalar(select(func.count()).select_from(AuditEventRow)))
+
+    before = kept()
+    refused = recognize(client, number, buffer.getvalue(), kind="kp", name=name)
+    assert refused.status_code == 422 and refused.json()["detail"] == message
+    assert kept() == before
 
 
 def test_a_document_with_codes_without_a_character_says_so_on_the_order_screen(procurement_api):

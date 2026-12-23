@@ -224,6 +224,42 @@ def test_the_table_of_a_composite_font_without_its_widths_is_broken_as_before():
     assert pdf_layout(identity_pdf(["Счёт № 5"])).text == "\n" and pdf_text(identity_pdf(["Счёт № 5"])) == "Счёт № 5"
 
 
+def type3_pdf(shows: list[tuple[int, int, str]], matrix: bytes, digit: bytes, space: bytes) -> bytes:
+    """A Type3 font (drawn glyphs) with a ToUnicode map; its widths are in the units of `matrix`. One text block."""
+    known = "0123456789,Кол-во ценаштИг:"
+    codes = {char: 33 + number for number, char in enumerate(sorted(set(known) - {" "}))} | {" ": 32}
+    widths = b" ".join(space if code == 32 else digit for code in range(32, 33 + len(codes)))
+    mapped = b"".join(b"<%02X> <%04X>\n" % (code, ord(char)) for char, code in codes.items())
+    content = b"BT /F1 10 Tf " + b"".join(
+        b"1 0 0 1 %d %d Tm <%s> Tj\n" % (x, y, b"".join(b"%02X" % codes[char] for char in text)) for x, y, text in shows) + b"ET"
+    return _pdf([
+        b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        _stream(content),
+        b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [" + matrix + b"] /CharProcs << >> "
+        b"/Encoding << /Type /Encoding /Differences [32 /space] >> /FirstChar 32 /LastChar %d /Widths [" % (32 + len(codes))
+        + widths + b"] /ToUnicode 6 0 R >>",
+        _stream(b"begincmap\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n1 beginbfchar\n" + mapped
+                + b"endbfchar\nendcmap\n"),
+    ])
+
+
+@pytest.mark.parametrize(("matrix", "digit", "space"), [
+    (b"0.01 0 0 0.01 0 0", b"60", b"30"), (b"0.001 0 0 0.001 0 0", b"600", b"300"), (b"0.01 0 0 0.01 0 0", b"60.7", b"30.4")])
+def test_the_numbers_of_a_type3_font_stay_apart(matrix, digit, space):
+    """Two cells fifty points apart in one text block: with its widths converted twice «200» covers «3,66» — 2003,66."""
+    content = type3_pdf([(40, 700, "Кол-во"), (200, 700, "цена"), (40, 680, "200"), (90, 680, "3,66")], matrix, digit, space)
+    assert [word.s for word in pdf_layout(content).pages[0]] == ["Кол-во", "цена", "200", "3,66"]
+    lines = [line.split() for line in text_layer(content).split("\n") if line.strip()]
+    assert lines == [["Кол-во", "цена"], ["200", "3,66"]]
+
+
+def test_a_composite_font_of_an_unknown_cmap_is_skipped_as_before():
+    named = {"F1": {"unicode": None, "encoding": "Shop-Own-H"}, "F2": {"unicode": "Счёт №5"}}
+    content = composite_fonts_pdf(named, [("F1", 40, 700, ["9912"]), ("F2", 40, 680, ["Счёт №5"])])
+    assert pdf_layout(content).text == "Счёт №5\n", "its codes are not characters"
+
+
 def test_an_unsuitable_pypdf_stops_the_import_and_names_both_versions(monkeypatch):
     import importlib.util
     import sys

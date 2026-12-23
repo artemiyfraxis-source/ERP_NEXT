@@ -224,7 +224,7 @@ def import_file(uow: Any, actor: Actor, rfq_id: UUID, content: bytes, supplier_i
                 scanner: ScanPages | None) -> dict:
     """`_import_file` with a `remark` when the PDF has codes without a character: its digits are to be compared."""
     answer = _import_file(uow, actor, rfq_id, content, supplier_id, today, scanner)
-    remark = undecoded_remark(content) if sniffed_type(content) == "application/pdf" else ""
+    remark = undecoded_remark(content) if answer["reader"] == "text" else ""
     return {**answer, "remark": remark} if remark else answer
 
 
