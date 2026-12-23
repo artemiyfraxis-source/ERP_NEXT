@@ -11,15 +11,17 @@
 # Before step 1 the server is asked whether its data may be replaced: with issued ЭТК or ТД on it (kept five years) nothing
 # is stopped anywhere.
 param(
-  [string]$Server = '192.168.1.85',
+  # Адрес сервера и его пользователь — параметром или из окружения этого ПК, в репозитории их нет.
+  [string]$Server = $env:ERP_SERVER,
   [string]$Key = "$HOME\.ssh\erp_server",
-  [string]$User = 'erp',
+  [string]$User = $env:ERP_SERVER_USER,
   [string]$Demo = "$HOME\Documents\AI\Projects\ERP_NEXT-demo",
   [string]$DbFile = 'real.db',
   [int]$Port = 8022
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
+if (-not $Server -or -not $User) { throw 'не задан сервер: -Server <адрес> -User <пользователь> или переменные ERP_SERVER и ERP_SERVER_USER' }
 $ssh = @('-i', $Key, '-o', 'StrictHostKeyChecking=accept-new')
 $target = "$User@$Server"
 $sudo = if ($User -eq 'root') { '' } else { 'sudo -n ' }
@@ -52,20 +54,23 @@ if ($LASTEXITCODE) { throw 'scp failed' }
 $remote = @'
 set -e
 # How this ends: 10 - nothing was replaced, the server runs as before; 0 - replaced and started; any other code - unknown.
-trap 'exit 10' EXIT
+# The copy goes with the end of the script, whatever the end: the API reads import/, and the source stays on the PC.
+trap 'rm -f /opt/erp/import/real.db /tmp/real.db; exit 10' EXIT
 cp /tmp/real.db /opt/erp/import/real.db
 chown 10001:10001 /opt/erp/import/real.db
 chmod 600 /opt/erp/import/real.db
 rm -f /tmp/real.db
 cd /opt/erp/app/deploy
+trap 'rm -f ../../import/real.db; exit 10' EXIT
 # compose reads stdin, and stdin here is this script: without </dev/null the first call swallows the lines below it
 ./erp.sh backup-now </dev/null
-trap './erp.sh up -d api worker >/dev/null && exit 10; exit 1' EXIT
+trap 'rm -f ../../import/real.db; ./erp.sh up -d api worker >/dev/null && exit 10; exit 1' EXIT
 ./erp.sh stop api worker </dev/null
 ./erp.sh run --rm -e ERP_DATABASE_URL=sqlite+pysqlite:////app/data/import/real.db api alembic upgrade head </dev/null
-trap './erp.sh up -d api worker >/dev/null || true; exit 1' EXIT
+trap 'rm -f ../../import/real.db; ./erp.sh up -d api worker >/dev/null || true; exit 1' EXIT
 ./erp.sh run --rm api python ../scripts/sqlite_to_postgres.py --sqlite /app/data/import/real.db --yes </dev/null
 trap - EXIT
+rm -f ../../import/real.db
 ./erp.sh up -d api worker >/dev/null || exit 1
 # PowerShell ends what it pipes with CRLF: this line takes the CR, else it would stick to the command above
 '@ -replace "`r", ''

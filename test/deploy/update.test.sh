@@ -8,6 +8,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 passed=0 failed=0
 
+# update.sh waits 15 s before it repeats a build or a fetch: a no-op `sleep` for the cases that fail there.
+mkdir -p "$work/nosleep" && printf '#!/usr/bin/env bash\nexit 0\n' > "$work/nosleep/sleep" && chmod +x "$work/nosleep/sleep"
+
 setup() {  # name db_rev plan — fresh ERP_HOME: app (running, old1234) + app.new (new5678)
   home=$work/$1
   mkdir -p "$home/app" "$home/app.new" "$home/status" "$home/backups" "$home/config" "$home/stub"
@@ -17,6 +20,7 @@ setup() {  # name db_rev plan — fresh ERP_HOME: app (running, old1234) + app.n
   printf '%s\n' "$2" > "$home/stub/db_rev"
   : > "$home/docker.log"
   unset STUB_REHEARSAL_MIGRATE_RC STUB_PROD_MIGRATE_RC STUB_PROD_MIGRATE_COMMITS STUB_HEALTH_RC STUB_BUILD_RC
+  unset STUB_IMAGE_MISSING STUB_PULL_RC
   export ERP_HOME=$home STUB_STATE=$home/stub STUB_LOG=$home/docker.log STUB_PLAN=$3
   export STUB_HEAD
   STUB_HEAD=$(printf '%s\n' "$3" | awk '$1 == "head" { print $2 }')
@@ -71,11 +75,47 @@ check "stack restarted" prod_has "up -d"
 check "code switched" rev_is app new5678
 check "previous code kept" rev_is app.prev old1234
 check "result ok:true" result_has '"ok": true'
+check "one time in the result: finished_at" bash -c "! grep -q '\"at\"' '$ERP_HOME/status/update-result.json'"
 check "result has finished_at in UTC ISO" bash -c "grep -q -E '\"finished_at\": \"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\"' '$ERP_HOME/status/update-result.json'"
 check "same Caddyfile: Caddy not recreated" prod_hasnt "force-recreate --no-deps caddy"
 check "no LAN variables: the LAN listener is not touched" hasnt "docker-compose.lan.yml"
 check "no LAN variables: no LAN files" [ -z "$(find "$ERP_HOME/status" "$ERP_HOME/config" "$ERP_HOME/units" -name '*lan*')" ]
 check "no LAN variables: the message is the same as before" result_has '"message": "установлена new5678; новых миграций нет", '
+
+case_name="images named by digest"
+setup images 0088_x "head 0088_x"
+digests=$(sed -n 's/^ *image: *\([^ ]*@sha256:[0-9a-f]*\).*/\1/p' "$repo"/deploy/docker-compose*.yml | sort -u)
+export STUB_IMAGE_MISSING=1
+run_update
+check "exit 0" [ "$rc" = 0 ]
+for image in $digests; do
+  check "${image%%@*} is fetched before anything of the production is touched" before "pull -q $image" "up -d db backup"
+done
+check "each once" [ "$(log | grep -c '^pull ')" = "$(printf '%s\n' "$digests" | wc -l)" ]
+setup images-present 0088_x "head 0088_x"
+run_update
+check "an image already here is not asked for again" hasnt "pull"
+
+case_name="an image cannot be fetched"
+setup nopull 0088_x "head 0088_x"
+export STUB_IMAGE_MISSING=1 STUB_PULL_RC=1
+PATH="$work/nosleep:$PATH" run_update
+check "exit 1" [ "$rc" = 1 ]
+check "result step images" result_has '"step": "images"'
+check "nothing of the production touched" [ -z "$(prod_calls)" ]
+check "code not switched" rev_is app old1234
+
+case_name="issued passwords and a transferred database leave import/"
+setup private 0088_x "head 0088_x"
+mkdir -p "$ERP_HOME/import/devices" "$ERP_HOME/config/logins"
+echo new > "$ERP_HOME/import/logins.csv"; echo old > "$ERP_HOME/import/logins-20261001-120000.csv"
+echo kept > "$ERP_HOME/config/logins/logins.csv"; echo db > "$ERP_HOME/import/real.db"; echo stock > "$ERP_HOME/import/lots.csv"
+run_update
+check "exit 0" [ "$rc" = 0 ]
+check "import/ keeps only the rest" [ "$(cd "$ERP_HOME/import" && echo *)" = "devices lots.csv" ]
+check "the lists are in config/logins, none replaced" bash -c "cd '$ERP_HOME/config/logins' && [ \"\$(cat logins.csv)\" = kept ] && [ \"\$(cat logins-20*-*-*_*.csv)\" = new ] && [ \"\$(cat logins-20261001-120000.csv)\" = old ]"
+check "the database is in config/" [ "$(cat "$ERP_HOME/config/real.db")" = db ]
+check "new lists are written to config/logins" prod_has "config/logins:/logins api python -m app.modules.identity.issue_logins --out /logins/logins.csv"
 
 case_name="rehearsal red"
 setup red 0088_x $'head 0089_y\npending 0089_y 0'
@@ -195,8 +235,6 @@ check "the build still runs, write-version.mjs replaces ? with the build time" \
 case_name="image build fails twice"
 setup buildfail 0088_x "head 0088_x"
 export STUB_BUILD_RC=1
-# update.sh waits 15 s before the retry: a no-op `sleep` for this case only.
-mkdir -p "$work/nosleep" && printf '#!/usr/bin/env bash\nexit 0\n' > "$work/nosleep/sleep" && chmod +x "$work/nosleep/sleep"
 PATH="$work/nosleep:$PATH" run_update
 check "exit 1" [ "$rc" = 1 ]
 check "retried once, both with the commit" [ "$(log | grep -c -F -- 'build -t erp-next:candidate --build-arg APP_REVISION=new5678 -f')" = 2 ]

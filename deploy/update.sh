@@ -3,7 +3,8 @@
 #   бэкап → прогон на копии → сверка количеств строк → только потом прод.
 # auto-update.sh / push.ps1 unpack the new tree into $ERP_HOME/app.new and run this script from there.
 #  1. free disk ≥ ERP_MIN_FREE_PCT (20%) for backups and Docker, else refuse;
-#  2. build the new image as erp-next:candidate (production keeps running erp-next:latest);
+#  2. build the new image as erp-next:candidate (production keeps running erp-next:latest); fetch the images the new
+#     compose files name by digest and the server does not have yet — before anything is stopped;
 #  3. ALWAYS a pre-update dump: backups/pre-update/erp_<stamp>.dump + .sha256 (own rotation, 10), stack brought up if down;
 #  4. migrations the new version brings = its alembic head vs alembic_version of production;
 #     none → no rehearsal; DESTRUCTIVE = True in one of them and its id not in status/migration-approved → stop
@@ -46,8 +47,8 @@ write_result() {  # ok(true|false) message
   {
     printf '{"ok": %s, "step": %s, "message": %s, "revision": %s' "$1" "$(json_str "$step")" "$(json_str "$2")" \
       "$(json_str "$code_rev")"
-    printf ', "migration": %s, "db_revision": %s, "approve": %s, "at": %s' "$(json_str "$head")" \
-      "$(json_str "$db_rev")" "$(json_str "$approve")" "$(json_str "$(date '+%d.%m.%Y %H:%M')")"
+    printf ', "migration": %s, "db_revision": %s, "approve": %s' "$(json_str "$head")" \
+      "$(json_str "$db_rev")" "$(json_str "$approve")"
     # The button workflow (update-server.yml) waits for a finished_at later than its own start: UTC ISO 8601.
     printf ', "finished_at": %s}\n' "$(json_str "$(date -u '+%Y-%m-%dT%H:%M:%SZ')")"
   } > "$tmp"
@@ -123,6 +124,15 @@ if ! docker build -t "$candidate" --build-arg "APP_REVISION=$code_rev" -f "$new/
   sleep 15
   docker build -t "$candidate" --build-arg "APP_REVISION=$code_rev" -f "$new/Dockerfile" "$new" || fail "новая версия не собралась — сервер работает на прежней"
 fi
+
+step=images
+images=$(sed -n 's/^ *image: *\([^ ]*@sha256:[0-9a-f]\{64\}\).*/\1/p' "$new"/deploy/docker-compose*.yml | sort -u)
+for image in $images; do
+  docker image inspect "$image" >/dev/null 2>&1 && continue
+  echo "== $(date -Is) новый образ $image"
+  timeout -k 10 900 docker pull -q "$image" || { sleep 15; timeout -k 10 900 docker pull -q "$image"; } ||
+    fail "не скачался образ ${image%%@*} — сервер работает на прежней версии"
+done
 
 # 3. Pre-update backup, always.
 step=backup
@@ -283,7 +293,17 @@ if [ "${ETK_AUTO_REVISION:-}" = 1 ] || grep -qs '^ETK_AUTO_REVISION=1' "$ERP_HOM
 else
   "$erp" cli python -m app.workflows.etk_refresh --all --dry-run || echo "Пробный запуск ревизий ЭТК не прошёл" >&2
 fi
-"$erp" cli python -m app.modules.identity.issue_logins --out /app/data/import/logins.csv || echo "Логины не выданы" >&2
+# Списки выданных паролей и перенесённая локальная база лежат в config/ (только root), а не в import/, которую читает API:
+# папку списков видит лишь разовый контейнер, который их пишет (его пользователь — 10001).
+logins=$ERP_HOME/config/logins
+mkdir -p "$logins"; chmod 700 "$logins"; chown 10001 "$logins" 2>/dev/null || true
+for file in "$ERP_HOME"/import/logins*.csv "$ERP_HOME"/import/real.db*; do
+  [ -f "$file" ] || continue
+  case "$file" in *.csv) to=$logins/$(basename "$file") ;; *) to=$ERP_HOME/config/$(basename "$file") ;; esac
+  [ ! -e "$to" ] || to=${to%.*}-$stamp.${to##*.}
+  { chmod 600 "$file" && mv -n -- "$file" "$to"; } || echo "не перенесён из import/: $(basename "$file")" >&2
+done
+"$erp" run --rm -v "$logins:/logins" api python -m app.modules.identity.issue_logins --out /logins/logins.csv || echo "Логины не выданы" >&2
 # The auto-update timer and command come from this repo too: refresh them when they are installed.
 if [ -f /etc/systemd/system/erp-auto-update.timer ]; then
   bash "$prod/deploy/install-auto-update.sh" >/dev/null || echo "Таймер автообновления не обновлён" >&2

@@ -1,11 +1,15 @@
 # «Обновить сервер» — out-of-schedule server update from anywhere (GitHub web/phone: Actions → Обновить сервер → Run
 # workflow; a Claude thread: `gh workflow run update-server.yml`). Pushes a new commit to the branch `update-request`;
 # the server (deploy/update-request.sh, every 2 min) sees it and runs `erp-update now`: backup, latest main, health check.
-# A destructive migration (DESTRUCTIVE = True) is applied only when its revision id is passed in `approve_migration`:
-# it travels in the commit message («approve=<rev>») and the server writes it to status/migration-approved.
+# A destructive migration (DESTRUCTIVE = True) is applied only when the repository owner passes its revision id in
+# `approve_migration`: the job `approve` (environment `destructive-migration`, its required reviewer is the owner) lets it
+# through, the id travels in the commit message («approve=<rev> run=<id>»), the server asks GitHub about that run — who
+# pressed the button, on which branch, with which id (it is in the run's name below) — and writes it to
+# status/migration-approved.
 # The job then waits for the server's /update-result.json (written by deploy/update.sh) and fails when ok=false,
 # so GitHub emails the owner about a failed update.
 name: Обновить сервер
+run-name: ${{ inputs.approve_migration != '' && format('Обновить сервер approve={0}', inputs.approve_migration) || 'Обновить сервер' }}
 on:
   workflow_dispatch:
     inputs:
@@ -17,7 +21,32 @@ on:
 permissions:
   contents: write
 jobs:
+  approve:
+    if: inputs.approve_migration != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: destructive-migration
+    permissions: {}
+    env:
+      APPROVE: ${{ inputs.approve_migration }}
+      OWNER: ${{ github.repository_owner }}
+      ACTOR: ${{ github.actor }}
+      STARTED_BY: ${{ github.triggering_actor }}
+    steps:
+      - name: Разрушительную миграцию разрешает только владелец
+        run: |
+          if ! [[ "$APPROVE" =~ ^[0-9a-z_]+$ ]]; then
+            echo "::error::approve_migration должен быть номером ревизии (латиница, цифры, _), без пробелов"
+            exit 1
+          fi
+          if [ "$ACTOR" != "$OWNER" ] || [ "$STARTED_BY" != "$OWNER" ]; then
+            echo "::error::Разрешить разрушительную миграцию может только владелец. Без approve_migration обновление запустить можно"
+            exit 1
+          fi
+          echo "Разрешена миграция: $APPROVE"
   request:
+    needs: approve
+    if: ${{ !cancelled() && (needs.approve.result == 'success' || (needs.approve.result == 'skipped' && inputs.approve_migration == '')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 55
     env:
@@ -30,13 +59,9 @@ jobs:
           ref: main
       - name: Запрос обновления
         run: |
-          approve=$(printf '%s' "$APPROVE" | tr -d '[:space:]')
-          if [ -n "$approve" ] && ! printf '%s' "$approve" | grep -Eq '^[0-9a-z_]+$'; then
-            echo "::error::approve_migration должен быть номером ревизии (латиница, цифры, _): $approve"
-            exit 1
-          fi
+          approve=$APPROVE
           msg="запрос обновления сервера: $ACTOR $(date -u +%FT%TZ)"
-          [ -n "$approve" ] && msg="$msg approve=$approve"
+          [ -n "$approve" ] && msg="$msg approve=$approve run=$GITHUB_RUN_ID"
           date -u +%s > "$RUNNER_TEMP/dispatch-epoch"
           git config user.name "update-request"
           git config user.email "update-request@users.noreply.github.com"

@@ -6,11 +6,11 @@ Let's Encrypt), ночные копии базы. Файлы (УПД, счета
 ## Сервер — свой компьютер в цеху (владелец, 29.09.2026)
 - Железо: любой x86-64 ПК, от 4 ГБ RAM (лучше 8), SSD от 120 ГБ, проводной Ethernet; желательно второй диск
   или USB-диск под копии базы и ИБП.
-- Ubuntu Server 24.04 LTS: пользователь `erp`, имя `erp-server`, галочка OpenSSH server, Import SSH identity →
+- Ubuntu Server 24.04 LTS: пользователь `<пользователь>`, имя `erp-server`, галочка OpenSSH server, Import SSH identity →
   GitHub → `artemiyfraxis-source` (на GitHub должен быть ключ `~\.ssh\erp_server.pub` с компьютера владельца).
   В BIOS — Restore on AC Power Loss → Power On. На роутере — постоянный IP для сервера.
 - Один раз на консоли сервера (sudo без пароля для выкладки + Tailscale для доступа снаружи):
-  `echo "erp ALL=(ALL) NOPASSWD:ALL" | sudo tee /etc/sudoers.d/erp && curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up`
+  `echo "$USER ALL=(ALL) NOPASSWD:ALL" | sudo tee /etc/sudoers.d/$USER && curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up`
   (ссылку входа открыть на телефоне тем же аккаунтом Tailscale, что на компьютере владельца).
 - Адрес сайта везде один — `https://<сервер>.<tailnet>.ts.net`: публичный вход через Tailscale Funnel (белый IP и проброс
   портов не нужны), защита — собственный вход ERP. В цеху то же имя может вести прямо на сервер, минуя интернет, —
@@ -27,8 +27,10 @@ Let's Encrypt), ночные копии базы. Файлы (УПД, счета
 | `config/lan-tls/` | сертификат и ключ «HTTPS в сети цеха» (`lan.crt`, `lan.key`); только root, обновляет `lan.sh cert` |
 | `config/secrets/` | `google-service-account.json` (erp-reader) — только чтение Google при импорте проектов и склада |
 | `config/admin.txt`, `config/staff-pins.txt` | вход администратора и PIN сотрудников (после `load-real-data.sh base`) |
+| `config/logins/` | списки выданных логинов и паролей (`logins.csv`, прежние — `logins-<дата>.csv`); пишет `update.sh` при выкладке, сайту папка не видна. Раздали — удалить |
 | `supplymap/` | снимок SUPPLYMAP для импорта сотрудников и справочников |
-| `import/` | снимки Google для импорта склада |
+| `import/` | снимки Google для импорта склада, журналы устройств, отчёты разовых команд. Папку читает и пишет API — паролей и копий базы здесь не держать (`update.sh` уносит `logins*.csv` и `real.db*` в `config/`) |
+| `backups/` | копии базы; каждая читается только root (`sudo`), свежесть — `backup-status.json` — всем |
 | `backups/daily` | `pg_dump` в 03:00 МСК: 7 ежедневных — бэкап недельной давности (владелец, 26.10.2026; сроки хранения записей — УПД/счета 3 года, техкарты/документация 5 лет — держит сама база); недельные/месячные (`backups/weekly`, `backups/monthly`) — только если задать `KEEP_WEEKLY`/`KEEP_MONTHLY` > 0; имена `erp_<дата>_<ЧЧММСС>.dump` (занято — `-2`, `-3`…), рядом у каждой `.sha256` |
 | `backups/manual` | копии `./erp.sh backup-now` (перед записью в базу и т. п.): хранятся 5 последних, свои `.sha256`; ежедневные они не вытесняют (`KEEP_MANUAL`) |
 | `backups/intraday` | `pg_dump` днём в 9, 12, 15, 18, 21 МСК (`BACKUP_INTRADAY_HOURS`): хранятся 15 последних (около трёх дней), тот же формат и `.sha256`; восстанавливаются тем же `restore.sh` |
@@ -71,15 +73,18 @@ API получает эти настройки через существующи
 координации маршрут отвечает 503, а не отключает ограничения. Для нескольких контейнеров потребуется
 отдельная общая координация; эти лимиты не являются распределёнными между контейнерами.
 
-Ограничение по IP требует отдельно проверенной настройки доверенных прокси и не входит в этот PR.
-Существующие Caddy, Docker-сети и маршрут Tailscale Serve/Funnel сохраняются.
+Ограничений по IP у паспортов нет. Адрес посетителя и схему (`X-Forwarded-For`, `X-Forwarded-Proto`) Caddy берёт только у
+запроса со шлюза Docker (172.16.0.0/12) — так к порту 80 приходит Tailscale Funnel; у остальных адрес — их собственный. API
+получает ровно один адрес.
 Access/error-логи Uvicorn и файловые журналы приложения маскируют locator `/p/` вместе с query string;
 статус ответа остаётся видимым. Конфигурация журналов Caddy в этом PR не меняется.
 
 ## Команды
-С компьютера владельца (PowerShell, из `Projects\ERP_NEXT`; рабочую копию не трогает, берёт `origin/main`):
+С компьютера владельца (PowerShell, из `Projects\ERP_NEXT`; рабочую копию не трогает, берёт `origin/main`). Пользователь
+сервера — `-User` или переменная окружения `ERP_SERVER_USER`, адрес для `move-local-db.ps1` — `-Server` или `ERP_SERVER`; в
+репозитории их нет:
 ```powershell
-.\deploy\push.ps1 -Server 192.168.1.85 -GoogleKey <ключ erp-reader.json> -LoadBase   # первый раз: подготовка машины
+.\deploy\push.ps1 -Server <адрес сервера> -GoogleKey <ключ erp-reader.json> -LoadBase   # первый раз: подготовка машины
 #   (prepare-host.sh: убрать microk8s, закрепить IP, расширить /, RAID под копии), установка, база; пароли → erp-server-secrets
 # Автообновление с GitHub в 2:00 и 6:00 (копия базы, откат и плашка при сбое): один раз
 #   sudo bash /opt/erp/app/deploy/install-auto-update.sh; потом erp-update status | erp-update now (сразу)
@@ -87,7 +92,7 @@ Access/error-логи Uvicorn и файловые журналы приложе�
 .\deploy\push.ps1 -Server erp-server                 # обновление (перед ним копия базы)
 .\deploy\push.ps1 -Server erp-server -Ref <коммит>   # откат кода
 ```
-На сервере (`ssh -i ~\.ssh\erp_server erp@erp-server`, `sudo -i`, `cd /opt/erp/app/deploy`):
+На сервере (`ssh -i ~\.ssh\erp_server <пользователь>@erp-server`, `sudo -i`, `cd /opt/erp/app/deploy`):
 ```bash
 ./erp.sh ps                         # состояние контейнеров
 ./erp.sh logs -f --tail 100 api     # журнал API (worker, db, caddy, backup — так же)
@@ -217,7 +222,7 @@ show dns-proxy                                 # static_a с <ИМЯ>
 На ПК убрать строки пробной смены из `hosts`, `ipconfig /flushdns`, перезапустить агентов, обновить вкладки. На сервере
 `ERP_LAN_DNS=<РОУТЕР>` в `config/.env` — новый контейнер не нужен.
 - Ждём: `nslookup <ИМЯ> <РОУТЕР>` → `<АДРЕС>`; через минуту в `lan-status.json` `"dns": "lan"`; телефон через мобильный
-  интернет ERP открывает. Кто ещё идёт через интернет (адреса 172.16–172.31 — это Funnel):
+  интернет ERP открывает. Кто ещё идёт через интернет (адреса не из сети цеха, у ПК цеха — внешний адрес роутера):
   `./erp.sh logs --no-log-prefix --since 10m api | grep -oE '^INFO: +[0-9.]+' | sort | uniq -c`.
 - Отмена: `no ip host <ИМЯ> <АДРЕС>` (или перезагрузить роутер: запись ещё не сохранена); `lan.sh down` — только после этого
   и если вход больше не нужен (`ERP_LAN_DNS` ещё заполнен: по нему `down` убеждается, что записи нет). Вход остаётся
@@ -263,6 +268,22 @@ show dns-proxy                                 # static_a с <ИМЯ>
 
   Репетиция обновления (`docker-compose.rehearsal.yml`, 1 процесс, PostgreSQL по умолчанию) и CI большие значения не
   получают. `stop_grace_period: 60s` у базы — успеть записать контрольную точку при остановке.
+- **Пределы памяти** (сумма вместе с худшим случаем базы и репетицией рядом с работающим сервером — меньше памяти сервера,
+  это держит `test_deploy_capacity.py`):
+
+  | Контейнер | Память | Почему |
+  |---|---|---|
+  | `db` | без предела, `oom_score_adj` −500, вес процессора 2048 | при нехватке памяти на сервере останавливается последней, процессор получает первой |
+  | `api` | 16 ГБ (`ERP_API_MEMORY`) | 8 процессов по 2 ГБ; разовые команды `./erp.sh cli` — такой же предел у каждой |
+  | `worker` | 4 ГБ (`ERP_WORKER_MEMORY`), вес 512 | один процесс |
+  | `backup` / `caddy` | 2 ГБ / 1 ГБ | копия идёт потоком; Caddy ответы не копит |
+  | репетиция: база / API | 8 ГБ / 8 ГБ, вес 512, `oom_score_adj` 800 | настройки PostgreSQL по умолчанию, один процесс; при нехватке уступает первой |
+
+  Подкачки у контейнеров с пределом нет. Кончилась память у контейнера — останавливается процесс в нём, соседи работают;
+  uvicorn поднимает процесс заново. Процессор делится весами, а не жёстким пределом: свободные ядра берёт любой.
+- **Файлы контейнеров `api` и `worker` — только чтение**: код и сайт принадлежат root, процесс пишет в `/tmp` (в памяти, входит в
+  предел) и в `/app/data/import`. Отчёт разовой команды — туда же: `/app/data/import` остаётся на сервере, `/tmp` исчезает
+  с контейнером. Репетиция работает так же, поэтому запись мимо этих папок видна до выкладки.
 - **Что учтено для нескольких процессов** (всё фоновое и так в контейнере `worker`; вход, сессии, CSRF, блокировки
   входа — в базе): распознавание скана УПД по заданию сканера — замок PostgreSQL (`pg_advisory_lock`) на задание,
   OCR идёт один раз, даже когда загрузка и опрос экрана попали в разные процессы (`app/shared/advisory_lock.py`);
@@ -284,6 +305,15 @@ show dns-proxy                                 # static_a с <ИМЯ>
 `PG_WORK_MEM=4MB`, `PG_MAINTENANCE_WORK_MEM=64MB`, `PG_RANDOM_PAGE_COST=4`, `PG_MAX_PARALLEL_WORKERS_PER_GATHER=2`,
 `PG_SHM_SIZE=64m`, затем `./erp.sh up -d db`; `PG_MAX_CONNECTIONS` оставить 200, пока процессов API больше одного.
 
+## Образы и пакеты
+Чужие образы (`Dockerfile`, `docker-compose*.yml`) названы с `@sha256:…`, пакеты Python для образа ставятся из
+`requirements.hashed.txt` с проверкой SHA-256: через какое бы зеркало они ни пришли, подойдёт только этот файл.
+- **Новый образ** (обновления PostgreSQL, Caddy, Python, Node сами не приходят — раз в месяц и при уязвимости):
+  `docker buildx imagetools inspect postgres:16 --format '{{.Manifest.Digest}}'`, тот же digest — во всех файлах сразу.
+  PostgreSQL — только в пределах 16. База и Caddy при такой выкладке пересоздаются: короткий перерыв, лучше вне смены.
+- **Новая версия пакета**: `backend/requirements.lock.txt`, затем `python deploy/hash-requirements.py`.
+- Проверяет `test/deploy/images.test.sh` (`npm run test:deploy`).
+
 ## Обновление: протокол живых данных (владелец, 05.10.2026)
 Правило: **бэкап → прогон на копии → сверка количеств строк → только потом прод.** Его выполняет `deploy/update.sh`
 (его зовут таймер `erp-auto-update` в 2:00/6:00, кнопка «Обновить сервер» → `erp-update now`, и `push.ps1`):
@@ -291,6 +321,7 @@ show dns-proxy                                 # static_a с <ИМЯ>
 2. Новая версия собирается как образ `erp-next:candidate`; сервер всё это время работает на `erp-next:latest`.
    Коммит из `REVISION` уходит в сборку (`--build-arg APP_REVISION`) и ложится в `/version.json`: открытые вкладки
    видят новую версию и перезагружаются, когда сотрудник ничего не делает (`frontend/src/UpdateBanner.tsx`).
+   Образы, названные по digest, которых на сервере ещё нет, скачиваются здесь же, пока всё работает; не скачались — отказ.
 3. **Всегда** копия базы в `backups/pre-update/erp_<дата_время>.dump` + `.sha256` (проверяется `pg_restore --list`
    и контрольной суммой); если стек был выключен — база поднимается для копии.
 4. Ревизия базы (`alembic_version`) сравнивается с головой миграций новой версии:
@@ -318,13 +349,16 @@ API больше не накатывает миграции при старте 
 
 **Как читать итог.** `erp-update status` или `cat /opt/erp/status/update-result.json`:
 `{"ok": true|false, "step": "<шаг>", "message": "<что случилось>", "revision": "<коммит>", "migration": "<голова>",
-"db_revision": "<ревизия базы до>", "approve": "<id для отмашки>", "at": "<время>"}`. Шаги: `disk`, `build`,
+"db_revision": "<ревизия базы до>", "approve": "<id для отмашки>", "finished_at": "<время UTC>"}`. Шаги: `disk`, `build`, `images`,
 `backup`, `plan`, `approval`, `rehearsal`, `stop`, `final-backup`, `migrate` / `integrity-missing` /
 `snapshot-before` / `snapshot-after` / `compare`, `start`, `post`, `finished`. Полный журнал —
 `/opt/erp/status/update-last.log`, история — `journalctl -u erp-auto-update`. Красное обновление показывает плашку
-«Обновление не установилось» (последняя строка журнала — `ОБНОВЛЕНИЕ ОСТАНОВЛЕНО (<шаг>): …`).
+«Обновление не установилось» с одной строкой `ОБНОВЛЕНИЕ ОСТАНОВЛЕНО (<шаг>): …`; сам журнал — только на сервере.
 
-**Отмашка на разрушающую миграцию:** id ревизии строкой в `/opt/erp/status/migration-approved`, затем `erp-update now`.
+**Отмашка на разрушающую миграцию:** владелец запускает «Обновить сервер» с id ревизии в поле `approve_migration` (без
+пробелов) и подтверждает запуск в окружении GitHub `destructive-migration`. Сервер сам спрашивает GitHub об этом запуске: он
+должен быть с `main`, запущен владельцем и с этим id, иначе обновление идёт без отмашки. На самом сервере (root): id ревизии
+строкой в `/opt/erp/status/migration-approved`, затем `erp-update now`.
 
 **Ручная репетиция без обновления** (ничего не меняет на проде, проверяет копию на текущей версии):
 `sudo bash /opt/erp/app/deploy/rehearse.sh /opt/erp/backups/pre-update/<копия>.dump <голова>`
@@ -385,17 +419,25 @@ API больше не накатывает миграции при старте 
 
 ### Копия вне сервера (владелец, 10.10.2026)
 ПК владельца раз в день сам забирает копии с сервера по Tailscale (`pull-backup.ps1`, Windows PowerShell 5.1; нужны
-`ssh`/`scp` Windows и ключ `~\.ssh\erp_server`): самую новую из `backups/daily`, если такой ещё нет. Файл качается под именем `.part`, SHA-256 сверяется с `.sha256` с сервера; при расхождении `.part`
+`ssh` Windows и ключ): самую новую из `backups/daily`, если такой ещё нет. Файл качается под именем `.part`, SHA-256 сверяется с `.sha256` с сервера; при расхождении `.part`
 удаляется и скрипт завершается с ошибкой — под своим именем остаётся только проверенный файл.
+- Копии на сервере читает только root, поэтому скрипт просит их у `backup-read.sh` (`newest`, `sha256 <имя>`, `get <имя>`).
+- Ключ `~\.ssh\erp_backup` умеет только это. Один раз: на ПК `ssh-keygen -t ed25519 -f $HOME\.ssh\erp_backup`; на сервере
+  строка в `~/.ssh/authorized_keys` пользователя выкладки (вместо `<ключ>` — содержимое `erp_backup.pub`):
+  `restrict,command="sudo -n bash /opt/erp/app/deploy/backup-read.sh \"$SSH_ORIGINAL_COMMAND\"" <ключ>`.
+  Пока файла `erp_backup` нет, берётся `~\.ssh\erp_server`.
+- Адрес и пользователь сервера — переменные окружения ПК (один раз, затем новое окно):
+  `setx ERP_BACKUP_SERVER <адрес в Tailscale>`, `setx ERP_SERVER_USER <пользователь>`. Не заданы — `СБОЙ` в журнале.
+- Задача запускает тот файл, из папки которого её зарегистрировали; лежит копия — после изменений заменить и её.
 - Один раз зарегистрировать задачу «ERP — копия базы с сервера» (каждый день в 10:00; если ПК был выключен —
   запустится при включении): `powershell -NoProfile -ExecutionPolicy Bypass -File deploy\register-pull-backup.ps1`.
   Повторный запуск заменяет задачу. Разово руками: `... -File deploy\pull-backup.ps1`.
-- Параметры: `-Server` (100.96.49.68 или `$env:ERP_BACKUP_SERVER`), `-User` (erp), `-Key`, `-Dest`, `-KeepDaily` (7).
+- Параметры: `-Server` (иначе `ERP_BACKUP_SERVER` или `ERP_SERVER`), `-User` (иначе `ERP_SERVER_USER`), `-Key`, `-Dest`, `-KeepDaily` (7).
 - Куда падает: `%USERPROFILE%\Documents\ERP-backups\daily\erp_<дата_время>.dump` + `.sha256`; остаются 7 новых,
   прежние `weekly` и `monthly` очищаются. Журнал — `pull-backup.log` там же, одна строка за запуск
   (`ОК` или `СБОЙ` с причиной); при сбое код выхода 1.
 - Восстановление из этой копии: вернуть `.dump` и `.dump.sha256` на сервер (`scp -i ~\.ssh\erp_server <файлы>
-  erp@100.96.49.68:/tmp/`), положить их в `/opt/erp/backups/daily/` (`sudo cp`) и дальше как в «Ручное восстановление»:
+  <пользователь>@<адрес>:/tmp/`), положить их в `/opt/erp/backups/daily/` (`sudo cp`) и дальше как в «Ручное восстановление»:
   `./restore.sh /opt/erp/backups/daily/erp_<дата_время>.dump` (сверит sha256, восстановит в новую базу, потом переключит).
 
 ### Открыто (решает владелец)

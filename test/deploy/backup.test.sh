@@ -67,6 +67,23 @@ check "status has its size and sha256" [ "$(status last_success_size_bytes)" -gt
 check "no partial files" no_parts
 check "healthy" bash -c "PATH='$work/bin:$stubs:$PATH' BACKUP_ROOT='$root' bash '$repo/deploy/backup-loop.sh' --health >/dev/null"
 
+# Git Bash on Windows keeps no Unix modes: there the check only says so.
+: > "$work/probe"
+modes=$(for mode in 600 644; do chmod "$mode" "$work/probe"; stat -c %a "$work/probe"; done | tr '\n' ' ')
+if [ "$modes" = "600 644 " ]; then
+  case_name="only root reads the dumps"
+  setup modes
+  mkdir -p "$root/daily"; chmod 755 "$root/daily"; echo old > "$root/daily/erp_2026-01-01_030000.dump"
+  export STUB_WEEKDAY=7 KEEP_WEEKLY=1
+  run --now; run --pre-update modes
+  unset KEEP_WEEKLY
+  check "folders 700, the existing one too" [ "$(stat -c %a "$root/daily" "$root/weekly" "$root/pre-update" | sort -u)" = 700 ]
+  check "new dumps and sums 600" [ "$(find "$root" -name 'erp_*' ! -name 'erp_2026-01-01_*' -exec stat -c %a {} + | sort -u)" = 600 ]
+  check "the freshness file is open to everybody" [ "$(stat -c %a "$root/backup-status.json")" = 644 ]
+else
+  echo "backup.test.sh: file modes skipped — none on this file system (the server and CI have them)"
+fi
+
 case_name="sunday and the 1st, when weekly/monthly copies are kept"
 setup weekly
 export STUB_WEEKDAY=7 STUB_MONTHDAY=01 KEEP_WEEKLY=8 KEEP_MONTHLY=36

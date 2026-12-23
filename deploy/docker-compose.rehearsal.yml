@@ -5,7 +5,12 @@ name: erp-rehearsal
 
 services:
   db:
-    image: postgres:16
+    image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+    # Beside the working production: the copy has its own ceiling and gives way first.
+    mem_limit: 8g
+    memswap_limit: 8g
+    oom_score_adj: 800
+    cpu_shares: 512
     environment:
       POSTGRES_DB: erp
       POSTGRES_USER: erp
@@ -22,6 +27,13 @@ services:
 
   api:
     image: ${ERP_CANDIDATE_IMAGE:-erp-next:candidate}
+    mem_limit: 8g
+    memswap_limit: 8g
+    oom_score_adj: 800
+    cpu_shares: 512
+    # Read-only as in production: a new version that writes next to its code fails here first.
+    read_only: true
+    tmpfs: ["/tmp:size=2g,mode=1777,nosuid,nodev,noexec"]
     depends_on:
       db: { condition: service_healthy }
     environment:

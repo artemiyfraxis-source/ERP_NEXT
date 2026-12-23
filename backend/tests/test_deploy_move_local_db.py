@@ -41,7 +41,7 @@ NOW = datetime(2026, 12, 22, 9, 0)
 
 def test_the_server_is_asked_before_anything_is_stopped():
     steps = (QUESTION, "auto-update-local.ps1') -Uninstall", "'erp.stop') (Get-Date", "& scp @ssh", "./erp.sh backup-now",
-             "trap './erp.sh up -d api worker", "./erp.sh stop api worker", "sqlite_to_postgres.py --sqlite")
+             "trap 'rm -f ../../import/real.db; ./erp.sh up -d api worker", "./erp.sh stop api worker", "sqlite_to_postgres.py --sqlite")
     places = [TEXT.index(step) for step in steps]
     assert places == sorted(places)
 
@@ -233,6 +233,7 @@ case " $FAILS " in *" $step "*) exit 10 ;; esac  # the worst code to fail with: 
     log = tmp_path / "opt" / "erp" / "app" / "deploy" / "calls.log"
     calls = log.read_bytes().decode().split("\n")[:-1] if log.exists() else []
     assert " ".join(call.split(" ")[0] for call in calls) == steps, done.stderr
+    assert not (tmp_path / "opt" / "erp" / "import" / "real.db").exists()  # the API's folder keeps no copy, whatever the end
     assert done.returncode == ends if ends is not None else done.returncode not in (0, UNTOUCHED)
     if ends == 0:
         assert calls[3].endswith(" --yes") and calls[4] == "up up -d api worker"

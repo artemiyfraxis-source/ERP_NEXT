@@ -6,7 +6,7 @@ name: erp-lan
 
 services:
   caddy-lan:   # not `caddy`: on the shared network that name belongs to the main one
-    image: caddy:2
+    image: caddy:2@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     restart: unless-stopped
     ports: ["${ERP_LAN_BIND:?set ERP_LAN_BIND in config/.env}:443:443"]
     environment:

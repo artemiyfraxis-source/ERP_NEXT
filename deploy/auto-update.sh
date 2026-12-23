@@ -6,7 +6,8 @@
 #   2. nothing new → clears a stale failure banner and exits;
 #   3. unpacks the commit into app.new and runs update.sh (backup first, build, migrations, restart, health check);
 #   4. failure → the previous code is started again and the ERP shows the red banner «Обновление не установилось» with
-#      the tail of the log ($ERP_HOME/status/update-status.json, served by Caddy). A failed commit is retried at the
+#      the reason in one line ($ERP_HOME/status/update-status.json, served by Caddy to anyone: our own words only, the
+#      log stays on the server — `erp-update status`). A failed commit is retried at the
 #      next two runs, then left until the next commit (`erp-update now` always tries). The database is NOT rolled back automatically: the
 #      backup taken in step 4 is in backups/daily (restore.sh) if a migration of the failed version broke data.
 # Full log of the last run: $ERP_HOME/status/update-last.log; history: journalctl -u erp-auto-update.
@@ -24,17 +25,13 @@ mkdir -p "$status_dir"; chmod 755 "$status_dir"
 export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 exec 9>"$status_dir/auto-update.lock"; flock -n 9 || exit 0
 
-write_status() {  # kind reason retry logfile
-  python3 - "$status" "$1" "$2" "$3" "$4" <<'PY'
+write_status() {  # kind reason retry
+  python3 - "$status" "$1" "$2" "$3" <<'PY'
 import json, sys, datetime
-path, kind, reason, retry, logfile = sys.argv[1:6]
-try:
-    tail = [l.rstrip("\n") for l in open(logfile, encoding="utf-8", errors="replace")][-15:]
-except OSError:
-    tail = []
-body = {"ok": False, "kind": kind, "at": datetime.datetime.now().strftime("%d.%m.%Y %H:%M"),
-        "reason": reason, "retry": retry or None, "log": tail,
-        # The button workflow (update-server.yml) fails fast on a status newer than its request: UTC ISO 8601.
+path, kind, reason, retry = sys.argv[1:5]
+body = {"ok": False, "kind": kind, "reason": " ".join(reason.split())[:400], "retry": retry or None,
+        # The banner's time, and the button workflow (update-server.yml) fails fast on a status newer than its request:
+        # UTC ISO 8601.
         "finished_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
 open(path + ".tmp", "w", encoding="utf-8").write(json.dumps(body, ensure_ascii=False))
 PY
@@ -50,10 +47,8 @@ try:
     last = json.load(open(path, encoding="utf-8"))
 except (OSError, ValueError):
     last = {}
-now = datetime.datetime.now()
 body = {"ok": True, "step": "finished", "message": "уже установлена %s; новых миграций нет" % rev, "revision": rev,
         "migration": last.get("migration", ""), "db_revision": last.get("db_revision", ""), "approve": "",
-        "at": now.strftime("%d.%m.%Y %H:%M"),
         "finished_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
 open(path + ".tmp", "w", encoding="utf-8").write(json.dumps(body, ensure_ascii=False) + "\n")
 PY
@@ -71,9 +66,9 @@ timeout -k 10 600 git -C "$src" fetch -q origin main >"$fetch_log" 2>&1; frc=$?
 if [ "$frc" -ne 0 ]; then
   if [ "$frc" -eq 124 ] || [ "$frc" -eq 137 ]; then
     echo "загрузка с GitHub не уложилась в 10 минут, обновление прервано до изменений, следующий запуск повторит"
-    write_status fetch "загрузка с GitHub не уложилась в 10 минут" "" "$fetch_log"
+    write_status fetch "загрузка с GitHub не уложилась в 10 минут" ""
   else
-    write_status fetch "сервер не достучался до GitHub" "" "$fetch_log"
+    write_status fetch "сервер не достучался до GitHub" ""
   fi
   exit 1
 fi
@@ -91,7 +86,7 @@ if [ -n "$current" ] && [ "${full#"$current"}" != "$full" ]; then
 fi
 
 # Retry budget for a failing commit: 3 scheduled runs; `erp-update now` ($ERP_HOME/update-now) always tries.
-read -r failed_rev attempts last_try 2>/dev/null < "$state" || { failed_rev=""; attempts=0; last_try=0; }
+read -r failed_rev attempts _ 2>/dev/null < "$state" || { failed_rev=""; attempts=0; }
 [ "$failed_rev" = "$full" ] || attempts=0
 if [ "$attempts" -ge 3 ] && [ ! -f "$ERP_HOME/update-now" ]; then exit 0; fi
 rm -f "$ERP_HOME/update-now"
@@ -109,12 +104,12 @@ fi
 
 # 4. Failure: back to the previous code.
 attempts=$((attempts + 1)); echo "$full $attempts $(date +%s)" > "$state"
-reason=$(grep -v '^\s*$' "$log" | tail -1)
+reason=$(grep '^ОБНОВЛЕНИЕ ОСТАНОВЛЕНО' "$log" | tail -1)   # update.sh's own words; any other line may quote data
 if [ -d "$ERP_HOME/app.prev" ] && [ "$(cat "$ERP_HOME/app/REVISION" 2>/dev/null)" = "$short" ]; then
   echo "== откат на $(cat "$ERP_HOME/app.prev/REVISION")" >>"$log"
   rm -rf "$ERP_HOME/app.failed"; mv "$ERP_HOME/app" "$ERP_HOME/app.failed"; mv "$ERP_HOME/app.prev" "$ERP_HOME/app"
   (cd "$ERP_HOME/app/deploy" && ./erp.sh build api && ./erp.sh up -d) >>"$log" 2>&1
 fi
 retry=""; [ "$attempts" -lt 3 ] && retry="повтор при следующем обновлении ($attempts из 3), сразу: erp-update now"
-write_status update "${reason:-версия $short не поднялась}" "$retry" "$log"
+write_status update "${reason:-версия $short не поднялась, журнал на сервере: erp-update status}" "$retry"
 exit 1

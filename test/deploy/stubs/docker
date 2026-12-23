@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Stub of the docker CLI for test/deploy/update.test.sh: logs every call to $STUB_LOG and plays back what
 # update.sh / rehearse.sh read. Knobs (env): STUB_PLAN (output of the migration plan helper), STUB_HEAD,
-# STUB_BUILD_RC, STUB_REHEARSAL_MIGRATE_RC, STUB_PROD_MIGRATE_RC (+ STUB_PROD_MIGRATE_COMMITS: the failed run still moved
+# STUB_BUILD_RC, STUB_IMAGE_MISSING (no digest image is here yet), STUB_PULL_RC, STUB_REHEARSAL_MIGRATE_RC, STUB_PROD_MIGRATE_RC (+ STUB_PROD_MIGRATE_COMMITS: the failed run still moved
 # alembic_version), STUB_HEALTH_RC. The production database revision lives in $STUB_STATE/db_rev.
 # The LAN listener (docker-compose.lan.yml): STUB_LAN_VALIDATE_RC, STUB_LAN_UP_RC, STUB_LAN_RELOAD_RC; $STUB_STATE/lan_running
 # = its container runs, lan_caddyfile = the config it reads, lan_broken = it does not answer until it is recreated.
@@ -10,7 +10,9 @@ printf '%s\n' "$*" >> "$STUB_LOG"
 case "${1:-}" in
   info) exit 0 ;;
   build) exit "${STUB_BUILD_RC:-0}" ;;
-  tag | image) exit 0 ;;
+  image) case "${3:-}" in *@sha256:*) [ -z "${STUB_IMAGE_MISSING:-}" ]; exit $? ;; *) exit 0 ;; esac ;;
+  pull) exit "${STUB_PULL_RC:-0}" ;;
+  tag) exit 0 ;;
   run) cat > /dev/null; printf '%s\n' "${STUB_PLAN:-}"; exit 0 ;;   # the plan helper: docker run -i <image> python -
   compose) shift ;;
   *) exit 0 ;;
