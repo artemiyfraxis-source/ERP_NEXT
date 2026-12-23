@@ -1,3 +1,4 @@
+import { NO_QUANTITY } from "./ReceivingDeliveryFields";
 import type { ReceivingLine, UpdConfidence, UpdProposal, UpdProposalRow } from "./api";
 import type { Tone } from "./statusTone";
 
@@ -10,7 +11,7 @@ export const CONFIDENCE: Record<Exclude<UpdConfidence, "">, { label: string; ton
 };
 
 /** One УПД row's share on a waiting line. */
-export interface UpdShare { index: number; quantity: string }
+export interface UpdShare { index: number; quantity: string; check?: boolean }
 
 /** What a pre-filled delivery row carries besides the hand-typed fields. */
 export interface UpdRowState {
@@ -53,13 +54,23 @@ export function rowQuantity(row: UpdProposalRow, line: ReceivingLine) {
   return row.quantity || row.invoice_quantity || "";
 }
 
+/** What was read of a line whose quantity is doubtful (one of its УПД rows is marked); null — an ordinary line. "" — nothing. */
+export function doubtful(shares: UpdShare[] | undefined): string | null {
+  if (!shares?.some((share) => share.check)) return null;
+  return shares.every((share) => Number(share.quantity) > 0) ? sumQuantities(shares.map((share) => share.quantity)) : "";
+}
+
+/** «По УПД» of these rows: their sum; a doubtful one fills nothing — the storekeeper types or confirms it. */
+const documentOfShares = (shares: UpdShare[]) => doubtful(shares) === null ? sumQuantities(shares.map((share) => share.quantity)) : NO_QUANTITY;
+
 /** The rows as the proposal pre-fills them: matched lines ticked with their «По УПД». */
 export function initialRows(proposal: UpdProposal): UpdRowState[] {
+  const marked = new Set(proposal.rows.filter((row) => row.check).map((row) => row.index));
   return proposal.lines.map((item) => ({
     line: item.line,
     ticked: item.ticked,
-    document: item.document_quantity,
-    shares: item.rows.map((share) => ({ ...share })),
+    document: item.check ? NO_QUANTITY : item.document_quantity,
+    shares: item.rows.map((share) => ({ ...share, ...(marked.has(share.index) ? { check: true } : {}) })),
     confidence: item.confidence,
     warnings: item.warnings,
   }));
@@ -80,12 +91,12 @@ export function reassignRow<T extends { line: ReceivingLine; ticked: boolean; do
     const own = shares.some((share) => share.index === row.index);
     if (current.line.id === target) {
       if (own && shares.length === 1) return current;
-      const next = [...shares.filter((share) => share.index !== row.index), { index: row.index, quantity: rowQuantity(row, current.line) }];
-      return { ...current, shares: next, document: sumQuantities(next.map((share) => share.quantity)), ticked: true };
+      const next = [...shares.filter((share) => share.index !== row.index), { index: row.index, quantity: rowQuantity(row, current.line), ...(row.check ? { check: true } : {}) }];
+      return { ...current, shares: next, document: documentOfShares(next), ticked: true };
     }
     if (!own) return current;
     const rest = shares.filter((share) => share.index !== row.index);
-    return { ...current, shares: rest, document: rest.length ? sumQuantities(rest.map((share) => share.quantity)) : "", ticked: rest.length > 0 && current.ticked };
+    return { ...current, shares: rest, document: rest.length ? documentOfShares(rest) : "", ticked: rest.length > 0 && current.ticked };
   });
 }
 

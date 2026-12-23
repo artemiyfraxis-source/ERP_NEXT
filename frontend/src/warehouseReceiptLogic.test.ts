@@ -465,3 +465,19 @@ it("the datasheet column is «Техническое описание»; a paste
     expect(result.lines[0].datasheet).toBe("https://example.org/a.pdf");
   }
 });
+
+it("a supplier rule does not fill a doubtful quantity: what it makes of the УПД's number waits beside", () => {
+  const rule = { rule_id: "r", rule_version: 1, supplier_key: "inn:7707083893", active: true, article: "A-1", manufacturer: "", stock_unit: "шт",
+    pack_size: "100", quantity_basis: "packs", quantity: "200", warning: "" } as unknown as WarehouseReceiptRule;
+  const original = { article: "RAW", name: "Контакт", quantity: "2", unit: "упак", invoice_quantity: "2", invoice_unit: "упак" };
+  const scanned = { article: "RAW", name: "Контакт", quantity: "2", unit: "упак", file_id: "f", source_line_key: "line:1", original, check: "проверьте количество по документу" };
+  const scan = (learning: WarehouseReceiptRule | null) => applyScan(emptyHeader(), [emptyLine()], {
+    scan_file: "f", note: "", recognised: { supplier: "П", inn: "7707083893" }, lines: [{ ...scanned, learning }],
+  } as unknown as WarehouseReceiptScan).lines[0];
+
+  const withRule = scan(rule);
+  expect([withRule.quantity, withRule.read_quantity]).toEqual(["", "200"]);
+  const asked = applyLearning(scan(null), rule); // «Проверить правило» pressed on the row later
+  expect([asked.quantity, asked.read_quantity]).toEqual(["", "200"]);
+  expect(applyLearning({ ...scan(null), quantity: "2" }, rule).quantity).toBe("200"); // typed or confirmed: as before
+});

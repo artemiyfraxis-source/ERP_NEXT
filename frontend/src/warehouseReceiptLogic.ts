@@ -75,6 +75,9 @@ export type ReceiptLine = Record<LineKey, string> & GrnInput & {
   supplier_article: string;
   /** where the lookup took them from (the row's title) */
   source: string;
+  /** the quantity the УПД was read with, when it is doubtful ("" — not read): the cell stays empty until it is typed or
+   *  confirmed */
+  read_quantity?: string;
   /** how a scanned УПД line came: «3 рул. × 100 м · скан УПД» (the row's title too) */
   scan: string;
   /** places the article already lies on */
@@ -196,7 +199,8 @@ export function listedType(value: string, choices: string[]): string | null {
 }
 
 export type ProblemCell = LineKey | "labels";
-export type LineProblem = { text: string; cells: ProblemCell[] };
+export type LineProblem = { text: string; cells: ProblemCell[]; check?: boolean };
+export const CHECK_QUANTITY = "Проверьте количество по документу";
 
 const MISSING_WORDS = { item_type: "тип", name: "наименование", unit: "единицу", place: "место" } as const;
 const join = (words: string[]) => (words.length > 1 ? `${words.slice(0, -1).join(", ")} и ${words[words.length - 1]}` : words[0]);
@@ -205,6 +209,7 @@ const join = (words: string[]) => (words.length > 1 ? `${words.slice(0, -1).join
  *  article, a quantity above zero (whole for «шт»), «Тип» from the list (when the list is loaded), «Наименование»,
  *  «Ед.» (no silent «шт», walk 09.12), «Место» and 1..50 labels. Null — the row is complete. */
 export function lineProblem(line: ReceiptLine, choices: string[], layout: WarehouseRackLayout | null = null): LineProblem | null {
+  if (line.read_quantity !== undefined && !line.quantity.trim()) return { text: CHECK_QUANTITY, cells: ["quantity"], check: true };
   if (!line.article.trim()) return { text: "Укажите артикул", cells: ["article"] };
   const missing = (["item_type", "name", "unit", "place"] as const).filter((key) => !line[key].trim());
   if (missing.length) return { text: `Укажите ${join(missing.map((key) => MISSING_WORDS[key]))}`, cells: [...missing] };
@@ -542,7 +547,9 @@ export function applyScan(header: ReceiptHeader, lines: ReceiptLine[], scan: War
       };
       if (scanned.learning?.supplier_key === `inn:${nextHeader.supplier_inn}`) result = applyLearning(result, scanned.learning);
     }
-    return result;
+    // a doubtful quantity (also one a supplier rule made of it) waits beside the empty cell
+    return !text(scanned.check) ? result : { ...result, read_quantity: result.quantity, quantity: "",
+      ...(result.beforeRule ? { beforeRule: { ...result.beforeRule, quantity: "" } } : {}) };
   });
   return { header: nextHeader, lines: split, added: result.filled };
 }
@@ -558,9 +565,12 @@ export function applyLearning(line: ReceiptLine, rule: WarehouseReceiptRule | nu
     convert_quantity: rule?.convert_quantity ?? Boolean(rule?.pack_size),
   } };
   if (!rule?.active || rule.warning) return next;
+  // a doubtful quantity the storekeeper has not typed stays empty; what the rule makes of it waits beside
+  const doubt = line.read_quantity !== undefined && !line.quantity.trim();
   return { ...next, beforeRule: { article: line.article, manufacturer: line.manufacturer, unit: line.unit, quantity: line.quantity },
+    ...(doubt ? { read_quantity: rule.quantity ?? line.read_quantity } : {}),
     article: rule.article, manufacturer: rule.manufacturer, unit: keepPair ? line.unit : rule.stock_unit,
-    quantity: keepPair ? line.quantity : (rule.quantity ?? line.quantity), ruleApplied: true,
+    quantity: keepPair || doubt ? line.quantity : (rule.quantity ?? line.quantity), ruleApplied: true,
     model: line.model.filter((key) => key !== "manufacturer"),
     auto: line.auto.filter((key) => !["article", "manufacturer", "unit", "quantity"].includes(key)),
   };

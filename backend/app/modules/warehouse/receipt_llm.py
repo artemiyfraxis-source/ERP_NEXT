@@ -174,7 +174,7 @@ def reading_lines(doc: closing.ParsedDoc, types: Sequence[str] = ITEM_TYPES_CANO
             article=_text(row.maker_article, 255), short_name=_text(row.short_name, 255),
             item_type=item_type_of(row.item_type, types), manufacturer=normalize_maker(_text(row.maker, 64)),
         )
-        lines.append(replace(line, check=CHECK_QUANTITY) if closing.QUANTITY_PRICE in row.issues else line)
+        lines.append(replace(line, check=CHECK_QUANTITY) if closing.quantity_doubtful(row) else line)
     return lines
 
 

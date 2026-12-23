@@ -137,7 +137,7 @@ def test_the_model_gets_the_pages_of_such_a_upd_not_its_text(monkeypatch):
 
 def test_a_row_with_an_unread_part_has_no_quantity():
     [row] = parse_upd_lines(f"1 Контакт {UNREAD}HF-001T 796 шт 25,000")
-    assert row.quantity is None and row.invoice_quantity is None
+    assert row.quantity is None and row.invoice_quantity is None and row.check == "проверьте количество по документу"
 
 
 # --- invoices, suppliers' documents, КП -----------------------------------------------------------------------------

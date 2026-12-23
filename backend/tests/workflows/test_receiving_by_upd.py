@@ -435,19 +435,23 @@ def test_acceptance_is_all_or_nothing_and_strangers_on_one_upd_are_refused(stand
     scan = _scan(sessions)
 
     stale = client.post("/api/receiving/upd/accept", json={
-        "lines": [{"grn_category": "PPM", "id": str(first), "version": 1}, {"grn_category": "PPM", "id": str(other), "version": 7}], "scan_file": scan,
+        "lines": [{"grn_category": "PPM", "id": str(first), "version": 1, "document_quantity": "10"}, {"grn_category": "PPM", "id": str(other), "version": 7, "document_quantity": "10"}], "scan_file": scan,
         "recognised": RECOGNISED, "document_number": "771"})
     assert stale.status_code == 409
     mixed = client.post("/api/receiving/upd/accept", json={
-        "lines": [{"grn_category": "PPM", "id": str(first), "version": 1}, {"grn_category": "PPM", "id": str(other), "version": 1}], "scan_file": scan,
+        "lines": [{"grn_category": "PPM", "id": str(first), "version": 1, "document_quantity": "10"}, {"grn_category": "PPM", "id": str(other), "version": 1, "document_quantity": "10"}], "scan_file": scan,
         "recognised": RECOGNISED, "document_number": "771"})
     assert mixed.status_code == 422 and "разных поставщиков" in mixed.json()["detail"]
     assert {row.status for row in _lines(sessions).values()} == {"В пути"}
     with sessions() as session:
         assert session.scalar(select(func.count()).select_from(UpdDocumentRow)) == 0
 
+    # Past the screen too: a line without a number is not booked as ordered.
+    silent = client.post("/api/receiving/upd/accept", json={
+        "lines": [{"grn_category": "PPM", "id": str(first), "version": 1}], "scan_file": scan, "recognised": RECOGNISED})
+    assert silent.status_code == 422 and "Укажите количество по УПД" in silent.json()["detail"]
     missing = client.post("/api/receiving/upd/accept", json={
-        "lines": [{"grn_category": "PPM", "id": str(first), "version": 1}], "scan_file": "/api/stock/receipts/files/" + str(uuid4()),
+        "lines": [{"grn_category": "PPM", "id": str(first), "version": 1, "document_quantity": "10"}], "scan_file": "/api/stock/receipts/files/" + str(uuid4()),
         "recognised": RECOGNISED})
     assert missing.status_code == 422 and "Скан УПД не найден" in missing.json()["detail"]
 
@@ -460,10 +464,33 @@ def test_two_texts_of_one_supplier_are_accepted_together(stand):  # noqa: F811
     second = _waiting(sessions, 2, article="PH-3", supplier="ООО «Элитан»", order="З-2")
 
     accepted = client.post("/api/receiving/upd/accept", json={
-        "lines": [{"grn_category": "PPM", "quality_state": "RELEASED", "quality_basis": "ОТК: годен", "id": str(first), "version": 1}, {"grn_category": "PPM", "quality_state": "RELEASED", "quality_basis": "ОТК: годен", "id": str(second), "version": 1}], "recognised": RECOGNISED,
+        "lines": [{"grn_category": "PPM", "quality_state": "RELEASED", "quality_basis": "ОТК: годен", "id": str(first), "version": 1, "document_quantity": "10"}, {"grn_category": "PPM", "quality_state": "RELEASED", "quality_basis": "ОТК: годен", "id": str(second), "version": 1, "document_quantity": "10"}], "recognised": RECOGNISED,
         "document_number": "771", "document_date": "2026-10-20"})
 
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["upd_file"] == "" and accepted.json()["registry"] is None
     plain = client.post("/api/receiving/deliveries", json={"lines": [{"grn_category": "PPM", "id": str(uuid4()), "version": 1}]})
     assert plain.status_code == 404
+
+
+# --- a quantity the reader doubts (qty × price is not the sum) -----------------------------------------------------
+
+
+def test_a_doubtful_quantity_comes_beside_never_as_the_documents_own():
+    from app.workflows.receiving_by_upd import proposal_view, rows_from
+
+    rows = rows_from([
+        {"article": "XH-2P", "name": "Разъём XH-2P", "quantity": "20", "unit": "шт", "check": "проверьте количество по документу"},
+        {"article": "PH-3", "name": "Разъём PH-3", "quantity": "6", "unit": "шт"},
+        {"article": "KK-7", "name": "Клемма KK-7", "quantity": "", "unit": "шт", "check": "проверьте количество по документу"},
+    ])
+    lines = waiting(line(1), line(2, article="PH-3", name="Разъём PH 3 конт."), line(3, article="KK-7", name="Клемма KK"))
+    view = proposal_view(propose(HEADER, rows, lines, BOOK), lambda item: {"id": item.legacy_id})
+
+    found = {item["line"]["id"]: item for item in view["lines"]}
+    marked, normal, unread = found["SM-01"], found["SM-02"], found["SM-03"]
+    assert (marked["ticked"], marked["document_quantity"], marked["read_quantity"], marked["check"]) == (True, "", "20", True)
+    assert "кол-во × цена ≠ сумма" in marked["warnings"]
+    assert (normal["document_quantity"], normal["read_quantity"], normal["check"]) == ("6", "", False)
+    assert (unread["ticked"], unread["document_quantity"], unread["read_quantity"], unread["check"]) == (False, "", "", True)
+    assert [row["check"] for row in view["rows"]] == [True, False, True]

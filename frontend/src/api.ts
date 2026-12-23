@@ -625,12 +625,16 @@ export interface WarehouseReceiptScan {
     packs?: string | null; pack?: string | null; pack_kind?: string | null; supplier_code?: string | null; source?: string | null;
     /** as invoiced, before the pack («3» «рул») — «Принять по УПД» compares an order written in that unit */
     invoice_quantity?: string | null; invoice_unit?: string | null;
+    /** «проверьте количество по документу»: the quantity read is doubtful and never fills the cell by itself */
+    check?: string | null;
     file_id?: string;
     source_line_key?: string;
     original?: WarehouseReceiptOriginal;
     learning?: WarehouseReceiptRule | null;
   }>;
   note: string;
+  /** «В документе 12 строк / 1 234,00 ₽, прочитано 11 / 1 100,00 ₽ — …»; "" — nothing is missing */
+  missing?: string;
 }
 
 /** МАССА 1 ШТ as typed: the weight of 1, 10 or 100 pieces, grams; any one is enough. */
@@ -4406,6 +4410,9 @@ export interface UpdProposalLine {
   document_quantity: string;
   confidence: UpdConfidence;
   by_invoice: boolean;
+  /** the quantity read is doubtful: `document_quantity` is empty, `read_quantity` is what was read — to confirm or retype */
+  check?: boolean;
+  read_quantity?: string;
   /** the УПД rows (indexes into `rows`) this line takes, with their share */
   rows: { index: number; quantity: string }[];
   warnings: string[];
@@ -4420,6 +4427,7 @@ export interface UpdProposalRow {
   unit: string;
   invoice_quantity: string;
   invoice_unit: string;
+  check?: boolean;
   /** receiving line ids the row went to */
   lines: string[];
   confidence: UpdConfidence;
@@ -4485,7 +4493,7 @@ export const receivingApi = {
         lines: scan.lines.map((item) => ({
           article: item.article ?? "", name: item.name ?? "", upd_name: item.upd_name ?? "", quantity: item.quantity ?? "",
           unit: item.unit ?? "", invoice_quantity: item.invoice_quantity ?? "", invoice_unit: item.invoice_unit ?? "",
-          supplier_code: item.supplier_code ?? "",
+          supplier_code: item.supplier_code ?? "", check: item.check ?? "",
         })),
         ...(options.warehouse ? { warehouse: options.warehouse } : {}),
         ...(options.supplier ? { supplier: options.supplier } : {}),
