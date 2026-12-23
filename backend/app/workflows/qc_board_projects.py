@@ -1,6 +1,7 @@
 """Проекты доски ОТК (владелец 07.12.2026): `projects`, `today` и `batch_history` к ответу `GET /qc/board`.
 
-Проект — все задания (КБ) одного проекта плана, в том числе ещё не сданные в ОТК (их изделия — «не сдано»). Чистые
+Проект — все задания (КБ) одного проекта плана, в том числе ещё не сданные в ОТК (их изделия — «не сдано»; у отгруженной
+КБ изделия без решения ОТК — «без ОТК», `without_qc`: «принято» — только приёмка ОТК). Чистые
 функции свёртки (`kb_row`, `project_row`, `today_counts`, `history_rows`, `sort_projects`) не знают про базу;
 `board_projects` читает то, чего ещё нет у доски (остальные задания проектов, приёмки коробок, заказчик и срок плана),
 остальное берёт у самой доски. Подробности по изделию (КСВН, образец, контролёр) в доску не входят — карточка КБ грузит
@@ -27,7 +28,7 @@ from app.shared.clock import shop_day, shop_midnight
 from app.shared.project_number import normalize_project_number
 from app.workflows.coax_passport_archive import otk_accepted_status
 
-COUNT_KEYS = ("items", "idle", "waiting", "rework", "rejected", "accepted", "scrapped")
+COUNT_KEYS = ("items", "idle", "waiting", "rework", "rejected", "accepted", "scrapped", "without_qc")
 _CHUNK = 500
 
 
@@ -82,6 +83,14 @@ def counts_for_batch(quantity: int, waiting: int, accepted: int, scrapped: int, 
     return counts
 
 
+def shipped_without_qc(counts: dict[str, int]) -> dict[str, int]:
+    """КБ отгружена целиком (`shipped_task_ids`; владелец 18.11: в очереди ОТК она не висит): изделия, по которым решения
+    ОТК не было, — «без ОТК» (как в реестре), а не «не сдано» и не «принято»."""
+    counts["without_qc"] += counts["idle"]
+    counts["idle"] = 0
+    return counts
+
+
 # Состояние изделия брака коробки (`qc_pieces.piece_state`) → счётчик КБ по изделиям. «Сдано после доработки» (шаг T2)
 # лежит в коробке R и ждёт ОТК; у КБ партией его считает сама коробка R (`waiting`), этот словарь там не нужен.
 PIECE_COUNT_KEY = {"pending": "rejected", "rework": "rework", "rechecking": "waiting", "use_as_is": "scrapped",
@@ -89,7 +98,8 @@ PIECE_COUNT_KEY = {"pending": "rejected", "rework": "rework", "rechecking": "wai
 
 
 def is_done(counts: Mapping[str, int]) -> bool:
-    return counts["items"] > 0 and counts["accepted"] + counts["scrapped"] == counts["items"]
+    """У КБ не осталось дел для ОТК: каждое изделие принято, списано или отгружено без решения (`without_qc`)."""
+    return counts["items"] > 0 and counts["accepted"] + counts["scrapped"] + counts["without_qc"] == counts["items"]
 
 
 def has_work(counts: Mapping[str, int]) -> bool:
@@ -309,9 +319,6 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
                 # Брак коробок — по журналу (0269): ждёт решения, на доработке (КБ не готов), выбыл.
                 counts = counts_for_batch(task.quantity, waiting, accepted, rejects.written_off, rejects.pending,
                                           rework=rejects.rework)
-                if task_id in loaded.shipped:  # склад отгрузил КБ мимо ОТК: нереализованные штуки приняты, не «не сдано»
-                    counts["accepted"] += counts["idle"]
-                    counts["idle"] = 0
                 last = _latest(item.inspected_at for item in done if item.accepted)
                 handed = handed or _latest(item.inspected_at for item in done)
             else:
@@ -322,8 +329,6 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
                     # Брак коробки (0269) — по журналу: у изделия, забракованного коробкой, решения по изделию нет.
                     state = PIECE_COUNT_KEY.get(rejects.states.get(serial.id, "")) or serial_state(
                         serial, queue.latest.get(serial.id), serial.id in queued, rules.item_state)
-                    if state == "idle" and task_id in loaded.shipped:
-                        state = "accepted"  # склад отгрузил КБ мимо ОТК (`shipped_task_ids`): ждать проверки нечего
                     states.append(state)
                 counts = counts_from_states(states, task.quantity)
                 finals = [r for r in queue.latest.values() if r.final and r.accepted_outcome]
@@ -331,6 +336,8 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
                 last = _latest([*(r.disposed_at or r.decided_at for r in finals),
                                 *(item.inspected_at for item in inspections_by_task.get(task_id, []) if item.accepted)])
                 handed = handed or _latest(r.opened_at for r in reviews)
+            if task_id in loaded.shipped:  # и изделия без заводского номера: их тоже отгрузили
+                shipped_without_qc(counts)
             shop = loaded.shop.get(task_id, 0)
             kbs.append(kb_row(KbFacts(
                 task=task, counts=counts, control=" · ".join(p for p in (rules.control_text(document), otk.board_text) if p),

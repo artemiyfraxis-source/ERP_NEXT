@@ -25,6 +25,7 @@ from app.workflows.qc_board_projects import (
     project_deadline,
     project_row,
     serial_state,
+    shipped_without_qc,
     sort_projects,
     today_counts,
 )
@@ -110,7 +111,7 @@ def test_today_counts_cut_at_the_shop_midnight():
 
 def test_counts_and_done_flag():
     assert counts_from_states(["waiting", "rework", "rejected", "accepted", "scrapped", "accepted"], 6) == {
-        "items": 6, "idle": 0, "waiting": 1, "rework": 1, "rejected": 1, "accepted": 2, "scrapped": 1}
+        "items": 6, "idle": 0, "waiting": 1, "rework": 1, "rejected": 1, "accepted": 2, "scrapped": 1, "without_qc": 0}
     # Изделий без номера меньше тиража — недостающие «не сдано»; готово — когда всё принято или списано.
     counts = counts_from_states(["accepted", "accepted"], 5)
     assert (counts["items"], counts["idle"]) == (5, 3) and not is_done(counts)
@@ -119,6 +120,10 @@ def test_counts_and_done_flag():
     batch = counts_for_batch(10, waiting=3, accepted=4, scrapped=1, rejected=1)
     assert batch["idle"] == 1 and batch["items"] == 10 and not is_done(batch)
     assert is_done(counts_for_batch(5, 0, 4, 1, 0))
+    # Отгружено: «не сдано» становится «без ОТК», а не «принято»; решать по КБ нечего, пока не висит брак или доработка.
+    gone = shipped_without_qc(counts_for_batch(10, waiting=0, accepted=4, scrapped=1, rejected=0))
+    assert (gone["accepted"], gone["without_qc"], gone["idle"], gone["items"]) == (4, 5, 0, 10) and is_done(gone)
+    assert not is_done(shipped_without_qc(counts_for_batch(10, waiting=0, accepted=4, scrapped=0, rejected=1)))
 
 
 def test_serial_state_follows_the_board_and_marks_unhanded_serials_idle():
@@ -175,14 +180,14 @@ def test_board_adds_projects_with_snapshot_deadline_customer_and_idle_sibling_kb
     assert [item["project"] for item in board["projects"]] == ["701К.1"]
     project = _project(board, "701К.1")
     assert (project["customer"], project["deadline"], project["active"]) == ("ООО Заказчик", "2026-12-12", True)
-    assert project["counts"] == {"items": 7, "idle": 5, "waiting": 2, "rework": 0, "rejected": 0, "accepted": 0, "scrapped": 0}
+    assert project["counts"] == {"items": 7, "idle": 5, "waiting": 2, "rework": 0, "rejected": 0, "accepted": 0, "scrapped": 0, "without_qc": 0}
     assert [kb["kb"] for kb in project["kbs"]] == ["КБ1", "КБ2"]  # работа первой, сданная сестра — позже
     one, two = project["kbs"]
     assert one["handed_at"] is not None and one["counts"]["waiting"] == 2 and one["counts"]["idle"] == 1
     assert (one["vswr_mode"], one["vswr_norm"], one["batch"], one["escalated"], one["done"]) == ("all", 1.35, False, False, False)
     assert one["control"] == "КСВН каждое" and one["task_number"] and one["quantity"] == 3
     assert two["handed_at"] is None and two["counts"] == {"items": 4, "idle": 4, "waiting": 0, "rework": 0, "rejected": 0,
-                                                          "accepted": 0, "scrapped": 0}
+                                                          "accepted": 0, "scrapped": 0, "without_qc": 0}
     assert project["last_handed_at"] == one["handed_at"]
 
 
@@ -219,7 +224,7 @@ def test_counts_waiting_rework_rejected_accepted_scrapped_and_done(production_ap
 
     project = _project(_board(client), "704К.4")
     counts = project["counts"]
-    assert counts == {"items": 5, "idle": 0, "waiting": 1, "rework": 1, "rejected": 1, "accepted": 1, "scrapped": 1}
+    assert counts == {"items": 5, "idle": 0, "waiting": 1, "rework": 1, "rejected": 1, "accepted": 1, "scrapped": 1, "without_qc": 0}
     kb = project["kbs"][0]
     assert kb["done"] is False and kb["last_accepted_at"] is not None and project["active"] is True
 
@@ -254,7 +259,7 @@ def test_batch_kb_counts_boxes_keeps_history_and_today(production_api):  # noqa:
     app.dependency_overrides[shop_now] = lambda: NOW + timedelta(minutes=5)
     board = _board(client)
     kb = _kb(_project(board, "706К.6"), "КБ1")
-    assert kb["counts"] == {"items": 4, "idle": 0, "waiting": 0, "rework": 0, "rejected": 1, "accepted": 3, "scrapped": 0}
+    assert kb["counts"] == {"items": 4, "idle": 0, "waiting": 0, "rework": 0, "rejected": 1, "accepted": 3, "scrapped": 0, "without_qc": 0}
     assert kb["last_accepted_at"] is not None and kb["done"] is False
     [entry] = board["batch_history"]
     assert (entry["task_id"], entry["quantity"], entry["accepted"], entry["rejected"]) == (task["id"], 4, 3, 1)
@@ -297,18 +302,67 @@ def test_project_rows_carry_the_normalized_key(production_api):  # noqa: F811
     assert projects_module.project_row("", "", None, [])["key"] == ""
 
 
-def test_batch_kb_shipped_by_the_warehouse_without_inspections_is_accepted_not_idle(production_api, monkeypatch):  # noqa: F811
+def _ship(monkeypatch, *tasks):
+    """Склад отгрузил КБ этих заданий целиком (`shipped_task_ids`) — и доска, и проекты видят одно и то же."""
+    ids = {UUID(task["id"]) for task in tasks}
+    shipped = lambda uow, found: {item.id for item in found if item.id in ids}  # noqa: E731
+    monkeypatch.setattr("app.workflows.qc_items_api.shipped_task_ids", shipped)
+    monkeypatch.setattr(projects_module, "shipped_task_ids", shipped)
+
+
+def _counts(**values):
+    return {key: values.get(key, 0) for key in projects_module.COUNT_KEYS}
+
+
+def test_batch_kb_shipped_by_the_warehouse_without_inspections_is_without_qc_not_accepted(production_api, monkeypatch):  # noqa: F811
     client, _ = production_api
     task = _task(client, "710К.1", "КБ1", quantity=4, vswr="none")
     _hand(task, 4)
     other = _task(client, "710К.1", "КБ2", quantity=2)  # активная сестра держит проект на доске
     _hand(other, 2, minutes=7)
-    everything = lambda uow, tasks: {item.id for item in tasks if item.id == UUID(task["id"])}  # noqa: E731
-    monkeypatch.setattr("app.workflows.qc_items_api.shipped_task_ids", everything)
-    monkeypatch.setattr(projects_module, "shipped_task_ids", everything)
-    kb = _kb(_project(_board(client), "710К.1"), "КБ1")
+    _ship(monkeypatch, task)
+    board = _board(client)
+    project = _project(board, "710К.1")
+    kb = _kb(project, "КБ1")
     assert kb["batch"] is True
-    assert kb["counts"] == {"items": 4, "idle": 0, "waiting": 0, "rework": 0, "rejected": 0, "accepted": 4, "scrapped": 0}
+    assert kb["counts"] == _counts(items=4, without_qc=4)
+    assert kb["done"] is True and kb["last_accepted_at"] is None
+    assert project["counts"] == _counts(items=6, waiting=2, without_qc=4)
+    # Из очереди ОТК отгруженная КБ ушла (владелец 18.11): в группах доски её нет.
+    assert [group["task"]["id"] for group in board["groups"]] == [other["id"]]
+
+
+def test_batch_kb_partly_accepted_then_shipped_counts_only_the_inspected_pieces_as_accepted(production_api, monkeypatch):  # noqa: F811
+    client, _ = production_api
+    task = _task(client, "715К.5", "КБ1", quantity=10, vswr="none")
+    box = _hand(task, 3)
+    _as(QUALITY)
+    assert client.post(f"/api/production/boxes/{box.id}/qc", json={"version": 1, "accepted": 3, "rejected": 0,
+                                                                   "instrument_ids": []}).status_code == 200
+    _ship(monkeypatch, task)
+    project = _project(_board(client), "715К.5")  # на доске за свежую приёмку
+    kb = _kb(project, "КБ1")
+    assert kb["counts"] == _counts(items=10, accepted=3, without_qc=7)
+    assert kb["done"] is True and project["active"] is False and project["counts"] == kb["counts"]
+
+
+def test_items_kb_shipped_counts_queued_unhanded_and_unnumbered_pieces_as_without_qc(production_api, monkeypatch):  # noqa: F811
+    client, _ = production_api
+    task = _task(client, "716К.6", "КБ1", quantity=4)
+    _hand(task, 3)  # изделия 1–3 ждут ОТК, изделие 4 не сдано
+    caliper, analyser = _caliper(client), _instrument(client)
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1)).status_code == 200
+    serials = {item["position"]: item["serial_id"] for group in _board(client)["groups"] for item in group["items"]}
+    version = _pass_manual_checks(client, serials[1], caliper)
+    assert _decide(client, serials[1], version, "accept").status_code == 200
+    before = _kb(_project(_board(client), "716К.6"), "КБ1")
+    assert before["counts"] == _counts(items=4, accepted=1, waiting=2, idle=1) and before["done"] is False
+
+    _ship(monkeypatch, task)
+    kb = _kb(_project(_board(client), "716К.6"), "КБ1")
+    assert kb["batch"] is False
+    assert kb["counts"] == _counts(items=4, accepted=1, without_qc=3)
+    assert kb["done"] is True and kb["last_accepted_at"] == before["last_accepted_at"]
 
 
 def _statements(client, path):

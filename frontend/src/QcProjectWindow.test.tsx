@@ -535,3 +535,42 @@ it("colours the КСВН value of a passed item green in the list", async () => 
   const grid = await table();
   expect(within(within(grid).getByRole("row", { name: /КБ4\.1/ })).getByText("1,31").closest("td")).toHaveClass("tone-ok");
 });
+
+// Отгруженная КБ по изделиям: карточка задания об отгрузке не знает и называет изделия без решения «ждёт ОТК» и «не сдано» —
+// окно проекта показывает их «без ОТК», как счётчики КБ, и проверку по ним не открывает само.
+const shippedKb = kb({ done: true, counts: counts({ items: 6, accepted: 2, without_qc: 4 }) });
+const shippedProject = (entry: QcProjectKb): QcProject => ({ ...project([entry]), counts: entry.counts });
+const shippedRows = [
+  row(1, "waiting", { review_version: 0 }),
+  row(2, "accepted", { inspector: "Соколова Е.", decided_at: "2026-12-07T09:40:00+01:00" }),
+  row(3, "idle", { review_version: 0, in_qc: false }),
+  row(4, "accepted"),
+];
+
+it("shows the pieces of a shipped КБ that ОТК never decided on as «без ОТК», not as accepted or waiting", async () => {
+  vi.spyOn(qualityApi, "task").mockResolvedValue(card(shippedRows));
+  show({ project: shippedProject(shippedKb) });
+  const grid = await table();
+  expect(screen.getByText("Без ОТК", { selector: ".qcp-facts span" })).toHaveTextContent("Без ОТК 4");
+  expect(screen.getByRole("button", { pressed: true })).toHaveTextContent("6 шт · годны 2 · без ОТК 4");
+  const state = (n: number) => within(within(grid).getByRole("row", { name: new RegExp(`КБ4\\.${n}`) })).getAllByRole("cell")[1].textContent;
+  expect([state(1), state(2), state(3), state(4)]).toEqual(["без ОТК", "годен", "без ОТК", "годен"]);
+  // Сразу открыто принятое, а не «ждущее»: по отгруженному ОТК ничего не должен.
+  await waitFor(() => expect(screen.getByTestId("pane")).toHaveTextContent("изделие s2"));
+  fireEvent.click(rowOf(1));
+  expect(screen.getByLabelText("Решение по изделию")).toHaveTextContent("Отгружено без решения ОТК — проверки от ОТК не ждут");
+});
+
+it("says why a shipped batch КБ with no inspections has no boxes", async () => {
+  show({ project: shippedProject(kb({ batch: true, vswr_mode: "none", done: true, counts: counts({ items: 6, without_qc: 6 }) })) });
+  expect(await screen.findByText("Отгружено без решения ОТК: 6 шт")).toBeInTheDocument();
+  expect(screen.getByText("Коробок нет")).toBeInTheDocument();
+  expect(screen.queryByText(/годны/)).not.toBeInTheDocument();
+});
+
+it("reads a board answer without without_qc as before", async () => {
+  show();
+  await table();
+  expect(screen.queryByText(/без ОТК/i)).not.toBeInTheDocument();
+  expect(within(rowOf(3)).getAllByRole("cell")[1]).toHaveTextContent("ждёт");
+});
