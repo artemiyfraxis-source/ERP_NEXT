@@ -242,11 +242,10 @@ FROM_FILE = "Точки, полоса и графики КСВН — по фай
 def drawn_from_file(content: bytes) -> bool:
     """Построен ли этот лист по файлу замера — спрашивают сам выданный PDF."""
     from pypdf import PdfReader
-    from pypdf.errors import PyPdfError
 
     try:
         return (PdfReader(BytesIO(content)).metadata or {}).get("/Keywords") == FROM_FILE
-    except (PyPdfError, ValueError, OSError):
+    except Exception:  # noqa: BLE001 — pypdf raises many types on damaged files: the page stays as it was
         return False
 
 
