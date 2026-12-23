@@ -106,6 +106,7 @@ def scan_document(receipt: Mapping[str, Any], file: ReceiptFile, reading: ScanRe
         number=str(receipt.get("upd_number") or "").strip(), day=receipt.get("upd_date"), seller_name=supplier,
         seller_inn=inn, basis=basis, engine=reading.engine if reading is not None else "",
         warning=reading.warning if reading is not None else "", lines=lines, payment_doc=payment_doc, pages=pages,
+        undecoded=reading.undecoded if reading is not None else "",
     )
 
 

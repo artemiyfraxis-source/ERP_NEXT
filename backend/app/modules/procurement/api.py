@@ -1809,7 +1809,8 @@ def _recognised_result(found: RecognisedOrderDocument) -> dict:
         })
     parsed_date = invoice_day(document.date)
     auto = document.currency == "RUB"
-    hint = document.hint or ("" if auto else foreign_document_message(document.currency))
+    hint = "; ".join(filter(None, (
+        document.hint or ("" if auto else foreign_document_message(document.currency)), document.remark)))
     return {
         "file": {"url": found.url, "name": found.file.file_name},
         "kind": found.kind,
