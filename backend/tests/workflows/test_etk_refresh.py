@@ -550,7 +550,7 @@ def test_a_reason_named_for_the_first_time_is_told_without_a_revision(base, monk
     assert revision.document == before  # the issued revision is as it was
     with SqlAlchemyTechcardsUnitOfWork(base) as uow:
         [event] = uow.session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "techcards.project_norm_reasons_told")).all()
-        assert event.details == {"revision": 1, "reason": f"причина названа впервые: {text}"} and event.actor_name == etk_refresh.ACTOR_NAME
+        assert event.details == {"revision": 1, "reason": text} and event.actor_name == etk_refresh.ACTOR_NAME
         uow.commit()
 
     version = row.version

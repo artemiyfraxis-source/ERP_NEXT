@@ -639,7 +639,7 @@ def save_result(uow: Any, updated: ProjectTechcard, revision: TechcardRevision |
         uow.audit.add(AuditEvent(
             id=uuid4(), aggregate_id=updated.id, event_type="techcards.project_norm_reasons_told",
             actor=Actor(id=uuid4(), name=ACTOR_NAME, department=""), occurred_at=now,
-            details={"revision": updated.revision, "reason": f"причина названа впервые: {'; '.join(result.told)}"}))
+            details={"revision": updated.revision, "reason": "; ".join(result.told)}))
     if revision is not None:
         uow.techcards.add_revision(revision)
         td_auto.on_revision(uow, updated, revision.reason, now)
