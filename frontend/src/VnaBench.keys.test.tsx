@@ -70,6 +70,26 @@ function fault(): string {
   return keys[0].disabled && QUIET.includes(lamp) && !told && !(keys[0].closest("form") && !keys[0].closest("form")!.querySelector("input")!.value) ? `${lamp}: «${keys[0].textContent}» выключена без объяснения` : "";
 }
 
+/** Окно с ответами сервера: состояние и план (нет плана — нет связи). */
+function show(now: VnaBenchState, plan: object | null) {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(now); vi.spyOn(vnaBenchApi, "preview").mockResolvedValue(now); vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [] }); vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(now); vi.spyOn(vnaBenchApi, "close").mockResolvedValue(now);
+  vi.spyOn(vnaBenchApi, "history").mockResolvedValue({ rows: [], truncated: false } as never); vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] }); vi.spyOn(productionApi, "vswrTask").mockResolvedValue(TASK as never);
+  vi.spyOn(rfInterfacesApi, "get").mockResolvedValue({ rf: { interfaces: [{ series: "SMA", body: "вилка" }, { series: "TNC", body: "вилка" }] } } as never);
+  vi.spyOn(vnaBenchApi, "plan").mockImplementation(async () => { if (!plan) throw new Error("нет связи"); return plan as VnaBenchPlan; });
+  render(<VnaBench canEdit />);
+}
+
+it.each(["carried", "extra"])("a waiting check goes before the stand of the piece (%s): the main key leads to it, the stand asks for nothing", async (stood) => {
+  show(bench(kb, usual, STANDS[stood], {}, null), usual);
+  await waitFor(() => expect(document.querySelector(".vb-keys button.primary")?.textContent).toMatch(/^Подтвердить/));   // без проверки — сначала стенд
+  cleanup(); vi.restoreAllMocks();
+  show(bench(kb, usual, STANDS[stood], STEPS["a check of the VNA waits"](kb), null), usual);
+  await waitFor(() => expect(document.querySelector(".vb-lamp strong")?.textContent).toBe("Проверка ВАЦ ждёт"));
+  await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
+  for (let turn = 0; turn < 3; turn += 1) await act(async () => {});
+  expect([...document.querySelectorAll(".vb-keys button")].map((key) => key.textContent)).toEqual(["Продолжить проверку ВАЦ"]);
+});
+
 it.each(Object.keys(STEPS))("one main key: %s", async (step) => {
   const wrong: string[] = [];
   const names = { plans: Object.keys(PLANS), stands: Object.keys(STANDS), items: Object.keys(ITEMS), steps: Object.keys(STEPS) };
@@ -77,11 +97,7 @@ it.each(Object.keys(STEPS))("one main key: %s", async (step) => {
     if (!ALL && step !== "ready" && item && names.stands.indexOf(stood) !== (names.plans.indexOf(planned) + names.items.indexOf(done) + names.steps.indexOf(step)) % names.stands.length) continue;
     if (target === kit && item) continue;   // мера набора итогом изделия не бывает
     const now = bench(target, plan, stand, STEPS[step](target), item as object | null);
-    vi.spyOn(vnaBenchApi, "state").mockResolvedValue(now); vi.spyOn(vnaBenchApi, "preview").mockResolvedValue(now); vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [] }); vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(now); vi.spyOn(vnaBenchApi, "close").mockResolvedValue(now);
-    vi.spyOn(vnaBenchApi, "history").mockResolvedValue({ rows: [], truncated: false } as never); vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] }); vi.spyOn(productionApi, "vswrTask").mockResolvedValue(TASK as never);
-    vi.spyOn(rfInterfacesApi, "get").mockResolvedValue({ rf: { interfaces: [{ series: "SMA", body: "вилка" }, { series: "TNC", body: "вилка" }] } } as never);
-    vi.spyOn(vnaBenchApi, "plan").mockImplementation(async () => { if (!plan) throw new Error("нет связи"); return plan as VnaBenchPlan; });
-    render(<VnaBench canEdit />);
+    show(now, plan);
     await waitFor(() => { const lamp = document.querySelector(".vb-lamp")?.textContent; if (!lamp || lamp.startsWith("Считаю")) throw new Error("not settled"); });
     if (target !== kit) await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
     for (let turn = 0; turn < 3; turn += 1) await act(async () => {});   // ответ плана и всё, что он за собой ведёт

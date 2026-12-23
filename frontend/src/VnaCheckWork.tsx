@@ -20,7 +20,7 @@ const Whole = ({ text }: { text: string }) => <>{text.split(/(?<=[,;]) /).map((p
 /** Куда ставить и что сделать руками перед этим подключением. */
 const whereTo = (phase: VnaBenchCheckPhase) => { const port = /_p([12])$/.exec(phase.key)?.[1]; return port ? `на порт ${port}` : "между портами 1 и 2"; };
 export function connectHint(phase: VnaBenchCheckPhase): string {
-  const key = phase.torque ? ` Ключ: ${phase.torque.replace(/(\d) (?=Н)/g, "$1\u00a0")}.` : "";   // «0,9» и «Н·м» — на одной строке
+  const key = phase.torque ? ` Ключ:\u00a0${phase.torque.replace(/(\d) (?=Н)/g, "$1\u00a0")}.` : "";   // «Ключ: 0,9 Н·м» — на одной строке
   if ((phase.connection_no ?? 1) > 1) return `Отключите меру, поверните на 120° и подключите снова.${key}`;
   return `${phase.key === "thru" ? "Освободите оба порта и соедините их перемычкой" : "Освободите порт и наверните меру"}: корпус держите, крутите только гайку.${key}`;
 }
