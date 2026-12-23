@@ -509,7 +509,7 @@ describe("доска по стадиям", () => {
     const noPermit = cardsIn("Принято").find((card) => card.textContent!.includes("710К.2"))!;
     fireEvent.click(within(noPermit).getByRole("button", { name: "Разрешить упаковку…" }));
     const dialog = within(await screen.findByRole("dialog", { name: "Разрешения упаковки 710К.2" }));
-    fireEvent.click(await dialog.findByRole("button", { name: "Разрешить 10 шт" }));
+    fireEvent.click(await dialog.findByRole("button", { name: "Разрешить 10 шт · КБ2" }));
     await waitFor(() => expect(writes()).toHaveLength(1));
     expect(writes()[0].body).toMatchObject({ project: "710К.2", lines: [{ item_index: "КБ2", quantity: "10", version: 0 }] });
     expect((writes()[0].body as { lines: unknown[] }).lines).toHaveLength(1);

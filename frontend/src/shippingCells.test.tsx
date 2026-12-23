@@ -72,7 +72,7 @@ describe("PackDecision", () => {
     expect(await screen.findByLabelText("Разрешить ещё КБ1")).toHaveValue(values.physical_remaining);
     expect(screen.getByLabelText("Изменить КБ1")).toBeChecked();
     expect(fetcher).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: `Разрешить ${values.physical_remaining} шт` }));
+    fireEvent.click(screen.getByRole("button", { name: `Разрешить ${values.physical_remaining} шт · КБ1` }));
     await screen.findByText("Разрешения упаковки сохранены");
     expect(posted()).toEqual([{ item_index: "КБ1", quantity: values.expected, version: 0 }]);
   });
@@ -108,7 +108,7 @@ describe("PackDecision", () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: several() }))); openFor(["КБ2"]);
     await screen.findByLabelText("Разрешить ещё КБ2");
     for (const [index, ticked] of [["КБ1", false], ["КБ2", true], ["КБ3", false]] as const) expect((screen.getByLabelText(`Изменить ${index}`) as HTMLInputElement).checked).toBe(ticked);
-    fireEvent.click(screen.getByRole("button", { name: "Разрешить 5 шт" }));
+    fireEvent.click(screen.getByRole("button", { name: "Разрешить 5 шт · КБ2" }));
     await screen.findByText("Разрешения упаковки сохранены");
     expect(posted()).toEqual([{ item_index: "КБ2", quantity: "9", version: 0 }]);
   });
@@ -122,15 +122,35 @@ describe("PackDecision", () => {
     await screen.findByText("Разрешения упаковки сохранены");
     expect(posted().map((line: { item_index: string }) => line.item_index)).toEqual(["КБ1", "КБ2"]);
   });
-  it("ticked by hand, a previously given permission is sent with the physical remainder and its version", async () => {
+  it("the only КБ named comes ticked whatever its version: the user came for it", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: several() }))); openFor(["КБ3"]);
-    const box = await screen.findByLabelText("Изменить КБ3");
-    expect(save()).toBeDisabled();
-    fireEvent.click(box);
+    expect(await screen.findByLabelText("Изменить КБ3")).toBeChecked();
+    for (const index of ["КБ1", "КБ2"]) expect(screen.getByLabelText(`Изменить ${index}`)).not.toBeChecked();
     expect(screen.queryByText(/разрешение уже выдавалось/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Разрешить 5 шт" }));
+    fireEvent.click(screen.getByRole("button", { name: "Разрешить 5 шт · КБ3" }));
     await screen.findByText("Разрешения упаковки сохранены");
     expect(posted()).toEqual([{ item_index: "КБ3", quantity: "9", version: 2 }]);
+  });
+  it("of two named КБ only the never-permitted one comes ticked; the other goes once ticked by hand", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: several() }))); openFor(["КБ1", "КБ3"]);
+    expect(await screen.findByLabelText("Изменить КБ1")).toBeChecked();
+    expect(screen.getByLabelText("Изменить КБ3")).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Разрешить 5 шт · КБ1" })).toBeEnabled();
+    fireEvent.click(screen.getByLabelText("Изменить КБ3"));
+    fireEvent.click(screen.getByRole("button", { name: "Разрешить 10 шт · 2 КБ" }));
+    await screen.findByText("Разрешения упаковки сохранены");
+    expect(posted()).toEqual([{ item_index: "КБ1", quantity: "9", version: 0 }, { item_index: "КБ3", quantity: "9", version: 2 }]);
+  });
+  it("of two named КБ, one version 0 and one version 2: the request carries only the first", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: several() }))); openFor(["КБ1", "КБ3"]);
+    fireEvent.click(await screen.findByRole("button", { name: "Разрешить 5 шт · КБ1" }));
+    await screen.findByText("Разрешения упаковки сохранены");
+    expect(posted()).toEqual([{ item_index: "КБ1", quantity: "9", version: 0 }]);
+  });
+  it("different units are not added up: the button names each total", async () => {
+    const [first, second] = several();
+    vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: [{ ...first, unit: "м", physical_remaining: "4" }, { ...second, unit: "шт" }] }))); openFor(["КБ1", "КБ2"]);
+    expect(await screen.findByRole("button", { name: "Разрешить 4 м + 5 шт · 2 КБ" })).toBeEnabled();
   });
   it("opened without a КБ (project card, «по КБ»): nothing is ticked and nothing can be sent", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: several() }))); await open();

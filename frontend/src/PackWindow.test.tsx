@@ -355,7 +355,7 @@ it("nothing permitted: one line with the reason and «Разрешить упа�
   expect(screen.getByRole("heading", { name: /2\s*Упаковано, ждёт отгрузки/ })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Разрешить упаковку…" }));
   // Отмечена названная в строке КБ.
-  expect(await screen.findByRole("button", { name: "Разрешить 16 шт" })).toBeEnabled();
+  expect(await screen.findByRole("button", { name: "Разрешить 16 шт · КБ1" })).toBeEnabled();
   expect(screen.getByLabelText("Изменить КБ1")).toBeChecked();
 });
 

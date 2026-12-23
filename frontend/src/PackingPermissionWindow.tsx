@@ -58,9 +58,11 @@ export function PackingPermissionWindow({ project, items, editable, replace = fa
   useEffect(() => { let live = true;
     shippingApi.packPermissions(project).then((result) => {
       if (!live) return;
-      // КБ, ради которых открыли окно и которым разрешения ещё не давали, уже отмечены с остатком на складе: «да» — одним
-      // нажатием. Выданное раньше (`version` > 0: снято нарочно или израсходовано — не различить) не отмечается.
-      const blocked = editable ? result.permissions.filter((row) => unpermitted(row) && row.version === 0) : [];
+      // Названные КБ уже отмечены с остатком на складе: «да» — одним нажатием. Названа одна — за ней и пришли, отмечена
+      // всегда. Из нескольких — только те, которым разрешения ещё не давали: выданное раньше (`version` > 0: снято нарочно
+      // или израсходовано — не различить) само не возвращается.
+      const single = new Set(items).size === 1;
+      const blocked = editable ? result.permissions.filter((row) => unpermitted(row) && (single || row.version === 0)) : [];
       setRows(result.permissions);
       setDraft(Object.fromEntries(result.permissions.map((row) => [row.item_index, blocked.includes(row) ? row.physical_remaining : row.remaining])));
       setMarked(Object.fromEntries(blocked.map((row) => [row.item_index, true])));
@@ -87,11 +89,10 @@ export function PackingPermissionWindow({ project, items, editable, replace = fa
   };
   // Только добавляем штуки — кнопка называет, сколько разрешит; иначе (лимит уменьшают, ошибка в поле) — «Сохранить».
   const grants = chosen.every((row) => !rowProblem(row) && Number(plain(draft[row.item_index])) > num(row.remaining));
-  const units = new Set(chosen.map((row) => row.unit || "шт"));
-  const count = chosen.length > 1 ? ` · ${chosen.length} КБ` : "";
+  // Кнопка называет всё, что разрешит: сумму по единицам и чью (одну КБ — по номеру).
+  const totals = chosen.reduce((sums, row) => sums.set(row.unit || "шт", (sums.get(row.unit || "шт") ?? 0n) + (micros(draft[row.item_index]) ?? 0n)), new Map<string, bigint>());
   const saveText = !chosen.length ? "Разрешить" : !grants ? `Сохранить разрешения · ${chosen.length} КБ`
-    : units.size > 1 ? `Разрешить${count}`
-    : `Разрешить ${quantityText(chosen.reduce((sum, row) => sum + (micros(draft[row.item_index]) ?? 0n), 0n)).replace(".", ",")} ${[...units][0]}${count}`;
+    : `Разрешить ${[...totals].map(([unit, sum]) => `${quantityText(sum).replace(".", ",")} ${unit}`).join(" + ")} · ${chosen.length > 1 ? `${chosen.length} КБ` : chosen[0].item_index}`;
   async function save() {
     if (busy || !editable || !chosen.length) return;
     const invalid = chosen.find((row) => rowProblem(row) !== "" || totalCap(row) === null);
