@@ -1,0 +1,652 @@
+"""0273: the audit journal and the evidence behind passports are neither changed nor deleted, whoever asks the database.
+
+First the migrated database: seeded at the previous head, then migrated; every attempt is rolled back, so the tests of one
+engine share it. Then the commands that delete a parent of such rows, on a schema built from the models — `tests/conftest.py`
+puts the same guards there. SQLite always, PostgreSQL in loopback erp_stock_test (CI job migrations-pg)."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+import importlib.util
+import logging
+import os
+from pathlib import Path
+import sqlite3
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, func, select, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool, StaticPool
+from sqlalchemy.schema import CreateSchema, DropSchema
+
+import app.main  # noqa: F401 — every table of the models
+from app.modules.identity.infrastructure import (
+    IdentityDocumentAckRow, IdentityDocumentRow, IdentityDocumentVersionRow, IdentityLeaveRequestRow,
+    IdentityLeaveSignatureRow, IdentityUserRow, SqlAlchemyIdentityUnitOfWork,
+)
+from app.modules.identity.staff import StaffConflict, remove_employee
+from app.modules.production.application import LaunchProductionCommand, launch_production
+from app.modules.production.baseline_infrastructure import ProductionPlanBaselineLineRow, ProductionPlanBaselineRow
+from app.modules.production.domain import ProductionOperation, ProductionValidationError
+from app.modules.production.infrastructure import (
+    ProductionBoxRow, ProductionInstrumentRow, ProductionPlanEventRow, ProductionQcInspectionRow, ProductionQcReviewRow,
+    ProductionSerialRow, ProductionTaskRow, ProductionVswrMeasurementRow, ProductionWorkSessionRow, ProductionWorkTimeLogRow,
+    SqlAlchemyProductionUnitOfWork,
+)
+from app.modules.production.plan import PlanEvent
+from app.modules.production.vswr import VswrMeasurement, VswrVerdict
+from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+from app.modules.techcards.kitsets import KitAssembly, Kitset
+from app.shared.clock import SHOP_TZ
+from app.shared.identity import Actor
+from app.shared.persistence import AuditEventRow, Base, purge_allowed
+from app.workflows import autoplan_rollback, test_rollback
+from app.workflows.project_kitset import purge_project_tails
+from app.workflows.rename_project import rename_project
+from tests.migrations.seed_any_revision import seed
+
+BACKEND = Path(__file__).parents[2]
+[PATH] = (BACKEND / "migrations" / "versions").glob("*_evidence_rows_immutable.py")
+_SPEC = importlib.util.spec_from_file_location("evidence_rows_immutable", PATH)
+MIGRATION = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(MIGRATION)
+AFTER, BEFORE = MIGRATION.revision, MIGRATION.down_revision
+ENGINES = ("sqlite", "postgresql")
+
+# What the database answers to an UPDATE and to a DELETE, table by table.
+REFUSALS = {
+    "audit_events": ("Журнал действий только дополняется", "Журнал действий только дополняется"),
+    "production_vswr_measurements": ("Замер КСВН не меняется", "Замер КСВН не меняется и не удаляется"),
+    "production_vswr_files": ("Файл замера КСВН не меняется", "Файл замера КСВН не меняется и не удаляется"),
+    "production_vswr_traces": ("Кривая замера КСВН не меняется", "Кривая замера КСВН не меняется и не удаляется"),
+    "production_qc_inspections": ("Приёмка коробки ОТК не меняется", "Приёмка коробки ОТК не меняется и не удаляется"),
+    "production_qc_decisions": ("Решение по браку ОТК остаётся у своей приёмки", "Решение по браку ОТК не удаляется"),
+    "production_vna_artifacts": ("Файл сеанса ВАЦ не меняется", "Файл сеанса ВАЦ не меняется и не удаляется"),
+    "identity_document_acks": ("Подпись «Ознакомлен» не меняется", "Подпись «Ознакомлен» не меняется и не удаляется"),
+    "identity_leave_signatures": ("Подпись на заявлении не меняется", "Подпись на заявлении не меняется и не удаляется"),
+    "warehouse_scan_agent_installs": ("Использованная установка агента не становится неиспользованной",
+                                      "Использованная установка агента не удаляется"),
+    # Here the UPDATE has been refused since 0101, 0105, 0118, 0226 and 0236.
+    "production_plan_events": ("Журнал проекта только дополняется", "Журнал проекта удаляет только команда ERP"),
+    "production_work_time_log": ("Журнал рабочего времени только дополняется",
+                                 "Журнал рабочего времени удаляет только команда ERP"),
+    "production_plan_baseline_lines": ("Базовый план не меняется", "Строки базового плана уходят только вместе с заданием"),
+    "production_plan_baselines": ("Базовый план не меняется", "Базовый план не удаляется"),
+    "production_passport_documents": ("Выданный паспорт качества не меняется", "Выданный паспорт качества не удаляется"),
+    "production_batch_passport_documents": ("Выданный паспорт на партию не меняется", "Выданный паспорт на партию не удаляется"),
+}
+PURGED = ("production_plan_events", "production_work_time_log", "production_plan_baseline_lines")
+REFUSED_BEFORE = {*PURGED, "production_plan_baselines", "production_passport_documents", "production_batch_passport_documents"}
+KEY = {"production_vswr_files": "measurement_id", "production_vswr_traces": "measurement_id",
+       "production_plan_baseline_lines": "task_id"}
+OTHER = "00000000-0000-0000-0000-0000000000ff"
+# Everywhere else an UPDATE is refused even when it changes nothing.
+CHANGES = {
+    "production_qc_decisions": (f"id = '{OTHER}'", f"inspection_id = '{OTHER}'"),
+    "warehouse_scan_agent_installs": ("used_at = NULL, used_by_machine = NULL", "used_by_machine = 'другой ПК'"),
+}
+
+
+def _postgres_url():
+    raw = os.environ.get("ERP_TEST_POSTGRES_URL")
+    if raw is None:
+        pytest.skip("ERP_TEST_POSTGRES_URL is not set (0273 not verified on PostgreSQL)")
+    url = make_url(raw)
+    if url.host not in {"localhost", "127.0.0.1", "::1"} or url.database != "erp_stock_test":
+        pytest.fail("PostgreSQL tests require loopback database erp_stock_test")
+    return url.set(drivername="postgresql+psycopg")
+
+
+@contextmanager
+def _postgres_schema():
+    """The address of an empty schema of its own, dropped afterwards."""
+    url, name = _postgres_url(), f"erp_evidence_{uuid4().hex}"
+    admin = create_engine(url, poolclass=NullPool)
+    with admin.begin() as connection:
+        connection.execute(CreateSchema(name))
+    try:
+        yield url.update_query_dict({"options": f"-csearch_path={name}"}).render_as_string(hide_password=False)
+    finally:
+        with admin.begin() as connection:
+            connection.execute(DropSchema(name, cascade=True))
+        admin.dispose()
+
+
+def _config(url: str) -> Config:
+    config = Config(str(BACKEND / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
+    return config
+
+
+def _rows(engine, table: str) -> list[tuple]:
+    with engine.connect() as connection:
+        return [tuple(row) for row in connection.execute(text(f"SELECT * FROM {table} ORDER BY 1, 2"))]
+
+
+def _guards(engine) -> dict[tuple[str, str], str]:
+    """Every trigger and trigger function of the schema with its definition."""
+    query = ("SELECT 'trigger', name, sql FROM sqlite_master WHERE type = 'trigger'" if engine.dialect.name == "sqlite" else
+             "SELECT 'trigger', tgname, pg_get_triggerdef(t.oid) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
+             "WHERE NOT t.tgisinternal AND c.relnamespace = current_schema()::regnamespace UNION ALL "
+             "SELECT 'function', proname, prosrc FROM pg_proc WHERE pronamespace = current_schema()::regnamespace")
+    with engine.connect() as connection:
+        return {(kind, name): definition for kind, name, definition in connection.execute(text(query))}
+
+
+@pytest.fixture(scope="module", params=ENGINES)
+def base(request, tmp_path_factory):
+    """A database with rows in every table, seeded before 0273 and then migrated."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv("ERP_DATABASE_URL", raising=False)
+        with (_postgres_schema() if request.param == "postgresql" else
+              _sqlite_file(tmp_path_factory.mktemp("evidence") / "erp.db")) as url:
+            engine = create_engine(url)   # a pool: the next transaction gets the same connection
+            try:
+                command.upgrade(_config(url), BEFORE)
+                seed(engine)
+                found = SimpleNamespace(engine=engine, config=_config(url), guards=_guards(engine),
+                                        rows={table: _rows(engine, table) for table in REFUSALS})
+                command.upgrade(found.config, AFTER)
+                yield found
+            finally:
+                engine.dispose()
+
+
+@contextmanager
+def _sqlite_file(path: Path):
+    yield f"sqlite+pysqlite:///{path.as_posix()}"
+
+
+def _refused(engine, message: str, statement: str) -> None:
+    with engine.connect() as connection:   # closed without a commit
+        with pytest.raises(DBAPIError, match=message):
+            connection.execute(text(statement))
+
+
+def _one(table: str) -> str:
+    key = KEY.get(table, "id")
+    return f"{key} = (SELECT {key} FROM {table} LIMIT 1)"
+
+
+@pytest.mark.parametrize("table", sorted(REFUSALS))
+def test_an_evidence_row_is_neither_changed_nor_deleted(base, table):
+    changed, deleted = REFUSALS[table]
+    key = KEY.get(table, "id")
+    assert base.rows[table], "the seeder left the table empty — nothing is proven"
+    for change in CHANGES.get(table, (f"{key} = {key}",)):
+        _refused(base.engine, changed, f"UPDATE {table} SET {change}")
+    _refused(base.engine, deleted, f"DELETE FROM {table} WHERE {_one(table)}")
+    assert _rows(base.engine, table) == base.rows[table]   # neither the migration nor an attempt touched a row
+
+
+def test_a_box_decision_is_amended_with_its_inspection_kept(base):
+    """«Исправить решение» and «Списать остаток доработки» overwrite the decision; the journal keeps the previous one."""
+    with base.engine.connect() as connection:
+        amended = connection.execute(text(
+            "UPDATE production_qc_decisions SET disposition = 'Списание', decided_by = 'Мастер', act_reference = 'Акт 2', "
+            "decided_at = '2026-12-23 10:00:00'"))
+        assert amended.rowcount == len(base.rows["production_qc_decisions"])
+
+
+def test_only_a_used_agent_install_is_kept(base):
+    """Issued and never used — may go; used — its id still follows the key of the PC (`scan_jobs.enroll_agent`)."""
+    issued = ("INSERT INTO warehouse_scan_agent_installs (id, token_hash, created_by, created_by_name, created_at, expires_at) "
+              f"VALUES ('{OTHER}', 'hash', '{OTHER}', 'Администратор', '2026-12-23 10:00:00', '2026-12-23 10:15:00')")
+    table = "warehouse_scan_agent_installs"
+    with base.engine.connect() as connection:
+        connection.execute(text(issued))
+        assert connection.execute(text(f"DELETE FROM {table} WHERE id = '{OTHER}'")).rowcount == 1
+        connection.execute(text(issued))
+        redeemed = f"UPDATE {table} SET used_at = '2026-12-23 10:05:00', used_by_machine = 'ПК' WHERE id = '{OTHER}'"
+        assert connection.execute(text(redeemed)).rowcount == 1
+        renamed = f"UPDATE {table} SET id = '{OTHER.replace('ff', 'fe')}' WHERE id = '{OTHER}'"
+        assert connection.execute(text(renamed)).rowcount == 1
+
+
+def test_a_deleted_leave_request_does_not_take_its_signatures_along(base):
+    """The key cascades (0095); no command deletes a request, and the database refuses whoever tries."""
+    with base.engine.connect() as connection:
+        if base.engine.dialect.name == "sqlite":
+            connection.exec_driver_sql("PRAGMA foreign_keys = ON")
+        with pytest.raises(DBAPIError, match="Подпись на заявлении не меняется и не удаляется"):
+            connection.execute(text("DELETE FROM identity_leave_requests WHERE id IN "
+                                    "(SELECT request_id FROM identity_leave_signatures)"))
+        connection.rollback()
+        if base.engine.dialect.name == "sqlite":
+            connection.exec_driver_sql("PRAGMA foreign_keys = OFF")
+
+
+# --- the named exception ----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("table", PURGED)
+def test_a_named_purge_deletes_history_inside_its_block_only(base, table):
+    refusal = REFUSALS[table][1]
+    with Session(base.engine) as session:
+        with purge_allowed(session, "проверка"):
+            assert session.execute(text(f"DELETE FROM {table} WHERE {_one(table)}")).rowcount == 1
+        with pytest.raises(DBAPIError, match=refusal):   # the same transaction, after the block
+            session.execute(text(f"DELETE FROM {table}"))
+        session.rollback()
+        with pytest.raises(DBAPIError, match=refusal):   # the next transaction of the same connection
+            session.execute(text(f"DELETE FROM {table}"))
+    assert _rows(base.engine, table) == base.rows[table]
+
+
+def test_the_exception_opens_neither_an_update_nor_another_table(base):
+    refused = [(REFUSALS[table][1], f"DELETE FROM {table}") for table in sorted(REFUSALS.keys() - set(PURGED))]
+    refused += [(REFUSALS[table][0], f"UPDATE {table} SET {KEY.get(table, 'id')} = {KEY.get(table, 'id')}") for table in PURGED]
+    for message, statement in refused:
+        with Session(base.engine) as session, pytest.raises(DBAPIError, match=message):
+            with purge_allowed(session, "проверка"):
+                session.execute(text(statement))
+
+
+def test_a_failed_purge_leaves_no_exception_behind(base):
+    with Session(base.engine) as session:
+        with pytest.raises(DBAPIError, match="Журнал действий"), purge_allowed(session, "проверка"):
+            session.execute(text("DELETE FROM audit_events"))
+        session.rollback()
+        with pytest.raises(DBAPIError, match="Журнал проекта удаляет только команда ERP"):
+            session.execute(text("DELETE FROM production_plan_events"))
+
+
+def test_a_purge_has_to_be_named(base):
+    with Session(base.engine) as session, pytest.raises(ValueError):
+        with purge_allowed(session, "  "):
+            pytest.fail("the block must not run")
+
+
+def test_the_setting_dies_with_its_transaction_and_counts_only_with_a_name(base):
+    """PostgreSQL's own words for the exception: `SET LOCAL erp.allow_purge = '<reason>'`."""
+    if base.engine.dialect.name != "postgresql":
+        pytest.skip("SQLite has no session settings: its exception is the block of `purge_allowed`")
+    purge, refusal = f"DELETE FROM {PURGED[0]} WHERE {_one(PURGED[0])}", REFUSALS[PURGED[0]][1]
+    with base.engine.connect() as connection:
+        for end in ("commit", "rollback"):
+            transaction = connection.begin()
+            connection.execute(text("SET LOCAL erp.allow_purge = 'проверка'"))
+            attempt = connection.begin_nested()
+            assert connection.execute(text(purge)).rowcount == 1
+            attempt.rollback()   # the row comes back, the setting stays until the transaction ends
+            getattr(transaction, end)()
+            with pytest.raises(DBAPIError, match=refusal):
+                connection.execute(text(purge))
+            connection.rollback()
+        connection.execute(text("SET LOCAL erp.allow_purge = '  '"))
+        with pytest.raises(DBAPIError, match=refusal):
+            connection.execute(text(purge))
+
+
+def test_a_connection_outside_the_erp_cannot_purge_on_sqlite(base):
+    """The exception is a function of the ERP's own connections: a bare one deletes nothing."""
+    if base.engine.dialect.name != "sqlite":
+        pytest.skip("SQLite only")
+    bare = sqlite3.connect(base.engine.url.database)
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="erp_allow_purge"):
+            bare.execute("DELETE FROM production_plan_events")
+        with pytest.raises(sqlite3.IntegrityError, match="Журнал действий"):
+            bare.execute("DELETE FROM audit_events")
+    finally:
+        bare.close()
+
+
+def test_only_the_named_purgers_use_the_exception():
+    """A new purge is a decision, not a side effect: it is added here with its reason."""
+    users, setters = {}, set()
+    for path in (BACKEND / "app").rglob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        name = path.relative_to(BACKEND / "app").as_posix()
+        if count := source.count("with purge_allowed("):
+            users[name] = count
+        if "allow_purge" in source:
+            setters.add(name)
+    assert setters == {"shared/persistence.py"}
+    assert users == {
+        "modules/production/infrastructure.py": 2,   # the journal of a deleted project; a deleted task's baseline lines
+        "workflows/autoplan_rollback.py": 2,         # the same lines; the journal rows of the window
+        "workflows/rename_project.py": 1,            # rows replaced under the same keys
+        "workflows/test_rollback.py": 2,             # the time log and the journal rows of the test
+    }
+
+
+# --- the migration itself ---------------------------------------------------------------------------------------------
+
+
+def test_the_downgrade_takes_away_exactly_what_the_upgrade_added(base):
+    after = _guards(base.engine)
+    expected = {("trigger", f"{table}_no_delete") for table in REFUSALS}
+    expected |= {("trigger", f"{table}_no_update") for table in REFUSALS.keys() - REFUSED_BEFORE}
+    if base.engine.dialect.name == "postgresql":
+        expected.add(("function", "evidence_row_refuse"))
+    assert after.keys() - base.guards.keys() == expected
+    assert {key: after[key] for key in base.guards} == base.guards   # the older refusals stay as they were
+
+    command.downgrade(base.config, BEFORE)
+    assert _guards(base.engine) == base.guards
+    command.upgrade(base.config, AFTER)
+    assert _guards(base.engine) == after
+    assert {table: _rows(base.engine, table) for table in REFUSALS} == base.rows
+
+
+def test_the_head_still_has_every_guard(tmp_path, monkeypatch):
+    """A later migration that rebuilds one of these tables on SQLite (batch_alter_table) drops its triggers silently."""
+    monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
+    url = f"sqlite+pysqlite:///{(tmp_path / 'head.db').as_posix()}"
+    command.upgrade(_config(url), "head")
+    engine = create_engine(url, poolclass=NullPool)
+    guards = {name for _kind, name in _guards(engine)}
+    engine.dispose()
+    assert {f"{table}_no_delete" for table in REFUSALS} <= guards
+    assert {f"{table}_no_update" for table in REFUSALS.keys() - REFUSED_BEFORE} <= guards
+    assert {"production_plan_events_no_update", "production_work_time_log_no_update", "production_plan_baselines_no_update",
+            "production_plan_baseline_lines_no_update", "trg_production_passport_immutable",
+            "trg_production_batch_passport_immutable"} <= guards
+
+
+def test_a_schema_built_from_the_models_has_the_same_guards():
+    """`tests/conftest.py`: otherwise most suites would pass without the guards production has."""
+    engine = create_engine("sqlite+pysqlite:///:memory:", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    assert sorted(_guards(engine).values()) == sorted(MIGRATION.statements("sqlite"))
+    engine.dispose()
+
+
+def test_alembic_leaves_the_loggers_of_the_process_on(tmp_path, monkeypatch):
+    """`fileConfig` used to switch off every logger made before it: `caplog` of a later test in the same process saw nothing."""
+    monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
+    logger = logging.getLogger("erp.test.made_before_alembic")
+    command.current(_config(f"sqlite+pysqlite:///{(tmp_path / 'empty.db').as_posix()}"))
+    assert not logger.disabled
+
+
+# --- who deletes a parent of such rows --------------------------------------------------------------------------------
+
+NOW = datetime(2026, 12, 23, 9, 0)
+ACTOR = Actor(id=uuid4(), name="Технолог", department="Производство")
+
+
+@pytest.fixture(scope="module", params=ENGINES)
+def shop(request):
+    """The models' schema; on PostgreSQL its keys wait for COMMIT, as `migrations/env.py` leaves them."""
+    if request.param == "sqlite":
+        engine = create_engine("sqlite+pysqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        yield Shop(engine)
+        engine.dispose()
+        return
+    with _postgres_schema() as url:
+        engine = create_engine(url, poolclass=NullPool)
+        yield Shop(engine)
+        engine.dispose()
+
+
+class Shop:
+    def __init__(self, engine):
+        self.engine, self.sessions = engine, sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+        Base.metadata.create_all(engine)
+        if engine.dialect.name == "postgresql":
+            with engine.begin() as connection:
+                keys = connection.execute(text(
+                    "SELECT format('ALTER TABLE %I ALTER CONSTRAINT %I DEFERRABLE INITIALLY DEFERRED', t.relname, c.conname) "
+                    "FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid "
+                    "WHERE c.contype = 'f' AND c.connamespace = current_schema()::regnamespace")).scalars().all()
+                for statement in keys:
+                    connection.exec_driver_sql(statement)
+        self.add(IdentityUserRow(id=ACTOR.id, login="technologist", email="technologist@example.test", name=ACTOR.name,
+                                 department=ACTOR.department, role="admin", site="ЦАР", active=True))
+
+    def production(self):
+        return SqlAlchemyProductionUnitOfWork(self.sessions)
+
+    def identity(self):
+        return SqlAlchemyIdentityUnitOfWork(self.sessions)
+
+    def add(self, *rows) -> None:
+        with self.sessions() as session:
+            session.add_all(rows)
+            session.commit()
+
+    def count(self, model, *where) -> int:
+        with self.sessions() as session:
+            return session.scalar(select(func.count()).select_from(model).where(*where))
+
+    def person(self, name: str) -> Actor:
+        row = IdentityUserRow(id=uuid4(), login=f"p{uuid4().hex}", email=f"{uuid4().hex}@example.test", name=name,
+                              department="Цех", role="staff", site="ЦАР", active=True)
+        self.add(row)
+        return Actor(id=row.id, name=name, department="Цех")
+
+    def task(self, project: str, item: str = "КБ1"):
+        operation = ProductionOperation.create(position=1, code="OP-01", stage="Сборка", description="", quantity=1,
+                                               seconds_per_unit=Decimal(60), setup_seconds=Decimal(0))
+        task = launch_production(LaunchProductionCommand(
+            idempotency_key=f"evidence:{uuid4()}", project=project, item=item, name="Жгут", quantity=1,
+            fulfillment_request_id=None, deadline=None, operations=(operation,), actor=ACTOR, now=NOW), self.production())
+        return task
+
+    def serial(self, task):
+        with self.sessions() as session:
+            return session.scalars(select(ProductionSerialRow.id).where(ProductionSerialRow.task_id == task.id)).one()
+
+    def measured(self, task, by: Actor = ACTOR) -> None:
+        """The VNA bench measured the item; nobody pressed «Начать» on its task."""
+        instrument = uuid4()
+        self.add(ProductionInstrumentRow(id=instrument, version=1, inventory_number=f"СИ.{instrument.hex[:8]}", name="ВАЦ",
+                                         instrument_type="ВАЦ", kind="Принадлежность", category="ВО", status="Действует"))
+        with self.production() as uow:
+            uow.vswr.add(VswrMeasurement(
+                id=uuid4(), serial_id=self.serial(task), attempt=1, instrument_id=instrument, band_from_mhz=Decimal(10),
+                band_to_mhz=Decimal(3000), max_vswr=Decimal("1.1"), max_vswr_mhz=Decimal(1000), norm={},
+                norm_vswr_max=Decimal("1.35"), verdict=VswrVerdict.PASS, verdict_manual=False, verdict_reason="",
+                inspector_id=by.id, inspector_name=by.name, measured_at=NOW, file_name="x.csv", points=2), b"x")
+            uow.commit()
+
+    def reviewed(self, task) -> None:
+        self.add(ProductionQcReviewRow(id=uuid4(), serial_id=self.serial(task), attempt=1, state="open", version=1, opened_at=NOW))
+
+    def in_baseline(self, task) -> None:
+        """The task is a line of a plan snapshot; the snapshot itself outlives it."""
+        header = uuid4()
+        with self.sessions() as session:
+            number = (session.scalar(select(func.max(ProductionPlanBaselineRow.number))) or 0) + 1
+            session.add(ProductionPlanBaselineRow(id=header, number=number, created_at=NOW, created_by_id=ACTOR.id,
+                                                  created_by=ACTOR.name, skipped=0))
+            session.flush()
+            session.add(ProductionPlanBaselineLineRow(
+                baseline_id=header, task_id=task.id, task_number=task.number, project=task.project, item=task.item,
+                planned_start=NOW, planned_finish=NOW + timedelta(hours=1), quantity=1))
+            session.commit()
+
+    def note(self, project: str):
+        with self.production() as uow:
+            stored = uow.plan_events.add(PlanEvent(project=project, occurred_at=NOW, who=ACTOR.name, kind="Комментарий", text="ждём"))
+            uow.commit()
+            return stored.id
+
+    def worked(self, task, by: Actor = ACTOR):
+        """A finished work session with its line in the time log."""
+        session_id, operation = uuid4(), task.operations[0]
+        with self.sessions() as session:
+            session.add(ProductionWorkSessionRow(id=session_id, task_id=task.id, operation_id=operation.id, operator_id=by.id,
+                                                 started_at=NOW, status="Завершена", pause_seconds=0))
+            session.flush()
+            session.add(ProductionWorkTimeLogRow(
+                id=uuid4(), idempotency_key=uuid4().hex, session_id=session_id, sequence=0, event="start", occurred_at=NOW,
+                task_id=task.id, operation_id=operation.id, operator_id=by.id, operator_name=by.name, actor_id=by.id,
+                actor_name=by.name, project=task.project, item=task.item, task_number=task.number, operation_code=operation.code,
+                stage=operation.stage, position=1, seconds_per_unit=Decimal(60), setup_seconds=Decimal(0),
+                planned_norm_seconds=60))
+            session.commit()
+        return session_id
+
+
+def _lines_of(shop, task) -> int:
+    return shop.count(ProductionPlanBaselineLineRow, ProductionPlanBaselineLineRow.task_id == task.id)
+
+
+def test_a_purged_project_leaves_measured_and_inspected_tasks_and_says_why(shop):
+    """«Удалить проект» and the CLI `purge_project_tails`. PostgreSQL used to stop the whole purge at the key of the
+    measured item with its own words; SQLite deleted the item from under its measurement."""
+    project = f"{uuid4().int % 900 + 100}К.41"
+    free, measured, reviewed = (shop.task(project, item) for item in ("КБ1", "КБ2", "КБ3"))
+    for task in (free, measured, reviewed):
+        shop.in_baseline(task)
+    shop.measured(measured)
+    shop.reviewed(reviewed)
+    shop.note(project)
+    journal = shop.count(AuditEventRow)
+
+    tails = purge_project_tails(project, ACTOR, NOW, production_uow=shop.production)
+
+    assert {(entry.label, entry.reason) for entry in tails.kept} == {
+        (f"{task.number} · {task.item}", "изделия уже измерены или проверены ОТК") for task in (measured, reviewed)}
+    assert {task.id: shop.count(ProductionTaskRow, ProductionTaskRow.id == task.id) for task in (free, measured, reviewed)} == {
+        free.id: 0, measured.id: 1, reviewed.id: 1}
+    assert shop.count(ProductionVswrMeasurementRow, ProductionVswrMeasurementRow.serial_id == shop.serial(measured)) == 1
+    assert shop.count(ProductionPlanEventRow, ProductionPlanEventRow.project == project) == 0
+    if shop.engine.dialect.name == "postgresql":   # by the cascade of the key; SQLite does not enforce keys here
+        assert [_lines_of(shop, task) for task in (free, measured, reviewed)] == [0, 1, 1]
+    assert shop.count(AuditEventRow) == journal + 2   # the journal rows and the task are named, nothing was taken away
+
+
+@pytest.mark.parametrize("evidence", ["measured", "reviewed"])
+def test_a_task_with_evidence_is_refused_before_the_database_is_asked(shop, evidence):
+    task = shop.task(f"{uuid4().int % 900 + 100}К.42")
+    getattr(shop, evidence)(task)
+    with shop.production() as uow, pytest.raises(ProductionValidationError, match="уже измерены или проверены ОТК — используйте отмену"):
+        uow.production.delete(task.id)
+    assert shop.count(ProductionTaskRow, ProductionTaskRow.id == task.id) == 1
+
+
+def test_an_autoplan_rollback_leaves_a_measured_task_and_takes_the_rest(shop):
+    project = f"{uuid4().int % 900 + 100}К.43"
+    free, measured = shop.task(project, "КБ1"), shop.task(project, "КБ2")
+    for task in (free, measured):
+        shop.in_baseline(task)
+    shop.measured(measured)
+    note = shop.note(project)
+    applied = NOW + timedelta(minutes=5)
+    shop.add(AuditEventRow(id=uuid4(), aggregate_id=ACTOR.id, event_type=autoplan_rollback.APPLIED, actor_id=ACTOR.id,
+                           actor_name=ACTOR.name, actor_department="", occurred_at=applied,
+                           details={"created": [free.number, measured.number], "tasks": []}),
+             AuditEventRow(id=uuid4(), aggregate_id=note, event_type=autoplan_rollback.PLAN_EVENT_ADDED, actor_id=ACTOR.id,
+                           actor_name=ACTOR.name, actor_department="", occurred_at=applied, details={}))
+    window = dict(since=NOW.replace(tzinfo=SHOP_TZ), until=(NOW + timedelta(hours=1)).replace(tzinfo=SHOP_TZ))
+
+    report, code = autoplan_rollback.run(shop.sessions, **window, apply=True, now=NOW + timedelta(hours=2))
+
+    assert code == 0
+    assert f"{measured.number} ({project} · КБ2): не удаляется — его изделия уже измерены или проверены ОТК" in report
+    assert [shop.count(ProductionTaskRow, ProductionTaskRow.id == task.id) for task in (free, measured)] == [0, 1]
+    assert [_lines_of(shop, task) for task in (free, measured)] == [0, 1]
+    assert shop.count(ProductionPlanEventRow, ProductionPlanEventRow.id == note) == 0
+
+
+def test_a_test_rollback_takes_its_time_log_and_journal_rows(shop):
+    project = f"{uuid4().int % 900 + 100}К.44"
+    task = shop.task(project)
+    tried, real = shop.worked(task), shop.worked(task)
+    pressed, note = shop.note(project), shop.note(project)
+    scope = test_rollback.Scope(since=NOW, until=NOW, actor_ids=frozenset({ACTOR.id}), actor_names=ACTOR.name)
+    with shop.sessions() as session:
+        test_rollback.execute(session, test_rollback.Plan(session_ids={tried}, plan_event_ids={pressed}), scope, NOW)
+        session.commit()
+    log = ProductionWorkTimeLogRow
+    assert [shop.count(log, log.session_id == item) for item in (tried, real)] == [0, 1]
+    assert [shop.count(ProductionPlanEventRow, ProductionPlanEventRow.id == item) for item in (pressed, note)] == [0, 1]
+
+
+def test_a_renamed_project_keeps_its_history_rows_under_their_keys(shop):
+    number = uuid4().int % 900 + 100
+    old, new = f"{number}К.45", f"{number}К.46"
+    task = shop.task(old, f"{old}КБ1")
+    shop.in_baseline(task)
+    session_id, note = shop.worked(task), shop.note(old)
+    with SqlAlchemyTechcardsUnitOfWork(shop.sessions) as uow:
+        uow.kitsets.save(Kitset(project=old, customer="Заказчик", calc_source="", updated_at=NOW, updated_by=ACTOR.name,
+                                created_at=NOW, assemblies=(KitAssembly(index="КБ1", name="Жгут", run=Decimal(1)),)))
+        uow.commit()
+
+    rename_project(shop.engine, old, new, apply=True, now=NOW.replace(tzinfo=SHOP_TZ))
+
+    with shop.sessions() as session:
+        assert session.get(ProductionPlanEventRow, note).project == new
+        log = session.scalars(select(ProductionWorkTimeLogRow).where(ProductionWorkTimeLogRow.session_id == session_id)).one()
+        line = session.scalars(select(ProductionPlanBaselineLineRow).where(ProductionPlanBaselineLineRow.task_id == task.id)).one()
+        assert [(row.project, row.item) for row in (log, line)] == [(new, f"{new}КБ1")] * 2
+
+
+def _acknowledged(shop, person: Actor) -> None:
+    document, version = uuid4(), uuid4()
+    with shop.sessions() as session:
+        session.add(IdentityDocumentRow(id=document, title="Инструкция", kind="other", scope="all", created_by=ACTOR.id, created_at=NOW))
+        session.flush()
+        session.add(IdentityDocumentVersionRow(id=version, document_id=document, version_no=1, file_name="a.pdf", size=1,
+                                               sha256="a" * 64, content=b"x", uploaded_by=ACTOR.id, uploaded_at=NOW))
+        session.flush()
+        session.add(IdentityDocumentAckRow(id=uuid4(), version_id=version, user_id=person.id, signed_at=NOW, method="pin", sha256="a" * 64))
+        session.commit()
+
+
+def _signed_leave(shop, person: Actor) -> None:
+    """The signature of a manager on somebody else's request."""
+    request = uuid4()
+    with shop.sessions() as session:
+        session.add(IdentityLeaveRequestRow(
+            id=request, employee_id=ACTOR.id, kind="day_off", from_date=date(2026, 12, 28), to_date=date(2026, 12, 28),
+            status="approved", content_version=1, content_sha256="b" * 64, version=1, created_at=NOW, updated_at=NOW))
+        session.flush()
+        session.add(IdentityLeaveSignatureRow(
+            id=uuid4(), request_id=request, step="manager", decision="approved", signer_id=person.id, signer_name=person.name,
+            signed_at=NOW, method="pin", content_version=1, content_sha256="b" * 64))
+        session.commit()
+
+
+def _inspected(shop, person: Actor) -> None:
+    task, box = shop.task(f"{uuid4().int % 900 + 100}К.47"), uuid4()
+    with shop.sessions() as session:
+        session.add(ProductionBoxRow(
+            id=box, number=None, version=1, task_id=task.id, operation_id=task.operations[0].id, item=task.item,
+            operation_position=1, operator_id=ACTOR.id, quantity=Decimal(1), consumed=Decimal(0), reserved=Decimal(0),
+            status="Подтверждена", created_at=NOW, return_reason=""))
+        session.flush()
+        session.add(ProductionQcInspectionRow(id=uuid4(), box_id=box, inspector_id=person.id, inspected_at=NOW, accepted=1,
+                                              rejected=0, defect_character="", defect_description=""))
+        session.commit()
+
+
+EVIDENCE_OF_A_PERSON = {
+    "document-ack": (_acknowledged, IdentityDocumentAckRow.user_id),
+    "leave-signature": (_signed_leave, IdentityLeaveSignatureRow.signer_id),
+    "vswr-measurement": (lambda shop, person: shop.measured(shop.task(f"{uuid4().int % 900 + 100}К.48"), person),
+                         ProductionVswrMeasurementRow.inspector_id),
+    "box-inspection": (_inspected, ProductionQcInspectionRow.inspector_id),
+    "work-time-log": (lambda shop, person: shop.worked(shop.task(f"{uuid4().int % 900 + 100}К.49"), person),
+                      ProductionWorkTimeLogRow.operator_id),
+}
+
+
+@pytest.mark.parametrize("evidence", sorted(EVIDENCE_OF_A_PERSON))
+def test_a_person_who_signed_evidence_is_switched_off_not_erased(shop, evidence):
+    """«Удалить» on «Сотрудники»."""
+    leave_it, column = EVIDENCE_OF_A_PERSON[evidence]
+    person = shop.person("Контролёр")
+    leave_it(shop, person)
+
+    removed = remove_employee(person.id, ACTOR, NOW, shop.identity(), actor_level="superadmin")
+
+    assert removed.deleted is False
+    with shop.sessions() as session:
+        assert session.get(IdentityUserRow, person.id).active is False
+        assert session.scalar(select(func.count()).where(column == person.id)) == 1
+    with pytest.raises(StaffConflict, match="есть история работы, поэтому стереть его нельзя"):
+        remove_employee(person.id, ACTOR, NOW, shop.identity(), actor_level="superadmin")
