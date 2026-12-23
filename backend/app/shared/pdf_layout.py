@@ -219,12 +219,11 @@ def widths_by_character(font: Any) -> None:
     """The /Widths of a single-byte font as the laid out text has always counted them: by the CHARACTER a code stands
     for, not by the code. A Cyrillic letter has no width of its own then and takes the default one. The columns of that
     text are counted in such widths, and so are the names cut by them, which the shop's learned names are compared with;
-    pypdf 7 takes the exact width and moves the columns. The space of a composite font without a width of its own gets
-    the one pypdf 6.19 gave it: a half of the default width the font states."""
-    if font.get("/Subtype") == "/Type0":
-        _space_of_composite(font)
-        return
-    if "/Widths" not in font:
+    pypdf 7 takes the exact width and moves the columns.
+
+    A space the font states no width for is left to pypdf: a width written here also decides which pieces of a line
+    pypdf puts together, and rows of real offers came apart."""
+    if font.get("/Subtype") == "/Type0" or "/Widths" not in font:
         return
     read = Font.from_font_resource(font)
     if not read.interpretable or not isinstance(read.encoding, dict):
@@ -232,22 +231,8 @@ def widths_by_character(font: Any) -> None:
     widths = read.character_widths
     default = widths.get("default", 500)
     font[NameObject("/FirstChar")] = NumberObject(0)
-    characters = [read.encoding.get(code, chr(code)) for code in range(256)]
-    font[NameObject("/Widths")] = ArrayObject(FloatObject(
-        _space_width(read) if character == " " else widths.get(character, default)) for character in characters)
-
-
-def _space_of_composite(font: Any) -> None:
-    descendant = font["/DescendantFonts"].get_object()[0].get_object()
-    if not isinstance(descendant.get("/DW"), (int, float)) or not descendant["/DW"]:
-        return
-    read = Font.from_font_resource(font)
-    if len(read.space_char) != 1 or read.character_widths.get(read.space_char, 0) != 0:
-        return
-    widths = descendant.get("/W")
-    descendant[NameObject("/W")] = ArrayObject([
-        *(widths.get_object() if widths is not None else ()), NumberObject(ord(read.space_char)),
-        ArrayObject([FloatObject(_space_width(read))])])
+    font[NameObject("/Widths")] = ArrayObject(
+        FloatObject(widths.get(read.encoding.get(code, chr(code)), default)) for code in range(256))
 
 
 def _space_width(font: Any) -> float:

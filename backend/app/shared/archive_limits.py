@@ -40,12 +40,15 @@ def read_entry(archive: ZipFile, entry: ZipInfo, limit: int) -> bytes:
 
 
 def open_archive(content: bytes, unpacked_limit: int, entries_limit: int = MAX_ENTRIES) -> ZipFile:
-    """The archive, when all its files together stay within the limits. ArchiveTooLarge — they do not; what `ZipFile`
-    raises — not an archive. An archive inside the archive is one file; it is never opened."""
+    """The archive, when all its files together stay within the limits. ArchiveTooLarge — they do not; BadZipFile — not
+    an archive. An archive inside the archive is one file; it is never opened."""
     entries = content.count(_ENTRY_HEADER)  # before ZipFile lists them; an uncompressed inner archive counts too
     if entries > entries_limit:
         raise ArchiveTooLarge(f"В архиве {entries} файлов — больше {entries_limit}")
-    archive = ZipFile(BytesIO(content))
+    try:
+        archive = ZipFile(BytesIO(content))
+    except Exception as error:  # noqa: BLE001 — a made-up version or a name in no encoding raise types of their own
+        raise BadZipFile(str(error)) from error
     unpacked = sum(entry.file_size for entry in archive.infolist())
     if unpacked > unpacked_limit:
         archive.close()

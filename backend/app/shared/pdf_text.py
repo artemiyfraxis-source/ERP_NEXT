@@ -99,13 +99,19 @@ def _extract(data: bytes, budget: _Budget) -> str:
 def undecoded_pages(data: bytes) -> tuple[int, ...]:
     """Numbers (from 1) of the pages with codes the font gives no character for. `pdf_text` leaves such a code out, so a
     number next to it may lack a digit; the text stays as it is, the reader's answer only says it (`undecoded_remark`)."""
+    return _undecoded_walk(data)[0]
+
+
+def _undecoded_walk(data: bytes) -> tuple[tuple[int, ...], int]:
+    """The pages with such codes and, when the file is over the budget, the last page that was looked at (0 — all)."""
     if b"%PDF" not in data[:1024] or b"/Encrypt" in data:
-        return ()
+        return (), 0
+    found: list[int] = []
+    number = 0
     try:
         budget = _Budget()
         objects = _objects(data, budget)
         fonts = _fonts(objects, budget)
-        found = []
         for number, page in enumerate(_pages_in_order(objects), start=1):
             names = _font_names(page, objects) or fonts["*"]
             for ref in _content_refs(page):
@@ -114,15 +120,22 @@ def undecoded_pages(data: bytes) -> tuple[int, ...]:
                 if _MISS in marks:
                     found.append(number)
                     break
-        return tuple(found)
-    except Exception:  # noqa: BLE001 — a heavy or a damaged file: its own reader says so
-        return ()
+        return tuple(found), 0
+    except Exception:  # noqa: BLE001 — a heavy or a damaged file: what was found before that stays
+        return tuple(found), max(number - 1, 0)
+
+
+def undecoded_where(data: bytes) -> str:
+    """«стр. 1, 2»; of a file too heavy to be looked through — «стр. 1, 2, после стр. 40 не проверено»; «» — nowhere."""
+    pages, last = _undecoded_walk(data)
+    if not pages:
+        return ""
+    return f"стр. {', '.join(map(str, pages))}" + (f", после стр. {last} не проверено" if last else "")
 
 
 def undecoded_remark(data: bytes) -> str:
     """«В файле есть знаки без расшифровки (стр. 2) — сверьте цифры с документом»; «» — every code has its character."""
-    pages = undecoded_pages(data)
-    return undecoded_text(f"стр. {', '.join(map(str, pages))}") if pages else ""
+    return undecoded_text(undecoded_where(data))
 
 
 def undecoded_text(where: str) -> str:

@@ -32,7 +32,7 @@ from app.shared.pdf_layout import PdfLayout, pdf_layout
 from app.shared.pdf_text import PdfLimitExceeded, pdf_text, undecoded_remark
 
 from .invoice_file import normalize_invoice_text, parse_invoice_text
-from .kp import MAX_UNPACKED_BYTES, KpFileError, KpFileTooLarge, _csv_grid, _xlsx_grid
+from .kp import MAX_UNPACKED_BYTES, Grid, KpFileError, KpFileTooLarge, _csv_grid, _xlsx_grid
 from .money import parse_number_loose
 
 RUB = "RUB"
@@ -164,7 +164,7 @@ def read_supplier_document(file_name: str, content: bytes, kind: str = "invoice"
         if "word/document.xml" in names:
             try:
                 grid = _docx_grid(archive)
-            except ArchiveTooLarge as error:
+            except (ArchiveTooLarge, KpFileTooLarge) as error:
                 return SupplierDocument(hint=str(error), too_large=True)
         else:
             try:
@@ -175,7 +175,12 @@ def read_supplier_document(file_name: str, content: bytes, kind: str = "invoice"
                 return SupplierDocument(hint="Файл не читается как таблица .xlsx.")
         return parse_document_grid(grid, kind)
     if suffix in {"csv", "txt"}:
-        return parse_document_grid(_csv_grid(content), kind)
+        try:
+            return parse_document_grid(_csv_grid(content), kind)
+        except KpFileTooLarge as error:
+            return SupplierDocument(hint=str(error), too_large=True)
+        except KpFileError:
+            return SupplierDocument(hint=UNKNOWN_FORMAT)
     return SupplierDocument(hint=UNKNOWN_FORMAT)
 
 
@@ -196,16 +201,16 @@ def _docx_grid(archive: zipfile.ZipFile) -> list[list[str]]:
         paragraphs = ["".join(t.text or "" for t in p.iter(f"{_W}t")) for p in node.iter(f"{_W}p")]
         return " ".join(part for part in paragraphs if part.strip())
 
-    grid: list[list[str]] = []
+    grid = Grid()
     for node in body:
         if node.tag == f"{_W}tbl":
             for row in node.iter(f"{_W}tr"):
-                grid.append([text(cell) for cell in row.findall(f"{_W}tc")])
+                grid.add([text(cell) for cell in row.findall(f"{_W}tc")])
         elif node.tag == f"{_W}p":
             line = text(node)
             if line.strip():
-                grid.append([line])
-    return grid
+                grid.add([line])
+    return grid.rows
 
 
 # --- numbers ------------------------------------------------------------------------------------------------------

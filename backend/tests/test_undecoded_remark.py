@@ -15,6 +15,7 @@ from app.modules.procurement.document_items import read_supplier_document
 from app.modules.procurement.invoice_file import recognise_invoice_file
 from app.modules.purchasing import upd_scans
 from app.modules.purchasing.upd_parse import header_values
+from app.modules.purchasing.upd_registry import _split
 from app.modules.warehouse import receipt_ocr
 from app.modules.warehouse.scan_reading import merge_readings, model_view, read_scan, reading_from_json, reading_json
 from app.modules.warehouse.scan_recognition import ScanSources, scan_answer
@@ -22,7 +23,7 @@ from app.shared.doc_reader.reader import ClosingReading
 from app.shared.doc_reader.transport import LlmConfig
 from app.shared import pdf_text as pdf_text_module
 from app.shared.pdf_layout import _NO_XREF_TAIL
-from app.shared.pdf_text import pdf_text, undecoded_pages, undecoded_remark
+from app.shared.pdf_text import pdf_text, undecoded_pages, undecoded_remark, undecoded_text
 from app.workflows import upd_pdf_parse
 from tests.pdf_samples import composite_fonts_pdf, cp1251_pdf, flate_bomb_pdf
 
@@ -96,6 +97,18 @@ def test_a_page_tree_of_a_million_references_does_not_hold_the_request(content):
     assert perf_counter() - started < 10
 
 
+def test_what_was_found_in_a_file_too_heavy_to_look_through_is_still_said(monkeypatch):
+    heavy = pages(*[document(UPD, "2" if number == 1 else "") for number in range(8)])
+    assert undecoded_remark(heavy) == REMARK.replace("стр. 1", "стр. 2")
+    for limit in range(500, 100_000, 250):  # the budget runs out somewhere after the second page
+        monkeypatch.setattr(pdf_text_module, "DOCUMENT_LIMIT", limit)
+        remark = undecoded_remark(heavy)
+        if remark:
+            break
+    assert remark.startswith("В файле есть знаки без расшифровки (стр. 2, после стр. ")
+    assert remark.endswith(" не проверено) — сверьте цифры с документом") and undecoded_pages(heavy) == (2,)
+
+
 def test_a_upd_is_read_as_before_and_says_where_its_text_has_such_codes():
     whole, lost = (read_scan(document(UPD, chars), "application/pdf", None) for chars in ("", "ж"))
     assert (whole.undecoded, lost.undecoded) == ("", "стр. 1") and lost.warning == whole.warning == ""
@@ -104,7 +117,10 @@ def test_a_upd_is_read_as_before_and_says_where_its_text_has_such_codes():
     assert reading_from_json(reading_json(lost)) == lost and "undecoded" not in reading_json(whole)
     assert scan_answer(ScanSources(), "/scan/1", lost)["note"].endswith(REMARK)
     joined = merge_readings([whole, lost, replace(lost, warning="Модель не ответила")])
-    assert (joined.undecoded, joined.warning) == ("лист 2, стр. 1; лист 3, стр. 1", "Модель не ответила")
+    assert (joined.undecoded, joined.warning) == ("лист 2, стр. 1 и лист 3, стр. 1", "Модель не ответила")
+    assert _split(f"сумма строк не равна итогу; {undecoded_text(joined.undecoded)}") == [
+        "сумма строк не равна итогу",
+        "В файле есть знаки без расшифровки (лист 2, стр. 1 и лист 3, стр. 1) — сверьте цифры с документом"]
 
 
 def test_a_file_read_by_its_pictures_gets_no_remark(monkeypatch):

@@ -27,7 +27,7 @@ from pathlib import Path
 
 from app.shared.doc_reader import closing
 from app.shared.doc_reader import reader as doc_reader
-from app.shared.pdf_text import PdfLimitExceeded, pdf_text, undecoded_pages
+from app.shared.pdf_text import PdfLimitExceeded, pdf_text, undecoded_where
 
 from . import receipt_llm, receipt_ocr
 from .item_types import ITEM_TYPES_CANON
@@ -137,8 +137,7 @@ def read_scan(content: bytes, kind: str | None, config: receipt_llm.LlmConfig | 
     """The reading of one file (PDF / JPG / PNG): the document reader with a key, else text layer → tesseract. Read from
     the PDF's text, it says on which pages that text has codes without a character."""
     reading = _read_scan(content, kind, config, types)
-    pages = undecoded_pages(content) if TEXT_ENGINE in reading.engine else ()
-    return replace(reading, undecoded=f"стр. {', '.join(map(str, pages))}") if pages else reading
+    return replace(reading, undecoded=undecoded_where(content)) if TEXT_ENGINE in reading.engine else reading
 
 
 def _read_scan(content: bytes, kind: str | None, config: receipt_llm.LlmConfig | None, types: Sequence[str]) -> ScanReading:
@@ -170,7 +169,7 @@ def merge_readings(readings: list[ScanReading], types: Sequence[str] = ITEM_TYPE
         return ScanReading(RecognisedUpd(), note=NO_TEXT)
     unique = lambda values: " · ".join(dict.fromkeys(value for value in values if value))  # noqa: E731
     warning, engine = unique(reading.warning for reading in readings), unique(reading.engine for reading in readings)
-    undecoded = "; ".join(f"лист {number}, {reading.undecoded}" if len(readings) > 1 else reading.undecoded
+    undecoded = " и ".join(f"лист {number}, {reading.undecoded}" if len(readings) > 1 else reading.undecoded
                           for number, reading in enumerate(readings, start=1) if reading.undecoded)
     if all(reading.complete for reading in readings):
         pages = tuple(page for reading in readings for page in reading.pages)

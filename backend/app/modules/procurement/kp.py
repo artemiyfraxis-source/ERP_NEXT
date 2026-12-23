@@ -24,6 +24,7 @@ MAX_UNPACKED_BYTES = 200 * MB  # a .docx / .xlsx: ten full uploads
 MAX_ROWS = 50_000  # of a table with something in them; the longest price list so far has hundreds
 MAX_COLUMNS = 1_000
 MAX_CELLS = 1_000_000
+FEWER = "оставьте только нужные и загрузите снова"
 _NS = {
     "m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
     "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
@@ -37,6 +38,36 @@ class KpFileError(ValueError):
 
 class KpFileTooLarge(KpFileError):
     """The table is over a limit; the text names it."""
+
+
+class Grid:
+    """The rows of a table as they are read, within the limits: rows and cells with something in them are counted, an
+    empty row is kept only while the table is short — Excel keeps formatted rows down to 1 048 576, a CSV may end in
+    millions of line breaks."""
+
+    def __init__(self) -> None:
+        self.rows: list[list[str]] = []
+        self.filled = self.cells = 0
+
+    def add(self, row: list[str], number: int = 0) -> None:
+        """`number` — the row's own number (from 1), the rows between it and the last one are empty; 0 — the next one."""
+        filled = any(row)
+        if not filled and len(self.rows) >= MAX_ROWS:
+            return
+        if len(row) > MAX_COLUMNS:
+            if any(row[MAX_COLUMNS:]):
+                raise KpFileTooLarge(f"В таблице больше {MAX_COLUMNS} столбцов — {FEWER}")
+            row = row[:MAX_COLUMNS]
+        if filled:
+            self.filled += 1
+            self.cells += len(row)
+            if self.filled > MAX_ROWS:
+                raise KpFileTooLarge(f"В таблице больше {MAX_ROWS} строк — {FEWER}")
+            if self.cells > MAX_CELLS:
+                raise KpFileTooLarge(f"В таблице больше {MAX_CELLS} ячеек — {FEWER}")
+        while len(self.rows) < min(number - 1, MAX_ROWS):
+            self.rows.append([])
+        self.rows.append(row if filled else [])
 
 
 @dataclass(frozen=True)
@@ -167,7 +198,13 @@ def _csv_grid(content: bytes) -> list[list[str]]:
         delimiter = dialect.delimiter
     except csv.Error:
         delimiter = ";"
-    return [list(row) for row in csv.reader(io.StringIO(text), delimiter=delimiter)]
+    grid = Grid()
+    try:
+        for row in csv.reader(io.StringIO(text), delimiter=delimiter):
+            grid.add(row)
+    except csv.Error as error:  # a field over csv's own limit
+        raise KpFileError("Файл КП не читается как .csv") from error
+    return grid.rows
 
 
 def _read_part(archive: zipfile.ZipFile, name: str) -> bytes | None:
@@ -240,8 +277,8 @@ def _sheet_grid(content: bytes) -> list[list[str]]:
         if sheet_part is None:
             raise KpFileError("В файле КП нет листа")
         sheet = ElementTree.fromstring(sheet_part)
-    grid: list[list[str]] = []
-    last, total = 0, 0  # rows so far, the empty ones not in `grid` yet: Excel keeps formatted rows down to 1 048 576
+    grid = Grid()
+    last = 0
     for row in sheet.iterfind("m:sheetData/m:row", _NS):
         last = max(last + 1, _place(row.get("r"), last + 1))
         cells: list[str] = []
@@ -258,20 +295,14 @@ def _sheet_grid(content: bytes) -> list[list[str]]:
                     value = _display_number(raw)
                 else:
                     value = raw
-            if not value and column >= MAX_COLUMNS:
-                continue
             if column >= MAX_COLUMNS:
-                raise KpFileTooLarge(f"В таблице больше {MAX_COLUMNS} столбцов — оставьте только нужные и загрузите снова")
+                if value:
+                    raise KpFileTooLarge(f"В таблице больше {MAX_COLUMNS} столбцов — {FEWER}")
+                continue
             while len(cells) < column:
                 cells.append("")
             cells.append(value)
-        if not any(cells):
-            continue
-        total += len(cells)
-        if last > MAX_ROWS or total > MAX_CELLS:
-            raise KpFileTooLarge(f"В таблице больше {MAX_ROWS if last > MAX_ROWS else MAX_CELLS} "
-                                 f"{'строк' if last > MAX_ROWS else 'ячеек'} — оставьте только нужные и загрузите снова")
-        while len(grid) < last - 1:
-            grid.append([])
-        grid.append(cells)
-    return grid
+        while cells and not cells[-1]:
+            cells.pop()  # formatted cells with nothing in them
+        grid.add(cells, last)
+    return grid.rows
