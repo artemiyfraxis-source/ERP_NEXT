@@ -17,7 +17,7 @@ from app.modules.warehouse.scan_reading import read_scan
 from app.modules.warehouse.upd_lines import parse_upd_lines
 from app.shared import invoice_reading, pdf_layout
 from app.shared.doc_reader import reader as doc_reader
-from app.shared.pdf_text import UNREAD, has_unread, pdf_text
+from app.shared.pdf_text import UNREAD, has_unread, pdf_text, without_forms
 from tests.pdf_samples import _pdf, _stream, composite_fonts_pdf
 
 UPD = [
@@ -209,6 +209,10 @@ def test_the_vat_of_a_laid_out_invoice_is_its_own_never_the_nearest_number(monke
     monkeypatch.setattr("app.modules.procurement.document_items.pdf_text", lambda content: UNREAD)
     found = read_supplier_document("счёт.pdf", document(lines))
     assert (found.totals.sum_with_vat, found.totals.vat, found.totals.sum) == (Decimal(1220), Decimal(220), Decimal(1000))
+    # Three rows, each VAT rounded by itself: 220,02 is printed, the share of the total is 220,00.
+    by_rows = [lines[0], "1 Корпус 4 шт 305,00 1 220,00", "Итого: 1 220,00 НДС по строкам 220,02 строк 3,14", lines[3]]
+    printed = read_supplier_document("счёт.pdf", document(by_rows)).totals
+    assert (printed.vat, printed.sum) == (Decimal("220.02"), Decimal("999.98"))
     without = [lines[0], lines[1], "Итого: 1 220,00 в т.ч. НДС строк 3,14", lines[3]]
     assert read_supplier_document("счёт.pdf", document(without)).totals.vat == Decimal(220), "22 % of the total"
 
@@ -285,6 +289,22 @@ def test_a_stamp_drawn_as_a_form_leaves_the_upd_as_it_is(monkeypatch):
     assert read_scan(stamped, "application/pdf", None) == read_scan(plain, "application/pdf", None)
     assert recognise_upd_text(stamped, "application/pdf") == recognise_upd_text(plain, "application/pdf")
     assert doc_reader.text_layer(stamped) == doc_reader.text_layer(plain) == pdf_text(plain)
+
+
+def test_the_mark_of_a_form_moves_no_space_of_the_text_around_it():
+    """The text goes to the model: another spacing is another question to it."""
+    halves = (b"/F1 10 Tf BT 40 500 Td (Itogo ) Tj ET", b"BT (1 200,00) Tj 0 -12 Td (konec) Tj ET")
+    texts = []
+    for form in (b" ", b" /Fm Do ", b"\n/Fm Do\n/Fm Do "):
+        content = simple_font_pdf(b"/Subtype /TrueType /BaseFont /Arial", b"")
+        body = _stream(halves[0] + form + halves[1])
+        content = content.replace(_stream(b"BT /F1 10 Tf 40 700 Td () Tj ET"), body)
+        content = content.replace(b"/Resources <<", b"/Resources << /XObject << /Fm 6 0 R >>").replace(
+            b"trailer\n", b"6 0 obj\n<< /Type /XObject /Subtype /Form" + FONT + b" /Length %d >>\nstream\n" % len(STAMP)
+            + STAMP + b"\nendstream\nendobj\ntrailer\n")
+        texts.append(pdf_text(content))
+    assert has_unread(texts[1]) and texts[0].split("\n")[-1] == "konec"
+    assert [without_forms(text) for text in texts] == [texts[0]] * 3
 
 
 def test_rows_drawn_by_a_form_are_in_the_text_and_an_unknown_code_in_it_is_a_scan(monkeypatch):

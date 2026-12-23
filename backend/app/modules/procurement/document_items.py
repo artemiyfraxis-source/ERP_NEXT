@@ -644,7 +644,11 @@ def parse_document_pdf(text: str, layout: PdfLayout, kind: str = "invoice", *, l
     # such a document is the one its header names, else the rate's share of the total — never the nearest number.
     said = _Totals(vat_included=Decimal(header.vat) / 100 if header.vat else None, no_vat=header.vat_free) if laid_out else None
     document = parse_document_text(text, kind, table=table, invoice_total=total, totals=said)
+    if laid_out:
+        document = replace(document, totals=_printed_vat(document, text))
     number = document.number
+    if len(number) == 1 and header.number and header.date:
+        number = ""  # «№ 9» of something inside an invoice that names its own number in the title
     if (kind == "invoice" or laid_out) and header.number:
         number = header.number
     elif not number and header.number:
@@ -656,6 +660,23 @@ def parse_document_pdf(text: str, layout: PdfLayout, kind: str = "invoice", *, l
     return replace(
         document, number=number, date=day, seller_name=header.seller_name or "", seller_inn=header.seller_inn or "",
     )
+
+
+_PRINTED_MONEY = re.compile(r"(?<![\d.,])\d{1,3}(?: \d{3})*[.,]\d{2}(?![\d.,])|(?<![\d.,])\d+[.,]\d{2}(?![\d.,])")
+
+
+def _printed_vat(document: SupplierDocument, text: str) -> DocumentTotals:
+    """The VAT as the document prints it: each row's is rounded by itself, so their sum may be a kopeck a row off the
+    rate's share of the total. The one printed amount that close to the share is it; none or several — the share."""
+    totals, rate = document.totals, document.vat_rate
+    if not totals.sum_with_vat or totals.vat is None or not rate:
+        return totals
+    share = totals.sum_with_vat * rate / (100 + rate)
+    near = Decimal("0.01") * (len(document.items) + 1)
+    printed = {value for value in (_decimal(found.group().replace(" ", "")) for found in _PRINTED_MONEY.finditer(text))
+               if value is not None and abs(value - share) <= near}
+    vat = printed.pop() if len(printed) == 1 else totals.vat
+    return replace(totals, vat=vat, sum=totals.sum_with_vat - vat)
 
 
 _LEGAL_FORMS = re.compile(
