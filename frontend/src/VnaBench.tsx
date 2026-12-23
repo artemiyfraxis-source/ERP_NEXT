@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError, failureText, productionApi, rfInterfacesApi, vnaCaptureApi, type ProductionInstrument, type VnaAgent, type VswrTaskOverview } from "./api";
 import { formatMoment, formatNumber, glueUnits, toNumber } from "./format";
 import { formatServerClock } from "./serverTime";
@@ -500,7 +500,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
   const [notice, setNotice] = useState("");
   const [menuError, setMenuError] = useState("");
   const [stopping, setStopping] = useState(false);
-  const [redoing, setRedoing] = useState(false);   // «Откалибровать заново» при действующей калибровке
+  const [redoIn, setRedoIn] = useState("");   // в каком сеансе нажали «Откалибровать заново» при действующей калибровке
   // Сколько раз начинали фазу проверки: на кабелях теперь её мера — выбранное изделие с экрана снимается.
   const [checkSteps, setCheckSteps] = useState(0);
   const screens = useActiveScreens(state?.session?.status === "open" && state.session.owned !== false && canEdit);
@@ -589,6 +589,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
     </section>;
   }
   const session = state.session?.status === "open" ? state.session : null;
+  const redoing = session?.id === redoIn;
   // Чужой сеанс виден, но управлять им может только тот, кто его открыл.
   const canAct = canEdit && (!session || session.owned !== false);
   // Остановить и восстановить чужой сеанс может администратор: открывший мог уйти, а прибор нужен.
@@ -663,7 +664,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
         disabled={Boolean(busy) || Boolean(session.command)} show={showScreen} /> : undefined}
       loadError={loadError}
       openChecks={session && canAct ? () => setPanel("checks") : undefined} checkSteps={checkSteps}
-      redoing={redoing && state.calibration.valid} onRedone={() => setRedoing(false)}
+      redoing={redoing && state.calibration.valid} onRedone={() => setRedoIn("")}
       abort={session?.command && canRecover && session.state !== "aborting" ? abortCommand : undefined} abortBusy={Boolean(busy)}
       visible header={(strip, chosen, restoreLinks) => <>
     {head}
@@ -715,7 +716,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
       onReleaseUnrestored={canEdit && session.can_release_unrestored ? releaseUnrestored : null} />}
     {session?.screen_note && <p className="machine-muted">{session.screen_note}</p>}
     {session && !redoing && <ContinuedCalibration calibration={state.calibration} canRedo={canAct} disabled={Boolean(busy) || Boolean(session.command)
-      || session.state !== "ready"} onRedo={() => setRedoing(true)} />}
+      || session.state !== "ready"} onRedo={() => setRedoIn(session.id)} />}
     </>} />
     {stopping && session && <StopWindow session={session} calibration={state.calibration} busy={Boolean(busy)} onConfirm={stopSession} close={() => setStopping(false)} />}
     {panel === "checks" && session && <PageWindow label="Проверки ВАЦ" close={closePanel} size="table">
@@ -1198,9 +1199,9 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const fixturesInUse = kitDefaultFixtures(kitView, kitFixtures);
   const suggestedGhz = plan && !plan.refusal ? plan.band_mhz[1] / 1000 : null;
   const redo = redoing && session?.state === "ready" && !session.command;
-  // Галочка «осмотрены и почищены» — на каждую калибровку своя: после прошлой разъёмы уже свинчивали.
+  // Галочка «осмотрены и почищены» — на каждую калибровку своя, снимается до показа экрана: после прошлой разъёмы уже свинчивали.
   const notContinued = Boolean(state.calibration.not_continued);
-  useEffect(() => { if (redoing || notContinued) setCleaned(false); }, [redoing, notContinued, sessionId]);
+  useLayoutEffect(() => { if (redoing || notContinued) setCleaned(false); }, [redoing, notContinued, sessionId]);
   const action = redo ? { kind: "step" as const, step: "calibration" as const, label: "Откалибровать АКМ" } : !kitMode ? benchMainAction(state, target, plan) : kitSession ? kitMainAction(state, kitSelected, fixturesInUse, kitReversed)
     : { kind: "open" as const, label: "Открыть сеанс «Характеристика мер»" };
   const calibrationAction = action.kind === "step" && action.step === "calibration";

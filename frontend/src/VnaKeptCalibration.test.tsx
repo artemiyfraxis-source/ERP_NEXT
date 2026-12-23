@@ -119,6 +119,19 @@ it("a session that could not go on asks to clean the connectors anew: the tick o
   expect(cleaned()).toBeChecked();
 });
 
+it("a new calibration asked for in one session is not asked for in the next", async () => {
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  vi.spyOn(vnaBenchApi, "close").mockResolvedValue({ ...state(NONE), session: null });
+  vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(state(CONTINUED, { id: "s2" }));
+  show(state(CONTINUED));
+  fireEvent.click(await screen.findByRole("button", { name: "Откалибровать заново" }));
+  expect(screen.getByRole("button", { name: "Оставить прежнюю" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть сеанс", hidden: true }));
+  fireEvent.click(await screen.findByRole("button", { name: "Открыть сеанс" }));
+  expect(await screen.findByRole("note")).toHaveTextContent("Калибровка продолжена из прошлого сеанса");
+  expect(screen.queryByRole("button", { name: "Оставить прежнюю" })).not.toBeInTheDocument();
+});
+
 it("the words of the reason fit the sentence", () => {
   const said = (reason: string) => notContinuedLine({ ...NONE, not_continued: { calibrated_at: FROM, reason } });
   expect(said("Температура ВАЦ ушла от калибровочной больше чем на 1 °C")).toMatch(/не продолжена: температура ВАЦ ушла/);
