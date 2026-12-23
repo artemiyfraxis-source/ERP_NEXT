@@ -6,7 +6,7 @@ import type { BoardWindowBefore } from "./boardMoveApi";
 import type { AutoplanDraft, AutoplanScope, GhostSlot, PfKey, UndoStep } from "./resourceBoardTypes";
 import { parseServerTime } from "./serverTime";
 
-/** Время сервера (наивное — часы цеха, +03:00) → момент; полосы Ганта считают в тех же моментах. */
+/** Время сервера (наивное — часы цеха) → момент; полосы Ганта считают в тех же моментах. */
 const moment = (value: string) => parseServerTime(value)?.getTime() ?? Number.NaN;
 
 export interface BoardAutoplan {
@@ -23,7 +23,7 @@ export interface BoardAutoplan {
 
 export const STALE_BOARD_TEXT = "Доска изменилась — пересчитайте";
 
-/** Конец дня ДЛ по часам цеха («2026-12-10» → 10.12 23:59 МСК): «успевает», если всё готово до конца этого дня. */
+/** Конец дня ДЛ по часам цеха («2026-12-10» → 10.12 23:59:59 цеха): «успевает», если всё готово до конца этого дня. */
 function deadlineEnd(value: string | null): number | null {
   const match = value ? /^(\d{4}-\d{2}-\d{2})/.exec(value) : null;
   return match ? moment(`${match[1]}T23:59:59`) : null;

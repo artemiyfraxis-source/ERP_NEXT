@@ -8,6 +8,7 @@ from app.modules.production.infrastructure import ProductionOperationOperatorRow
 from app.modules.production.domain import ProductionStatus, ProductionValidationError
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
+from tests.factories import browser_moment
 from tests.production.test_autoplan_api import ANNA, BORIS, MASTER, apply as apply_autoplan, client, launch, preview, tasks_of  # noqa: F401 — фикстура client
 from tests.production.test_production_board import NOW  # noqa: F401
 from tests.production.test_production_board import assign, board, future_items, issue_route, library  # noqa: F401
@@ -48,7 +49,7 @@ def move(http, task: dict, operation_id: str, source, target, start=None):
     return http.post("/api/production/board/move", json={
         "operation_id": operation_id, "task_id": task["id"], "task_version": task["version"],
         "from_operator_id": str(source), "to_operator_id": str(target),
-        **({"requested_start": start} if start else {}),
+        **({"requested_start": browser_moment(start)} if start else {}),
     })
 
 
@@ -251,7 +252,7 @@ def make_crew(http, created: str, *people):
     task = current(http, created)
     response = http.post(
         f"/api/production/tasks/{created}/operations/{task['operations'][0]['id']}/assign",
-        json={"version": task["version"], "operator_ids": [str(item) for item in people], "requested_start": "2026-09-22T09:00:00+03:00"},
+        json={"version": task["version"], "operator_ids": [str(item) for item in people], "requested_start": "2026-09-22T09:00:00+02:00"},
     )
     assert response.status_code == 200, response.text
 

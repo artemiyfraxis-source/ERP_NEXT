@@ -53,7 +53,7 @@ def normalize_text(value: object) -> str:
 
 
 def new_draft_title(title: object, now: datetime) -> str:
-    """tcTemplateNewDraft: пустое название → «Новый шаблон dd.MM HH:mm» (время Москвы)."""
+    """tcTemplateNewDraft: пустое название → «Новый шаблон dd.MM HH:mm» (время цеха)."""
     return normalize_text(title) or f"Новый шаблон {now:%d.%m %H:%M}"
 
 

@@ -28,13 +28,13 @@ from app.modules.purchasing.infrastructure import (
     RfqSupplierRow,
     SupplierRow,
 )
-from app.shared.clock import MOSCOW, as_utc
+from app.shared.clock import SHOP_TZ, as_utc
 
 _CHUNK = 500
 
 
 def _day(value) -> date:
-    return as_utc(value).astimezone(MOSCOW).date() if isinstance(value, datetime) else value
+    return as_utc(value).astimezone(SHOP_TZ).date() if isinstance(value, datetime) else value
 
 
 def _chunks(values: list) -> Iterable[list]:

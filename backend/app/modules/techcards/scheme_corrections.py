@@ -33,7 +33,7 @@ from typing import Any, Mapping, Sequence
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.shared.persistence import AuditEventRow
 
 from .assembly_schema import generator_to_assembly
@@ -286,11 +286,11 @@ def scheme_correction(
 def list_scheme_corrections(
     session: Session, *, since: date | None = None, project: str = "", limit: int = LIST_LIMIT,
 ) -> list[dict[str, Any]]:
-    """`techcards.scheme_corrected` events newest first; `since` — from that day (Moscow), `project` by the project
+    """`techcards.scheme_corrected` events newest first; `since` — from that day (shop time), `project` by the project
     number rule (spaces, case, homoglyphs)."""
     query = select(AuditEventRow).where(AuditEventRow.event_type == EVENT)
     if since is not None:
-        query = query.where(AuditEventRow.occurred_at >= datetime.combine(since, time.min, MOSCOW))
+        query = query.where(AuditEventRow.occurred_at >= datetime.combine(since, time.min, SHOP_TZ))
     rows = list(session.scalars(query.order_by(AuditEventRow.occurred_at.desc(), AuditEventRow.id.desc())))
     if project:
         wanted = project_key(project)

@@ -7,12 +7,12 @@ import { hasFullAccess, visibleNav } from "./navigation";
 
 const ROW = {
   scope_labels: [], created_by: "Директоров", revoked_by: "", revoked_at: null,
-  created_at: "2026-10-01T10:00:00+03:00", last_used_at: null,
+  created_at: "2026-10-01T10:00:00+02:00", last_used_at: null,
 };
 const TOKENS = [
-  { ...ROW, id: "t1", name: "Генератор на ноутбуке", scopes: ["tcgen", "assembly"], status: "active", expires_at: "2026-12-30T10:00:00+03:00", last_used_at: "2026-10-03T09:15:00+03:00" },
-  { ...ROW, id: "t2", name: "Старый", scopes: ["tcgen"], status: "expired", expires_at: "2026-09-01T10:00:00+03:00" },
-  { ...ROW, id: "t3", name: "Потерян", scopes: ["assembly"], status: "revoked", expires_at: "2026-12-30T10:00:00+03:00", revoked_at: "2026-10-02T10:00:00+03:00" },
+  { ...ROW, id: "t1", name: "Генератор на ноутбуке", scopes: ["tcgen", "assembly"], status: "active", expires_at: "2026-12-30T10:00:00+01:00", last_used_at: "2026-10-03T09:15:00+02:00" },
+  { ...ROW, id: "t2", name: "Старый", scopes: ["tcgen"], status: "expired", expires_at: "2026-09-01T10:00:00+02:00" },
+  { ...ROW, id: "t3", name: "Потерян", scopes: ["assembly"], status: "revoked", expires_at: "2026-12-30T10:00:00+01:00", revoked_at: "2026-10-02T10:00:00+02:00" },
 ];
 /** The `scopes` map of GET /api/auth/api-tokens: every scope the server accepts, with its Russian name. */
 const SERVER_SCOPES: Record<string, string> = {

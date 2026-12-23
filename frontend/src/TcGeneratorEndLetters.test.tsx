@@ -67,7 +67,7 @@ function xhCard(rules: 6 | 7, markRows = TYPED): ProjectTechcard {
   let S: GenState = { ...initState(XH_D), tab: "inter", genRules: rules, mark: true, markRows };
   for (const e of S.endpoints.slice()) S = updateEndpoint(XH_D, S, e.id, { connId: "kit-2" });
   const config = makeGen(XH_D, S).buildConfig();
-  return { id: `xh-${rules}`, version: 2, project: "P-7", item_index: "КБ1", product_name: XH.name, status: "Черновик", manual_operation_keys: [], updated_at: "2026-12-22T10:00:00+03:00",
+  return { id: `xh-${rules}`, version: 2, project: "P-7", item_index: "КБ1", product_name: XH.name, status: "Черновик", manual_operation_keys: [], updated_at: "2026-12-22T08:00:00+01:00",
     document: { kit: {}, operations: [], warnings: [], build_config: { ...config, gen_state: genSnapshot(XH_D.components, S, {}, {}) } } } as unknown as ProjectTechcard;
 }
 let serverDraft: Record<string, unknown> | null = null;
@@ -78,7 +78,7 @@ function xhApi(design?: unknown) {
     if (path.startsWith("/api/techcards/generator-draft")) {
       if (method === "PUT") {
         const body = JSON.parse(String(init?.body));
-        serverDraft = { project: "P-7", item_index: "КБ1", payload: body.payload, build_fingerprint: body.build_fingerprint, version: Number(serverDraft?.version ?? 0) + 1, created_at: "2026-12-22T10:00:00+03:00", updated_at: "2026-12-22T10:00:00+03:00" };
+        serverDraft = { project: "P-7", item_index: "КБ1", payload: body.payload, build_fingerprint: body.build_fingerprint, version: Number(serverDraft?.version ?? 0) + 1, created_at: "2026-12-22T08:00:00+01:00", updated_at: "2026-12-22T08:00:00+01:00" };
         return json(serverDraft);
       }
       if (method === "DELETE") { serverDraft = null; return json({ deleted: true }); }

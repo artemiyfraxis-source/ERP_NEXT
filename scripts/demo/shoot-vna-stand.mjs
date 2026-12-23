@@ -20,7 +20,7 @@ const BASE = process.env.ERP_URL || "http://127.0.0.1:5457";
 const OUT = process.env.SHOTS_DIR || "/tmp/erp-shots";
 mkdirSync(OUT, { recursive: true });
 
-const at = (time) => `2026-12-21T${time}:00+03:00`;
+const at = (time) => `2026-12-21T${time}:00+01:00`;
 const part = (number, name, text, article, serial, grn) => ({ number, name, text, article, serial_number: serial, grn });
 const cable1 = part("СИ.100", "Кабель порта 1 C50SMNM.2", "SMA вилка – N вилка, 0,6 м", "C50SMNM.2", "K100-26", "FRX.26.000100");
 const cable2 = part("СИ.101", "Кабель порта 2 C50SMNM.2", "SMA вилка – N вилка, 0,6 м", "C50SMNM.2", "K101-26", "FRX.26.000101");
@@ -29,7 +29,7 @@ const perm2 = part("СИ.007", "Переход ADP1A-35M-35F", "3,5 мм вил�
 const device = { pc_name: "ОТК-ВАЦ", agent_online: true, vna_online: true, agent_version: "2.14.0", instrument_number: "СИ.002", instrument_id: "si-002",
   model: "Planar S50180", serial: "99000001", s2vna_ready: true, warmup_min: 95, temperatures: { vna_c: [31.2, 30.8], acm_c: 30.9 },
   acm: { model: "ACM", serial: "99000002" }, refusal: null, read_at: at("14:20") };
-const due = [{ kind: "weekly", due_at: at("00:00"), last_at: at("10:00"), status: "due" }, { kind: "monthly", due_at: "2027-01-16T00:00:00+03:00", last_at: at("10:00"), status: "ok" }];
+const due = [{ kind: "weekly", due_at: at("00:00"), last_at: at("10:00"), status: "due" }, { kind: "monthly", due_at: "2027-01-16T00:00:00+01:00", last_at: at("10:00"), status: "ok" }];
 const calibration = { valid: true, calibrated_at: at("13:50"), valid_until: at("23:50"), reason: null, temperatures: null };
 const steps = [{ key: "calibration", status: "passed", result_text: "двухпортовая, 1601 точка", refusal: null, finished_at: at("13:55") }];
 const stand = { source: "card", ports: [{ port: 1, cables: [cable1], permanent: [perm1] }, { port: 2, cables: [cable2], permanent: [perm2] }] };

@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, access_admin_principal
 
 from . import receipt_llm
@@ -85,7 +85,7 @@ def llm_settings(
 def save_llm_settings(
     payload: LlmSettingsInput,
     principal: Annotated[Principal, Depends(access_admin_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
 ) -> dict:
     values = _values(payload)

@@ -28,6 +28,7 @@ import { ShipmentDataTable } from "./ShipmentDataTable";
 import { shipmentTitle } from "./shipmentTitle";
 import "./productionIntake.css";
 import "./shipping.css";
+import { parseServerTime } from "./serverTime";
 
 /* «Приёмка с производства» — доска по стадиям (владелец 27.11, вариант «В»): Производство → Принято → Упаковано →
    На отгрузку → Отгружено. Карточка — проект или отправка; главная кнопка двигает её дальше теми же запросами и
@@ -58,7 +59,7 @@ function PrintToast({ label, onAgain, close }: { label: Label; onAgain: (grn: st
   useEffect(() => { setQueuedAt(label.result?.status === "queued" ? Date.now() - 5000 : 0); }, [label.result]);
   const { status } = useAgentStatus(!label.busy && !label.error && Boolean(label.result));
   const job = queuedAt > 0 ? status?.last_job : null;
-  const jobFailed = Boolean(job?.finished_at && Date.parse(job.finished_at) >= queuedAt && job.status !== "printed");
+  const jobFailed = Boolean(job?.finished_at && (parseServerTime(job.finished_at)?.getTime() ?? 0) >= queuedAt && job.status !== "printed");
   const failed = label.error || (label.result && (label.result.status === "failed" || label.result.status === "saved") ? printResultText(label.result) : "") || (jobFailed ? job?.error || "Не напечатано" : "");
   useEffect(() => {
     if (label.busy || failed) return;

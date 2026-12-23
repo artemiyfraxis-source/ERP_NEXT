@@ -6,7 +6,7 @@ import {
 
 /* Колонки доски «Комплектация и выдача»: колонка заявки выводится из статуса и строк. «Сегодня» — 7.12.2026. */
 
-const NOW = new Date(2026, 11, 7, 12, 0);
+const NOW = new Date("2026-12-07T12:00:00+01:00");
 const lot = { id: "lot-1", warehouse: "ЦАР", grn: "FRX.26.0000001", package: "", storage_location: "1F4" };
 
 const line = (id: string, extra: Partial<FulfillmentLine> & Record<string, unknown> = {}): FulfillmentLine => ({
@@ -14,13 +14,13 @@ const line = (id: string, extra: Partial<FulfillmentLine> & Record<string, unkno
   returned_good: "0", defective_returned: "0", defective_missing: "0", consumed: "0", lot: null, ...extra,
 });
 const bound = (id: string) => line(id, { reserved: "4", lot });
-const absent = (id: string) => line(id, { absent_at: "2026-12-05T10:00:00+03:00", absent_by: "Кладовщик" });
+const absent = (id: string) => line(id, { absent_at: "2026-12-05T10:00:00+01:00", absent_by: "Кладовщик" });
 
 let seq = 0;
 const request = (status: string, lines: FulfillmentLine[], extra: Partial<FulfillmentRequest> = {}): FulfillmentRequest => {
   seq += 1;
   return {
-    id: `r-${seq}`, number: `REQ.26.${String(seq).padStart(7, "0")}`, version: 1, created_at: "2026-12-01T10:00:00+03:00", requester: "Мастер",
+    id: `r-${seq}`, number: `REQ.26.${String(seq).padStart(7, "0")}`, version: 1, created_at: "2026-12-01T10:00:00+01:00", requester: "Мастер",
     purpose: `663К.1 · КБ${seq} · Жгут`, project: "663К.1", deadline: null, status, kind: "main", handout_location: null, return_location: null,
     fully_reserved: false, lines, ...extra,
   };
@@ -50,7 +50,7 @@ it("«Укомплектован» and «Готов к выдаче» are «К �
   expect(column(request("КБ Выдана", [bound("1")]))).toBe("closed");
   expect(column(request("КБ Возвращена", [bound("1")]))).toBe("closed");
   expect(column(request("Выдана частично", [bound("1")]))).toBe("toIssue");
-  expect(column(request("Готово", [bound("1")], { at_closed: "2026-12-07T10:00:00+03:00" }))).toBe("closed");
+  expect(column(request("Готово", [bound("1")], { at_closed: "2026-12-07T10:00:00+01:00" }))).toBe("closed");
   expect(column(request("Отменена", [bound("1")]))).toBeNull();
   // picking sub-groups are gone: any request still being picked sits in its column
   expect(column(request("Недоукомплектован", [bound("1"), line("2")]))).toBe("picking");
@@ -59,9 +59,9 @@ it("«Укомплектован» and «Готов к выдаче» are «К �
 });
 
 it("«Закрыто» keeps «Готово» for 30 days by the close date", () => {
-  expect(column(request("Готово", [bound("1")], { at_closed: "2026-11-20T10:00:00+03:00" }))).toBe("closed");
-  expect(column(request("Готово", [bound("1")], { at_closed: "2026-11-07T10:00:00+03:00" }))).toBe("closed");
-  expect(column(request("Готово", [bound("1")], { at_closed: "2026-11-06T10:00:00+03:00" }))).toBeNull();
+  expect(column(request("Готово", [bound("1")], { at_closed: "2026-11-20T10:00:00+01:00" }))).toBe("closed");
+  expect(column(request("Готово", [bound("1")], { at_closed: "2026-11-07T10:00:00+01:00" }))).toBe("closed");
+  expect(column(request("Готово", [bound("1")], { at_closed: "2026-11-06T10:00:00+01:00" }))).toBeNull();
   expect(column(request("Готово", [bound("1")], { at_closed: null }))).toBeNull();
 });
 
@@ -83,7 +83,7 @@ it("a card is a project in a column: requests of one project merge, a request wi
 it("cards of a column go by the earliest deadline, no deadline last", () => {
   const late = request("Новая", [line("1")], { project: "Б", purpose: "Б · КБ1", deadline: "2026-12-20" });
   const none = request("Новая", [line("2")], { project: "А", purpose: "А · КБ1", deadline: null });
-  const soon = request("Новая", [line("3")], { project: "В", purpose: "В · КБ1", deadline: "2026-12-08T00:00:00+03:00" });
+  const soon = request("Новая", [line("3")], { project: "В", purpose: "В · КБ1", deadline: "2026-12-08T00:00:00+01:00" });
   expect(buildBoard([late, none, soon], NOW).notStarted.map((card) => card.title)).toEqual(["В · КБ1", "Б · КБ1", "А · КБ1"]);
 });
 
@@ -148,8 +148,8 @@ it("piece row and over-report: shown only with a КБ quantity; over-report neve
 
 it("workshopStartOf: the earliest planned start of the project's КБ; none without a task date", () => {
   const start = (planned: string | null) => ({ planned_start: planned, task_id: "t", task_number: "ПЗ-1" });
-  expect(workshopStartOf([request("Новая", [line("1")], { workshop_start: start("2026-12-09T08:00:00+03:00") }),
-    request("Новая", [line("1")], { workshop_start: start("2026-12-08T08:00:00+03:00") })])).toBe("2026-12-08T08:00:00+03:00");
+  expect(workshopStartOf([request("Новая", [line("1")], { workshop_start: start("2026-12-09T08:00:00+01:00") }),
+    request("Новая", [line("1")], { workshop_start: start("2026-12-08T08:00:00+01:00") })])).toBe("2026-12-08T08:00:00+01:00");
   expect(workshopStartOf([request("Новая", [line("1")], { workshop_start: start(null) }), request("Новая", [line("1")], { workshop_start: null })])).toBe("");
 });
 
@@ -157,7 +157,7 @@ it("«Ждёт поставки»: подпись прихода — ожида�
   const source = "ЗК-7";
   expect(arrivalLabel({ date: "2026-12-15", kind: "expected", source })).toEqual({ text: "приход ~15.12", late: false, title: "Ожидаемая поставка по ЗК-7" });
   expect(arrivalLabel({ date: "2026-12-20", kind: "planned", source: null })).toMatchObject({ text: "план ~20.12", late: false, title: "Ожидаемая поставка" });
-  // Просрочено — решение сервера (московский день): пометка, не ожидание.
+  // Просрочено — решение сервера (день цеха): пометка, не ожидание.
   expect(arrivalLabel({ date: "2026-10-21", kind: "expected", source, overdue: true })).toMatchObject({ text: "срок прошёл 21.10", late: true });
   expect(arrivalLabel({ date: "2026-10-21", kind: "planned", source: null, overdue: true })).toMatchObject({ text: "срок прошёл 21.10", late: true });
   expect(arrivalLabel(null)).toEqual({ text: "срок не известен", late: false, title: "" });
@@ -165,7 +165,7 @@ it("«Ждёт поставки»: подпись прихода — ожида�
 });
 
 it("«Ждёт поставки»: дата позиции — ближайшая не из прошлого; просроченная только если других нет; без отметки «нет на складе» не считается", () => {
-  const mark = { absent_at: "2026-12-05T10:00:00+03:00" };
+  const mark = { absent_at: "2026-12-05T10:00:00+01:00" };
   const past = line("1", { article: "X", name: "Втулка", ...mark, arrival: { date: "2026-10-21", kind: "expected", source: "ЗК-0", overdue: true } });
   const future = line("2", { article: "X", name: "Втулка", ...mark, arrival: { date: "2026-12-20", kind: "expected", source: "ЗК-1" } });
   const later = line("3", { article: "X", name: "Втулка", ...mark, arrival: { date: "2026-12-25", kind: "expected", source: "ЗК-2" } });
@@ -194,10 +194,10 @@ it("«Заказчик»: без заказчика — отдельный пу�
 });
 
 it("«Ждёт поставки»: у сгруппированной позиции берётся ближайший приход, ожидаемая дата важнее плановой", () => {
-  const first = line("1", { article: "X", name: "Втулка", absent_at: "2026-12-05T10:00:00+03:00", arrival: { date: "2026-12-20", kind: "expected", source: "ЗК-1" } });
-  const second = line("2", { article: "X", name: "Втулка", absent_at: "2026-12-05T10:00:00+03:00", arrival: { date: "2026-12-12", kind: "expected", source: "ЗК-2" } });
-  const planned = line("3", { article: "X", name: "Втулка", absent_at: "2026-12-05T10:00:00+03:00", arrival: { date: "2026-12-09", kind: "planned", source: null } });
-  const none = line("4", { absent_at: "2026-12-05T10:00:00+03:00" });
+  const first = line("1", { article: "X", name: "Втулка", absent_at: "2026-12-05T10:00:00+01:00", arrival: { date: "2026-12-20", kind: "expected", source: "ЗК-1" } });
+  const second = line("2", { article: "X", name: "Втулка", absent_at: "2026-12-05T10:00:00+01:00", arrival: { date: "2026-12-12", kind: "expected", source: "ЗК-2" } });
+  const planned = line("3", { article: "X", name: "Втулка", absent_at: "2026-12-05T10:00:00+01:00", arrival: { date: "2026-12-09", kind: "planned", source: null } });
+  const none = line("4", { absent_at: "2026-12-05T10:00:00+01:00" });
   const [group, other] = absentPositions([request("Новая", [first, planned]), request("Новая", [second, none])]);
   expect(group.arrival).toEqual({ date: "2026-12-12", kind: "expected", source: "ЗК-2" });
   expect(other.arrival).toBeNull();
@@ -209,9 +209,9 @@ it("says one word for one state on the board, in the window and in the archive (
   expect(word(request("Недоукомплектован", [bound("1"), line("2")]))).toBe("Набирается");
   expect(word(request("Недоукомплектован", [bound("1"), absent("2")]))).toBe("Ждёт поставки");
   expect(word(request("Готов к выдаче", [bound("1")]))).toBe("К выдаче");
-  expect(word(request("Готово", [bound("1")], { at_closed: "2026-12-06T10:00:00+03:00" }))).toBe("Закрыто");
+  expect(word(request("Готово", [bound("1")], { at_closed: "2026-12-06T10:00:00+01:00" }))).toBe("Закрыто");
   // Старше 30 дней — в архиве, слово то же; старая «КБ Выдана» — тоже «Закрыто».
-  expect(word(request("Готово", [bound("1")], { at_closed: "2026-09-01T10:00:00+03:00" }))).toBe("Закрыто");
+  expect(word(request("Готово", [bound("1")], { at_closed: "2026-09-01T10:00:00+02:00" }))).toBe("Закрыто");
   expect(word(request("КБ Выдана", [bound("1")]))).toBe("Закрыто");
   expect(word(request("Отменена", [line("1")]))).toBe("Отменена");
 });

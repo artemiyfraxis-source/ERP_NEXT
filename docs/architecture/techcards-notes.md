@@ -83,7 +83,7 @@ $env:ERP_GOOGLE_SERVICE_ACCOUNT_JSON = 'C:\secrets\erp-reader.json'   # ERP_DATA
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\load-project.ps1 708К.4        # ПК владельца, ключ из update-local
-cd backend; .\.venv\Scripts\python.exe ..\scripts\projects_import.py load 708К.4 --key <ключ.json>   # в ERP_DATABASE_URL
+cd backend; .\.venv\Scripts\python.exe ..\scripts\projects_import.py load 708К.4 --key <ключ.json> --source-zone Europe/Moscow   # в ERP_DATABASE_URL; пояс — таблиц Google
 ```
 
 `load` читает Google (только чтение) и заводит набор «Создать проект из расчёта» по ссылке РАСЧЁТ из листа «Наборы»,

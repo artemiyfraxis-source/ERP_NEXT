@@ -10,7 +10,7 @@ from app.main import app
 from app.modules.production.downtime import Downtime, DowntimeConflict
 from app.modules.production.downtime_infrastructure import SqlAlchemyDowntimeRepository
 from app.modules.production.infrastructure import ProductionWorkSessionRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.persistence import AuditEventRow
 from tests.production.test_api import production_api  # noqa: F401
 from tests.production.test_cutting_execution import action, assigned, quantities  # noqa: F401
@@ -31,7 +31,7 @@ def _events():
 
 
 def _at(minutes):
-    app.dependency_overrides[moscow_now] = lambda: NOW + timedelta(minutes=minutes)
+    app.dependency_overrides[shop_now] = lambda: NOW + timedelta(minutes=minutes)
 
 
 @pytest.mark.usefixtures("stats_from_start")
@@ -67,7 +67,7 @@ def test_one_downtime_for_the_whole_group_without_a_session(assigned):
         person = next(row for row in report["rows"] if row["key"] == str(operator))
         assert (person["count"], person["seconds"]) == (1, 3600)
     finally:
-        app.dependency_overrides.pop(moscow_now, None)
+        app.dependency_overrides.pop(shop_now, None)
 
 
 def test_start_ends_the_downtime_before_start(assigned):

@@ -23,7 +23,7 @@ from app.modules.fulfillment.application import (
 from app.modules.fulfillment.domain import DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentStatus
 from app.modules.fulfillment.infrastructure import FulfillmentRequestCounterRow, SqlAlchemyFulfillmentUnitOfWork
 from app.modules.warehouse.domain import StockLot
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from tests.factories import Actor
@@ -45,10 +45,10 @@ def api():
         actor=ACTOR, email="receiver@example.test", roles=frozenset({"receiver"}),
         permissions={"fulfillment": "edit", "handout": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app), factory, engine
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.fulfillment_uow_factory
     engine.dispose()
 

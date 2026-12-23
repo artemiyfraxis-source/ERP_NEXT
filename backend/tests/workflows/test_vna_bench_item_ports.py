@@ -5,6 +5,7 @@ a pair with the one that has no file yet; a card that does not state its connect
 shop's own grid (1 МГц – 18 ГГц, 2001 points), which has no point at 11 or 4 ГГц."""
 
 from dataclasses import replace
+from datetime import timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -16,6 +17,7 @@ from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.adapter_files import adapter_file_problem
 from app.modules.production.infrastructure import ProductionInstrumentFileRow, ProductionInstrumentRow
 from app.modules.production.instrument_characterization import STEP_TOLERANCE_GHZ
+from app.modules.production.instrument_control import next_control_date
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import RfDetails
 from app.modules.production.vna_bench import adapter_profile, session_grid
@@ -416,13 +418,19 @@ def test_every_session_point_still_needs_a_point_of_the_file(env, ends_at):  # n
 
 def test_a_pair_partner_carries_the_card_line_of_a_stand_link(env):  # noqa: F811
     """«до 11 ГГц · ресурс 88 из 500 · контроль до …» under the names of a stand link: the same card declared on the stand
-    says the very same; no data is null."""
+    says the very same; no data is null. The control counts from the stored stamp of the measurement (0271), not from the
+    day in the file name."""
     stand = owners_bench(env, measured=(True, False))
+    measured = env["clock"].now.replace(tzinfo=None) - timedelta(days=40)
+    with env["sessions"]() as session:
+        session.scalar(select(ProductionInstrumentFileRow).where(
+            ProductionInstrumentFileRow.instrument_id == UUID(stand.closing[0]))).measured_local = measured
+        session.commit()
     worn_to(env, stand.closing[0], 88, resource=500)
     one, two = shown(env, stand.target)["pair_choices"]
     line = ("f_max_ghz", "resource_used", "resource_limit", "control_due")
     assert {key: one[key] for key in line} == dict(f_max_ghz=11.0, resource_used=88, resource_limit=500,
-                                                   control_due=f"{env['clock'].now.year + 1}-{env['clock'].now:%m-%d}")
+                                                   control_due=next_control_date(measured.date()).isoformat())
     assert (two["number"], two["control_due"], two["resource_used"]) == ("ВО.042", None, 0)   # not measured, never mated
     declare(env, 2, [stand.closing[0]])
     link, = state(env)["stand"]["links"][1]["links"]

@@ -133,8 +133,8 @@ it("TCT-01: an untouched card closes without asking; a changed one asks", async 
 });
 
 it("TCT-04: an archived operation opens in view with the archive note, not straight in edit", async () => {
-  const archived = library.map((item) => (item.id === "sdr-tin" ? { ...item, archived: true, archive_reason: "Заменена", archive_by: "Технолог", archive_at: "2026-12-18T10:00:00+03:00" } : item));
-  mockLibrary({ templates: () => json({ metadata: null, items: archived }), detail: { archived: true, archive_reason: "Заменена", archive_by: "Технолог", archive_at: "2026-12-18T10:00:00+03:00" } });
+  const archived = library.map((item) => (item.id === "sdr-tin" ? { ...item, archived: true, archive_reason: "Заменена", archive_by: "Технолог", archive_at: "2026-12-18T10:00:00+01:00" } : item));
+  mockLibrary({ templates: () => json({ metadata: null, items: archived }), detail: { archived: true, archive_reason: "Заменена", archive_by: "Технолог", archive_at: "2026-12-18T10:00:00+01:00" } });
   render(<TechcardsPage principal={technologist} view="templates" />);
   fireEvent.click(await screen.findByText("SDR_tin"));
   const card = await screen.findByRole("dialog", { name: "Операция SDR_tin" });

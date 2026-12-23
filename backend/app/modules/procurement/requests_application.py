@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.shared.events import AuditEvent
+from app.shared.clock import shop_day
 from app.shared.identity import Actor
 from app.shared.persistence import StockVersionConflict
 
@@ -25,7 +26,6 @@ from .application import (
     StockCoverUnitOfWork,
     UnitOfWork,
     _load_versioned,
-    _moscow_day,
     _release_covers,
     _save_transition,
 )
@@ -75,7 +75,7 @@ def split_procurement_line_by_quantity(
     with uow:
         current = _load_versioned(command.line_id, command.expected_version, uow)
         in_request = rfq.live_request(uow, current.id) if rfq is not None else None
-        day = _moscow_day(command.now)
+        day = shop_day(command.now)
         original, created = split_by_quantity(
             current, command.quantity, uow.procurement.legacy_ids_with_prefix(f"SM-{day:%Y%m%d}-"), day, command.now,
             command.actor, keep_supplier=in_request is None,

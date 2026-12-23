@@ -14,7 +14,7 @@ from app.modules.warehouse.domain import StockLot
 from app.modules.warehouse.infrastructure import (
     SqlAlchemyRackLayoutStore, SqlAlchemyWarehouseUnitOfWork, WarehouseRackLayoutRow,
 )
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from app.shared.rack_layout_lock import set_saved_rack_layout_reader
@@ -38,12 +38,12 @@ def client():
         actor=Actor(name="Кладовщик", department="Склад"), email="keeper@example.test",
         roles=frozenset({"receiver"}), permissions={"warehouse": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app), sessions
     set_rack_layout_loader(None)
     set_saved_rack_layout_reader(None)
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.rack_layout_store
     del app.state.warehouse_uow_factory
     engine.dispose()

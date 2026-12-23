@@ -34,7 +34,7 @@ def test_start_numbers_one_running_per_machine_and_options(machines_api):
     assert (job["number"], job["plc_number"], job["status_text"], job["inventory"]) == \
         ("Р-000001", "R-000001", "Идёт", "ОБ.019")
     assert (job["wire"], job["length_mm"], job["quantity_planned"], job["count_text"]) == ("ПВАМ 0,35", "325,5", 20, "Вручную")
-    assert job["started_at"].endswith("+03:00") and job["finished_at"] is None and job["material_text"] == ""
+    assert job["started_at"].endswith("+02:00") and job["finished_at"] is None and job["material_text"] == ""
     busy = _start(admin, ob019)
     assert busy.status_code == 409 and "Р-000001" in busy.json()["detail"]
     assert _start(admin, ob101).json()["number"] == "Р-000002"
@@ -169,7 +169,7 @@ def test_progress_is_typed_while_running_with_version_and_kept_after_the_finish(
     assert first.status_code == 200, first.text
     first = first.json()
     assert (first["progress_quantity"], first["version"], first["progress_over_plan"]) == (12, 2, False)
-    assert first["progress_at"].endswith("+03:00")
+    assert first["progress_at"].endswith("+02:00")
     stale = _post(admin, progress, {"version": 1, "quantity": 13})
     assert stale.status_code == 409 and "обновите" in stale.json()["detail"]
     over = _post(admin, progress, {"version": 2, "quantity": 25}).json()  # more than planned: allowed, flagged

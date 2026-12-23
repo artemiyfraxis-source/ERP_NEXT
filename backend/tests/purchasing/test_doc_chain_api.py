@@ -24,7 +24,7 @@ from app.modules.purchasing.infrastructure import (
     UpdLineRow,
 )
 from app.modules.receiving.infrastructure import SqlAlchemyReceivingUnitOfWork
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from tests.factories import Actor
@@ -50,10 +50,10 @@ def env():
     app.state.purchasing_uow_factory = lambda: SqlAlchemyPurchasingUnitOfWork(sessions)
     app.state.receiving_uow_factory = lambda: SqlAlchemyReceivingUnitOfWork(sessions)
     _as({"procurement": "edit"})
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app), sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.purchasing_uow_factory
     del app.state.receiving_uow_factory
     engine.dispose()

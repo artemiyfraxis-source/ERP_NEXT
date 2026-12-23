@@ -1,5 +1,5 @@
 """«Сегодня» over HTTP with the requests for quotes and the documents: «Нет ответа на запрос КП» per (request, supplier),
-«Выбрать поставщика» per project, «Ждём счёт» after the decision, Kaiten invoices on their Moscow day, UPDs to check,
+«Выбрать поставщика» per project, «Ждём счёт» after the decision, Kaiten invoices on their shop day, UPDs to check,
 and «Дожать» of «Счета и поставки» reading the same rules."""
 
 from datetime import date, datetime
@@ -9,14 +9,14 @@ from app.main import app
 from app.modules.procurement.infrastructure import ProcurementLineRow
 from app.modules.purchasing import settings as purchasing_settings
 from app.modules.purchasing.infrastructure import InvoiceRow, OrderFactRow, UpdDocumentRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from tests.purchasing.test_rfq_api import BASE, _as, _quote, _rfq, _supplier, rfq_api  # noqa: F401 — fixture
 
 TODAY = "/api/procurement/today"
 
 
 def _clock(day: int, hour: int = 11) -> None:
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, day, hour, 30)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, day, hour, 30)
 
 
 def _page(client) -> dict:
@@ -120,14 +120,14 @@ def test_another_buyers_requests_and_lines_are_not_on_my_page(rfq_api):  # noqa:
     assert _page(client)["calm"] is True
 
 
-def test_kaiten_invoices_count_their_moscow_day_and_twins_need_no_review(rfq_api):  # noqa: F811
+def test_kaiten_invoices_count_their_shop_day_and_twins_need_no_review(rfq_api):  # noqa: F811
     client, lines, sessions = rfq_api
     now = datetime(2026, 9, 10, 9, 0)
     with sessions() as session:
-        # 21:30 UTC on the 13th is 00:30 MSK on the 14th: that is the card's day.
+        # 22:30 UTC on the 13th is 00:30 shop time (Berlin, summer UTC+2) on the 14th: that is the card's day.
         session.add(InvoiceRow(
             id=uuid4(), source="kaiten", external_id="k1", title="Счёт № 12", status="to_pay",
-            card_created=datetime(2026, 9, 13, 21, 30), card_updated=now, seller_name="ООО Касса", total=1234500,
+            card_created=datetime(2026, 9, 13, 22, 30), card_updated=now, seller_name="ООО Касса", total=1234500,
             synced_at=now, lines=[],
         ))
         session.add(InvoiceRow(

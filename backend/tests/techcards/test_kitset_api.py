@@ -20,7 +20,7 @@ from app.modules.shipping.infrastructure import FinishedGoodRow, SqlAlchemyShipp
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards import kitsets
 from app.modules.warehouse.domain import StockLot
-from app.shared.clock import moscow_now, moscow_today
+from app.shared.clock import shop_now, shop_today
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import Base, create_schema
 from app.workflows import project_kitset as flow
@@ -54,8 +54,8 @@ def kitset_api():
     app.state.uow_factory = lambda: SqlAlchemyUnitOfWork(sessions)
     app.state.procurement_uow_factory = lambda: SqlAlchemyProcurementUnitOfWork(sessions)
     app.dependency_overrides[authenticated_principal] = _principal({"projects": "edit"})
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 29, 10, 0)
-    app.dependency_overrides[moscow_today] = lambda: datetime(2026, 9, 29).date()
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 29, 10, 0)
+    app.dependency_overrides[shop_today] = lambda: datetime(2026, 9, 29).date()
     lot = StockLot.create(
         warehouse="ЦАР", grn="FRX.26.0000001", package="", name="Корпус Molex 43025-0400",
         item_type="Комплектующие", purpose="Склад", unit="шт", quantity=Decimal("15"),
@@ -68,8 +68,8 @@ def kitset_api():
     yield TestClient(app), lot
     del app.state.kitset_sheets_reader
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
-    app.dependency_overrides.pop(moscow_today, None)
+    app.dependency_overrides.pop(shop_now, None)
+    app.dependency_overrides.pop(shop_today, None)
     for name in STATE:
         delattr(app.state, name)
     engine.dispose()
@@ -1913,7 +1913,7 @@ def test_card_marks_the_excluded_kb_and_keeps_its_assemblies(kitset_api):
     assert [item["index"] for item in card["assemblies"]] == ["КБ1", "КБ2", "КБ3", "КБ4"]  # struck out, not dropped
     assert {item["index"]: item["excluded"] for item in card["assemblies"]} == {
         "КБ1": None, "КБ2": None, "КБ3": None,
-        "КБ4": {"who": "Технолог", "at": "2026-12-10T12:00:00+03:00", "reason": "Заказчик отказался"},
+        "КБ4": {"who": "Технолог", "at": "2026-12-10T12:00:00+01:00", "reason": "Заказчик отказался"},  # время цеха, зима
     }
 
 

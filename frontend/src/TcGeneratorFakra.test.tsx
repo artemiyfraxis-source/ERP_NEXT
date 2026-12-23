@@ -26,7 +26,7 @@ const kit: KitsetBom = {
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000031", version: 1, project: kit.project, item_index: kit.index, product_name: kit.name,
   source_calculation: "", deadline: null, status: "Черновик", revision: 0, document: null, manual_operation_keys: [],
-  created_at: "2026-11-16T10:00:00+03:00", updated_at: "2026-11-16T10:00:00+03:00", issued_at: null,
+  created_at: "2026-11-16T10:00:00+01:00", updated_at: "2026-11-16T10:00:00+01:00", issued_at: null,
 };
 const fields = [coax.sideA, coax.sideB].map((end, i) => ({
   "Артикул": end.article, "Тип": end.type, "Провод": "RTK 031", "L+": i ? "25" : "30",

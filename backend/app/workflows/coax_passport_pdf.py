@@ -22,7 +22,7 @@ from typing import Any
 from app.modules.production.instrument_norms import spread_text
 from app.modules.production.vna_profiles import stand_note_of
 from app.modules.production.vswr import repeat_spread
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.shared.fraxis_document import COMPANY, FONT, INK, RULE, SOFT, FraxisPdf
 from app.workflows.passport_sheet import (  # noqa: F401 — общий лист паспорта; имена — и для прежних импортов отсюда
     BLANK,
@@ -1142,7 +1142,7 @@ def coax_passport_pdf(passport: Mapping[str, Any], *, public_url: str = "") -> b
         except ValueError:
             created = None
     if created is not None and created.tzinfo is None:
-        created = created.replace(tzinfo=MOSCOW)
+        created = created.replace(tzinfo=SHOP_TZ)
     # Один лист A4 (владелец 01.12): разделы сжаты, график по месту (40–62 мм); не поместилось — переносится.
     pdf = _sheet(passport, factory, created, public_url)
     return bytes(pdf.output())

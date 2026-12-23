@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.shared.clock import as_utc, moscow_now
+from app.shared.clock import as_utc, shop_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, production_overview_principal, production_quality_principal
 from .api import production_uow_factory
@@ -26,7 +26,7 @@ router = APIRouter(prefix="/api/production", tags=["production"])
 Factory = Annotated[Callable, Depends(production_uow_factory)]
 Editor = Annotated[Principal, Depends(production_quality_principal)]
 Viewer = Annotated[Principal, Depends(production_overview_principal)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 REPLAY_MISMATCH = "Эта проверка уже записана с другими результатами"
 CONFLICT = "Журнал проверок ВАЦ изменён другим пользователем — повторите отправку"
 Dev = Annotated[float, Field(ge=0, le=1000, allow_inf_nan=False)]

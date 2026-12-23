@@ -33,8 +33,8 @@ const card: ProjectTechcard = {
   revision: 0,
   document: null,
   manual_operation_keys: [],
-  created_at: "2026-09-23T10:00:00+03:00",
-  updated_at: "2026-09-23T10:00:00+03:00",
+  created_at: "2026-09-23T10:00:00+02:00",
+  updated_at: "2026-09-23T10:00:00+02:00",
   issued_at: null,
 };
 
@@ -323,7 +323,8 @@ it("edits an issued ETK operation from the UI and shows the new revision (portal
   ]);
   expect(sentCard.safety).toBe("Очки");
   expect(sentCard.tooling[0].inventory_number).toBe("ОБ.001");
-  expect(await screen.findByText(/правлена 29.09.2026 10:00 · Инженер/)).toBeInTheDocument();
+  // Отметка прежнего сервера текстом (UTC+3): 10:00 там — 09:00 цеха летом.
+  expect(await screen.findByText(/правлена 29.09.2026 09:00 · Инженер/)).toBeInTheDocument();
 });
 
 it("shows the operation field chips and the sketch on the ETK screen (renderEtk_ chips / etkDraw*)", async () => {
@@ -431,7 +432,7 @@ it("prints the ETK through the shared print contract (etkPrint_)", async () => {
     const path = String(input);
     if (path === "/api/techcards/projects") return json({ items: [issuedEtk] });
     if (path === `/api/techcards/projects/${issuedEtk.id}`) return json(issuedEtk);
-    if (path.endsWith("/revisions")) return json({ items: [{ id: "r1", revision: 1, reason: "Первая выдача", actor_name: "Инженер", occurred_at: "2026-09-29T10:00:00+03:00", document: {} }] });
+    if (path.endsWith("/revisions")) return json({ items: [{ id: "r1", revision: 1, reason: "Первая выдача", actor_name: "Инженер", occurred_at: "2026-09-29T10:00:00+02:00", document: {} }] });
     throw new Error(`Unexpected request: ${path}`);
   });
 
@@ -456,7 +457,7 @@ it("prints the ETK through the shared print contract (etkPrint_)", async () => {
 const libraryItems = [
   { id: "cut", code: "CUT_WIRE_auto", side: "", title: "CUT_WIRE_auto | Резка", name: "Резка", category: "Резка линейных материалов", steps: 2, controls: 1, tooling: 1,
     first_step: "Отрезать провод", step_text: "Отрезать провод Проверить длину", norms: { operation_seconds: "3,50", setup_seconds: "180" }, norms_known: true,
-    changed_at: "2026-09-28T10:00:00+03:00", changed_by: "Технолог" },
+    changed_at: "2026-09-28T10:00:00+02:00", changed_by: "Технолог" },
   { id: "sdr", code: "SDR_TIN", title: "SDR_TIN | Лужение", name: "Лужение", category: "Лужение", steps: 1, controls: 0, tooling: 0,
     first_step: "Облудить жилу флюсом", step_text: "Облудить жилу флюсом", norms: null, norms_known: true, changed_at: null, changed_by: "" },
 ];
@@ -502,7 +503,7 @@ it("shows a template as a techcard sheet and saves an edit with who/when (portal
     if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
     if (path === "/api/techcards/templates/cut" && init?.method === "PUT") {
       sent = JSON.parse(String(init.body));
-      return json({ ...detail, version: "v2", changed_at: "2026-09-29T10:00:00+03:00", changed_by: "Инженер",
+      return json({ ...detail, version: "v2", changed_at: "2026-09-29T10:00:00+02:00", changed_by: "Инженер",
         document: { ...detail.document, steps: [{ number: "1", kind: "Операция", text: "Отрезать провод в размер", tolerance: "-" }, detail.document.steps[1]] } });
     }
     if (path === "/api/techcards/templates/cut") return json(detail);
@@ -568,7 +569,7 @@ it("merges БД.ОП into the operation cards: op-only codes get a card and ever
 });
 
 it("ЭТК-3/ЭТК-6: an issued techcard shows a status chip and keeps the generator folded until «Пересобрать»", async () => {
-  const issued: ProjectTechcard = { ...card, status: "Выдана", revision: 1, issued_at: "2026-10-10T10:00:00+03:00", document: {
+  const issued: ProjectTechcard = { ...card, status: "Выдана", revision: 1, issued_at: "2026-10-10T10:00:00+02:00", document: {
     operations: [{ position: 1, code: "10", connector: "A", card: { name: "Сборка", steps: [{ number: "1", kind: "Операция", text: "Собрать" }] } }], warnings: [],
   } };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -962,10 +963,11 @@ it("TC-PAGE: Esc in a field of the ETK window does not close it; typed input mak
 });
 
 it("«Срок»: day.month in the server's year, with the year otherwise", () => {
-  const now = new Date("2026-12-10T09:00:00+03:00");
+  const now = new Date("2026-12-10T09:00:00+01:00");
   expect(deadlineText("2026-12-24", now)).toBe("24.12");
   expect(deadlineText("2027-01-04", now)).toBe("04.01.2027");
-  expect(deadlineText("2027-01-04", new Date("2026-12-31T22:30:00Z"))).toBe("04.01"); // в Москве уже 2027-й
+  expect(deadlineText("2027-01-04", new Date("2026-12-31T23:30:00Z"))).toBe("04.01"); // в цеху уже 2027-й
+  expect(deadlineText("2027-01-04", new Date("2026-12-31T22:30:00Z"))).toBe("04.01.2027"); // в цеху ещё 2026-й
   expect(deadlineText(null, now)).toBe("");
 });
 

@@ -42,7 +42,7 @@ from app.modules.production.cutting_infrastructure import CuttingGroupRow, Cutti
 from app.modules.references.cable_structure import shown
 from app.modules.references.cables import hookup_series, hookup_series_rest
 from app.modules.references.infrastructure import SqlAlchemyCableStructureRepository
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
@@ -52,7 +52,7 @@ router = APIRouter(prefix="/api/production/equipment-setup/ob019", tags=["produc
 Factory = Annotated[Callable, Depends(setup_uow_factory)]
 # «Наладка оборудования» (`eqsetup`, owner 20.11.2026): reads on view, corrections and versions on edit; the
 # recipe rules (site master, assigned technician, full level) decide the rest.
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 
 WIRE_CUTS = {"cutWire", "cutWireStrip"}
 GROUP_STATES = ("open", "frozen")
@@ -391,7 +391,7 @@ def main(argv=None) -> int:
     engine = build_engine(url)
     try:
         with Session(engine, expire_on_commit=False) as session:
-            result = seed(session, now=moscow_now(), apply=args.apply)
+            result = seed(session, now=shop_now(), apply=args.apply)
     finally:
         engine.dispose()
     print(json.dumps(result, ensure_ascii=False, indent=2))

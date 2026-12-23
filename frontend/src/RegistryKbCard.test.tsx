@@ -43,9 +43,9 @@ const item = (n: number, patch: Partial<RegistryItem> = {}): RegistryItem => ({
   derived: true, no_qc: false, accepted_by: "review", passport_state: "issued", date: "2026-11-05",
   checks: { dimensions: { result: "ok", value: "", checked_by: "Контролёр", checked_at: null } },
   vswr: { max_vswr: 1.2, max_vswr_mhz: 2400, norm: 1.35, verdict: "pass", verdict_name: "Годно", loss_db: null, loss_norm_db: null,
-    loss_verdict: "undefined", loss_verdict_name: "без нормы", measured_at: "2026-11-05T09:00:00+03:00" },
-  qc: { state: "accepted", state_name: "Годен", decided_at: "2026-11-05T10:00:00+03:00", inspector: "Контролёр", defect_number: null },
-  passport: { version: 1, issued_at: "2026-11-05T10:01:00+03:00", pdf_url: `/api/production/vswr/tasks/t1/serials/${n}/passport.pdf`, public_url: "" },
+    loss_verdict: "undefined", loss_verdict_name: "без нормы", measured_at: "2026-11-05T09:00:00+01:00" },
+  qc: { state: "accepted", state_name: "Годен", decided_at: "2026-11-05T10:00:00+01:00", inspector: "Контролёр", defect_number: null },
+  passport: { version: 1, issued_at: "2026-11-05T10:01:00+01:00", pdf_url: `/api/production/vswr/tasks/t1/serials/${n}/passport.pdf`, public_url: "" },
   box: null, goods: null, ...patch,
 });
 

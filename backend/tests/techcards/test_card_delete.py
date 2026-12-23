@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.main import app
 from app.modules.fulfillment.infrastructure import FulfillmentKitReserveRow
 from app.modules.techcards.infrastructure import ProjectTechcardRow, SqlAlchemyTechcardsUnitOfWork, TechcardRevisionRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.persistence import AuditEventRow, create_schema
 from app.workflows import etk_refresh, techcard_holds
 
@@ -27,9 +27,9 @@ def env(tmp_path):
     create_schema(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     app.state.techcards_uow_factory = lambda: SqlAlchemyTechcardsUnitOfWork(sessions)
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app), sessions
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.techcards_uow_factory
     engine.dispose()
 
@@ -247,11 +247,12 @@ def test_a_fresh_draft_holds_the_card_by_name_and_an_old_one_goes_with_it_and_is
                           drawing_document_id=None, updated_at=NOW - timedelta(days=2)))
         session.commit()
     refused = _delete(client, card)
-    assert refused.status_code == 422 and "черновик генератора: Иванов И., 21.12 10:00" in refused.json()["detail"]
+    # 07:00 без пояса читается как UTC (as_utc) — 08:00 по времени цеха (Берлин, зима)
+    assert refused.status_code == 422 and "черновик генератора: Иванов И., 21.12 08:00" in refused.json()["detail"]
     assert "Петров" not in refused.json()["detail"]
     preview = client.get(f"/api/techcards/projects/{card['id']}/delete-preview").json()
-    assert preview["holds"] == ["черновик генератора: Иванов И., 21.12 10:00"] or any("Иванов" in item for item in preview["holds"])
-    assert preview["drafts"] == ["черновик сборки: Петров П., 19.12 13:00"]
+    assert preview["holds"] == ["черновик генератора: Иванов И., 21.12 08:00"] or any("Иванов" in item for item in preview["holds"])
+    assert preview["drafts"] == ["черновик сборки: Петров П., 19.12 11:00"]
     with sessions() as session:
         for row in session.scalars(select(GeneratorDraftRow)):
             row.updated_at = NOW - timedelta(days=3)

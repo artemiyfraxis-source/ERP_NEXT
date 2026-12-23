@@ -41,7 +41,7 @@ from app.modules.shipping.infrastructure import (
     SqlAlchemyFinishedGoodsRepository,
 )
 from app.modules.shipping.item_correction import plain, shipment_title
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.identity import Actor
 from app.shared.persistence import lost_race
 from app.shared.project_number import normalize_project_number
@@ -237,7 +237,7 @@ def _key(session: Session, act: AcceptanceAct, target: FinishedGood, quantity: D
 
 
 def run(args: argparse.Namespace, sessions: Callable[[], Session]) -> str:
-    now = moscow_now()
+    now = shop_now()
     if args.list:
         if not args.project:
             raise Usage("--list нужен вместе с --project")

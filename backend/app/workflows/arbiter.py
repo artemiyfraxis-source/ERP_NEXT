@@ -72,7 +72,7 @@ from app.modules.shipping.infrastructure import (
 )
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardRepository
 from app.modules.techcards.project_cards import TechcardStatus
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.shared.notifications import notification_requested, publish_notification
@@ -131,8 +131,8 @@ class Subject:
 
 
 def _wall(value: datetime) -> datetime:
-    """Московское время без пояса: SQLite отдаёт naive (как записано, по Москве), PostgreSQL — aware."""
-    return value.astimezone(MOSCOW).replace(tzinfo=None) if value.tzinfo is not None else value
+    """Время цеха без пояса: SQLite отдаёт naive (как записано, по времени цеха), PostgreSQL — aware."""
+    return value.astimezone(SHOP_TZ).replace(tzinfo=None) if value.tzinfo is not None else value
 
 
 def _item(value: object) -> str:
@@ -908,7 +908,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     import os
     import sys
 
-    from app.shared.clock import moscow_now
+    from app.shared.clock import shop_now
 
     parser = argparse.ArgumentParser(description="Закрыть задачи, дело по которым сделано, и открыть заново закрытые "
                                                  "по пропавшему условию. Сначала --dry-run.")
@@ -929,7 +929,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     engine = build_engine(url)
     try:
         text, code = run_command(
-            sessionmaker(bind=engine, expire_on_commit=False, class_=Session), apply=args.apply, now=moscow_now(),
+            sessionmaker(bind=engine, expire_on_commit=False, class_=Session), apply=args.apply, now=shop_now(),
             only_rule=args.only_rule, json_path=args.json_path,
         )
     finally:

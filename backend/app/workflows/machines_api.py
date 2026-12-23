@@ -55,7 +55,7 @@ from app.modules.warehouse.label_jobs import OPEN_STATUSES as LABEL_OPEN, LabelA
 from app.modules.warehouse.marking_profiles import MarkingBindingRow, MarkingProfileRow
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
 from app.modules.warehouse.scan_jobs import DONE, ScanJobRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.persistence import AuditEventRow
 from app.workflows.marking_labels import STATUS_LABELS
@@ -67,7 +67,7 @@ from app.shared.http_auth import TOKEN_SCOPE_PREFIX, Principal, authenticated_pr
 
 router = APIRouter(prefix="/api/production/machines", tags=["production"])
 Factory = Annotated[Callable, Depends(production_uow_factory)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 # A named gate of the access contract (tests/identity/test_level_gates.py DEPENDENCIES): the master and the fitter read.
 # ОТК (`quality`) reads it too: the VNA workplace lives in the analyser card of «Оборудование» (owner 20.11.2026).
 machines_view_principal = require_section(("production", "myops", "quality", "warehouse"), "view",

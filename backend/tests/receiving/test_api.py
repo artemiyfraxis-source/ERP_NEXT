@@ -10,7 +10,7 @@ from sqlalchemy.pool import StaticPool
 from app.main import app
 from app.modules.receiving.application import consume_receiving_expected
 from app.modules.receiving.infrastructure import SqlAlchemyReceivingUnitOfWork
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import OutboxMessage
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
@@ -58,11 +58,11 @@ def receiving_api():
         roles=frozenset({"receiver"}),
         permissions={"receiving": "edit", "quality": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 21, 11, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 21, 11, 0)
     line = consume_receiving_expected(expected_message(), factory())
     yield TestClient(app), line
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.receiving_uow_factory
     engine.dispose()
 

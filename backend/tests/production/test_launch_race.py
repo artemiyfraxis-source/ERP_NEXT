@@ -24,7 +24,7 @@ from app.modules.production.infrastructure import (
 )
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
-from app.shared.clock import moscow_now, moscow_today
+from app.shared.clock import shop_now, shop_today
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from tests.factories import Actor
@@ -51,10 +51,10 @@ def race(tmp_path):
     app.dependency_overrides[authenticated_principal] = lambda: Principal(
         actor=ACTOR, email="master@example.test", roles=frozenset({"foreman"}), permissions={"production": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: NOW
-    app.dependency_overrides[moscow_today] = lambda: NOW.date()
+    app.dependency_overrides[shop_now] = lambda: NOW
+    app.dependency_overrides[shop_today] = lambda: NOW.date()
     yield TestClient(app), sessions, factory
-    for dependency in (authenticated_principal, moscow_now, moscow_today):
+    for dependency in (authenticated_principal, shop_now, shop_today):
         app.dependency_overrides.pop(dependency, None)
     for name in ("production_uow_factory", "techcards_uow_factory", "references_uow_factory"):
         delattr(app.state, name)

@@ -26,7 +26,7 @@ from app.modules.production.traceability import InstrumentKind, InstrumentStatus
 from app.modules.warehouse.labels.instrument_kinds import ACM, FORM_FORMATS, FORM_TITLES, KIT, LID, LID_ROWS, VNA, LidRow, form_content
 from app.modules.warehouse.labels.template import FORMATS, LabelContent
 from app.modules.warehouse.marking_render import Geometry, Rect, render as render_tag
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 
 ROLE_FORMS = {"vna": VNA, "auto_calibration": ACM, "solt_kit": KIT, "load_kit": KIT}
 # The registry's own column («База данных» → «СИ» → «Добавить столбец»): the last day of the maker's characterization of an
@@ -113,7 +113,7 @@ def kit_pieces_in(session, kit_id) -> KitPieces:
     current = [row.current_revision_id for row in rows if row.current_revision_id]
     moments = session.scalars(select(RfStandardCharacterizationRow.created_at).where(
         RfStandardCharacterizationRow.id.in_(current))).all() if current else []
-    days = [(moment if moment.tzinfo is None else moment.astimezone(MOSCOW)).date() for moment in moments]
+    days = [(moment if moment.tzinfo is None else moment.astimezone(SHOP_TZ)).date() for moment in moments]
     return KitPieces(details.characterization_generation if details else 0, max(days, default=None),
                      tuple(Piece(row.kind, row.gender, row.gender2, row.f_max_hz / 1e9, row.piece_label) for row in rows))
 

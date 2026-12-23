@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from app.modules.techcards.etk_builder import build_etk
+from app.shared.clock import SHOP_TZ
 from app.modules.techcards.etk_live import (
     EDITED, SNAPSHOT, TEMPLATE, fresh_card, live_document, stamp_templates, template_record,
 )
@@ -97,7 +98,7 @@ def test_a_document_built_before_the_stamp_follows_an_erp_edit_made_after_its_la
     assert before["operations"][0]["card"] == document["operations"][0]["card"]
     assert after["operations"][0]["card"]["steps"][0]["text"] == "Резать ПВ3 черный"
     assert after["operations"][0]["card_source"] == TEMPLATE
-    assert after["operations"][0]["card_changed_at"] == (BUILT + timedelta(hours=1)).isoformat()
+    assert after["operations"][0]["card_changed_at"] == (BUILT + timedelta(hours=1)).replace(tzinfo=SHOP_TZ).isoformat()   # со смещением цеха
 
 
 def test_without_a_build_config_or_a_template_the_copy_stays():

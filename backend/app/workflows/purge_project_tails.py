@@ -16,7 +16,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.identity import Actor
 from app.workflows.project_kitset import TAIL_SECTIONS, ProjectTails, purge_project_tails
 
@@ -95,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
     engine = configure_database(holder, url)
     actor = Actor(id=uuid.uuid4(), name="удаление хвостов проекта", department="")
     try:
-        text, code = run(args.projects, holder.state, actor, moscow_now(), apply=args.yes)
+        text, code = run(args.projects, holder.state, actor, shop_now(), apply=args.yes)
     finally:
         engine.dispose()
     print(text)

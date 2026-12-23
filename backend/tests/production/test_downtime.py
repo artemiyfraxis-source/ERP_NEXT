@@ -11,7 +11,7 @@ from app.main import app
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.downtime import Downtime, DowntimeConflict, DowntimeReason, people_total, report
 from app.modules.production.downtime_infrastructure import ProductionDowntimeRow, SqlAlchemyDowntimeRepository
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.persistence import AuditEventRow
 from tests.production.test_api import MASTER_ID, _as, launch_from_card, production_api  # noqa: F401 — фикстура
 from tests.production.test_work_time_log import _assigned_task
@@ -22,12 +22,12 @@ FITTER = {"myops": "edit"}
 
 
 def _at(hour: int, minute: int = 0, day: int = 22) -> None:
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, day, hour, minute)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, day, hour, minute)
 
 
 def _downtime(reason=DowntimeReason.NO_MATERIAL, start=(22, 9, 0), end=None, operator_id=None, name="Оператор", comment=""):
-    started = datetime(2026, 9, start[0], start[1], start[2], tzinfo=MOSCOW)
-    ended = datetime(2026, 9, end[0], end[1], end[2], tzinfo=MOSCOW) if end else None
+    started = datetime(2026, 9, start[0], start[1], start[2], tzinfo=SHOP_TZ)
+    ended = datetime(2026, 9, end[0], end[1], end[2], tzinfo=SHOP_TZ) if end else None
     return Downtime(
         id=uuid4(), task_id=uuid4(), operation_id=None, operator_id=operator_id, operator_name=name if operator_id else "",
         reason=reason, comment=comment, started_at=started, started_by_id=MASTER_ID, started_by_name="Мастер",
@@ -37,7 +37,7 @@ def _downtime(reason=DowntimeReason.NO_MATERIAL, start=(22, 9, 0), end=None, ope
 
 
 def _period(day_from: int, day_to: int) -> tuple[datetime, datetime]:
-    return datetime(2026, 9, day_from, tzinfo=MOSCOW), datetime(2026, 9, day_to + 1, tzinfo=MOSCOW)
+    return datetime(2026, 9, day_from, tzinfo=SHOP_TZ), datetime(2026, 9, day_to + 1, tzinfo=SHOP_TZ)
 
 
 # --- правила простоя ---
@@ -52,7 +52,7 @@ def test_other_reason_needs_a_comment_and_end_is_not_before_start():
     with pytest.raises(ProductionValidationError, match="раньше начала"):
         opened.close(datetime(2026, 9, 22, 9, 0), MASTER_ID, "Мастер")
     closed = opened.close(datetime(2026, 9, 22, 10, 30), MASTER_ID, "Мастер")  # без пояса — московское время
-    assert not closed.open and closed.seconds_within(*_period(22, 22), datetime(2026, 9, 23, tzinfo=MOSCOW)) == 1800
+    assert not closed.open and closed.seconds_within(*_period(22, 22), datetime(2026, 9, 23, tzinfo=SHOP_TZ)) == 1800
     with pytest.raises(DowntimeConflict):
         closed.close(datetime(2026, 9, 22, 11, 0), MASTER_ID, "Мастер")
 
@@ -66,7 +66,7 @@ def test_report_sums_only_the_part_inside_the_period_and_counts_open_until_now()
         _downtime(DowntimeReason.WAITING_QC, start=(20, 9, 0), end=(20, 10, 0)),  # вне периода
     ]
     since, until = _period(22, 22)
-    now = datetime(2026, 9, 22, 15, 30, tzinfo=MOSCOW)
+    now = datetime(2026, 9, 22, 15, 30, tzinfo=SHOP_TZ)
     rows = report(items, by="reason", since=since, until=until, now=now)
     # Порядок — как в списке причин; пустые причины не показываются.
     assert [(row.key, row.label, row.count, row.seconds, row.open) for row in rows] == [
@@ -88,7 +88,7 @@ def test_machine_downtime_has_no_task_and_reports_as_the_machine():
                        "equipment_id": machine})
     person = _downtime(DowntimeReason.EQUIPMENT, start=(22, 10, 0), end=(22, 10, 30), operator_id=uuid4())
     since, until = _period(22, 22)
-    now = datetime(2026, 9, 22, 12, 0, tzinfo=MOSCOW)
+    now = datetime(2026, 9, 22, 12, 0, tzinfo=SHOP_TZ)
     rows = report([item, person], by="operator", since=since, until=until, now=now)
     assert [(row.key, row.label, row.seconds, row.machine) for row in rows] == [
         (str(person.operator_id), "Оператор", 1800, False), (f"machine:{machine}", "Станок ОБ.027.1 EW-50A", 2700, True)]

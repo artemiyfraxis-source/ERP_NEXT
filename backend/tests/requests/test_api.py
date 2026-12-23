@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.modules.requests.api import moscow_today
+from app.modules.requests.api import shop_today
 from app.shared.http_auth import Principal, authenticated_principal
 from tests.factories import Actor
 
@@ -14,7 +14,7 @@ client = TestClient(app)
 
 @pytest.fixture(autouse=True)
 def fixed_server_date():
-    app.dependency_overrides[moscow_today] = lambda: date(2026, 9, 15)
+    app.dependency_overrides[shop_today] = lambda: date(2026, 9, 15)
     app.dependency_overrides[authenticated_principal] = lambda: Principal(
         actor=Actor(name="Иванов", department="РНД"),
         email="ivanov@example.test",
@@ -22,7 +22,7 @@ def fixed_server_date():
         permissions={"requests": "view", "myrequests": "view"},
     )
     yield
-    app.dependency_overrides.pop(moscow_today, None)
+    app.dependency_overrides.pop(shop_today, None)
     app.dependency_overrides.pop(authenticated_principal, None)
 
 

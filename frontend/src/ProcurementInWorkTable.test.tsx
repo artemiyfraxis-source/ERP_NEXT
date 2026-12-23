@@ -136,9 +136,9 @@ it("spreads a block pasted from Excel in the column order, skips the read-only p
   expect(value("Артикул SM-3")).toBe("A-2");
   // Строка «Готов к запросу» правится так же, как «В работе».
   expect(value("Поставщик SM-2")).toBe("Было");
-  fireEvent.paste(screen.getByLabelText("Поставщик SM-2"), { clipboardData: { getData: () => "Вэлком\tМСК\n" } });
+  fireEvent.paste(screen.getByLabelText("Поставщик SM-2"), { clipboardData: { getData: () => "Вэлком\tСПБ\n" } });
   expect(value("Поставщик SM-2")).toBe("Вэлком");
-  expect(value("Наименование на сайте SM-2")).toBe("МСК");
+  expect(value("Наименование на сайте SM-2")).toBe("СПБ");
   expect(screen.getByRole("button", { name: "Сохранить всё (3)" })).toBeEnabled();
 });
 

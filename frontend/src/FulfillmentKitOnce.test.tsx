@@ -32,7 +32,7 @@ const issuedLine = { ...line, issued: "4", reserved: "0" };
 
 function kit(id: string, number: string, purpose: string, status: string, extra: Partial<FulfillmentRequest> = {}): FulfillmentRequest {
   return {
-    id, number, version: 3, created_at: "2026-10-05T10:00:00+03:00", requester: "Технолог", purpose,
+    id, number, version: 3, created_at: "2026-10-05T10:00:00+02:00", requester: "Технолог", purpose,
     project: purpose.includes(" · ") ? purpose.split(" · ")[0] : "", deadline: "2026-10-20", status,
     handout_location: null, return_location: null, fully_reserved: true, lines: [line], ...extra,
   };

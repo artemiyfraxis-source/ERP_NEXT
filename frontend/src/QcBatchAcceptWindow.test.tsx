@@ -15,9 +15,9 @@ function makeCard(extra: Partial<QcBatchAcceptCard> = {}): QcBatchAcceptCard {
     task: { id: "t4", number: "ПЗ-0412", version: 7, project: "831К.", kb: "КБ4", name: "Кабельная сборка SMA" },
     control_text: "КСВН ≤ 1,70 — 1 из 10", not_handed: 0, columns: [{ key: "vswr", title: "КСВН" }],
     items: [
-      { serial_id: "s1", number: "FRX.831К.КБ4.1", position: 1, handed_at: "2026-12-05T12:25:00+03:00", values: { vswr: { text: "1,41", bad: false } }, blocked: null, suggest: null, missing: [] },
-      { serial_id: "s2", number: "FRX.831К.КБ4.2", position: 2, handed_at: "2026-12-05T12:30:00+03:00", values: {}, blocked: null, suggest: null, missing: [] },
-      { serial_id: "s3", number: "FRX.831К.КБ4.3", position: 3, handed_at: "2026-12-05T12:35:00+03:00", values: { vswr: { text: "1,82", bad: true } },
+      { serial_id: "s1", number: "FRX.831К.КБ4.1", position: 1, handed_at: "2026-12-05T12:25:00+01:00", values: { vswr: { text: "1,41", bad: false } }, blocked: null, suggest: null, missing: [] },
+      { serial_id: "s2", number: "FRX.831К.КБ4.2", position: 2, handed_at: "2026-12-05T12:30:00+01:00", values: {}, blocked: null, suggest: null, missing: [] },
+      { serial_id: "s3", number: "FRX.831К.КБ4.3", position: 3, handed_at: "2026-12-05T12:35:00+01:00", values: { vswr: { text: "1,82", bad: true } },
         blocked: "последний замер КСВН негоден", suggest: { code: "5.8.1", location: "1,82 при 5 940 МГц > 1,70" }, missing: [] },
     ],
     defects, ...extra,

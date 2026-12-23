@@ -20,7 +20,7 @@ from app.modules.production.traceability import WorkSession
 from app.modules.warehouse.devices import PrinterRow
 from app.modules.warehouse.marking_profiles import MarkingBindingRow
 from app.modules.warehouse.scan_agents import ScanAgentRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.workflows import machines_api
 from app.workflows.shop_now_api import MACHINE_WORDS, machine_word
@@ -109,7 +109,7 @@ def _shop(client, operator_id):
                                         datetime(2026, 9, 22, 9, 30)))
         uow.commit()
     downtime = _downtime(task, SECOND, "Байков")
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     return task, downtime
 
 
@@ -149,7 +149,7 @@ def test_own_downtime_while_work_is_open_outranks_the_work(production_api):  # n
         uow.work.save(WorkSession.start(UUID(task["id"]), UUID(task["operations"][0]["id"]), operator_id,
                                         datetime(2026, 9, 22, 9, 30)))
         uow.commit()
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     own = _downtime(task, operator_id, "Оператор", operation=0, at=datetime(2026, 9, 22, 11, 5))
 
     for path in (PATH, PEOPLE):

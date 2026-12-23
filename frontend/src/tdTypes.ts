@@ -48,6 +48,8 @@ export interface TdIssue {
   created_at: string;
   created_by: string;
   approved_at: string | null;
+  /** Дата утверждения, как она напечатана: стенные часы без пояса; прежний сервер их не отдаёт. */
+  approved_local?: string | null;
   annulled_at: string | null;
 }
 
@@ -108,6 +110,7 @@ export interface TdChange {
   reason: string;
   designation: string;
   approved_at: string | null;
+  approved_local?: string | null;
   developer: string;
 }
 

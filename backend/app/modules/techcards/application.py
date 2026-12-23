@@ -14,7 +14,7 @@ import re
 from typing import Any, Protocol, Sequence
 from uuid import UUID, uuid4
 
-from app.shared.clock import MOSCOW, as_utc
+from app.shared.clock import SHOP_TZ, as_utc, shop_moment, shop_wall
 from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.identity import Actor
 
@@ -59,6 +59,7 @@ class TechcardRepository(Protocol):
     def add_revision(self, revision: TechcardRevision) -> None: ...
     def revisions(self, card_id: UUID) -> Sequence[TechcardRevision]: ...
     def last_revision(self, card_id: UUID) -> TechcardRevision | None: ...
+    def revision_stamps(self, cards: Sequence[ProjectTechcard]) -> dict[UUID, datetime]: ...
     def get_for_delete(self, card_id: UUID) -> ProjectTechcard | None: ...
     def own_holds(self, cards: list[ProjectTechcard]) -> dict[UUID, list[Hold]]: ...
     def project_holds(self, project: str) -> list[Hold]: ...
@@ -217,15 +218,15 @@ def _last_revision(uow: UnitOfWork, card: ProjectTechcard) -> TechcardRevision |
 
 def _changed_meanwhile(card: ProjectTechcard, last: TechcardRevision | None) -> str:
     """The refusal of a save made on an older version of the card (two people editing one ETK): who changed it and
-    what the card is now (Moscow time), so the second editor knows why and keeps the typed text (the form stays open).
+    what the card is now (shop time), so the second editor knows why and keeps the typed text (the form stays open).
     A draft has no revision journal: its last save time says it (two technologists on one generator draft)."""
     if card.status is TechcardStatus.ISSUED:
         now = f"сейчас ревизия {card.revision}"
     elif card.document is not None:
-        now = f"сейчас черновик от {as_utc(card.updated_at).astimezone(MOSCOW):%d.%m.%Y %H:%M}"
+        now = f"сейчас черновик от {as_utc(card.updated_at).astimezone(SHOP_TZ):%d.%m.%Y %H:%M}"
     else:
         now = "сейчас черновик"
-    when = as_utc(last.occurred_at).astimezone(MOSCOW).strftime("%d.%m.%Y %H:%M") if last is not None else ""
+    when = f"{last.issued_local or shop_wall(last.occurred_at):%d.%m.%Y %H:%M}" if last is not None else ""
     who = f" ({last.actor_name}, {when})" if last is not None and last.actor_name else ""
     return (f"ЭТК {card.project} {card.item_index} изменилась после того, как вы открыли форму: {now}{who}. "
             "Ваши правки не сохранены — перенесите их в свежую ЭТК.")
@@ -713,7 +714,9 @@ def _edited_operation(operation: dict[str, Any], actor: Actor, now: datetime, *,
 
 
 def _edit_mark(actor: Actor, now: datetime) -> dict[str, str]:
-    return {"at": now.strftime("%d.%m.%Y %H:%M"), "by": actor.name}
+    # «Правлена»: момент с поясом («2026-12-22T14:05+01:00»). Прежние штампы — текст «дд.мм.гггг чч:мм» по часам
+    # прежнего пояса — остаются как записаны (документ под контролем не переписывается); читаются оба вида.
+    return {"at": shop_moment(now).isoformat(timespec="minutes"), "by": actor.name}
 
 
 def operation_label(operation: Mapping[str, Any]) -> str:
@@ -984,6 +987,7 @@ def delete_project_techcard(command: ChangeProjectTechcardCommand, uow: UnitOfWo
             "version": current.version, "revision": current.revision, "review_note": current.review_note,
             "manual_operation_keys": list(current.manual_operation_keys), "derived_hash": current.derived_hash,
             "issued_at": current.issued_at.isoformat() if current.issued_at else None,
+            "issued_local": current.issued_local.isoformat() if current.issued_local else None,
             "inputs": current.inputs, "overrides": current.overrides,
             "created_at": current.created_at.isoformat(), "updated_at": current.updated_at.isoformat(),
         }
@@ -1043,7 +1047,7 @@ _HAND_WAYS = (f"Измените операцию в разделе {OPERATIONS_
 
 def _template_changed(template: OperationCardTemplate, *, hand: bool = False) -> TechcardValidationError:
     who = f", {template.changed_by}" if template.changed_by else ""
-    when = f" ({template.changed_at:%d.%m.%Y}{who})" if template.changed_at else ""
+    when = f" ({shop_moment(template.changed_at):%d.%m.%Y}{who})" if template.changed_at else ""
     filled = "по прежнему тексту заполнили и правили эту карту" if hand else "по нему заполнили эту карту"
     what_next = _HAND_WAYS if hand else "Откройте операцию заново после обновления карты"
     return TechcardValidationError(

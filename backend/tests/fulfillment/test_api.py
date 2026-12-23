@@ -11,7 +11,7 @@ from sqlalchemy.pool import StaticPool
 from app.main import app
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
 from app.modules.warehouse.domain import StockLot
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from tests.factories import Actor
@@ -84,7 +84,7 @@ def fulfillment_api():
         roles=frozenset({"receiver"}),
         permissions={"fulfillment": "edit", "handout": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 22, 12, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 22, 12, 0)
     lot = StockLot.create(
         warehouse="ЦАР",
         grn="FRX.26.0000001",
@@ -102,7 +102,7 @@ def fulfillment_api():
         uow.commit()
     yield TestClient(app), lot, factory
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.fulfillment_uow_factory
     engine.dispose()
 
@@ -440,7 +440,7 @@ def test_list_pages_in_creation_order_without_losing_requests(fulfillment_api):
     client, _lot, _factory = fulfillment_api
     created = []
     for index in range(7):
-        app.dependency_overrides[moscow_now] = lambda index=index: datetime(2026, 9, 22, 12, index // 2)
+        app.dependency_overrides[shop_now] = lambda index=index: datetime(2026, 9, 22, 12, index // 2)
         response = client.post(
             "/api/issues", headers={"Idempotency-Key": f"page-{index}"},
             json={"purpose": f"77К.{index} · КБ1", "deadline": "2026-10-01",
