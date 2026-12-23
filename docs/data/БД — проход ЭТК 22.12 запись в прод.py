@@ -400,20 +400,22 @@ def roll_back(data: dict, uow, *, who: Actor, now) -> dict:
 
 def n1_problem() -> str:
     """Чего не хватает коду дорожки N1 для этой группы; пусто — можно писать. Не признак в коде, а сам расчёт ЭТК: артикул с
-    запятой находит строку с точкой, один провод 1,5 мм² получает свою норму, два в одном наконечнике 1,5–2,5 мм² — нет."""
+    запятой находит строку с точкой, один провод 1,5 мм² получает свою норму, два в одном наконечнике 1,5–2,5 мм² — нет, как бы карта
+    ни писала артикул (поиск по запятой, #1622, двум проводам ничего не даёт, но с точкой их считают по одному, как раньше)."""
     lug = TerminalRecord(article="РПИ-М 2.5 (4.8)", kind=LUG_KIND, awg_from="16", awg_to="14", mm2_from="1,5", mm2_to="2,5",
                          pull_force_min="16 AWG: 135; 14 AWG: 200")
 
-    def norm(wires: int) -> dict:
-        joint = {"type": "prsTerm", "ep": {"termArt": "РПИ-М 2,5-(4.8)", "double": wires > 1, "perTerm": 2},
+    def norm(wires: int, article: str = "РПИ-М 2,5-(4.8)") -> dict:
+        joint = {"type": "prsTerm", "ep": {"termArt": article, "double": wires > 1, "perTerm": 2},
                  "wires": [{"art": f"НВ4 1,5 {colour}", "qty": 1} for colour in ("красный", "черный")[:wires]]}
         return enrich_terminal_norms({"ops": [joint]}, [lug])["ops"][0].get("terminalNorm") or {}
 
-    one, two = norm(1), norm(2)
+    one = norm(1)
     if [row.get("pullForce") for row in one.get("bySection") or [] if row.get("found")] != ["135"]:
         return "«2,5» не находит «2.5»: у одного провода 1,5 мм² нет нормы"
-    if not two.get("bySection") or two.get("pullForce") or any(row.get("found") or row.get("pullForce") for row in two["bySection"]):
-        return "два провода 1,5 мм² в наконечнике 1,5–2,5 мм² получают норму одного, а не «вне диапазона»"
+    for two in (norm(2), norm(2, lug.article)):
+        if not two.get("bySection") or two.get("pullForce") or any(row.get("found") or row.get("pullForce") for row in two["bySection"]):
+            return "два провода 1,5 мм² в наконечнике 1,5–2,5 мм² получают норму одного, а не «вне диапазона»"
     return ""
 
 

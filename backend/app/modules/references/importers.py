@@ -961,8 +961,9 @@ class _TechTable:
 
 
 def _ter_forms(values: tuple[str, ...]) -> tuple[tuple[str, object], ...]:
-    # The generator's terminal lookup (technology.matching_terminal_records): exact, then without spaces . / ( ) _ -;
-    # a stored row is found by its REEL article or by its BAG one (`_TechTarget` indexes both).
+    # An article of a load: exact, then without spaces . / ( ) _ -; a stored row is found by its REEL article or by its BAG one
+    # (`_TechTarget` indexes both). «2,5» and «2.5» are two articles here: only the norm of a card looks past the sign
+    # (`technology.matching_terminal_records`).
     article = values[0]
     normalized = _normalized_article(article)
     return (("exact", article.casefold().strip()),) + ((("normalized", normalized),) if len(normalized) >= 3 else ())
