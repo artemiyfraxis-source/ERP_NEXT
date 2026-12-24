@@ -206,6 +206,14 @@ describe("several rows of one article for different sections", () => {
     expect([core("", true), core("", false)]).toEqual([["Зачистка жил под обжим А1 (? мм) — 2 шт", stop(why)[1]], ["Разделка кабеля под обжим А1 (оболочка 20 мм, жилы ? мм) — 1 конц.", stop(why)[1]]]);
   });
 
+  it("cables of both sections at one connector: their cores are one operation of the stripper, it has no length for both, and the card stops", () => {
+    const own = cable("0,35"), other: Comp = { ...CABLE, id: "cab2", name: "LiYCY 2x0,14", art: "LiYCY 2x0,14" };
+    const D: GenData = { ...own, components: [...own.components, other], cableRecords: [...own.cableRecords!, cableRecFromFields({ "Марка": "LiYCY 2x0,14", "Число жил": "2", "Сечение, мм2": "0,12" }, "multi")!] };
+    const S = form(D, {}, { rotor: true, wires: ["cab", "cab2"].map((compId, idx) => ({ idx, compId, length: 180, qty: 1 })) }), check = makeGen(D, S).validate();
+    expect([check.field, check.error]).toEqual(stop("проводам «LiYY 2x0,25», «LiYCY 2x0,14» нужны разные, а операция у них одна"));
+    expect(makeGen(D, updateEndpoint(D, S, "a1", { stripLen: "3" })).validate().error).toBe("");
+  });
+
   it("the section comes from the cable's mark alone, as for the norms on the sheet: a row found by the supplier's article gives none", () => {
     const D = cable("0,35", { "Марка": "ЛиЙЙ-2", "Артикул поставщика": "LiYY" }), S = form(D, {}, { rotor: true }), gen = makeGen(D, S);
     // Для числа жил и оболочки запись по-прежнему находится и так.
