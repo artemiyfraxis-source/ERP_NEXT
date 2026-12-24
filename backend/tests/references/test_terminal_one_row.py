@@ -458,20 +458,22 @@ def test_a_script_that_adds_two_rows_of_one_part_at_once_is_told_both(sessions):
     assert _rows(sessions) == []
 
 
-def test_one_row_to_the_archive_and_its_twin_back_in_one_flush(sessions):  # noqa: F811
-    """A script that swaps them: what leaves the index goes first, whichever row it names first (it was by the key alone — one of the two orders was refused)."""
-    from app.modules.references.domain import ReferenceEntry, ReferenceKind
-    for place in range(12):  # the ids are random: both orders come up
-        shelved, live = plant(sessions, _record(TER, f"ПАРА-{place}А.1"), archived="дубль"), plant(sessions, _record(LUG, f"ПАРА {place}А 1"))
-        with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
-            key = str(live.id).lower()
-            with uow.session.no_autoflush:
-                uow.references.add(ReferenceEntry(uuid4(), ReferenceKind.RECORD_ARCHIVE, key, key, "дубль", 0))
-                uow.references.discard(ReferenceKind.RECORD_ARCHIVE, str(shelved.id).lower())
-            uow.commit()
-        assert {record_id: is_live for *_cells, is_live, _step, record_id in _rows(sessions)}[shelved.id] is True
+@pytest.mark.parametrize("returned_in", TERMINAL_TABS, ids=["терминал", "наконечник"])
+@pytest.mark.parametrize("returned_first", [True, False], ids=["меньший id", "больший id"])
+def test_one_row_to_the_archive_and_its_twin_back_in_one_flush(sessions, returned_in, returned_first):  # noqa: F811
+    """A script that swaps them: what leaves the index goes first, in whichever order the flush meets the two (by the key alone one of the orders was refused)."""
+    from sqlalchemy import select
+    from app.modules.references.domain import ReferenceKind
+    from app.modules.references.infrastructure import ReferenceEntryRow
+    low, high = sorted((uuid4(), uuid4()))
+    returned = plant(sessions, replace(_record(returned_in, "ПАРА-1А.1"), id=low if returned_first else high), archived="дубль")
+    shelved = plant(sessions, replace(_record(LUG if returned_in == TER else TER, "ПАРА 1А 1"), id=high if returned_first else low))
     with sessions() as session:
-        assert terminal_key_drift(session) == [] and archived_part_pairs(session) == sorted((f"ПАРА {place}А 1", f"ПАРА-{place}А.1", True) for place in range(12))
+        session.delete(session.scalars(select(ReferenceEntryRow).where(ReferenceEntryRow.normalized_key == str(returned.id))).one())
+        session.add(ReferenceEntryRow(id=uuid4(), kind=ReferenceKind.RECORD_ARCHIVE.value, key=str(shelved.id), normalized_key=str(shelved.id), value="дубль", position=0))
+        session.commit()
+        assert terminal_key_drift(session) == [] and archived_part_pairs(session) == [("ПАРА 1А 1", "ПАРА-1А.1", True)]
+    assert {record_id: is_live for _reel, _bag, is_live, _step, record_id in _rows(sessions)} == {returned.id: True, shelved.id: False}
 
 
 def test_a_row_changed_by_sql_is_put_right_on_the_screen(sessions):  # noqa: F811
