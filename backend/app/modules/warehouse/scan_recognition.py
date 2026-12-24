@@ -8,7 +8,8 @@ merge of sheets combines the kept readings — re-merged and re-checked as one d
 
 The answer — `{scan_file, recognised: {supplier, inn, upd_number, upd_date, invoice_number, invoice_date}, lines:
 [{article, name, upd_name, item_type, manufacturer, quantity, unit, packs, pack, pack_kind, supplier_code, source}],
-note}` (`name` — our short name when a model gave one, `upd_name` — as printed): the УПД purchasing holds
+note}` (`name` — our short name when a model gave one, `upd_name` — as printed; `remark` beside them when the PDF has
+characters no reader knows, `app.shared.pdf_remark`): the УПД purchasing holds
 under the recognised number first (header and lines from it), else the rows read off the scan, their articles snapped
 to known ones (stock, purchasing, reference DB)."""
 
@@ -24,7 +25,7 @@ from fastapi import Request
 
 from app.shared.file_types import sniffed_type
 from app.shared.inn import OWN_INNS, inn_valid
-from app.shared.pdf_text import undecoded_text
+from app.shared.pdf_remark import undecoded_text
 from app.workflows.edo_receipt import EdoDelivery
 from app.workflows.seller_inn import seller_inn
 from app.workflows.stock_receipt import known_articles, upd_document
@@ -133,16 +134,19 @@ def scan_answer(sources: ScanSources, link: str, reading: ScanReading) -> dict:
         read_note = OCR_LINES.format(count=len(lines))
         note = f"Шапка не распознана — заполните вручную. {read_note}" if note == NO_TEXT else note or read_note
     if document is None:
-        for remark in (reading.warning, undecoded_text(reading.undecoded), inn.remark):
+        for remark in (reading.warning, inn.remark):
             if remark:
                 note = f"{note}. {remark}" if note else remark
     # What this reading says of its own rows; rows taken from the registry are as the registry has them.
     own = not (document and document["lines"])
     for remark in reading.checks if own else ():
         note = f"{note}. {remark}" if note else remark
+    # Above the table, in both windows; not of a reading the purchasing registry stands in for.
+    remark = undecoded_text(reading.undecoded) if document is None else ""
     return _learning_answer(sources, {"scan_file": link, "recognised": recognised_dict(found), "lines": lines,
                                       "source_supplier": source_supplier, "note": note,
-                                      **({"missing": reading.missing} if reading.missing and own else {})})
+                                      **({"missing": reading.missing} if reading.missing and own else {}),
+                                      **({"remark": remark} if remark else {})})
 
 
 def _learning_answer(sources: ScanSources, answer: dict) -> dict:
