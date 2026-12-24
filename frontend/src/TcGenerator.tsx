@@ -973,6 +973,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const inRoute = new Set(moved);
     let next = 0;
     const full = ops.map((spec) => (inRoute.has(spec.opKey) ? moved[next++] : spec.opKey));
+    if (gen.lugTooEarly_(full)) { setRouteError("Порядок не изменён: наконечник обжимают после зачистки на его длину."); return; }
     setS((current) => ({ ...current, opOrder: full }));
     setRouteError("");
     setRouteEdit({ route, sig: moved.join("|") });

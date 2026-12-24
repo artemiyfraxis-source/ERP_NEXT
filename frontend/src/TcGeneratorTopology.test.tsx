@@ -4,7 +4,7 @@ import { TcGenerator, resetGeneratorRefs } from "./TcGenerator";
 import { resetPinoutHousings } from "./PinoutDiagram";
 import { genSnapshot } from "./genBuildState";
 import { COMPONENTS_663, harness663 } from "./tcGenComplex663.fixture";
-import type { GenState, PhysicalConnection, TubePlacement } from "./tcGenLogic";
+import { setTailMode, type GenState, type PhysicalConnection, type TubePlacement } from "./tcGenLogic";
 import type { KitsetBom, ProjectTechcard } from "./api";
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -194,6 +194,23 @@ it("a lug the base has in several rows for different sections: the end takes the
   fireEvent.change(editor.getByLabelText(`Материал: ${label}`), { target: { value: "art:НВИ Y-4" } }); // артикул из базы стал выбором в списке
   expect(field()).toHaveValue("");
   expect(editor.getByText(/^Длина и припуски не взяты: в БД\.ТЕР несколько строк «НВИ Y-4» \(0,1–0,5 мм² — 7 мм; 0,1–0,2 мм² — 4 мм\), и какая из них для провода «.+», по сечению не определить\.$/)).toBeInTheDocument();
+});
+
+it("«↑ Выше» on the crimp of a lug that follows its strip: the order stays, and the form says why", async () => {
+  const plain = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  const cards = [["STRIP_WIRE", "Разделка"], ["PRS_НШВИ", "Опрессовка наконечников"]].map(([code, category]) => ({ id: code, code, side: "", name: category, title: `${code} | ${category}`, category, steps: 1, tooling: 1 }));
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => (String(input).includes("tab=ter")
+    ? json({ metadata: null, columns: [], records: [{ id: "f", tab: "lug", ter_kind: "lug", fields: { terComponent: "НШВИ", terArticle: "F-012", mm2From: "0,1", mm2To: "0,2", terStrip: "5" } }] })
+    : String(input).split("?")[0] === "/api/techcards/templates" ? json({ metadata: null, items: cards }) : plain(input, init)));
+  const on = setTailMode(harness663(), "lug");
+  const { config } = await mount({ ...on, tailLug: { ...on.tailLug!, type: "НШВИ" }, topology: { version: 1 } });
+  const keys = () => (config().ops as Array<{ opKey: string }>).map((op) => op.opKey), before = keys();
+  expect(before[before.indexOf("prsLugF1") - 1]).toBe("stripLugF");
+  fireEvent.click(screen.getByRole("button", { name: "Изменить схему" }));
+  fireEvent.click(within(screen.getByRole("region", { name: "Схема полуфабрикатов" })).getByRole("button", { name: /Опрессовка втулочных наконечников F-012/ }));
+  fireEvent.click(within(screen.getByRole("region", { name: /^Блок «Опрессовка втулочных наконечников F-012/ })).getByRole("button", { name: "↑ Выше" }));
+  expect(screen.getByText("Порядок не изменён: наконечник обжимают после зачистки на его длину.")).toBeInTheDocument();
+  expect([keys(), config().opOrder]).toEqual([before, undefined]);
 });
 
 it("applies per-end lug allowances to an individual segment without changing its other end", async () => {

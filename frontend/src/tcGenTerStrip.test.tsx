@@ -185,6 +185,9 @@ describe("several rows of one article for different sections", () => {
   const LISTED = "в БД.ТЕР несколько строк «X» (30–26 AWG — 2,0–2,5 мм; 24–22 AWG — 3,0–3,5 мм)";
   const FIX = "Введите длину в это поле или поправьте строки базы (сечения; лишнюю — в архив) и обновите страницу.";
   const stop = (why: string) => ["Зачистка А1", `Поле «Зачистка А1»: ${LISTED}, и ${why}. ${FIX}`];
+  /** Кабель, чьё сечение стоит только в базе кабелей (`mm2`; пусто — и там его нет). */
+  const cable = (mm2: string): GenData => ({ ...data([CABLE], "X", "КТ-20", [THIN, THICK, ...BASE]), wireDia: { marks: [], byAwg: {}, byGost: {}, gostAwg: { "0.12": 26, "0.35": 22 } },
+    cableRecords: [cableRecFromFields({ "Марка": "LiYY 2x0,25", "Число жил": "2", ...(mm2 ? { "Сечение, мм2": mm2 } : {}) }, "multi")!] });
   /** Партии резки: провода и длины обоих концов. */
   const batches = (D: GenData, S: GenState) => makeGen(D, S).getActiveOps().filter((op) => /^cutWire/.test(op.type)).map((op) => [op.wireIdxs!.map((idx) => S.wires.find((w) => w.idx === idx)!.compId).join("+"), op.strip!.lenA, op.strip!.lenB]);
 
@@ -227,8 +230,7 @@ describe("several rows of one article for different sections", () => {
   });
 
   it("the cores of a jacketed cable: its section is in the row of the cable base; by hand — the range of its own row", () => {
-    const cable = (mm2: string): GenData => ({ ...data([CABLE], "X", "КТ-20", [THIN, THICK, ...BASE]), wireDia: { marks: [], byAwg: {}, byGost: {}, gostAwg: { "0.12": 26, "0.35": 22 } }, cableRecords: [cableRecFromFields({ "Марка": "LiYY 2x0,25", "Число жил": "2", ...(mm2 ? { "Сечение, мм2": mm2 } : {}) }, "multi")!] });
-    const core = (mm2: string, rotor: boolean) => { const D = cable(mm2), S = form(D, {}, { rotor }), gen = makeGen(D, S); return [gen.getActiveOps().find((op) => op.type === "stripCable" && op.side === "A")!.label, gen.validate().error]; };
+      const core = (mm2: string, rotor: boolean) => { const D = cable(mm2), S = form(D, {}, { rotor }), gen = makeGen(D, S); return [gen.getActiveOps().find((op) => op.type === "stripCable" && op.side === "A")!.label, gen.validate().error]; };
     expect([core("0,35", true), core("0,12", true), core("0,35", false)]).toEqual([["Зачистка жил под обжим А1 (3,5 мм) — 2 шт", ""], ["Зачистка жил под обжим А1 (2,5 мм) — 2 шт", ""], ["Разделка кабеля под обжим А1 (оболочка 20 мм, жилы 3,0-3,5 мм) — 1 конц.", ""]]);
     const why = "какая из них для провода «LiYY 2x0,25» (сечение не известно), по сечению не определить";
     expect([core("", true), core("", false)]).toEqual([["Зачистка жил под обжим А1 (⚠ НЕТ ДАННЫХ) — 2 шт", stop(why)[1]], ["Разделка кабеля под обжим А1 (оболочка 20 мм, жилы ⚠ НЕТ ДАННЫХ) — 1 конц.", stop(why)[1]]]);
@@ -260,6 +262,14 @@ describe("several rows of one article for different sections", () => {
     for (const strip of [(old.ops as Row[])[0].strip, old.strip] as Row[]) Object.assign(strip, { lenA: "2,5" });
     const kept = stateFromConfig(D, old, { ms: Infinity })!;
     expect([kept.S.endpoints.map((ep) => ep.stripLen || ""), kept.lost.filter((line) => line.startsWith("зачистка у конца А1"))]).toEqual([["2,5", ""], ["зачистка у конца А1 — 2,5 мм по карте, в БД.ТЕР у «X» — 3,0-3,5 мм; в форме оставлено по карте"]]);
+    // Проводам обоих сечений он дал одну длину — эту же первую строку: карта её держит, а база одной длины на оба не даёт.
+    const both = kit([THIN], "UL1007 22 AWG", "UL1007 28 AWG"), issued = formConfig(both, form(both, { otp: true }))!, now = kit([THIN, THICK], "UL1007 22 AWG", "UL1007 28 AWG"), mixed = stateFromConfig(now, issued, { ms: Infinity })!;
+    expect([mixed.S.endpoints.map((ep) => ep.stripLen || ""), batches(now, mixed.S), mixed.lost]).toEqual([["2,5", ""], [["w0+w1", "2,5", "3,5"]], ["зачистка у конца А1 — 2,5 мм по карте; в БД.ТЕР у «X» несколько строк, и длину из них не взять; в форме оставлено по карте"]]);
+  });
+
+  it("the common strip of a card without a rotary machine: for the cable of that very cut, and it stops the card the same way", () => {
+    const common = (mm2: string) => { const D = cable(mm2), check = makeGen(D, form(D, { otp: true }, { rotor: false })).validate(); return check.error ? [check.field] : cutOf(check.cfg); };
+    expect([common("0,35"), common("0,12"), common("")]).toEqual([["3,5", "3,5"], ["2,5", "3,5"], ["Зачистка А1"]]);
   });
 });
 

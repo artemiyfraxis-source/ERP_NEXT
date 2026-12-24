@@ -2735,6 +2735,8 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   /** Опрессовка наконечника → зачистки на его длину (строк наконечника на разные сечения бывает несколько — тогда и длин): раньше них он не обжимается, в каком бы порядке
    *  технолог ни сохранил операции (applyOpOrder). */
   const lugStrips_ = new Map<string, readonly string[]>();
+  /** Порядок операций, в котором наконечник обжимали бы до зачистки на его длину, — генератор его не примет. */
+  const lugTooEarly_ = (order: readonly string[]) => [...lugStrips_].some(([crimp, strips]) => order.includes(crimp) && strips.some((key) => order.indexOf(key) > order.indexOf(crimp)));
   /** Операции наконечников хвостов (владелец 29.10): по виду — втулочные (НШВ, НШВИ), кабельные (НКИ, НВИ, РПИ…), трубчатые —
    *  своя зачистка (отдельно от резки, длина из справочника) и своя опрессовка на каждый артикул (свои нормы и аппликатор).
    *  У полуавтомата зачистки одна настройка длины: наконечникам с разной длиной — своя операция на каждую, от меньшей к большей. Ключ первой — прежний общий
@@ -7127,7 +7129,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     physicalAt_, physicalPinsAt_, physicalConnections_, topologyProblems_,
     getCompById, bomLists, wireComps_, wireCores_, isJacketedCable_, activeWires_, routedWireIdxs_, connections_, shieldCaseLinks_, cableCardWarnings_, pinoutWarnings_, endpointsOnSide_,
     cableRecOf_, cableSimilarOf_, usbEnd_, usbCores_, solderStripText_, isUlMulticore_, wireScreened_, isCoaxWire_, shieldBundle_, shieldMethodOpen_, crimpCutEpBlock_, unitCount_, coreColors_, refCoreColors_, coreColorWarnings_, corePinsOf_, endUnits_, cableEnds_, shieldCount_, isShieldPos_, shieldPinsAt_,
-    endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, epStripFor_, stripTaker_, findTerRecord_, terRivals_, terRowsAt_, terCell_, terStrips_, terOtherSign_, openStrip_, lugFor_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,
+    endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, epStripFor_, stripTaker_, findTerRecord_, terRivals_, terRowsAt_, terCell_, terStrips_, terOtherSign_, openStrip_, lugFor_, lugTooEarly_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,
     crimpCutTin_, crimpCutMinWires_, crimpTinNoApplicator_, crimpCutBatchNote_, crimpCutBatchLines_, checkTerminalFit_,
     cutLengthInfo, sharedLength, getLengthAdjustment_, twistWireIndices_, tinWireIndices_, getTwistPairs, twistProblems_, autoDetectTwistPairs,
     twistGeom_, twistDiaValue, twistDiaMissing_, twistDiaOld_, twistNote, complexWarning, isComplexKit_, isCoaxAssembly_, coaxFakra_, coaxCables_, coaxFakraMarks_, getActiveOpsFakra_, coaxBomConnectors_, coaxBomCable_, coaxBomCableComp_,

@@ -588,6 +588,10 @@ function readStrips(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenSt
       if (patch.stripLen && base !== "—" && !inRange(patch.stripLen, base)) {
         notes.push(`зачистка у конца ${name} — ${sizeRu(patch.stripLen)} мм по карте, в БД.ТЕР у «${text(gen.getCompById(ep.termId)?.art)}» — ${sizeRu(base)} мм; в форме оставлено по карте`);
       }
+      const art = text(gen.getCompById(ep.termId)?.art);
+      if (patch.stripLen && base === "—" && (gen.terRivals_(art).length || gen.terRowsAt_(ep).length > 1)) {
+        notes.push(`зачистка у конца ${name} — ${sizeRu(patch.stripLen)} мм по карте; в БД.ТЕР у «${art}» несколько строк, и длину из них не взять; в форме оставлено по карте`);
+      }
     }
     next = patchEnd(ep.id, patch)(next);
   });
