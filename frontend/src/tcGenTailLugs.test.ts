@@ -6,6 +6,7 @@ import { emptyState, makeGen, setTailMode, tailModeOf, type GenData, type GenSta
 import { lugCrimpOf, lugRecordsOf, lugTypes } from "./tcGenLugs";
 import { runRebuild, timeFingerprint, type RebuildItem } from "./tcGenRebuild";
 import { DS, end, harness, R, TEMPLATES } from "./tcGenRealHarness.fixture";
+import { lugCrimpsTooEarly } from "./test/lugOrder";
 
 /*
  * «Свободные концы» → «Наконечник» (владелец 29.10: «нет возможности сделать на свободные концы НШВИ, НКИ и т.д.»): хвосты
@@ -163,6 +164,45 @@ it("two rows of one lug: neither is taken — chosen or picked by the section �
     components: [...DL.components, { id: "nki", type: "Терминал", name: "НКИ 1,5-4", art: "НКИ 1,5-4", qty: 4 }] };
   const gen = makeGen(kit, { ...auto, tailLug: { enabled: true, type: "" } });
   expect([gen.tailLugType_(), new Set(gen.tailLugPlan_().map((r) => r.problem))]).toEqual(["НКИ", new Set(["в справочнике несколько строк: «НКИ 1,5-4», «НКИ 1.5-4»"])]);
+});
+
+// ── Порядок операций, который технолог сохранил сам ──
+const opKeys = (S: GenState, data: GenData = DL) => makeGen(data, S).getActiveOps().map((o) => o.opKey);
+
+it("an order saved while one strip served every lug: the strip split from it goes right after it, before the crimp of its length", () => {
+  // «НШВИ 0.25-8» (prsLugF1) — 10 мм, это stripLugF2: в сохранённом порядке её ещё нет.
+  const S = lugs(harness(DL)), auto = opKeys(S), rest = auto.filter((key) => !/Lug/.test(key) && key !== "cutWire");
+  const saved = ["cutWire", "stripLugF", "prsLugF1", "prsLugF2", ...rest];
+  expect(opKeys({ ...S, opOrder: saved })).toEqual(["cutWire", "stripLugF", "stripLugF2", "prsLugF1", "prsLugF2", ...rest]);
+  // Тот же порядок уходит в сборку и на лист: операции — по нему, номера ПФ — тоже.
+  expect(ops({ ...S, opOrder: saved }).map((o) => o.opKey)).toEqual(["cutWire", "stripLugF", "stripLugF2", "prsLugF1", "prsLugF2", ...rest]);
+});
+
+it("an order with both strips in it is kept as saved while every lug is crimped after its own strip; a lug that came to need the later one waits for it", () => {
+  const S = lugs(harness(DL)), rest = opKeys(S).filter((key) => !/Lug/.test(key)), order = [...rest, "stripLugF2", "prsLugF1", "stripLugF", "prsLugF2"];
+  expect(opKeys({ ...S, opOrder: order })).toEqual(order);
+  // Длины наконечников в справочнике поменялись местами: prsLugF1 теперь нужна stripLugF.
+  const turned = lengths("9", "10");
+  expect(opKeys({ ...lugs(harness(turned)), opOrder: order }, turned)).toEqual([...rest, "stripLugF2", "stripLugF", "prsLugF1", "prsLugF2"]);
+});
+
+it("no crimp of a lug stands before the strip of its length, whatever order a card was saved with", () => {
+  // Постоянный ряд «случайных» чисел: порядок каждый раз тот же.
+  let seed = 20261223;
+  const random = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const shuffled = (list: string[]) => list.map((key) => [random(), key] as const).sort((a, b) => a[0] - b[0]).map(([, key]) => key);
+  const wide = lug("nshv", { terComponent: "НШВИ", terArticle: "НШВИ 0.2-12", mm2From: "0,2", mm2To: "0,2", terStrip: "12" });
+  const chosen = (arts: Record<string, string>) => (D: GenData): GenState => { const S = lugs(harness(D)); return { ...S, tailLug: { ...S.tailLug!, arts } }; };
+  const forms: Array<[GenData, (D: GenData) => GenState]> = [[DL, (D) => lugs(harness(D))], [lengths("8", "8,0"), (D) => lugs(harness(D))], [lengths("5–6", "7–8", [wide]), chosen({ [R.k2t]: "НШВИ 0.2-12" })], [lengths("10", "9"), chosen({ [R.w12t]: "НКИ 1.5-4" })]];
+  for (const [data, make] of forms) {
+    const S = make(data), auto = opKeys(S, data);
+    expect(lugCrimpsTooEarly(makeGen(data, S))).toEqual([]);
+    for (let i = 0; i < 60; i++) {
+      // Порядок сохранён с частью нынешних операций: остальных тогда не было.
+      const opOrder = shuffled(auto).filter(() => i % 2 || random() > 0.3), gen = makeGen(data, { ...S, opOrder });
+      expect([opOrder.join(), lugCrimpsTooEarly(gen), [...opKeys({ ...S, opOrder }, data)].sort()]).toEqual([opOrder.join(), [], [...auto].sort()]);
+    }
+  }
 });
 
 // ── Карты, собранные до разделения ──

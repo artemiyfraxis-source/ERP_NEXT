@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TcGenerator } from "./TcGenerator";
 import type { KitsetBom, ProjectTechcard } from "./api";
 import { formConfig, stateFromConfig } from "./genConfigRestore";
-import { CRIMP_BOTH_, cutterStrip_, GEN_RULES_, initState, makeGen, terFromFields, updateEndpoint, withEndNames_, type Comp, type Endpoint, type GenData, type GenState, type TerRec } from "./tcGenLogic";
+import { cableRecFromFields, CRIMP_BOTH_, cutterStrip_, GEN_RULES_, initState, makeGen, terFromFields, updateEndpoint, withEndNames_, type Comp, type Endpoint, type GenData, type GenState, type TerRec } from "./tcGenLogic";
 import { checkList, toCheck } from "./test/pressBuild";
 import cutFixture from "./__fixtures__/terStripCut.json";
 
@@ -139,7 +139,7 @@ describe("«Проверить» lets no word into a number the machine takes", 
 describe("two rows of one article in the base", () => {
   /** «НВИ 2.5-4» (5–6) и «НВИ 2,5-4» (7–8): чья длина верна, база не говорит. */
   const TWICE = [...BASE, terFromFields("twin", { terArticle: "НВИ 2,5-4", terStrip: "7–8", terApplicator: "A5", terLPlus: "4", terLMinus: "3", terStep: "2,5" })];
-  const NAMED = (art: string) => `В БД.ТЕР несколько строк с артикулом «${art}»: «НВИ 2,5-4», «НВИ 2.5-4» — длина зачистки и L+/L− не взяты ни из одной. Оставьте одну действующую строку, лишнюю уберите в архив.`;
+  const NAMED = (art: string) => `В БД.ТЕР несколько строк с артикулом «${art}»: «НВИ 2,5-4», «НВИ 2.5-4» — длина зачистки и L+/L− не взяты ни из одной. Оставьте одну действующую строку, лишнюю уберите в архив и обновите страницу.`;
 
   it("neither gives a number, however the kit writes the article; the strip says it is missing, «Проверка» names both rows", () => {
     for (const art of ["НВИ 2,5 - 4", "НВИ 2,5-4", "нви 2.5-4"]) for (const ends of [{ otp: true }, { double: true }]) {
@@ -173,6 +173,93 @@ describe("two rows of one article in the base", () => {
     expect([back.lost, back.S.endpoints.map((ep) => ep.stripLen || ""), formConfig(D, back.S)]).toEqual([[], ["", ""], config]);
     const fixed = data(WIRES, "НВИ 2,5-4", "КТ-20"), S = stateFromConfig(fixed, config, { ms: Infinity })!.S;
     expect(cutOf(makeGen(fixed, S).validate().cfg)).toEqual(["6", "3,5"]);
+  });
+});
+
+describe("several rows of one article for different sections", () => {
+  /** «X»: 30–26 AWG зачищают на 2,0–2,5 мм, 24–22 AWG — на 3,0–3,5. Генератор брал первую строку, а лист опрессовки — строку по сечению провода. */
+  const x = (awg: [string, string], strip: string, more: Record<string, string> = {}): TerRec =>
+    terFromFields(`${awg}|${strip}`, { terArticle: "X", awgFrom: awg[0], awgTo: awg[1], terStrip: strip, terStep: "2,5", ...more });
+  const THIN = x(["30", "26"], "2,0-2,5"), THICK = x(["24", "22"], "3,0-3,5");
+  const kit = (rows: TerRec[], ...wires: string[]) => data(wires.map((art, i) => wire(`w${i}`, art)), "X", "КТ-20", [...rows, ...BASE]);
+  const LISTED = "в БД.ТЕР несколько строк «X» (30–26 AWG — 2,0–2,5 мм; 24–22 AWG — 3,0–3,5 мм)";
+  const FIX = "Введите длину в это поле или поправьте строки базы (сечения; лишнюю — в архив) и обновите страницу.";
+  const stop = (why: string) => ["Зачистка А1", `Поле «Зачистка А1»: ${LISTED}, и ${why}. ${FIX}`];
+  /** Партии резки: провода и длины обоих концов. */
+  const batches = (D: GenData, S: GenState) => makeGen(D, S).getActiveOps().filter((op) => /^cutWire/.test(op.type)).map((op) => [op.wireIdxs!.map((idx) => S.wires.find((w) => w.idx === idx)!.compId).join("+"), op.strip!.lenA, op.strip!.lenB]);
+
+  it("the machine gets the length of the wire's own row, in whatever order the base keeps them", () => {
+    for (const rows of [[THIN, THICK], [THICK, THIN]]) for (const [art, number] of [["UL1007 22 AWG", "3,5"], ["UL1007 24AWG", "3,5"], ["UL1007 28 AWG", "2,5"], ["МГТФ 0,12", "2,5"]]) for (const ends of [{ otp: true }, { double: true }]) {
+      const D = kit(rows, art), check = makeGen(D, form(D, ends)).validate();
+      expect([art, check.error, cutOf(check.cfg), check.warnings.filter((text) => /БД\.ТЕР|вне диапазона/.test(text))]).toEqual([art, "", [number, "3,5"], []]);
+    }
+  });
+
+  it("wires of both sections at one connector: a batch of the cut for each, the length of each its own", () => {
+    const D = kit([THIN, THICK], "UL1007 22 AWG", "UL1007 28 AWG"), S = form(D, { otp: true });
+    expect([makeGen(D, S).validate().error, batches(D, S)]).toEqual(["", [["w0", "3,5", "3,5"], ["w1", "2,5", "3,5"]]]);
+    // Одна строка на оба сечения — одна партия, как и была.
+    const one = kit([x(["30", "22"], "3,0-3,5")], "UL1007 22 AWG", "UL1007 28 AWG"), T = form(one, { otp: true });
+    expect(batches(one, T)).toEqual([["w0+w1", "3,5", "3,5"]]);
+  });
+
+  it("the section names no single row: «⚠ НЕТ ДАННЫХ», and «Проверить» stops at the field; a number typed there lets the card go", () => {
+    const unknown = (name: string) => `какая из них для провода ${name}, по сечению не определить`;
+    for (const [rows, art, why] of [[[THIN, THICK], "UL1007 20 AWG", unknown("«UL1007 20 AWG»")], [[THIN, THICK], "Провод красный", unknown("«Провод красный» (сечение не известно)")]] as const) {
+      const D = kit([...rows], art), S = form(D, { otp: true }), check = makeGen(D, S).validate();
+      expect([batches(D, S), check.field, check.error]).toEqual([[["w0", "⚠ НЕТ ДАННЫХ", "3,5"]], ...stop(why)]);
+      const typed = updateEndpoint(D, S, "a1", { stripLen: "3" });
+      expect([makeGen(D, typed).validate().error, batches(D, typed)]).toEqual(["", [["w0", "3", "3,5"]]]);
+    }
+    // Провод входит в обе строки: чья длина его, сечение тоже не говорит.
+    const both = kit([THIN, x(["26", "22"], "3,0-3,5")], "UL1007 26 AWG");
+    expect(makeGen(both, form(both, { otp: true })).validate().error).toContain("(30–26 AWG — 2,0–2,5 мм; 26–22 AWG — 3,0–3,5 мм), и какая из них для провода «UL1007 26 AWG»");
+    // Строка ровно на его сечение главнее вилки — как у сервера.
+    const exact = kit([x(["30", "22"], "2,0-2,5"), x(["26", "26"], "4,0")], "UL1007 26 AWG");
+    expect(cutOf(makeGen(exact, form(exact, { otp: true })).validate().cfg)[0]).toBe("4,0");
+  });
+
+  it("it stops only what needs the length: rows that agree, a wire the press strips, a terminal with one live row go as before", () => {
+    const go = (rows: TerRec[], ends: Partial<Endpoint>, art = "UL1007 20 AWG") => { const D = kit(rows, art), check = makeGen(D, form(D, ends)).validate(); return [check.error, ...(check.error ? [] : cutOf(check.cfg))]; };
+    expect([go([THIN, x(["24", "22"], "2,0 - 2,5 (справочно)")], { otp: true }), go([x(["30", "26"], "2,5"), x(["24", "22"], "2,0–2,5")], { otp: true })]).toEqual([["", "2,5", "3,5"], ["", "2,5", "3,5"]]);
+    expect(go([THIN, THICK], {})).toEqual(["", "", ""]);
+    expect([go([{ ...THIN, archived: true }, THICK], { otp: true }), go([THIN], { otp: true })]).toEqual([["", "3,5", "3,5"], ["", "2,5", "3,5"]]);
+  });
+
+  it("the cores of a jacketed cable: its section is in the row of the cable base; by hand — the range of its own row", () => {
+    const cable = (mm2: string): GenData => ({ ...data([CABLE], "X", "КТ-20", [THIN, THICK, ...BASE]), wireDia: { marks: [], byAwg: {}, byGost: {}, gostAwg: { "0.12": 26, "0.35": 22 } }, cableRecords: [cableRecFromFields({ "Марка": "LiYY 2x0,25", "Число жил": "2", ...(mm2 ? { "Сечение, мм2": mm2 } : {}) }, "multi")!] });
+    const core = (mm2: string, rotor: boolean) => { const D = cable(mm2), S = form(D, {}, { rotor }), gen = makeGen(D, S); return [gen.getActiveOps().find((op) => op.type === "stripCable" && op.side === "A")!.label, gen.validate().error]; };
+    expect([core("0,35", true), core("0,12", true), core("0,35", false)]).toEqual([["Зачистка жил под обжим А1 (3,5 мм) — 2 шт", ""], ["Зачистка жил под обжим А1 (2,5 мм) — 2 шт", ""], ["Разделка кабеля под обжим А1 (оболочка 20 мм, жилы 3,0-3,5 мм) — 1 конц.", ""]]);
+    const why = "какая из них для провода «LiYY 2x0,25» (сечение не известно), по сечению не определить";
+    expect([core("", true), core("", false)]).toEqual([["Зачистка жил под обжим А1 (⚠ НЕТ ДАННЫХ) — 2 шт", stop(why)[1]], ["Разделка кабеля под обжим А1 (оболочка 20 мм, жилы ⚠ НЕТ ДАННЫХ) — 1 конц.", stop(why)[1]]]);
+  });
+
+  it("the allowance, the automaton's applicator and the range are of the wire's row, too", () => {
+    const rows = [x(["30", "26"], "2,5", { terLPlus: "2", terApplicator: "S1" }), x(["24", "22"], "3,5", { terLPlus: "5", terApplicator: "S1/A7" })];
+    const card = (...wires: string[]) => { const D = kit(rows, ...wires), S = form(D, { otp: true }), gen = makeGen(D, S), check = gen.validate(); return { gen, S, check, lengths: (check.cfg.wires as Row[] | undefined)?.map((w) => w.length) }; };
+    expect([card("UL1007 22 AWG").lengths, card("UL1007 28 AWG").lengths]).toEqual([[185], [182]]);
+    expect([card("UL1007 22 AWG"), card("UL1007 28 AWG")].map(({ gen, S }) => gen.crimpCutEpBlock_(S.endpoints[0]))).toEqual(["", "applicator"]);
+    // Общая длина на оба провода: припуск у них разный — не взят никакой, и это сказано.
+    const mixed = card("UL1007 22 AWG", "UL1007 28 AWG");
+    expect([mixed.lengths, mixed.check.warnings.filter((text) => text.startsWith("L+"))]).toEqual([[180, 180],
+      ["L+ у А1 не взят: в БД.ТЕР несколько строк «X» (30–26 AWG — 2; 24–22 AWG — 5), и проводам «UL1007 22 AWG», «UL1007 28 AWG» нужны разные, а длина реза у них одна — длина реза без этого припуска. Поправьте строки базы (сечения; лишнюю — в архив) и обновите страницу."]]);
+    // Своя длина у каждого провода — и припуск у каждого свой.
+    const D = kit(rows, "UL1007 22 AWG", "UL1007 28 AWG"), own: GenState = { ...form(D, { otp: true }), advancedLength: true };
+    const cfg = makeGen(D, { ...own, wires: own.wires.map((w) => ({ ...w, length: 200 })) }).validate();
+    expect([(cfg.cfg.wires as Row[]).map((w) => w.length), cfg.warnings.filter((text) => text.startsWith("L+"))]).toEqual([[205, 202], []]);
+    // Провод вне диапазона — когда он не входит ни в одну строку: названы обе.
+    const thick = kit([THIN, THICK], "UL1007 18 AWG");
+    expect(makeGen(thick, form(thick, {})).validate().warnings.filter((text) => text.includes("вне диапазона"))).toEqual(["• «UL1007 18 AWG» (AWG 18) вне диапазона терминала А «X» (AWG 26–30, AWG 22–24)"]);
+  });
+
+  it("a card built by the wire's row opens and builds as it was; one cut by the other row keeps its number, and the form says so", () => {
+    const D = kit([THIN, THICK], "UL1007 22 AWG"), config = formConfig(D, form(D, { otp: true }))!, back = stateFromConfig(D, config, { ms: Infinity })!;
+    expect([back.lost, back.S.endpoints.map((ep) => ep.stripLen || ""), formConfig(D, back.S)]).toEqual([[], ["", ""], config]);
+    // Так эту карту собирал прежний генератор: 2,5 мм — из первой строки базы.
+    const old = JSON.parse(JSON.stringify(config)) as Row;
+    for (const strip of [(old.ops as Row[])[0].strip, old.strip] as Row[]) Object.assign(strip, { lenA: "2,5" });
+    const kept = stateFromConfig(D, old, { ms: Infinity })!;
+    expect([kept.S.endpoints.map((ep) => ep.stripLen || ""), kept.lost.filter((line) => line.startsWith("зачистка у конца А1"))]).toEqual([["2,5", ""], ["зачистка у конца А1 — 2,5 мм по карте, в БД.ТЕР у «X» — 3,0-3,5 мм; в форме оставлено по карте"]]);
   });
 });
 
