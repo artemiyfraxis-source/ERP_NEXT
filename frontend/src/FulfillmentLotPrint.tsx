@@ -3,6 +3,7 @@ import { ApiError, failureText } from "./api";
 import { COPIES_MAX, labelsApi, printResultText, type PrintResult } from "./LabelPrint";
 import { useCanAct } from "./rights";
 import { SCAN_PAUSE_MS } from "./PageWindow";
+import { focusScan, passScan } from "./scanHandoff";
 
 /* «Печать ГРН» при наборе (владелец 24.12.2026): та же печать этикетки партии, что на «Складе» (маршрут, шаблон, принтер,
    запись в журнале — всё серверное), не выходя из набора. Партию не выбирает и набор не меняет. Сканер, набрав код и Enter
@@ -57,28 +58,16 @@ async function sendLot(lotId: string, count: number): Promise<Note | null> {
   }
 }
 
-/** Фокус туда, где ждут скан: поле набора этого окна; в окне без него — само окно (Enter сканера ничего не нажмёт). */
-export function focusScan(from: Element | null) {
-  const win = from?.closest("[data-page-window]");
-  const field = win?.querySelector<HTMLInputElement>("[data-kit-scan]");
-  if (field) { field.focus({ preventScroll: true }); field.select(); return field; }
-  const box = win?.querySelector<HTMLElement>('[role="dialog"]');
-  if (box) box.focus({ preventScroll: true });
-  else (from as HTMLElement | null)?.blur?.();
-  return null;
-}
-
-/** Скан, набранный не в то поле, уходит в поле набора и обрабатывается как обычный. */
-function passScan(from: Element, code: string) {
-  const field = focusScan(from);
-  if (!field) return;
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, code);
-  field.dispatchEvent(new Event("input", { bubbles: true }));
-  window.setTimeout(() => field.form?.requestSubmit());  // после того как поле приняло значение
+/** Печать одной этикетки из меню «⋯» строки: ответ — в общей строке окна. */
+export async function printOneLabel(lotId: string, grn: string): Promise<{ message: string }> {
+  const note = await sendLot(lotId, 1);
+  if (!note) return { message: `${grn}: печать уже идёт` };
+  if (note.failed) throw new Error(`${grn}: ${note.text}`);
+  return { message: `${grn}: ${note.text}` };
 }
 
 /** Право то же, что у маршрута печати: «Склад — правка» или «Комплектация — правка». */
-function useCanPrintLot() {
+export function useCanPrintLot() {
   const warehouse = useCanAct("warehouse");
   const fulfillment = useCanAct("fulfillment");
   return warehouse || fulfillment;
