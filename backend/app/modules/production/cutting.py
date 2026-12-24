@@ -109,12 +109,13 @@ _STRIP_RANGE = re.compile(r"\s*(\d+(?:[.,]\d+)?)\s*[-–—]\s*(\d+(?:[.,]\d+)?)
 
 def machine_strip(value: object) -> object:
     """A strip length of the ETK as the cutting machine takes it — one number: of a range («3,0 - 3,5», «5–6») its larger one (owner
-    07.12.2026: «5–6 → 6»). Anything else as it is, for the reader to judge. The ETK keeps its range: people work inside it."""
+    07.12.2026: «5–6 → 6»), without trailing zeros, so «3,00 - 3,50» is the same «3,5». Anything else — a plain number too — exactly as it
+    is, for the reader to judge. The ETK keeps its range: people work inside it."""
     found = _STRIP_RANGE.fullmatch(value) if isinstance(value, str) else None
     if found is None:
         return value
-    low, high = found.groups()
-    return high if Decimal(low.replace(",", ".")) < Decimal(high.replace(",", ".")) else value
+    low, high = (Decimal(text.replace(",", ".")) for text in found.groups())
+    return format(high.normalize(), "f").replace(".", ",") if low < high else value
 
 
 def _required(value: object, label: str):
