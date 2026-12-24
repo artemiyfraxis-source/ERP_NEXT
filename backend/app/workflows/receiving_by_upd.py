@@ -23,16 +23,15 @@ one, else the invoice's lines first, then the oldest expected arrival / order, e
 is left goes onto the last one with a surplus warning. Several rows of one line add up. A line already taken at a
 higher tier is not offered to a row matching it lower.
 
-`code_key` drops the sign of a fraction, so the lines found are checked once more (coordinator 24.12.2026): where the
-printed name or the article of the row contradicts the order's article by a sign — «НВИ 2.5-4», 2,5 mm², and «НВИ 25-4»,
-25 mm² (`upd_lines.contradicted_by_fraction`) — the pair is not made, and the refusal is terminal. The row may then go
-only to a line with exactly its own article; the line — only to a row with exactly that article: neither falls to a
-shared fragment of a code or to similar words. Else the row stays unmatched and the order line says why.
+`code_key` drops the sign of a fraction: «НВИ 2.5-4», 2,5 mm², finds an order for «НВИ 25-4», 25 mm². The matching stays
+as it is; every pair it made is then looked at once more (`_told_apart`, coordinator 24.12.2026), and one the sign
+contradicts is proposed unticked, with the two articles named on the order line — the storekeeper decides.
 
 Quantities are compared in the line's unit: the row's shelf quantity, else its invoiced one when that unit is the
 line's; neither — the shelf quantity with a warning. Ticked (to be accepted) — a line matched by invoice / article /
-name with a known quantity in its unit; a weak match, an unread quantity or another unit stay unticked with the
-reason. Waiting lines no row matched stay in the proposal unticked: their «По УПД» is never 0, so no false «Недовоз».
+name with a known quantity in its unit; a weak match, an unread quantity, another unit or another fraction in the
+article stay unticked with the reason. Waiting lines no row matched stay in the proposal unticked: their «По УПД» is
+never 0, so no false «Недовоз».
 """
 
 from __future__ import annotations
@@ -56,7 +55,6 @@ from app.modules.purchasing.upd_sellers import seller_name_key
 from app.modules.receiving.application import DELIVERY_STATUSES
 from app.modules.receiving.domain import ReceivingLine
 from app.modules.warehouse.upd_lines import contradicted_by_fraction
-from app.shared.article_key import mark_fractions
 from app.shared.doc_reader.quantities import CHECK_UNREAD
 from app.shared.inn import checked_inn
 from app.workflows.article_key import code_key
@@ -68,7 +66,6 @@ ARTICLE, NAME, WEAK = 3, 2, 1
 CONFIDENCE = {ARTICLE: "article", NAME: "name", WEAK: "weak"}
 _INVOICE_SPLIT = re.compile(r"[,;]|\sи\s")
 _WORDS = re.compile(r"[\s,;()\[\]«»\"']+")
-_SIGN_RUN = re.compile(r"(?<=\d)[.,]{2,}(?=\d)")
 
 
 @dataclass(frozen=True)
@@ -179,6 +176,7 @@ class LineProposal:
     quantity_known: bool = True
     warnings: list[str] = field(default_factory=list)
     check: bool = False  # the quantity is doubtful: shown as read, typed or confirmed by the storekeeper
+    article_ok: bool = True  # False — a row of it has another fraction in the article (`_told_apart`)
 
     @property
     def line(self) -> ReceivingLine:
@@ -199,7 +197,8 @@ class LineProposal:
     @property
     def ticked(self) -> bool:
         quantity = self.document_quantity
-        return bool(self.rows) and self.tier >= NAME and self.unit_ok and quantity is not None and quantity > 0
+        return (bool(self.rows) and self.tier >= NAME and self.unit_ok and self.article_ok
+                and quantity is not None and quantity > 0)
 
 
 @dataclass
@@ -330,38 +329,6 @@ def _arrival_order(item: Candidate) -> tuple:
             line.legacy_id)
 
 
-def _against(row: UpdRow, ordered: str) -> str | None:
-    """The text of the row that contradicts what the order calls the part by the sign of a fraction; «» — the row has it and
-    agrees; None — the row says nothing of it. The printed name decides: where it has the article once and agrees, an
-    article of the row that does not is a misreading; with both parts in it («НВИ 2.5-4 (аналог НВИ 25-4)») it does not."""
-    name = row.upd_name or row.name
-    spoken = row.article if contradicted_by_fraction(ordered, row.article) else None
-    if contradicted_by_fraction(ordered, name):
-        return spoken or name
-    key, printed = (code_key(text.replace(",", "")) for text in (ordered, name))
-    return "" if key and printed.count(key) == 1 else spoken
-
-
-def _contradiction(row: UpdRow, item: Candidate) -> str:
-    """Why the row is not this line, by the sign of a fraction; «» — nothing speaks against it. An order without an article
-    has it in its name: the design article and the whole name are looked for in the row, then the row's article in the name."""
-    article, name = item.line.article.strip(), item.line.name.strip()
-    said = [(ordered, text) for ordered in ((article,) if article else (item.waiting.design_article.strip(), name))
-            if ordered and (text := _against(row, ordered)) is not None]
-    if not article and not said and contradicted_by_fraction(row.article, name, symmetric=True):
-        said = [(name, "" if contradicted_by_fraction(row.article, row.upd_name or row.name) else row.article)]
-    return next((f"В заказе «{ordered}», в УПД «{text}» (строка {row.index + 1}) — разные артикулы" for ordered, text in said if text), "")
-
-
-def _exact_keys(*articles: str) -> set[str]:
-    """Articles as `code_key` has them, but with the signs of fractions and where the numbers beside them end."""
-    return {code_key(mark_fractions(_SIGN_RUN.sub(".", article), one_sign=True)) for article in articles if len(code_key(article)) >= 3}
-
-
-def _same_article(row: UpdRow, item: Candidate) -> bool:
-    return bool(_exact_keys(row.article, row.supplier_code) & _exact_keys(item.line.article, item.waiting.design_article))
-
-
 def _scored(row: UpdRow, pool: Sequence[Candidate]) -> list[tuple[int, float, Candidate]]:
     keys = _row_codes(row)
     own_codes = _codes(row.name, row.upd_name, row.article)
@@ -387,11 +354,9 @@ def _quantity(value: Decimal, unit: str) -> str:
 
 
 def match(rows: Sequence[UpdRow], pool: Sequence[Candidate]) -> tuple[dict[UUID, LineProposal], dict[int, list[UUID]],
-                                                                       dict[int, int], dict[int, str], dict[UUID, list[str]]]:
-    """Per line the rows it takes (with their share), per row the lines it went to, its tier, the doubt about it; per line
-    why a row is not it."""
+                                                                       dict[int, int], dict[int, str]]:
+    """Per line the rows it takes (with their share), per row the lines it went to, its tier, the doubt about it."""
     groups: list[tuple[int, float, UpdRow, list[Candidate]]] = []
-    refusals: list[tuple[int, UUID, str]] = []
     for row in rows:
         scored = _scored(row, pool)
         if not scored:
@@ -400,14 +365,7 @@ def match(rows: Sequence[UpdRow], pool: Sequence[Candidate]) -> tuple[dict[UUID,
         best = max(item[1] for item in scored if item[0] == tier)
         group = [item for score_tier, name, item in scored
                  if score_tier == tier and (tier == ARTICLE or name >= best - 0.02)]
-        refused = [(row.index, item.line.id, reason) for item in group if (reason := _contradiction(row, item))]
-        if refused:
-            refusals += refused
-            tier, group = ARTICLE, [item for item in pool if _same_article(row, item) and not _contradiction(row, item)]
         groups.append((tier, best, row, group))
-    refused_lines = {line_id for _, line_id, _ in refusals}
-    groups = [(tier, best, row, [item for item in group if item.line.id not in refused_lines or _same_article(row, item)])
-              for tier, best, row, group in groups]
     proposals: dict[UUID, LineProposal] = {}
     row_lines: dict[int, list[UUID]] = {}
     row_tiers: dict[int, int] = {}
@@ -446,11 +404,7 @@ def match(rows: Sequence[UpdRow], pool: Sequence[Candidate]) -> tuple[dict[UUID,
         quantity = proposal.document_quantity
         if quantity is not None and quantity > proposal.line.ordered_quantity:
             _warn(proposal, f"По УПД больше заказа на {_quantity(quantity - proposal.line.ordered_quantity, proposal.line.unit)}")
-    reasons: dict[UUID, list[str]] = {}
-    for index, line_id, reason in refusals:
-        if index not in row_lines or line_id not in proposals:
-            reasons.setdefault(line_id, []).append(reason)
-    return proposals, row_lines, row_tiers, row_doubts, reasons
+    return proposals, row_lines, row_tiers, row_doubts
 
 
 def row_doubt(row: UpdRow, quantity: Decimal | None, lines: Sequence[ReceivingLine]) -> str:
@@ -514,30 +468,70 @@ def propose(header: UpdHeader, rows: Sequence[UpdRow], waiting: Iterable[Waiting
     pool = candidates(header, waiting, book, hint_supplier=hint_supplier)
     rows = list(rows)[:ROWS_LIMIT]
     counts: dict[str, int] = {}
-    everywhere, *_ = match(rows, pool)
+    everywhere, _, _, _ = match(rows, pool)
     for proposal in everywhere.values():
         counts[proposal.line.warehouse] = counts.get(proposal.line.warehouse, 0) + 1
     if not warehouse:
         present = counts or {item.line.warehouse: 0 for item in pool}
         warehouse = sorted(present, key=lambda name: (-present[name], name))[0] if present else ""
     local = [item for item in pool if item.line.warehouse == warehouse]
-    proposals, row_lines, row_tiers, row_doubts, reasons = match(rows, local)
+    proposals, row_lines, row_tiers, row_doubts = match(rows, local)
     ordered = sorted(local, key=lambda item: (item.line.id not in proposals, _first_row(proposals.get(item.line.id)),
                                               *_arrival_order(item)))
-    lines = [proposals.get(item.line.id) or LineProposal(candidate=item) for item in ordered]
-    for line in lines:
-        for reason in reasons.get(line.line.id, ()):
-            _warn(line, reason)
-    return Proposal(
+    return _told_apart(Proposal(
         warehouse=warehouse,
-        lines=lines,
+        lines=[proposals.get(item.line.id) or LineProposal(candidate=item) for item in ordered],
         rows=rows,
         row_lines=row_lines,
         row_tiers=row_tiers,
         other_warehouses={name: count for name, count in counts.items() if name != warehouse},
         invoice_numbers=header.invoice_numbers,
         row_doubts=row_doubts,
-    )
+    ))
+
+
+def _told_apart(proposal: Proposal) -> Proposal:
+    """The finished proposal with the pairs the sign of a fraction contradicts unticked and explained; nothing moves."""
+    rows = {row.index: row for row in proposal.rows}
+    for item in proposal.lines:
+        for index, _ in item.rows:
+            if reason := _contradiction(rows[index], item.candidate.waiting):
+                item.article_ok = False
+                _warn(item, reason)
+    return proposal
+
+
+def _against(row: UpdRow, ordered: str) -> str | None:
+    """The text of the row that contradicts what the order calls the part by the sign of a fraction; «» — the row has it and
+    agrees; None — the row says nothing of it. The printed name decides: where it has the article once and agrees, an
+    article of the row that does not is a misreading; with both parts in it («НВИ 2.5-4 (аналог НВИ 25-4)») it does not."""
+    name = row.upd_name or row.name
+    spoken = row.article if contradicted_by_fraction(ordered, row.article) else None
+    if contradicted_by_fraction(ordered, name):
+        return spoken or name
+    key, printed = (code_key(text.replace(",", "")) for text in (ordered, name))
+    return "" if key and printed.count(key) == 1 else spoken
+
+
+def _contradiction(row: UpdRow, waiting: Waiting) -> str:
+    """Why the row may be another part than the order line, by the sign of a fraction; «» — nothing speaks against it. The
+    order's article and design article are looked for in the row; an order without an article has it in its name: the whole
+    name is looked for in the row, then the row's article in the name."""
+    def reason(ordered: str, printed: str) -> str:
+        return (f"В заказе «{ordered}», в УПД «{printed}» (строка {row.index + 1}) — разные артикулы: "
+                "проверьте и примите вручную")
+
+    article, name = waiting.line.article.strip(), waiting.line.name.strip()
+    for ordered in filter(None, (article, waiting.design_article.strip())):
+        if text := _against(row, ordered):
+            return reason(ordered, text)
+    if article or not name:
+        return ""
+    text = _against(row, name)
+    if text is None and not contradicted_by_fraction(row.article, row.upd_name or row.name) and contradicted_by_fraction(
+            row.article, name, symmetric=True):
+        text = row.article
+    return reason(name, text) if text else ""
 
 
 def _first_row(proposal: LineProposal | None) -> int:
