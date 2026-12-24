@@ -250,7 +250,7 @@ def test_a_request_with_a_name_older_than_the_composition_is_found_by_its_articl
 
 
 @pytest.mark.parametrize(("status", "extra", "reason"), [
-    (FulfillmentStatus.READY, {"handout_location": "Зона выдачи"}, "комплект на полке выдачи"),
+    (FulfillmentStatus.READY, {"handout_location": "Зона выдачи"}, "комплект на полке выдачи — верните его в комплектацию и пересчитайте заявку"),
     (FulfillmentStatus.PARTLY_ISSUED, {"pieces_issued": 4}, "комплект уже выдан частично"),
     (FulfillmentStatus.ISSUED, {}, "комплект уже выдан"),
     (FulfillmentStatus.RETURNED, {}, "комплект уже выдан"),
@@ -461,5 +461,5 @@ def test_the_api_answers_what_followed_and_what_did_not(env):  # noqa: F811
         uow.fulfillment.add(replace(kit, status=FulfillmentStatus.READY, handout_location="Зона выдачи", version=kit.version + 1))
         uow.commit()
     (left,) = edit("Корпус ещё новее")
-    assert (left["status"], left["positions"], left["reason"]) == ("К выдаче", ["Корпус новый"], "комплект на полке выдачи")
+    assert (left["status"], left["positions"], left["reason"]) == ("К выдаче", ["Корпус новый"], "комплект на полке выдачи — верните его в комплектацию и пересчитайте заявку")
     assert edit("Корпус ещё новее") == []

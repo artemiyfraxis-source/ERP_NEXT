@@ -1406,7 +1406,8 @@ class FulfillmentRequest:
             own = [line for line in self.lines if item_line_key(line.article, line.name) == found.get(key, key)]
             if not own:
                 # The article is in the request under names the composition does not have, and not one to one.
-                known = {item_line_key(row.article, row.before) for row in rows} | set(found.values())
+                known = {item_line_key(row.article, name) for row in rows for name in (row.before, row.after)}
+                known |= set(found.values())
                 unclear += dict.fromkeys(
                     line.name for line in self.lines
                     if key[0] and (at := item_line_key(line.article, line.name))[0] == key[0] and at not in known

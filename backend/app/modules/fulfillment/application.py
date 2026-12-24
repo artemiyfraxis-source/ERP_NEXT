@@ -2465,7 +2465,7 @@ class RequestRename:
 
 def _why_not_renamed(request: FulfillmentRequest) -> str:
     if request.status is FulfillmentStatus.READY:
-        return "комплект на полке выдачи"
+        return "комплект на полке выдачи — верните его в комплектацию и пересчитайте заявку"
     if request.status is FulfillmentStatus.PARTLY_ISSUED:
         return "комплект уже выдан частично"
     if request.status is FulfillmentStatus.CANCELLED:
