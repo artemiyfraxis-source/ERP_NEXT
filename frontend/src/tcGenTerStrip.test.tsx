@@ -183,7 +183,7 @@ describe("several rows of one article for different sections", () => {
   const THIN = x(["30", "26"], "2,0-2,5"), THICK = x(["24", "22"], "3,0-3,5");
   const kit = (rows: TerRec[], ...wires: string[]) => data(wires.map((art, i) => wire(`w${i}`, art)), "X", "КТ-20", [...rows, ...BASE]);
   const LISTED = "в БД.ТЕР несколько строк «X» (30–26 AWG — 2,0–2,5 мм; 24–22 AWG — 3,0–3,5 мм)";
-  const FIX = "Введите длину в это поле или поправьте строки базы (сечения; лишнюю — в архив) и обновите страницу.";
+  const FIX = "Введите длину в это поле — или поправьте сечения строк в базе, лишнюю уберите в архив и обновите страницу.";
   const stop = (why: string) => ["Зачистка А1", `Поле «Зачистка А1»: ${LISTED}, и ${why}. ${FIX}`];
   /** Кабель, чьё сечение стоит только в базе кабелей (`mm2`; пусто — и там его нет). */
   const cable = (mm2: string): GenData => ({ ...data([CABLE], "X", "КТ-20", [THIN, THICK, ...BASE]), wireDia: { marks: [], byAwg: {}, byGost: {}, gostAwg: { "0.12": 26, "0.35": 22 } },
@@ -244,7 +244,7 @@ describe("several rows of one article for different sections", () => {
     // Общая длина на оба провода: припуск у них разный — не взят никакой, и это сказано.
     const mixed = card("UL1007 22 AWG", "UL1007 28 AWG");
     expect([mixed.lengths, mixed.check.warnings.filter((text) => text.startsWith("L+"))]).toEqual([[180, 180],
-      ["L+ у А1 не взят: в БД.ТЕР несколько строк «X» (30–26 AWG — 2; 24–22 AWG — 5), и проводам «UL1007 22 AWG», «UL1007 28 AWG» нужны разные, а длина реза у них одна — длина реза без этого припуска. Поправьте строки базы (сечения; лишнюю — в архив) и обновите страницу."]]);
+      ["L+ у А1 не взят: в БД.ТЕР несколько строк «X» (30–26 AWG — 2; 24–22 AWG — 5), и проводам «UL1007 22 AWG», «UL1007 28 AWG» нужны разные, а длина реза у них одна — длина реза без этого припуска. Поправьте сечения строк в базе, лишнюю уберите в архив и обновите страницу."]]);
     // Своя длина у каждого провода — и припуск у каждого свой.
     const D = kit(rows, "UL1007 22 AWG", "UL1007 28 AWG"), own: GenState = { ...form(D, { otp: true }), advancedLength: true };
     const cfg = makeGen(D, { ...own, wires: own.wires.map((w) => ({ ...w, length: 200 })) }).validate();
@@ -321,8 +321,8 @@ describe("a card without a saved form", () => {
 });
 
 describe("on the form", () => {
-  /** Генератор новой карты; в базе — «КТ-1.5», в составе — «КТ-1,5» (`art`). `rows` — другие строки базы, `norm` — ответ подбора по сечению. Что записано в базу, — в `sent`. */
-  async function open(strip: string, cable: Comp = WIRES[0], twin = "", { art = "КТ-1,5", rows = [], norm = [] }: { art?: string; rows?: Array<Record<string, string>>; norm?: Row[] } = {}) {
+  /** Генератор новой карты; в базе — «КТ-1.5», в составе — «КТ-1,5» (`art`). `rows` — другие строки базы, `norm` — ответ подбора по сечению, `wires` — ещё провода. Что записано в базу, — в `sent`. */
+  async function open(strip: string, cable: Comp = WIRES[0], twin = "", { art = "КТ-1,5", rows = [], norm = [], wires = [] }: { art?: string; rows?: Array<Record<string, string>>; norm?: Row[]; wires?: Comp[] } = {}) {
     const sent: string[] = [], fields = { terArticle: "КТ-1.5", terStrip: strip, terLPlus: "4", terApplicator: "S19", terStep: "2,5" };
     const records = (rows.length ? rows : [fields, ...(twin ? [{ ...fields, terArticle: twin, terStrip: "7–8" }] : [])]).map((own, i) => ({ id: `t${i + 1}`, tab: "ter", display_text: "", source_sheet: "", fields: own }));
     vi.spyOn(window, "confirm").mockImplementation((text) => { sent.push(`вопрос: ${text}`); return true; });
@@ -338,7 +338,7 @@ describe("on the form", () => {
       return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
     });
     const kit: KitsetBom = { project: "P-1", index: "КБ1", name: "Жгут опытный 180мм", run: "10", part_qty: "10", calc_source: "", calc_ops: [],
-      components: [cable, { id: "ta", type: "Терминал", name: art, art, qty: 2 }, { id: "hub", type: "Соед", name: "Колодка К-2", art: "Колодка К-2", qty: 2 }].map((c) => ({ ...c, kd: "" }) as KitsetBom["components"][number]) };
+      components: [cable, ...wires, { id: "ta", type: "Терминал", name: art, art, qty: 2 }, { id: "hub", type: "Соед", name: "Колодка К-2", art: "Колодка К-2", qty: 2 }].map((c) => ({ ...c, kd: "" }) as KitsetBom["components"][number]) };
     const card = { id: "40000000-0000-0000-0000-000000000071", version: 1, project: "P-1", item_index: "КБ1", product_name: kit.name, source_calculation: "", deadline: null, status: "Черновик", revision: 0, manual_operation_keys: [], document: null,
       created_at: "2026-12-23T10:00:00+01:00", updated_at: "2026-12-23T10:00:00+01:00", issued_at: null } as unknown as ProjectTechcard;
     render(<TcGenerator card={card} busy={false} onBuild={vi.fn().mockResolvedValue(true)} onDiscard={vi.fn()} kit={kit} />);
@@ -414,6 +414,22 @@ describe("on the form", () => {
       await waitFor(() => expect(sent).toEqual([`PATCH t2 ${JSON.stringify({ edits: [{ field: "terLMinus", old: "", value: "3" }] })}`]));
     });
 
+    it("wires of both sections at one connector: the field names both lengths, and there is nothing to correct", async () => {
+      const { field } = await open("", wire("w", "UL1007 22 AWG"), "", { ...X, wires: [wire("w2", "UL1007 28 AWG")] });
+      fireEvent.click(screen.getByRole("tab", { name: "Межплатная" }));
+      const end = within(await screen.findByLabelText("Нормы терминала А1"));
+      fireEvent.change(screen.getByLabelText("Кабель 1"), { target: { value: "w" } });
+      fireEvent.click(screen.getByRole("button", { name: "+ Добавить кабель" }));
+      fireEvent.change(screen.getByLabelText("Кабель 2"), { target: { value: "w2" } });
+      fireEvent.change(screen.getByLabelText("Длина по чертежу"), { target: { value: "180" } });
+      preStripped();
+      expect([field().getAttribute("placeholder"), field().getAttribute("aria-invalid"), end.getByText("из БД по сечению").closest("label")!.title, (end.getByLabelText("L+ А1") as HTMLInputElement).value])
+        .toEqual(["3,5 / 2,5", null, "В БД.ТЕР несколько строк этого терминала: у провода каждого сечения — длина своей строки.", ""]);
+      toCheck();
+      expect(checkList()).not.toHaveTextContent("Зачистка А1");
+      expect(checkList()).toHaveTextContent("L+ у А1 не взят: в БД.ТЕР несколько строк «X» (30–26 AWG — 2; 24–22 AWG — 5), и проводам «UL1007 22 AWG», «UL1007 28 AWG» нужны разные, а длина реза у них одна");
+    });
+
     it("where the section does not decide: the card says why, «Записать в БД» writes nothing, «Проверить» stops at the field", async () => {
       const { field, sent } = await open("", wire("w", "UL1007 20 AWG"), "", X), why = "в БД.ТЕР несколько строк «X» (30–26 AWG — 2,0–2,5 мм; 24–22 AWG — 3,0–3,5 мм), и какая из них для провода «UL1007 20 AWG», по сечению не определить";
       fireEvent.click(screen.getByRole("tab", { name: "Межплатная" })); // провод и его длина — из состава и названия
@@ -423,10 +439,10 @@ describe("on the form", () => {
       expect([hint.textContent, hint.title, field().getAttribute("placeholder"), end.getByText("не взята").className, (end.getByLabelText("L+ А1") as HTMLInputElement).value]).toEqual(["1 шт · 2 строки в БД.ТЕР", `Длина зачистки не взята: ${why}.`, "—", "tone-danger", ""]);
       fireEvent.change(end.getByLabelText("L− А1"), { target: { value: "3" } });
       fireEvent.click(end.getByRole("button", { name: "Записать в БД" }));
-      expect(await end.findByRole("alert")).toHaveTextContent("В БД.ТЕР несколько строк «X» на разные сечения — в какую писать, неизвестно. Правьте их в «Базе данных» и обновите страницу.");
+      expect(await end.findByRole("alert")).toHaveTextContent("В БД.ТЕР несколько строк «X» — в какую писать, неизвестно. Правьте их в «Базе данных» и обновите страницу.");
       expect(sent).toEqual([]);
       toCheck();
-      expect(checkList()).toHaveTextContent(`Поле «Зачистка А1»: ${why}. Введите длину в это поле или поправьте строки базы (сечения; лишнюю — в архив) и обновите страницу.`);
+      expect(checkList()).toHaveTextContent(`Поле «Зачистка А1»: ${why}. Введите длину в это поле — или поправьте сечения строк в базе, лишнюю уберите в архив и обновите страницу.`);
       fireEvent.click(within(checkList()).getAllByRole("button", { name: "Исправить…" })[0]);
       await waitFor(() => expect(field()).toHaveFocus());
       fireEvent.change(field(), { target: { value: "3" } });

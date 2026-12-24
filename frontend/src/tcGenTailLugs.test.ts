@@ -192,7 +192,7 @@ it("the section names no single row of the lug: the plan says so and «Пров�
   const both = X8(bySection("a", "0,1", "0,25", "7"), bySection("b", "0,2", "0,5", "10")), S = everywhere(both), plan = makeGen(both, S).tailLugPlan_();
   expect(plan.map((r) => [r.lug?.id ?? null, r.problem])).toEqual([...Array(2).fill([null, "в справочнике несколько строк «НШВИ X-8», и по сечению провода не выбрать"]), ["a", ""], ["a", ""]]);
   const check = makeGen(both, S).validate();
-  expect([check.field, check.error]).toEqual(["Наконечник — НВ4 0,2 красный", "Длина зачистки наконечника: в БД.ТЕР несколько строк «НШВИ X-8» (0,1–0,25 мм² — 7 мм; 0,2–0,5 мм² — 10 мм), и какая из них для провода «НВ4 0,2 красный», по сечению не определить. Поправьте строки базы (сечения; лишнюю — в архив) и обновите страницу или выберите другой наконечник."]);
+  expect([check.field, check.error]).toEqual(["Наконечник — НВ4 0,2 красный", "Длина зачистки наконечника: в БД.ТЕР несколько строк «НШВИ X-8» (0,1–0,25 мм² — 7 мм; 0,2–0,5 мм² — 10 мм), и какая из них для провода «НВ4 0,2 красный», по сечению не определить. Выберите другой наконечник — или поправьте сечения строк в базе, лишнюю уберите в архив и обновите страницу."]);
   // Длина у обеих строк одна — выбирать нечего.
   const same = X8(bySection("a", "0,1", "0,25", "5–6"), bySection("b", "0,2", "0,5", "6"));
   expect([makeGen(same, everywhere(same)).validate().error, strips(everywhere(same), same).map((row) => row[3])]).toEqual(["", ["6"]]);

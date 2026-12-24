@@ -219,7 +219,7 @@ describe("одна длина станку (23.12)", () => {
     const withForm = card({ ...formConfig(D, S)!, gen_state: genSnapshot(D.components, S, {}, {}) });
     const rows = (first: Row, second: Row): RebuildRefs => { const own = base("2,5", "SXH-001T-P0.6"); return { ...own, ter: own.ter.map((record, i) => ({ ...record, fields: { ...record.fields, awgFrom: "", awgTo: "", ...(i ? second : first) } as Record<string, string> })) }; };
     const open = replay(withForm, kit(), rows({ mm2From: "0,2", mm2To: "0,35", terStrip: "2,5" }, { mm2From: "1", mm2To: "1,5", terStrip: "4" }));
-    expect([open.config, open.error]).toEqual([null, `Поле «Зачистка А1»: в БД.ТЕР несколько строк «SXH-001T-P0.6» (0,2–0,35 мм² — 2,5 мм; 1–1,5 мм² — 4 мм), и какая из них для провода «${wire}», по сечению не определить. Введите длину в это поле или поправьте строки базы (сечения; лишнюю — в архив) и обновите страницу.`]);
+    expect([open.config, open.error]).toEqual([null, `Поле «Зачистка А1»: в БД.ТЕР несколько строк «SXH-001T-P0.6» (0,2–0,35 мм² — 2,5 мм; 1–1,5 мм² — 4 мм), и какая из них для провода «${wire}», по сечению не определить. Введите длину в это поле — или поправьте сечения строк в базе, лишнюю уберите в архив и обновите страницу.`]);
     const taken = replay(withForm, kit(), rows({ mm2From: "0,2", mm2To: "0,35", terStrip: "2,5" }, { mm2From: "0,08", mm2To: "0,14", terStrip: "4" }));
     expect([taken.error, taken.lost, ((taken.config!.ops as Row[])[0].strip as Row).lenA]).toEqual(["", [], "4"]);
   });

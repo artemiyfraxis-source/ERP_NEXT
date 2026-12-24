@@ -1195,7 +1195,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     if (ownStrip && ownStrip !== (rec?.strip || "").trim()) edits.strip = ownStrip;
     const note = (text: string, error: boolean, busy = false) => setTerNotes((current) => ({ ...current, [ep.id]: { text, error, busy } }));
     const problem = rivals.length ? `В БД.ТЕР несколько строк этого артикула: ${quotedArts(rivals)} — в какую писать, неизвестно. Оставьте одну действующую, лишнюю уберите в архив и обновите страницу.`
-      : rows.length > 1 ? `В БД.ТЕР несколько строк «${article}» на разные сечения — в какую писать, неизвестно. Правьте их в «Базе данных» и обновите страницу.` : terEditProblem(edits);
+      : rows.length > 1 ? `В БД.ТЕР несколько строк «${article}» — в какую писать, неизвестно. Правьте их в «Базе данных» и обновите страницу.` : terEditProblem(edits);
     if (problem) { note(problem, true); return; }
     const created = !rec?.id;
     if (created && !window.confirm(`Артикула «${article}» нет в БД.ТЕР.\nДобавить новую запись?`)) return;

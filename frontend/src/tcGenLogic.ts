@@ -1864,9 +1864,9 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     const taken = new Set(wires.flatMap((w) => { const own = rowsForSection(rows, sectionAt_(w, folded)); return own.length ? own : rows; }));
     return rows.filter((row) => taken.has(row));
   };
-  const terRows_ = (art: string | undefined, e: Endpoint, wires: readonly WireEntry[] = wiresAt_(e)): TerRec[] => {
+  const terRows_ = (art: string | undefined, e: Endpoint, wires?: readonly WireEntry[]): TerRec[] => {
     const { row, rows } = terMatch_(art);
-    return !row ? [] : rows.length < 2 ? [row] : rowsFor_(rows, wires, !!e.fold && isComplex_());
+    return !row ? [] : rows.length < 2 ? [row] : rowsFor_(rows, wires ?? wiresAt_(e), !!e.fold && isComplex_());
   };
   /** Строки терминала конца под его провода (`wires`; без них — все). */
   const terRowsAt_ = (e: Endpoint, wires?: readonly WireEntry[]) => terRows_(getCompById(e.termId)?.art, e, wires);
@@ -6888,12 +6888,12 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     }
     for (const ep of S.endpoints) {
       const open = openStrip_(ep), field = `Зачистка ${endKey_(ep)}`;
-      if (open) return { field, error: `Поле «${fieldText_(field)}»: ${open}. Введите длину в это поле или поправьте строки базы (сечения; лишнюю — в архив) и обновите страницу.` };
+      if (open) return { field, error: `Поле «${fieldText_(field)}»: ${open}. Введите длину в это поле — или поправьте сечения строк в базе, лишнюю уберите в архив и обновите страницу.` };
     }
     // Длину наконечника свободного конца даёт справочник, своего поля у неё нет: поправить её можно только там (или взять другой наконечник).
     const row = tailLugPlan_().find((r) => r.open || (r.lug && r.stripFromDb && numberInputProblem_(r.strip)));
     return row ? { field: `Наконечник — ${row.comp?.art || row.comp?.name || "—"}`, error: row.open
-      ? `Длина зачистки наконечника: ${row.open}. Поправьте строки базы (сечения; лишнюю — в архив) и обновите страницу или выберите другой наконечник.`
+      ? `Длина зачистки наконечника: ${row.open}. Выберите другой наконечник — или поправьте сечения строк в базе, лишнюю уберите в архив и обновите страницу.`
       : `Наконечник «${lugArt(row.lug!)}»: длина зачистки в справочнике — «${row.stripBase}», а не число. Исправьте её в строке наконечника.` } : null;
   }
   /** Почему из строк одного артикула не взять числа: «в БД.ТЕР несколько строк «X» (30–26 AWG — 2,0–2,5 мм; 24–22 AWG — 3,0–3,5 мм), и какая из них для провода «…», по
@@ -7066,7 +7066,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     return ends.filter((ep) => ep.method === "crimp" && ep.termId).flatMap((ep) => {
       const open = (wires: readonly WireEntry[]) => terRowsAt_(ep, wires).length > 1 && !terAllowance_(ep, wires);
       const wires = own ? wiresAt_(ep).filter((w) => open([w])) : open(wiresAt_(ep)) ? wiresAt_(ep) : [], art = getCompById(ep.termId)?.art || "";
-      return wires.length ? [`${name} у ${endName_(ep)} не взят: ${rowsApart_(art, terMatch_(art).rows, (row) => row[key], wires, (w) => !open([w]), "длина реза")} — длина реза без этого припуска. Поправьте строки базы (сечения; лишнюю — в архив) и обновите страницу.`] : [];
+      return wires.length ? [`${name} у ${endName_(ep)} не взят: ${rowsApart_(art, terMatch_(art).rows, (row) => row[key], wires, (w) => !open([w]), "длина реза")} — длина реза без этого припуска. Поправьте сечения строк в базе, лишнюю уберите в архив и обновите страницу.`] : [];
     });
   }
   function validate(): { cfg: Record<string, unknown>; error: string; warnings: string[]; field?: string; fieldKey?: string; unusedKit?: string[]; unusedOther?: string[] } {
