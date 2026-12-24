@@ -3,14 +3,21 @@
 scan's tesseract text, prices and customs numbers scrambled."""
 
 from decimal import Decimal
+from functools import lru_cache
+import json
 from pathlib import Path
+from random import Random
+import re
 
 import pytest
 
+from app.modules.references.load_mirror import BUNDLED_MIRROR
 from app.modules.warehouse.upd_lines import (
     UpdLine, find_pack, item_line, line_answer, name_article, parse_upd_lines, quantity_of, snap_articles, snap_key,
     unit_of,
 )
+from app.modules.warehouse.word_search import article_key
+from app.shared.article_key import DOT_MARK
 
 ROWS = (Path(__file__).parent / "fixtures" / "upd-1788-ocr-rows.txt").read_text(encoding="utf-8")
 
@@ -144,6 +151,137 @@ def test_snap_takes_the_known_spelling_by_key_first_source_wins():
     assert snap_articles(lines, []) == lines
     assert snap_key("SHR-O2V") == snap_key("SHR-02V")  # O next to a digit is a zero
     assert snap_key("ТВ-40 4 белая") != snap_key("ТВ-40 4 бе1ая")  # a word keeps its letters
+
+
+# --- fractions in an article (coordinator 24.12.2026) ---
+
+
+def _snap_key_before(text: str) -> str:
+    """`snap_key` of main before the fractions (15352fa85), frozen: what has no fraction snaps by it."""
+    key = re.sub(r"[il|]", "1", article_key(text))
+    return re.sub(r"(?<=\d)[оo]|[оo](?=\d)", "0", key)
+
+
+@lru_cache(maxsize=1)
+def _articles() -> tuple[str, ...]:
+    """Every cell of the reference mirror and every text of the warehouse fixtures that has a digit, plus made-up ones."""
+    cells = {cell for path in Path(BUNDLED_MIRROR).glob("*.tsv") for cell in re.split(r"[\t\n]", path.read_text(encoding="utf-8-sig"))}
+    fixtures = Path(__file__).parents[1]
+    for path in (fixtures / "warehouse" / "fixtures" / "prod-maker-articles-1023.json",
+                 *sorted((fixtures / "workflows" / "fixtures").glob("stock-names-*.json"))):
+        cells |= set(re.findall(r'"([^"\\]+)"', json.dumps(json.loads(path.read_text(encoding="utf-8")), ensure_ascii=False)))
+    rnd = Random(2412)
+    pieces = ("НВИ", "P", "SYM", "ТУТ", "O", "О", "I", "l", "x", "×", "(н)", "A", "мм", "AWG")
+    for _ in range(4000):
+        cells.add("".join(
+            rnd.choice((str(rnd.randint(0, 99)), f"{rnd.randint(0, 25)}{rnd.choice('.,')}{rnd.randint(0, 99)}",
+                        str(rnd.randint(100, 99999)), rnd.choice(pieces)))
+            + rnd.choice(("-", " ", "/", "_", "", ".", ", ", " - ", "(", ")", "+")) for _ in range(rnd.randint(2, 6))))
+    return tuple(sorted(cell.strip() for cell in cells if len(cell) < 80 and re.search(r"\d", cell)))
+
+
+def _another_sign(article: str) -> set[str]:
+    """The article with one decimal sign less, more or elsewhere: each of them is another part."""
+    changed = set()
+    for sign in re.finditer(r"(?<=\d)[.,](?=\d)", article):
+        before, after = article[:sign.start()], article[sign.end():]
+        changed |= {before + after, f"{before}-{after}", f"{before} {after}"}
+        if re.search(r"\d\d$", before):
+            changed.add(f"{before[:-1]}{sign[0]}{before[-1]}{after}")
+        if re.match(r"\d\d", after):
+            changed.add(f"{before}{after[0]}{sign[0]}{after[1:]}")
+    for number in re.finditer(r"(?<![\d.,])\d{2,5}(?![\d.,])", article):
+        for at in range(1, len(number[0])):
+            changed |= {f"{article[:number.start()]}{number[0][:at]}{sign}{number[0][at:]}{article[number.end():]}" for sign in ".,"}
+    return changed
+
+
+def test_a_decimal_sign_less_more_or_elsewhere_never_snaps_to_the_other_article():
+    pairs = one_before = 0
+    for article in _articles():
+        for other in _another_sign(article):
+            pairs += 1
+            one_before += _snap_key_before(article) == _snap_key_before(other)
+            assert snap_key(article) != snap_key(other), (article, other)
+    assert pairs > 30_000 and one_before > pairs / 2, (pairs, one_before)
+
+
+def test_the_printed_article_is_chosen_in_any_order_of_the_known_ones():
+    rnd = Random(7)
+    fractions = [article for article in _articles() if re.search(r"\d[.,]\d", article)]
+    for article in rnd.sample(fractions, 400):
+        others = [(other, "партии склада") for other in sorted(_another_sign(article))]
+        assert snap_articles([_line(article)], others) == [_line(article)]
+        known = [*others, (article, "справочника")]
+        for _ in range(3):
+            rnd.shuffle(known)
+            assert snap_articles([_line(article)], known)[0].article == article
+            for line, (other, _) in zip(snap_articles([_line(other) for other, _ in others], known), others):
+                assert snap_key(line.article) == snap_key(other) != snap_key(article)  # «72 61» may take the spelling «72-61»
+
+
+def test_an_article_without_a_fraction_has_the_key_it_had():
+    """A fraction — a sign with a digit (or an O, I, l read as one) on either side, or one that begins a number: « .5»."""
+    sign = re.compile(r"[\doOоОiIlL|][\s./()_-]*[.,][\s./()_-]*[\doOоОiIlL|]|(?<!\w)[.,]\s?[\doOоОiIlL|]")
+    plain = [article for article in _articles() if not sign.search(article)]
+    assert len(plain) > 3000
+    for article in (*plain, "43030-0001", "0430250600", "O430250600", "SHR-O2V", "1-962842-1", "ТВ-40 4 белая", "контакт (Male), 22-26AWG",
+                    "контакт (Male),22-26AWG", "Terminal, 22-26AWG", "HD30, Size 16", "SCB01, I-DS1071", "НВИ 2, 5-4", "RG-316/U", ""):
+        assert snap_key(article) == _snap_key_before(article), article
+
+
+@pytest.mark.parametrize(("printed", "known"), [
+    ("НВИ 2,5-4", "НВИ 2.5-4"), ("нви2.5 - 4", "НВИ 2.5-4"), ("НВИ 2. 5-4", "НВИ 2.5-4"), ("НВИ ,5-4", "НВИ .5-4"),
+    ("X 100,5", "X 100.5"), ("X 100. 5", "X 100.5"), ("45,7373,8006", "45.7373.8006"), ("ПВВС 4x0,35", "ПВВС 4×0.35"),
+    ("SXH-001T-PO.6", "SXH-001T-P0.6"), ("SXH-001T-PO,6", "SXH-001T-P0.6"), ("НВИ l.5-4", "НВИ 1,5-4"), ("НВИ 2.5-O", "НВИ 2.5-0"),
+    ("НВИ 2.O5", "НВИ 2,05"), ("ТУТ 3,0/1,5", "ТУТ 3.0 1.5"),
+])
+def test_a_sign_read_as_the_other_one_and_a_look_alike_beside_it_still_snap(printed, known):
+    assert [(line.article, line.source) for line in snap_articles([_line(printed)], [(known, "партии склада")])] == [
+        (known, "скан УПД, артикул из партии склада")]
+
+
+@pytest.mark.parametrize(("printed", "known"), [
+    ("НВИ 2.5-4", "НВИ 25-4"), ("НВИ 25-4", "НВИ 2,5-4"), ("НВИ 2.5-4", "НВИ 2.54"), ("НШВ 1.0", "НШВ 10"), ("ТУТ 3,0/1,5", "ТУТ 30/15"),
+    ("SXH-001T-PO.6", "SXH-001T-P06"), ("X 100. 5", "X 1005"), ("X 2.5-O", "X 2.50"), ("НВИ .5-4", "НВИ 5-4"),
+    ("45.7373.8006", "45-7373-8006"),  # accepted: a dotted group no longer finds its hyphenated spelling
+    ("SA2.OUT", "SA2-OUT"),  # accepted: an O beside the sign may be a zero
+    ("М4. 2,5", "М4 2,5"),  # accepted: «4. 2» reads as «4.2»
+])
+def test_a_part_that_differs_by_its_sign_stays_as_printed(printed, known):
+    line = _line(printed)
+    assert snap_articles([line], [(known, "партии склада")]) == [line]
+
+
+def test_of_several_articles_that_look_alike_the_printed_one_stays():
+    stock, purchasing = ("SHR-O2V", "партии склада"), ("SHR-02V", "номенклатуры закупок")
+    for known in ([stock, purchasing], [purchasing, stock]):
+        snapped = snap_articles([_line("SHR-O2V"), _line(" shr-02v"), _line("SHR 02V"), _line("SHR-O2V белая", "белая")], known)
+        assert [(line.article, line.source) for line in snapped] == [
+            ("SHR-O2V", "скан УПД, артикул из партии склада"),
+            ("SHR-02V", "скан УПД, артикул из номенклатуры закупок"),
+            ("SHR 02V", "скан УПД"),  # neither letter for letter: nobody says which
+            ("SHR-O2V", "скан УПД, артикул из партии склада"),
+        ]
+    # One article in several spellings is no doubt: the first source, as before.
+    spellings = [("ПВВС 4×0,35", "партии склада"), ("пввс 4x0.35", "номенклатуры закупок"), ("ПВВС 4х0,35", "справочника")]
+    assert snap_articles([_line("ПВВС 4х0,35")], spellings)[0].article == "ПВВС 4×0,35"
+
+
+@pytest.mark.parametrize(("name", "model", "article"), [
+    ("Трубка МТ-2К 6,4/3,2мм белая", "МТ-2К", "МТ-2К 6,4/3,2 белая"),
+    ("Трубка МТ-2К 6,4/3,2мм белая", "МТ-2К 6.4", "МТ-2К 6,4/3,2 белая"),
+    ("Контакт SXH-001T-P0.6", "SXH-001T-PO,6", "SXH-001T-P0.6"),
+    ("Наконечник НВИ2.5-4 КВТ", "НВИ 2,5-4", "НВИ2.5-4"),
+    ("Наконечник НВИ2.5-4 КВТ", "НВИ 25-4", "НВИ 25-4"),  # not the same code: the model's stays, as for any other
+    ("Трубка МТ-2К 6,4/3,2мм белая", "МТ-2К 64", "МТ-2К 64"),
+])
+def test_a_models_article_is_the_read_one_only_with_the_same_fraction(name, model, article):
+    assert item_line(name, Decimal(1), "шт", article=model).article == article
+
+
+def test_a_mark_is_no_look_alike():
+    assert snap_key(f"1{DOT_MARK}2") == f"1{DOT_MARK}2" == snap_key("1.2")
 
 
 def test_a_pack_said_in_words_multiplies_a_size_form_does_not():

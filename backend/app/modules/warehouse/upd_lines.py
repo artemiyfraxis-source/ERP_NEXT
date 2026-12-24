@@ -29,9 +29,10 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 
+from app.shared.article_key import DOT_MARK, mark_fractions
 from app.shared.doc_reader.quantities import RowCheck, RowMoney, check_rows
 
-from .word_search import article_key
+from .word_search import article_key, fold
 
 SOURCE = "скан УПД"
 _SPACES = re.compile("[\xa0 -​  　]")
@@ -421,22 +422,51 @@ def quantity_of(text: str | None) -> Decimal | None:
     return value if value is not None and value > 0 else None
 
 
+# What `article_key` drops between two characters: an «O» is a zero beside a digit across them too («P-O.6»).
+_GAP = r"[\s.\-/()_]*"
+_ZERO = re.compile(rf"(?<=\d)({_GAP}|,)[оo]|[оo](?=(?:{_GAP}|,)\d)")
+# A comma that lists, not a decimal one: «contact, 22-26AWG», «(Male),22-26AWG». The key keeps it, as it always did.
+_LIST_COMMA = re.compile(r",\s|(?<=[)\]}»\"]),|(?<=[)\]}»\"]\s),")
+# «100. 5» read off paper is «100.5», as «2. 5» is «2.5» to `mark_fractions`.
+_SPACED_DOT = re.compile(r"(?<=\d)(?:\s\.\s?|\.\s)(?=\d)")
+
+
+def _marked(folded: str) -> str:
+    """A folded article with its fractions marked, a comma as a dot: OCR takes one sign for the other."""
+    text = _LIST_COMMA.sub("; ", re.sub(r"\s+", " ", folded))
+    return mark_fractions(_SPACED_DOT.sub(".", text), one_sign=True)
+
+
 def snap_key(text: str) -> str:
     """The article key OCR cannot tell apart: separators, case, alphabet (word_search.article_key), I / l = 1, O = 0
-    next to a digit."""
-    key = re.sub(r"[il|]", "1", article_key(text))
+    next to a digit. Fractions stay (`mark_fractions`, coordinator 24.12.2026): «НВИ 2.5-4» is «НВИ 2,5-4» and never
+    «НВИ 25-4». The look-alikes are read before the marks — «PO.6» has the sign of «P0.6» —, so a sign beside one counts
+    («SA2.OUT» is not «SA2-OUT»). Without a sign between digits read so, the key is the one it was before the fractions."""
+    read = _ZERO.sub(lambda found: (found[1] or "") + "0", re.sub(r"[il|]", "1", fold(text)))
+    marked = _marked(read)
+    key = re.sub(r"[il|]", "1", article_key(marked if DOT_MARK in marked else text))
     return re.sub(r"(?<=\d)[оo]|[оo](?=\d)", "0", key)
+
+
+def _printed_among(spellings: list[tuple[str, str]], text: str) -> tuple[str, str] | None:
+    """Which of the known articles of one `snap_key` the printed `text` is. One article in several spellings — the first
+    of them. Several articles that only look alike («SHR-O2V», «SHR-02V») — the one written letter for letter as the
+    text, case aside; none — None: which of them was printed nobody can say."""
+    if len(spellings) == 1 or len({article_key(_marked(fold(article))) for article, _ in spellings}) == 1:
+        return spellings[0]
+    printed = text.strip().casefold()
+    return next((known for known in spellings if known[0].casefold() == printed), None)
 
 
 def snap_articles(lines: list[UpdLine], known: Iterable[tuple[str, str]]) -> list[UpdLine]:
     """Each line's article replaced by a known one of the same `snap_key` — `known` is (article, where from) in
-    priority order, the first of a key wins. A size-family article («МТ-2К 6,4/3,2 белая») is also tried without its
-    colour. `source` names where the article came from."""
-    keyed: dict[str, tuple[str, str]] = {}
+    priority order, the first of a key wins; of several articles under one key see `_printed_among`: the printed one
+    stays, its `source` too. A size-family article («МТ-2К 6,4/3,2 белая») is also tried without its colour. `source`
+    names where the article came from."""
+    keyed: dict[str, list[tuple[str, str]]] = {}
     for article, origin in known:
-        key = snap_key(article)
-        if key and key not in keyed:
-            keyed[key] = (str(article).strip(), origin)
+        if key := snap_key(article):
+            keyed.setdefault(key, []).append((str(article).strip(), origin))
     if not keyed:
         return lines
     snapped = []
@@ -444,7 +474,7 @@ def snap_articles(lines: list[UpdLine], known: Iterable[tuple[str, str]]) -> lis
         tries = [line.article]
         if line.colour and line.article.endswith(line.colour):
             tries.append(line.article[: -len(line.colour)].strip())
-        hit = next((keyed[key] for text in tries if text and (key := snap_key(text)) in keyed), None)
+        hit = next((_printed_among(keyed[key], text) for text in tries if text and (key := snap_key(text)) in keyed), None)
         snapped.append(line if hit is None else replace(line, article=hit[0], source=f"{SOURCE}, артикул из {hit[1]}"))
     return snapped
 
