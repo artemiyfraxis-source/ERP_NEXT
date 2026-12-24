@@ -6706,7 +6706,13 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     const tinOn = !sideB && S.tin.enabled && tinWireIndices_().length > 0;
     const stripSides = { a: !!(termA && otpA), b: !!(termB && otpB) || tinOn };
     const tinStripLen = (S.tin.stripLen || "").trim();
-    const common = (ep: Endpoint) => { const len = epStripFor_(ep, true, commonWires_(ep, specs).wires); return len === "—" ? "" : len; };
+    const dashless = (v: string) => (v === "—" ? "" : v);
+    // Общая разделка: резке без своей зачистки — длина под её провода. Режут их со своей, а строки базы дают им разную, — общую печатает один лист сростков: первая
+    // строка, как раньше; с пустой он взял бы длину другого конца.
+    const common = (ep: Endpoint) => {
+      const { wires, cut } = commonWires_(ep, specs), len = dashless(epStripFor_(ep, true, wires));
+      return len || (cut || stripRowsAt_(ep, wires).length < 2 ? "" : cutterStrip_(findTerRecord_(getCompById(ep.termId)?.art)?.strip));
+    };
     const strip = {
       a: stripSides.a, b: stripSides.b,
       lenA: stripSides.a ? common(epA!) : "",

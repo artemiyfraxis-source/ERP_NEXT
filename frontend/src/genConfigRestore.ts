@@ -559,11 +559,13 @@ function readStrips(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenSt
       const pinned = ep.double || !!ep.doublePins?.length || !!ep.fold;
       // Она же выбирает разделку первого разъёма из разделок одинаковых проводов.
       const marked = first && !atCut && !pinned ? all.filter((x) => (x !== null) === flag) : [], lens = marked.length ? marked : all, len = lens[0] ?? null;
+      // Провода разного сечения станок зачистил каждый на длину его строки базы: одной на весь конец нет, а отметка — есть.
+      const apart = !all.length && plain.length > 1 && plain.every((pos) => !!lensOf([pos], side)[0]);
       if (plain.length && !cable.length) {
         // До 14.10 резка отмеченный конец не трогала, теперь — зачищает: верны операции карты. Резки этих проводов в карте нет — судить не по
         // чему, остаётся как записано.
         // Сложенную жилу без ОТП резка зачищает своей длиной — другая длина и есть след отметки.
-        patch.otp = first ? flag && (atCut || len !== null || !cuts.some((c) => plain.includes(c.at))) : !atCut && len !== null && (!pinned || (!!ep.fold && !sameSize(len, FOLD_STRIP_MM_)));
+        patch.otp = first ? flag && (atCut || len !== null || apart || !cuts.some((c) => plain.includes(c.at))) : !atCut && (apart ? !pinned : len !== null && (!pinned || (!!ep.fold && !sameSize(len, FOLD_STRIP_MM_))));
         if (first && flag && !patch.otp) {
           notes.push(`у конца ${name} в карте отмечено «Без зачистки (OTP)», но резка его не зачищает; в форме отметки нет, операции те же`);
           target = { ...target, strip: { ...(isRow(target.strip) ? target.strip : {}), [side.toLowerCase()]: false, [`len${side}`]: "" } };
@@ -581,7 +583,7 @@ function readStrips(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenSt
         // ОТП резка зачищает своей длиной.
         return !size || (ep.fold && !patch.otp) || fromBase(size, byMachine) ? {} : { stripLen: cutterStrip_(size) };
       };
-      Object.assign(patch, set(plain.length ? len : core || null));
+      if (!apart) Object.assign(patch, set(plain.length ? len : core || null));
       if (plain.length) choices.push(...others(lens, set, ep, name));
       if (patch.stripLen && base !== "—" && !inRange(patch.stripLen, base)) {
         notes.push(`зачистка у конца ${name} — ${sizeRu(patch.stripLen)} мм по карте, в БД.ТЕР у «${text(gen.getCompById(ep.termId)?.art)}» — ${sizeRu(base)} мм; в форме оставлено по карте`);

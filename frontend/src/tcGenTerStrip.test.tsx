@@ -159,6 +159,8 @@ describe("several rows of one article for different sections", () => {
   it("wires of both sections at one connector: a batch of the cut for each, the length of each its own", () => {
     const D = kit([THIN, THICK], "UL1007 22 AWG", "UL1007 28 AWG"), S = form(D, { otp: true });
     expect([makeGen(D, S).validate().error, batches(D, S)]).toEqual(["", [["w0", "3,5", "3,5"], ["w1", "2,5", "3,5"]]]);
+    // Общую разделку в такой карте печатает только лист сростков: длина первой строки, как и раньше, — не пустая: вместо неё он взял бы длину другого конца.
+    expect((makeGen(D, S).validate().cfg.strip as Row).lenA).toBe("2,5");
     // Станку «3,0–3,5» и «3,5» — одно число: партия одна, и на форме оно одно.
     const equal = kit([x(["30", "26"], "3,5"), THICK], "UL1007 22 AWG", "UL1007 28 AWG"), E = form(equal, { otp: true }), gen = makeGen(equal, E);
     expect([batches(equal, E), gen.terStrips_(E.endpoints[0]), makeGen(D, S).terStrips_(S.endpoints[0])]).toEqual([[["w0+w1", "3,5", "3,5"]], ["3,0-3,5"], ["3,0-3,5", "2,0-2,5"]]);
@@ -226,6 +228,9 @@ describe("several rows of one article for different sections", () => {
   it("a card built by the wire's row opens and builds as it was; one cut by the other row keeps its number, and the form says so", () => {
     const D = kit([THIN, THICK], "UL1007 22 AWG"), config = formConfig(D, form(D, { otp: true }))!, back = stateFromConfig(D, config, { ms: Infinity })!;
     expect([back.lost, back.S.endpoints.map((ep) => ep.stripLen || ""), formConfig(D, back.S)]).toEqual([[], ["", ""], config]);
+    // Провода обоих сечений на разъёме: у каждого длина своя, и карта открывается той же.
+    const pair = kit([THIN, THICK], "UL1007 22 AWG", "UL1007 28 AWG"), two = formConfig(pair, form(pair, { otp: true }))!, again = stateFromConfig(pair, two, { ms: Infinity })!;
+    expect([again.lost, again.S.endpoints.map((ep) => [ep.otp, ep.stripLen || ""]), formConfig(pair, again.S)]).toEqual([[], [[true, ""], [true, ""]], two]);
     // Так эту карту собирал прежний генератор: 2,5 мм — из первой строки базы.
     const old = JSON.parse(JSON.stringify(config)) as Row;
     for (const strip of [(old.ops as Row[])[0].strip, old.strip] as Row[]) Object.assign(strip, { lenA: "2,5" });
