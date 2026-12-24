@@ -81,12 +81,13 @@ def pdf_text(data: bytes) -> str:
 
 def _extract(data: bytes, budget: _Budget) -> str:
     objects = _objects(data, budget)
-    fonts = _fonts(objects, budget)
+    tables: dict = {}
+    fonts = _fonts(objects, budget, tables)
     pages = [body for body in objects.values() if re.search(rb"/Type\s*/Page(?![a-zA-Z])", _head(body))]
     lines: list[str] = []
     size = 0
     for page in pages:
-        names = _font_names(page, objects) or fonts["*"]
+        names = _font_names(page, objects, tables) or fonts["*"]
         for ref in _content_refs(page):
             stream = _stream(objects.get(ref, b""), budget)
             if stream:
@@ -113,9 +114,10 @@ def _undecoded_walk(data: bytes) -> tuple[tuple[int, ...], int]:
     try:
         budget = _Budget()
         objects = _objects(data, budget)
-        fonts = _fonts(objects, budget)
+        tables: dict = {}
+        fonts = _fonts(objects, budget, tables)
         for number, page in enumerate(_pages_in_order(objects), start=1):
-            names = _font_names(page, objects) or fonts["*"]
+            names = _font_names(page, objects, tables) or fonts["*"]
             for ref in _content_refs(page):
                 marks: list[str] = []
                 _show(_stream(objects.get(ref, b""), budget), names, fonts, marks, _undecoded)
@@ -251,7 +253,7 @@ def _stream(body: bytes, budget: _Budget) -> bytes:
     return raw
 
 
-def _fonts(objects: dict[int, bytes], budget: _Budget) -> dict:
+def _fonts(objects: dict[int, bytes], budget: _Budget, tables: dict | None = None) -> dict:
     """Font object → (code width, code → text); '*' is the name → font map of the whole file."""
     fonts: dict = {"*": {}}
     for number, body in objects.items():
@@ -265,25 +267,45 @@ def _fonts(objects: dict[int, bytes], budget: _Budget) -> dict:
             fonts[number] = (2, {})
         else:
             fonts[number] = (1, None)
-    for body in objects.values():
-        fonts["*"].update(_font_names(body, objects))
+    tables = {} if tables is None else tables
+    taken: dict[int, dict] = {}
+    for body in reversed(objects.values()):  # of two objects the later one names the font, so a table met again adds nothing
+        names = _font_names(body, objects, tables)
+        if id(names) not in taken:
+            taken[id(names)] = names
+            for name, ref in names.items():
+                fonts["*"].setdefault(name, ref)
     return fonts
 
 
-def _font_names(body: bytes, objects: dict[int, bytes]) -> dict[bytes, int]:
-    """`/F1 5 0 R` entries of the /Font dictionary reachable from a page or resources object."""
+def _font_names(body: bytes, objects: dict[int, bytes], tables: dict | None = None) -> dict[bytes, int]:
+    """`/F1 5 0 R` entries of the /Font dictionary reachable from a page or resources object. `tables` — what the objects shared
+    by many pages gave, by their numbers: each is read once."""
+    tables = {} if tables is None else tables
     head = _head(body)
     resources = re.search(rb"/Resources\s+(\d+)\s+\d+\s+R", head)
-    if resources:
-        head = _head(objects.get(int(resources.group(1)), b""))
-    table, last = b"", head.rfind(b">>")
+    if not resources:
+        return _font_table(head, objects, tables)
+    key = "resources", int(resources.group(1))
+    if key not in tables:
+        tables[key] = _font_table(_head(objects.get(key[1], b"")), objects, tables)
+    return tables[key]
+
+
+def _font_table(head: bytes, objects: dict[int, bytes], tables: dict) -> dict[bytes, int]:
+    last = head.rfind(b">>")
     for font in re.finditer(rb"/Font\s*(?:<<|(\d+)\s+\d+\s+R)", head):
         if font.group(1):
-            table = _head(objects.get(int(font.group(1)), b""))
-            break
+            key = "fonts", int(font.group(1))
+            if key not in tables:
+                tables[key] = _named_refs(_head(objects.get(key[1], b"")))
+            return tables[key]
         if font.end() <= last:  # else nothing closes it
-            table = head[font.end():head.find(b">>", font.end())]
-            break
+            return _named_refs(head[font.end():head.find(b">>", font.end())])
+    return {}
+
+
+def _named_refs(table: bytes) -> dict[bytes, int]:
     return {name: int(ref) for name, ref in _NAMED_REF.findall(table)}
 
 
