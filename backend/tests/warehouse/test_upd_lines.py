@@ -326,21 +326,56 @@ def test_the_printed_name_decides_when_the_model_lost_or_added_a_sign(name, mode
     assert (alone.article, alone.source) == (line.article, "скан УПД")
 
 
-@pytest.mark.parametrize(("name", "model", "read"), [
-    ("Наконечник НШВ 1.0 КВТ", "НШВ 10", ""),
-    ("Наконечник НШВ1,0 КВТ", "НШВ 10", "НШВ1"),  # what the rules read of it, as without a model
-    ("Наконечник НВИ 2.5-4 КВТ", "НВИ 25-4", ""),
-    ("Наконечник НВИ 2,5-4 КВТ", "НВИ 25-4", ""),
-    ("Наконечник НШВ 10 КВТ", "НШВ 1.0", ""),
-    ("Наконечник НВИ 25-4 КВТ", "НВИ 2.5-4", ""),
-    ("Наконечник НВИ 25-4 КВТ", "НВИ 2,5-4", ""),
+def test_a_models_article_against_every_form_of_the_printed_place():
+    """By the rule: the read text wins when it begins with the model's article, signs aside; else the model's is refused —
+    no article — when the name has a sign where it has none, or digits together where it has a sign; else it stays."""
+    # What stands at the place → its kind, and what `name_article` reads of the glued name (of the spaced one — nothing).
+    forms = {".": ("sign", "НВИ2.5-4"), ",": ("sign", "НВИ2"), "..": ("sign", "НВИ2..5-4"), ",.": ("sign", "НВИ2"),
+             ", ": ("apart", "НВИ2"), " ": ("apart", "НВИ2"), "-": ("apart", "НВИ2-5-4"), "": ("nothing", "НВИ25-4")}
+    of = {"НВИ 2.5-4": (True,), "НВИ 25-4": (False,)}
+    cells = 0
+    for template, (form, (kind, read)), model, known in product(
+            ("Наконечник НВИ2{}5-4 КВТ", "Наконечник НВИ 2{}5-4 КВТ"), forms.items(), ("НВИ 2.5-4", "НВИ 2,5-4", "НВИ 25-4"), _orders(of)):
+        cells += 1
+        glued, signed = "НВИ2" in template, model != "НВИ 25-4"
+        if glued and read.endswith("5-4"):
+            article, kinds = read, (kind,)
+        elif kind == "sign" and not signed or kind == "nothing" and signed:
+            article, kinds = "", ()
+        else:
+            article, kinds = model, ("sign" if signed else "nothing",)
+        line = item_line(template.format(form), Decimal(1), "шт", article=model)
+        assert line.article == article, (template, form, model)
+        got = snap_articles([line], [(one, "партии склада") for one in known])[0].article
+        assert got == (_expected(article, kinds, known, of) if article else ""), (template, form, model, known)
+        if kind != "apart":  # the name tells: never the other part
+            assert got.replace(",", ".") != ("НВИ 25-4" if kind == "sign" else "НВИ 2.5-4"), (template, form, model, known)
+    assert cells == 2 * 8 * 3 * 4
+
+
+@pytest.mark.parametrize(("name", "model"), [
+    ("Наконечник НШВ 1.0 КВТ", "НШВ 10"), ("Наконечник НШВ1,0 КВТ", "НШВ 10"), ("Наконечник НВИ 2.5-4 КВТ", "НВИ 25-4"),
+    ("Наконечник НВИ 2,5-4 КВТ", "НВИ 25-4"), ("Наконечник НШВ 10 КВТ", "НШВ 1.0"), ("Наконечник НВИ 25-4 КВТ", "НВИ 2,5-4"),
+    ("Наконечник НВИ 5-4 КВТ", "НВИ .5-4"), ("Наконечник НШВ 1.0, 100 шт", "НШВ 10,"), ("Провод НВ-4, 0,35 красный (замена UL1007)", "НВ-4 035"),
 ])
-def test_a_models_article_that_differs_from_the_name_by_a_sign_is_refused(name, model, read):
+def test_a_refused_article_leaves_none(name, model):
     line = item_line(name, Decimal(100), "шт", article=model)
-    assert line == item_line(name, Decimal(100), "шт") and line.article == read  # exactly the row without a model's article
-    right = next(part for part in ("НШВ 1.0", "НШВ 10", "НВИ 2.5-4", "НВИ 25-4") if part in name.replace(",", ".").replace("НШВ1", "НШВ 1"))
-    for known in (*permutations([(model, "партии склада"), (right, "справочника")]), [(model, "партии склада")]):
-        assert snap_articles([line], known) == [line]
+    assert (line.article, line.colour, line.quantity) == ("", "", Decimal(100))
+    known = [(article, "партии склада") for article in (model, "НВ-4", "НШВ 1", "НВИ 2", "UL1007", "НШВ 1.0", "НВИ 2.5-4")]
+    assert snap_articles([line], known) == snap_articles([line], known[::-1]) == snap_articles([line], known[:1]) == [line]
+
+
+@pytest.mark.parametrize(("name", "model"), [
+    ("Провод НВ-4, 0,35 красный", "НВ-4 0,35"), ("Провод НВ-4, 0,35 красный (замена UL1007)", "НВ-4 0,35"),
+    ("Провод ПВ-3, 2,5 белый", "ПВ-3 2,5"), ("Провод МС 16-13, 0,35", "МС 16-13 0,35"), ("Контакт (Male),22-26AWG", "(Male) 22-26AWG"),
+    ("Наконечник НВИ 2..5-4 КВТ", "НВИ 2.5-4"), ("Наконечник НВИ 2 5-4 КВТ", "НВИ 2.5-4"), ("Наконечник НВИ 2-5-4 КВТ", "НВИ 2.5-4"),
+    ("Набор КОЛЬЦО 2.5 мм", "КОЛЬЦО2.5"), ("Наконечник НВИ 25-4 (аналог НВИ 2.5-4)", "НВИ 2.5-4"),
+])
+def test_a_models_article_the_name_does_not_contradict_stays_and_snaps(name, model):
+    line = item_line(name, Decimal(1), "шт", article=model)
+    assert line.article == model
+    for known in permutations([(model, "партии склада"), ("НВ-4", "справочника"), ("НВ4", "справочника"), ("UL1007", "справочника")]):
+        assert snap_articles([line], known)[0].article == model
 
 
 @pytest.mark.parametrize(("name", "model"), [

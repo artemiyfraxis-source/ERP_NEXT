@@ -29,7 +29,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 
-from app.shared.article_key import differs_by_fraction, mark_fractions
+from app.shared.article_key import mark_fractions
 from app.shared.doc_reader.quantities import RowCheck, RowMoney, check_rows
 
 from .word_search import article_key, fold
@@ -377,16 +377,16 @@ def item_line(name: str, quantity: Decimal | None, unit: str, *, supplier_code: 
     """One item row from its printed name, invoiced quantity and unit (OCR rows and a model's rows alike): the
     article read off the name, the pack said in words applied (`find_pack`; a size form «9мм*16м» is not a pack).
     A model's `article` wins over the one the rules read, unless the rules read the same code and added the size and
-    colour of a series code to it («МТ-2К» → «МТ-2К 6,4/3,2 белая»). One that differs from the printed name
-    by the sign of a fraction («НШВ 10» of «НШВ 1.0») is refused, as if the model gave none."""
+    colour of a series code to it («МТ-2К» → «МТ-2К 6,4/3,2 белая»). One whose signs the printed name contradicts
+    («НШВ 10» of «НШВ 1.0») is refused: no article — the storekeeper gives it —, not what little the rules read."""
     printed = " ".join(str(name or "").split())
     read, name, colour = name_article(printed)
     article = " ".join(str(article or "").split())[:255]
-    if differs_by_fraction(article, printed):
-        article = ""
     if not article or (read and _loose(read)[0].startswith(_loose(article)[0])):
         article = read
     else:
+        if _contradicted(article, printed):
+            article = ""
         colour = ""
     pack = find_pack(name)
     if pack is not None and not pack.explicit:
@@ -459,6 +459,7 @@ _AGREE = frozenset(
     [place + place for place in _SIGN + _APART + _NOTHING + _INSIDE + _OWN_SIGN]
     + [apart + sign for apart in _APART for sign in _SIGN + _OWN_SIGN]
     + ["-=", "=-", " +", "+ ", "- ", " -"])
+_ENDS_ASIDE = str.maketrans(_BOUNDARY + _INSIDE, _SEPARATOR + _NOTHING)
 
 
 def _loose(article: str) -> tuple[str, list[str]]:
@@ -505,6 +506,17 @@ def _beside_fractions(key: str, places: str) -> str:
                 if at < len(places) and places[at] == _SEPARATOR:
                     marked[at] = _BOUNDARY
     return "".join(marked)
+
+
+def _contradicted(article: str, name: str) -> bool:
+    """The printed name has the article by the loose key, but wherever it does, a sign of the one is none in the other
+    (`_AGREE`; a separator in the name may be a sign lost). Where a number ends is not looked at: «КОЛЬЦО 2.5» is the
+    «КОЛЬЦО2.5» of a model. A comma that lists only separates here: «НВ-4, 0,35» is «НВ-4 0,35»."""
+    (key, places), (text, printed) = (
+        (key, _places(key, gaps).translate(_ENDS_ASIDE)) for key, gaps in (_loose(_LIST_COMMA.sub("- ", one)) for one in (article.rstrip(" ,"), name)))
+    found = [start for start in range(len(text) - len(key) + 1) if text.startswith(key, start)] if key else []
+    return bool(found) and not any(
+        all(printed[start + at] + places[at] in _AGREE for at in range(1, len(key))) for start in found)
 
 
 def _printed_among(tries: list[str], keyed: dict[str, list[tuple[str, str]]]) -> tuple[str, str] | None:
