@@ -5,7 +5,7 @@ Both are decisions of a superadministrator, with a reason. The connections of a 
 there (`vna_bench_checks`): the curve waits here until it is approved, and only then is in force. What is decided is never
 rewritten: the next appointment and the next curve close the one before (0274)."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 import hashlib
 from typing import Annotated
@@ -116,7 +116,8 @@ def _waiting_view(uow, standard, curve, rows: Sequence[VnaBenchItemRow], now: da
     problem = (VnaControlRepository(uow.session).calibration_problem(rows[0].session_id, UUID(rows[0].result["calibration"]["check_id"]))
                or VnaCheckRepository(uow.session).reference_basis(standard.vna_id, now, rows[0].created_at)[1])
     return dict(series=str(rows[0].run_id), **_by_whom(uow, rows[-1]), second=checks.weekly_values(second), third=checks.weekly_values(third),
-                change=checks.weekly_values(change) if change is not None else None, problem=problem)
+                change=checks.weekly_values(change) if change is not None else None, problem=problem,
+                before=checks.attempts_before(uow, standard, curve, rows))
 
 
 def control_view(uow, vna: ProductionInstrumentRow, principal: Principal, now: datetime) -> dict:
@@ -244,11 +245,18 @@ def approve_reference_curve(instrument_id: UUID, payload: ApprovalInput, princip
         rows = checks.waiting_series(uow, standard, curve) if standard is not None else []
         if not rows or rows[0].run_id != payload.series:
             raise ConcurrentProductionUpdate(NOT_WAITING)
-        _put_in_force(uow, vna, standard, rows, reason, principal.actor, now)
+        _put_in_force(uow, vna, standard, rows, reason, principal.actor, now, checks.attempts_before(uow, standard, curve, rows))
     return _decide(factory, instrument_id, principal, now, approve)
 
 
-def _put_in_force(uow, vna, standard, rows: Sequence[VnaBenchItemRow], reason: str, actor: Actor, now: datetime) -> None:
+def attempts_text(before: Mapping[str, int]) -> str:
+    """For the audit, after the reason: how many times the curve was taken before this one; '' — it was the first."""
+    told = [f"{words} — {before[what]}" for what, words in (("abandoned", "брошено незаконченными"), ("disagreed", "подключения разошлись"),
+                                                            ("replaced", "снято и переснято")) if before[what]]
+    return f". Съёмок до этой: {', '.join(told)}" if told else ""
+
+
+def _put_in_force(uow, vna, standard, rows: Sequence[VnaBenchItemRow], reason: str, actor: Actor, now: datetime, before: dict[str, int]) -> None:
     session = uow.session.get(VnaSessionRow, rows[0].session_id)
     run = next(one for one in _runs(session) if one["run_id"] == str(rows[0].run_id))
     swept = _sweeps(uow, rows)
@@ -281,8 +289,9 @@ def _put_in_force(uow, vna, standard, rows: Sequence[VnaBenchItemRow], reason: s
         profile=calibration.profile, vna_temperature_c=(temperatures.get("vna_c") or [None])[0], acm_temperature_c=temperatures.get("acm_c"),
         standard_inventory=card.inventory_number, reference=name, reference_id=curve.id, **values, note=FIRST_ROW_NOTE))
     for event, details, message in (
-            ("production.vna_reference_curve_approved", {"curve_id": str(curve.id), "file_id": str(file_id), "series": str(rows[0].run_id), "reason": reason},
-             f"{vna.inventory_number}: эталонная кривая {card.inventory_number} утверждена. {reason}"),
+            ("production.vna_reference_curve_approved", {"curve_id": str(curve.id), "file_id": str(file_id), "series": str(rows[0].run_id), "reason": reason,
+                                                         "attempts_before": before},
+             f"{vna.inventory_number}: эталонная кривая {card.inventory_number} утверждена. {reason}{attempts_text(before)}"),
             ("production.vna_check_recorded", {"check_id": str(first.id), "kind": first.kind, "passed": True, "source": first.source}, None)):
         uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=vna.id, event_type=event, actor=actor, occurred_at=now,
                                  details={**details, **({"message": message} if message else {})}))

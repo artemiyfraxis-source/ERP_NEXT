@@ -39,6 +39,7 @@ from tests.production.test_vna_control_infrastructure import stored_curve
 from tests.production.test_vna_planner import (band_items, fixture as plan_fixture, one_port_fixture, plan, port as plan_port,
                                                port_fixture, sma_mf, unconfirmed)
 from tests.warehouse.test_vna_jobs import S2_INSTRUMENT, capture  # noqa: F401
+from tests.workflows import test_vna_bench_checks as monthly_check, test_vna_control_api as weekly_check
 from tests.workflows.test_kit_characterization_bench import (act, calibrate as calibrate_band, env as kit_env,  # noqa: F401
                                                              open_kit_session)
 from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and fixtures shared with the bench tests
@@ -60,8 +61,10 @@ from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and f
 )
 from tests.workflows.test_vna_bench_api_more import (_adapter_assembly, _kb_session, _port_adapters, _second_adapter,
                                                      _si_grid_session, _stand_card)
+from tests.workflows.test_vna_bench_checks import measuring  # noqa: F401 — a stand that can begin a monthly check
 from tests.workflows.test_vna_bench_manual_chain import TARGET, bench, face  # noqa: F401 — the «своя сборка» stand
 from tests.workflows.test_vna_bench_stand import _sma_stand
+from tests.workflows.test_vna_control_api import weekly  # noqa: F401 — a stand that can take a reference curve
 from tests.workflows.test_vna_fixture_chain import card, network, profile_points
 from tests.workflows.test_vna_pair_bench import pair_bench, pair_card
 from tests.workflows.test_vna_plan_api import _plan_setup
@@ -280,9 +283,11 @@ EXPECTED = {
     # before a sweep — `_version`, `_gates`, `measure`
     "gate.busy": ("device_busy", "Прибор выполняет команду — дождитесь её окончания"),
     "gate.check": ("calibration_expired", "Проверка калибровки не пройдена — откалибруйте заново"),
+    "gate.check_begun": ("check_begun", "Идёт проверка ВАЦ: закончите её или начните заново"),
     "gate.control": ("control_failed",
         "Последняя проверка «Контрольный переход (еженедельно)» не пройдена — замеры остановлены до выяснения причины "
         "(СТО ФРАК-002-2026, разд. 14)"),
+    "gate.curve_begun": ("check_begun", "Идёт съёмка эталонной кривой: закончите её или начните заново"),
     "gate.kb_controller": ("awaiting_controller",
         "Перемер изделия тоже на границе допуска — ожидается решение контролёра («Принять» или «Брак»)"),
     "gate.kb_remeasure": ("remeasure_reason",
@@ -451,7 +456,8 @@ EXPECTED = {
 # A press that is refused: the ends of the cables (port 1, port 2) it has worn, by the codes of `api.OFF_THE_CABLES`. How each is
 # reached — the test that says the name; every other press of the list wears nothing.
 WEAR = {
-    "gate.check": (1, 1), "gate.control": (1, 1), "gate.kb_controller": (1, 1), "gate.no_calibration": (1, 1),
+    "gate.check": (1, 1), "gate.check_begun": (1, 1), "gate.control": (1, 1), "gate.curve_begun": (1, 1),
+    "gate.kb_controller": (1, 1), "gate.no_calibration": (1, 1),
     "gate.old_calibration": (1, 1), "gate.profile": (1, 1),
     "kb.file_replaced": (1, 1), "kb.norm_changed": (1, 1), "kb.unbounded": (1, 1),
     "measures.band": (1, 0), "measures.fixture_first": (1, 0), "measures.not_ff": (1, 1), "measures.profile": (1, 1),
@@ -986,6 +992,19 @@ def test_the_gate_of_a_failed_control_and_of_an_old_calibration(env):  # noqa: F
     says("gate.control", pressed(env, dut))
     env["clock"].now += timedelta(hours=4, minutes=1)
     says("gate.old_calibration", pressed(env, dut))
+
+
+def test_the_gate_of_a_curve_that_has_begun(weekly):  # noqa: F811
+    weekly_check.appoint(weekly)
+    weekly_check.kit_passed(weekly)
+    weekly_check.take(weekly, 1.020)
+    says("gate.curve_begun", pressed(weekly, dict(kind="instrument", instrument_id=str(weekly["ids"]["dut"]))))
+
+
+def test_the_gate_of_a_monthly_check_that_has_begun(measuring):  # noqa: F811
+    monthly_check.begin(measuring)
+    monthly_check.press(measuring, times=1)
+    says("gate.check_begun", pressed(measuring, dict(kind="instrument", instrument_id=str(measuring["ids"]["dut"]))))
 
 
 def test_the_repeats_of_an_instrument_and_of_an_own_assembly(bench):  # noqa: F811

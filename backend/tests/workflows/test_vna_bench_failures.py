@@ -696,8 +696,8 @@ def test_a_lost_phase_of_a_check_is_repeated_only_for_the_check(env):  # noqa: F
     lost = view["session"]["checks"][0]   # what the screen takes for the check it is in
     assert (lost["status"], lost["finished_at"], failure["through"]) == ("refused", None, None)
     assert retry(env, view, 409, target=dut(env), check_id=None)["detail"] == dict(
-        code="other_target", message="«Повторить» относится к проверке «контрольный переход ВО.009», а на экране выбрано СИ.035 — измерьте "
-                                     "выбранное или начните проверку заново")
+        code="other_target", message="«Повторить» относится к проверке «контрольный переход ВО.009», а на экране выбрано СИ.035 — вернитесь "
+                                     "к проверке или начните её заново")
     # A tab that names the check whatever it shows: two answers are none, the sweep would take the СИ for the measure.
     both = retry(env, view, 409, target=dut(env), check_id=check)["detail"]
     assert both["code"] == "other_target" and "на экране выбрано СИ.035" in both["message"]

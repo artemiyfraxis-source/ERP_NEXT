@@ -3285,7 +3285,7 @@ REFUSED_BOOKED = "refused_booked"   # the snapshot: whom the last such mating wa
 # temperatures — an answer of the instrument, not of a press: its sweep is dropped and counted at once (`_count_at_the_end`).
 OFF_THE_CABLES = {
     "chain_changed", "no_adapter", "not_mating", "adapter_uncharacterized", "no_fixture_file", "station_setup", "pair_invalid",
-    "calibration_expired", "profile_changed", "other_calibration", "control_failed", "no_band", "awaiting_controller"}
+    "calibration_expired", "profile_changed", "other_calibration", "control_failed", "check_begun", "no_band", "awaiting_controller"}
 
 
 def _on_record(uow, row, again) -> bool:
@@ -3611,7 +3611,7 @@ def _refuse_another_object(uow, row, lost: dict, chosen: RetryInput) -> None:
         same = single and chosen.check_id == lost["run_id"]
     if not same and lost["kind"] in CHECK_NAMES:
         raise Refusal("other_target", f"«Повторить» относится к проверке «{name}», а на экране выбрано {_chosen_name(uow, row, chosen)} "
-                                      "— измерьте выбранное или начните проверку заново")
+                                      "— вернитесь к проверке или начните её заново")
     if not same:
         raise Refusal("other_target", f"«Повторить» относится к {name}, а на экране выбрано {_chosen_name(uow, row, chosen)} — вернитесь "
                                       f"к {name} или измерьте выбранное заново")
@@ -5302,6 +5302,8 @@ def _gates(uow, row, now, kind):
         if failed:
             raise Refusal("control_failed", f"Последняя проверка «{failed[0]['label']}» не пройдена — замеры остановлены "
                                             "до выяснения причины (СТО ФРАК-002-2026, разд. 14)")
+        from .vna_bench_checks import refuse_over_a_check   # the checks import this module
+        refuse_over_a_check(uow, row)
 
 
 def _view_context(uow, row) -> tuple[ItemLimits | None, tuple[float, float], float | None, float | None]:

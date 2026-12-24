@@ -8,12 +8,14 @@ of them all (`journal_note`) — pure, over the accepted bench items of one chec
 checks themselves: a run of the session (`vna_bench_api`), a connection a press, a verdict in the journal (form В.1).
 
 A check may be begun again — under a new calibration, in another session — but never without a trace: its row names every
-series that was out of tolerance since the row before it (`_left_out`), and the audit of the VNA — each repeat and each check
-left unfinished for a new one (`_journal_choice`).
+series that was out of tolerance since the row before it (`_left_out`), and the audit of the VNA — each repeat and each check,
+or capture of a curve, left unfinished for a new one (`_journal_choice`). Once a connection of it is taken, what stands between
+the cables is of the check: no item is measured through it (`refuse_over_a_check`).
 
 The weekly check (14.1, 14.3) compares the appointed control adapter with its reference curve in force. The curve itself is a
 run of the same adapter — three connections: the second repeats the first, their mean is the curve, the third is compared with
-it. Here it is only measured; a superadministrator puts it in force in the VNA's card (`vna_control_api`)."""
+it. Here it is only measured; a superadministrator puts it in force in the VNA's card (`vna_control_api`) and sees there how
+many times it was taken before (`attempts_before`)."""
 
 from __future__ import annotations
 
@@ -27,7 +29,7 @@ from uuid import UUID, uuid4, uuid5
 
 from fastapi import APIRouter
 from pydantic import Field
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 
 from app.modules.production import vna_bench as bench
 from app.modules.production.domain import ProductionValidationError
@@ -322,9 +324,12 @@ FLEX_PHASES = (("load_p1", "LOAD на кабеле порта 1, кабель и
                ("thru_memory", "Перемычка, кабели в рабочем положении — графики запоминаются", "thru"),
                ("thru_flex", "Перемычка, кабели изогнуты", "thru_bent"))
 REFERENCE = "reference"   # the mode of a weekly run that takes a new curve
+OF_A_CURVE = and_(VnaBenchItemRow.kind == "control_standard", VnaBenchItemRow.result["mode"].as_string() == REFERENCE)   # a connection of one
 LIMITS_NOTE = "Пределы предварительные — до сверки на стенде"   # until the bench check with the owner; then these words go
 FLEX_DROPPED = "Шевеление кабелей отменено владельцем (26.11.2026): после калибровки АКМ оно не нужно"
 NEWER_CHECK = "После этой проверки начата новая — продолжайте её"
+CHECK_BEGUN = "Идёт проверка ВАЦ: закончите её или начните заново"
+CURVE_BEGUN = "Идёт съёмка эталонной кривой: закончите её или начните заново"
 KIT_AGENT = "2.16.1"   # an older one drops the short S2VNA answers for as «SHOR»: the kit would look broken
 FIX_THE_CARD = "Исправьте карточку или закройте сеанс"
 ABANDONED = "production.vna_check_abandoned"
@@ -504,6 +509,31 @@ def _last_monthly(row) -> str | None:
     return next((run["run_id"] for run in reversed(_runs(row)) if run["kind"] == "kit_standards"), None)
 
 
+def _goes_on(row, run) -> bool:
+    """May this check still be gone on with? A monthly one — until a newer monthly one is begun: the others do not take its place. A
+    weekly one and a new curve — while no check was begun after it: the person was told that what is taken of it is given up."""
+    if run["kind"] == "kit_standards":
+        return _last_monthly(row) == run["run_id"]
+    return [one["run_id"] for one in _runs(row) if one["kind"] in CHECK_NAMES][-1:] == [run["run_id"]]
+
+
+def _unspoken(made) -> list:
+    """Of the connections made in a check, in order — those no verdict speaks of: taken since the last one it was over with."""
+    return made[next((n for n in range(len(made), 0, -1) if _ends(made[n - 1])), 0):]
+
+
+def refuse_over_a_check(uow, row) -> None:
+    """Before an item is measured (`_gates`), whatever window asks. A check with a connection taken goes on with what stands between the
+    cables — a piece of the kit, the control adapter: swept as an item, it would be written down as that item, and the check become
+    «Прервано» without a word. With nothing taken it holds nobody: it may have been begun by mistake, and a new calibration, for
+    which the cables were cleared, begins it from its first connection anyway."""
+    current = str(row.calibration_check_id)
+    for run in _runs(row):
+        if run["kind"] in ("control_standard", "kit_standards") and _goes_on(row, run) and any(
+                _calibration_of([one]) == current for one in _unspoken(VnaSessionRepository(uow.session).items(row.id, run["run_id"]))):
+            raise Refusal("check_begun", CURVE_BEGUN if run.get("mode") == REFERENCE else CHECK_BEGUN)
+
+
 def _repeat_view(row, run, made, rows, series: list[Series]) -> dict:
     """14.8.2: the piece that may be taken once more now, and the one that is — by whose word and why; `dropped` — the repeats a new
     calibration has ended: their connections stay in the base (`made` — all of this check), out of the count, not out of sight."""
@@ -546,29 +576,39 @@ def _left_out(uow, row, own: Collection[UUID], now: datetime) -> list[str]:
     return found
 
 
-def _left_unfinished(uow, repository, row, now: datetime) -> dict | None:
-    """What a new monthly check leaves behind in the last one of this VNA: the connections no row of the journal speaks of and what
-    was out of tolerance among them; None — nothing, or it was said already. The last one may be of another session, closed in the
-    middle of the check: nobody goes on from it either (`_last_monthly`)."""
+def _left_unfinished(uow, repository, row, now: datetime, kind: str) -> list[dict]:
+    """What the check that is begun now (`kind`) leaves behind for good: the connections no verdict speaks of, of the last monthly
+    check when a monthly one is begun, and of the last capture of a curve whatever is begun (`_goes_on`). Said once. The last one may
+    be of another session, closed in the middle of it: nobody goes on from it either, and it is that session's, of the person who
+    was making it — not of the one who begins the new one."""
+    monthly = [_abandoned(uow, repository, row, now, VnaBenchItemRow.kind == kind)] if kind == "kit_standards" else []
+    return [one for one in (_abandoned(uow, repository, row, now, OF_A_CURVE), *monthly) if one is not None]
+
+
+def _abandoned(uow, repository, row, now: datetime, such) -> dict | None:
+    """For the audit: of the last run of this VNA with such connections — how many were taken and what they had shown. A capture shows
+    it after its second connection already: begun anew until it looks well, it must not pass for the first one."""
     item = VnaBenchItemRow
     last = uow.session.scalar(
         select(item).join(VnaSessionRow, VnaSessionRow.id == item.session_id).join(VnaCommandRow, VnaCommandRow.id == item.command_id)
-        .where(VnaSessionRow.instrument_id == row.instrument_id, item.kind == "kit_standards")
+        .where(VnaSessionRow.instrument_id == row.instrument_id, such)
         .order_by(item.created_at.desc(), VnaCommandRow.expected_version.desc()).limit(1))
     if last is None or any(told.details.get("check_id") == str(last.run_id)
                            for told in uow.audit.for_aggregate(row.instrument_id, (ABANDONED,))):
         return None
-    rows = repository.items(last.session_id, last.run_id)
-    written = next((n for n in range(len(rows), 0, -1) if rows[n - 1].result.get("check_id")), 0)
-    series: dict[UUID, list] = {}
-    for made in rows[written:]:
-        series.setdefault(made.group_id, []).append(made)
-    if not series:
+    made = _unspoken(repository.items(last.session_id, last.run_id))
+    if not made:
         return None
-    # Whose check it was, not who begins the new one: it may be of another session, of another person.
-    operator = uow.session.get(VnaSessionRow, last.session_id).snapshot["operator"]["name"]
-    return dict(session_id=str(last.session_id), check_id=str(last.run_id), operator=operator, made=len(rows) - written,
-                last_at=as_utc(bench.aware(last.created_at, now)).isoformat(), out=[said for one in series.values() if (said := out_text(one))])
+    if last.kind == "kit_standards":
+        series: dict[UUID, list] = {}
+        for one in made:
+            series.setdefault(one.group_id, []).append(one)
+        shown = dict(out=[said for one in series.values() if (said := out_text(one))])
+    else:
+        shown = dict(kind=REFERENCE, seen=[f"подключение {one.connection_no} — {one.result['result_text']}" for one in made if one.connection_no > 1])
+    return dict(session_id=str(last.session_id), check_id=str(last.run_id), new_session_id=str(row.id),
+                operator=uow.session.get(VnaSessionRow, last.session_id).snapshot["operator"]["name"], made=len(made),
+                last_at=as_utc(bench.aware(last.created_at, now)).isoformat(), **shown)
 
 
 def _journal_choice(uow, principal, row, now, event_type: str, **details) -> None:
@@ -600,19 +640,36 @@ def refuse_other_grid(row) -> None:
         raise Refusal("other_calibration", "Проверки мерами — на сетке «ОТК — переход»; откройте сеанс без КБ")
 
 
+def _curve_connections(uow, standard: VnaControlStandardRow, curve: VnaReferenceCurveRow | None) -> list[VnaBenchItemRow]:
+    """Every connection taken for a curve of this appointment since the one in force, the latest first."""
+    item, since = VnaBenchItemRow, curve.taken_at if curve is not None else standard.appointed_at
+    return list(uow.session.scalars(
+        select(item).join(VnaSessionRow, VnaSessionRow.id == item.session_id).join(VnaCommandRow, VnaCommandRow.id == item.command_id)
+        .where(VnaSessionRow.instrument_id == standard.vna_id, OF_A_CURVE, item.instrument_id == standard.adapter_id, item.created_at >= since)
+        .order_by(item.created_at.desc(), VnaCommandRow.expected_version.desc())))
+
+
 def waiting_series(uow, standard: VnaControlStandardRow, curve: VnaReferenceCurveRow | None) -> list[VnaBenchItemRow]:
     """The three connections of the curve that waits for approval: the last attempt of this appointment, if it is whole, agrees
     and was made after the curve in force. An attempt begun later takes the place of the one before, whatever it came to."""
-    item, since = VnaBenchItemRow, curve.taken_at if curve is not None else standard.appointed_at
-    made = uow.session.scalars(
-        select(item).join(VnaSessionRow, VnaSessionRow.id == item.session_id).join(VnaCommandRow, VnaCommandRow.id == item.command_id)
-        .where(VnaSessionRow.instrument_id == standard.vna_id, item.kind == "control_standard",
-               item.instrument_id == standard.adapter_id, item.created_at >= since)
-        .order_by(item.created_at.desc(), VnaCommandRow.expected_version.desc()))
-    last = next((one for one in made if one.result.get("mode") == REFERENCE), None)
+    last = next(iter(_curve_connections(uow, standard, curve)), None)
     if last is None or not last.result.get("curve_measured") or last.recorded_file_id is not None:
         return []
     return [one for one in VnaSessionRepository(uow.session).items(last.session_id, last.run_id) if one.group_id == last.group_id]
+
+
+def attempts_before(uow, standard: VnaControlStandardRow, curve: VnaReferenceCurveRow | None, waiting: Sequence[VnaBenchItemRow]) -> dict[str, int]:
+    """How many times the curve was taken before the one that waits (`waiting`): left unfinished, with connections that disagreed, and
+    whole — but taken once more all the same. The second connection already tells how far it is from the first, so whoever approves
+    has to know that this one is not the only one. One attempt — the connections under one calibration (`group_id`)."""
+    ended: dict[UUID, bool | None] = {}
+    for one in _curve_connections(uow, standard, curve):
+        if one.recorded_file_id is not None:
+            break   # the curve in force, and what was taken before it
+        if one.group_id != waiting[0].group_id:
+            ended.setdefault(one.group_id, one.result.get("curve_measured"))   # the latest of its connections comes first
+    came_to = list(ended.values())
+    return dict(abandoned=came_to.count(None), disagreed=came_to.count(False), replaced=came_to.count(True))
 
 
 def control_of(uow, row, now, mode: str) -> Control:
@@ -732,8 +789,8 @@ def start_check(session_id: UUID, payload: CheckInput, principal: Person, now: N
                              selection=payload.selection)
             steps = bench.item_steps(profile, bench_screen(_screen(uow, "engineer")), None, meta)
             steps.append(bench.step("read_kit", dict(label=payload.label), item=meta))
-            if left := _left_unfinished(uow, repository, row, now):
-                _journal_choice(uow, principal, row, now, ABANDONED, **left)
+        for left in _left_unfinished(uow, repository, row, now, kind):
+            _journal_choice(uow, principal, row, now, ABANDONED, **left)
         repository.append(row, steps, now, error="")
     return _act(factory, session_id, principal, now, action, disconnects=True)
 
@@ -746,7 +803,7 @@ def check_next(session_id: UUID, check_id: str, payload: NextInput, principal: P
         run = next((r for r in _runs(row) if r["run_id"] == check_id and r["kind"] in CHECK_NAMES), None)
         if run is None:
             raise KeyError("Проверка сеанса не найдена")
-        if run["kind"] == "kit_standards" and _last_monthly(row) != check_id:
+        if not _goes_on(row, run):
             raise Refusal("stale", NEWER_CHECK)
         if run["kind"] == "control_standard":
             refuse_weekly_sweep(uow, row, run, payload.mode)
@@ -798,9 +855,9 @@ def _phase_matings(uow, row, check_id: str) -> list[dict]:
     Nothing when the check waits for no connection — it is over, its kit is not read yet, a newer one was begun, a card no longer
     says which piece goes on the port: a refused press connected nothing then."""
     run = next((r for r in _runs(row) if r["run_id"] == check_id and r["kind"] in CHECK_NAMES), None)
-    monthly = run is not None and run["kind"] == "kit_standards"
-    if run is None or (monthly and _last_monthly(row) != check_id):
+    if run is None or not _goes_on(row, run):
         return []
+    monthly = run["kind"] == "kit_standards"
     counted = _series_rows(row, VnaSessionRepository(uow.session).items(row.id, check_id))
     try:
         phases = _phases(uow, row, run, counted, _commands(uow, row))
