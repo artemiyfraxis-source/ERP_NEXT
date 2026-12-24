@@ -6,20 +6,10 @@
 set -uo pipefail
 export ERP_HOME=${ERP_HOME:-/opt/erp}
 REPO=${ERP_GIT_REPO:-git@github.com:artemiyfraxis-source/ERP_NEXT.git}
-# shellcheck source=deploy/common.sh
-. "$(cd "$(dirname "$0")" && pwd)/common.sh"
 key=$ERP_HOME/config/github-deploy-key
 seen=$ERP_HOME/status/update-request.seen
 slug=${ERP_GITHUB_REPO:-$(printf '%s' "$REPO" | sed 's#^.*github\.com[:/]##; s#\.git$##')}
 github_api=${ERP_GITHUB_API:-https://api.github.com}
-# What an update or a restore has left unfinished (serverstate.py `next`) is put in order within 2 minutes, not at the next scheduled run, and the banner says
-# what happened. Never beside a running update or the owner's command, and short: they wait for the same lock.
-here=$(cd "$(dirname "$0")" && pwd)
-if find_python && [ "$("$python" "$here/serverstate.py" next)" = recover ]; then
-  ERP_LOOK_SECONDS=10 ERP_START_SECONDS=120 bash "$here/recover.sh"
-fi
-# A request nobody has answered yet: its unit found the server busy, or was stopped by a power cut.
-if [ -f "$ERP_HOME/update-now" ]; then systemctl start --no-block erp-update-now.service; fi
 [ -f "$key" ] || exit 0
 export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 # Every GitHub step is time-bounded (19.11.2026: a stalled fetch hung 33 min and blocked the release). On a timeout we
@@ -60,7 +50,7 @@ sys.exit(0 if (
     and people == [owner, owner] and str(run.get("display_title")).split()[-1:] == ["approve=" + revision]
 ) else 1)' "$slug" "$1" 2>/dev/null || return 1
 }
-approved="" run="" asked="" wanted=""
+approved="" run="" asked=""
 tmp=$(mktemp -d)
 # Only the commit object is needed: a partial fetch without trees (08.12.2026: at ~20-50 KB/s the full depth-1 tree,
 # ~8 MB, never fit in 120 s and the button hung 45 min; the commit alone is ~70 KB).
@@ -74,7 +64,6 @@ if git init -q --bare "$tmp" 2>/dev/null && git -C "$tmp" remote add origin "$RE
   fi
   message=$(git -C "$tmp" log -1 --format=%B FETCH_HEAD 2>/dev/null)
   asked=$(git -C "$tmp" log -1 --format=%ct FETCH_HEAD 2>/dev/null)
-  wanted=$(git -C "$tmp" cat-file -p FETCH_HEAD 2>/dev/null | sed -n 's/^parent //p' | head -1)   # main at that moment
   approved=$(grep -Eo 'approve=[0-9a-z_]+' <<< "$message" | head -n1 | cut -d= -f2)
   run=$(grep -Eo 'run=[0-9]+' <<< "$message" | head -n1 | cut -d= -f2)
 fi
@@ -82,13 +71,15 @@ rm -rf "$tmp"
 # The server or GitHub was out of reach for long: an update asked for at night must not start in the middle of the shift.
 if [ -n "$asked" ] && [ $(($(date +%s) - asked)) -gt "${ERP_REQUEST_MAX_AGE:-3600}" ]; then
   echo "запрос устарел (старше часа) — не выполняется"
-  save "$seen" "$req"; rm -f "$approved_file"
-  installed=$(cat "$prod/REVISION" 2>/dev/null)
-  if [ -n "$installed" ] && [ -n "$wanted" ] && { [ "${wanted#"$installed"}" != "$wanted" ] ||
-    git -C "$ERP_HOME/src" merge-base --is-ancestor "$wanted" "$installed" 2>/dev/null; }; then
-    echo "то, о чём просили, уже установлено: $installed"; exit 0
-  fi
-  write_status update "запрос устарел — нажмите «Обновить сервер» снова" ""
+  echo "$req" > "$seen"; : > "$ERP_HOME/status/migration-approved"
+  python3 - "$ERP_HOME/status/update-status.json" <<'PY' && mv "$ERP_HOME/status/update-status.json.tmp" "$ERP_HOME/status/update-status.json"
+import datetime, json, os, sys
+path = sys.argv[1] + ".tmp"
+with open(path, "w", encoding="utf-8") as out:
+    json.dump({"ok": False, "kind": "update", "reason": "запрос устарел — нажмите «Обновить сервер» снова", "retry": None,
+               "finished_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}, out, ensure_ascii=False)
+os.chmod(path, 0o644)
+PY
   exit 0
 fi
 if [ -n "$approved" ]; then
@@ -101,11 +92,10 @@ if [ -n "$approved" ]; then
     approved=""
   fi
 fi
-save "$seen" "$req"
-rm -f "$approved_file"
-if [ -n "$approved" ]; then   # its hour runs from the request, not from now
-  echo "$approved" > "$approved_file"; touch -d "@${asked:-$(date +%s)}" "$approved_file"
-fi
+echo "$req" > "$seen"
+mkdir -p "$ERP_HOME/status"
+printf '%s
+' "$approved" > "$ERP_HOME/status/migration-approved"
 [ -n "$approved" ] && echo "разрешена миграция $approved"
 touch "$ERP_HOME/update-now"
-systemctl start --no-block erp-update-now.service
+systemctl start --no-block erp-auto-update.service

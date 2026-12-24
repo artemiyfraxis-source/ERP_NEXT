@@ -54,8 +54,6 @@ for name in db api; do
   check "rehearsal $name has a memory ceiling" has docker-compose.rehearsal.yml "$name" mem_limit
   check "rehearsal $name gives way first" has docker-compose.rehearsal.yml "$name" 'oom_score_adj: 800'
 done
-# shellcheck disable=SC2016 # the text of erp.sh
-check "a one-off command has a smaller ceiling of its own" in_file deploy/erp.sh 'cli) shift; export ERP_API_MEMORY=${ERP_CLI_MEMORY:-8g}; exec'
 for at in "docker-compose.yml api" "docker-compose.yml worker" "docker-compose.rehearsal.yml api"; do
   # shellcheck disable=SC2086  # file and service
   { check "$at is read-only" has $at 'read_only: true'; check "$at has its own /tmp" has $at 'tmpfs: ["/tmp:'; }

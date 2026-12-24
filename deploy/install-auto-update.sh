@@ -24,20 +24,7 @@ Wants=network-online.target
 Type=oneshot
 Environment=ERP_HOME=$ERP_HOME
 ExecStart=/bin/bash $ERP_HOME/app/deploy/auto-update.sh
-TimeoutStartSec=60min
-UNIT
-# Asked for (the button, `erp-update now`): a unit of its own, so that a request never joins a scheduled run — it waits for it.
-# Each run in it is limited to an hour by auto-update.sh itself.
-cat > /etc/systemd/system/erp-update-now.service <<UNIT
-[Unit]
-Description=ERP update asked for (GitHub button, erp-update now)
-After=network-online.target docker.service
-Wants=network-online.target
-[Service]
-Type=oneshot
-Environment=ERP_HOME=$ERP_HOME
-ExecStart=/bin/bash $ERP_HOME/app/deploy/auto-update.sh --asked
-TimeoutStartSec=4h
+TimeoutStartSec=45min
 UNIT
 cat > /etc/systemd/system/erp-auto-update.timer <<UNIT
 [Unit]
@@ -52,7 +39,7 @@ UNIT
 cat > /usr/local/bin/erp-update <<CMD
 #!/usr/bin/env bash
 case "\${1:-status}" in
-  now) touch $ERP_HOME/update-now && systemctl start erp-update-now.service; journalctl -u erp-update-now -n 2 --no-pager -o cat ;;
+  now) touch $ERP_HOME/update-now && systemctl start erp-auto-update.service; journalctl -u erp-auto-update -n 2 --no-pager -o cat ;;
   status) echo "версия: \$(cat $ERP_HOME/app/REVISION)"; systemctl list-timers erp-auto-update.timer --no-pager | head -2
           [ -f $ERP_HOME/status/update-status.json ] && cat $ERP_HOME/status/update-status.json && echo
           tail -5 $ERP_HOME/status/update-last.log 2>/dev/null ;;

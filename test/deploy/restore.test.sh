@@ -11,10 +11,6 @@ rstubs=$(cd "$(dirname "$0")/stubs-restore" && pwd)
 work=$(mktemp -d)
 trap '[ -n "${KEEP_WORK:-}" ] && echo "kept $work" || rm -rf "$work"' EXIT
 passed=0 failed=0
-native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
-unix=$work; work=$(native "$work")
-# shellcheck source=test/deploy/python.sh
-. "$repo/test/deploy/python.sh" || exit
 mkdir -p "$work/bin"
 if ! command -v flock >/dev/null 2>&1; then   # Git Bash on Windows: the lock itself is covered by backup.test.sh on CI
   printf '#!/usr/bin/env bash\nexit 0\n' > "$work/bin/flock"; chmod +x "$work/bin/flock"
@@ -23,7 +19,7 @@ fi
 setup() {  # name — production erp at 0088_x (with a table the old dump lacks); a daily dump at 0087_w
   home=$work/$1
   mkdir -p "$home/app" "$home/config" "$home/status" "$home/backups" "$home/stub/dbs/erp" "$home/stub/dump"
-  cp -R "$repo/deploy" "$home/app/deploy"; echo code123 > "$home/app/REVISION"
+  cp -R "$repo/deploy" "$home/app/deploy"
   : > "$home/config/.env"
   echo 0088_x > "$home/stub/dbs/erp/rev"
   printf 'alembic_version 1\napi_tokens 4\nitems 5\norders 2\n' > "$home/stub/dbs/erp/counts"
@@ -32,14 +28,13 @@ setup() {  # name — production erp at 0088_x (with a table the old dump lacks)
   echo running > "$home/stub/api"
   : > "$home/docker.log"
   unset STUB_RESTORE_RC STUB_MUTATE_SOURCE STUB_COUNT_SKEW STUB_INTEGRITY_RC STUB_SAFETY_FAIL STUB_RENAME_FAIL STUB_HEALTH_RC
-  export ERP_HOME=$home STUB_STATE=$home/stub STUB_LOG=$home/docker.log STUB_HEAD=0087_w ERP_HEALTH_TRIES=1 ERP_HEALTH_SECONDS=0 ERP_DB_SECONDS=0
-  unset STUB_KILL_AFTER_STOP
-  BACKUP_ROOT=$home/backups BACKUP_MIN_FREE_MB=0 PATH="$stubs:$unix/bin:$PATH" bash "$repo/deploy/backup-loop.sh" --now >/dev/null 2>&1
+  export ERP_HOME=$home STUB_STATE=$home/stub STUB_LOG=$home/docker.log STUB_HEAD=0087_w ERP_HEALTH_TRIES=1
+  BACKUP_ROOT=$home/backups BACKUP_MIN_FREE_MB=0 PATH="$stubs:$work/bin:$PATH" bash "$repo/deploy/backup-loop.sh" --now >/dev/null 2>&1
   dump=$(find "$home/backups/daily" -name '*.dump' | head -1)
   dump_hash=$(sha256sum < "$dump" | cut -d' ' -f1)
 }
 run_restore() {  # [dump]
-  PATH="$pybin:$rstubs:$stubs:$unix/bin:$PATH" bash "$home/app/deploy/restore.sh" "${1:-$dump}" ${2:+"$2"} > "$home/out.log" 2>&1
+  PATH="$rstubs:$stubs:$work/bin:$PATH" bash "$home/app/deploy/restore.sh" "${1:-$dump}" > "$home/out.log" 2>&1
   rc=$?
 }
 not() { ! "$@"; }
@@ -62,10 +57,6 @@ only_erp() { [ "$(dbs)" = "erp " ]; }
 api_is() { [ "$(cat "$home/stub/api")" = "$1" ]; }
 source_intact() { [ "$(sha256sum < "$dump" | cut -d' ' -f1)" = "$dump_hash" ] && (cd "$(dirname "$dump")" && sha256sum -c --status "$(basename "$dump").sha256"); }
 result_has() { grep -q -F -- "$1" "$home/status/restore-result.json"; }
-held() { [ -e "$home/status/update-hold" ]; }
-state() { sed -n 's/.*"state": "\([a-z-]*\)".*/\1/p' "$home/status/update-switch" 2>/dev/null; }
-settled() { ! held && [ -z "$(state)" ]; }
-tick() { PATH="$pybin:$rstubs:$stubs:$unix/bin:$PATH" ERP_LOOK_SECONDS=0 ERP_START_SECONDS=0 bash "$home/app/deploy/recover.sh" > "$home/out.log" 2>&1; rc=$?; }
 untouched() {  # production as before: old revision, api running, no other database, never stopped
   [ "$(db_rev erp)" = 0088_x ] && only_erp && api_is running && hasnt "stop api worker"
 }
@@ -90,7 +81,6 @@ check "one transaction for both renames" has "-1 -c ALTER DATABASE erp RENAME TO
 check "started after the switch" before "RENAME TO" "start api worker"
 check "api running" api_is running
 check "result ok" result_has '"ok": true'
-check "nothing is left unfinished, no HOLD" settled
 check "integrity snapshot saved" bash -c "ls '$home'/status/restore/*/restored.json >/dev/null"
 
 case_name="checksum does not match"
@@ -101,7 +91,6 @@ check "exit 1" [ "$rc" = 1 ]
 check "nothing created" hasnt "CREATE DATABASE"
 check "production untouched" untouched
 check "result names the step" result_has '"step": "checksum"'
-check "no HOLD: nothing has changed" settled
 
 case_name="pg_restore fails half-way"
 setup halfway
@@ -147,43 +136,6 @@ check "old database still erp, nothing renamed (2)" only_erp
 check "old database still erp, nothing renamed (3)" hasnt "RENAME TO"
 check "api started again" before "stop api worker" "start api worker"
 check "api started again (2)" api_is running
-check "no HOLD: it is as before" settled
-
-case_name="HOLD that stood before a restore by hand"
-setup stood; echo '{"reason": "раньше", "since": "вчера"}' > "$home/status/update-hold"
-run_restore
-check "exit 0" [ "$rc" = 0 ]
-check "it still stands, with its own reason" grep -q '"раньше"' "$home/status/update-hold"
-
-case_name="cut off after the stop"
-setup cut; export STUB_KILL_AFTER_STOP=1; run_restore; unset STUB_KILL_AFTER_STOP
-for _ in $(seq 1 100); do ( PATH="$pybin:$PATH"; flock -n 7 ) 7>> "$home/status/update.lock" && break; sleep 0.1; done   # the last of the killed run is gone
-check "the site is down" api_is stopped
-# Windows kills only one of the two: what the other one leaves is not the state after a power cut.
-mark='{"state": "by-hand", "rev": "code123", "dump": "x", "under": null, "over": 0}'
-if command -v cygpath >/dev/null 2>&1; then echo "$mark" > "$home/status/update-switch"; echo '{}' > "$home/status/update-hold"; fi
-check "HOLD and the mark are there" [ "$(state)" = by-hand ]
-export STUB_HEAD=0088_x; tick
-check "the 2-minute timer brings it up" api_is running
-check "the database is the one before" [ "$(db_rev erp)" = 0088_x ]
-check "HOLD stays until somebody has looked" held
-
-case_name="over an unfinished update"
-setup over; echo '{"state": "red", "rev": "code123", "head": "0087_w", "image": "new", "old": "older", "was": "0086_v", "dump": "x", "old_image": "old"}' > "$home/status/update-switch"
-echo stopped > "$home/stub/api"; run_restore
-check "refused" [ "$rc" = 1 ]
-check "with the two commands and the words that insist" grep -q 'recover.sh --restore или recover.sh --accept. Всё равно эту копию — restore.sh .* --over-update' "$home/out.log"
-check "nothing called but questions" hasnt "stop api worker"
-check "the mark is the same" [ "$(state)" = red ]
-export STUB_RESTORE_RC=1; run_restore "$dump" --over-update; unset STUB_RESTORE_RC
-check "insisted, and it does not go: exit 1" [ "$rc" = 1 ]
-check "red as before" [ "$(state)" = red ]
-check "the API is not started over a red check" api_is stopped
-run_restore "$dump" --over-update
-check "insisted: exit 0" [ "$rc" = 0 ]
-check "it is the dump" [ "$(db_rev erp)" = 0087_w ]
-check "api runs" api_is running
-check "no mark" [ -z "$(state)" ]
 
 case_name="rename fails"
 setup rename
@@ -204,13 +156,6 @@ check "erp holds exactly the dump (2)" not grep -q api_tokens "$home/stub/dbs/er
 check "api and worker stay stopped" api_is stopped
 check "previous database kept" bash -c "ls '$home/stub/dbs' | grep -q '^erp_prev_'"
 check "says what to do" grep -q 'push.ps1 -Ref' "$home/out.log"
-check "HOLD: the night run must not migrate what a person has just restored" held
-check "and a mark" [ "$(state)" = by-hand ]
-check "the dump is protected from rotation" grep -qxF "daily/$(basename "$dump")" "$home/backups/.protected"
-check "the banner says what is there and what to press" grep -q 'база восстановлена из копии вручную (ревизия 0087_w), код code123 ждёт другую.*кнопка «Обновить сервер»' "$home/status/update-status.json"
-tick
-check "the 2-minute timer leaves it" api_is stopped
-check "exit 2: it waits" [ "$rc" = 2 ]
 
 case_name="health red after the switch"
 setup health
@@ -221,7 +166,6 @@ check "old database back as erp" [ "$(db_rev erp)" = 0088_x ]
 check "restored one kept aside" bash -c "ls '$home/stub/dbs' | grep -q '^erp_restore_' && ! ls '$home/stub/dbs' | grep -q '^erp_prev_'"
 check "api running again" api_is running
 check "result names rollback" result_has '"step": "rollback"'
-check "nothing is left unfinished, no HOLD: it is as before" settled
 
 case_name="dump without .sha256 (before 10.10.2026)"
 setup nosum

@@ -2,7 +2,7 @@
 # `git archive` — the working tree, branches and stash are not touched — copies it to the server and runs
 # bootstrap.sh (first time) or update.sh (every next time, with a backup first).
 #   .\deploy\push.ps1 -Server erp-server                 # ERP from origin/main (сервер в цеху; -User или ERP_SERVER_USER)
-#   .\deploy\push.ps1 -Server 203.0.113.10 -Ref <sha>    # a specific commit (rollback); the night run then installs nothing until the button
+#   .\deploy\push.ps1 -Server 203.0.113.10 -Ref <sha>    # a specific commit (rollback)
 #   .\deploy\push.ps1 -Server 203.0.113.10 -GoogleKey <ключ erp-reader>.json   # first time
 #   .\deploy\push.ps1 -Server 203.0.113.10 -GoogleKey … -LoadBase   # + admin, staff, references; secrets come back to
 #       $HOME\Documents\AI\Projects\erp-server-secrets (admin.txt, staff-pins.txt — not in git)
@@ -30,7 +30,6 @@ New-Item -ItemType Directory $tmp | Out-Null
 
 git -C $ErpRepo fetch origin
 $rev = (git -C $ErpRepo rev-parse --short $Ref).Trim()
-$ofMain = if ((git -C $ErpRepo rev-parse "$Ref^{commit}") -eq (git -C $ErpRepo rev-parse origin/main)) { 1 } else { 0 }
 git -C $ErpRepo archive --format=tar.gz -o "$tmp\app.tar.gz" $Ref
 if (Test-Path $SupplymapRepo) {
   git -C $SupplymapRepo fetch origin
@@ -47,13 +46,31 @@ if ($GoogleKey) {
   if ($LASTEXITCODE) { throw 'install key failed' }
 }
 $prep = if ($Prepare) { 1 } else { 0 }
-# The scripts that decide whether this version may be installed come from this PC, not from the version: an old one has none of them.
-$tools = 'push-apply.sh', 'common.sh', 'serverstate.py' | ForEach-Object { Join-Path $PSScriptRoot $_ }
-& ssh @ssh $target "rm -rf /tmp/erp-push && mkdir -m 700 /tmp/erp-push"
-if ($LASTEXITCODE) { throw 'ssh failed' }
-& scp @ssh @tools "${target}:/tmp/erp-push/"
+$remote = @"
+set -e
+mkdir -p /opt/erp/supplymap
+if [ -f /tmp/supplymap.tar.gz ]; then rm -rf /opt/erp/supplymap/*; tar -xzf /tmp/supplymap.tar.gz -C /opt/erp/supplymap; fi
+if [ -d /opt/erp/app ]; then
+  rm -rf /opt/erp/app.new; mkdir -p /opt/erp/app.new; tar -xzf /tmp/app.tar.gz -C /opt/erp/app.new
+  echo $rev > /opt/erp/app.new/REVISION
+  if [ "$prep" = 1 ]; then bash /opt/erp/app.new/deploy/prepare-host.sh; fi
+  bash /opt/erp/app.new/deploy/update.sh
+else
+  mkdir -p /opt/erp/app; tar -xzf /tmp/app.tar.gz -C /opt/erp/app
+  echo $rev > /opt/erp/app/REVISION
+  bash /opt/erp/app/deploy/prepare-host.sh
+  bash /opt/erp/app/deploy/bootstrap.sh $Domain
+fi
+rm -f /tmp/app.tar.gz /tmp/supplymap.tar.gz
+"@
+$remote = $remote -replace "`r", ''
+# The script goes as a BOM-less file, not through a pipe: Windows PowerShell prefixes piped stdin with a BOM and bash
+# then reads «<BOM>set» on line 1 (08.12.2026: the push stopped after unpacking app.new).
+$remoteFile = Join-Path $tmp 'remote.sh'
+[IO.File]::WriteAllText($remoteFile, $remote, (New-Object System.Text.UTF8Encoding $false))
+& scp @ssh $remoteFile "${target}:/tmp/erp-push-remote.sh"
 if ($LASTEXITCODE) { throw 'scp script failed' }
-& ssh @ssh $target "${sudo}bash /tmp/erp-push/push-apply.sh $rev $ofMain $prep $Domain"
+& ssh @ssh $target "${sudo}bash /tmp/erp-push-remote.sh"
 if ($LASTEXITCODE) { throw "deploy failed on $Server" }
 Remove-Item -Recurse -Force $tmp
 Write-Host "Выложено: $rev"

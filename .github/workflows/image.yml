@@ -1,8 +1,7 @@
 # Builds the server image as deploy/update.sh does and starts it with the production compose files on a throwaway database
-# (test/deploy/image-start.sh), takes an installation of `main` through the update to this commit
-# (test/deploy/first-release-real.sh) and plays the updates that go wrong: one killed half-way, two with a red data check, one
-# whose API does not start, with a run of the timer after each way back (test/deploy/update-real.sh). Without it the first build of a changed Dockerfile happens on the
-# shop's server.
+# (test/deploy/image-start.sh), then takes it through a whole update with a migration
+# (test/deploy/update-real.sh) and an installation of `main` through the update to this commit
+# (test/deploy/first-release-real.sh). Without it the first build of a changed Dockerfile happens on the shop's server.
 # A workflow of its own, not a job of check.yml: it runs only for the paths below, and the merge gate (scripts/ops/pr-gate.sh)
 # reads check.yml, where every job must be green — a skipped one is not. For these paths look at this one too before a
 # merge. Drafts are not left out: few PRs touch these files, and a broken image is better known before the review.
@@ -14,7 +13,13 @@ on:
       - Dockerfile
       - .dockerignore
       - deploy/**
-      - test/deploy/**
+      - test/deploy/image-start.sh
+      - test/deploy/update-real.sh
+      - test/deploy/first-release-real.sh
+      - test/deploy/recover.test.sh
+      - test/deploy/serverstate*
+      - test/deploy/python.sh
+      - test/deploy/stubs/docker
       - backend/requirements*
       - backend/docker-entrypoint.sh
       - frontend/package*
@@ -35,7 +40,7 @@ jobs:
   image:
     # Never on our own runners: they live on the server, and this one takes port 80.
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
         with:
@@ -46,8 +51,10 @@ jobs:
         run: |
           git fetch -q --depth=1 origin +refs/heads/main:refs/remotes/origin/main
           sudo bash test/deploy/first-release-real.sh
-      # Drafts have no `check`, and `check` walks only the nearest states of deploy/serverstate.py: here it is every one of them.
-      - name: Тесты выкладки и все последовательности событий вокруг обновления
-        run: ERP_WALK_LIMIT=60 bash test/deploy/run.sh
-      - name: Обновление, убитое на середине, и красная сверка данных
+      # Drafts have no `check`: the machine of a red data check, on Linux.
+      - name: Красная сверка после миграции, все последовательности событий
+        run: |
+          bash test/deploy/recover.test.sh
+          bash test/deploy/serverstate.test.sh
+      - name: Обновление с миграцией по всему протоколу, красная сверка и оба выхода
         run: sudo bash test/deploy/update-real.sh

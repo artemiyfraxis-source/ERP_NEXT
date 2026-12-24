@@ -5,8 +5,7 @@
 # Every call goes to $STUB_LOG. The safety dump (backup bash -s) runs the real deploy/backup-loop.sh with the
 # pg_dump/pg_restore stubs. Knobs: STUB_HEAD (alembic head of the image), STUB_RESTORE_RC (pg_restore -d fails after
 # a partial restore), STUB_MUTATE_SOURCE (pg_restore -d rewrites the source file), STUB_COUNT_SKEW (one row missing
-# after restore), STUB_INTEGRITY_RC, STUB_SAFETY_FAIL, STUB_RENAME_FAIL, STUB_HEALTH_RC (of the restored database),
-# STUB_KILL_AFTER_STOP (restore.sh and serverstate.py are killed right after `stop api worker`).
+# after restore), STUB_INTEGRITY_RC, STUB_SAFETY_FAIL, STUB_RENAME_FAIL, STUB_HEALTH_RC.
 set -u
 printf '%s\n' "$*" >> "$STUB_LOG"
 dbs=$STUB_STATE/dbs
@@ -29,7 +28,7 @@ psql() {  # psql args... (-d db, -c sql...)
   while [ $# -gt 0 ]; do
     case "$1" in
       -d) db=$2; shift 2 ;;
-      -c | -tAc) sqls+=("$2"); shift 2 ;;
+      -c) sqls+=("$2"); shift 2 ;;
       -1) one=1; shift ;;
       -U | -v) shift 2 ;;
       *) shift ;;
@@ -93,9 +92,7 @@ pg_restore() {  # pg_restore args... <file>
 }
 
 case "$*" in
-  "exec -T db pg_isready"* | "exec -T backup true" | "up -d db backup" | "up -d db") exit 0 ;;
-  "up -d") echo running > "$STUB_STATE/api"; exit 0 ;;
-  "up --no-start --no-deps --force-recreate api worker") echo stopped > "$STUB_STATE/api"; exit 0 ;;
+  "exec -T db pg_isready"* | "exec -T backup true" | "up -d db backup") exit 0 ;;
   "exec -T db psql "*) shift 3; psql "$@"; exit $? ;;
   "exec -T backup pg_restore "*) shift 3; pg_restore "$@"; exit $? ;;
   "exec -T -e BACKUP_LOCK_HELD=1 backup bash -s -- --pre-restore "*)
@@ -104,15 +101,8 @@ case "$*" in
   "run --rm --no-deps -T -v "*" api sh -c "*)
     [ -z "${STUB_INTEGRITY_RC:-}" ] || exit "$STUB_INTEGRITY_RC"
     printf '{}\n' > "${6%:/integrity}/restored.json"; exit 0 ;;   # run --rm --no-deps -T -v <dir>:/integrity
-  "stop api worker") echo stopped > "$STUB_STATE/api"
-    if [ -n "${STUB_KILL_AFTER_STOP:-}" ]; then   # erp.sh has become this process: its parent is restore.sh, and serverstate.py above it
-      machine=$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d ' ')
-      kill -9 ${machine:+"$machine"} "$PPID"
-    fi
-    exit 0 ;;
+  "stop api worker") echo stopped > "$STUB_STATE/api"; exit 0 ;;
   "start api worker") echo running > "$STUB_STATE/api"; exit 0 ;;
-  "exec -T api python - "*) cat > /dev/null; [ "$(cat "$STUB_STATE/api")" = running ] || exit 1
-    [ "$(cat "$dbs/erp/rev")" = "$(cat "$STUB_STATE/dump/rev")" ] || exit 0   # the database that was there answers
-    exit "${STUB_HEALTH_RC:-0}" ;;
+  "exec -T api python - "*) cat > /dev/null; exit "${STUB_HEALTH_RC:-0}" ;;
   *) echo "stub docker: unknown: $*" >&2; exit 1 ;;
 esac

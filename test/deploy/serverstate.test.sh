@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# deploy/serverstate.py against a server in memory: every sequence of events, each cut off at every step (serverstate_test.py).
-#   bash test/deploy/serverstate.test.sh      all of it, about 5 minutes on 12 cores; ERP_WALK_LIMIT=3 — the nearest states only
+# deploy/serverstate.py against a server in memory whose operations fail (serverstate_test.py).
+#   bash test/deploy/serverstate.test.sh
 set -uo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)

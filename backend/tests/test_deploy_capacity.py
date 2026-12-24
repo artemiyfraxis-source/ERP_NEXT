@@ -64,31 +64,22 @@ def _gigabytes(value: str) -> float:
 
 
 def test_the_ceilings_of_the_other_containers_leave_the_database_its_memory():
-    """All at once — the working production, one `erp.sh cli` command and one rehearsal stack: every ceiling reached and
-    PostgreSQL with a sort in each connection still leave the host its own memory; its paper maximum still fits. The database itself has no ceiling."""
+    """All at once, a rehearsal beside the working production: every ceiling reached and PostgreSQL's worst case (its
+    buffers plus a sort in each connection) still fit the host. The database itself has no ceiling."""
     services = yaml.safe_load((DEPLOY / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
     rehearsal = yaml.safe_load((DEPLOY / "docker-compose.rehearsal.yml").read_text(encoding="utf-8"))["services"]
     services |= yaml.safe_load((DEPLOY / "docker-compose.lan.yml").read_text(encoding="utf-8"))["services"]
     database = services.pop("db")
     assert "mem_limit" not in database
     settings = _postgres_settings(database)
-    # On paper everything at once: a hash of twice work_mem (hash_mem_multiplier) in every connection and every parallel
-    # worker, a CREATE INDEX and the three autovacuum workers, each with maintenance_work_mem.
-    hashes = (int(_default(settings["max_connections"])) + int(_default(settings["max_parallel_workers"]))) * 2
-    paper = _gigabytes(settings["shared_buffers"]) + hashes * _gigabytes(settings["work_mem"]) + \
-        4 * _gigabytes(settings["maintenance_work_mem"])
     postgres = _gigabytes(settings["shared_buffers"]) + \
         int(_default(settings["max_connections"])) * _gigabytes(settings["work_mem"]) + \
         _gigabytes(settings["maintenance_work_mem"])
     ceilings = {name: _gigabytes(service["mem_limit"])
                 for name, service in [*services.items(), *((f"rehearsal {n}", s) for n, s in rehearsal.items())]}
-    ceilings["one erp.sh cli"] = _gigabytes(re.search(r"ERP_API_MEMORY=(\$\{ERP_CLI_MEMORY:-\w+\})",
-                                                      (DEPLOY / "erp.sh").read_text(encoding="utf-8")).group(1))
-    # A sort in every connection: already more than the pools can open at once (test above), and room for the system.
     assert sum(ceilings.values()) + postgres <= HOST_GB - SYSTEM_GB, (ceilings, postgres)
-    assert sum(ceilings.values()) + paper <= HOST_GB, (ceilings, paper)
-    # The ceiling is for a runaway request, not for daily work: 1.5 GB for each API process.
-    assert ceilings["api"] >= 1.5 * int(_default(services["api"]["environment"]["ERP_API_WORKERS"]))
+    # The ceiling is for a runaway request, not for daily work: 2 GB for each API process.
+    assert ceilings["api"] >= 2 * int(_default(services["api"]["environment"]["ERP_API_WORKERS"]))
     for service in [*services.values(), *rehearsal.values()]:
         assert service["memswap_limit"] == service["mem_limit"]
 

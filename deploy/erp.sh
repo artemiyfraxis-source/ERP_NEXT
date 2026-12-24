@@ -9,19 +9,8 @@ set -euo pipefail
 export ERP_HOME=${ERP_HOME:-/opt/erp}
 cd "$(dirname "$0")"
 compose=(docker compose --env-file "$ERP_HOME/config/.env" -f docker-compose.yml)
-# While something waits for the owner's decision nothing is started: serverstate.py `may_start` knows. ERP_HOLD_OK=1 — do not ask
-# (the scripts that have decided already; by hand — when python3 itself is broken).
-case "${1:-}" in up | start | restart | unpause)
-  if [ -z "${ERP_HOLD_OK:-}" ]; then
-    # shellcheck source=deploy/common.sh
-    . ./common.sh
-    find_python || exit 3
-    "$python" ./serverstate.py may-start "$@" >&2 || exit 3
-  fi ;;
-esac
 case "${1:-}" in
-  # Beside the working API: its own, smaller ceiling (README.md «Ядра и память»).
-  cli) shift; export ERP_API_MEMORY=${ERP_CLI_MEMORY:-8g}; exec "${compose[@]}" run --rm api "$@" ;;
+  cli) shift; exec "${compose[@]}" run --rm api "$@" ;;
   backup-now) exec "${compose[@]}" exec backup bash /backup-loop.sh --manual ;;
   *) exec "${compose[@]}" "$@" ;;
 esac

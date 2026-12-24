@@ -32,9 +32,6 @@ image_of() { docker inspect "$(erp ps -q "$1")" --format '{{.Config.Image}}'; }
 health_of() { docker inspect "$(erp ps -q "$1")" --format '{{.State.Health.Status}}'; }
 volume() { docker volume inspect erp_pgdata --format '{{.CreatedAt}}'; }
 mounted() { docker inspect "$(erp ps -q db)" --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}'; }
-network() { docker inspect "$(erp ps -q "$1")" --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}'; }
-memory() { docker inspect "$(erp ps -q "$1")" --format '{{.HostConfig.Memory}}'; }
-created() { grep -c -x -- "$1" "$home/created" || true; }   # service → how many of its containers were made during the update
 pinned() { sed -n "s/^ *image: *\\($1:[^ ]*@sha256:[0-9a-f]*\\).*/\\1/p" "$repo/deploy/docker-compose.yml" | head -1; }
 
 step "установка main на пустой базе: его образы, compose и сценарии"
@@ -63,12 +60,7 @@ tree HEAD "$ERP_GIT_REPO"
 git -C "$ERP_GIT_REPO" init -q -b main
 git -C "$ERP_GIT_REPO" add -A -f
 git -C "$ERP_GIT_REPO" -c user.name=t -c user.email=t@t commit -qm head
-# Followed live: the daemon remembers only the last 256 events, and health checks alone make more.
-docker events --filter type=container --filter event=create --filter label=com.docker.compose.project=erp \
-  --filter label=com.docker.compose.oneoff=False --format '{{index .Actor.Attributes "com.docker.compose.service"}}' > "$home/created" & events=$!
-sleep 1
 bash "$ERP_HOME/app/deploy/auto-update.sh"
-sleep 1; kill "$events"; wait "$events" 2>/dev/null || true
 grep -E '^(== |OK)' "$ERP_HOME/status/update-last.log"
 expect "сайт отвечает" site
 expect "работает этот коммит" [ "$(cat "$ERP_HOME/app/REVISION")" = "$(git -C "$ERP_GIT_REPO" rev-parse --short=7 HEAD)" ]
@@ -77,12 +69,6 @@ expect "строки, записанные до обновления, на ме�
 expect "PostgreSQL — закреплённый образ" [ "$(image_of db)" = "$(pinned postgres)" ]
 expect "копирование — тот же образ" [ "$(image_of backup)" = "$(pinned postgres)" ]
 expect "Caddy — закреплённый образ" [ "$(image_of caddy)" = "$(pinned caddy)" ]
-for name in db caddy api worker backup; do
-  expect "$name — в сети erp_default" [ "$(network "$name")" = "erp_default " ]
-  expect "$name — пересоздан ровно один раз" [ "$(created "$name")" = 1 ]
-done
-for name in api worker backup caddy; do expect "$name — предел памяти стоит" [ "$(memory "$name")" -gt 0 ]; done
-expect "у базы предела нет" [ "$(memory db)" = 0 ]
 expect "база здорова" [ "$(health_of db)" = healthy ]
 expect "API здоров" [ "$(health_of api)" = healthy ]
 expect "код в API — только чтение" [ "$(docker inspect "$(erp ps -q api)" --format '{{.HostConfig.ReadonlyRootfs}}')" = true ]

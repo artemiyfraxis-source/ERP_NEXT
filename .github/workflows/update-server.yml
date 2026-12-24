@@ -48,7 +48,7 @@ jobs:
     needs: approve
     if: ${{ !cancelled() && (needs.approve.result == 'success' || (needs.approve.result == 'skipped' && inputs.approve_migration == '')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 70
+    timeout-minutes: 55
     env:
       SERVER_URL: https://erp-server.tail811f20.ts.net
       APPROVE: ${{ inputs.approve_migration }}
@@ -73,7 +73,7 @@ jobs:
       - name: Ждём результат с сервера
         run: |
           start=$(cat "$RUNNER_TEMP/dispatch-epoch")
-          deadline=$((start + 60 * 60))
+          deadline=$((start + 45 * 60))
           while [ "$(date -u +%s)" -lt "$deadline" ]; do
             sleep 30
             # The server could not even start (e.g. GitHub fetch failed): auto-update.sh writes update-status.json
@@ -99,5 +99,5 @@ jobs:
             echo "::error::Обновление сервера не удалось (шаг: $(printf '%s' "$body" | jq -r '.step // "?"')): $(printf '%s' "$body" | jq -r '.message // ""')"
             exit 1
           done
-          echo "::error::Сервер не ответил за 60 минут: нет свежего update-result.json"
+          echo "::error::Сервер не ответил за 45 минут: нет свежего update-result.json"
           exit 1
