@@ -1,0 +1,936 @@
+{
+ "crimpAtCut": {
+  "tab": "inter",
+  "assemblyIndex": "КБ1",
+  "assemblyName": "Жгут опытный 180мм",
+  "partQty": 10,
+  "bigAssembly": false,
+  "wires": [
+   {
+    "name": "МГТФ 0,2 красный",
+    "art": "МГТФ 0,2 красный",
+    "qty": 1,
+    "length": 180
+   },
+   {
+    "name": "МГТФ 0,2 черный",
+    "art": "МГТФ 0,2 черный",
+    "qty": 1,
+    "length": 180
+   }
+  ],
+  "twist": {
+   "enabled": false,
+   "mode": "pairs",
+   "pairs": [],
+   "wireIndices": [
+    0,
+    1
+   ],
+   "pitch": "",
+   "wireDia": ""
+  },
+  "tin": {
+   "enabled": false,
+   "wireIndices": [
+    0,
+    1
+   ],
+   "stripLen": "5"
+  },
+  "strip": {
+   "a": false,
+   "b": false,
+   "lenA": "",
+   "lenB": ""
+  },
+  "ops": [
+   {
+    "type": "cutWireCrimp",
+    "opKey": "cutWire",
+    "templateId": "CUT_WIRE+2crimp",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "label": "Резка с обжимом А и Б (КТ-1.5 / КТ-20) — 2 кабеля",
+    "wires": [
+     {
+      "name": "МГТФ 0,2 красный",
+      "art": "МГТФ 0,2 красный",
+      "qty": 1,
+      "length": 180
+     },
+     {
+      "name": "МГТФ 0,2 черный",
+      "art": "МГТФ 0,2 черный",
+      "qty": 1,
+      "length": 180
+     }
+    ],
+    "strip": {
+     "a": true,
+     "lenA": "2,5",
+     "b": true,
+     "lenB": "3,5"
+    },
+    "side": "A",
+    "ep": {
+     "connArt": "Колодка К-2",
+     "connName": "Колодка К-2",
+     "termArt": "КТ-1.5",
+     "termName": "КТ-1.5",
+     "sdrTmpl": null,
+     "double": false,
+     "perTerm": 2,
+     "fold": false,
+     "label": ""
+    },
+    "epB": {
+     "connArt": "Вилка В-2",
+     "connName": "Вилка В-2",
+     "termArt": "КТ-20",
+     "termName": "КТ-20",
+     "sdrTmpl": null,
+     "double": false,
+     "perTerm": 2,
+     "fold": false,
+     "label": ""
+    }
+   },
+   {
+    "type": "insTerm",
+    "opKey": "insTermA1",
+    "templateId": "INS_terminal_2.50",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "label": "Монтаж в разъём А1 — Колодка К-2",
+    "side": "A",
+    "firstTerm": false,
+    "ep": {
+     "connArt": "Колодка К-2",
+     "connName": "Колодка К-2",
+     "termArt": "КТ-1.5",
+     "termName": "КТ-1.5",
+     "sdrTmpl": null,
+     "double": false,
+     "perTerm": 2,
+     "fold": false,
+     "label": ""
+    },
+    "wires": [
+     {
+      "name": "МГТФ 0,2 красный",
+      "art": "МГТФ 0,2 красный",
+      "qty": 1,
+      "length": 180
+     },
+     {
+      "name": "МГТФ 0,2 черный",
+      "art": "МГТФ 0,2 черный",
+      "qty": 1,
+      "length": 180
+     }
+    ],
+    "wireSources": [
+     "",
+     ""
+    ]
+   },
+   {
+    "type": "insTerm",
+    "opKey": "insTermB1",
+    "templateId": "INS_terminal_2.50",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "label": "Монтаж в разъём Б1 — Вилка В-2",
+    "side": "B",
+    "firstTerm": false,
+    "ep": {
+     "connArt": "Вилка В-2",
+     "connName": "Вилка В-2",
+     "termArt": "КТ-20",
+     "termName": "КТ-20",
+     "sdrTmpl": null,
+     "double": false,
+     "perTerm": 2,
+     "fold": false,
+     "label": ""
+    },
+    "wires": [
+     {
+      "name": "МГТФ 0,2 красный",
+      "art": "МГТФ 0,2 красный",
+      "qty": 1,
+      "length": 180
+     },
+     {
+      "name": "МГТФ 0,2 черный",
+      "art": "МГТФ 0,2 черный",
+      "qty": 1,
+      "length": 180
+     }
+    ],
+    "wireSources": [
+     "Колодка К-2",
+     "Колодка К-2"
+    ]
+   }
+  ],
+  "genRules": 3,
+  "endLetters": "АБ"
+ },
+ "otp": {
+  "tab": "complex",
+  "assemblyIndex": "КБ1",
+  "assemblyName": "Жгут опытный 180мм",
+  "partQty": 10,
+  "bigAssembly": false,
+  "wires": [
+   {
+    "name": "МГТФ 0,2 красный",
+    "art": "МГТФ 0,2 красный",
+    "qty": 1,
+    "length": 180
+   },
+   {
+    "name": "МГТФ 0,2 черный",
+    "art": "МГТФ 0,2 черный",
+    "qty": 1,
+    "length": 180
+   }
+  ],
+  "twist": {
+   "enabled": false,
+   "mode": "pairs",
+   "pairs": [],
+   "wireIndices": [
+    0,
+    1
+   ],
+   "pitch": "",
+   "wireDia": ""
+  },
+  "tin": {
+   "enabled": false,
+   "wireIndices": [
+    0,
+    1
+   ],
+   "stripLen": "5"
+  },
+  "strip": {
+   "a": true,
+   "b": true,
+   "lenA": "6",
+   "lenB": "3,5"
+  },
+  "ops": [
+   {
+    "type": "cutWireStrip",
+    "opKey": "cutWire",
+    "templateId": "CUT_WIRE+2strip",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "label": "Резка с разделкой (2 ст.) — 2 кабеля",
+    "wires": [
+     {
+      "name": "МГТФ 0,2 красный",
+      "art": "МГТФ 0,2 красный",
+      "qty": 1,
+      "length": 180
+     },
+     {
+      "name": "МГТФ 0,2 черный",
+      "art": "МГТФ 0,2 черный",
+      "qty": 1,
+      "length": 180
+     }
+    ],
+    "strip": {
+     "a": true,
+     "lenA": "6",
+     "b": true,
+     "lenB": "3,5"
+    }
+   },
+   {
+    "type": "prsTerm",
+    "opKey": "prsTermA1",
+    "templateId": "PRS_HKИ/НВИ/РПИ",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "label": "Опрессовка наконечников А1",
+    "side": "A",
+    "firstTerm": true,
+    "ep": {
+     "connArt": "Колодка К-2",
+     "connName": "Колодка К-2",
+     "termArt": "НВИ 2.5-4",
+     "termName": "НВИ 2.5-4",
+     "sdrTmpl": null,
+     "double": false,
+     "perTerm": 2,
+     "fold": false,
+     "label": ""
+    },
+    "wires": [
+     {
+      "name": "МГТФ 0,2 красный",
+      "art": "МГТФ 0,2 красный",
+      "qty": 1,
+      "length": 180
+     },
+     {
+      "name": "МГТФ 0,2 черный",
+      "art": "МГТФ 0,2 черный",
+      "qty": 1,
+      "length": 180
+     }
+    ],
+    "wireSources": [
+     "",
+     ""
+    ]
+   },
+   {
+    "type": "insTerm",
+    "opKey": "insTermA1",
+    "templateId": "INS_terminal_2.50",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "label": "Монтаж контактов в разъём X1 — Колодка К-2",
+    "side": "A",
+    "firstTerm": false,
+    "ep": {
+     "connArt": "Колодка К-2",
+     "connName": "Колодка К-2",
+     "termArt": "НВИ 2.5-4",
+     "termName": "НВИ 2.5-4",
+     "sdrTmpl": null,
+     "double": false,
+     "perTerm": 2,
+     "fold": false,
+     "label": ""
+    },
+    "wires": [
+     {
+      "name": "МГТФ 0,2 красный",
+      "art": "МГТФ 0,2 красный",
+      "qty": 1,
+      "length": 180
+     },
+     {
+      "name": "МГТФ 0,2 черный",
+      "art": "МГТФ 0,2 черный",
+      "qty": 1,
+      "length": 180
+     }
+    ],
+    "wireSources": [
+     "",
+     ""
+    ]
+   },
+   {
+    "type": "prsTerm",
+    "opKey": "prsTermB1",
+    "templateId": "PRS_TERMINAL_auto",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "label": "Опрессовка терминалов Б1",
+    "side": "B",
+    "firstTerm": false,
+    "ep": {
+     "connArt": "Вилка В-2",
+     "connName": "Вилка В-2",
+     "termArt": "КТ-20",
+     "termName": "КТ-20",
+     "sdrTmpl": null,
+     "double": false,
+     "perTerm": 2,
+     "fold": false,
+     "label": ""
+    },
+    "wires": [
+     {
+      "name": "МГТФ 0,2 красный",
+      "art": "МГТФ 0,2 красный",
+      "qty": 1,
+      "length": 180
+     },
+     {
+      "name": "МГТФ 0,2 черный",
+      "art": "МГТФ 0,2 черный",
+      "qty": 1,
+      "length": 180
+     }
+    ],
+    "wireSources": [
+     "Колодка К-2",
+     "Колодка К-2"
+    ]
+   },
+   {
+    "type": "insTerm",
+    "opKey": "insTermB1",
+    "templateId": "INS_terminal_2.50",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "label": "Монтаж контактов в разъём X2 — Вилка В-2",
+    "side": "B",
+    "firstTerm": false,
+    "ep": {
+     "connArt": "Вилка В-2",
+     "connName": "Вилка В-2",
+     "termArt": "КТ-20",
+     "termName": "КТ-20",
+     "sdrTmpl": null,
+     "double": false,
+     "perTerm": 2,
+     "fold": false,
+     "label": ""
+    },
+    "wires": [
+     {
+      "name": "МГТФ 0,2 красный",
+      "art": "МГТФ 0,2 красный",
+      "qty": 1,
+      "length": 180
+     },
+     {
+      "name": "МГТФ 0,2 черный",
+      "art": "МГТФ 0,2 черный",
+      "qty": 1,
+      "length": 180
+     }
+    ],
+    "wireSources": [
+     "Колодка К-2",
+     "Колодка К-2"
+    ]
+   }
+  ],
+  "route": {
+   "source": "generated",
+   "blocks": [
+    {
+     "key": "pf-cutWire",
+     "name": "Резка + зачистка — X1, X2",
+     "ops": [
+      1
+     ],
+     "final": false,
+     "kit": true
+    },
+    {
+     "key": "pf-final",
+     "name": "Жгут опытный 180мм",
+     "ops": [
+      2,
+      3,
+      4,
+      5
+     ],
+     "final": true
+    }
+   ],
+   "edges": [
+    {
+     "from": "pf-cutWire",
+     "to": "pf-final",
+     "per_unit": 1,
+     "item": "МГТФ 0,2 красный, черный — 2 шт"
+    }
+   ]
+  },
+  "genRules": 3,
+  "endLetters": "АБ"
+ },
+ "double": {
+  "tab": "inter",
+  "assemblyIndex": "КБ1",
+  "assemblyName": "Жгут опытный 180мм",
+  "partQty": 10,
+  "bigAssembly": false,
+  "wires": [
+   {
+    "name": "МГТФ 0,2 красный",
+    "art": "МГТФ 0,2 красный",
+    "qty": 1,
+    "length": 180
+   },
+   {
+    "name": "МГТФ 0,2 черный",
+    "art": "МГТФ 0,2 черный",
+    "qty": 1,
+    "length": 180
+   }
+  ],
+  "twist": {
+   "enabled": false,
+   "mode": "pairs",
+   "pairs": [],
+   "wireIndices": [
+    0,
+    1
+   ],
+   "pitch": "",
+   "wireDia": ""
+  },
+  "tin": {
+   "enabled": false,
+   "wireIndices": [
+    0,
+    1
+   ],
+   "stripLen": "5"
+  },
+  "strip": {
+   "a": false,
+   "b": false,
+   "lenA": "",
+   "lenB": ""
+  },
+  "ops": [
+   {
+    "type": "cutWireStrip",
+    "opKey": "cutWire",
+    "templateId": "CUT_WIRE+2strip",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "label": "Резка с разделкой (2 ст.) — 2 кабеля",
+    "wires": [
+     {
+      "name": "МГТФ 0,2 красный",
+      "art": "МГТФ 0,2 красный",
+      "qty": 1,
+      "length": 180
+     },
+     {
+      "name": "МГТФ 0,2 черный",
+      "art": "МГТФ 0,2 черный",
+      "qty": 1,
+      "length": 180
+     }
+    ],
+    "strip": {
+     "a": true,
+     "lenA": "7,62",
+     "b": true,
+     "lenB": "3,5"
+    }
+   },
+   {
+    "type": "prsTerm",
+    "opKey": "prsTermA1",
+    "templateId": "PRS_TERMINAL_auto",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "label": "Опрессовка терминалов А1 (двойной обжим)",
+    "side": "A",
+    "firstTerm": true,
+    "ep": {
+     "connArt": "Колодка К-2",
+     "connName": "Колодка К-2",
+     "termArt": "КТ-30",
+     "termName": "КТ-30",
+     "sdrTmpl": null,
+     "double": true,
+     "perTerm": 2,
+     "fold": false,
+     "label": ""
+    },
+    "wires": [
+     {
+      "name": "МГТФ 0,2 красный",
+      "art": "МГТФ 0,2 красный",
+      "qty": 1,
+      "length": 180
+     },
+     {
+      "name": "МГТФ 0,2 черный",
+      "art": "МГТФ 0,2 черный",
+      "qty": 1,
+      "length": 180
+     }
+    ],
+    "wireSources": [
+     "",
+     ""
+    ]
+   },
+   {
+    "type": "insTerm",
+    "opKey": "insTermA1",
+    "templateId": "INS_terminal_2.50",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "label": "Монтаж в разъём А1 — Колодка К-2",
+    "side": "A",
+    "firstTerm": false,
+    "ep": {
+     "connArt": "Колодка К-2",
+     "connName": "Колодка К-2",
+     "termArt": "КТ-30",
+     "termName": "КТ-30",
+     "sdrTmpl": null,
+     "double": true,
+     "perTerm": 2,
+     "fold": false,
+     "label": ""
+    },
+    "wires": [
+     {
+      "name": "МГТФ 0,2 красный",
+      "art": "МГТФ 0,2 красный",
+      "qty": 1,
+      "length": 180
+     },
+     {
+      "name": "МГТФ 0,2 черный",
+      "art": "МГТФ 0,2 черный",
+      "qty": 1,
+      "length": 180
+     }
+    ],
+    "wireSources": [
+     "",
+     ""
+    ]
+   },
+   {
+    "type": "prsTerm",
+    "opKey": "prsTermB1",
+    "templateId": "PRS_TERMINAL_auto",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "label": "Опрессовка терминалов Б1 (двойной обжим)",
+    "side": "B",
+    "firstTerm": false,
+    "ep": {
+     "connArt": "Вилка В-2",
+     "connName": "Вилка В-2",
+     "termArt": "КТ-20",
+     "termName": "КТ-20",
+     "sdrTmpl": null,
+     "double": true,
+     "perTerm": 2,
+     "fold": false,
+     "label": ""
+    },
+    "wires": [
+     {
+      "name": "МГТФ 0,2 красный",
+      "art": "МГТФ 0,2 красный",
+      "qty": 1,
+      "length": 180
+     },
+     {
+      "name": "МГТФ 0,2 черный",
+      "art": "МГТФ 0,2 черный",
+      "qty": 1,
+      "length": 180
+     }
+    ],
+    "wireSources": [
+     "Колодка К-2",
+     "Колодка К-2"
+    ]
+   },
+   {
+    "type": "insTerm",
+    "opKey": "insTermB1",
+    "templateId": "INS_terminal_2.50",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "label": "Монтаж в разъём Б1 — Вилка В-2",
+    "side": "B",
+    "firstTerm": false,
+    "ep": {
+     "connArt": "Вилка В-2",
+     "connName": "Вилка В-2",
+     "termArt": "КТ-20",
+     "termName": "КТ-20",
+     "sdrTmpl": null,
+     "double": true,
+     "perTerm": 2,
+     "fold": false,
+     "label": ""
+    },
+    "wires": [
+     {
+      "name": "МГТФ 0,2 красный",
+      "art": "МГТФ 0,2 красный",
+      "qty": 1,
+      "length": 180
+     },
+     {
+      "name": "МГТФ 0,2 черный",
+      "art": "МГТФ 0,2 черный",
+      "qty": 1,
+      "length": 180
+     }
+    ],
+    "wireSources": [
+     "Колодка К-2",
+     "Колодка К-2"
+    ]
+   }
+  ],
+  "genRules": 3,
+  "endLetters": "АБ"
+ },
+ "common": {
+  "tab": "inter",
+  "assemblyIndex": "КБ1",
+  "assemblyName": "Жгут опытный 180мм",
+  "partQty": 10,
+  "bigAssembly": false,
+  "wires": [
+   {
+    "name": "LiYY 2x0,25",
+    "art": "LiYY 2x0,25",
+    "qty": 1,
+    "length": 180,
+    "cores": 2
+   }
+  ],
+  "twist": {
+   "enabled": false,
+   "mode": "pairs",
+   "pairs": [],
+   "wireIndices": [
+    0
+   ],
+   "pitch": "",
+   "wireDia": ""
+  },
+  "tin": {
+   "enabled": false,
+   "wireIndices": [
+    0
+   ],
+   "stripLen": "5"
+  },
+  "strip": {
+   "a": true,
+   "b": true,
+   "lenA": "7,62",
+   "lenB": "3,5"
+  },
+  "ops": [
+   {
+    "type": "cutWire",
+    "opKey": "cutWire",
+    "templateId": "CUT_WIRE_auto",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "label": "Резка — LiYY 2x0,25",
+    "wires": [
+     {
+      "name": "LiYY 2x0,25",
+      "art": "LiYY 2x0,25",
+      "qty": 1,
+      "length": 180,
+      "cores": 2
+     }
+    ]
+   },
+   {
+    "type": "stripCable",
+    "opKey": "stripCableA1",
+    "templateId": "STRIP_CABLE",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "label": "Разделка кабеля под обжим А1 (оболочка 20 мм) — 1 конц.",
+    "tutArt": "",
+    "tutName": "",
+    "tutCount": 1
+   },
+   {
+    "type": "prsTerm",
+    "opKey": "prsTermA1",
+    "templateId": "PRS_TERMINAL_auto",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "label": "Опрессовка терминалов А1",
+    "side": "A",
+    "firstTerm": true,
+    "ep": {
+     "connArt": "Колодка К-2",
+     "connName": "Колодка К-2",
+     "termArt": "КТ-30",
+     "termName": "КТ-30",
+     "sdrTmpl": null,
+     "double": false,
+     "perTerm": 2,
+     "fold": false,
+     "label": ""
+    },
+    "wires": [
+     {
+      "name": "LiYY 2x0,25",
+      "art": "LiYY 2x0,25",
+      "qty": 1,
+      "length": 180,
+      "cores": 2
+     }
+    ],
+    "wireSources": [
+     ""
+    ]
+   },
+   {
+    "type": "stripCable",
+    "opKey": "stripCableB1",
+    "templateId": "STRIP_CABLE",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "label": "Разделка кабеля под обжим Б1 (оболочка 20 мм) — 1 конц.",
+    "tutArt": "",
+    "tutName": "",
+    "tutCount": 1
+   },
+   {
+    "type": "prsTerm",
+    "opKey": "prsTermB1",
+    "templateId": "PRS_TERMINAL_auto",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "label": "Опрессовка терминалов Б1",
+    "side": "B",
+    "firstTerm": false,
+    "ep": {
+     "connArt": "Вилка В-2",
+     "connName": "Вилка В-2",
+     "termArt": "КТ-20",
+     "termName": "КТ-20",
+     "sdrTmpl": null,
+     "double": false,
+     "perTerm": 2,
+     "fold": false,
+     "label": ""
+    },
+    "wires": [
+     {
+      "name": "LiYY 2x0,25",
+      "art": "LiYY 2x0,25",
+      "qty": 1,
+      "length": 180,
+      "cores": 2
+     }
+    ],
+    "wireSources": [
+     "Колодка К-2"
+    ]
+   },
+   {
+    "type": "insTerm",
+    "opKey": "insTermA1",
+    "templateId": "INS_terminal_2.50",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "label": "Монтаж в разъём А1 — Колодка К-2",
+    "side": "A",
+    "firstTerm": false,
+    "ep": {
+     "connArt": "Колодка К-2",
+     "connName": "Колодка К-2",
+     "termArt": "КТ-30",
+     "termName": "КТ-30",
+     "sdrTmpl": null,
+     "double": false,
+     "perTerm": 2,
+     "fold": false,
+     "label": ""
+    },
+    "wires": [
+     {
+      "name": "LiYY 2x0,25",
+      "art": "LiYY 2x0,25",
+      "qty": 1,
+      "length": 180,
+      "cores": 2
+     }
+    ],
+    "wireSources": [
+     ""
+    ]
+   },
+   {
+    "type": "insTerm",
+    "opKey": "insTermB1",
+    "templateId": "INS_terminal_2.50",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "label": "Монтаж в разъём Б1 — Вилка В-2",
+    "side": "B",
+    "firstTerm": false,
+    "ep": {
+     "connArt": "Вилка В-2",
+     "connName": "Вилка В-2",
+     "termArt": "КТ-20",
+     "termName": "КТ-20",
+     "sdrTmpl": null,
+     "double": false,
+     "perTerm": 2,
+     "fold": false,
+     "label": ""
+    },
+    "wires": [
+     {
+      "name": "LiYY 2x0,25",
+      "art": "LiYY 2x0,25",
+      "qty": 1,
+      "length": 180,
+      "cores": 2
+     }
+    ],
+    "wireSources": [
+     "Колодка К-2"
+    ]
+   }
+  ],
+  "genRules": 3,
+  "endLetters": "АБ"
+ }
+}

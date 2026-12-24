@@ -17,6 +17,7 @@ import { COAX_PROTECTIVE_TUT_LENGTHS, COAX_SERIAL_TUBE_MM, CLEAR_TUBE_RE, coaxCo
   markTargetIs, markPrinterOfCalc, markRowsFromKit, markTubeSize, type MarkPrinter } from "./tcGenMarks";
 import { bundleDiaMm, WIRE_MARK_TUBE_MARGIN_MM, laserMarkOf, laserPrintedKey, markerTubeName, markMediaOf, pickCoverTube, pickWireMarkTube, savedWireMarks, tubeBeforeShrink, WIRE_MARK_DIST_MM, WIRE_MARK_LEN_MM, wireMarkCoverLen, wireMarkCoverOn, wireMarkKey, wireMarkKindOf, wireMarkRow, wireMarkTexts, wireMarkTubeBySize, type LaserMark, type MarkMedia, type WireMarkCfg, type WireMarkRow, type WireMarkSkip } from "./tcGenWireMarks";
 import { twistGroupProblems, twistGroupsOf, type TwistRow } from "./twistGroups";
+import { rowsForSection, rowSizes, sectionOf, wireRowFinder, type Section } from "./terSection";
 import { pickTerminals, type TerminalPairs } from "./terminalPick";
 import { LUG_CRIMP_CARD, LUG_CRIMP_NAMES, lugArt, lugByArt, lugCrimpOf, lugTypes, type LugCrimp, type LugRec } from "./tcGenLugs";
 import { isTrunkSlot_, laceProblem_, laceTut_, laceTutPieces_, longNoNorm_, lengthUsable_, TUT_LONG_CODE_, trunkOps_, trunkWarnings_, type LaceState, type SleeveWords, type TrunkSleeve } from "./tcGenTrunk";
@@ -34,6 +35,8 @@ export type TerRec = {
   awgFrom: string; awgTo: string; mm2From: string; mm2To: string; fields?: Record<string, string>;
   /** The same terminal in BAG packaging (БД.ТЕР «Артикул контакта (BAG)», protocol v5.2): found by it too. */
   articleBag?: string;
+  /** «В архиве» (L15b): длину зачистки берут из неё, только когда действующей строки этого артикула нет (sameArticle_). */
+  archived?: boolean;
 };
 /** Запись БД.КОАКС — данные самого разъёма. D1–D3 у разъёма нет (владелец 16.10.2026): они у кабеля, в СПР.КАБ. */
 export type CoaxRec = {
@@ -762,6 +765,11 @@ export type OpSpec = {
   strip?: { a: boolean; lenA: string; b: boolean; lenB: string; coreA?: string; coreB?: string;
     /** Коаксиал (G4): оплётка от торца стороны, мм (у коаксиала coreA/coreB — диэлектрик). */
     braidA?: string; braidB?: string }; stripCount?: number;
+  /** Какой операция была, пока станок получал диапазон базы или длины нескольких наконечников сразу: время, введённое к ней тогда, остаётся её
+   *  временем (opFingerprint). В сборку не идёт. */
+  was?: { label: string; tutCount?: number };
+  /** Наконечники этой зачистки — только когда длин несколько и операция у каждой своя (`stripLugF`, `stripLugF2`): лист называет их местом операции. */
+  lugArts?: string[];
   tutArt?: string; tutName?: string; tutCount?: number; tutSegs?: Array<{ len: string; count: number }>;
   /** Exact materials carried through cut → preload → shrink; never a combined temperature. */
   shrinkMaterials?: Array<{ art: string; name: string }>;
@@ -1088,13 +1096,16 @@ export function pluralRu(n: number, one: string, few: string, many: string) {
 }
 
 /** Свой порядок операций поверх порядка генератора: операции из `order` встают на места друг друга в его порядке,
-    новые (их в `order` нет) остаются там, куда их поставил генератор. «Первая опрессовка» — у первой по новому порядку. */
-export function applyOpOrder(ops: OpSpec[], order: string[]): OpSpec[] {
+    новые (их в `order` нет) остаются там, куда их поставил генератор; операция, отделённая от известной (`tmplFrom`: зачистка под наконечники другой длины), идёт сразу за
+    ней. `after` — операция → те, раньше которых её не сделать: стоит она раньше — уходит сразу за последнюю из них. «Первая опрессовка» — у первой по новому порядку. */
+export function applyOpOrder(ops: OpSpec[], order: string[], after?: ReadonlyMap<string, readonly string[]>): OpSpec[] {
   if (!order.length) return ops;
-  const rank = new Map(order.map((key, index) => [key, index]));
+  const rank = new Map(order.map((key, index) => [key, index])), here = new Set(ops.map((op) => op.opKey));
+  const split = new Set(ops.filter((op) => !rank.has(op.opKey) && !!op.tmplFrom && rank.has(op.tmplFrom) && here.has(op.tmplFrom)));
   const known = ops.filter((op) => rank.has(op.opKey)).sort((a, b) => rank.get(a.opKey)! - rank.get(b.opKey)!);
   let next = 0;
-  const sorted = ops.map((op) => (rank.has(op.opKey) ? known[next++] : op));
+  const placed = ops.filter((op) => !split.has(op)).map((op) => (rank.has(op.opKey) ? known[next++] : op));
+  const sorted = inTurn_(placed.flatMap((op) => [op, ...[...split].filter((part) => part.tmplFrom === op.opKey)]), after);
   // Re-seeding legacy HFM adds support crimping. Keep it with its end even when
   // the technologist's saved route builds B before A; do not rewrite that order.
   if (ops.some((op) => op.opKey === "coaxFakraCutStrip")) {
@@ -1106,6 +1117,16 @@ export function applyOpOrder(ops: OpSpec[], order: string[]): OpSpec[] {
   }
   const firstPrs = sorted.find((op) => op.firstTerm !== undefined);
   return sorted.map((op) => (op.firstTerm === undefined ? op : { ...op, firstTerm: op === firstPrs }));
+}
+/** Те же операции, но ни одна — не раньше тех, после которых её делают (`after`). Нарушений нет — порядок прежний. */
+function inTurn_(ops: OpSpec[], after?: ReadonlyMap<string, readonly string[]>): OpSpec[] {
+  if (!after?.size) return ops;
+  const here = new Set(ops.map((op) => op.opKey)), done = new Set<string>(), out: OpSpec[] = [];
+  const ready = (op: OpSpec) => (after.get(op.opKey) || []).every((key) => done.has(key) || !here.has(key));
+  let waiting: OpSpec[] = [];
+  const put = (op: OpSpec) => { out.push(op); done.add(op.opKey); const now = waiting.filter(ready); waiting = waiting.filter((x) => !now.includes(x)); now.forEach(put); };
+  ops.forEach((op) => { if (ready(op)) put(op); else waiting.push(op); });
+  return out;
 }
 
 /** Размеры разделки кабеля в оболочке для названия операции: «оболочка 20 мм, жилы 3,5 мм»; у сторон разные —
@@ -1153,6 +1174,18 @@ export function numberRange_(text: unknown): string {
   const m = /^(\d+(?:[.,]\d+)?)\s*[-–—]\s*(\d+(?:[.,]\d+)?)$/.exec(String(text ?? "").trim());
   return m && Number(m[1].replace(",", ".")) < Number(m[2].replace(",", ".")) ? `${m[1]}–${m[2]}` : "";
 }
+/** Полуавтомат зачистки: одна настройка длины (`strip_mm`) на операцию. */
+export const STRIP_WIRE_CODE_ = "STRIP_WIRE";
+/** Длина зачистки станку — одно число. База пишет её и диапазоном с чертежа («3,0 - 3,5», «5–6», «6,35 - 7,62 (справочно)»): из него — большее
+ *  (владелец 07.12: «5–6» под наконечник → 6). Не число и не диапазон — как записано: его не пропустит «Проверить». */
+export function cutterStrip_(text: string | null | undefined): string {
+  const raw = (text ?? "").trim(), m = STRIP_TEXT_.exec(raw);
+  if (!m) return raw;
+  return m[2] && Number(m[2].replace(",", ".")) > Number(m[1].replace(",", ".")) ? m[2] : m[1];
+}
+const STRIP_TEXT_ = /^(\d+(?:[.,]\d+)?)(?:\s*[-–—]\s*(\d+(?:[.,]\d+)?))?(?:\s*мм)?(?:\s*\([^()]*\))?$/i;
+/** Одна длина, как бы её ни записали: «3,0 - 3,5 (справочно)» и «3–3.5 мм» — одно; слово — само по себе. */
+const stripKey_ = (text: string) => { const m = STRIP_TEXT_.exec(text.trim()); return m ? [...new Set(m.slice(1).filter(Boolean).map((n) => Number(n.replace(",", "."))))].join("–") : text.trim(); };
 const ruNum_ = (n: number) => String(n).replace(".", ",");
 /** Что не так с числом в поле по его правилу; "" — пусто или верно. «1,000» в длине — переспрос: 1 мм или 1000 мм
  *  (английская запись тысяч стала бы резом 11 мм вместо 1010). */
@@ -1284,7 +1317,7 @@ const RULES_FIELD_RU_: Record<string, string> = { label: "название", bra
   braidA: "оплётка А, мм", braidB: "оплётка {B}, мм", a: "сторона А", b: "сторона {B}", shieldNote: "экран", shieldBundle: "оплётки на контакты",
   contacts: "контакты", method: "способ", machine: "станок", cardWant: "карта по правилу", wireIdxs: "провода",
   // G3: операция «× N» и заливка компаундом.
-  epIds: "концов в операции", qty: "количество", unit: "единица", units: "концов, шт", groupEnds: "таблица концов", other: "другой конец", laceNoDistance: "расстояние бандажа", hoodPlain: "кожух: провода без экрана", places: "мест", material: "материал", wires: "провода",
+  epIds: "концов в операции", lugArts: "наконечники", qty: "количество", unit: "единица", units: "концов, шт", groupEnds: "таблица концов", other: "другой конец", laceNoDistance: "расстояние бандажа", hoodPlain: "кожух: провода без экрана", places: "мест", material: "материал", wires: "провода",
   templateId: "карта", opNum: "карта", tOp: "время на шт., с", tPrep: "подготовка, с", tMachine: "машинное, с", ep: "разъём", firstTerm: "первая опрессовка" };
 /** Значение в окне перевода — словами: трубка «ТУТ 2/1мм, черная, 10 мм», а не JSON. */
 const rulesText_ = (v: unknown) => {
@@ -1394,6 +1427,15 @@ export function connDesignation_(label: string | null | undefined): string {
 }
 export function normalizeArt_(art: string) {
   return String(art || "").toLowerCase().replace(/[\s./()_-]/g, "");
+}
+/** Строки базы с тем же артикулом, что у найденной (`found` — по тексту `asked`): записан буква в букву, регистр не в счёт, — на катушке или россыпью, смотря что назвал
+ *  состав (слово изготовителя впереди не мешает). Так один артикул понимает и сервер (`find_terminal_records`). Архивные — только когда действующих нет. */
+function sameArticle_<T extends TerRec>(rows: readonly T[], found: T, asked: string): T[] {
+  const plain = (art: string) => art.toLowerCase().trim(), want = normalizeArt_(asked);
+  const own = [found.article, found.articleBag].filter((art): art is string => !!normalizeArt_(art || ""));
+  const name = plain(own.find((art) => normalizeArt_(art) === want) ?? own.find((art) => want.endsWith(normalizeArt_(art))) ?? own[0] ?? "");
+  const same = rows.filter((row) => [row.article, row.articleBag].some((art) => !!art && plain(art) === name)), live = same.filter((row) => !row.archived);
+  return live.length ? live : same;
 }
 /** D-Sub высокой плотности под пайку (правила 3) — карта SDR_DH, не SDR_DB. Число контактов берётся только там, где оно —
  *  число контактов разъёма: сразу после «D-Sub» / «D-Sub HD», в DA/DB/DC/DD-NN, DH/DHS/DHR-NN, HD/HDB-NN, «NN HD»; серия
@@ -1559,7 +1601,8 @@ export function parsePinList_(value: unknown): number[] {
 export type CableRec = { mark: string; cores: number; colors: string[];
   /** «Цвета жил» записи многожильного кабеля по порядку жил («белый, коричневый, белый/синий»); нет поля — не задано. */
   coreColors?: string[]; screen: string; kind?: CableKind_; /** «Цвет» строки (монтажные — строка на цвет). */ color?: string; /** «Артикул поставщика» — запасное имя для поиска. */ supplierCodes?: string[];
-  /** «Наружный диаметр, мм» записи (первое число поля); нет — не задан. */ od?: number };
+  /** «Наружный диаметр, мм» записи (первое число поля); нет — не задан. */ od?: number;
+  /** «AWG» и «Сечение, мм2» записи — как записаны: сечение провода, в названии которого его нет (terSection.sectionOf). */ awg?: string; mm2?: string };
 /** Список БД.ПРОВ, в котором лежит запись (`cable_kind` API): монтажный, многожильный, LAN, коаксиал. */
 export type CableKind_ = "wire" | "multi" | "lan" | "coax";
 const CABLE_KINDS_ = ["wire", "multi", "lan", "coax"];
@@ -1574,7 +1617,8 @@ export function cableRecFromFields(f: Record<string, string>, kind?: string | nu
   const codes = field("Артикул поставщика").split(/[;,]+/).map((x) => x.replace(/^[^:]*:\s*/, "").trim()).filter(Boolean);
   const odText = /\d+(?:[.,]\d+)?/.exec(field("Наружный диаметр, мм"));
   const od = odText ? parseDecimal_(odText[0]) : 0;
-  return { mark, cores: cores > 0 ? cores : 0, colors, ...(coreColors.length ? { coreColors } : {}), screen: field("Экран"), ...(field("Цвет") ? { color: field("Цвет") } : {}), ...(codes.length ? { supplierCodes: codes } : {}), ...(kind && CABLE_KINDS_.includes(kind) ? { kind: kind as CableKind_ } : {}), ...(od > 0 ? { od } : {}) };
+  return { mark, cores: cores > 0 ? cores : 0, colors, ...(coreColors.length ? { coreColors } : {}), screen: field("Экран"), ...(field("Цвет") ? { color: field("Цвет") } : {}), ...(codes.length ? { supplierCodes: codes } : {}), ...(kind && CABLE_KINDS_.includes(kind) ? { kind: kind as CableKind_ } : {}), ...(od > 0 ? { od } : {}),
+    ...(field("AWG") ? { awg: field("AWG") } : {}), ...(field("Сечение, мм2") ? { mm2: field("Сечение, мм2") } : {}) };
 }
 /** Экранирован ли кабель по записи БД.ПРОВ: «Экран» заполнен и не «нет»/«—». */
 export const cableScreened_ = (rec: CableRec | null) => !!rec && !!rec.screen && !/^(?:нет|без|-|—|–|0)$/i.test(rec.screen.trim());
@@ -1709,8 +1753,6 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     return doubledPinsOf_({ doublePins: ep.doublePins, pins });
   }
 
-  /** Длина зачистки обжимного конца (владелец 14.10: «под каждый разъём длину зачистки; если записана — из БД»): введённая у
-   *  разъёма (`stripLen`) главнее длины терминала из БД.ТЕР; нет ни той ни другой — «—». */
   /** Разделка оболочки у разъёма: своя у конца (USB — 15/10 мм), иначе «Разделка» кабеля, иначе 20 мм. */
   const epJacketMm_ = (e: Endpoint, w: WireEntry) => (e.jacket || "").trim() || w.jacket || JACKET_STRIP_MM_;
   /** Конец коаксиала под пайку (G4): разделка — оболочка, оплётка, диэлектрик; размеров по умолчанию нет — «—» (не задано). */
@@ -1729,12 +1771,56 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   }
   /** Разъёмы с оплётками на контактах без способа (G4): пока способ «не задано», ЭТК не выпускается. */
   const shieldMethodOpen_ = () => S.endpoints.filter((ep) => { const b = shieldBundle_(ep); return !!b && b.braids > 0 && !b.method; });
-  function epStripLen_(e: Endpoint | null | undefined): string {
-    if (!e) return "—";
-    const own = (e.stripLen || "").trim();
-    if (own) return own;
-    const t = e.termId ? getCompById(e.termId) : null;
-    return ((t ? findTerRecord_(t.art) : null)?.strip || "").trim() || "—";
+  /** Длина зачистки обжимного конца (владелец 14.10: «под каждый разъём длину зачистки; если записана — из БД»): введённая у
+   *  разъёма (`stripLen`) главнее длины терминала из БД.ТЕР; нет ни той ни другой — «—». Операциям её даёт epStripFor_. `wires` — какие провода конца
+   *  зачищают (без них — все). */
+  function epStripLen_(e: Endpoint | null | undefined, wires?: readonly WireEntry[]): string {
+    return (e && ((e.stripLen || "").trim() || baseStrip_(e, false, wires))) || "—";
+  }
+  /** Длина из базы под эти провода, как она записана; строки дают разную — null. */
+  const baseStrip_ = (e: Endpoint, byMachine: boolean, wires?: readonly WireEntry[]): string | null => oneStrip_(stripRowsAt_(e, wires), byMachine);
+  /** Она же — операции, которая этот конец зачищает: станку — одно число (cutterStrip_), человеку — как записано, хоть диапазоном. Строки базы дают этим
+   *  проводам разную — «—», как без длины: такую сборку останавливает openStrip_. */
+  function epStripFor_(e: Endpoint | null | undefined, byMachine: boolean, wires?: readonly WireEntry[]): string {
+    const len = (e && ((e.stripLen || "").trim() || baseStrip_(e, byMachine, wires))) || "—";
+    return byMachine ? cutterStrip_(len) : len;
+  }
+  /** Операцию делает станок с одной настройкой длины: резка или полуавтомат STRIP_WIRE. Решает карта операции — выбранная, иначе та, что просит правило;
+   *  остальные зачистки делает человек. */
+  const stripsByMachine_ = (spec: Omit<OpSpec, "label">) => /^cutWire/.test(spec.type)
+    || (templateCode_(templateIdFor({ ...spec, label: "" })) || spec.tmplHint || "") === STRIP_WIRE_CODE_;
+  /** Концы, чья длина идёт в общую разделку сборки (`config.strip`): первый обжимной конец стороны, «Без зачистки (ОТП)», с терминалом. */
+  const commonStripEps_ = () => (["A", "B"] as Side[]).flatMap((side) => {
+    const ep = firstCrimpEndpoint_(side);
+    return ep?.otp && getCompById(ep.termId) ? [ep] : [];
+  });
+  /** Длина зачистки, взятая у обжимного конца `ep` для проводов `wires`; `common` — в общую разделку сборки. */
+  type StripTake = { ep: Endpoint; wires: readonly WireEntry[]; common?: boolean };
+  /** Операция → длины, которые она взяла. Сама операция об этом не говорит: её вид у выданных карт не меняется. */
+  const stripEps_ = new Map<string, StripTake[]>();
+  let stripTakes_: Array<StripTake & { by: "machine" | "hand" | "shown" }> | null = null;
+  /** Кто и для каких проводов берёт длины зачистки обжимных концов. Ответ дают сами операции: что взяла сборка, то на форме видно и проверено, — у конца без терминала тоже. */
+  function takes_() {
+    if (stripTakes_) return stripTakes_;
+    let ops: OpSpec[] = [];
+    try { ops = getActiveOps(); } catch { /* схема соединений с ошибками: операций ещё нет, о ней скажет «Проверка» */ }
+    stripTakes_ = ops.flatMap((spec) => (stripEps_.get(spec.opKey) || []).map((take) => ({ ...take, by: stripsByMachine_(spec) ? "machine" as const : "hand" as const })));
+    // Общую разделку сборки берут лист и очередь любой резки без своей зачистки, чьи бы провода она ни резала; нет таких резок — её печатает только лист сростков.
+    if (ops.some((spec) => spec.type === "cutWire" || spec.type === "splice")) for (const ep of commonStripEps_()) {
+      const { wires, cut } = commonWires_(ep, ops);
+      stripTakes_.push({ ep, wires, common: true, by: cut ? "machine" : "shown" });
+    }
+    return stripTakes_;
+  }
+  /** Провода конца, для которых пишется общая разделка: те, что режет резка без своей зачистки; у этого конца таких нет — все. `cut` — такая резка в сборке есть. */
+  function commonWires_(ep: Endpoint, ops: readonly OpSpec[]): { wires: WireEntry[]; cut: boolean } {
+    const cuts = ops.filter((spec) => spec.type === "cutWire"), here = wiresAt_(ep), own = here.filter((w) => cuts.some((spec) => spec.wireIdxs?.includes(w.idx)));
+    return { wires: own.length ? own : here, cut: cuts.length > 0 };
+  }
+  /** Кто берёт длину зачистки обжимного конца: станок, человек или никто (зачищает пресс). */
+  function stripTaker_(ep: Endpoint): "machine" | "hand" | "" {
+    const by = takes_().flatMap((take) => (take.ep.id === ep.id ? [take.by] : []));
+    return by.some((who) => who !== "hand") ? "machine" : by.length ? "hand" : "";
   }
 
   function findTerRecord_(art: string | undefined): TerRec | null {
@@ -1759,6 +1845,53 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
       if (base === "sym001tp06") found = records.find((r) => articles(r).some((a) => normalizeArt_(a) === base));
     }
     return found || null;
+  }
+
+  // ── Строки базы для длины зачистки ──
+  /** Строки БД.ТЕР с артикулом терминала. Обычно одна — та, что нашлась (findTerRecord_); несколько — на разные сечения, у каждой своя длина зачистки. */
+  function terRowsOf_(art: string | undefined): TerRec[] {
+    const known = rowsOfArt_.get(art || "");
+    if (known) return known;
+    const found = findTerRecord_(art), rows = found ? sameArticle_(D.terRecords || [], found, art || "") : [];
+    rowsOfArt_.set(art || "", rows);
+    return rows;
+  }
+  const rowsOfArt_ = new Map<string, TerRec[]>();
+  const wiresAt_ = (e: Endpoint): WireEntry[] => { const here = new Set(routedWireIdxs_(e)); return activeWires_().filter((w) => here.has(w.idx)); };
+  /** Сечение провода, каким его читает сервер, когда берёт нормы листа (terSection.ts): по названию, а нет его там — по строке базы с этой маркой. Похожей марки и
+   *  артикула поставщика (cableRecOf_) серверу мало — и здесь тоже. */
+  function sectionAt_(w: WireEntry, folded = false): Section {
+    const c = getCompById(w.compId);
+    rowByMark_ ??= wireRowFinder(D.cableRecords || []);
+    return sectionOf(c?.art || c?.name || "", rowByMark_(c?.art || "") ?? rowByMark_(c?.name || ""), D.wireDia?.gostAwg, folded);
+  }
+  let rowByMark_: ((name: string) => CableRec | null) | null = null;
+  /** Строки под провода: каждому — та, из которой сервер берёт нормы листа; сечение её не называет (не известно, не входит ни в одну, входит в несколько) — все,
+   *  какими они могли бы быть. */
+  const rowsFor_ = <T extends TerRec>(rows: readonly T[], wires: readonly WireEntry[], folded = false): T[] => {
+    if (rows.length < 2 || !wires.length) return [...rows];
+    const taken = new Set(wires.flatMap((w) => { const own = rowsForSection(rows, sectionAt_(w, folded)); return own.length ? own : rows; }));
+    return rows.filter((row) => taken.has(row));
+  };
+  /** Строки терминала конца, из которых берётся длина под его провода (`wires`; без них — все). */
+  const stripRowsAt_ = (e: Endpoint, wires?: readonly WireEntry[]) => rowsFor_(terRowsOf_(getCompById(e.termId)?.art), wires ?? wiresAt_(e), !!e.fold && isComplex_());
+  /** Длина, которую строки дают вместе: станку «3,0–3,5» и «3,5» — одно число; дают разную — null. */
+  function oneStrip_(rows: readonly TerRec[], byMachine: boolean): string | null {
+    const texts = rows.map((row) => (row.strip || "").trim());
+    return new Set(texts.map((text) => stripKey_(byMachine ? cutterStrip_(text) : text))).size > 1 ? null : texts[0] ?? "";
+  }
+  /** Длины зачистки из базы, какие берёт сборка у этого конца: обычно одна, у проводов разного сечения — у каждого своей строки. Повтора нет: сравниваются числа, какими их
+   *  показывает поле, — берёт станок (stripTaker_), значит по одному. Длины в базе нет — пусто; какая из строк для провода, по сечению не определить — null. */
+  function terStrips_(e: Endpoint): string[] | null {
+    const takes = takes_().filter((take) => take.ep.id === e.id && take.by !== "shown"), alone = wiresAt_(e).map((w) => ({ by: "hand", wires: [w] }));
+    const all = takes.length ? takes : alone.length ? alone : [{ by: "hand", wires: [] }], machine = stripTaker_(e) === "machine", found = new Map<string, string>();
+    for (const { by, wires } of all) {
+      const text = baseStrip_(e, by !== "hand", wires);
+      if (text === null) return null;
+      const key = stripKey_(machine ? cutterStrip_(text) : text);
+      if (text && !found.has(key)) found.set(key, text);
+    }
+    return [...found.values()];
   }
 
   function routedWireIdxs_(ep: Endpoint) {
@@ -1980,17 +2113,32 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   /** Паяный USB-разъём, к которому идёт такой кабель: засев даёт концу 15 / 10 мм оболочки и «3–4 мм» жил (владелец 26.10; seedUsbStrip_). */
   const usbEnd_ = (e: Endpoint) => e.method === "solder" && !!e.connId && /^SDR_USB_/.test(e.sdrTmpl || "")
     && activeWires_().some((w) => coresApart_(w) && routedWireIdxs_(e).includes(w.idx));
-  /** Зачистка этого конца — вправе быть диапазоном: резка берёт только оболочку (роторный станок), а жилы ВСЕХ проводов конца зачищает своя
-   *  операция. Без роторного станка, у отдельного провода и у коаксиала на том же разъёме ту же длину снимает станок резки — ему нужно одно число. */
-  const usbCores_ = (e: Endpoint) => S.rotor && usbEnd_(e)
-    && activeWires_().every((w) => coresApart_(w) || !routedWireIdxs_(e).includes(w.idx));
-  /** Зачистка паяного конца, как её показывает поле и берёт сборка: диапазон — записью засева, как бы его ни набрали; когда нужно одно число —
-   *  большее из диапазона, как в резах 07.12 («5–6» под наконечник → 6): 4 мм — в тех же «3–4 мм» владельца. */
-  const solderStripText_ = (e: Endpoint) => {
-    const range = usbEnd_(e) ? numberRange_(e.solderStrip) : "";
-    return !range ? e.solderStrip || "" : usbCores_(e) ? range : range.split("–")[1];
+  /** Операция «Зачистка жил» разъёма и её карта: USB под пайку — своя «Разделка» (STRIP_CABLE_usb_2.0 / _3.2: кабель под пайку готовит человек),
+   *  остальные — полуавтомат STRIP_WIRE. На физической схеме у каждого кабеля и конца своя операция (topologyCoreCard_). */
+  const coreStripCard_ = (e: Endpoint) => {
+    const routed = routedWireIdxs_(e), cable = activeWires_().find((w) => coresApart_(w) && routed.includes(w.idx));
+    const usb3 = /_3\.2$/.test(e.sdrTmpl || "") || stripCableTmpl_(getCompById(cable?.compId)) === "STRIP_CABLE_usb_3.2";
+    return { type: "stripCable", opKey: "stripCores" + e.side + endpointOrdinal_(e), cat: "Разделка",
+      tmplHint: e.method === "solder" && /^SDR_USB_/.test(e.sdrTmpl || "") ? `STRIP_CABLE_usb_${usb3 ? "3.2" : "2.0"}` : STRIP_WIRE_CODE_ };
   };
-  const solderStripMm_ = (e: Endpoint) => solderStripText_(e).trim() || DEFAULT_LEN_MM_;
+  const topologyCoreCard_ = (e: Endpoint, w: WireEntry, side: Side) => ({ type: "stripCable", opKey: `cable.${w.idx}.${side}.cores.${e.id}`, cat: "Разделка", tmplHint: STRIP_WIRE_CODE_ });
+  /** Карты всех операций, которые зачищают жилы у этого паяного разъёма. */
+  const coreStripCards_ = (e: Endpoint) => (!topologyOn_() ? [coreStripCard_(e)] : activeWires_().filter(coresApart_)
+    .flatMap((w) => (["A", "B"] as Side[]).filter((side) => physicalPinsAt_(e, w).some((p) => p.end.side === side)).map((side) => topologyCoreCard_(e, w, side))));
+  /** Резка берёт у USB-кабеля только оболочку (роторный станок), а жилы ВСЕХ проводов конца зачищает своя операция. Без роторного станка, у отдельного провода и у
+   *  коаксиала на том же разъёме ту же длину снимает станок резки — ему нужно одно число. */
+  const usbApart_ = (e: Endpoint) => S.rotor && usbEnd_(e) && activeWires_().every((w) => coresApart_(w) || !routedWireIdxs_(e).includes(w.idx));
+  /** Зачистка этого конца — вправе быть диапазоном: свою операцию делает человек. С картой STRIP_WIRE её делает полуавтомат — ему тоже нужно одно число. */
+  const usbCores_ = (e: Endpoint) => usbApart_(e) && coreStripCards_(e).some((card) => !stripsByMachine_(card));
+  /** Зачистка паяного конца, как её показывает поле и печатает операция: человеку — диапазон записью засева, как бы его ни набрали (владелец 26.10: «3–4 мм»),
+   *  станку (`byMachine`) — большее из него, как в резах 07.12 («5–6» под наконечник → 6): 4 мм — в тех же «3–4 мм» владельца. */
+  const solderStripText_ = (e: Endpoint, byMachine = false) => {
+    const range = usbEnd_(e) ? numberRange_(e.solderStrip) : "";
+    return !range ? e.solderStrip || "" : usbCores_(e) && !byMachine ? range : range.split("–")[1];
+  };
+  const solderStripMm_ = (e: Endpoint, byMachine = false) => solderStripText_(e, byMachine).trim() || DEFAULT_LEN_MM_;
+  /** Та же зачистка, какой её печатала операция, пока диапазон доставался и полуавтомату (OpSpec.was). */
+  const solderStripWas_ = (e: Endpoint) => (usbApart_(e) && numberRange_(e.solderStrip)) || solderStripMm_(e);
   /** Коаксиальный кабель (G4, правила 3): запись в списке «Коаксиальные» БД.ПРОВ или марка «РК 50-…», «RG…» в составе.
    *  По этим правилам он — кабель в оболочке с экраном (оплёткой): резка с разделкой на роторе, оплётка своей операцией. */
   function isCoaxWire_(w: WireEntry) {
@@ -2556,9 +2704,10 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   /** Наконечник в составе: строка состава с его артикулом (её наименование — в комплектующие ЭТК). */
   const lugComp_ = (lug: LugRec) => comps().find((c) => !!lugByArt([lug], c.art || c.name || "")) || null;
   /** Наконечники хвостов по проводам: провод, его концы-хвосты, сечение, наконечник (выбранный или по сечению), длина
-   *  зачистки (из записи наконечника, иначе «Зачистка хвоста») и припуски. `problem` — почему наконечника нет. */
+   *  зачистки (из записи наконечника, иначе «Зачистка хвоста») и припуски. `problem` — почему наконечника нет. `strip` — число полуавтомату (cutterStrip_),
+   *  `stripBase` — как длину пишет база, `stripRow` — чья она (lugStrip_); `open` — почему её не взять: сборки нет, пока не поправят строки. */
   function tailLugPlan_(): Array<{ idx: number; comp: Comp | null; ends: WireEnd[]; section: string; lug: LugRec | null; auto: boolean;
-    options: LugRec[]; others: LugRec[]; strip: string; stripFromDb: boolean; problem: string }> {
+    options: LugRec[]; others: LugRec[]; strip: string; stripBase: string; stripRow: LugRec | null; stripFromDb: boolean; open: string; problem: string }> {
     if (!tailLugOn_()) return [];
     const type = tailLugType_();
     const byWire = new Map<number, WireEnd[]>();
@@ -2573,19 +2722,32 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
       const options = lugsFor_(comp);
       // Свой выбор — любой наконечник справочника: под сечение провода — первыми, остальные — отдельной группой.
       const others = lugRecs_().filter((r) => !!lugCrimpOf(r.type) && !options.includes(r));
-      const own = (lug?.strip || "").trim();
+      const { row: stripRow, open } = lugStrip_(lugRecs_(), lug, w), stripBase = (stripRow?.strip || "").trim(), own = cutterStrip_(stripBase);
       const problem = lug ? "" : art ? `нет в справочнике: ${art}` : !section ? "сечение провода не определено" : "нет наконечника под сечение";
-      return { idx: w.idx, comp, ends: byWire.get(w.idx)!, section, lug, auto: !art, options, others, strip: own || tailStripMm(S),
-        stripFromDb: !!own, problem };
+      return { idx: w.idx, comp, ends: byWire.get(w.idx)!, section, lug, auto: !art, options, others, strip: open ? "" : own || tailStripMm(S), stripBase, stripRow,
+        stripFromDb: !!own, open, problem };
     });
+  }
+  /** Строка справочника, чью длину зачистки берёт наконечник `lug` на этом проводе: обычно она одна; несколько — на разные сечения (rowsFor_). Подходят проводу
+   *  несколько, и длины в них разные, — `open`: почему не взята ни одна. */
+  function lugStrip_(lugs: ReadonlyArray<LugRec>, lug: LugRec | null, w: WireEntry): { row: LugRec | null; open: string } {
+    const all = lug ? sameArticle_(lugs, lug, lugArt(lug)) : [], rows = rowsFor_(all, [w]);
+    return lug && oneStrip_(rows, true) === null ? { row: null, open: rowsApart_(lugArt(lug), all, [w]) } : { row: rows.find((row) => row === lug) ?? rows[0] ?? null, open: "" };
   }
   /** Наконечник на хвосте провода wIdx стороны side — для припусков L+/L− (как терминал разъёма). */
   function tailLugAt_(wIdx: number, side: Side): LugRec | null {
     const row = tailLugPlan_().find((r) => r.idx === wIdx);
     return row && row.lug && row.ends.some((e) => e.side === side) ? row.lug : null;
   }
+  /** Опрессовка наконечника → зачистки на его длину (строк наконечника на разные сечения бывает несколько — тогда и длин): раньше них он не обжимается, в каком бы порядке
+   *  технолог ни сохранил операции (applyOpOrder). */
+  const lugStrips_ = new Map<string, readonly string[]>();
+  /** Порядок операций, в котором наконечник обжимали бы до зачистки на его длину, — генератор его не примет. */
+  const lugTooEarly_ = (order: readonly string[]) => [...lugStrips_].some(([crimp, strips]) => order.includes(crimp) && strips.some((key) => order.indexOf(key) > order.indexOf(crimp)));
   /** Операции наконечников хвостов (владелец 29.10): по виду — втулочные (НШВ, НШВИ), кабельные (НКИ, НВИ, РПИ…), трубчатые —
-   *  своя зачистка (отдельно от резки, длина из справочника) и своя опрессовка на каждый артикул (свои нормы и аппликатор). */
+   *  своя зачистка (отдельно от резки, длина из справочника) и своя опрессовка на каждый артикул (свои нормы и аппликатор).
+   *  У полуавтомата зачистки одна настройка длины: наконечникам с разной длиной — своя операция на каждую, от меньшей к большей. Ключ первой — прежний общий
+   *  (`stripLugF`), дальше `stripLugF2`, `stripLugF3`: карту и введённое время они берут у первой, пока своих нет. */
   function tailLugOps_(): OpSpec[] {
     const rows = tailLugPlan_().filter((r) => r.lug);
     const kindOf = (r: (typeof rows)[number]) => lugCrimpOf(r.lug!.type) || "lug";
@@ -2596,14 +2758,22 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     const mm = (v: string) => v.replace(".", ",");
     kinds.forEach((kind) => {
       const own = rows.filter((r) => kindOf(r) === kind);
-      const ends = own.flatMap((r) => r.ends);
-      const lens = (side: Side) => [...new Set(own.filter((r) => r.ends.some((e) => e.side === side)).map((r) => mm(r.strip)))].join(" / ");
-      const a = ends.some((e) => e.side === "A"), b = ends.some((e) => e.side === "B");
-      const all = [...new Set(own.map((r) => mm(r.strip)))].join(" / ");
-      const types = [...new Set(own.map((r) => r.lug!.type))].join(", ");
-      ops.push({ type: "stripCable", opKey: "stripLug" + tag[kind], tmplHint: "STRIP_WIRE", cat: "Разделка", tutCount: ends.length,
-        label: `Зачистка под наконечники ${types} (${all} мм) — ${ends.length} конц.`,
-        strip: { a, lenA: a ? lens("A") : "", b, lenB: b ? lens("B") : "" } });
+      const key = "stripLug" + tag[kind], uniq = (list: string[], by: string) => [...new Set(list)].join(by);
+      const count = (list: typeof own) => list.reduce((sum, r) => sum + r.ends.length, 0), has = (list: typeof own, side: Side) => list.some((r) => r.ends.some((e) => e.side === side));
+      const title = (what: string, mms: string, n: number) => `Зачистка под наконечники ${what} (${mms} мм) — ${n} конц.`;
+      const was = { label: title(uniq(own.map((r) => r.lug!.type), ", "), uniq(own.map((r) => mm(r.stripBase || r.strip)), " / "), count(own)), tutCount: count(own) };
+      const size = (r: (typeof rows)[number]) => Number(r.strip.replace(",", ".")), sizes = [...new Set(own.map(size))].sort((x, y) => x - y);
+      const stripKey = (i: number) => (i ? `${key}${i + 1}` : key), artOf = (r: (typeof rows)[number]) => lugArt(r.lug!);
+      // Один наконечник на разных длинах — строки справочника на разные сечения: по артикулу концы не различить, говорит сечение.
+      const named = (r: (typeof rows)[number]) => (r.stripRow && own.some((x) => artOf(x) === artOf(r) && size(x) !== size(r)) ? `${artOf(r)} (${rowSizes(r.stripRow)})` : artOf(r));
+      sizes.forEach((length, i) => {
+        const mine = own.filter((r) => Object.is(size(r), length)), n = count(mine), len = mm(mine[0].strip), a = has(mine, "A"), b = has(mine, "B");
+        // Операций одного вида несколько — у каждой артикулы её наконечников: какие концы на какую длину, одним числом не сказать.
+        const arts = sizes.length > 1 ? [...new Set(mine.map(named))] : [];
+        const label = title(arts.length ? arts.join(", ") : uniq(mine.map((r) => r.lug!.type), ", "), len || "?", n);
+        ops.push({ type: "stripCable", opKey: stripKey(i), tmplHint: STRIP_WIRE_CODE_, cat: "Разделка", tutCount: n, label,
+          strip: { a, lenA: a ? len : "", b, lenB: b ? len : "" }, ...(arts.length ? { lugArts: arts } : {}), ...(i ? { tmplFrom: key } : {}), ...(!i && was.label !== label ? { was } : {}) });
+      });
       const lugs: LugRec[] = [];
       own.forEach((r) => { if (!lugs.includes(r.lug!)) lugs.push(r.lug!); });
       const card = lugCardCode_(kind);
@@ -2611,7 +2781,9 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
         const mine = own.filter((r) => r.lug === lug);
         const n = mine.reduce((sum, r) => sum + r.ends.length, 0);
         const sides = new Set(mine.flatMap((r) => r.ends.map((e) => e.side)));
-        ops.push({ type: "prsTerm", opKey: `prsLug${tag[kind]}${i + 1}`, side: sides.has("A") ? "A" : "B",
+        const opKey = `prsLug${tag[kind]}${i + 1}`;
+        lugStrips_.set(opKey, sizes.flatMap((length, at) => (mine.some((r) => Object.is(size(r), length)) ? [stripKey(at)] : [])));
+        ops.push({ type: "prsTerm", opKey, side: sides.has("A") ? "A" : "B",
           label: `Опрессовка ${LUG_CRIMP_NAMES[kind]} ${lugArt(lug)} — ${n} шт`, cat: "Опрессовка наконечников",
           ...(card ? { tmplHint: card } : {}), termArt: lugArt(lug),
           ...(topologyOn_() ? { physicalEnds: mine.flatMap((r) => r.ends) } : {}),
@@ -3657,7 +3829,9 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
       if (item.at.kind === "pin" && (!getCompById(epById_(item.at.epId)?.connId) || !Number.isInteger(item.at.pin) || item.at.pin < 1)) problems.push(`Конец ${key}: разъём или контакт не найдены.`);
       if (item.at.kind === "lug") {
         material(item.at.material);
+        const wrong = numberInputProblem_(cutterStrip_(item.at.strip));
         if (!parseLengthVal_(item.at.strip) || !["ferrule", "lug", "tube"].includes(item.at.crimp)) problems.push(`Конец ${key}: укажите способ обжима и длину зачистки наконечника.`);
+        else if (wrong) problems.push(`Конец ${key}, длина зачистки наконечника: ${wrong}.`);
       }
     }
     const joined = new Set<string>();
@@ -3711,11 +3885,13 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     const lugOps: OpSpec[] = [];
     for (const { end, at } of S.topology?.ends || []) {
       if (at.kind !== "lug") continue;
-      const key = `end.${wireEndKey(end)}`, mat = topologyMaterial_(at.material);
-      const strip: OpSpec = { type: "stripCable", opKey: `${key}.strip`, tmplHint: "STRIP_WIRE", cat: "Разделка",
-        label: `Зачистка под наконечник ${mat.art} — конец ${endRu_(end.side)}, ${at.strip} мм`, physicalEnds: [end],
+      const key = `end.${wireEndKey(end)}`, mat = topologyMaterial_(at.material), len = cutterStrip_(at.strip);
+      const label = (mm: string) => `Зачистка под наконечник ${mat.art} — конец ${endRu_(end.side)}, ${mm} мм`;
+      const strip: OpSpec = { type: "stripCable", opKey: `${key}.strip`, tmplHint: STRIP_WIRE_CODE_, cat: "Разделка",
+        label: label(len), physicalEnds: [end],
         wireIdxs: [end.idx], wireUnits: { [end.idx]: 1 },
-        tutCount: 1, strip: { a: end.side === "A", b: end.side === "B", lenA: end.side === "A" ? at.strip : "", lenB: end.side === "B" ? at.strip : "" }, dependsOn: cuts(end) };
+        tutCount: 1, strip: { a: end.side === "A", b: end.side === "B", lenA: end.side === "A" ? len : "", lenB: end.side === "B" ? len : "" }, dependsOn: cuts(end),
+        ...(len === at.strip ? {} : { was: { label: label(at.strip) } }) };
       lugOps.push(strip, { type: "prsTerm", opKey: `${key}.crimp`, tmplHint: lugCardCode_(at.crimp) || undefined, cat: "Опрессовка наконечников",
         label: `Опрессовка наконечника ${mat.art} — конец ${endRu_(end.side)}`, side: end.side, physicalEnds: [end], endMaterial: mat,
         termArt: mat.art, lugEnds: [{ idx: end.idx, units: 1 }], dependsOn: [strip.opKey] });
@@ -3755,12 +3931,13 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
         if (isRjEndpoint_(ep) || (ep.method === "crimp" && ep.otp)) continue;
         const own = physicalPinsAt_(ep, w).filter((p) => p.end.side === side && !isShieldPos_(w, p.end.unit)).map((p) => p.end);
         if (!own.length) continue;
-        const len = ep.method === "solder" ? solderStripMm_(ep) : epStripLen_(ep);
-        prep.push({ ...common, type: "stripCable", opKey: `${key}.cores.${ep.id}`, cat: "Разделка", tmplHint: "STRIP_WIRE",
-          physicalEnds: own, tutCount: own.length, wireUnits: { [w.idx]: own.length },
-          label: `Зачистка жил кабеля ${w.idx + 1}, конец ${endRu_(side)} — ${len} мм`,
+        const card = topologyCoreCard_(ep, w, side), crimped = ep.method !== "solder";
+        const len = crimped ? epStripFor_(ep, stripsByMachine_(card), [w]) : solderStripMm_(ep, stripsByMachine_(card));
+        const title = (mm: string) => `Зачистка жил кабеля ${w.idx + 1}, конец ${endRu_(side)} — ${mm} мм`, label = title(len), was = title(crimped ? epStripLen_(ep, [w]) : solderStripWas_(ep));
+        if (crimped) stripEps_.set(card.opKey, [{ ep, wires: [w] }]);
+        prep.push({ ...common, ...card, physicalEnds: own, tutCount: own.length, wireUnits: { [w.idx]: own.length }, label,
           strip: { a: side === "A", b: side === "B", lenA: side === "A" ? len : "", lenB: side === "B" ? len : "" },
-          dependsOn: prep.length ? [prep[prep.length - 1].opKey] : cutKeys });
+          dependsOn: prep.length ? [prep[prep.length - 1].opKey] : cutKeys, ...(was === label ? {} : { was: { label: was } }) });
       }
       // The cutting machine removes only the jacket; splice-bound cores need their own strip.
       const spliceCores = connected.filter((end) => !isShieldPos_(w, end.unit) && physicalAt_(end).kind === "splice");
@@ -3850,7 +4027,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
       if (problems.length) throw new Error(problems.join("\n"));
     }
     const ops = autoOps();
-    const ordered = topologyOn_() ? topologyOps_(ops) : applyOpOrder(ops, S.opOrder || []);
+    const ordered = topologyOn_() ? topologyOps_(ops) : applyOpOrder(ops, S.opOrder || [], lugStrips_);
     return (S.tab === "coax" ? coaxFinishingOps_(ordered) : ordered).map(withShrinkMaterials_);
   }
   const tubeMaterials_ = (items: Array<{ art?: string; name?: string } | null | undefined>) => items
@@ -4155,6 +4332,9 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
       const tailLen = tailStripMm(S);
       const stripOf = (w: WireEntry, piece: Piece) => {
         let a = "", b = "";
+        // Обжимной конец, чью длину взяла резка, запоминается (stripEps_): его поле «Зачистка» видно и проверяется. Длина — под этот провод: у проводов разного сечения
+        // она бывает разная, тогда у них и партии разные.
+        const stripEps: StripTake[] = [], crimped = (e: Endpoint) => { stripEps.push({ ep: e, wires: [w] }); return epStripFor_(e, true, [w]); };
         // Коаксиал под пайку на роторе (G4): станок снимает оболочку, оплётку и диэлектрик одной программой.
         let ca: CoaxLayers_ | undefined, cb: CoaxLayers_ | undefined;
         const ends = piece.ends;
@@ -4173,7 +4353,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
         const own = ends ? [ends.A, ends.B].filter((e): e is Endpoint => !!e) : S.endpoints.filter((e) => routedWireIdxs_(e).includes(w.idx));
         own.forEach((e) => {
           let len: string | null = null;
-          if (epCrimpAtCut_(e)) len = epStripLen_(e);
+          if (epCrimpAtCut_(e)) len = crimped(e);
           // Ротор снимает только оболочку — «Разделка» строки «Кабели» (владелец 15.10: «жилы у многожильного не могут
           // разделываться на станке, они либо разделываются отдельно перед обжимом, либо на ОТП»): жилы зачищает своя
           // операция у разъёма (coreStripOp_). RJ — без зачистки жил (врезной контакт), складывание жилы — по своему
@@ -4184,15 +4364,13 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
           // «Без зачистки (ОТП)» — конец приходит на обжим уже зачищенным: его зачищает резка (владелец 14.10: «обжим с одной
           // и ОТП с другой» → «резка с обжимом А и зачисткой В»). Без ОТП конец под ручной обжим резка не трогает — его
           // зачищает пресс. Кабель в оболочке — по правилу ротора ниже.
-          else if (e.method === "crimp" && e.otp && !jacketedAt_(e, w)) len = epStripLen_(e);
+          else if (e.method === "crimp" && e.otp && !jacketedAt_(e, w)) len = crimped(e);
           else if (e.method === "solder") len = solderStripMm_(e);
           else if (e.method === "crimp" && e.fold && isComplex_()) len = FOLD_STRIP_MM_;
           else if (e.method === "crimp" && isRjEndpoint_(e)) len = RJ_STRIP_MM_;
           // Без ротора кабель разделывают у разъёма («Разделка кабеля под обжим»), при резке его конец не трогают.
           else if (e.method === "crimp" && jacketedAt_(e, w)) len = S.rotor ? epJacketMm_(e, w) : null;
-          else if (e.method === "crimp" && (e.double || epDoublePins_(e).length > 0)) {
-            len = epStripLen_(e);
-          }
+          else if (e.method === "crimp" && (e.double || epDoublePins_(e).length > 0)) len = crimped(e);
           if (len === null) return;
           const layers = S.rotor && coaxSolder_(e, w) ? coaxLayers_(e) : undefined;
           if (topologyOn_() && ends) {
@@ -4211,14 +4389,14 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
         const freeLen = S.freeStrip.enabled ? (S.freeStrip.len || "").trim() : "";
         if (!b && tinned) b = (S.tin.stripLen || "").trim() || freeLen || "—";
         if (freeB && !b && !endpointsOnSide_("B").length && S.freeStrip.enabled) b = freeLen || "—";
-        return { a, b, ...(ca ? { ca } : {}), ...(cb ? { cb } : {}) };
+        return { a, b, stripEps, ...(ca ? { ca } : {}), ...(cb ? { cb } : {}) };
       };
       // Партии резки с обжимом (владелец 16.10, 713К.4 КБ1): концы, которые станок обжимает, — по терминалу каждой стороны
       // (SYM — одна партия, SHF — другая, T-DS1071 стороны В — своя; провод с терминалами на обоих концах — партия обжима
       // А и В). Конец в сростке или хвосте станок не обжимает. Партия обжимает концы на всех разъёмах своего терминала.
       const rotor = S.rotor;
       const termOf = (e: Endpoint | null) => (e ? e.termId : "");
-      type Group = { pieces: Piece[]; a: string; b: string; crimpA: Endpoint[]; crimpB: Endpoint[]; tin: boolean; rot: boolean; tail: boolean; mark?: WireMarkRow;
+      type Group = { pieces: Piece[]; a: string; b: string; stripEps: StripTake[]; crimpA: Endpoint[]; crimpB: Endpoint[]; tin: boolean; rot: boolean; tail: boolean; mark?: WireMarkRow;
         machine?: CoaxMachineKey; ca?: CoaxLayers_; cb?: CoaxLayers_ };
       const groups: Record<string, Group> = {};
       // Лазер ОБ.019 (владелец 20.11): у жил с разными надписями — своя партия резки (станок печатает одну пару надписей на
@@ -4253,9 +4431,9 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
         const sig = `${s.a}|${s.b}|${crimpA ? "A" : ""}${crimpB ? "B" : ""}${tin ? "T" : ""}|${termOf(crimpA)}/${termOf(crimpB)}|${rot ? "R" : ""}${tail ? "|L" : ""}`
           + (mark ? `|M${laserPrintedKey(S.wireMarks, mark)}` : "") + (machine ? `|S${machine}` : "")
           + (s.ca || s.cb ? `|C${s.ca ? `${s.ca.braid}/${s.ca.core}` : ""}|${s.cb ? `${s.cb.braid}/${s.cb.core}` : ""}` : "");
-        const g = groups[sig] || (groups[sig] = { pieces: [], a: s.a, b: s.b, crimpA: [], crimpB: [], tin, rot, tail, ...(mark ? { mark } : {}),
+        const g = groups[sig] || (groups[sig] = { pieces: [], a: s.a, b: s.b, stripEps: [], crimpA: [], crimpB: [], tin, rot, tail, ...(mark ? { mark } : {}),
           ...(machine ? { machine } : {}), ...(s.ca ? { ca: s.ca } : {}), ...(s.cb ? { cb: s.cb } : {}) });
-        g.pieces.push(piece);
+        g.pieces.push(piece); g.stripEps.push(...s.stripEps);
         if (crimpA && !g.crimpA.includes(crimpA)) g.crimpA.push(crimpA);
         if (crimpB && !g.crimpB.includes(crimpB)) g.crimpB.push(crimpB);
       });
@@ -4270,6 +4448,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
           ...(isComplex_() ? { cutUnits: g.pieces.flatMap((p) => p.ks.map((k): [number, number] => [p.w.idx, k])) } : {}) };
         const hasA = g.a !== "", hasB = g.b !== "", n = (hasA ? 1 : 0) + (hasB ? 1 : 0);
         const key = ci === 0 ? "cutWire" : "cutWire" + ci; ci++;
+        stripEps_.set(key, g.stripEps);
         const dashless = (s: string) => (s === "—" ? "" : s);
         // Коаксиал (G4): кроме оболочки — оплётка и диэлектрик стороны (`braidA`, `coreA`), «—» — не задано.
         const strip = { a: hasA, lenA: dashless(g.a), b: hasB, lenB: dashless(g.b),
@@ -4346,12 +4525,14 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
           const key = side === "A" ? "a" : "b";
           const dash = (v: string) => (v === "—" ? "" : v);
           if (plain.length) {
-            const jacket = epJacketMm_(ep, plain[0].w);
-            const core = isRjEndpoint_(ep) || (ep.method === "crimp" && ep.otp) ? ""
-              : ep.method === "solder" ? solderStripMm_(ep) : epStripLen_(ep);
-            const sizes = jacketCoreText_({ a: jacket, b: "" }, { a: core, b: "" });
-            out.push({ type: "stripCable", opKey: "stripCable" + side + ord, side, ord, label: `Разделка кабеля ${how} ${tags} (${sizes}) — ${count(plain)} конц.`,
-              tmplHint: stripCableTmpl_(getCompById(plain[0].w.compId), plain.some((x) => x.screened)), cat: "Разделка", tutCount: count(plain),
+            const jacket = epJacketMm_(ep, plain[0].w), crimped = ep.method !== "solder" && !isRjEndpoint_(ep) && !ep.otp;
+            const card = { type: "stripCable", opKey: "stripCable" + side + ord, side, ord,
+              tmplHint: stripCableTmpl_(getCompById(plain[0].w.compId), plain.some((x) => x.screened)), cat: "Разделка" }, wires = plain.map((x) => x.w);
+            const core = crimped ? epStripFor_(ep, stripsByMachine_(card), wires) : ep.method === "solder" && !isRjEndpoint_(ep) ? solderStripMm_(ep) : "";
+            const title = (mm: string) => `Разделка кабеля ${how} ${tags} (${jacketCoreText_({ a: jacket, b: "" }, { a: mm, b: "" })}) — ${count(plain)} конц.`;
+            const { tmplHint, cat, ...head } = card, label = title(core), was = title(crimped ? epStripLen_(ep, wires) : core);
+            if (crimped) stripEps_.set(card.opKey, [{ ep, wires }]);
+            out.push({ ...head, label, tmplHint, cat, tutCount: count(plain), ...(was === label ? {} : { was: { label: was } }),
               strip: { a: key === "a", lenA: key === "a" ? jacket : "", b: key === "b", lenB: key === "b" ? jacket : "",
                 ...(core ? { [key === "a" ? "coreA" : "coreB"]: core === "—" ? "" : core } : {}) } });
           }
@@ -4411,28 +4592,18 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
        *  зачищает ОТП при обжиме), обжим на станке резки, RJ (врезной контакт), сложенная жила (своя зачистка при резке). */
       const coreStrip = (how: string): OpSpec | null => {
         if (!S.rotor) return null;
-        let len: string;
-        if (ep.method === "solder") {
-          if (!conn) return null;
-          len = solderStripMm_(ep);
-        } else {
-          if (!term || ep.otp || epCrimpAtCut_(ep) || isRjEndpoint_(ep) || (ep.fold && isComplex_())) return null;
-          len = epStripLen_(ep);
-        }
+        const crimped = ep.method !== "solder";
+        if (crimped ? !term || ep.otp || epCrimpAtCut_(ep) || isRjEndpoint_(ep) || (ep.fold && isComplex_()) : !conn) return null;
         const routed = routedWireIdxs_(ep);
         // Коаксиал под пайку (G4): диэлектрик снимает разделка (ротор или «Разделка коаксиала»), своей зачистки жил нет.
-        const jacketed = activeWires_().filter((w) => isJacketedCable_(w) && routed.includes(w.idx) && !isCoaxWire_(w));
-        const n = jacketed.reduce((s, w) => s + endUnits_(ep, w), 0);
+        const wires = activeWires_().filter((w) => coresApart_(w) && routed.includes(w.idx)), n = wires.reduce((s, w) => s + endUnits_(ep, w), 0);
         if (!n) return null;
-        const mm = len === "—" ? "" : len;
-        // USB под пайку — своя карта «Разделка» (STRIP_CABLE_usb_2.0 / _3.2: кабель, подготовленный под пайку), остальные — STRIP_WIRE.
-        const usbCable = stripCableTmpl_(getCompById(jacketed[0].compId));
-        const usbCard = ep.method === "solder" && /^SDR_USB_/.test(ep.sdrTmpl || "")
-          ? (/_3\.2$/.test(ep.sdrTmpl || "") || usbCable === "STRIP_CABLE_usb_3.2" ? "STRIP_CABLE_usb_3.2" : "STRIP_CABLE_usb_2.0") : "";
-        const key = side === "A" ? "a" : "b";
-        return { type: "stripCable", opKey: "stripCores" + side + ord, side, ord, tmplHint: /^STRIP_CABLE_usb/.test(usbCard) ? usbCard : "STRIP_WIRE", cat: "Разделка", tutCount: n,
-          label: `Зачистка жил ${how} ${tag} (${mm ? mm.replace(".", ",") : "?"} мм) — ${n} шт`,
-          strip: { a: key === "a", lenA: key === "a" ? mm : "", b: key === "b", lenB: key === "b" ? mm : "" } };
+        const card = coreStripCard_(ep), len = crimped ? epStripFor_(ep, stripsByMachine_(card), wires) : solderStripMm_(ep);
+        const mm = len === "—" ? "" : len, key = side === "A" ? "a" : "b";
+        const title = (text: string) => `Зачистка жил ${how} ${tag} (${text && text !== "—" ? text.replace(".", ",") : "?"} мм) — ${n} шт`, label = title(mm), was = title(crimped ? epStripLen_(ep, wires) : solderStripWas_(ep));
+        if (crimped) stripEps_.set(card.opKey, [{ ep, wires }]);
+        return { type: card.type, opKey: card.opKey, side, ord, tmplHint: card.tmplHint, cat: card.cat, tutCount: n, label,
+          strip: { a: key === "a", lenA: key === "a" ? mm : "", b: key === "b", lenB: key === "b" ? mm : "" }, ...(was === label ? {} : { was: { label: was } }) };
       };
       if (ep.method === "solder") {
         if (!conn) return;
@@ -6427,6 +6598,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
           ?? spliceSleeves_().items.map((x) => ({ art: x.comp.art || x.comp.name || "", name: x.comp.name || x.comp.art || "", count: x.count }));
       }
       if (spec.opKey === "stripTail" || spec.opKey.startsWith("stripLug") || (spec.physicalEnds && spec.strip)) op.strip = spec.strip;
+      if (spec.lugArts) op.lugArts = spec.lugArts;
       // Опрессовка наконечников хвостов: провод — строкой на каждый со своим числом концов (= наконечников), наконечник —
       // как терминал конца (etk_builder: комплектующие, нормы и аппликатор из справочника по артикулу).
       if (spec.lugEnds) {
@@ -6541,10 +6713,16 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     const stripSides = { a: !!(termA && otpA), b: !!(termB && otpB) || tinOn };
     const tinStripLen = (S.tin.stripLen || "").trim();
     const dashless = (v: string) => (v === "—" ? "" : v);
+    // Общая разделка. Есть в сборке резка без своей зачистки — станок ставят по ней: строки базы длину не называют — сборка остановлена (openStrip_). Нет такой
+    // резки — разделку печатает один лист сростков, и там первая строка базы, как раньше: с пустой он взял бы длину другого конца.
+    const common = (ep: Endpoint) => {
+      const { wires, cut } = commonWires_(ep, specs), len = dashless(epStripFor_(ep, true, wires));
+      return len || (cut || stripRowsAt_(ep, wires).length < 2 ? "" : cutterStrip_(findTerRecord_(getCompById(ep.termId)?.art)?.strip));
+    };
     const strip = {
       a: stripSides.a, b: stripSides.b,
-      lenA: stripSides.a ? dashless(epStripLen_(epA)) : "",
-      lenB: !stripSides.b ? "" : (sideB && termB && otpB ? dashless(epStripLen_(epB)) : tinStripLen),
+      lenA: stripSides.a ? common(epA!) : "",
+      lenB: !stripSides.b ? "" : (sideB && termB && otpB ? common(epB!) : tinStripLen),
     };
     const bigAssembly = S.endpoints.filter((e) => e.connId || e.termId).length > 2;
     return {
@@ -6658,9 +6836,18 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
       S.endpoints.forEach((ep) => {
         // Подпись поля — с ключом («Зачистка В1»), по ней форма находит поле; человеку её называет fieldText_ («Зачистка Б1»).
         const name = endKey_(ep);
-        if (ep.method === "crimp") { if (ep.termId) add(`Зачистка ${name}`, ep.stripLen); }
-        else {
-          add(`Разделка оболочки ${name}`, ep.jacket); add(`Зачистка ${name}`, solderStripText_(ep), usbCores_(ep) ? { range: true } : undefined); add(`Припуск на пайку ${name}`, ep.solderAllow);
+        const here = wiresAt_(ep);
+        if (ep.method === "crimp") {
+          const own = (ep.stripLen || "").trim(), takes = takes_().filter((take) => take.ep.id === ep.id), taken = takes.length > 0 || commonStripEps_().includes(ep);
+          if (ep.termId || taken) add(`Зачистка ${name}`, own);
+          // Своей длины нет — сборка возьмёт длину терминала из БД.ТЕР: слова вместо неё не уходят ни станку, ни человеку.
+          const base = own || !taken ? [] : takes.length ? takes.map((take) => cutterStrip_(epStripLen_(ep, take.wires))) : [cutterStrip_(epStripLen_(ep))];
+          new Set(base.filter((len) => len !== "—")).forEach((len) => add(`Зачистка ${name}`, len));
+          if (here.some((w) => jacketedAt_(ep, w))) add(`Разделка оболочки ${name}`, ep.jacket);
+        } else {
+          const coax = here.some(isCoaxWire_);
+          add(`Разделка оболочки ${name}`, ep.jacket); if (coax) add(`Оплётка ${name}`, ep.shieldStrip);
+          add(`${coax ? "Диэлектрик" : "Зачистка"} ${name}`, solderStripText_(ep), usbCores_(ep) ? { range: true } : undefined); add(`Припуск на пайку ${name}`, ep.solderAllow);
           if (!ep.tutOff) add(`Длина ТУТ ${name}`, ep.tutLen);
         }
         if (ep.shrinkOn) add(`Длина термоусадки поверх разъёма ${name}`, ep.shrinkLen);
@@ -6708,7 +6895,31 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
       const error = numberInputProblem_(text, rule);
       if (error) return { field: label, error: `Поле «${fieldText_(label)}»: ${error}.`, ...(key ? { fieldKey: key } : {}) };
     }
-    return null;
+    for (const ep of S.endpoints) {
+      const open = openStrip_(ep), field = `Зачистка ${endKey_(ep)}`;
+      if (open) return { field, error: `Поле «${fieldText_(field)}»: ${open}. Введите длину в это поле — или поправьте сечения строк в базе, лишнюю уберите в архив и обновите страницу.` };
+    }
+    // Длину наконечника свободного конца даёт справочник, своего поля у неё нет: поправить её можно только там (или взять другой наконечник).
+    const row = tailLugPlan_().find((r) => r.open || (r.stripFromDb && numberInputProblem_(r.strip)));
+    return row ? { field: `Наконечник — ${row.comp?.art || row.comp?.name || "—"}`, error: row.open
+      ? `Длина зачистки наконечника: ${row.open}. Выберите другой наконечник — или поправьте сечения строк в базе, лишнюю уберите в архив и обновите страницу.`
+      : `Наконечник «${lugArt(row.lug!)}»: длина зачистки в справочнике — «${row.stripBase}», а не число. Исправьте её в строке наконечника.` } : null;
+  }
+  /** Почему длину зачистки не взять: «в БД.ТЕР несколько строк «X» (30–26 AWG — 2,0–2,5 мм; 24–22 AWG — 3,0–3,5 мм), и какая из них для провода «…», по сечению не
+   *  определить». `one` — есть ли длина у одного провода: тогда провода разные, а `common` у них одно. */
+  function rowsApart_(art: string, rows: readonly TerRec[], wires: readonly WireEntry[], one: (w: WireEntry) => boolean = () => false, common = "операция у них одна"): string {
+    const listed = rows.map((row) => { const strip = (row.strip || "").trim(); return `${rowSizes(row)} — ${strip ? `${strip.replace(/(\d)\s*[-–—]\s*(?=\d)/g, "$1–")} мм` : "не записано"}`; }).join("; ");
+    const names = [...new Set(wires.map((w) => { const c = getCompById(w.compId), size = sectionAt_(w); return `«${c?.art || c?.name || "—"}»${size.awg || size.mm2 ? "" : " (сечение не известно)"}`; }))].join(", ");
+    return `в БД.ТЕР несколько строк «${art}» (${listed}), и ${!wires.length ? "какая из них нужна, не определить: проводов у разъёма нет"
+      : wires.every(one) ? `проводам ${names} нужны разные, а ${common}` : `какая из них для ${wires.length > 1 ? "проводов" : "провода"} ${names}, по сечению не определить`}`;
+  }
+  /** Длина зачистки, которую конец отдаёт сборке, а база её не называет: строки терминала на разные сечения дают этим проводам разную. "" — длина есть (своя или из базы)
+   *  либо её никто не берёт. */
+  function openStrip_(ep: Endpoint): string {
+    if (ep.method !== "crimp" || (ep.stripLen || "").trim()) return "";
+    const open = (take: { by: string; wires: readonly WireEntry[] }) => baseStrip_(ep, take.by !== "hand", take.wires) === null;
+    const take = takes_().find((item) => item.ep.id === ep.id && item.by !== "shown" && open(item)), art = getCompById(ep.termId)?.art || "";
+    return take ? rowsApart_(art, terRowsOf_(art), take.wires, (w) => !open({ ...take, wires: [w] }), take.common ? "общая разделка сборки одна — она на листе каждой резки без своей зачистки" : undefined) : "";
   }
   /** Обжимные контакты и провода состава, которых нет ни в одной операции сборки: «SXH-001T-P0.6 × 8 — контакт»,
    *  «НВ4 0,5 × 1,2 — провод» (обход 08.12: ЭТК 713К.4 выдавалась без опрессовки, а на «Сложной сборке» без выбранного кабеля —
@@ -6905,7 +7116,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     physicalAt_, physicalPinsAt_, physicalConnections_, topologyProblems_,
     getCompById, bomLists, wireComps_, wireCores_, isJacketedCable_, activeWires_, routedWireIdxs_, connections_, shieldCaseLinks_, cableCardWarnings_, pinoutWarnings_, endpointsOnSide_,
     cableRecOf_, cableSimilarOf_, usbEnd_, usbCores_, solderStripText_, isUlMulticore_, wireScreened_, isCoaxWire_, shieldBundle_, shieldMethodOpen_, crimpCutEpBlock_, unitCount_, coreColors_, refCoreColors_, coreColorWarnings_, corePinsOf_, endUnits_, cableEnds_, shieldCount_, isShieldPos_, shieldPinsAt_,
-    endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, findTerRecord_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,
+    endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, stripTaker_, findTerRecord_, terRowsOf_, terStrips_, openStrip_, lugStrip_, lugTooEarly_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,
     crimpCutTin_, crimpCutMinWires_, crimpTinNoApplicator_, crimpCutBatchNote_, crimpCutBatchLines_, checkTerminalFit_,
     cutLengthInfo, sharedLength, getLengthAdjustment_, twistWireIndices_, tinWireIndices_, getTwistPairs, twistProblems_, autoDetectTwistPairs,
     twistGeom_, twistDiaValue, twistDiaMissing_, twistDiaOld_, twistNote, complexWarning, isComplexKit_, isCoaxAssembly_, coaxFakra_, coaxCables_, coaxFakraMarks_, getActiveOpsFakra_, coaxBomConnectors_, coaxBomCable_, coaxBomCableComp_,

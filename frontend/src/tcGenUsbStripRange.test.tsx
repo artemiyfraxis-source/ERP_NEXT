@@ -83,6 +83,33 @@ describe("a USB card", () => {
     expect(strips(makeGen(D, with_(S, { solderStrip: "4" })).buildConfig())[0]).toMatchObject({ coreA: "4" });
   });
 
+  /** Карты, из которых технолог выбирает зачистку жил: полуавтомат и ручная. */
+  const lib: GenData = { ...D, templates: [...TEMPLATES, ...["STRIP_WIRE", "STRIP_CABLE"].map((code) => ({ id: code, title: `${code} | Разделка`, category: "Разделка" }))] };
+
+  it("the card decides who strips the cores: with STRIP_WIRE chosen the stripper gets one number, and the field takes no range", () => {
+    const S = initState(lib), chosen: GenState = { ...S, selectedTemplates: { stripCoresA1: "STRIP_WIRE" }, manualTemplates: ["stripCoresA1"] }, gen = makeGen(lib, chosen);
+    expect(gen.getActiveOps().filter((op) => op.type === "stripCable").map((op) => op.label)).toEqual(["Зачистка жил под пайку А1 (4 мм) — 4 шт", "Зачистка жил под пайку В1 (3–4 мм) — 4 шт"]);
+    expect(chosen.endpoints.map((ep) => [gen.usbCores_(ep), gen.solderStripText_(ep)])).toEqual([[false, "4"], [true, "3–4"]]);
+    expect(gen.validate().error).toBe("");
+  });
+
+  it("a person's sheet reads the owner's «3–4 мм» whatever the build, on a physical diagram too; only the stripper gets 4", () => {
+    const S = fresh(lib), wire = S.wires.find((w) => w.compId)!.idx, ends = [0, 1, 2, 3].flatMap((unit) => (["A", "B"] as const).map((side) => ({ end: { idx: wire, unit, side }, at: { kind: "pin" as const, epId: side === "A" ? "a1" : "b1", pin: unit + 1 } })));
+    const drawn: GenState = { ...S, tab: "complex", advancedLength: true, measureMode: "cut", wires: S.wires.map((w) => (w.idx === wire ? { ...w, cores: 4, length: 180 } : w)), topology: { version: 1, ends } };
+    /** Зачистка жил обоих концов: название операции, число или диапазон в ней, поле «Зачистка» и вправе ли оно быть диапазоном. */
+    const cores = (state: GenState, cards: Record<string, string> = {}) => { const own: GenState = { ...state, selectedTemplates: { ...state.selectedTemplates, ...cards }, manualTemplates: Object.keys(cards) }, gen = makeGen(lib, own);
+      expect(gen.validate().error).toBe("");
+      return [...gen.getActiveOps().filter((op) => /ores/.test(op.opKey)).map((op) => [/(\S+) мм/.exec(op.label)![1], op.strip!.lenA || op.strip!.lenB].join(" = ")), ...own.endpoints.map((ep) => `${gen.solderStripText_(ep)}${gen.usbCores_(ep) ? "" : " — число"}`)]; };
+    const both = (card: string, a = "stripCoresA1", b = "stripCoresB1") => ({ [a]: card, [b]: card }), [A1, B1] = ["A.cores.a1", "B.cores.b1"].map((end) => `cable.${wire}.${end}`);
+    const HAND = ["(3–4 = 3–4", "(3–4 = 3–4", "3–4", "3–4"], MACHINE = ["(4 = 4", "(4 = 4", "4 — число", "4 — число"], bare = (list: string[]) => list.map((text) => text.replace("(", ""));
+    expect([cores(S), cores(S, both("STRIP_CABLE")), cores(S, both("STRIP_WIRE"))]).toEqual([HAND, HAND, MACHINE]);
+    // На физической схеме карта по правилу — STRIP_WIRE; ручную выбирает технолог.
+    expect([cores(drawn), cores(drawn, both("STRIP_CABLE", A1, B1)), cores(drawn, both("STRIP_CABLE_usb_2.0", A1, B1)), cores(drawn, { [A1]: "STRIP_CABLE" })])
+      .toEqual([bare(MACHINE), bare(HAND), bare(HAND), ["3–4 = 3–4", "4 = 4", "3–4", "4 — число"]]);
+    // Время, введённое к полуавтомату, пока в названии стоял диапазон, остаётся: прежнее название операция помнит.
+    expect(makeGen(lib, { ...drawn, manualTemplates: [] }).getActiveOps().filter((op) => /ores/.test(op.opKey)).map((op) => op.was?.label)).toEqual(["А", "Б"].map((end) => `Зачистка жил кабеля 1, конец ${end} — 3–4 мм`));
+  });
+
   it("a wrong range stops the save and names the field", () => {
     for (const typed of ["4–3", "3–", "a–b"]) {
       expect(makeGen(D, with_(initState(D), { solderStrip: typed })).validate()).toMatchObject({ field: "Зачистка А1",
@@ -132,7 +159,7 @@ describe("a USB card", () => {
     const form = (kit: GenData, patch: Partial<Endpoint> = {}): GenState => { let S: GenState = { ...fresh(kit), tab: "inter" }; S.endpoints.forEach((ep, i) => { S = updateEndpoint(kit, S, ep.id, { connId: i ? "kit-2" : "kit-1", method: "solder", methodAuto: false, shieldStrip: "8", jacket: "15", ...patch }); }); return S; };
     const alone = data([coax, parts[1], parts[2]]), typed = form(alone, { solderStrip: "3–4" }), gen = makeGen(alone, typed);
     expect([gen.isCoaxWire_(typed.wires[0]), typed.endpoints.map((ep) => [ep.sdrTmpl, gen.usbEnd_(ep), gen.usbCores_(ep)])]).toEqual([true, [["SDR_USB_A_2.0", false, false], ["SDR_USB_A_2.0", false, false]]]);
-    expect(gen.validate().error).toBe(`Поле «Зачистка А1»: ${WAS("3–4")}.`);
+    expect(gen.validate().error).toBe(`Поле «Диэлектрик А1»: ${WAS("3–4")}.`); // так поле называется у коаксиала
     // Новая карта: размеры USB-кабеля коаксиалу не засеваются — у него их задаёт технолог; форма не красная.
     expect([fresh(alone).endpoints.map((ep) => [ep.jacket || "", ep.solderStrip]), makeGen(alone, fresh(alone)).validate().error]).toEqual([[["", ""], ["", ""]], ""]);
     // Коаксиал и USB-кабель на одном разъёме: одно число и ротору, и ручной зачистке.

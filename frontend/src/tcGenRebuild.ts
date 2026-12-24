@@ -98,9 +98,11 @@ function settledTimes(gen: Gen, S: GenState, trusted: boolean): { times: GenStat
     if (!spec) { notes.push(`${name}: операции больше нет — введённое время снято`); continue; }
     if (own.tmpl !== gen.opRow(spec).templateId) { notes.push(`${name}: сменилась карта — введённое время снято`); continue; }
     const print = timeFingerprint(spec, S.endpoints);
-    if (own.fp === undefined) {
-      if (trusted) stamped = true;
-      times[key] = trusted ? { ...own, fp: print } : own;
+    // Та же зачистка, только станку теперь одно число: время остаётся, отпечаток — новый.
+    const renamed = !!spec.was && own.fp === timeFingerprint({ ...spec, ...spec.was }, S.endpoints);
+    if (own.fp === undefined || renamed) {
+      if (trusted || renamed) stamped = true;
+      times[key] = trusted || renamed ? { ...own, fp: print } : own;
     } else if (own.fp !== print) notes.push(`${name}: изменились разъём, терминал или число — введённое время снято`);
     else times[key] = own;
   }

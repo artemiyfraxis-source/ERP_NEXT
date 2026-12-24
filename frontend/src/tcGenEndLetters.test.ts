@@ -20,6 +20,7 @@ import { deriveRoute, type RouteOp } from "./routeLogic";
 import { collectChecks } from "./tcGenCheck";
 import { markRowsByConnectors, mergeMarkRows, newMarkRow } from "./tcGenMarks";
 import { lMinusMissing } from "./terDbSave";
+import { lugCrimpsTooEarly } from "./test/lugOrder";
 
 /*
  * Правила генератора 7 (22.12): концы провода «А» / «Б». Выданные карты (правила 6 и ниже) — те же байты сборки и операций:
@@ -455,6 +456,15 @@ describe("выданные карты (правила 6 и ниже): сборк
   });
   it.each(Object.keys(GOLDEN))("%s", (key) => {
     expect(now[key]).toBe(GOLDEN[key]);
+  });
+  it("ни у одной формы наконечник не обжимают раньше зачистки на его длину — и когда порядок операций сохранён задом наперёд", () => {
+    const seen = new Set<string>();
+    for (const form of FORMS) for (const rules of [null, 6, GEN_RULES_]) {
+      const { D, S } = form.build(), own = at(S, rules), keys = makeGen(D, own).getActiveOps().map((op) => op.opKey);
+      if (keys.some((key) => /^prsLug|^end\..+\.crimp$/.test(key))) seen.add(form.name);
+      for (const opOrder of [[], keys, [...keys].reverse()]) expect([form.name, rules, lugCrimpsTooEarly(makeGen(D, { ...own, opOrder }))]).toEqual([form.name, rules, []]);
+    }
+    expect([...seen]).toContain("topology-lugs");
   });
 });
 

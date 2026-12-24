@@ -29,6 +29,8 @@ ROOT = Path(__file__).resolve().parents[2]
 LIBRARY = json.loads((ROOT / "data" / "techcard-library.json").read_text(encoding="utf-8"))
 FIXTURES = json.loads((ROOT / "tests" / "techcards" / "fixtures" / "current-etk.json").read_text(encoding="utf-8"))
 CONFIG = FIXTURES["files"]["kit-708К.2-КБ1.json"]["payload"]["config"]
+# What the generator answers instead of a card (frontend/src/tcGenStripStops.test.ts keeps the texts equal to its own).
+STRIP_STOPS = json.loads((ROOT.parent / "frontend" / "src" / "__fixtures__" / "stripStops.json").read_text(encoding="utf-8"))
 NOW = datetime(2026, 9, 29, 22, 0)
 ACTOR = Actor(id=UUID("50000000-0000-0000-0000-000000000001"), name="пакетная генерация ТК", department="")
 STATE = ("production_uow_factory", "techcards_uow_factory")
@@ -206,6 +208,32 @@ def test_generator_errors_are_reported_and_leave_no_card(state):
     ]
     assert report.failed[2] == "709К.1 КБ1: генератор не вернул конфигурацию"
     assert _cards(state) == {}
+
+
+@pytest.mark.parametrize("stop", [name for name in STRIP_STOPS if name != "_comment"])
+def test_a_card_without_a_number_for_the_strip_is_held_by_the_bulk_run(state, stop):
+    """Nothing to set the stripper to: the generator answers with an error and no card. A run with `apply` makes and issues nothing for
+    that KB — a draft of an earlier run stays as it was — says why, and goes on with the others. The run reads no warnings of the
+    generator: as a warning this would have been issued."""
+    first = ("708К.4", "КБ1")
+
+    def run(answer):
+        def generator(payload):
+            return {"items": [{"key": item["key"], "warnings": [], **(answer if (item["bom"]["project"], item["bom"]["index"]) == first
+                                                                       else {"config": CONFIG, "error": ""})} for item in payload["items"]]}
+        return generate(state, generator, None, actor=ACTOR, now=NOW, apply=True, only={"708К.4"})
+
+    refused = {"config": None, "error": STRIP_STOPS[stop]}
+    report = run(refused)
+    assert (report.failed, report.held, [line.split(" — ")[0] for line in report.done]) == ([f"708К.4 КБ1: {STRIP_STOPS[stop]}"], [], ["708К.4 КБ2"])
+    assert set(_cards(state)) == {("708К.4", "КБ2")}
+
+    run({"config": CONFIG, "error": "", "hold": "проверить"})
+    draft = _cards(state)[first]
+    assert draft.status is TechcardStatus.DRAFT and draft.document
+    assert run(refused).failed == [f"708К.4 КБ1: {STRIP_STOPS[stop]}"]
+    kept = _cards(state)[first]
+    assert (kept.status, kept.version, kept.revision, kept.document) == (draft.status, draft.version, draft.revision, draft.document)
 
 
 def test_refresh_rebuilds_issued_etks_of_an_older_builder(state):

@@ -1,0 +1,73 @@
+{
+ "_comment": "Which row of one terminal a wire is crimped by, when the reference has several live rows of its article for different sections. The generator (frontend/src/terSection.ts, tcGenLogic.ts `terRowsOf_`; test terSection.test.ts) and the server (references/technology.py: `matching_terminal_records`, `wire_section`, `row_wire_section`, `fold_wire_section`, `terminal_record_for_section`; workflows/techcard_build.py: `wire_row_finder`; test references/test_ter_sections.py) answer the same. `articles`: the rows of the terminal the kit names, by number (a row — its article, or its reel and loose ones). `cables`, `marks`: the row of the cable bases a name finds, by number; null — none. `sections`: the wire's name, its row of the cable bases, a core folded under the contact → AWG and mm², 0 — not known. `picks`: the rows the wire fits, by number; the server takes the first of them.",
+ "gost_awg": {"0.2": 24, "0.25": 23, "0.35": 22, "0.5": 20, "0.75": 18, "1": 17, "1.5": 16, "2.5": 14},
+ "articles": [
+  {"asked": "КТ-77", "rows": ["КТ-78", "КТ-77", "кт-77"], "take": [1, 2], "why": "one article in two rows, whatever the case"},
+  {"asked": "КТ-77", "rows": ["КТ-77", "КТ 77"], "take": [0], "why": "written another way it is another row"},
+  {"asked": "КТ 77", "rows": ["КТ-77", "КТ-77"], "take": [0, 1], "why": "the kit writes it in its own way, the base in one"},
+  {"asked": "JST КТ-77", "rows": ["КТ-77", "КТ-77", "КТ-78"], "take": [0, 1], "why": "the maker's word before the article"},
+  {"asked": "КТ-77", "rows": [["КТ-77", "КТ-77-B"], ["КТ-77", ""]], "take": [0, 1], "why": "asked by the reel"},
+  {"asked": "КТ-77-B", "rows": [["КТ-77", "КТ-77-B"], ["КТ-77", ""]], "take": [0], "why": "asked by the loose article: only the row that has it"},
+  {"asked": "КТ-79", "rows": ["КТ-77", "КТ-78"], "take": [], "why": "no such terminal"}
+ ],
+ "cables": [
+  {"mark": "ПВВС 4x0,35", "color": "белый"},
+  {"mark": "ПВВС 4x0,35", "color": "чёрный"},
+  {"mark": "ЛиЙЙ-2", "color": "", "supplier": "LiYY 2x0,25"},
+  {"mark": "НВ-4 0,20", "color": ""}
+ ],
+ "marks": [
+  {"name": "ПВВС 4х0,35мм, черный", "row": 1, "why": "the mark without the colour at its end; the colour picks the row"},
+  {"name": "Кабель ПВВС 4×0.35", "row": 0, "why": "one mark however it is written; no colour — the first row"},
+  {"name": "НВ4 0,20 красный", "row": 3, "why": "the only row of the mark, whatever its colour"},
+  {"name": "НВ4 0,2 красный", "row": null, "why": "0,2 and 0,20 are two marks here: the tolerant lookup of the form would take the row"},
+  {"name": "LiYY 2x0,25", "row": null, "why": "written so only as the supplier's article"},
+  {"name": "ПВВС 4x0,35-0,66", "row": null, "why": "a longer mark is another cable"},
+  {"name": "", "row": null, "why": "no name"}
+ ],
+ "sections": [
+  {"wire": "UL1007 22 AWG", "awg": 22, "mm2": 0.33, "why": "the name says it"},
+  {"wire": "UL1061 30AWG черный", "awg": 30, "mm2": 0.05, "why": "no space before AWG"},
+  {"wire": "Провод 1/0 AWG 3", "awg": 0, "mm2": 0, "why": "a size that is not a whole AWG number is not guessed from the next one"},
+  {"wire": "МГТФ 0,2 красный", "awg": 24, "mm2": 0.2, "why": "the sizes table"},
+  {"wire": "НВ4 0,12 белый", "awg": 26, "mm2": 0.12, "why": "not in the table: the nearest AWG"},
+  {"wire": "ПВ-3 1,0 мм²", "awg": 18, "mm2": 1, "why": "1 mm² is crimped as 18 AWG whatever the table says"},
+  {"wire": "ПуГВ 16", "awg": 0, "mm2": 16, "why": "thicker than every AWG of the table"},
+  {"wire": "Кабель 25", "awg": 0, "mm2": 0, "why": "not a section of a wire"},
+  {"wire": "ПВВС 4x0,35мм, черный", "awg": 0, "mm2": 0, "why": "cores by a section: the name alone does not count"},
+  {"wire": "ПВВС 4x0,35мм, черный", "row": {"awg": "22", "mm2": "0,35"}, "awg": 22, "mm2": 0.35, "why": "its row of the cable bases does"},
+  {"wire": "ПВВС 4x0,35", "row": {"awg": "22 AWG", "mm2": ""}, "awg": 22, "mm2": 0.33, "why": "a row with the AWG only"},
+  {"wire": "ПВВС 4x0,35", "row": {"awg": "", "mm2": "0,35"}, "awg": 22, "mm2": 0.35, "why": "a row with the section only: the sizes table"},
+  {"wire": "ПВВС 4x0,30", "row": {"awg": "", "mm2": "0,3"}, "awg": 0, "mm2": 0.3, "why": "between the sizes of the table: never the nearest AWG for a row"},
+  {"wire": "МГТФ 0,12", "folded": true, "awg": 24, "mm2": 0.24, "why": "a folded core is twice the copper"},
+  {"wire": "UL1007 22 AWG", "folded": true, "awg": 18, "mm2": 0.66, "why": "the same for a wire named by its AWG"},
+  {"wire": "ПВВС 4x0,25", "row": {"awg": "", "mm2": "0,25"}, "folded": true, "awg": 20, "mm2": 0.5, "why": "a row's section doubled: by the table"},
+  {"wire": "ПВВС 4x0,35", "row": {"awg": "", "mm2": "0,35"}, "folded": true, "awg": 0, "mm2": 0.7, "why": "and nothing where the table has no such size"},
+  {"wire": "Провод", "folded": true, "awg": 0, "mm2": 0, "why": "nothing to double"}
+ ],
+ "rows": {
+  "thin": {"awgFrom": "30", "awgTo": "26"},
+  "thick": {"awgFrom": "24", "awgTo": "22"},
+  "thick26": {"awgFrom": "26", "awgTo": "22"},
+  "only24": {"awgFrom": "24", "awgTo": "24"},
+  "to0.5": {"mm2From": "0,2", "mm2To": "0,5"},
+  "to1.5": {"mm2From": "0,75", "mm2To": "1.5"},
+  "both": {"awgFrom": "24", "awgTo": "22", "mm2From": "0,2", "mm2To": "0,75"},
+  "none": {}
+ },
+ "picks": [
+  {"wire": "UL1007 22 AWG", "rows": ["thin", "thick"], "pick": [1], "why": "the row of the wire's section, not the first one"},
+  {"wire": "UL1007 28 AWG", "rows": ["thin", "thick"], "pick": [0], "why": "the other wire of the same terminal"},
+  {"wire": "UL1007 20 AWG", "rows": ["thin", "thick"], "pick": [], "why": "thicker than both"},
+  {"wire": "Провод", "rows": ["thin", "thick"], "pick": [], "why": "the section is not known"},
+  {"wire": "UL1007 26 AWG", "rows": ["thin", "thick26"], "pick": [0, 1], "why": "both rows have it: the section does not decide"},
+  {"wire": "UL1007 24 AWG", "rows": ["thick26", "only24"], "pick": [1], "why": "a row of this very section goes before a range"},
+  {"wire": "МГТФ 0,35", "rows": ["thin", "thick"], "pick": [1], "why": "mm² read as AWG by the sizes table"},
+  {"wire": "МГТФ 0,75", "rows": ["to0.5", "to1.5"], "pick": [1], "why": "rows that state mm² only"},
+  {"wire": "Провод 0,55", "rows": ["to0.5", "to1.5"], "pick": [0], "why": "10 % over the range is still in it"},
+  {"wire": "Провод 0,56", "rows": ["to0.5", "to1.5"], "pick": [], "why": "more is not"},
+  {"wire": "UL1007 20 AWG", "rows": ["both", "to1.5"], "pick": [], "why": "a row with AWG is asked by AWG: its 0,75 mm² do not count, and 0,52 mm² are not in the other"},
+  {"wire": "UL1007 22 AWG", "rows": ["none", "thick"], "pick": [1], "why": "a row without a section fits no wire"},
+  {"wire": "UL1007 22 AWG", "rows": ["none", "none"], "pick": [], "why": "no row says its section"}
+ ]
+}
