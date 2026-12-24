@@ -326,6 +326,32 @@ def test_the_printed_name_decides_when_the_model_lost_or_added_a_sign(name, mode
     assert (alone.article, alone.source) == (line.article, "скан УПД")
 
 
+@pytest.mark.parametrize(("name", "model", "read"), [
+    ("Наконечник НШВ 1.0 КВТ", "НШВ 10", ""),
+    ("Наконечник НШВ1,0 КВТ", "НШВ 10", "НШВ1"),  # what the rules read of it, as without a model
+    ("Наконечник НВИ 2.5-4 КВТ", "НВИ 25-4", ""),
+    ("Наконечник НВИ 2,5-4 КВТ", "НВИ 25-4", ""),
+    ("Наконечник НШВ 10 КВТ", "НШВ 1.0", ""),
+    ("Наконечник НВИ 25-4 КВТ", "НВИ 2.5-4", ""),
+    ("Наконечник НВИ 25-4 КВТ", "НВИ 2,5-4", ""),
+])
+def test_a_models_article_that_differs_from_the_name_by_a_sign_is_refused(name, model, read):
+    line = item_line(name, Decimal(100), "шт", article=model)
+    assert line == item_line(name, Decimal(100), "шт") and line.article == read  # exactly the row without a model's article
+    right = next(part for part in ("НШВ 1.0", "НШВ 10", "НВИ 2.5-4", "НВИ 25-4") if part in name.replace(",", ".").replace("НШВ1", "НШВ 1"))
+    for known in (*permutations([(model, "партии склада"), (right, "справочника")]), [(model, "партии склада")]):
+        assert snap_articles([line], known) == [line]
+
+
+@pytest.mark.parametrize(("name", "model"), [
+    ("Наконечник НВИ 2,5-4 КВТ", "НВИ 2.5-4"), ("Наконечник НВИ 2.5-4 КВТ", "НВИ 2,5-4"), ("Наконечник НШВ 10 КВТ", "НШВ 10"),
+    ("Контакт 43030-0001, провод 2,5 мм", "430300001"), ("Наконечник КВТ 2,5 мм", "НКИ 2.5-4"),
+    ("Наконечник НВИ 2,54 КВТ", "НВИ 2,5-4"),  # known limit: where a number ends is not told
+])
+def test_a_models_article_with_the_signs_of_the_name_stays(name, model):
+    assert item_line(name, Decimal(1), "шт", article=model).article == model
+
+
 def test_a_list_comma_is_the_same_with_and_without_a_space():
     for one, other in (("ПВВС 4x0,35, красный", "ПВВС 4x0,35,красный"), ("RG316, SMA", "RG316,SMA")):
         assert _snap_key_before(one) == _snap_key_before(other) and _loose(one)[0] == _loose(other)[0]

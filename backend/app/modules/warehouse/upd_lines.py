@@ -29,7 +29,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 
-from app.shared.article_key import mark_fractions
+from app.shared.article_key import differs_by_fraction, mark_fractions
 from app.shared.doc_reader.quantities import RowCheck, RowMoney, check_rows
 
 from .word_search import article_key, fold
@@ -377,10 +377,13 @@ def item_line(name: str, quantity: Decimal | None, unit: str, *, supplier_code: 
     """One item row from its printed name, invoiced quantity and unit (OCR rows and a model's rows alike): the
     article read off the name, the pack said in words applied (`find_pack`; a size form «9мм*16м» is not a pack).
     A model's `article` wins over the one the rules read, unless the rules read the same code and added the size and
-    colour of a series code to it («МТ-2К» → «МТ-2К 6,4/3,2 белая»). Signs aside: a model that lost one («НШВ 10» of
-    «НШВ1.0») gives way to the printed name too."""
-    read, name, colour = name_article(" ".join(str(name or "").split()))
+    colour of a series code to it («МТ-2К» → «МТ-2К 6,4/3,2 белая»). One that differs from the printed name
+    by the sign of a fraction («НШВ 10» of «НШВ 1.0») is refused, as if the model gave none."""
+    printed = " ".join(str(name or "").split())
+    read, name, colour = name_article(printed)
     article = " ".join(str(article or "").split())[:255]
+    if differs_by_fraction(article, printed):
+        article = ""
     if not article or (read and _loose(read)[0].startswith(_loose(article)[0])):
         article = read
     else:
