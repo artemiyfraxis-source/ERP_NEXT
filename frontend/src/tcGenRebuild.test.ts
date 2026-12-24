@@ -9,7 +9,8 @@ import { formConfig } from "./genConfigRestore";
 import { genSnapshot } from "./genBuildState";
 import { generatorData, refsFromRecords } from "./tcGenBatch";
 import { opWithoutCardWarning } from "./tcGenCheck";
-import { addEndpoint, complexByHand, initState, makeGen, switchGenTab, toggleLengthMode, updateEndpoint, type GenState } from "./tcGenLogic";
+import { addEndpoint, complexByHand, initState, makeGen, switchGenTab, toggleLengthMode, updateEndpoint, type GenData, type GenState } from "./tcGenLogic";
+import { assignPinJoined } from "./tcGenSplices";
 import { rebuildRefs, runRebuild, timeFingerprint, type RebuildItem, type RebuildRefs, type RebuildResult } from "./tcGenRebuild";
 
 /* Пересборка выданной ЭТК без браузера обязана отправить ровно то, что отправила бы форма, открытая на этой карте: здесь
@@ -20,6 +21,7 @@ const refs: RebuildRefs = {
   templates: [
     { id: "cut", title: "CUT_WIRE_auto | Резка", category: "Резка" },
     { id: "strip2", title: "CUT_WIRE+2strip | Резка с разделкой", category: "Резка" },
+    { id: "crimp2", title: "CUT_WIRE+2crimp | Резка с обжимом", category: "Резка" },
     { id: "prs", title: "PRS_TERMINAL_auto | Опрессовка терминалов", category: "Опрессовка терминалов" },
     { id: "press", title: "PRS_TERMINAL_press | Опрессовка терминалов без зачистки", category: "Опрессовка терминалов" },
     { id: "ins", title: "INS_terminal_2.50 | Монтаж терминалов", category: "Монтаж терминалов" },
@@ -29,10 +31,12 @@ const refs: RebuildRefs = {
   op: [
     { opNumber: "CUT_WIRE_auto", opName: "Резка", tOp: "3,5", tPrep: "180", tMachine: "3,5" },
     { opNumber: "CUT_WIRE+2strip", opName: "Резка с разделкой", tOp: "6,5", tPrep: "600", tMachine: "6,5" },
+    { opNumber: "CUT_WIRE+2crimp", opName: "Резка с обжимом", tOp: "4,8", tPrep: "900", tMachine: "4,8" },
     { opNumber: "PRS_TERMINAL_auto", opName: "Опрессовка", tOp: "6", tPrep: "1800", tMachine: "3" },
     { opNumber: "INS_terminal_2.50", opName: "Монтаж", tOp: "8", tPrep: "120", tMachine: "" },
   ],
-  ter: [{ id: "t1", fields: { terArticle: "SXH-001T-P0.6", terLPlus: "5", terLMinus: "2,75", terStep: "2.50", terApplicator: "S12", terStrip: "2,5" }, ter_kind: "contact" }],
+  ter: [{ id: "t1", fields: { terArticle: "SXH-001T-P0.6", terLPlus: "5", terLMinus: "2,75", terStep: "2.50", terApplicator: "S12", terStrip: "2,5" }, ter_kind: "contact" },
+    { id: "t2", fields: { terArticle: "SYM-001T-P0.6", terLPlus: "4", terLMinus: "2", terStep: "2.50", terApplicator: "A7", terStrip: "2,5" }, ter_kind: "contact" }],
   coax: [], kab_coax: [], wire_dia: [{ AWG: "26", "ГОСТ": "0,12", "Ø жилы": "0,41", UL1061: "—", "МГТФ": "0,9" }], prov: [], mat: [], coax_cards: [],
 };
 const kit = (extra: KitsetBom["components"] = [], index = "КБ1"): KitsetBom => ({
@@ -165,6 +169,99 @@ describe("пересборка выданной ЭТК повторяет фор
     expect(result.error).toBe("");
     expect(result.config).toEqual(await formSends(issued, bom));
     expect((result.config!.coax as Row).cableLength).toBe(coax.cableLength);
+  });
+});
+
+describe("введённое время у конца «Б» (правила 7) одинаково видят форма и пересборка", () => {
+  type Time = { tPrep: string; fp?: string };
+  const timeOf = (config: unknown) => ((config as Row).gen_state as { S: { times: Record<string, Time> } }).S.times.prsTermB1;
+  const prepOf = (config: Row | null) => (config!.ops as Row[]).find((op) => op.opKey === "prsTermB1")!.tPrep;
+  /** Карта, выпущенная формой: подготовка опрессовки Б1 введена руками — 77 с вместо 1800. `edit` — запись введённого времени до выпуска. */
+  async function issuedAtB(edit: (time: Time) => void = () => undefined): Promise<ProjectTechcard> {
+    const built = await formSends(card(null), kit(), async () => {
+      fireEvent.click(screen.getByRole("tab", { name: "Межплатная" }));
+      fireEvent.change(await screen.findByLabelText(/^Подготовка, сек: Опрессовка терминалов Б1/), { target: { value: "77" } });
+    });
+    edit(timeOf(built));
+    return card(built);
+  }
+
+  it("введено в форме — пересборка не снимает, запись времени та же", async () => {
+    const issued = await issuedAtB(), result = replay(issued, kit());
+    expect(result).toMatchObject({ from: "form", error: "", lost: [], dropped: [] });
+    expect(result.config).toEqual(await formSends(issued, kit()));
+    expect([prepOf(result.config), timeOf(result.config)]).toEqual(["77", timeOf(issued.document!.build_config)]);
+  });
+
+  it("отпечаток поставила пересборка — форма не снимает", async () => {
+    const stamped = timeOf((await issuedAtB()).document!.build_config).fp;
+    const old = await issuedAtB((time) => { delete time.fp; }), result = replay(old, kit());
+    expect([result.dropped, prepOf(result.config), timeOf(result.config).fp]).toEqual([[], "77", stamped]);
+    const again = card(result.config);
+    expect(await formSends(again, kit())).toEqual(result.config);
+    expect(replay(again, kit())).toMatchObject({ dropped: [], config: result.config });
+  });
+
+  /** Карты правил 7 с операциями, где буква конца стоит в названии иначе: ключ операции, её название, состав и сборка. */
+  type Other = { key: string; label: string; bom: KitsetBom; config: Row };
+  const saved = (bom: KitsetBom, form: (D: GenData) => GenState): Row => {
+    const D = generatorData(refsFromRecords(refs), bom as never), S = form(D);
+    return { ...formConfig(D, S)!, gen_state: genSnapshot(D.components, S, {}, {}) };
+  };
+  const others: Array<[string, () => Other]> = [
+    ["группа одинаковых концов «× N»", () => ({ key: "prsTermB1G", label: "Опрессовка терминалов Б1, Б2 × 2", bom: kit(), config: saved(kit(), (D) => {
+      let S = complexByHand(switchGenTab(initState(D), "complex"));
+      for (const side of ["A", "B", "B"] as const) S = addEndpoint(S, side);
+      const [a, b1, b2] = [S.endpoints.find((e) => e.side === "A")!, ...S.endpoints.filter((e) => e.side === "B")];
+      S = { ...S, genRules: 7, endpoints: [a, b1, b2], wires: [{ idx: 0, compId: "kit-0", length: 420, qty: 2 }], nextWireIdx: 1, mark: false, markRows: [] };
+      for (const ep of [a, b1, b2]) S = updateEndpoint(D, S, ep.id, { connId: "kit-2", termId: "kit-1", termAuto: false, method: "crimp" });
+      return [[a, 0, 1], [a, 1, 2], [b1, 0, 1], [b2, 1, 1]].reduce((form, [ep, unit, pin]) => assignPinJoined(D, form, (ep as typeof a).id, 0, unit as number, pin as number), S);
+    }) })],
+    ["операция обоих концов", () => {
+      const bom = { ...kit(), components: kit().components.map((c) => (c.id === "kit-1" ? { ...c, name: "Контакт SYM", art: "SYM-001T-P0.6" } : c)) };
+      return { key: "cutWire", label: "Резка с обжимом А и Б (SYM-001T-P0.6) — МГТФ 0,12", bom, config: saved(bom, (D) => {
+        const S: GenState = { ...switchGenTab(initState(D), "inter"), genRules: 7, crimpCut: true, crimpCutManual: true };
+        return S.endpoints.reduce((form, ep) => updateEndpoint(D, form, ep.id, { connId: "kit-2", termId: "kit-1", method: "crimp" }), S);
+      }) };
+    }],
+    ["коаксиал", () => {
+      const config = plain((coaxCard as { document: { build_config: Row } }).document.build_config), coax = config.coax as Row, a = coax.sideA as Row;
+      return { key: "coaxPinB", label: "Пайка центрального контакта (Б)", config: { ...config, genRules: 7, endLetters: "АБ" }, bom: { ...kit(), name: "Коаксиальный кабель 100мм", components: [
+        { id: "kit-0", kd: "", type: "Кабель", name: String(coax.cableName || coax.cableArt), art: String(coax.cableArt), qty: 0.1 },
+        { id: "kit-1", kd: "", type: "Соед", name: String(a.connName || a.article), art: String(a.article), qty: 2 },
+      ] } };
+    }],
+  ];
+  it.each(others)("%s: в обе стороны", async (_name, made) => {
+    const { key, label, bom, config } = made(), op = (built: Row | null) => (built!.ops as Row[]).find((item) => item.opKey === key)!;
+    const typed = await formSends(card(config), bom, async () => { fireEvent.change(await screen.findByLabelText(`Подготовка, сек: ${label}`), { target: { value: "77" } }); });
+    const times = (typed.gen_state as { S: { times: Record<string, Time> } }).S.times;
+    expect([Object.keys(times), op(typed).tPrep]).toEqual([[key], "77"]);
+    expect(times[key].fp).not.toContain("Б");
+    const result = replay(card(typed), bom);
+    expect([result.error, result.dropped]).toEqual(["", []]);
+    expect(result.config).toEqual(await formSends(card(typed), bom));
+    // Без отпечатка: его ставит пересборка — слово в слово, как форма.
+    const bare = plain(typed);
+    delete (bare.gen_state as { S: { times: Record<string, Time> } }).S.times[key].fp;
+    expect(replay(card(bare), bom)).toMatchObject({ dropped: [], config: result.config });
+  });
+
+  it("терминал был другой — время снимают обе", async () => {
+    const issued = await issuedAtB((time) => { expect(time.fp).toContain('"kit-1"'); time.fp = time.fp!.replace('"kit-1"', '"kit-9"'); }), result = replay(issued, kit());
+    expect(result.dropped).toEqual(["«Опрессовка терминалов Б1»: изменились разъём, терминал или число — введённое время снято"]);
+    expect([prepOf(result.config), timeOf(result.config)]).toEqual(["1800", undefined]);
+    expect(await formSends(issued, kit())).toEqual(result.config);
+  });
+
+  it("карта по прежним правилам, у которой этот конец и в названии «В1», — как была", async () => {
+    const D = data(), S: GenState = { ...switchGenTab(initState(D), "inter"), genRules: 6 }, spec = makeGen(D, S).getActiveOps().find((op) => op.opKey === "prsTermB1")!;
+    expect(spec.label).toBe("Опрессовка терминалов В1");
+    const issued = card({ ...formConfig(D, S)!, gen_state: genSnapshot(D.components, { ...S,
+      times: { prsTermB1: { tmpl: "prs", tPrep: "77", tOp: "6", tMachine: "3", fp: timeFingerprint(spec, S.endpoints) } as never } }, {}, {}) });
+    const result = replay(issued, kit());
+    expect([result.error, result.dropped, prepOf(result.config)]).toEqual(["", [], "77"]);
+    expect(await formSends(issued, kit())).toEqual(result.config);
   });
 });
 
