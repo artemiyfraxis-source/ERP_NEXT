@@ -55,13 +55,11 @@ jobs:
       # Drafts have no `check`: the update scripts and the machine of a red data check, on Linux and with the real flock.
       - name: Сценарии обновления, блокировка и отметка на заглушках
         run: |
-          bash test/deploy/locks.test.sh
-          bash test/deploy/recover.test.sh
-          bash test/deploy/update.test.sh
-          bash test/deploy/auto-update.test.sh
-          bash test/deploy/backup.test.sh
-          bash test/deploy/restore.test.sh
+          code=0
+          for name in locks recover update auto-update backup restore; do bash "test/deploy/$name.test.sh" || code=1; done
+          exit "$code"
       - name: Обновление с миграцией по всему протоколу, красная сверка и оба выхода
+        if: ${{ !cancelled() }}
         run: sudo bash test/deploy/update-real.sh
 
   sequences:

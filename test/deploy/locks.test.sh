@@ -59,9 +59,10 @@ J
   touch "$home/update-now"; tar -cz -C "$home/app.new" . > "$home/tmp/app.tar.gz"
   export ERP_HOME=$home STUB_STATE=$home/stub STUB_LOG=$home/docker.log ERP_LAN_UNIT_DIR=$home/units ERP_LOCK_WAIT=0 ERP_RESTORE_LOCK_WAIT=0
   export ERP_HEALTH_TRIES=1 ERP_MIN_FREE_PCT=0 STUB_PLAN="head 0089_y" STUB_HEAD=0089_y
-  # What push.ps1 runs on the server, word for word but for the places.
-  sed -n '/^\$remote = @"/,/^"@/p' "$repo/deploy/push.ps1" | sed -e '1d;$d' -e 's/\r$//' -e "s#/opt/erp#$home#g; s#/tmp/#$home/tmp/#g; s/\\\$rev/push777/g; s/\\\$prep/0/g; s/\\\$Domain/lan/g" \
-    -e 's/flock -w 60/flock -w 0/' > "$home/push.sh"
+  # What push.ps1 runs on the server, word for word but for the places — and never the two scripts that prepare a new machine: this may
+  # be somebody's machine. /tmp/ first: $home itself may lie there.
+  sed -n '/^\$remote = @"/,/^"@/p' "$repo/deploy/push.ps1" | sed -e '1d;$d' -e 's/\r$//' -e "s#/tmp/#$home/tmp/#g; s#/opt/erp#$home#g; s/\\\$rev/push777/g; s/\\\$prep/0/g; s/\\\$Domain/lan/g" \
+    -e 's/flock -w 60/flock -w 0/; s/bash [^ ]*\(prepare-host\|bootstrap\)\.sh[^;]*/exit 99/' > "$home/push.sh"
 }
 everything() { (cd "$home" && find . -type f ! -name out.log ! -name auto-update.lock -exec sha256sum {} + | sort -k2); }
 start() { PATH="$pybin:$stubs:$PATH" "$@" > "$home/out.log" 2>&1; }
@@ -78,7 +79,8 @@ entry() {  # what command... — changes nothing, says so
   [ "$what" = auto-update.sh ] || check "$what: not 0" [ "$rc" != 0 ]
   let_go; : > "$home/docker.log"
 }
-check "the remote part of push.ps1 is what is tried" grep -q 'app.push/deploy/update.sh' "$home/push.sh"
+check "the remote part of push.ps1 is what is tried" grep -qF "bash $home/app.push/deploy/update.sh" "$home/push.sh"
+check "and it does not prepare this machine" none 'prepare-host|bootstrap|/opt/erp' "$(cat "$home/push.sh")"
 entry auto-update.sh bash "$home/app/deploy/auto-update.sh"
 entry "recover.sh --accept" bash "$home/recover/recover.sh" --accept
 entry "recover.sh --restore" bash "$home/recover/recover.sh" --restore
@@ -98,12 +100,12 @@ orphan() {  # command script — $script of the version waits; python alone is k
   check "$1: $2 is at work" [ -e "$home/child" ]
   kill -9 "$parent"; wait "$parent" 2>/dev/null; : > "$home/docker.log"
   start bash "$home/recover/recover.sh" --accept; rc=$?
-  check "$1: nobody comes in while $2 works" [ "$rc" = 1 ]
+  check "$1: nobody comes in while $2 works" bash -c "[ $rc = 1 ] && grep -q 'ничего не изменено, повторить позже' '$home/out.log'"
   check "$1: docker is not asked for anything" [ ! -s "$home/docker.log" ]
   : > "$home/finish"; for _ in $(seq 1 100); do [ ! -e "$home/finished" ] || break; sleep 0.1; done
   for _ in $(seq 1 100); do ( "$flock" -n 9 ) 9>>"$home/status/auto-update.lock" && break; sleep 0.1; done
-  start bash "$home/recover/recover.sh" --accept
-  check "$1: afterwards the command goes in" [ -s "$home/docker.log" ]
+  start bash "$home/recover/recover.sh" --accept   # after --accept there is nothing left to decide, and it says so
+  check "$1: afterwards the command goes in" bash -c "! grep -q 'ничего не изменено, повторить позже' '$home/out.log'"
 }
 if command -v cygpath >/dev/null 2>&1; then
   echo "locks.test.sh: the child of a dead parent is SKIPPED — a Windows Python does not hand fd 9 on (the server and CI are Linux)"
