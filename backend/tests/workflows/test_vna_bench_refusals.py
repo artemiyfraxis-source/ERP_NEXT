@@ -286,22 +286,23 @@ EXPECTED = {
     "gate.control": ("control_failed",
         "Последняя проверка «Контрольный переход (еженедельно)» не пройдена — замеры остановлены до выяснения причины "
         "(СТО ФРАК-002-2026, разд. 14)"),
-    "gate.curve_begun": ("check_begun", "Идёт съёмка эталонной кривой: закончите её или начните заново"),
     "gate.kb_controller": ("awaiting_controller",
         "Перемер изделия тоже на границе допуска — ожидается решение контролёра («Принять» или «Брак»)"),
     "gate.kb_remeasure": ("remeasure_reason",
         "Повторное измерение — только с причиной (СТО ФРАК-002 п. 12.4.1): укажите, что было не так с подключением — "
         "момент затяжки, загрязнение соединителей, не тот переход"),
-    "gate.monthly_begun": ("check_begun", "Идёт ежемесячная проверка ВАЦ: закончите её или начните заново"),
     "gate.no_calibration": ("calibration_expired", "Нет действующей калибровки — выполните калибровку АКМ"),
     "gate.old_calibration": ("calibration_expired",
         "Калибровка старше 4 часов или часы изменены — откалибруйте заново (СТО ФРАК-002-2026 п. 11.5)"),
+    "gate.piece_adapter": ("check_piece", "На кабелях может стоять ВО.004 (проверка ВАЦ). Снимите его и подтвердите"),
+    "gate.piece_jumper": ("check_piece", "На кабелях может стоять перемычка вилка – розетка MA6666C-11 (проверка ВАЦ). Снимите её и подтвердите"),
+    "gate.piece_measure": ("check_piece", "На кабелях может стоять мера ХХ вилка 6650F27-KM (проверка ВАЦ). Снимите её и подтвердите"),
+    "gate.piece_none": ("stale", "На кабелях уже ничего нет — экран обновлён"),
     "gate.profile": ("profile_changed", "Профиль сессии изменён после калибровки — откалибруйте заново"),
     "gate.remeasure": ("remeasure_reason",
         "Повторное измерение — только с причиной (СТО ФРАК-002 п. 12.4.1): укажите, что было не так с подключением — "
         "момент затяжки, загрязнение соединителей, не тот переход"),
     "gate.stale": ("stale", "Состояние уже изменилось — экран обновлён, повторите действие"),
-    "gate.weekly_begun": ("check_begun", "Идёт еженедельная проверка ВАЦ: закончите её или начните заново"),
     # a repeat connection — `next_connection`, `_recheck_adapters`
     "repeat.kb_controller": ("awaiting_controller",
         "Перемер тоже на границе допуска — решает контролёр ОТК: «Принять» или «Брак» (СТО п. 12.4)"),
@@ -457,8 +458,8 @@ EXPECTED = {
 # A press that is refused: the ends of the cables (port 1, port 2) it has worn, by the codes of `api.OFF_THE_CABLES`. How each is
 # reached — the test that says the name; every other press of the list wears nothing.
 WEAR = {
-    "gate.check": (1, 1), "gate.control": (1, 1), "gate.curve_begun": (1, 1), "gate.kb_controller": (1, 1), "gate.monthly_begun": (1, 1),
-    "gate.no_calibration": (1, 1), "gate.old_calibration": (1, 1), "gate.profile": (1, 1), "gate.weekly_begun": (1, 1),
+    "gate.check": (1, 1), "gate.control": (1, 1), "gate.kb_controller": (1, 1), "gate.no_calibration": (1, 1), "gate.old_calibration": (1, 1),
+    "gate.piece_adapter": (1, 1), "gate.piece_jumper": (1, 1), "gate.piece_measure": (1, 1), "gate.profile": (1, 1),
     "kb.file_replaced": (1, 1), "kb.norm_changed": (1, 1), "kb.unbounded": (1, 1),
     "measures.band": (1, 0), "measures.fixture_first": (1, 0), "measures.not_ff": (1, 1), "measures.profile": (1, 1),
     "press.adapter": (1, 1), "press.chain": (1, 1), "press.mates": (1, 1), "press.no_band": (1, 1), "press.pair": (1, 1),
@@ -994,23 +995,25 @@ def test_the_gate_of_a_failed_control_and_of_an_old_calibration(env):  # noqa: F
     says("gate.old_calibration", pressed(env, dut))
 
 
-def test_the_gate_of_a_curve_and_of_a_weekly_check_that_have_begun(weekly):  # noqa: F811
+def test_the_gate_of_the_control_adapter_on_the_cables(weekly):  # noqa: F811
     dut = dict(kind="instrument", instrument_id=str(weekly["ids"]["dut"]))
+    says("gate.piece_none", sent(weekly, "/check-piece/removed"))
     weekly_check.appoint(weekly)
     weekly_check.kit_passed(weekly)
     weekly_check.take(weekly, 1.020)
-    says("gate.curve_begun", pressed(weekly, dut))
-    weekly_check.connect(weekly, 1.022, 1.021)
+    says("gate.piece_adapter", pressed(weekly, dut))
+    weekly_check.connect(weekly, 1.022, 1.021)   # the curve is measured and approved: the adapter is where it was
     weekly_check.approve(weekly)
-    weekly_check.begin(weekly, "compare")
-    weekly_check.lose_a_sweep(weekly, 1.021)   # it has one connection: taken, the check is over
-    says("gate.weekly_begun", pressed(weekly, dut))
+    says("gate.piece_adapter", pressed(weekly, dut))
 
 
-def test_the_gate_of_a_monthly_check_that_has_begun(measuring):  # noqa: F811
+def test_the_gate_of_a_piece_of_the_kit_on_the_cables(measuring):  # noqa: F811
+    dut = dict(kind="instrument", instrument_id=str(measuring["ids"]["dut"]))
     monthly_check.begin(measuring)
     monthly_check.press(measuring, times=1)
-    says("gate.monthly_begun", pressed(measuring, dict(kind="instrument", instrument_id=str(measuring["ids"]["dut"]))))
+    says("gate.piece_measure", pressed(measuring, dut))
+    monthly_check.press(measuring)   # to the end of the check
+    says("gate.piece_jumper", pressed(measuring, dut))
 
 
 def test_the_repeats_of_an_instrument_and_of_an_own_assembly(bench):  # noqa: F811

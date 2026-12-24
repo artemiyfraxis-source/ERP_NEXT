@@ -24,7 +24,7 @@ from app.workflows.vna_bench_checks import LIMITS_NOTE, REFERENCE
 from tests.evidence_guards import evidence_unlocked
 from tests.workflows.test_vna_bench_api import (S2_INSTRUMENT, calibrate, calibrate_from_waiting, capture, control_heartbeat,  # noqa: F401
                                                 env, gamma, grid, matings, measure, port, post, production_api, retry, session_path, state,
-                                                tokens_api, touchstone)
+                                                taken_off, tokens_api, touchstone)
 from tests.workflows.test_vna_bench_failures import fail, heal, HUNG
 from tests.workflows.test_vna_bench_checks import plugs
 from tests.identity.test_api_tokens import _csrf
@@ -320,6 +320,7 @@ def test_connections_that_disagree_give_no_curve_and_stop_nothing(weekly, vswrs,
     assert ask(weekly, f"{CARD}/control-adapter")["waiting"] is None and journal(weekly) == []
     assert "уже не ждёт утверждения" in approve(weekly, expect=409)["detail"]
     assert view["due"][0]["status"] == "due"
+    taken_off(weekly)
     assert measure(weekly, state(weekly), expect=409)["detail"]["code"] == "no_adapter"   # what the СИ of the stand lacks here, not a stop
 
 

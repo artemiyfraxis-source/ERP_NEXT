@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import select
 
-from app.modules.production import kit_characterization_run as kc
+from app.modules.production import kit_characterization_run as kc, vna_bench as bench
 from app.modules.production.infrastructure import ProductionInstrumentRow
 from app.modules.production.kit_characterization_data import CharacterizationCurve, parse_characterization
 from app.modules.production.mating_infrastructure import InstrumentMatingRow
@@ -651,6 +651,21 @@ def test_a_refused_piece_wears_the_cables_as_its_sweep_would(env, subject, stood
         assert act(env, view, "/characterization/captures", body, 409)["detail"]["code"] == "calibration_expired"
     now = ends(env)
     assert [now[cable] - start[cable] for cable in cables] == [port1, port2]
+
+
+def test_a_piece_is_not_taken_while_one_of_a_check_may_be_on_the_cables(env):
+    """The third way to a sweep, by the same gate. No check is begun in a session of the kit: one is put there by hand."""
+    view, fa = open_kit_session(env), str(env["ids"]["fa"])
+    with env["sessions"]() as session:
+        row = session.scalars(select(VnaSessionRow).order_by(VnaSessionRow.created_at.desc())).first()
+        run = bench.run("control_standard", number="ВО.004")
+        row.steps = [*row.steps, {**bench.step("device_status", item=run), "pressed": {"calibration": str(row.calibration_check_id), "piece": "ВО.004"}}]
+        row.step = len(row.steps)
+        session.commit()
+    assert act(env, view, "/characterization/captures", {"fixture_id": fa}, 409)["detail"] == {
+        "code": "check_piece", "message": "На кабелях может стоять ВО.004 (проверка ВАЦ). Снимите его и подтвердите"}
+    act(env, view, "/check-piece/removed")
+    assert sweep(env, state(env), fixture_networks()["fa"], {"fixture_id": fa})["session"]["characterization"]["fixtures"][0]["bands"]["low"]["current"]
 
 
 @pytest.mark.parametrize("sweep_result", ["accepted", "lost"])

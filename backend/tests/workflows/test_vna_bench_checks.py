@@ -23,7 +23,7 @@ from app.workflows import vna_bench_checks as checks
 from tests.workflows import test_vna_bench_api as stand
 from tests.workflows.test_vna_bench_api import (KIT, annul, calibrate, calibrate_from_waiting, capture, control_heartbeat,  # noqa: F401
                                                 env, matings, measure, post, production_api, session_path, state, straight,
-                                                tokens_api, weekly_ready)
+                                                taken_off, tokens_api, weekly_ready)
 from tests.warehouse.test_vna_jobs import S2_INSTRUMENT
 from tests.workflows.test_vna_bench_api_more import _port_adapters
 
@@ -598,7 +598,8 @@ def test_a_load_out_at_both_ports_is_repeated_at_both_for_one_reason(monthly):
     monthly["clock"].now += timedelta(minutes=5)
     control_heartbeat(monthly["agent"])
     calibrate_from_waiting(monthly, state(monthly))
-    assert {**check_of(monthly), "version": over["version"]} == over   # a finished repeat is read the same under any calibration
+    now = check_of(monthly)   # a finished repeat is read the same under any calibration; its piece is off the cables: the ACM was there
+    assert over["on_cables"] and {**now, "version": over["version"], "on_cables": over["on_cables"]} == over and now["on_cables"] is None
 
 
 @pytest.mark.parametrize(("waits_for", "code"), [
@@ -675,11 +676,14 @@ def test_a_failed_check_stops_the_measurements_until_the_repeat_is_over(measurin
     assert check_of(measuring)["status"] == "passed"
     assert [passed for passed, _note in journal(measuring)] == [False, True]   # both decisions stay
     measuring["stub"].connected = None
+    assert measure(measuring, state(measuring), expect=409)["detail"]["code"] == "check_piece"   # the thru is still there
+    taken_off(measuring)
     measure(measuring, state(measuring))
 
 
 def test_an_annulled_failure_lets_the_bench_measure_and_the_check_still_reads_failed(measuring):
-    """The way out of a stop no repeat can lift: annulled in the VNA's card, the open session goes on measuring."""
+    """The way out of a stop no repeat can lift: annulled in the VNA's card, the open session goes on measuring. The office does not see
+    the cables: the thru comes off by the word of the operator."""
     begin(measuring)
     press(measuring, wrong={"thru"})
     assert measure(measuring, state(measuring), expect=409)["detail"]["code"] == "control_failed"
@@ -688,7 +692,8 @@ def test_an_annulled_failure_lets_the_bench_measure_and_the_check_still_reads_fa
     assert [due["status"] for due in view["due"]] == ["due", "due"]   # as if no check had been made yet: warns, stops nothing
     assert check_of(measuring)["status"] == "failed" and [passed for passed, _note in journal(measuring)] == [False]
     measuring["stub"].connected = None
-    measure(measuring, view)
+    assert measure(measuring, view, expect=409)["detail"]["code"] == "check_piece"
+    measure(measuring, taken_off(measuring))
 
 
 def test_a_repeat_that_fails_too_leaves_the_check_failed(monthly):

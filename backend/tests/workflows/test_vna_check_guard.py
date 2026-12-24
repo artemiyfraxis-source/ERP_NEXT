@@ -1,5 +1,6 @@
-"""A check of the VNA that has begun stands between the cables: no item is measured through it, whatever window asks; what is cut short
-of it leaves a trace, and whoever approves a curve sees how many times it was taken before — with the stub agent."""
+"""A piece of a check may stand between the cables from the first «Измерить» of the check until the operator says that it is off: no item
+is measured meanwhile, whatever window asks and whatever became of the check. What is cut short of a check leaves a trace, and whoever
+approves a curve sees how many times it was taken before — with the stub agent."""
 
 from datetime import timedelta
 from uuid import UUID, uuid4
@@ -7,8 +8,12 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import func, select
 
+from app.main import app
+from app.modules.production.vna_check_infrastructure import VnaCheckRow
 from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaCommandRow, VnaSessionRow
 from app.shared.clock import as_utc
+from app.shared.http_auth import Principal, authenticated_principal
+from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow
 from app.workflows import vna_bench_api
 from app.workflows import vna_bench_checks as checks
@@ -17,7 +22,7 @@ from tests.identity.test_api_tokens import _csrf
 from tests.workflows import test_vna_bench_checks as kit
 from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, KIT, REMEASURE, TEMPS, URL, annul, calibrate_from_waiting, capture,  # noqa: F401
                                                 control_heartbeat, env, matings, measure, port, post, production_api, retry, session_path,
-                                                state, tokens_api, weekly_ready)
+                                                state, taken_off, tokens_api, weekly_ready)
 from tests.workflows.test_vna_bench_api_more import _adapter_assembly
 from tests.workflows.test_vna_bench_checks import measuring, monthly  # noqa: F401
 from tests.workflows.test_vna_bench_failures import HUNG, fail, heal
@@ -29,8 +34,15 @@ from tests.workflows.test_vna_pair_bench import pair_card
 HELD_BY = {"weekly": HOLDS["control_standard"], "monthly": HOLDS["kit_standards"], "reference": HOLDS[REFERENCE]}
 
 
-def refusal(check) -> dict:
-    return {"code": "check_begun", "message": HELD_BY[check]}
+def refusal(piece) -> dict:
+    """The one answer to «Измерить» of an item, whatever check it is."""
+    return {"code": "check_piece", "message": f"На кабелях может стоять {piece} (проверка ВАЦ). Снимите {'его' if piece.startswith('ВО') else 'её'} и подтвердите"}
+
+
+def line(piece) -> str:
+    """And what the window says: «Снимите меру КЗ розетка 6650F27-DF с кабелей»."""
+    first, *rest = piece.split(" ")
+    return f"Снимите {' '.join(({'мера': 'меру', 'перемычка': 'перемычку'}.get(first, first), *rest))} с кабелей"
 
 
 def ready(env):  # noqa: F811
@@ -76,29 +88,53 @@ def held_by(env) -> str | None:  # noqa: F811
     return said
 
 
-# ---- nothing is measured through a check that has begun ------------------------------------------------------------------
+def to_take_off(env) -> str | None:  # noqa: F811
+    """The line of the window: at most one check of the session has it, gone on with or not."""
+    [said] = [check["on_cables"] for check in state(env)["session"]["checks"] if check["on_cables"]] or [None]
+    return said
 
-# What «Измерить» of an item answers: h — held by the check, f — free, the item is measured. One letter an item, in the order of ITEMS;
-# first under the calibration the check was pressed under, then under a new one.
+
+# ---- nothing is measured while a piece of a check may be on the cables ----------------------------------------------------
+
+# What «Измерить» of an item answers: h — held, the piece of the check may stand between the cables; f — free, the item is measured. One
+# letter an item, in the order of ITEMS.
 ITEMS = ("СИ", "пара", "своя сборка", "КБ")
+CHECKS = ("weekly", "monthly", "reference")
 CELLS = {
-    # the check, and what became of its first «Измерить»
-    ("weekly", "accepted"): ("ffff", "ffff"),   # over with its one connection
+    # the check, and what became of its first «Измерить»: the answer after it, and after a new calibration
+    ("weekly", "accepted"): ("hhhh", "ffff"),   # over with its one connection — and ВО.009 is still there
     ("weekly", "lost"): ("hhhh", "ffff"),
     ("weekly", "left"): ("hhhh", "ffff"),
     ("weekly", "refused"): ("hhhh", "ffff"),
-    ("weekly", "none"): ("ffff", "ffff"),       # begun by mistake: nothing of it is on the cables
+    ("weekly", "denied"): ("hhhh", "ffff"),
+    ("weekly", "none"): ("ffff", "ffff"),       # begun by mistake: nothing of it was connected
     ("monthly", "accepted"): ("hhhh", "ffff"),
     ("monthly", "lost"): ("hhhh", "ffff"),
     ("monthly", "left"): ("hhhh", "ffff"),
     ("monthly", "refused"): ("hhhh", "ffff"),
+    ("monthly", "denied"): ("hhhh", "ffff"),
     ("monthly", "none"): ("ffff", "ffff"),
     ("reference", "accepted"): ("hhhh", "ffff"),
     ("reference", "lost"): ("hhhh", "ffff"),
     ("reference", "left"): ("hhhh", "ffff"),
     ("reference", "refused"): ("hhhh", "ffff"),
+    ("reference", "denied"): ("hhhh", "ffff"),
     ("reference", "none"): ("ffff", "ffff"),
 }
+EXITS = {
+    # how the check was left after its «Измерить»: of the weekly, the monthly one, the capture of a curve
+    "finished": ("hhhh", "hhhh", "hhhh"),
+    "begun anew": ("hhhh", "hhhh", "hhhh"),
+    "another check over it": ("hhhh", "hhhh", "hhhh"),
+    "lost, then another check": ("hhhh", "hhhh", "hhhh"),
+    "decided on by a superadministrator": ("hhhh", "hhhh", "hhhh"),   # the failed one annulled, the curve approved
+    "calibrated anew": ("ffff", "ffff", "ffff"),
+    "said to be off the cables": ("ffff", "ffff", "ffff"),
+}
+OPEN, JUMPER = "мера ХХ розетка 6650F27-KF", "перемычка розетка – розетка MA6666B-11"   # between the plugs of `stand`
+OPEN_PLUG, JUMPER_PLUG = "мера ХХ вилка 6650F27-KM", "перемычка вилка – розетка MA6666C-11"   # between a socket and a plug, `measuring`
+PIECE = {"weekly": "ВО.009", "monthly": OPEN, "reference": "ВО.009"}   # of the first connection
+INSTEAD = {"weekly": "monthly", "monthly": "weekly", "reference": "weekly"}
 
 
 @pytest.fixture()
@@ -126,21 +162,26 @@ def begin_check(env, check):  # noqa: F811
     env["stub"].drive()
 
 
-def press(env):  # noqa: F811
-    """«Измерить» of the check begun last, as today's window sends it, with the right piece on the cables."""
-    view = state(env)
-    check = view["session"]["checks"][-1]
-    phase = next(one for one in check["phases"] if one["status"] == "pending")
-    letters = phase["key"].split("_")[0].upper()
-    env["stub"].connected = ("kit", next(one for one in KIT if one["type"] == letters)) if check["kind"] == "monthly" else None
-    post(env, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"],
-                                                                  **({"mode": REFERENCE} if check.get("mode") == REFERENCE else {})})
-    env["stub"].drive()
-    env["stub"].connected = None
+def press(env, times=1, *, right=True, seen=None, expect=200):  # noqa: F811
+    """«Измерить» of the check begun last, as today's window sends it, with the right piece on the cables — or a wrong one. `seen` — the
+    version of a window that is behind."""
+    for _ in range(times):
+        view = state(env)
+        check = view["session"]["checks"][-1]
+        phase = next(one for one in check["phases"] if one["status"] == "pending")
+        kind = phase["key"].split("_")[0].upper()
+        env["stub"].connected = ("load",) if not right else ("kit", next(one for one in KIT if one["type"] == kind)) if check["kind"] == "monthly" else None
+        post(env, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"] if seen is None else seen,
+                                                                      **({"mode": REFERENCE} if check.get("mode") == REFERENCE else {})}, expect)
+        env["stub"].drive()
+        env["stub"].connected = None
 
 
 def first_press(env, became):  # noqa: F811
     if became == "none":
+        return
+    if became == "denied":   # the server itself refuses, no step is made of it: the piece has been connected all the same
+        press(env, seen=state(env)["session"]["version"] - 1, expect=409)
         return
     if became in ("lost", "left"):   # the instrument does not answer; and then the operator goes on to something else
         fail(env, "capture", HUNG, times=1)
@@ -156,7 +197,40 @@ def first_press(env, became):  # noqa: F811
         assert not state(env)["session"]["can_retry"]
 
 
-def answers(env, check) -> str:  # noqa: F811
+def leave(env, check, how) -> str:  # noqa: F811
+    """The check pressed and left in this way; what stands between the cables then."""
+    begin_check(env, check)
+    if how == "lost, then another check":
+        first_press(env, "lost")
+        begin_check(env, INSTEAD[check])
+        return PIECE[check]
+    if how in ("finished", "decided on by a superadministrator"):
+        decided = how != "finished"
+        whole = {"weekly": 1, "monthly": 21, "reference": 3}[check]
+        press(env, whole - 1)
+        press(env, right=not decided or check == "reference")   # the last one is out of tolerance: there is something to annul
+        done = state(env)["session"]["checks"][-1]
+        assert done["finished_at"] and done["status"] == ("failed" if decided and check != "reference" else "passed")
+        if decided and check == "reference":
+            approve(env)
+        elif decided:
+            with env["sessions"]() as session:
+                failed = session.scalars(select(VnaCheckRow).where(VnaCheckRow.passed.is_(False))).one()
+            done = env["admin"].post(f"/api/production/instruments/{failed.instrument_id}/vna-checks/{failed.id}/annulment",
+                                     json={"reason": "мера стояла не та, стенд исправен"}, headers=_csrf(env["admin"]))
+            assert done.status_code == 200, done.text
+        return JUMPER if check == "monthly" else PIECE[check]
+    press(env)
+    if how in ("begun anew", "another check over it"):
+        begin_check(env, check if how == "begun anew" else INSTEAD[check])
+    elif how == "calibrated anew":
+        recalibrate(env)
+    else:
+        taken_off(env)
+    return PIECE[check]
+
+
+def answers(env, piece) -> str:  # noqa: F811
     """«Измерить» of an item of each kind, one after another: a letter an item."""
     said = ""
     for name, target in env["items"].items():
@@ -168,35 +242,161 @@ def answers(env, check) -> str:  # noqa: F811
             last = state(env)["session"]["items"][-1]
             assert last["verdict"] and len(state(env)["session"]["items"]) > len(view["session"]["items"]), (name, last)
         else:
-            assert (answer.status_code, answer.json()["detail"]) == (409, refusal(check)), (name, answer.text)
+            assert (answer.status_code, answer.json()["detail"]) == (409, refusal(piece)), (name, answer.text)
             assert state(env)["session"]["items"] == view["session"]["items"], name
         said += "f" if answer.status_code == 200 else "h"
-        assert (held_by(env) is None) == (answer.status_code == 200), name   # the window reads what the refusal says
+        assert to_take_off(env) == (None if answer.status_code == 200 else line(piece)), name   # the window reads what the refusal says
     return said
 
 
 @pytest.mark.parametrize(("check", "became"), CELLS, ids=lambda one: one)
-def test_an_item_waits_for_the_check_from_its_first_press_whatever_became_of_the_sweep(stand, check, became):
-    """Fifteen beginnings of a check, two calibrations, four kinds of an item. The sweep of the first «Измерить» may be taken, lost, left
-    behind or refused: the piece it was pressed for stands between the cables all the same, and an item swept then would be that piece."""
+def test_an_item_waits_from_the_first_press_of_a_check_whatever_became_of_the_sweep(stand, check, became):
+    """The sweep of the first «Измерить» may be taken, lost, left behind, refused by the instrument or by the server: the piece it was
+    pressed for stands between the cables all the same, and an item swept then would be that piece."""
     current, new = CELLS[check, became]
     begin_check(stand, check)
     first_press(stand, became)
-    assert answers(stand, check) == current
-    held = "h" in current
-    assert held_by(stand) == (HELD_BY[check] if held else None)
+    pressed, goes_on = became not in ("none", "denied"), (check, became) != ("weekly", "accepted")
+    assert answers(stand, PIECE[check]) == current
+    assert held_by(stand) == (HELD_BY[check] if pressed and goes_on else None)   # over, it leads nobody back to it
     if became == "lost":   # and what the operator has to repeat is still there after the refusals
         assert state(stand)["session"]["can_retry"]
     recalibrate(stand)   # the ACM has been on the cables: the check begins from its first connection, and it is said what was dropped
-    assert answers(stand, check) == new and held_by(stand) is None
+    assert answers(stand, PIECE[check]) == new and held_by(stand) is None
     said = cut_short(stand)
     assert [(one["because"], one["made"], one.get("kind", "monthly"), "new_session_id" in one, "last_at" in one) for one in said] == (
-        [("calibration", int(became == "accepted"), check, False, became == "accepted")] if held else [])
+        [("calibration", int(became == "accepted"), check, False, became == "accepted")] if pressed and goes_on else [])
 
 
-def test_the_enumeration_has_every_cell():
-    assert set(CELLS) == {(check, became) for check in HELD_BY for became in ("accepted", "lost", "left", "refused", "none")}
-    assert {len(one) for pair in CELLS.values() for one in pair} == {len(ITEMS)}
+@pytest.mark.parametrize("check", CHECKS)
+@pytest.mark.parametrize("how", EXITS)
+def test_only_the_word_of_the_operator_or_a_new_calibration_clears_the_cables(stand, how, check):
+    """Every way out of a check that has been pressed. The server never sees the cables: that the check is over, begun anew, given up for
+    another or decided on by somebody in an office says nothing of what stands between them."""
+    piece = leave(stand, check, how)
+    assert answers(stand, piece) == EXITS[how][CHECKS.index(check)]
+    # A monthly check is not given up for a weekly one: the window goes on leading back to it.
+    goes_on = check == "monthly" and how in ("another check over it", "lost, then another check")
+    assert held_by(stand) == (HELD_BY["monthly"] if goes_on else None)
+    if EXITS[how][CHECKS.index(check)] == "hhhh":
+        taken_off(stand)
+        measure(stand, state(stand), stand["items"]["СИ"])
+        assert held_by(stand) is to_take_off(stand) is None
+
+
+def test_the_tables_have_every_cell():
+    assert set(CELLS) == {(check, became) for check in CHECKS for became in ("accepted", "lost", "left", "refused", "denied", "none")}
+    assert {len(one) for pair in CELLS.values() for one in pair} == {len(one) for row in EXITS.values() for one in row} == {len(ITEMS)}
+    assert {len(row) for row in EXITS.values()} == {len(CHECKS)}
+    assert [how for how, row in EXITS.items() if set(row) == {"ffff"}] == ["calibrated anew", "said to be off the cables"]
+
+
+def test_the_word_of_the_operator_is_kept_who_when_and_which_piece(stand):
+    """An event of the VNA's audit, where nothing is ever changed: it speaks of the steps made so far, and only of them."""
+    begin_check(stand, "monthly")
+    press(stand, 4)   # ХХ three times, КЗ
+    check = state(stand)["session"]["checks"][-1]
+    later(stand, minutes=1)
+    control_heartbeat(stand["agent"], version=checks.KIT_AGENT)
+    view = taken_off(stand)
+    assert to_take_off(stand) is None and view["session"]["checks"][-1]["holds"] is None
+    with stand["sessions"]() as session:
+        row = session.scalars(select(VnaSessionRow)).one()
+        [event] = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == checks.REMOVED))
+        now = stand["clock"].now
+        assert (event.aggregate_id, event.actor_name, as_utc(vna_bench_api.bench.aware(event.occurred_at, now))) == (row.instrument_id, "Admin", as_utc(now))
+        assert event.details == {"session_id": str(row.id), "check_id": check["id"], "piece": "мера КЗ розетка 6650F27-DF",
+                                 "calibration_id": str(row.calibration_check_id), "steps": len(row.steps)}
+    press(stand)   # the check goes on from its fifth connection — and the piece is on the cables again
+    assert [one["status"] for one in state(stand)["session"]["checks"][-1]["phases"]][:6] == ["passed"] * 5 + ["pending"]
+    assert held_by(stand) == HELD_BY["monthly"] and answers(stand, "мера КЗ розетка 6650F27-DF") == "hhhh"
+    assert cut_short(stand) == []   # nothing of it was given up
+
+
+def test_the_word_covers_a_press_the_server_has_refused_too(stand):
+    begin_check(stand, "reference")
+    first_press(stand, "denied")
+    assert to_take_off(stand) == line("ВО.009")
+    taken_off(stand)
+    measure(stand, state(stand), stand["items"]["СИ"])
+    stand["stub"].drive()
+    assert to_take_off(stand) is None
+    first_press(stand, "denied")   # and speaks of nothing after it
+    assert measure(stand, state(stand), stand["items"]["СИ"], expect=409)["detail"] == refusal("ВО.009")
+
+
+def test_a_check_whose_piece_was_taken_off_to_go_to_the_items_does_not_lead_the_window_any_more(stand):
+    """It may be gone on with, from the list of checks — but after another check on the way it is that one's piece that comes off next."""
+    begin_check(stand, "monthly")
+    press(stand)
+    taken_off(stand)
+    measure(stand, state(stand), stand["items"]["СИ"])
+    stand["stub"].drive()
+    begin_check(stand, "weekly")
+    press(stand)
+    assert (held_by(stand), to_take_off(stand)) == (None, line("ВО.009"))
+    taken_off(stand)
+    [of_the_month] = [one for one in state(stand)["session"]["checks"] if one["kind"] == "monthly"]
+    view = state(stand)
+    stand["stub"].connected = ("kit", KIT[0])
+    post(stand, session_path(view, f"/checks/{of_the_month['id']}/next"), {"version": view["session"]["version"]})
+    stand["stub"].drive()
+    assert (held_by(stand), to_take_off(stand)) == (HELD_BY["monthly"], line(OPEN))   # connected again, it leads again
+
+
+def test_the_word_leaves_a_lost_step_behind(stand):
+    """«Повторить» would sweep what is on the cables now — an item — and write it down as the piece."""
+    begin_check(stand, "weekly")
+    first_press(stand, "lost")
+    taken_off(stand)
+    view = state(stand)
+    assert not view["session"]["can_retry"] and view["calibration"]["valid"]
+    assert retry(stand, view, 409, target=None, check_id=view["session"]["checks"][-1]["id"])["detail"]["code"] == "stale"
+    assert answers(stand, "ВО.009") == "ffff"
+
+
+def test_a_word_of_nothing_of_a_moving_instrument_or_of_somebody_else_is_not_taken(stand, monkeypatch):
+    assert taken_off(stand, 409)["detail"] == {"code": "stale", "message": "На кабелях уже ничего нет — экран обновлён"}
+    begin_check(stand, "reference")
+    assert taken_off(stand, 409)["detail"]["code"] == "stale"   # begun, and nothing connected
+    view, check = state(stand), state(stand)["session"]["checks"][-1]
+    post(stand, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"], "mode": REFERENCE})
+    assert taken_off(stand, 409)["detail"] == {"code": "device_busy", "message": "Прибор выполняет команду — дождитесь её окончания"}
+    stand["stub"].drive()
+    behind = {"version": state(stand)["session"]["version"] - 1}
+    assert post(stand, session_path(view, "/check-piece/removed"), behind, 409)["detail"]["code"] == "stale"
+    word = {"version": state(stand)["session"]["version"]}
+    with monkeypatch.context() as patch:   # an administrator too: the one who has connected it says so
+        patch.setitem(app.dependency_overrides, authenticated_principal, lambda: Principal(
+            actor=Actor(id=uuid4(), name="Администратор", department="ERP"), email="admin@example.test",
+            roles=frozenset({"admin"}), permissions={}))
+        assert post(stand, session_path(view, "/check-piece/removed"), word, 404)["detail"]["code"] == "not_found"
+    with stand["sessions"]() as session:
+        assert not session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == checks.REMOVED)).all()
+
+
+def test_the_cables_of_a_closed_session_are_nobodys(stand):
+    """The next session begins with the ACM on them — and a word given in the first one says nothing of its steps."""
+    begin_check(stand, "weekly")
+    press(stand)
+    taken_off(stand)
+    for target in stand["items"].values():   # the first session goes on for longer than the second one below
+        measure(stand, state(stand), target)
+        stand["stub"].drive()
+    begin_check(stand, "weekly")
+    press(stand)
+    taken_off(stand)
+    with stand["sessions"]() as session:
+        said = max(event.details["steps"] for event in session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == checks.REMOVED)))
+    another_session(stand)
+    assert to_take_off(stand) is None
+    measure(stand, state(stand), stand["items"]["СИ"])
+    stand["stub"].drive()
+    begin_check(stand, "weekly")
+    press(stand)
+    with stand["sessions"]() as session:
+        assert len(session.scalars(select(VnaSessionRow).order_by(VnaSessionRow.created_at.desc())).first().steps) < said
+    assert measure(stand, state(stand), stand["items"]["СИ"], expect=409)["detail"] == refusal("ВО.009")
 
 
 @pytest.mark.parametrize("first", ["the check", "the item"])
@@ -217,6 +417,21 @@ def test_of_a_check_and_an_item_pressed_at_once_one_is_told_that_the_session_has
     assert (len(after["checks"]), len(after["items"])) == ((1, 0) if first == "the check" else (0, 1))
 
 
+@pytest.mark.parametrize("first", ["the word", "the next connection"])
+def test_of_the_word_and_the_next_connection_pressed_at_once_the_piece_wins(stand, first):
+    """«Снято» in one window, «Измерить» of the check in the other: whoever is first, a piece may be on the cables after both."""
+    begin_check(stand, "reference")
+    press(stand)
+    view, check = state(stand), state(stand)["session"]["checks"][-1]
+    asked = {"the word": ("/check-piece/removed", {"version": view["session"]["version"]}),
+             "the next connection": (f"/checks/{check['id']}/next", {"version": view["session"]["version"], "mode": REFERENCE})}
+    post(stand, session_path(view, asked[first][0]), asked[first][1])
+    stand["stub"].drive()
+    [(path, body)] = [one for name, one in asked.items() if name != first]
+    assert post(stand, session_path(view, path), body, 409)["detail"]["code"] == "stale"
+    assert answers(stand, "ВО.009") == "hhhh"
+
+
 def test_a_refused_press_changes_nothing_but_the_wear_of_the_cables_and_the_check_goes_on(measuring):  # noqa: F811
     kit.begin(measuring)
     kit.press(measuring, times=2)
@@ -225,42 +440,48 @@ def test_a_refused_press_changes_nothing_but_the_wear_of_the_cables_and_the_chec
     def joints():
         return [matings(measuring, measuring["ids"][key]) for key in ("dut", "cable1", "cable2")]
     of_the_item, *of_the_cables = joints()
-    assert measure(measuring, view, expect=409)["detail"] == refusal("monthly")
+    assert measure(measuring, view, expect=409)["detail"] == refusal(OPEN_PLUG)
     after = state(measuring)
     check = after["session"]["checks"][-1]
     assert (check["status"], [p["status"] for p in check["phases"]][:3]) == ("pending", ["passed", "passed", "pending"])
     assert (after["session"]["version"], after["session"]["items"], items(measuring, "instrument")) == (view["session"]["version"], [], before)
-    # The press says that the item was connected, and no sweep will count it: a check first. Pressed again, it is the same joint.
+    # The press says that the item was connected, and no sweep will count it: the piece first. Pressed again, it is the same joint.
     assert joints() == [of_the_item, *(count + 1 for count in of_the_cables)]
     measure(measuring, state(measuring), expect=409)
     assert joints() == [of_the_item, *(count + 1 for count in of_the_cables)]
     kit.press(measuring)   # and the check goes on from its third connection to the end
-    assert (kit.check_of(measuring)["status"], held_by(measuring)) == ("passed", None)
+    assert (kit.check_of(measuring)["status"], held_by(measuring), to_take_off(measuring)) == ("passed", None, line(JUMPER_PLUG))
     measuring["stub"].connected = None
+    measure(measuring, state(measuring), expect=409)
+    taken_off(measuring)
     measure(measuring, state(measuring))
 
 
 def test_of_two_checks_that_have_begun_the_one_on_the_cables_now_is_named(stand):
-    """A curve does not take the place of a monthly check: both go on. The refusal, and the window, name the one pressed last; when it is
-    over, the other one still waits for its next connection."""
+    """A curve does not take the place of a monthly check: both go on. The refusal names the piece connected last, the window leads to the
+    check pressed last; when it is over, the other one still waits for its next connection."""
     begin_check(stand, "monthly")
     press(stand)
     begin_check(stand, "reference")
     assert held_by(stand) == HELD_BY["monthly"]   # nothing of the curve is on the cables yet
     assert cut_short(stand) == []   # and the monthly check is not given up for it
     press(stand)
-    assert held_by(stand) == HELD_BY["reference"] and answers(stand, "reference") == "hhhh"
+    assert held_by(stand) == HELD_BY["reference"] and answers(stand, "ВО.009") == "hhhh"
     [of_the_month] = [one for one in state(stand)["session"]["checks"] if one["kind"] == "monthly"]
     view = state(stand)
     stand["stub"].connected = ("kit", KIT[0])
     post(stand, session_path(view, f"/checks/{of_the_month['id']}/next"), {"version": view["session"]["version"]})
     stand["stub"].drive()
     stand["stub"].connected = None
-    assert held_by(stand) == HELD_BY["monthly"] and answers(stand, "monthly") == "hhhh"
+    assert held_by(stand) == HELD_BY["monthly"] and answers(stand, OPEN) == "hhhh"
+    sweep = stand["stub"].sweep
     assert connect(stand, 1.020, 1.021)["status"] == "passed"   # the curve to its end
-    assert held_by(stand) == HELD_BY["monthly"]   # measured, it waits for the approval — and holds nobody
+    stand["stub"].sweep = sweep
+    assert held_by(stand) == HELD_BY["monthly"]   # measured, it waits for the approval — and leads nobody back
     begin_check(stand, "monthly")
-    assert held_by(stand) is None and answers(stand, "monthly") == "ffff"
+    assert held_by(stand) is None and answers(stand, "ВО.009") == "hhhh"   # begun anew, and ВО.009 is where it was
+    taken_off(stand)
+    assert answers(stand, "ВО.009") == "ffff"
 
 
 def test_a_check_whose_kit_no_card_describes_any_more_holds_the_item_and_says_so(monthly):  # noqa: F811
@@ -270,7 +491,10 @@ def test_a_check_whose_kit_no_card_describes_any_more_holds_the_item_and_says_so
     connector(monthly, "N")
     check = kit.check_of(monthly)
     assert (check["status"], check["refusal"]["code"], check["phases"], check["holds"]) == ("refused", "kit_choice", [], HELD_BY["monthly"])
-    assert measure(monthly, state(monthly), expect=409)["detail"] == refusal("monthly")
+    assert measure(monthly, state(monthly), expect=409)["detail"] == refusal(OPEN)   # as it was called when it was connected
+    view = state(monthly)
+    assert post(monthly, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]}, 409)["detail"]["code"] == "kit_choice"
+    assert measure(monthly, state(monthly), expect=409)["detail"] == refusal("мера набора СИ.003")   # which one it is now no card tells
 
 
 def test_a_repeat_that_has_begun_holds_the_item_too(measuring):  # noqa: F811
@@ -281,7 +505,8 @@ def test_a_repeat_that_has_begun_holds_the_item_too(measuring):  # noqa: F811
     assert held_by(measuring) is None   # asked for, nothing connected yet
     kit.press(measuring, times=1)
     annul(measuring, "kit_standards", "предел перемычки не учитывал её потерь")
-    assert measure(measuring, state(measuring), expect=409)["detail"] == refusal("monthly")
+    assert held_by(measuring) == HELD_BY["monthly"]
+    assert measure(measuring, state(measuring), expect=409)["detail"] == refusal(JUMPER_PLUG)
 
 
 def test_a_calibration_that_has_run_out_holds_nothing_until_the_new_one(monthly):  # noqa: F811
@@ -290,7 +515,7 @@ def test_a_calibration_that_has_run_out_holds_nothing_until_the_new_one(monthly)
     kit.press(monthly, times=1)
     monthly["clock"].now += timedelta(hours=4, minutes=1)
     control_heartbeat(monthly["agent"], version=checks.KIT_AGENT)
-    assert held_by(monthly) is None
+    assert held_by(monthly) is to_take_off(monthly) is None
     assert measure(monthly, state(monthly), expect=409)["detail"]["code"] == "calibration_expired"
 
 
@@ -308,19 +533,22 @@ def test_the_next_connection_of_an_older_item_is_not_taken_through_a_check_eithe
     kit.press(measuring, times=1)
     view = state(measuring)
     refused = post(measuring, session_path(view, f"/items/{run}/connections"), {"version": view["session"]["version"]}, 409)
-    assert refused["detail"] == refusal("monthly")
+    assert refused["detail"] == refusal(OPEN_PLUG)
 
 
 def test_a_check_begun_before_the_release_holds_by_what_was_taken_of_it(measuring):  # noqa: F811
-    """Its steps do not say under which calibration they were pressed; its connections do."""
+    """Its steps say nothing of the press; its connections say under which calibration they were made, and the step which piece it was."""
     kit.begin(measuring)
     kit.press(measuring, times=1)
     with measuring["sessions"]() as session:
         row = session.scalars(select(VnaSessionRow)).one()
         row.steps = [{key: value for key, value in step.items() if key != checks.PRESSED} for step in row.steps]
         session.commit()
-    assert held_by(measuring) == HELD_BY["monthly"]
-    assert measure(measuring, state(measuring), expect=409)["detail"] == refusal("monthly")
+    assert held_by(measuring) == HELD_BY["monthly"] and to_take_off(measuring) == "Снимите меру ХХ вилка с кабелей"
+    assert measure(measuring, state(measuring), expect=409)["detail"] == refusal("мера ХХ вилка")
+    taken_off(measuring)
+    measuring["stub"].connected = None
+    measure(measuring, state(measuring))
 
 
 # ---- what is cut short is not gone on with, and is not silent -------------------------------------------------------------
@@ -377,8 +605,9 @@ def test_a_curve_given_up_leaves_its_trace_with_what_it_had_shown(weekly):  # no
 
 
 def test_a_check_given_up_after_a_lost_sweep_is_told_though_nothing_was_taken_of_it(stand):
-    """It held the items until now: it does not stop doing so without a word."""
-    for number, (check, instead) in enumerate((("weekly", "weekly"), ("weekly", "monthly"), ("monthly", "monthly"), ("reference", "weekly")), start=1):
+    """It has begun: it is not given up without a word. One nobody has pressed in — what is begun instead here — is: nothing was connected."""
+    pairs = (("weekly", "weekly"), ("weekly", "monthly"), ("weekly", "reference"), ("monthly", "monthly"), ("reference", "weekly"), ("reference", "monthly"))
+    for number, (check, instead) in enumerate(pairs, start=1):
         begin_check(stand, check)
         first_press(stand, "lost")
         assert held_by(stand) == HELD_BY[check]

@@ -398,6 +398,12 @@ def measure(env, view, target=None, expect=200, reason=REMEASURE):
                 expect)
 
 
+def taken_off(env, expect=200):
+    """«Снято — к изделиям»: the operator has taken the piece of the check off the cables, and items are measured again."""
+    view = state(env)
+    return post(env, session_path(view, "/check-piece/removed"), {"version": view["session"]["version"]}, expect)
+
+
 def weekly_ready(env) -> UUID:
     """A weekly check can be begun in this session: ВО.009, 3,5 мм розетка – розетка, is appointed and has a curve in force, taken
     at the connectors the stand has now, yesterday. How both come about — `test_vna_control_api`."""

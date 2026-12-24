@@ -28,13 +28,15 @@ from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production import vna_bench as bench
 from app.modules.production import vna_failures as failures
 from app.modules.production.infrastructure import ProductionInstrumentRow, SqlAlchemyProductionUnitOfWork
+from app.modules.production.vna_check_infrastructure import VnaCheckRow
 from app.modules.production.vna_session_infrastructure import (
-    VnaArtifactRow, VnaCommandRow, VnaSessionRepository, VnaSessionRow,
+    VnaArtifactRow, VnaBenchItemRow, VnaCommandRow, VnaSessionRepository, VnaSessionRow,
 )
 from app.modules.production.vna_sessions import SessionConflict
 from app.shared.clock import SHOP_TZ, as_utc
-from app.shared.persistence import Base
+from app.shared.persistence import AuditEventRow, Base
 from app.workflows import vna_bench_api as api
+from app.workflows import vna_bench_checks as checks
 
 NOW = datetime(2026, 12, 22, 10, 18, tzinfo=UTC)
 TIMED_OUT = "ВАЦ: The operation has timed out."
@@ -50,7 +52,7 @@ def _closure(*tables):
     return list(seen.values())
 
 
-TABLES = _closure(VnaSessionRow.__table__, VnaCommandRow.__table__, VnaArtifactRow.__table__)
+TABLES = _closure(VnaSessionRow.__table__, VnaCommandRow.__table__, VnaArtifactRow.__table__, VnaBenchItemRow.__table__, AuditEventRow.__table__)
 
 
 @pytest.fixture
@@ -258,6 +260,57 @@ def test_a_check_and_an_item_pressed_at_once_are_never_both_recorded(sessions, m
         written = [step["item"]["run_id"] for step in row.steps[3 if goes_on else 2:]]
         assert written == [[run, item][answers.index("recorded")]["run_id"]]
         assert len(list(session.scalars(select(VnaCommandRow).where(VnaCommandRow.status == "pending")))) == 1
+
+
+def test_the_word_and_the_next_connection_at_once_leave_the_piece_on_the_cables(sessions, monkeypatch):
+    """«Снято — к изделиям» in one window, «Измерить» of the check in the other, both with the version they have seen. One of them is told
+    that the session has changed — and whichever it is, the control adapter may be on the cables after both: the word covers only the
+    steps before it, and the press that came after it says so even when it is refused."""
+    row_id, _ = bench_session(sessions, answered=True)
+    run, calibration = bench.run("control_standard", number="ВО.004"), uuid4()
+    pressed = {**bench.step("device_status", item=run), checks.PRESSED: dict(calibration=str(calibration), piece="ВО.004")}
+    with sessions.begin() as session:
+        row = session.get(VnaSessionRow, row_id)
+        # The key of the calibration in force: which row it is of matters to nobody here.
+        session.add(VnaCheckRow(id=calibration, instrument_id=row.instrument_id, kind="kit_standards", passed=True, performed_at=NOW, recorded_at=NOW, source="erp-vna-bench",
+                                payload_hash="0" * 64, operator="", actor="", calibration_id="", acm_serial="", profile="", standard_inventory="СИ.003", reference="",
+                                kit_ratio=0.5, note=""))
+        session.flush()
+        row.state, row.error, row.steps, row.step, operator = "ready", "", [*row.steps, pressed], 3, row.operator_id
+        row.calibration_check_id, row.calibrated_at, row.calibration_temps, row.profile_hash = calibration, NOW, {}, "0" * 64
+    start, lock = Barrier(2), VnaSessionRepository.lock
+
+    def locked(repository, row):
+        start.wait(10)   # both have read the session by now
+        return lock(repository, row)
+    monkeypatch.setattr(VnaSessionRepository, "lock", locked)
+    monkeypatch.setattr(api, "_state", lambda *_args, **_more: {})
+    factory, principal = lambda: SqlAlchemyProductionUnitOfWork(sessions), SimpleNamespace(actor=api.Actor(id=operator, name="Контролёр", department="ОТК"))
+
+    def word():
+        return checks.piece_removed(row_id, api.Version(version=5), principal, NOW, factory)
+
+    def press():
+        def action(_uow, repository, row):
+            api._version(row, 5)
+            repository.append(row, [pressed], NOW)
+        return api._act(factory, row_id, principal, NOW, action, refused=lambda: checks._press_refused(factory, row_id, run["run_id"]))
+
+    def told(asked):
+        try:
+            asked()
+            return "recorded"
+        except HTTPException as refused:
+            return refused.status_code, refused.detail["code"]
+    with ThreadPoolExecutor(2) as pool:
+        answers = [answer.result(30) for answer in [pool.submit(told, one) for one in (word, press)]]
+    assert sorted(answers, key=str) == [(409, "stale"), "recorded"]
+    with factory() as uow:
+        row = uow.session.get(VnaSessionRow, row_id)
+        words = uow.audit.for_aggregate(row.instrument_id, (checks.REMOVED,))
+        assert [one.details["steps"] for one in words] == ([3] if answers[0] == "recorded" else [])
+        found = checks.on_the_cables(uow, row, VnaSessionRepository(uow.session).items(row.id), api._commands(uow, row))
+        assert found.refusal == "На кабелях может стоять ВО.004 (проверка ВАЦ). Снимите его и подтвердите"
 
 
 @pytest.mark.parametrize("now", (datetime(2027, 3, 28, 10, tzinfo=SHOP_TZ), datetime(2027, 10, 31, 10, tzinfo=SHOP_TZ)),

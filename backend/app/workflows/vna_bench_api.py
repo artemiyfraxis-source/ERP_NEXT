@@ -1828,9 +1828,8 @@ def _item_view(uow, repository, row, run, all_runs, items, commands, label_jobs,
     # СИ: the latest series (a recalibration starts a new one); КБ: every attempt, linked by the VSWR rule.
     rows = _last_group(run_rows) if run["kind"] in ("instrument", "adhoc") else run_rows
     target_card = None   # the СИ's own identity for the screen (its own key: `target` is echoed back by clients)
-    busy = any(c.status in ("pending", "claimed") for c in commands
-               if (row.steps[c.expected_step].get("item") or {}).get("run_id") == run["run_id"]
-               if c.expected_step < len(row.steps))
+    busy = any(c.status in ("pending", "claimed") for c in commands if c.expected_step < len(row.steps)   # a stop: its step is after the last one
+               and (row.steps[c.expected_step].get("item") or {}).get("run_id") == run["run_id"])
     last, target = rows[-1] if rows else None, _target_view(uow, run, rows)
     if run["kind"] == "instrument":
         card_ = uow.session.get(ProductionInstrumentRow, UUID(str(run["instrument_id"])))
@@ -1988,7 +1987,7 @@ def _state(uow, principal, now, vna=None, row=None):
         vna = uow.session.get(ProductionInstrumentRow, row.instrument_id)
     if vna is not None and vna.vna_app == "Arinst VL":
         return _arinst_state(uow, principal, now, vna, row)
-    from .vna_bench_checks import _check_view, hold_text, holding   # the checks import this module
+    from .vna_bench_checks import _check_view, hold_text, holding, on_the_cables   # the checks import this module
     commands = _commands(uow, row) if row else []
     session = None
     bench_cables = _bench_cables(uow, row) if row is not None else None
@@ -2002,7 +2001,8 @@ def _state(uow, principal, now, vna=None, row=None):
         status = "open" if row.state not in TERMINAL else "closed" if row.state == "recorded" else "aborted"
         can_retry = bench.retryable(row) and (row.operator_id == principal.actor.id or _admin(principal))
         failure = _failure(uow, row, commands, now, can_retry)
-        holder = holding(row, items, commands) if status == "open" and not bench.calibration_refusal(row.calibrated_at, now) else None
+        mounted = on_the_cables(uow, row, items, commands) if status == "open" and not bench.calibration_refusal(row.calibrated_at, now) else None
+        holder = holding(row, items, commands, mounted.stated) if mounted else None
         session = dict(id=str(row.id), version=row.version, status=status, state=row.state, started_at=row.created_at,
                        operator=row.snapshot["operator"]["name"], owned=row.operator_id == principal.actor.id,
                        can_recover=row.operator_id == principal.actor.id or _admin(principal),
@@ -2016,7 +2016,8 @@ def _state(uow, principal, now, vna=None, row=None):
                        profile=_profile_view(row), ports=row.snapshot.get("ports") or {}, cables=bench_cables,
                        command=_command_view(row, commands),
                        items=[_item_view(uow, repository, row, r, runs, items, commands, label_jobs, now) for r in runs if r["kind"] in ITEMS],
-                       checks=[_check_view(uow, row, r, runs, items, commands, holds=hold_text(r) if holder and holder["run_id"] == r["run_id"] else None)
+                       checks=[_check_view(uow, row, r, runs, items, commands, holds=hold_text(r) if holder and holder["run_id"] == r["run_id"] else None,
+                                           on_cables=mounted.take_off if mounted and mounted.run["run_id"] == r["run_id"] else None)
                                for r in runs if r["kind"] in CHECK_NAMES],
                        characterization=_kit_view(uow, row, commands)
                        if row.snapshot.get("profile_kind") == "characterization" else None)
@@ -2190,7 +2191,7 @@ RECOVERY_TEXT = (f"ВАЦ не выполнил шаг — нажмите «По
 
 def _act(factory, session_id, principal, now, action, *, recovery=False, admin_ok=False, automatic=False,
          again: Callable[[VnaSessionRow, dict], bool] | None = None, disconnects: bool = False,
-         press: _Press | Callable[[object, VnaSessionRow], _Press] | None = None,
+         press: _Press | Callable[[object, VnaSessionRow], _Press] | None = None, refused: Callable[[], None] | None = None,
          sides: Callable[[object, VnaSessionRow], None] | None = None):
     """Run one session change under the session lock and answer the full state.
     A session whose device answer was lost accepts only recovery (the abort endpoint) until it is restored.
@@ -2202,6 +2203,7 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
     same connection.
     `press`: the operator has connected something and says so («Измерить», «Снять»): refused for its joints or for the calibration, it
     was a connection all the same (`_book_refused`). A function — asked of the session as it is at the press.
+    `refused`: what a refused press leaves on record besides, for whatever reason it was refused — a write of its own.
     `disconnects`: whatever is on the cables comes off — the ACM of a calibration, the measure of a check, another adapter on
     a port.
     `sides`: does the page say of the adapters what the stand says (`_refuse_other_side`)? Asked first: a page that is behind is refused
@@ -2260,6 +2262,9 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
             if press is not None and code in OFF_THE_CABLES:
                 with _after_a_refusal(session_id, "the wear is not on record"):
                     _book_refused(factory, session_id, press, again or _never, version, start, now)
+            if refused is not None:
+                with _after_a_refusal(session_id, "the piece of the check is not on record"):
+                    refused()
             if leaving and code == "chain_changed":
                 _leave_the_old_chain(factory, session_id, press, again or _never, now)
             if again is not None or disconnects:
@@ -3282,12 +3287,12 @@ def _mated_anew(row, at: int) -> None:
 # 3. a connection whose press was refused
 REFUSED_BOOKED = "refused_booked"   # the snapshot: whom the last such mating was booked for, until anything is accepted
 # After these the object comes off the cables or is screwed on anew: another adapter, side or fixture; the ACM of a new calibration;
-# a check first; the controller decides. Its press said that it was connected, and no sweep will ever count it. Any other refusal
+# the piece of a check first; the controller decides. Its press said that it was connected, and no sweep will ever count it. Any other refusal
 # books nothing: it is about the request (an old page, busy, no reason given) — the object stays, its sweep counts it. «Кор», the
 # temperatures — an answer of the instrument, not of a press: its sweep is dropped and counted at once (`_count_at_the_end`).
 OFF_THE_CABLES = {
     "chain_changed", "no_adapter", "not_mating", "adapter_uncharacterized", "no_fixture_file", "station_setup", "pair_invalid",
-    "calibration_expired", "profile_changed", "other_calibration", "control_failed", "check_begun", "no_band", "awaiting_controller"}
+    "calibration_expired", "profile_changed", "other_calibration", "control_failed", "check_piece", "no_band", "awaiting_controller"}
 
 
 def _on_record(uow, row, again) -> bool:
@@ -5304,8 +5309,8 @@ def _gates(uow, row, now, kind):
         if failed:
             raise Refusal("control_failed", f"Последняя проверка «{failed[0]['label']}» не пройдена — замеры остановлены "
                                             "до выяснения причины (СТО ФРАК-002-2026, разд. 14)")
-        from .vna_bench_checks import refuse_over_a_check   # the checks import this module
-        refuse_over_a_check(uow, row)
+        from .vna_bench_checks import refuse_a_piece   # the checks import this module
+        refuse_a_piece(uow, row)
 
 
 def _view_context(uow, row) -> tuple[ItemLimits | None, tuple[float, float], float | None, float | None]:

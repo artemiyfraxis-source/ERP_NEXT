@@ -9,9 +9,11 @@ checks themselves: a run of the session (`vna_bench_api`), a connection a press,
 
 A check may be begun again — under a new calibration, in another session — but never without a trace: its row names every
 series that was out of tolerance since the row before it (`_left_out`), and the audit of the VNA — each repeat (`_journal_choice`) and
-each check, or capture of a curve, that a new one or a new calibration has cut short (`_left_unfinished`, `tell_what_ends`). From
-its first «Измерить» what stands between the cables is of the check, whatever became of the sweep: no item is measured through it
-(`holding`).
+each check, or capture of a curve, that a new one or a new calibration has cut short (`_left_unfinished`, `tell_what_ends`).
+
+From «Измерить» of a check its piece may stand between the cables, whatever became of the sweep and of the check since, and swept as an
+item it would be written down as that item. Nobody but the operator sees the cables: no item is measured until he has said that the
+piece is off (`piece_removed`) or a new calibration was made, for which the ACM has been in its place (`on_the_cables`).
 
 The weekly check (14.1, 14.3) compares the appointed control adapter with its reference curve in force. The curve itself is a
 run of the same adapter — three connections: the second repeats the first, their mean is the curve, the third is compared with
@@ -25,7 +27,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 import re
 from types import SimpleNamespace
-from typing import Literal
+from typing import Literal, NamedTuple
 from uuid import UUID, uuid4, uuid5
 
 from fastapi import APIRouter
@@ -74,6 +76,7 @@ SAID = re.compile(r"[-–]\s*([MF])\s*(?:[-–]|$)", re.IGNORECASE)
 SAID_THRU = re.compile(r"MA6666([ABC])", re.IGNORECASE)
 LETTERS = {"female": "F", "male": "M"}
 DEVIATIONS = {"LOAD": ("|Г|", ""), "THRU": ("ΔS21", " дБ")}   # what is compared and its unit; OPEN and SHORT — «Δ отражения», дБ
+JUMPER = "Перемычка"   # the thru: the one piece that is not called «мера»
 
 
 def short_name(kind: str, port: int) -> str:
@@ -106,7 +109,7 @@ class Measure:
     def name(self) -> str:
         """As the tag on the piece says it: «ХХ розетка»."""
         ends = " – ".join(GENDERS[gender] for gender in self.genders)
-        return f"{MEASURES[self.kind][0] if self.port else 'Перемычка'} {ends}"
+        return f"{MEASURES[self.kind][0] if self.port else JUMPER} {ends}"
 
     @property
     def short(self) -> str:
@@ -329,9 +332,11 @@ OF_A_CURVE = and_(VnaBenchItemRow.kind == "control_standard", VnaBenchItemRow.re
 LIMITS_NOTE = "Пределы предварительные — до сверки на стенде"   # until the bench check with the owner; then these words go
 FLEX_DROPPED = "Шевеление кабелей отменено владельцем (26.11.2026): после калибровки АКМ оно не нужно"
 NEWER_CHECK = "После этой проверки начата новая — продолжайте её"
-HOLDS = {name: f"Идёт {what}: закончите её или начните заново" for name, what in (
+HOLDS = {name: f"Идёт {what}: сначала закончите её" for name, what in (
     ("control_standard", "еженедельная проверка ВАЦ"), ("kit_standards", "ежемесячная проверка ВАЦ"), (REFERENCE, "съёмка эталонной кривой"))}
-PRESSED = "pressed"   # a step of «Измерить» in a check: the calibration it was pressed under
+PRESSED = "pressed"   # a step of «Измерить» in a check: under which calibration it was pressed and which piece was connected for it
+PRESS_REFUSED = "check_press_refused"   # the snapshot: the same of the last press no step was made of
+REMOVED = "production.vna_check_piece_removed"
 KIT_AGENT = "2.16.1"   # an older one drops the short S2VNA answers for as «SHOR»: the kit would look broken
 FIX_THE_CARD = "Исправьте карточку или закройте сеанс"
 ABANDONED = "production.vna_check_abandoned"
@@ -420,8 +425,9 @@ def _ends(item) -> bool:
     return bool(item.result.get("check_id") or item.result.get("curve_measured") is not None)
 
 
-def _check_view(uow, row, run, all_runs, items, commands, holds: str | None = None):
-    """`holds` — this check is on the cables and no item is measured until it is over: why, in the words of the refusal (`holding`)."""
+def _check_view(uow, row, run, all_runs, items, commands, holds: str | None = None, on_cables: str | None = None):
+    """`holds` — this check has begun and is gone on with: the window leads to it (`holding`). `on_cables` — its piece was connected last and
+    may be there still, whether the check goes on or not: what to take off before an item is measured (`on_the_cables`)."""
     made = [it for it in items if str(it.run_id) == run["run_id"]]
     rows = _series_rows(row, made)
     busy = any(c.status in ("pending", "claimed") for c in commands if c.expected_step < len(row.steps)
@@ -472,7 +478,7 @@ def _check_view(uow, row, run, all_runs, items, commands, holds: str | None = No
     # its result for a passed weekly check, nor go on with it (`check_next`).
     kind = REFERENCE if run.get("mode") == REFERENCE else CHECK_NAMES[run["kind"]]
     return dict(id=run["run_id"], version=row.version, kind=kind, status=status, phases=view,
-                result_text=text, refusal=refusal, holds=holds,
+                result_text=text, refusal=refusal, holds=holds, on_cables=on_cables,
                 started_at=started, finished_at=finals[-1].created_at if finished else None,
                 **({"journaled": bool(finals), **_repeat_view(row, run, made, rows, series)} if monthly
                    else dict(mode=run.get("mode") or "compare", number=run["number"], limits_note=LIMITS_NOTE, approved=approved,
@@ -531,20 +537,19 @@ def _pressed_last(row, run, made, commands) -> int | None:
     connected in it yet, it is over, or the ACM has been on the cables since."""
     current, at = str(row.calibration_check_id), {one.id: one.expected_step for one in commands}
     over = max((at[one.command_id] for one in made if _ends(one)), default=-1)
-    pressed = [index for index, step in _run_steps(row, run["run_id"]) if step.get(PRESSED) == current]
+    pressed = [index for index, step in _run_steps(row, run["run_id"]) if (step.get(PRESSED) or {}).get("calibration") == current]
     taken = [at[one.command_id] for one in made if _calibration_of([one]) == current]   # a step before 24.12.2026 does not say it
     return max((index for index in (*pressed, *taken) if index > over), default=None)
 
 
-def holding(row, items, commands) -> dict | None:
-    """The check an item waits for: begun, not over, not given up — and of two such ones that whose piece is on the cables now, the last
-    one pressed. Swept as an item, the piece would be written down as that item, and the check become «Прервано» without a word. A
-    check nobody has pressed «Измерить» in holds nobody: it may have been begun by mistake."""
+def holding(row, items, commands, stated: int) -> dict | None:
+    """The check the window leads to: begun, not over, not given up — and of two such ones the last one pressed. Not one nobody has pressed
+    «Измерить» in: it may have been begun by mistake; nor one whose piece the operator has taken off since (`stated`) to go to his items."""
     found = []
     for run in _runs(row):
         if run["kind"] in HOLDS and _goes_on(row, run):
             last = _pressed_last(row, run, [one for one in items if str(one.run_id) == run["run_id"]], commands)
-            if last is not None:
+            if last is not None and last >= stated:
                 found.append((last, run))
     return max(found, key=lambda one: one[0])[1] if found else None
 
@@ -553,10 +558,86 @@ def hold_text(run) -> str:
     return HOLDS[REFERENCE if run.get("mode") == REFERENCE else run["kind"]]
 
 
-def refuse_over_a_check(uow, row) -> None:
-    """Before an item is measured (`_gates`), whatever window asks."""
-    if (run := holding(row, VnaSessionRepository(uow.session).items(row.id), _commands(uow, row))) is not None:
-        raise Refusal("check_begun", hold_text(run))
+class OnCables(NamedTuple):
+    """`run` — the check its piece was connected for last; `stated` — the operator has cleared the cables of all steps before this one."""
+    run: dict
+    piece: str
+    stated: int
+
+    @property
+    def said(self) -> tuple[str, str]:
+        """What it is, and what to take off: «ВО.004», «мера КЗ розетка 6650F27-DF» / «меру …»."""
+        if self.run["kind"] == "control_standard":
+            return self.piece, self.piece
+        if self.piece.startswith(JUMPER):
+            return self.piece.replace(JUMPER, "перемычка", 1), self.piece.replace(JUMPER, "перемычку", 1)
+        return f"мера {self.piece}", f"меру {self.piece}"
+
+    @property
+    def take_off(self) -> str:
+        return f"Снимите {self.said[1]} с кабелей"
+
+    @property
+    def refusal(self) -> str:
+        return f"На кабелях может стоять {self.said[0]} (проверка ВАЦ). Снимите {'его' if self.run['kind'] == 'control_standard' else 'её'} и подтвердите"
+
+
+def on_the_cables(uow, row, items, commands) -> OnCables | None:
+    """The one fact items wait for. True since any «Измерить» of a check under the calibration in force — taken, lost, left behind, refused;
+    false again only when the operator says that the piece is off, or by a new calibration. That the check is over, begun anew, given up
+    for another one or annulled says nothing of the cables."""
+    if row.calibration_check_id is None:
+        return None
+    current, at = str(row.calibration_check_id), {one.id: one.expected_step for one in commands}
+    runs, last = {run["run_id"]: run for run in _runs(row) if run["kind"] in CHECK_NAMES}, None
+    for index, step in enumerate(row.steps):
+        if (mark := step.get(PRESSED)) and mark["calibration"] == current:
+            last = (index, step["item"]["run_id"], mark["piece"])
+    for one in items:   # a step before 24.12.2026 says nothing of the press: by what was taken
+        if (key := str(one.run_id)) in runs and _calibration_of([one]) == current and (last is None or at[one.command_id] > last[0]):
+            last = (at[one.command_id], key, _piece_name(runs[key], row.steps[at[one.command_id]].get("item") or {}))
+    refused = row.snapshot.get(PRESS_REFUSED)
+    if refused is not None and refused["calibration"] != current:
+        refused = None
+    if last is None and refused is None:
+        return None
+    stated = max((told.details["steps"] for told in uow.audit.for_aggregate(row.instrument_id, (REMOVED,)) if told.details["session_id"] == str(row.id)), default=0)
+    if refused is not None and (last is None or last[0] < refused["steps"]):   # the mark goes with the statement: this press was after it
+        return OnCables(runs[refused["run_id"]], refused["piece"], stated)
+    return OnCables(runs[last[1]], last[2], stated) if last is not None and last[0] >= stated else None
+
+
+def _piece_name(run, phase) -> str:
+    """What is connected in this phase, as the tag on it says: «ВО.004», «КЗ розетка 6650F27-DF»."""
+    if run["kind"] == "control_standard":
+        return run["number"]
+    if run["kind"] == "flex":   # an old session: a load or the thru, no card tells which
+        return "проверки кабелей"
+    return " ".join(filter(None, (phase.get("piece"), phase.get("mark")))) or f"набора {run['number']}"
+
+
+def refuse_a_piece(uow, row) -> None:
+    """Before an item is measured (`_gates`), whatever window asks and whatever check goes on or not."""
+    if (found := on_the_cables(uow, row, VnaSessionRepository(uow.session).items(row.id), _commands(uow, row))) is not None:
+        raise Refusal("check_piece", found.refusal)
+
+
+def _press_refused(factory, session_id: UUID, check_id: str) -> None:
+    """«Измерить» of a check the server itself has refused: no step is made of it, and what was connected for it is on the cables all the
+    same. A write of its own, after the refusal."""
+    with factory() as uow:
+        row = VnaSessionRepository(uow.session).hold(session_id)
+        run = next((one for one in _runs(row) if one["run_id"] == check_id and one["kind"] in CHECK_NAMES), None)
+        if run is None or row.calibration_check_id is None:
+            return
+        try:
+            phases = _phases(uow, row, run, _series_rows(row, VnaSessionRepository(uow.session).items(row.id, check_id)), _commands(uow, row))
+        except ProductionValidationError:   # a card of the stand has changed: which piece it was no one can tell
+            phases = []
+        phase = next((one for one in phases if one["row"] is None), phases[-1] if phases else {})
+        row.snapshot = {**row.snapshot, PRESS_REFUSED: dict(calibration=str(row.calibration_check_id), run_id=check_id, piece=_piece_name(run, phase),
+                                                            steps=len(row.steps))}
+        uow.commit()
 
 
 def _repeat_view(row, run, made, rows, series: list[Series]) -> dict:
@@ -633,7 +714,7 @@ def _left_unfinished(uow, repository, row, now: datetime, kind: str) -> list[dic
 
 def tell_what_ends(uow, repository, row, now: datetime) -> None:
     """The calibration in force is over: a new one has begun, the temperature has gone, «Кор» was lost. What was connected under it does
-    not count any more, and the check it was connected in holds the item no longer. Said at that moment and not when somebody begins
+    not count any more, and its piece is off the cables: the ACM is there. Said at that moment and not when somebody begins
     another check: the check itself goes on, from its first connection."""
     items, commands, under = repository.items(row.id), _commands(uow, row), str(row.calibration_check_id)
     for run in _runs(row):
@@ -895,10 +976,30 @@ def check_next(session_id: UUID, check_id: str, payload: NextInput, principal: P
                 # The operator put another view on S2VNA meanwhile: a check sweeps on its own screen (memory, lines).
                 steps.insert(0, bench.screen_step(_run_screen(row, check_id), meta))
         steps.insert(0, bench.step("device_status", item=meta))   # the same ACM, «Кор», ±1 °C before each phase
-        # Pressed: the piece is on the cables from now on, whatever becomes of the sweep (`holding`).
-        repository.append(row, [{**one, PRESSED: str(row.calibration_check_id)} for one in steps], now, error="")
+        # Pressed: the piece may be on the cables from now on, whatever becomes of the sweep (`on_the_cables`).
+        pressed = dict(calibration=str(row.calibration_check_id), piece=_piece_name(run, phase))
+        repository.append(row, [{**one, PRESSED: pressed} for one in steps], now, error="")
     return _act(factory, session_id, principal, now, action, again=lambda _row, item: item.get("run_id") == check_id,
-                press=_Press(f"check {check_id}", lambda uow, row: _phase_matings(uow, row, check_id)))
+                press=_Press(f"check {check_id}", lambda uow, row: _phase_matings(uow, row, check_id)),
+                refused=lambda: _press_refused(factory, session_id, check_id))
+
+
+@router.post(PREFIX + "/sessions/{session_id}/check-piece/removed")
+def piece_removed(session_id: UUID, payload: Version, principal: Person, now: Now, factory: Factory):
+    """«Снято — к изделиям»: the operator has taken the piece of the check off the cables. Nothing on the server can know it, so his word is
+    kept — who, when, which piece — in the audit of the VNA, where nothing is ever changed, and items are measured on it. It speaks of
+    the steps made so far: the next «Измерить» of a check puts a piece on the cables again."""
+    def action(uow, repository, row):
+        _version(row, payload.version)
+        if row.state != "ready":
+            raise Refusal("device_busy", "Прибор выполняет команду — дождитесь её окончания")
+        found = on_the_cables(uow, row, repository.items(row.id), _commands(uow, row))
+        if found is None:
+            raise Refusal("stale", "На кабелях уже ничего нет — экран обновлён")
+        _journal_choice(uow, principal, row, now, REMOVED, check_id=found.run["run_id"], piece=found.said[0],
+                        calibration_id=str(row.calibration_check_id), steps=len(row.steps))
+        repository.append(row, [], now, snapshot={key: value for key, value in row.snapshot.items() if key != PRESS_REFUSED}, error="")
+    return _act(factory, session_id, principal, now, action, disconnects=True)
 
 
 def _phase_matings(uow, row, check_id: str) -> list[dict]:
