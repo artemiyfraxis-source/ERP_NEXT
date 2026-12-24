@@ -83,6 +83,14 @@ def test_the_contents_of_a_page_are_one_stream_or_several():
     assert reader._content_refs(b"<< /Type /Page /Contents[4 0 R\n5 0 R ] /Rotate 0 >>") == [4, 5]
 
 
+def test_a_long_number_among_the_contents_of_a_page_is_passed_in_linear_time():
+    page = b"<< /Type /Page /Contents [4 0 R " + b"1" * 40_000 + b" ] >>"
+
+    started = time.perf_counter()
+    assert reader._content_refs(page) == [4]
+    assert time.perf_counter() - started < 2
+
+
 def test_objects_without_their_end_are_passed_in_linear_time():
     data = b"%PDF-1.4\n1 0 obj (first) endobj\n" + b"2 0 obj << >>\n" * 12_000
 

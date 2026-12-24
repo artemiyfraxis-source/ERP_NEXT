@@ -21,10 +21,12 @@ import re
 import zlib
 from collections.abc import Iterator
 
-_OBJECT = re.compile(rb"(?<!\d)(\d{1,10})\s+\d+\s+obj\b")
+_OBJECT = re.compile(rb"(?<!\d)(\d+)\s+\d+\s+obj\b")
 _END_OF_OBJECT = re.compile(rb"\bendobj")
-_REF = re.compile(rb"(\d+)\s+\d+\s+R")
+_REF = re.compile(rb"(?<!\d)(\d+)\s+\d+\s+R")
 _NAMED_REF = re.compile(rb"/([^\s/<>\[\]()]+)\s+(\d+)\s+\d+\s+R")
+_RANGE = re.compile(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(<[0-9A-Fa-f]+>)")
+_RANGE_OR_ARRAY = re.compile(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(<[0-9A-Fa-f]+>|\[[^\]]*\])")
 _HEX = re.compile(rb"<([0-9A-Fa-f\s]*)>")
 _DELIMITERS = b"()<>[]{}/%"
 _WHITESPACE = b" \t\r\n\f\x00"
@@ -311,7 +313,8 @@ def _named_refs(table: bytes) -> dict[bytes, int]:
 
 def _content_refs(page: bytes) -> list[int]:
     head = _head(page)
-    match = re.search(rb"/Contents\s*(\[[^\[\]]*\]|\d+\s+\d+\s+R)", head)
+    cut = head.rfind(b"]") + 1  # after the last «]» no array is closed: there an open one is not looked through to the end
+    match = re.search(rb"/Contents\s*(\[[^\]]*\]|\d+\s+\d+\s+R)", head[:cut]) or re.search(rb"/Contents\s*(\d+\s+\d+\s+R)", head[cut:])
     return [int(ref) for ref in _REF.findall(match.group(1))] if match else []
 
 
@@ -334,7 +337,8 @@ def _cmap(stream: bytes, budget: _Budget) -> tuple[int, dict[int, str]]:
         for source, target in zip(values[::2], values[1::2]):
             table[_int(source)] = _utf16(target)
     for block in _blocks(stream, b"beginbfrange", b"endbfrange"):
-        for low, high, target in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(<[0-9A-Fa-f]+>|\[[^\[\]]*\])", block):
+        cut = block.rfind(b"]") + 1  # as in `_content_refs`
+        for low, high, target in _RANGE_OR_ARRAY.findall(block[:cut]) + _RANGE.findall(block[cut:]):
             start, stop = _int(low), _int(high)
             budget.spend_codes(min(max(stop - start, 0), 0xFFFF) + 1)
             if target.startswith(b"["):
