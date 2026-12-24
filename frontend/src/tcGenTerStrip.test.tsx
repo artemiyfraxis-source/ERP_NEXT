@@ -384,7 +384,7 @@ describe("on the form", () => {
     it("wires of both sections at one connector: the field names both lengths, and there is nothing to correct", async () => {
       const { field, end } = await two("", wire("w", "UL1007 22 AWG"), wire("w2", "UL1007 28 AWG"), X);
       preStripped();
-      expect([field().getAttribute("placeholder"), field().getAttribute("aria-invalid"), end.getByText("из БД по сечению").closest("label")!.title])
+      expect([field().getAttribute("placeholder"), field().getAttribute("aria-invalid"), end.getByText("по сечению").closest("label")!.title])
         .toEqual(["3,5 / 2,5", null, "В БД.ТЕР несколько строк этого терминала: у провода каждого сечения — длина своей строки."]);
       toCheck();
       expect(checkList()).not.toHaveTextContent("Зачистка А1");

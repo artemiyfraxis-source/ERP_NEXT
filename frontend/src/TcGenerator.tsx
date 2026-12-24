@@ -1505,7 +1505,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const stripWhy = stripOwn ? undefined : stripOpen ? `Длина зачистки не взята: ${stripOpen}.` : !stripFound ? "В БД.ТЕР несколько строк этого терминала: какая из них для провода, по сечению не определить." : stripDbs.length > 1 ? "В БД.ТЕР несколько строк этого терминала: у провода каждого сечения — длина своей строки."
       : stripCut !== stripDb ? `В БД.ТЕР — ${stripRange} мм. Станок ставит одно число: большее.` : undefined;
     const stripField = <Field label="Зачистка" className="mid" title={stripWhy}
-      hint={stripOwn ? undefined : stripDbs.length > 1 ? "из БД по сечению" : stripDb ? (stripCut === stripDb ? "из БД" : `из БД ${stripRange}`) : stripNeeded ? <span className="tone-danger">{!term ? "не задана" : stripFound ? "нет в БД" : "не взята"}</span> : undefined}>
+      hint={stripOwn ? undefined : stripDbs.length > 1 ? "по сечению" : stripDb ? (stripCut === stripDb ? "из БД" : `из БД ${stripRange}`) : stripNeeded ? <span className="tone-danger">{!term ? "не задана" : stripFound ? "нет в БД" : "не взята"}</span> : undefined}>
       <NumInput unit="мм" aria-label={`Зачистка ${name}`} value={ep.stripLen || ""} placeholder={stripCut || "—"} aria-invalid={stripNeeded || undefined} onChange={(event) => set({ stripLen: event.target.value })} /></Field>;
     // Своя разделка оболочки у обжимного конца (осталась от пайки или восстановлена из карты) действует на резку — и видна. Обычно её нет: разделка — у кабеля.
     const jacketField = crimp && ep.jacket !== undefined && gen.activeWires_().some((w) => gen.isJacketedCable_(w) && routedList.includes(w.idx))
