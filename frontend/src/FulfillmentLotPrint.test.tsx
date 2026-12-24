@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, expect, it, vi } from "vitest";
 import { LotPicker } from "./FulfillmentPage";
 import { KitTable } from "./FulfillmentKitTable";
+import { forgetLotPrints } from "./FulfillmentLotPrint";
 import { setRightsPrincipal } from "./rights";
 import type { FulfillmentFound, FulfillmentLine, FulfillmentLot, FulfillmentRequest, Principal } from "./api";
 
@@ -34,14 +35,14 @@ const picker = () => {
 const key = () => screen.getByRole("button", { name: "Печать ГРН FRX.26.0000007" });
 const field = () => screen.getByRole("textbox", { name: "Этикеток FRX.26.0000007" });
 
-afterEach(() => { cleanup(); setRightsPrincipal(null); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); forgetLotPrints(); setRightsPrincipal(null); vi.unstubAllGlobals(); });
 
 it.each([1, 5])("prints %i labels of this lot through the warehouse's lot-label route and does not choose the lot", async (count) => {
   const calls = server();
   const onPick = picker();
   if (count !== 1) fireEvent.change(field(), { target: { value: String(count) } });
   fireEvent.click(key());
-  expect(await screen.findByText(`напечатано ${count}`)).toBeInTheDocument();
+  expect(await screen.findByText(`отправлено на печать: ${count} · Задание в очереди печати`)).toBeInTheDocument();
   expect(calls).toHaveLength(1);
   expect(calls[0].url).toMatch(/\/api\/stock\/batches\/lot-7\/label$/);
   expect(calls[0].body).toEqual({ copies: count, idempotency_key: expect.any(String) });
@@ -56,12 +57,56 @@ it("«Выбрать» still chooses and prints nothing", () => {
   expect(calls).toHaveLength(0);
 });
 
-it("without «Склад — правка» there is no key and no field", () => {
-  setRightsPrincipal({ user: { id: "u" }, roles: [], permissions: { fulfillment: "edit", warehouse: "view" } } as unknown as Principal);
+const as = (permissions: Record<string, string>) =>
+  setRightsPrincipal({ user: { id: "u" }, roles: [], permissions } as unknown as Principal);
+
+it.each([[{ warehouse: "edit" }], [{ fulfillment: "edit", warehouse: "view" }]])("the key is shown with %o", (permissions) => {
+  as(permissions);
+  picker();
+  expect(key()).toBeInTheDocument();
+});
+
+it("without «правка» of «Склад» or «Комплектация» there is no key and no field", () => {
+  as({ fulfillment: "view", warehouse: "view", handout: "edit" });
   picker();
   expect(screen.queryByRole("button", { name: /Печать ГРН/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("textbox", { name: /Этикеток/ })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Выбрать FRX.26.0000007" })).toBeInTheDocument();
+});
+
+it("a row hidden by the search and shown again mid-request stays busy and sends no second job", async () => {
+  let release = () => {};
+  const calls = server((body) => new Promise<Response>((resolve) => { release = () => void json(queued(body.copies)).then(resolve); }));
+  picker();
+  const search = screen.getByRole("searchbox");
+  fireEvent.click(key());
+  fireEvent.change(search, { target: { value: "нет такого" } });
+  expect(screen.queryByRole("button", { name: /Печать ГРН/ })).not.toBeInTheDocument();
+  fireEvent.change(search, { target: { value: "" } });
+  expect(key()).toBeDisabled();
+  fireEvent.click(key());
+  expect(calls).toHaveLength(1);
+  release();
+  expect(await screen.findByText(/^отправлено на печать: 1/)).toBeInTheDocument();
+  expect(key()).toBeEnabled();
+});
+
+it("«⋯» of a position with a bound lot prints one label of it, once per lot", async () => {
+  const calls = server();
+  const taken = (id: string) => line(id, { reserved: "4", lot: { id: "lot-9", grn: "PPM.26.000010", package: "", storage_location: "1A1", warehouse: "ЦАР" } });
+  const runs: Array<() => Promise<unknown>> = [];
+  const pairs = ["r2", "r3"].map((id) => request(id, id, [taken(id)]));
+  const found: FulfillmentFound = { ...nothing, items: [{ key: "a", article: "A-1", name: "Вилка", unit: "шт", need: "8", taken: "8", waiting: "0", take: "0",
+    group: "picked", note: "", match: "", kbs: [], lots: [], line_ids: [], picked_ids: ["r2", "r3"] }] };
+  render(<KitTable project="П" requests={pairs} found={found} lots={[]} busy={false} canEdit run={(operation) => runs.push(operation)} />);
+  fireEvent.click(screen.getByRole("button", { name: "Ещё действия: Вилка" }));
+  const items = screen.getAllByRole("menuitem", { name: /^Печать ГРН/ });
+  expect(items.map((item) => item.textContent)).toEqual(["Печать ГРН PPM.26.000010"]);
+  fireEvent.click(items[0]);
+  await expect(runs[0]()).resolves.toEqual({ message: "PPM.26.000010: отправлено на печать: 1 · Задание в очереди печати" });
+  expect(calls).toHaveLength(1);
+  expect(calls[0].url).toMatch(/\/batches\/lot-9\/label$/);
+  expect(calls[0].body.copies).toBe(1);
 });
 
 it("shows the server's refusal in the row", async () => {
@@ -79,7 +124,7 @@ it("a lost answer and a second press send the same retry key", async () => {
   await screen.findByRole("alert");
   lost = false;
   fireEvent.click(key());
-  await screen.findByText("напечатано 1");
+  await screen.findByText(/^отправлено на печать: 1/);
   expect(calls[1].body.idempotency_key).toBe(calls[0].body.idempotency_key);
 });
 
@@ -94,7 +139,7 @@ it("is busy while the request runs, then prints again on the next press with a n
   expect(calls).toHaveLength(1);
   held = false;
   release();
-  await screen.findByText("напечатано 1");
+  await screen.findByText(/^отправлено на печать: 1/);
   fireEvent.click(key());
   await waitFor(() => expect(calls).toHaveLength(2));
   expect(calls[1].body.idempotency_key).not.toBe(calls[0].body.idempotency_key);
@@ -138,21 +183,23 @@ const reserved = (id: string) => line(id, { reserved: "4", lot: { id: "l", grn: 
 const board = (requests: FulfillmentRequest[]) => <KitTable project="П" requests={requests} found={nothing} lots={[]} busy={false} canEdit run={() => {}} onKb={() => {}} />;
 const head = (kb: string) => screen.getByRole("button", { name: new RegExp(`^Открыть ${kb}( —|$)`) }).closest("th")!;
 
-it("the header of a КБ picked in full is marked; one position short or a closed КБ is not; it follows the lines", () => {
+it("the header takes the legend's colour of its chip: picked in full — blue with «✓», issued — green; it follows the lines", () => {
   const view = render(board([
     request("r2", "КБ2", [reserved("a"), reserved("b")]),
     request("r3", "КБ3", [reserved("c"), line("d", { name: "Гайка" })]),
     request("r4", "КБ4", [reserved("e")], "КБ Выдана"),
   ]));
-  expect(head("КБ2")).toHaveClass("is-full");
-  expect(head("КБ2")).toHaveTextContent("КБ2✓");
+  expect(head("КБ2")).toHaveAttribute("data-done", "ready");
+  expect(head("КБ2").textContent).toBe("КБ2\u00a0✓");
   expect(head("КБ2").title).toContain("набран полностью");
-  expect(head("КБ3")).not.toHaveClass("is-full");
-  expect(head("КБ3")).toHaveTextContent(/^КБ3$/);
-  expect(head("КБ4")).not.toHaveClass("is-full");
+  expect(head("КБ3")).not.toHaveAttribute("data-done");
+  expect(head("КБ3").textContent).toBe("КБ3");
+  // выданная — зелёная, без «✓»: у её чипа стоит «закрыто»
+  expect(head("КБ4")).toHaveAttribute("data-done", "issued");
+  expect(head("КБ4").textContent).toBe("КБ4");
   view.rerender(board([request("r2", "КБ2", [reserved("a"), line("b", { name: "Гайка" })]), request("r3", "КБ3", [reserved("c"), reserved("d")])]));
-  expect(head("КБ2")).not.toHaveClass("is-full");
-  expect(head("КБ3")).toHaveClass("is-full");
+  expect(head("КБ2")).not.toHaveAttribute("data-done");
+  expect(head("КБ3")).toHaveAttribute("data-done", "ready");
   const css = readFileSync("src/fulfillmentBoard.css", "utf-8");
-  expect(css).toMatch(/thead th\.kit-kb\.is-full \{ color: var\(--chip-success-fg\); background: var\(--chip-success-bg\); \}/);
+  expect(css).toMatch(/th\.kit-kb\[data-done="ready"\] \{ color: var\(--chip-info-fg\); background: var\(--kb-ready-head\); \}/);
 });

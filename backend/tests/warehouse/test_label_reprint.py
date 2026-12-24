@@ -203,3 +203,18 @@ def test_two_parallel_prints_get_different_ordinals(tmp_path):
             elif hasattr(app.state, name):
                 delattr(app.state, name)
         engine.dispose()
+
+
+@pytest.mark.parametrize(("permissions", "status"), [
+    ({"warehouse": "edit"}, 200), ({"fulfillment": "edit"}, 200),
+    ({"warehouse": "view", "fulfillment": "view"}, 403), ({"handout": "edit", "receiving": "edit"}, 403)])
+def test_the_lot_label_is_printed_by_the_storekeeper_and_by_the_kit_picker_only(stand, permissions, status):
+    client, sessions = stand
+    lot_id = _lot(client)
+    app.dependency_overrides[authenticated_principal] = lambda: Principal(
+        actor=Actor(name="Комплектовщик", department="Склад"), email="picker@example.test",
+        roles=frozenset(), permissions=permissions)
+    assert _print(client, lot_id).status_code == status
+    with sessions() as session:
+        assert len(session.scalars(select(LabelJobRow)).all()) == (1 if status == 200 else 0)
+    assert [event.details["by"] for event in _events(sessions)] == (["Комплектовщик"] if status == 200 else [])

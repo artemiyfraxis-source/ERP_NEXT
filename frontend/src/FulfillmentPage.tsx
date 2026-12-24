@@ -35,7 +35,7 @@ import { basePurpose, CLOSED_STATUSES, columnOf, COLUMNS, customerMatches, custo
 import { positionStats, RENEWED_TEXT } from "./fulfillmentShared";
 import { useFound, useRequestFound } from "./FulfillmentPick";
 import { KB_STATE_WORDS, KbLegend, kbColumnLabel, kbPickedFull, kbGrid, KitFoot, KitTable, kitRows, type KitStep } from "./FulfillmentKitTable";
-import { LotPrintKey } from "./FulfillmentLotPrint";
+import { LotPrintKey, printOneLabel, useCanPrintLot } from "./FulfillmentLotPrint";
 import { searchSeed, OffBookQtyPopover, absentMark, bulkApi, isOffBook, matchLabelText } from "./FulfillmentBulkLots";
 
 /** One position of a project card: article + name, the same key for the groups and for the candidates (a line's unit is not part of it here). */
@@ -1187,6 +1187,7 @@ function FulfillmentLineRow({ request, line, lots, canEdit, busy, mutate, found:
   const here = !line.lot && !off && !absent && found?.group === "found" ? found.lots[0] : undefined;
   const lookalike = !line.lot && !off && !absent && found?.group === "similar" ? found : undefined;
   const open = !line.lot && !off;
+  const canPrintLot = useCanPrintLot();
   // «Взять»: та же команда, что «Взять отмеченные» в окне проекта — сервер берёт точные партии или пишет, почему нет.
   const take = () => void mutate(request.id, () => fulfillmentApi.takeLines([{ request_id: request.id, line_id: line.id }], { [request.id]: request.version }));
   const markAbsent = () => void mutate(request.id, () => bulkApi.absent(request.id, line.id, request.version, true));
@@ -1201,6 +1202,8 @@ function FulfillmentLineRow({ request, line, lots, canEdit, busy, mutate, found:
       { label: "Есть, не заведено…", run: () => setAsking(actions.current?.querySelector<HTMLElement>(".board-menu-btn") ?? null) },
       ...(here || lookalike || !found ? [{ label: "Нет на складе", run: markAbsent }] : []),
     ] : []),
+    ...(line.lot && canPrintLot ? [{ label: `Печать ГРН ${line.lot.grn}`,
+      run: () => void mutate(request.id, () => printOneLabel(line.lot!.id, line.lot!.grn)) }] : []),
     ...(canCorrectUnit(line) ? [{ label: "Исправить единицу позиции…", run: () => setFixing(true) }] : []),
   ];
   return <>
