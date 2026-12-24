@@ -56,7 +56,7 @@ export function LotPrintKey({ lotId, grn }: { lotId: string; grn: string }) {
   }
 
   return <span className="lot-print">
-    <input className="lot-print-copies" type="text" inputMode="numeric" maxLength={2} autoComplete="off" value={copies}
+    <input className="lot-print-copies" type="text" name="copies" inputMode="numeric" maxLength={2} autoComplete="off" spellCheck={false} value={copies}
       aria-label={`Этикеток ${grn}`} title={`Сколько этикеток, 1–${COPIES_MAX}`} aria-invalid={countOf(copies) === null}
       onFocus={(event) => event.target.select()} onChange={(event) => { setCopies(event.target.value); setDone(null); }}
       onKeyDown={guardKey} />
