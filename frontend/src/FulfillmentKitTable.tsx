@@ -489,7 +489,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
   const edge = (index: number) => `${index === 0 ? " is-first" : ""}${index === requests.length - 1 ? " is-last" : ""}`;
   const kbHeads = requests.map((request, index) => {
     const full = kbPickedFull(request);
-    const name = <>{kbColumnLabel(request)}{full && <span className="kit-kb-full" aria-hidden="true">✓</span>}</>;
+    const name = <span className="kit-kb-name">{kbColumnLabel(request)}{full && <span className="kit-kb-full" aria-hidden="true">✓</span>}</span>;
     return <th key={request.id} className={`kit-kb${edge(index)}${full ? " is-full" : ""}`}
       title={`${kbColumnLabel(request)}: ${full ? "набран полностью · " : ""}${KB_STATE_WORDS[grid.chips.get(request.id) ?? "none"]}`}>
       {onKb ? <button type="button" className="kit-kb-head" onClick={() => onKb(request.id)} aria-label={`Открыть ${kbColumnLabel(request)}${full ? " — набран полностью" : ""}`}>{name}</button>

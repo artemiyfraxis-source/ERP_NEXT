@@ -109,6 +109,11 @@ it("a scan does not print: Enter in the field, Enter or a fast space on the key;
   fireEvent.keyDown(key(), { key: "F" });
   expect(fireEvent.keyDown(key(), { key: " " })).toBe(false);
   expect(fireEvent.keyUp(key(), { key: " " })).toBe(false);
+  // «код + Tab»: фокус не уходит на «Выбрать»
+  fireEvent.keyDown(key(), { key: "7" });
+  expect(fireEvent.keyDown(key(), { key: "Tab" })).toBe(false);
+  fireEvent.keyDown(field(), { key: "7" });
+  expect(fireEvent.keyDown(field(), { key: "Tab" })).toBe(false);
   expect(calls).toHaveLength(0);
   key().focus();
   fireEvent.click(key());

@@ -47,9 +47,11 @@ export function LotPrintKey({ lotId, grn }: { lotId: string; grn: string }) {
     }
   }
 
-  /** Enter на кнопке и пробел в хвосте скана не нажимают её. */
+  const inBurst = () => Date.now() - typedAt.current < SCAN_PAUSE_MS;
+  /** Enter здесь не делает ничего; Tab и пробел в хвосте скана — тоже: иначе Tab увёл бы на «Выбрать», а следующий
+      Enter сканера выбрал бы партию. */
   function guardKey(event: KeyboardEvent) {
-    if (event.key === "Enter" || (event.key === " " && Date.now() - typedAt.current < SCAN_PAUSE_MS)) event.preventDefault();
+    if (event.key === "Enter" || ((event.key === " " || event.key === "Tab") && inBurst())) event.preventDefault();
     else if (event.key.length === 1 && event.key !== " ") typedAt.current = Date.now();
   }
 
@@ -57,9 +59,9 @@ export function LotPrintKey({ lotId, grn }: { lotId: string; grn: string }) {
     <input className="lot-print-copies" type="text" inputMode="numeric" maxLength={2} autoComplete="off" value={copies}
       aria-label={`Этикеток ${grn}`} title={`Сколько этикеток, 1–${COPIES_MAX}`} aria-invalid={countOf(copies) === null}
       onFocus={(event) => event.target.select()} onChange={(event) => { setCopies(event.target.value); setDone(null); }}
-      onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }} />
+      onKeyDown={guardKey} />
     <button type="button" className="secondary small lot-print-key" disabled={busy} aria-label={`Печать ГРН ${grn}`} title="Печать ГРН"
-      onKeyDown={guardKey} onKeyUp={(event) => { if (event.key === " " && Date.now() - typedAt.current < SCAN_PAUSE_MS) event.preventDefault(); }}
+      onKeyDown={guardKey} onKeyUp={(event) => { if (event.key === " " && inBurst()) event.preventDefault(); }}
       // Фокус после нажатия на кнопке не остаётся: следующий скан не должен в неё попасть.
       onClick={(event) => { event.currentTarget.blur(); void print(); }}>
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">

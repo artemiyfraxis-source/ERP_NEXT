@@ -349,7 +349,9 @@
 .kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="issued"] { color: var(--chip-success-fg); background: var(--kb-issued-bg); }
 /* КБ набрана полностью (владелец 24.12): шапка её столбца — зелёным и с «✓»; ячейки столбца цветов не меняют. */
 .kit-table .table-wrap .kit-grid thead th.kit-kb.is-full { color: var(--chip-success-fg); background: var(--chip-success-bg); }
-.kit-kb-full { margin-left: 2px; }
+/* «✓» — надстрочно за именем КБ, вне потока: столбец от него не шире. */
+.kit-kb-name { position: relative; }
+.kit-kb-full { position: absolute; top: -6px; left: 100%; font-size: 10px; line-height: 12px; pointer-events: none; }
 .kit-kb-head { padding: 2px 4px; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .kit-kb-head:hover { background: var(--accent); color: var(--foreground); }
 .kit-kb-head:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
@@ -453,6 +455,12 @@
   .lot-print { margin-left: 4px; }
   .lot-print-key { min-width: 32px; padding-left: 8px; padding-right: 8px; }
   .lot-print-word { display: none; }
+}
+/* 1024 и уже: список партий не шире окна — названия, место и ГРН переносятся, «Выбрать» и печать остаются в одну строку. */
+@media (max-width: 1180px) {
+  .lot-picker .lot-grid { width: 100%; }
+  .lot-picker .lot-grid .fb-loc { white-space: normal; }
+  .page-window .lot-picker .lot-grid :is(th, td) { padding-left: 6px; padding-right: 6px; }
 }
 @media (pointer: coarse) { .lot-grid .lot-print-copies, .lot-print-key { min-height: 40px; height: 40px; } }
 /* Планшет 1024: ещё одна КБ помещается; действия строки КБ целиком в таблице. */
