@@ -55,6 +55,6 @@ jobs:
       - name: Красная сверка после миграции, все последовательности событий
         run: |
           bash test/deploy/recover.test.sh
-          bash test/deploy/serverstate.test.sh
+          bash test/deploy/serverstate.test.sh 5
       - name: Обновление с миграцией по всему протоколу, красная сверка и оба выхода
         run: sudo bash test/deploy/update-real.sh

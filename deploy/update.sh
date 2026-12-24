@@ -113,6 +113,13 @@ healthy() {  # erp.sh head → 0 when /api/health?db=1 names the head (3 minutes
   return 1
 }
 
+# Not beside auto-update.sh (which hands its lock over open, fd 9) nor recover.sh: push.ps1 and a hand start this script by itself.
+lock=$status_dir/auto-update.lock
+if ! [ "/proc/$$/fd/9" -ef "$lock" ]; then
+  exec 9>>"$lock"
+  flock -w "${ERP_UPDATE_LOCK_WAIT:-60}" 9 || fail "идёт другое обновление или recover.sh — ничего не изменено, повторить позже"
+fi
+
 # A red data check waits for the owner: nothing is built or installed over it, whoever has started this (serverstate.py).
 hold=$status_dir/update-hold machine=$new/deploy/serverstate.py
 state() { python3 "$machine" "$@"; }
@@ -248,13 +255,14 @@ else
   # The way out of a red data check, in a place no switch of versions moves.
   step=hold
   python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null || fail "для миграций нужен python3 3.12 или новее — прод не тронут"
-  { mkdir -p "$ERP_HOME/recover" && cp "$new/deploy/recover.sh" "$new/deploy/serverstate.py" "$ERP_HOME/recover/"; } || fail "не записан $ERP_HOME/recover — прод не тронут"
+  { mkdir -p "$ERP_HOME/recover" && cp "$new/deploy/recover.sh" "$new/deploy/serverstate.py" "$ERP_HOME/recover/" && sync; } || fail "не записан $ERP_HOME/recover — прод не тронут"
 fi
 
 # 5. Code switch (from here production changes).
 in_time "переключение"
 step=switch
 old_rev=$(cat "$prod/REVISION" 2>/dev/null || echo "?")
+[ ! -e "$hold" ] || state keep-code || fail "не сохранён код версии, к которой возвращаться, — прод не тронут"
 if [ "$new" != "$prod" ]; then
   rm -rf "$ERP_HOME/app.prev"
   mv "$prod" "$ERP_HOME/app.prev"
@@ -296,7 +304,8 @@ if [ "$migrate" = 1 ]; then
   mkdir -p "$status_dir/integrity"
   chown 10001 "$status_dir/integrity" 2>/dev/null || true
   code=0
-  printf '%s\n' "$migrate_sh" | "$erp" run --rm --no-deps -T -v "$status_dir/integrity:/integrity" \
+  docker rm -f erp-migrate >/dev/null 2>&1 || true
+  printf '%s\n' "$migrate_sh" | "$erp" run --rm --no-deps -T --name erp-migrate -v "$status_dir/integrity:/integrity" \
     -e INTEGRITY_DIR=/integrity api sh -s || code=$?
   if [ "$code" != 0 ]; then
     case "$code" in 20) step=integrity-missing ;; 21) step=snapshot-before ;; 23) step=snapshot-after ;; 24) step=compare ;; esac
@@ -309,7 +318,7 @@ if [ "$migrate" = 1 ]; then
     fi
     fail "база уже изменена ($now_rev), но проверка после миграции не прошла (код $code). API и worker остановлены. $(state refusal-asked)"
   fi
-  state clear || fail "сверка без расхождений, но отметка $hold не снята: снять — sudo rm $hold, затем ./erp.sh up -d"
+  state checked || fail "сверка без расхождений, но отметка $hold не снята: снять — sudo rm $hold, затем ./erp.sh up -d"
   echo "== миграции на сервере применены, сверка без расхождений (снимки: $status_dir/integrity)"
 else
   promote
@@ -328,7 +337,7 @@ fi
 
 step=post
 lan_note=$(bash "$prod/deploy/after-update.sh") || true
-[ ! -e "$hold" ] || state clear || echo "отметка $hold не снята — снять руками" >&2   # «вернуть копию» is over: another version works
+[ ! -e "$hold" ] || state clear || echo "отметка $hold не снята — снять руками" >&2   # what the owner has decided is over: another version works
 step=finished
 finished=1
 if [ "$migrate" = 1 ]; then

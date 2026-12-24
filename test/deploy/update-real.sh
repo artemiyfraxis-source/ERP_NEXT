@@ -130,4 +130,34 @@ expect "работает новая версия" code_is ddddddd
 expect "база на её ревизии" [ "$(revision)" = 99990_update_test ]
 expect "отметки нет" [ ! -e "$home/status/update-hold" ]
 expect "плашки нет" [ ! -e "$home/status/update-status.json" ]
+step "update.sh убит, а его миграция работает дальше"
+unpack "$home/app.new" eeeeeee; migration "$home/app.new" 9998_update_test "$base"; migration "$home/app.new" 9999_update_test 9998_update_test
+migration "$home/app.new" 99990_update_test 9999_update_test
+cat > "$home/app.new/backend/migrations/versions/99991_update_test.py" <<PY
+from alembic import context, op
+revision = "99991_update_test"
+down_revision = "99990_update_test"
+branch_labels = None
+depends_on = None
+def upgrade():
+    if op.get_bind().exec_driver_sql("SELECT count(*) FROM pg_database WHERE position('erp_prev' in datname) = 1").scalar():  # not the rehearsal
+        op.execute("SELECT pg_sleep(40)")
+    op.execute("DELETE FROM zz_update_test")
+def downgrade():
+    pass
+PY
+sleeping() { [ "$(sql "SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND query LIKE 'SELECT pg_sleep%'")" != 0 ]; }
+setsid bash "$home/app.new/deploy/update.sh" > "$home/update.log" 2>&1 & pid=$!
+until sleeping; do kill -0 "$pid" 2>/dev/null || { cat "$home/update.log" >&2; exit 1; }; sleep 1; done
+kill -9 -- "-$pid"; wait "$pid" 2>/dev/null || true
+expect "контейнер миграции жив" [ "$(docker ps -q --filter name=erp-migrate | wc -l)" = 1 ]
+expect "сервер читает это как красную сверку" [ "$(state)" = red ]
+sql 'INSERT INTO zz_update_test SELECT generate_series(100, 102)'; kept=$(rows)
+recover --accept
+expect "миграция остановлена" [ -z "$(docker ps -aq --filter name=erp-migrate)" ]
+expect "сайт отвечает" site 200
+expect "работает версия до неё" code_is ddddddd
+sleep 45
+expect "и позже она в базу не попала" [ "$(revision) $(rows)" = "99990_update_test $kept" ]
+expect "расписание ждёт" [ "$(state)" = restored ]
 echo; echo "update-real.sh: всё прошло"

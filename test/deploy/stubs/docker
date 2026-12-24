@@ -7,7 +7,7 @@
 # The LAN listener (docker-compose.lan.yml): STUB_LAN_VALIDATE_RC, STUB_LAN_UP_RC, STUB_LAN_RELOAD_RC; $STUB_STATE/lan_running
 # = its container runs, lan_caddyfile = the config it reads, lan_broken = it does not answer until it is recreated.
 # recover.test.sh: $STUB_STATE/image_<tag> — the image a tag points at, site — up | down (`stop api worker`, `up -d`; STUB_UP_FAILS —
-# for good), oid — the database that is called erp, gone — an image that was cleaned up.
+# for good), oid — the database that is called erp, gone — an image that was cleaned up; STUB_ONE_OFF — a `compose run` container still at work.
 set -u
 printf '%s\n' "$*" >> "$STUB_LOG"
 case "${1:-}" in
@@ -19,6 +19,7 @@ case "${1:-}" in
     fi
     case "${3:-}" in *@sha256:*) [ -z "${STUB_IMAGE_MISSING:-}" ]; exit $? ;; *) exit 0 ;; esac ;;
   pull) exit "${STUB_PULL_RC:-0}" ;;
+  ps) case "$*" in *oneoff=True*) [ -z "${STUB_ONE_OFF:-}" ] || echo "$STUB_ONE_OFF" ;; *) echo c0ffee ;; esac; exit 0 ;;
   inspect) echo "${STUB_STARTED:-2020-01-01T00:00:00Z}"; exit 0 ;;   # when the API container was started
   tag) case "$2" in erp-next:*) cp "$STUB_STATE/image_${2#*:}" "$STUB_STATE/image_${3#*:}" 2>/dev/null ;; *) echo "$2" > "$STUB_STATE/image_${3#*:}" ;; esac
     exit 0 ;;
@@ -68,7 +69,6 @@ case "$*" in
   "exec -T db psql"*datcollversion*) printf '%s\n' "${STUB_COLLATIONS-erp 2.41 2.41}"; exit 0 ;;
   "exec -T db psql"*"SELECT oid"*) cat "$STUB_STATE/oid"; exit 0 ;;
   "exec -T db psql"*) cat "$STUB_STATE/db_rev"; exit 0 ;;
-  "ps -a -q api") echo c0ffee; exit 0 ;;
   "stop api worker") echo down > "$STUB_STATE/site"; exit 0 ;;
   "start api worker") echo up > "$STUB_STATE/site"; exit 0 ;;
   "up -d") [ -n "${STUB_UP_FAILS:-}" ] || echo up > "$STUB_STATE/site"; exit 0 ;;

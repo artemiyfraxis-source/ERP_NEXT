@@ -26,7 +26,10 @@ red() {  # name — old1234 on 0088_x was updated to new5678 with a migration to
   export ERP_HOME=$home STUB_STATE=$home/stub STUB_LOG=$home/docker.log ERP_LAN_UNIT_DIR=$home/units ERP_MIN_FREE_PCT=0 ERP_HEALTH_TRIES=1
   export STUB_PLAN=$'head 0089_y\npending 0089_y 0' STUB_HEAD=0089_y STUB_BUILD_ID=new STUB_STARTED=2020-01-01T00:00:00Z
   unset STUB_UP_FAILS
-  STUB_PROD_MIGRATE_RC=24 STUB_PROD_MIGRATE_COMMITS=1 PATH="$pybin:$stubs:$PATH" bash -c "$(cat "$home/app.new/deploy/update.sh")" "$home/app.new/deploy/update.sh" > "$home/out.log" 2>&1; rc=$?
+  STUB_PROD_MIGRATE_RC=24 STUB_PROD_MIGRATE_COMMITS=1 update
+}
+update() {  # -c: Windows refuses to move app.new while bash holds the script open
+  PATH="$pybin:$stubs:$PATH" bash -c "$(cat "$home/app.new/deploy/update.sh")" "$home/app.new/deploy/update.sh" > "$home/out.log" 2>&1; rc=$?
 }
 recover() {
   : > "$home/docker.log"
@@ -91,7 +94,56 @@ check "the banner says what the button is for" banner "Исправление с
 check "HOLD stands, the decision is on it" grep -q '"accepted": "1"' "$home/status/update-hold"
 auto
 check "the timer installs nothing" [ ! -e "$home/src" ]
-check "the banner says what the button is for" banner "Исправление с main ставит кнопка"
+
+touch "$home/update-now"; git -C "$work/main.git" rev-parse --short=7 HEAD > "$home/real"; mv "$home/status/update-hold" "$home/hold.json"
+sed "s/new5678/$(cat "$home/real")/" "$home/hold.json" > "$home/status/update-hold"; cp "$home/real" "$home/app/REVISION"; rm -f "$home/status/update-result.json"; auto
+check "the button with nothing newer on main: exit 1" [ "$rc" = 1 ]
+check "no result says «уже установлена»" [ ! -e "$home/status/update-result.json" ]
+check "the banner names what is left" banner "--restore"
+check "HOLD stands" [ "$(state)" = red ]
+mv "$home/hold.json" "$home/status/update-hold"; echo new5678 > "$home/app/REVISION"
+
+case_name="a fix after --accept that does not help either"
+fix() {  # name — accepted, silent; then the next version from the button
+  red "$1"; export STUB_UP_FAILS=1; recover --accept
+  mkdir -p "$home/app.new"; cp -R "$repo/deploy" "$home/app.new/"; echo fix9999 > "$home/app.new/REVISION"
+  export STUB_PLAN=$'head 0090_z\npending 0090_z 0' STUB_HEAD=0090_z STUB_BUILD_ID=fix; update
+}
+fix silent-fix; unset STUB_UP_FAILS
+check "its check is green, it does not answer: HOLD stands" grep -q '"rev": "fix9999".*"accepted": "1"' "$home/status/update-hold"
+restores 0 exchanged; recover --restore --lose-data-since-dump
+check "--restore still leads to the version that worked" rev_is app old1234
+check "with its image" image_is old
+export STUB_PROD_MIGRATE_RC=22; fix failed-fix; unset STUB_UP_FAILS STUB_PROD_MIGRATE_RC
+check "its migration fails, the database is as it was: the earlier decision stands" grep -q '"rev": "new5678".*"accepted": "1"' "$home/status/update-hold"
+restores 0 exchanged; recover --restore --lose-data-since-dump
+check "and so does its --restore" rev_is app old1234
+
+case_name="a migration that has outlived its update.sh"
+red alive; export STUB_ONE_OFF=erp-cli-run-1; recover --accept
+check "a one-off command at work: refused, with its name" says "НЕ СДЕЛАНО: ещё работает разовая команда: erp-cli-run-1. Дождаться её или docker stop erp-cli-run-1"
+check "the migration container is stopped first" has "rm -f erp-migrate"
+check "nothing else is touched" hasnt "stop api worker"
+unset STUB_ONE_OFF
+
+case_name="two at a time"
+if PATH=${PATH/$pybin:/} command -v flock >/dev/null 2>&1; then
+  red together; ( exec 9>>"$home/status/auto-update.lock"; flock 9; : > "$home/held"; until [ -e "$home/let-go" ]; do sleep 0.1; done ) & holds=$!
+  until [ -e "$home/held" ]; do sleep 0.1; done
+  ERP_RECOVER_LOCK_WAIT=0 recover --accept
+  check "recover.sh beside an update: refused" says "идёт обновление"
+  mkdir -p "$home/app.new"; cp -R "$repo/deploy" "$home/app.new/"; echo fix9999 > "$home/app.new/REVISION"; : > "$home/docker.log"
+  ERP_UPDATE_LOCK_WAIT=0 update
+  check "push.ps1's update.sh beside recover.sh: refused" says "идёт другое обновление или recover.sh"
+  check "docker is not asked for anything" [ ! -s "$home/docker.log" ]
+  ( exec 9>>"$home/other"; ERP_UPDATE_LOCK_WAIT=0 update; echo "$rc" > "$home/rc" )
+  check "another file open as fd 9 is not the lock" says "идёт другое обновление или recover.sh"
+  : > "$home/let-go"; wait "$holds"
+  exec 9>>"$home/status/auto-update.lock"; flock 9; ERP_UPDATE_LOCK_WAIT=0 update; exec 9>&-
+  check "under auto-update.sh, which has it and hands it over: no waiting for itself" says "ОБНОВЛЕНИЕ ОСТАНОВЛЕНО (hold)"
+else
+  echo "recover.test.sh: who waits for whom is SKIPPED — no flock here (CI has it)"; [ "${CI:-}" != true ] || failed=$((failed + 1))
+fi
 
 case_name="--restore"
 red back; restores 0 exchanged; recover --restore

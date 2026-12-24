@@ -26,9 +26,8 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "deploy"))
-from serverstate import LATEST, Machine, NotDone, Refused, Server  # noqa: E402
+from serverstate import KEPT, LATEST, PLACES, Machine, NotDone, Refused, Server  # noqa: E402
 
-PLACES = ("app", "app.prev", "app.failed", "app.new")
 # A commit on main: does it migrate, does its API answer, does it lose rows, does its migration fail before it changes anything.
 KINDS = {"no migration": (0, 1, 0, 0), "migration": (1, 1, 0, 0), "red": (1, 1, 1, 0), "red, silent": (1, 0, 1, 0), "silent": (0, 0, 0, 0),
          "silent, migration": (1, 0, 0, 0), "migration fails": (1, 1, 0, 1)}
@@ -45,11 +44,13 @@ class Lab:
         self.db = {"level": 0, "rows": 0, "lost": False, "oid": 1}
         self.dumps = {}  # path → the database as it was, damaged, has the site worked since
         self.held = self.words = self.listed = None
-        self.numbers, self.asked = 1, False
+        self.numbers = 1
+        self.paper = {}  # recover/way-back.txt; the migration whose update.sh was killed, still at work beside everybody
+        self.migrating = self.left_behind = None
         self.fresh()
 
     def fresh(self):
-        self.log, self.cuts, self.calls, self.fail_at, self.broken, self.restore_ends = [], None, [], None, None, "well"
+        self.log, self.cuts, self.calls, self.fail_at, self.broken, self.restore_ends, self.commits_at = [], None, [], None, None, "well", None
         return self
 
     # the lab itself
@@ -69,7 +70,18 @@ class Lab:
         """Does this call go through? A step as well: the power may go before it."""
         self.step()
         self.calls.append(operation)
+        if len(self.calls) == self.commits_at:
+            self.commit_behind()
         return operation != self.broken and len(self.calls) != self.fail_at
+
+    def commit_behind(self):
+        """Nobody has been waiting for it any more, and it goes through now."""
+        if self.left_behind:
+            version, self.left_behind = self.versions[self.left_behind], None
+            self.migrate(version)
+
+    def migrate(self, version):
+        self.db = {"level": version["level"], "rows": self.number(), "lost": self.db["lost"] or bool(version["red"]), "oid": self.db["oid"]}
 
     def number(self):
         self.numbers += 1
@@ -94,6 +106,11 @@ class Lab:
             raise OSError("disk")
         self.held = None
 
+    def write_way_back(self, revision, dump):
+        if not self.works("disk"):
+            raise OSError("disk")
+        self.paper = {"old": revision, "dump": dump}
+
     def save_protected(self, dumps):
         if not self.works("disk"):
             raise OSError("disk")
@@ -110,6 +127,17 @@ class Lab:
             raise OSError("rename")
         self.folders[one], self.folders[two] = self.folders[two], self.folders[one]
 
+    def move(self, folder, to):
+        if not self.works("rename"):
+            raise OSError("rename")
+        self.folders[to] = None
+        self.step()
+        self.folders |= {to: self.folders[folder], folder: None}
+
+    def forget_code(self):
+        self.step()
+        self.folders |= dict.fromkeys(KEPT)
+
     def dump_to_disk(self, dump):
         if not self.works("disk"):
             raise OSError("disk")
@@ -121,6 +149,13 @@ class Lab:
         return "1 ч"
 
     # Server: docker
+    def stop_migration(self):
+        if self.works("docker rm"):
+            self.left_behind = None
+
+    def one_off_commands(self):
+        return ("erp-migrate" if self.left_behind else "") if self.works("docker ps") else None
+
     def db_revision(self):
         return f"m{self.db['level']}" if self.works("database") else None
 
@@ -245,6 +280,11 @@ def update_sh(lab, revision):
         return False
     lab.log.append("install")
     old, old_image, level = lab.folders["app"], lab.tags[LATEST], lab.db["level"]
+    if lab.held is not None:
+        try:
+            machine.keep_code()
+        except OSError:
+            return False
     lab.step()
     lab.folders |= {"app.prev": old, "app": revision, "app.new": None}
     lab.step()
@@ -266,9 +306,11 @@ def update_sh(lab, revision):
         if not lab.tag(old_image, "previous") or not lab.tag(revision, LATEST):
             return False  # set -e
         lab.log.append("migrate")
+        lab.left_behind, lab.migrating = None, not version["fails"] and revision
         code = 22 if version["fails"] or not lab.works("migration") else 0
+        lab.migrating = None
         if not code:
-            lab.db = {"level": version["level"], "rows": lab.number(), "lost": lab.db["lost"] or bool(version["red"]), "oid": lab.db["oid"]}
+            lab.migrate(version)
             lab.step()
             code = 24 if version["red"] else 0 if lab.works("check") else 23
         if code:
@@ -278,7 +320,7 @@ def update_sh(lab, revision):
                 attempt(lambda: machine.not_changed(final))
             return False
         try:
-            lab.remove_hold()
+            machine.checked()
         except OSError:
             return False
     elif not lab.tag(old_image, "previous") or not lab.tag(revision, LATEST):
@@ -290,7 +332,7 @@ def update_sh(lab, revision):
         return False
     lab.after_update()
     if lab.held is not None:
-        attempt(lab.remove_hold)
+        attempt(machine.clear)
     return True
 
 
@@ -311,15 +353,19 @@ def run(lab, asked):
             return
     if lab.main == lab.folders["app"]:
         if knows and state_of(lab) == "restored":
-            attempt(lab.remove_hold)
+            attempt(machine.clear)
+        elif knows and lab.held is not None:
+            lab.words = machine.refusal(False)
         return
     lab.folders["app.new"] = lab.main
     if update_sh(lab, lab.main):
         return
     hold = machine.hold() or {}
     if knows and (hold.get("state") == "unreadable" or hold.get("state") == "red" and hold["rev"] == lab.main):
-        lab.words = machine.refusal(True)
+        lab.words = machine.refusal(False)
         return
+    if knows and lab.held is not None:
+        lab.words = machine.refusal(False)
     if lab.folders["app"] == lab.main and lab.folders["app.prev"]:
         lab.step()
         lab.folders |= {"app.failed": lab.folders["app"], "app": lab.folders["app.prev"], "app.prev": None}
@@ -369,6 +415,7 @@ def events():
         table[f"--restore ({ends})"] = (lambda lab, ends=ends: setattr(lab, "restore_ends", ends), lambda lab: owner(lab, "restore"))
         table[f"--restore --lose-data ({ends})"] = (lambda lab, ends=ends: setattr(lab, "restore_ends", ends), lambda lab: owner(lab, "restore", True))
         table[f"restore.sh by hand ({ends})"] = (lambda lab, ends=ends: setattr(lab, "restore_ends", ends), by_hand)
+    table["the migration left behind goes through"] = (None, Lab.commit_behind)
     table["erp.sh up by hand"] = (None, lambda lab: lab.log.append("hand") or lab.up())
     table["dumps are rotated"] = (None, rotate)
     table["the list of dumps is gone, dumps are rotated"] = (lambda lab: setattr(lab, "listed", None), rotate)
@@ -397,61 +444,119 @@ def assert_after(before, after, name):
     assert not (installed and was in ("red", "unreadable") and not decided), "K1: something was installed while HOLD stood"
     assert not (installed and decided and name.startswith("timer")), "K1: the timer has installed after the owner's decision"
     if was != "clean" and now == "clean" and installed:
-        assert after.db["level"] != before.db["level"] or \
-            after.folders["app"] == after.tags[LATEST] != before.folders["app"], "K1: an update that has changed nothing has taken HOLD off"
+        assert after.serves(), "K1: HOLD is off, and the version put in does not answer"
     if now == "restored" and was != "restored" and "restore" in after.log:
-        assert after.db["rows"] == after.dumps[hold["dump"]]["db"]["rows"], "K2: «restored», but the database is another one"
-        assert after.folders["app"] == hold["old"] and after.tags[LATEST] == json.loads(before.held)["old_image"], "K2: «restored» with another version"
+        red = json.loads(before.held)
+        assert after.db["rows"] == after.dumps[red["dump"]]["db"]["rows"], "K2: «restored», but the database is another one"
+        assert after.folders["app"] == red["old"] and after.tags[LATEST] == red["old_image"], "K2: «restored» with another version"
     assert "dump" not in hold or hold["dump"] in after.dumps, "K3: the dump HOLD names is gone"
     assert not after.db["lost"] or now in ("red", "unreadable"), "K4: lost rows are in use, and nobody has decided"
     if name == "--restore (well)" and "done" in after.log:
         assert not before.dumps[json.loads(before.held)["dump"]]["worked"], "K6: work since the dump is lost without a word"
 
 
-def assert_way_out(lab):
-    """K5: everything works again, and the owner does what he is told."""
-    lab = lab.copy().fresh()
-    if state_of(lab) == "unreadable":
+def by_the_book(lab):
+    """README.md «Отметка не читается», the data is not right: the dump by hand, the mark off, push.ps1 -Ref the version before."""
+    paper, lab = lab.paper, lab.copy().fresh()
+    if lab.dump_ok(paper["dump"]):
+        lab.restore(paper["dump"])
+    else:
+        by_hand(lab)
+    lab.held = None
+    update_sh(lab.fresh(), paper["old"])
+    if not lab.serves():  # that one does not work either: the button, when main has a fix
+        commit(lab.fresh(), "migration")
         run(lab, True)
-        assert not lab.knows_hold("app") or "Отметка не читается" in lab.words, "K5: an unreadable mark, and the banner names no way out"
+    return lab
+
+
+def next_steps(lab):
+    """What the banner and the README tell the owner to do in this state → (the words, the server afterwards)."""
+    state, hold = state_of(lab), Machine(lab).hold() or {}
+    if state == "unreadable":
+        right = lab.copy().fresh()  # the data is right: the mark off, up -d
+        right.held = None
+        right.up()
+        if right.serves():
+            yield "the mark off", right
+        yield "README.md", by_the_book(lab)
+    if state == "red":
+        for command in (("restore", True),) if hold.get("accepted") else (("restore", True), ("accept",)):  # as the banner has it
+            one = lab.copy().fresh()
+            owner(one, *command)
+            for _ in range(3):
+                if "docker build" in one.log[-1]:  # it says how; the same command again
+                    one.images.add(one.log[-1].split("образа версии ")[1].split()[0])
+                    owner(one.fresh(), *command)
+                elif "README.md" in one.log[-1]:  # «Ручное восстановление»: another dump, then --accept
+                    by_hand(one.fresh())
+                    command = "accept",
+                    owner(one.fresh(), *command)
+            assert "refused" not in one.log[-1], f"K5: --{command[0]} is named, and refuses: {one.log}"
+            yield f"--{command[0]}", one
+    if state == "restored" or hold.get("accepted"):
+        for kind in KINDS:
+            one = lab.copy().fresh()
+            if not one.knows_hold("app"):  # the auto-update of that version cannot tell the button from the timer
+                assert "sudo rm" in Machine(one).update_refusal(), "K5: an old auto-update.sh, and no word how to let it go on"
+                one.held = None
+            commit(one, kind)
+            run(one, True)
+            yield f"the button: {kind}", one
+
+
+STEPS = {}  # key → (the words, the key of what they lead to, does the site work then)
+
+
+def steps_from(lab):
+    """→ the key of this state; it and everything the named commands lead to, however many in a row, are in STEPS."""
+    first, level = key(lab), [lab]
+    while level:
+        following = []
+        for here in level:
+            if key(here) in STEPS:
+                continue
+            STEPS[key(here)] = steps = []
+            for words, one in next_steps(here):
+                assert one.serves() or state_of(one) != "clean" or not one.knows_hold("app"), f"K5: {words}: the site is down, and nothing is named any more: {one.log}"
+                steps.append((words, key(one), one.serves()))
+                if not one.serves() and state_of(one) != "clean":
+                    following.append(one)
+        level = following
+    return first
+
+
+def assert_way_out(lab):
+    """K5: everything works again, and the owner does what he is told — whichever of the things he is told, one after another."""
+    if state_of(lab) == "clean":
         return
-    if state_of(lab) != "red":
-        return
-    said, hold = [], json.loads(lab.held)
-    for command in (("restore", True), ("accept",)):
-        one = lab.copy().fresh()
-        owner(one, *command)
-        if "docker build" in one.log[-1]:  # it says how; the same command again
-            one.images.update({hold["image"], hold["old_image"]})
-            owner(one.fresh(), *command)
-        accepted = state_of(one) == "red" and json.loads(one.held).get("accepted")
-        if "done" in one.log and state_of(one) != "red" or accepted:
-            if not one.serves():  # the version before did not work either: then the next one, by the button
-                if not one.knows_hold("app"):  # the auto-update of that version cannot tell the button from the timer
-                    assert "sudo rm" in Machine(one).update_refusal(), "K5: an old auto-update.sh, and no word how to let it go on"
-                    one.held = None
-                commit(one.fresh(), "migration")
-                run(one, True)
-            assert one.serves(), "K5: decided, and still no working site"
-            return
-        said += one.log
-    assert any("README.md" in words for words in said), f"K5: neither command helps, and none names another way: {said}"
-    by_hand(lab)  # «Ручное восстановление»: another dump, then --accept
-    lab.fresh()
-    owner(lab, "accept")
-    assert lab.serves() and state_of(lab) in ("clean", "restored"), f"K5: the manual way does not help either: {lab.log}"
+    first, leads = steps_from(lab), set()
+    while True:
+        more = {here for here, steps in STEPS.items() if here not in leads and any(works or there in leads for _, there, works in steps)}
+        if not more:
+            break
+        leads |= more
+    for words, there, works in [("here", first, False), *STEPS[first]]:
+        # Without HOLD and down: only under an auto-update.sh of main as it is now (asserted above), and that is as before.
+        assert works or there in leads or there[0] is None, f"K5: {words}: nothing that is named from there on leads to a working site: {STEPS.get(there)}"
 
 
 # ── The walk ─────────────────────────────────────────────────────────────────────────────────────
 
 
-def play(before, prepare, event, fail_at=None, broken=None):
+def play(before, prepare, event, fail_at=None, broken=None, commits_at=None):
     lab = before.copy().fresh()
     if prepare:
         prepare(lab)
-    lab.cuts, lab.fail_at, lab.broken = [], fail_at, broken
+    lab.cuts, lab.fail_at, lab.broken, lab.commits_at = [], fail_at, broken, commits_at
     event(lab)
     cuts, lab.cuts = lab.cuts, None
+    for one in [one for one in cuts if one.migrating]:  # not the power: only update.sh was killed, its container goes on
+        alive = one.copy()
+        alive.left_behind = one.migrating
+        cuts.append(alive)
+    for one in cuts:
+        one.migrating = None
     for one in (lab, *cuts):
         if "accept" in one.log and (state_of(one) != "red" or loaded(one).get("accepted")):
             one.db["lost"] = False  # he has looked: not «lost» from here on
@@ -467,7 +572,9 @@ def key(lab):
     """What the future depends on: versions, dumps and levels by the part they play, not by name."""
     hold, version = Machine(lab).hold() or {}, lab.versions
     if hold.get("state") == "unreadable":  # nothing but a person moves it on
-        return "unreadable", lab.serves(), lab.db["lost"]
+        paper = lab.dumps.get(lab.paper.get("dump"))
+        return ("unreadable", lab.serves(), lab.db["lost"], lab.paper.get("old") in lab.folders.values(), bool(lab.left_behind),
+                version[lab.folders["app"]]["level"] == lab.db["level"], version[lab.folders["app"]]["answers"], paper and paper["damaged"])
     app, rev, old, latest = lab.folders["app"], hold.get("rev"), hold.get("old"), lab.tags[LATEST]
     roles = [app, rev, old]
 
@@ -478,9 +585,11 @@ def key(lab):
     def which(name):  # the same as one of the three, or what it is like
         return roles.index(name) if name in roles else fits(name)
 
+    earlier = hold.get("earlier") or {}
+    before = bool(earlier) and (earlier["state"], earlier.get("accepted"), fits(earlier["rev"]), earlier["rev"] in lab.folders.values(), earlier.get("image") in lab.images)
     named = lab.dumps.get(hold.get("dump"))
     ran = named and lab.started > named["number"]
-    return (hold.get("state"), hold.get("worked"), hold.get("accepted"), tuple(name and fits(name) for name in roles), which(latest),
+    return (hold.get("state"), before, bool(lab.left_behind), hold.get("worked"), hold.get("accepted"), tuple(name and fits(name) for name in roles), which(latest),
             (lab.runs, which(lab.container)), roles.index(lab.main) if lab.main in roles else 0, tuple(name and version[name]["knows"] for name in (app, old)),
             tuple(name and name in lab.folders.values() for name in (rev, old)), tuple(name and hold.get(name) in lab.images for name in ("image", "old_image")),
             lab.main == rev != app and bool(version[rev]["red"]), lab.db["lost"],
@@ -497,6 +606,8 @@ def settle(lab):
         lab.folders |= dict.fromkeys(PLACES[1:])
     if lab.main != hold.get("rev"):
         lab.main = lab.folders["app"]
+    if not hold:
+        lab.paper = {}
 
 
 def worth(before, name):
@@ -526,10 +637,13 @@ def every_event(before):
             continue
         whole, _ = play(before, prepare, event)
         often = sorted(one for one, times in Counter(whole.calls).items() if times > 1)  # the others are «call N fails»
-        for fail_at, broken in [(None, None), *((number + 1, None) for number in range(len(whole.calls))), *((None, one) for one in often)]:
-            lab, cuts = play(before, prepare, event, fail_at, broken)
+        failures = [(None, None, None), *((number + 1, None, None) for number in range(len(whole.calls))), *((None, one, None) for one in often)]
+        if before.left_behind:  # it may go through at any moment
+            failures += [(None, None, number + 1) for number in range(len(whole.calls))]
+        for fail_at, broken, commits_at in failures:
+            lab, cuts = play(before, prepare, event, fail_at, broken, commits_at)
             for cut, after in enumerate((lab, *cuts)):
-                what = name + (f" [call {fail_at} fails]" if fail_at else f" [{broken} fails]" if broken else "") + (f" [cut {cut}]" if cut else "")
+                what = name + (f" [call {fail_at} fails]" if fail_at else f" [{broken} fails]" if broken else f" [the migration goes through at call {commits_at}]" if commits_at else "") + (f" [cut {cut}]" if cut else "")
                 try:
                     assert_after(before, after, name)
                     settle(after)

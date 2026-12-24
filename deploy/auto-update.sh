@@ -30,7 +30,7 @@ write_status() {  # kind reason retry
   python3 - "$status" "$1" "$2" "$3" <<'PY'
 import json, sys, datetime
 path, kind, reason, retry = sys.argv[1:5]
-body = {"ok": False, "kind": kind, "reason": " ".join(reason.split())[:700], "retry": retry or None,
+body = {"ok": False, "kind": kind, "reason": " ".join(reason.split())[:1000], "retry": retry or None,
         # The banner's time, and the button workflow (update-server.yml) fails fast on a status newer than its request:
         # UTC ISO 8601.
         "finished_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
@@ -90,12 +90,21 @@ full=$(git -C "$src" rev-parse origin/main)
 current=$(cat "$ERP_HOME/app/REVISION" 2>/dev/null || echo none)
 # 2. Up to date (REVISION may be a short sha written by push.ps1).
 if [ -n "$current" ] && [ "${full#"$current"}" != "$full" ]; then
+  # The owner has taken the data, this version does not answer, and main has nothing newer: that is no «installed».
+  if [ -e "$hold" ] && ! python3 "$here/serverstate.py" is-not-red; then
+    words=$(python3 "$here/serverstate.py" refusal) || true
+    write_status update "На main нет ничего новее $current. ${words:-Стоит отметка status/update-hold}" ""
+    rm -f "$ERP_HOME/update-now"; exit 1
+  fi
   [ -f "$status" ] && clear_status update
   # A button/`erp-update now` request must get an answer, or the workflow waits for its whole timeout (20.11.2026,
   # runs 44665483896 and 44723206031: main had already been installed). A scheduled run (no request) stays silent.
   [ -f "$ERP_HOME/update-now" ] && write_uptodate "$current"
   # «Вернуть копию» is over when main is what is here (only the button gets this far).
-  [ ! -e "$hold" ] || { python3 "$here/serverstate.py" is-not-red "$current" && rm -f "$hold"; }
+  [ ! -e "$hold" ] || python3 "$here/serverstate.py" clear
+  # Not in answer to the button: the workflow takes a fresh banner for a failure.
+  [ -f "$ERP_HOME/update-now" ] || python3 "$here/serverstate.py" protect || write_status update \
+    "Версия установлена, но старые копии перед обновлением больше не удаляются: на сервере нужен python3 3.12 или новее" ""
   rm -f "$ERP_HOME/update-now"
   echo "уже последняя версия: $current"; exit 0
 fi
@@ -130,6 +139,8 @@ if [ -d "$ERP_HOME/app.prev" ] && [ "$(cat "$ERP_HOME/app/REVISION" 2>/dev/null)
   rm -rf "$ERP_HOME/app.failed"; mv "$ERP_HOME/app" "$ERP_HOME/app.failed"; mv "$ERP_HOME/app.prev" "$ERP_HOME/app"
   (cd "$ERP_HOME/app/deploy" && ./erp.sh build api && ./erp.sh up -d) >>"$log" 2>&1
 fi
-retry=""; [ "$attempts" -lt 3 ] && retry="повтор при следующем обновлении ($attempts из 3), сразу: erp-update now"
-write_status update "${reason:-версия $short не поднялась, журнал на сервере: erp-update status}" "$retry"
+retry=""; [ "$attempts" -lt 3 ] && [ ! -e "$hold" ] && retry="повтор при следующем обновлении ($attempts из 3), сразу: erp-update now"
+reason=${reason:-версия $short не поднялась, журнал на сервере: erp-update status}
+if [ -e "$hold" ]; then words=$(python3 "$here/serverstate.py" refusal) || true; reason="$reason. $words"; fi   # what still stands
+write_status update "$reason" "$retry"
 exit 1
