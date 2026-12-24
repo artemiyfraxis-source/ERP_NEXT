@@ -9,7 +9,7 @@ import { CardMenu } from "./IntakeBoardView";
 import type { Tone } from "./statusTone";
 import { CLOSED_STATUSES, kbName } from "./fulfillmentBoardModel";
 import { closedLine, LotPicker, projectOf } from "./FulfillmentPage";
-import { positionKey } from "./fulfillmentShared";
+import { positionKey, positionStats } from "./fulfillmentShared";
 import "./fulfillmentBoard.css";
 
 /* Набор проекта одной таблицей (обход склада 09.12.2026, макет 02-nabor-proekta): строки по местам хранения — как идти
@@ -137,6 +137,13 @@ export interface KbCell {
 
 /** Имя КБ в шапке столбца и на чипе — одно: «КБ7»; довыдача той же КБ — «КБ7 довыд.». */
 export const kbColumnLabel = (request: FulfillmentRequest) => `${kbName(request)}${request.kind === "extra" ? " довыд." : ""}`;
+
+/** КБ набрана полностью — то, что чип КБ помечает «✓»: заявка не закрыта и ни одна позиция не ждёт (и не «нет на
+    складе»). Одно правило на чип и на шапку столбца. */
+export function kbPickedFull(request: FulfillmentRequest) {
+  const { waiting, absent } = positionStats(request.lines ?? []);
+  return !CLOSED_STATUSES.includes(request.status) && waiting + absent === 0;
+}
 
 /** Заявка выдана вся: закрыта или закрыт её остаток («Закрыть остаток»). */
 const requestDone = (request: FulfillmentRequest) => CLOSED_STATUSES.includes(request.status) || Boolean(request.remainder_closed);
@@ -480,9 +487,14 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
 
   const cols = (narrow ? 12 : 14) + requests.length;
   const edge = (index: number) => `${index === 0 ? " is-first" : ""}${index === requests.length - 1 ? " is-last" : ""}`;
-  const kbHeads = requests.map((request, index) => <th key={request.id} className={`kit-kb${edge(index)}`} title={`${kbColumnLabel(request)}: ${KB_STATE_WORDS[grid.chips.get(request.id) ?? "none"]}`}>
-    {onKb ? <button type="button" className="kit-kb-head" onClick={() => onKb(request.id)} aria-label={`Открыть ${kbColumnLabel(request)}`}>{kbColumnLabel(request)}</button>
-      : kbColumnLabel(request)}</th>);
+  const kbHeads = requests.map((request, index) => {
+    const full = kbPickedFull(request);
+    const name = <>{kbColumnLabel(request)}{full && <span className="kit-kb-full" aria-hidden="true">✓</span>}</>;
+    return <th key={request.id} className={`kit-kb${edge(index)}${full ? " is-full" : ""}`}
+      title={`${kbColumnLabel(request)}: ${full ? "набран полностью · " : ""}${KB_STATE_WORDS[grid.chips.get(request.id) ?? "none"]}`}>
+      {onKb ? <button type="button" className="kit-kb-head" onClick={() => onKb(request.id)} aria-label={`Открыть ${kbColumnLabel(request)}${full ? " — набран полностью" : ""}`}>{name}</button>
+        : name}</th>;
+  });
   const lookalikes = rows.filter((row) => row.item.group === "similar").length;
   const waitingRows = rows.filter((row) => row.item.group !== "picked").length;
   return <div className={`kit-table${narrow ? " is-narrow" : ""}${nothingPicked ? " is-unpicked" : ""}`}>
