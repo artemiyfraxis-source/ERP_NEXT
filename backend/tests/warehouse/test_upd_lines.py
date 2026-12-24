@@ -8,15 +8,15 @@ import json
 from pathlib import Path
 from random import Random
 import re
+import unicodedata
 
 import pytest
 
 from app.modules.references.load_mirror import BUNDLED_MIRROR
 from app.modules.warehouse.upd_lines import (
     UpdLine, find_pack, item_line, line_answer, name_article, parse_upd_lines, quantity_of, snap_articles, snap_key,
-    unit_of,
+    unit_of, _prefix_key,
 )
-from app.modules.warehouse.word_search import article_key
 from app.shared.article_key import DOT_MARK
 
 ROWS = (Path(__file__).parent / "fixtures" / "upd-1788-ocr-rows.txt").read_text(encoding="utf-8")
@@ -156,9 +156,15 @@ def test_snap_takes_the_known_spelling_by_key_first_source_wins():
 # --- fractions in an article (coordinator 24.12.2026) ---
 
 
+_FOLD_BEFORE = str.maketrans("ёabcehkmoptxy×", "еавсенкмортхух")
+
+
 def _snap_key_before(text: str) -> str:
-    """`snap_key` of main before the fractions (15352fa85), frozen: what has no fraction snaps by it."""
-    key = re.sub(r"[il|]", "1", article_key(text))
+    """`snap_key` of main before the fractions (15352fa85) with `word_search.article_key` of that day, both frozen: what
+    has no fraction snaps by it."""
+    folded = unicodedata.normalize("NFKC", str(text or "")).casefold().translate(_FOLD_BEFORE)
+    key = re.sub(r"[\s.\-/()_]", "", re.sub(r"(?<=\d),(?=\d)", ".", folded))
+    key = re.sub(r"[il|]", "1", key.lstrip("0") if re.fullmatch(r"0\d{9}", key) else key)
     return re.sub(r"(?<=\d)[оo]|[оo](?=\d)", "0", key)
 
 
@@ -260,9 +266,11 @@ def test_of_several_articles_that_look_alike_the_printed_one_stays():
         assert [(line.article, line.source) for line in snapped] == [
             ("SHR-O2V", "скан УПД, артикул из партии склада"),
             ("SHR-02V", "скан УПД, артикул из номенклатуры закупок"),
-            ("SHR 02V", "скан УПД"),  # neither letter for letter: nobody says which
+            ("SHR-02V", "скан УПД, артикул из номенклатуры закупок"),  # a separator is no letter
             ("SHR-O2V", "скан УПД, артикул из партии склада"),
         ]
+    # Neither has the letters of the text: nobody says which.
+    assert snap_articles([_line("SHR-O2V-I")], [("SHR-O2V-1", "партии склада"), ("SHR-02V-1", "справочника")]) == [_line("SHR-O2V-I")]
     # One article in several spellings is no doubt: the first source, as before.
     spellings = [("ПВВС 4×0,35", "партии склада"), ("пввс 4x0.35", "номенклатуры закупок"), ("ПВВС 4х0,35", "справочника")]
     assert snap_articles([_line("ПВВС 4х0,35")], spellings)[0].article == "ПВВС 4×0,35"
@@ -278,6 +286,51 @@ def test_of_several_articles_that_look_alike_the_printed_one_stays():
 ])
 def test_a_models_article_is_the_read_one_only_with_the_same_fraction(name, model, article):
     assert item_line(name, Decimal(1), "шт", article=model).article == article
+
+
+def test_a_models_article_that_begins_the_read_one_gives_way_to_it_as_before():
+    name = "Трубка ТВ-40 4,5мм белая"
+    assert name_article(name)[0] == "ТВ-40 4,5 белая"
+    assert item_line(name, Decimal(1), "шт", article="ТВ-40 4").article == "ТВ-40 4,5 белая"
+    begins = 0
+    for article in _articles():
+        for cut in range(1, len(article) + 1):
+            begin = article[:cut]
+            if re.match(r"\d\d", article[cut - 1:]):  # inside a number: «.2» of «.29038»
+                continue
+            if (before := _snap_key_before(begin)) and _snap_key_before(article).startswith(before):
+                begins += 1
+                assert _prefix_key(article).startswith(_prefix_key(begin)), (article, begin)
+    assert begins > 50_000
+
+
+def test_a_list_comma_is_the_same_with_and_without_a_space():
+    for one, other in (("ПВВС 4x0,35, красный", "ПВВС 4x0,35,красный"), ("RG316, SMA", "RG316,SMA")):
+        assert _snap_key_before(one) == _snap_key_before(other) and snap_key(one) == snap_key(other)
+        for first, second in ((one, other), (other, one)):  # two spellings of one article: the first, as before
+            assert snap_articles([_line(second)], [(first, "партии склада"), (second, "справочника")])[0].article == first
+    assert snap_key("X 2,5;Y") != snap_key("X 2,5,Y")  # another sign is another sign
+
+
+@pytest.mark.parametrize("printed", ["НВИ 2..5-4", "НВИ 2,.5-4", "НВИ 2.,5-4", "НВИ 2 .. 5-4"])
+def test_a_doubled_sign_is_one(printed):
+    known = [("НВИ 25-4", "партии склада"), ("НВИ 2.5-4", "справочника")]
+    for order in (known, known[::-1]):
+        assert snap_articles([_line(printed)], order)[0].article == "НВИ 2.5-4"
+
+
+@pytest.mark.parametrize(("printed", "colour", "fraction", "whole"), [
+    ("НВИ 2 5-4", "", "НВИ 2.5-4", "НВИ 25-4"),
+    ("НВИ l 5-4", "", "НВИ 1,5-4", "НВИ 15-4"),
+    ("ТУТ 3 0/1,5", "", "ТУТ 3,0/1,5", "ТУТ 30/1,5"),
+    ("МТ-2К 4 8/2,4 белая", "белая", "МТ-2К 4,8/2,4 белая", "МТ-2К 48/2,4"),
+])
+def test_a_space_that_may_be_a_lost_sign_leaves_the_printed_article(printed, colour, fraction, whole):
+    line, both = _line(printed, colour), [(fraction, "партии склада"), (whole, "справочника")]
+    assert snap_articles([line], both) == snap_articles([line], both[::-1]) == [line]
+    # With one of the two known there is no doubt to keep: as before.
+    assert snap_articles([line], both[:1]) == [line]
+    assert snap_articles([line], both[1:])[0].article == whole
 
 
 def test_a_mark_is_no_look_alike():

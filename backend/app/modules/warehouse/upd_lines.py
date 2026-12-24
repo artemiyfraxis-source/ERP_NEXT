@@ -29,7 +29,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 
-from app.shared.article_key import DOT_MARK, mark_fractions
+from app.shared.article_key import BOUNDARY_MARK, DOT_MARK, mark_fractions
 from app.shared.doc_reader.quantities import RowCheck, RowMoney, check_rows
 
 from .word_search import article_key, fold
@@ -380,7 +380,7 @@ def item_line(name: str, quantity: Decimal | None, unit: str, *, supplier_code: 
     colour of a series code to it («МТ-2К» → «МТ-2К 6,4/3,2 белая»)."""
     read, name, colour = name_article(" ".join(str(name or "").split()))
     article = " ".join(str(article or "").split())[:255]
-    if not article or (read and snap_key(read).startswith(snap_key(article))):
+    if not article or (read and _prefix_key(read).startswith(_prefix_key(article))):
         article = read
     else:
         colour = ""
@@ -424,17 +424,26 @@ def quantity_of(text: str | None) -> Decimal | None:
 
 # What `article_key` drops between two characters: an «O» is a zero beside a digit across them too («P-O.6»).
 _GAP = r"[\s.\-/()_]*"
-_ZERO = re.compile(rf"(?<=\d)({_GAP}|,)[оo]|[оo](?=(?:{_GAP}|,)\d)")
+_ZERO = re.compile(rf"(?<=\d)({_GAP}|[.,]+)[оo]|[оo](?=(?:{_GAP}|[.,]+)\d)")
 # A comma that lists, not a decimal one: «contact, 22-26AWG», «(Male),22-26AWG». The key keeps it, as it always did.
 _LIST_COMMA = re.compile(r",\s|(?<=[)\]}»\"]),|(?<=[)\]}»\"]\s),")
-# «100. 5» read off paper is «100.5», as «2. 5» is «2.5» to `mark_fractions`.
-_SPACED_DOT = re.compile(r"(?<=\d)(?:\s\.\s?|\.\s)(?=\d)")
+_LISTED = "\x00"  # stands for it while the fractions are marked
+# One sign, as `mark_fractions` reads «2. 5»: «100. 5» read off paper is «100.5», «2..5» and «2,.5» are «2.5».
+_ONE_DOT = re.compile(r"(?<=\d)(?:\s?[.,]{2,}\s?|\s\.\s?|\.\s)(?=\d)")
+_DIGIT = r"[\dOoОоIiLl|]"
+_SPACE_IN_NUMBER = re.compile(rf"(?<={_DIGIT})\s+(?={_DIGIT})")
+_PLAIN_BOUNDARY = re.compile(rf"({DOT_MARK}\d+\W*{BOUNDARY_MARK})|{BOUNDARY_MARK}")
 
 
 def _marked(folded: str) -> str:
     """A folded article with its fractions marked, a comma as a dot: OCR takes one sign for the other."""
-    text = _LIST_COMMA.sub("; ", re.sub(r"\s+", " ", folded))
-    return mark_fractions(_SPACED_DOT.sub(".", text), one_sign=True)
+    text = _LIST_COMMA.sub(f"{_LISTED} ", _ONE_DOT.sub(".", re.sub(r"\s+", " ", folded)))
+    return mark_fractions(text, one_sign=True).replace(_LISTED, ",")
+
+
+def _stock_key(article: str) -> str:
+    """The article as the stock search keys it, its fractions kept: O is not 0 here."""
+    return article_key(_marked(fold(article)))
 
 
 def snap_key(text: str) -> str:
@@ -444,25 +453,38 @@ def snap_key(text: str) -> str:
     («SA2.OUT» is not «SA2-OUT»). Without a sign between digits read so, the key is the one it was before the fractions."""
     read = _ZERO.sub(lambda found: (found[1] or "") + "0", re.sub(r"[il|]", "1", fold(text)))
     marked = _marked(read)
-    key = re.sub(r"[il|]", "1", article_key(marked if DOT_MARK in marked else text))
+    if DOT_MARK in marked:
+        return article_key(marked)
+    key = re.sub(r"[il|]", "1", article_key(text))
     return re.sub(r"(?<=\d)[оo]|[оo](?=\d)", "0", key)
+
+
+def _prefix_key(text: str) -> str:
+    """`snap_key` for «does the one begin with the other»: a plain number has no boundary before a fraction, since only
+    what follows makes it one — «ТВ-40 4» begins «ТВ-40 4,5 белая». After a fraction it stays: «2.54» is not «2.5-4»."""
+    return _PLAIN_BOUNDARY.sub(lambda found: found[1] or "", snap_key(text))
+
+
+def _with_lost_sign(text: str) -> set[str]:
+    """The keys of the text with one of its spaces between digits read as a sign OCR lost: «НВИ 2 5-4» — «НВИ 2.5-4»."""
+    return {snap_key(f"{text[:space.start()]}.{text[space.end():]}") for space in _SPACE_IN_NUMBER.finditer(text)}
 
 
 def _printed_among(spellings: list[tuple[str, str]], text: str) -> tuple[str, str] | None:
     """Which of the known articles of one `snap_key` the printed `text` is. One article in several spellings — the first
-    of them. Several articles that only look alike («SHR-O2V», «SHR-02V») — the one written letter for letter as the
-    text, case aside; none — None: which of them was printed nobody can say."""
-    if len(spellings) == 1 or len({article_key(_marked(fold(article))) for article, _ in spellings}) == 1:
-        return spellings[0]
-    printed = text.strip().casefold()
-    return next((known for known in spellings if known[0].casefold() == printed), None)
+    of them. Several articles that only look alike («SHR-O2V», «SHR-02V») — the first with the letters and digits of the
+    text («SHR 02V»); none — None: which of them was printed nobody can say."""
+    keys = [_stock_key(article) for article, _ in spellings]
+    printed = keys[0] if len(set(keys)) == 1 else _stock_key(text)
+    return next((known for known, key in zip(spellings, keys) if key == printed), None)
 
 
 def snap_articles(lines: list[UpdLine], known: Iterable[tuple[str, str]]) -> list[UpdLine]:
     """Each line's article replaced by a known one of the same `snap_key` — `known` is (article, where from) in
-    priority order, the first of a key wins; of several articles under one key see `_printed_among`: the printed one
-    stays, its `source` too. A size-family article («МТ-2К 6,4/3,2 белая») is also tried without its colour. `source`
-    names where the article came from."""
+    priority order, the first of a key wins; of several articles under one key see `_printed_among`. The printed article
+    and its `source` stay where the choice is anybody's guess, also when a space in a number may be a lost sign: «НВИ
+    2 5-4» with both «НВИ 2.5-4» and «НВИ 25-4» known. A size-family article («МТ-2К 6,4/3,2 белая») is also tried
+    without its colour. `source` names where the article came from."""
     keyed: dict[str, list[tuple[str, str]]] = {}
     for article, origin in known:
         if key := snap_key(article):
@@ -475,6 +497,8 @@ def snap_articles(lines: list[UpdLine], known: Iterable[tuple[str, str]]) -> lis
         if line.colour and line.article.endswith(line.colour):
             tries.append(line.article[: -len(line.colour)].strip())
         hit = next((_printed_among(keyed[key], text) for text in tries if text and (key := snap_key(text)) in keyed), None)
+        if hit is not None and any(key in keyed for text in tries for key in _with_lost_sign(text)):
+            hit = None
         snapped.append(line if hit is None else replace(line, article=hit[0], source=f"{SOURCE}, артикул из {hit[1]}"))
     return snapped
 
