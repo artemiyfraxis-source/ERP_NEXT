@@ -539,6 +539,7 @@ def _sync_record_registry(session: Session, _context, _instances) -> None:
 
 
 TERMINAL_TITLES = {"ter": "Терминалы", "lug": "Наконечники"}
+DRY_RUN = "references_dry_run"  # in `session.info`: what the session writes is rolled back (`SqlAlchemyTechOperationRepository.locking`)
 _KEYS = TerminalArticleKeyRow.__table__
 
 
@@ -546,7 +547,9 @@ _KEYS = TerminalArticleKeyRow.__table__
 def _sync_terminal_keys(session: Session, _context) -> None:
     """Keeps `terminal_article_keys` in step with every ORM writer of a terminal, a lug or an archive entry (the repository, a workflow, a script, a fixture),
     in the same flush. A second live row of one part is refused here in words; two writers at once — by the index, the later one of them. Writes only what
-    differs. After the flush: the registry row the keys point at is there, and the session's lists are still those of the flush."""
+    differs. After the flush: the registry row the keys point at is there, and the session's lists are still those of the flush.
+    A dry run stands in nobody's way (`locking`): its new keys are written as if archived, outside the index — a load of the same parts would wait for them
+    till the preview ends. Its own rows it tells apart by the archive itself (`_refuse_twin`)."""
     new, deleted = session.new, session.deleted
     written = {row.id: row for row in (*new, *session.dirty) if isinstance(row, (TerminalRecordRow, LugRecordRow)) and row not in deleted
                and (row in new or _changed(row, "fields"))}
@@ -568,6 +571,8 @@ def _sync_terminal_keys(session: Session, _context) -> None:
         ReferenceEntryRow.kind == ReferenceKind.RECORD_ARCHIVE.value, ReferenceEntryRow.normalized_key.in_([str(item).lower() for item in ids])))}
     parts = {record_id: terminal_parts(written[record_id].fields or {}) if record_id in written else dict.fromkeys(stored[record_id], "") for record_id in ids}
     wanted = {record_id: dict.fromkeys(parts[record_id], record_id not in archived) for record_id in ids}
+    if session.info.get(DRY_RUN):
+        wanted = {record_id: {key: stored[record_id].get(key, False) for key in keys} for record_id, keys in wanted.items()}
     if wanted == stored:
         return
     claims: dict[str, UUID] = {}
@@ -959,7 +964,14 @@ class SqlAlchemyTechOperationRepository:
         row = self._row(record_id)
         return None if row is None else self._domain(row)
 
-    locking = True  # a dry run of a load sets False: it writes nothing that stays, so nobody has to wait for it
+    @property
+    def locking(self) -> bool:
+        """A dry run of a load sets False: it writes nothing that stays, so nobody has to wait for it. Kept on the session: `_sync_terminal_keys` asks it too."""
+        return not self.session.info.get(DRY_RUN, False)
+
+    @locking.setter
+    def locking(self, value: bool) -> None:
+        self.session.info[DRY_RUN] = not value
 
     @property
     def locks(self) -> bool:
@@ -1076,15 +1088,15 @@ class SqlAlchemyTechOperationRepository:
         too, the person returns that instead of a second row. Whoever writes past this, the index still refuses a live one (`_sync_terminal_keys`)."""
         known = terminal_parts(before)
         fresh = {key: article for key, article in terminal_parts(record.fields).items() if key not in known}
-        found = self.session.execute(select(_KEYS).where(_KEYS.c.key.in_(fresh), _KEYS.c.record_id != record.id).order_by(_KEYS.c.live.desc(), _KEYS.c.key)).first() \
-            if fresh else None
-        if found is None:
+        others = self.session.execute(select(_KEYS.c.key, _KEYS.c.record_id).where(_KEYS.c.key.in_(fresh), _KEYS.c.record_id != record.id).order_by(_KEYS.c.key)).all() \
+            if fresh else ()
+        if not others:
             return
+        reasons = {UUID(entry.normalized_key): entry.value for entry in self.session.execute(select(ReferenceEntryRow.normalized_key, ReferenceEntryRow.value).where(
+            ReferenceEntryRow.kind == ReferenceKind.RECORD_ARCHIVE.value, ReferenceEntryRow.normalized_key.in_([str(other.record_id).lower() for other in others])))}
+        found = min(others, key=lambda other: other.record_id in reasons)  # a live one first; not by `live`: a dry run keeps its own rows outside the index
         article, table = _twin_of(self.session, found.record_id, found.key)
-        raise TerminalTwinError(fresh[found.key], article, table="" if table == TERMINAL_TITLES[record.tab.value] else table,
-                                archived=None if found.live else self.session.scalar(select(ReferenceEntryRow.value).where(
-                                    ReferenceEntryRow.kind == ReferenceKind.RECORD_ARCHIVE.value,
-                                    ReferenceEntryRow.normalized_key == str(found.record_id).lower())) or "")
+        raise TerminalTwinError(fresh[found.key], article, table="" if table == TERMINAL_TITLES[record.tab.value] else table, archived=reasons.get(found.record_id))
 
     def live_twin(self, record) -> str:
         """The article of a live row of the record's part («Вернуть из архива» of a terminal: only one of them can be live); "" — none."""
