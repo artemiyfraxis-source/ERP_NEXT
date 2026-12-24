@@ -1304,6 +1304,133 @@ def test_a_form_that_does_not_come_back_whole_is_held(shop, change, result, why)
     held(*replay(shop, lambda config: {"config": answer(config), **result}), why)
 
 
+# ── A time typed by hand ──
+
+CRIMP = 4  # its place in the harness, from 0
+RETYPE = "; откройте карту в генераторе: введите время заново или сохраните с нормой"
+
+
+def lost(what: str) -> str:
+    """The whole reason of the hold when the typed time of the crimp goes."""
+    return f"  ! снимается введённое время: операция 5 «Опрессовка терминалов Б1», {what}{RETYPE}\n"
+
+
+def crimped(change: Callable[[dict[str, Any]], Any] = lambda r: None) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """What the form gives back without the typed time: the norm of БД.ОП for the same operation."""
+    return rebuilt(lambda r: (r["ops"][CRIMP].update(label="Опрессовка терминалов Б1"), change(r)))
+
+
+def by_hand(recipe: dict[str, Any], *, key: str = "", **time: str) -> dict[str, Any]:
+    """The recipe with a time typed for the crimp in the form; `key` — of the entry, when it is not the operation's own."""
+    op, typed = recipe["ops"][CRIMP], {"tPrep": "77", "tOp": "9", "tMachine": "3", **time}
+    op.update(typed, label="Опрессовка терминалов Б1")
+    recipe["gen_state"]["S"]["times"][key or op["opKey"]] = {"tmpl": op["templateId"], **typed, "fp": "отпечаток"}
+    return recipe
+
+
+def test_a_replay_that_would_drop_a_typed_time_is_held_and_says_which_and_how_much(shop, tmp_path):
+    issue(shop, by_hand(with_form(harness())))
+    before, note = dump(shop), "«Опрессовка терминалов Б1»: изменились разъём, терминал или число — введённое время снято"
+    answer = crimped()
+    text, code = replay(shop, lambda config: {"config": answer(config), "dropped": [note]})
+    held(text, code, "снимается введённое время")
+    assert lost("минуты 18 + 1,28 → 12 + 30") in text and text.count("  ! ") == 1, text  # nothing else holds it
+    assert f"  · введённое время: {note}" in text  # why the form dropped the time
+    text, code = replay(shop, answer, ONE, tool.Writing("правила", tmp_path / "old.jsonl"))
+    assert code == 1 and "Записано: 0 из 0\nДержать: 1 — 100К. КБ1" in text, text
+    assert dump(shop) == before and not (tmp_path / "old.jsonl").exists()
+
+
+def test_a_typed_time_the_form_brings_back_does_not_hold_the_card(shop, tmp_path):
+    issue(shop, by_hand(with_form(harness())))
+    assert "Без изменений: 1" in replay(shop, rebuilt(by_hand))[0]
+    changed = rebuilt(lambda r: (by_hand(r, tPrep="77,0"), r["ops"][7].update(tOp="4")))  # a number written otherwise is the same time
+    text, code = replay(shop, changed, ONE, tool.Writing("правила", tmp_path / "old.jsonl"))
+    assert code == 0 and "Записано: 1 из 1" in text and "введённое время" not in text, text
+
+
+PREP, EACH, MACHINE = NORMS["PRS_TERMINAL_auto"]
+
+
+@pytest.mark.parametrize(("typed", "what"), [
+    ({"tMachine": "5"}, "машинное 5 → 3 с"),
+    ({"tMachine": "5", "tOp": "9"}, "минуты 18 + 30 → 12 + 30, машинное 5 → 3 с"),
+    # The sheet does not move today, but the next change of the norm would take the operation along.
+    ({}, "введённое равно норме БД.ОП"),
+], ids=["machine", "machine-and-minutes", "the-norm"])
+def test_the_reason_shows_what_of_the_time_differs(shop, typed, what):
+    """The minutes of the sheet hold neither the machine's time nor the fact that a person typed the norm."""
+    issue(shop, by_hand(with_form(harness()), **{"tPrep": PREP, "tOp": EACH, "tMachine": MACHINE, **typed}))
+    text, code = replay(shop, crimped())
+    held(text, code, "снимается введённое время")
+    assert lost(what) in text, text
+
+
+def test_a_time_the_minutes_do_not_show_is_shown_in_seconds():
+    """A cut is counted by the speed of the machine: its time per piece may move and the minutes stay."""
+    def recipe(time: str, **times: Any) -> dict[str, Any]:
+        return with_form(recipe_of([op("cutWire", "cutWire", "CUT_WIRE_auto", tOp=time, label="Резка")], [RED]), times=times)
+    row = tool.OpRow("cutWire", "CUT_WIRE_auto", "Резка", "", "", Decimal(4), Decimal(3))
+    table = tool.Sheet((row,), (), "", {}, (), "")
+    typed = recipe("7", cutWire={"tmpl": IDS["CUT_WIRE_auto"], "tPrep": "180", "tOp": "7", "tMachine": "3"})
+    assert tool._dropped_times(typed, recipe("3"), table, table) == (
+        [f"снимается введённое время: операция 1 «Резка», на штуку 7 → 3 с{RETYPE}"], [])
+
+
+def test_several_typed_times_are_one_reason(shop):
+    recipe = by_hand(with_form(harness()))
+    mount = recipe["ops"][CRIMP + 1]
+    mount.update(tPrep="60", label="Монтаж Б1")
+    recipe["gen_state"]["S"]["times"][mount["opKey"]] = {"tmpl": mount["templateId"], **{name: mount[name] for name in ("tPrep", "tOp", "tMachine")}}
+    issue(shop, recipe)
+    text, _ = replay(shop, crimped(lambda r: r["ops"][CRIMP + 1].update(label="Монтаж Б1")))
+    assert lost("минуты 18 + 1,28 → 12 + 30; операция 6 «Монтаж Б1», минуты 16 + 1 → 16 + 2") in text and text.count("  ! ") == 1, text
+
+
+def test_the_typed_time_of_an_operation_the_sheet_leaves_out_is_only_said(shop):
+    """«Контроль КСВН: не проверять»: the recipe keeps the operation, the ETK has none — nobody works by its time."""
+    def checked(recipe: dict[str, Any], prep: str) -> dict[str, Any]:
+        recipe["coax"] = {"vswrControl": {"mode": "none"}}
+        recipe["ops"].append(op("coaxVswr", "coaxVswr", "SEAL", label="Контроль КСВН", tPrep=prep))
+        return recipe
+    recipe = checked(with_form(harness()), "77")
+    recipe["gen_state"]["S"]["times"]["coaxVswr"] = {"tmpl": IDS["SEAL"], "tPrep": "77", "tOp": "1", "tMachine": "0"}
+    issue(shop, recipe)
+    assert len(stored(shop).document["operations"]) == len(recipe["ops"]) - 1
+    text, _ = replay(shop, rebuilt(lambda r: (checked(r, "60"), r["ops"][7].update(tOp="4"))))
+    assert "Изменить: 1" in text and "  · введённое время снимается у операции, которой на листе нет: «Контроль КСВН»\n" in text, text
+
+
+def test_the_time_of_a_group_of_ends_is_the_typed_time_of_its_first_end(shop):
+    """«Опрессовка А1–А2 × 2» works by the time typed for А1 before the ends were put together (`tmplFrom`)."""
+    def grouped(recipe: dict[str, Any]) -> dict[str, Any]:
+        recipe["ops"][CRIMP]["opKey"] = "prsTermA1G"
+        return recipe
+    issue(shop, by_hand(grouped(with_form(harness())), key="prsTermA1"))
+    assert lost("минуты 18 + 1,28 → 12 + 30") in replay(shop, crimped(grouped))[0]
+    assert "Без изменений: 1" in replay(shop, rebuilt(lambda r: by_hand(grouped(r), key="prsTermA1")))[0]
+
+
+def test_a_leftover_of_the_form_the_sheet_never_worked_by_is_only_said(shop):
+    leftovers = {"prsTermA1": {"tmpl": "другая карта", "tPrep": "77", "tOp": "9", "tMachine": "3"},
+                 "twist1": {"tmpl": IDS["PRS_TERMINAL_auto"], "tPrep": "77", "tOp": "9", "tMachine": "3"}}
+    issue(shop, with_form(harness(), times=leftovers))
+    answer = rebuilt(lambda r: r["ops"][7].update(tOp="4"))
+    text, _ = replay(shop, lambda config: {"config": answer(config), "dropped": ["«twist1»: операции больше нет — введённое время снято"]})
+    assert "Изменить: 1" in text and "снимается" not in text and "· введённое время: «twist1»: операции больше нет" in text
+
+
+def test_a_typed_time_is_named_when_its_operation_goes_or_the_card_does_not_build(shop):
+    card = issue(shop, by_hand(with_form(harness())))
+    text = replay(shop, rebuilt(lambda r: r["ops"].pop(CRIMP)))[0]
+    assert lost("минуты 18 + 1,28 — операции больше нет") in text, text
+    save_project_route(SaveTechcardRouteCommand(
+        card_id=card.id, expected_version=card.version, actor=TECHNOLOGIST, now=T0,
+        route={"blocks": [{"key": "all", "name": "Сборка", "ops": list(range(1, 12)), "final": True}], "edges": []}), shop.techcards())
+    text = replay(shop, crimped(lambda r: r["ops"].pop(9)))[0]
+    assert "  ! не собирается заново: " in text and lost("подготовка 77 → 1800 с, на штуку 9 → 6 с") in text, text
+
+
 def test_what_the_server_writes_on_every_build_is_never_called_lost():
     """The form does not send these keys back, the next build writes them again: a new one missing here would hold every card."""
     keys = json.loads((DATA.parents[1] / "frontend" / "src" / "genEnrichedKeys.json").read_text(encoding="utf-8"))
@@ -1358,32 +1485,40 @@ def node(tmp_path) -> Callable[[dict[str, Any]], dict[str, Any]]:
     return techcards_all.node_generator(script)
 
 
-def test_the_real_generator_in_node_answers_the_command(shop, node):
-    """Nothing is faked between Python and the form: `mode: "rebuild"` reaches it, a payload without a mode still generates."""
-    components = (KitComponent(RED["art"], type="Провод", name=RED["name"], per_unit=Decimal("0.3")),
-                  KitComponent("ПР-Т", type="Терминал", name="Контакт пробный", per_unit=Decimal(2)),
-                  KitComponent("ПР-2F", type="Соед", name="Розетка пробная", per_unit=Decimal(2)))
-    assembly = KitAssembly("КБ1", "Жгут пробный 300мм", Decimal(60), components, calc_ops=())
+WIRE_KIT = (KitComponent(RED["art"], type="Провод", name=RED["name"], per_unit=Decimal("0.3")),
+            KitComponent("ПР-Т", type="Терминал", name="Контакт пробный", per_unit=Decimal(2)),
+            KitComponent("ПР-2F", type="Соед", name="Розетка пробная", per_unit=Decimal(2)))
+
+
+def generated(shop, node) -> dict[str, Any]:
+    """The recipe the generator makes of a wire with a connector at each end."""
+    assembly = KitAssembly("КБ1", "Жгут пробный 300мм", Decimal(60), WIRE_KIT, calc_ops=())
     kitset = Kitset(project="100К.", customer="", calc_source="", assemblies=(assembly,), updated_at=T0, updated_by="т", created_at=T0)
     asked = opened(shop)
     [made] = node({"refs": tool.form_references(asked), "items": [{"key": "1", "bom": tool.form_bom(asked, None)(kitset, assembly)}]})["items"]
     assert [item["opKey"] for item in made["config"]["ops"]] == ["cutWire", "prsTermA1", "insTermA1", "prsTermB1", "insTermB1"]
+    return made["config"]
 
+
+def test_the_real_generator_in_node_answers_the_command(shop, node):
+    """Nothing is faked between Python and the form: `mode: "rebuild"` reaches it, a payload without a mode still generates."""
+    made = generated(shop, node)
     answers: list[dict[str, Any]] = []
 
     def ask(payload: dict[str, Any]) -> dict[str, Any]:
         answers.append(node(payload))
         return answers[-1]
-    issue(shop, made["config"], components=components)
+    issue(shop, made, components=WIRE_KIT)
     out: list[str] = []
     assert tool.run_replay(opened(shop), ask, ONE, from_recipe=True, say=out.append) == 0
     text = "\n".join(out)
     assert "· форма восстановлена по сборке" in text and "те же: 1 из 1" in text and "проверка карты упала" not in text, text
+    assert "снимается введённое время" not in text  # no saved form — which times were typed nobody can tell, so none is lost
     [restored] = answers[0]["items"]
-    assert restored["error"] == "" and restored["config"]["ops"] == made["config"]["ops"]
+    assert restored["error"] == "" and restored["config"]["ops"] == made["ops"]
 
     # a card with a saved form: what the form has just sent
-    issue(shop, {**restored["config"], "assemblyIndex": "КБ2"}, item="КБ2", components=components)
+    issue(shop, {**restored["config"], "assemblyIndex": "КБ2"}, item="КБ2", components=WIRE_KIT)
     out.clear()
     assert tool.run_replay(opened(shop), ask, tool.Scope.of([], ["100К. КБ2"]), say=out.append) == 0
     assert "Без изменений: 1 — 100К. КБ2" in "\n".join(out) and answers[1]["items"][0]["from"] == "form", "\n".join(out)
@@ -1414,6 +1549,38 @@ def test_a_generated_card_takes_the_live_row_of_an_article_that_an_archived_one_
     assert [item["error"] for item in alone] == ["", ""] and {wire["length"] for wire in alone[0]["card"]["wires"]} == {300 + 11 + 11}
     plant(shop.sessions, terminal(place, "ПР-Т", "", "9,9", "9,99", "99", "98"), archived="дубль")
     assert generated() == alone
+
+
+def test_a_time_typed_at_the_second_end_comes_back_from_the_real_form(shop, node):
+    """Rules 7 name that end «Б1», the form stamps the time by its name from before them («В1»), and so does the rebuild. A stamp of
+    another operation takes the time off — then the card is held."""
+    answers: list[dict[str, Any]] = []
+
+    def ask(payload: dict[str, Any]) -> dict[str, Any]:
+        answers.append(node(payload))
+        return answers[-1]
+
+    def replayed(recipe: dict[str, Any], item: str, **options: Any) -> tuple[str, dict[str, Any]]:
+        issue(shop, {**recipe, "assemblyIndex": item}, item=item, components=WIRE_KIT)
+        out: list[str] = []
+        assert tool.run_replay(opened(shop), ask, tool.Scope.of([], [f"100К. {item}"]), say=out.append, **options) == 0
+        return "\n".join(out), answers[-1]["items"][0]["config"]
+
+    def typed(recipe: dict[str, Any], **stamp: str) -> dict[str, Any]:
+        recipe = deepcopy(recipe)
+        op = next(item for item in recipe["ops"] if item["opKey"] == "prsTermB1")
+        op.update(tPrep="77")
+        recipe["gen_state"]["S"]["times"] = {"prsTermB1": {"tmpl": op["templateId"], "tPrep": "77", "tOp": op["tOp"], "tMachine": op["tMachine"], **stamp}}
+        return recipe
+    _text, form = replayed(generated(shop, node), "КБ1", from_recipe=True)
+    label = next(item["label"] for item in form["ops"] if item["opKey"] == "prsTermB1")
+    text, back = replayed(typed(form), "КБ2")
+    stamp = back["gen_state"]["S"]["times"]["prsTermB1"]["fp"]
+    assert "Без изменений: 1" in text and "Б1" in label and json.loads(stamp)[0] == label.replace("Б1", "В1"), text
+    text, back = replayed(typed(form, fp=stamp), "КБ3")
+    assert "Без изменений: 1" in text and back["gen_state"]["S"]["times"]["prsTermB1"]["fp"] == stamp, text
+    text, _back = replayed(typed(form, fp=stamp.replace("crimp", "solder")), "КБ4")
+    assert "Держать: 1" in text and f"! снимается введённое время: операция 4 «{label}», минуты 6 + 1,28 → 6 + 30;" in text, text
 
 
 def test_a_generator_built_before_this_mode_is_refused_not_believed(shop, tmp_path):
