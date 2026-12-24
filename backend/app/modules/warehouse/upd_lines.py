@@ -406,10 +406,12 @@ def item_line(name: str, quantity: Decimal | None, unit: str, *, supplier_code: 
 def line_from_item(name: str, code: str, unit_word: str, okei: str, quantity: Decimal, **model: str) -> UpdLine:
     """A row of an ЭДО УПД, read like a scanned one (`item_line`): the article from the name, else the seller's code
     when it looks like a maker article («00-00042353» is only the seller's own number). `source` says it came from
-    the file. `model` — what a model made of the name (article, short_name, item_type, manufacturer), when asked."""
+    the file. `model` — what a model made of the name (article, short_name, item_type, manufacturer), when asked; its
+    article refused by `item_line` leaves none: the seller's code does not stand in for it."""
     code = str(code or "").strip()
     line = item_line(name, quantity, _unit(unit_word, okei), supplier_code=code, **model)
-    article = line.article or (code[:64] if _is_code(code) else "")
+    refused = not line.article and str(model.get("article") or "").strip()
+    article = line.article or (code[:64] if _is_code(code) and not refused else "")
     return replace(line, article=article, source="файл ЭДО")
 
 
@@ -512,8 +514,11 @@ def _contradicted(article: str, name: str) -> bool:
     """The printed name has the article by the loose key, but wherever it does, a sign of the one is none in the other
     (`_AGREE`; a separator in the name may be a sign lost). Where a number ends is not looked at: «КОЛЬЦО 2.5» is the
     «КОЛЬЦО2.5» of a model. A comma that lists only separates here: «НВ-4, 0,35» is «НВ-4 0,35»."""
-    (key, places), (text, printed) = (
-        (key, _places(key, gaps).translate(_ENDS_ASIDE)) for key, gaps in (_loose(_LIST_COMMA.sub("- ", one)) for one in (article.rstrip(" ,"), name)))
+    def read(one: str) -> tuple[str, str]:
+        key, gaps = _loose(_LIST_COMMA.sub("- ", _DASHES.sub("-", one)))
+        return key, _places(key, gaps).translate(_ENDS_ASIDE)
+
+    (key, places), (text, printed) = read(article.rstrip(" ,")), read(name)
     found = [start for start in range(len(text) - len(key) + 1) if text.startswith(key, start)] if key else []
     return bool(found) and not any(
         all(printed[start + at] + places[at] in _AGREE for at in range(1, len(key))) for start in found)

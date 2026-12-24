@@ -16,7 +16,7 @@ import pytest
 
 from app.modules.references.load_mirror import BUNDLED_MIRROR
 from app.modules.warehouse.upd_lines import (
-    UpdLine, find_pack, item_line, line_answer, name_article, parse_upd_lines, quantity_of, snap_articles,
+    UpdLine, find_pack, item_line, line_answer, line_from_item, name_article, parse_upd_lines, quantity_of, snap_articles,
     unit_of, _loose,
 )
 
@@ -298,7 +298,7 @@ def test_of_several_articles_that_look_alike_the_printed_one_stays():
     ("Трубка МТ-2К 6,4/3,2мм белая", "МТ-2К", "МТ-2К 6,4/3,2 белая"),
     ("Трубка МТ-2К 6,4/3,2мм белая", "МТ-2К 6.4", "МТ-2К 6,4/3,2 белая"),
     ("Трубка ТВ-40 4,5мм белая", "ТВ-40 4", "ТВ-40 4,5 белая"),
-    ("Контакт SXH-001T-P0.6", "SXH-001T-PO.6", "SXH-001T-P0.6"),
+    ("Контакт SXH-001T-P0.6", "SXH-001T-PO.6", "SXH-001T-P0.6"), ("Разъём SA2.OUT", "SA2-OUT", "SA2.OUT"),
     ("Наконечник НВИ2.5-4 КВТ", "НВИ 2,5-4", "НВИ2.5-4"),
     ("Наконечник НВИ2.5-4 КВТ", "НВИ 25-4", "НВИ2.5-4"),  # the model lost the sign
     ("Трубка МТ-2К 6,4/3,2мм белая", "МТ-2К 64", "МТ-2К 6,4/3,2 белая"),
@@ -331,32 +331,35 @@ def test_a_models_article_against_every_form_of_the_printed_place():
     no article — when the name has a sign where it has none, or digits together where it has a sign; else it stays."""
     # What stands at the place → its kind, and what `name_article` reads of the glued name (of the spaced one — nothing).
     forms = {".": ("sign", "НВИ2.5-4"), ",": ("sign", "НВИ2"), "..": ("sign", "НВИ2..5-4"), ",.": ("sign", "НВИ2"),
-             ", ": ("apart", "НВИ2"), " ": ("apart", "НВИ2"), "-": ("apart", "НВИ2-5-4"), "": ("nothing", "НВИ25-4")}
+             ". ": ("sign", "НВИ2"), " .": ("sign", "НВИ2"), ", ": ("apart", "НВИ2"), " ": ("apart", "НВИ2"), "-": ("apart", "НВИ2-5-4"), "": ("nothing", "НВИ25-4")}
     of = {"НВИ 2.5-4": (True,), "НВИ 25-4": (False,)}
     cells = 0
     for template, (form, (kind, read)), model, known in product(
-            ("Наконечник НВИ2{}5-4 КВТ", "Наконечник НВИ 2{}5-4 КВТ"), forms.items(), ("НВИ 2.5-4", "НВИ 2,5-4", "НВИ 25-4"), _orders(of)):
+            ("Наконечник НВИ2{}5-4 КВТ", "Наконечник НВИ 2{}5-4 КВТ"), forms.items(), ("НВИ 2.5-4", "НВИ 2,5-4", "НВИ 25-4", "НВИ 2-5-4"), _orders(of)):
         cells += 1
-        glued, signed = "НВИ2" in template, model != "НВИ 25-4"
+        glued, signed = "НВИ2" in template, model in ("НВИ 2.5-4", "НВИ 2,5-4")
         if glued and read.endswith("5-4"):
             article, kinds = read, (kind,)
         elif kind == "sign" and not signed or kind == "nothing" and signed:
             article, kinds = "", ()
         else:
-            article, kinds = model, ("sign" if signed else "nothing",)
+            article, kinds = model, ("sign" if signed else "apart" if model == "НВИ 2-5-4" else "nothing",)
         line = item_line(template.format(form), Decimal(1), "шт", article=model)
         assert line.article == article, (template, form, model)
         got = snap_articles([line], [(one, "партии склада") for one in known])[0].article
         assert got == (_expected(article, kinds, known, of) if article else ""), (template, form, model, known)
-        if kind != "apart":  # the name tells: never the other part
+        # The name tells: never the other part. Aside from a hyphen the model put into «25-4» itself: a sign lost, as before.
+        if kind != "apart" and (kind, article) != ("nothing", "НВИ 2-5-4"):
             assert got.replace(",", ".") != ("НВИ 25-4" if kind == "sign" else "НВИ 2.5-4"), (template, form, model, known)
-    assert cells == 2 * 8 * 3 * 4
+    assert cells == 2 * 10 * 4 * 4
 
 
 @pytest.mark.parametrize(("name", "model"), [
     ("Наконечник НШВ 1.0 КВТ", "НШВ 10"), ("Наконечник НШВ1,0 КВТ", "НШВ 10"), ("Наконечник НВИ 2.5-4 КВТ", "НВИ 25-4"),
     ("Наконечник НВИ 2,5-4 КВТ", "НВИ 25-4"), ("Наконечник НШВ 10 КВТ", "НШВ 1.0"), ("Наконечник НВИ 25-4 КВТ", "НВИ 2,5-4"),
-    ("Наконечник НВИ 5-4 КВТ", "НВИ .5-4"), ("Наконечник НШВ 1.0, 100 шт", "НШВ 10,"), ("Провод НВ-4, 0,35 красный (замена UL1007)", "НВ-4 035"),
+    ("Наконечник НВИ 5-4 КВТ", "НВИ .5-4"), ("Наконечник НШВ 1.0, 100 шт", "НШВ 10,"),
+    ("Наконечник НВИ 2,5–4 КВТ", "НВИ 25-4"), ("Наконечник НВИ 2,5-4 КВТ", "НВИ 25—4"),  # a long dash is a hyphen
+    ("Вилка 45.7373.8006", "45-7373-8006"), ("Разъём X 100.5", "X 1005"),  # the price: maybe one part ("Провод НВ-4, 0,35 красный (замена UL1007)", "НВ-4 035"),
 ])
 def test_a_refused_article_leaves_none(name, model):
     line = item_line(name, Decimal(100), "шт", article=model)
@@ -370,6 +373,7 @@ def test_a_refused_article_leaves_none(name, model):
     ("Провод ПВ-3, 2,5 белый", "ПВ-3 2,5"), ("Провод МС 16-13, 0,35", "МС 16-13 0,35"), ("Контакт (Male),22-26AWG", "(Male) 22-26AWG"),
     ("Наконечник НВИ 2..5-4 КВТ", "НВИ 2.5-4"), ("Наконечник НВИ 2 5-4 КВТ", "НВИ 2.5-4"), ("Наконечник НВИ 2-5-4 КВТ", "НВИ 2.5-4"),
     ("Набор КОЛЬЦО 2.5 мм", "КОЛЬЦО2.5"), ("Наконечник НВИ 25-4 (аналог НВИ 2.5-4)", "НВИ 2.5-4"),
+    ("Наконечник НВИ 2,5–4 КВТ", "НВИ 2.5-4"),
 ])
 def test_a_models_article_the_name_does_not_contradict_stays_and_snaps(name, model):
     line = item_line(name, Decimal(1), "шт", article=model)
@@ -385,6 +389,18 @@ def test_a_models_article_the_name_does_not_contradict_stays_and_snaps(name, mod
 ])
 def test_a_models_article_with_the_signs_of_the_name_stays(name, model):
     assert item_line(name, Decimal(1), "шт", article=model).article == model
+
+
+@pytest.mark.parametrize(("name", "model", "code", "article"), [
+    ("Вилка 45.7373.8006", "45-7373-8006", "1002345", ""),  # refused: the seller's code does not stand in
+    ("Наконечник НВИ 2.5-4", "НВИ 25-4", "НВИ25-4", ""),  # nor brings the refused one back
+    ("Наконечник НВИ 2.5-4", "НВИ 2,5-4", "НВИ25-4", "НВИ 2,5-4"),
+    ("Наконечник", "", "НВИ25-4", "НВИ25-4"), ("Наконечник", " ", "1002345", "1002345"),  # neither model nor name: as before
+    ("Наконечник", "", "00-00042353", ""),
+])
+def test_the_sellers_code_of_an_edo_row_does_not_replace_a_refused_article(name, model, code, article):
+    line = line_from_item(name, code, "шт", "796", Decimal(100), article=model)
+    assert (line.article, line.supplier_code, line.source) == (article, code, "файл ЭДО")
 
 
 def test_a_list_comma_is_the_same_with_and_without_a_space():
