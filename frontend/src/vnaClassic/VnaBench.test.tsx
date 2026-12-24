@@ -708,9 +708,7 @@ it("a refusal that advises a new curve says where it is taken: there is no key f
     ["other_planes", "Эталонная кривая к этому стенду не подходит: порт 2: кривая снята на SMA вилка, штырь, сейчас 3,5 мм вилка, штырь. Верните прежние разъёмы или снимите новую кривую"]]) {
     expect(refusalText({ code, message })).toBe(`${message}. Кривую снимают в новом окне.`);
   }
-  // Замеру отказано: сквозь начатую съёмку не меряют — а закончить её можно только там.
-  expect(refusalText({ code: "check_begun", message: "Идёт съёмка эталонной кривой: закончите её или начните заново" })).toBe("Идёт съёмка эталонной кривой: закончите её или начните заново. Кривую снимают в новом окне.");
-  for (const [code, message] of [["check_begun", "Идёт еженедельная проверка ВАЦ: закончите её или начните заново"], ["check_begun", "Идёт ежемесячная проверка ВАЦ: закончите её или начните заново"],
+  for (const [code, message] of [["check_piece", "На кабелях может стоять ВО.004 (проверка ВАЦ). Снимите его и подтвердите"],   // что стоит — точнее общих слов
     ["no_reference", "Эталонная кривая перехода ВО.004 снята и ждёт утверждения в карточке ВАЦ"], ["other_planes", "Порт 1: в карточке СИ.100 не указаны разъёмы"]]) {
     expect(refusalText({ code, message })).toBe(message);
   }
@@ -941,7 +939,7 @@ it.each(["reference", "weekly"])("a new reference curve is neither a weekly chec
 });
 
 it("a curve whose last step was broken off is not thrown away here either: it holds the stand and waits for the new window", async () => {
-  const curve = (holds: boolean) => ({ id: "c1", version: 4, kind: "reference" as "weekly", mode: "reference" as const, status: "refused" as const, refusal: { code: "stopped", message: "" }, result_text: null, holds: holds ? "Идёт съёмка эталонной кривой: закончите её или начните заново" : null,
+  const curve = (holds: boolean) => ({ id: "c1", version: 4, kind: "reference" as "weekly", mode: "reference" as const, status: "refused" as const, refusal: { code: "stopped", message: "" }, result_text: null, holds: holds ? "Идёт съёмка эталонной кривой: сначала закончите её" : null,
     started_at: "2026-12-23T12:00:00+01:00", finished_at: null, phases: [1, 2, 3].map((no) => ({ key: "si009", label: "Контрольный переход ВО.004", status: "pending" as const,
       connection_no: no, connections_total: 3, result_text: null })) });
   const after = { id: "m1", version: 4, kind: "monthly" as const, status: "passed" as const, refusal: null, result_text: null, started_at: "2026-12-23T12:10:00+01:00", finished_at: "2026-12-23T12:30:00+01:00", phases: [] };
@@ -954,6 +952,25 @@ it("a curve whose last step was broken off is not thrown away here either: it ho
     expect(dialog.queryByText(/Идёт съёмка эталонной кривой/) !== null).toBe(held);
     unmount();
   }
+});
+
+it("what a check has left on the cables: here too one line beside one key, and the word goes to the server", async () => {
+  const over = (on_cables: string | null) => state({ due: [{ kind: "weekly", due_at: null, last_at: null, status: "due" }], session: session({ version: 7, steps: allPassed, checks: [{ id: "c1", version: 7, kind: "weekly", mode: "compare", number: "ВО.004",
+    status: "passed", refusal: null, result_text: null, on_cables, started_at: "2026-12-23T12:00:00+01:00", finished_at: "2026-12-23T12:06:00+01:00", phases: [] }] }) });
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(over("Снимите ВО.004 с кабелей"));
+  const said = vi.spyOn(vnaBenchApi, "pieceRemoved").mockResolvedValue(over(null));
+  render(<VnaBench canEdit />);
+  const key = await screen.findByRole("button", { name: "Снято — к изделиям" });
+  expect(document.querySelector(".vnac-strip-text")).toHaveTextContent("Кабели заняты");
+  expect(within(screen.getByRole("region", { name: "Действие" })).getByRole("status")).toHaveTextContent(/^Снимите ВО\.004 с кабелей$/);
+  expect([...document.querySelectorAll("button.primary")].map((one) => one.textContent)).toEqual(["Снято — к изделиям"]);
+  expect(screen.queryByRole("button", { name: "проверить" })).toBeNull();
+  key.focus();
+  expect([..."N8B140", "Enter"].map((one) => fireEvent.keyDown(key, { key: one })).at(-1)).toBe(false);
+  expect(said).not.toHaveBeenCalled();
+  fireEvent.click(key);
+  await waitFor(() => expect(said).toHaveBeenCalledExactlyOnceWith("s1", 7));
+  await waitFor(() => expect(screen.queryByText("Снимите ВО.004 с кабелей")).toBeNull());
 });
 
 it("the weekly check run here says too that its adapter is a link of the stand (14.7.2)", async () => {

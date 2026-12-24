@@ -40,8 +40,10 @@ const STEPS: Record<string, (target: VnaBenchTarget) => object> = {
   "a view is lost": () => failure({}), "this sweep is lost": (target) => failure({ name: "она", target }), "another sweep is lost": () => failure({ name: "другая", target: { ...kb, position: 9 } }),
   "the VNA is off": () => ({ off: true }), "must be repeated": () => failure({ go_on: false }), "only the stop is left": () => ({ ...failure({}), can_retry: false }),
   // «Измерить» в проверке нажали, а последний шаг прерван: она держит стенд — на кабелях её мера.
-  "a begun check was broken off": () => ({ checks: [{ id: "c1", version: 1, kind: "monthly", status: "refused", holds: "Идёт ежемесячная проверка ВАЦ: закончите её или начните заново", phases: [1, 2].map((no) => ({ key: "thru", label: "Перемычка", status: no === 1 ? "passed" : "pending", connection_no: no,
+  "a begun check was broken off": () => ({ checks: [{ id: "c1", version: 1, kind: "monthly", status: "refused", holds: "Идёт ежемесячная проверка ВАЦ: сначала закончите её", phases: [1, 2].map((no) => ({ key: "thru", label: "Перемычка", status: no === 1 ? "passed" : "pending", connection_no: no,
     connections_total: 3, result_text: null })), result_text: null, refusal: { code: "stopped", message: "" }, started_at: "2026-12-22T09:00:00+01:00", finished_at: null }] }),
+  "a piece of a check is on the cables": () => ({ checks: [{ id: "c1", version: 1, kind: "weekly", mode: "compare", status: "passed", on_cables: "Снимите ВО.004 с кабелей", phases: [], result_text: null, refusal: null,
+    started_at: "2026-12-22T09:00:00+01:00", finished_at: "2026-12-22T09:01:00+01:00" }] }),
   "a check of the VNA waits": () => ({ checks: [{ id: "c1", version: 1, kind: "monthly", status: "pending", phases: [{ key: "thru", label: "Перемычка", status: "pending", connection_no: 1, connections_total: 3, result_text: null }],
     result_text: null, refusal: null, started_at: "2026-12-22T09:00:00+01:00", finished_at: null }] }), "a failed check stops the VNA": () => ({ stopped: true }),
 };
@@ -102,6 +104,18 @@ it("a waiting check goes before a plan that was not read: there is nothing to re
   for (let turn = 0; turn < 3; turn += 1) await act(async () => {});
   expect([...document.querySelectorAll(".vb-keys button")].map((key) => key.textContent)).toEqual(["Продолжить проверку ВАЦ"]);
   expect(document.querySelector(".vb-read")).not.toHaveTextContent("План замера не прочитан");
+});
+
+it.each(["carried", "extra"])("what a check has left on the cables goes before the stand of the piece (%s) and before a plan that was not read", async (stood) => {
+  for (const plan of [usual, null]) {
+    show(bench(kb, plan, STANDS[stood], STEPS["a piece of a check is on the cables"](kb), verdict({})), plan);
+    await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
+    for (let turn = 0; turn < 3; turn += 1) await act(async () => {});
+    expect([...document.querySelectorAll(".vb-keys button")].map((key) => key.textContent)).toEqual(["Снято — к изделиям"]);   // ни «Перемерить», ни причины перемера
+    expect(document.querySelector(".vb-read")).toHaveTextContent(/Снимите ВО\.004 с кабелей$/);   // последней строкой, прямо над клавишей — и под итогом прошлого замера
+    expect(document.querySelector(".vb-read")).not.toHaveTextContent("План замера не прочитан");
+    cleanup(); vi.restoreAllMocks();
+  }
 });
 
 it.each(Object.keys(STEPS))("one main key: %s", async (step) => {

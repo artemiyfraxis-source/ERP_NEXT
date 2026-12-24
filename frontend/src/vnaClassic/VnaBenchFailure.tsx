@@ -1,7 +1,7 @@
 import { ConfirmWindow } from "../TaskCardWindows";
 import { formatServerClock } from "../serverTime";
 import type { VnaBenchCalibration, VnaBenchFailureView, VnaBenchSession, VnaRetrySaid } from "./vnaBenchApi";
-import { CURVE_ELSEWHERE, begunCheck, linksKey, otherLinks, retriesChosen, retrySaid, type BenchChosen } from "./vnaBenchWorkflow";
+import { CURVE_ELSEWHERE, linksKey, onCables, otherLinks, retriesChosen, retrySaid, type BenchChosen } from "./vnaBenchWorkflow";
 import "../VnaBenchFailure.css";
 
 /* Неудачная команда прибора и остановка сеанса (22.12.2026). В тот день рядом с «Повторить» стояла «Восстановить»: её
@@ -44,7 +44,7 @@ export function BenchFailure({ session, chosen, canRecover, busy, busyKey, onRet
       <strong>{what}</strong>{" "}{rest && !other && <span>{rest}</span>}
       {other && <span>{failure.mode === "reference" ? `${CURVE_ELSEWHERE} — повторите там.` : links
         ? `На экране другие переходы или их файлы, а «Повторить» снимет ${[failure.name, failure.through].filter(Boolean).join(" ")}. Измерьте заново${replaced ? " — или верните прежние переходы" : ""}.`
-        : failure.check_id ? `На экране выбрано другое, а «Повторить» снимет фазу проверки: ${failure.name}. ${begunCheck(session) ? "Начните" : "Измерьте выбранное — или начните"} проверку заново.`
+        : failure.check_id ? `На экране выбрано другое, а «Повторить» снимет фазу проверки: ${failure.name}. ${onCables(session) ? "Начните" : "Измерьте выбранное — или начните"} проверку заново.`
           : `На экране выбрано другое, а «Повторить» снимет ${failure.name}. Измерьте выбранное — или подключите ${failure.name} и выберите его снова.`}</span>}
       {failure.go_on && !other && <span className="machine-muted">Можно и просто продолжить: {failure.check_id ? "начать проверку заново" : "выбрать другое изделие или измерить это"}. Не помогает — «···», «Прервать сеанс».</span>}
       {failure.detail && <details><summary>Подробности</summary><code>{failure.detail}</code></details>}

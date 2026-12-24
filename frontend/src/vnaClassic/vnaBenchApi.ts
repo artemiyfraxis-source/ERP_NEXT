@@ -329,9 +329,12 @@ export interface VnaBenchCheck {
   /** Еженедельная: переход `number` служит и переходом стенда (проект изм. 3, 14.7.2). */
   number?: string;
   shared?: boolean;
-  /** Проверка держит стенд: её мера или контрольный переход на кабелях с первого «Измерить», и изделия не меряют, пока она не закончена, —
-   *  почему, словами отказа. Не больше одной в сеансе; решает сервер, окна сами этого не считают. Прежний сервер поля не присылает. */
+  /** Проверка начата, и её продолжают: в ней нажимали «Измерить», к ней ведёт главная клавиша. Не больше одной в сеансе; решает сервер, окна
+   *  сами этого не считают. Прежний сервер поля не присылает. */
   holds?: string | null;
+  /** «Снимите ВО.004 с кабелей»: мера этой проверки или контрольный переход, может быть, ещё на кабелях — и когда проверка закончена, начата
+   *  заново или брошена. Пока оператор не скажет, что снял (`pieceRemoved`), сервер откажет любому замеру. Не больше одной в сеансе. */
+  on_cables?: string | null;
   status: VnaBenchStatus;
   phases: VnaBenchCheckPhase[];
   result_text: string | null;
@@ -723,6 +726,9 @@ export const vnaBenchApi = {
   /** Выполнить текущую фазу проверки (после того, как оператор подключил то, что сказано). */
   checkNext: (sessionId: string, checkId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/checks/${id(checkId)}/next`, { version }),
+  /** «Снято — к изделиям»: мера проверки или контрольный переход сняты с кабелей. Слово оператора — в журнале ВАЦ. */
+  pieceRemoved: (sessionId: string, version: number) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/check-piece/removed`, { version }),
   /** Прервать текущую команду и вернуть прибор оператору. */
   /** Прервать сеанс. `dropCalibration` — оператор подтвердил, что действующая калибровка будет стёрта: без этого сервер откажет. */
   abort: (sessionId: string, version: number, dropCalibration = false) =>
@@ -817,7 +823,7 @@ const REFUSALS: Record<string, string> = {
   refused: "Команда не выполнена.",
 };
 /** Коды, у которых текст сервера точнее общего: в нём номер СИ, список мер, имя поля. */
-const DETAILED = new Set(["vna_not_connected", "station_setup", "no_fixture_file", "no_reference", "check_begun", "other_planes", "kit_choice", "conflict", "invalid", "not_mating", "not_found", "refused",
+const DETAILED = new Set(["vna_not_connected", "station_setup", "no_fixture_file", "no_reference", "check_piece", "other_planes", "kit_choice", "conflict", "invalid", "not_mating", "not_found", "refused",
   // 02.12.2026: причина плана (какая полоса, какой шаг, какой АКМ) точнее общей фразы — её и показывает строка у кнопки.
   "other_calibration", "points_over_limit", "no_band", "no_norm"]);
 /** Что делать — к причинам плана, которые сервер говорит словами реестра (владелец 02.12.2026: «объясняй по-русски»). */

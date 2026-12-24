@@ -18,7 +18,8 @@ import { qualityApi, type PassportQueue } from "../qualityApi";
 import { latestVerdict, verdictBig } from "../vswrLegacyBorder";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
 import { useByHand, useTyped } from "../vnaTyped";
-import { CURVE_ELSEWHERE, benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, isCurveRun, kitDefaultFixtures, kitMainAction, linksKey, linksNamed, openCheck, sameObject, withLinks, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
+import { HandKey } from "../VnaHandKey";
+import { CURVE_ELSEWHERE, benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, isCurveRun, kitDefaultFixtures, kitMainAction, linksKey, linksNamed, onCables, openCheck, sameObject, withLinks, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
 import {
   CALIBRATION_REFUSALS,
   arinstBenchApi,
@@ -1228,6 +1229,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
   /** Новый сеанс под объект: на частой сетке (шаг прил. А.2 выбранной КБ) или на полосе ЭТК КБ / сетке «ОТК — переход». */
   const reopenInput = (): VnaBenchSessionInput | undefined => plan?.grid_step_mhz ? { step_mhz: plan.grid_step_mhz } : sessionInput(target);
   async function execute() {
+    if (action.kind === "removed") { if (session && canEdit && !busy) await act("check-piece", () => vnaBenchApi.pieceRemoved(session.id, session.version)); return; }
     if (!canEdit || busy || actionReason) return;
     if (action.kind === "open") { await open(session ? reopenInput() : sessionInput(target)); return; }
     if (!session) return;
@@ -1363,6 +1365,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
         <span className="machine-muted">{gridText ? `Сетка ${gridText}. ` : ""}{STEP_HINTS.calibration}</span></>;
     }
     if (running) return <strong>{hint}</strong>;
+    if (action.kind === "removed") return <strong role="status">{onCables(session)}</strong>;
     if (target && plan && !plan.refusal && !verdict?.final) {
       return <>{plan.connection_hint && <strong>{plan.connection_hint}</strong>}
         <span className="machine-muted">Калибровка {clock(state.calibration.calibrated_at)} покрывает {bandMhz(plan.band_mhz[0], plan.band_mhz[1])}
@@ -1388,6 +1391,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     // Повторный замер КБ, у изделия которой замер уже записан (СТО ФРАК-002 п. 12.4.1): сначала причина.
     // Повторный замер (СТО ФРАК-002 п. 12.4.1): КБ с записанным замером — сразу форма причины; после отказа сервера
     // `remeasure_reason` (объект уже измерен в сеансе, замер из другого сеанса) — тоже, с сохранённым текстом.
+    if (action.kind === "removed") return stopOnly ? null : <HandKey key="removed" className="primary vnac-big" disabled={busy} onPress={() => void execute()}>{action.label}</HandKey>;
     if (!finalShown && (remeasureAsked || kbOnRecord())) return remeasureForm();
     if (finalShown) return null;
     // Пока не выбрано, что меряем, кнопки «Измерить» нет: причина — строкой рядом (рендер владельца 21.12.2026).
@@ -1624,7 +1628,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     checkId: kitMode || target ? null : openCheck(session)?.id ?? null, chainToken: target && plan?.chain_token || null,
     // Второе касание кнопки «Вернуть переходы…» не должно попасть по «Повторить», пока на схеме ещё прежние.
     planning: Boolean(sessionId && target && !kitMode && !plan && !error) };
-  return <>{header(<VnaStatusStrip status={standStatus} state={state} onChecks={openChecks} />, chosen, restoreLinks)}
+  return <>{header(<VnaStatusStrip status={standStatus} state={state} onChecks={action.kind === "removed" ? undefined : openChecks} />, chosen, restoreLinks)}
   <div className="vna-bench-body" hidden={!visible}>
     {configurator}
     {candidates && candidates.length === 0 && (missing

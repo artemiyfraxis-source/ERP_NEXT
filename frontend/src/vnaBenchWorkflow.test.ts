@@ -55,7 +55,7 @@ describe("the single workplace action", () => {
     const check = (id: string, kind: "monthly" | "reference" | "weekly", extra: object = {}) => ({ id, version: 1, kind, status: "pending" as const, phases: [phase("pending"), phase("pending")],
       result_text: null, refusal: null, started_at: "", finished_at: null, ...extra });
     const kind = (...checks: ReturnType<typeof check>[]) => { value.session!.checks = checks; return benchMainAction(value, target, plan).kind; };
-    const holds = "Идёт ежемесячная проверка ВАЦ: закончите её или начните заново", stopped = { status: "refused", refusal: { code: "stopped", message: "" } };
+    const holds = "Идёт ежемесячная проверка ВАЦ: сначала закончите её", stopped = { status: "refused", refusal: { code: "stopped", message: "" } };
     // Съёмку кривой открыли, но «Измерить» в ней не нажимали: выбранное изделие меряют; ничего не выбрано — больше на стенде делать нечего.
     expect(kind(check("c", "reference"))).toBe("measure");
     expect(benchMainAction(value, null, null)).toEqual({ kind: "check", label: "Продолжить проверку ВАЦ" });
@@ -69,6 +69,27 @@ describe("the single workplace action", () => {
     expect(kind(check("m", "monthly", { ...stopped, phases: [phase("passed"), phase("pending")] }))).toBe("measure");
     value.calibration.valid = false;
     expect(kind(check("m", "monthly"))).toBe("step");
+  });
+
+  it("what a check has left on the cables comes off before any item, whatever became of the check; the word of the server alone decides", () => {
+    const value = state(), LEFT = "Снимите ВО.004 с кабелей";
+    const check = (id: string, kind: "monthly" | "reference" | "weekly", extra: object = {}) => ({ id, version: 1, kind, status: "pending" as const, phases: [], result_text: null, refusal: null, started_at: "", finished_at: null, ...extra });
+    const at = (...checks: ReturnType<typeof check>[]) => { value.session!.checks = checks; return [benchMainAction(value, target, plan).kind, benchMainAction(value, null, null).kind]; };
+    const over = { status: "passed", finished_at: "x", on_cables: LEFT }, given = { status: "refused", refusal: { code: "stopped", message: "" }, on_cables: LEFT };
+    at(check("w", "weekly", over));
+    expect(benchMainAction(value, target, plan)).toEqual({ kind: "removed", label: "Снято — к изделиям" });
+    for (const kind of ["weekly", "monthly", "reference"] as const) expect(at(check("a", kind, over))).toEqual(["removed", "removed"]);
+    // Начали заново или другую поверх: шаг проверки ждёт — ведут к нему; съёмку могли открыть случайно, и выбранное изделие важнее её.
+    expect(at(check("a", "monthly", given), check("b", "monthly"))).toEqual(["check", "check"]);
+    expect(at(check("a", "reference", given), check("b", "reference"))).toEqual(["removed", "check"]);
+    expect(at(check("a", "monthly", { holds: "Идёт ежемесячная проверка ВАЦ: сначала закончите её", on_cables: LEFT }))).toEqual(["check", "check"]);
+    // Сказали «снято», откалибровали заново или сервер об этом не говорит — изделия.
+    expect(at(check("w", "weekly", { ...over, on_cables: null }))).toEqual(["measure", "measure"]);
+    // Не пройдена: замеры стоят, дальше снова проверка. Калибровки нет: сначала она — АКМ встанет на место меры.
+    value.due = [{ kind: "weekly", due_at: null, last_at: "x", status: "failed" }];
+    expect(at(check("w", "weekly", { ...over, status: "failed" }))).toEqual(["measure", "measure"]);
+    value.due = []; value.calibration.valid = false;
+    expect(at(check("w", "weekly", over))).toEqual(["step", "step"]);
   });
 
   it("says where a check is now", () => {

@@ -1,7 +1,7 @@
 import { ConfirmWindow } from "./TaskCardWindows";
 import { formatServerClock } from "./serverTime";
 import type { VnaBenchCalibration, VnaBenchFailureView, VnaBenchSession, VnaBenchTarget, VnaRetrySaid } from "./vnaBenchApi";
-import { begunCheck, calibrationDone, linksKey, otherLinks, retriesChosen, retrySaid, type BenchChosen } from "./vnaBenchWorkflow";
+import { calibrationDone, linksKey, onCables, otherLinks, retriesChosen, retrySaid, type BenchChosen } from "./vnaBenchWorkflow";
 import "./VnaBenchFailure.css";
 
 /* Неудачная команда прибора и остановка сеанса (22.12.2026). В тот день рядом с «Повторить» стояла «Восстановить»: её
@@ -50,7 +50,7 @@ export function BenchFailure({ session, chosen, canRecover, busy, busyKey, onRet
   const other = stuck && Boolean(session.can_retry) && !retriesChosen(failure, chosen);
   const lost = [failure.name, failure.through].filter(Boolean).join(" ");   // «СИ.050 через СИ.061 (порт 1)»
   const links = other && otherLinks(failure, chosen);
-  const held = Boolean(begunCheck(session));   // проверка держит стенд: советовать замер нельзя, сервер в нём откажет
+  const held = Boolean(onCables(session));   // на кабелях, может быть, мера проверки: советовать замер нельзя, сервер в нём откажет
   // Другие — потому что их сменили на схеме; иначе программа подобрала другие или сменился файл: возвращать нечего.
   const replaced = links && linksKey(chosen.target!) !== linksKey(failure.target!);
   // Жирным — что случилось; что с прибором и что нажать — обычным текстом.

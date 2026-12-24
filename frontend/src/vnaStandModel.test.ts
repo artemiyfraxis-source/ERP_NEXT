@@ -234,6 +234,11 @@ it("never calls the stand ready while a failed check of the VNA stops the measur
     .toEqual({ tone: "warn", text: "Проверка ВАЦ ждёт", detail: "Проверка не закончена: что и куда подключить — в её окне." });
 });
 
+it("a piece of a check on the cables: the stand is not ready, whatever is chosen", () => {
+  const action = { kind: "removed" as const, label: "Снято — к изделиям" };
+  for (const extra of [{}, { target: kb }, { target: kb, plan: {} as VnaBenchPlan }]) expect(status({ state: stateOf({ session: sessionOf() }), action, ...extra })).toEqual({ tone: "warn", text: "Кабели заняты" });
+});
+
 it("walks from no session to ready: warm-up, calibration, nothing chosen, plan, ready", () => {
   expect(status({ state: stateOf(), session: null, action: { kind: "open", label: "Открыть сеанс" } })).toEqual({ tone: "neutral", text: "Сеанс не открыт" });
   const warm = stateOf({ device: { ...stateOf().device, warmup_min: 10 }, session: sessionOf() });

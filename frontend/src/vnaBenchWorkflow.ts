@@ -7,7 +7,7 @@ export const benchSteps = (session: VnaBenchSession): VnaBenchStepKey[] =>
 export const calibrationDone = (session: VnaBenchSession): boolean =>
   benchSteps(session).every((key) => session.steps.find((step) => step.key === key)?.status === "passed");
 export type BenchAction = {
-  kind: "open" | "step" | "measure" | "connection" | "record" | "wait" | "check" | "kit-capture" | "kit-band" | "kit-save" | "kit-activate";
+  kind: "open" | "step" | "measure" | "connection" | "record" | "wait" | "check" | "removed" | "kit-capture" | "kit-band" | "kit-save" | "kit-activate";
   label: string;
   reason?: string;
   step?: "calibration";
@@ -29,8 +29,15 @@ export interface BenchChosen { target: VnaBenchTarget | null; capture: KitCaptur
   /** «Повторить» отказано: сторона перехода на странице не та, что на стенде, — исправить её и прочитать план заново. */
   turned?: (text: string, after: VnaBenchState) => void }
 
-/** Проверка, которая держит стенд: на кабелях её мера или контрольный переход, изделия не меряют. Какая и почему — говорит сервер. */
+/** Проверка, которую продолжают: в ней нажимали «Измерить». Какая — говорит сервер. */
 export const begunCheck = (session: VnaBenchSession | null): VnaBenchCheck | null => session?.checks.find((check) => check.holds) ?? null;
+/** Что снять с кабелей, прежде чем мерить изделия: «Снимите ВО.004 с кабелей». "" — ничего: сервер замеру не откажет. Кабелей не видит никто,
+ *  кроме оператора, — поэтому говорит сервер, а кончается это его словом или новой калибровкой. */
+export const onCables = (session: VnaBenchSession | null): string => session?.checks.find((check) => check.on_cables)?.on_cables ?? "";
+/** Проверке делать больше нечего, а её мера, может быть, ещё на кабелях. Не пройдена — замеры стоят, и дальше снова проверка, а не изделия. */
+const toTakeOff = (state: VnaBenchState, session: VnaBenchSession | null): boolean =>
+  Boolean(onCables(session)) && state.calibration.valid && !state.due?.some((due) => due.status === "failed");
+const TAKEN_OFF = "Снято — к изделиям";
 /** Незаконченная проверка сеанса: на кабелях её мера. */
 export const openCheck = (session: VnaBenchSession | null): VnaBenchCheck | null => {
   const last = session?.checks.at(-1);
@@ -177,6 +184,7 @@ export function benchMainAction(state: VnaBenchState, target: VnaBenchTarget | n
   // продолжить. Съёмку кривой могли открыть и случайно: пока «Измерить» в ней не нажимали, выбранное изделие меряют.
   const begun = begunCheck(session), waits = begun ?? session?.checks.find((check) => check.status === "pending");
   if (waits && state.calibration.valid && (begun || !target || !isCurveRun(waits))) return { kind: "check", label: "Продолжить проверку ВАЦ" };
+  if (toTakeOff(state, session)) return { kind: "removed", label: TAKEN_OFF };
   if (!session) return { kind: "open", label: target?.kind === "assembly" ? "Открыть сеанс для КБ" : "Открыть сеанс" };
   // Калибровка сеанса не годится объекту (полоса, шаг прил. А.2): новый сеанс на нужной сетке и снова АКМ (владелец 02.12.2026).
   if (plan?.refusal?.code === "other_calibration") return { kind: "open", label: plan.grid_step_mhz ? "Откалибровать на частой сетке" : "Откалибровать под этот объект",

@@ -104,6 +104,16 @@ it("a check of the VNA that waits is finished at the bench: the panel says so an
   expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Закрыть сеанс"]);
 });
 
+it("what a check has left on the cables is said off at the bench: the panel names it and measures nothing", async () => {
+  const left = bench([]);
+  left.session!.checks = [{ id: "c1", version: 3, kind: "weekly", status: "passed", phases: [], on_cables: "Снимите ВО.004 с кабелей", result_text: null, refusal: null, started_at: "2026-12-08T10:05:00+01:00", finished_at: "2026-12-08T10:06:00+01:00" }];
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(left);
+  open();
+  expect(await screen.findByText("Снимите ВО.004 с кабелей и подтвердите это в окне стенда: «Снято — к изделиям».")).toBeInTheDocument();
+  await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
+  expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Закрыть сеанс"]);
+});
+
 it("names what closing the session would lose: the calibration, each check, a reference curve that is being measured", () => {
   const state = bench([]), check = (kind: "weekly" | "reference", id: string) => ({ id, version: 3, kind, status: "pending" as const, phases: [], result_text: null, refusal: null,
     started_at: "2026-12-08T10:05:00+01:00", finished_at: null });

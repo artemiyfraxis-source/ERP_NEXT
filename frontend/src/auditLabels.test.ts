@@ -250,6 +250,12 @@ it("reads what was decided about a check of the VNA: the piece taken once more a
   expect(said({ ...curve, made: 1, seen: [] })).toBe("съёмка эталонной кривой · снято подключений: 1 · начата новая");
 });
 
+it("reads who has cleared the cables of the VNA after a check, and of what", () => {
+  expect(auditEventName("production.vna_check_piece_removed")).toBe("Кабели ВАЦ освобождены после проверки");
+  expect(auditDetails({ session_id: "15a1ac70-e92c-4a5f-ad12-4a14d7ee5138", check_id: "15e010b2-8450-4147-adc7-afc26e99b98b", piece: "мера КЗ розетка 6650F27-DF", calibration_id: "15e010b2-8450-4147-adc7-afc26e99b98b", steps: 27 },
+    "production.vna_check_piece_removed")).toBe("снято: мера КЗ розетка 6650F27-DF");
+});
+
 it("reads the positions of a kit request renamed by the composition: было → стало", () => {
   expect(auditEventName("fulfillment.positions_renamed")).toBe("Позиции заявки переименованы по составу");
   expect(auditDetails({

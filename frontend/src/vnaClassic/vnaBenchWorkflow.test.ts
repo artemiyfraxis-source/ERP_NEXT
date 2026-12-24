@@ -197,8 +197,16 @@ it("while a new reference curve waits for a connection, the main key says where 
   const held = (mode: "compare" | "reference", holds: string) => { const value = state();
     value.session = { ...value.session!, checks: [{ id: "c", version: 1, kind: "weekly", mode, status: "refused", phases: [], result_text: null, refusal: null, holds, started_at: "", finished_at: null }] };
     return benchMainAction(value, target, plan); };
-  expect(held("reference", "Идёт съёмка эталонной кривой: закончите её или начните заново")).toEqual({ kind: "wait", label: "Измерить", reason: "Кривую снимают в новом окне — закончите её там" });
-  expect(held("compare", "Идёт еженедельная проверка ВАЦ: закончите её или начните заново")).toEqual({ kind: "wait", label: "Измерить", reason: "Идёт еженедельная проверка ВАЦ: закончите её или начните заново" });
+  expect(held("reference", "Идёт съёмка эталонной кривой: сначала закончите её")).toEqual({ kind: "wait", label: "Измерить", reason: "Кривую снимают в новом окне — закончите её там" });
+  expect(held("compare", "Идёт еженедельная проверка ВАЦ: сначала закончите её")).toEqual({ kind: "wait", label: "Измерить", reason: "Идёт еженедельная проверка ВАЦ: сначала закончите её" });
+});
+
+it("what a check has left on the cables comes off first here too, once no check waits and none has stopped the measurements", () => {
+  const at = (check: object, extra: object = {}, chosen: VnaBenchTarget | null = target) => { const value = { ...state(), ...extra };
+    value.session = { ...value.session!, checks: [{ id: "c", version: 1, kind: "weekly", mode: "compare", status: "passed", phases: [], result_text: null, refusal: null, on_cables: "Снимите ВО.004 с кабелей", started_at: "", finished_at: "x", ...check }] };
+    return benchMainAction(value as VnaBenchState, chosen, plan).kind; };
+  expect([at({}), at({}, {}, null), at({ on_cables: null }), at({ status: "pending", finished_at: null })]).toEqual(["removed", "removed", "measure", "wait"]);
+  expect(at({ status: "failed" }, { due: [{ kind: "weekly", due_at: null, last_at: "x", status: "failed" }] })).toBe("measure");
 });
 
 it("the check the screen is in: the last one that has not finished, a lost sweep of its phase included", () => {

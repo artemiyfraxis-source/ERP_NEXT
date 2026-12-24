@@ -116,18 +116,18 @@ it("while a check holds the stand one line names it and where it is, with no key
   const due = [{ kind: "weekly" as const, due_at: null, last_at: null, status: "due" as const }, { kind: "monthly" as const, due_at: null, last_at: "2026-12-22T08:00:00+01:00", status: "failed" as const }];
   const steps = (made: number, all: number) => Array.from({ length: all }, (_, no) => ({ status: no < made ? "passed" : "pending" }));
   const at = (check: object | null, status = "open", led = false) => <VnaCheckNotice onChecks={() => undefined} led={led} state={{ due, session: { status, checks: check ? [{ finished_at: null, ...check }] : [] } } as unknown as VnaBenchState} />;
-  const { container, rerender } = render(at({ kind: "reference", holds: "Идёт съёмка эталонной кривой: закончите её или начните заново", phases: steps(1, 3) }));
+  const { container, rerender } = render(at({ kind: "reference", holds: "Идёт съёмка эталонной кривой: сначала закончите её", phases: steps(1, 3) }));
   const said = () => container.querySelector(".vb-notice")!, keys = () => container.querySelectorAll("button").length;
   expect(said()).toHaveTextContent(/^Проверка ВАЦ начата: эталонная кривая, подключение 2 из 3 — изделия не измеряются$/);
   expect([keys(), container.querySelectorAll("p").length]).toEqual([0, 1]);
-  rerender(at({ kind: "monthly", status: "refused", holds: "Идёт ежемесячная проверка ВАЦ: закончите её или начните заново", phases: steps(4, 21) }));
+  rerender(at({ kind: "monthly", status: "refused", holds: "Идёт ежемесячная проверка ВАЦ: сначала закончите её", phases: steps(4, 21) }));
   expect(said()).toHaveTextContent(/^Проверка ВАЦ начата: ежемесячная, шаг 5 из 21 — изделия не измеряются$/);
-  rerender(at({ kind: "monthly", holds: "Идёт ежемесячная проверка ВАЦ: закончите её или начните заново", phases: [] }));   // карточку стенда изменили посреди проверки
+  rerender(at({ kind: "monthly", holds: "Идёт ежемесячная проверка ВАЦ: сначала закончите её", phases: [] }));   // карточку стенда изменили посреди проверки
   expect(said()).toHaveTextContent(/^Проверка ВАЦ начата: ежемесячная — изделия не измеряются$/);
   rerender(at({ kind: "weekly", holds: "Идёт…", phases: steps(0, 1) }));
   expect(said()).toHaveTextContent(/^Проверка ВАЦ начата: еженедельная, подключение 1 из 1 — изделия не измеряются$/);
   // Ничего не начато, прежний сервер или сеанс закрыт — сроки и клавиша на месте; к открытой проверке ведёт главная клавиша — второй нет.
-  for (const back of [at(null), at({ kind: "monthly", status: "pending", phases: steps(4, 21) }), at({ kind: "monthly", holds: "Идёт ежемесячная проверка ВАЦ: закончите её или начните заново", phases: [] }, "closed")]) {
+  for (const back of [at(null), at({ kind: "monthly", status: "pending", phases: steps(4, 21) }), at({ kind: "monthly", holds: "Идёт ежемесячная проверка ВАЦ: сначала закончите её", phases: [] }, "closed")]) {
     rerender(back);
     expect(said()).toHaveTextContent("Еженедельная проверка ВАЦ ещё не выполнялась");
     expect([keys(), said().getAttribute("data-tone")]).toEqual([1, "danger"]);

@@ -615,6 +615,7 @@ export function deriveStandStatus(input: StatusInput): StandStatus {
   if (!session) return { tone: "neutral", text: "Сеанс не открыт" };
   if (action.kind === "wait") return { tone: "neutral", text: "Прибор занят", detail: action.reason ?? action.label };
   if (action.kind === "check") return { tone: "warn", text: "Проверка ВАЦ ждёт", detail: "Проверка не закончена: что и куда подключить — в её окне." };
+  if (action.kind === "removed") return { tone: "warn", text: "Кабели заняты" };   // чем — строкой над клавишей
   if (action.kind === "step") {
     // Первая калибровка — обычный шаг, а не отклонение: цвета нет.
     return action.label.startsWith("Откалибровать заново") ? { tone: "warn", text: "Калибровка истекла" } : { tone: "neutral", text: "Нужна калибровка" };

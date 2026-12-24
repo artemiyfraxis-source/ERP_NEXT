@@ -57,10 +57,12 @@ const unwritten = (check: VnaBenchCheck): number => check.phases.filter((phase) 
 /** Незаконченная ежемесячная проверка или съёмка кривой, которую новая проверка бросит: в ней уже что-то сняли или решили повторить меру. */
 export const canLeave = (check: VnaBenchCheck | null | undefined): check is VnaBenchCheck => Boolean(check && !check.finished_at
   && (check.kind === "monthly" && check.journaled || (check.kind === "monthly" || isCurveRun(check)) && unwritten(check) > 0));
+const ENDS: Record<string, string> = { reference: "Съёмка эталонной кривой", weekly: "Еженедельная проверка", monthly: "Ежемесячная проверка" };
 function lostWith(check: VnaBenchCheck): string {
   const made = unwritten(check), said = countLabel(made, ["подключение", "подключения", "подключений"]);
-  if (isCurveRun(check)) return `Снятое для эталонной кривой — ${said} из ${check.phases.length} — в счёт не пойдёт.`;
   if (check.journaled) return `Повтор меры останется незаконченным${made ? ` — ${said} не в счёт` : ""}. Прежняя проверка — в журнале, она не пройдена.`;
+  if (!made) return `${ENDS[check.kind] ?? "Проверка"} прервётся: в ней ещё ничего не снято.`;
+  if (isCurveRun(check)) return `Снятое для эталонной кривой — ${said} из ${check.phases.length} — в счёт не пойдёт.`;
   const out = piecesOut(checkPieces(check.phases));
   return `Всё снятое — ${said} из ${check.phases.length} — в новую проверку не войдёт.${out.length ? ` Вне допуска: ${out.join("; ")}; это назовёт журнал новой проверки.` : ""}`;
 }

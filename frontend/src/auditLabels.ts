@@ -347,6 +347,7 @@ const EVENT_NAMES: Record<string, string> = {
   "production.vna_check_annulled": "Непройденная проверка ВАЦ аннулирована",
   "production.vna_check_repeat_asked": "Повтор меры в проверке ВАЦ",
   "production.vna_check_abandoned": "Начатая проверка ВАЦ прервана",
+  "production.vna_check_piece_removed": "Кабели ВАЦ освобождены после проверки",
   "production.vna_control_adapter_appointed": "Назначен контрольный переход ВАЦ",
   "production.vna_reference_curve_approved": "Утверждена эталонная кривая ВАЦ",
   "production.vna_screen_shown": "Экран КСВН показан",
@@ -877,6 +878,7 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
         : details.new_session_id && details.new_session_id !== details.session_id ? "новая начата в другом сеансе" : "начата новая"].filter(Boolean)
       : [`мера: ${shown(details.piece)}`, out && `вне допуска: ${out}`, `причина: ${shown(details.reason)}`].filter(Boolean);
   }
+  if (eventType === "production.vna_check_piece_removed") return [`снято: ${shown(details.piece)}`];
   if (eventType === "warehouse.agent_bench_key_recovered") {
     const state = String(details.key_state ?? "");
     const why = state === "ending" ? `кончался (осталось дней: ${shown(details.days_left)})` : BENCH_KEY_STATES[state] ?? shown(state);

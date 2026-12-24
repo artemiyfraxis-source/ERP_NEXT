@@ -283,6 +283,9 @@ it("a new reference curve is left like a check: by what has been taken of it, to
   expect([curve(0), curve(1), curve(2), curve(3, { finished_at: "x" }), undefined].map(canLeave)).toEqual([false, true, true, false, false]);
   const said = (...left: VnaBenchCheck[]) => leaveWords(...left).replaceAll("\u00a0", " ");
   expect(said(curve(2))).toBe("Снятое для эталонной кривой — 2 подключения из 3 — в счёт не пойдёт. Калибровка останется.");
+  // Начали, а снять ещё ничего не успели: в счёт идти нечему, но прервётся она всё равно.
+  expect(said(curve(0))).toBe("Съёмка эталонной кривой прервётся: в ней ещё ничего не снято. Калибровка останется.");
+  expect(said(check({ kind: "weekly", mode: "compare" }), check())).toBe("Еженедельная проверка прервётся: в ней ещё ничего не снято. Ежемесячная проверка прервётся: в ней ещё ничего не снято. Калибровка останется.");
   expect(said(check({ phases: phases({ open_p1: GOOD }) }), curve(1))).toBe("Всё снятое — 3 подключения из 21 — в новую проверку не войдёт. "
     + "Снятое для эталонной кривой — 1 подключение из 3 — в счёт не пойдёт. Калибровка останется.");
 });
@@ -355,7 +358,7 @@ it("the check to work with: the one that goes on, else the last monthly one unti
 
 it("the check that holds the stand comes first: before a curve that waits for the approval and before one that was only opened", () => {
   const of = (...checks: VnaBenchCheck[]) => workingCheck(session({ checks }))?.id ?? null;
-  const held = (extra: Partial<VnaBenchCheck> = {}) => check({ id: "m", status: "refused", refusal: { code: "stopped", message: "" }, holds: "Идёт ежемесячная проверка ВАЦ: закончите её или начните заново", ...extra });
+  const held = (extra: Partial<VnaBenchCheck> = {}) => check({ id: "m", status: "refused", refusal: { code: "stopped", message: "" }, holds: "Идёт ежемесячная проверка ВАЦ: сначала закончите её", ...extra });
   const curve = (extra: Partial<VnaBenchCheck> = {}) => check({ id: "c", kind: "reference", mode: "reference", phases: [], ...extra });
   const measured = curve({ status: "passed", finished_at: "x", approved: false });
   expect([of(measured), of(check({ id: "m", status: "refused" }), measured)]).toEqual(["c", "c"]);
