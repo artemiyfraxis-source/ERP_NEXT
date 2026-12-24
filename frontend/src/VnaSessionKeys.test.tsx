@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { productionApi } from "./api";
 import { VnaBench } from "./VnaBench";
-import { vnaBenchApi, type VnaBenchPlan, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
+import { vnaBenchApi, type VnaBenchPlan, type VnaBenchState, type VnaBenchTarget, type VnaPlanBefore } from "./vnaBenchApi";
 
 /* Сеанс открыт: главная клавиша в трёх состояниях калибровки. План до сеанса (#1661) её не меняет: файл проходит и на окне до него. */
 
@@ -46,4 +46,36 @@ it.each([
   if (calibration !== "valid") fireEvent.click(await screen.findByLabelText(/Разъёмы осмотрены/));
   await waitFor(() => expect(Array.from(document.querySelectorAll(".vna-bench button.primary:not(:disabled)")).map((button) => button.textContent)).toEqual([key]));
   if (calibration !== "valid") expect(screen.queryByRole("button", { name: /^(Выбрать парный переход|Поставить переход на порт \d)$/ })).not.toBeInTheDocument();   // выбирают после калибровки
+});
+
+/* КБ и своя сборка: переходы до сеанса не выбирают, и всё, что уходит серверу от «Открыть сеанс» до замера, — такое же, как до #1665. */
+const own = { kind: "adhoc", connector_a: "SMA-C316P", connector_b: "SMA-CR316P", cable: "RG-316", length_mm: 300, name: "Сборка" } as unknown as VnaBenchTarget;
+it.each([["a КБ", kb, { assembly: { task_id: "t1", operation_id: "op" } }, {}], ["an own assembly", own, undefined, { factory_number: null }]] as const)("%s from no session to the measurement: the requests, one by one", async (_what, target, opens, numbered) => {
+  const link = (id: string, number: string, carried: boolean) => ({ ...card(id, number), turnable: true, source: carried ? "carried-over" : "proposed-confirmed", set_at: "2026-12-22T09:05:00+01:00", confirmed: !carried, carried_over: carried, status: null, f_max_ghz: null, resource_used: null, resource_limit: null, control_due: null, problem: null });
+  const adapters = [["a4", "ВО.914", "A"], ["a5", "ВО.915", "B"]].map(([id, number, end]) => ({ ...card(id, number), end, characterized: true, corrected: true, side_to_port: 1 }));
+  const answer = plan({ adapters, chain_token: "t1", ...(target.kind === "adhoc" ? { chain: { manual: false, warnings: [], ports: [] } } : {}) });
+  const at = (version: number, carried: [boolean, boolean]) => { const one = state("valid"); return { ...one, session: { ...one.session, version }, stand: { ...one.stand, links: [{ port: 1, unused: null, links: [link("a4", "ВО.914", carried[0])] }, { port: 2, unused: null, links: [link("a5", "ВО.915", carried[1])] }] } } as unknown as VnaBenchState; };
+  let now = { ...state("none"), session: null, stand: { ...state("none").stand, source: "card", links: undefined } } as unknown as VnaBenchState;
+  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => now);
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [target] });
+  vi.spyOn(vnaBenchApi, "planBefore").mockResolvedValue({ ...answer, target_refusal: null } as unknown as VnaPlanBefore);
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(answer), preview = vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => now), measure = vi.spyOn(vnaBenchApi, "measure").mockImplementation(async () => now);
+  const start = vi.spyOn(vnaBenchApi, "startSession").mockImplementation(async () => (now = at(1, [true, true])));
+  const put = vi.spyOn(vnaBenchApi, "stand").mockImplementation(async (_id, version) => (now = at(version + 1, [false, version === 1])));
+  render(<VnaBench canEdit />);
+  fireEvent.change(await screen.findByLabelText("Скан этикетки или номер"), { target: { value: "номер" } });
+  fireEvent.click(screen.getByRole("button", { name: "Найти" }));
+  await waitFor(() => expect(document.querySelector(".vb-steps")).toHaveTextContent("Приготовить ВО.914, ВО.915"));
+  fireEvent.click(screen.getByRole("button", { name: /^Открыть сеанс/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Подтвердить стенд" }));
+  const key = await screen.findByRole("button", { name: "Измерить" });
+  await waitFor(() => { expect(key).toBeEnabled(); expect(put).toHaveBeenCalledTimes(2); });
+  fireEvent.click(screen.getByRole("button", { name: "Измерить" }));
+  await waitFor(() => expect(measure).toHaveBeenCalled());
+  expect(start.mock.calls).toEqual([[opens ?? {}]]);
+  expect(planned.mock.calls.every((call) => call[0] === "s1" && JSON.stringify(call[1]) === JSON.stringify(target))).toBe(true);
+  expect(put.mock.calls).toEqual([["s1", 1, 1, [{ instrument_id: "a4", reversed: false, source: "carried-over" }]], ["s1", 2, 2, [{ instrument_id: "a5", reversed: false, source: "carried-over" }]]]);
+  expect(preview.mock.calls.every((call) => call[0] === "s1" && JSON.stringify(call[2]) === JSON.stringify(target))).toBe(true);
+  expect(preview).toHaveBeenCalled();
+  expect(measure.mock.calls).toEqual([["s1", 3, { ...target, ...numbered }, answer]]);
 });

@@ -79,7 +79,7 @@ from .wire_makers import STANDARD_FIELD
 from .core_colors import CORE_COLORS_FIELD, core_colors_problem
 from .domain import (
     BASE_COLUMNS, CABLE_COLUMNS, CABLE_DROPPED, CABLE_KIND_BY_TAB, CABLE_KIND_VALUES, CABLE_NEW_ROW_EXTRA, CABLE_TABS,
-    CABLE_WRITABLE, COUNTRY_BY_MANUFACTURER, SUPPLIER_BY_LINK, TERMINAL_TABS, ReferenceEntry, cable_list_own, cable_tab,
+    CABLE_WRITABLE, COUNTRY_BY_MANUFACTURER, SUPPLIER_BY_LINK, TERMINAL_TABS, VALUE_CHECKS, ReferenceEntry, cable_list_own, cable_tab,
     ReferenceKind, ReferenceValidationError, TechOperationRecord, StaleRecordError, TechOperationTab, WIRE_COLOR_FIELD, WIRE_ROW_OWN,
     cable_key, checked_values, color_key,
     normalized_manufacturer_key, normalized_section_key, normalized_supplier_key, split_colors, validate_entries,
@@ -810,6 +810,9 @@ def technologist_field(name: str) -> bool:
     return name in _TECHNOLOGIST_KEYS or bool(_TECHNOLOGIST_COLUMN.search(_folded(name)))
 
 
+_PULL_FORCE = next(check for check in VALUE_CHECKS if "terPullForceMin" in check.keys)
+
+
 def _ter_cell(name: str, value: Any) -> Any:
     text = _cell(name, value)
     if text is None:
@@ -817,12 +820,13 @@ def _ter_cell(name: str, value: Any) -> Any:
     if technologist_field(name):
         raise RowRefused(f"{name}: {TECHNOLOGIST_REASON}")
     folded = _folded(name)
-    if name in ("terPullForceMin", "terPullForceMax") or folded.startswith("усилие обрыва"):
+    if _PULL_FORCE.fields((name,)):  # its schema keys and every sheet column that fills them («Pull force min»)
         try:
             return pull_force_newtons(text)
         except PullForceUnread as found:
-            raise RowRefused(f"{name}: в «{text}» непонятно, что значит «{found}». У каждого усилия — своя единица, диапазон — без пробелов (2–3 кгс), "
-                             "каждое сечение — с новой строки или через «;»; или запишите усилия в ньютонах") from None
+            mixed = " (в слове буквы двух алфавитов)" if re.search(r"[а-яё][a-z]|[a-z][а-яё]", str(found), re.IGNORECASE) else ""
+            raise RowRefused(f"{name}: в «{text}» непонятно, что значит «{found}»{mixed}. Усилие — в ньютонах, кгс (kgf) или фунтах (lbf): единица у каждого своя, "
+                             "диапазон — без пробелов (2–3 кгс), каждое сечение — с новой строки, пояснение — в скобках или перед числом") from None
     if name in ("awgFrom", "awgTo") or (folded.startswith(("от", "до")) and folded.endswith("awg")):
         awg = awg_text(text)  # the same rule as a record saved on screen (REFA-05)
         if awg is None:
