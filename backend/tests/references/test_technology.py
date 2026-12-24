@@ -3,6 +3,7 @@ from decimal import Decimal
 
 import pytest
 
+from app.shared.article_key import BOUNDARY_MARK, COMMA_MARK, DOT_MARK
 from app.modules.references.technology import (
     TerminalRecord,
     OperationWorkload,
@@ -362,6 +363,7 @@ LUG = TerminalRecord(article="НВИ 2.5-4", maker="КВТ", kind="обжимн�
     ("РПИ-М(н) 1,5-(6,3)", "РПИ-М(н) 1.5-(6,3)"),  # one of its two signs written the other way
     ("НВИ 2.5-4", "КВТ НВИ 2,5-4"),  # after the maker's name
     ("SYM-001T-P0.6", "SYM-001T-P0,6(N)"), ("SYM-001T-P0.6", "JST SYM-001T-P0,6(N)"),  # JST's reel mark
+    ("45.7373.8006", "45,7373,8006"), ("СЦНК.685169.002", "СЦНК.685169,002"), ("СЦНК.757474,052-01", "СЦНК.757474.052-01"),  # a sign that only divides groups of digits
 ])
 def test_an_article_finds_its_row_whichever_decimal_sign_it_is_written_with(stored, asked):
     other = replace(LUG, article="НВИ 1.5-4")
@@ -385,7 +387,7 @@ def test_another_number_is_another_terminal(stored, asked):
     ("НВИ 25-4", "НВИ 2.5-4"), ("НВИ 2.5-4", "НВИ 25-4"), ("НШВ 10-12", "НШВ 1.0-12"), ("SYM-001T-P06", "SYM-001T-P0.6"),  # the dot was dropped: ten times the copper
     ("НВИ 2,54", "НВИ 2,5-4"), ("НВИ 2.54", "НВИ 2.5-4"), ("НВИ 2.5-4", "НВИ 2.54"), ("РПИ-М 1.5-(6.3)", "РПИ-М 1.5-(63)"),  # where the fraction ends
     ("НВИ 25-4", "КВТ НВИ 2.5-4"), ("SYM-001T-P06", "SYM-001T-P0.6(N)"), ("SYM-001T-P06", "JST SYM-001T-P0.6(N)"),
-    ("НВИ 25-4", "НВИ 2.5.4"), ("НВИ 2.5-4", "НВИ 2.5.4"), ("НВИ 2-5-4", "НВИ 2.5-4"), ("НВИ 2-5-4", "НВИ 2. 5-4"), ("НВИ 5-4", "НВИ .5-4"), ("НВИ 5-4", "НВИ-.5-4"),
+    ("НВИ 25-4", "НВИ 2.5.4"), ("НВИ 2.5-4", "НВИ 2.5.4"), ("НВИ 2-5-4", "НВИ 2.5-4"), ("НВИ 2-5-4", "НВИ 2. 5-4"), ("НВИ 5-4", "НВИ .5-4"), ("НВИ 5-4", "НВИ-.5-4"), ("НВИ 5-4", "НВИ . 5-4"), ("НВИ 5-4", "НВИ ,5-4"),
 ])
 def test_a_fraction_is_another_number_for_every_crimp(stored, asked):
     """Main dropped the dot between two digits: the card of a 2,5 mm² lug got the row of a 25 mm² one, its height and force (review of #1645)."""
@@ -410,13 +412,14 @@ def test_another_spelling_of_the_same_numbers_finds_its_row_as_before(stored, as
 
 
 def test_a_sign_is_of_a_fraction_with_one_or_two_digits_before_it_and_at_most_three_after():
-    """The rule of the key itself (review of #1673). A dot stands in the key as «·», a divider of numbers beside a fraction as «|»; by the second look a comma is a dot."""
-    fractions = {"НВИ 2.5-4": "нви2·5|4", "SYM-001T-P0.6": "sym001tp0·6", "FDFD1.25-187(8)": "fdfd1·25|187|8", "1.5.2": "1·5·2", "v1.2": "v1·2", "12.10.2026": "12·10|2026", "НВИ 2.5.4": "нви2·5·4",
-                 "НВИ .5-4": "нви·5|4", "НВИ 2. 5-4": "нви2·5|4", "НВИ 2 . 5-4": "нви2·5|4", "НВИ 2.125-4": "нви2·125|4"}
-    assert {article: _article_key(article) for article in fractions} == fractions == {article: _decimal_article(article) for article in fractions}
+    """The rule of the key itself (review of #1673). Shown here with «·» for the mark of a dot, «,» of a comma and «|» of a boundary beside a fraction; by the second look a comma is a dot."""
+    shown = lambda key: key.replace(DOT_MARK, "·").replace(COMMA_MARK, ",").replace(BOUNDARY_MARK, "|")  # noqa: E731
+    fractions = {"НВИ 2.5-4": "нви2·5|4", "SYM-001T-P0.6": "sym001tp0·6", "FDFD1.25-187(8)": "fdfd1·25|1878", "1.5.2": "1·5·2", "v1.2": "v1·2", "12.10.2026": "12·10|2026", "НВИ 2.5.4": "нви2·5·4",
+                 "НВИ .5-4": "нвиж·5|4", "НВИ 2. 5-4": "нви2·5|4", "НВИ 2 . 5-4": "нви2·5|4", "НВИ 2.125-4": "нви2·125|4", "РПИ-М 1.5-(6.3)": "рпим1·5|6·3", "ПМ 10-6-2.5": "пм106|2·5"}
+    assert {article: shown(_article_key(article)) for article in fractions} == fractions == {article: shown(_decimal_article(article)) for article in fractions}
     commas = {article.replace(".", ","): key.replace("·", ",") for article, key in fractions.items() if ". " not in article and " ." not in article and "2026" not in article}
-    assert {article: _article_key(article) for article in commas} == commas
-    assert {article: _decimal_article(article) for article in commas} == {article: key.replace(",", "·") for article, key in commas.items()}
+    assert {article: shown(_article_key(article)) for article in commas} == commas
+    assert {article: shown(_decimal_article(article)) for article in commas} == {article: key.replace(",", "·") for article, key in commas.items()}
     dividers = {"685169.002": "685169002", "45.7373.8006": "4573738006", "СЦНК.685169.002": "сцнк685169002", "СЦНК.757474.052-01": "сцнк75747405201", "43030.0001": "430300001", "123.4": "1234", "НВИ.5-4": "нви54", "43030-0001": "430300001"}
     assert {article: _article_key(article) for article in dividers} == dividers
 

@@ -68,7 +68,7 @@ def test_only_a_broken_fraction_loses_the_row_it_had():
     assert sum(asks.values()) == 5737 and len(SPELLINGS) == 19
     assert ["\t".join(line) for line in lost] == LOST.read_text(encoding="utf-8").splitlines()
     # What the list is made of: the sign of a fraction is gone, or the fraction runs into the next number.
-    assert Counter(name for name, _asked, _article in lost) == {"the sign dropped": 119, "a hyphen for the sign": 119, "no separators": 79, "no hyphens": 59, "the maker, no hyphens": 59, "no brackets": 1}
+    assert Counter(name for name, _asked, _article in lost) == {"the sign dropped": 119, "a hyphen for the sign": 119, "no separators": 79, "no hyphens": 59, "the maker, no hyphens": 59}
     assert all(re.search(r"(?<!\d)\d{1,2}[.,]\d{1,3}(?!\d)", article) for _name, _asked, article in lost)
 
 

@@ -322,7 +322,7 @@ def test_a_load_adds_no_second_row_of_a_terminal_by_another_sign(loader):  # noq
     send = lambda *articles, **fields: load("ter", [{"fields": {"terArticle": article, "terPullForceMin": "135", **fields}} for article in articles]).json()  # noqa: E731
     assert send("НВИ 2.5-4", "45.7373.8006", "СЦНК.685169.002", "X1")["created"] == ["НВИ 2.5-4", "45.7373.8006", "СЦНК.685169.002", "X1"]
     assert send("REEL-9", terArticleBag="РПИ-М 1.5-(6.3)")["created"] == ["REEL-9"]
-    for article, stored in (("НВИ 2,5-4", "НВИ 2.5-4"), ("нви 2,5 / 4", "НВИ 2.5-4"), ("РПИ-М 1,5-(6.3)", "РПИ-М 1.5-(6.3)")):
+    for article, stored in (("НВИ 2,5-4", "НВИ 2.5-4"), ("нви 2,5 / 4", "НВИ 2.5-4"), ("РПИ-М 1,5-(6.3)", "РПИ-М 1.5-(6.3)"), ("45,7373,8006", "45.7373.8006")):
         report = send(article)
         assert (report["created"], report["updated"], [(item["key"], item["reason"]) for item in report["refused"]]) == ([], [], [(article, f"в базе есть «{stored}» — напишите артикул так же")])
     # Both signs in one file: the first is the row, the second is refused — in a dry run too.

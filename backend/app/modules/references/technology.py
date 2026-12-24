@@ -10,6 +10,8 @@ from math import log
 import re
 from typing import Callable, Iterable, Mapping, Sequence
 
+from app.shared.article_key import mark_fractions
+
 from .equipment import parse_inventory
 from .lugs import LUG, ter_kind_of
 
@@ -354,28 +356,17 @@ def _normalized_article(value: str) -> str:
     return re.sub(r"[\s./()_-]", "", str(value or "").casefold())
 
 
-# A sign between two digits makes a fraction when one or two digits stand before it and at most three after: «2.5», «P0.6», «1.25». In «45.7373.8006» and
-# «СЦНК.685169.002» the dots only divide groups of digits, as a hyphen would. A dot may stand off its digits («2. 5») or have none before it («НВИ .5»).
-_DOT_OF_FRACTION = re.compile(r"(?<!\d)(\d{1,2})\s?\.\s?(?=\d{1,3}(?!\d))|(?<![\w.,])(?<!\d\s)\.(?=\d{1,3}(?!\d))")
-_BETWEEN_NUMBERS = re.compile(r"(?<=\d)[\s./()_-]+(?=\d)")
-
-
 @lru_cache(maxsize=4096)  # every article of the base is asked for its key at every crimp
 def _article_key(value: str) -> str:
-    """An article as it is written, without spaces . / ( ) _ - and case. The sign of a fraction stays, a dot is no comma here, and beside a fraction so does the
-    boundary between two numbers: «НВИ 2.5-4» is neither «НВИ 25-4» nor «НВИ 2.54» (main dropped the dot, review of #1645). Without a fraction a boundary
-    means nothing: «43030-0001» is «430300001»."""
-    text, dots = _DOT_OF_FRACTION.subn(lambda sign: f"{sign[1] or ''}·", " ".join(str(value or "").split()))
-    text, commas = re.subn(r"(?<!\d)(\d{1,2})\s*,\s*(?=\d{1,3}(?!\d))", r"\1,", text)
-    return _normalized_article(_BETWEEN_NUMBERS.sub("|", text) if dots or commas else text)
+    """An article as it is written, without spaces . / ( ) _ - and case, its fractions kept (`mark_fractions`): «НВИ 2.5-4» is neither «НВИ 25-4» nor
+    «НВИ 2.54» — main dropped the dot, review of #1645 — nor «НВИ 2,5-4». Without a fraction a boundary means nothing: «43030-0001» is «430300001»."""
+    return _normalized_article(mark_fractions(value))
 
 
 @lru_cache(maxsize=4096)
 def _decimal_article(value: str) -> str:
-    """An article by its numbers: the sign of a fraction stays, comma and dot alike, and so does the boundary between two numbers.
-    «НВИ 2,5-4» is «НВИ 2.5-4»; it is neither «НВИ 25-4» nor «НВИ 2.54», and «X1, 2», a list, is not «X1.2»."""
-    text = _DOT_OF_FRACTION.sub(lambda sign: f"{sign[1] or ''}·", " ".join(str(value or "").split()))
-    return _normalized_article(_BETWEEN_NUMBERS.sub("|", re.sub(r"(?<!\d)(\d{1,2}),(?=\d{1,3}(?!\d))", r"\1·", text)))
+    """The same with a comma for a dot: «НВИ 2,5-4» is «НВИ 2.5-4»; it is neither «НВИ 25-4» nor «НВИ 2.54», and «X1, 2», a list, is not «X1.2»."""
+    return _normalized_article(mark_fractions(re.sub(r"\s,\s*|,\s+", ";", str(value or "").strip()), one_sign=True))
 
 
 class SeveralTerminals(LookupError):
