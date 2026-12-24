@@ -11,6 +11,7 @@ from app.modules.references.technology import (
     TerminalRecord,
     WireSection,
     fold_wire_section,
+    matching_terminal_records,
     row_wire_section,
     terminal_record_for_section,
     wire_section,
@@ -28,6 +29,13 @@ def _section(item: dict) -> WireSection:
     section = wire_section(item["wire"], GOST_AWG)
     section = section if section.label else row_wire_section({"AWG": row.get("awg"), "Сечение, мм2": row.get("mm2")}, GOST_AWG)
     return fold_wire_section(section, GOST_AWG) if item.get("folded") else section
+
+
+@pytest.mark.parametrize("item", FIXTURE["articles"], ids=[f"{item['asked']}: {item['why']}" for item in FIXTURE["articles"]])
+def test_the_server_takes_the_same_rows_of_a_terminal_as_the_generator(item):
+    rows = [TerminalRecord(article=row) if isinstance(row, str) else TerminalRecord(article=row[0], article_bag=row[1]) for row in item["rows"]]
+    taken = matching_terminal_records(rows, item["asked"])
+    assert [index for index, row in enumerate(rows) if any(row is one for one in taken)] == item["take"]
 
 
 def test_the_server_finds_the_row_of_a_wire_by_its_mark_as_the_generator_does():

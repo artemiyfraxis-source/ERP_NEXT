@@ -225,6 +225,9 @@ describe("several rows of one article for different sections", () => {
     const own = { terArticle: "КТ-77" }, rows = [x(["30", "26"], "2,0-2,5", { ...own, terArticleBag: "КТ-77-B" }), x(["24", "22"], "3,0-3,5", { ...own, terArticleBag: "-" }), terFromFields("y", { terArticle: "КТ-78", terArticleBag: "-", terStrip: "9" })];
     const strip = (named: string) => { const D = data([wire("w", "UL1007 22 AWG")], named, "КТ-20", [...rows, ...BASE]); return cutOf(makeGen(D, form(D, { otp: true })).validate().cfg)[0]; };
     expect(["КТ-77", "кт - 77", "JST КТ-77", "КТ-77-B", "JST КТ-77-B"].map(strip)).toEqual(["3,5", "3,5", "3,5", "2,5", "2,5"]);
+    // Записан иначе — другая строка: сервер на листе опрессовки её тоже не возьмёт.
+    rows[1] = { ...rows[1], article: "КТ 77" };
+    expect(["КТ-77", "КТ 77"].map(strip)).toEqual(["2,5", "3,5"]);
   });
 
   it("a row in the archive is taken only while the terminal has no live one", () => {

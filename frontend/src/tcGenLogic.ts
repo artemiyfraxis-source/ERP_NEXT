@@ -1428,10 +1428,10 @@ export function connDesignation_(label: string | null | undefined): string {
 export function normalizeArt_(art: string) {
   return String(art || "").toLowerCase().replace(/[\s./()_-]/g, "");
 }
-/** Строки базы с тем же артикулом, что у найденной (`found` — по тексту `asked`): записан так же — регистр и пробелы не в счёт — на катушке или россыпью,
- *  смотря что назвал состав (слово изготовителя впереди не мешает). Архивные — только когда действующих нет. */
+/** Строки базы с тем же артикулом, что у найденной (`found` — по тексту `asked`): записан буква в букву, регистр не в счёт, — на катушке или россыпью, смотря что назвал
+ *  состав (слово изготовителя впереди не мешает). Так один артикул понимает и сервер (`find_terminal_records`). Архивные — только когда действующих нет. */
 function sameArticle_<T extends TerRec>(rows: readonly T[], found: T, asked: string): T[] {
-  const plain = (art: string) => art.toLowerCase().replace(/\s+/g, ""), want = normalizeArt_(asked);
+  const plain = (art: string) => art.toLowerCase().trim(), want = normalizeArt_(asked);
   const own = [found.article, found.articleBag].filter((art): art is string => !!normalizeArt_(art || ""));
   const name = plain(own.find((art) => normalizeArt_(art) === want) ?? own.find((art) => want.endsWith(normalizeArt_(art))) ?? own[0] ?? "");
   const same = rows.filter((row) => [row.article, row.articleBag].some((art) => !!art && plain(art) === name)), live = same.filter((row) => !row.archived);

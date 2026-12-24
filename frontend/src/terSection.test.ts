@@ -2,11 +2,18 @@
 import { expect, it } from "vitest";
 import fixture from "./__fixtures__/terSections.json";
 import { rowSizes, rowsForSection, sectionOf, wireRowFinder } from "./terSection";
+import { emptyState, makeGen, terFromFields, type GenData } from "./tcGenLogic";
 
 /* Примеры — общие с сервером: ту же __fixtures__/terSections.json читает backend/tests/references/test_ter_sections.py. */
 type Row = { awgFrom: string; awgTo: string; mm2From: string; mm2To: string };
 type SectionCase = { wire: string; row?: { awg: string; mm2: string }; folded?: boolean; awg: number; mm2: number; why: string };
 const ROWS = Object.fromEntries(Object.entries(fixture.rows).map(([key, row]): [string, Row] => [key, { awgFrom: "", awgTo: "", mm2From: "", mm2To: "", ...row }]));
+
+it.each(fixture.articles.map((item) => [`${item.asked}: ${item.why}`, item] as const))("the rows of a terminal — %s", (_name, { asked, rows, take }) => {
+  const terRecords = rows.map((row, at) => { const [terArticle, terArticleBag] = [row].flat(); return terFromFields(String(at), { terArticle, terArticleBag: terArticleBag ?? "" }); });
+  const D = { components: [], assemblyInfo: {}, templates: [], ops: [], terRecords, coaxRecords: [], wireDia: null, coaxCableDia: null, calcOps: [] } as unknown as GenData;
+  expect(makeGen(D, emptyState()).terRowsOf_(asked).map((row) => Number(row.id))).toEqual(take);
+});
 
 it("the row of the cable bases that says the section is found by the mark alone", () => {
   const find = wireRowFinder(fixture.cables);
