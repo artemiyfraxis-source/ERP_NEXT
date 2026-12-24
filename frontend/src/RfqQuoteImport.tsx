@@ -44,7 +44,7 @@ export type ImportResult = {
 type Review = {
   rows: ImportedQuoteLine[]; choices: Choice[]; vatIncluded: boolean; source: "paste" | "file"; header: ImportHeader | null;
   file: { name: string; base64: string } | null; unread: string[]; reader: "text" | "model";
-  /** «В файле есть знаки без расшифровки (стр. 1) — сверьте цифры с документом» */
+  /** «В файле есть знаки без расшифровки (стр. 1) — сверьте количества и цены с документом» */
   remark?: string;
 };
 

@@ -3,21 +3,22 @@ import { GRN_CATEGORIES, grnError, type GrnInput } from "./grn";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import {
   ApiError, failureText, receivingApi,
-  type DeliveryDeviation, type DeliveryLinePayload, type ReceivingLine, type UpdProposal, type WarehouseReceiptScan,
+  type DeliveryDeviation, type ReceivingLine, type UpdDeliveryLinePayload, type UpdProposal, type WarehouseReceiptScan,
 } from "./api";
 import { NBSP, formatDate, formatNumber } from "./format";
 import { useUnsavedGuard } from "./EditSection";
-import { LineQuality, PrefilledQuantity, ReceivingFrame, isQuantity, isZero, quantityDiff } from "./ReceivingDeliveryFields";
+import { LineQuality, NO_QUANTITY, PrefilledQuantity, ReceivingFrame, isQuantity, isZero, quantityDiff } from "./ReceivingDeliveryFields";
 import { StatusChip } from "./StatusChip";
 import { ReceiptLabels, type ReceiptLot } from "./LabelPrint";
 import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
 import { PageWindow } from "./PageWindow";
 import { ScanDeviceLine, useScanDevice } from "./ScanAgent";
 import { useCanScan } from "./rights";
+import { ConfirmQuantity } from "./ConfirmQuantity";
 import { useConfirm } from "./useConfirm";
 import { useUpdScan } from "./useUpdScan";
 import {
-  CONFIDENCE, initialRows, reassignRow, rowTargets, rowTitle, type UpdShare,
+  CONFIDENCE, doubtful, initialRows, reassignRow, rowTargets, rowTitle, type UpdShare,
 } from "./receivingByUpdLogic";
 
 /** Артикул · наименование; without a design article the order carries the name in both — show it once. */
@@ -168,6 +169,8 @@ interface DeliveryRow extends GrnInput {
  *  иначе по УПД. На экране они всегда числами и числами же уходят. */
 const documentOf = (row: DeliveryRow) => row.document.trim() || row.line.ordered_quantity;
 const factOf = (row: DeliveryRow) => row.fact.trim() || documentOf(row);
+/** Прочитанное из УПД количество под сомнением и ещё не введено: число (или "" — не прочитано), которое надо подтвердить. */
+const toCheck = (row: Pick<DeliveryRow, "document" | "shares">) => row.document === NO_QUANTITY ? doubtful(row.shares) : null;
 const noQuantity = (row: Pick<DeliveryRow, "line" | "document" | "fact">) => !isQuantity(documentOf(row as DeliveryRow)) || !isQuantity(factOf(row as DeliveryRow));
 
 /** Расхождение словом, знаком и цветом. УПД против заказа («недовоз», «сверх заказа») — жёлтым, пересчитанное против УПД
@@ -288,6 +291,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
   }
 
   const unknown = chosen.filter(noQuantity);
+  const unchecked = unknown.filter((row) => toCheck(row) !== null);
   const uncategorised = chosen.filter((row) => !grnOf(row, common).grn_category);
   const show = (selector: string) => {
     const field = form.current?.querySelector<HTMLElement>(selector);
@@ -314,7 +318,9 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
     setBusy(true);
     setError("");
     try {
-      const lines: DeliveryLinePayload[] = chosen.map((row) => {
+      const lines: UpdDeliveryLinePayload[] = chosen.map((row) => {
+        // The field of a doubtful row starts empty, so whatever stands in it is the storekeeper's own word.
+        const read = doubtful(row.shares);
         const place = row.place.trim() || commonPlace.trim();
         const grn = grnOf(row, common);
         return {
@@ -323,6 +329,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
           version: row.line.version,
           document_quantity: documentOf(row),
           fact_quantity: factOf(row),
+          ...(read !== null ? { read_quantity: read } : {}), // for the journal: what was read beside what is accepted
           ...(place ? { storage_location: place } : {}),
           ...(row.deviation !== "none" ? { deviation: row.deviation } : {}),
           ...(row.deviation === "brak" && row.deviationQuantity.trim() ? { deviation_quantity: row.deviationQuantity.trim() } : {}),
@@ -364,7 +371,8 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
   const foot = !done && <>
     <p className="rcv-foot-note" id="rcv-delivery-note">
       {[
-        unknown.length > 0 && <span key="quantity" className="rcv-bad">не указано количество у <b>{unknown.length}</b></span>,
+        unknown.length > unchecked.length && <span key="quantity" className="rcv-bad">не указано количество у <b>{unknown.length - unchecked.length}</b></span>,
+        unchecked.length > 0 && <span key="check" className="rcv-warn">проверьте количество по документу у <b>{unchecked.length}</b></span>,
         uncategorised.length > 0 && <span key="category" className="rcv-warn">не задана категория у <b>{uncategorised.length}</b></span>,
         asOrdered > 0 && <span key="order">факт как в заказе у <b>{asOrdered}</b></span>,
         asDocument > 0 && <span key="document">факт как в УПД у <b>{asDocument}</b></span>,
@@ -392,6 +400,8 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
           {" · "}найдено в ожидании: <b>{rows.filter((row) => row.shares?.length).length}</b> из {updRows.length} строк УПД
           {unmatched.length > 0 && <> · <span className="tone-warn">без пары: {unmatched.length}</span></>}
         </p>}
+        {upd?.scan.missing && !done && <p className="warning-inline" role="status">{upd.scan.missing}</p>}
+        {upd?.scan.remark && !done && <p className="warning-inline" role="status">{upd.scan.remark}</p>}
         {upd && upd.proposal.other_warehouses.map((other) => (
           <p key={other.warehouse} className="warning-inline">
             Ещё {other.matched} поз. этого УПД ждут на складе {other.warehouse}.{" "}
@@ -423,6 +433,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
               const locked = lockedForm || !row.ticked;
               const confidence = row.confidence ? CONFIDENCE[row.confidence as keyof typeof CONFIDENCE] : undefined;
               const check = deliveryCheck(row);
+              const doubt = row.ticked && !done ? toCheck(row) : null;
               const grn = grnOf(row, common);
               const fields = row.ticked && !done && (needsFields(row.grn_category) || (opened.has(id) && Boolean(grn.grn_category)));
               const place = row.place.trim() || commonPlace.trim();
@@ -443,13 +454,16 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
                       <td className="num" data-label="Факт">{row.ticked ? formatNumber(factOf(row)) : ""}</td>
                     </> : <>
                       <td className="num" data-label="По УПД">{row.ticked
-                        ? <PrefilledQuantity label={`По УПД: ${title}`} zeroHint={NOT_ARRIVED} value={row.document} fallback={row.line.ordered_quantity} disabled={locked} onChange={(document) => edit(id, { document })} />
+                        ? <PrefilledQuantity label={`По УПД: ${title}`} zeroHint={NOT_ARRIVED} value={row.document} fallback={row.line.ordered_quantity} check={doubt ?? undefined} disabled={locked} onChange={(document) => edit(id, { document })} />
                         : <input type="number" className="qty" aria-label={`По УПД: ${title}`} value="" readOnly disabled />}</td>
                       <td className="num" data-label="Факт">{row.ticked
-                        ? <PrefilledQuantity label={`Факт: ${title}`} describedBy={`check-${id}`} zeroHint={NOT_ARRIVED} value={row.fact} fallback={documentOf(row)} disabled={locked} onChange={(fact) => edit(id, { fact })} />
+                        ? <PrefilledQuantity label={`Факт: ${title}`} describedBy={`check-${id}`} zeroHint={NOT_ARRIVED} value={row.fact} fallback={documentOf(row)} check={doubt === null ? undefined : ""} disabled={locked} onChange={(fact) => edit(id, { fact })} />
                         : <input type="number" className="qty" aria-label={`Факт: ${title}`} value="" readOnly disabled />}</td>
                     </>}
-                    <td id={`check-${id}`} data-label="Сверка" className={row.ticked && check.source === "none" ? "mark rcv-bad" : "mark"}>{!row.ticked ? "не пришло" : check.parts.length ? <CheckParts parts={check.parts} /> : check.note}</td>
+                    <td id={`check-${id}`} data-label="Сверка" className={doubt !== null ? "mark rcv-check" : row.ticked && check.source === "none" ? "mark rcv-bad" : "mark"}>{doubt !== null ? <>
+                      <span>проверьте количество по документу</span>
+                      {doubt && <ConfirmQuantity text={`${formatNumber(doubt)} ${row.line.unit}`} label={`Верно, ${doubt} ${row.line.unit}: ${title}`} disabled={locked} onConfirm={() => edit(id, { document: doubt })} />}
+                    </> : !row.ticked ? (toCheck(row) === "" ? "кол-во не прочитано" : "не пришло") : check.parts.length ? <CheckParts parts={check.parts} /> : check.note}</td>
                     {done ? <><td data-label="Категория">{row.ticked ? grn.grn_category : ""}</td><td data-label="Место">{row.ticked ? result?.storage_location || (result?.status === "Принято" ? "не разложено" : "") : ""}</td></> : <>
                       <td className="cat" data-label="Категория">
                         <select data-category={id} className={grn.grn_category ? undefined : "unset"} aria-label={`Категория ГРН: ${title}`} title={grn.grn_category ? undefined : "Задайте «Категорию для всех» выше или свою — здесь"} aria-invalid={tried && row.ticked && !grn.grn_category ? true : undefined} value={row.grn_category ?? ""} disabled={locked}
@@ -511,7 +525,7 @@ function UpdRowsTable({ rows, lines, disabled, onAssign }: {
                 <tr key={row.index} className={targets.length ? "" : "upd-row-free"}>
                   <td className="num">{row.index + 1}</td>
                   <td className="name">{rowTitle(row) || "—"}</td>
-                  <td className="num">{row.quantity ? `${row.quantity} ${row.unit}` : "не прочитано"}</td>
+                  <td className="num">{row.quantity ? `${row.quantity} ${row.unit}` : "не прочитано"}{row.check && row.quantity && <span className="rcv-warn"> · проверьте</span>}</td>
                   <td>
                     <select aria-label={`Позиция приёмки для строки УПД ${row.index + 1}`} value={value} disabled={disabled}
                       onChange={(event) => onAssign(row, event.target.value)}>
@@ -571,7 +585,7 @@ export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
       const proposal = await receivingApi.updProposal(scan, { warehouse: warehouse ?? group?.warehouse, supplier: group?.supplier });
       if (!proposal.lines.length) {
         setDelivery(null);
-        setEmpty(`В листе ожидания нет позиций ${scan.recognised.supplier ? `поставщика «${scan.recognised.supplier}»` : "этого УПД"}${scan.recognised.invoice_number ? ` и счёта ${scan.recognised.invoice_number}` : ""} — оформите поставку в «Склад → Поставка».`);
+        setEmpty(`${scan.remark ? `${scan.remark}. ` : ""}В листе ожидания нет позиций ${scan.recognised.supplier ? `поставщика «${scan.recognised.supplier}»` : "этого УПД"}${scan.recognised.invoice_number ? ` и счёта ${scan.recognised.invoice_number}` : ""} — оформите поставку в «Склад → Поставка».`);
         return;
       }
       setDelivery({ scan, proposal, pages, edo });

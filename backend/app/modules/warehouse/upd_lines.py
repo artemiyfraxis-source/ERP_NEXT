@@ -18,18 +18,21 @@ text layer too, and an item row of a УПД is recognisable by its own shape —
 * The article is the maker / series code of the name («МТ-2К», «Тр-I090EW») with OCR fixes (W read as «\\М/» or
   «\\\\/», I as 1 when the digits after it spell the tape width, Cyrillic look-alikes in a Latin part, O / l between
   digits); a series code (fewer than 3 digits) takes the size and colour of the name: «МТ-2К 6,4/3,2 белая».
-  `snap_articles` then replaces it with a known article of the same key (stock, purchasing, reference DB).
+  `snap_articles` then replaces it with the known article it is (stock, purchasing, reference DB).
 
 Pure: no I/O."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 
-from .word_search import article_key
+from app.shared.article_key import mark_fractions
+from app.shared.doc_reader.quantities import RowCheck, RowMoney, check_rows
+
+from .word_search import article_key, fold
 
 SOURCE = "скан УПД"
 _SPACES = re.compile("[\xa0 -​  　]")
@@ -127,6 +130,33 @@ class UpdLine:
     short_name: str = ""
     item_type: str = ""
     manufacturer: str = ""
+    # What the storekeeper checks on this row before accepting it (`doc_reader.quantities`): the number is shown to him,
+    # never put into the quantity by itself.
+    check: str = ""
+    # The invoiced quantities that fit the row's sum as well as the one read («960…1043»), when there are several.
+    fits: tuple[float, float] | None = None
+    # Read off plain text without a price and a sum: nothing on the row says whether the quantity is right.
+    unpriced: bool = False
+
+
+def with_check(line: UpdLine, check: RowCheck) -> UpdLine:
+    return replace(line, check=check.text, fits=check.fits) if check.text or check.fits else line
+
+
+# What stands after the quantity in a row of the form: price, sum without VAT, «без акциза», the rate, VAT, sum with VAT.
+_MONEY = re.compile(r"(?<![\d,.])\d{1,3}(?: \d{3})*[.,]\d{2,4}(?![\d,.])|(?<![\d,.])\d+[.,]\d{2,4}(?![\d,.])")
+_RATE = re.compile(r"(?<!\d)(\d{1,2})\s*%")
+
+
+def _row_money(row: re.Match, quantity: Decimal | None) -> RowMoney:
+    """The price and the sums of a row of plain text; fewer than two numbers after the quantity say nothing."""
+    tail = row.string[row.end():]
+    rate = _RATE.search(tail)
+    money = [float(_number(found.group())) for found in _MONEY.finditer(tail)]
+    if len(money) < 2:
+        return RowMoney(float(quantity) if quantity else None, None, None, None)
+    gross = money[-1] if rate and len(money) >= 4 else None
+    return RowMoney(float(quantity) if quantity else None, money[0], money[1], gross, rate[1] if rate else "")
 
 
 def number_text(value: Decimal | None) -> str:
@@ -313,6 +343,7 @@ def parse_upd_lines(text: str) -> list[UpdLine]:
     """The item rows of a УПД's recognised text, in their order; no rows found → []."""
     lines = _DASHES.sub("-", _SPACES.sub(" ", str(text or ""))).splitlines()
     found: list[UpdLine] = []
+    money: list[RowMoney] = []
     index = 0
     while index < len(lines):
         row = _row(lines[index])
@@ -332,11 +363,13 @@ def parse_upd_lines(text: str) -> list[UpdLine]:
             index += 1
             if _LETTER.search(line):
                 parts.append(_wrapped_part(line))
+        money.append(_row_money(row, quantity))
         found.append(item_line(
             _glue(parts), quantity, _unit(row["unit"], row.groupdict().get("okei")), supplier_code=row["code"] or "",
             number=row["no"],
         ))
-    return found
+    return [with_check(replace(line, unpriced=row.price is None), check)
+            for line, row, check in zip(found, money, check_rows(money, money_expected=False))]
 
 
 def item_line(name: str, quantity: Decimal | None, unit: str, *, supplier_code: str = "", number: str = "",
@@ -344,12 +377,16 @@ def item_line(name: str, quantity: Decimal | None, unit: str, *, supplier_code: 
     """One item row from its printed name, invoiced quantity and unit (OCR rows and a model's rows alike): the
     article read off the name, the pack said in words applied (`find_pack`; a size form «9мм*16м» is not a pack).
     A model's `article` wins over the one the rules read, unless the rules read the same code and added the size and
-    colour of a series code to it («МТ-2К» → «МТ-2К 6,4/3,2 белая»)."""
-    read, name, colour = name_article(" ".join(str(name or "").split()))
+    colour of a series code to it («МТ-2К» → «МТ-2К 6,4/3,2 белая»). One whose signs the printed name contradicts
+    («НШВ 10» of «НШВ 1.0») is refused: no article — the storekeeper gives it —, not what little the rules read."""
+    printed = " ".join(str(name or "").split())
+    read, name, colour = name_article(printed)
     article = " ".join(str(article or "").split())[:255]
-    if not article or (read and snap_key(read).startswith(snap_key(article))):
+    if not article or (read and _loose(read)[0].startswith(_loose(article)[0])):
         article = read
     else:
+        if _contradicted(article, printed):
+            article = ""
         colour = ""
     pack = find_pack(name)
     if pack is not None and not pack.explicit:
@@ -369,11 +406,20 @@ def item_line(name: str, quantity: Decimal | None, unit: str, *, supplier_code: 
 def line_from_item(name: str, code: str, unit_word: str, okei: str, quantity: Decimal, **model: str) -> UpdLine:
     """A row of an ЭДО УПД, read like a scanned one (`item_line`): the article from the name, else the seller's code
     when it looks like a maker article («00-00042353» is only the seller's own number). `source` says it came from
-    the file. `model` — what a model made of the name (article, short_name, item_type, manufacturer), when asked."""
+    the file. `model` — what a model made of the name (article, short_name, item_type, manufacturer), when asked; its
+    article refused by `item_line` leaves none: the seller's code does not stand in for it."""
     code = str(code or "").strip()
     line = item_line(name, quantity, _unit(unit_word, okei), supplier_code=code, **model)
-    article = line.article or (code[:64] if _is_code(code) else "")
+    refused = not line.article and str(model.get("article") or "").strip()
+    article = line.article or (code[:64] if _is_code(code) and not refused else "")
     return replace(line, article=article, source="файл ЭДО")
+
+
+def expected_rows(numbers: Sequence[str]) -> int | None:
+    """How many rows the document has by its «№ п/п», when more than were read; None — all of them, or the numbers do
+    not say (a misread number far from the count is no evidence)."""
+    last = max((int(number) for number in numbers if number.isdigit()), default=0)
+    return last if len(numbers) < last <= len(numbers) + max(3, len(numbers) // 2) else None
 
 
 def quantity_of(text: str | None) -> Decimal | None:
@@ -382,22 +428,136 @@ def quantity_of(text: str | None) -> Decimal | None:
     return value if value is not None and value > 0 else None
 
 
-def snap_key(text: str) -> str:
-    """The article key OCR cannot tell apart: separators, case, alphabet (word_search.article_key), I / l = 1, O = 0
-    next to a digit."""
-    key = re.sub(r"[il|]", "1", article_key(text))
-    return re.sub(r"(?<=\d)[оo]|[оo](?=\d)", "0", key)
+# A comma that lists, not a decimal one: «contact, 22-26AWG», «(Male),22-26AWG». The key keeps it, as it always did.
+_LIST_COMMA = re.compile(r",\s|(?<=[)\]}»\"]),|(?<=[)\]}»\"]\s),")
+_LISTED = "\x00"  # stands for it while the fractions are marked
+# One sign, as `mark_fractions` reads «2. 5»: «100. 5» read off paper is «100.5», «2..5» and «2,.5» are «2.5».
+_ONE_DOT = re.compile(r"(?<=\d)(?:\s?[.,]{2,}\s?|\s\.\s?|\.\s)(?=\d)")
+
+
+def _marked(folded: str) -> str:
+    """A folded article with its fractions marked, a comma as a dot: OCR takes one sign for the other."""
+    text = _LIST_COMMA.sub(f"{_LISTED} ", _ONE_DOT.sub(".", re.sub(r"\s+", " ", folded)))
+    return mark_fractions(text, one_sign=True).replace(_LISTED, ",")
+
+
+def _stock_key(article: str) -> str:
+    """The article as the stock search keys it, its fractions kept: O is not 0 here."""
+    return article_key(_marked(fold(article)))
+
+
+# --- which known article a printed one is (coordinator 24.12.2026) ---
+_SIGN_RUN = re.compile(r"(?<=\d)[.,]{2,}(?=\d)")  # «2..5», «2,.5»: one sign
+_PIECE = re.compile(r"([\s.\-/()_]*)([^\s.\-/()_]|\Z)")  # a character of the key and what stands before it
+_BETWEEN_DIGITS = re.compile(r"\s*\.+\s*")
+_BEFORE_A_NUMBER = re.compile(r"[\s\-/()_]\.+\s*$")
+# What stands between two digits: a decimal sign; a separator; one at the end of a fraction («2.5-4»); nothing; nothing
+# inside a fraction («2.54»). And a sign that begins a number: «НВИ .5-4», «X 4-.5».
+_SIGN, _SEPARATOR, _BOUNDARY, _NOTHING, _INSIDE, _OWN_SIGN = ".", "-", "=", " ", "+", "!"
+_APART = _SEPARATOR + _BOUNDARY
+# Printed + known at one place: a printed sign or two digits printed together are what they are; a printed separator may be
+# a sign OCR lost; a separator is nothing, as ever, but not beside a fraction: «2.5-4» is not «2.54».
+_AGREE = frozenset(
+    [place + place for place in _SIGN + _APART + _NOTHING + _INSIDE + _OWN_SIGN]
+    + [apart + sign for apart in _APART for sign in _SIGN + _OWN_SIGN]
+    + ["-=", "=-", " +", "+ ", "- ", " -"])
+_ENDS_ASIDE = str.maketrans(_BOUNDARY + _INSIDE, _SEPARATOR + _NOTHING)
+
+
+def _loose(article: str) -> tuple[str, list[str]]:
+    """The loose key of an article — separators, signs, case, alphabet, I / l and O aside, as it was before the fractions —
+    and what the article has before every character of it."""
+    pieces = [(before, char) for before, char in _PIECE.findall(fold(_SIGN_RUN.sub(".", str(article or "")))) if char]
+    key = "".join(char for _, char in pieces)
+    if re.fullmatch(r"0\d{9}", key):  # Molex 0430250600 = 430250600
+        key = key.lstrip("0")
+        pieces = pieces[len(pieces) - len(key):]
+    return re.sub(r"(?<=\d)[оo]|[оo](?=\d)", "0", re.sub(r"[il|]", "1", key)), [before for before, _ in pieces]
+
+
+def _places(key: str, gaps: list[str]) -> str:
+    """What stands before every character of the key (`_SIGN` …)."""
+    return _beside_fractions(key, "".join(_place(key, at, gaps[at:at + 4]) for at in range(len(key))))
+
+
+def _place(key: str, at: int, gaps: list[str]) -> str:
+    """What stands before `key[at]`; `gaps` — what the article has there and before the next three characters."""
+    before, after_digit = gaps[0], at > 0 and key[at - 1].isdigit()
+    if not before or not key[at].isdigit():
+        return _NOTHING
+    if after_digit and _BETWEEN_DIGITS.fullmatch(before):
+        return _SIGN
+    if _BEFORE_A_NUMBER.search(before) or at == 0 and _BETWEEN_DIGITS.fullmatch(before):
+        if any(gaps[1:]) or not re.match(r"\d{4}", key[at:]):  # as `mark_fractions`: «-.0001» is no fraction
+            return _OWN_SIGN
+    return _SEPARATOR if after_digit else _NOTHING
+
+
+def _beside_fractions(key: str, places: str) -> str:
+    """The places with `_BOUNDARY` and `_INSIDE` told apart: a number is digits with nothing or a sign between them."""
+    if _SIGN not in places and _OWN_SIGN not in places:
+        return places
+    marked = list(places)
+    for number in re.finditer(r"\d+", key):
+        starts = [number.start(), *(at for at in range(number.start() + 1, number.end()) if places[at] in _SEPARATOR + _OWN_SIGN)]
+        for start, stop in zip(starts, [*starts[1:], number.end()]):
+            if _SIGN not in places[start + 1:stop] and places[start] != _OWN_SIGN:
+                continue
+            marked[start + 1:stop] = places[start + 1:stop].replace(_NOTHING, _INSIDE)
+            for at in (start, stop):
+                if at < len(places) and places[at] == _SEPARATOR:
+                    marked[at] = _BOUNDARY
+    return "".join(marked)
+
+
+def _contradicted(article: str, name: str) -> bool:
+    """The printed name has the article by the loose key, but wherever it does, a sign of the one is none in the other
+    (`_AGREE`; a separator in the name may be a sign lost). Where a number ends is not looked at: «КОЛЬЦО 2.5» is the
+    «КОЛЬЦО2.5» of a model. A comma that lists only separates here: «НВ-4, 0,35» is «НВ-4 0,35»."""
+    def read(one: str) -> tuple[str, str]:
+        key, gaps = _loose(_LIST_COMMA.sub("- ", _DASHES.sub("-", one)))
+        return key, _places(key, gaps).translate(_ENDS_ASIDE)
+
+    (key, places), (text, printed) = read(article.rstrip(" ,")), read(name)
+    found = [start for start in range(len(text) - len(key) + 1) if text.startswith(key, start)] if key else []
+    return bool(found) and not any(
+        all(printed[start + at] + places[at] in _AGREE for at in range(1, len(key))) for start in found)
+
+
+def _printed_among(tries: list[str], keyed: dict[str, list[tuple[str, str]]]) -> tuple[str, str] | None:
+    """The known article the printed text is, None — nobody can say. Of the articles its loose key finds only those stay
+    that no place contradicts (`_AGREE`). All of them one part — the first. If they differ by a sign, the text has a
+    separator there and tells nothing («НВИ 2 5-4» with «НВИ 2.5-4» and «НВИ 25-4»): only one written letter for letter
+    as the text is it. If only by look-alikes — the first with the letters of the text («SHR 02V» is not «SHR-O2V»)."""
+    found, signs = [], []
+    for text in filter(None, tries):
+        key, gaps = _loose(text)
+        printed, left = _places(key, gaps), []
+        for known in keyed.get(key, ()):
+            places = _places(*_loose(known[0]))
+            if all(one + other in _AGREE for one, other in zip(printed, places)):
+                left.append(known)
+                signs.append(re.sub(f"[^{_SIGN}{_OWN_SIGN}]", _NOTHING, places))
+        if left:
+            found.append((text, left))
+    if not found:
+        return None
+    text, left = found[0]
+    if any(one != other for places in signs for one, other in zip(signs[0], places)):  # without the colour — shorter
+        return next((known for known in left if known[0].casefold() == text.strip().casefold()), None)
+    keys = [_stock_key(article) for article, _ in left]
+    printed_key = keys[0] if len(set(keys)) == 1 else _stock_key(text)
+    return next((known for known, key in zip(left, keys) if key == printed_key), None)
 
 
 def snap_articles(lines: list[UpdLine], known: Iterable[tuple[str, str]]) -> list[UpdLine]:
-    """Each line's article replaced by a known one of the same `snap_key` — `known` is (article, where from) in
-    priority order, the first of a key wins. A size-family article («МТ-2К 6,4/3,2 белая») is also tried without its
-    colour. `source` names where the article came from."""
-    keyed: dict[str, tuple[str, str]] = {}
+    """Each line's article replaced by the known one it is (`_printed_among`), else left as printed, its `source` too —
+    `known` is (article, where from) in priority order. A size-family article («МТ-2К 6,4/3,2 белая») is also tried
+    without its colour. `source` names where the article came from."""
+    keyed: dict[str, list[tuple[str, str]]] = {}
     for article, origin in known:
-        key = snap_key(article)
-        if key and key not in keyed:
-            keyed[key] = (str(article).strip(), origin)
+        if key := _loose(article)[0]:
+            keyed.setdefault(key, []).append((str(article).strip(), origin))
     if not keyed:
         return lines
     snapped = []
@@ -405,7 +565,7 @@ def snap_articles(lines: list[UpdLine], known: Iterable[tuple[str, str]]) -> lis
         tries = [line.article]
         if line.colour and line.article.endswith(line.colour):
             tries.append(line.article[: -len(line.colour)].strip())
-        hit = next((keyed[key] for text in tries if text and (key := snap_key(text)) in keyed), None)
+        hit = _printed_among(tries, keyed)
         snapped.append(line if hit is None else replace(line, article=hit[0], source=f"{SOURCE}, артикул из {hit[1]}"))
     return snapped
 
@@ -422,5 +582,10 @@ def line_answer(line: UpdLine) -> dict:
         "quantity": number_text(line.quantity), "unit": line.unit,
         "invoice_quantity": number_text(line.invoice_quantity), "invoice_unit": line.invoice_unit,
         "packs": number_text(line.packs), "pack": line.pack, "pack_kind": line.pack_kind,
-        "supplier_code": line.supplier_code, "source": line.source, "number": line.number,
+        "supplier_code": line.supplier_code, "source": line.source, "number": line.number, **check_answer(line.check, line.fits),
     }
+
+
+def check_answer(check: str, fits: tuple[float, float] | None) -> dict:
+    """The doubt about a row in an answer; nothing for a row without one."""
+    return ({"check": check} if check else {}) | ({"fits": [round(value, 3) for value in fits]} if fits else {})

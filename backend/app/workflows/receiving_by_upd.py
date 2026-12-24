@@ -49,6 +49,7 @@ from app.modules.purchasing.suppliers import supplier_key
 from app.modules.purchasing.upd_sellers import seller_name_key
 from app.modules.receiving.application import DELIVERY_STATUSES
 from app.modules.receiving.domain import ReceivingLine
+from app.shared.doc_reader.quantities import CHECK_UNREAD
 from app.shared.inn import checked_inn
 from app.workflows.article_key import code_key
 
@@ -92,6 +93,8 @@ class UpdRow:
     invoice_quantity: Decimal | None = None
     invoice_unit: str = ""
     supplier_code: str = ""
+    check: str = ""  # the reader's doubt about the quantity (`doc_reader.quantities`): not a number to accept by
+    fits: tuple[Decimal, Decimal] | None = None  # the invoiced quantities that fit the row's sum as well
 
     @property
     def title(self) -> str:
@@ -166,6 +169,7 @@ class LineProposal:
     unit_ok: bool = True
     quantity_known: bool = True
     warnings: list[str] = field(default_factory=list)
+    check: bool = False  # the quantity is doubtful: shown as read, typed or confirmed by the storekeeper
 
     @property
     def line(self) -> ReceivingLine:
@@ -198,6 +202,7 @@ class Proposal:
     row_tiers: dict[int, int]
     other_warehouses: dict[str, int]
     invoice_numbers: list[str]
+    row_doubts: dict[int, str] = field(default_factory=dict)  # row → why its quantity is not accepted by itself
 
     @property
     def unmatched(self) -> list[int]:
@@ -341,8 +346,8 @@ def _quantity(value: Decimal, unit: str) -> str:
 
 
 def match(rows: Sequence[UpdRow], pool: Sequence[Candidate]) -> tuple[dict[UUID, LineProposal], dict[int, list[UUID]],
-                                                                       dict[int, int]]:
-    """Per line the rows it takes (with their share), per row the lines it went to, per row its tier."""
+                                                                       dict[int, int], dict[int, str]]:
+    """Per line the rows it takes (with their share), per row the lines it went to, its tier, the doubt about it."""
     groups: list[tuple[int, float, UpdRow, list[Candidate]]] = []
     for row in rows:
         scored = _scored(row, pool)
@@ -356,6 +361,7 @@ def match(rows: Sequence[UpdRow], pool: Sequence[Candidate]) -> tuple[dict[UUID,
     proposals: dict[UUID, LineProposal] = {}
     row_lines: dict[int, list[UUID]] = {}
     row_tiers: dict[int, int] = {}
+    row_doubts: dict[int, str] = {}
     owner: dict[UUID, int] = {}
     for tier, best, row, group in sorted(groups, key=lambda item: (-item[0], -item[1], item[2].index)):
         group = [item for item in group if owner.get(item.line.id, 0) <= tier]
@@ -370,6 +376,7 @@ def match(rows: Sequence[UpdRow], pool: Sequence[Candidate]) -> tuple[dict[UUID,
         quantity, unit_ok = comparable(row, group[0].line.unit)
         allotted = _share(row, quantity, group, proposals)
         row_lines[row.index] = [item.line.id for item, _ in allotted]
+        doubt = row_doubts[row.index] = row_doubt(row, quantity, [item.line for item, _ in allotted])
         for item, share in allotted:
             proposal = proposals.setdefault(item.line.id, LineProposal(candidate=item))
             proposal.rows.append((row.index, share))
@@ -377,6 +384,10 @@ def match(rows: Sequence[UpdRow], pool: Sequence[Candidate]) -> tuple[dict[UUID,
             if quantity is None:
                 proposal.quantity_known = False
                 _warn(proposal, f"Количество в УПД не прочитано (строка {row.index + 1}) — укажите по УПД")
+            if doubt:
+                proposal.check = True
+                if quantity is not None:
+                    _warn(proposal, doubt)
             if not unit_ok:
                 proposal.unit_ok = False
                 _warn(proposal, f"В УПД {_quantity(quantity or Decimal(0), row.unit)}, в заказе {item.line.unit} — "
@@ -385,7 +396,23 @@ def match(rows: Sequence[UpdRow], pool: Sequence[Candidate]) -> tuple[dict[UUID,
         quantity = proposal.document_quantity
         if quantity is not None and quantity > proposal.line.ordered_quantity:
             _warn(proposal, f"По УПД больше заказа на {_quantity(quantity - proposal.line.ordered_quantity, proposal.line.unit)}")
-    return proposals, row_lines, row_tiers
+    return proposals, row_lines, row_tiers, row_doubts
+
+
+def row_doubt(row: UpdRow, quantity: Decimal | None, lines: Sequence[ReceivingLine]) -> str:
+    """Why the row's quantity is not accepted by itself; «» — it is. `quantity` — of the row in the lines' unit, `lines` —
+    the ones it goes to. A cheap piece leaves room in the sum («0,12 × 1000 = 120,00» holds for 1040 too): when the
+    ordered number fits it as well, only the document says which one it is."""
+    if quantity is None:
+        return "количество не прочитано"
+    if row.check:
+        return "часть строки не прочитана" if row.check == CHECK_UNREAD else "кол-во × цена ≠ сумма"
+    ordered = sum((line.ordered_quantity for line in lines), Decimal(0))
+    if row.fits is None or not lines or ordered == quantity or not quantity:
+        return ""
+    invoiced = ordered * (row.invoice_quantity or row.quantity or quantity) / quantity  # the pack of the row undone
+    low, high = row.fits
+    return f"в заказе {_quantity(ordered, lines[0].unit)}, сумма строки подходит и к нему" if low <= invoiced <= high else ""
 
 
 def _warn(proposal: LineProposal, text: str) -> None:
@@ -433,14 +460,14 @@ def propose(header: UpdHeader, rows: Sequence[UpdRow], waiting: Iterable[Waiting
     pool = candidates(header, waiting, book, hint_supplier=hint_supplier)
     rows = list(rows)[:ROWS_LIMIT]
     counts: dict[str, int] = {}
-    everywhere, _, _ = match(rows, pool)
+    everywhere, _, _, _ = match(rows, pool)
     for proposal in everywhere.values():
         counts[proposal.line.warehouse] = counts.get(proposal.line.warehouse, 0) + 1
     if not warehouse:
         present = counts or {item.line.warehouse: 0 for item in pool}
         warehouse = sorted(present, key=lambda name: (-present[name], name))[0] if present else ""
     local = [item for item in pool if item.line.warehouse == warehouse]
-    proposals, row_lines, row_tiers = match(rows, local)
+    proposals, row_lines, row_tiers, row_doubts = match(rows, local)
     ordered = sorted(local, key=lambda item: (item.line.id not in proposals, _first_row(proposals.get(item.line.id)),
                                               *_arrival_order(item)))
     return Proposal(
@@ -451,6 +478,7 @@ def propose(header: UpdHeader, rows: Sequence[UpdRow], waiting: Iterable[Waiting
         row_tiers=row_tiers,
         other_warehouses={name: count for name, count in counts.items() if name != warehouse},
         invoice_numbers=header.invoice_numbers,
+        row_doubts=row_doubts,
     )
 
 
@@ -533,6 +561,11 @@ def header_from(recognised: Mapping[str, object]) -> UpdHeader:
     )
 
 
+def _fits(value: object) -> tuple[Decimal, Decimal] | None:
+    numbers = [decimal_or_none(item) for item in value] if isinstance(value, (list, tuple)) else []
+    return (numbers[0], numbers[1]) if len(numbers) == 2 and None not in numbers else None
+
+
 def rows_from(lines: Sequence[Mapping[str, object]]) -> list[UpdRow]:
     return [
         UpdRow(
@@ -545,6 +578,8 @@ def rows_from(lines: Sequence[Mapping[str, object]]) -> list[UpdRow]:
             invoice_quantity=decimal_or_none(line.get("invoice_quantity")),
             invoice_unit=str(line.get("invoice_unit") or "").strip(),
             supplier_code=str(line.get("supplier_code") or "").strip(),
+            check=str(line.get("check") or "").strip(),
+            fits=_fits(line.get("fits")),
         )
         for index, line in enumerate(lines)
     ]
@@ -562,7 +597,10 @@ def proposal_view(proposal: Proposal, line_view: Callable[[ReceivingLine], dict]
             {
                 "line": line_view(item.line),
                 "ticked": item.ticked,
-                "document_quantity": number_text(item.document_quantity) if item.rows else "",
+                # A doubtful quantity is not «По УПД»: it comes beside, for the storekeeper to confirm.
+                "document_quantity": number_text(item.document_quantity) if item.rows and not item.check else "",
+                "check": item.check,
+                "read_quantity": number_text(item.document_quantity) if item.rows and item.check else "",
                 "confidence": item.confidence,
                 "by_invoice": item.candidate.by_invoice,
                 "rows": [{"index": index, "quantity": number_text(quantity)} for index, quantity in item.rows],
@@ -575,6 +613,7 @@ def proposal_view(proposal: Proposal, line_view: Callable[[ReceivingLine], dict]
                 "index": row.index, "article": row.article, "name": row.name, "upd_name": row.upd_name,
                 "quantity": number_text(row.quantity), "unit": row.unit,
                 "invoice_quantity": number_text(row.invoice_quantity), "invoice_unit": row.invoice_unit,
+                "check": bool(proposal.row_doubts.get(row.index) or row.check) or row.quantity is None,
                 "lines": [str(line_id) for line_id in proposal.row_lines.get(row.index, [])],
                 "confidence": CONFIDENCE.get(proposal.row_tiers.get(row.index, 0), ""),
             }

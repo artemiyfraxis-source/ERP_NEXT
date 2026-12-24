@@ -687,6 +687,16 @@ def test_two_loads_of_one_new_key_give_one_row(sessions):
     assert [len(_named(sessions, f"NEW-{number}")) for number in (1, 2, 3)] == [1, 1, 1]
 
 
+def test_two_loads_of_one_terminal_by_two_signs_give_one_row(sessions):
+    """«…P0.6» and «…P0,6» are one contact: the second load waits for the row of the first and is refused (review of #1673)."""
+    report = _behind(sessions, lambda uow: _ter_load(sessions, {"terArticle": "SXH-009T-P0.6"}, uow=uow),
+                     lambda: _ter_load(sessions, {"terArticle": "SXH-009T-P0,6"}, {"terArticle": "NEW-5"}))
+    assert not isinstance(report, Exception), report
+    assert report.created == ["NEW-5"]
+    assert {item.key: item.reason for item in report.refused} == {"SXH-009T-P0,6": "в базе есть «SXH-009T-P0.6» — напишите артикул так же"}
+    assert (len(_named(sessions, "SXH-009T-P0.6")), len(_named(sessions, "SXH-009T-P0,6"))) == (1, 0)
+
+
 @pytest.mark.parametrize("load_first", [True, False])
 def test_a_load_and_a_new_record_of_one_key_give_one_row(sessions, load_first):
     from app.modules.references.domain import ReferenceValidationError

@@ -223,6 +223,15 @@ it("reads an item correction as a sentence: which КБ, how many, where and why"
   }
 });
 
+it("reads the positions of a kit request renamed by the composition: было → стало", () => {
+  expect(auditEventName("fulfillment.positions_renamed")).toBe("Позиции заявки переименованы по составу");
+  expect(auditDetails({
+    number: "REQ.26.0000142", positions: ["НВ-4 0,08 красный: «Провод красный» → «UL1061 28awg красный»", "НВ-4 0,08 синий: «Провод синий» → «UL1061 28awg синий»"],
+    reason: "правка состава проекта",
+  }, "fulfillment.positions_renamed")).toBe("REQ.26.0000142 · НВ-4 0,08 красный: «Провод красный» → «UL1061 28awg красный»; "
+    + "НВ-4 0,08 синий: «Провод синий» → «UL1061 28awg синий» · причина: правка состава проекта");
+});
+
 it("reads the reference value correction from a maintenance script", () => {
   expect(auditEventName("references.tech_record_value_corrected")).toBe("Значение справочника исправлено по документу производителя");
   expect(auditModule("references.tech_record_value_corrected")).toBe("Справочники");
@@ -293,4 +302,18 @@ it("reads the removal of the marking printer's consumables from a kit and its un
   expect(auditEventName("fulfillment.marks_restored")).toBe("Расходник маркиратора возвращён в комплект");
   expect(auditDetails({ status: "Новая", restored: ["Маркировка 2/1мм · 40 шт"] }, "fulfillment.marks_restored"))
     .toBe("статус: Новая · возвращено: Маркировка 2/1мм · 40 шт");
+});
+
+it("the storekeeper's answer about a doubtful УПД quantity is a phrase in both events", () => {
+  const typed = { read: "250", answer: "введено 205", accepted: "205" };
+  const said = (reading: unknown) => auditDetails({ label_error: "", reading }, "grn.receipt_accepted");
+  expect(said(typed)).toBe("прочитано 250, принято 205");
+  expect(said({ read: "250", answer: "подтверждено", accepted: "250" })).toBe("прочитано 250, подтверждено");
+  expect(said({ read: "10", answer: "подтверждено", accepted: "8" })).toBe("прочитано 10, подтверждено, принято 8");
+  expect(said({ read: "250", answer: "введено 10", accepted: "8.5" })).toBe("прочитано 250, введено 10, принято 8,5");
+  expect(said({ read: "не прочитано", answer: "введено 3", accepted: "3" })).toBe("не прочитано, принято 3");
+  const delivery = (...lines: unknown[]) => auditDetails({ document_number: "771", lines }, "receiving.delivery_accepted");
+  const plain = { id: "x", legacy_id: "SM-02", status: "Принято", accepted_quantity: "6" };
+  expect(delivery(plain)).not.toContain("прочитано");
+  expect(delivery({ ...plain, legacy_id: "SM-01", reading: typed }, plain)).toContain("строк: 2 · SM-01: прочитано 250, принято 205");
 });

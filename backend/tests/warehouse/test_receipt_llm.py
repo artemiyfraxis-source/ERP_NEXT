@@ -613,3 +613,67 @@ def test_the_prompt_tells_lugs_from_terminals_and_a_seller_pack_code_from_an_art
     prompt = receipt_llm.page_prompt()
     assert "«Наконечник» — НШВ" in prompt and "«Терминал» — обжимной контакт" in prompt
     assert "«VLnhv-6.0-12(100)» — не артикул" in prompt and "без количества в упаковке" in prompt
+
+
+def test_the_documents_own_arithmetic_reaches_the_storekeeper():
+    """`closing` checks quantity × price and the total; the receiving screen used to show nothing of it."""
+    from app.modules.warehouse.scan_recognition import ScanSources, scan_answer
+
+    first, second = PAGE_1["lines"]
+    misread = {**PAGE_1, "lines": [first, {**second, "qty": 20}], "totalGross": 9999}
+    reading = model_view([misread], engine="m")
+    assert [line.check for line in reading.lines] == ["", "проверьте количество по документу"]
+    assert reading.checks == ("Проверьте количество: 1 строка — кол-во × цена не равно сумме или прочитано не всё",)
+    assert reading.missing == ("В документе 9 999,00 ₽, прочитано 2 строки / 2 074,00 ₽ — "
+                               "сверьте строки и количества с документом")
+    answer = scan_answer(ScanSources(), "/scan/1", reading)
+    assert answer["note"].endswith(reading.checks[0]) and answer["missing"] == reading.missing
+    assert [row.get("check", "") for row in answer["lines"]] == ["", "проверьте количество по документу"]
+    assert [row["quantity"] for row in answer["lines"]][1] == "20", "the number stays: the price may be the misread one"
+
+    assert reading_from_json(reading_json(reading)) == reading
+    kept = json.loads(reading_json(reading))  # a reading kept before the checks
+    del kept["checks"], kept["missing"]
+    for line in kept["lines"]:
+        line.pop("check", None)
+    old = reading_from_json(json.dumps(kept))
+    assert (old.checks, old.missing) == ((), "") and [line.check for line in old.lines] == ["", ""]
+
+    right = model_view([{**PAGE_1, "totalGross": 2074}], engine="m")
+    assert (right.checks, right.missing) == ((), "") and "Проверьте" not in scan_answer(ScanSources(), "/scan/1", right)["note"]
+    plain = json.loads(reading_json(right))  # nothing to check: kept byte for byte as before the checks
+    assert not {"checks", "missing"} & plain.keys() and all(not {"check", "fits"} & line.keys() for line in plain["lines"])
+    assert merge_readings([reading, model_view([PAGE_2])]).checks[0] == reading.checks[0], "a merge checks anew"
+
+
+def test_rows_missing_from_the_reading_are_counted_against_the_document():
+    first, second = PAGE_1["lines"]
+    gap = model_view([{**PAGE_1, "lines": [first, {**second, "seq": 4}], "totalGross": 2440.5}])
+    assert gap.missing == ("В документе 4 строки / 2 440,50 ₽, прочитано 2 / 2 074,00 ₽ — "
+                           "недостающие строки сверьте с документом")
+    without_sums = [{**row, "seq": seq, "price": None, "net": None, "vat": None, "gross": None}
+                    for row, seq in ((first, 1), (second, 3))]
+    assert model_view([{**PAGE_1, "lines": without_sums}]).missing == (
+        "В документе 3 строки, прочитано 2 — недостающие строки сверьте с документом. Цены или суммы не прочитаны ни в одной "
+        "строке — сверьте количество каждой с документом")
+    # «№ 110» of a two-row document is a misread number, not a hundred lost rows.
+    assert model_view([{**PAGE_1, "lines": [first, {**second, "seq": 110}], "totalGross": 2074}]).missing == ""
+
+
+@pytest.mark.parametrize(("row", "doubtful"), [
+    ({"qty": 3, "price": 500, "net": 1500, "gross": 1830}, False),
+    ({"qty": 3, "price": 610, "net": 1500, "gross": 1830}, True),  # equal to the sum with VAT, and no other row says so
+    ({"qty": 3, "price": 500, "net": None, "gross": 1830}, False),  # only the sum with VAT is printed
+    ({"qty": 1000, "price": 1.23, "net": 1229.51, "gross": 1500}, False),  # 1,50 ₽ with VAT; the price without it is rounded
+    ({"qty": 3, "price": 500, "net": 1500.01, "gross": 1830.01}, False),
+    ({"qty": 1259, "price": 10, "net": 12500, "gross": 15250}, True),  # 0,7 % off: the registry's 1 % lets it pass
+    ({"qty": 5, "price": 500, "net": 12500, "gross": 15250}, True),  # «25» lost its «2»
+    ({"qty": 3, "price": 500, "net": None, "gross": 18300}, True),
+    ({"qty": 3, "price": None, "net": 1500, "gross": 1830}, False),  # nothing to compare with in the whole document:
+    ({"qty": 3, "price": 500, "net": None, "gross": None}, False),  # one line above the table says so
+    ({"qty": 2, "price": 100, "net": 122, "gross": 122, "vatRate": "без НДС"}, True),
+])
+def test_a_quantity_is_doubtful_only_when_no_printed_sum_agrees(row, doubtful):
+    page = {"docKind": "UPD", "lines": [{"seq": 1, "name": "Разъём A-1", "unit": "шт", "vatRate": "22%", **row}]}
+    [line] = model_view([page]).lines
+    assert bool(line.check) is doubtful

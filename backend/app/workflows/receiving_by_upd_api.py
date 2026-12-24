@@ -8,9 +8,10 @@ Every route is the receiving edit right (ID-6: a view-only «Приёмка» is
   scan-merge` `{files}` («+ Страница»);
 - `POST /api/receiving/upd/proposal` `{recognised, lines, warehouse?, supplier?}` (the scan's answer; `supplier` — the
   «Ожидаются» group it was started from) → the delivery pre-filled: `{warehouse, other_warehouses, invoice_numbers,
-  lines: [{line, ticked, document_quantity, confidence, by_invoice, rows, warnings}], rows, unmatched, matched, orders}`.
-  Read-only;
-- `POST /api/receiving/upd/accept` — «Провести поставку» (`/api/receiving/deliveries` payload) plus `scan_file` (the
+  lines: [{line, ticked, document_quantity, confidence, by_invoice, rows, warnings,
+  check, read_quantity}], rows, unmatched, matched, orders}`. Read-only;
+- `POST /api/receiving/upd/accept` — «Провести поставку» (`/api/receiving/deliveries` payload; a line also with
+  `read_quantity` for the journal: a doubtful quantity is asked about by the window, never here) plus `scan_file` (the
   scan's link) and `recognised`: the scanned file becomes the УПД file of the accepted lines, the lines go through
   `accept_delivery` (all or nothing; lines of one purchasing supplier under different texts are allowed together when
   the УПД's seller or the suppliers' book says so), then the file goes to purchasing «Реестр УПД» (never fails the
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -29,6 +31,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from app.modules.receiving.api import (
+    DeliveryLinePayload,
     DeliveryPayload,
     delivery_command,
     delivery_view,
@@ -46,6 +49,7 @@ from app.modules.warehouse import scan_jobs_api
 from app.modules.warehouse.api import warehouse_uow_factory
 from app.modules.warehouse.receipts_application import scan_file, scan_file_id
 from app.shared.clock import shop_now
+from app.shared.doc_reader.quantities import window_answer
 from app.shared.http_auth import Principal, receiving_edit_principal
 from app.workflows import receipt_upd_registry
 from app.workflows.receiving_by_upd import (
@@ -128,6 +132,8 @@ class UpdLineInput(BaseModel):
     invoice_quantity: str | None = Field(default="", max_length=64)
     invoice_unit: str | None = Field(default="", max_length=32)
     supplier_code: str | None = Field(default="", max_length=128)
+    check: str | None = Field(default="", max_length=255)
+    fits: list[float] | None = Field(default=None, max_length=2)
 
 
 class ProposalInput(BaseModel):
@@ -154,7 +160,15 @@ async def proposal(payload: ProposalInput, request: Request, _principal: Editor,
     return await run_in_threadpool(_proposal, request, payload, receiving)
 
 
+class UpdDeliveryLine(DeliveryLinePayload):
+    """`read_quantity` — the quantity the reader doubted, as the window showed it («» — not read), when the storekeeper
+    answered it there: for the journal only, nothing is checked by it — a bad note is dropped, never a refusal."""
+
+    read_quantity: Any = None
+
+
 class UpdAcceptInput(DeliveryPayload):
+    lines: list[UpdDeliveryLine] = Field(min_length=1, max_length=200)
     scan_file: str = Field(default="", max_length=255)
     recognised: RecognisedInput = Field(default_factory=RecognisedInput)
 
@@ -190,7 +204,9 @@ def _accept(request: Request, payload: UpdAcceptInput, principal: Principal, now
     aliases = supplier_aliases(texts, header, supplier_book(_factory(request, "purchasing_uow_factory")))
     url, file_id = _scan_copy(request, payload, principal, now, receiving)
     result = run_receiving(lambda: accept_delivery(
-        delivery_command(payload, principal, now, shipping_document_url=url or None, supplier_aliases=aliases),
+        replace(delivery_command(payload, principal, now, shipping_document_url=url or None, supplier_aliases=aliases), readings={
+            item.id: answered for item in payload.lines
+            if (answered := window_answer(item.read_quantity, item.document_quantity))}),
         receiving(),
     ))
     registry = _push(request, payload, file_id, result.lines[0].warehouse if result.lines else "", principal, now)

@@ -487,6 +487,7 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
     return project ? rows.filter((card) => card.project.toLocaleUpperCase("ru-RU") === project) : rows;
   }, [cards, projectFilter]);
   const anyDeadline = shownCards.some((card) => card.deadline);
+  const anyHeld = shownCards.some((card) => statusOf(card) === NOT_BUILT && Boolean(card.delete_holds?.length));
   const cardColumns: DataColumn<TechcardRow>[] = [
     { key: "project", title: "Проект", value: (card) => card.project },
     { key: "kb", title: "КБ", value: (card) => card.item_index },
@@ -502,10 +503,16 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
       render: (card: TechcardRow) => (card.deadline ? deadlineText(card.deadline) : <span className="cell-empty">—</span>) }] : []),
     // Действие строки — в её последней ячейке, всегда видно; только там, где удаление пройдёт: сервер вместе со списком
     // присылает, что держит каждую не собранную карточку («delete_holds»), и ячейка говорит это словами.
-    ...(canEditCards ? [{ key: "__delete", title: "", value: () => "", export: false, width: 150,
+    ...(canEditCards ? [{ key: "__delete", title: "", value: () => "", export: false,
+      // Причина забирает свободную ширину таблицы и переносится, только когда её нет; без причин колонка — 150 px, как была.
+      ...(anyHeld ? { wrap: true, grow: true, minWidth: 96 } : { width: 150 }),
       render: (card: TechcardRow) => {
         if (statusOf(card) !== NOT_BUILT || !card.delete_holds) return null;
-        if (card.delete_holds.length) return <span className="muted" title="Карточку держит — удалить нельзя">держит: {card.delete_holds.slice(0, 2).join(", ")}</span>;
+        // Причина — целиком, все держатели: переносится в ячейке (`.tc-hold`), не обрезается.
+        if (card.delete_holds.length) {
+          const reason = `держит: ${card.delete_holds.join(", ")}`;
+          return <span className="muted tc-hold" title={`Удалить нельзя — ${reason}`}>{reason}</span>;
+        }
         return <button type="button" className="secondary small tc-row-del" aria-label={`Удалить карточку ТК ${card.project} · ${card.item_index}`}
           onClick={(event) => { event.stopPropagation(); setRemoving(card); setRemoveError(""); }}>Удалить</button>;
       } }] : []),
