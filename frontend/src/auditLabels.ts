@@ -275,6 +275,7 @@ const EVENT_NAMES: Record<string, string> = {
   "fulfillment.off_book_marked": "Отмечено выданным вне учёта",
   "fulfillment.over_report_confirmed": "Приёмка сверх сданного подтверждена",
   "fulfillment.remainder_closed": "Остаток комплекта закрыт",
+  "fulfillment.positions_renamed": "Позиции заявки переименованы по составу",
   "fulfillment.resized_to_run": "Комплект подогнан под тираж",
   "fulfillment.returned_to_kitting": "Возвращено в комплектацию",
   "fulfillment.returned_to_stock": "Возвращено на склад",
@@ -863,6 +864,10 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
     const state = String(details.key_state ?? "");
     const why = state === "ending" ? `кончался (осталось дней: ${shown(details.days_left)})` : BENCH_KEY_STATES[state] ?? shown(state);
     return [`ПК: ${shown(details.pc)}`, "выдан ключ прежнего вида, без права стенда", `прежний ключ: ${why}`];
+  }
+  if (eventType === "fulfillment.positions_renamed") {
+    const positions = Array.isArray(details.positions) ? details.positions.map(String).join("; ") : "";
+    return [shown(details.number), positions, details.reason && `причина: ${shown(details.reason)}`].filter(Boolean) as string[];
   }
   if (eventType === "identity.api_token_revoked") return [`токен: ${shown(details.name)}`];
   if (ITEM_CORRECTION_EVENTS.has(eventType)) return itemCorrection(details, eventType.endsWith("_undone"));

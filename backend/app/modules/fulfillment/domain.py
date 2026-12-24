@@ -7,7 +7,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 import re
-from typing import Sequence
+from typing import Mapping, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.units import unit_key
@@ -112,6 +112,26 @@ class ItemNeed:
     name: str
     unit: str
     need: Decimal
+
+
+@dataclass(frozen=True)
+class PositionName:
+    """One row of a КБ's composition around a person's save: its КД article and the name before and after («Наименование»,
+    else the article — as a kit request writes it). Every row of the КБ is given, also the ones a request never lists (no
+    need, customer material, marker consumables)."""
+
+    article: str
+    before: str
+    after: str
+
+
+@dataclass(frozen=True)
+class RenamePlan:
+    """What a composition save does to the names of one request: line id → the new name; `unclear` — per article the save
+    renamed and the request did not follow: (article, the request's names of it, the article has several rows)."""
+
+    names: dict[UUID, str]
+    unclear: tuple[tuple[str, tuple[str, ...], bool], ...] = ()
 
 
 def _shown(value: Decimal) -> str:
@@ -225,6 +245,18 @@ def _note_without(note: str | None, names: set[str]) -> str | None:
     parts = [part.replace("\0", UNIT_FIX_HINT) for part in note.replace(UNIT_FIX_HINT, "\0").split("; ")]
     kept = [part for part in parts if not any(part.startswith((f"{name}:", f"{name} (")) for name in names)]
     return note if len(kept) == len(parts) else "; ".join(kept) or None
+
+def _note_renamed(note: str | None, names: Mapping[str, str]) -> str | None:
+    """A written НЕДОБОР with the parts about a renamed position («<имя>: …», «<имя> (ГРН): …») under its new name."""
+    if note is None or not names:
+        return note
+    parts = []
+    for part in note.replace(UNIT_FIX_HINT, "\0").split("; "):
+        old = next((name for name in sorted(names, key=len, reverse=True)
+                    if part.startswith((f"{name}:", f"{name} ("))), None)
+        parts.append((part if old is None else names[old] + part[len(old):]).replace("\0", UNIT_FIX_HINT))
+    return "; ".join(parts)
+
 
 def unit_mismatch(lot_unit: str | None, need_unit: str | None) -> str:
     """Why a lot cannot cover a need: both have a unit and they differ (spellings folded) → the refusal text, else "".
@@ -1325,6 +1357,58 @@ class FulfillmentRequest:
             self, status=status, lines=tuple(lines), handout_location=None, at_closed=None, shortfall_note=None,
             version=self.version + 1,
         )
+
+    def rename_plan(self, rows: Sequence[PositionName]) -> RenamePlan:
+        """Which lines take the name a person has just given a composition row (owner 24.12.2026: «Наименование» is what
+        the picker looks for). Every line of the position follows — waiting, on a lot, «есть, но не заведено», issued.
+
+        Only for a КД article with ONE row in the КБ whose every line in the request carries the row's old name: then there
+        is no other position a line, and the lot under it, could belong to. A line does not know its row, and after a swap,
+        a shift or a «Довыдача» made of old lines the names alone do not tell the rows of one article apart — so an article
+        of several rows never follows a save. It is `unclear`: its names stay, a recount goes by article and name."""
+        by_article: dict[str, list[PositionName]] = {}
+        for row in rows:
+            by_article.setdefault(item_line_key(row.article, "")[0], []).append(row)
+        names: dict[UUID, str] = {}
+        unclear = []
+        for article, same in by_article.items():
+            changed = [row for row in same if row.before != row.after]
+            own = [line for line in self.lines if item_line_key(line.article, "")[0] == article]
+            if not changed or not own:
+                continue
+            have = {item_line_key(line.article, line.name) for line in own}
+            old = {item_line_key(row.article, row.before) for row in changed}
+            if len(same) == 1 and have == old:
+                names.update({line.id: same[0].after for line in own if line.name != same[0].after})
+            elif have & old or have - {item_line_key(row.article, row.after) for row in same}:
+                unclear.append((same[0].article, tuple(dict.fromkeys(line.name for line in own)), len(same) > 1))
+        return RenamePlan(names=names, unclear=tuple(unclear))
+
+    def _with_names(self, names: Mapping[UUID, str]) -> FulfillmentRequest:
+        """The lines under their new names and НЕДОБОР with them; the version is the caller's."""
+        if not names:
+            return self
+        kept = {line.name for line in self.lines if line.id not in names}
+        targets: dict[str, set[str]] = {}
+        for line in self.lines:
+            if line.id in names:
+                targets.setdefault(line.name, set()).add(names[line.id])
+        note = {old: min(new) for old, new in targets.items() if len(new) == 1 and old not in kept}
+        return replace(
+            self, lines=tuple(replace(line, name=names[line.id]) if line.id in names else line for line in self.lines),
+            shortfall_note=_note_renamed(self.shortfall_note, note),
+        )
+
+    def renamed(self, names: Mapping[UUID, str]) -> FulfillmentRequest:
+        """The named lines under their new names (`rename_plan`): no quantity, lot, mark, date or status changes. Only
+        while the request may still be changed (`RESIZE_FROM`)."""
+        if not names:
+            return self
+        if self.status not in RESIZE_FROM:
+            raise FulfillmentValidationError(f"Заявку {self.number} «{self.state_word}» не меняют.")
+        if any(not str(name).strip() for name in names.values()):
+            raise FulfillmentValidationError("Наименование позиции не может быть пустым")
+        return replace(self._with_names(names), version=self.version + 1)
 
     def resized(self, needs: Sequence[ItemNeed], kb_quantity: int | None | object = KEEP_KB) -> FulfillmentRequest:
         """The КБ's run changed (owner 02.12.2026, 115К.5: «заявка на комплектацию там же тоже не бьётся»): each

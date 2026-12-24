@@ -401,6 +401,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
           {unmatched.length > 0 && <> · <span className="tone-warn">без пары: {unmatched.length}</span></>}
         </p>}
         {upd?.scan.missing && !done && <p className="warning-inline" role="status">{upd.scan.missing}</p>}
+        {upd?.scan.remark && !done && <p className="warning-inline" role="status">{upd.scan.remark}</p>}
         {upd && upd.proposal.other_warehouses.map((other) => (
           <p key={other.warehouse} className="warning-inline">
             Ещё {other.matched} поз. этого УПД ждут на складе {other.warehouse}.{" "}
@@ -584,7 +585,7 @@ export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
       const proposal = await receivingApi.updProposal(scan, { warehouse: warehouse ?? group?.warehouse, supplier: group?.supplier });
       if (!proposal.lines.length) {
         setDelivery(null);
-        setEmpty(`В листе ожидания нет позиций ${scan.recognised.supplier ? `поставщика «${scan.recognised.supplier}»` : "этого УПД"}${scan.recognised.invoice_number ? ` и счёта ${scan.recognised.invoice_number}` : ""} — оформите поставку в «Склад → Поставка».`);
+        setEmpty(`${scan.remark ? `${scan.remark}. ` : ""}В листе ожидания нет позиций ${scan.recognised.supplier ? `поставщика «${scan.recognised.supplier}»` : "этого УПД"}${scan.recognised.invoice_number ? ` и счёта ${scan.recognised.invoice_number}` : ""} — оформите поставку в «Склад → Поставка».`);
         return;
       }
       setDelivery({ scan, proposal, pages, edo });
