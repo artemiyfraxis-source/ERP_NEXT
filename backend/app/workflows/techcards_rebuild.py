@@ -17,7 +17,7 @@ command does:
   * the sheet does not change — no revision (a patch the sheet does not show is held);
   * HOLD, listed with the reason: the card waits for the automatic refresh (`etk_refresh` would revise it as it is — a
     revision of this command must carry only its own change); the saved form or recipe did not come back whole (`lost`), a
-    time typed by hand among it — named with its operation and minutes (no option writes a held card);
+    time typed by hand among it — named with its operation and what of the time differs (no option writes a held card);
     the operations, a strip, a cut length, a tube piece, a kit row or the ПФ scheme change without being planned; a
     warning the issued revision did not have (one of the form too, where the card records them), or an accepted one that
     would open again; a hand edit, a sketch or a hand-cut ПФ scheme that does not map; an operation whose card or time the
@@ -1109,24 +1109,45 @@ def plan_patch(shop: Shop, card: ProjectTechcard, name: str) -> Plan | None:
                           *([f"и без исправления пересборка обновила бы: {'; '.join(drift)}"] if drift else [])))
 
 
-def _typed_times(recipe: Mapping[str, Any]) -> dict[str, tuple[Decimal | None, ...]]:
-    """Operation key → the time a person typed for it in the generator form: set-up, per piece, machine. One the recipe does not
-    work by — of an operation that is gone, of another card — is a leftover of the form, not a time of the ETK."""
+_SECONDS = tuple(zip(NORM_FIELDS, ("подготовка", "на штуку", "машинное")))
+_RETYPE = "откройте карту в генераторе: введите время заново или сохраните с нормой"
+
+
+def _typed_ops(recipe: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    """Operation key → the operation whose time a person typed in the generator form. A typed time the recipe does not work by — of an
+    operation that is gone, of another card — is a leftover of the form, not a time of the ETK."""
     ops, own = _ops(recipe), manual_times(recipe) or {}
     keys = {str(op["opKey"]) for op in ops if op.get("opKey")}
-    return {str(op["opKey"]): tuple(_number(op.get(name)) for name in NORM_FIELDS)
-            for op in ops if op.get("opKey") and typed_by_hand(op, own, keys)}
+    return {str(op["opKey"]): op for op in ops if op.get("opKey") and typed_by_hand(op, own, keys)}
 
 
-def _dropped_times(stored: Mapping[str, Any], recipe: Mapping[str, Any], before: Sheet, after: Sheet | None) -> list[str]:
-    """The times typed by hand that the issued card works by and the rebuilt one does not: the operation and its minutes, «15 + 10»
-    as in the table. `after` is None — the rebuilt card does not build, its minutes are not known."""
-    now, names = _typed_times(recipe), {str(op.get("opKey") or ""): str(op.get("label") or "").strip() for op in _ops(stored)}
-    gone = [key for key, time in _typed_times(stored).items() if now.get(key) != time]
-    new = {row.key: row.time for row in after.ops} if after is not None else {}
-    return [f"снимается введённое время: {_place(index)} «{names[row.key] or row.title}», минуты "
-            + (row.time if after is None else _pair(row.time, new.get(row.key, "операции больше нет")))
-            for index, row in enumerate(before.ops) if row.key in gone]
+def _dropped_times(stored: Mapping[str, Any], recipe: Mapping[str, Any], before: Sheet, after: Sheet | None) -> tuple[list[str], list[str]]:
+    """(why the card is held, what is only said): the times typed by hand that the issued card works by and the rebuilt one would not.
+    Each says what differs — the minutes, «15 + 10» as in the table; the seconds the minutes do not show, the machine's always; nothing —
+    the typed time is the norm of today. The time of an operation the sheet leaves out («Контроль КСВН»: не проверять) is only said.
+    `after` is None — the rebuilt card does not build, its minutes are not known."""
+    ops, kept = {str(op.get("opKey") or ""): op for op in _ops(recipe)}, _typed_ops(recipe)
+    old = {row.key: (_place(index), row) for index, row in enumerate(before.ops)}
+    new = {row.key: row for row in after.ops} if after is not None else {}
+    held, said = [], []
+    for key, op in _typed_ops(stored).items():
+        moved = [(name, title) for name, title in _SECONDS if _number(op.get(name)) != _number(ops.get(key, {}).get(name))]
+        if key in kept and not moved:
+            continue
+        place, row = old.get(key, ("", None))
+        label = f"«{str(op.get('label') or '').strip() or (row.title if row is not None else key)}»"
+        if row is None:
+            said.append(f"введённое время снимается у операции, которой на листе нет: {label}")
+            continue
+        if key not in ops:
+            held.append(f"{place} {label}, минуты {row.time} — операции больше нет")
+            continue
+        seen = key in new and new[key].time != row.time
+        parts = [f"минуты {_pair(row.time, new[key].time)}"] if seen else []
+        parts += [f"{title} {_pair(_show(op.get(name)), _show(ops[key].get(name)))} с" for name, title in moved
+                  if name == "tMachine" or not seen]
+        held.append(f"{place} {label}, {', '.join(parts) or 'введённое равно норме БД.ОП'}")
+    return [f"снимается введённое время: {'; '.join(held)}; {_RETYPE}"] if held else [], said
 
 
 def _counted(lines: Iterable[object]) -> list[str]:
@@ -1188,13 +1209,15 @@ def plan_replay(shop: Shop, card: ProjectTechcard, result: Mapping[str, Any]) ->
     try:
         built = shop.build(card, recipe)
     except REFUSALS as error:
-        return replace(plan, after=_rough(before, recipe, shop.library),
-                       holds=(*([why] if why else []), f"не собирается заново: {error}", *lost, *_dropped_times(stored, recipe, before, None)))
+        times, aside = _dropped_times(stored, recipe, before, None)
+        return replace(plan, after=_rough(before, recipe, shop.library), notes=(*plan.notes, *aside),
+                       holds=(*([why] if why else []), f"не собирается заново: {error}", *lost, *times))
     after = sheet(built.document or {})
-    lost += _dropped_times(stored, recipe, before, after)
+    times, aside = _dropped_times(stored, recipe, before, after)
+    lost += times
     plan = replace(plan, recipe=recipe, built=built, after=after, other=_other(card.document, built.document),
                    listed=_changes(card.document, built.document, shop.library),
-                   notes=(*plan.notes, *_gone_acceptances(card.document, built.document)))
+                   notes=(*plan.notes, *aside, *_gone_acceptances(card.document, built.document)))
     if not lost and _shown(card.document) == _shown(built.document):
         return replace(plan, verdict=SAME)
     diff = plan.diff
