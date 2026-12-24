@@ -13,10 +13,10 @@
 Ключ считает Python, поэтому здесь его замороженная копия (`_part_keys`); приложение не импортируется. Правило в приложении поменяли —
 тест `tests/migrations/test_0276_terminal_article_keys.py` падает: нужна новая миграция, которая заполнит таблицу заново.
 
-Проверка до записи: две действующие строки под одним ключом — миграция останавливается и называет их, ничего не изменив. Выбирать
-между ними она не может: технолог переносит одну в архив и повторяет обновление. Печатает сверку: строк в каждой таблице, без артикула,
-ключей действующих и архивных, и сколько архивных строк стоит рядом с действующей под одним ключом — новых таких пар команды ERP не делают,
-а карта из такой пары берёт действующую (#1673).
+Проверка до записи: две действующие строки под одним ключом — миграция останавливается и называет их вместе с таблицей каждой, ничего не
+изменив. Выбирать между ними она не может: технолог переносит одну в архив и повторяет обновление. Печатает сверку: строк в каждой таблице,
+без артикула, ключей действующих и архивных, и сколько архивных строк стоит рядом с действующей под одним ключом: карта из такой пары берёт
+действующую (#1673).
 
 DESTRUCTIVE = False: таблица добавляется, строки справочников не меняются. Откат удаляет таблицу.
 """
@@ -38,7 +38,7 @@ depends_on = None
 DESTRUCTIVE = False
 
 TABLE = "terminal_article_keys"
-SOURCES = ("terminal_records", "lug_records")
+SOURCES = {"terminal_records": "Терминалы", "lug_records": "Наконечники"}
 SHOWN = 10
 
 # --- A frozen copy of `app.shared.article_key.mark_fractions` and `technology.part_keys` at this revision ---
@@ -88,8 +88,8 @@ def upgrade() -> None:
     entries = _table("reference_entries", sa.Column("kind", sa.String), sa.Column("normalized_key", sa.String))
     archived = {UUID(key) for key in bind.scalars(sa.select(entries.c.normalized_key).where(entries.c.kind == "record_archive"))}
     rows: list[dict] = []
-    owners: dict[str, dict[UUID, str]] = defaultdict(dict)  # key → the live rows that have it, and the article of each
-    for name in SOURCES:
+    owners: dict[str, dict[UUID, tuple[str, str]]] = defaultdict(dict)  # key → the live rows that have it: the article and the table of each
+    for name, title in SOURCES.items():
         source = _table(name, sa.Column("id", sa.Uuid(as_uuid=True)), sa.Column("fields", sa.JSON))
         records = bind.execute(sa.select(source.c.id, source.c.fields).order_by(source.c.id)).all()
         without = 0
@@ -100,11 +100,11 @@ def upgrade() -> None:
             rows += [{"record_id": record.id, "key": key, "live": live} for key in sorted(keys)]
             if live:
                 for key, article in keys.items():
-                    owners[key][record.id] = article
+                    owners[key][record.id] = article, title
         print(f"0276: {name}: строк {len(records)}, без артикула {without}")
     twins = sorted({tuple(sorted(named.values())) for named in owners.values() if len(named) > 1})
     if twins:
-        shown = "; ".join(" и ".join(f"«{article}»" for article in named) for named in twins[:SHOWN])
+        shown = "; ".join(" и ".join(f"«{article}» ({title})" for article, title in named) for named in twins[:SHOWN])
         raise RuntimeError(f"0276: у одной детали несколько действующих строк — {shown}" + (f" и ещё {len(twins) - SHOWN}" if len(twins) > SHOWN else "")
                            + ". Перенесите лишнюю строку в архив («База данных» → «Терминалы» / «Наконечники») и повторите обновление; ничего не изменено")
     op.create_table(

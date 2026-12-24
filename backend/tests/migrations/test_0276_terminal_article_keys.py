@@ -142,11 +142,11 @@ def test_upgrade_fills_the_keys_as_the_application_keeps_them_and_touches_no_row
 
 
 @pytest.mark.parametrize(("rows", "named"), [
-    ((("ter", {"terArticle": "43030-0001"}), ("ter", {"terArticle": "430300001"})), "«43030-0001» и «430300001»"),
-    ((("lug", {"terArticle": "НВИ 2,5-4"}), ("lug", {"terArticle": "НВИ 2.5-4"})), "«НВИ 2,5-4» и «НВИ 2.5-4»"),
-    ((("ter", {"terArticle": "НВИ 2.5-4"}), ("lug", {"terArticle": "НВИ 2.5-4"})), "«НВИ 2.5-4» и «НВИ 2.5-4»"),  # одна деталь в двух таблицах
-    ((("ter", {"terArticle": "REEL-1", "terArticleBag": "BAG-7"}), ("ter", {"terArticle": "REEL-2", "Артикул контакта (BAG)": "BAG 7"})), "«BAG 7» и «BAG-7»"),
-    ((("ter", {"terArticle": "REEL-1", "terArticleBag": "39000039"}), ("ter", {"terArticle": "39-00-0039"})), "«39-00-0039» и «39000039»"),
+    ((("ter", {"terArticle": "43030-0001"}), ("ter", {"terArticle": "430300001"})), "«43030-0001» (Терминалы) и «430300001» (Терминалы)"),
+    ((("lug", {"terArticle": "НВИ 2,5-4"}), ("lug", {"terArticle": "НВИ 2.5-4"})), "«НВИ 2,5-4» (Наконечники) и «НВИ 2.5-4» (Наконечники)"),
+    ((("ter", {"terArticle": "НВИ 2.5-4"}), ("lug", {"terArticle": "НВИ 2.5-4"})), "«НВИ 2.5-4» (Наконечники) и «НВИ 2.5-4» (Терминалы)"),  # одна деталь в двух таблицах
+    ((("ter", {"terArticle": "REEL-1", "terArticleBag": "BAG-7"}), ("ter", {"terArticle": "REEL-2", "Артикул контакта (BAG)": "BAG 7"})), "«BAG 7» (Терминалы) и «BAG-7» (Терминалы)"),
+    ((("ter", {"terArticle": "REEL-1", "terArticleBag": "39000039"}), ("ter", {"terArticle": "39-00-0039"})), "«39-00-0039» (Терминалы) и «39000039» (Терминалы)"),
 ])
 def test_two_live_rows_of_one_part_stop_it_with_both_named_and_nothing_written(database, rows, named):
     _plant(database, *rows, ("ter", {"terArticle": "DUPLICATE-9"}), ("ter", {"terArticle": "DUPLICATE 9"}), archived=(3,))
@@ -167,6 +167,31 @@ def test_downgrade_drops_the_table_and_the_next_upgrade_fills_it_the_same(databa
     assert _with_engine(database, evidence) == same
     command.upgrade(_config(database), AFTER)
     assert _keys(database) == keys
+
+
+def test_the_integrity_check_counts_the_rows_whose_keys_are_not_their_own(database):
+    """Снимок `app.db_integrity` до и после обновления: ключи, разошедшиеся с артикулами, и ключи без строки — «стало хуже» с именем; пара «в архиве + действует» —
+    только сведения. До 0276 таблицы нет — и счёта нет."""
+    ids = _plant(database, *ROWS, archived=(0,))
+    assert "terminal_keys_mismatch" not in _with_engine(database, take_snapshot)["counts"]
+    command.upgrade(_config(database), AFTER)
+    good = _with_engine(database, take_snapshot)
+    assert good["counts"]["terminal_keys_mismatch"] == 0 and "terminal_keys_mismatch" not in good["details"]
+    assert good["details"]["terminal_archived_pairs"] == [{"archived": "43030-0001", "other": "430300001", "other_is_live": True}]
+    assert "terminal_archived_pairs" not in good["counts"]
+
+    def past_the_application(engine):
+        with engine.begin() as connection:
+            connection.execute(text("UPDATE lug_records SET fields = :fields WHERE id = :id"), {"id": ids[2].hex, "fields": json.dumps({"terArticle": "ДРУГОЙ-1"})})
+            connection.execute(text("DELETE FROM terminal_records WHERE id = :id"), {"id": ids[3].hex})
+            connection.execute(text(f"UPDATE {TABLE} SET live = 1 WHERE record_id = :id"), {"id": ids[6].hex})  # как и было: не расхождение
+    _with_engine(database, past_the_application)
+    bad = _with_engine(database, take_snapshot)
+    assert bad["counts"]["terminal_keys_mismatch"] == 2
+    assert sorted(item["article"] for item in bad["details"]["terminal_keys_mismatch"]) == sorted(["ДРУГОЙ-1", f"строки нет: {ids[3]}"])
+    json.dumps(bad, ensure_ascii=False)  # снимок пишется в файл
+    assert [line for line in compare(good, bad) if "Стало хуже" in line] == [
+        "Стало хуже — терминалы и наконечники, чьи ключи детали не равны ключам их артикулов, и ключи без строки: было 0, стало 2."]
 
 
 def test_the_index_refuses_whoever_writes_past_the_application(database):
