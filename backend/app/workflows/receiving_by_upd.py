@@ -501,22 +501,31 @@ def _told_apart(proposal: Proposal) -> Proposal:
     return proposal
 
 
+def _sign_differs(one: str, other: str) -> bool:
+    """`one` stands in `other` by its letters and digits, a decimal sign of either against digits together in the other. A
+    separator in either may be a sign lost: «НВИ 2 5-4» is no other part than «НВИ 2.5-4»."""
+    return contradicted_by_fraction(one, other, symmetric=True)
+
+
 def _against(row: UpdRow, ordered: str) -> str | None:
     """The text of the row that contradicts what the order calls the part by the sign of a fraction; «» — the row has it and
     agrees; None — the row says nothing of it. The printed name decides: where it has the article once and agrees, an
-    article of the row that does not is a misreading; with both parts in it («НВИ 2.5-4 (аналог НВИ 25-4)») it does not."""
+    article of the row that does not is a misreading; with both parts in it («НВИ 2.5-4 (аналог НВИ 25-4)») it does not.
+    The seller's code is asked last: the matching pairs by it, but a code of the seller's own may just have no signs."""
     name = row.upd_name or row.name
-    spoken = row.article if contradicted_by_fraction(ordered, row.article) else None
-    if contradicted_by_fraction(ordered, name):
+    spoken = row.article if _sign_differs(ordered, row.article) else ""
+    if _sign_differs(ordered, name):
         return spoken or name
-    key, printed = (code_key(text.replace(",", "")) for text in (ordered, name))
-    return "" if key and printed.count(key) == 1 else spoken
+    key, printed, own = (code_key(text.replace(",", "")) for text in (ordered, name, row.article))
+    if key and key in printed + "\n" + own:
+        return "" if printed.count(key) == 1 else spoken
+    return spoken or (row.supplier_code if _sign_differs(ordered, row.supplier_code) else None)
 
 
 def _contradiction(row: UpdRow, waiting: Waiting) -> str:
     """Why the row may be another part than the order line, by the sign of a fraction; «» — nothing speaks against it. The
     order's article and design article are looked for in the row; an order without an article has it in its name: the whole
-    name is looked for in the row, then the row's article in the name."""
+    name is looked for in the row, then the row's article (none — the seller's code) in the name."""
     def reason(ordered: str, printed: str) -> str:
         return (f"В заказе «{ordered}», в УПД «{printed}» (строка {row.index + 1}) — разные артикулы: "
                 "проверьте и примите вручную")
@@ -527,10 +536,9 @@ def _contradiction(row: UpdRow, waiting: Waiting) -> str:
             return reason(ordered, text)
     if article or not name:
         return ""
-    text = _against(row, name)
-    if text is None and not contradicted_by_fraction(row.article, row.upd_name or row.name) and contradicted_by_fraction(
-            row.article, name, symmetric=True):
-        text = row.article
+    text, own = _against(row, name), row.article or row.supplier_code
+    if text is None and _sign_differs(own, name) and not _sign_differs(own, row.upd_name or row.name):
+        text = own
     return reason(name, text) if text else ""
 
 

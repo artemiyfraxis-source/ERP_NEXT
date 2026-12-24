@@ -273,24 +273,26 @@ FORMS = {".": "sign", ",": "sign", "..": "sign", ". ": "sign", " ": "apart", "-"
 
 def test_every_printed_form_against_every_place_of_the_order_article():
     """A printed sign against an order without it, or digits printed together against one with it, takes the tick; a separator
-    may be a sign lost and takes none. The pair itself is made or not as on main."""
+    on either side may be a sign lost and takes none. The pair itself is made or not as on main."""
     pairs = unticked = cells = 0
     for (form, kind), printed_in, (text, signed), where in product(
-            FORMS.items(), ("article and name", "name", "article", "wrong article"), (("НВИ 2.5-4", True), ("НВИ 2,5-4", True), ("НВИ 25-4", False)),
+            FORMS.items(), ("article and name", "name", "article", "wrong article", "seller's code", "name, the seller's code without a sign"),
+            (("НВИ 2.5-4", True), ("НВИ 2,5-4", True), ("НВИ 25-4", False), ("НВИ 2 5-4", None), ("НВИ 2-5-4", None)),
             ("article", "design article", "design beside an article", "name")):
         cells += 1
         printed = f"НВИ 2{form}5-4"
-        article = {"name": "", "wrong article": "НВИ 2.5-4" if kind == "nothing" else "НВИ 25-4"}.get(printed_in, printed)
-        rows = [row(0, article=article, name="Наконечник" if printed_in == "article" else f"Наконечник {printed}")]
+        article = {"wrong article": "НВИ 2.5-4" if kind == "nothing" else "НВИ 25-4", "article and name": printed, "article": printed}.get(printed_in, "")
+        code = {"seller's code": printed, "name, the seller's code without a sign": "НВИ25-4"}.get(printed_in, "")
+        rows = [row(0, article=article, supplier_code=code, name="Наконечник" if printed_in in ("article", "seller's code") else f"Наконечник {printed}")]
         order = Waiting(line(1, article={"article": text, "design beside an article": "КВТ 77"}.get(where, ""),
                              name="Наконечник" if where.startswith("design") else f"Наконечник {text}"), design_article=text if where.startswith("design") else "")
         before, after = _main(HEADER, rows, [order]), _answer(propose(HEADER, rows, [order], BOOK))
         told = _only_unticked(before, after)
         paired = bool(before["lines"][0]["rows"])
-        contradicts = kind != "apart" and (kind == "sign") != signed
+        contradicts = kind != "apart" and signed is not None and (kind == "sign") != signed
         assert bool(told) == (paired and contradicts), (form, printed_in, text, where)
         pairs, unticked = pairs + paired, unticked + bool(told)
-    assert cells == 8 * 4 * 3 * 4 and pairs > 250 and unticked > 80, (cells, pairs, unticked)
+    assert cells == 8 * 6 * 5 * 4 and pairs > 600 and unticked > 120, (cells, pairs, unticked)
 
 
 def _told(order: str, printed: str, number: int = 1) -> str:
@@ -345,9 +347,31 @@ def test_the_pair_of_main_stays_unticked_with_the_two_articles_named(rows, lines
     ("НВИ 2 5-4", "Наконечник вилочный НВИ 2 5-4 КВТ", "", "", "Наконечник вилочный НВИ 2.5-4 КВТ жёлтый", ""),
     ("НВИ 2.5-4", "Наконечник вилочный НВИ 2.5-4 КВТ", "", "", "Наконечник вилочный НВИ 2 5-4 КВТ жёлтый", ""),
     ("НВ-4 0,35", "Провод НВ-4, 0,35 красный", "НВ-4 0,35", "", "Провод", ""),  # a comma that lists
+    # A separator in the order may be a sign lost too, whatever stands after it.
+    ("НВИ 2.5-4", "Наконечник НВИ 2.5-4", "НВИ 2 5-4", "", "Наконечник", ""),
+    ("НВИ 2.5-4", "Наконечник НВИ 2.5-4", "", "", "Наконечник НВИ 2 5-4", ""),
+    ("НВИ 2.5-4", "Наконечник НВИ 2.5-4", "", "", "Наконечник НВИ 2 5-4 жёлтый", ""),
+    ("45.7373.8006", "Вилка 45.7373.8006", "45-7373-8006", "", "Вилка", ""),
+    ("45.7373.8006", "Вилка 45.7373.8006", "4573738006", "", "Вилка", _told("4573738006", "45.7373.8006")),
 ])
 def test_what_the_row_and_the_order_call_the_part(article, name, order, design, order_name, reason):
     upd, orders = [row(0, article=article, name=name)], [Waiting(line(1, article=order, name=order_name), design_article=design)]
+    before, after = _main(HEADER, upd, orders), _answer(propose(HEADER, upd, orders, BOOK))
+    assert before["lines"][0]["ticked"] and bool(_only_unticked(before, after)) == bool(reason)
+    assert after["lines"][0]["warnings"] == ([reason] if reason else [])
+
+
+@pytest.mark.parametrize(("article", "name", "code", "order", "order_name", "reason"), [
+    ("", "Контакт", "SXH-001T-P0.6", "SXH-001T-P06", "Контакт", _told("SXH-001T-P06", "SXH-001T-P0.6")),
+    ("", "Контакт", "SXH-001T-P0.6", "", "Контакт SXH-001T-P06", _told("Контакт SXH-001T-P06", "SXH-001T-P0.6")),
+    ("", "Контакт", "SXH-001T-P0.6", "SXH-001T-P0.6", "Контакт", ""),
+    # The name or the article has the order's article: a code of the seller's own without a dot says nothing.
+    ("", "Контакт SXH-001T-P0.6", "SXH-001T-P06", "SXH-001T-P0.6", "Контакт", ""),
+    ("SXH-001T-P0.6", "Контакт", "SXH-001T-P06", "SXH-001T-P0.6", "Контакт", ""),
+    ("", "Контакт SXH-001T-P0.6 КВТ", "SXH-001T-P06", "", "Контакт SXH-001T-P0.6 лужёный", ""),
+])
+def test_the_sellers_code_speaks_when_the_name_and_the_article_are_silent(article, name, code, order, order_name, reason):
+    upd, orders = [row(0, article=article, name=name, supplier_code=code)], waiting(line(1, article=order, name=order_name))
     before, after = _main(HEADER, upd, orders), _answer(propose(HEADER, upd, orders, BOOK))
     assert before["lines"][0]["ticked"] and bool(_only_unticked(before, after)) == bool(reason)
     assert after["lines"][0]["warnings"] == ([reason] if reason else [])
