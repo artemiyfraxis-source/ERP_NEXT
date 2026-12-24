@@ -96,6 +96,27 @@ def test_objects_are_told_apart_by_their_words():
     assert reader._objects(data, reader._Budget()) == {12: b" a ", 7: b" b ", 3: b" c xendobj d ", 5: b"\n"}
 
 
+@pytest.mark.parametrize("name", [b"bfchar", b"bfrange"])
+def test_a_font_map_of_unclosed_blocks_is_read_in_linear_time(name):
+    started = time.perf_counter()
+    assert reader._cmap((b"begin" + name + b" ") * 10_000, reader._Budget()) == (2, {})
+    assert time.perf_counter() - started < 2
+
+
+def test_the_fonts_of_a_page_are_found_in_linear_time():
+    page = b"<< /Type /Page " + b"/Font << " * 15_000 + b"/Font 7 0 R "
+
+    started = time.perf_counter()
+    assert reader._font_names(page, {7: b"<< /F1 5 0 R >>"}) == {b"F1": 5}
+    assert time.perf_counter() - started < 2
+
+
+def test_the_fonts_of_a_page_stand_in_it_or_in_an_object_of_their_own():
+    for page in (b"<< /Resources << /Font << /F1 5 0 R\n/F2 6 0 R >> /XObject << /X 9 0 R >> >> >>", b"<< /Resources << /Font 7 0 R >> >>",
+                 b"<< /Resources 8 0 R >>"):
+        assert reader._font_names(page, {7: b"<< /F1 5 0 R /F2 6 0 R >>", 8: b"<< /Font << /F1 5 0 R /F2 6 0 R >> >>"}) == {b"F1": 5, b"F2": 6}
+
+
 def test_the_arrays_of_a_font_map_are_read_whatever_stands_between_their_codes():
     stream = b"3 beginbfrange\n<0001> <0003> [<0041> <0042> <00430044>]\n<0010><0011>[<0045>\r\n<0046>]\n<0020> <0021> []\nendbfrange"
     assert reader._cmap(stream, reader._Budget()) == (2, {1: "A", 2: "B", 3: "CD", 0x10: "E", 0x11: "F"})

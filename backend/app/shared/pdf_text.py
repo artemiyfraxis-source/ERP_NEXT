@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import re
 import zlib
+from collections.abc import Iterator
 
 _OBJECT = re.compile(rb"(?<!\d)(\d{1,10})\s+\d+\s+obj\b")
 _END_OF_OBJECT = re.compile(rb"\bendobj")
@@ -275,10 +276,14 @@ def _font_names(body: bytes, objects: dict[int, bytes]) -> dict[bytes, int]:
     resources = re.search(rb"/Resources\s+(\d+)\s+\d+\s+R", head)
     if resources:
         head = _head(objects.get(int(resources.group(1)), b""))
-    font = re.search(rb"/Font\s*(<<.*?>>|(\d+)\s+\d+\s+R)", head, re.S)
-    if not font:
-        return {}
-    table = _head(objects.get(int(font.group(2)), b"")) if font.group(2) else font.group(1)
+    table, last = b"", head.rfind(b">>")
+    for font in re.finditer(rb"/Font\s*(?:<<|(\d+)\s+\d+\s+R)", head):
+        if font.group(1):
+            table = _head(objects.get(int(font.group(1)), b""))
+            break
+        if font.end() <= last:  # else nothing closes it
+            table = head[font.end():head.find(b">>", font.end())]
+            break
     return {name: int(ref) for name, ref in _NAMED_REF.findall(table)}
 
 
@@ -288,17 +293,25 @@ def _content_refs(page: bytes) -> list[int]:
     return [int(ref) for ref in _REF.findall(match.group(1))] if match else []
 
 
+def _blocks(stream: bytes, begin: bytes, end: bytes) -> Iterator[bytes]:
+    """What stands between the words; without its end neither this one is a block nor anything after it."""
+    at = stream.find(begin)
+    while at >= 0 and (stop := stream.find(end, at + len(begin))) >= 0:
+        yield stream[at + len(begin):stop]
+        at = stream.find(begin, stop + len(end))
+
+
 def _cmap(stream: bytes, budget: _Budget) -> tuple[int, dict[int, str]]:
     width = 2
     space = re.search(rb"begincodespacerange\s*<([0-9A-Fa-f]+)>", stream)
     if space:
         width = max(1, len(space.group(1)) // 2)
     table: dict[int, str] = {}
-    for block in re.findall(rb"beginbfchar(.*?)endbfchar", stream, re.S):
+    for block in _blocks(stream, b"beginbfchar", b"endbfchar"):
         values = _HEX.findall(block)
         for source, target in zip(values[::2], values[1::2]):
             table[_int(source)] = _utf16(target)
-    for block in re.findall(rb"beginbfrange(.*?)endbfrange", stream, re.S):
+    for block in _blocks(stream, b"beginbfrange", b"endbfrange"):
         for low, high, target in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(<[0-9A-Fa-f]+>|\[[^\[\]]*\])", block):
             start, stop = _int(low), _int(high)
             budget.spend_codes(min(max(stop - start, 0), 0xFFFF) + 1)
