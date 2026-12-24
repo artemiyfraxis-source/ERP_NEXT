@@ -70,8 +70,8 @@ def article_key(
 # the comma of a list does not begin one: «контакт (Male), 22-26AWG».
 # Read wrongly in free text, for a side that marks names and not articles alone: «(Male),22-26AWG» without the space — «,22» is a fraction; «М4. 2,5» —
 # «4.2,5»; three digits before the sign — «101,6» is «1016», no fraction.
-# The marks are letters: no key of the application folds or strips them (`article_match.compact` leaves only letters and digits, `snap_key` reads
-# «|» as 1), and no article has them side by side.
+# The marks are letters: no key of the application folds or strips them (`article_match.compact` leaves only letters and digits, a scan's
+# key reads «|» as 1), and no article has them side by side.
 DOT_MARK, COMMA_MARK, BOUNDARY_MARK = "щжщ", "щжжщ", "жщж"
 _LEADING = "ж"  # «4-.5» is no «4.5»: a sign without a digit before it begins with this one too
 _SIGN = re.compile(r"(?:(?<!\d)(\d{1,2})\s?([.,])\s?|(?<![\w.,])(?<!\d\s)(\.\s?|,))(?=\d{1,3}(?!\d))")
@@ -91,7 +91,7 @@ def mark_fractions(text: object, *, one_sign: bool = False) -> str:
     a fraction ends and the next number begins, or the other way round: «НВИ 2.5-4» is neither «НВИ 25-4» nor «НВИ 2.54». A boundary without
     a fraction beside it means nothing, as before: «43030-0001» is «430300001». With `one_sign` a sign that only divides digits is marked too, or its
     comma would make «100,5» «1005»: «45,7373,8006» is «45.7373.8006», but neither is «4573738006» then. For keys only: never shown, never stored. A key that
-    reads look-alikes as digits (`snap_key`: «PO.6» is «P0.6») must do so before the marks: a sign beside a letter is none."""
+    reads look-alikes as digits («PO.6» is «P0.6») must do so before the marks: a sign beside a letter is none."""
     marked = _mark_signs(text, one_sign)
     if one_sign:
         marked = re.sub(r"(?<=\d)[.,](?=\d)", DOT_MARK, marked)

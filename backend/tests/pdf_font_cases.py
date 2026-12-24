@@ -203,13 +203,11 @@ SETUPS: dict[str, bytes] = {
 
 
 def ordinary_files() -> dict[str, bytes]:
-    """PDFs of the repository and two of the other samples."""
-    root = Path(__file__).resolve().parents[2]
-    names = ("backend/tests/fixtures/ocr/quote.pdf", "backend/tests/fixtures/ocr/upd.pdf",
-             "docs/design/si-passport-2026-12-04/after/passport-sample.pdf", "backend/tests/fixtures/sto-sample.pdf",
-             "docs/screens/coax-vswr-1022/passport-print.pdf")
+    """A quote, a УПД, a СТО and two passports kept with the tests, and two of the other samples."""
+    fixtures = Path(__file__).parent / "fixtures"
+    names = ("ocr/quote.pdf", "ocr/upd.pdf", "passport-sample.pdf", "sto-sample.pdf", "passport-print.pdf")
     lines = [" ".join(cell for cell in row if cell) for row in ROWS]
-    return {**{name: (root / name).read_bytes() for name in names}, "cp1251": cp1251_pdf(lines),
+    return {**{name: (fixtures / name).read_bytes() for name in names}, "cp1251": cp1251_pdf(lines),
             "composite": composite_fonts_pdf({"F1": {"unicode": sorted({char for line in lines for char in line})}},
                                              [("F1", 40, 800 - 16 * number, [line]) for number, line in enumerate(lines)])}
 
