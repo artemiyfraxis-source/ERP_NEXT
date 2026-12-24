@@ -272,12 +272,13 @@ def _edit(sessions, record, field: str, old: str, value: str):  # noqa: F811
 
 
 def test_the_lug_load_says_in_which_table_the_part_is(sessions):  # noqa: F811
-    """It reads «Наконечники» alone: main added a second row beside the one of «Терминалы», the same article letter for letter."""
+    """It reads «Наконечники» alone: main added a second row beside the one of «Терминалы», the same article letter for letter. No spelling finds that row there."""
     _save(sessions, _record(TER, "НВИ 2.5-4"))
     _save(sessions, _record(LUG, "НВИ 1.5-4", "НВИ 1.5-4Б"))
-    assert _loaded(sessions, "lug", {"terArticle": "НВИ 2.5-4", "terStep": "7"}, {"terArticle": "НВИ 1.5-4", "terArticleBag": "НВИ 2,5-4"},
+    assert _loaded(sessions, "lug", {"terArticle": "НВИ 2.5-4", "terStep": "7"}, {"terArticle": "НВИ 2,5-4"}, {"terArticle": "НВИ 1.5-4", "terArticleBag": "НВИ 2,5-4"},
                    {"terArticle": "НВИ 6-4", "terArticleBag": "НВИ 1,5-4Б"}, {"terArticle": "НВИ 10-4", "terStep": "7"}) == (["НВИ 10-4"], [], {
         "НВИ 2.5-4": "в базе есть «НВИ 2.5-4» в таблице «Терминалы» — вторую строку не создаю",
+        "НВИ 2,5-4": "в базе есть «НВИ 2.5-4» в таблице «Терминалы» — вторую строку не создаю",
         "НВИ 1.5-4": "артикул BAG «НВИ 2,5-4» уже есть в базе — «НВИ 2.5-4» в таблице «Терминалы»: у детали одна действующая строка",
         "НВИ 6-4": "артикул BAG «НВИ 1,5-4Б» уже есть в базе — «НВИ 1.5-4» (артикул BAG «НВИ 1.5-4Б»): у детали одна действующая строка"})
     assert {article for article, *_rest in _rows(sessions)} == {"НВИ 2.5-4", "НВИ 1.5-4", "НВИ 10-4"}
