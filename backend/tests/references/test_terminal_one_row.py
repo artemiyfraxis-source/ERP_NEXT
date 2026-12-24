@@ -246,6 +246,14 @@ def test_no_command_puts_an_archived_part_beside_a_live_one(sessions):  # noqa: 
     hyphen = plant(sessions, _record(LUG, "СЦНК-685169-002"), archived="дубль")
     with pytest.raises(ReferenceValidationError, match="Вернуть нельзя: действует «СЦНК.685169.002» — это та же деталь"):
         archive(hyphen, back=True)
+    # The pair of an older base: a third row is sent to the live one, and the live one is edited as any other.
+    for tab in TERMINAL_TABS:
+        with pytest.raises(ReferenceValidationError, match="уже есть в базе.* — «СЦНК.685169.002»: вторую строку не создаю"):
+            _save(sessions, _record(tab, "СЦНК 685169 002"))
+    edit = lambda field, old, value: edit_record(EditRecordCommand(record_id=dotted.id, edits=(FieldEdit(field, old, value),), actor=ACTOR, now=NOW), SqlAlchemyReferencesUnitOfWork(sessions))  # noqa: E731
+    edit("terStep", "", "5")
+    edit("terArticleBag", "", "СЦНК.685169.003")
+    assert ("СЦНК.685169.002", "СЦНК.685169.003", True, "5", dotted.id) in _rows(sessions)
 
 
 def _with_cells(write, sessions, cells: dict, spelling: str) -> list[str]:  # noqa: F811
@@ -272,6 +280,32 @@ def test_the_index_refuses_what_the_listener_did_not_see(sessions):  # noqa: F81
         with pytest.raises(IntegrityError):
             session.execute(insert(TerminalArticleKeyRow.__table__), [{"record_id": row.id, "key": key, "live": True} for key in terminal_parts(row.fields)])
         session.rollback()
+
+
+def test_a_script_that_adds_two_rows_of_one_part_at_once_is_told_both(sessions):  # noqa: F811
+    from app.modules.references.infrastructure import RECORD_ROWS, _write_row
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        for record in (_record(TER, "НВИ 2.5-4"), _record(LUG, "НВИ 2,5-4")):
+            row = RECORD_ROWS[record.tab.value](id=record.id)
+            _write_row(row, record, True)
+            uow.session.add(row)
+        with pytest.raises(ReferenceValidationError, match="Эта деталь уже есть в базе — «НВИ 2[.,]5-4»"):
+            uow.commit()
+    assert _rows(sessions) == []
+
+
+def test_a_row_changed_by_sql_is_put_right_on_the_screen(sessions):  # noqa: F811
+    """Its stored keys are of the article it had: typed back, it is no twin of itself, and the keys are right again."""
+    from sqlalchemy import update
+    from app.modules.references.infrastructure import TerminalRecordRow
+    row = _save(sessions, _record(TER, "НВИ 2.5-4"))
+    with sessions() as session:
+        session.execute(update(TerminalRecordRow.__table__).where(TerminalRecordRow.id == row.id).values(fields={**row.fields, "terArticle": "ДРУГОЙ-1", REEL: "ДРУГОЙ-1"}))
+        session.commit()
+        assert [article for article, _stored, _wanted in terminal_key_drift(session)] == ["ДРУГОЙ-1"]
+    edit_record(EditRecordCommand(record_id=row.id, edits=(FieldEdit("terArticle", "ДРУГОЙ-1", "НВИ 2,5-4"),), actor=ACTOR, now=NOW), SqlAlchemyReferencesUnitOfWork(sessions))
+    with sessions() as session:
+        assert terminal_key_drift(session) == [] and [article for article, *_rest in _rows(sessions)] == ["НВИ 2,5-4"]
 
 
 def test_a_row_keeps_its_part_through_every_edit_of_its_own(sessions):  # noqa: F811
