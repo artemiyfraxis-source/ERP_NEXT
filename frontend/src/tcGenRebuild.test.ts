@@ -172,11 +172,11 @@ describe("пересборка выданной ЭТК повторяет фор
 });
 
 describe("одна длина станку (23.12)", () => {
-  /** «SXH-001T-P0.6» с длиной `strip` в базе и, если задано, второй строкой того же артикула. */
-  const base = (strip: string, twin?: string): RebuildRefs => ({ ...refs,
+  /** «SXH-001T-P0.6» с длиной `strip`: в базе одна строка этого артикула или несколько (`rows`). */
+  const base = (strip: string, rows = 1): RebuildRefs => ({ ...refs,
     templates: [...refs.templates, { id: "rotor", title: "CUT_COAX+2strip | Резка с разделкой", category: "Резка" }, { id: "sw", title: "STRIP_WIRE | Разделка", category: "Разделка" }],
     op: [...refs.op, { opNumber: "STRIP_WIRE", opName: "Зачистка", tPrep: "120", tOp: "5", tMachine: "2" }],
-    ter: ["SXH-001T-P0.6", ...(twin ? [twin] : [])].map((terArticle, i) => ({ ...refs.ter[0], id: `t${i}`, fields: { ...refs.ter[0].fields, terArticle, terStrip: strip } })) });
+    ter: Array.from({ length: rows }, (_, i) => ({ ...refs.ter[0], id: `t${i}`, fields: { ...refs.ter[0].fields, terArticle: "SXH-001T-P0.6", terStrip: strip } })) });
   const crimped = (D: GenData, patch: Parameters<typeof updateEndpoint>[3]): GenState => {
     let S: GenState = { ...withEndNames_({ ...initState(D), genRules: GEN_RULES_LETTERS_ }), tab: "inter" };
     S.endpoints.forEach((ep) => { S = updateEndpoint(D, S, ep.id, { method: "crimp", connId: "kit-2", termId: "kit-1", ...patch }); });
@@ -204,13 +204,12 @@ describe("одна длина станку (23.12)", () => {
   it("строк терминала на разные сечения несколько, и сечение провода не называет ни одной: пересборка карту не трогает и говорит почему; нашлась строка — собирает по ней", () => {
     const D = generatorData(refsFromRecords(base("2,5")), kit() as never), S = crimped(D, { otp: true }), wire = String(D.components[0].art);
     const withForm = card({ ...formConfig(D, S)!, gen_state: genSnapshot(D.components, S, {}, {}) });
-    const rows = (first: Row, second: Row): RebuildRefs => { const own = base("2,5", "SXH-001T-P0.6"); return { ...own, ter: own.ter.map((record, i) => ({ ...record, fields: { ...record.fields, awgFrom: "", awgTo: "", ...(i ? second : first) } as Record<string, string> })) }; };
+    const rows = (first: Row, second: Row): RebuildRefs => { const own = base("2,5", 2); return { ...own, ter: own.ter.map((record, i) => ({ ...record, fields: { ...record.fields, awgFrom: "", awgTo: "", ...(i ? second : first) } as Record<string, string> })) }; };
     const open = replay(withForm, kit(), rows({ mm2From: "0,2", mm2To: "0,35", terStrip: "2,5" }, { mm2From: "1", mm2To: "1,5", terStrip: "4" }));
     expect([open.config, open.error]).toEqual([null, `Поле «Зачистка А1»: в БД.ТЕР несколько строк «SXH-001T-P0.6» (0,2–0,35 мм² — 2,5 мм; 1–1,5 мм² — 4 мм), и какая из них для провода «${wire}», по сечению не определить. Введите длину в это поле — или поправьте сечения строк в базе, лишнюю уберите в архив и обновите страницу.`]);
     const taken = replay(withForm, kit(), rows({ mm2From: "0,2", mm2To: "0,35", terStrip: "2,5" }, { mm2From: "0,08", mm2To: "0,14", terStrip: "4" }));
     expect([taken.error, taken.lost, ((taken.config!.ops as Row[])[0].strip as Row).lenA]).toEqual(["", [], "4"]);
   });
-
 });
 
 describe("чего форма не вернула — сказано, а не потеряно", () => {
