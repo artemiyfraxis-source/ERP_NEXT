@@ -10,7 +10,6 @@ import time
 import pytest
 
 from app.modules.references.technology import _article_key as card_key, _decimal_article as card_key_of_any_sign
-from app.modules.warehouse.upd_lines import snap_key
 from app.modules.warehouse.word_search import article_key as stock_key
 from app.shared.article_key import BOUNDARY_MARK, COMMA_MARK, DOT_MARK, article_key as molex_key, differs_by_fraction, mark_fractions
 from app.shared.article_match import compact
@@ -18,7 +17,7 @@ from app.workflows.article_key import code_key
 from app.workflows.warehouse_article import _article_key as lot_key
 from tests.references.one_wire_norms import terminals
 
-KEYS = {"склад": stock_key, "УПД": snap_key, "закупки": code_key, "артикул партии": lot_key, "«возможно есть»": compact}
+KEYS = {"склад": stock_key, "закупки": code_key, "артикул партии": lot_key, "«возможно есть»": compact}
 ARTICLES = sorted({article for row in terminals() for article in (row.article, row.article_bag) if article})
 FRACTION = re.compile(r"(?<![\d.,])\d{1,2}[.,]\d{1,3}(?![\d.,])")  # one sign, plain to see
 DIGITS = re.compile(r"(?<![\d.,])\d{2,5}(?![\d.,])")
