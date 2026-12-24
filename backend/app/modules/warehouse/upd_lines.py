@@ -18,7 +18,7 @@ text layer too, and an item row of a УПД is recognisable by its own shape —
 * The article is the maker / series code of the name («МТ-2К», «Тр-I090EW») with OCR fixes (W read as «\\М/» or
   «\\\\/», I as 1 when the digits after it spell the tape width, Cyrillic look-alikes in a Latin part, O / l between
   digits); a series code (fewer than 3 digits) takes the size and colour of the name: «МТ-2К 6,4/3,2 белая».
-  `snap_articles` then replaces it with a known article of the same key (stock, purchasing, reference DB).
+  `snap_articles` then replaces it with the known article it is (stock, purchasing, reference DB).
 
 Pure: no I/O."""
 
@@ -430,8 +430,6 @@ _LIST_COMMA = re.compile(r",\s|(?<=[)\]}»\"]),|(?<=[)\]}»\"]\s),")
 _LISTED = "\x00"  # stands for it while the fractions are marked
 # One sign, as `mark_fractions` reads «2. 5»: «100. 5» read off paper is «100.5», «2..5» and «2,.5» are «2.5».
 _ONE_DOT = re.compile(r"(?<=\d)(?:\s?[.,]{2,}\s?|\s\.\s?|\.\s)(?=\d)")
-_DIGIT = r"[\dOoОоIiLl|]"
-_SPACE_IN_NUMBER = re.compile(rf"(?<={_DIGIT})\s+(?={_DIGIT})")
 _PLAIN_BOUNDARY = re.compile(rf"({DOT_MARK}\d+\W*{BOUNDARY_MARK})|{BOUNDARY_MARK}")
 
 
@@ -465,29 +463,102 @@ def _prefix_key(text: str) -> str:
     return _PLAIN_BOUNDARY.sub(lambda found: found[1] or "", snap_key(text))
 
 
-def _with_lost_sign(text: str) -> set[str]:
-    """The keys of the text with one of its spaces between digits read as a sign OCR lost: «НВИ 2 5-4» — «НВИ 2.5-4»."""
-    return {snap_key(f"{text[:space.start()]}.{text[space.end():]}") for space in _SPACE_IN_NUMBER.finditer(text)}
+# --- which known article a printed one is (coordinator 24.12.2026) ---
+_SIGN_RUN = re.compile(r"(?<=\d)[.,]{2,}(?=\d)")  # «2..5», «2,.5»: one sign
+_PIECE = re.compile(r"([\s.\-/()_]*)([^\s.\-/()_]|\Z)")  # a character of the key and what stands before it
+_BETWEEN_DIGITS = re.compile(r"\s*\.+\s*")
+_BEFORE_A_NUMBER = re.compile(r"[\s\-/()_]\.+\s*$")
+# What stands between two digits: a decimal sign; a separator; one at the end of a fraction («2.5-4»); nothing; nothing
+# inside a fraction («2.54»). And a sign that begins a number: «НВИ .5-4», «X 4-.5».
+_SIGN, _SEPARATOR, _BOUNDARY, _NOTHING, _INSIDE, _OWN_SIGN = ".", "-", "=", " ", "+", "!"
+_APART = _SEPARATOR + _BOUNDARY
+# Printed + known at one place: a printed sign or two digits printed together are what they are; a printed separator may be
+# a sign OCR lost; a separator is nothing, as ever, but not beside a fraction: «2.5-4» is not «2.54».
+_AGREE = frozenset(
+    [place + place for place in _SIGN + _APART + _NOTHING + _INSIDE + _OWN_SIGN]
+    + [apart + sign for apart in _APART for sign in _SIGN + _OWN_SIGN]
+    + ["-=", "=-", " +", "+ ", "- ", " -"])
 
 
-def _printed_among(spellings: list[tuple[str, str]], text: str) -> tuple[str, str] | None:
-    """Which of the known articles of one `snap_key` the printed `text` is. One article in several spellings — the first
-    of them. Several articles that only look alike («SHR-O2V», «SHR-02V») — the first with the letters and digits of the
-    text («SHR 02V»); none — None: which of them was printed nobody can say."""
-    keys = [_stock_key(article) for article, _ in spellings]
-    printed = keys[0] if len(set(keys)) == 1 else _stock_key(text)
-    return next((known for known, key in zip(spellings, keys) if key == printed), None)
+def _loose(article: str) -> tuple[str, list[str]]:
+    """The loose key of an article — separators, signs, case, alphabet, I / l and O aside, as it was before the fractions —
+    and what the article has before every character of it."""
+    pieces = [(before, char) for before, char in _PIECE.findall(fold(_SIGN_RUN.sub(".", str(article or "")))) if char]
+    key = "".join(char for _, char in pieces)
+    if re.fullmatch(r"0\d{9}", key):  # Molex 0430250600 = 430250600
+        key = key.lstrip("0")
+        pieces = pieces[len(pieces) - len(key):]
+    return re.sub(r"(?<=\d)[оo]|[оo](?=\d)", "0", re.sub(r"[il|]", "1", key)), [before for before, _ in pieces]
+
+
+def _places(key: str, gaps: list[str]) -> str:
+    """What stands before every character of the key (`_SIGN` …)."""
+    return _beside_fractions(key, "".join(_place(key, at, gaps[at:at + 4]) for at in range(len(key))))
+
+
+def _place(key: str, at: int, gaps: list[str]) -> str:
+    """What stands before `key[at]`; `gaps` — what the article has there and before the next three characters."""
+    before, after_digit = gaps[0], at > 0 and key[at - 1].isdigit()
+    if not before or not key[at].isdigit():
+        return _NOTHING
+    if after_digit and _BETWEEN_DIGITS.fullmatch(before):
+        return _SIGN
+    if _BEFORE_A_NUMBER.search(before) or at == 0 and _BETWEEN_DIGITS.fullmatch(before):
+        if any(gaps[1:]) or not re.match(r"\d{4}", key[at:]):  # as `mark_fractions`: «-.0001» is no fraction
+            return _OWN_SIGN
+    return _SEPARATOR if after_digit else _NOTHING
+
+
+def _beside_fractions(key: str, places: str) -> str:
+    """The places with `_BOUNDARY` and `_INSIDE` told apart: a number is digits with nothing or a sign between them."""
+    if _SIGN not in places and _OWN_SIGN not in places:
+        return places
+    marked = list(places)
+    for number in re.finditer(r"\d+", key):
+        starts = [number.start(), *(at for at in range(number.start() + 1, number.end()) if places[at] in _SEPARATOR + _OWN_SIGN)]
+        for start, stop in zip(starts, [*starts[1:], number.end()]):
+            if _SIGN not in places[start + 1:stop] and places[start] != _OWN_SIGN:
+                continue
+            marked[start + 1:stop] = places[start + 1:stop].replace(_NOTHING, _INSIDE)
+            for at in (start, stop):
+                if at < len(places) and places[at] == _SEPARATOR:
+                    marked[at] = _BOUNDARY
+    return "".join(marked)
+
+
+def _printed_among(tries: list[str], keyed: dict[str, list[tuple[str, str]]]) -> tuple[str, str] | None:
+    """The known article the printed text is, None — nobody can say. Of the articles its loose key finds only those stay
+    that no place contradicts (`_AGREE`). All of them one part — the first. If they differ by a sign, the text has a
+    separator there and tells nothing («НВИ 2 5-4» with «НВИ 2.5-4» and «НВИ 25-4»): only one written letter for letter
+    as the text is it. If only by look-alikes — the first with the letters of the text («SHR 02V» is not «SHR-O2V»)."""
+    found, signs = [], []
+    for text in filter(None, tries):
+        key, gaps = _loose(text)
+        printed, left = _places(key, gaps), []
+        for known in keyed.get(key, ()):
+            places = _places(*_loose(known[0]))
+            if all(one + other in _AGREE for one, other in zip(printed, places)):
+                left.append(known)
+                signs.append(re.sub(f"[^{_SIGN}{_OWN_SIGN}]", _NOTHING, places))
+        if left:
+            found.append((text, left))
+    if not found:
+        return None
+    text, left = found[0]
+    if any(one != other for places in signs for one, other in zip(signs[0], places)):  # without the colour — shorter
+        return next((known for known in left if known[0].casefold() == text.strip().casefold()), None)
+    keys = [_stock_key(article) for article, _ in left]
+    printed_key = keys[0] if len(set(keys)) == 1 else _stock_key(text)
+    return next((known for known, key in zip(left, keys) if key == printed_key), None)
 
 
 def snap_articles(lines: list[UpdLine], known: Iterable[tuple[str, str]]) -> list[UpdLine]:
-    """Each line's article replaced by a known one of the same `snap_key` — `known` is (article, where from) in
-    priority order, the first of a key wins; of several articles under one key see `_printed_among`. The printed article
-    and its `source` stay where the choice is anybody's guess, also when a space in a number may be a lost sign: «НВИ
-    2 5-4» with both «НВИ 2.5-4» and «НВИ 25-4» known. A size-family article («МТ-2К 6,4/3,2 белая») is also tried
+    """Each line's article replaced by the known one it is (`_printed_among`), else left as printed, its `source` too —
+    `known` is (article, where from) in priority order. A size-family article («МТ-2К 6,4/3,2 белая») is also tried
     without its colour. `source` names where the article came from."""
     keyed: dict[str, list[tuple[str, str]]] = {}
     for article, origin in known:
-        if key := snap_key(article):
+        if key := _loose(article)[0]:
             keyed.setdefault(key, []).append((str(article).strip(), origin))
     if not keyed:
         return lines
@@ -496,9 +567,7 @@ def snap_articles(lines: list[UpdLine], known: Iterable[tuple[str, str]]) -> lis
         tries = [line.article]
         if line.colour and line.article.endswith(line.colour):
             tries.append(line.article[: -len(line.colour)].strip())
-        hit = next((_printed_among(keyed[key], text) for text in tries if text and (key := snap_key(text)) in keyed), None)
-        if hit is not None and any(key in keyed for text in tries for key in _with_lost_sign(text)):
-            hit = None
+        hit = _printed_among(tries, keyed)
         snapped.append(line if hit is None else replace(line, article=hit[0], source=f"{SOURCE}, артикул из {hit[1]}"))
     return snapped
 

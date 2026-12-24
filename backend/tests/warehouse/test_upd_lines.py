@@ -4,10 +4,12 @@ scan's tesseract text, prices and customs numbers scrambled."""
 
 from decimal import Decimal
 from functools import lru_cache
+from itertools import permutations, product
 import json
 from pathlib import Path
 from random import Random
 import re
+import time
 import unicodedata
 
 import pytest
@@ -15,7 +17,7 @@ import pytest
 from app.modules.references.load_mirror import BUNDLED_MIRROR
 from app.modules.warehouse.upd_lines import (
     UpdLine, find_pack, item_line, line_answer, name_article, parse_upd_lines, quantity_of, snap_articles, snap_key,
-    unit_of, _prefix_key,
+    unit_of, _loose, _prefix_key,
 )
 from app.shared.article_key import DOT_MARK
 
@@ -159,12 +161,16 @@ def test_snap_takes_the_known_spelling_by_key_first_source_wins():
 _FOLD_BEFORE = str.maketrans("ёabcehkmoptxy×", "еавсенкмортхух")
 
 
-def _snap_key_before(text: str) -> str:
-    """`snap_key` of main before the fractions (15352fa85) with `word_search.article_key` of that day, both frozen: what
-    has no fraction snaps by it."""
+def _letters_before(text: str) -> str:
+    """`word_search.article_key` of 15352fa85, frozen."""
     folded = unicodedata.normalize("NFKC", str(text or "")).casefold().translate(_FOLD_BEFORE)
     key = re.sub(r"[\s.\-/()_]", "", re.sub(r"(?<=\d),(?=\d)", ".", folded))
-    key = re.sub(r"[il|]", "1", key.lstrip("0") if re.fullmatch(r"0\d{9}", key) else key)
+    return key.lstrip("0") if re.fullmatch(r"0\d{9}", key) else key
+
+
+def _snap_key_before(text: str) -> str:
+    """`snap_key` of main before the fractions (15352fa85), frozen: what has no fraction snaps by it."""
+    key = re.sub(r"[il|]", "1", _letters_before(text))
     return re.sub(r"(?<=\d)[оo]|[оo](?=\d)", "0", key)
 
 
@@ -215,7 +221,7 @@ def test_a_decimal_sign_less_more_or_elsewhere_never_snaps_to_the_other_article(
 def test_the_printed_article_is_chosen_in_any_order_of_the_known_ones():
     rnd = Random(7)
     fractions = [article for article in _articles() if re.search(r"\d[.,]\d", article)]
-    for article in rnd.sample(fractions, 400):
+    for article in rnd.sample(fractions, 400):  # printed with its signs: never another part, whatever is known
         others = [(other, "партии склада") for other in sorted(_another_sign(article))]
         assert snap_articles([_line(article)], others) == [_line(article)]
         known = [*others, (article, "справочника")]
@@ -226,10 +232,14 @@ def test_the_printed_article_is_chosen_in_any_order_of_the_known_ones():
                 assert snap_key(line.article) == snap_key(other) != snap_key(article)  # «72 61» may take the spelling «72-61»
 
 
-def test_an_article_without_a_fraction_has_the_key_it_had():
-    """A fraction — a sign with a digit (or an O, I, l read as one) on either side, or one that begins a number: « .5»."""
+def _plain_articles() -> list[str]:
+    """Without a fraction: a sign with a digit (or an O, I, l read as one) on either side, or one that begins a number: « .5»."""
     sign = re.compile(r"[\doOоОiIlL|][\s./()_-]*[.,][\s./()_-]*[\doOоОiIlL|]|(?<!\w)[.,]\s?[\doOоОiIlL|]")
-    plain = [article for article in _articles() if not sign.search(article)]
+    return [article for article in _articles() if not sign.search(article)]
+
+
+def test_an_article_without_a_fraction_has_the_key_it_had():
+    plain = _plain_articles()
     assert len(plain) > 3000
     for article in (*plain, "43030-0001", "0430250600", "O430250600", "SHR-O2V", "1-962842-1", "ТВ-40 4 белая", "контакт (Male), 22-26AWG",
                     "контакт (Male),22-26AWG", "Terminal, 22-26AWG", "HD30, Size 16", "SCB01, I-DS1071", "НВИ 2, 5-4", "RG-316/U", ""):
@@ -237,9 +247,9 @@ def test_an_article_without_a_fraction_has_the_key_it_had():
 
 
 @pytest.mark.parametrize(("printed", "known"), [
-    ("НВИ 2,5-4", "НВИ 2.5-4"), ("нви2.5 - 4", "НВИ 2.5-4"), ("НВИ 2. 5-4", "НВИ 2.5-4"), ("НВИ ,5-4", "НВИ .5-4"),
+    ("НВИ 2,5-4", "НВИ 2.5-4"), ("нви2.5 - 4", "НВИ 2.5-4"), ("НВИ 2. 5-4", "НВИ 2.5-4"), ("НВИ -.5-4", "НВИ .5-4"),
     ("X 100,5", "X 100.5"), ("X 100. 5", "X 100.5"), ("45,7373,8006", "45.7373.8006"), ("ПВВС 4x0,35", "ПВВС 4×0.35"),
-    ("SXH-001T-PO.6", "SXH-001T-P0.6"), ("SXH-001T-PO,6", "SXH-001T-P0.6"), ("НВИ l.5-4", "НВИ 1,5-4"), ("НВИ 2.5-O", "НВИ 2.5-0"),
+    ("SXH-001T-PO.6", "SXH-001T-P0.6"), ("НВИ l.5-4", "НВИ 1,5-4"), ("НВИ 2.5-O", "НВИ 2.5-0"),
     ("НВИ 2.O5", "НВИ 2,05"), ("ТУТ 3,0/1,5", "ТУТ 3.0 1.5"),
 ])
 def test_a_sign_read_as_the_other_one_and_a_look_alike_beside_it_still_snap(printed, known):
@@ -250,6 +260,10 @@ def test_a_sign_read_as_the_other_one_and_a_look_alike_beside_it_still_snap(prin
 @pytest.mark.parametrize(("printed", "known"), [
     ("НВИ 2.5-4", "НВИ 25-4"), ("НВИ 25-4", "НВИ 2,5-4"), ("НВИ 2.5-4", "НВИ 2.54"), ("НШВ 1.0", "НШВ 10"), ("ТУТ 3,0/1,5", "ТУТ 30/15"),
     ("SXH-001T-PO.6", "SXH-001T-P06"), ("X 100. 5", "X 1005"), ("X 2.5-O", "X 2.50"), ("НВИ .5-4", "НВИ 5-4"),
+    ("НВИ 2.54", "НВИ 2.5-4"), ("НВИ 5-4", "НВИ .5-4"), ("X 4-.5", "X 4.5"), ("X 4.5", "X 4-.5"),
+    ("X 2.5-OO", "X 2.5-00"),  # an O beside an O is no zero, as before
+    ("НВИ ,5-4", "НВИ .5-4"), ("SXH-001T-PO,6", "SXH-001T-P0.6"),  # not found before either
+    ("1 000,5", "1000,5"), ("КОЛЬЦО 2.5", "КОЛЬЦО2.5"),  # accepted: where a number ends beside a fraction tells parts apart
     ("45.7373.8006", "45-7373-8006"),  # accepted: a dotted group no longer finds its hyphenated spelling
     ("SA2.OUT", "SA2-OUT"),  # accepted: an O beside the sign may be a zero
     ("М4. 2,5", "М4 2,5"),  # accepted: «4. 2» reads as «4.2»
@@ -301,7 +315,7 @@ def test_a_models_article_that_begins_the_read_one_gives_way_to_it_as_before():
             if (before := _snap_key_before(begin)) and _snap_key_before(article).startswith(before):
                 begins += 1
                 assert _prefix_key(article).startswith(_prefix_key(begin)), (article, begin)
-    assert begins > 50_000
+    assert begins > 100_000, begins  # 105 510 on 24.12.2026
 
 
 def test_a_list_comma_is_the_same_with_and_without_a_space():
@@ -319,18 +333,120 @@ def test_a_doubled_sign_is_one(printed):
         assert snap_articles([_line(printed)], order)[0].article == "НВИ 2.5-4"
 
 
-@pytest.mark.parametrize(("printed", "colour", "fraction", "whole"), [
-    ("НВИ 2 5-4", "", "НВИ 2.5-4", "НВИ 25-4"),
-    ("НВИ l 5-4", "", "НВИ 1,5-4", "НВИ 15-4"),
-    ("ТУТ 3 0/1,5", "", "ТУТ 3,0/1,5", "ТУТ 30/1,5"),
-    ("МТ-2К 4 8/2,4 белая", "белая", "МТ-2К 4,8/2,4 белая", "МТ-2К 48/2,4"),
+def _forms(sign: bool) -> dict[str, str]:
+    """What OCR may leave at a place of the text → its kind."""
+    signs = {".": "sign", ",": "sign", "..": "sign", ",.": "sign", ". ": "sign", " .": "sign"} if sign else {}
+    return signs | {" ": "apart", "-": "apart", "/": "apart", "_": "apart", "  ": "apart", "": "nothing"}
+
+
+def _expected(text: str, kinds: tuple[str, ...], known: tuple[str, ...], of: dict[str, tuple[bool, ...]]) -> str:
+    """By the rule itself: which places of a known article are signs is `of`, nothing here asks the code."""
+    left = [article for article in known if all(
+        kind == "apart" or (kind == "sign") == sign for kind, sign in zip(kinds, of[article]))]
+    if len({of[article] for article in left}) == 1:
+        return left[0]
+    return text if not left else next((article for article in left if article == text), text)
+
+
+def _orders(articles) -> list[tuple[str, ...]]:
+    return [order for count in range(1, len(articles) + 1) for order in permutations(articles, count)]
+
+
+def test_every_place_of_a_sign_against_every_known_set():
+    cells = 0
+    one = {"НВИ 2.5-4": (True,), "НВИ 25-4": (False,), "НВИ 2-5-4": (False,)}  # the last two are one part
+    two = {"ТУТ 3,0/1,5": (True, True), "ТУТ 30/15": (False, False), "ТУТ 3,0/15": (True, False), "ТУТ 30/1,5": (False, True)}
+    for template, of in (("НВИ 2{}5-4", one), ("ТУТ 3{}0/1{}5", two)):
+        places = template.count("{}")
+        for forms in product(_forms(True).items(), repeat=places):
+            text = template.format(*(form for form, _ in forms))
+            for known in _orders(of):
+                cells += 1
+                got = snap_articles([_line(text)], [(article, "партии склада") for article in known])[0]
+                want = _expected(text, tuple(kind for _, kind in forms), known, of)
+                assert got.article == want and (got.source == "скан УПД") == (want == text and text not in known), (text, known)
+    assert cells == 12 * 15 + 144 * 64
+
+
+def test_where_a_number_ends_beside_a_fraction_tells_parts_apart():
+    cells = 0
+    for text_sign, text_form, order in product(".,", _forms(False), _orders(("НВИ 2.5-4", "НВИ 2.54"))):
+        cells += 1
+        text = f"НВИ 2{text_sign}5{text_form}4"
+        part = "НВИ 2.5-4" if text_form else "НВИ 2.54"
+        assert snap_articles([_line(text)], [(article, "партии склада") for article in order])[0].article == (part if part in order else text), (text, order)
+        # Away from a fraction a separator means nothing, as before.
+        spellings = [article.replace("2.5", "325") for article in order]
+        assert snap_articles([_line(f"НВИ 325{text_form}4")], [(article, "партии склада") for article in spellings])[0].article == spellings[0]
+    # The sign lost, the end of the number printed: still not «2.54».
+    assert snap_articles([_line("НВИ 2 5-4")], [("НВИ 2.54", "партии склада")])[0].article == "НВИ 2 5-4"
+    assert snap_articles([_line("НВИ 2 54")], [("НВИ 2.5-4", "партии склада")])[0].article == "НВИ 2 54"
+    assert cells == 2 * 6 * 4
+
+
+@pytest.mark.parametrize(("printed", "known", "article"), [
+    ("ТУТ 3 0/1 5", ("ТУТ 3,0/1,5", "ТУТ 30/15"), "ТУТ 3 0/1 5"),
+    ("НВИ 2-5-4", ("НВИ 2.5-4", "НВИ 25-4"), "НВИ 2-5-4"),
+    ("НВИ 2 5-4", ("НВИ 2.5-4",), "НВИ 2.5-4"), ("НВИ 2 5-4", ("НВИ 25-4",), "НВИ 25-4"),
+    ("X 4 6", ("X 4,6", "X 4 6"), "X 4 6"),  # letter for letter
+    ("X 4-6", ("X 4,6", "X 4 6"), "X 4-6"),
+    ("X 4-5", ("X 4-.5",), "X 4-.5"), ("X 4-5", ("X 4-.5", "X 4.5"), "X 4-5"),
+    ("НВИ l 5-4", ("НВИ 1,5-4", "НВИ 15-4"), "НВИ l 5-4"),
+    ("43030-0001", ("430300001",), "430300001"),
 ])
-def test_a_space_that_may_be_a_lost_sign_leaves_the_printed_article(printed, colour, fraction, whole):
-    line, both = _line(printed, colour), [(fraction, "партии склада"), (whole, "справочника")]
-    assert snap_articles([line], both) == snap_articles([line], both[::-1]) == [line]
-    # With one of the two known there is no doubt to keep: as before.
-    assert snap_articles([line], both[:1]) == [line]
-    assert snap_articles([line], both[1:])[0].article == whole
+def test_named_places(printed, known, article):
+    for order in permutations(known):
+        assert snap_articles([_line(printed)], [(one, "партии склада") for one in order])[0].article == article
+
+
+def test_the_loose_key_finds_what_it_found():
+    for article in _articles():  # with a fraction or without; only a run of signs with a comma is read anew: «2,.5»
+        if not re.search(r"\d[.,]*,[.,]+\d|\d,[.,]+\d", article):
+            assert _loose(article)[0] == _snap_key_before(article), article
+
+
+def test_the_colour_does_not_hide_a_doubt():
+    line = _line("МТ-2К 4 8/2,4 белая", "белая")
+    known = [("МТ-2К 4,8/2,4 белая", "партии склада"), ("МТ-2К 48/2,4", "справочника")]
+    assert snap_articles([line], known) == snap_articles([line], known[::-1]) == [line]
+    assert [snap_articles([line], [one])[0].article for one in known] == [article for article, _ in known]
+
+
+def _snap_before(text: str, known: list[tuple[str, str]]) -> tuple[str, str]:
+    """`snap_articles` of main (15352fa85) for a line without a colour: the first of the key."""
+    key = _snap_key_before(text)
+    return next(((article.strip(), f"скан УПД, артикул из {origin}") for article, origin in known if key and _snap_key_before(article) == key),
+                (text, "скан УПД"))
+
+
+def test_an_article_without_a_fraction_snaps_as_it_did_in_any_order():
+    plain = _plain_articles()
+    letters: dict[str, set[str]] = {}
+    for article in plain:
+        letters.setdefault(_snap_key_before(article), set()).add(_letters_before(article))
+    alike = {key for key, spelled in letters.items() if len(spelled) > 1}  # «S1» and «SL»: the printed one now, not the first
+    lines = [article for article in plain if _snap_key_before(article) not in alike]
+    assert len(lines) > 3000 and len(alike) < len(plain) / 20, (len(lines), len(alike))
+    rnd = Random(11)
+    for _ in range(3):
+        first: dict[str, str] = {}
+        known = [(article, "партии склада") for article in plain]
+        rnd.shuffle(known)
+        for article, _origin in known:
+            first.setdefault(_snap_key_before(article), article)
+        printed = [re.sub(r"[-/ ]", lambda _: rnd.choice("-/ "), article) for article in lines]
+        for text, line in zip(printed, snap_articles([_line(text) for text in printed], known)):
+            assert line.article == first.get(_snap_key_before(text), text), text
+        for text in rnd.sample(printed, 20):  # and the whole answer against the frozen function
+            line = snap_articles([_line(text)], known)[0]
+            assert (line.article, line.source) == _snap_before(text, known)
+
+
+def test_an_article_of_any_length_is_read_at_once():
+    for text in ("1" * 20_000, "2.5-" * 20_000, "1" + "-" * 20_000 + "x", "1" + "." * 20_000 + "-", " " * 20_000 + ".5", "1. " * 20_000):
+        started = time.perf_counter()
+        snap_articles([_line(text)], [(text, "партии склада")])
+        assert time.perf_counter() - started < 3, text[:10]
 
 
 def test_a_mark_is_no_look_alike():
