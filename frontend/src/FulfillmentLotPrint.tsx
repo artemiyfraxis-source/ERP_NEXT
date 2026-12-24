@@ -77,16 +77,8 @@ function passScan(from: Element, code: string) {
   window.setTimeout(() => field.form?.requestSubmit());  // после того как поле приняло значение
 }
 
-/** Печать одной этикетки из меню «⋯» строки: ответ — в общей строке окна. */
-export async function printOneLabel(lotId: string, grn: string): Promise<{ message: string }> {
-  const note = await sendLot(lotId, 1);
-  if (!note) return { message: `${grn}: печать уже идёт` };
-  if (note.failed) throw new Error(`${grn}: ${note.text}`);
-  return { message: `${grn}: ${note.text}` };
-}
-
 /** Право то же, что у маршрута печати: «Склад — правка» или «Комплектация — правка». */
-export function useCanPrintLot() {
+function useCanPrintLot() {
   const warehouse = useCanAct("warehouse");
   const fulfillment = useCanAct("fulfillment");
   return warehouse || fulfillment;

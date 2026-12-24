@@ -92,24 +92,6 @@ it("a row hidden by the search and shown again mid-request stays busy and sends 
   expect(key()).toBeEnabled();
 });
 
-it("«⋯» of a position with a bound lot prints one label of it, once per lot", async () => {
-  const calls = server();
-  const taken = (id: string) => line(id, { reserved: "4", lot: { id: "lot-9", grn: "PPM.26.000010", package: "", storage_location: "1A1", warehouse: "ЦАР" } });
-  const runs: Array<() => Promise<unknown>> = [];
-  const pairs = ["r2", "r3"].map((id) => request(id, id, [taken(id)]));
-  const found: FulfillmentFound = { ...nothing, items: [{ key: "a", article: "A-1", name: "Вилка", unit: "шт", need: "8", taken: "8", waiting: "0", take: "0",
-    group: "picked", note: "", match: "", kbs: [], lots: [], line_ids: [], picked_ids: ["r2", "r3"] }] };
-  render(<KitTable project="П" requests={pairs} found={found} lots={[]} busy={false} canEdit run={(operation) => runs.push(operation)} />);
-  fireEvent.click(screen.getByRole("button", { name: "Ещё действия: Вилка" }));
-  const items = screen.getAllByRole("menuitem", { name: /^Печать ГРН/ });
-  expect(items.map((item) => item.textContent)).toEqual(["Печать ГРН PPM.26.000010"]);
-  fireEvent.click(items[0]);
-  await expect(runs[0]()).resolves.toEqual({ message: "PPM.26.000010: отправлено на печать: 1 · Задание в очереди печати" });
-  expect(calls).toHaveLength(1);
-  expect(calls[0].url).toMatch(/\/batches\/lot-9\/label$/);
-  expect(calls[0].body.copies).toBe(1);
-});
-
 it("shows the server's refusal in the row", async () => {
   server(() => json({ detail: "Партия не найдена" }, 404));
   picker();
@@ -225,29 +207,14 @@ function press(key: string) {
 }
 const scan = (code: string, suffix = "Enter") => { for (const key of code) press(key); press(suffix); };
 
-const taken = (id: string, more: Partial<FulfillmentLine> = {}) =>
-  line(id, { reserved: "4", lot: { id: "lot-9", grn: "PPM.26.000010", package: "", storage_location: "1A1", warehouse: "ЦАР" }, ...more });
 const position = (over: Partial<NonNullable<FulfillmentFound["items"]>[number]>): FulfillmentFound => ({ ...nothing, items: [{ key: "a", article: "A-1", name: "Вилка", unit: "шт",
   need: "4", taken: "4", waiting: "0", take: "0", group: "picked", note: "", match: "", kbs: [], lots: [], line_ids: [], picked_ids: ["a"], ...over }] });
-const inWindow = (found: FulfillmentFound, requests: FulfillmentRequest[], lots: FulfillmentLot[], runs: Array<() => Promise<unknown>> = []) =>
+const inWindow = (found: FulfillmentFound, requests: FulfillmentRequest[], lots: FulfillmentLot[]) =>
   render(<PageWindow label="Набор" close={() => {}}><KitTable project="П" requests={requests} found={found} lots={lots} busy={false} canEdit
-    run={(operation) => runs.push(operation)} reload={async () => {}} /></PageWindow>);
+    run={() => {}} reload={async () => {}} /></PageWindow>);
 const scanField = () => screen.getByRole("searchbox", { name: "Скан ГРН или поиск по набору" });
 const posts = (calls: { url: string }[]) => ({ label: calls.filter((call) => call.url.endsWith("/label")).length, scan: calls.filter((call) => !call.url.endsWith("/label")).length });
 const scanAnswers = () => server((body) => (body && "copies" in body ? json(queued(body.copies)) : json({ detail: "ГРН не найден" }, 404)));
-
-it("after «Печать ГРН» from «⋯» two scans go to the scan field and print nothing more", async () => {
-  const calls = scanAnswers();
-  const runs: Array<() => Promise<unknown>> = [];
-  inWindow(position({}), [request("r2", "КБ2", [taken("a")])], [], runs);
-  fireEvent.click(screen.getByRole("button", { name: "Ещё действия: Вилка" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "Печать ГРН PPM.26.000010" }));
-  expect(document.activeElement).toBe(scanField());
-  await runs[0]();
-  scan("FRX.26.0000098");
-  scan("FRX.26.0000099");
-  await waitFor(() => expect(posts(calls)).toEqual({ label: 1, scan: 2 }));
-});
 
 function openPicker() {
   const calls = scanAnswers();
@@ -301,9 +268,9 @@ it("a 502 keeps the retry key; after two minutes the same count is a new job", a
   now.mockRestore();
 });
 
-it("a КБ issued in part is not marked, even picked in full", () => {
-  render(board([request("r2", "КБ2", [reserved("a"), line("b", { reserved: "4", issued: "2" })], "Выдана частично")]));
+it("a КБ picked in full with a position issued in part has the chip's «✓» and the plain colour", () => {
+  render(board([request("r2", "КБ2", [{ ...reserved("a"), reserved: "0", issued: "4" }, reserved("b")], "Выдана частично")]));
   expect(head("КБ2")).not.toHaveAttribute("data-done");
-  expect(head("КБ2").textContent).toBe("КБ2");
+  expect(head("КБ2").textContent).toBe("КБ2\u00a0✓");
   expect(head("КБ2").title).toBe("КБ2: не полностью");
 });

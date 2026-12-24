@@ -348,12 +348,11 @@
 .kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="ready"] { color: var(--chip-info-fg); background: var(--kb-ready-bg); }
 .kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="issued"] { color: var(--chip-success-fg); background: var(--kb-issued-bg); }
 /* КБ набрана или выдана (владелец 24.12): шапка её столбца — цветом состояния из легенды, гуще ячеек, имя жирным. */
-.kit-table .table-wrap .kit-grid thead th.kit-kb[data-done] { padding-left: 0; padding-right: 0; font-weight: 700; }
-.kit-grid thead th.kit-kb[data-done] .kit-kb-head { padding-left: 0; padding-right: 0; font-weight: 700; }
+.kit-table .table-wrap .kit-grid thead th.kit-kb:is([data-done], [data-mark]) { padding-left: 0; padding-right: 0; }
+.kit-grid thead th.kit-kb:is([data-done], [data-mark]) .kit-kb-head { padding-left: 0; padding-right: 0; }
+.kit-table .table-wrap .kit-grid thead th.kit-kb[data-done], .kit-grid thead th.kit-kb[data-done] .kit-kb-head { font-weight: 700; }
 .kit-table .table-wrap .kit-grid thead th.kit-kb[data-done="ready"] { color: var(--chip-info-fg); background: var(--kb-ready-head); }
 .kit-table .table-wrap .kit-grid thead th.kit-kb[data-done="issued"] { color: var(--chip-success-fg); background: var(--kb-issued-head); }
-.kit-table .table-wrap .kit-grid thead th.kit-kb[data-done="part"] { color: var(--chip-warning-fg); background: var(--kb-part-bg); }
-.kit-table .table-wrap .kit-grid thead th.kit-kb[data-done="none"] { color: var(--chip-danger-fg); background: var(--kb-none-bg); }
 .kit-kb-head { padding: 2px 4px; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .kit-kb-head:hover { background: var(--accent); color: var(--foreground); }
 .kit-kb-head:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }

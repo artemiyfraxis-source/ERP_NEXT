@@ -10,7 +10,6 @@ import type { Tone } from "./statusTone";
 import { CLOSED_STATUSES, kbName } from "./fulfillmentBoardModel";
 import { closedLine, LotPicker, projectOf } from "./FulfillmentPage";
 import { positionKey, positionStats } from "./fulfillmentShared";
-import { focusScan, printOneLabel, useCanPrintLot } from "./FulfillmentLotPrint";
 import "./fulfillmentBoard.css";
 
 /* Набор проекта одной таблицей (обход склада 09.12.2026, макет 02-nabor-proekta): строки по местам хранения — как идти
@@ -146,12 +145,12 @@ export function kbPickedFull(request: FulfillmentRequest) {
   return !CLOSED_STATUSES.includes(request.status) && waiting + absent === 0;
 }
 
-/** Шапка столбца КБ — тем же состоянием, что чип: класс, подсказка и имя кнопки из одного места. Подсвечены только
-    «набран полностью» (синим, с «✓») и «выдано» (зелёным); выданная частями остаётся обычной. */
+/** Шапка столбца КБ — тем же состоянием, что чип: класс, подсказка и имя кнопки из одного места. «✓» — как у чипа;
+    подсвечены только «набран полностью» (синим) и «выдано» (зелёным), выданная частями — обычного цвета. */
 export function kbHeadState(request: FulfillmentRequest, state: KbState) {
   const full = kbPickedFull(request);
   const done = state === "issued" || (state === "ready" && full) ? state : undefined;
-  return { done, mark: Boolean(done) && full,
+  return { done, mark: full,
     title: done === "ready" ? `набран полностью · ${KB_STATE_WORDS[state]}` : KB_STATE_WORDS[state],
     aria: done === "ready" ? " — набран полностью" : done === "issued" ? " — выдано" : "" };
 }
@@ -330,7 +329,6 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
   const [scanNote, setScanNote] = useState<{ text: string; tone: "ok" | "err"; scan?: FulfillmentScanResult } | null>(
     () => initialScan ? { tone: "ok", text: initialScan.message, scan: initialScan } : null);
   const [picker, setPicker] = useState<{ kind: "lot" | "bulk"; key: string } | null>(null);
-  const canPrintLot = useCanPrintLot();
   // «Сколько есть?» у позиции.
   const [offBookAt, setOffBookAt] = useState<{ key: string; anchor: HTMLElement } | null>(null);
   // Строку перечитали (кнопка-якорь ушла из документа): окошко к мёртвому узлу не держим — иначе оно вернётся в угол экрана.
@@ -483,12 +481,6 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
       if (unmarked.length) items.push({ label: "Нет на складе", run: () => markAbsent(row, true) });
       if (markedAbsent.length) items.push({ label: "Снять отметку «нет на складе»", run: () => markAbsent(row, false) });
     }
-    // Этикетка привязанной партии — по одной на партию, сколько бы КБ её ни взяли.
-    if (canPrintLot) {
-      for (const lot of new Map(row.picked.flatMap(({ line }) => (line.lot ? [[line.lot.id, line.lot] as const] : []))).values()) {
-        items.push({ label: `Печать ГРН ${lot.grn}${lot.package ? ` · ${lot.package}` : ""}`, run: () => { focusScan(document.activeElement); run(() => printOneLabel(lot.id, lot.grn)); } });
-      }
-    }
     // Взятое снимается по КБ и ГРН прямо отсюда — та же команда, что на вкладке КБ.
     for (const { request, line } of row.picked) {
       if (Number(line.issued) > 0) continue;
@@ -510,7 +502,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
     const label = kbColumnLabel(request);
     // У довыдачи «✓» — второй строкой: столбец «КБ2 довыд.» от него не шире.
     const name = !head.mark ? label : request.kind === "extra" ? <>{label}<br />✓</> : `${label}\u00a0✓`;
-    return <th key={request.id} className={`kit-kb${edge(index)}`} data-done={head.done} title={`${label}: ${head.title}`}>
+    return <th key={request.id} className={`kit-kb${edge(index)}`} data-done={head.done} data-mark={head.mark || undefined} title={`${label}: ${head.title}`}>
       {onKb ? <button type="button" className="kit-kb-head" onClick={() => onKb(request.id)} aria-label={`Открыть ${label}${head.aria}`}>{name}</button>
         : name}</th>;
   });
