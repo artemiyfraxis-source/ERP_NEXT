@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetGeneratorRefs, TcGenerator } from "./TcGenerator";
 import type { KitsetBom, ProjectTechcard } from "./api";
 import { formConfig, stateFromConfig } from "./genConfigRestore";
-import { cableRecFromFields, CRIMP_BOTH_, cutterStrip_, GEN_RULES_, initState, makeGen, terFromFields, updateEndpoint, withEndNames_, type Comp, type Endpoint, type GenData, type GenState, type TerRec } from "./tcGenLogic";
+import { addEndpoint, cableRecFromFields, CRIMP_BOTH_, cutterStrip_, GEN_RULES_, initState, makeGen, terFromFields, updateEndpoint, withEndNames_, type Comp, type Endpoint, type GenData, type GenState, type TerRec } from "./tcGenLogic";
 import { checkList, toCheck } from "./test/pressBuild";
 import cutFixture from "./__fixtures__/terStripCut.json";
 
@@ -147,7 +147,7 @@ describe("several rows of one article for different sections", () => {
   const cable = (mm2: string, own: Record<string, string> = {}): GenData => ({ ...data([CABLE], "X", "КТ-20", [THIN, THICK, ...BASE]), wireDia: { marks: [], byAwg: {}, byGost: {}, gostAwg: { "0.12": 26, "0.35": 22 } },
     cableRecords: [cableRecFromFields({ "Марка": "LiYY 2x0,25", "Число жил": "2", ...(mm2 ? { "Сечение, мм2": mm2 } : {}), ...own }, "multi")!] });
   /** Партии резки: провода и длины обоих концов. */
-  const batches = (D: GenData, S: GenState) => makeGen(D, S).getActiveOps().filter((op) => /^cutWire/.test(op.type)).map((op) => [op.wireIdxs!.map((idx) => S.wires.find((w) => w.idx === idx)!.compId).join("+"), op.strip!.lenA, op.strip!.lenB]);
+  const batches = (D: GenData, S: GenState) => makeGen(D, S).getActiveOps().filter((op) => /^cutWire/.test(op.type)).map((op) => [op.wireIdxs!.map((idx) => S.wires.find((w) => w.idx === idx)!.compId).join("+"), op.strip?.lenA, op.strip?.lenB]);
 
   it("the machine gets the length of the wire's own row, in whatever order the base keeps them", () => {
     for (const rows of [[THIN, THICK], [THICK, THIN]]) for (const [art, number] of [["UL1007 22 AWG", "3,5"], ["UL1007 24AWG", "3,5"], ["UL1007 28 AWG", "2,5"], ["МГТФ 0,12", "2,5"]]) for (const ends of [{ otp: true }, { double: true }]) {
@@ -167,6 +167,25 @@ describe("several rows of one article for different sections", () => {
     // Одна строка на оба сечения — одна партия, как и была.
     const one = kit([x(["30", "22"], "3,0-3,5")], "UL1007 22 AWG", "UL1007 28 AWG"), T = form(one, { otp: true });
     expect(batches(one, T)).toEqual([["w0+w1", "3,5", "3,5"]]);
+  });
+
+  it("a cut without a strip of its own is set by the common one, whatever wires it cuts: no length for it — the card stops, the first row's is not sent", () => {
+    // Провода 22 и 28 AWG приходят на А1 зачищенными, рядом — провод между разъёмами без отметки «Без зачистки (ОТП)»: резка его не зачищает.
+    const D = kit([THIN, THICK], "UL1007 22 AWG", "UL1007 28 AWG", "МГТФ 0,2 красный");
+    let S = addEndpoint({ ...form(D), tab: "complex" }, "A");
+    S = updateEndpoint(D, S, "a1", { otp: true, wireIdxs: [0, 1] });
+    S = updateEndpoint(D, S, S.endpoints.at(-1)!.id, { method: "crimp", connId: "hub", termId: "tb", wireIdxs: [2] });
+    const cut = batches(D, S), check = makeGen(D, S).validate();
+    expect([S.endpoints.map((ep) => [ep.side, ep.otp, ep.wireIdxs]), cut]).toEqual([[["A", true, [0, 1]], ["B", false, []], ["A", false, [2]]], [["w0", "3,5", ""], ["w1", "2,5", ""], ["w2", undefined, undefined]]]);
+    expect([check.field, check.error]).toEqual(stop("проводам «UL1007 22 AWG», «UL1007 28 AWG» нужны разные, а общая разделка сборки одна — она на листе каждой резки без своей зачистки"));
+    expect(makeGen(D, S).terStrips_(S.endpoints[0])).toBeNull(); // поле «Зачистка» тоже говорит, что длина не взята
+    // Длину ввели — она и в общей разделке; один провод на разъёме — у него своя строка.
+    const strip = (state: GenState) => { const { error, cfg } = makeGen(D, state).validate(); return [error, (cfg.strip as Row).lenA]; };
+    expect([strip(updateEndpoint(D, S, "a1", { stripLen: "3" })), strip(updateEndpoint(D, S, "a1", { wireIdxs: [0] }))]).toEqual([["", "3"], ["", "3,5"]]);
+    // Разъём без проводов длину общей разделке тоже не даёт — и не отдаёт длину первой строки.
+    expect(makeGen(D, updateEndpoint(D, S, "a1", { wireIdxs: [9] })).validate().error).toBe(stop("какая из них нужна, не определить: проводов у разъёма нет")[1]);
+    // Соседний провод тоже приходит зачищенным — резки без зачистки нет, останавливать нечего: общую разделку прочтёт только лист сростков.
+    expect(strip(updateEndpoint(D, S, S.endpoints.at(-1)!.id, { otp: true }))).toEqual(["", "2,5"]);
   });
 
   it("one row taken both by the machine and by hand is one length in the field, as the machine is set to it", () => {
