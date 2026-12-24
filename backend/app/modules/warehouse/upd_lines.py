@@ -29,7 +29,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 
-from app.shared.article_key import BOUNDARY_MARK, DOT_MARK, mark_fractions
+from app.shared.article_key import mark_fractions
 from app.shared.doc_reader.quantities import RowCheck, RowMoney, check_rows
 
 from .word_search import article_key, fold
@@ -377,10 +377,11 @@ def item_line(name: str, quantity: Decimal | None, unit: str, *, supplier_code: 
     """One item row from its printed name, invoiced quantity and unit (OCR rows and a model's rows alike): the
     article read off the name, the pack said in words applied (`find_pack`; a size form «9мм*16м» is not a pack).
     A model's `article` wins over the one the rules read, unless the rules read the same code and added the size and
-    colour of a series code to it («МТ-2К» → «МТ-2К 6,4/3,2 белая»)."""
+    colour of a series code to it («МТ-2К» → «МТ-2К 6,4/3,2 белая»). Signs aside: a model that lost one («НШВ 10» of
+    «НШВ1.0») gives way to the printed name too."""
     read, name, colour = name_article(" ".join(str(name or "").split()))
     article = " ".join(str(article or "").split())[:255]
-    if not article or (read and _prefix_key(read).startswith(_prefix_key(article))):
+    if not article or (read and _loose(read)[0].startswith(_loose(article)[0])):
         article = read
     else:
         colour = ""
@@ -422,15 +423,11 @@ def quantity_of(text: str | None) -> Decimal | None:
     return value if value is not None and value > 0 else None
 
 
-# What `article_key` drops between two characters: an «O» is a zero beside a digit across them too («P-O.6»).
-_GAP = r"[\s.\-/()_]*"
-_ZERO = re.compile(rf"(?<=\d)({_GAP}|[.,]+)[оo]|[оo](?=(?:{_GAP}|[.,]+)\d)")
 # A comma that lists, not a decimal one: «contact, 22-26AWG», «(Male),22-26AWG». The key keeps it, as it always did.
 _LIST_COMMA = re.compile(r",\s|(?<=[)\]}»\"]),|(?<=[)\]}»\"]\s),")
 _LISTED = "\x00"  # stands for it while the fractions are marked
 # One sign, as `mark_fractions` reads «2. 5»: «100. 5» read off paper is «100.5», «2..5» and «2,.5» are «2.5».
 _ONE_DOT = re.compile(r"(?<=\d)(?:\s?[.,]{2,}\s?|\s\.\s?|\.\s)(?=\d)")
-_PLAIN_BOUNDARY = re.compile(rf"({DOT_MARK}\d+\W*{BOUNDARY_MARK})|{BOUNDARY_MARK}")
 
 
 def _marked(folded: str) -> str:
@@ -442,25 +439,6 @@ def _marked(folded: str) -> str:
 def _stock_key(article: str) -> str:
     """The article as the stock search keys it, its fractions kept: O is not 0 here."""
     return article_key(_marked(fold(article)))
-
-
-def snap_key(text: str) -> str:
-    """The article key OCR cannot tell apart: separators, case, alphabet (word_search.article_key), I / l = 1, O = 0
-    next to a digit. Fractions stay (`mark_fractions`, coordinator 24.12.2026): «НВИ 2.5-4» is «НВИ 2,5-4» and never
-    «НВИ 25-4». The look-alikes are read before the marks — «PO.6» has the sign of «P0.6» —, so a sign beside one counts
-    («SA2.OUT» is not «SA2-OUT»). Without a sign between digits read so, the key is the one it was before the fractions."""
-    read = _ZERO.sub(lambda found: (found[1] or "") + "0", re.sub(r"[il|]", "1", fold(text)))
-    marked = _marked(read)
-    if DOT_MARK in marked:
-        return article_key(marked)
-    key = re.sub(r"[il|]", "1", article_key(text))
-    return re.sub(r"(?<=\d)[оo]|[оo](?=\d)", "0", key)
-
-
-def _prefix_key(text: str) -> str:
-    """`snap_key` for «does the one begin with the other»: a plain number has no boundary before a fraction, since only
-    what follows makes it one — «ТВ-40 4» begins «ТВ-40 4,5 белая». After a fraction it stays: «2.54» is not «2.5-4»."""
-    return _PLAIN_BOUNDARY.sub(lambda found: found[1] or "", snap_key(text))
 
 
 # --- which known article a printed one is (coordinator 24.12.2026) ---

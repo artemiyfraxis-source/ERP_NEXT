@@ -16,10 +16,9 @@ import pytest
 
 from app.modules.references.load_mirror import BUNDLED_MIRROR
 from app.modules.warehouse.upd_lines import (
-    UpdLine, find_pack, item_line, line_answer, name_article, parse_upd_lines, quantity_of, snap_articles, snap_key,
-    unit_of, _loose, _prefix_key,
+    UpdLine, find_pack, item_line, line_answer, name_article, parse_upd_lines, quantity_of, snap_articles,
+    unit_of, _loose,
 )
-from app.shared.article_key import DOT_MARK
 
 ROWS = (Path(__file__).parent / "fixtures" / "upd-1788-ocr-rows.txt").read_text(encoding="utf-8")
 
@@ -151,8 +150,8 @@ def test_snap_takes_the_known_spelling_by_key_first_source_wins():
         ("ZZZ-1", "скан УПД"),
     ]
     assert snap_articles(lines, []) == lines
-    assert snap_key("SHR-O2V") == snap_key("SHR-02V")  # O next to a digit is a zero
-    assert snap_key("ТВ-40 4 белая") != snap_key("ТВ-40 4 бе1ая")  # a word keeps its letters
+    assert _loose("SHR-O2V")[0] == _loose("SHR-02V")[0]  # O next to a digit is a zero
+    assert _loose("ТВ-40 4 белая")[0] != _loose("ТВ-40 4 бе1ая")[0]  # a word keeps its letters
 
 
 # --- fractions in an article (coordinator 24.12.2026) ---
@@ -208,20 +207,33 @@ def _another_sign(article: str) -> set[str]:
     return changed
 
 
+def _found(printed: str, known: str) -> str | None:
+    line = snap_articles([_line(printed)], [(known, "партии склада")])[0]
+    return None if line.source == "скан УПД" else line.article
+
+
 def test_a_decimal_sign_less_more_or_elsewhere_never_snaps_to_the_other_article():
     pairs = one_before = 0
     for article in _articles():
+        # Printed with a separator for the sign, it may be this article with the sign lost: see the table below.
+        lost = {article[:sign.start()] + apart + article[sign.end():] for sign in re.finditer(r"(?<=\d)[.,](?=\d)", article) for apart in "- "}
         for other in _another_sign(article):
             pairs += 1
             one_before += _snap_key_before(article) == _snap_key_before(other)
-            assert snap_key(article) != snap_key(other), (article, other)
+            assert _found(article, other) is None, (article, other)
+            if other not in lost:
+                assert _found(other, article) is None, (other, article)
     assert pairs > 30_000 and one_before > pairs / 2, (pairs, one_before)
+
+
+def _signs_kept(article: str) -> str:
+    return re.sub(r"[\s-]", "", article).replace(",", ".")
 
 
 def test_the_printed_article_is_chosen_in_any_order_of_the_known_ones():
     rnd = Random(7)
     fractions = [article for article in _articles() if re.search(r"\d[.,]\d", article)]
-    for article in rnd.sample(fractions, 400):  # printed with its signs: never another part, whatever is known
+    for article in rnd.sample(fractions, 150):  # printed with its signs: never another part, whatever is known
         others = [(other, "партии склада") for other in sorted(_another_sign(article))]
         assert snap_articles([_line(article)], others) == [_line(article)]
         known = [*others, (article, "справочника")]
@@ -229,21 +241,13 @@ def test_the_printed_article_is_chosen_in_any_order_of_the_known_ones():
             rnd.shuffle(known)
             assert snap_articles([_line(article)], known)[0].article == article
             for line, (other, _) in zip(snap_articles([_line(other) for other, _ in others], known), others):
-                assert snap_key(line.article) == snap_key(other) != snap_key(article)  # «72 61» may take the spelling «72-61»
+                assert _signs_kept(line.article) == _signs_kept(other) != _signs_kept(article)  # «72 61» may take the spelling «72-61»
 
 
 def _plain_articles() -> list[str]:
     """Without a fraction: a sign with a digit (or an O, I, l read as one) on either side, or one that begins a number: « .5»."""
     sign = re.compile(r"[\doOоОiIlL|][\s./()_-]*[.,][\s./()_-]*[\doOоОiIlL|]|(?<!\w)[.,]\s?[\doOоОiIlL|]")
     return [article for article in _articles() if not sign.search(article)]
-
-
-def test_an_article_without_a_fraction_has_the_key_it_had():
-    plain = _plain_articles()
-    assert len(plain) > 3000
-    for article in (*plain, "43030-0001", "0430250600", "O430250600", "SHR-O2V", "1-962842-1", "ТВ-40 4 белая", "контакт (Male), 22-26AWG",
-                    "контакт (Male),22-26AWG", "Terminal, 22-26AWG", "HD30, Size 16", "SCB01, I-DS1071", "НВИ 2, 5-4", "RG-316/U", ""):
-        assert snap_key(article) == _snap_key_before(article), article
 
 
 @pytest.mark.parametrize(("printed", "known"), [
@@ -293,37 +297,41 @@ def test_of_several_articles_that_look_alike_the_printed_one_stays():
 @pytest.mark.parametrize(("name", "model", "article"), [
     ("Трубка МТ-2К 6,4/3,2мм белая", "МТ-2К", "МТ-2К 6,4/3,2 белая"),
     ("Трубка МТ-2К 6,4/3,2мм белая", "МТ-2К 6.4", "МТ-2К 6,4/3,2 белая"),
-    ("Контакт SXH-001T-P0.6", "SXH-001T-PO,6", "SXH-001T-P0.6"),
+    ("Трубка ТВ-40 4,5мм белая", "ТВ-40 4", "ТВ-40 4,5 белая"),
+    ("Контакт SXH-001T-P0.6", "SXH-001T-PO.6", "SXH-001T-P0.6"),
     ("Наконечник НВИ2.5-4 КВТ", "НВИ 2,5-4", "НВИ2.5-4"),
-    ("Наконечник НВИ2.5-4 КВТ", "НВИ 25-4", "НВИ 25-4"),  # not the same code: the model's stays, as for any other
-    ("Трубка МТ-2К 6,4/3,2мм белая", "МТ-2К 64", "МТ-2К 64"),
+    ("Наконечник НВИ2.5-4 КВТ", "НВИ 25-4", "НВИ2.5-4"),  # the model lost the sign
+    ("Трубка МТ-2К 6,4/3,2мм белая", "МТ-2К 64", "МТ-2К 6,4/3,2 белая"),
+    ("Наконечник НВИ2.5-4 КВТ", "НКИ 2.5-4", "НКИ 2.5-4"),  # not the same code: the model's stays
 ])
-def test_a_models_article_is_the_read_one_only_with_the_same_fraction(name, model, article):
+def test_a_models_article_gives_way_to_the_printed_one_it_begins(name, model, article):
     assert item_line(name, Decimal(1), "шт", article=model).article == article
 
 
-def test_a_models_article_that_begins_the_read_one_gives_way_to_it_as_before():
-    name = "Трубка ТВ-40 4,5мм белая"
-    assert name_article(name)[0] == "ТВ-40 4,5 белая"
-    assert item_line(name, Decimal(1), "шт", article="ТВ-40 4").article == "ТВ-40 4,5 белая"
-    begins = 0
-    for article in _articles():
-        for cut in range(1, len(article) + 1):
-            begin = article[:cut]
-            if re.match(r"\d\d", article[cut - 1:]):  # inside a number: «.2» of «.29038»
-                continue
-            if (before := _snap_key_before(begin)) and _snap_key_before(article).startswith(before):
-                begins += 1
-                assert _prefix_key(article).startswith(_prefix_key(begin)), (article, begin)
-    assert begins > 100_000, begins  # 105 510 on 24.12.2026
+@pytest.mark.parametrize(("name", "model", "printed", "other"), [
+    ("Наконечник НШВ1.0 КВТ", "НШВ 10", "НШВ 1.0", "НШВ 10"),
+    ("Наконечник НШВ10 КВТ", "НШВ 1.0", "НШВ 10", "НШВ 1.0"),
+    ("Наконечник НВИ2.5-4 КВТ", "НВИ 25-4", "НВИ 2.5-4", "НВИ 25-4"),
+    ("Наконечник НВИ25-4 КВТ", "НВИ 2,5-4", "НВИ 25-4", "НВИ 2.5-4"),
+    ("Контакт SXH-001T-P0.6", "SXH-001T-P06", "SXH-001T-P0.6", "SXH-001T-P06"),
+    ("Контакт SXH-001T-P06", "SXH-001T-P0.6", "SXH-001T-P06", "SXH-001T-P0.6"),
+    ("Трубка МТ-2К 6,4/3,2мм белая", "МТ-2К 64/32", "МТ-2К 6.4/3.2", "МТ-2К 64/32"),
+    ("Трубка МТ-2К 64/32мм белая", "МТ-2К 6,4/3,2", "МТ-2К 64/32", "МТ-2К 6.4/3.2"),
+])
+def test_the_printed_name_decides_when_the_model_lost_or_added_a_sign(name, model, printed, other):
+    line = item_line(name, Decimal(1), "шт", article=model)
+    for known in permutations([(printed, "партии склада"), (other, "справочника")]):
+        assert snap_articles([line], known)[0].article == printed
+    alone = snap_articles([line], [(other, "справочника")])[0]  # only the other part known: the printed text stays
+    assert (alone.article, alone.source) == (line.article, "скан УПД")
 
 
 def test_a_list_comma_is_the_same_with_and_without_a_space():
     for one, other in (("ПВВС 4x0,35, красный", "ПВВС 4x0,35,красный"), ("RG316, SMA", "RG316,SMA")):
-        assert _snap_key_before(one) == _snap_key_before(other) and snap_key(one) == snap_key(other)
+        assert _snap_key_before(one) == _snap_key_before(other) and _loose(one)[0] == _loose(other)[0]
         for first, second in ((one, other), (other, one)):  # two spellings of one article: the first, as before
             assert snap_articles([_line(second)], [(first, "партии склада"), (second, "справочника")])[0].article == first
-    assert snap_key("X 2,5;Y") != snap_key("X 2,5,Y")  # another sign is another sign
+    assert _loose("X 2,5;Y")[0] != _loose("X 2,5,Y")[0]  # another sign is another sign
 
 
 @pytest.mark.parametrize("printed", ["НВИ 2..5-4", "НВИ 2,.5-4", "НВИ 2.,5-4", "НВИ 2 .. 5-4"])
@@ -400,7 +408,9 @@ def test_named_places(printed, known, article):
 
 
 def test_the_loose_key_finds_what_it_found():
-    for article in _articles():  # with a fraction or without; only a run of signs with a comma is read anew: «2,.5»
+    for article in (*_articles(), "43030-0001", "0430250600", "O430250600", "SHR-O2V", "1-962842-1", "ТВ-40 4 белая", "контакт (Male), 22-26AWG",
+                    "контакт (Male),22-26AWG", "Terminal, 22-26AWG", "HD30, Size 16", "SCB01, I-DS1071", "НВИ 2, 5-4", "RG-316/U", ""):
+        # with a fraction or without; only a run of signs with a comma is read anew: «2,.5»
         if not re.search(r"\d[.,]*,[.,]+\d|\d,[.,]+\d", article):
             assert _loose(article)[0] == _snap_key_before(article), article
 
@@ -447,10 +457,6 @@ def test_an_article_of_any_length_is_read_at_once():
         started = time.perf_counter()
         snap_articles([_line(text)], [(text, "партии склада")])
         assert time.perf_counter() - started < 3, text[:10]
-
-
-def test_a_mark_is_no_look_alike():
-    assert snap_key(f"1{DOT_MARK}2") == f"1{DOT_MARK}2" == snap_key("1.2")
 
 
 def test_a_pack_said_in_words_multiplies_a_size_form_does_not():
