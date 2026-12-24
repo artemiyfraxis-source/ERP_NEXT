@@ -255,3 +255,74 @@ def test_a_terminal_that_states_a_pull_force_says_the_calculated_forces_of_other
     silent_twin = add("PULL-4")
     _set(base, add("PULL-4", terPullForceMin="20 AWG: 63,7"), True)
     assert ask(silent_twin) is True
+
+
+# ── Two spellings of one terminal (review of #1673) ──
+
+REEL, DUPLICATE = "430300001", "43030-0001"  # the row of the mirror and one more under the same key
+
+
+def _crimp_config(article: str) -> dict:
+    wire = {"art": "UL1007 22 AWG", "name": "UL1007 22 AWG", "qty": 1, "length": 100}
+    return {"assemblyName": "Жгут", "partQty": 10, "wires": [wire], "ops": [{
+        "type": "prsTerm", "opKey": "prsTermA1", "opNum": "PRS_TERMINAL_auto", "templateId": "prs-terminal-auto-опрессовка-терминалов", "side": "A", "tPrep": 60, "tOp": 2,
+        "ep": {"termArt": article, "termName": "Контакт Micro-Fit"}, "wires": [wire]}]}
+
+
+def _terminal(sessions, article: str, **cells):
+    from uuid import uuid4
+    from app.modules.references.domain import TechOperationRecord
+    record = TechOperationRecord.create(tab=TechOperationTab.TERMINAL, display_text=article, search_text="", source_sheet="", sort_key=str(uuid4()),
+                                        fields={"terArticle": article, **cells}, edited_in_erp=True)
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        uow.tech_operations.save(record)
+        uow.commit()
+    return record
+
+
+def _crimp(document) -> tuple[str, list[str]]:
+    """(the height of the crimp, what the card says of its terminal)."""
+    return document["operations"][0]["fields"]["crimpHeight"], [text for text in document["warnings"] if "терминала" in text]
+
+
+def test_the_build_takes_the_live_row_of_two_spellings(base):
+    """«Molex 43030-0001» with the rows «43030-0001» and «430300001»: no norm, and the warning names both. One of them in the archive — the norm of the other; the
+    return brings the warning back. The archive command itself says and queues what it did before: the next refresh brings the norm to the issued card."""
+    config = _crimp_config(f"Molex {DUPLICATE}")
+    twin = _terminal(base, DUPLICATE, terCrimpHeight="22 AWG: 0,50 - 0,60", awgFrom="24", awgTo="18")
+    several = ("", [f"Операция 1 (PRS_TERMINAL_auto): нет нормы терминала Molex {DUPLICATE} для 22 AWG: в базе несколько строк с этим артикулом — «{DUPLICATE}», «{REEL}»"])
+    _store(base, _derive(base, config=config), inputs=config)
+    _settle(base)
+    for archive, becomes in ((True, ("0,83 - 0,93", [])), (False, several)):
+        assert _crimp(_derive(base, config=config)) != becomes
+        _set(base, twin.id, archive)
+        assert _pending(base) == [] and _crimp(_derive(base, config=config)) == becomes
+        report = run_refresh(base, now=T2, everything=True)
+        assert report.count("revised") == 1 and report.count("conflict") == 0, report.text()
+        assert _crimp(_revisions(base)[-1].document) == becomes
+
+
+def test_the_etk_that_names_the_archived_spelling_letter_for_letter_keeps_it(base):
+    config = _crimp_config(DUPLICATE)
+    twin = _terminal(base, DUPLICATE, terCrimpHeight="22 AWG: 0,50 - 0,60", awgFrom="24", awgTo="18")
+    _store(base, _derive(base, config=config), inputs=config)
+    _settle(base)
+    _set(base, twin.id, True)
+    assert run_refresh(base, now=T2, everything=True).count("revised", "refreshed", "conflict") == 0
+    assert _crimp(_revisions(base)[-1].document) == ("0,50 - 0,60", [])
+
+
+def test_archiving_a_terminal_without_another_spelling_changes_nothing_the_build_reads(base):
+    """The stamp of the bases is what it was: no card is due for a check."""
+    record = _terminal(base, "ALONE-1", terCrimpHeight="22 AWG: 0,50", awgFrom="24", awgTo="18")
+    _terminal(base, "X-1")
+    short = _terminal(base, "X1")  # two characters: the lookup asks for no such key, so «X-1» is no other spelling of it
+    stamp = lambda: load_refs(lambda: SqlAlchemyReferencesUnitOfWork(base)).stamp  # noqa: E731
+    before = stamp()
+    for row in (record, short):
+        _set(base, row.id, True)
+        assert stamp() == before
+    twin = _terminal(base, DUPLICATE)
+    after = stamp()
+    _set(base, twin.id, True)
+    assert stamp() != after  # here the archive decides
