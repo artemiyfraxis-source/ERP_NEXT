@@ -69,8 +69,10 @@ def test_what_has_no_fraction_and_another_spelling_of_one_are_keyed_as_before(na
     # A dot and a comma are apart as written; `one_sign` — for a side that takes a comma for a dot — makes them one.
     for comma, dot in (("НВИ 2,5-4", "НВИ 2.5-4"), ("НВИ ,5-4", "НВИ .5-4")):
         assert key(mark_fractions(comma)) != key(mark_fractions(dot)) and key(mark_fractions(comma, one_sign=True)) == key(mark_fractions(dot, one_sign=True)) == key(mark_fractions(dot))
-    for commas, dots in (("45,7373,8006", "45.7373.8006"), ("СЦНК.685169,002-02", "СЦНК.685169.002-02")):  # so is the comma that divides groups of digits
-        assert key(mark_fractions(commas, one_sign=True)) == key(dots)
+    # So is the comma that only divides digits — and there it is no hyphen: with the sign dropped «100,5» would be «1005», another part.
+    for commas, dots, hyphens in (("45,7373,8006", "45.7373.8006", "45-7373-8006"), ("СЦНК.685169,002-02", "СЦНК.685169.002-02", "СЦНК-685169-002-02"), ("X 100,5", "X 100.5", "X 1005"), ("X 12.10,2026", "X 12.10.2026", "X 12.10-2026")):
+        assert key(mark_fractions(commas, one_sign=True)) == key(mark_fractions(dots, one_sign=True)) != key(mark_fractions(hyphens, one_sign=True))
+        assert key(mark_fractions(hyphens)) == key(mark_fractions(dots))  # as written a dot between groups of digits is a hyphen
 
 
 def test_the_pairs_a_production_copy_has_are_told_apart():
@@ -106,5 +108,6 @@ def test_a_text_of_any_length_is_marked_at_once():
     for text in ("1" * 20_000, "1." * 20_000, "1-" * 20_000, "2.5-" * 20_000, "1" + "-" * 20_000 + "x", " " * 20_000 + ".5", "2.5" + " " * 20_000 + "4", ". " * 20_000):
         started = time.perf_counter()
         mark_fractions(text)
+        mark_fractions(text, one_sign=True)
         differs_by_fraction("25-4", text)
         assert time.perf_counter() - started < 3, text[:10]

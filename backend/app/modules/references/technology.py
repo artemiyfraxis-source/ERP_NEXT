@@ -367,7 +367,8 @@ def _article_key(value: str) -> str:
 
 @lru_cache(maxsize=4096)
 def _decimal_article(value: str) -> str:
-    """The same with a comma for a dot: «НВИ 2,5-4» is «НВИ 2.5-4»; it is neither «НВИ 25-4» nor «НВИ 2.54», and «X1, 2», a list, is not «X1.2»."""
+    """The same with a comma for a dot: «НВИ 2,5-4» is «НВИ 2.5-4»; it is neither «НВИ 25-4» nor «НВИ 2.54», nor «X 100,5» «X 1005»; and «X1, 2», a list,
+    is not «X1.2»."""
     return _normalized_article(mark_fractions(re.sub(r"\s,\s*|,\s+", ";", str(value or "").strip()), one_sign=True))
 
 

@@ -73,7 +73,7 @@ def article_key(
 DOT_MARK, COMMA_MARK, BOUNDARY_MARK = "щжщ", "щжжщ", "жщж"
 _LEADING = "ж"  # «4-.5» is no «4.5»: a sign without a digit before it begins with this one too
 _SIGN = re.compile(r"(?:(?<!\d)(\d{1,2})\s?([.,])\s?|(?<![\w.,])(?<!\d\s)(\.\s?|,))(?=\d{1,3}(?!\d))")
-_MARKED = rf"(?:{DOT_MARK}|{COMMA_MARK})\d{{1,3}}"
+_MARKED = rf"(?:{DOT_MARK}|{COMMA_MARK})\d+"
 _NUMBER = rf"(?:\d+(?:{_MARKED})+|{_LEADING}{_MARKED}|\d+)"
 _NEIGHBOURS = re.compile(rf"(?<!\d)(?<!{DOT_MARK})(?<!{COMMA_MARK})({_NUMBER})([\W_]+)(?=({_NUMBER}))")
 
@@ -81,16 +81,19 @@ _NEIGHBOURS = re.compile(rf"(?<!\d)(?<!{DOT_MARK})(?<!{COMMA_MARK})({_NUMBER})([
 def _mark_signs(text: object, one_sign: bool) -> str:
     def mark(found: re.Match[str]) -> str:
         return (found[1] or _LEADING) + (DOT_MARK if one_sign or "." in (found[2] or found[3]) else COMMA_MARK)
-    said = re.sub(r"\s+", " ", str(text if text is not None else "").strip())
-    return _SIGN.sub(mark, re.sub(r"(?<=\d),(?=\d)", ".", said) if one_sign else said)  # one sign: «45,7373,8006» is «45.7373.8006» too
+    return _SIGN.sub(mark, re.sub(r"\s+", " ", str(text if text is not None else "").strip()))
 
 
 def mark_fractions(text: object, *, one_sign: bool = False) -> str:
     """The text for an article key: the sign of every fraction as letters — a dot and a comma apart, with `one_sign` alike —, and a mark where
     a fraction ends and the next number begins, or the other way round: «НВИ 2.5-4» is neither «НВИ 25-4» nor «НВИ 2.54». A boundary without
-    a fraction beside it means nothing, as before: «43030-0001» is «430300001». For keys only: never shown, never stored. A key that reads look-alikes
-    as digits (`snap_key`: «PO.6» is «P0.6») must do so before the marks: a sign beside a letter is none."""
-    return _NEIGHBOURS.sub(lambda pair: pair[0] if pair[1].isdigit() and pair[3].isdigit() else pair[0] + BOUNDARY_MARK, _mark_signs(text, one_sign))
+    a fraction beside it means nothing, as before: «43030-0001» is «430300001». With `one_sign` a sign that only divides digits is marked too, or its
+    comma would make «100,5» «1005»: «45,7373,8006» is «45.7373.8006», but neither is «4573738006» then. For keys only: never shown, never stored. A key that
+    reads look-alikes as digits (`snap_key`: «PO.6» is «P0.6») must do so before the marks: a sign beside a letter is none."""
+    marked = _mark_signs(text, one_sign)
+    if one_sign:
+        marked = re.sub(r"(?<=\d)[.,](?=\d)", DOT_MARK, marked)
+    return _NEIGHBOURS.sub(lambda pair: pair[0] if pair[1].isdigit() and pair[3].isdigit() else pair[0] + BOUNDARY_MARK, marked)
 
 
 def differs_by_fraction(article: object, text: object) -> bool:

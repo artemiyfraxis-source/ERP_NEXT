@@ -105,15 +105,14 @@ def test_only_a_broken_fraction_loses_the_row_it_had():
 
 def test_the_look_by_any_sign_finds_what_main_finds_but_for_the_same_broken_fractions():
     """One wire in one contact: the second look of #1622. Asked with the article's own sign it loses exactly the lines above. Asked with the other one it loses
-    the questions whose sign is gone (a line each, the same texts) and finds 23 that main did not: a dot with a space beside it, a comma that only divides digits."""
-    assert _answers(any_sign=True)[:2] == _answers()[:2]
+    the questions whose sign is gone (a line each, the same texts) and finds 17 that main did not: a dot with a space beside it, a boundary far from the fraction."""
+    assert _answers(any_sign=True) == _answers()  # nothing found that main does not find either
     asks, lost, gained = answers = _answers(any_sign=True, spelled=other_sign)
     assert _lines(answers) == OTHER.read_text(encoding="utf-8").splitlines()
     assert (asks["as written"], sum(asks.values())) == (132, 2177)
     assert Counter(name for name, _asked, _article in lost) == {"the sign dropped": 119, "a hyphen for the sign": 119}
     assert all(FRACTION.search(article) for _name, _asked, article in lost) and {asked for _name, asked, _article in lost} <= {asked for _name, asked, _article in _answers()[1]}
-    assert Counter(name for name, _asked, _article in gained) == {
-        "a space after the sign": 8, "a space before the sign": 8, "no hyphens": 2, "no separators": 2, "the maker, no hyphens": 2, "no brackets": 1}
+    assert Counter(name for name, _asked, _article in gained) == {"a space after the sign": 8, "a space before the sign": 8, "no brackets": 1}
 
 
 HYPHEN, PLAIN = (replace(terminals()[0], article=article, article_bag="", awg_from="22", awg_to="18", crimp_height=height, pull_force_min="") for article, height in (("43030-0001", "0,90"), ("430300001", "1,10")))

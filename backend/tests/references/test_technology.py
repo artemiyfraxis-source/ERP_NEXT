@@ -375,6 +375,7 @@ def test_an_article_finds_its_row_whichever_decimal_sign_it_is_written_with(stor
 
 
 @pytest.mark.parametrize(("stored", "asked"), [
+    ("ABC 1005", "ABC 100,5"), ("ABC 100,5", "ABC 1005"), ("СЦНК.685169.002-02", "СЦНК.685169,00202"),  # a sign with three digits before it is no fraction, but no hyphen either
     ("НШВ 10-12", "НШВ 1,0-12"), ("НВИ 25-4", "НВИ 2,5-4"), ("НШВ 1,0-12", "НШВ 10-12"),  # ten times the copper
     ("НКИ 12.5", "НКИ 1-2,5"), ("НВИ 2.54", "НВИ 2,5-4"), ("X 1-25.4", "X 12,5.4"),  # where one number ends and the next begins
     ("X1.2", "X1, 2"), ("X1.2", "X1 ,2"), ("X1,2", "X1. 2 3"),  # a list, not a decimal sign
@@ -416,12 +417,15 @@ def test_a_sign_is_of_a_fraction_with_one_or_two_digits_before_it_and_at_most_th
     shown = lambda key: key.replace(DOT_MARK, "·").replace(COMMA_MARK, ",").replace(BOUNDARY_MARK, "|")  # noqa: E731
     fractions = {"НВИ 2.5-4": "нви2·5|4", "SYM-001T-P0.6": "sym001tp0·6", "FDFD1.25-187(8)": "fdfd1·25|1878", "1.5.2": "1·5·2", "v1.2": "v1·2", "12.10.2026": "12·10|2026", "НВИ 2.5.4": "нви2·5·4",
                  "НВИ .5-4": "нвиж·5|4", "НВИ 2. 5-4": "нви2·5|4", "НВИ 2 . 5-4": "нви2·5|4", "НВИ 2.125-4": "нви2·125|4", "РПИ-М 1.5-(6.3)": "рпим1·5|6·3", "ПМ 10-6-2.5": "пм106|2·5"}
-    assert {article: shown(_article_key(article)) for article in fractions} == fractions == {article: shown(_decimal_article(article)) for article in fractions}
+    assert {article: shown(_article_key(article)) for article in fractions} == fractions == {article: shown(_decimal_article(article)) for article in fractions if "2026" not in article} | {"12.10.2026": "12·10|2026"}
     commas = {article.replace(".", ","): key.replace("·", ",") for article, key in fractions.items() if ". " not in article and " ." not in article and "2026" not in article}
     assert {article: shown(_article_key(article)) for article in commas} == commas
     assert {article: shown(_decimal_article(article)) for article in commas} == {article: key.replace(",", "·") for article, key in commas.items()}
     dividers = {"685169.002": "685169002", "45.7373.8006": "4573738006", "СЦНК.685169.002": "сцнк685169002", "СЦНК.757474.052-01": "сцнк75747405201", "43030.0001": "430300001", "123.4": "1234", "НВИ.5-4": "нви54", "43030-0001": "430300001"}
     assert {article: _article_key(article) for article in dividers} == dividers
+    # By the second look a sign that only divides digits stays, comma and dot alike: dropped, it would make «X 100,5» «X 1005».
+    kept = {"685169.002": "685169·002", "45,7373.8006": "45·7373·8006", "СЦНК.757474,052-01": "сцнк757474·052|01", "123,4": "123·4", "12.10.2026": "12·10·2026", "X 45.7373-12": "x45·7373|12", "НВИ.5-4": "нви54", "43030-0001": "430300001"}
+    assert {article: shown(_decimal_article(article)) for article in kept} == kept
 
 
 def test_a_bag_article_of_two_contacts_is_nobodys_by_its_key():

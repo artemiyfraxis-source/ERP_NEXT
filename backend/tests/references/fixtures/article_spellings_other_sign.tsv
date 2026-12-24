@@ -236,11 +236,7 @@
 не находит	a hyphen for the sign	FDFD1-25-250	FDFD1.25-250
 не находит	a hyphen for the sign	RV1-25-5	RV1.25-5
 не находит	a hyphen for the sign	RV1-25-6	RV1.25-6
-находит	no hyphens	СЦНК.685169,00202	СЦНК.685169.002-02
-находит	no hyphens	СЦНК.757474,05201	СЦНК.757474.052-01
 находит	no brackets	FDFD1,25-1878	FDFD1.25-187(8)
-находит	no separators	СЦНК.685169,00202	СЦНК.685169.002-02
-находит	no separators	СЦНК.757474,05201	СЦНК.757474.052-01
 находит	a space after the sign	РПИ-М(н) 1. 5-(6. 3)	РПИ-М(н) 1,5-(6,3)
 находит	a space after the sign	РПИ-М(н) 2. 5-(6. 3)	РПИ-М(н) 2,5-(6,3)
 находит	a space after the sign	НК 1. 5-4	НК 1,5-4
@@ -257,5 +253,3 @@
 находит	a space before the sign	НШВ 6 .0-12	НШВ 6,0-12
 находит	a space before the sign	НШВИ 2 .5-8	НШВИ 2,5-8
 находит	a space before the sign	НК 2 .5-6	НК 2,5-6
-находит	the maker, no hyphens	Molex СЦНК.685169,00202	СЦНК.685169.002-02
-находит	the maker, no hyphens	Molex СЦНК.757474,05201	СЦНК.757474.052-01
