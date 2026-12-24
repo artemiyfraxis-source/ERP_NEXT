@@ -98,7 +98,7 @@ def _extract(data: bytes, budget: _Budget) -> str:
 
 def undecoded_pages(data: bytes) -> tuple[int, ...]:
     """Numbers (from 1) of the pages with codes the font gives no character for. `pdf_text` leaves such a code out, so a
-    number next to it may lack a digit; the text stays as it is, the reader's answer only says it (`undecoded_remark`)."""
+    number next to it may lack a digit; the text stays as it is, the reader's answer only says it (`pdf_remark`)."""
     return _undecoded_walk(data)[0]
 
 
@@ -131,15 +131,6 @@ def undecoded_where(data: bytes) -> str:
     if not pages:
         return ""
     return f"стр. {', '.join(map(str, pages))}" + (f", после стр. {last} не проверено" if last else "")
-
-
-def undecoded_remark(data: bytes) -> str:
-    """«В файле есть знаки без расшифровки (стр. 2) — сверьте цифры с документом»; «» — every code has its character."""
-    return undecoded_text(undecoded_where(data))
-
-
-def undecoded_text(where: str) -> str:
-    return f"{UNDECODED} ({where}) — сверьте цифры с документом" if where else ""
 
 
 def _pages_in_order(objects: dict[int, bytes]) -> list[bytes]:
