@@ -12,6 +12,8 @@ from app.shared.pdf_text import PdfLimitExceeded, pdf_text
 from tests.pdf_samples import _pdf, _stream, flate_bomb_pdf, identity_pdf
 
 INVOICE = identity_pdf(["ООО Поставка", "Счет на оплату № 58 от 14 сентября 2026 г."])
+OPEN = 40_000  # brackets in a row
+CLOSED = pytest.mark.parametrize("closed", ["nowhere", "before them", "after them"])
 
 
 @lru_cache(maxsize=1)
@@ -62,20 +64,26 @@ def test_object_count_and_font_code_tables_are_capped():
         pdf_text(wide_font)
 
 
-def test_a_font_map_of_unclosed_arrays_is_read_in_linear_time():
-    ranges = b"<00><01>["
-    stream = b"beginbfrange " + ranges * 40_000 + b" endbfrange"
+@CLOSED
+def test_a_font_map_of_unclosed_arrays_is_read_in_linear_time(closed):
+    ranges, found = b"<00><01>[" * OPEN, {}
+    if closed == "before them":
+        ranges, found = b"<01><02>[<0041><0042>]" + ranges, {1: "A", 2: "B"}
+    elif closed == "after them":  # one array from the first bracket on
+        ranges, found = ranges + b"<0041>]", {**dict.fromkeys(range(2 * OPEN - 2), ""), 2 * OPEN - 2: "A"}
 
     started = time.perf_counter()
-    assert reader._cmap(stream, reader._Budget()) == (2, {})
+    assert reader._cmap(b"beginbfrange " + ranges + b" endbfrange", reader._Budget()) == (2, found)
     assert time.perf_counter() - started < 2
 
 
-def test_the_contents_of_a_page_are_found_in_linear_time():
-    page = b"<< /Type /Page " + b"/Contents [" * 40_000 + b" /Contents 4 0 R >>"
+@CLOSED
+def test_the_contents_of_a_page_are_found_in_linear_time(closed):
+    page = b"/Contents [" * OPEN + b" /Contents 4 0 R "
+    page = b"/Annots [9 0 R] " + page if closed == "before them" else page + b"]" if closed == "after them" else page
 
     started = time.perf_counter()
-    assert reader._content_refs(page) == [4]
+    assert reader._content_refs(b"<< /Type /Page " + page + b">>") == [4]
     assert time.perf_counter() - started < 2
 
 

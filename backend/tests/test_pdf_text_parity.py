@@ -106,7 +106,9 @@ def test_the_scanners_give_what_the_old_expressions_gave(kind):
     for _ in range(CASES):
         text = written(kind, chance)
         if kind == "objects":
-            old, new = outcome(old_objects, text), outcome(lambda data: reader._objects(data, reader._Budget()), text)
+            # …in the order of the file: the pages are read in it, and the last object names a font of the whole file.
+            old = outcome(lambda data: list(old_objects(data).items()), text)
+            new = outcome(lambda data: list(reader._objects(data, reader._Budget()).items()), text)
         elif kind == "contents":
             old, new = outcome(old_content_refs, text), outcome(reader._content_refs, text)
         elif kind == "map":
