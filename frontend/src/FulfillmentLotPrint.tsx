@@ -2,15 +2,12 @@ import { useState, useSyncExternalStore, useRef, type KeyboardEvent } from "reac
 import { ApiError, failureText } from "./api";
 import { COPIES_MAX, labelsApi, printResultText, type PrintResult } from "./LabelPrint";
 import { useCanAct } from "./rights";
-import { SCAN_PAUSE_MS } from "./PageWindow";
-import { focusScan, passScan } from "./scanHandoff";
+import { focusScan, passScan, SCAN_MIN, useScanBurst } from "./scanHandoff";
 
 /* «Печать ГРН» при наборе (владелец 24.12.2026): та же печать этикетки партии, что на «Складе» (маршрут, шаблон, принтер,
    запись в журнале — всё серверное), не выходя из набора. Партию не выбирает и набор не меняет. Сканер, набрав код и Enter
    (или Tab, Enter, пробел) в поле или на кнопке, ничего не печатает. */
 
-/** Столько знаков подряд поле «этикеток» не вмещает и руками не набирают: это скан. */
-const SCAN_MIN = 3;
 /** Ключ повтора годен столько: дальше нажатие — новая печать, а не ответ старой. */
 const RETRY_KEPT_MS = 120_000;
 /** Сколько ответ печати виден в строке, открытой заново. */
@@ -80,7 +77,8 @@ export function LotPrintKey({ lotId, grn }: { lotId: string; grn: string }) {
     if (kept && !kept.busy && kept.note && Date.now() - kept.at > NOTE_KEPT_MS) lots.set(lotId, { ...EMPTY, retry: kept.retry });
   });
   const { copies, busy, note: done } = useSyncExternalStore(subscribe, () => stateOf(lotId));
-  const burst = useRef({ text: "", last: 0, before: "" });
+  const burst = useScanBurst();
+  const before = useRef("");
   if (!allowed) return null;
 
   function print() {
@@ -92,23 +90,17 @@ export function LotPrintKey({ lotId, grn }: { lotId: string; grn: string }) {
   /** Enter здесь не делает ничего. Скан (знаки подряд и Enter или Tab) не печатает: число остаётся прежним, код уходит в
       поле набора; пробел внутри него кнопку не нажимает. */
   function guardKey(event: KeyboardEvent) {
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
-    const typed = burst.current;
-    const now = Date.now();
-    if (now - typed.last > SCAN_PAUSE_MS) typed.text = "";
-    if (event.key === "Enter" || event.key === "Tab") {
-      const code = typed.text.trim();
-      typed.text = "";
-      if (event.key === "Enter" || code.length >= SCAN_MIN) event.preventDefault();
-      if (code.length < SCAN_MIN) return;
-      patch(lotId, { copies: typed.before, note: null });
-      passScan(event.currentTarget, code);
-    } else if (event.key.length === 1) {
-      if (!typed.text) typed.before = stateOf(lotId).copies;
-      typed.text += event.key;
-      typed.last = now;
-      if (event.key === " " && event.currentTarget.tagName === "BUTTON" && typed.text.trim()) event.preventDefault();
-    } else if (event.key !== "Shift" && event.key !== "CapsLock") typed.text = "";
+    const read = burst.read(event);
+    if (!read) return;
+    if (read.end === undefined) {
+      if (read.first) before.current = stateOf(lotId).copies;
+      if (event.key === " " && event.currentTarget.tagName === "BUTTON") event.preventDefault();
+      return;
+    }
+    if (event.key === "Enter" || read.end.length >= SCAN_MIN) event.preventDefault();
+    if (read.end.length < SCAN_MIN) return;
+    patch(lotId, { copies: before.current, note: null });
+    passScan(event.currentTarget, read.end);
   }
 
   // Ответ — под всей ячейкой, а не только под полем с кнопкой: иначе он в четыре строки.
@@ -118,7 +110,7 @@ export function LotPrintKey({ lotId, grn }: { lotId: string; grn: string }) {
       onFocus={(event) => event.target.select()} onChange={(event) => patch(lotId, { copies: event.target.value, note: null })}
       onKeyDown={guardKey} />
     <button type="button" className="secondary small lot-print-key" disabled={busy} aria-label={`Печать ГРН ${grn}`} title="Печать ГРН"
-      onKeyDown={guardKey} onKeyUp={(event) => { if (event.key === " " && burst.current.text.trim()) event.preventDefault(); }}
+      onKeyDown={guardKey} onKeyUp={(event) => { if (event.key === " " && burst.pending()) event.preventDefault(); }}
       // Фокус после нажатия уходит в поле набора: следующий скан не в кнопку и не в пустоту.
       onClick={(event) => { print(); focusScan(event.currentTarget); }}>
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">

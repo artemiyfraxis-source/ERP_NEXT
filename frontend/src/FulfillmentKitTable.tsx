@@ -473,7 +473,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
 
   function menu(row: KitRow) {
     if (!canEdit) return [];
-    const items: Array<{ label: string; run: () => void }> = [];
+    const items: Array<{ label: string; run: () => void; disabled?: boolean }> = [];
     const open = row.waiting.length > 0;
     if (open) {
       items.push({ label: row.takeable ? "Другой ГРН…" : "Выбрать ГРН…", run: () => setPicker({ kind: "lot", key: row.item.key }) });
@@ -498,7 +498,8 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
     // Этикетка привязанной партии — последней в меню, по одной на партию; и у выданной позиции: это бумага, не склад.
     if (canPrintLot) {
       for (const lot of new Map(row.picked.flatMap(({ line }) => (line.lot ? [[line.lot.id, line.lot] as const] : []))).values()) {
-        items.push({ label: `Печать ГРН ${lot.grn}${lot.package ? ` · ${lot.package}` : ""}`,
+        // Пока идёт другое действие окна, нажатие пропало бы молча — пункт выключен.
+        items.push({ label: `Печать ГРН ${lot.grn}${lot.package ? ` · ${lot.package}` : ""}`, disabled: busy,
           run: () => { focusScan(document.activeElement); run(() => printOneLabel(lot.id, lot.grn)); } });
       }
     }
