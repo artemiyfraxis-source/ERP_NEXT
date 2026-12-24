@@ -41,7 +41,7 @@ from sqlalchemy.exc import IntegrityError
 from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import (
-    TOKEN_SCOPE_PREFIX, Principal, authenticated_principal, section_allowed, warehouse_edit_principal,
+    TOKEN_SCOPE_PREFIX, Principal, authenticated_principal, require_section, section_allowed, warehouse_edit_principal,
     warehouse_view_principal,
 )
 
@@ -83,6 +83,10 @@ from .labels.template import parse_template
 AGENT_SCOPE = "labels:print"
 AGENT_ONLY = "Очередь печати забирает только агент печати склада (токен API «labels:print»)."
 router = APIRouter(prefix="/api/stock", tags=["warehouse"])
+
+# Этикетка партии — бумага, а не движение склада (24.12.2026): печатает и тот, кто набирает в «Комплектации». Повторная
+# печать так же пишется в журнал.
+lot_label_principal = require_section(("warehouse", "fulfillment"), "edit")
 UowFactory = Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)]
 
 
@@ -249,7 +253,7 @@ def lot_label_history(
 @router.post("/batches/{lot_id}/label")
 def print_lot_label(
     lot_id: UUID,
-    principal: Annotated[Principal, Depends(warehouse_edit_principal)],
+    principal: Annotated[Principal, Depends(lot_label_principal)],
     now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
     payload: PrintPayload | None = None,

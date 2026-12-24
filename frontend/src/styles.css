@@ -213,6 +213,8 @@
   --kb-part-bg: color-mix(in srgb, #eab308 30%, var(--card));
   --kb-ready-bg: color-mix(in srgb, var(--kb-ready) 18%, var(--card));
   --kb-issued-bg: color-mix(in srgb, var(--kb-issued) 22%, var(--card));
+  --kb-ready-head: color-mix(in srgb, var(--kb-ready) 30%, var(--card));
+  --kb-issued-head: color-mix(in srgb, var(--kb-issued) 34%, var(--card));
   /* Элементы управления одной высоты: поля, списки и кнопки — 32 px, под палец — 40 px. */
   --control-h: 32px;
   --control-h-cell: 28px;
@@ -429,6 +431,8 @@
   --kb-part-bg: color-mix(in srgb, var(--kb-part) 32%, var(--card));
   --kb-ready-bg: color-mix(in srgb, var(--kb-ready) 30%, var(--card));
   --kb-issued-bg: color-mix(in srgb, var(--kb-issued) 28%, var(--card));
+  --kb-ready-head: color-mix(in srgb, var(--kb-ready) 42%, var(--card));
+  --kb-issued-head: color-mix(in srgb, var(--kb-issued) 40%, var(--card));
   /* Цвета проектов на Ганте в тёмной теме: приглушённый фон, светлый текст; красных и розовых тонов нет — они только у «затянулось». */
   --rb-p1: #123a35; --rb-p1b: #2f8f80; --rb-p1t: #a6e6da;
   --rb-p2: #1b2c52; --rb-p2b: #4a6fc0; --rb-p2t: #b5c9fb;
