@@ -237,6 +237,14 @@ it("reads what was decided about a check of the VNA: the piece taken once more a
   const last_at = new Date(2026, 11, 23, 14, 5).toISOString();   // проверку могли бросить задолго до новой, в закрытом сеансе
   expect(auditDetails({ ...left, last_at, operator: "Петрова К.", out: [] }, "production.vna_check_abandoned"))
     .toBe("снято подключений: 7, последнее 23.12.2026 14:05 · всё снятое в допуске · проводил: Петрова К.");
+  const other = "19c2a3f0-1b1e-4a37-9d2c-5a3c8f0b7e11";   // начата ли новая в том же сеансе; прежние события этого не говорят
+  expect(auditDetails({ ...left, out: [], new_session_id: left.session_id }, "production.vna_check_abandoned")).toBe("снято подключений: 7 · всё снятое в допуске");
+  expect(auditDetails({ ...left, out: [], new_session_id: other }, "production.vna_check_abandoned")).toBe("снято подключений: 7 · всё снятое в допуске · новая начата в другом сеансе");
+  // Съёмку кривой с допуском не сравнивают: говорят, сколько снято и насколько второе подключение отличалось от первого.
+  const curve = { ...left, kind: "reference", made: 2, new_session_id: left.session_id, seen: ["подключение 2 — отличие от первого: КСВН 0,003 при U 0,016, S21 0,01 дБ при U 0,1 дБ"] };
+  expect(auditDetails(curve, "production.vna_check_abandoned"))
+    .toBe("съёмка эталонной кривой · снято подключений: 2 · подключение 2 — отличие от первого: КСВН 0,003 при U 0,016, S21 0,01 дБ при U 0,1 дБ");
+  expect(auditDetails({ ...curve, made: 1, seen: [] }, "production.vna_check_abandoned")).toBe("съёмка эталонной кривой · снято подключений: 1");
 });
 
 it("reads the reference value correction from a maintenance script", () => {

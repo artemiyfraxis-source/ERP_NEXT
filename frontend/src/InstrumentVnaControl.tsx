@@ -6,7 +6,7 @@ import { PageWindow } from "./PageWindow";
 import { StatusChip } from "./StatusChip";
 import { useConfirmReason } from "./useConfirm";
 import { isOver, VnaDeviations } from "./VnaDeviations";
-import { DECISION_REASON, vnaControlApi, type VnaControlCandidate, type VnaControlPast, type VnaControlView, type VnaWaitingCurve } from "./vnaControlApi";
+import { DECISION_REASON, vnaControlApi, type VnaControlCandidate, type VnaControlPast, type VnaControlView, type VnaCurveAttempts, type VnaWaitingCurve } from "./vnaControlApi";
 
 const byWhom = (at: string, who: string) => `${formatDateTime(at)}, ${who}`;
 const portsText = (ports: string[]) => ports.map((port, index) => `порт ${index + 1} — ${port}`).join("; ");
@@ -14,6 +14,11 @@ const portsText = (ports: string[]) => ports.map((port, index) => `порт ${in
 /** Кто закрыл кривую, говорит следующее решение — новая кривая или смена перехода. */
 const pastText = ({ what, number, by, reason, closed_by, closed_reason }: VnaControlPast) => what === "curve"
   ? `Кривая перехода ${number}. Утвердил ${by}: ${reason}` : `Переход ${number}. Назначил ${by}: ${reason}. Сменил ${closed_by}: ${closed_reason}`;
+
+/** Уже второе подключение показывает, насколько оно отличается от первого: съёмку можно начинать заново, пока не понравится. Кто утверждает,
+ *  должен это видеть. */
+const attemptsText = ({ abandoned, disagreed, replaced }: VnaCurveAttempts) => [abandoned && `брошено незаконченными — ${abandoned}`,
+  disagreed && `подключения разошлись — ${disagreed}`, replaced && `снято и переснято — ${replaced}`].filter(Boolean).join(", ");
 
 /** Контрольный переход в карточке ВАЦ (СТО ФРАК-002, проект изм. 3, 14.1, 14.3, 14.4): чем проверяют этот ВАЦ каждую неделю, с какой кривой
  *  сравнивают и какая ждёт утверждения. Назначает, сменяет и утверждает суперадминистратор, с причиной; прежнее остаётся в истории.
@@ -66,7 +71,7 @@ export function InstrumentVnaControl({ instrumentId, refreshKey, onApproved }: {
   async function approve(waiting: VnaWaitingCurve, seen: VnaControlView) {
     const reason = await askReason({
       title: "Утвердить эталонную кривую?",
-      text: `С ней будут сравнивать переход ${seen.adapter?.number} каждую неделю. ${seen.curve ? "Прежняя кривая перестанет действовать. " : ""}Третье подключение запишется в журнал первой проверкой по ней.`,
+      text: `С ней будут сравнивать переход ${seen.adapter?.number} каждую неделю. ${seen.curve ? "Прежняя кривая перестанет действовать. " : ""}${waiting.before && attemptsText(waiting.before) ? `Съёмок до этой: ${attemptsText(waiting.before)}. ` : ""}Третье подключение запишется в журнал первой проверкой по ней.`,
       action: "Утвердить", reason: { ...DECISION_REASON, placeholder: "например: первая кривая, меры 6650F27 в норме…", initial: drafts.current.get(waiting.series) },
     });
     if (reason !== null && await decide(waiting.series, reason, () => vnaControlApi.approve(instrumentId, waiting.series, reason, seen.curve),
@@ -117,6 +122,7 @@ export function InstrumentVnaControl({ instrumentId, refreshKey, onApproved }: {
         { name: "Подключение 2 с первым", values: waiting.second }, { name: "Подключение 3 со средним первых двух", values: waiting.third },
         ...(waiting.change ? [{ name: "Новая кривая с действующей", values: waiting.change, note: isOver(waiting.change) ? "изменилась" : "как прежняя", mild: true }] : [])]} /></div>
       <p className="muted-text">Наибольшее отличие по полосе и предел в той же точке{view.limits_note && `. ${view.limits_note}`}</p>
+      {waiting.before && (attemptsText(waiting.before) ? <p className="tone-warn">Съёмок до этой: {attemptsText(waiting.before)}.</p> : <p className="muted-text">Снята с первого раза.</p>)}
       {mayApprove && <div className="instrument-vna-decide">
         <button type="button" className="primary small" disabled={busy || !mayApprove.allowed || Boolean(waiting.problem)} onClick={() => void approve(waiting, view)}>Утвердить кривую…</button>
         {waiting.problem ? <span className="tone-warn">Сейчас нельзя: {waiting.problem}</span> : mayApprove.refusal && <span className="muted-text">{mayApprove.refusal}</span>}

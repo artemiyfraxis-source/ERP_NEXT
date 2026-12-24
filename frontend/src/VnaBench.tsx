@@ -1674,8 +1674,9 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     // Повторный замер КБ, у изделия которой замер уже записан (СТО ФРАК-002 п. 12.4.1): сначала причина.
     // Повторный замер (СТО ФРАК-002 п. 12.4.1): КБ с записанным замером — сразу форма причины; после отказа сервера
     // `remeasure_reason` (объект уже измерен в сеансе, замер из другого сеанса) — тоже, с сохранённым текстом.
-    // Калибровки нет — причину повторного замера окно помнит, форма вернётся после калибровки.
-    if (!calibrationAction && (redo || !finalShown && (remeasureAsked || kbOnRecord()))) return remeasureForm();
+    // Калибровки нет — причину повторного замера окно помнит, форма вернётся после калибровки. Проверка ждёт подключения — то же:
+    // на кабелях её мера или контрольный переход, и форма записала бы их изделием.
+    if (!calibrationAction && action.kind !== "check" && (redo || !finalShown && (remeasureAsked || kbOnRecord()))) return remeasureForm();
     if (finalShown) return null;
     // Пока не выбрано, что меряем, кнопки «Измерить» нет: причина — строкой рядом (рендер владельца 21.12.2026).
     if (!target && action.kind === "measure") return null;
@@ -1916,7 +1917,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     const detail = standStatus.detail && <p className={`vb-hint${standStatus.tone === "danger" ? " tone-danger" : ""}`} id="vna-action-reason">{standStatus.detail}</p>;
     const tail = <>{failedSweep && <ItemResult item={failedSweep} busy={busy || blockedStart} />}{plan?.no_norm_reason && !plan.refusal && !verdict && <p className="vb-hint tone-warn">{plan.no_norm_reason}</p>}{buttonReason && <p className="vb-hint" id={detail ? undefined : "vna-action-reason"}>{buttonReason}</p>}{standError && <p className="error-banner" role="alert">{standError}</p>}
       {past && item && <LastResult item={item} big={big}><ItemResult item={item} busy={busy || blockedStart} retryLabel={session && canEdit ? () => act("label", () => vnaBenchApi.printLabel(session.id, item.id, item.version)) : undefined} /></LastResult>}
-      {planError && target && (!finalShown || redo) && standStatus.detail !== planError && <p className="vb-hint tone-warn">План замера не прочитан: {planError}</p>}
+      {planError && target && action.kind !== "check" && (!finalShown || redo) && standStatus.detail !== planError && <p className="vb-hint tone-warn">План замера не прочитан: {planError}</p>}
       {redo && failedStep && !planError && plan?.refusal && <p className="vb-hint tone-warn">Перемерить пока нельзя. {barred}</p>}</>;
     if (resultUp && item) return <>{outcome(item)}{unready && <p className="vb-hint tone-warn">{dot(unready)}</p>}{finalShown && barred && <p className="vb-hint tone-warn">Перемерить пока нельзя. {barred}</p>}{calibrationAction && calibrationProblem && <p className="vb-hint tone-warn">{calibrationProblem}</p>}{tail}</>;
     if (running) return <><p className="vb-big">{standTitle.split(" · ")[0]}</p>{detail}{session?.command && <p className="cap">{session.command.label}{session.command.state === "queued" ? ", ждёт агента" : ""}{since ? `, с ${since}` : ""}</p>}</>;
@@ -1949,16 +1950,16 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
   }
   const doing = todo?.kind === "confirm" ? "Подтвердить стенд" : todo?.ports.every((one) => !one.put.length) ? "Подтвердить снятие" : todo?.ports.some((one) => one.remove.length) ? "Подтвердить замену" : "Подтвердить установку";
   /** Главная клавиша на экране одна: полоса невыполненного шага, затем план, стенд, пара, порт — и только потом сам замер. */
-  // Проверка ждёт своё подключение: переходы изделия ей не нужны, их клавиши подождут её конца.
+  // Проверка ждёт своё подключение: план и переходы изделия ей не нужны, их клавиши подождут её конца.
   const standKeys = canEdit && !calibrationAction && action.kind !== "check" && !deciding && !calibrating, canLeaveKit = kitMode && !session?.command;
   const pairKey = standKeys && (pairWanted || pairAgain) && action.kind === "measure" && Boolean(pair?.choices.length);
   const portKey = standKeys && !pairWanted && !pairAgain && portWanted && action.kind === "measure";
   const kitBack = Boolean(kitView) && !kitMode;
-  const leader = retryFirst ? "strip" : finalShown && !redo || deciding ? "action" : planError && target && canEdit && !calibrationAction ? "plan" : kitOver && canLeaveKit ? "kit" : todo && standKeys && action.kind !== "open" ? "stand"
+  const leader = retryFirst ? "strip" : finalShown && !redo || deciding ? "action" : planError && target && canEdit && !calibrationAction && action.kind !== "check" ? "plan" : kitOver && canLeaveKit ? "kit" : todo && standKeys && action.kind !== "open" ? "stand"
     : pairKey ? "pair" : portKey ? "port" : kitBack && target && action.kind === "open" ? "back" : need && canPick ? need.pair ? "pair" : "port" : cannot ? "ahead" : "action";
   const rank = (key: typeof leader) => leader === key ? "primary" : "secondary";
   /** Клавиша, которая снимает помеху: прочитать план, привести стенд, выбрать пару, поставить переход. */
-  const planNode = (tone: string) => planError && target && canEdit && <button type="button" className={`${tone} vna-big wide`} disabled={busy} onClick={() => void loadPlan(target)}>Повторить чтение плана</button>;
+  const planNode = (tone: string) => planError && target && canEdit && action.kind !== "check" && <button type="button" className={`${tone} vna-big wide`} disabled={busy} onClick={() => void loadPlan(target)}>Повторить чтение плана</button>;
   const standNode = (tone: string) => todo && standKeys && action.kind !== "open" && <button type="button" className={`${tone} vna-big wide`} disabled={Boolean(standLocked) || busy} onClick={() => void applyTodo()}>{doing}</button>;
   const pairNode = (tone: string) => pairKey && <button type="button" className={`${tone} vna-big wide`} disabled={Boolean(standLocked) || busy} onClick={() => setPairOpen(true)}>{pairAgain ? "Выбрать другой парный переход" : "Выбрать парный переход"}</button>;
   const portNode = (tone: string) => portKey && portWanted && <button type="button" className={`${tone} vna-big wide`} disabled={Boolean(standLocked) || busy} onClick={() => setAdding(portWanted)}>Поставить переход на порт {portWanted}</button>;
@@ -2503,7 +2504,8 @@ interface CheckRow {
   action: string; start: () => void; problem?: string;
   /** Можно и пока проверка идёт: начать её заново. */
   open?: boolean;
-  /** Начата и ждёт первого подключения — в блоке выше: начинать нечего. */
+  /** Еженедельная начата и ждёт подключения — в блоке выше: начинать нечего. Съёмку кривой начинают заново и с нуля: если разъём стенда
+   *  сменился, сервер советует именно это. */
   idle?: boolean;
 }
 
@@ -2541,7 +2543,7 @@ function ChecksPanel({ state, session, canEdit, busy, act }: {
   const rows: CheckRow[] = CHECKS.map(({ kind, title, what }) => ({ key: kind, title, what, due: dueText(dueOf(kind)), dueLabel: "Срок", last: lastOf(kind),
     action: leaves ? "Начать…" : "Начать", idle: waits && working.kind === kind, start: () => void begin(kind), ...(kind === "monthly" && anew && { action: "Начать заново…", open: true }), ...(kind === "weekly" && control && {
       title: adapter ? `${title} ${adapter.number}` : title, what: `${what}${control.limits_note && ` ${control.limits_note}.`}`, problem: control.compare_problem }) }));
-  if (control && adapter) rows.push({ key: "curve", title: `Эталонная кривая — переход ${adapter.number}`, action: leaves ? "Начать заново…" : "Снять кривую", idle: waits && isCurveRun(working) && !leaves,
+  if (control && adapter) rows.push({ key: "curve", title: `Эталонная кривая — переход ${adapter.number}`, action: leaves ? "Начать заново…" : "Снять кривую",
     what: "Три подключения; с ней сравнивает еженедельная проверка. Действует после утверждения в карточке ВАЦ.", dueLabel: "Действует",
     due: control.waiting ? { text: "ждёт утверждения", tone: "tone-warn" } : curve ? { text: `от ${formatDay(viewerDay(curve.measured_at ?? curve.approved_at))}`, tone: "tone-ok" }
       : { text: "ещё не снята", tone: "tone-warn" },

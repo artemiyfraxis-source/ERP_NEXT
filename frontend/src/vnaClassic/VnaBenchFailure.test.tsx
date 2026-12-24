@@ -295,10 +295,11 @@ it("a lost phase of a check: «Повторить» is the main key only while n
   show(failed);
   const key = await screen.findByRole("button", { name: "Повторить: контрольная мера СИ.009" });
   expect(key).toHaveClass("primary");
+  expect(key.closest("[role=alert]")).toHaveTextContent("Можно и просто продолжить: начать проверку заново. Не помогает — «···», «Прервать сеанс».");   // сквозь начатую не меряют
   await choose(si("СИ.035"));
   await waitFor(() => expect(screen.getByRole("button", { name: "Повторить: контрольная мера СИ.009" })).toBeDisabled());
   expect(screen.getByRole("button", { name: "Повторить: контрольная мера СИ.009" }).closest("[role=alert]")).toHaveTextContent(
-    "«Повторить» снимет фазу проверки: контрольная мера СИ.009. Измерьте выбранное — или начните проверку заново.");
+    "«Повторить» снимет фазу проверки: контрольная мера СИ.009. Начните проверку заново — или измерьте выбранное, если в ней ещё ничего не снято.");
   expect(retry).not.toHaveBeenCalled();
 });
 

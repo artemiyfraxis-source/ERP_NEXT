@@ -708,6 +708,9 @@ it("a refusal that advises a new curve says where it is taken: there is no key f
     ["other_planes", "Эталонная кривая к этому стенду не подходит: порт 2: кривая снята на SMA вилка, штырь, сейчас 3,5 мм вилка, штырь. Верните прежние разъёмы или снимите новую кривую"]]) {
     expect(refusalText({ code, message })).toBe(`${message}. Кривую снимают в новом окне.`);
   }
+  // Замеру отказано: сквозь начатую съёмку не меряют — а закончить её можно только там.
+  expect(refusalText({ code: "check_begun", message: "Идёт съёмка эталонной кривой: закончите её или начните заново" })).toBe("Идёт съёмка эталонной кривой: закончите её или начните заново. Кривую снимают в новом окне.");
+  expect(refusalText({ code: "check_begun", message: "Идёт проверка ВАЦ: закончите её или начните заново" })).toBe("Идёт проверка ВАЦ: закончите её или начните заново");
   for (const [code, message] of [["no_reference", "Эталонная кривая перехода ВО.004 снята и ждёт утверждения в карточке ВАЦ"], ["other_planes", "Порт 1: в карточке СИ.100 не указаны разъёмы"]]) {
     expect(refusalText({ code, message })).toBe(message);
   }
@@ -935,6 +938,22 @@ it.each(["reference", "weekly"])("a new reference curve is neither a weekly chec
   expect(again.queryByText(/кривая снята/)).toBeNull();
   expect(again.queryByRole("status")).toBeNull();
   expect(next).not.toHaveBeenCalled();
+});
+
+it("a curve whose last step was broken off is not thrown away here either: with a connection taken it waits for the new window", async () => {
+  const curve = (made: number) => ({ id: "c1", version: 4, kind: "reference" as "weekly", mode: "reference" as const, status: "refused" as const, refusal: { code: "stopped", message: "" }, result_text: null,
+    started_at: "2026-12-23T12:00:00+01:00", finished_at: null, phases: [1, 2, 3].map((no) => ({ key: "si009", label: "Контрольный переход ВО.004", status: no <= made ? "passed" as const : "pending" as const,
+      connection_no: no, connections_total: 3, result_text: null })) });
+  const after = { id: "m1", version: 4, kind: "monthly" as const, status: "passed" as const, refusal: null, result_text: null, started_at: "2026-12-23T12:10:00+01:00", finished_at: "2026-12-23T12:30:00+01:00", phases: [] };
+  for (const [checks, held] of [[[curve(1)], true], [[curve(0)], false], [[curve(1), after], false]] as const) {   // ничего не снято или уже брошена другой проверкой — держать нечего
+    vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, checks: [...checks] }) }));
+    const { unmount } = render(<VnaBench canEdit />);
+    fireEvent.click(await screen.findByRole("button", { name: "Проверки ВАЦ (неделя, месяц)" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Проверки ВАЦ" }));
+    expect(dialog.getAllByRole("button", { name: "Начать" }).map((button) => (button as HTMLButtonElement).disabled)).toEqual([held, held]);
+    expect(dialog.queryByText(/Идёт съёмка эталонной кривой/) !== null).toBe(held);
+    unmount();
+  }
 });
 
 it("the weekly check run here says too that its adapter is a link of the stand (14.7.2)", async () => {

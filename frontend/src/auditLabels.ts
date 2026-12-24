@@ -651,7 +651,7 @@ const DETAIL_LABELS: Record<string, string> = {
 };
 
 /* Служебное: ключи клиента и отпечатки входа — для расследований, не для чтения. */
-const NOISE_KEYS = new Set(["client_key", "identifier_hash", "undo_data"]);
+const NOISE_KEYS = new Set(["client_key", "identifier_hash", "undo_data", "attempts_before"]);   // последнее сказано словами в `message`
 /* Пароль, PIN, токен, секрет, хеш, cookie: значение не показывается никогда (по имени ключа, в любом месте имени) —
    только «изменён» / «задан»; ключ без подписи с таким именем не показывается вовсе. */
 const SECRET_KEY = /(^|_)(pin|password|passwd|token|secret|hash|cookie|cookies|authorization|credential|credentials|apikey)(_|$)/;
@@ -867,8 +867,11 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
   if (eventType === "production.vna_check_repeat_asked" || eventType === "production.vna_check_abandoned") {
     const out = Array.isArray(details.out) ? details.out.map(shown).filter(Boolean).join("; ") : "";
     const last = typeof details.last_at === "string" ? `, последнее ${formatDateTime(details.last_at)}` : "";
-    return eventType === "production.vna_check_abandoned" ? [`снято подключений: ${shown(details.made)}${last}`, out ? `вне допуска: ${out}` : "всё снятое в допуске",
-      details.operator ? `проводил: ${shown(details.operator)}` : ""].filter(Boolean)
+    // Съёмку эталонной кривой сравнивают не с допуском, а подключения между собой: `seen` — что она успела показать.
+    const seen = Array.isArray(details.seen) ? details.seen.map(shown).filter(Boolean).join("; ") : "", curve = details.kind === "reference";
+    return eventType === "production.vna_check_abandoned" ? [curve ? "съёмка эталонной кривой" : "", `снято подключений: ${shown(details.made)}${last}`,
+      curve ? seen : out ? `вне допуска: ${out}` : "всё снятое в допуске", details.operator ? `проводил: ${shown(details.operator)}` : "",
+      details.new_session_id && details.new_session_id !== details.session_id ? "новая начата в другом сеансе" : ""].filter(Boolean)
       : [`мера: ${shown(details.piece)}`, out && `вне допуска: ${out}`, `причина: ${shown(details.reason)}`].filter(Boolean);
   }
   if (eventType === "warehouse.agent_bench_key_recovered") {

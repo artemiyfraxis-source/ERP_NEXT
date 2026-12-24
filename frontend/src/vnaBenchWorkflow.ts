@@ -38,6 +38,15 @@ export const openCheck = (session: VnaBenchSession | null): VnaBenchCheck | null
 const goesOn = (check: VnaBenchCheck) => check.status === "pending" || check.status === "running";
 /** Съёмка новой эталонной кривой — не проверка. */
 export const isCurveRun = (check: VnaBenchCheck) => check.kind === "reference";
+/** Подключения незаконченной проверки, которых нет в журнале: новая проверка их не возьмёт. */
+export const unwritten = (check: VnaBenchCheck): number => check.phases.filter((phase) => isMeasured(phase) && (!check.journaled || phase.again)).length;
+/** Проверка, сквозь которую не меряют: в ней снято подключение, и её ещё продолжают — на кабелях её мера или контрольный переход, чем бы ни
+ *  прервался последний шаг. Замеру откажет и сервер (`refuse_over_a_check`). Съёмку кривой бросает любая новая проверка, ежемесячную —
+ *  только новая ежемесячная. */
+export const begunCheck = (session: VnaBenchSession | null): VnaBenchCheck | null => {
+  const checks = session?.checks ?? [], last = checks.at(-1), monthly = [...checks].reverse().find((check) => check.kind === "monthly");
+  return [last && isCurveRun(last) ? last : null, monthly].find((check) => check && !check.finished_at && unwritten(check) > 0) ?? null;
+};
 /** Проверка, с которой работают в окне «Проверки ВАЦ»: идёт или ждёт подключения. Нет такой — последняя, с которой ещё есть что делать:
  *  ежемесячная, пока не пройдена (неоконченную сервер продолжит с того же шага и после другого ряда или сбоя — состояние у неё тогда
  *  «refused», у непройденной можно повторить меру); еженедельная непройденная, пока журнал не знает пройденной (`weekly` — её срок); новая
@@ -160,9 +169,9 @@ export function benchMainAction(state: VnaBenchState, target: VnaBenchTarget | n
     || session.checks.some((check) => check.status === "running"));
   if (running) return { kind: "wait", label: "Выполняется…", reason: "Дождитесь завершения текущего действия" };
   // Проверка ждёт подключения меры, а её окно закрыто: ничего не выполняется — следующий шаг там. Без калибровки её не продолжить. Съёмку
-  // кривой могли начать и случайно: пока в ней ничего не снято, выбранное изделие меряют.
-  const waits = session?.checks.find((check) => check.status === "pending");
-  if (waits && state.calibration.valid && !(target && isCurveRun(waits) && !waits.phases.some(isMeasured))) return { kind: "check", label: "Продолжить проверку ВАЦ" };
+  // кривой могли начать и случайно: пока в ней ничего не снято, выбранное изделие меряют, — если не начата и ежемесячная до неё.
+  const begun = begunCheck(session), waits = begun ?? session?.checks.find((check) => check.status === "pending");
+  if (waits && state.calibration.valid && (begun || !target || !isCurveRun(waits))) return { kind: "check", label: "Продолжить проверку ВАЦ" };
   if (!session) return { kind: "open", label: target?.kind === "assembly" ? "Открыть сеанс для КБ" : "Открыть сеанс" };
   // Калибровка сеанса не годится объекту (полоса, шаг прил. А.2): новый сеанс на нужной сетке и снова АКМ (владелец 02.12.2026).
   if (plan?.refusal?.code === "other_calibration") return { kind: "open", label: plan.grid_step_mhz ? "Откалибровать на частой сетке" : "Откалибровать под этот объект",

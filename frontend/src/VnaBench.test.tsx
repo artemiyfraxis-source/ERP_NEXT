@@ -1056,9 +1056,26 @@ it("a reference curve begun by mistake holds nothing: a check is begun at once, 
   const { table, row } = await openChecks();
   expect(screen.getByRole("heading", { name: "Контрольный переход ВО.004 между портами 1 и 2" })).toBeInTheDocument();
   await waitFor(() => expect(row(/^Еженедельная — контрольный переход ВО\.004$/)).toHaveTextContent("нет эталонной кривой — снимите её."));
-  expect(listKeys(table)).toEqual(["Начать -", "Начать", "Снять кривую -"]);   // кривую уже начали: первый шаг — в блоке выше
+  expect(listKeys(table)).toEqual(["Начать -", "Начать", "Снять кривую"]);   // и саму кривую начинают заново: терять нечего
   fireEvent.click(within(row(/^Ежемесячная/)).getByRole("button"));
   await waitFor(() => expect(start).toHaveBeenCalledWith("s1", 4, { kind: "monthly" }));   // терять нечего — и спрашивать не о чем
+});
+
+it("a curve just begun, and the connectors of the stand are others now: what the refusal advises is there to press", async () => {
+  const other = "Разъёмы стенда изменились после начала съёмки: порт 2: кривая снята на SMA вилка, штырь, сейчас 3,5 мм вилка, штырь. Верните прежние или снимите кривую заново";
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(withChecks(taking(0)));
+  vi.spyOn(vnaControlApi, "bench").mockResolvedValue(control({ compare_problem: "У контрольного перехода ВО.004 нет эталонной кривой — снимите её" }));
+  vi.spyOn(vnaBenchApi, "checkNext").mockRejectedValue(new ApiError(other, 409, { code: "other_planes", message: other }));
+  const start = vi.spyOn(vnaBenchApi, "startCheck").mockResolvedValue(withChecks(taking(0, { status: "refused" }), taking(0, { id: "c2" })));
+  render(<VnaBench canEdit />);
+  const { row } = await openChecks(), dialog = within(screen.getByRole("dialog", { name: "Проверки ВАЦ" }));
+  await waitFor(() => expect(row(/^Эталонная кривая — переход/)).toBeInTheDocument());
+  fireEvent.click(dialog.getByRole("button", { name: "Измерить" }));
+  expect(await dialog.findByText(other)).toBeInTheDocument();
+  const anew = within(row(/^Эталонная кривая/)).getByRole("button", { name: "Снять кривую" });
+  await waitFor(() => expect(anew).toBeEnabled());
+  fireEvent.click(anew);
+  await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith("s1", 4, { kind: "weekly", mode: "reference" }));   // ничего не снято — и спрашивать не о чем
 });
 
 it("a weekly check the stand no longer fits holds nothing either: the new curve its refusal advises is begun at once", async () => {
@@ -1306,6 +1323,33 @@ it("measures the same object again after a final verdict, with its chain", async
   fireEvent.click(go);
   await waitFor(() => expect(measure).toHaveBeenCalledWith("s1", 3, si035, plan, "загрязнение соединителей"));
   await waitFor(() => expect(screen.queryByRole("form", { name: "Повторное измерение" })).not.toBeInTheDocument());
+});
+
+it.each([["a new curve with a connection taken", () => taking(1)], ["a monthly check that waits", () => monthlyCheck({ phases: [1, 2, 3].map((no) => monthlyPhase(no, "pending")) })],
+  ["a monthly check broken off after a connection", () => monthlyCheck({ status: "refused", phases: [monthlyPhase(1, "failed"), monthlyPhase(2, "pending"), monthlyPhase(3, "pending")] })],
+] as [string, () => VnaBenchCheck][])("the reason of a re-measure waits for the end of a check led in another window (%s): its piece on the cables is not written down as the item", async (_, begun) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const done = item({ connections: [{ no: 1, status: "failed", max_vswr: 1.2, max_mhz: 9000, measured_at: null }],
+    verdict: { code: "fail", worst_vswr: 1.2, worst_mhz: 9000, norm_vswr: 1.06, uncertainty: 0.012, reason: null, final: true } });
+  const now = (...checks: VnaBenchCheck[]) => state({ session: session({ version: 4, steps: allPassed, items: [done], checks }) });
+  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(now());
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [si035] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  const measure = vi.spyOn(vnaBenchApi, "measure"), keys = () => [...document.querySelectorAll(".vb-keys button")].map((key) => key.textContent);
+  render(<VnaBench canEdit />);
+  await lamp("Не годен");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Перемерить" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Перемерить" }));
+  fireEvent.change(within(await screen.findByRole("form", { name: "Повторное измерение" })).getByLabelText("Причина повторного измерения"), { target: { value: "загрязнение соединителей" } });
+  read.mockResolvedValue(now(begun()));   // в этом окне шаг проверки сам убирает изделие с экрана, вместе с формой; в другом — не мог
+  await pollAgain();
+  expect(keys()).toEqual(["Продолжить проверку ВАЦ"]);
+  expect(document.querySelector(".vb-keys form")).toBeNull();
+  read.mockResolvedValue(now({ ...begun(), status: "passed", finished_at: "2026-12-23T12:06:00+01:00" }));
+  await pollAgain();
+  expect(within(screen.getByRole("form", { name: "Повторное измерение" })).getByLabelText("Причина повторного измерения")).toHaveValue("загрязнение соединителей");
+  expect(measure).not.toHaveBeenCalled();
 });
 
 it("repeats a step refused for a reason other than the calibration; a calibration refusal asks for a new calibration", async () => {

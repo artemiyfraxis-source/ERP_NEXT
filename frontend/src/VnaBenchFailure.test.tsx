@@ -194,6 +194,18 @@ it("a lost phase of a check: «Повторить» is the main key only while n
   expect(retry).not.toHaveBeenCalled();
 });
 
+it("a lost step while a check has a connection taken: nobody is told to measure an item through it", async () => {
+  const phases = [1, 2, 3].map((no) => ({ key: "si009", label: "Контрольный переход ВО.004", status: no === 1 ? "passed" as const : "pending" as const, connection_no: no, connections_total: 3, result_text: null }));
+  const check = { id: "k1", version: 41, kind: "reference" as const, mode: "reference" as const, status: "refused" as const, phases, result_text: null, refusal: null, started_at: FROM, finished_at: null };
+  vi.spyOn(vnaBenchApi, "plan").mockRejectedValue(new Error("план здесь не важен"));
+  show(state({ checks: [check], failure: { ...UNSENT, name: "контрольный переход ВО.004", target: null, through: null, chain_token: null, capture: null, check_id: "k1", mode: "reference" } }));
+  const strip = (await screen.findByRole("button", { name: "Повторить: контрольный переход ВО.004" })).closest("[role=alert]")!;
+  expect(strip).toHaveTextContent("Можно и просто продолжить съёмку кривой — «Повторить» тогда пропадёт. Не помогает — «···», «Прервать сеанс».");
+  await choose(si("СИ.035"));
+  await waitFor(() => expect(strip).toHaveTextContent("«Повторить» снимет фазу проверки: контрольный переход ВО.004. Уберите изделие со схемы."));
+  expect(document.querySelector(".vb-keys button.primary")).toHaveTextContent("Продолжить проверку ВАЦ");
+});
+
 it("the phase of a check is repeated with the check the screen is in", async () => {
   const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state({ state: "ready", failure: null, error: null, can_retry: false }));
   const check = { id: "k1", version: 41, kind: "weekly" as const, status: "refused" as const, phases: [], result_text: null, refusal: null, started_at: FROM, finished_at: null };

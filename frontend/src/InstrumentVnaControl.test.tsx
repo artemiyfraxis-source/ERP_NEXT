@@ -111,6 +111,29 @@ it("a waiting curve is approved by its numbers, with a reason, and the journal i
   expect(fact("Снята на разъёмах")).toHaveTextContent("порт 1 — 3,5 мм вилка, штырь (ВО.007); порт 2 — 3,5 мм вилка, штырь (ВО.008)");
 });
 
+it("whoever approves sees how many times the curve was taken before: under the numbers and in the question", async () => {
+  serve({ reads: [view({ adapter, waiting: { ...waiting, before: { abandoned: 3, disagreed: 1, replaced: 2 } }, approve: MAY })] });
+  show();
+  const told = "Съёмок до этой: брошено незаконченными — 3, подключения разошлись — 1, снято и переснято — 2.";
+  expect(within(await section()).getByText(told)).toHaveClass("tone-warn");
+  await press("Утвердить кривую…");
+  expect(screen.getByRole("dialog", { name: "Утвердить эталонную кривую?" })).toHaveTextContent(told);
+  cleanup();
+  serve({ reads: [view({ adapter, waiting: { ...waiting, before: { abandoned: 0, disagreed: 2, replaced: 0 } }, approve: MAY })] });
+  show();
+  expect(within(await section()).getByText("Съёмок до этой: подключения разошлись — 2.")).toBeInTheDocument();
+});
+
+it.each([["the first one", { abandoned: 0, disagreed: 0, replaced: 0 }, true], ["a server that does not say", undefined, false]])("no captures before: %s", async (_, before, told) => {
+  serve({ reads: [view({ adapter, waiting: { ...waiting, ...(before && { before }) }, approve: MAY })] });
+  show();
+  const found = await section();
+  expect(within(found).queryByText("Снята с первого раза.") !== null).toBe(told);
+  expect(found).not.toHaveTextContent("Съёмок до этой");
+  await press("Утвердить кривую…");
+  expect(screen.getByRole("dialog", { name: "Утвердить эталонную кривую?" })).not.toHaveTextContent("Съёмок до этой");
+});
+
 it("the first curve waits: nothing to compare it with yet, and why it may not be approved now", async () => {
   serve({ reads: [view({ adapter, waiting: { ...waiting, change: null, problem: "ежемесячная проверка ВАЦ мерами 6650F27 просрочена" }, approve: MAY })] });
   show();

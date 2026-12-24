@@ -45,7 +45,12 @@ export interface VnaWaitingCurve {
   third: VnaWeeklyValues;
   change: VnaWeeklyValues | null;
   problem: string;
+  /** Сколько раз кривую снимали до этой, после действующей; прежний сервер не говорит. */
+  before?: VnaCurveAttempts;
 }
+
+/** Съёмки до той, что ждёт: брошены незаконченными, подключения разошлись, сняты целиком и всё же пересняты. */
+export interface VnaCurveAttempts { abandoned: number; disagreed: number; replaced: number }
 
 /** Прежнее назначение или прежняя кривая: с какого по какое, кто и почему. */
 export interface VnaControlPast {
