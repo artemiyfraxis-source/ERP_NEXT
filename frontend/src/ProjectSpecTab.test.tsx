@@ -324,6 +324,41 @@ describe("SpecTab — сохранение строк по очереди", () =
     expect(screen.queryByRole("button", { name: /Пересчитать заявку/ })).toBeNull();
   });
 
+  it("новое «Наименование» ушло в заявку — сказано у автосохранения; заявка, которую не меняют, остаётся предупреждением", async () => {
+    const name = (no: string, positions: string[], reason = "") => ({ index: "КБ1", no, status: "К выдаче", positions, reason });
+    const shelf = "комплект на полке выдачи";
+    vi.spyOn(projectSpecApi, "saveLines")
+      .mockResolvedValueOnce(ok({ names: [name("REQ.26.0000001", ["XHP-4: «Колодка» → «Корпус»"]), name("REQ.26.0000002", ["Колодка"], shelf)] }))
+      .mockResolvedValueOnce(ok({ names: [name("REQ.26.0000002", ["Контакт"], shelf)] }))
+      .mockResolvedValueOnce(ok())  // ответ прежней версии: поля нет
+      .mockResolvedValueOnce(ok({ names: [name("REQ.26.0000002", ["XHP-4: «Колодка» → «Корпус 3»"])] }));
+    show();
+
+    type("Наименование XHP-4", "Корпус");
+    expect(await screen.findByText(/наименование обновлено и в заявке REQ\.26\.0000001/)).toBeInTheDocument();
+    const left = /Заявка на комплектацию REQ\.26\.0000002 \(К выдаче\) по КБ1 осталась с прежним наименованием/;
+    expect(screen.getByText(left)).toHaveTextContent("«Колодка»: комплект на полке выдачи.");
+    type("Наименование SXH-001T-P0.6", "Контакт новый");
+    await waitFor(() => expect(screen.getByText(left)).toHaveTextContent("«Колодка», «Контакт»: комплект на полке выдачи."));
+    type("Наименование XHP-4", "Корпус 2");
+    await waitFor(() => expect(projectSpecApi.saveLines).toHaveBeenCalledTimes(3));
+    expect(screen.getByText(left)).toBeInTheDocument();
+    type("Наименование XHP-4", "Корпус 3");
+    await waitFor(() => expect(screen.queryByText(left)).toBeNull());
+  });
+
+  it("в открытой заявке прежние наименования: экран говорит об именах, а не о количестве, и даёт пересчитать", async () => {
+    const renamed = (extra: object) => ({ ...card, kit_stale: [{ index: "КБ1", no: "REQ.26.0000001", status: "Новая", old_names: 4, ...extra }] }) as unknown as KitsetCard;
+    const text = /4 позиции с прежним наименованием, пересчёт возьмёт наименования из спецификации\./;
+    const view = show({ card: renamed({ old_quantities: false }) });
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(screen.queryByText(/осталась со старым количеством/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Пересчитать заявку REQ.26.0000001" })).toBeEnabled();
+    view.unmount();
+    show({ card: renamed({ old_quantities: true }) });
+    expect(await screen.findByText(/осталась со старым количеством/)).toHaveTextContent(text);
+  });
+
   it("предупреждение о заявке уходит, когда карточка её больше не называет (пересчитали в другом месте)", async () => {
     const stale = { ...card, kit_stale: [{ index: "КБ1", no: "REQ.26.0000001", status: "Новая" }] } as unknown as KitsetCard;
     const view = render(<SpecTab card={stale} canEdit setNote={vi.fn()} setWarning={vi.fn()} reload={vi.fn(async () => undefined)} />);

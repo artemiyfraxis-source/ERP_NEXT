@@ -123,3 +123,107 @@ def test_the_storekeeper_who_comes_second_is_refused_and_nothing_is_lost(factory
     assert [item.name for item in stored(factory, kit).lines] == ["DB-9M"]
     assert run(factory, apply=True, undo=applied.run_id).applied
     assert [item.name for item in stored(factory, kit).lines] == ["DB-9M", MARK]
+
+
+# ── «Наименование» в составе и сборщик одновременно (24.12.2026) ─────────────────────────────────────────────────────
+# Правка состава берёт строку заявки под блокировку в своей транзакции: кто записал первым, того партия или имя и остаётся.
+
+
+@pytest.fixture()
+def renaming(factory):
+    from sqlalchemy.orm import sessionmaker as maker
+
+    from tests.workflows import test_kit_request_rename as case
+
+    with factory() as uow:
+        sessions = maker(bind=uow.session.get_bind(), expire_on_commit=False, class_=Session)
+    case.card(sessions, case.part(case.WIRE, case.OLD))
+    kit, stock = case.request(case.line(case.WIRE, case.OLD, "20")), case.lot("20")
+    case.put(sessions, stock, kit)
+    return case, sessions, kit, stock
+
+
+def bind(case, sessions, kit, stock, uow=None):
+    from app.modules.fulfillment.application import BindLotCommand, bind_lot
+
+    return bind_lot(BindLotCommand(
+        request_id=kit.id, expected_version=1, line_id=kit.lines[0].id, lot_id=stock.id, actor=case.BY, now=case.NOW,
+    ), uow or case.fulfillment(sessions)())
+
+
+def reserved(case, sessions, kit, stock):
+    with case.fulfillment(sessions)() as uow:
+        (line_,) = uow.fulfillment.get(kit.id).lines
+        return line_.name, line_.reserved, line_.lot is not None, uow.warehouse.get(stock.id).reserved
+
+
+def test_a_rename_waits_for_the_picker_who_is_writing_and_keeps_his_lot(renaming):
+    case, sessions, kit, stock = renaming
+    written, release, done, failed = threading.Event(), threading.Event(), threading.Event(), []
+    uow = case.fulfillment(sessions)()
+    commit = uow.commit
+
+    def slow_commit():
+        uow.session.flush()  # резерв записан, но ещё не подтверждён: строка заявки под блокировкой сборщика
+        written.set()
+        assert release.wait(20)
+        commit()
+
+    uow.commit = slow_commit
+
+    def guarded(action):
+        try:
+            action()
+        except BaseException as error:  # noqa: BLE001 — checked below
+            failed.append(error)
+
+    def composition():
+        case.rename(sessions, 0, case.NEW)
+        done.set()
+
+    picker = threading.Thread(target=guarded, args=(lambda: bind(case, sessions, kit, stock, uow),))
+    picker.start()
+    assert written.wait(20)
+    editor = threading.Thread(target=guarded, args=(composition,))
+    editor.start()
+    assert not done.wait(1.5)  # ждёт сборщика, а не пишет поверх
+    release.set()
+    picker.join(30)
+    editor.join(30)
+
+    assert failed == [] and done.is_set()
+    assert reserved(case, sessions, kit, stock) == (case.NEW, 20, True, 20)
+
+
+def test_a_picker_who_read_the_old_name_is_refused_whole_and_repeats_his_pick(renaming):
+    case, sessions, kit, stock = renaming
+    uow = case.fulfillment(sessions)()
+
+    class Raced:
+        def __enter__(self):
+            uow.__enter__()
+            read = uow.fulfillment.get
+
+            def read_then_rename(request_id):
+                found = read(request_id)
+                case.rename(sessions, 0, case.NEW)  # другая транзакция — между чтением и записью сборщика
+                return found
+
+            uow.fulfillment.get = read_then_rename
+            return self
+
+        def __exit__(self, *error):
+            return uow.__exit__(*error)
+
+        def __getattr__(self, name):
+            return getattr(uow, name)
+
+    with pytest.raises(StaleDataError):
+        bind(case, sessions, kit, stock, Raced())
+    assert reserved(case, sessions, kit, stock) == (case.NEW, 0, False, 0)  # ни половины: партия свободна
+
+    from app.modules.fulfillment.application import BindLotCommand, bind_lot
+
+    bind_lot(BindLotCommand(request_id=kit.id, expected_version=2, line_id=kit.lines[0].id, lot_id=stock.id,
+                            actor=case.BY, now=case.NOW), case.fulfillment(sessions)())
+    assert reserved(case, sessions, kit, stock) == (case.NEW, 20, True, 20)
