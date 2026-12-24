@@ -66,6 +66,7 @@ from app.workflows import techcards_all
 from app.workflows import techcards_rebuild as tool
 from app.workflows.etk_refresh import run_refresh
 from app.workflows.techcard_build import Refs, with_technology
+from tests.references.legacy_rows import plant
 from tests.references.test_load_mirror import sessions  # noqa: F401  (fixture)
 from tests.workflows.test_etk_refresh import CONFIG as COAX_CONFIG, _derive, _store, base  # noqa: F401
 
@@ -1386,6 +1387,33 @@ def test_the_real_generator_in_node_answers_the_command(shop, node):
     out.clear()
     assert tool.run_replay(opened(shop), ask, tool.Scope.of([], ["100К. КБ2"]), say=out.append) == 0
     assert "Без изменений: 1 — 100К. КБ2" in "\n".join(out) and answers[1]["items"][0]["from"] == "form", "\n".join(out)
+
+
+@pytest.mark.parametrize("place", ["а", "я"], ids=["архивная первой в базе", "архивная последней"])
+def test_a_generated_card_takes_the_live_row_of_an_article_that_an_archived_one_has_too(shop, node, place):
+    """The duplicate «ПР-Т» went to the archive and its article into the row that stays, as the BAG one (coordinator 24.12.2026). The form takes the first row of an
+    article: wherever the base has the archived one, the card is the one it would be without it — the cut length with the L+ of the live row among its numbers."""
+    def terminal(place: str, reel: str, bag: str, strip: str, step: str, plus: str, minus: str) -> TechOperationRecord:
+        return TechOperationRecord(id=uuid4(), tab=TechOperationTab.TERMINAL, display_text=reel, normalized_search=reel.casefold(), source_sheet="", sort_key=place, fields={
+            "terArticle": reel, "terArticleBag": bag, "terStrip": strip, "terStep": step, "terLPlus": plus, "terLMinus": minus})
+    components = (KitComponent(RED["art"], type="Провод", name=RED["name"], per_unit=Decimal("0.3")), KitComponent("ПР-Т", type="Терминал", name="Контакт пробный", per_unit=Decimal(2)),
+                  KitComponent("ПР-2F", type="Соед", name="Розетка пробная", per_unit=Decimal(2)))
+    assembly = KitAssembly("КБ1", "Жгут пробный 300мм", Decimal(60), components, calc_ops=())
+    kitset = Kitset(project="100К.", customer="", calc_source="", assemblies=(assembly,), updated_at=T0, updated_by="т", created_at=T0)
+
+    def generated() -> list[dict[str, Any]]:
+        """The batch («все ЭТК разом») and the rebuild: the row the form finds, the card it builds."""
+        found = []
+        for refs in (techcards_all.generator_refs(shop.techcards, shop.references), tool.form_references(opened(shop))):
+            row = next(item["fields"] for item in refs["ter"] if "ПР-Т" in (item["fields"]["terArticle"], item["fields"]["terArticleBag"]))
+            [made] = node({"refs": refs, "items": [{"key": "1", "bom": tool.form_bom(opened(shop), None)(kitset, assembly)}]})["items"]
+            found.append({**{name: row[name] for name in ("terStrip", "terStep", "terLPlus", "terLMinus")}, "card": made["config"], "error": made["error"]})
+        return found
+    plant(shop.sessions, terminal("м", "ПР-КАТУШКА", "ПР-Т", "3,1", "2,50", "11", "12"))
+    alone = generated()
+    assert [item["error"] for item in alone] == ["", ""] and {wire["length"] for wire in alone[0]["card"]["wires"]} == {300 + 11 + 11}
+    plant(shop.sessions, terminal(place, "ПР-Т", "", "9,9", "9,99", "99", "98"), archived="дубль")
+    assert generated() == alone
 
 
 def test_a_generator_built_before_this_mode_is_refused_not_believed(shop, tmp_path):

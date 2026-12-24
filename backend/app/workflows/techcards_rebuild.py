@@ -70,7 +70,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.identity.application import section_editors
-from app.modules.references.application import archived_record_reasons, resolvable_records
+from app.modules.references.application import archived_record_reasons, live_first
 from app.modules.references.domain import MATERIAL_TABS, TERMINAL_TABS, archive_key
 from app.modules.techcards import etk_derive
 from app.modules.techcards.application import (
@@ -1625,7 +1625,7 @@ def form_references(shop: Shop) -> dict[str, Any]:
         shelved = archived_record_reasons(uow)
 
         def rows(tabs: Any) -> list[Any]:
-            return sorted(resolvable_records(uow.tech_operations.list(tab=tabs, query="", limit=5000), shelved), key=lambda item: item.id in shelved)
+            return live_first(uow.tech_operations.list(tab=tabs, query="", limit=5000), shelved)
         refs["ter"] = [{"id": str(item.id), "fields": item.fields, "ter_kind": item.ter_kind, **({"archived": True} if item.id in shelved else {})}
                        for item in rows(TERMINAL_TABS)]
         materials = rows(MATERIAL_TABS)
