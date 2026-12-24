@@ -1524,6 +1524,30 @@ it("shows the whole reading of an uploaded invoice and what to check against the
   expect(screen.getByText("Разъём SMA")).toBeInTheDocument();
 });
 
+it("an invoice with unknown characters says so once and not as «не прочитано»", async () => {
+  const remark = "В файле есть знаки без расшифровки (стр. 1) — сверьте количества и цены с документом";
+  const shipped = { ...line, status: "В пути" as const, buyer: "Закупщик", invoice_url: "https://files.test/invoice.pdf", paid_at: "2026-09-22T12:00:00+02:00", pay_missing: [] };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/procurement/available") return json({ lines: [], next_cursor: null });
+    if (path === "/api/procurement/mine?limit=500") return json({ lines: [shipped], next_cursor: null });
+    if (path === "/api/procurement/invoice-files") {
+      return json({ ...UPLOADED, checks: [], reading: { number: null, date: null, seller_name: null, seller_inn: null, total: null, vat: null,
+        vat_free: false, scan: false, issues: ["сумма не найдена", remark], lines: [] } });
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  });
+
+  render(<ProcurementPage />);
+  await openPaidBlock();
+  await openOrder("Без № заказа");
+  await pickRowAction("REQ-1", "Заменить счёт…");
+  fireEvent.change(await screen.findByLabelText("Файл счёта"), { target: { files: [new File(["pdf"], "счёт.pdf", { type: "application/pdf" })] } });
+  expect(await screen.findByRole("status")).toHaveTextContent(remark);
+  expect(screen.getAllByText(/расшифровки/)).toHaveLength(1);
+  expect(screen.getByText("Не прочитано: сумма не найдена")).toBeInTheDocument();
+});
+
 it("uploads one invoice file for the whole order in the КП form and fills № and date of every row", async () => {
   const awaiting = { ...line, status: "Жду счет" as const, buyer: "Закупщик", order_number: "PO-001", actual_quantity: "2", actual_unit: "шт" };
   const other = { ...awaiting, id: "30000000-0000-0000-0000-000000000002", legacy_id: "REQ-2", version: 5 };
