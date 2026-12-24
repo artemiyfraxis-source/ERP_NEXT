@@ -32,15 +32,15 @@ from app.modules.fulfillment.application import (
     same_unit,
     kit_requests_of,
     rename_positions_in,
+    why_name_stays,
 )
 from app.modules.fulfillment.domain import (
-    RESIZE_FROM, FulfillmentKind, FulfillmentStatus, KitReserve, PositionName, item_index_key, item_line_key,
-    renamed_positions,
+    RESIZE_FROM, FulfillmentStatus, KitReserve, PositionName, item_index_key, item_line_key,
 )
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentRepository
 from app.modules.techcards.kitsets import (
     KitAssembly, Kitset, KitComponent, KitLot, KitsetNotFound, component_unit, is_printed_mark, is_printer_consumable,
-    issue_tasks, project_key,
+    issue_lists, issue_tasks, project_key,
 )
 from app.shared.identity import Actor
 
@@ -50,6 +50,9 @@ RowKey = tuple[str, str]  # (item_index_key(КБ), артикул)
 # A row save that met another save of the card (another tab, this screen's previous autosave) is applied again over the
 # fresh card this many times in all before the conflict reaches the person (обход 17.12, PRJ-02).
 SAVE_ATTEMPTS = 3
+
+
+_NAMED_IN = RESIZE_FROM | {FulfillmentStatus.READY, FulfillmentStatus.PARTLY_ISSUED}
 
 
 class ConcurrentKitsetUpdate(RuntimeError):
@@ -217,24 +220,32 @@ def _row_name(component: KitComponent) -> str:
     return component.name.strip() or component.article.strip()
 
 
-def composition_names(assembly: KitAssembly | None) -> tuple[tuple[str, str], ...]:
-    """Article and name of EVERY row of the КБ, also of the ones a kit request never lists (zero need, customer material,
-    marker consumables): the names a position is looked for among (`renamed_positions`)."""
-    return () if assembly is None else tuple(
-        (component.article.strip(), _row_name(component)) for component in assembly.components)
-
-
 def _renamed_kbs(before: Kitset, after: Kitset) -> list[tuple[str, tuple[PositionName, ...]]]:
     """КБ with a changed name and all their rows, old name → new one. A row edit never moves rows (`Kitset.with_edits`),
-    so a row is compared with the row at its place."""
+    so a row is compared with itself: the row at its place."""
     found = []
     for old, new in zip(before.live_assemblies, after.live_assemblies):
         rows = tuple(
-            PositionName(article=article, before=was, after=now_)
-            for (article, was), (_article, now_) in zip(composition_names(old), composition_names(new), strict=True)
+            PositionName(article=was.article.strip(), before=_row_name(was), after=_row_name(now_),
+                         listed=issue_lists(was, old))
+            for was, now_ in zip(old.components, new.components, strict=True)
         )
         if any(row.before != row.after for row in rows):
             found.append((new.index, rows))
+    return found
+
+
+def names_not_in_composition(request: Any, assembly: KitAssembly | None) -> dict[tuple[str, str], str]:
+    """Positions of a request whose КД article is in the КБ's composition, but under other names only: {position: the name
+    it has in the request}. Says that they differ, not which row is which. All rows count, also those with no need."""
+    rows = [(component.article, _row_name(component)) for component in (assembly.components if assembly else ())]
+    named = {item_line_key(article, name) for article, name in rows}
+    articles = {key[0] for key in named} - {""}
+    found: dict[tuple[str, str], str] = {}
+    for line in request.lines:
+        key = item_line_key(line.article, line.name)
+        if key[0] in articles and key not in named:
+            found.setdefault(key, line.name)
     return found
 
 
@@ -284,7 +295,7 @@ def stale_kit_requests(
     return [
         {"index": index, "no": live[kb].number, "status": live[kb].status.value,
          "resizable": live[kb].status in RESIZE_FROM}
-        for kb, index in changed.items() if kb in live and _quantities_differ(live[kb], tasks.get(kb), composition_names(after.assembly(index)))
+        for kb, index in changed.items() if kb in live and _quantities_differ(live[kb], tasks.get(kb))
     ]
 
 
@@ -296,32 +307,26 @@ def _items(task: Any) -> tuple:
     return task.items if task is not None else ()
 
 
-def _waiting_marks(request: Any, task: Any, composition: Iterable[tuple[str, str]]) -> int:
+def _waiting_marks(request: Any, task: Any) -> int:
     """Lines of a kit request that still wait for a printed mark the composition no longer sends to the kit: a recount
     drops them, and until then the kit cannot become «Укомплектован»."""
     listed = {item_line_key(item.article, item.name) for item in _items(task)}
-    listed |= set(renamed_positions(request.lines, composition)[0])
     return sum(
         line.waiting and item_line_key(line.article, line.name) not in listed and is_printed_mark(line.article, line.name)
         for line in request.lines
     )
 
 
-def _quantities_differ(
-    request: Any, task: Any, composition: Iterable[tuple[str, str]], *, but: Collection[str] = (),
-) -> bool:
-    """The request asks for other QUANTITIES than the КБ's composition, position by position (article + name; a position
-    the composition has renamed is compared as one, its old name is not an old quantity). A
+def _quantities_differ(request: Any, task: Any, *, but: Collection[str] = ()) -> bool:
+    """The request asks for other QUANTITIES than the КБ's composition, position by position (article + name). A
     position whose unit differs between the request and the composition (prod: ТВ-40 «шт» against «м») is not
     compared — that is a unit question, not an old quantity. A printed mark the composition no longer sends to the
     kit (`is_printer_consumable`) is not an old quantity either: a request made before that rule still lists it.
-    `but` — articles left out: their names no longer match, so a difference by name proves nothing about quantities."""
+    `but` — articles left out: their names differ, so a difference by name proves nothing about quantities."""
     have: dict[tuple[str, str], Decimal] = {}
     have_units: dict[tuple[str, str], set[str]] = {}
-    renamed, _unclear = renamed_positions(request.lines, composition)
     for line in request.lines:
         key = item_line_key(line.article, line.name)
-        key = renamed.get(key, key)
         have[key] = have.get(key, Decimal("0")) + line.requirement
         have_units.setdefault(key, set()).add(line.unit)
     want: dict[tuple[str, str], Decimal] = {}
@@ -438,8 +443,8 @@ def open_stale_kits(
     kitset: Kitset, requests: Iterable[Any], *, reference_units: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """КБ whose open kit request (a status it is resized from, `RESIZE_FROM`) asks for other quantities than the spec
-    now (`_quantities_differ`), or by names the composition no longer has: `old_names` — how many positions a recount renames, `unclear_names` — how many
-    it cannot pair with a row (`renamed_positions`). The card shows it until the request is recounted — here or anywhere else. A request that refuses to be resized is not reported here (the save's
+    now (`_quantities_differ`), or whose names differ from it (`names_not_in_composition` → `other_names`): there a recount replaces what still
+    waits and is refused while an old name holds a ГРН. The card shows it until the request is recounted — here or anywhere else. A request that refuses to be resized is not reported here (the save's
     answer says «Довыдача»). `requests` — the project's kit requests already read (the card's facts). →
     [{index, no, status}]; a request with waiting printed marks (`_waiting_marks`) is listed too, with `marks` — how
     many lines — and `old_quantities` — whether other quantities are old as well; `only_marks` — nothing else is in the
@@ -455,39 +460,36 @@ def open_stale_kits(
         request = live.get(kb)
         if request is None:
             continue
-        composition = composition_names(assembly)
-        renamed, unclear = renamed_positions(request.lines, composition)
-        differ = _quantities_differ(request, tasks.get(kb), composition, but={key[0] for key in unclear})
-        marks = _waiting_marks(request, tasks.get(kb), composition)
-        if not (differ or marks or renamed or unclear):
+        names = names_not_in_composition(request, assembly)
+        differ = _quantities_differ(request, tasks.get(kb), but={article for article, _name in names})
+        marks = _waiting_marks(request, tasks.get(kb))
+        if not (differ or marks or names):
             continue
         stale.append({
             "index": assembly.index, "no": request.number, "status": request.status.value,
-            **({"old_quantities": differ} if marks or renamed or unclear else {}),
+            **({"old_quantities": differ} if marks or names else {}),
             **({"marks": marks} if marks else {}),
-            **({"old_names": len(renamed)} if renamed else {}),
-            **({"unclear_names": len(unclear)} if unclear else {}),
+            **({"other_names": list(names.values())} if names else {}),
             **({"only_marks": True} if marks == len(request.lines) and not _items(tasks.get(kb)) else {}),
         })
     return stale
 
 
-def extras_with_old_names(kitset: Kitset, requests: Iterable[Any]) -> list[dict[str, Any]]:
-    """Open «Довыдачи» that still ask for a part by a name the КБ's composition no longer has: no recount reaches them, so
-    the card says it for as long as they are open. → [{index, no, status, positions}]."""
+def requests_with_other_names(kitset: Kitset, requests: Iterable[Any]) -> list[dict[str, Any]]:
+    """Requests no recount reaches now that ask for a part by a name the КБ's composition does not have: an open
+    «Довыдача», a main kit on the handout shelf or partly out. The card says it for as long as it is so. The others are
+    `open_stale_kits`; closed and cancelled ones are history. → [{index, no, status, kind, positions, reason}]."""
     found = []
     by_kb = {item_index_key(assembly.index): assembly for assembly in kitset.live_assemblies}
     for request in requests:
         key = kit_key(request.purpose)
-        if request.kind is not FulfillmentKind.EXTRA or key is None or key[0] != project_key(kitset.project) \
-                or request.status not in {*RESIZE_FROM, FulfillmentStatus.READY}:
+        reason = why_name_stays(request)
+        if key is None or key[0] != project_key(kitset.project) or not reason or request.status not in _NAMED_IN:
             continue
-        renamed, unclear = renamed_positions(request.lines, composition_names(by_kb.get(key[1])))
-        old = {*renamed, *unclear}
-        names = [line.name for line in request.lines if item_line_key(line.article, line.name) in old]
+        names = names_not_in_composition(request, by_kb.get(key[1]))
         if names:
             found.append({"index": by_kb[key[1]].index, "no": request.number, "status": request.status.word,
-                          "positions": list(dict.fromkeys(names))})
+                          "kind": request.kind.value, "positions": list(names.values()), "reason": reason})
     return found
 
 

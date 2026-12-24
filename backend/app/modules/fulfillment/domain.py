@@ -7,7 +7,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 import re
-from typing import Iterable, Mapping, Sequence
+from typing import Collection, Mapping, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.units import unit_key
@@ -116,56 +116,24 @@ class ItemNeed:
 
 @dataclass(frozen=True)
 class PositionName:
-    """One row of a КБ's composition around a person's edit: its КД article and the name before and after («Наименование»,
-    else the article — as a kit request writes it). Every row of the КБ is given, also the ones a request never lists (no
-    need, customer material, marker consumables): a name any row still has did not vanish."""
+    """One row of a КБ's composition around a person's save: its КД article, the name before and after («Наименование»,
+    else the article — as a kit request writes it) and whether a kit request lists it (`listed`: False — no need, customer
+    material, a marker consumable). Every row of the КБ is given: a name any row carries counts."""
 
     article: str
     before: str
     after: str
-
-
-def _names_by_article(positions: Iterable[tuple[str, str]]) -> dict[str, list[tuple[str, str]]]:
-    found: dict[str, list[tuple[str, str]]] = {}
-    for article, name in positions:
-        key = item_line_key(article, name)
-        if key not in found.setdefault(key[0], []):
-            found[key[0]].append(key)
-    return found
-
-
-def renamed_positions(
-    lines: Sequence[FulfillmentLine], composition: Iterable[tuple[str, str]],
-) -> tuple[dict[tuple[str, str], tuple[str, str]], tuple[tuple[str, str], ...]]:
-    """Positions of a request the composition knows under another name: ({the request's key: the composition's key},
-    keys that cannot be told apart). `composition` — article and name of EVERY row of the КБ, whatever its need.
-
-    A position is renamed only when exactly one name of its КД article vanished from the composition and exactly one
-    appeared. More candidates on either side are never paired, by order or otherwise: a lot of the red wire must not end
-    up under the name of the blue one. A name that vanished with nothing in its place is a removed row, not a rename."""
-    rows = _names_by_article(composition)
-    pairs: dict[tuple[str, str], tuple[str, str]] = {}
-    unclear: list[tuple[str, str]] = []
-    for article, have in _names_by_article((line.article, line.name) for line in lines).items():
-        want = rows.get(article, [])
-        lost = [key for key in have if key not in want]
-        fresh = [key for key in want if key not in have]
-        if not article or not lost or not fresh:
-            continue
-        if len(lost) == len(fresh) == 1:
-            pairs[lost[0]] = fresh[0]
-        else:
-            unclear += lost
-    return pairs, tuple(unclear)
+    listed: bool = True
 
 
 @dataclass(frozen=True)
 class RenamePlan:
-    """What a composition rename does to one request: line id → its new name, and the positions (their names in the
-    request) it cannot tell apart."""
+    """What a composition save does to the names of one request: line id → the new name. `clear` / `unclear` — per article
+    the save renamed and the request has: (article, the request's names in question, the article has several rows)."""
 
     names: dict[UUID, str]
-    unclear: tuple[str, ...] = ()
+    clear: tuple[tuple[str, tuple[str, ...], bool], ...] = ()
+    unclear: tuple[tuple[str, tuple[str, ...], bool], ...] = ()
 
 
 def _shown(value: Decimal) -> str:
@@ -717,6 +685,17 @@ class RemainderClosed:
 
 
 REMAINDER_REASON_LIMIT = 500
+
+
+def _same_names(have: set[tuple[str, str]], rows: Sequence[PositionName], renamed: PositionName) -> bool:
+    """The request (`have`) and the composition before the save name one article's positions alike: every name of the
+    request is a row's, and the only rows the request lacks are those a request never lists — then the renamed row must
+    be one it does."""
+    listed = {item_line_key(row.article, row.before): False for row in rows}
+    for row in rows:
+        listed[item_line_key(row.article, row.before)] |= row.listed
+    missing = set(listed) - have
+    return have <= set(listed) and (not missing or (renamed.listed and not any(listed[key] for key in missing)))
 
 
 @dataclass(frozen=True)
@@ -1392,50 +1371,43 @@ class FulfillmentRequest:
             version=self.version + 1,
         )
 
-    def rename_plan(self, rows: Sequence[PositionName]) -> RenamePlan:
-        """Which lines take a new name after a composition edit (owner 24.12.2026: «Наименование» is what the picker
-        looks for). Every line of a renamed position follows — waiting, on a lot, «есть, но не заведено» or issued.
+    def rename_plan(self, rows: Sequence[PositionName], parted: Collection[str] = ()) -> RenamePlan:
+        """Which lines take the name a person has just given a composition row (owner 24.12.2026: «Наименование» is what
+        the picker looks for). Every line of the position follows — waiting, on a lot, «есть, но не заведено», issued.
 
-        Per КД article: exactly one name left the composition and exactly one came, and it is the only name of the request
-        the composition no longer has. The request may still show a name older than the edited one: then the new name must
-        also be the only one the request lacks (`renamed_positions`). Anything else — two rows renamed at once, swapped,
-        made the same or told apart — is `unclear`: the names stay, the person is told."""
-        have = _names_by_article((line.article, line.name) for line in self.lines)
+        Only the rename itself is followed, nothing is guessed from which names are gone and which are new: a lot picked
+        for the red wire must not end up under the blue one's name. Per КД article all must hold: the save renamed exactly
+        ONE row; no other row carried its old name before or carries the new one after; the request has no line under the
+        new name; and until this save the request and the composition called the article's positions the same
+        (`_same_names`) — an earlier rename the request did not follow leaves its names one step behind, and the old name
+        may be another row's by now. After a swap the names agree again and the lots do not: `parted` — the articles of
+        several rows this request has once not followed — stay `unclear` for good. `unclear` keeps its names."""
         by_article: dict[str, list[PositionName]] = {}
         for row in rows:
             by_article.setdefault(item_line_key(row.article, "")[0], []).append(row)
-        renames: dict[tuple[str, str], str] = {}
-        unclear: list[tuple[str, str]] = []
+        names: dict[UUID, str] = {}
+        parted = {item_line_key(article, "")[0] for article in parted}
+        clear, unclear = [], []
         for article, same in by_article.items():
             changed = [row for row in same if row.before != row.after]
-            mine = have.get(article, [])
-            if not changed or not mine:
+            own = [line for line in self.lines if item_line_key(line.article, "")[0] == article]
+            if not changed or not own:
                 continue
-            before = {item_line_key(row.article, row.before) for row in same}
-            after = {item_line_key(row.article, row.after): row.after for row in same}
-            if all(item_line_key(row.article, row.before) == item_line_key(row.article, row.after) for row in changed):
-                for row in changed:  # the same name in another case: the same position, its text follows
-                    key = item_line_key(row.article, row.after)
-                    if {item.after for item in same if item_line_key(item.article, item.after) == key} == {row.after}:
-                        renames[key] = row.after
-                continue
-            gone, came = before - set(after), set(after) - before
-            lost = [key for key in mine if key not in after]
-            fresh = [key for key in after if key not in mine]
-            if len(gone) == len(came) == len(lost) == 1 and came <= set(fresh) and (
-                set(lost) == gone or (article and set(fresh) == came)
-            ):
-                renames[lost[0]] = after[next(iter(came))]
-                continue
-            if lost or not came or not came <= set(mine):  # otherwise the request already has the new names
-                edited = {item_line_key(row.article, row.before) for row in changed}
-                unclear += [key for key in mine if key in lost or key in edited]
-        shown = {item_line_key(line.article, line.name): line.name for line in reversed(self.lines)}
-        return RenamePlan(
-            names={line.id: name for line in self.lines
-                   if (name := renames.get(item_line_key(line.article, line.name), line.name)) != line.name},
-            unclear=tuple(shown[key] for key in dict.fromkeys(unclear)),
-        )
+            have = {item_line_key(line.article, line.name) for line in own}
+            before = [item_line_key(row.article, row.before) for row in same]
+            after = [item_line_key(row.article, row.after) for row in same]
+            row = changed[0]
+            old, new = item_line_key(row.article, row.before), item_line_key(row.article, row.after)
+            if (article not in parted and len(changed) == 1 and before.count(old) == 1 and after.count(new) == 1 and old in have
+                    and (new == old or new not in have) and _same_names(have, same, row)):
+                moved = [line for line in own
+                         if item_line_key(line.article, line.name) == old and line.name != row.after]
+                if moved:
+                    names.update({line.id: row.after for line in moved})
+                    clear.append((row.article, tuple(dict.fromkeys(line.name for line in moved)), len(same) > 1))
+            elif have - set(after) or have & {item_line_key(item.article, item.before) for item in changed}:
+                unclear.append((row.article, tuple(dict.fromkeys(line.name for line in own)), len(same) > 1))
+        return RenamePlan(names=names, clear=tuple(clear), unclear=tuple(unclear))
 
     def _with_names(self, names: Mapping[UUID, str]) -> FulfillmentRequest:
         """The lines under their new names and НЕДОБОР with them; the version is the caller's."""
@@ -1463,15 +1435,10 @@ class FulfillmentRequest:
             raise FulfillmentValidationError("Наименование позиции не может быть пустым")
         return replace(self._with_names(names), version=self.version + 1)
 
-    def resized(
-        self, needs: Sequence[ItemNeed], kb_quantity: int | None | object = KEEP_KB,
-        composition: Sequence[tuple[str, str]] = (),
-    ) -> FulfillmentRequest:
+    def resized(self, needs: Sequence[ItemNeed], kb_quantity: int | None | object = KEEP_KB) -> FulfillmentRequest:
         """The КБ's run changed (owner 02.12.2026, 115К.5: «заявка на комплектацию там же тоже не бьётся»): each
         position's need becomes the kitset's new one. `needs` — every position of the КБ by article + name (as
-        `item_line_key`); a position of the request the kitset no longer lists needs 0. `composition` — article and
-        name of every row of the КБ: a position it has under another name (`renamed_positions`) takes the name, then its
-        need is compared; names that cannot be paired one to one are left to the rules below, as any other position.
+        `item_line_key`); a position of the request the kitset no longer lists needs 0.
 
         Growth adds to a waiting line of the position (the first one not marked «нет на складе») or appends a waiting
         line under the position's `requirement_id`; a position new to the request gets its own waiting line. A cut
@@ -1501,18 +1468,12 @@ class FulfillmentRequest:
             wanted[key] = item if known is None else replace(known, need=known.need + item.need)
         order = list(wanted)
         listed = set(order)
-        renamed, _unclear = renamed_positions(self.lines, composition)
-        shown = {item_line_key(article, name): name for article, name in reversed(composition)}
-        start = self._with_names({
-            line.id: shown[renamed[key]] for line in self.lines
-            if (key := item_line_key(line.article, line.name)) in renamed
-        })
-        for line in start.lines:
+        for line in self.lines:
             key = item_line_key(line.article, line.name)
             if key not in wanted:
                 wanted[key] = ItemNeed(article=line.article, name=line.name, unit=line.unit, need=Decimal("0"))
                 order.append(key)
-        lines = list(start.lines)
+        lines = list(self.lines)
         changed = False
         manual: list[str] = []
         for key in order:
@@ -1568,7 +1529,7 @@ class FulfillmentRequest:
                 )
             kb = kb_quantity if isinstance(kb_quantity, int) and not isinstance(kb_quantity, bool) and kb_quantity >= 1 else None
         if not changed:
-            noted = start._with_notes(manual)
+            noted = self._with_notes(manual)
             if kb == self.kb_quantity and noted is self:
                 return self
             return replace(noted, kb_quantity=kb, version=self.version + 1)
@@ -1578,7 +1539,7 @@ class FulfillmentRequest:
         status = self.status
         if status is FulfillmentStatus.COMPLETE and any(not line.covered for line in resized):
             status = FulfillmentStatus.UNDERFILLED
-        updated = replace(start, lines=resized, status=status, shortfall_note=None, kb_quantity=kb, version=self.version + 1)
+        updated = replace(self, lines=resized, status=status, shortfall_note=None, kb_quantity=kb, version=self.version + 1)
         return updated._with_notes(manual)
 
     def without_waiting(self, line_ids: Sequence[UUID]) -> FulfillmentRequest:

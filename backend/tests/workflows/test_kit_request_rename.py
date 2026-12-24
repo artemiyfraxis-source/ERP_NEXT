@@ -263,13 +263,16 @@ def test_another_kb_and_another_project_are_not_touched(sessions):
     assert [names(sessions, item) for item in (mine, other_kb, stranger)] == [[(WIRE, NEW)], [(WIRE, OLD)], [(WIRE, OLD)]]
 
 
-def test_a_request_with_a_name_older_than_the_composition_is_found_by_its_article(sessions):
-    """Боевой случай 24.12: заявка создана с названием из КД, в составе уже другое — и его правят ещё раз."""
+def test_a_request_one_name_behind_waits_for_the_recount(sessions):
+    """Имя в заявке старше состава (правили до этого правила или фон): какая это строка, по имени не видно — не трогаем."""
     card(sessions, part(WIRE, OLD), part("XHP-4", "Колодка"))
     kit = request(line(WIRE, WIRE, "20"), line("XHP-4", "Колодка", "20"))
     put(sessions, kit)
-    rename(sessions, 0, NEW)
-    assert names(sessions, kit) == [(WIRE, NEW), ("XHP-4", "Колодка")]
+    before = stored(sessions, kit)
+    (left,) = rename(sessions, 0, NEW)[3]
+    assert (left.positions, left.reason, left.unclear) == (
+        (WIRE,), f"в заявке артикул {WIRE} назван иначе — пересчитайте заявку", True)
+    assert stored(sessions, kit) == before
 
 
 # ── (3): где менять нельзя — заявка как была, человеку сказано почему ───────────────────────────────────────────────
@@ -346,7 +349,7 @@ def test_a_row_that_no_longer_shares_the_name_is_not_guessed(sessions):
     before = facts(sessions)
     *_, outcome = rename(sessions, 1, NEW)
     assert facts(sessions) == before and events(sessions) == []
-    assert [(item.positions, "не видно" in item.reason, "довыдачу не меняет" in item.reason) for item in outcome] == [
+    assert [(item.positions, "несколько строк" in item.reason, "довыдачу не меняет" in item.reason) for item in outcome] == [
         ((OLD,), True, False), ((OLD,), False, True)]
 
 
@@ -366,7 +369,7 @@ def test_a_row_renamed_to_its_neighbour_is_not_guessed(sessions):
     put(sessions, kit)
     *_, outcome = rename(sessions, 1, "Красный")
     assert names(sessions, kit) == [(WIRE, "Красный"), (WIRE, "Синий")]
-    assert [item.positions for item in outcome] == [("Синий",)]
+    assert [item.positions for item in outcome] == [("Красный", "Синий")]
 
 
 @pytest.mark.parametrize("extra", [{"per": "0"}, {"tolling": True}])
@@ -413,7 +416,7 @@ def test_a_rename_of_the_other_wire_leaves_the_reserved_line_alone(sessions):
 
 
 def test_two_renamed_rows_are_never_paired_by_their_order(sessions):
-    """Ревью #1674, 2: позиция, вернувшаяся в состав, стоит в заявке последней — порядок не тот, что в составе."""
+    """Ревью #1674: позиция, вернувшаяся в состав, стоит в заявке последней — порядок не тот, что в составе."""
     card(sessions, part(WIRE, "Красный"), part(WIRE, "Синий"))
     kit, stock = request(line(WIRE, "Красный", "20"), line(WIRE, "Синий", "20")), lot("20")
     put(sessions, stock, kit)
@@ -422,25 +425,13 @@ def test_two_renamed_rows_are_never_paired_by_their_order(sessions):
         assert change_run(sessions, "10").kit_error == ""
     assert names(sessions, kit) == [(WIRE, "Синий"), (WIRE, "Красный")]
     bound(sessions, kit, "Синий", stock)
-    with fulfillment(sessions)() as uow:
-        held = uow.fulfillment.get(kit.id)
-        held = held.mark_off_book(next(item.id for item in held.lines if item.waiting))
-        uow.fulfillment.add(replace(
-            held, status=FulfillmentStatus.READY, handout_location="Зона выдачи", version=held.version + 2))
-        uow.commit()
-
-    *_, outcome = edit(sessions, (0, {"name": "Бордовый"}), (1, {"name": "Голубой"}))
-    assert [(set(item.positions), item.reason.startswith("комплект на полке")) for item in outcome] == [({"Синий", "Красный"}, True)]
-    with fulfillment(sessions)() as uow:
-        shelf = uow.fulfillment.get(kit.id)
-    return_to_kitting(VersionedFulfillmentCommand(kit.id, shelf.version, BY, NOW), fulfillment(sessions)())
     before = stored(sessions, kit)
-
+    *_, outcome = edit(sessions, (0, {"name": "Бордовый"}), (1, {"name": "Голубой"}))
+    assert [item.unclear for item in outcome] == [True] and stored(sessions, kit) == before
     (told,) = stale(sessions, kit)
-    assert (told["old_quantities"], told["unclear_names"], "old_names" in told) == (False, 2, False)
+    assert (told["old_quantities"], told["other_names"]) == (False, ["Синий", "Красный"])
     assert "сначала снимите ГРН" in change_run(sessions, "10").kit_error
     assert stored(sessions, kit) == before
-    assert under_lots(sessions, kit) == [("Синий", True), ("Красный", False)]
 
 
 def test_a_run_increase_with_two_renamed_rows_goes_as_before_the_rename_rule(sessions):
@@ -479,17 +470,26 @@ def test_an_open_extra_follows_while_its_issued_main_kit_stays(sessions):
     assert [(item.number, bool(item.reason)) for item in outcome] == [(extra.number, False)]
 
 
-def test_the_card_names_an_open_extra_with_an_old_name(sessions):
-    """Пересчёт довыдачу не трогает: карточка говорит о ней, пока она открыта, и не зовёт пересчитывать."""
+def test_the_card_names_the_requests_no_recount_reaches(sessions):
+    """Довыдача, полка выдачи, выдано частично: карточка говорит о них после каждого открытия, а не только при правке."""
     kitset = card(sessions, part(WIRE, NEW), part("XHP-4", "Колодка"))
-    extra = request(line(WIRE, OLD, "3"), line("XHP-4", "Колодка", "3"), number=2, kind=FulfillmentKind.EXTRA)
-    said = {"index": "КБ1", "no": extra.number, "positions": [OLD]}
-    assert kitset_reserve.extras_with_old_names(kitset, [extra]) == [{**said, "status": "Не начата"}]
-    shelf = replace(extra, status=FulfillmentStatus.READY)
-    assert kitset_reserve.extras_with_old_names(kitset, [shelf]) == [{**said, "status": "К выдаче"}]
-    silent = [replace(extra, status=FulfillmentStatus.DONE), replace(extra, purpose="729К.1 · КБ1 · Довыдача: брак"),
-              request(line(WIRE, OLD, "3")), request(line(WIRE, NEW, "3"), kind=FulfillmentKind.EXTRA)]
-    assert kitset_reserve.extras_with_old_names(kitset, silent) == []
+    told = kitset_reserve.requests_with_other_names
+    lines = (line(WIRE, OLD, "3"), line("XHP-4", "Колодка", "3"))
+    extra = request(*lines, number=2, kind=FulfillmentKind.EXTRA)
+    main = request(*lines, status=FulfillmentStatus.READY)
+    said = {"index": "КБ1", "positions": [OLD]}
+    alone = {**said, "no": extra.number, "kind": "extra", "reason": "пересчёт по спецификации довыдачу не меняет"}
+    assert told(kitset, [main, extra]) == [
+        {**said, "no": main.number, "status": "К выдаче", "kind": "main",
+         "reason": "комплект на полке выдачи — верните его в комплектацию и пересчитайте заявку"},
+        {**alone, "status": "Не начата"}]
+    assert [item["reason"] for item in told(kitset, [replace(main, status=FulfillmentStatus.PARTLY_ISSUED, pieces_issued=4)])] == [
+        "комплект уже выдан частично"]
+    silent = [replace(main, status=FulfillmentStatus.DONE), replace(main, status=FulfillmentStatus.CANCELLED),
+              replace(extra, status=FulfillmentStatus.DONE), replace(extra, purpose="729К.1 · КБ1 · Довыдача: брак"),
+              replace(main, status=FulfillmentStatus.NEW),  # открытая — рядом с «Пересчитать» (`open_stale_kits`)
+              request(line(WIRE, NEW, "3"), kind=FulfillmentKind.EXTRA)]
+    assert told(kitset, silent) == []
 
 
 # ── Отправка на комплектацию и правка имени в одно время ───────────────────────────────────────────────────────────
@@ -561,13 +561,13 @@ def test_a_send_computed_from_an_old_card_is_refused(sessions, cells):
 
 
 def test_a_run_change_after_a_rename_grows_the_same_position(sessions):
-    """Заявка со старым именем и партией под ним: раньше — «нужно 0» по старому, новая строка и отказ из-за ГРН."""
-    card(sessions, part(WIRE, NEW))
+    """Имя дошло до заявки при правке — смена тиража видит одну позицию: ни «нужно 0», ни отказа из-за ГРН."""
+    card(sessions, part(WIRE, OLD))
     wire, stock = line(WIRE, OLD, "20"), lot("20")
     kit = request(wire)
     put(sessions, stock, kit)
-    kit = bind_lot(BindLotCommand(request_id=kit.id, expected_version=1, line_id=wire.id, lot_id=stock.id, actor=BY, now=NOW),
-                   fulfillment(sessions)())
+    kit = bound(sessions, kit, OLD, stock)
+    rename(sessions, 0, NEW)
 
     result = change_run(sessions, "15")
 
@@ -577,37 +577,51 @@ def test_a_run_change_after_a_rename_grows_the_same_position(sessions):
         (NEW, Decimal("20"), Decimal("20"), wire.requirement_id), (NEW, Decimal("10"), Decimal("0"), wire.requirement_id),
     ]
     assert after.lines[0].lot == kit.lines[0].lot
-    assert [event.details["positions"] for event in events(sessions)] == [[f"{WIRE}: «{OLD}» → «{NEW}»"]]
 
 
-def test_the_same_run_again_only_renames(sessions):
-    """«Пересчитать заявку»: количества те же — меняются одни имена, записи о тираже нет."""
+def test_a_recount_replaces_what_waits_under_an_old_name_and_refuses_what_is_picked(sessions):
+    """Пересчёт сверяет артикул и имя, как раньше: ждущая строка уходит, новая встаёт; под ГРН — отказ, имя у партии своё."""
     card(sessions, part(WIRE, NEW))
+    waiting, stock = request(line(WIRE, OLD, "20")), lot("20")
+    put(sessions, stock, waiting)
+    kit = bound(sessions, waiting, OLD, stock)
+    assert "сначала снимите ГРН" in change_run(sessions, "10").kit_error
+    assert stored(sessions, kit) == kit
+    with fulfillment(sessions)() as uow:
+        uow.fulfillment.add(uow.fulfillment.get(kit.id).unbind_line(kit.lines[0].id))
+        uow.commit()
+    result = change_run(sessions, "10")
+    assert result.kit["items"] == {OLD: "20 → 0", NEW: "0 → 20"}
+    assert under_lots(sessions, kit) == [(NEW, False)] and events(sessions) == []
+
+
+@pytest.mark.parametrize("cells", [{"name": NEW}, {"per": "3"}])
+def test_a_recount_that_met_an_edit_reads_the_card_again(sessions, monkeypatch, cells):
+    """Ревью #1674, D: правка успела между чтением и записью пересчёта — повтор считает по новой карточке, прежнее имя и
+    прежнее количество в заявку не возвращаются."""
+    card(sessions, part(WIRE, OLD))
     kit = request(line(WIRE, OLD, "20"))
     put(sessions, kit)
-    before = facts(sessions)
-    result = change_run(sessions, "10")
-    assert (result.kit["items"], result.kit["changed"]) == ({}, True)
-    assert names(sessions, kit) == [(WIRE, NEW)] and facts(sessions) == before
-    assert len(events(sessions)) == 1 and events(sessions, "fulfillment.resized_to_run") == []
-    again = stored(sessions, kit)
-    change_run(sessions, "10")
-    assert stored(sessions, kit) == again and len(events(sessions)) == 1
+    resize, calls = flow.resize_to_run, []
 
+    def raced(command, uow):
+        calls.append(command.needs)
+        if len(calls) == 1:
+            edit(sessions, (0, cells))
+            now_ = stored(sessions, kit)
+            if now_.version == command.expected_version:  # правка количества заявку не трогает — её трогает сборщик
+                put(sessions, replace(now_, version=now_.version + 1))
+        return resize(command, uow)
 
-def test_a_covered_mark_whose_row_became_a_real_part_is_that_part(sessions):
-    card(sessions, part("поз. 3", "Разъём XS5"))
-    mark = line("поз. 3", "Маркировка", "20").mark_off_book()
-    kit = replace(request(line("поз. 3", "Маркировка", "20")), lines=(mark,), status=FulfillmentStatus.UNDERFILLED)
-    put(sessions, kit)
-    assert change_run(sessions, "15").kit_error == ""
-    assert [(item.name, item.requirement, item.off_book) for item in stored(sessions, kit).lines] == [
-        ("Разъём XS5", Decimal("20"), True), ("Разъём XS5", Decimal("10"), False)]
+    monkeypatch.setattr(flow, "resize_to_run", raced)
+    assert change_run(sessions, "15").kit_error == "" and len(calls) == 2
+    (only,) = stored(sessions, kit).lines
+    assert (only.name, only.requirement) == ((NEW, Decimal("30")) if "name" in cells else (OLD, Decimal("45")))
 
 
 def test_a_name_filled_by_the_background_job_waits_for_the_next_recount(sessions):
     """Решение координатора 24.12: сразу идёт только правка человека; заголовок сайта, вписанный фоном в пустое
-    «Наименование», доходит до заявки со сменой тиража — той же строкой, без «нужно 0» и второй позиции."""
+    «Наименование», доходит до заявки с пересчётом: ждущая строка заменяется, количество — по новому тиражу."""
     from app.workflows.kitset_names import fill_project_names
 
     card(sessions, part(WIRE, "", link="https://shop.example.test/1"))
@@ -629,7 +643,7 @@ def test_a_name_filled_by_the_background_job_waits_for_the_next_recount(sessions
 
     assert change_run(sessions, "15").kit_error == ""
     (only,) = stored(sessions, kit).lines
-    assert (only.id, only.name, only.requirement) == (wire.id, filled, Decimal("30"))
+    assert (only.name, only.requirement, only.waiting) == (filled, Decimal("30"), True)
 
 
 # ── Карточка проекта и ответ сервера ────────────────────────────────────────────────────────────────────────────────
@@ -638,10 +652,10 @@ def test_a_name_filled_by_the_background_job_waits_for_the_next_recount(sessions
 def test_the_card_tells_old_names_from_old_quantities(sessions):
     kitset = card(sessions, part(WIRE, NEW))
     named = {"index": "КБ1", "no": "REQ.26.0000001", "status": "Новая"}
-    assert kitset_reserve.open_stale_kits(kitset, [request(line(WIRE, OLD, "20"))]) == [
-        {**named, "old_quantities": False, "old_names": 1}]
-    assert kitset_reserve.open_stale_kits(kitset, [request(line(WIRE, OLD, "10"))]) == [
-        {**named, "old_quantities": True, "old_names": 1}]
+    other = {**named, "old_quantities": False, "other_names": [OLD]}
+    assert kitset_reserve.open_stale_kits(kitset, [request(line(WIRE, OLD, "20"))]) == [other]
+    assert kitset_reserve.open_stale_kits(kitset, [request(line(WIRE, OLD, "10"))]) == [other]  # по имени не сравнить
+    assert kitset_reserve.open_stale_kits(kitset, [request(line(WIRE, NEW, "10"))]) == [named]
     assert kitset_reserve.open_stale_kits(kitset, [request(line(WIRE, NEW, "20"))]) == []
 
 
@@ -653,7 +667,7 @@ def test_a_failed_rename_saves_neither_the_composition_nor_the_request(sessions,
     def broken(*_args, **_kwargs):
         raise RuntimeError("журнал недоступен")
 
-    monkeypatch.setattr("app.modules.fulfillment.application._audit_renamed", broken)
+    monkeypatch.setattr("app.modules.fulfillment.application._audit", broken)
     with pytest.raises(RuntimeError):
         rename(sessions, 0, NEW)
     with techcards(sessions)() as uow:

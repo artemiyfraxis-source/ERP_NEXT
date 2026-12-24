@@ -20,6 +20,8 @@ export interface KitRequestNames {
   kind?: string;
   positions: string[];
   reason: string;
+  /** Открытая заявка: у артикула несколько строк или другое имя — какая позиция переименована, сервер не решает. */
+  unclear?: boolean;
 }
 
 export interface SpecLinesSaved {

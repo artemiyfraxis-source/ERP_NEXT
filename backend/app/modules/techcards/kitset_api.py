@@ -441,8 +441,9 @@ def _card(request: Request, kitset: Kitset) -> dict:
         } for assembly in kitset.assemblies],
         # Открытые заявки на комплектацию со старым количеством: пересчитаны где угодно — здесь их больше нет.
         "kit_stale": _kit_stale(kitset, facts.fulfillment, units),
-        # Открытые «Довыдачи» с наименованием, которого в составе уже нет: их пересчёт не меняет.
-        "extra_names": _extra_names(kitset, facts.fulfillment),
+        # Заявки, до которых пересчёт сейчас не доходит (открытая «Довыдача», полка выдачи, выдана частично), с
+        # наименованиями не как в составе.
+        "kit_names": _kit_names(kitset, facts.fulfillment),
     }
 
 
@@ -454,11 +455,11 @@ def _kit_stale(kitset: Kitset, requests, units) -> list[dict[str, str]]:
         return []
 
 
-def _extra_names(kitset: Kitset, requests) -> list[dict[str, Any]]:
+def _kit_names(kitset: Kitset, requests) -> list[dict[str, Any]]:
     try:
-        return reserve_flow.extras_with_old_names(kitset, requests)
+        return reserve_flow.requests_with_other_names(kitset, requests)
     except Exception:  # noqa: BLE001 — as `_kit_stale`: a warning never keeps the card shut
-        logging.exception("kitset card %s: extra requests", kitset.project)
+        logging.exception("kitset card %s: names of kit requests", kitset.project)
         return []
 
 
@@ -546,7 +547,7 @@ def save_lines(
             "project": updated.project, "updated": count, "version": updated.version, "kits": kits,
             "names": [{
                 "index": item.item_index, "no": item.number, "status": item.status.word, "kind": item.kind.value,
-                "positions": list(item.positions), "reason": item.reason,
+                "positions": list(item.positions), "reason": item.reason, "unclear": item.unclear,
             } for item in renames],
         }
 

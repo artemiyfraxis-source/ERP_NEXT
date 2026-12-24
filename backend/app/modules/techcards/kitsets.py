@@ -1076,6 +1076,11 @@ def _issue_skip_cause(component: KitComponent, assembly: KitAssembly) -> str | N
     return None
 
 
+def issue_lists(component: KitComponent, assembly: KitAssembly) -> bool:
+    """The row goes to the КБ's kit request (`issue_tasks`)."""
+    return _issue_skip_cause(component, assembly) is None
+
+
 def nothing_to_pick(assembly: KitAssembly) -> str:
     """The reason a КБ WITH composition cannot be sent for picking: every row drops out of `issue_tasks`. '' — there is
     something to pick (or no composition at all: that is «нет состава», a different reason)."""

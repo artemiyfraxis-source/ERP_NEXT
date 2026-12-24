@@ -89,23 +89,28 @@ function lotBase(lot: KitsetLot | null) {
 /** Карточка называет и заявки, где ждут строки маркировки: `marks` — сколько их, `old_quantities` — старые ли ещё и
  *  другие количества, `only_marks` — кроме них в заявке ничего нет (пересчёт её опустошил бы, сервер откажет). Ключей
  *  нет — причина одна, старое количество. */
-type CardStaleKit = StaleKitRequest & { marks?: number; old_names?: number; unclear_names?: number; old_quantities?: boolean; only_marks?: boolean };
+type CardStaleKit = StaleKitRequest & { marks?: number; other_names?: string[]; old_quantities?: boolean; only_marks?: boolean };
+
+const NAMES_SHOWN = 5;
+function shortNames(names: string[]): string {
+  const rest = names.length - NAMES_SHOWN;
+  return names.slice(0, NAMES_SHOWN).map((name) => `«${name}»`).join(", ") + (rest > 0 ? ` и ещё ${rest}` : "");
+}
 
 function staleReason(kit: CardStaleKit): string {
   if (kit.only_marks) return ": в наборе только маркировка — расходник маркиратора, набирать нечего. Отмените заявку в «Комплектации».";
   const marks = kit.marks
     ? `в наборе ${kit.marks} ${plural(kit.marks, ["строка", "строки", "строк"])} маркировки — расходник маркиратора, пересчёт уберёт ${plural(kit.marks, ["её", "их", "их"])}.` : "";
-  const names = kit.old_names
-    ? `${kit.old_names} ${plural(kit.old_names, ["позиция", "позиции", "позиций"])} с прежним наименованием, пересчёт возьмёт наименования из спецификации.` : "";
-  const unclear = kit.unclear_names
-    ? `${kit.unclear_names} ${plural(kit.unclear_names, ["позиция", "позиции", "позиций"])} с наименованием, которого в спецификации нет, — какая это строка, не видно. Позицию под ГРН перед пересчётом освободите.` : "";
-  const other = [names, unclear, marks].filter(Boolean).join(" Ещё ");
+  const names = kit.other_names?.length
+    ? `${kit.other_names.length} поз. ${plural(kit.other_names.length, ["названа", "названы", "названы"])} не как в спецификации (${shortNames(kit.other_names)}). «Пересчитать» заменит ожидающие; позиции под ГРН сначала освободите в «Комплектации».` : "";
+  const other = [names, marks].filter(Boolean).join(" Ещё ");
   if (other && !kit.old_quantities) return `: ${other}`;
   return ` осталась со старым количеством — правка количества в спецификации её не меняет.${other ? ` Ещё ${other}` : ""}`;
 }
 
-/** Заявка, оставшаяся с прежним наименованием после правки строки: `row` — КБ и артикул этой строки. */
-type OldName = KitRequestNames & { row: string };
+/** Заявка, оставшаяся с прежним наименованием после правки строки: `row` — КБ и артикул этой строки, `version` — версия
+ *  карточки после неё, `shown` — карточка этой версии уже пришла. */
+type OldName = KitRequestNames & { row: string; version: number; shown?: boolean };
 
 /** Одна запись на заявку: позиции всех её строк вместе. */
 function byRequest(items: OldName[]): KitRequestNames[] {
@@ -195,6 +200,9 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
       ...Object.fromEntries(Object.entries(current).filter(([, kit]) => !kit.resizable)),
       ...Object.fromEntries(fresh.map((kit) => [kit.index, { ...kit, resizable: true }])),
     }));
+    // Ответ сохранения живёт до следующей карточки: первая — перечитанная после него самого, дальше говорит карточка.
+    setOldNames((current) => current.filter((item) => card.version < item.version || (card.version === item.version && !item.shown))
+      .map((item) => card.version === item.version ? { ...item, shown: true } : item));
   }, [card]);
 
   /** Несохранённое: отклонённая строка (кроме неверного числа — в ячейке уже прежнее значение) и правка, которая
@@ -333,7 +341,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
       if (res.names && cells.includes("name")) {
         // Ответ — всё об этом артикуле в КБ: прежние предупреждения о нём уходят, о других позициях остаются.
         const row = `${assembly.index}\u0000${component.art}`;
-        const left = names.filter((item) => item.reason).map((item) => ({ ...item, row }));
+        const left = names.filter((item) => item.reason).map((item) => ({ ...item, row, version: res.version ?? 0 }));
         setOldNames((current) => [...current.filter((item) => item.row !== row), ...left]);
       }
       const renamed = names.filter((item) => !item.reason).map((item) => item.no);
@@ -505,12 +513,11 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
     } },
   ];
   const kits = Object.values(staleKits);
-  // Довыдачи с прежним наименованием называет карточка; пока она не перечитана — ответ сохранения. Заявку, о прежних
-  // наименованиях которой уже сказано рядом с «Пересчитать», второй раз не называем.
-  const extras = (card as KitsetCard & { extra_names?: KitRequestNames[] }).extra_names ?? [];
-  const told = new Set([...extras.map((item) => item.no), ...kits.filter((kit) => kit.old_names || kit.unclear_names).map((kit) => kit.no)]);
-  const named = [...extras.map((item) => ({ ...item, kind: "extra", reason: "пересчёт по спецификации довыдачу не меняет" })),
-    ...byRequest(oldNames).filter((item) => !told.has(item.no))];
+  // Заявку, о наименованиях которой уже говорит карточка (полка выдачи, выдана частично, довыдача — `kit_names`; открытая —
+  // рядом с «Пересчитать»), ответ сохранения второй раз не называет.
+  const kept = (card as KitsetCard & { kit_names?: KitRequestNames[] }).kit_names ?? [];
+  const told = new Set([...kept.map((item) => item.no), ...kits.filter((kit) => kit.other_names?.length).map((kit) => kit.no)]);
+  const named = [...kept, ...byRequest(oldNames).filter((item) => !told.has(item.no))];
 
   return <div className="kit-pane">
     <p className="page-sub">«ГРН склада» резервируется сразу при выборе; без ГРН позиция ждёт поставки. Правки сохраняются сами.{KIT_SCRAP_APPLIED ? "" : " Выдаём вровень: «% брака» пока не добавляется к «На партию», нехватку довыдают."}</p>
@@ -530,7 +537,9 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
         : "Комплект уже на выдаче или выдан — недостающее оформите «Довыдачей» в «Комплектации»."}
     </div>)}
     {named.map((item) => <div key={`${item.no}-${item.reason}`} className="warning-inline" role="status">
-      {item.kind === "extra" ? "Довыдача" : "Заявка на комплектацию"} {item.no} ({item.status}) по {item.index} осталась с прежним наименованием {item.positions.map((name) => `«${name}»`).join(", ")}: {item.reason}.
+      {item.unclear
+        ? <>Наименование в заявке {item.no} ({item.status}) по {item.index} не обновлено: {item.reason}.</>
+        : <>{item.kind === "extra" ? "Довыдача" : "Заявка на комплектацию"} {item.no} ({item.status}) по {item.index} осталась с прежним наименованием {shortNames(item.positions)}: {item.reason}.</>}
     </div>)}
     {issuing && <IssueKitWindow project={card.project} deadline={card.deadline} close={() => setIssuing(false)} done={(text, reserveError) => {
       setIssuing(false); setNote(text);

@@ -42,7 +42,7 @@ from app.modules.fulfillment.application import (
 )
 from app.modules.fulfillment.domain import (
     DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError, ItemNeed,
-    MANUAL_UNIT_NOTE, item_index_key, item_line_key, kb_quantity_of, renamed_positions,
+    MANUAL_UNIT_NOTE, item_index_key, item_line_key, kb_quantity_of,
 )
 from app.modules.procurement.application import (
     ConcurrentProcurementUpdate,
@@ -142,7 +142,7 @@ from app.modules.techcards.card_holds import project_refusal
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardRepository
 from app.modules.techcards.kitset_infrastructure import SqlAlchemyKitsetRepository
 from app.workflows import stage_cascade
-from app.workflows.kitset_reserve import ConcurrentKitsetUpdate, composition_names
+from app.workflows.kitset_reserve import ConcurrentKitsetUpdate
 from app.modules.techcards.etk_parts import kit_article
 from app.modules.techcards.kitset_calc import PROJECT_SHEET, SPEC_SHEET, parse_calc_sheets
 from app.modules.techcards.partner_feed import CALC_SOURCE_PREFIX
@@ -769,19 +769,17 @@ def change_kitset_run(
             result.ship_error = str(error)
     if fulfillment_uow is not None:
         try:
-            result.kit = _resize_kit_request(kitset, assembly, before.run, command, fulfillment_uow, references_uow)
+            result.kit = _resize_kit_request(
+                kitset, assembly, before.run, command, fulfillment_uow, references_uow, techcards_uow=techcards_uow)
         except Exception as error:  # noqa: BLE001
             result.kit_error = str(error)
     return result
 
 
-def _touched_marks(
-    request: FulfillmentRequest, needs: Iterable[ItemNeed], composition: Iterable[tuple[str, str]],
-) -> tuple[ItemNeed, ...]:
+def _touched_marks(request: FulfillmentRequest, needs: Iterable[ItemNeed]) -> tuple[ItemNeed, ...]:
     """Printed marks of a request the composition no longer sends to the kit: the need becomes what the storekeeper has
     already covered or issued, so a recount drops the waiting part only and is never refused because of them."""
     listed = {item_line_key(item.article, item.name) for item in needs}
-    listed |= set(renamed_positions(request.lines, composition)[0])  # under another name now: `resized` compares it itself
     kept: dict[tuple[str, str], ItemNeed] = {}
     for line in request.lines:
         key = item_line_key(line.article, line.name)
@@ -796,43 +794,54 @@ def _touched_marks(
 def _resize_kit_request(
     kitset: Kitset, assembly: KitAssembly, run_from: Decimal, command: ChangeRunCommand,
     fulfillment_uow: Callable[[], FulfillmentUnitOfWork], references_uow: Callable[[], Any] | None,
+    *, techcards_uow: Callable[[], TechcardsUnitOfWork] | None = None,
 ) -> dict[str, Any] | None:
     key = kit_key(f"{kitset.project} · {assembly.index}")
     if key is None:
         return None
-
-    def live() -> FulfillmentRequest | None:
-        with fulfillment_uow() as uow:
-            return kit_requests_by_kb(uow, kitset.project).get(key[1])
-
-    request = live()
-    if request is None:
-        return None
     units = material_units(reference_records(references_uow))
-    task = next((item for item in issue_tasks(kitset, set(), reference_units=units) if item.index == assembly.index), None)
-    needs = tuple(
-        ItemNeed(article=item.article, name=item.name, unit=item.unit, need=item.need)
-        for item in (task.items if task is not None else ())
-    )
 
-    composition = composition_names(assembly)
+    def card_now() -> tuple[Kitset, KitAssembly]:
+        """The card as it is stored now (a preview: with the run it tries on). The run is saved, but a name or a quantity
+        may have been edited since: needs of the older card would write the older name back into the request. Without a card store — the card given."""
+        if techcards_uow is None:
+            return kitset, assembly
+        with techcards_uow() as uow:
+            fresh = uow.kitsets.get(kitset.project)
+        now_ = fresh.assembly(assembly.index) if fresh is not None else None
+        if now_ is None or fresh.exclusion(assembly.index) is not None:
+            raise KitsetValidationError(f"{assembly.index} больше нет в заказе — обновите проект.")
+        if command.dry_run:
+            now_ = replace(now_, run=assembly.run)
+            fresh = replace(fresh, assemblies=tuple(now_ if item.index == now_.index else item for item in fresh.assemblies))
+        return fresh, now_
 
-    def resize(current: FulfillmentRequest) -> FulfillmentRequest:
-        return resize_to_run(ResizeToRunCommand(
-            request_id=current.id, expected_version=current.version,
-            needs=(*needs, *_touched_marks(current, needs, composition)), composition=composition,
-            run_from=kit_number_payload(run_from), run_to=kit_number_payload(assembly.run),
-            kb_quantity=kb_quantity_of(assembly.run), actor=command.actor, now=command.now,
+    def attempt() -> tuple[FulfillmentRequest, FulfillmentRequest] | None:
+        # The request first, the card second: a rename saved in between changes both, so the request's version refuses.
+        with fulfillment_uow() as uow:
+            request = kit_requests_by_kb(uow, kitset.project).get(key[1])
+        if request is None:
+            return None
+        card, now_ = card_now()
+        task = next((item for item in issue_tasks(card, set(), reference_units=units) if item.index == now_.index), None)
+        needs = tuple(
+            ItemNeed(article=item.article, name=item.name, unit=item.unit, need=item.need)
+            for item in (task.items if task is not None else ())
+        )
+        return request, resize_to_run(ResizeToRunCommand(
+            request_id=request.id, expected_version=request.version, needs=(*needs, *_touched_marks(request, needs)),
+            run_from=kit_number_payload(run_from), run_to=kit_number_payload(now_.run),
+            kb_quantity=kb_quantity_of(now_.run), actor=command.actor, now=command.now,
         ), fulfillment_uow())
 
     try:
-        updated = resize(request)
-    except ConcurrentFulfillmentUpdate:
-        # A lot bound between the read and the write changed the request's version: read it again, once.
-        request = live()
-        if request is None:
-            return None
-        updated = resize(request)
+        done = attempt()
+    except (ConcurrentFulfillmentUpdate, StaleDataError):
+        # A lot bound or a name saved between the read and the write: the request AND the card are read again, once.
+        done = attempt()
+    if done is None:
+        return None
+    request, updated = done
     # A position whose unit was corrected by hand keeps its quantity: the answer says so (review of #1297).
     notes = [part for part in updated.shortfall.split("; ") if MANUAL_UNIT_NOTE in part]
     items = need_changes(request, updated)
