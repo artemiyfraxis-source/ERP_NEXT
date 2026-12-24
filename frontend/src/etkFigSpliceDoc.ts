@@ -2,7 +2,7 @@
 // из метки операции («Сростки X10, X9 … по 3, 4 провода»); имена и цвета проводов — из «принимает» операции. Карта не хранит, какие именно
 // провода в каком сростке и с какой стороны, поэтому у одного сростка рисуются названные провода, у нескольких — по сростку строка
 // нейтральных жил с числом, а названные провода перечислены строкой «Провода операции». Нет гильзы, зачистки, числа — плашки.
-import { FIG_W, chip, chipWidth, commonStripLen, figSvg, fitText, gapText, text, wireLine } from "./etkFigKit";
+import { FIG_W, chip, chipWidth, figSvg, fitText, gapText, text, wireLine } from "./etkFigKit";
 import type { FigContext } from "./etkFigSplice";
 
 type Row = Record<string, unknown>;
@@ -19,7 +19,7 @@ export function etkFigSpliceDoc(operation: Row, ctx: FigContext = {}): string {
   const known = facts.wires.reduce((sum, wire) => sum + wire.count, 0);
   const units = Math.max(facts.names.length, facts.counts.length, 1), shown = Math.min(units, MAX_ROWS);
   const named = units === 1 && facts.wires.length > 0 && (!facts.counts[0] || facts.counts[0] === known);
-  const stripLen = commonStripLen(ctx.config);
+  const strip = obj(obj(ctx.config).strip), stripLen = strip.a || strip.b ? str(strip.lenA || strip.lenB).trim() : "";
   const crimped = facts.method === "sleeve" || (!facts.method && !!facts.sleeve);
   const x0 = 24, x1 = 770, sx = 280, sw = 130;
   let s = fitText(FIG_W / 2, 28, units > 1 ? `Сростки ${facts.names.join(", ")} — ${units} шт` : `Сросток${facts.names[0] ? ` ${facts.names[0]}` : ""}`, 900, "b", "middle");

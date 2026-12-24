@@ -1,9 +1,10 @@
 /*
  * Строка терминала под провод. Один артикул в БД.ТЕР бывает записан несколькими действующими строками — на разные сечения, у каждой своя длина зачистки.
  * На лист опрессовки сервер берёт строку по сечению провода; генератор берёт длину станку из неё же. Правила сервера — `wire_section`,
- * `row_wire_section`, `fold_wire_section` и `terminal_record_for_section` в references/technology.py. Общие примеры — __fixtures__/terSections.json, их
- * читают terSection.test.ts и backend/tests/references/test_ter_sections.py.
+ * `row_wire_section`, `fold_wire_section` и `terminal_record_for_section` в references/technology.py, `wire_row_finder` в workflows/techcard_build.py. Общие
+ * примеры — __fixtures__/terSections.json, их читают terSection.test.ts и backend/tests/references/test_ter_sections.py.
  */
+import { cableKey, pickWireRow, WireMarks } from "./wireMarks";
 
 /** Сечение провода: AWG и мм²; 0 — не известно. */
 export type Section = { awg: number; mm2: number };
@@ -29,6 +30,15 @@ function ofName(name: string, table: Map<number, number>): Section {
 function ofRow(row: { awg?: string; mm2?: string } | null, table: Map<number, number>): Section {
   const awg = /^\s*(\d{1,2})\s*(?:AWG)?\s*$/i.exec(row?.awg ?? ""), mm2 = Math.max(0, num(row?.mm2));
   return awg ? { awg: Number(awg[1]), mm2: mm2 || (AWG_MM2.get(Number(awg[1])) ?? 0) } : { awg: table.get(mm2) ?? 0, mm2 };
+}
+
+/** Строка базы проводов, по которой сервер узнаёт сечение провода без сечения в названии: только с его маркой — всё название или название без цвета в конце (цвет выбирает
+ *  строку). Похожая марка и артикул поставщика строки не дают. */
+export function wireRowFinder<T extends { mark: string; color?: string }>(rows: readonly T[]): (name: string) => T | null {
+  const byKey = new Map<string, T[]>();
+  for (const row of rows) { const key = cableKey(row.mark); if (key) byKey.set(key, [...(byKey.get(key) ?? []), row]); }
+  const marks = new WireMarks([...byKey].map(([key, own]) => [key, own[0].mark]), Object.fromEntries([...byKey].map(([key, own]) => [key, own.map((row) => row.color)])));
+  return (name) => { const found = marks.find(name); return found.key ? pickWireRow(byKey.get(found.key)!, found.colour) : null; };
 }
 
 /** Сечение провода: по названию, нет его там — по строке базы проводов. `folded` — жила сложена под контактом: сечение вдвое больше. */

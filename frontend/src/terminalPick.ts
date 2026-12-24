@@ -12,7 +12,6 @@
  *  4. остался один терминал и одна серия без терминала — они друг для друга; в составе один терминал — он для всех.
  * Не нашлось однозначного — терминал не выбирается (лучше «— нет —», чем чужой терминал).
  */
-import { bareArticle } from "./articleKey";
 import type { Comp, Gen, GenState } from "./tcGenLogic";
 
 /** Пары базы разъёмов: нормализованный артикул корпуса → нормализованные артикулы его терминалов. */
@@ -24,7 +23,7 @@ export function latinArt(art: string): string {
   const s = String(art || "");
   return /[A-Za-z]/.test(s) ? s.replace(/[АВЕКМНОРСТХУавекмнорстху]/g, (ch) => TWINS[ch.toUpperCase()] ?? ch) : s;
 }
-const norm = (art: string) => bareArticle(latinArt(art)).toUpperCase();
+const norm = (art: string) => latinArt(art).toUpperCase().replace(/[\s./()_-]/g, "");
 const qtyOf = (c: Comp) => Number(String(c.qty).replace(",", ".")) || 0;
 
 /** Число контактов корпуса по артикулу: «SMR-04V-B» → 4, «I-DS1071-SCB02X3» → 6 (2 ряда × 3), «XHP-3» → 3,

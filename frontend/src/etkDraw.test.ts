@@ -92,13 +92,6 @@ describe("printed tape labels", () => {
 });
 
 describe("etkParams (шапка: Сторона А | Общие | Сторона В)", () => {
-  it("длины нет — «нет в карте» без единицы, как бы пропуск ни был записан: «нет в карте мм» лист не печатает", () => {
-    const rows = (operation: Parameters<typeof etkParams>[0]) => etkParams(operation).sides.map((side) => side.items.map(([label, value]) => `${label}: ${value}`).join("; "));
-    for (const gap of ["⚠ НЕТ ДАННЫХ", "⚠ нет данных", "не задано", "?", " "]) {
-      expect([gap, rows({ type: "cutWireStrip", code: "CUT_WIRE+2strip", fields: { strip: { a: true, b: true, lenA: gap, lenB: "3,5" } } })]).toEqual([gap, ["Зачистка: нет в карте", "Зачистка: 3,5 мм"]]);
-      expect([gap, rows({ type: "stripCable", code: "STRIP_CABLE", side: "A", fields: { strip: { a: true, b: false, lenA: "20", lenB: "", coreA: gap } } })]).toEqual([gap, ["Разделка оболочки: 20 мм; Зачистка жил: нет в карте"]]);
-    }
-  });
   const find = (items: ReadonlyArray<readonly [string, string, ...unknown[]]>) => Object.fromEntries(items.map(([label, value]) => [label, value]));
 
   it("fills both side columns of the crimp-both operation", () => {

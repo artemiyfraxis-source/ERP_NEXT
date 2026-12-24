@@ -1,12 +1,17 @@
 // @vitest-environment node
 import { expect, it } from "vitest";
 import fixture from "./__fixtures__/terSections.json";
-import { rowSizes, rowsForSection, sectionOf } from "./terSection";
+import { rowSizes, rowsForSection, sectionOf, wireRowFinder } from "./terSection";
 
 /* Примеры — общие с сервером: ту же __fixtures__/terSections.json читает backend/tests/references/test_ter_sections.py. */
 type Row = { awgFrom: string; awgTo: string; mm2From: string; mm2To: string };
 type SectionCase = { wire: string; row?: { awg: string; mm2: string }; folded?: boolean; awg: number; mm2: number; why: string };
 const ROWS = Object.fromEntries(Object.entries(fixture.rows).map(([key, row]): [string, Row] => [key, { awgFrom: "", awgTo: "", mm2From: "", mm2To: "", ...row }]));
+
+it("the row of the cable bases that says the section is found by the mark alone", () => {
+  const find = wireRowFinder(fixture.cables);
+  expect(fixture.marks.map(({ name, why }) => { const row = find(name); return [name, why, row && fixture.cables.indexOf(row)]; })).toEqual(fixture.marks.map(({ name, why, row }) => [name, why, row]));
+});
 
 it.each((fixture.sections as SectionCase[]).map((item) => [`${item.wire}${item.folded ? ", сложен" : ""}: ${item.why}`, item] as const))("%s", (_name, { wire, row, folded, awg, mm2 }) => {
   expect(sectionOf(wire, row ?? null, fixture.gost_awg, folded)).toEqual({ awg, mm2 });

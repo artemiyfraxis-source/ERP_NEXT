@@ -1699,7 +1699,7 @@ export function etkCrimpEnds(fields: Row): EtkCrimpEnd[] {
   }));
 }
 
-const withUnit = (value: string | undefined, unit: string) => { const text = value?.trim() ? crimpText(value) : ""; return !text || text === ETK_NOT_SET ? ETK_NOT_SET : `${text} ${unit}`; };
+const withUnit = (value: string | undefined, unit: string) => value?.trim() ? `${crimpText(value)} ${unit}` : ETK_NOT_SET;
 /** Отрыв: одно число — нижняя граница «≥ 9,8 Н», диапазон — как есть «9,8–39,2 Н». */
 const pullText = (value: string | undefined) => !value?.trim() ? ETK_NOT_SET
   : /[–;:]/.test(crimpText(value)) ? `${crimpText(value)} Н` : `≥ ${crimpText(value)} Н`;

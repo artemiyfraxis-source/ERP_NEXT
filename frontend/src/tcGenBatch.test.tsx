@@ -79,16 +79,6 @@ it("reports what the form would refuse instead of building", () => {
   expect(items[1].error).toMatch(/^генератор не справился: /);
 });
 
-it("batch: the live row of a terminal is taken before the archived one, however the kit writes the article; two live rows give nothing and are named", () => {
-  const row = (id: string, terArticle: string, terLPlus: string, archived?: boolean) => ({ id, fields: { terArticle, terLPlus, terStep: "2.50", terApplicator: "S12" }, ...(archived ? { archived } : {}) });
-  const cut = (ter: BatchRefs["ter"]) => { const [item] = runBatch({ refs: { ...refs, ter }, items: [{ key: "1", bom: kit }] }).items;
-    return [item.error, (item.config!.wires as Array<{ length: number }>)[0].length, item.warnings.filter((text) => text.startsWith("В БД.ТЕР"))]; };
-  // В составе — «SXH-001T-P0.6»: так записана архивная строка.
-  expect(cut([row("old", "SXH-001T-P0.6", "9", true), row("live", "SXH-001T-P0,6", "5")])).toEqual(["", 160, []]);
-  expect(cut([row("old", "SXH-001T-P0.6", "9", true)])).toEqual(["", 168, []]);
-  expect(cut([row("a", "SXH-001T-P0.6", "9"), row("b", "SXH-001T-P0,6", "5")])).toEqual(["", 150, [expect.stringContaining("«SXH-001T-P0,6», «SXH-001T-P0.6»")]]);
-});
-
 it("batch: an archived operation is never chosen for a new card; a card that already has it keeps it", () => {
   const archivedRefs: BatchRefs = { ...refs, archived: { templateIds: ["cut"], codes: ["cut_wire_auto"] } };
   const plain = runBatch({ refs, items: [{ key: "1", bom: kit }] }).items[0];

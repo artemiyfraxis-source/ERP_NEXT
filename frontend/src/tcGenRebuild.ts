@@ -18,7 +18,7 @@ import { pinoutRecord, restorePinout } from "./pinoutCheck";
 import { generatorData, refsFromRecords, type BatchBom, type BatchRefs } from "./tcGenBatch";
 import { opWithoutCardWarning } from "./tcGenCheck";
 import {
-  endLettersAB_, ensureSeparateLengths, initState, KIT_NOT_IN_OPERATIONS_KEY_, makeGen, NO_DATA_, opOrderFromConfig, restoreCoaxState, savedComplex, splMethodFromConfig, switchGenTab,
+  ensureSeparateLengths, initState, KIT_NOT_IN_OPERATIONS_KEY_, makeGen, opOrderFromConfig, restoreCoaxState, savedComplex, splMethodFromConfig, switchGenTab,
   withCoaxVswrFromConfig, withOtkFromConfig, type Comp, type Endpoint, type Gen, type GenData, type GenState, type OpSpec, type OpTimes,
 } from "./tcGenLogic";
 import { markMatsFromRecords, seedMarks } from "./tcGenMarks";
@@ -84,10 +84,8 @@ export function timeFingerprint(spec: OpSpec, endpoints: Endpoint[]): string {
 }
 
 /** Введённые времена живут, пока живёт операция и её карта (эффект droppedTimes формы). null — менять нечего. */
-function settledTimes(D: GenData, gen: Gen, S: GenState, trusted: boolean): { times: GenState["times"]; notes: string[] } | null {
+function settledTimes(gen: Gen, S: GenState, trusted: boolean): { times: GenState["times"]; notes: string[] } | null {
   const ops = gen.getActiveOps();
-  // Буква конца («Б1» вместо «В1», правила 7) операцию не меняет: отпечаток — по прежним буквам, как у формы (TcGenerator.sameLetters).
-  const plain = new Map((endLettersAB_(S) ? makeGen(D, S, { oldLetters: true }).getActiveOps() : ops).map((spec) => [spec.opKey, spec]));
   const present = new Map(ops.map((spec) => [spec.opKey, spec]));
   const borrowed = new Set(ops.map((spec) => spec.tmplFrom).filter(Boolean));
   const times: Record<string, StampedTimes> = {};
@@ -99,9 +97,9 @@ function settledTimes(D: GenData, gen: Gen, S: GenState, trusted: boolean): { ti
     const name = `«${spec?.label || key}»`;
     if (!spec) { notes.push(`${name}: операции больше нет — введённое время снято`); continue; }
     if (own.tmpl !== gen.opRow(spec).templateId) { notes.push(`${name}: сменилась карта — введённое время снято`); continue; }
-    const { label, was } = plain.get(spec.opKey) ?? spec, print = timeFingerprint({ ...spec, label }, S.endpoints);
+    const print = timeFingerprint(spec, S.endpoints);
     // Та же зачистка, только станку теперь одно число: время остаётся, отпечаток — новый.
-    const renamed = !!was && own.fp === timeFingerprint({ ...spec, ...was }, S.endpoints);
+    const renamed = !!spec.was && own.fp === timeFingerprint({ ...spec, ...spec.was }, S.endpoints);
     if (own.fp === undefined || renamed) {
       if (trusted || renamed) stamped = true;
       times[key] = trusted || renamed ? { ...own, fp: print } : own;
@@ -146,18 +144,6 @@ function handRoute(gen: Gen, document: Row, config: Row): { route: Row | null; l
   return fits ? { route: routePayload(route), lost: [] } : { route: null, lost: ["схема ПФ, правленная вручную"] };
 }
 
-/** Длины зачистки, которые в выданной карте есть, а форма больше не знает: в базе две строки этого артикула, и ни одна не взята («⚠ НЕТ ДАННЫХ»). */
-function lostStrips(stored: Row, config: Row): string[] {
-  const list = (value: unknown) => (Array.isArray(value) ? value.filter(isRow) : []), before = new Map(list(stored.ops).map((op) => [op.opKey, op]));
-  return list(config.ops).flatMap((op) => {
-    const old = before.get(op.opKey), was = isRow(old?.strip) ? old.strip : {}, now = isRow(op.strip) ? op.strip : {};
-    // У «Зачистки жил» длина — только в названии: «(3,5 мм)».
-    const named = String(op.label ?? "").includes(NO_DATA_) ? /(\d+(?:[.,]\d+)?) мм\)/.exec(String(old?.label ?? ""))?.[1] : undefined;
-    const sizes = Object.keys(now).filter((key) => now[key] === NO_DATA_ && was[key] && was[key] !== NO_DATA_).map((key) => String(was[key]));
-    return [...new Set(sizes.length ? sizes : named ? [named] : [])].map((size) => `«${String(old?.label || op.label || op.opKey)}»: длина зачистки ${size.replace(".", ",")} мм — теперь ${NO_DATA_}, в БД.ТЕР несколько строк этого терминала`);
-  });
-}
-
 /** Одна карта: что отправила бы форма, открытая на ней и ни разу не тронутая. */
 export function replayCard(refs: ReturnType<typeof rebuildRefs>, item: RebuildItem): RebuildResult {
   const stored = isRow(item.document.build_config) ? item.document.build_config : {};
@@ -169,7 +155,7 @@ export function replayCard(refs: ReturnType<typeof rebuildRefs>, item: RebuildIt
   for (let pass = 0; pass < 10; pass++) {
     const gen = makeGen(D, S);
     if (gen.topologyProblems_().length) break;
-    const templates = gen.stickTemplates(), times = settledTimes(D, gen, S, opened.trusted);
+    const templates = gen.stickTemplates(), times = settledTimes(gen, S, opened.trusted);
     if (!templates && !times) break;
     if (times) dropped.push(...times.notes);
     S = { ...S, ...(templates ? { selectedTemplates: templates } : {}), ...(times ? { times: times.times } : {}) };
@@ -186,7 +172,7 @@ export function replayCard(refs: ReturnType<typeof rebuildRefs>, item: RebuildIt
     [GEN_STATE_KEY]: genSnapshot(D.components, S, opened.terEdits, opened.coaxAdd), ...(route ? { route } : {}),
   };
   const bare = gen.getActiveOps().filter((spec) => !gen.opRow(spec).templateId).map((spec) => opWithoutCardWarning(spec.label || ""));
-  return { ...head, config, error: "", lost: [...opened.lost, ...lost, ...lostStrips(stored, config)], warnings: [...check.warnings, ...bare], outside };
+  return { ...head, config, error: "", lost: [...opened.lost, ...lost], warnings: [...check.warnings, ...bare], outside };
 }
 
 export function runRebuild(input: RebuildInput): { items: RebuildResult[] } {

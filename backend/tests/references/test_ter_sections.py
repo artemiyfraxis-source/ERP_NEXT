@@ -15,6 +15,7 @@ from app.modules.references.technology import (
     terminal_record_for_section,
     wire_section,
 )
+from app.workflows.techcard_build import wire_row_finder
 
 FIXTURE = json.loads((Path(__file__).resolve().parents[3] / "frontend" / "src" / "__fixtures__" / "terSections.json")
                      .read_text(encoding="utf-8"))
@@ -27,6 +28,13 @@ def _section(item: dict) -> WireSection:
     section = wire_section(item["wire"], GOST_AWG)
     section = section if section.label else row_wire_section({"AWG": row.get("awg"), "Сечение, мм2": row.get("mm2")}, GOST_AWG)
     return fold_wire_section(section, GOST_AWG) if item.get("folded") else section
+
+
+def test_the_server_finds_the_row_of_a_wire_by_its_mark_as_the_generator_does():
+    rows = [{"Марка": row["mark"], "Цвет": row["color"], "Артикул поставщика": row.get("supplier", "")} for row in FIXTURE["cables"]]
+    find = wire_row_finder(rows)
+    assert [(item["name"], next((at for at, row in enumerate(rows) if row is find(item["name"])), None)) for item in FIXTURE["marks"]] == [
+        (item["name"], item["row"]) for item in FIXTURE["marks"]]
 
 
 @pytest.mark.parametrize("item", FIXTURE["sections"], ids=[f"{item['wire']}: {item['why']}" for item in FIXTURE["sections"]])

@@ -1,6 +1,21 @@
 {
- "_comment": "Which row of one terminal a wire is crimped by, when the reference has several live rows of its article for different sections. The generator (frontend/src/terSection.ts; test terSection.test.ts) and the server (references/technology.py: `wire_section`, `row_wire_section`, `fold_wire_section`, `terminal_record_for_section`; test references/test_ter_sections.py) answer the same. `sections`: the wire's name, its row of the cable bases, a core folded under the contact → AWG and mm², 0 — not known. `picks`: the rows the wire fits, by number; the server takes the first of them.",
+ "_comment": "Which row of one terminal a wire is crimped by, when the reference has several live rows of its article for different sections. The generator (frontend/src/terSection.ts; test terSection.test.ts) and the server (references/technology.py: `wire_section`, `row_wire_section`, `fold_wire_section`, `terminal_record_for_section`; workflows/techcard_build.py: `wire_row_finder`; test references/test_ter_sections.py) answer the same. `cables`, `marks`: the row of the cable bases a name finds, by number; null — none. `sections`: the wire's name, its row of the cable bases, a core folded under the contact → AWG and mm², 0 — not known. `picks`: the rows the wire fits, by number; the server takes the first of them.",
  "gost_awg": {"0.2": 24, "0.25": 23, "0.35": 22, "0.5": 20, "0.75": 18, "1": 17, "1.5": 16, "2.5": 14},
+ "cables": [
+  {"mark": "ПВВС 4x0,35", "color": "белый"},
+  {"mark": "ПВВС 4x0,35", "color": "чёрный"},
+  {"mark": "ЛиЙЙ-2", "color": "", "supplier": "LiYY 2x0,25"},
+  {"mark": "НВ-4 0,20", "color": ""}
+ ],
+ "marks": [
+  {"name": "ПВВС 4х0,35мм, черный", "row": 1, "why": "the mark without the colour at its end; the colour picks the row"},
+  {"name": "Кабель ПВВС 4×0.35", "row": 0, "why": "one mark however it is written; no colour — the first row"},
+  {"name": "НВ4 0,20 красный", "row": 3, "why": "the only row of the mark, whatever its colour"},
+  {"name": "НВ4 0,2 красный", "row": null, "why": "0,2 and 0,20 are two marks here: the tolerant lookup of the form would take the row"},
+  {"name": "LiYY 2x0,25", "row": null, "why": "written so only as the supplier's article"},
+  {"name": "ПВВС 4x0,35-0,66", "row": null, "why": "a longer mark is another cable"},
+  {"name": "", "row": null, "why": "no name"}
+ ],
  "sections": [
   {"wire": "UL1007 22 AWG", "awg": 22, "mm2": 0.33, "why": "the name says it"},
   {"wire": "UL1061 30AWG черный", "awg": 30, "mm2": 0.05, "why": "no space before AWG"},

@@ -1,5 +1,5 @@
 import type { TechOperationRecord } from "./api";
-import { parseLengthVal_, terFromRecord, type Gen, type GenState, type TerRec } from "./tcGenLogic";
+import { parseLengthVal_, terFromFields, type Gen, type GenState, type TerRec } from "./tcGenLogic";
 
 /* «Записать в БД» карточки разъёма генератора: нормы терминала (L+, L−, шаг, аппликатор) — в его запись БД.ТЕР.
    Владелец 13.10.2026: «после записывания введённое число удаляется» и «в БД нет припусков в минус» — запись проверяется
@@ -41,7 +41,7 @@ export function terNewFields(article: string, edits: TerEdits): Record<string, s
 }
 
 /** Запись, как её вернул сервер, — в виде справочника генератора. */
-export const terSaved = (record: TechOperationRecord): TerRec => terFromRecord(record);
+export const terSaved = (record: TechOperationRecord): TerRec => terFromFields(record.id, record.fields || {});
 
 /** Что ввели, а сервер не сохранил (подписи полей): такая запись — ошибка, введённое остаётся в форме. */
 export function terLost(edits: TerEdits, saved: TerRec): string[] {
@@ -84,8 +84,8 @@ export function lMinusMissing(gen: Gen, S: GenState): string[] {
   return S.endpoints.filter((ep) => ep.method === "crimp" && ep.termId).flatMap((ep) => {
     const term = gen.getCompById(ep.termId);
     if (!term) return [];
-    // Строк на разные сечения несколько, и L− есть не в каждой: чего взять нельзя, говорит «Проверка» (openAllowanceWarnings_).
-    if (gen.terRowsAt_(ep).some((rec) => parseLengthVal_(rec.lMinus) > 0)) return [];
+    const rec = gen.findTerRecord_(term.art);
+    if (rec && parseLengthVal_(rec.lMinus) > 0) return [];
     return [`${gen.endName_(ep)} (${term.art || term.name})`];
   });
 }

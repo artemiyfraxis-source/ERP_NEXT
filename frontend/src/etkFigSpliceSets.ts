@@ -3,7 +3,7 @@
 // По блоку на гильзу, друг под другом (не больше трёх, остальные — строкой «Ещё сростки»): слева провода стороны А, справа Б, каждый
 // своего цвета с названием, а «→ X1:2» / «→ С2» / «→ свободный конец» — куда он идёт, когда это записано. Ключа нет — "" (рисунок по числу
 // проводов, `etkFigSpliceDoc`, и его пометка «по чертежу»).
-import { FIG_W, chip, chipWidth, commonStripLen, figSvg, f, fitText, gapText, text, textSize, textWidth, wirePath, wireFill } from "./etkFigKit";
+import { FIG_W, chip, chipWidth, figSvg, f, fitText, gapText, text, textSize, textWidth, wirePath, wireFill } from "./etkFigKit";
 import type { FigContext } from "./etkFigSplice";
 
 type Row = Record<string, unknown>;
@@ -41,7 +41,7 @@ export function etkFigSpliceSets(operation: Row, ctx: FigContext = {}): string {
   const sleeveName = facts?.sleeve || str(part?.art || part?.name).trim();
   const method = facts?.method ?? "";
   const crimped = method === "sleeve" || (!method && !!sleeveName);
-  const stripLen = commonStripLen(ctx.config);
+  const strip = obj(obj(ctx.config).strip), stripLen = strip.a || strip.b ? str(strip.lenA || strip.lenB).trim() : "";
 
   const label = (end: SetEnd) => end.wire || end.color;
   const tint = (end: SetEnd) => wireFill(end.color || end.wire);

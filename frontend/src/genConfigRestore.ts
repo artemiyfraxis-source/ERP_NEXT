@@ -1,12 +1,12 @@
 import { pinoutRecord, restorePinout } from "./pinoutCheck";
 import {
   CRIMP_BOTH_, END_LETTERS_AB_, FOLD_STRIP_MM_, JACKET_SHRINK_LEN_MM_, JACKET_STRIP_MM_, LENGTH_MAX_MM_, NO_WIRES, REF_TUBE_, SPLICE_REST_, SPLICE_STRIP_MM_, WRAP_SLOTS_, compMarkKey, emptyRework, endLetterRu_, formatCorePins_,
-  cutterStrip_, NO_DATA_, numberRange_, initState, isLugConn_, isReferenceMark, isRjConn_, makeGen, opOrderFromConfig, parsePinList_, savedComplex, splMethodFromConfig, switchGenTab, withOtkFromConfig, type Comp,
+  cutterStrip_, numberRange_, initState, isLugConn_, isReferenceMark, isRjConn_, makeGen, opOrderFromConfig, parsePinList_, savedComplex, splMethodFromConfig, switchGenTab, withOtkFromConfig, type Comp,
   type Endpoint, type Gen, type GenData, type GenState, type HsRow, type Side, type WireEntry, type WireEnd,
 } from "./tcGenLogic";
 import { KD_PRINT_KEY, markRowsFromConfig, seedMarks } from "./tcGenMarks";
 import { wireMarksFromDefaults, type WireMarkDefaults } from "./tcGenWireMarks";
-import { lugTypeByArt } from "./tcGenLugs";
+import { lugByArt } from "./tcGenLugs";
 import type { TwistRow } from "./twistGroups";
 import ENRICHED from "./genEnrichedKeys.json";
 
@@ -36,7 +36,7 @@ const SIDES: Side[] = ["A", "B"];
 const unitsOf = (row: Row) => Math.max(1, Math.round(Number(row.qty) || 1)) * Math.max(1, Math.round(Number(row.cores) || 1));
 const artName = (row: Row) => text(row.art) || text(row.name);
 /** Размер на экране — с запятой; в сборке он «3,5» или «3.5»: сверяется числом, диапазон и прочее — текстом. */
-const sizeRu = (value: unknown) => text(value).trim().replace(/\./g, ",") || "—";
+const sizeRu = (value: unknown) => text(value).trim().replace(".", ",") || "—";
 const sameSize = (a: unknown, b: unknown) => {
   const x = text(a).trim().replace(",", "."), y = text(b).trim().replace(",", ".");
   return x === y || (x !== "" && y !== "" && Number.isFinite(Number(x)) && Number(x) === Number(y));
@@ -450,13 +450,11 @@ function twinNotes(config: Row, ends: End[], S: GenState): string[] {
 
 // ── Разделка ────────────────────────────────────────────────────────────────
 
-/** Длина в сборке; «⚠ НЕТ ДАННЫХ» (в базе две строки артикула) — та же пустая: своей у конца не становится. */
-const lengthText = (value: unknown): string => (text(value) === NO_DATA_ ? "" : text(value));
 /** Длина зачистки жил операции у разъёма: из `strip` (USB — `coreA`/`coreB`), у карт до неё — из названия («Зачистка жил под пайку А1 (3 мм)»). */
 function coreStripOf(op: Row | undefined, side: Side): string {
   if (!op) return "";
   const strip = isRow(op.strip) ? op.strip : {};
-  return lengthText(strip[`core${side}`]) || lengthText(strip[`len${side}`]) || /(?:\(|жилы )([\d.,]+(?:\s*[-–—]\s*[\d.,]+)?(?: \([^()]*\))?) мм\)/.exec(text(op.label))?.[1] || "";
+  return text(strip[`core${side}`]) || text(strip[`len${side}`]) || /(?:\(|жилы )([\d.,]+(?:\s*[-–—]\s*[\d.,]+)?(?: \([^()]*\))?) мм\)/.exec(text(op.label))?.[1] || "";
 }
 /** Полуавтомат STRIP_WIRE: длину он берёт одним числом (tcGenLogic.stripsByMachine_), остальные зачистки у разъёма делает человек. */
 const isStripWire = (op: Row | undefined): boolean => !!op && [op.opNum, op.templateId].some((x) => /^STRIP[_-]WIRE\b/i.test(text(x)));
@@ -495,7 +493,7 @@ function readStrips(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenSt
   const cuts = ops.filter((op) => /^cutWire/.test(text(op.type))).flatMap((op) => { const own = rows(op.wires), at = positionsOf(cfgWires, own, free); return own.map((_, i) => ({ op, at: at[i] })); });
   const twin = (a: number, b: number) => a === b || same([norm(cfgWires[a].art), norm(cfgWires[a].name), Number(cfgWires[a].length)], [norm(cfgWires[b].art), norm(cfgWires[b].name), Number(cfgWires[b].length)]);
   /** Зачистка стороны резкой: null — станок этот конец не трогал. */
-  const cutLen = (op: Row, side: Side) => (isRow(op.strip) && op.strip[side.toLowerCase()] === true ? lengthText(op.strip[`len${side}`]) : null);
+  const cutLen = (op: Row, side: Side) => (isRow(op.strip) && op.strip[side.toLowerCase()] === true ? text(op.strip[`len${side}`]) : null);
   /** Длины, которыми мог быть зачищен конец кабелей `at`: своя строка резки — первой, у одинаковых проводов — и другие. */
   const lensOf = (at: number[], side: Side): Array<string | null> => {
     const lists = at.map((pos) => cuts.filter((c) => c.at >= 0 && twin(c.at, pos)).sort((a, b) => Number(b.at === pos) - Number(a.at === pos)).map((c) => cutLen(c.op, side))).filter((list) => list.length);
@@ -578,7 +576,7 @@ function readStrips(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenSt
       const coreTyped = !!core && !fromBase(core, coreByMachine);
       const set = (value: string | null): Partial<Endpoint> => {
         // Своей резки у конца нет — длина из общей разделки сборки: её тоже ставит станок.
-        const size = value ?? (patch.otp && first ? lengthText(top[`len${side}`]) : ""), byMachine = value === null || (plain.length ? !coreTyped : coreByMachine);
+        const size = value ?? (patch.otp && first ? text(top[`len${side}`]) : ""), byMachine = value === null || (plain.length ? !coreTyped : coreByMachine);
         // Длина из БД.ТЕР — своей у разъёма не становится; другая — остаётся как в карте, одним числом: диапазон форма не принимает. Сложенную жилу без
         // ОТП резка зачищает своей длиной.
         return !size || (ep.fold && !patch.otp) || fromBase(size, byMachine) ? {} : { stripLen: cutterStrip_(size) };
@@ -589,7 +587,7 @@ function readStrips(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenSt
         notes.push(`зачистка у конца ${name} — ${sizeRu(patch.stripLen)} мм по карте, в БД.ТЕР у «${text(gen.getCompById(ep.termId)?.art)}» — ${sizeRu(base)} мм; в форме оставлено по карте`);
       }
       const art = text(gen.getCompById(ep.termId)?.art);
-      if (patch.stripLen && base === "—" && (gen.terRivals_(art).length || gen.terRowsAt_(ep).length > 1)) {
+      if (patch.stripLen && base === "—" && gen.terRowsOf_(art).length > 1) {
         notes.push(`зачистка у конца ${name} — ${sizeRu(patch.stripLen)} мм по карте; в БД.ТЕР у «${art}» несколько строк, и длину из них не взять; в форме оставлено по карте`);
       }
     }
@@ -927,7 +925,7 @@ function readTails(D: GenData, gen: Gen, config: Row, ends: End[], S: GenState):
     const active = next.wires.filter((w) => w.compId), arts: Record<string, string> = {};
     lugs.forEach((op) => positionsOf(rows(config.wires), rows(op.wires)).forEach((at) => { if (at >= 0 && isRow(op.ep)) arts[String(active[at].idx)] = text(op.ep.termArt); }));
     // Тип говорит справочник по артикулам опрессовки; нет их там — название зачистки (у разделённой по длинам в нём артикулы, а не тип).
-    const types = new Set(Object.values(arts).map((art) => lugTypeByArt(D.lugRecords || [], art))), named = /наконечники ([^,(]+?) \(/.exec(text(ops.find((op) => /^stripLug/.test(text(op.opKey)))?.label))?.[1] || "";
+    const types = new Set(Object.values(arts).map((art) => lugByArt(D.lugRecords || [], art)?.type || "")), named = /наконечники ([^,(]+?) \(/.exec(text(ops.find((op) => /^stripLug/.test(text(op.opKey)))?.label))?.[1] || "";
     next = { ...next, tailLug: { enabled: true, type: (types.size === 1 && [...types][0]) || named, arts } };
   }
   if (!next.tails?.length) {

@@ -62,14 +62,14 @@ def test_the_makers_range_stays_on_the_sheet_of_the_crimp():
     cut, crimps = operations[0], [op for op in operations if op["type"] == "prsTerm"]
 
     assert (cut["fields"]["strip"]["lenA"], cut["fields"]["strip"]["lenB"]) == ("6", "3,5")
-    assert [(end["art"], end["strip"]) for op in crimps for end in op["fields"]["crimpEnds"]] == [("НВИ 2,5-4", "5–6"), ("КТ-20", "3,0 - 3,5")]
+    assert [(end["art"], end["strip"]) for op in crimps for end in op["fields"]["crimpEnds"]] == [("НВИ 2.5-4", "5–6"), ("КТ-20", "3,0 - 3,5")]
 
 
 @pytest.mark.parametrize("wire, strip", [("UL1007 22 AWG", "3,0-3,5"), ("UL1007 28 AWG", "2,0-2,5"), ("UL1007 20 AWG", "")])
 @pytest.mark.parametrize("turned", [False, True])
 def test_the_sheet_of_the_crimp_prints_the_row_the_machine_is_set_by(wire, strip, turned):
     """One terminal in two rows, for different sections. The generator sets the cut of the 22 AWG wire to 3,5, of the 28 AWG one to 2,5,
-    and has no number for 20 AWG (tcGenTerStrip.test.tsx, the same rows); the sheet of the crimp takes the same rows."""
+    and builds no card for 20 AWG (tcGenTerStrip.test.tsx, the same rows); the sheet of the crimp takes the same rows."""
     rows = [TerminalRecord(article="X", strip="2,0-2,5", awg_from="30", awg_to="26"), TerminalRecord(article="X", strip="3,0-3,5", awg_from="24", awg_to="22")]
     config = deepcopy(FIXTURE["otp"])
     crimp = next(op for op in config["ops"] if op["type"] == "prsTerm")
@@ -78,27 +78,6 @@ def test_the_sheet_of_the_crimp_prints_the_row_the_machine_is_set_by(wire, strip
 
     [norm] = next(op for op in enrich_terminal_norms(config, rows[::-1] if turned else rows)["ops"] if op["type"] == "prsTerm")["terminalNorm"]["bySection"]
     assert norm["strip"] == strip
-
-
-def test_a_length_the_base_has_twice_is_said_to_be_missing_wherever_the_cut_is_read():
-    """Two active rows of one terminal: the generator takes neither. The sheet says so in the strip, the queue has no number and a
-    warning, ОБ.019 none."""
-    missing = "⚠ НЕТ ДАННЫХ"
-    queue, lines = _cuts(FIXTURE["twoRows"])
-    cut = next(op for op in _issued(FIXTURE["twoRows"])["operations"] if op["type"] in WIRE_CUTS)
-
-    assert cut["fields"]["strip"] == {"a": True, "b": True, "lenA": missing, "lenB": "3,5"}
-    assert [(values["sides"]["A"]["value"], values["sides"]["B"]["value"]) for values in queue] == [("", "3,5")]
-    assert [_missing(item["warnings"]) for item in (*queue, *lines)] == [["нет в ЭТК: длина зачистки А"]] * (len(queue) + len(lines))
-    assert _nominal({"cable": "", "operations": [cut]}) == (None, Decimal("3.5"))
-
-
-def test_the_steps_of_the_crimp_at_the_cut_never_give_the_other_ends_length_for_both():
-    cut = _issued(FIXTURE["twoRowsAtCrimp"])["operations"][0]
-
-    assert (cut["type"], cut["fields"]["strip"]["lenA"], cut["fields"]["strip"]["lenB"]) == ("cutWireCrimp", "2,5", "⚠ НЕТ ДАННЫХ")
-    named = [step["text"] for step in cut["card"]["steps"] if "2,5 мм" in step["text"]]
-    assert named and all("А 2,5 мм, Б ⚠ НЕТ ДАННЫХ" in text for text in named)
 
 
 def test_a_range_left_in_the_cut_is_no_number_to_either():
