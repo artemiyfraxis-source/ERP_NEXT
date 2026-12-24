@@ -12,9 +12,10 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, JSON, Numeric, String, Text, UniqueConstraint, Uuid,
-    delete, false as sa_false, func, inspect as sa_inspect, literal, null, select, text, union_all,
+    bindparam, delete, false as sa_false, func, insert, inspect as sa_inspect, literal, null, select, text, union_all, update,
 )
 from sqlalchemy import event
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, declared_attr, mapped_column, sessionmaker
 from sqlalchemy.orm.util import identity_key
 from sqlalchemy.ext.declarative import AbstractConcreteBase
@@ -29,11 +30,12 @@ from .cable_structure import (
 from .search_text import search_rows, search_words
 from .domain import (
     EDITABLE_TABS, EQUIPMENT_TABS, MATERIAL_TABS, SCREEN_GROUPS, TERMINAL_TABS, ReferenceEntry, ReferenceKind, StockArticle, StockLinkChange, StockLinkEntry,
-    StockLinkEvent, TechOperationRecord, TechOperationTab, ReferenceValidationError, family_root,
+    StockLinkEvent, TechOperationRecord, TechOperationTab, ReferenceValidationError, TerminalTwinError, family_root,
 )
 from .equipment_catalogs import CATALOG_TABLES, equipment_tab
 from .equipment import INV_KEY, field as equipment_field
 from .material_catalogs import prepare as prepare_material
+from .technology import PART_KEY_MAX, PART_KEY_MIN, terminal_parts
 
 _log = logging.getLogger(__name__)
 
@@ -315,6 +317,23 @@ class TerminalRecordRow(_ReferenceRecordRow):
                      for name, sql in terminal_card_checks(dialect, cls.__tablename__, other="").items())
 
 
+class TerminalArticleKeyRow(Base):
+    """«Одна деталь — одна действующая строка» of «Терминалы» and «Наконечники» together (coordinator 24.12.2026, migration 0276): the keys of the REEL and of
+    the BAG article of every row (`technology.part_keys`), `live` — the row is not «в архиве». Two live rows never share a key, whatever the sign of a
+    fraction: a card that writes neither article letter for letter would have none of them. A table of its own, because neither base sees the other, the
+    archive is an entry of `reference_entries` and the articles stand inside the JSON `fields`. Kept by `_sync_terminal_keys` alone."""
+    __tablename__ = "terminal_article_keys"
+    __table_args__ = (
+        CheckConstraint(f"length(key) BETWEEN {PART_KEY_MIN} AND {PART_KEY_MAX}", name="ck_terminal_article_keys_length"),
+        Index("ux_terminal_article_keys_live", "key", unique=True, postgresql_where=text("live"), sqlite_where=text("live")),
+        Index("ix_terminal_article_keys_key", "key"),
+    )
+    record_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("reference_records.id", name="fk_terminal_article_keys_record", ondelete="CASCADE"), primary_key=True)
+    key: Mapped[str] = mapped_column(String(PART_KEY_MAX), primary_key=True)
+    live: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+
 class CoaxConnectorRecordRow(_ReferenceRecordRow):
     """«Коаксиальные разъёмы» (migration 0254): no card CHECKs of their own — the shared table held none for them."""
     __tablename__ = "coax_connector_records"
@@ -517,6 +536,96 @@ def _sync_record_registry(session: Session, _context, _instances) -> None:
             if row.id not in claims and owner is not None and owner not in deleted \
                     and type(row) is _registry_owner(owner.tab):
                 session.delete(owner)
+
+
+TERMINAL_TITLES = {"ter": "Терминалы", "lug": "Наконечники"}
+_KEYS = TerminalArticleKeyRow.__table__
+
+
+@event.listens_for(Session, "after_flush")
+def _sync_terminal_keys(session: Session, _context) -> None:
+    """Keeps `terminal_article_keys` in step with every ORM writer of a terminal, a lug or an archive entry (the repository, a workflow, a script, a fixture),
+    in the same flush. A second live row of one part is refused here in words; two writers at once — by the index, the later one of them. Writes only what
+    differs. After the flush: the registry row the keys point at is there, and the session's lists are still those of the flush."""
+    new, deleted = session.new, session.deleted
+    written = {row.id: row for row in (*new, *session.dirty) if isinstance(row, (TerminalRecordRow, LugRecordRow)) and row not in deleted
+               and (row in new or _changed(row, "fields"))}
+    dropped = {row.id for row in deleted if isinstance(row, (TerminalRecordRow, LugRecordRow))} - set(written)
+    shelf = {UUID(row.normalized_key) for row in (*new, *deleted) if isinstance(row, ReferenceEntryRow) and row.kind == ReferenceKind.RECORD_ARCHIVE.value}
+    if not (written or dropped or shelf):
+        return
+    connection = session.connection()
+    if dropped:  # a move between the two bases drops the old copy of a record that lives on
+        dropped -= set(connection.scalars(select(ReferenceRecordRow.id).where(ReferenceRecordRow.id.in_(dropped))))
+        connection.execute(delete(_KEYS).where(_KEYS.c.record_id.in_(dropped)))
+    ids = {*written, *shelf} - dropped
+    if not ids:
+        return
+    stored: dict[UUID, dict[str, bool]] = {record_id: {} for record_id in ids}
+    for row in connection.execute(select(_KEYS).where(_KEYS.c.record_id.in_(ids))):
+        stored[row.record_id][row.key] = row.live
+    archived = {UUID(key) for key in connection.scalars(select(ReferenceEntryRow.normalized_key).where(
+        ReferenceEntryRow.kind == ReferenceKind.RECORD_ARCHIVE.value, ReferenceEntryRow.normalized_key.in_([str(item).lower() for item in ids])))}
+    parts = {record_id: terminal_parts(written[record_id].fields or {}) if record_id in written else dict.fromkeys(stored[record_id], "") for record_id in ids}
+    wanted = {record_id: dict.fromkeys(parts[record_id], record_id not in archived) for record_id in ids}
+    if wanted == stored:
+        return
+    claims: dict[str, UUID] = {}
+    for record_id, keys in wanted.items():
+        for key in (key for key, live in keys.items() if live):
+            if key in claims:  # two rows of one flush
+                raise TerminalTwinError(parts[record_id][key], parts[claims[key]][key])
+            claims[key] = record_id
+    fresh = [key for key, record_id in claims.items() if not stored[record_id].get(key)]
+    taken = connection.execute(select(_KEYS.c.key, _KEYS.c.record_id).where(_KEYS.c.key.in_(fresh), _KEYS.c.live, _KEYS.c.record_id.not_in(ids))).first() \
+        if fresh else None
+    if taken is not None:
+        twin = _twin_of(session, taken.record_id, taken.key)
+        raise TerminalTwinError(parts[claims[taken.key]][taken.key], twin[0], table=twin[1])
+    gone = [(record_id, key) for record_id, keys in stored.items() for key in keys if key not in wanted[record_id]]
+    turned = [(record_id, key) for record_id, keys in wanted.items() for key, live in keys.items() if stored[record_id].get(key, live) != live]
+    added = [{"record_id": record_id, "key": key, "live": live} for record_id, keys in wanted.items() for key, live in keys.items() if key not in stored[record_id]]
+    one = (_KEYS.c.record_id == bindparam("of_record"), _KEYS.c.key == bindparam("of_key"))
+    if gone:
+        connection.execute(delete(_KEYS).where(*one), [{"of_record": record_id, "of_key": key} for record_id, key in gone])
+    try:  # by key: two writers of the same keys wait for each other in one order
+        if turned:
+            connection.execute(update(_KEYS).where(*one).values(live=bindparam("now_live")),
+                               [{"of_record": record_id, "of_key": key, "now_live": wanted[record_id][key]} for record_id, key in sorted(turned, key=lambda item: item[1])])
+        if added:
+            connection.execute(insert(_KEYS), sorted(added, key=lambda item: item["key"]))
+    except IntegrityError as error:
+        if "ux_terminal_article_keys_live" not in str(error.orig) and "terminal_article_keys.key" not in str(error.orig):
+            raise
+        articles = {key: article for record_id in ids for key, article in parts[record_id].items() if article}
+        said = str(error.orig)  # PostgreSQL names the key that was taken: of several rows in one flush only its article is named
+        raise TerminalTwinError(next((article for key, article in articles.items() if f"({key})" in said), next(iter(articles.values()), ""))) from error
+
+
+def terminal_key_drift(session: Session) -> list[tuple[str, dict[str, bool], dict[str, bool]]]:
+    """(the row's article, its stored keys, the ones it should have) of every terminal and lug where they differ. Not empty — somebody wrote a row past the ORM, or
+    `technology.part_keys` has changed without a migration that fills the table anew."""
+    archived = set(session.scalars(select(ReferenceEntryRow.normalized_key).where(ReferenceEntryRow.kind == ReferenceKind.RECORD_ARCHIVE.value)))
+    stored: dict[UUID, dict[str, bool]] = {}
+    for row in session.execute(select(_KEYS)):
+        stored.setdefault(row.record_id, {})[row.key] = row.live
+    found = []
+    for model in (TerminalRecordRow, LugRecordRow):
+        for row in session.execute(select(model.id, model.fields)):
+            wanted = dict.fromkeys(terminal_parts(row.fields or {}), str(row.id).lower() not in archived)
+            if stored.get(row.id, {}) != wanted:
+                found.append((str((row.fields or {}).get("terArticle") or row.id), stored.get(row.id, {}), wanted))
+    return found
+
+
+def _twin_of(session: Session, record_id: UUID, key: str) -> tuple[str, str]:
+    """(the article of the row that holds the part, the title of its table)."""
+    for model in (TerminalRecordRow, LugRecordRow):
+        with session.no_autoflush:
+            row = session.execute(select(model.tab, model.fields).where(model.id == record_id)).first()
+        if row is not None:
+            return terminal_parts(row.fields or {}).get(key, ""), TERMINAL_TITLES[row.tab]
+    return "", ""
 
 
 class EquipmentOperationLinkRow(Base):
@@ -962,6 +1071,27 @@ class SqlAlchemyTechOperationRepository:
                      if (index in matched and matched[index].id in dead_ids) or
                      (record.tab.value not in _STABLE_TABS and (family_root(record.tab), record.mirror_key) in mirrors))
 
+    def _refuse_twin(self, record, before) -> None:
+        """A terminal that takes a part it did not have (a new row, a renamed one): one that is there refuses it before anything is written — an archived one
+        too, the person returns that instead of a second row. Whoever writes past this, the index still refuses a live one (`_sync_terminal_keys`)."""
+        known = terminal_parts(before)
+        fresh = {key: article for key, article in terminal_parts(record.fields).items() if key not in known}
+        found = self.session.execute(select(_KEYS).where(_KEYS.c.key.in_(fresh), _KEYS.c.record_id != record.id).order_by(_KEYS.c.live.desc(), _KEYS.c.key)).first() \
+            if fresh else None
+        if found is None:
+            return
+        article, table = _twin_of(self.session, found.record_id, found.key)
+        raise TerminalTwinError(fresh[found.key], article, table="" if table == TERMINAL_TITLES[record.tab.value] else table,
+                                archived=None if found.live else self.session.scalar(select(ReferenceEntryRow.value).where(
+                                    ReferenceEntryRow.kind == ReferenceKind.RECORD_ARCHIVE.value,
+                                    ReferenceEntryRow.normalized_key == str(found.record_id).lower())) or "")
+
+    def live_twin(self, record) -> str:
+        """The article of a live row of the record's part («Вернуть из архива» of a terminal: only one of them can be live); "" — none."""
+        found = self.session.execute(select(_KEYS).where(
+            _KEYS.c.key.in_(terminal_parts(record.fields)), _KEYS.c.live, _KEYS.c.record_id != record.id).order_by(_KEYS.c.key)).first()
+        return _twin_of(self.session, found.record_id, found.key)[0] if found is not None else ""
+
     def _put(self, record, *, row=None):
         from . import equipment_identity as identity
         if (record.tab == TechOperationTab.MEASURING or (row is not None and row.tab == "ob_measuring")
@@ -1070,7 +1200,11 @@ class SqlAlchemyTechOperationRepository:
                 record = replace(record, fields=fields, normalized_search=search)
         if record.tab == TechOperationTab.OPERATION:
             identity.check_operation_cells(self.session, record.fields, before[0] if before else None)
+        if record.tab in TERMINAL_TABS:
+            self._refuse_twin(record, before[0] if before else {})
         row = self._put(record, row=row)
+        if record.tab in TERMINAL_TABS:
+            self.session.flush()  # the keys go with their row: a part another writer has just taken refuses this row, not the commit
         if row.tab in _STABLE_TABS:
             identity.after_save(self.session, row, before[0] if before else None, before[1] if before else "")
 
@@ -1121,6 +1255,7 @@ class SqlAlchemyTechOperationRepository:
             if record.tab in keep_tabs:
                 continue
             wanted.append((record, row))
+        wanted = self._without_kept_parts(wanted, protected, skipped)
         retained = protected | {row.id for _, row in wanted if row is not None}
         gone = {row.id for row in rows if row.id not in retained}
         identity.check_deletable(self.session, gone, reload=True)
@@ -1144,6 +1279,26 @@ class SqlAlchemyTechOperationRepository:
         meta.record_count = sum(self.counts().values())
         self.session.flush()
         return skipped
+
+    def _without_kept_parts(self, wanted, protected, skipped):
+        """A mirror row of a part whose row stays — edited in ERP, archived, of a table the reload leaves alone — is skipped and counted like the ERP's other
+        rows; two rows of one part in the mirror itself stop the reload with both named: which of them is right nobody here can say."""
+        if not any(record.tab in TERMINAL_TABS for record, _row in wanted):
+            return wanted
+        kept = {key for key, record_id in self.session.execute(select(_KEYS.c.key, _KEYS.c.record_id)) if record_id in protected}
+        seen: dict[str, tuple[int, str]] = {}
+        result = []
+        for place, (record, row) in enumerate(wanted):
+            parts = terminal_parts(record.fields) if record.tab in TERMINAL_TABS else {}
+            if kept.intersection(parts):
+                key = family_root(record.tab).value
+                skipped[key] = skipped.get(key, 0) + 1
+                continue
+            for key, article in parts.items():
+                if seen.setdefault(key, (place, article))[0] != place:
+                    raise ReferenceValidationError(f"В таблице терминалов две строки одной детали: «{seen[key][1]}» и «{article}» — оставьте одну, ничего не загружено")
+            result.append((record, row))
+        return result
 
     def metadata(self):
         row = self.session.get(TechOperationSnapshotRow, "current")

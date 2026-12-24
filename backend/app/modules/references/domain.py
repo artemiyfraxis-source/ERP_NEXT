@@ -22,6 +22,24 @@ class StaleRecordError(Exception):
     pass
 
 
+class TerminalTwinError(ReferenceValidationError):
+    """A second row of one part in «Терминалы» / «Наконечники» (`technology.part_keys`; the UNIQUE index of `terminal_article_keys` holds the same). `article` —
+    the one being written, `twin` — the one of the row that is there, `table` — its table, "" — the table being written; `archived` — why it is in the archive,
+    None — it is not. A race lost at the index knows neither row: `twin` is ""."""
+
+    def __init__(self, article: str, twin: str = "", *, table: str = "", archived: str | None = None) -> None:
+        self.article, self.twin, self.table, self.archived = article, twin, table, archived
+        where = f" в таблице «{table}»" if table else ""
+        if not twin:
+            words = f"Деталь «{article}» только что записали другой строкой — обновите список и откройте её"
+        elif archived is None:
+            words = f"Эта деталь уже есть в базе{where} — «{twin}»: вторую строку не создаю, откройте имеющуюся"
+        else:
+            words = (f"Эта деталь уже есть в базе{where} — «{twin}», но запись в архиве" + (f" (причина: {archived})" if archived else "")
+                     + ". Включите «Архив» над таблицей и верните её из архива — вторую такую запись не создаю")
+        super().__init__(words)
+
+
 class ReferenceKind(str, Enum):
     SUPPLIER = "supplier"
     COUNTRY = "country"

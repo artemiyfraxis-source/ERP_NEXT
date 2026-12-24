@@ -1057,3 +1057,63 @@ def _attempt(run):
         return run()
     except Exception as error:  # noqa: BLE001 — the test reads what the writer got
         return error
+
+
+# --- 0276: «одна деталь — одна действующая строка», two writers at once ---
+
+def _write_part(sessions, how: str, article: str, uow=None):
+    """One way to write the part. A command takes its locks first (`_check_unique`, `lock_new_identities`), a data script — `save` alone — none."""
+    from app.modules.references.application import EditRecordCommand, FieldEdit, edit_record
+    held = uow or SqlAlchemyReferencesUnitOfWork(sessions)
+    if how == "загрузка":
+        return _ter_load(sessions, {"terArticle": article}, {"terArticle": f"РЯДОМ-{article[-4]}"}, uow=held)
+    if how == "запись":
+        return create_record(CreateRecordCommand(tab=TechOperationTab.LUG, fields={"terArticle": article, "terSeries": "XH"}, actor=ACTOR, now=NOW), held)
+    if how.startswith("правка"):
+        field = "terArticle" if how == "правка REEL" else "terArticleBag"
+        [record] = _named(sessions, "ДРУГАЯ-1")
+        return edit_record(EditRecordCommand(record_id=record.id, edits=(FieldEdit(field, record.fields[field], article),), actor=ACTOR, now=NOW), held)
+    if how == "возврат":
+        [record] = _named(sessions, article)
+        return set_record_archived(RecordArchiveCommand(record_id=record.id, reason="нужна", actor=ACTOR, now=NOW, archive=False, brought=()), held)
+    with held:
+        held.tech_operations.save(_part_row(article))
+        held.commit()
+
+
+def _part_row(article: str):
+    from app.modules.references.domain import TechOperationRecord
+    return TechOperationRecord.create(tab=TechOperationTab.TERMINAL, display_text=article, search_text="", source_sheet="", sort_key=article,
+                                      fields={"terArticle": article, "terArticleBag": ""}, edited_in_erp=True)
+
+
+SEEN, AT_THE_INDEX = "ГОНКА 2.5-4", "только что записали другой строкой"
+
+
+@pytest.mark.parametrize(("first", "second", "said"), [
+    ("запись", "запись", SEEN), ("загрузка", "запись", SEEN), ("правка BAG", "запись", SEEN), ("запись", "правка REEL", SEEN),  # the locks: the later one sees the row
+    ("возврат", "возврат", "Вернуть нельзя: действует «ГОНКА 2.5-4»"),
+    ("скрипт", "запись", AT_THE_INDEX), ("запись", "скрипт", AT_THE_INDEX), ("скрипт", "загрузка", "появилась, пока загрузка ждала")])  # no locks: the index
+def test_two_writers_of_one_part_by_two_signs_one_wins_and_the_other_is_told(sessions, first, second, said):
+    """The later one waits — for the locks, or for the index where one of the two is a script — and is refused in words (422), not with an error of the server."""
+    from fastapi import HTTPException
+    from app.modules.references.api import _run_edit
+    from app.modules.references.infrastructure import terminal_key_drift
+    from app.modules.references.technology import terminal_parts
+    from tests.references.legacy_rows import plant
+    if "правка" in first + second:
+        plant(sessions, _part_row("ДРУГАЯ-1"))
+    if first == "возврат":
+        plant(sessions, _part_row("ГОНКА 2.5-4"), archived="дубль")
+        plant(sessions, _part_row("ГОНКА 2,5-4"), archived="дубль")
+    result = _behind(sessions, lambda uow: _write_part(sessions, first, "ГОНКА 2.5-4", uow), lambda: _run_edit(lambda: _write_part(sessions, second, "ГОНКА 2,5-4")))
+    if second == "загрузка":  # only its row of the part is refused, the row beside it is written
+        assert result.created == ["РЯДОМ-,"] and [item.key for item in result.refused] == ["ГОНКА 2,5-4"], result
+        assert said in result.refused[0].reason
+    else:
+        assert isinstance(result, HTTPException) and result.status_code == 422 and said in result.detail, getattr(result, "detail", result)
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        archived = archived_record_reasons(uow)
+        rows = [record for record in uow.tech_operations.list(tab=(TechOperationTab.TERMINAL, TechOperationTab.LUG), query="", limit=1000) if record.id not in archived]
+        part = set(terminal_parts({"terArticle": "ГОНКА 2.5-4"}))
+        assert sum(bool(part & set(terminal_parts(record.fields))) for record in rows) == 1 and terminal_key_drift(uow.session) == []

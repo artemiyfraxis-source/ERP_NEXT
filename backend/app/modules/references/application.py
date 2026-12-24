@@ -44,9 +44,9 @@ from .equipment import (
     prepare_equipment, normalize_equipment_fields, sync_name_edits, updated_display,
 )
 from .technology import (
-    COAX_CABLE_DIAMETERS_REASON, TECH_SNAPSHOT_SCHEMA_VERSION, _decimal_article, is_coax_cable_column, checked_numbers,
+    COAX_CABLE_DIAMETERS_REASON, TECH_SNAPSHOT_SCHEMA_VERSION, is_coax_cable_column, checked_numbers,
     operation_grade_problem, schema_columns,
-    schema_display_text, schema_keys, stored_schema_keys, sync_schema_fields, terminal_card_problems, terminal_field_twins,
+    schema_display_text, schema_keys, stored_schema_keys, sync_schema_fields, terminal_card_problems, terminal_field_twins, terminal_parts,
 )
 
 
@@ -66,6 +66,7 @@ class TechOperationRepository(Protocol):
     def deleted_mirror_records(self, records: tuple[TechOperationRecord, ...]) -> tuple[TechOperationRecord, ...]: ...
     def lock_identity(self, scope: str, key: str) -> None: ...  # held until the transaction ends (REFA-01)
     def lock_identities(self, scope: str, keys: Sequence[str]) -> None: ...  # the same, several keys in their order
+    def live_twin(self, record: TechOperationRecord) -> str: ...  # the article of a live row of the same part of a terminal; "" — none
     def replace(self, records: tuple[TechOperationRecord, ...], *, schema_version: int, source_updated_at: datetime | None, imported_at: datetime, keep_tabs: tuple[TechOperationTab, ...] = (), preserve_erp_edits: bool = False, keep_mirror_keys: frozenset[tuple[TechOperationTab, str]] = frozenset()) -> dict[str, int]: ...
     def metadata(self) -> dict | None: ...
 
@@ -426,15 +427,21 @@ def _lock_identity(uow: UnitOfWork, tab: TechOperationTab, key: str) -> None:
         uow.tech_operations.lock_identity(family_root(tab).value, key)
 
 
+def _part_locks(tab: TechOperationTab, fields: Mapping[str, str]) -> set[str]:
+    """The locks of a terminal's part (`technology.terminal_parts`): of two writers of one part by two signs the second one sees the row of the first and is
+    refused in words, not by the index."""
+    return {f"part|{key}" for key in terminal_parts(fields)} if tab in TERMINAL_TABS else set()
+
+
 def _check_unique(tab: TechOperationTab, fields: Mapping[str, str], uow: UnitOfWork,
                   self_id: UUID | None = None) -> None:
     """REFA-01: no second record of the same identity (`_identities`) in the base family — a double submit or a retry
     after a refusal gives one record. Read under the transaction of the write, after `_lock_identity`."""
     identities = dict(_identities(tab, fields))
+    if keys := sorted({*identities, *_part_locks(tab, fields)}):  # one order for every writer: two writers never wait on each other's second key
+        uow.tech_operations.lock_identities(family_root(tab).value, keys)
     if not identities:
         return
-    for key in sorted(identities):  # one order for every writer: two writers never wait on each other's second key
-        _lock_identity(uow, tab, key)
     for other in uow.tech_operations.list(tab=tab_family(tab), query="", limit=100_000):
         if other.id == self_id:
             continue
@@ -558,10 +565,7 @@ def load_keys(tab: TechOperationTab, row: Mapping[str, str]) -> set[str]:
     synced = sync_schema_fields(tab.value, {name: str(value or "").strip() for name, value in row.items()})
     if tab == TechOperationTab.OPERATION:
         return {code.casefold() for fields in (row, synced) if (code := operation_code(fields))}
-    keys = {key for fields in (row, synced) for key, _words in _identities(tab, fields)}
-    if tab in TERMINAL_TABS:  # «2,5» and «2.5» in two loads at once: the second one sees the row of the first and is refused
-        keys |= {f"sign|{_decimal_article(article)}" for fields in (row, synced) if (article := str(fields.get("terArticle") or "").strip())}
-    return keys
+    return {key for fields in (row, synced) for key in (*(key for key, _words in _identities(tab, fields)), *_part_locks(tab, fields))}
 
 
 def lock_new_identities(uow, tab: TechOperationTab, rows: Iterable[Mapping[str, str]]) -> None:
@@ -738,7 +742,8 @@ def _edit_in(record_id: UUID, edits: tuple[FieldEdit, ...], now: datetime, uow: 
     updated = replace(updated, normalized_search=_search_text(updated))
     _check_material_group(updated.tab, updated.fields, edited)
     _check_core_colors(record.cable_kind if record.tab in CABLE_TABS else None, updated.fields, edited)
-    if _identities(record.tab, record.fields) != _identities(record.tab, updated.fields):
+    if (_identities(record.tab, record.fields), _part_locks(record.tab, record.fields)) \
+            != (_identities(record.tab, updated.fields), _part_locks(record.tab, updated.fields)):  # a terminal — its BAG article too
         _check_unique(record.tab, updated.fields, uow, record.id)
     if record.cable_kind == CableKind.WIRE.value and edited & {MARK_FIELD, WIRE_COLOR_FIELD}:
         _check_wire_row(updated.fields, uow, record.id)
@@ -1540,6 +1545,11 @@ def set_record_archived(command: RecordArchiveCommand, uow: UnitOfWork) -> dict[
         same_key = records_of_key(record, uow)
         twins = [item for item in same_key if item.id not in others]
         brought: list[str] = []
+        if not command.archive and record.tab in TERMINAL_TABS:
+            uow.tech_operations.lock_identities(family_root(record.tab).value, sorted(_part_locks(record.tab, record.fields)))
+            if twin := uow.tech_operations.live_twin(record):
+                raise ReferenceValidationError(f"Вернуть нельзя: действует «{twin}» — это та же деталь, двух действующих строк у неё не бывает. "
+                                               "Сначала перенесите в архив ту")
         plan = () if command.archive else bring_up_to_date_plan(record, uow, others)
         if not command.archive and set(command.brought or ()) != {(edit.field, edit.old, edit.value) for edit in plan}:
             # exactly what the person was shown, both ways: the active row changed since, or went to the archive itself

@@ -19,6 +19,7 @@ from app.modules.warehouse.domain import StockLot
 from app.shared.bulk_import import ImportRowIn
 from app.shared.persistence import AuditEventRow
 from app.workflows import reference_usage
+from tests.references.legacy_rows import plant
 from tests.references.test_api import references_api  # noqa: F401  (fixture)
 from tests.references.test_stock_links import stock_refs  # noqa: F401  (fixture)
 
@@ -281,9 +282,7 @@ def test_an_import_updates_the_active_twin_of_an_archived_record(references_api)
     sessions = _sessions(client)
     active = _create(client, "ter", {"terArticle": "ARC-TWIN-1", "Производитель": "Тест", "terSeries": "XH"})
     stored = _stored(sessions, active["id"])
-    twin = replace(stored, id=uuid4(), fields={**stored.fields, "terStep": "9,9"})
-    _store(sessions, twin)
-    assert _archive(client, {"id": str(twin.id)}).status_code == 200
+    twin = plant(sessions, replace(stored, id=uuid4(), fields={**stored.fields, "terStep": "9,9"}), archived="дубль")
 
     report = import_rows("ter", SqlAlchemyReferencesUnitOfWork(sessions), [
         ImportRowIn(fields={"terArticle": "ARC-TWIN-1", "terStep": "1,7"})], ACTOR, NOW, dry_run=False)
@@ -684,8 +683,7 @@ def test_a_load_takes_the_spelling_an_active_record_has(references_api, active_f
     active, shelved = (replace(seed, id=uuid4(), display_text=article, sort_key=order, fields={**seed.fields, "terArticle": article})
                        for article, order in (("970300001", "a" if active_first else "z"), ("97030-0001", "m")))
     _store(sessions, active)
-    _store(sessions, shelved)
-    assert _archive(client, {"id": str(shelved.id)}).status_code == 200
+    plant(sessions, shelved, archived="дубль")
 
     report = import_rows("ter", SqlAlchemyReferencesUnitOfWork(sessions), [
         ImportRowIn(fields={"terArticle": "97030-0001", "terStep": "1,7"})], ACTOR, NOW, dry_run=False)
@@ -696,19 +694,22 @@ def test_a_load_takes_the_spelling_an_active_record_has(references_api, active_f
 
 
 def test_the_generators_form_takes_the_active_of_two_spellings(references_api):  # noqa: F811
-    """«Molex 97030-0001» of the form: two active rows under one key are nobody's; one of them archived as a duplicate — the norm of the other (review of #1673)."""
+    """«Molex 97030-0001» of the form where an older base has that article in the archive and «970300001» active: the norm of the active one (review of #1673).
+    The archived one does not come back beside it."""
+    from dataclasses import replace
     client = references_api
+    sessions = _sessions(client)
     assert client.put(f"{URL}/snapshot", json={"schema_version": 14, "records": [
-        {"tab": "ter", "display_text": article, "source_sheet": "БД.ТЕР", "fields": {"terArticle": article, "terCrimpHeight": height, "awgFrom": "24", "awgTo": "20"}}
-        for article, height in (("97030-0001", "0,90"), ("970300001", "1,10"))]}).status_code == 200
+        {"tab": "ter", "display_text": "970300001", "source_sheet": "БД.ТЕР", "fields": {"terArticle": "970300001", "terCrimpHeight": "1,10", "awgFrom": "24", "awgTo": "20"}}]}).status_code == 200
     ask = lambda article: client.post("/api/references/technology/resolve-terminal", json={"article": article, "wires": ["UL1007 22 AWG"]}).json()["crimp_height"]  # noqa: E731
-    rows = {record["fields"]["terArticle"]: record for record in _list(client, "ter")["records"]}
-    assert (ask("Molex 97030-0001"), ask("97030-0001"), ask("970300001")) == ("", "0,90", "1,10")
-    assert _archive(client, rows["97030-0001"], "дубль 970300001").status_code == 200
-    assert (ask("Molex 97030-0001"), ask("97030 0001")) == ("1,10", "1,10")
+    [active] = _list(client, "ter")["records"]
+    stored = _stored(sessions, active["id"])
+    shelved = plant(sessions, replace(stored, id=uuid4(), sort_key="0", fields={**stored.fields, "terArticle": "97030-0001", "terCrimpHeight": "0,90"}), archived="дубль 970300001")
+    assert (ask("Molex 97030-0001"), ask("97030 0001"), ask("970300001")) == ("1,10", "1,10", "1,10")
     assert ask("97030-0001") == "0,90"  # its own article, letter for letter: what already names an archived record still finds it
-    assert _archive(client, rows["97030-0001"], back=True).status_code == 200
-    assert ask("Molex 97030-0001") == ""
+    refused = _archive(client, {"id": str(shelved.id)}, back=True)
+    assert refused.status_code == 422 and refused.json()["detail"].startswith("Вернуть нельзя: действует «970300001» — это та же деталь"), refused.text
+    assert ask("Molex 97030-0001") == "1,10"
 
 
 @pytest.mark.parametrize("writer", ["правка", "архив", "строение", "раздел", "обжим", "загрузка", "перенос", "привязка склада"])
@@ -959,7 +960,7 @@ def test_the_check_of_the_issued_etk_is_its_own_request_and_says_when_it_cannot(
     alone = client.get(f"{URL}/{record['id']}/reissue").json()
     assert (alone["cards"], alone["failed"], alone["touches"]) == ([], False, False)  # no twin: nothing a card reads changes
     from dataclasses import replace
-    _store(_sessions(client), replace(_stored(_sessions(client), record["id"]), id=uuid4()))
+    plant(_sessions(client), replace(_stored(_sessions(client), record["id"]), id=uuid4()), archived="дубль")
     assert client.get(f"{URL}/{record['id']}/reissue").json()["failed"] is True
 
 
