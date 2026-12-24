@@ -193,6 +193,12 @@ it("while a new reference curve waits for a connection, the main key says where 
   expect(action("reference", "running", { label: "развёртка", state: "running", since: "" }).label).toBe("Выполняется…");
   expect(action("compare", "pending").label).toBe("Выполняется…");
   expect(action("reference", "refused")).toEqual({ kind: "measure", label: "Измерить" });   // её прервали: стенд свободен
+  // Держит стенд или нет — говорит сервер: шаг прерван, а мера или контрольный переход на кабелях.
+  const held = (mode: "compare" | "reference", holds: string) => { const value = state();
+    value.session = { ...value.session!, checks: [{ id: "c", version: 1, kind: "weekly", mode, status: "refused", phases: [], result_text: null, refusal: null, holds, started_at: "", finished_at: null }] };
+    return benchMainAction(value, target, plan); };
+  expect(held("reference", "Идёт съёмка эталонной кривой: закончите её или начните заново")).toEqual({ kind: "wait", label: "Измерить", reason: "Кривую снимают в новом окне — закончите её там" });
+  expect(held("compare", "Идёт еженедельная проверка ВАЦ: закончите её или начните заново")).toEqual({ kind: "wait", label: "Измерить", reason: "Идёт еженедельная проверка ВАЦ: закончите её или начните заново" });
 });
 
 it("the check the screen is in: the last one that has not finished, a lost sweep of its phase included", () => {

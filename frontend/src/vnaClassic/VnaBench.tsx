@@ -2052,8 +2052,8 @@ function ChecksPanel({ state, session, canEdit, busy, act }: {
 }) {
   const goesOn = (check: VnaBenchCheck) => check.status === "pending" || check.status === "running";
   const active = session?.checks.find((check) => goesOn(check) && !isCurveRun(check)) ?? null;
-  // Прервалась, а подключение уже снято, — тоже идёт: его ещё ждёт новое окно.
-  const latest = session?.checks.at(-1), curve = Boolean(latest && isCurveRun(latest) && !latest.finished_at && (goesOn(latest) || latest.phases.some((phase) => phase.status === "passed")));
+  // Держит стенд — тоже идёт, чем бы ни прервался последний шаг: её ещё ждёт новое окно.
+  const curve = session?.checks.some((check) => isCurveRun(check) && (goesOn(check) || Boolean(check.holds)));
   const lastOf = (kind: VnaBenchCheckKind) => [...(session?.checks ?? [])].reverse().find((check) => check.kind === kind && check !== active && !isCurveRun(check));
   const stepsDone = session ? calibrationDone(session) : false;
   const canStart = Boolean(session) && stepsDone && state.calibration.valid && !active && !curve;   // новая проверка бросила бы снятое

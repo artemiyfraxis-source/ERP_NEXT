@@ -287,10 +287,12 @@ it("the same item through other adapters: the plan on the screen is not the lost
   expect(key).toBeDisabled();
 });
 
-it("a lost phase of a check: «Повторить» is the main key only while nothing else is chosen", async () => {
+it.each([["holds the stand", "Идёт еженедельная проверка ВАЦ: закончите её или начните заново", "Начните проверку заново."],   // замеру сервер откажет
+  ["holds nothing any more", null, "Измерьте выбранное — или начните проверку заново."]])(
+"a lost phase of a check that %s: «Повторить» is the main key only while nothing else is chosen", async (_, holds, advice) => {
   const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state({ state: "ready", failure: null, error: null, can_retry: false }));
   vi.spyOn(vnaBenchApi, "plan").mockRejectedValue(new Error("план здесь не важен"));
-  const check = { id: "k1", version: 41, kind: "weekly" as const, status: "refused" as const, phases: [], result_text: null, refusal: null, started_at: FROM, finished_at: null };
+  const check = { id: "k1", version: 41, kind: "weekly" as const, status: "refused" as const, phases: [], holds, result_text: null, refusal: null, started_at: FROM, finished_at: null };
   const failed = state({ checks: [check], failure: { ...UNSENT, name: "контрольная мера СИ.009", target: null, through: null, chain_token: null, capture: null, check_id: "k1" } });
   show(failed);
   const key = await screen.findByRole("button", { name: "Повторить: контрольная мера СИ.009" });
@@ -299,7 +301,7 @@ it("a lost phase of a check: «Повторить» is the main key only while n
   await choose(si("СИ.035"));
   await waitFor(() => expect(screen.getByRole("button", { name: "Повторить: контрольная мера СИ.009" })).toBeDisabled());
   expect(screen.getByRole("button", { name: "Повторить: контрольная мера СИ.009" }).closest("[role=alert]")).toHaveTextContent(
-    "«Повторить» снимет фазу проверки: контрольная мера СИ.009. Начните проверку заново — или измерьте выбранное, если в ней ещё ничего не снято.");
+    `«Повторить» снимет фазу проверки: контрольная мера СИ.009. ${advice}`);
   expect(retry).not.toHaveBeenCalled();
 });
 

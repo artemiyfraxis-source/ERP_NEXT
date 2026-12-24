@@ -5,6 +5,7 @@ import { formatDayMonth, formatMoment, formatNumber } from "./format";
 import { formatServerClock, serverDay } from "./serverTime";
 import { otkTarget } from "./VnaWizard";
 import { vnaBenchApi, type VnaBenchDue, type VnaBenchState, type VnaBenchTarget, type VnaHistoryRow } from "./vnaBenchApi";
+import { begunCheck, checkWhere } from "./vnaBenchWorkflow";
 import type { StandChain, StandStatus, StandTodo } from "./vnaStandModel";
 import { countedMeasure, latestVerdict } from "./vswrLegacyBorder";
 
@@ -66,14 +67,19 @@ export function checkNotice(due: VnaBenchDue, stopped = false): { head: string; 
   return { head: due.status === "overdue" ? `${name} просрочена${day ? ` с ${day}` : ""}` : `${name}: срок сегодня${day ? `, ${day}` : ""}`,
     rest: rest(due.last_at ? `последняя ${dayOf(due.last_at)}` : "раньше не выполнялась"), failed: false };
 }
-export function VnaCheckNotice({ state, onChecks }: { state: VnaBenchState; onChecks?: () => void }) {
+/** Одна строка о проверках ВАЦ. Проверка держит стенд — строка о ней, и клавиши при ней нет: к проверке ведёт главная клавиша пульта
+ *  (`led`). Сроки остальных вернутся, когда она кончится. */
+export function VnaCheckNotice({ state, onChecks, led = false }: { state: VnaBenchState; onChecks?: () => void; led?: boolean }) {
+  const begun = state.session?.status === "open" ? begunCheck(state.session) : null;
+  if (begun) return <div className="vb-notice" data-tone="warn" role="status">
+    <p><b>Проверка ВАЦ начата: {checkWhere(begun)}</b> — изделия не измеряются</p></div>;
   const due = (state.due ?? []).filter((one) => one.kind !== "flex"), stopped = due.some((one) => one.status === "failed");
   // Та, что остановила замеры, — первой строкой.
   const notes = due.map((one) => checkNotice(one, stopped)).filter((one): one is NonNullable<typeof one> => one !== null).sort((a, b) => Number(b.failed) - Number(a.failed));
   if (!notes.length) return null;
   return <div className="vb-notice" data-tone={notes.some((one) => one.failed) ? "danger" : "warn"}>
     <div>{notes.map((one) => <p key={one.head}><b>{one.head}</b>{one.rest && <> <span>{one.rest}</span></>}</p>)}</div>
-    {onChecks ? <button type="button" className="secondary" onClick={onChecks}>Проверить ВАЦ</button> : <span>Проверка — в открытом сеансе</span>}
+    {led ? null : onChecks ? <button type="button" className="secondary" onClick={onChecks}>Проверить ВАЦ</button> : <span>Проверка — в открытом сеансе</span>}
   </div>;
 }
 

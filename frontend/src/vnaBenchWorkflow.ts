@@ -29,25 +29,30 @@ export interface BenchChosen { target: VnaBenchTarget | null; capture: KitCaptur
   /** «Повторить» отказано: сторона перехода на странице не та, что на стенде, — исправить её и прочитать план заново. */
   turned?: (text: string, after: VnaBenchState) => void }
 
+/** Проверка, которая держит стенд: на кабелях её мера или контрольный переход, изделия не меряют. Какая и почему — говорит сервер. */
+export const begunCheck = (session: VnaBenchSession | null): VnaBenchCheck | null => session?.checks.find((check) => check.holds) ?? null;
 /** Незаконченная проверка сеанса: на кабелях её мера. */
 export const openCheck = (session: VnaBenchSession | null): VnaBenchCheck | null => {
   const last = session?.checks.at(-1);
-  return last && !last.finished_at && last.status !== "passed" && last.status !== "failed" ? last : null;
+  return begunCheck(session) ?? (last && !last.finished_at && last.status !== "passed" && last.status !== "failed" ? last : null);
 };
 
 const goesOn = (check: VnaBenchCheck) => check.status === "pending" || check.status === "running";
 /** Съёмка новой эталонной кривой — не проверка. */
 export const isCurveRun = (check: VnaBenchCheck) => check.kind === "reference";
-/** Подключения незаконченной проверки, которых нет в журнале: новая проверка их не возьмёт. */
-export const unwritten = (check: VnaBenchCheck): number => check.phases.filter((phase) => isMeasured(phase) && (!check.journaled || phase.again)).length;
-/** Проверка, сквозь которую не меряют: в ней снято подключение, и её ещё продолжают — на кабелях её мера или контрольный переход, чем бы ни
- *  прервался последний шаг. Замеру откажет и сервер (`refuse_over_a_check`). Съёмку кривой бросает любая новая проверка, ежемесячную —
- *  только новая ежемесячная. */
-export const begunCheck = (session: VnaBenchSession | null): VnaBenchCheck | null => {
-  const checks = session?.checks ?? [], last = checks.at(-1), monthly = [...checks].reverse().find((check) => check.kind === "monthly");
-  return [last && isCurveRun(last) ? last : null, monthly].find((check) => check && !check.finished_at && unwritten(check) > 0) ?? null;
-};
-/** Проверка, с которой работают в окне «Проверки ВАЦ»: идёт или ждёт подключения. Нет такой — последняя, с которой ещё есть что делать:
+/** Проверка не закончена, и продолжают её: идёт, ждёт подключения или держит стенд, чем бы ни прервался её последний шаг. */
+export const isUnderway = (check: VnaBenchCheck): boolean => !check.finished_at && (goesOn(check) || Boolean(check.holds));
+/** Где проверка сейчас: «шаг 5 из 21», «подключение 2 из 3» — счёт по строкам не рвётся. "" — шагов нет: меры ещё читают или карточка стенда их
+ *  не описывает. */
+export function checkStep(check: VnaBenchCheck): string {
+  const made = check.phases.filter(isMeasured).length, all = check.phases.length;
+  return made < all ? `${check.kind === "monthly" ? "шаг" : "подключение"} ${made + 1}\u00a0из\u00a0${all}` : "";
+}
+const CHECK_WORDS: Record<string, string> = { weekly: "еженедельная", monthly: "ежемесячная", reference: "эталонная кривая" };
+/** Какая проверка и где она сейчас: «эталонная кривая, подключение 2 из 3». */
+export const checkWhere = (check: VnaBenchCheck): string => [CHECK_WORDS[check.kind] ?? "плановая", checkStep(check)].filter(Boolean).join(", ");
+/** Проверка, с которой работают в окне «Проверки ВАЦ»: та, что держит стенд, — к ней ведёт и главная клавиша; кривая, снятая до конца или
+ *  только начатая, подождёт. Иначе та, что идёт или ждёт подключения. Нет и такой — последняя, с которой ещё есть что делать:
  *  ежемесячная, пока не пройдена (неоконченную сервер продолжит с того же шага и после другого ряда или сбоя — состояние у неё тогда
  *  «refused», у непройденной можно повторить меру); еженедельная непройденная, пока журнал не знает пройденной (`weekly` — её срок); новая
  *  кривая, пока ждёт утверждения или не снята до конца, если после неё ничего не проверяли. */
@@ -59,7 +64,7 @@ export const workingCheck = (session: VnaBenchSession | null, weekly?: VnaBenchD
     if (!isCurveRun(check)) return false;   // изгиб и еженедельная прежнего сервера: сделаны — и всё
     return check.status === "passed" ? check.approved === false : last && check.phases.some(isMeasured);
   };
-  return checks.find(goesOn) ?? [...checks].reverse().find((check, index, latest) => left(check, index === 0)
+  return begunCheck(session) ?? checks.find(goesOn) ?? [...checks].reverse().find((check, index, latest) => left(check, index === 0)
     && !latest.slice(0, index).some((one) => one.kind === check.kind)) ?? null;
 };
 
@@ -168,8 +173,8 @@ export function benchMainAction(state: VnaBenchState, target: VnaBenchTarget | n
     || session.items.some((item) => item.connections.some((connection) => connection.status === "running"))
     || session.checks.some((check) => check.status === "running"));
   if (running) return { kind: "wait", label: "Выполняется…", reason: "Дождитесь завершения текущего действия" };
-  // Проверка ждёт подключения меры, а её окно закрыто: ничего не выполняется — следующий шаг там. Без калибровки её не продолжить. Съёмку
-  // кривой могли начать и случайно: пока в ней ничего не снято, выбранное изделие меряют, — если не начата и ежемесячная до неё.
+  // Проверка держит стенд или ждёт подключения, а её окно закрыто: ничего не выполняется — следующий шаг там. Без калибровки её не
+  // продолжить. Съёмку кривой могли открыть и случайно: пока «Измерить» в ней не нажимали, выбранное изделие меряют.
   const begun = begunCheck(session), waits = begun ?? session?.checks.find((check) => check.status === "pending");
   if (waits && state.calibration.valid && (begun || !target || !isCurveRun(waits))) return { kind: "check", label: "Продолжить проверку ВАЦ" };
   if (!session) return { kind: "open", label: target?.kind === "assembly" ? "Открыть сеанс для КБ" : "Открыть сеанс" };

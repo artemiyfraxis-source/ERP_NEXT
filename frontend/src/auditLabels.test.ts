@@ -230,21 +230,24 @@ it("reads what was decided about a check of the VNA: the piece taken once more a
   expect(auditDetails(asked, "production.vna_check_repeat_asked"))
     .toBe("мера: КЗ розетка, 6650F27-DF, порт 1 · вне допуска: КЗ п.1 — Δ отражения 0,8 дБ при пределе 0,61 дБ · причина: не затянул ключом");
   const left = { session_id: "15a1ac70-e92c-4a5f-ad12-4a14d7ee5138", check_id: "15e010b2-8450-4147-adc7-afc26e99b98b", made: 7 };
-  expect(auditEventName("production.vna_check_abandoned")).toBe("Незаконченная проверка ВАЦ брошена, начата новая");
-  expect(auditDetails({ ...left, out: ["ХХ п.1 — Δ отражения 0,8 дБ при пределе 0,61 дБ", "СН п.1 — |Г| 0,5 при пределе 0,25"] }, "production.vna_check_abandoned"))
-    .toBe("снято подключений: 7 · вне допуска: ХХ п.1 — Δ отражения 0,8 дБ при пределе 0,61 дБ; СН п.1 — |Г| 0,5 при пределе 0,25");
-  expect(auditDetails({ ...left, out: [] }, "production.vna_check_abandoned")).toBe("снято подключений: 7 · всё снятое в допуске");
+  expect(auditEventName("production.vna_check_abandoned")).toBe("Начатая проверка ВАЦ прервана");
+  const said = (details: object) => auditDetails({ ...left, ...details }, "production.vna_check_abandoned");
+  expect(said({ out: ["ХХ п.1 — Δ отражения 0,8 дБ при пределе 0,61 дБ", "СН п.1 — |Г| 0,5 при пределе 0,25"] }))
+    .toBe("ежемесячная · снято подключений: 7 · вне допуска: ХХ п.1 — Δ отражения 0,8 дБ при пределе 0,61 дБ; СН п.1 — |Г| 0,5 при пределе 0,25 · начата новая");
   const last_at = new Date(2026, 11, 23, 14, 5).toISOString();   // проверку могли бросить задолго до новой, в закрытом сеансе
-  expect(auditDetails({ ...left, last_at, operator: "Петрова К.", out: [] }, "production.vna_check_abandoned"))
-    .toBe("снято подключений: 7, последнее 23.12.2026 14:05 · всё снятое в допуске · проводил: Петрова К.");
+  expect(said({ last_at, operator: "Петрова К.", out: [] }))
+    .toBe("ежемесячная · снято подключений: 7, последнее 23.12.2026 14:05 · всё снятое в допуске · проводил: Петрова К. · начата новая");
   const other = "19c2a3f0-1b1e-4a37-9d2c-5a3c8f0b7e11";   // начата ли новая в том же сеансе; прежние события этого не говорят
-  expect(auditDetails({ ...left, out: [], new_session_id: left.session_id }, "production.vna_check_abandoned")).toBe("снято подключений: 7 · всё снятое в допуске");
-  expect(auditDetails({ ...left, out: [], new_session_id: other }, "production.vna_check_abandoned")).toBe("снято подключений: 7 · всё снятое в допуске · новая начата в другом сеансе");
+  expect(said({ out: [], new_session_id: left.session_id })).toBe("ежемесячная · снято подключений: 7 · всё снятое в допуске · начата новая");
+  expect(said({ out: [], new_session_id: other })).toBe("ежемесячная · снято подключений: 7 · всё снятое в допуске · новая начата в другом сеансе");
+  // Не новая проверка, а новая калибровка: сама проверка продолжится. Не снято ничего — и о допуске сказать нечего.
+  expect(said({ out: [], because: "calibration", calibration_id: other })).toBe("ежемесячная · снято подключений: 7 · всё снятое в допуске · калибровка закончилась: проверка пойдёт с первого подключения");
+  expect(said({ out: [], made: 0, because: "calibration" })).toBe("ежемесячная · снято подключений: 0 · калибровка закончилась: проверка пойдёт с первого подключения");
+  expect(said({ kind: "weekly", made: 0, new_session_id: left.session_id })).toBe("еженедельная · снято подключений: 0 · начата новая");
   // Съёмку кривой с допуском не сравнивают: говорят, сколько снято и насколько второе подключение отличалось от первого.
-  const curve = { ...left, kind: "reference", made: 2, new_session_id: left.session_id, seen: ["подключение 2 — отличие от первого: КСВН 0,003 при U 0,016, S21 0,01 дБ при U 0,1 дБ"] };
-  expect(auditDetails(curve, "production.vna_check_abandoned"))
-    .toBe("съёмка эталонной кривой · снято подключений: 2 · подключение 2 — отличие от первого: КСВН 0,003 при U 0,016, S21 0,01 дБ при U 0,1 дБ");
-  expect(auditDetails({ ...curve, made: 1, seen: [] }, "production.vna_check_abandoned")).toBe("съёмка эталонной кривой · снято подключений: 1");
+  const curve = { kind: "reference", made: 2, new_session_id: left.session_id, seen: ["подключение 2 — отличие от первого: КСВН 0,003 при U 0,016, S21 0,01 дБ при U 0,1 дБ"] };
+  expect(said(curve)).toBe("съёмка эталонной кривой · снято подключений: 2 · подключение 2 — отличие от первого: КСВН 0,003 при U 0,016, S21 0,01 дБ при U 0,1 дБ · начата новая");
+  expect(said({ ...curve, made: 1, seen: [] })).toBe("съёмка эталонной кривой · снято подключений: 1 · начата новая");
 });
 
 it("reads the reference value correction from a maintenance script", () => {

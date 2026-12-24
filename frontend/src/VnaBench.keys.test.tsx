@@ -39,8 +39,8 @@ const STEPS: Record<string, (target: VnaBenchTarget) => object> = {
   "not calibrated, only the stop is left": () => ({ ...failure({}), can_retry: false, steps: COLD }), "not calibrated, must be repeated": () => ({ ...failure({ go_on: false }), steps: COLD }),
   "a view is lost": () => failure({}), "this sweep is lost": (target) => failure({ name: "она", target }), "another sweep is lost": () => failure({ name: "другая", target: { ...kb, position: 9 } }),
   "the VNA is off": () => ({ off: true }), "must be repeated": () => failure({ go_on: false }), "only the stop is left": () => ({ ...failure({}), can_retry: false }),
-  // Подключение снято, а последний шаг прерван: проверка всё равно идёт — на кабелях её мера.
-  "a begun check was broken off": () => ({ checks: [{ id: "c1", version: 1, kind: "monthly", status: "refused", phases: [1, 2].map((no) => ({ key: "thru", label: "Перемычка", status: no === 1 ? "passed" : "pending", connection_no: no,
+  // «Измерить» в проверке нажали, а последний шаг прерван: она держит стенд — на кабелях её мера.
+  "a begun check was broken off": () => ({ checks: [{ id: "c1", version: 1, kind: "monthly", status: "refused", holds: "Идёт ежемесячная проверка ВАЦ: закончите её или начните заново", phases: [1, 2].map((no) => ({ key: "thru", label: "Перемычка", status: no === 1 ? "passed" : "pending", connection_no: no,
     connections_total: 3, result_text: null })), result_text: null, refusal: { code: "stopped", message: "" }, started_at: "2026-12-22T09:00:00+01:00", finished_at: null }] }),
   "a check of the VNA waits": () => ({ checks: [{ id: "c1", version: 1, kind: "monthly", status: "pending", phases: [{ key: "thru", label: "Перемычка", status: "pending", connection_no: 1, connections_total: 3, result_text: null }],
     result_text: null, refusal: null, started_at: "2026-12-22T09:00:00+01:00", finished_at: null }] }), "a failed check stops the VNA": () => ({ stopped: true }),

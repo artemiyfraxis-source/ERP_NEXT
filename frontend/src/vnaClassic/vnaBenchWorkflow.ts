@@ -100,13 +100,17 @@ export function benchStepAction(session: VnaBenchSession, calibrationValid: bool
 /** Съёмка новой эталонной кривой: три подключения с поворотом на 120°. Старое окно о повороте не просит — в нём её не ведут. */
 export const isCurveRun = (check: VnaBenchCheck) => check.mode === "reference";
 export const CURVE_ELSEWHERE = "Кривую снимают в новом окне";
+/** Проверка, которая держит стенд: изделия не меряют. Какая и почему — говорит сервер. */
+export const begunCheck = (session: VnaBenchSession | null): VnaBenchCheck | null => session?.checks.find((check) => check.holds) ?? null;
 
 /** Only UI navigation is derived here; the server remains the authority for commands and verdicts. */
 export function benchMainAction(state: VnaBenchState, target: VnaBenchTarget | null, plan: VnaBenchPlan | null): BenchAction {
   const session = state.session?.status === "open" ? state.session : null;
-  if (session && !session.command && session.checks.some((check) => isCurveRun(check) && check.status === "pending")) {
+  const begun = begunCheck(session);
+  if (session && !session.command && (begun ? isCurveRun(begun) : session.checks.some((check) => isCurveRun(check) && check.status === "pending"))) {
     return { kind: "wait", label: "Измерить", reason: `${CURVE_ELSEWHERE} — закончите её там` };
   }
+  if (session && !session.command && begun?.holds) return { kind: "wait", label: "Измерить", reason: begun.holds };
   const running = session && (session.command || session.steps.some((step) => step.status === "running")
     || session.items.some((item) => item.connections.some((connection) => connection.status === "running"))
     || session.checks.some((check) => check.status === "pending" || check.status === "running"));

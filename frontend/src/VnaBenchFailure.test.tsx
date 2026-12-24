@@ -194,16 +194,31 @@ it("a lost phase of a check: «Повторить» is the main key only while n
   expect(retry).not.toHaveBeenCalled();
 });
 
-it("a lost step while a check has a connection taken: nobody is told to measure an item through it", async () => {
+it("a lost step of a check: one key repeats it and one sentence says what else can be done; an item chosen meanwhile is taken off first", async () => {
   const phases = [1, 2, 3].map((no) => ({ key: "si009", label: "Контрольный переход ВО.004", status: no === 1 ? "passed" as const : "pending" as const, connection_no: no, connections_total: 3, result_text: null }));
-  const check = { id: "k1", version: 41, kind: "reference" as const, mode: "reference" as const, status: "refused" as const, phases, result_text: null, refusal: null, started_at: FROM, finished_at: null };
+  const check = { id: "k1", version: 41, kind: "reference" as const, mode: "reference" as const, status: "refused" as const, phases, result_text: null, refusal: null, holds: "Идёт съёмка эталонной кривой: закончите её или начните заново", started_at: FROM, finished_at: null };
   vi.spyOn(vnaBenchApi, "plan").mockRejectedValue(new Error("план здесь не важен"));
-  show(state({ checks: [check], failure: { ...UNSENT, name: "контрольный переход ВО.004", target: null, through: null, chain_token: null, capture: null, check_id: "k1", mode: "reference" } }));
+  show({ ...state({ checks: [check], failure: { ...UNSENT, name: "контрольный переход ВО.004", target: null, through: null, chain_token: null, capture: null, check_id: "k1", mode: "reference" } }),
+    due: [{ kind: "weekly", due_at: null, last_at: null, status: "due" }] });
+  const repeat = () => screen.getByRole("button", { name: "Повторить: контрольный переход ВО.004" }), main = () => [...document.querySelectorAll<HTMLButtonElement>(".vna-bench button.primary")].map((key) => key.textContent);
   const strip = (await screen.findByRole("button", { name: "Повторить: контрольный переход ВО.004" })).closest("[role=alert]")!;
-  expect(strip).toHaveTextContent("Можно и просто продолжить съёмку кривой — «Повторить» тогда пропадёт. Не помогает — «···», «Прервать сеанс».");
+  expect(strip.querySelector(".machine-muted")).toHaveTextContent(/^Не помогает — «···» → «Прервать сеанс»\.$/);
+  expect(main()).toEqual(["Повторить: контрольный переход ВО.004"]);
+  expect([document.querySelector(".vb-notice"), document.querySelectorAll(".vb-keys button").length]).toEqual([null, 0]);   // ни «Продолжить проверку», ни строки о сроках
+  expect(document.querySelector(".vb-read")).toHaveTextContent(/^Проверка ВАЦ: эталонная кривая, подключение 2 из 3\.$/);
   await choose(si("СИ.035"));
   await waitFor(() => expect(strip).toHaveTextContent("«Повторить» снимет фазу проверки: контрольный переход ВО.004. Уберите изделие со схемы."));
-  expect(document.querySelector(".vb-keys button.primary")).toHaveTextContent("Продолжить проверку ВАЦ");
+  expect([main(), (repeat() as HTMLButtonElement).disabled]).toEqual([["Убрать изделие"], true]);
+  fireEvent.click(within(strip as HTMLElement).getByRole("button", { name: "Убрать изделие" }));
+  await waitFor(() => expect(main()).toEqual(["Повторить: контрольный переход ВО.004"]));
+});
+
+it("a screen lost while a check holds the stand: the check may be gone on with, no item is advised", async () => {
+  const check = { id: "k1", version: 41, kind: "monthly" as const, status: "refused" as const, phases: [], result_text: null, refusal: null, holds: "Идёт ежемесячная проверка ВАЦ: закончите её или начните заново", started_at: FROM, finished_at: null };
+  show(state({ checks: [check], failure: { ...UNSENT, name: null, target: null, through: null, chain_token: null, capture: null, check_id: null } }));
+  const strip = (await screen.findByRole("button", { name: "Повторить" })).closest("[role=alert]")!;
+  expect(strip).not.toHaveTextContent("выбрать другое изделие");
+  expect(document.querySelector(".vb-keys")).toHaveTextContent("Продолжить проверку ВАЦ");
 });
 
 it("the phase of a check is repeated with the check the screen is in", async () => {

@@ -99,7 +99,7 @@ it("a check of the VNA that waits is finished at the bench: the panel says so an
     result_text: null, refusal: null, started_at: "2026-12-08T10:05:00+01:00", finished_at: null }];
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(waits);
   open();
-  expect(await screen.findByText("Проверка ВАЦ не закончена. Продолжите её в окне стенда: «Проверить ВАЦ».")).toBeInTheDocument();
+  expect(await screen.findByText("Проверка ВАЦ не закончена. Закончите её в окне стенда: «Продолжить проверку ВАЦ».")).toBeInTheDocument();
   await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
   expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Закрыть сеанс"]);
 });

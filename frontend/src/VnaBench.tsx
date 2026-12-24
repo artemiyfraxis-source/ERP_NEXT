@@ -27,7 +27,7 @@ import { VnaPlanAhead } from "./VnaPlanAhead";
 import { afterWrite, dropped, pendingPicks, pickPort, withPicks, withShown, type Picks, type Port } from "./vnaPicks";
 import { AGAIN, bareTarget, benchKey, needAhead, portsWords, usePlanBefore, withChosen } from "./vnaPlanBefore";
 import { TYPED_TEXT, Typed, useByHand, useTyped } from "./vnaTyped";
-import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, isCurveRun, kitDefaultFixtures, kitMainAction, linksKey, linksNamed, saidLinks, sideMark, openCheck, sameObject, withLinks, workingCheck, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
+import { begunCheck, benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, checkStep, checkWhere, isCurveRun, isUnderway, kitDefaultFixtures, kitMainAction, linksKey, linksNamed, saidLinks, sideMark, openCheck, sameObject, withLinks, workingCheck, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
 import {
   CALIBRATION_REFUSALS,
   arinstBenchApi,
@@ -1501,6 +1501,8 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     planning: Boolean(sessionId && target && !kitMode && !plan && !planError && !error) };
   // Потеряно одно, на схеме другое: «Повторить» не главная — главное снова то, что делают с выбранным.
   const lostOther = failedStep && session.can_retry ? lostElsewhere(session, chosen) : "", retryFirst = failedStep && !lostOther;
+  // Потерян шаг проверки — повторяют его, клавишей полосы: «Продолжить проверку» и строка о проверках рядом были бы о том же.
+  const lostCheck = Boolean(failedStep && session.failure?.check_id), begun = begunCheck(session);
   // Шаг нельзя оставить позади (`go_on: false`): любое другое действие сервер отклонит.
   const mustRetry = failedStep && session.can_retry && session.failure && !session.failure.go_on
     ? lostOther ? `Сначала вернитесь к ${lostOther} и нажмите «Повторить»` : "Сначала нажмите «Повторить» — кнопка вверху окна" : "";
@@ -1680,6 +1682,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     if (finalShown) return null;
     // Пока не выбрано, что меряем, кнопки «Измерить» нет: причина — строкой рядом (рендер владельца 21.12.2026).
     if (!target && action.kind === "measure") return null;
+    if (action.kind === "check" && (lostCheck || stopOnly)) return null;   // сначала то, что в полосе вверху
     return <button type="button" className={`${rank("action")} vna-big wide`} disabled={action.kind !== "check" && (Boolean(actionReason) || action.kind === "wait" || action.kind === "measure" && standWaits)}
       aria-describedby={calibrationWaits ? "vna-calibration-why" : buttonReason ? "vna-action-reason" : undefined} onClick={() => void execute()}>{action.label}</button>;
   }
@@ -1936,7 +1939,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     if (calibrationAction) return <>{kitLine}{calibrationProblem && <p className="vb-hint tone-warn">{calibrationProblem}</p>}{freshReadings && <p className="vb-hint">{calibrationSteps()}</p>}
       {freshReadings && gridText && <p className="cap">Сетка {gridText}</p>}{freshReadings && <p className="cap">{state.device.acm ? "АКМ был на связи при последнем опросе" : "Проверьте, что АКМ подключён по USB"}</p>}{calibrationWaits === standStatus.detail ? null : detail}{tail}</>;
     if (action.kind === "open") return <>{plan?.refusal && <p className="vb-hint">{refusalText(plan.refusal)}</p>}<p className="vb-hint">Сеанс откроется заново {plan?.grid_step_mhz ? `на сетке с шагом не крупнее ${formatNumber(plan.grid_step_mhz, { digits: 2 })} МГц` : "под этот объект"}, затем калибровка АКМ.</p>{tail}</>;
-    if (action.kind === "check") return <>{detail}{tail}</>;
+    if (action.kind === "check") return <>{lostCheck && begun ? <p className="vb-hint">Проверка ВАЦ: {checkWhere(begun)}.</p> : detail}{tail}</>;
     if (planError && target) return <>{detail}{tail}</>;
     if (todo && canEdit) {
       return <><TodoTable todo={todo} />{detail}{tail}</>; }
@@ -2022,7 +2025,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
       {!kitMode && <RecentMeasures refresh={recentKey} without={batch ? new Set(batch.serials.map((serial) => serial.factory_number ?? "")) : undefined} />}
     </VnaConsole>
     <div className="vb-display" hidden={!visible}>
-      {!kitMode && <VnaCheckNotice state={state} onChecks={openChecks} />}
+      {!kitMode && !lostCheck && <VnaCheckNotice state={state} onChecks={openChecks} led={action.kind === "check"} />}
       {error && <div className="error-banner" role="alert">{error}</div>}
       {passportError && <div className="error-banner" role="alert">{passportError}</div>}
       {candidates && candidates.length === 0 && (missing
@@ -2501,12 +2504,12 @@ function useVnaControl(state: VnaBenchState, waits: boolean): { control: VnaBenc
 
 interface CheckRow {
   key: string; title: string; what: string; due: { text: string; tone: string }; dueLabel: string; last?: VnaBenchCheck;
+  /** "" — клавиши нет: идёт развёртка этой проверки. */
   action: string; start: () => void; problem?: string;
+  /** Эта проверка идёт, и где она сейчас: вторую такую не начинают — только эту заново. */
+  now?: string;
   /** Можно и пока проверка идёт: начать её заново. */
   open?: boolean;
-  /** Еженедельная начата и ждёт подключения — в блоке выше: начинать нечего. Съёмку кривой начинают заново и с нуля: если разъём стенда
-   *  сменился, сервер советует именно это. */
-  idle?: boolean;
 }
 
 function ChecksPanel({ state, session, canEdit, busy, act }: {
@@ -2515,10 +2518,10 @@ function ChecksPanel({ state, session, canEdit, busy, act }: {
   const { control, fresh, error } = useVnaControl(state, Boolean(session.command)), adapter = control?.adapter, curve = control?.curve;
   const dueOf = (kind: VnaBenchCheckKind) => state.due.find((entry) => entry.kind === kind);
   const working = workingCheck(session, dueOf("weekly"));
-  const goesOn = working?.status === "pending" || working?.status === "running";
-  // Еженедельная и съёмка кривой, пока ждут подключения, остального не держат: их начинают и случайно, а сменились разъёмы стенда — подключения
-  // не дождаться, и сервер советует снять новую кривую. Ежемесячную бросает только новая ежемесячная.
-  const waits = working?.status === "pending" && working.kind !== "monthly", holds = goesOn && !waits;
+  const goesOn = Boolean(working && isUnderway(working));
+  // Еженедельная и съёмка кривой, пока ждут подключения, остальных проверок не держат: их начинают и случайно, а сменились разъёмы стенда —
+  // подключения не дождаться, и сервер советует снять новую кривую. Ежемесячную бросает только новая ежемесячная: остальные ждут её конца.
+  const locks = Boolean(goesOn && working && (working.kind === "monthly" || working.status === "running"));
   const byPiece = working?.kind === "monthly" && working.phases.every((phase) => phase.piece);
   // Неоконченная — в блоке выше: «прервано» в этой строке спорило бы с её кнопкой.
   const inBlock = (check: VnaBenchCheck) => check === working && !check.finished_at && (byPiece || goesOn || Boolean(check.mode));
@@ -2530,20 +2533,24 @@ function ChecksPanel({ state, session, canEdit, busy, act }: {
   const start = (kind: VnaBenchCheckKind, mode?: "reference") => void act(mode ? "check:curve" : `check:${kind}`,
     () => vnaBenchApi.startCheck(session.id, session.version, { kind, ...(mode && { mode }) }));
   const monthly = latest("monthly"), last = session.checks.at(-1), capture = last && isCurveRun(last) ? last : null;
+  /** Идущая проверка этого вида: и когда на кабелях ещё ничего нет, начать её можно только заново. */
+  const underway = (kind: VnaBenchCheck["kind"]) => { const check = latest(kind); return check && isUnderway(check) ? check : null; };
   /** Начать — и вместо незаконченной, на экране она или нет: сначала сказать, что в ней пропадёт. Ежемесячную бросает новая ежемесячная,
    *  съёмку кривой — любая: к ней потом не возвращаются. Согласие — о том, о чём спросили: уходит версия сеанса, что была на экране при
    *  вопросе. Пока отвечали, проверку продолжили в другом окне — сервер откажет, и новый вопрос назовёт уже новое. */
   const begin = async (kind: VnaBenchCheckKind, mode?: "reference") => {
-    const left = [kind === "monthly" ? monthly : null, capture].filter(canLeave), again = Boolean(mode) || left[0]?.kind === kind;
-    if (!left.length || await ask({ title: mode ? "Снять кривую заново?" : again ? "Провести проверку заново?" : `Начать ${kind === "monthly" ? "ежемесячную" : "еженедельную"} проверку?`,
-      action: again ? "Начать заново" : "Начать проверку", danger: true, text: leaveWords(...left) })) start(kind, mode);
+    const left = [kind === "monthly" ? monthly : null, capture].filter(canLeave), same = underway(mode ?? kind), again = Boolean(mode) || Boolean(same) || left[0]?.kind === kind;
+    if (!left.length && !same || await ask({ title: mode ? "Снять кривую заново?" : again ? "Провести проверку заново?" : `Начать ${kind === "monthly" ? "ежемесячную" : "еженедельную"} проверку?`,
+      action: again ? "Начать заново" : "Начать проверку", danger: true, text: left.length ? leaveWords(...left) : `${mode ? "Съёмка" : "Проверка"} начнётся с первого подключения. Калибровка останется.` })) start(kind, mode);
   };
-  const anew = canLeave(monthly) && monthly.status !== "running" && (!holds || monthly === working), leaves = canLeave(capture) && capture.status !== "running";
+  const anew = canLeave(monthly) && monthly.status !== "running" && (!locks || monthly === working), leaves = canLeave(capture) && capture.status !== "running";
   const shared = { session, calibration: state.calibration, canEdit, busy, act };
+  const going = (kind: VnaBenchCheck["kind"]) => { const check = underway(kind); return check && { now: ["идёт", checkStep(check)].filter(Boolean).join(": "),
+    action: check.status === "running" ? "" : "Начать заново…", open: check === working }; };
   const rows: CheckRow[] = CHECKS.map(({ kind, title, what }) => ({ key: kind, title, what, due: dueText(dueOf(kind)), dueLabel: "Срок", last: lastOf(kind),
-    action: leaves ? "Начать…" : "Начать", idle: waits && working.kind === kind, start: () => void begin(kind), ...(kind === "monthly" && anew && { action: "Начать заново…", open: true }), ...(kind === "weekly" && control && {
+    action: leaves ? "Начать…" : "Начать", start: () => void begin(kind), ...(kind === "monthly" && anew && { action: "Начать заново…", open: true }), ...going(kind), ...(kind === "weekly" && control && {
       title: adapter ? `${title} ${adapter.number}` : title, what: `${what}${control.limits_note && ` ${control.limits_note}.`}`, problem: control.compare_problem }) }));
-  if (control && adapter) rows.push({ key: "curve", title: `Эталонная кривая — переход ${adapter.number}`, action: leaves ? "Начать заново…" : "Снять кривую",
+  if (control && adapter) rows.push({ key: "curve", title: `Эталонная кривая — переход ${adapter.number}`, action: leaves ? "Начать заново…" : "Снять кривую", ...going("reference"),
     what: "Три подключения; с ней сравнивает еженедельная проверка. Действует после утверждения в карточке ВАЦ.", dueLabel: "Действует",
     due: control.waiting ? { text: "ждёт утверждения", tone: "tone-warn" } : curve ? { text: `от ${formatDay(viewerDay(curve.measured_at ?? curve.approved_at))}`, tone: "tone-ok" }
       : { text: "ещё не снята", tone: "tone-warn" },
@@ -2558,15 +2565,16 @@ function ChecksPanel({ state, session, canEdit, busy, act }: {
     {error && <div className="error-banner" role="alert">Контрольный переход не прочитан: {error}</div>}
     <table className="vna-bench-check-list" aria-label="Проверки ВАЦ">
       <thead><tr><th scope="col">Проверка</th><th scope="col">Что и критерий</th><th scope="col">Срок</th><th scope="col">В этом сеансе</th><th scope="col" aria-label="Действие" /></tr></thead>
-      <tbody>{rows.map(({ key, title, what, due, dueLabel, last, action, start: press, problem, open, idle }) => <tr key={key}>
+      <tbody>{rows.map(({ key, title, what, due, dueLabel, last, now, action, start: press, problem, open }) => <tr key={key}>
         <td><strong>{title}</strong></td>
-        <td className="wrap">{what}{canEdit && !holds && problem && <span className="tone-warn vna-check-problem">{problem}.</span>}</td>
+        <td className="wrap">{what}{canEdit && (!locks && problem ? <span className="tone-warn vna-check-problem">{problem}.</span>
+          : locks && !now && working?.kind === "monthly" && key !== "monthly" && <span className="muted-text vna-check-problem">Сначала закончите ежемесячную проверку.</span>)}</td>
         <td className={due.tone} data-label={dueLabel}>{due.text}</td>
-        <td className="result" data-label="В этом сеансе" data-empty={last ? undefined : ""}>{last ? <>
+        <td className="result" data-label={now ? undefined : "В этом сеансе"} data-empty={last || now ? undefined : ""}>{now ? <span className="num nowrap">{now}</span> : last ? <>
           {/* «Годен» — о приборе; снятая кривая ещё ждёт решения, о ней говорят слова. */}
           {!(isCurveRun(last) && last.finished_at) && <><Chip status={last.status} />{" "}</>}{last.result_text && <span className="num">{last.result_text}</span>}
           {last.refusal && <span className="tone-danger"> {refusalText(last.refusal)}</span>}</> : <span className="muted-text">—</span>}</td>
-        <td>{canEdit && <button type="button" className="secondary small" disabled={busy || !stepsDone || !state.calibration.valid || holds && !open || idle || Boolean(problem)} onClick={press}>{action}</button>}</td>
+        <td>{canEdit && action && <button type="button" className="secondary small" disabled={busy || !stepsDone || !state.calibration.valid || locks && !open || Boolean(problem)} onClick={press}>{action}</button>}</td>
       </tr>)}</tbody>
     </table>
   </div>;

@@ -710,8 +710,8 @@ it("a refusal that advises a new curve says where it is taken: there is no key f
   }
   // Замеру отказано: сквозь начатую съёмку не меряют — а закончить её можно только там.
   expect(refusalText({ code: "check_begun", message: "Идёт съёмка эталонной кривой: закончите её или начните заново" })).toBe("Идёт съёмка эталонной кривой: закончите её или начните заново. Кривую снимают в новом окне.");
-  expect(refusalText({ code: "check_begun", message: "Идёт проверка ВАЦ: закончите её или начните заново" })).toBe("Идёт проверка ВАЦ: закончите её или начните заново");
-  for (const [code, message] of [["no_reference", "Эталонная кривая перехода ВО.004 снята и ждёт утверждения в карточке ВАЦ"], ["other_planes", "Порт 1: в карточке СИ.100 не указаны разъёмы"]]) {
+  for (const [code, message] of [["check_begun", "Идёт еженедельная проверка ВАЦ: закончите её или начните заново"], ["check_begun", "Идёт ежемесячная проверка ВАЦ: закончите её или начните заново"],
+    ["no_reference", "Эталонная кривая перехода ВО.004 снята и ждёт утверждения в карточке ВАЦ"], ["other_planes", "Порт 1: в карточке СИ.100 не указаны разъёмы"]]) {
     expect(refusalText({ code, message })).toBe(message);
   }
 });
@@ -940,12 +940,12 @@ it.each(["reference", "weekly"])("a new reference curve is neither a weekly chec
   expect(next).not.toHaveBeenCalled();
 });
 
-it("a curve whose last step was broken off is not thrown away here either: with a connection taken it waits for the new window", async () => {
-  const curve = (made: number) => ({ id: "c1", version: 4, kind: "reference" as "weekly", mode: "reference" as const, status: "refused" as const, refusal: { code: "stopped", message: "" }, result_text: null,
-    started_at: "2026-12-23T12:00:00+01:00", finished_at: null, phases: [1, 2, 3].map((no) => ({ key: "si009", label: "Контрольный переход ВО.004", status: no <= made ? "passed" as const : "pending" as const,
+it("a curve whose last step was broken off is not thrown away here either: it holds the stand and waits for the new window", async () => {
+  const curve = (holds: boolean) => ({ id: "c1", version: 4, kind: "reference" as "weekly", mode: "reference" as const, status: "refused" as const, refusal: { code: "stopped", message: "" }, result_text: null, holds: holds ? "Идёт съёмка эталонной кривой: закончите её или начните заново" : null,
+    started_at: "2026-12-23T12:00:00+01:00", finished_at: null, phases: [1, 2, 3].map((no) => ({ key: "si009", label: "Контрольный переход ВО.004", status: "pending" as const,
       connection_no: no, connections_total: 3, result_text: null })) });
   const after = { id: "m1", version: 4, kind: "monthly" as const, status: "passed" as const, refusal: null, result_text: null, started_at: "2026-12-23T12:10:00+01:00", finished_at: "2026-12-23T12:30:00+01:00", phases: [] };
-  for (const [checks, held] of [[[curve(1)], true], [[curve(0)], false], [[curve(1), after], false]] as const) {   // ничего не снято или уже брошена другой проверкой — держать нечего
+  for (const [checks, held] of [[[curve(true)], true], [[curve(false)], false], [[curve(false), after], false]] as const) {   // держит она или нет, говорит сервер
     vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, checks: [...checks] }) }));
     const { unmount } = render(<VnaBench canEdit />);
     fireEvent.click(await screen.findByRole("button", { name: "Проверки ВАЦ (неделя, месяц)" }));

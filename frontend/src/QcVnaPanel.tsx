@@ -240,7 +240,7 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
     {plan && ours && <p className="qc-vna-plan">{plan.screen_name} · {formatNumber(plan.band_mhz[0], { digits: 0 })}–{formatNumber(plan.band_mhz[1], { digits: 0 })} МГц
       · {plan.points} точек{plan.norm_vswr != null ? ` · норма ≤ ${vswr(plan.norm_vswr)}` : ""}{plan.connection_hint ? ` · ${plan.connection_hint}` : ""}</p>}
     {plan?.refusal && ours && <p className="warning-inline" role="alert">{refusalText(plan.refusal)}</p>}
-    {session && ours && checkWaits && <p className="warning-inline" role="status">Проверка ВАЦ не закончена. Продолжите её в окне стенда: «Проверить ВАЦ».</p>}
+    {session && ours && checkWaits && <p className="warning-inline" role="status">Проверка ВАЦ не закончена. Закончите её в окне стенда: «Продолжить проверку ВАЦ».</p>}
     {canEdit && !foreign && <div className="qc-vna-actions">
       {(!session || !ours || action.kind === "open") && <button type="button" className="primary qc-vna-prepare" disabled={Boolean(busy) || notReady || commandBusy} onClick={prepare}>
         {busy === "open" ? "Настраиваем…" : ours && action.kind === "open" ? "Перенастроить ВАЦ под задание и откалибровать заново" : "Настроить ВАЦ под задание"}</button>}

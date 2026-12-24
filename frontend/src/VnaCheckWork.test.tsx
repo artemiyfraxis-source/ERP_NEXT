@@ -352,3 +352,14 @@ it("the check to work with: the one that goes on, else the last monthly one unti
     .toEqual([null, null, "a", "w", null]);
   expect(of({ ...weekly, status: "failed", finished_at: "x" })).toBeNull();   // повтора у еженедельной нет
 });
+
+it("the check that holds the stand comes first: before a curve that waits for the approval and before one that was only opened", () => {
+  const of = (...checks: VnaBenchCheck[]) => workingCheck(session({ checks }))?.id ?? null;
+  const held = (extra: Partial<VnaBenchCheck> = {}) => check({ id: "m", status: "refused", refusal: { code: "stopped", message: "" }, holds: "Идёт ежемесячная проверка ВАЦ: закончите её или начните заново", ...extra });
+  const curve = (extra: Partial<VnaBenchCheck> = {}) => check({ id: "c", kind: "reference", mode: "reference", phases: [], ...extra });
+  const measured = curve({ status: "passed", finished_at: "x", approved: false });
+  expect([of(measured), of(check({ id: "m", status: "refused" }), measured)]).toEqual(["c", "c"]);
+  expect([of(held(), measured), of(held(), curve()), of(held({ phases: [] }), curve()), of(held(), check({ id: "w", kind: "weekly", mode: "compare", status: "failed", finished_at: "x" }))])
+    .toEqual(["m", "m", "m", "m"]);
+  expect(of(check({ id: "w", kind: "weekly", mode: "compare", status: "refused", holds: "Идёт…" }))).toBe("w");   // единственное подключение потеряно: её и продолжают
+});

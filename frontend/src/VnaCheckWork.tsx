@@ -4,7 +4,7 @@ import { REMEASURE_PRESETS, RemeasureReasonForm, type RemeasureWords } from "./R
 import { viewerDay } from "./serverTime";
 import { VnaDeviations } from "./VnaDeviations";
 import { refusalText, vnaBenchApi, type VnaBenchCheck, type VnaBenchCheckPhase, type VnaBenchDue, type VnaBenchSession, type VnaBenchState } from "./vnaBenchApi";
-import { checkPieces, isCurveRun, isMeasured, piecesOut, unwritten, type CheckPiece } from "./vnaBenchWorkflow";
+import { checkPieces, isCurveRun, isMeasured, piecesOut, type CheckPiece } from "./vnaBenchWorkflow";
 import type { VnaBenchControl } from "./vnaControlApi";
 import { REGISTRY_HREF } from "./vnaStandModel";
 import "./VnaCheckWork.css";
@@ -52,6 +52,8 @@ function MeasureKey({ check, session, closed, act }: { check: VnaBenchCheck; ses
     {session.command || check.status === "running" ? "Выполняется…" : "Измерить"}</button>;
 }
 
+/** Подключения незаконченной проверки, которых нет в журнале: новая проверка их не возьмёт. */
+const unwritten = (check: VnaBenchCheck): number => check.phases.filter((phase) => isMeasured(phase) && (!check.journaled || phase.again)).length;
 /** Незаконченная ежемесячная проверка или съёмка кривой, которую новая проверка бросит: в ней уже что-то сняли или решили повторить меру. */
 export const canLeave = (check: VnaBenchCheck | null | undefined): check is VnaBenchCheck => Boolean(check && !check.finished_at
   && (check.kind === "monthly" && check.journaled || (check.kind === "monthly" || isCurveRun(check)) && unwritten(check) > 0));
