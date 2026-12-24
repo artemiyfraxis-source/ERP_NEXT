@@ -23,10 +23,15 @@ one, else the invoice's lines first, then the oldest expected arrival / order, e
 is left goes onto the last one with a surplus warning. Several rows of one line add up. A line already taken at a
 higher tier is not offered to a row matching it lower.
 
+`code_key` drops the sign of a fraction: «НВИ 2.5-4», 2,5 mm², finds an order for «НВИ 25-4», 25 mm². The matching stays
+as it is; every pair it made is then looked at once more (`_told_apart`, coordinator 24.12.2026), and one the sign
+contradicts is proposed unticked, with the two articles named on the order line — the storekeeper decides.
+
 Quantities are compared in the line's unit: the row's shelf quantity, else its invoiced one when that unit is the
 line's; neither — the shelf quantity with a warning. Ticked (to be accepted) — a line matched by invoice / article /
-name with a known quantity in its unit; a weak match, an unread quantity or another unit stay unticked with the
-reason. Waiting lines no row matched stay in the proposal unticked: their «По УПД» is never 0, so no false «Недовоз».
+name with a known quantity in its unit; a weak match, an unread quantity, another unit or another fraction in the
+article stay unticked with the reason. Waiting lines no row matched stay in the proposal unticked: their «По УПД» is
+never 0, so no false «Недовоз».
 """
 
 from __future__ import annotations
@@ -49,6 +54,7 @@ from app.modules.purchasing.suppliers import supplier_key
 from app.modules.purchasing.upd_sellers import seller_name_key
 from app.modules.receiving.application import DELIVERY_STATUSES
 from app.modules.receiving.domain import ReceivingLine
+from app.modules.warehouse.upd_lines import contradicted_by_fraction
 from app.shared.doc_reader.quantities import CHECK_UNREAD
 from app.shared.inn import checked_inn
 from app.workflows.article_key import code_key
@@ -170,6 +176,7 @@ class LineProposal:
     quantity_known: bool = True
     warnings: list[str] = field(default_factory=list)
     check: bool = False  # the quantity is doubtful: shown as read, typed or confirmed by the storekeeper
+    article_ok: bool = True  # False — a row of it has another fraction in the article (`_told_apart`)
 
     @property
     def line(self) -> ReceivingLine:
@@ -190,7 +197,8 @@ class LineProposal:
     @property
     def ticked(self) -> bool:
         quantity = self.document_quantity
-        return bool(self.rows) and self.tier >= NAME and self.unit_ok and quantity is not None and quantity > 0
+        return (bool(self.rows) and self.tier >= NAME and self.unit_ok and self.article_ok
+                and quantity is not None and quantity > 0)
 
 
 @dataclass
@@ -470,7 +478,7 @@ def propose(header: UpdHeader, rows: Sequence[UpdRow], waiting: Iterable[Waiting
     proposals, row_lines, row_tiers, row_doubts = match(rows, local)
     ordered = sorted(local, key=lambda item: (item.line.id not in proposals, _first_row(proposals.get(item.line.id)),
                                               *_arrival_order(item)))
-    return Proposal(
+    return _told_apart(Proposal(
         warehouse=warehouse,
         lines=[proposals.get(item.line.id) or LineProposal(candidate=item) for item in ordered],
         rows=rows,
@@ -479,7 +487,59 @@ def propose(header: UpdHeader, rows: Sequence[UpdRow], waiting: Iterable[Waiting
         other_warehouses={name: count for name, count in counts.items() if name != warehouse},
         invoice_numbers=header.invoice_numbers,
         row_doubts=row_doubts,
-    )
+    ))
+
+
+def _told_apart(proposal: Proposal) -> Proposal:
+    """The finished proposal with the pairs the sign of a fraction contradicts unticked and explained; nothing moves."""
+    rows = {row.index: row for row in proposal.rows}
+    for item in proposal.lines:
+        for index, _ in item.rows:
+            if reason := _contradiction(rows[index], item.candidate.waiting):
+                item.article_ok = False
+                _warn(item, reason)
+    return proposal
+
+
+def _sign_differs(one: str, other: str) -> bool:
+    """`one` stands in `other` by its letters and digits, a decimal sign of either against digits together in the other. A
+    separator in either may be a sign lost: «НВИ 2 5-4» is no other part than «НВИ 2.5-4»."""
+    return contradicted_by_fraction(one, other, symmetric=True)
+
+
+def _against(row: UpdRow, ordered: str) -> str | None:
+    """The text of the row that contradicts what the order calls the part by the sign of a fraction; «» — the row has it and
+    agrees; None — the row says nothing of it. The printed name decides: where it has the article once and agrees, an
+    article of the row that does not is a misreading; with both parts in it («НВИ 2.5-4 (аналог НВИ 25-4)») it does not.
+    The seller's code is asked last: the matching pairs by it, but a code of the seller's own may just have no signs."""
+    name = row.upd_name or row.name
+    spoken = row.article if _sign_differs(ordered, row.article) else ""
+    if _sign_differs(ordered, name):
+        return spoken or name
+    key, printed, own = (code_key(text.replace(",", "")) for text in (ordered, name, row.article))
+    if key and key in printed + "\n" + own:
+        return "" if printed.count(key) == 1 else spoken
+    return spoken or (row.supplier_code if _sign_differs(ordered, row.supplier_code) else None)
+
+
+def _contradiction(row: UpdRow, waiting: Waiting) -> str:
+    """Why the row may be another part than the order line, by the sign of a fraction; «» — nothing speaks against it. The
+    order's article and design article are looked for in the row; an order without an article has it in its name: the whole
+    name is looked for in the row, then the row's article (none — the seller's code) in the name."""
+    def reason(ordered: str, printed: str) -> str:
+        return (f"В заказе «{ordered}», в УПД «{printed}» (строка {row.index + 1}) — разные артикулы: "
+                "проверьте и примите вручную")
+
+    article, name = waiting.line.article.strip(), waiting.line.name.strip()
+    for ordered in filter(None, (article, waiting.design_article.strip())):
+        if text := _against(row, ordered):
+            return reason(ordered, text)
+    if article or not name:
+        return ""
+    text, own = _against(row, name), row.article or row.supplier_code
+    if text is None and _sign_differs(own, name) and not _sign_differs(own, row.upd_name or row.name):
+        text = own
+    return reason(name, text) if text else ""
 
 
 def _first_row(proposal: LineProposal | None) -> int:
