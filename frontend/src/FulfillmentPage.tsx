@@ -34,7 +34,8 @@ import { ReturnPanel, ReturnToStockWindow, ReturnWindow } from "./FulfillmentRet
 import { basePurpose, CLOSED_STATUSES, columnOf, COLUMNS, customerMatches, customerOptions, dueTone, extraPositions, kbName, kbRow, kitTitle, openExtraFor, portionable, portionMax, progressOf, purposeTitle, returnable, stateWord, type ColumnId } from "./fulfillmentBoardModel";
 import { positionStats, RENEWED_TEXT } from "./fulfillmentShared";
 import { useFound, useRequestFound } from "./FulfillmentPick";
-import { KB_STATE_WORDS, KbLegend, kbColumnLabel, kbGrid, KitFoot, KitTable, kitRows, type KitStep } from "./FulfillmentKitTable";
+import { KB_STATE_WORDS, KbLegend, kbColumnLabel, kbPickedFull, kbGrid, KitFoot, KitTable, kitRows, type KitStep } from "./FulfillmentKitTable";
+import { LotPrintKey } from "./FulfillmentLotPrint";
 import { searchSeed, OffBookQtyPopover, absentMark, bulkApi, isOffBook, matchLabelText } from "./FulfillmentBulkLots";
 
 /** One position of a project card: article + name, the same key for the groups and for the candidates (a line's unit is not part of it here). */
@@ -747,7 +748,7 @@ function ProjectPanel({ project, requests, gone, onClose, busyId, onDirty, initi
         const { waiting: waitingPositions, absent } = positionStats(request.lines ?? []);
         const waiting = waitingPositions + absent;
         const state = chipStates.get(request.id) ?? "none";
-        const text = `${kbColumnLabel(request)}${CLOSED_STATUSES.includes(request.status) ? " · закрыто" : waiting ? ` · ждут ${waiting}` : " ✓"}${absent ? ` (нет ${absent})` : ""}`;
+        const text = `${kbColumnLabel(request)}${CLOSED_STATUSES.includes(request.status) ? " · закрыто" : kbPickedFull(request) ? " ✓" : ` · ждут ${waiting}`}${absent ? ` (нет ${absent})` : ""}`;
         // Имя КБ — как в шапке её столбца; слово состояния — в имени вкладки для чтения с экрана (цвет — не единственный сигнал).
         return <button type="button" role="tab" key={request.id} aria-selected={tab === request.id} className={`calendar-chip kb-chip${tab === request.id ? " active" : ""}`}
           data-kb={state} title={`${kbOf(request)}: ${KB_STATE_WORDS[state]}`} aria-label={`${text} — ${KB_STATE_WORDS[state]}`} onClick={() => setTab(request.id)}>
@@ -1276,7 +1277,7 @@ export function LotPicker({ line, lots, busy, onPick, suggested = [], reason = "
           <td className="fb-loc">{lot.grn}{lot.package ? ` · пакет ${lot.package}` : ""}</td>
           <td className="num lot-avail">{formatQty(lot.available, lot.unit)}{other ? <small>другая единица</small> : low && <small>меньше нужного</small>}</td>
           <td className="cand-tag">{hint ? matchLabelText(hint.match) || "похоже" : "—"}</td>
-          <td><button className="secondary small" disabled={busy || other} title={other ? `Партия в ${lot.unit}, потребность в ${line.unit}` : undefined} aria-label={`Выбрать ${lot.grn}`} onClick={() => onPick(lot.id)}>Выбрать</button></td>
+          <td className="lot-act"><button className="secondary small" disabled={busy || other} title={other ? `Партия в ${lot.unit}, потребность в ${line.unit}` : undefined} aria-label={`Выбрать ${lot.grn}`} onClick={() => onPick(lot.id)}>Выбрать</button><LotPrintKey lotId={lot.id} grn={lot.grn} /></td>
         </tr>;
       })}
     </tbody></table>}
