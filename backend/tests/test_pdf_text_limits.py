@@ -62,6 +62,45 @@ def test_object_count_and_font_code_tables_are_capped():
         pdf_text(wide_font)
 
 
+def test_a_font_map_of_unclosed_arrays_is_read_in_linear_time():
+    ranges = b"<00><01>["
+    stream = b"beginbfrange " + ranges * 40_000 + b" endbfrange"
+
+    started = time.perf_counter()
+    assert reader._cmap(stream, reader._Budget()) == (2, {})
+    assert time.perf_counter() - started < 2
+
+
+def test_the_contents_of_a_page_are_found_in_linear_time():
+    page = b"<< /Type /Page " + b"/Contents [" * 40_000 + b" /Contents 4 0 R >>"
+
+    started = time.perf_counter()
+    assert reader._content_refs(page) == [4]
+    assert time.perf_counter() - started < 2
+
+
+def test_the_contents_of_a_page_are_one_stream_or_several():
+    assert reader._content_refs(b"<< /Type /Page /Contents[4 0 R\n5 0 R ] /Rotate 0 >>") == [4, 5]
+
+
+def test_objects_without_their_end_are_passed_in_linear_time():
+    data = b"%PDF-1.4\n1 0 obj (first) endobj\n" + b"2 0 obj << >>\n" * 12_000
+
+    started = time.perf_counter()
+    assert reader._objects(data, reader._Budget()) == {1: b" (first) "}
+    assert time.perf_counter() - started < 2
+
+
+def test_objects_are_told_apart_by_their_words():
+    data = b"12 0 obj a endobjx 7 0 obj b endobj 3  0\nobj c xendobj d endobj 40 obj e endobj 5 0 obj\nendobj 6 0 objf endobj"
+    assert reader._objects(data, reader._Budget()) == {12: b" a ", 7: b" b ", 3: b" c xendobj d ", 5: b"\n"}
+
+
+def test_the_arrays_of_a_font_map_are_read_whatever_stands_between_their_codes():
+    stream = b"3 beginbfrange\n<0001> <0003> [<0041> <0042> <00430044>]\n<0010><0011>[<0045>\r\n<0046>]\n<0020> <0021> []\nendbfrange"
+    assert reader._cmap(stream, reader._Budget()) == (2, {1: "A", 2: "B", 3: "CD", 0x10: "E", 0x11: "F"})
+
+
 def test_ordinary_pdf_and_files_without_text_keep_their_behaviour():
     assert "Счет на оплату № 58" in pdf_text(INVOICE)
     assert pdf_text(b"%PDF-1.4\n%%EOF") == ""

@@ -20,7 +20,8 @@ from __future__ import annotations
 import re
 import zlib
 
-_OBJECT = re.compile(rb"(\d+)\s+(\d+)\s+obj\b(.*?)\bendobj", re.S)
+_OBJECT = re.compile(rb"(?<!\d)(\d{1,10})\s+\d+\s+obj\b")
+_END_OF_OBJECT = re.compile(rb"\bendobj")
 _REF = re.compile(rb"(\d+)\s+\d+\s+R")
 _NAMED_REF = re.compile(rb"/([^\s/<>\[\]()]+)\s+(\d+)\s+\d+\s+R")
 _HEX = re.compile(rb"<([0-9A-Fa-f\s]*)>")
@@ -198,8 +199,10 @@ def _undecoded(raw: bytes, font) -> str:
 
 def _objects(data: bytes, budget: _Budget) -> dict[int, bytes]:
     objects: dict[int, bytes] = {}
-    for match in _OBJECT.finditer(data):
-        objects[int(match.group(1))] = match.group(3)
+    at = 0
+    while (begin := _OBJECT.search(data, at)) and (end := _END_OF_OBJECT.search(data, begin.end())):  # no end — nothing after it has one
+        objects[int(begin.group(1))] = data[begin.end():end.start()]
+        at = end.end()
         if len(objects) > OBJECT_LIMIT:
             raise PdfLimitExceeded("PDF has more objects than the processing limit")
     for body in list(objects.values()):
@@ -281,7 +284,7 @@ def _font_names(body: bytes, objects: dict[int, bytes]) -> dict[bytes, int]:
 
 def _content_refs(page: bytes) -> list[int]:
     head = _head(page)
-    match = re.search(rb"/Contents\s*(\[[^\]]*\]|\d+\s+\d+\s+R)", head)
+    match = re.search(rb"/Contents\s*(\[[^\[\]]*\]|\d+\s+\d+\s+R)", head)
     return [int(ref) for ref in _REF.findall(match.group(1))] if match else []
 
 
@@ -296,7 +299,7 @@ def _cmap(stream: bytes, budget: _Budget) -> tuple[int, dict[int, str]]:
         for source, target in zip(values[::2], values[1::2]):
             table[_int(source)] = _utf16(target)
     for block in re.findall(rb"beginbfrange(.*?)endbfrange", stream, re.S):
-        for low, high, target in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(<[0-9A-Fa-f]+>|\[[^\]]*\])", block):
+        for low, high, target in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(<[0-9A-Fa-f]+>|\[[^\[\]]*\])", block):
             start, stop = _int(low), _int(high)
             budget.spend_codes(min(max(stop - start, 0), 0xFFFF) + 1)
             if target.startswith(b"["):
