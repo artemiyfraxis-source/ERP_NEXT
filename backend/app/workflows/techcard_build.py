@@ -860,7 +860,7 @@ def manual_times(config: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return times if isinstance(times, Mapping) else None
 
 
-def _typed_by_hand(op: Mapping[str, Any], own: Mapping[str, Any], op_keys: set[str]) -> bool:
+def typed_by_hand(op: Mapping[str, Any], own: Mapping[str, Any], op_keys: set[str]) -> bool:
     """The form's rule (`opRow`): the operation's own entry under the same card is the technologist's time (with or
     without the PR #1511 fingerprint). An operation that borrows the card of another key (`tmplFrom`, not an operation
     of its own) uses that key's entry: an entry of a key no operation has, under the same card, with exactly the stored
@@ -889,7 +889,7 @@ def _same_operation(op: Mapping[str, Any], item: Mapping[str, Any], index: int, 
 
 def apply_accepted_norms(config: Mapping[str, Any]) -> Mapping[str, Any]:
     """The config whose operations hold the norms a norm pass issued (`ACCEPTED_NORMS_KEY`); no such key — as given. A
-    time the technologist typed in the form (`_typed_by_hand`) wins over an issued norm."""
+    time the technologist typed in the form (`typed_by_hand`) wins over an issued norm."""
     accepted = config.get(ACCEPTED_NORMS_KEY) if isinstance(config, Mapping) else None
     if not accepted:
         return config
@@ -899,7 +899,7 @@ def apply_accepted_norms(config: Mapping[str, Any]) -> Mapping[str, Any]:
     op_keys = {str(op.get("opKey")) for op in ops if op.get("opKey")}
     twins = Counter((str(op.get("opNum") or "").strip(), str(op.get("type") or "")) for op in ops if not op.get("opKey"))
     for index, op in enumerate(result.get("ops") or []):
-        if not isinstance(op, dict) or _typed_by_hand(op, own, op_keys):
+        if not isinstance(op, dict) or typed_by_hand(op, own, op_keys):
             continue
         for item in accepted:
             if isinstance(item, Mapping) and item.get("field") in NORM_FIELDS and _same_operation(op, item, index, twins):
@@ -954,7 +954,7 @@ def enrich_operation_norms(config: Mapping[str, Any], refs: Refs) -> dict[str, A
             continue
         code = str(op.get("opNum") or "").strip()
         row = rows.get(code) if code else None
-        if row is None or archive_key(code) in archived or _typed_by_hand(op, own, op_keys):
+        if row is None or archive_key(code) in archived or typed_by_hand(op, own, op_keys):
             continue
         # «Погонная» operation: the time per piece and the machine time come from the nodes (`linearTiming`, refreshed by
         # `enrich_linear_timing` anyway) — its tOp / tMachine are not brought, never listed without an effect.

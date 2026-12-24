@@ -16,7 +16,8 @@ command does:
 
   * the sheet does not change — no revision (a patch the sheet does not show is held);
   * HOLD, listed with the reason: the card waits for the automatic refresh (`etk_refresh` would revise it as it is — a
-    revision of this command must carry only its own change); the saved form or recipe did not come back whole (`lost`);
+    revision of this command must carry only its own change); the saved form or recipe did not come back whole (`lost`), a
+    time typed by hand among it — named with its operation and minutes (no option writes a held card);
     the operations, a strip, a cut length, a tube piece, a kit row or the ПФ scheme change without being planned; a
     warning the issued revision did not have (one of the form too, where the card records them), or an accepted one that
     would open again; a hand edit, a sketch or a hand-cut ПФ scheme that does not map; an operation whose card or time the
@@ -99,7 +100,9 @@ from app.shared.advisory_lock import lock_project_run
 from app.shared.clock import shop_now
 from app.shared.identity import Actor
 from app.workflows.etk_refresh import REASON_BUILDER, Context, evaluate, norm_refresh_enabled
-from app.workflows.techcard_build import NORM_FIELDS, Refs, apply_accepted_norms, generator_number, load_refs, with_technology
+from app.workflows.techcard_build import (
+    NORM_FIELDS, Refs, apply_accepted_norms, generator_number, load_refs, manual_times, typed_by_hand, with_technology,
+)
 
 ACTOR_NAME = "пересборка выданных ЭТК"  # of a dry run: a write is signed by the employee of `--actor`
 FORM_KEY = "gen_state"
@@ -1106,6 +1109,26 @@ def plan_patch(shop: Shop, card: ProjectTechcard, name: str) -> Plan | None:
                           *([f"и без исправления пересборка обновила бы: {'; '.join(drift)}"] if drift else [])))
 
 
+def _typed_times(recipe: Mapping[str, Any]) -> dict[str, tuple[Decimal | None, ...]]:
+    """Operation key → the time a person typed for it in the generator form: set-up, per piece, machine. One the recipe does not
+    work by — of an operation that is gone, of another card — is a leftover of the form, not a time of the ETK."""
+    ops, own = _ops(recipe), manual_times(recipe) or {}
+    keys = {str(op["opKey"]) for op in ops if op.get("opKey")}
+    return {str(op["opKey"]): tuple(_number(op.get(name)) for name in NORM_FIELDS)
+            for op in ops if op.get("opKey") and typed_by_hand(op, own, keys)}
+
+
+def _dropped_times(stored: Mapping[str, Any], recipe: Mapping[str, Any], before: Sheet, after: Sheet | None) -> list[str]:
+    """The times typed by hand that the issued card works by and the rebuilt one does not: the operation and its minutes, «15 + 10»
+    as in the table. `after` is None — the rebuilt card does not build, its minutes are not known."""
+    now, names = _typed_times(recipe), {str(op.get("opKey") or ""): str(op.get("label") or "").strip() for op in _ops(stored)}
+    gone = [key for key, time in _typed_times(stored).items() if now.get(key) != time]
+    new = {row.key: row.time for row in after.ops} if after is not None else {}
+    return [f"снимается введённое время: {_place(index)} «{names[row.key] or row.title}», минуты "
+            + (row.time if after is None else _pair(row.time, new.get(row.key, "операции больше нет")))
+            for index, row in enumerate(before.ops) if row.key in gone]
+
+
 def _counted(lines: Iterable[object]) -> list[str]:
     return [f"{line}" + (f" ×{count}" if count > 1 else "") for line, count in Counter(str(line).strip() for line in lines).items()]
 
@@ -1166,8 +1189,9 @@ def plan_replay(shop: Shop, card: ProjectTechcard, result: Mapping[str, Any]) ->
         built = shop.build(card, recipe)
     except REFUSALS as error:
         return replace(plan, after=_rough(before, recipe, shop.library),
-                       holds=(*([why] if why else []), f"не собирается заново: {error}", *lost))
+                       holds=(*([why] if why else []), f"не собирается заново: {error}", *lost, *_dropped_times(stored, recipe, before, None)))
     after = sheet(built.document or {})
+    lost += _dropped_times(stored, recipe, before, after)
     plan = replace(plan, recipe=recipe, built=built, after=after, other=_other(card.document, built.document),
                    listed=_changes(card.document, built.document, shop.library),
                    notes=(*plan.notes, *_gone_acceptances(card.document, built.document)))
