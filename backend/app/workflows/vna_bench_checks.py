@@ -8,9 +8,10 @@ of them all (`journal_note`) — pure, over the accepted bench items of one chec
 checks themselves: a run of the session (`vna_bench_api`), a connection a press, a verdict in the journal (form В.1).
 
 A check may be begun again — under a new calibration, in another session — but never without a trace: its row names every
-series that was out of tolerance since the row before it (`_left_out`), and the audit of the VNA — each repeat and each check,
-or capture of a curve, left unfinished for a new one (`_journal_choice`). Once a connection of it is taken, what stands between
-the cables is of the check: no item is measured through it (`refuse_over_a_check`).
+series that was out of tolerance since the row before it (`_left_out`), and the audit of the VNA — each repeat (`_journal_choice`) and
+each check, or capture of a curve, that a new one or a new calibration has cut short (`_left_unfinished`, `tell_what_ends`). From
+its first «Измерить» what stands between the cables is of the check, whatever became of the sweep: no item is measured through it
+(`holding`).
 
 The weekly check (14.1, 14.3) compares the appointed control adapter with its reference curve in force. The curve itself is a
 run of the same adapter — three connections: the second repeats the first, their mean is the curve, the third is compared with
@@ -54,7 +55,7 @@ from app.modules.warehouse.scan_agents import ScanAgentRow
 from app.shared.clock import as_utc, shop_moment
 from app.shared.events import AuditEvent
 from .instrument_label_kinds import GENDERS, MEASURES
-from .vna_bench_api import (_act, _add, _capture_entries, _card, _check_grid, _command_for, _commands, _file_data, _gates,
+from .vna_bench_api import (_act, _actor, _add, _capture_entries, _card, _check_grid, _command_for, _commands, _file_data, _gates,
                             _journal, _one, _open_series, _planes, _Press, _profile, _refusal, _rf_of, _run_screen, _run_steps,
                             _runs, _screen, _version, CHECK_NAMES, CHECKS, PREFIX, Refusal, Version)
 from .vna_measurement_api import Factory, Now, Person
@@ -328,8 +329,9 @@ OF_A_CURVE = and_(VnaBenchItemRow.kind == "control_standard", VnaBenchItemRow.re
 LIMITS_NOTE = "Пределы предварительные — до сверки на стенде"   # until the bench check with the owner; then these words go
 FLEX_DROPPED = "Шевеление кабелей отменено владельцем (26.11.2026): после калибровки АКМ оно не нужно"
 NEWER_CHECK = "После этой проверки начата новая — продолжайте её"
-CHECK_BEGUN = "Идёт проверка ВАЦ: закончите её или начните заново"
-CURVE_BEGUN = "Идёт съёмка эталонной кривой: закончите её или начните заново"
+HOLDS = {name: f"Идёт {what}: закончите её или начните заново" for name, what in (
+    ("control_standard", "еженедельная проверка ВАЦ"), ("kit_standards", "ежемесячная проверка ВАЦ"), (REFERENCE, "съёмка эталонной кривой"))}
+PRESSED = "pressed"   # a step of «Измерить» in a check: the calibration it was pressed under
 KIT_AGENT = "2.16.1"   # an older one drops the short S2VNA answers for as «SHOR»: the kit would look broken
 FIX_THE_CARD = "Исправьте карточку или закройте сеанс"
 ABANDONED = "production.vna_check_abandoned"
@@ -418,7 +420,8 @@ def _ends(item) -> bool:
     return bool(item.result.get("check_id") or item.result.get("curve_measured") is not None)
 
 
-def _check_view(uow, row, run, all_runs, items, commands):
+def _check_view(uow, row, run, all_runs, items, commands, holds: str | None = None):
+    """`holds` — this check is on the cables and no item is measured until it is over: why, in the words of the refusal (`holding`)."""
     made = [it for it in items if str(it.run_id) == run["run_id"]]
     rows = _series_rows(row, made)
     busy = any(c.status in ("pending", "claimed") for c in commands if c.expected_step < len(row.steps)
@@ -469,7 +472,7 @@ def _check_view(uow, row, run, all_runs, items, commands):
     # its result for a passed weekly check, nor go on with it (`check_next`).
     kind = REFERENCE if run.get("mode") == REFERENCE else CHECK_NAMES[run["kind"]]
     return dict(id=run["run_id"], version=row.version, kind=kind, status=status, phases=view,
-                result_text=text, refusal=refusal,
+                result_text=text, refusal=refusal, holds=holds,
                 started_at=started, finished_at=finals[-1].created_at if finished else None,
                 **({"journaled": bool(finals), **_repeat_view(row, run, made, rows, series)} if monthly
                    else dict(mode=run.get("mode") or "compare", number=run["number"], limits_note=LIMITS_NOTE, approved=approved,
@@ -522,16 +525,38 @@ def _unspoken(made) -> list:
     return made[next((n for n in range(len(made), 0, -1) if _ends(made[n - 1])), 0):]
 
 
-def refuse_over_a_check(uow, row) -> None:
-    """Before an item is measured (`_gates`), whatever window asks. A check with a connection taken goes on with what stands between the
-    cables — a piece of the kit, the control adapter: swept as an item, it would be written down as that item, and the check become
-    «Прервано» without a word. With nothing taken it holds nobody: it may have been begun by mistake, and a new calibration, for
-    which the cables were cleared, begins it from its first connection anyway."""
-    current = str(row.calibration_check_id)
+def _pressed_last(row, run, made, commands) -> int | None:
+    """The step of the last «Измерить» in this check under the calibration in force that no verdict covers: its piece, or the control
+    adapter, stood between the cables then, whatever became of the sweep — taken, lost, left behind, refused. None — nothing was
+    connected in it yet, it is over, or the ACM has been on the cables since."""
+    current, at = str(row.calibration_check_id), {one.id: one.expected_step for one in commands}
+    over = max((at[one.command_id] for one in made if _ends(one)), default=-1)
+    pressed = [index for index, step in _run_steps(row, run["run_id"]) if step.get(PRESSED) == current]
+    taken = [at[one.command_id] for one in made if _calibration_of([one]) == current]   # a step before 24.12.2026 does not say it
+    return max((index for index in (*pressed, *taken) if index > over), default=None)
+
+
+def holding(row, items, commands) -> dict | None:
+    """The check an item waits for: begun, not over, not given up — and of two such ones that whose piece is on the cables now, the last
+    one pressed. Swept as an item, the piece would be written down as that item, and the check become «Прервано» without a word. A
+    check nobody has pressed «Измерить» in holds nobody: it may have been begun by mistake."""
+    found = []
     for run in _runs(row):
-        if run["kind"] in ("control_standard", "kit_standards") and _goes_on(row, run) and any(
-                _calibration_of([one]) == current for one in _unspoken(VnaSessionRepository(uow.session).items(row.id, run["run_id"]))):
-            raise Refusal("check_begun", CURVE_BEGUN if run.get("mode") == REFERENCE else CHECK_BEGUN)
+        if run["kind"] in HOLDS and _goes_on(row, run):
+            last = _pressed_last(row, run, [one for one in items if str(one.run_id) == run["run_id"]], commands)
+            if last is not None:
+                found.append((last, run))
+    return max(found, key=lambda one: one[0])[1] if found else None
+
+
+def hold_text(run) -> str:
+    return HOLDS[REFERENCE if run.get("mode") == REFERENCE else run["kind"]]
+
+
+def refuse_over_a_check(uow, row) -> None:
+    """Before an item is measured (`_gates`), whatever window asks."""
+    if (run := holding(row, VnaSessionRepository(uow.session).items(row.id), _commands(uow, row))) is not None:
+        raise Refusal("check_begun", hold_text(run))
 
 
 def _repeat_view(row, run, made, rows, series: list[Series]) -> dict:
@@ -577,38 +602,63 @@ def _left_out(uow, row, own: Collection[UUID], now: datetime) -> list[str]:
 
 
 def _left_unfinished(uow, repository, row, now: datetime, kind: str) -> list[dict]:
-    """What the check that is begun now (`kind`) leaves behind for good: the connections no verdict speaks of, of the last monthly
-    check when a monthly one is begun, and of the last capture of a curve whatever is begun (`_goes_on`). Said once. The last one may
-    be of another session, closed in the middle of it: nobody goes on from it either, and it is that session's, of the person who
-    was making it — not of the one who begins the new one."""
-    monthly = [_abandoned(uow, repository, row, now, VnaBenchItemRow.kind == kind)] if kind == "kit_standards" else []
-    return [one for one in (_abandoned(uow, repository, row, now, OF_A_CURVE), *monthly) if one is not None]
+    """What the check that is begun now (`kind`) leaves behind for good, for the audit: the last weekly check or capture of a curve, and
+    the last monthly check when a monthly one is begun (`_goes_on`) — what was pressed in them that no verdict covers. Each attempt —
+    the connections under one calibration — is said once: one that a calibration has ended was said then (`tell_what_ends`). The
+    last check may be of another session, closed in the middle of it: nobody goes on from it either, and it is that session's, of the
+    person who was making it — not of the one who begins the new one."""
+    item, found = VnaBenchItemRow, []
+    said = {(one.details.get("check_id"), one.details.get("calibration_id")) for one in uow.audit.for_aggregate(row.instrument_id, (ABANDONED,))}
+    for family in ("control_standard", *(["kit_standards"] if kind == "kit_standards" else [])):
+        session, run = row, next((one for one in reversed(_runs(row)) if one["kind"] == family), None)
+        if run is None:
+            last = uow.session.scalar(
+                select(item).join(VnaSessionRow, VnaSessionRow.id == item.session_id).join(VnaCommandRow, VnaCommandRow.id == item.command_id)
+                .where(VnaSessionRow.instrument_id == row.instrument_id, item.kind == family)
+                .order_by(item.created_at.desc(), VnaCommandRow.expected_version.desc()).limit(1))
+            if last is None:
+                continue
+            session, run = uow.session.get(VnaSessionRow, last.session_id), dict(run_id=str(last.run_id), kind=family, mode=last.result.get("mode"))
+        elif not _goes_on(row, run):
+            continue   # given up before, and said then
+        made, attempts = repository.items(session.id, run["run_id"]), {}
+        for one in _unspoken(made):
+            attempts.setdefault(_calibration_of([one]), []).append(one)
+        if session is row and _pressed_last(row, run, made, _commands(uow, row)) is not None:
+            attempts.setdefault(str(row.calibration_check_id), [])
+        found += [_cut_short(session, run, taken, now, calibration_id=under, new_session_id=str(row.id)) for under, taken in attempts.items()
+                  if not {(run["run_id"], under), (run["run_id"], None)} & said]
+    return found
 
 
-def _abandoned(uow, repository, row, now: datetime, such) -> dict | None:
-    """For the audit: of the last run of this VNA with such connections — how many were taken and what they had shown. A capture shows
-    it after its second connection already: begun anew until it looks well, it must not pass for the first one."""
-    item = VnaBenchItemRow
-    last = uow.session.scalar(
-        select(item).join(VnaSessionRow, VnaSessionRow.id == item.session_id).join(VnaCommandRow, VnaCommandRow.id == item.command_id)
-        .where(VnaSessionRow.instrument_id == row.instrument_id, such)
-        .order_by(item.created_at.desc(), VnaCommandRow.expected_version.desc()).limit(1))
-    if last is None or any(told.details.get("check_id") == str(last.run_id)
-                           for told in uow.audit.for_aggregate(row.instrument_id, (ABANDONED,))):
-        return None
-    made = _unspoken(repository.items(last.session_id, last.run_id))
-    if not made:
-        return None
-    if last.kind == "kit_standards":
+def tell_what_ends(uow, repository, row, now: datetime) -> None:
+    """The calibration in force is over: a new one has begun, the temperature has gone, «Кор» was lost. What was connected under it does
+    not count any more, and the check it was connected in holds the item no longer. Said at that moment and not when somebody begins
+    another check: the check itself goes on, from its first connection."""
+    items, commands, under = repository.items(row.id), _commands(uow, row), str(row.calibration_check_id)
+    for run in _runs(row):
+        made = [one for one in items if str(one.run_id) == run["run_id"]]
+        if run["kind"] in HOLDS and _goes_on(row, run) and _pressed_last(row, run, made, commands) is not None:
+            taken = [one for one in _unspoken(made) if _calibration_of([one]) == under]
+            uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.instrument_id, event_type=ABANDONED, actor=_actor(row.snapshot), occurred_at=now,
+                                     details=_cut_short(row, run, taken, now, calibration_id=under, because="calibration")))
+
+
+def _cut_short(session, run, taken, now: datetime, **more) -> dict:
+    """One attempt nobody goes on from: how many connections were taken (`taken`) and what they had shown. A capture shows it after its
+    second connection already: begun anew until it looks well, it must not pass for the first one."""
+    if run["kind"] == "kit_standards":
         series: dict[UUID, list] = {}
-        for one in made:
+        for one in taken:
             series.setdefault(one.group_id, []).append(one)
         shown = dict(out=[said for one in series.values() if (said := out_text(one))])
+    elif run.get("mode") == REFERENCE:
+        shown = dict(kind=REFERENCE, seen=[f"подключение {one.connection_no} — {one.result['result_text']}" for one in taken if one.connection_no > 1])
     else:
-        shown = dict(kind=REFERENCE, seen=[f"подключение {one.connection_no} — {one.result['result_text']}" for one in made if one.connection_no > 1])
-    return dict(session_id=str(last.session_id), check_id=str(last.run_id), new_session_id=str(row.id),
-                operator=uow.session.get(VnaSessionRow, last.session_id).snapshot["operator"]["name"], made=len(made),
-                last_at=as_utc(bench.aware(last.created_at, now)).isoformat(), **shown)
+        shown = dict(kind=CHECK_NAMES[run["kind"]])
+    if taken:
+        shown["last_at"] = as_utc(bench.aware(taken[-1].created_at, now)).isoformat()
+    return dict(session_id=str(session.id), check_id=run["run_id"], operator=session.snapshot["operator"]["name"], made=len(taken), **shown, **more)
 
 
 def _journal_choice(uow, principal, row, now, event_type: str, **details) -> None:
@@ -845,7 +895,8 @@ def check_next(session_id: UUID, check_id: str, payload: NextInput, principal: P
                 # The operator put another view on S2VNA meanwhile: a check sweeps on its own screen (memory, lines).
                 steps.insert(0, bench.screen_step(_run_screen(row, check_id), meta))
         steps.insert(0, bench.step("device_status", item=meta))   # the same ACM, «Кор», ±1 °C before each phase
-        repository.append(row, steps, now, error="")
+        # Pressed: the piece is on the cables from now on, whatever becomes of the sweep (`holding`).
+        repository.append(row, [{**one, PRESSED: str(row.calibration_check_id)} for one in steps], now, error="")
     return _act(factory, session_id, principal, now, action, again=lambda _row, item: item.get("run_id") == check_id,
                 press=_Press(f"check {check_id}", lambda uow, row: _phase_matings(uow, row, check_id)))
 

@@ -1988,7 +1988,7 @@ def _state(uow, principal, now, vna=None, row=None):
         vna = uow.session.get(ProductionInstrumentRow, row.instrument_id)
     if vna is not None and vna.vna_app == "Arinst VL":
         return _arinst_state(uow, principal, now, vna, row)
-    from .vna_bench_checks import _check_view   # the checks import this module
+    from .vna_bench_checks import _check_view, hold_text, holding   # the checks import this module
     commands = _commands(uow, row) if row else []
     session = None
     bench_cables = _bench_cables(uow, row) if row is not None else None
@@ -2002,6 +2002,7 @@ def _state(uow, principal, now, vna=None, row=None):
         status = "open" if row.state not in TERMINAL else "closed" if row.state == "recorded" else "aborted"
         can_retry = bench.retryable(row) and (row.operator_id == principal.actor.id or _admin(principal))
         failure = _failure(uow, row, commands, now, can_retry)
+        holder = holding(row, items, commands) if status == "open" and not bench.calibration_refusal(row.calibrated_at, now) else None
         session = dict(id=str(row.id), version=row.version, status=status, state=row.state, started_at=row.created_at,
                        operator=row.snapshot["operator"]["name"], owned=row.operator_id == principal.actor.id,
                        can_recover=row.operator_id == principal.actor.id or _admin(principal),
@@ -2015,7 +2016,8 @@ def _state(uow, principal, now, vna=None, row=None):
                        profile=_profile_view(row), ports=row.snapshot.get("ports") or {}, cables=bench_cables,
                        command=_command_view(row, commands),
                        items=[_item_view(uow, repository, row, r, runs, items, commands, label_jobs, now) for r in runs if r["kind"] in ITEMS],
-                       checks=[_check_view(uow, row, r, runs, items, commands) for r in runs if r["kind"] in CHECK_NAMES],
+                       checks=[_check_view(uow, row, r, runs, items, commands, holds=hold_text(r) if holder and holder["run_id"] == r["run_id"] else None)
+                               for r in runs if r["kind"] in CHECK_NAMES],
                        characterization=_kit_view(uow, row, commands)
                        if row.snapshot.get("profile_kind") == "characterization" else None)
     return dict(device=_device(uow, vna, row, commands, now,
@@ -6555,6 +6557,9 @@ def complete_command(uow, row, command_id, payload, now):
     elif command.op == "device_status" and decision.get("tail") == []:
         # The reading before a sweep refused and the sweep is dropped — also the reading of a «Повторить», whose own item is none.
         _count_at_the_end(uow, row, now)
+    if row.calibration_check_id is not None and decision.get("calibration_check_id", row.calibration_check_id) != row.calibration_check_id:
+        from .vna_bench_checks import tell_what_ends   # the checks import this module
+        tell_what_ends(uow, repository, row, now)
     repository.proceed(row, now, **decision)
 
 

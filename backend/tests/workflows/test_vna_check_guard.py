@@ -1,26 +1,36 @@
-"""A check of the VNA that has begun stands between the cables: no item is measured through it, whatever window asks; what is left of it
-for a new one leaves a trace, and whoever approves a curve sees how many times it was taken before — with the stub agent."""
+"""A check of the VNA that has begun stands between the cables: no item is measured through it, whatever window asks; what is cut short
+of it leaves a trace, and whoever approves a curve sees how many times it was taken before — with the stub agent."""
 
 from datetime import timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import func, select
 
-from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaSessionRow
+from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaCommandRow, VnaSessionRow
 from app.shared.clock import as_utc
 from app.shared.persistence import AuditEventRow
+from app.workflows import vna_bench_api
 from app.workflows import vna_bench_checks as checks
-from app.workflows.vna_bench_checks import REFERENCE
+from app.workflows.vna_bench_checks import HOLDS, REFERENCE
+from tests.identity.test_api_tokens import _csrf
 from tests.workflows import test_vna_bench_checks as kit
-from tests.workflows.test_vna_bench_api import (annul, calibrate_from_waiting, capture, control_heartbeat, env, matings, measure, post,  # noqa: F401
-                                                production_api, retry, session_path, state, tokens_api, weekly_ready)
+from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, KIT, REMEASURE, TEMPS, URL, annul, calibrate_from_waiting, capture,  # noqa: F401
+                                                control_heartbeat, env, matings, measure, port, post, production_api, retry, session_path,
+                                                state, tokens_api, weekly_ready)
+from tests.workflows.test_vna_bench_api_more import _adapter_assembly
 from tests.workflows.test_vna_bench_checks import measuring, monthly  # noqa: F401
-from tests.workflows.test_vna_control_api import (APPROVED, CARD, CHANGED_BEFORE, appoint, approve, ask, begin, connect, connector, kit_passed,  # noqa: F401
-                                                  later, lose_a_sweep, take, weekly)
+from tests.workflows.test_vna_bench_failures import HUNG, fail, heal
+from tests.workflows.test_vna_bench_manual_chain import TARGET as OWN_ASSEMBLY
+from tests.workflows.test_vna_control_api import (APPROVED, CARD, CHANGED_BEFORE, adapter, appoint, approve, ask, begin, connect,  # noqa: F401
+                                                  connector, kit_passed, later, take, weekly)
+from tests.workflows.test_vna_pair_bench import pair_card
 
-CHECK = {"code": "check_begun", "message": "Идёт проверка ВАЦ: закончите её или начните заново"}
-CURVE = {"code": "check_begun", "message": "Идёт съёмка эталонной кривой: закончите её или начните заново"}
+HELD_BY = {"weekly": HOLDS["control_standard"], "monthly": HOLDS["kit_standards"], "reference": HOLDS[REFERENCE]}
+
+
+def refusal(check) -> dict:
+    return {"code": "check_begun", "message": HELD_BY[check]}
 
 
 def ready(env):  # noqa: F811
@@ -35,10 +45,16 @@ def items(env, *kinds) -> int:  # noqa: F811
         return session.scalar(select(func.count()).select_from(VnaBenchItemRow).where(VnaBenchItemRow.kind.in_(kinds)))
 
 
-def left_behind(env) -> list[dict]:  # noqa: F811
+def cut_short(env) -> list[dict]:  # noqa: F811
     with env["sessions"]() as session:
         return [row.details for row in session.scalars(select(AuditEventRow).where(
             AuditEventRow.event_type == checks.ABANDONED).order_by(AuditEventRow.occurred_at))]
+
+
+def recalibrate(env):  # noqa: F811
+    """«Откалибровать заново», five minutes later in the same session."""
+    later(env, minutes=5)
+    calibrate_from_waiting(env, state(env))
 
 
 def another_session(env):  # noqa: F811
@@ -46,6 +62,7 @@ def another_session(env):  # noqa: F811
     view = state(env)
     post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
     env["stub"].drive()
+    assert not (state(env)["session"] or {}).get("checks") or held_by(env) is None   # a closed session holds nothing
     env["clock"].now += timedelta(minutes=5)
     control_heartbeat(env["agent"], version=checks.KIT_AGENT)
     post(env, "/sessions")
@@ -53,10 +70,154 @@ def another_session(env):  # noqa: F811
     calibrate_from_waiting(env, state(env))
 
 
+def held_by(env) -> str | None:  # noqa: F811
+    """What the window reads: at most one check of the session says that it holds."""
+    [said] = [check["holds"] for check in state(env)["session"]["checks"] if check["holds"]] or [None]
+    return said
+
+
 # ---- nothing is measured through a check that has begun ------------------------------------------------------------------
 
-def test_no_item_is_measured_through_a_monthly_check_that_has_begun(measuring):  # noqa: F811
-    """With the open of the kit on port 1 «Измерить» would write its sweep down as the item's, and the check would read «Прервано»."""
+# What «Измерить» of an item answers: h — held by the check, f — free, the item is measured. One letter an item, in the order of ITEMS;
+# first under the calibration the check was pressed under, then under a new one.
+ITEMS = ("СИ", "пара", "своя сборка", "КБ")
+CELLS = {
+    # the check, and what became of its first «Измерить»
+    ("weekly", "accepted"): ("ffff", "ffff"),   # over with its one connection
+    ("weekly", "lost"): ("hhhh", "ffff"),
+    ("weekly", "left"): ("hhhh", "ffff"),
+    ("weekly", "refused"): ("hhhh", "ffff"),
+    ("weekly", "none"): ("ffff", "ffff"),       # begun by mistake: nothing of it is on the cables
+    ("monthly", "accepted"): ("hhhh", "ffff"),
+    ("monthly", "lost"): ("hhhh", "ffff"),
+    ("monthly", "left"): ("hhhh", "ffff"),
+    ("monthly", "refused"): ("hhhh", "ffff"),
+    ("monthly", "none"): ("ffff", "ffff"),
+    ("reference", "accepted"): ("hhhh", "ffff"),
+    ("reference", "lost"): ("hhhh", "ffff"),
+    ("reference", "left"): ("hhhh", "ffff"),
+    ("reference", "refused"): ("hhhh", "ffff"),
+    ("reference", "none"): ("ffff", "ffff"),
+}
+
+
+@pytest.fixture()
+def stand(weekly, monkeypatch):  # noqa: F811
+    """One stand for everything: any check may be begun on it, and an item of each kind goes on its cables."""
+    weekly_ready(weekly)
+    task_id, *_rest, plan = _adapter_assembly(weekly, monkeypatch)
+    plan["profile"]["target_step_mhz"] = 20.0   # a short КБ: the grid of the СИ serves it
+    monkeypatch.setattr(vna_bench_api, "_coax_refs", lambda _factory: (tuple({**one, "Тип/Серия": "SMA-female"} for one in ADHOC_ROWS[:2]), (), ()))
+    halves = [pair_card(weekly, number, (port("BNC", male=male), port("SMA", male=False)), norm_id=norm)
+              for number, male, norm in (("СИ.050", True, "mil-55339-44c"), ("СИ.051", False, "mil-55339-46b"))]
+    weekly["items"] = dict(zip(ITEMS, (
+        dict(kind="instrument", instrument_id=str(adapter(weekly, "ВО.012"))),
+        dict(kind="instrument", instrument_id=str(halves[0]), pair_with=str(halves[1])),
+        OWN_ASSEMBLY,
+        dict(kind="assembly", task_id=str(task_id), position=1))))
+    return weekly
+
+
+def begin_check(env, check):  # noqa: F811
+    control_heartbeat(env["agent"], version=checks.KIT_AGENT)
+    view = state(env)
+    post(env, session_path(view, "/checks"), {"version": view["session"]["version"],
+                                              **({"kind": "weekly", "mode": REFERENCE} if check == "reference" else {"kind": check})})
+    env["stub"].drive()
+
+
+def press(env):  # noqa: F811
+    """«Измерить» of the check begun last, as today's window sends it, with the right piece on the cables."""
+    view = state(env)
+    check = view["session"]["checks"][-1]
+    phase = next(one for one in check["phases"] if one["status"] == "pending")
+    letters = phase["key"].split("_")[0].upper()
+    env["stub"].connected = ("kit", next(one for one in KIT if one["type"] == letters)) if check["kind"] == "monthly" else None
+    post(env, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"],
+                                                                  **({"mode": REFERENCE} if check.get("mode") == REFERENCE else {})})
+    env["stub"].drive()
+    env["stub"].connected = None
+
+
+def first_press(env, became):  # noqa: F811
+    if became == "none":
+        return
+    if became in ("lost", "left"):   # the instrument does not answer; and then the operator goes on to something else
+        fail(env, "capture", HUNG, times=1)
+    env["stub"].corrupt = int(became == "refused")   # the sweep cannot be read
+    press(env)
+    heal(env)
+    view = state(env)
+    assert view["session"]["can_retry"] == (became in ("lost", "left")) and view["calibration"]["valid"]
+    if became == "left":   # another screen on S2VNA leaves the failed step behind
+        screen = next(one for one in env["admin"].get(URL + "/screens").json()["screens"] if one["purpose"] == "engineer")
+        post(env, session_path(view, "/screen"), {"version": view["session"]["version"], "screen_id": screen["id"]})
+        env["stub"].drive()
+        assert not state(env)["session"]["can_retry"]
+
+
+def answers(env, check) -> str:  # noqa: F811
+    """«Измерить» of an item of each kind, one after another: a letter an item."""
+    said = ""
+    for name, target in env["items"].items():
+        view = state(env)
+        answer = env["admin"].post(URL + session_path(view, "/items"), headers=_csrf(env["admin"]),
+                                   json={"version": view["session"]["version"], "target": target, "reason": REMEASURE})
+        if answer.status_code == 200:
+            env["stub"].drive()
+            last = state(env)["session"]["items"][-1]
+            assert last["verdict"] and len(state(env)["session"]["items"]) > len(view["session"]["items"]), (name, last)
+        else:
+            assert (answer.status_code, answer.json()["detail"]) == (409, refusal(check)), (name, answer.text)
+            assert state(env)["session"]["items"] == view["session"]["items"], name
+        said += "f" if answer.status_code == 200 else "h"
+        assert (held_by(env) is None) == (answer.status_code == 200), name   # the window reads what the refusal says
+    return said
+
+
+@pytest.mark.parametrize(("check", "became"), CELLS, ids=lambda one: one)
+def test_an_item_waits_for_the_check_from_its_first_press_whatever_became_of_the_sweep(stand, check, became):
+    """Fifteen beginnings of a check, two calibrations, four kinds of an item. The sweep of the first «Измерить» may be taken, lost, left
+    behind or refused: the piece it was pressed for stands between the cables all the same, and an item swept then would be that piece."""
+    current, new = CELLS[check, became]
+    begin_check(stand, check)
+    first_press(stand, became)
+    assert answers(stand, check) == current
+    held = "h" in current
+    assert held_by(stand) == (HELD_BY[check] if held else None)
+    if became == "lost":   # and what the operator has to repeat is still there after the refusals
+        assert state(stand)["session"]["can_retry"]
+    recalibrate(stand)   # the ACM has been on the cables: the check begins from its first connection, and it is said what was dropped
+    assert answers(stand, check) == new and held_by(stand) is None
+    said = cut_short(stand)
+    assert [(one["because"], one["made"], one.get("kind", "monthly"), "new_session_id" in one, "last_at" in one) for one in said] == (
+        [("calibration", int(became == "accepted"), check, False, became == "accepted")] if held else [])
+
+
+def test_the_enumeration_has_every_cell():
+    assert set(CELLS) == {(check, became) for check in HELD_BY for became in ("accepted", "lost", "left", "refused", "none")}
+    assert {len(one) for pair in CELLS.values() for one in pair} == {len(ITEMS)}
+
+
+@pytest.mark.parametrize("first", ["the check", "the item"])
+def test_of_a_check_and_an_item_pressed_at_once_one_is_told_that_the_session_has_changed(stand, first):
+    """Two windows over one screen: a check is begun in one, an item measured in the other. Never both: the second asks with the version it
+    has seen. Two threads on one row of the base — `test_vna_failures_postgres`."""
+    view = state(stand)
+    seen = {"version": view["session"]["version"]}
+    asked = {"the check": ("/checks", {**seen, "kind": "monthly"}),
+             "the item": ("/items", {**seen, "target": stand["items"]["СИ"], "reason": REMEASURE})}
+    control_heartbeat(stand["agent"], version=checks.KIT_AGENT)
+    post(stand, session_path(view, asked[first][0]), asked[first][1])
+    [(path, body)] = [one for name, one in asked.items() if name != first]
+    assert post(stand, session_path(view, path), body, 409)["detail"]["code"] == "stale"
+    stand["stub"].drive()
+    assert post(stand, session_path(view, path), body, 409)["detail"]["code"] == "stale"   # and once the first one is over
+    after = state(stand)["session"]
+    assert (len(after["checks"]), len(after["items"])) == ((1, 0) if first == "the check" else (0, 1))
+
+
+def test_a_refused_press_changes_nothing_but_the_wear_of_the_cables_and_the_check_goes_on(measuring):  # noqa: F811
     kit.begin(measuring)
     kit.press(measuring, times=2)
     view, before = state(measuring), items(measuring, "instrument")
@@ -64,7 +225,7 @@ def test_no_item_is_measured_through_a_monthly_check_that_has_begun(measuring): 
     def joints():
         return [matings(measuring, measuring["ids"][key]) for key in ("dut", "cable1", "cable2")]
     of_the_item, *of_the_cables = joints()
-    assert measure(measuring, view, expect=409)["detail"] == CHECK
+    assert measure(measuring, view, expect=409)["detail"] == refusal("monthly")
     after = state(measuring)
     check = after["session"]["checks"][-1]
     assert (check["status"], [p["status"] for p in check["phases"]][:3]) == ("pending", ["passed", "passed", "pending"])
@@ -74,69 +235,42 @@ def test_no_item_is_measured_through_a_monthly_check_that_has_begun(measuring): 
     measure(measuring, state(measuring), expect=409)
     assert joints() == [of_the_item, *(count + 1 for count in of_the_cables)]
     kit.press(measuring)   # and the check goes on from its third connection to the end
-    assert kit.check_of(measuring)["status"] == "passed"
+    assert (kit.check_of(measuring)["status"], held_by(measuring)) == ("passed", None)
     measuring["stub"].connected = None
     measure(measuring, state(measuring))
 
 
-def test_no_item_is_measured_through_a_curve_that_is_being_taken(weekly):  # noqa: F811
-    ready(weekly)
-    for made in (1, 2):
-        take(weekly, *(1.020, 1.022)[:made])
-        view = state(weekly)
-        assert measure(weekly, view, expect=409)["detail"] == CURVE
-        after = state(weekly)["session"]
-        assert (after["version"], after["checks"][-1]["status"], after["items"]) == (view["session"]["version"], "pending", [])
-    assert connect(weekly, 1.021)["status"] == "passed"
+def test_of_two_checks_that_have_begun_the_one_on_the_cables_now_is_named(stand):
+    """A curve does not take the place of a monthly check: both go on. The refusal, and the window, name the one pressed last; when it is
+    over, the other one still waits for its next connection."""
+    begin_check(stand, "monthly")
+    press(stand)
+    begin_check(stand, "reference")
+    assert held_by(stand) == HELD_BY["monthly"]   # nothing of the curve is on the cables yet
+    assert cut_short(stand) == []   # and the monthly check is not given up for it
+    press(stand)
+    assert held_by(stand) == HELD_BY["reference"] and answers(stand, "reference") == "hhhh"
+    [of_the_month] = [one for one in state(stand)["session"]["checks"] if one["kind"] == "monthly"]
+    view = state(stand)
+    stand["stub"].connected = ("kit", KIT[0])
+    post(stand, session_path(view, f"/checks/{of_the_month['id']}/next"), {"version": view["session"]["version"]})
+    stand["stub"].drive()
+    stand["stub"].connected = None
+    assert held_by(stand) == HELD_BY["monthly"] and answers(stand, "monthly") == "hhhh"
+    assert connect(stand, 1.020, 1.021)["status"] == "passed"   # the curve to its end
+    assert held_by(stand) == HELD_BY["monthly"]   # measured, it waits for the approval — and holds nobody
+    begin_check(stand, "monthly")
+    assert held_by(stand) is None and answers(stand, "monthly") == "ffff"
 
 
-def test_no_item_goes_over_a_lost_connection_of_a_curve_and_it_is_still_there_to_repeat(weekly):  # noqa: F811
-    """The instrument did not answer in the middle of the curve: its adapter stands there all the same, and the refusal leaves
-    the failed step where it was."""
-    ready(weekly)
-    take(weekly, 1.020)
-    view = lose_a_sweep(weekly, 1.022)
-    assert measure(weekly, view, expect=409)["detail"] == CURVE
-    after = state(weekly)["session"]
-    assert (after["version"], after["state"], after["can_retry"], after["items"]) == (view["session"]["version"], "recovery_required", True, [])
-    retry(weekly, state(weekly))
-    weekly["stub"].drive()
-    assert connect(weekly, 1.021)["status"] == "passed"
-
-
-def test_with_nothing_taken_a_check_holds_nobody(measuring):  # noqa: F811
-    """Begun by mistake: the item is measured, and the check is there to go on with."""
-    kit.begin(measuring)
-    measuring["stub"].connected = None
-    measure(measuring, state(measuring))
-    measuring["stub"].drive()
-    assert items(measuring, "instrument") == 1 and left_behind(measuring) == []
-    kit.press(measuring, times=1)
-    assert measure(measuring, state(measuring), expect=409)["detail"] == CHECK
-
-
-def test_a_curve_with_nothing_taken_is_begun_anew_when_the_stand_has_changed(weekly):  # noqa: F811
-    """«…или снимите кривую заново» — and that is what the server accepts, with no connection taken as well: the window has to offer it."""
-    ready(weekly)
-    begin(weekly, REFERENCE)
-    connector(weekly, "3.5mm")
-    assert connect(weekly, 1.020, expect=409)["detail"] == CHANGED_BEFORE
-    begin(weekly, REFERENCE)
-    assert connect(weekly, 1.020, 1.022, 1.021)["status"] == "passed"
-    assert left_behind(weekly) == []   # nothing was taken of the first one: there is nothing to tell
-
-
-@pytest.mark.parametrize("way_out", ["begun anew", "a new calibration"])
-def test_the_ways_out_of_a_check_that_has_begun(measuring, way_out):  # noqa: F811
-    kit.begin(measuring)
-    kit.press(measuring, times=4)
-    if way_out == "begun anew":
-        kit.begin(measuring)
-        assert [one["made"] for one in left_behind(measuring)] == [4]
-    else:   # the ACM stood on the cables since: the check starts from its first piece
-        kit.recalibrate(measuring)
-    measuring["stub"].connected = None
-    measure(measuring, state(measuring))
+def test_a_check_whose_kit_no_card_describes_any_more_holds_the_item_and_says_so(monthly):  # noqa: F811
+    """Without its steps the window could not tell that it has begun: it offered «Измерить», and the server refused."""
+    kit.begin(monthly)
+    kit.press(monthly, times=2)
+    connector(monthly, "N")
+    check = kit.check_of(monthly)
+    assert (check["status"], check["refusal"]["code"], check["phases"], check["holds"]) == ("refused", "kit_choice", [], HELD_BY["monthly"])
+    assert measure(monthly, state(monthly), expect=409)["detail"] == refusal("monthly")
 
 
 def test_a_repeat_that_has_begun_holds_the_item_too(measuring):  # noqa: F811
@@ -144,22 +278,20 @@ def test_a_repeat_that_has_begun_holds_the_item_too(measuring):  # noqa: F811
     kit.begin(measuring)
     kit.press(measuring, wrong={"thru"})
     kit.repeat(measuring, "thru")
+    assert held_by(measuring) is None   # asked for, nothing connected yet
     kit.press(measuring, times=1)
     annul(measuring, "kit_standards", "предел перемычки не учитывал её потерь")
-    assert measure(measuring, state(measuring), expect=409)["detail"] == CHECK
+    assert measure(measuring, state(measuring), expect=409)["detail"] == refusal("monthly")
 
 
-def test_a_monthly_check_holds_the_item_whatever_was_begun_after_it(measuring):  # noqa: F811
-    """A weekly check in between does not take its place: the monthly one still goes on from the same connection."""
-    kit.begin(measuring)
-    kit.press(measuring, times=1)
-    weekly_ready(measuring)
-    view = state(measuring)
-    measuring["stub"].connected = None
-    post(measuring, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "weekly"})
-    measuring["stub"].drive()
-    assert left_behind(measuring) == []   # and so it is not left behind either
-    assert measure(measuring, state(measuring), expect=409)["detail"] == CHECK
+def test_a_calibration_that_has_run_out_holds_nothing_until_the_new_one(monthly):  # noqa: F811
+    """After four hours the refusal and the window are about the calibration: the check begins anew with the next one anyway."""
+    kit.begin(monthly)
+    kit.press(monthly, times=1)
+    monthly["clock"].now += timedelta(hours=4, minutes=1)
+    control_heartbeat(monthly["agent"], version=checks.KIT_AGENT)
+    assert held_by(monthly) is None
+    assert measure(monthly, state(monthly), expect=409)["detail"]["code"] == "calibration_expired"
 
 
 def test_the_next_connection_of_an_older_item_is_not_taken_through_a_check_either(measuring):  # noqa: F811
@@ -176,10 +308,33 @@ def test_the_next_connection_of_an_older_item_is_not_taken_through_a_check_eithe
     kit.press(measuring, times=1)
     view = state(measuring)
     refused = post(measuring, session_path(view, f"/items/{run}/connections"), {"version": view["session"]["version"]}, 409)
-    assert refused["detail"] == CHECK
+    assert refused["detail"] == refusal("monthly")
 
 
-# ---- what is given up is not gone on with, and is not silent --------------------------------------------------------------
+def test_a_check_begun_before_the_release_holds_by_what_was_taken_of_it(measuring):  # noqa: F811
+    """Its steps do not say under which calibration they were pressed; its connections do."""
+    kit.begin(measuring)
+    kit.press(measuring, times=1)
+    with measuring["sessions"]() as session:
+        row = session.scalars(select(VnaSessionRow)).one()
+        row.steps = [{key: value for key, value in step.items() if key != checks.PRESSED} for step in row.steps]
+        session.commit()
+    assert held_by(measuring) == HELD_BY["monthly"]
+    assert measure(measuring, state(measuring), expect=409)["detail"] == refusal("monthly")
+
+
+# ---- what is cut short is not gone on with, and is not silent -------------------------------------------------------------
+
+def test_a_curve_with_nothing_taken_is_begun_anew_when_the_stand_has_changed(weekly):  # noqa: F811
+    """«…или снимите кривую заново» — and that is what the server accepts, with no connection taken as well: the window has to offer it."""
+    ready(weekly)
+    begin(weekly, REFERENCE)
+    connector(weekly, "3.5mm")
+    assert connect(weekly, 1.020, expect=409)["detail"] == CHANGED_BEFORE
+    begin(weekly, REFERENCE)
+    assert connect(weekly, 1.020, 1.022, 1.021)["status"] == "passed"
+    assert cut_short(weekly) == []   # nothing was pressed in the first one: there is nothing to tell
+
 
 @pytest.mark.parametrize("instead", ["another curve", "a weekly check"])
 def test_a_curve_given_up_is_not_gone_on_with(weekly, instead):  # noqa: F811
@@ -204,19 +359,81 @@ def test_a_curve_given_up_leaves_its_trace_with_what_it_had_shown(weekly):  # no
     take(weekly, 1.020, 1.023)
     left, at = state(weekly)["session"], weekly["clock"].now
     begin(weekly, REFERENCE)
-    [event] = left_behind(weekly)
-    seen = event.pop("seen")
+    [event] = cut_short(weekly)
+    seen, calibration = event.pop("seen"), event.pop("calibration_id")
     assert event == {"session_id": left["id"], "new_session_id": left["id"], "check_id": left["checks"][-1]["id"], "kind": "reference",
                      "operator": "Admin", "made": 2, "last_at": as_utc(at).isoformat()}
     assert len(seen) == 1 and seen[0].startswith("подключение 2 — отличие от первого: КСВН 0,00") and "при U" in seen[0]
-    begin(weekly, REFERENCE)   # nothing was taken of this one, and the one before it has been told
-    assert len(left_behind(weekly)) == 1
+    with weekly["sessions"]() as session:
+        assert calibration == str(session.scalars(select(VnaSessionRow)).one().calibration_check_id)
+    begin(weekly, REFERENCE)   # nothing was pressed in this one, and the one before it has been told
+    assert len(cut_short(weekly)) == 1
     connect(weekly, 1.020)
     begin(weekly, REFERENCE)
-    assert [(one["made"], one["seen"]) for one in left_behind(weekly)[1:]] == [(1, [])]   # one connection is compared with nothing
+    assert [(one["made"], one["seen"]) for one in cut_short(weekly)[1:]] == [(1, [])]   # one connection is compared with nothing
     connect(weekly, 1.020, 1.022, 1.021)
     begin(weekly, REFERENCE)   # a whole one is left behind by nobody: it waits for approval
-    assert len(left_behind(weekly)) == 2
+    assert len(cut_short(weekly)) == 2
+
+
+def test_a_check_given_up_after_a_lost_sweep_is_told_though_nothing_was_taken_of_it(stand):
+    """It held the items until now: it does not stop doing so without a word."""
+    for number, (check, instead) in enumerate((("weekly", "weekly"), ("weekly", "monthly"), ("monthly", "monthly"), ("reference", "weekly")), start=1):
+        begin_check(stand, check)
+        first_press(stand, "lost")
+        assert held_by(stand) == HELD_BY[check]
+        begin_check(stand, instead)
+        assert held_by(stand) is None
+        told = cut_short(stand)
+        assert (len(told), told[-1].get("kind", "monthly"), told[-1]["made"], "because" in told[-1]) == (number, check, 0, False)
+
+
+def test_each_attempt_is_told_once_the_one_a_calibration_has_ended_at_that_moment(monthly):  # noqa: F811
+    """A piece out of tolerance, a new calibration, the same check from its first piece again, one more calibration — and then another
+    check instead of it."""
+    def told():
+        return [(one["made"], one["out"] != [], one.get("because"), "new_session_id" in one) for one in cut_short(monthly)]
+    kit.begin(monthly)
+    kit.press(monthly, wrong={"open_p1"}, times=4)
+    recalibrate(monthly)
+    assert told() == [(4, True, "calibration", False)]   # before anybody has begun another check
+    kit.press(monthly, times=2)
+    assert len(told()) == 1
+    recalibrate(monthly)
+    assert told()[1:] == [(2, False, "calibration", False)]   # its own two connections: neither the older ones nor what they had shown
+    kit.press(monthly, times=1)
+    kit.begin(monthly)
+    assert told()[2:] == [(1, False, None, True)]   # what the calibrations had ended is not told again
+    recalibrate(monthly)   # nothing was pressed in the new one
+    assert len(told()) == 3
+    assert len({one["calibration_id"] for one in cut_short(monthly)}) == 3
+
+
+def test_a_check_the_temperature_has_cut_short_is_told_when_the_sweep_is_refused(monthly):  # noqa: F811
+    """The calibration is gone with that reading; the check would have waited for somebody to begin another one."""
+    kit.begin(monthly)
+    kit.press(monthly, times=3)
+    monthly["stub"].temps = {**TEMPS, "vna_c": [one + 1.6 for one in TEMPS["vna_c"]]}
+    kit.press(monthly, times=1)
+    assert not state(monthly)["calibration"]["valid"]
+    assert [(one["made"], one["because"]) for one in cut_short(monthly)] == [(3, "calibration")]
+    recalibrate(monthly)
+    assert len(cut_short(monthly)) == 1
+
+
+def test_a_calibration_refused_before_it_has_begun_cuts_nothing_short(monthly):  # noqa: F811
+    """The one in force stands, and the check goes on from its next connection: there is nothing to tell."""
+    kit.begin(monthly)
+    kit.press(monthly, times=2)
+    fail(monthly, "begin_calibration", "ВАЦ: АКМ не подключён к USB ПК ВАЦ", times=1)
+    view = state(monthly)
+    post(monthly, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
+    monthly["stub"].drive()
+    heal(monthly)
+    assert state(monthly)["calibration"]["valid"] and cut_short(monthly) == []
+    assert held_by(monthly) == HELD_BY["monthly"]
+    kit.press(monthly, times=1)
+    assert [one["status"] for one in kit.check_of(monthly)["phases"]][:4] == ["passed", "passed", "passed", "pending"]
 
 
 def test_a_curve_given_up_for_a_check_or_with_its_session_is_told_too(weekly):  # noqa: F811
@@ -225,14 +442,14 @@ def test_a_curve_given_up_for_a_check_or_with_its_session_is_told_too(weekly):  
     approve(weekly)
     take(weekly, 1.020, 1.022)
     begin(weekly, "compare")
-    assert [(one["kind"], one["made"]) for one in left_behind(weekly)] == [("reference", 2)]
+    assert [(one["kind"], one["made"]) for one in cut_short(weekly)] == [("reference", 2)]
     connect(weekly, 1.021)
     take(weekly, 1.020)
     first = state(weekly)["session"]["id"]
     another_session(weekly)
-    assert len(left_behind(weekly)) == 1   # nothing has been begun instead yet
+    assert len(cut_short(weekly)) == 1   # nothing has been begun instead yet
     kit.begin(weekly)
-    assert [(one["session_id"], one["new_session_id"], one["made"]) for one in left_behind(weekly)[1:]] == [
+    assert [(one["session_id"], one["new_session_id"], one["made"]) for one in cut_short(weekly)[1:]] == [
         (first, state(weekly)["session"]["id"], 1)]
 
 
@@ -242,9 +459,23 @@ def test_a_monthly_check_left_with_its_session_names_the_new_one(monthly):  # no
     first = state(monthly)["session"]["id"]
     another_session(monthly)
     kit.begin(monthly)
-    [event] = left_behind(monthly)
+    [event] = cut_short(monthly)
     assert (event["session_id"], event["new_session_id"], event["made"]) == (first, state(monthly)["session"]["id"], 2) and first != event["new_session_id"]
     assert "kind" not in event   # as every event of a monthly check before
+
+
+def test_an_event_of_before_the_release_still_tells_its_check_once(monthly):  # noqa: F811
+    """It does not name the calibration: whatever was taken of that check has been said."""
+    kit.begin(monthly)
+    kit.press(monthly, times=2)
+    check = kit.check_of(monthly)["id"]
+    with monthly["sessions"]() as session:
+        row = session.scalars(select(VnaSessionRow)).one()
+        session.add(AuditEventRow(id=uuid4(), aggregate_id=row.instrument_id, event_type=checks.ABANDONED, actor_id=row.operator_id, actor_name="Admin",
+                                  actor_department="", occurred_at=monthly["clock"].now, details={"session_id": str(row.id), "check_id": check, "made": 2}))
+        session.commit()
+    kit.begin(monthly)
+    assert len(cut_short(monthly)) == 1
 
 
 # ---- whoever approves a curve sees how many times it was taken --------------------------------------------------------------
@@ -264,6 +495,7 @@ def test_the_approval_says_how_many_times_the_curve_was_taken_before(weekly):  #
     connect(weekly, 1.020, 1.022, 1.021)
     taken = {"abandoned": 3, "disagreed": 1, "replaced": 1}   # the first whole one was not good enough for somebody
     assert before() == taken
+
     def approved():
         with weekly["sessions"]() as session:
             return [event.details for event in session.scalars(select(AuditEventRow).where(

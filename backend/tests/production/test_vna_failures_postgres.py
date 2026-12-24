@@ -12,8 +12,10 @@ from datetime import UTC, datetime, timedelta
 import os
 from threading import Barrier
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
+from fastapi import HTTPException
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.engine import make_url
@@ -215,6 +217,47 @@ def test_two_refused_presses_at_once_wear_the_cables_once(sessions, monkeypatch)
     assert [len(entries) for entries in counted] == [2]
     with sessions() as session:
         assert session.get(VnaSessionRow, row_id).snapshot[api.REFUSED_BOOKED] == "the same object"
+
+
+@pytest.mark.parametrize("check", ["control_standard", "kit_standards"])
+@pytest.mark.parametrize("goes_on", [False, True], ids=["begun", "its next connection"])
+def test_a_check_and_an_item_pressed_at_once_are_never_both_recorded(sessions, monkeypatch, check, goes_on):
+    """Two windows over one screen, both with the version they have seen: a check is begun — or its next connection measured — in one, an
+    item measured in the other. `vna_bench_api._act` compares the version under the lock of the session: one press is written down,
+    the other answered that the session has changed. Else the piece of the check would be swept as the item (24.12.2026)."""
+    row_id, _ = bench_session(sessions, answered=True)
+    run = bench.run(check)
+    with sessions.begin() as session:
+        row = session.get(VnaSessionRow, row_id)
+        row.state, row.error, row.step, operator = "ready", "", 2, row.operator_id
+        if goes_on:
+            row.steps, row.step = [*row.steps, bench.step("device_status", item=run)], 3
+    start, lock = Barrier(2), VnaSessionRepository.lock
+
+    def locked(repository, row):
+        start.wait(10)   # both have read the session by now
+        return lock(repository, row)
+    monkeypatch.setattr(VnaSessionRepository, "lock", locked)
+    monkeypatch.setattr(api, "_state", lambda *_args, **_more: {})   # what the window is answered: not of this test
+
+    def press(item):
+        def action(_uow, repository, row):
+            api._version(row, 5)
+            repository.append(row, [bench.step("device_status", item=item)], NOW)
+        try:
+            api._act(lambda: SqlAlchemyProductionUnitOfWork(sessions), row_id, SimpleNamespace(actor=SimpleNamespace(id=operator)), NOW, action)
+            return "recorded"
+        except HTTPException as refused:
+            return refused.status_code, refused.detail["code"]
+    item = bench.run("instrument")
+    with ThreadPoolExecutor(2) as pool:
+        answers = [answer.result(30) for answer in [pool.submit(press, one) for one in (run, item)]]
+    assert sorted(answers, key=str) == [(409, "stale"), "recorded"]
+    with sessions() as session:
+        row = session.get(VnaSessionRow, row_id)
+        written = [step["item"]["run_id"] for step in row.steps[3 if goes_on else 2:]]
+        assert written == [[run, item][answers.index("recorded")]["run_id"]]
+        assert len(list(session.scalars(select(VnaCommandRow).where(VnaCommandRow.status == "pending")))) == 1
 
 
 @pytest.mark.parametrize("now", (datetime(2027, 3, 28, 10, tzinfo=SHOP_TZ), datetime(2027, 10, 31, 10, tzinfo=SHOP_TZ)),
