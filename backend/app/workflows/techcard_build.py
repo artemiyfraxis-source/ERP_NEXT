@@ -1306,6 +1306,8 @@ def _enrich_side(
             }
             for item in resolution.by_section
         ],
+        # Rows of several articles stand under this one: the warning names them — only then the key.
+        **({"rivals": list(resolution.rivals)} if resolution.rivals else {}),
     }
 
 

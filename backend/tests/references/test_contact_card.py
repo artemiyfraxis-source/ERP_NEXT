@@ -305,15 +305,34 @@ def test_a_load_writes_nothing_into_the_row_of_another_number(loader):  # noqa: 
     force = lambda article, value: load("ter", [{"fields": {"terArticle": article, "terPullForceMin": value}}]).json()  # noqa: E731
     load("ter", [{"fields": {"terArticle": "НВИ 25-4", "terPullForceMin": "900"}}, {"fields": {"terArticle": "430300001", "terArticleBag": "39-00-0077", "terPullForceMin": "89"}},
                  {"fields": {"terArticle": "SYM-001T-P06", "terPullForceMin": "10"}}])
-    assert [force(article, "135")["created"] for article in ("НВИ 2.5-4", "НВИ 2.54", "SYM-001T-P0.6", "НВИ 2,5-4")] == [["НВИ 2.5-4"], ["НВИ 2.54"], ["SYM-001T-P0.6"], ["НВИ 2,5-4"]]
+    assert [force(article, "135")["created"] for article in ("НВИ 2.5-4", "НВИ 2.54", "SYM-001T-P0.6")] == [["НВИ 2.5-4"], ["НВИ 2.54"], ["SYM-001T-P0.6"]]
     # Another spelling of the same numbers finds its row, as before.
     for article, value in (("нви 2.5 / 4", "136"), ("43030-0001", "90"), ("39000077", "91"), ("sym 001t p0.6", "35")):
         report = force(article, value)
         assert (report["created"], [item["key"] for item in report["updated"]]) == ([], [article])
     with SqlAlchemyReferencesUnitOfWork(sessions) as uow:  # contacts and lugs
         rows = {record.fields.get("terArticle"): record for record in uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=1000)}
-    assert {article: rows[article].fields["terPullForceMin"] for article in ("НВИ 25-4", "НВИ 2.5-4", "НВИ 2.54", "НВИ 2,5-4", "SYM-001T-P06", "SYM-001T-P0.6", "430300001")} == {
-        "НВИ 25-4": "900", "НВИ 2.5-4": "136", "НВИ 2.54": "135", "НВИ 2,5-4": "135", "SYM-001T-P06": "10", "SYM-001T-P0.6": "35", "430300001": "91"}
+    assert {article: rows[article].fields["terPullForceMin"] for article in ("НВИ 25-4", "НВИ 2.5-4", "НВИ 2.54", "SYM-001T-P06", "SYM-001T-P0.6", "430300001")} == {
+        "НВИ 25-4": "900", "НВИ 2.5-4": "136", "НВИ 2.54": "135", "SYM-001T-P06": "10", "SYM-001T-P0.6": "35", "430300001": "91"}
+
+
+def test_a_load_adds_no_second_row_of_a_terminal_by_another_sign(loader):  # noqa: F811
+    """Main added «НВИ 2,5-4» beside «НВИ 2.5-4» without a word, and a card took the new, empty row by its letters (review of #1673)."""
+    sessions, _tokens, _client, load = loader
+    send = lambda *articles, **fields: load("ter", [{"fields": {"terArticle": article, "terPullForceMin": "135", **fields}} for article in articles]).json()  # noqa: E731
+    assert send("НВИ 2.5-4", "45.7373.8006", "СЦНК.685169.002", "X1")["created"] == ["НВИ 2.5-4", "45.7373.8006", "СЦНК.685169.002", "X1"]
+    assert send("REEL-9", terArticleBag="РПИ-М 1.5-(6.3)")["created"] == ["REEL-9"]
+    for article, stored in (("НВИ 2,5-4", "НВИ 2.5-4"), ("нви 2,5 / 4", "НВИ 2.5-4"), ("РПИ-М 1,5-(6.3)", "РПИ-М 1.5-(6.3)")):
+        report = send(article)
+        assert (report["created"], report["updated"], [(item["key"], item["reason"]) for item in report["refused"]]) == ([], [], [(article, f"в базе есть «{stored}» — напишите артикул так же")])
+    # Both signs in one file: the first is the row, the second is refused — in a dry run too.
+    for run in (1, 0):
+        report = load("ter", [{"fields": {"terArticle": article}} for article in ("ВРПИ-М 1,5-4", "ВРПИ-М 1.5-4")], dry_run=run).json()
+        assert (report["created"], [item["reason"] for item in report["refused"]]) == (["ВРПИ-М 1,5-4"], ["в базе есть «ВРПИ-М 1,5-4» — напишите артикул так же"])
+    # Dots that only divide groups of digits are no fraction: the row is found and written, as on main. An article of two signs is only itself.
+    report = send("45-7373-8006", "СЦНК 685169 002", terStep="2")
+    assert (report["created"], [item["key"] for item in report["updated"]], report["refused"]) == ([], ["45-7373-8006", "СЦНК 685169 002"], [])
+    assert send("X-1")["created"] == ["X-1"]
 
 
 @pytest.mark.parametrize("field", ["terApplicator", "Аппликатор", "mm2From", "mm2To"])

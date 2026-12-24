@@ -42,7 +42,7 @@ from app.modules.references.domain import TERMINAL_TABS, TechOperationTab, norma
 from app.modules.references.importers import import_rows
 from app.modules.references.infrastructure import CoaxDiaRecordRow, LugRecordRow, TerminalRecordRow
 from app.modules.references.technology import (
-    LUG_KIND, TerminalRecord, matching_terminal_records, section_pull_force, terminal_field_twins, wire_section,
+    LUG_KIND, SeveralTerminals, TerminalRecord, find_terminal_records, section_pull_force, terminal_field_twins, wire_section,
 )
 from app.modules.techcards import etk_derive
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
@@ -248,8 +248,11 @@ def find(uow, tab: str, key: str):
         raise Refused(f"{key}: строка стоит в другой базе — «{rows[0].tab.value}», а не «{tab}»")
     if rows:
         return rows[0]
-    alike = matching_terminal_records([TerminalRecord(article=str(r.fields.get(KEY) or ""),
+    try:
+        alike = find_terminal_records([TerminalRecord(article=str(r.fields.get(KEY) or ""),
                                                       article_bag=str(r.fields.get("terArticleBag") or "")) for r in records], key)
+    except SeveralTerminals as several:  # не «нет строки»: создавать третью нельзя
+        raise Refused(f"{key}: в базе несколько строк той же детали под другим написанием — {several}") from None
     if alike:
         raise Refused(f"{key}: в базе есть та же деталь под другим написанием — «{alike[0].article or alike[0].article_bag}»")
     return None

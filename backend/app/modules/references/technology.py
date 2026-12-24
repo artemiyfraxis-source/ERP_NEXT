@@ -354,49 +354,70 @@ def _normalized_article(value: str) -> str:
     return re.sub(r"[\s./()_-]", "", str(value or "").casefold())
 
 
+# A sign between two digits makes a fraction when one or two digits stand before it and at most three after: «2.5», «P0.6», «1.25». In «45.7373.8006» and
+# «СЦНК.685169.002» the dots only divide groups of digits, as a hyphen would. A dot may stand off its digits («2. 5») or have none before it («НВИ .5»).
+_DOT_OF_FRACTION = re.compile(r"(?<!\d)(\d{1,2})\s?\.\s?(?=\d{1,3}(?!\d))|(?<![\w.,])(?<!\d\s)\.(?=\d{1,3}(?!\d))")
+_BETWEEN_NUMBERS = re.compile(r"(?<=\d)[\s./()_-]+(?=\d)")
+
+
 @lru_cache(maxsize=4096)  # every article of the base is asked for its key at every crimp
 def _article_key(value: str) -> str:
     """An article as it is written, without spaces . / ( ) _ - and case. The sign of a fraction stays, a dot is no comma here, and beside a fraction so does the
     boundary between two numbers: «НВИ 2.5-4» is neither «НВИ 25-4» nor «НВИ 2.54» (main dropped the dot, review of #1645). Without a fraction a boundary
     means nothing: «43030-0001» is «430300001»."""
-    text = re.sub(r"(?<=\d)\s*([.,])\s*(?=\d)", lambda sign: "·" if sign[1] == "." else ",", str(value or ""))
-    return _normalized_article(re.sub(r"(?<=\d)[\s./()_-]+(?=\d)", "|", text) if re.search(r"\d[·,]\d", text) else text)
+    text, dots = _DOT_OF_FRACTION.subn(lambda sign: f"{sign[1] or ''}·", " ".join(str(value or "").split()))
+    text, commas = re.subn(r"(?<!\d)(\d{1,2})\s*,\s*(?=\d{1,3}(?!\d))", r"\1,", text)
+    return _normalized_article(_BETWEEN_NUMBERS.sub("|", text) if dots or commas else text)
 
 
+@lru_cache(maxsize=4096)
 def _decimal_article(value: str) -> str:
-    """An article by its numbers: the sign between two digits stays, comma and dot alike, and so does the boundary between two numbers.
+    """An article by its numbers: the sign of a fraction stays, comma and dot alike, and so does the boundary between two numbers.
     «НВИ 2,5-4» is «НВИ 2.5-4»; it is neither «НВИ 25-4» nor «НВИ 2.54», and «X1, 2», a list, is not «X1.2»."""
-    text = re.sub(r"(?<=\d)[.,](?=\d)", "·", str(value or ""))
-    return _normalized_article(re.sub(r"(?<=\d)[\s./()_-]+(?=\d)", "|", text))
+    text = _DOT_OF_FRACTION.sub(lambda sign: f"{sign[1] or ''}·", " ".join(str(value or "").split()))
+    return _normalized_article(_BETWEEN_NUMBERS.sub("|", re.sub(r"(?<!\d)(\d{1,2}),(?=\d{1,3}(?!\d))", r"\1·", text)))
 
 
-def matching_terminal_records(
-    records: Iterable[TerminalRecord], article: str, *, any_sign: bool = False,
-) -> tuple[TerminalRecord, ...]:
-    """The rows of a terminal by its REEL or BAG article (`_terminal_records_by`). `any_sign` — an article no row has is asked once
-    more by its decimal sign: a card writes «2,5» where the base has «2.5», and the other way round (coordinator 22–23.12.2026). An
-    article that is found without it is found as before. Only for one wire in one contact (`techcard_build._one_wire_per_contact`):
+class SeveralTerminals(LookupError):
+    """Rows of several articles stand under the one key of the article asked for: whose terminal it is nobody can say. `articles` — theirs."""
+
+    def __init__(self, articles: Iterable[str]) -> None:
+        self.articles = tuple(sorted(set(articles)))
+        super().__init__(", ".join(f"«{article}»" for article in self.articles))
+
+
+def find_terminal_records(records: Iterable[TerminalRecord], article: str, *, any_sign: bool = False) -> tuple[TerminalRecord, ...]:
+    """The rows of a terminal by its REEL or BAG article (`_terminal_records_by`); () — no row, `SeveralTerminals` — rows of several articles. `any_sign` —
+    an article no row has is asked once more by its decimal sign: a card writes «2,5» where the base has «2.5», and the other way round (coordinator
+    22–23.12.2026). An article that is found without it is found as before. Only for one wire in one contact (`techcard_build._one_wire_per_contact`):
     the lookup knows no other norm."""
     records = tuple(records)
-    found = _terminal_records_by(_article_key, records, article)
-    if found is None and any_sign:
-        found = _terminal_records_by(_decimal_article, records, article)
-    return found or ()
+    return _terminal_records_by(_article_key, records, article) or (_terminal_records_by(_decimal_article, records, article) if any_sign else ())
 
 
-def _terminal_records_by(key: Callable[[str], str], records: tuple[TerminalRecord, ...], article: str) -> tuple[TerminalRecord, ...] | None:
-    """Exact, then by the key (`_article_key`, `_decimal_article`), then without a leading manufacturer word; None — no row. Rows of several
-    articles under one key are none, (): whose terminal it is nobody can say. The stored articles keep their spelling (owner 12.10.2026)."""
+def matching_terminal_records(records: Iterable[TerminalRecord], article: str, *, any_sign: bool = False) -> tuple[TerminalRecord, ...]:
+    """`find_terminal_records` for one who only needs the rows: of several articles — none."""
+    try:
+        return find_terminal_records(records, article, any_sign=any_sign)
+    except SeveralTerminals:
+        return ()
+
+
+def _terminal_records_by(key: Callable[[str], str], records: tuple[TerminalRecord, ...], article: str) -> tuple[TerminalRecord, ...]:
+    """Exact, then by the key (`_article_key`, `_decimal_article`), then without a leading manufacturer word; () — no row. The stored articles keep
+    their spelling (owner 12.10.2026)."""
     def articles(item: TerminalRecord) -> tuple[str, ...]:
         return tuple(value for value in (item.article, item.article_bag) if value)
 
     def of_one(rows: tuple[TerminalRecord, ...]) -> tuple[TerminalRecord, ...]:
-        return rows if len({row.article.casefold().strip() for row in rows}) == 1 else ()
+        if len({row.article.casefold().strip() for row in rows}) > 1:
+            raise SeveralTerminals(row.article.strip() or row.article_bag.strip() for row in rows)
+        return rows
 
     exact = str(article or "").casefold().strip()
     matches = tuple(item for item in records if any(value.casefold().strip() == exact for value in articles(item)))
     if matches:
-        return matches
+        return of_one(matches)
     normalized = key(article)
     if len(normalized) >= 3:
         matches = tuple(item for item in records if any(key(value) == normalized for value in articles(item)))
@@ -420,8 +441,8 @@ def _terminal_records_by(key: Callable[[str], str], records: tuple[TerminalRecor
     if words and words[0].casefold() == "jst" and re.search(r"\(\s*n\s*\)\s*$", article, re.IGNORECASE):
         base = key(re.sub(r"\(\s*n\s*\)\s*$", "", " ".join(words[1:]), flags=re.IGNORECASE))
         if base == key("SYM-001T-P0.6"):
-            return of_one(tuple(item for item in records if any(key(value) == base for value in articles(item)))) or None
-    return None
+            return of_one(tuple(item for item in records if any(key(value) == base for value in articles(item))))
+    return ()
 
 
 @dataclass(frozen=True)
@@ -467,6 +488,7 @@ class TerminalResolution:
     crimp_height: str
     pull_force: str
     by_section: tuple[TerminalSectionResolution, ...]
+    rivals: tuple[str, ...] = ()  # the base has rows of several articles for the one asked: none of them is taken (`SeveralTerminals`)
 
 
 # A wire thicker than the maker's table: the thickest section's height +10 % (owner 10.12.2026: «берём от ближайшего
@@ -623,8 +645,11 @@ def resolve_terminal(
     *,
     any_sign: bool = False,
 ) -> TerminalResolution:
-    records = tuple(records)
-    candidates = matching_terminal_records(records, article, any_sign=any_sign)
+    records, rivals = tuple(records), ()
+    try:
+        candidates = find_terminal_records(records, article, any_sign=any_sign)
+    except SeveralTerminals as several:
+        candidates, rivals = (), several.articles
     unique_sections = tuple(dict.fromkeys(section for section in sections if section.label))
     resolved = []
     for section in unique_sections:
@@ -676,6 +701,7 @@ def resolve_terminal(
             else "; ".join(f"{item.section}: {item.pull_force}" for item in found if item.pull_force)
         ),
         by_section=tuple(resolved),
+        rivals=rivals,
     )
 
 

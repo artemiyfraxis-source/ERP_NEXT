@@ -63,6 +63,14 @@ def test_neither_one_wire_nor_two_take_the_norm_of_a_lug_ten_times_as_big():
             assert (norm["applicator"], norm["crimpHeight"], norm["pullForce"], [(row["pullForce"], row["found"]) for row in norm["bySection"]]) == ("⚠ НЕТ ДАННЫХ", "", "", [("", False)])
 
 
+def test_the_norm_names_the_rows_when_the_base_has_several_for_the_article():
+    rows = (replace(LUG, article="НВИ 2.5/4"), replace(LUG, article="НВИ 2.5 - 4"))
+    config = {"ops": [{"type": "prsTerm", "ep": {"termArt": "НВИ 2.5-4"}, "wires": [{"art": "НВ4 1,5", "name": "НВ4 1,5", "qty": 1}]}]}
+    norm = enrich_terminal_norms(config, rows, SIZES)["ops"][0]["terminalNorm"]
+    assert (norm["pullForce"], norm["rivals"]) == ("", ["НВИ 2.5 - 4", "НВИ 2.5/4"])
+    assert "rivals" not in enrich_terminal_norms(config, (LUG,), SIZES)["ops"][0]["terminalNorm"]  # one row: the document is as it was
+
+
 # What `buildConfig` of the generator writes for the harness of `tcGenComplex663.fixture` (contacts of XS1, the end «a1»).
 APART = {"epId": "a1", "pins": ["1", "2"], "physicalEnds": [{"idx": 0, "unit": 0, "side": "A"}, {"idx": 1, "unit": 0, "side": "A"}], "dependsOn": []}
 

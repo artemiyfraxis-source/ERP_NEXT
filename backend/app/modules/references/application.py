@@ -44,7 +44,7 @@ from .equipment import (
     prepare_equipment, normalize_equipment_fields, sync_name_edits, updated_display,
 )
 from .technology import (
-    COAX_CABLE_DIAMETERS_REASON, TECH_SNAPSHOT_SCHEMA_VERSION, is_coax_cable_column, checked_numbers,
+    COAX_CABLE_DIAMETERS_REASON, TECH_SNAPSHOT_SCHEMA_VERSION, _decimal_article, is_coax_cable_column, checked_numbers,
     operation_grade_problem, schema_columns,
     schema_display_text, schema_keys, stored_schema_keys, sync_schema_fields, terminal_card_problems, terminal_field_twins,
 )
@@ -558,7 +558,10 @@ def load_keys(tab: TechOperationTab, row: Mapping[str, str]) -> set[str]:
     synced = sync_schema_fields(tab.value, {name: str(value or "").strip() for name, value in row.items()})
     if tab == TechOperationTab.OPERATION:
         return {code.casefold() for fields in (row, synced) if (code := operation_code(fields))}
-    return {key for fields in (row, synced) for key, _words in _identities(tab, fields)}
+    keys = {key for fields in (row, synced) for key, _words in _identities(tab, fields)}
+    if tab in TERMINAL_TABS:  # «2,5» and «2.5» in two loads at once: the second one sees the row of the first and is refused
+        keys |= {f"sign|{_decimal_article(article)}" for fields in (row, synced) if (article := str(fields.get("terArticle") or "").strip())}
+    return keys
 
 
 def lock_new_identities(uow, tab: TechOperationTab, rows: Iterable[Mapping[str, str]]) -> None:

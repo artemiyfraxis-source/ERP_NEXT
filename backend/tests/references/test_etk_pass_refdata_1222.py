@@ -267,6 +267,16 @@ def test_a_row_added_meanwhile_in_either_base_is_not_overwritten_nor_doubled(bas
     assert base.rows() == before
 
 
+def test_two_rows_of_the_article_in_other_spellings_are_a_refusal_not_an_empty_place(base, n1, capsys):
+    """The lookup gives none of two articles under one key: that is no «нет строки», a third row must not be created."""
+    base.add(terminal(TechOperationTab.LUG, "НШВИ 0.34 - 8", terStrip="9"))
+    base.add(terminal(TechOperationTab.TERMINAL, "НШВИ 0.34/8", terStrip="10"))
+    before = base.rows()
+    assert base.write("N1")[0] == 2
+    out = capsys.readouterr().out
+    assert "НШВИ 0.34-8: в базе несколько строк той же детали под другим написанием — «НШВИ 0.34 - 8», «НШВИ 0.34/8»" in out and base.rows() == before
+
+
 def test_a_key_that_differs_from_its_sheet_column_is_refused(base, capsys):
     base.edit(TechOperationTab.TERMINAL, "SHF-001T-0.8BS", **{TWINS["terStrip"]: "3"})
     before = base.rows()
