@@ -239,6 +239,15 @@ it("reads what was decided about a check of the VNA: the piece taken once more a
     .toBe("снято подключений: 7, последнее 23.12.2026 14:05 · всё снятое в допуске · проводил: Петрова К.");
 });
 
+it("reads the positions of a kit request renamed by the composition: было → стало", () => {
+  expect(auditEventName("fulfillment.positions_renamed")).toBe("Позиции заявки переименованы по составу");
+  expect(auditDetails({
+    number: "REQ.26.0000142", positions: ["НВ-4 0,08 красный: «Провод красный» → «UL1061 28awg красный»", "НВ-4 0,08 синий: «Провод синий» → «UL1061 28awg синий»"],
+    reason: "правка состава проекта",
+  }, "fulfillment.positions_renamed")).toBe("REQ.26.0000142 · НВ-4 0,08 красный: «Провод красный» → «UL1061 28awg красный»; "
+    + "НВ-4 0,08 синий: «Провод синий» → «UL1061 28awg синий» · причина: правка состава проекта");
+});
+
 it("reads the reference value correction from a maintenance script", () => {
   expect(auditEventName("references.tech_record_value_corrected")).toBe("Значение справочника исправлено по документу производителя");
   expect(auditModule("references.tech_record_value_corrected")).toBe("Справочники");

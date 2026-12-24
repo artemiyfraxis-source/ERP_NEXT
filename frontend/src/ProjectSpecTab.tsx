@@ -15,7 +15,7 @@ import { useLatestSearch } from "./useLatestSearch";
 import { message } from "./projectsShared";
 import { ProjectWindow } from "./ProjectWindow";
 import { formatServerClock, shopNow, shopToday } from "./serverTime";
-import { projectSpecApi, specSaves, type StaleKitRequest } from "./projectSpecApi";
+import { projectSpecApi, specSaves, type KitRequestNames, type StaleKitRequest } from "./projectSpecApi";
 import { useFormDraft } from "./formDrafts";
 import { ExcludedMark, exclusionText } from "./ProjectSostavTab";
 
@@ -89,14 +89,38 @@ function lotBase(lot: KitsetLot | null) {
 /** Карточка называет и заявки, где ждут строки маркировки: `marks` — сколько их, `old_quantities` — старые ли ещё и
  *  другие количества, `only_marks` — кроме них в заявке ничего нет (пересчёт её опустошил бы, сервер откажет). Ключей
  *  нет — причина одна, старое количество. */
-type CardStaleKit = StaleKitRequest & { marks?: number; old_quantities?: boolean; only_marks?: boolean };
+type CardStaleKit = StaleKitRequest & { marks?: number; other_names?: string[]; old_quantities?: boolean; only_marks?: boolean };
+
+const NAMES_SHOWN = 5;
+function shortList(items: string[]): string {
+  const rest = items.length - NAMES_SHOWN;
+  return items.slice(0, NAMES_SHOWN).join(", ") + (rest > 0 ? ` и ещё ${rest}` : "");
+}
+const shortNames = (names: string[]) => shortList(names.map((name) => `«${name}»`));
 
 function staleReason(kit: CardStaleKit): string {
   if (kit.only_marks) return ": в наборе только маркировка — расходник маркиратора, набирать нечего. Отмените заявку в «Комплектации».";
   const marks = kit.marks
     ? `в наборе ${kit.marks} ${plural(kit.marks, ["строка", "строки", "строк"])} маркировки — расходник маркиратора, пересчёт уберёт ${plural(kit.marks, ["её", "их", "их"])}.` : "";
-  if (marks && !kit.old_quantities) return `: ${marks}`;
-  return ` осталась со старым количеством — правка спецификации её не меняет.${marks ? ` Ещё ${marks}` : ""}`;
+  const names = kit.other_names?.length
+    ? `${kit.other_names.length} поз. ${plural(kit.other_names.length, ["названа", "названы", "названы"])} не как в спецификации (${shortNames(kit.other_names)}). «Пересчитать» заменит ожидающие; позиции под ГРН сначала освободите в «Комплектации».` : "";
+  const other = [names, marks].filter(Boolean).join(" Ещё ");
+  if (other && !kit.old_quantities) return `: ${other}`;
+  return ` осталась со старым количеством — правка количества в спецификации её не меняет.${other ? ` Ещё ${other}` : ""}`;
+}
+
+/** Заявка, оставшаяся с прежним наименованием после правки строки: `row` — КБ и артикул этой строки, `version` — версия
+ *  карточки после неё, `shown` — карточка этой версии уже пришла. */
+type OldName = KitRequestNames & { row: string; version: number; shown?: boolean };
+
+/** Одна запись на заявку: позиции всех её строк вместе. */
+function byRequest(items: OldName[]): KitRequestNames[] {
+  const found = new Map<string, KitRequestNames>();
+  for (const item of items) {
+    const known = found.get(`${item.no}\u0000${item.reason}`);
+    found.set(`${item.no}\u0000${item.reason}`, { ...item, positions: [...new Set([...(known?.positions ?? []), ...item.positions])] });
+  }
+  return [...found.values()];
 }
 
 export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
@@ -113,6 +137,8 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
   const [failures, setFailures] = useState<Record<string, RowFailure>>({});
   const failuresRef = useRef<Record<string, RowFailure>>({});
   const [staleKits, setStaleKits] = useState<Record<string, CardStaleKit>>({});
+  const [oldNames, setOldNames] = useState<OldName[]>([]);
+  const [lotsToCheck, setLotsToCheck] = useState<string[]>([]);  // ГРН под переименованными позициями последней правки
   const [recounting, setRecounting] = useState("");
   const [autosave, setAutosave] = useState("правки сохраняются сами");
   const [picking, setPicking] = useState<{ assembly: KitsetAssembly; component: KitsetComponent } | null>(null);
@@ -176,6 +202,9 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
       ...Object.fromEntries(Object.entries(current).filter(([, kit]) => !kit.resizable)),
       ...Object.fromEntries(fresh.map((kit) => [kit.index, { ...kit, resizable: true }])),
     }));
+    // Ответ сохранения живёт до следующей карточки: первая — перечитанная после него самого, дальше говорит карточка.
+    setOldNames((current) => current.filter((item) => card.version < item.version || (card.version === item.version && !item.shown))
+      .map((item) => card.version === item.version ? { ...item, shown: true } : item));
   }, [card]);
 
   /** Несохранённое: отклонённая строка (кроме неверного числа — в ячейке уже прежнее значение) и правка, которая
@@ -310,7 +339,16 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
       version.current = Math.max(version.current, res.version ?? 0);
       if (!job.lot) setFailure(rowKey, null);
       if (res.kits?.length) setStaleKits((current) => ({ ...current, ...Object.fromEntries(res.kits.map((kit) => [kit.index, kit])) }));
-      setAutosave(`сохранено ${formatServerClock(shopNow())}`);
+      const names = res.names ?? [];
+      setLotsToCheck([...new Set(names.flatMap((item) => item.lots ?? []))]);
+      if (res.names && cells.includes("name")) {
+        // Ответ — всё об этом артикуле в КБ: прежние предупреждения о нём уходят, о других позициях остаются.
+        const row = `${assembly.index}\u0000${component.art}`;
+        const left = names.filter((item) => item.reason).map((item) => ({ ...item, row, version: res.version ?? 0 }));
+        setOldNames((current) => [...current.filter((item) => item.row !== row), ...left]);
+      }
+      const renamed = names.filter((item) => !item.reason).map((item) => item.no);
+      setAutosave(`сохранено ${formatServerClock(shopNow())}${renamed.length ? ` · наименование обновлено и в ${renamed.length > 1 ? "заявках" : "заявке"} ${renamed.join(", ")}` : ""}`);
       if (job.lot) await reload();  // резерв под выбранный ГРН уже стоит: ячейка покажет его
       else if (cells.includes("name")) void reload();  // по названию сервер решает, марка ли это маркировки
       return "";
@@ -389,6 +427,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
         setWarning(`Заявка ${kit.no} не пересчитана: ${res.kit_error}`);
       } else {
         setStaleKits((current) => { const { [kit.index]: _done, ...rest } = current; return rest; });
+        setOldNames((current) => current.filter((item) => item.no !== kit.no));
         setNote(res.kit ? `Заявка ${res.kit.no} пересчитана по спецификации ${kit.index}.` : `У ${kit.index} больше нет открытой заявки на комплектацию.`);
         setWarning(res.reserve_error ? `Резерв ГРН пересчитан не полностью: ${res.reserve_error}` : "");
       }
@@ -477,11 +516,17 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
     } },
   ];
   const kits = Object.values(staleKits);
+  // Заявку, о наименованиях которой уже говорит карточка (полка выдачи, выдана частично, довыдача — `kit_names`; открытая —
+  // рядом с «Пересчитать»), ответ сохранения второй раз не называет.
+  const kept = (card as KitsetCard & { kit_names?: KitRequestNames[] }).kit_names ?? [];
+  const told = new Set([...kept.map((item) => item.no), ...kits.filter((kit) => kit.other_names?.length).map((kit) => kit.no)]);
+  const named = [...kept, ...byRequest(oldNames).filter((item) => !told.has(item.no))];
 
   return <div className="kit-pane">
     <p className="page-sub">«ГРН склада» резервируется сразу при выборе; без ГРН позиция ждёт поставки. Правки сохраняются сами.{KIT_SCRAP_APPLIED ? "" : " Выдаём вровень: «% брака» пока не добавляется к «На партию», нехватку довыдают."}</p>
     {canEdit
-      ? <div className="page-actions"><button className="secondary" onClick={() => setIssuing(true)}>Отправить на комплектацию…</button><span className={failed ? "kit-autosave tone-danger" : "muted kit-autosave"} role="status">{status}</span></div>
+      ? <div className="page-actions"><button className="secondary" onClick={() => setIssuing(true)}>Отправить на комплектацию…</button><span className={failed ? "kit-autosave tone-danger" : "muted kit-autosave"} role="status">{status}</span>
+        {!saving && !failed && lotsToCheck.length > 0 && <span className="tone-warn kit-autosave" role="status">под ГРН {shortList(lotsToCheck)} — проверьте, что партия та</span>}</div>
       : <p className="page-sub">Раздел открыт на просмотр — править и отправлять нельзя.</p>}
     {orphans.length > 0 && <div className="error-banner" role="alert">{orphans.map((entry) => <div key={`${entry.index}-${entry.art}-${entry.pos}`}>
       Не сохранено «{entry.art}» ({entry.index}): {EARLIER}{entry.text} Строки КБ с тех пор изменились — обновите страницу и внесите правку заново.{" "}
@@ -494,6 +539,11 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
           {recounting === kit.index ? "Пересчитываю…" : `Пересчитать заявку ${kit.no}`}
         </button>
         : "Комплект уже на выдаче или выдан — недостающее оформите «Довыдачей» в «Комплектации»."}
+    </div>)}
+    {named.map((item) => <div key={`${item.no}-${item.reason}`} className="warning-inline" role="status">
+      {item.unclear
+        ? <>Наименование в заявке {item.no} ({item.status}) по {item.index} не обновлено: {item.reason}.</>
+        : <>{item.kind === "extra" ? "Довыдача" : "Заявка на комплектацию"} {item.no} ({item.status}) по {item.index} осталась с прежним наименованием {shortNames(item.positions)}: {item.reason}.</>}
     </div>)}
     {issuing && <IssueKitWindow project={card.project} deadline={card.deadline} close={() => setIssuing(false)} done={(text, reserveError) => {
       setIssuing(false); setNote(text);

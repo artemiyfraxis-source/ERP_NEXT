@@ -8,32 +8,45 @@ so other projects see less ДОСТУПНО. Techcards keep the binding in the k
   state of the rows (never an orphan reserve);
 - «Обновить из расчёта», «Отправить на комплектацию» and the project's deletion re-check only rows that already hold
   a reserve: a dropped row or a deleted project releases it, a КБ with its kit request releases what the kit did not
-  take. Rows bound before T1 get no reserve here (no backfill) — only on their next save or in their kit request.
+  take. Rows bound before T1 get no reserve here (no backfill) — only on their next save or in their kit request;
+- a person's new «Наименование» of a row goes to the КБ's kit requests in the transaction of the save (`_follow_names`).
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.orm.exc import StaleDataError
+
 from app.modules.fulfillment.application import (
     HoldKitReserveCommand,
+    RenamePositionsCommand,
+    RequestRename,
     active_kit_reserves,
     hold_kit_reserve,
+    kit_key,
     kit_requested_kbs,
     same_unit,
     kit_requests_of,
+    rename_positions_in,
+    why_name_stays,
 )
-from app.modules.fulfillment.domain import RESIZE_FROM, KitReserve, item_index_key, item_line_key
+from app.modules.fulfillment.domain import (
+    RESIZE_FROM, FulfillmentStatus, KitReserve, PositionName, item_index_key, item_line_key,
+)
+from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentRepository
 from app.modules.techcards.kitsets import (
-    Kitset, KitComponent, KitLot, KitsetNotFound, component_unit, is_printed_mark, is_printer_consumable,
-    issue_tasks,
+    KitAssembly, Kitset, KitComponent, KitLot, KitsetNotFound, component_unit, is_printed_mark, is_printer_consumable,
+    KitsetVersionConflict, issue_tasks, project_key,
 )
 from app.shared.identity import Actor
+from app.shared.persistence import lost_race
 
 _log = logging.getLogger(__name__)
 
@@ -41,6 +54,9 @@ RowKey = tuple[str, str]  # (item_index_key(КБ), артикул)
 # A row save that met another save of the card (another tab, this screen's previous autosave) is applied again over the
 # fresh card this many times in all before the conflict reaches the person (обход 17.12, PRJ-02).
 SAVE_ATTEMPTS = 3
+
+
+_NAMED_IN = RESIZE_FROM | {FulfillmentStatus.READY, FulfillmentStatus.PARTLY_ISSUED}
 
 
 class ConcurrentKitsetUpdate(RuntimeError):
@@ -173,7 +189,7 @@ def save_rows(
     techcards_uow: Callable[[], Any],
     fulfillment_uow: Callable[[], Any] | None,
     *, reference_units: Mapping[str, str] | None = None,
-) -> tuple[Kitset, int, Kitset]:
+) -> tuple[Kitset, int, Kitset, tuple[RequestRename, ...]]:
     """`portalKitsetSave` with the reserve: the edited rows' reserves first, then the kitset under its version. If the
     reserve or the save fails, the rows' reserves go back to what the stored kitset says, and the failure is raised.
     The card saved by someone else in between: the same row edits go again over the fresh card (`SAVE_ATTEMPTS` in
@@ -182,7 +198,7 @@ def save_rows(
     The lot version the picker showed is checked on the first attempt only: a retry comes after that attempt held the
     reserve (and its restore gave it back), which raised the lot's version itself; the retry still takes the same lot
     by id and holds no more than its ДОСТУПНО (`hold_kit_reserve`). → (saved card, rows updated, the card the edits
-    were applied to)."""
+    were applied to, what a changed «Наименование» did to the kit requests)."""
     for attempt in range(1, SAVE_ATTEMPTS + 1):
         with techcards_uow() as uow:
             current = uow.kitsets.get(project)
@@ -193,14 +209,75 @@ def save_rows(
         if attempt > 1:
             versions = {}
         try:
-            _store(current, updated, keys, versions, actor, now, techcards_uow, fulfillment_uow,
-                   reference_units=reference_units)
+            renames = _store(current, updated, keys, versions, actor, now, techcards_uow, fulfillment_uow,
+                             reference_units=reference_units, follow_names=fulfillment_uow is not None)
         except ConcurrentKitsetUpdate:
             if attempt == SAVE_ATTEMPTS:
                 raise
             continue
-        return updated, count, current
+        return updated, count, current, renames
     raise AssertionError("unreachable")
+
+
+def _row_name(component: KitComponent) -> str:
+    """The name a kit request writes for a row (`issue_tasks`)."""
+    return component.name.strip() or component.article.strip()
+
+
+def _renamed_kbs(before: Kitset, after: Kitset) -> list[tuple[str, tuple[str, ...], tuple[PositionName, ...]]]:
+    """КБ with a changed name: (the assembly edited, every assembly with its number, all rows of them, old name → new one).
+    A row edit never moves rows (`Kitset.with_edits`), so a row is compared with itself: the row at its place."""
+    found: dict[str, tuple[str, tuple[str, ...], tuple[PositionName, ...]]] = {}
+    for old, new in zip(before.live_assemblies, after.live_assemblies, strict=True):
+        kb = item_index_key(new.index)
+        if kb in found or [_row_name(row) for row in old.components] == [_row_name(row) for row in new.components]:
+            continue
+        found[kb] = new.index, tuple(item.index for item in _same_kb(after, kb)), tuple(
+            PositionName(article=was.article.strip(), before=_row_name(was), after=_row_name(now_))
+            for was_kb, now_kb in zip(_same_kb(before, kb), _same_kb(after, kb), strict=True)
+            for was, now_ in zip(was_kb.components, now_kb.components, strict=True)
+        )
+    return list(found.values())
+
+
+def _same_kb(kitset: Kitset, kb: str) -> tuple[KitAssembly, ...]:
+    """Every assembly of the card with this КБ number, also one «снята с заказа»: «КБ1» and «КБ1А» are one КБ for a kit
+    request (`kit_key`)."""
+    return tuple(assembly for assembly in kitset.assemblies if item_index_key(assembly.index) == kb)
+
+
+def names_not_in_composition(request: Any, assemblies: Iterable[KitAssembly]) -> dict[tuple[str, str], str]:
+    """Positions of a request whose КД article is in the КБ's composition, but under other names only: {position: the name
+    it has in the request}. Says that they differ, not which row is which. All rows count, also those with no need."""
+    rows = [(component.article, _row_name(component)) for assembly in assemblies for component in assembly.components]
+    named = {item_line_key(article, name) for article, name in rows}
+    articles = {key[0] for key in named} - {""}
+    found: dict[tuple[str, str], str] = {}
+    for line in request.lines:
+        key = item_line_key(line.article, line.name)
+        if key[0] in articles and key not in named:
+            found.setdefault(key, line.name)
+    return found
+
+
+class _RequestsIn:
+    """The kit requests and the journal in the session of the composition save: one transaction for both."""
+
+    def __init__(self, uow):
+        self.fulfillment, self.audit = SqlAlchemyFulfillmentRepository(uow.session), uow.audit
+
+
+def _follow_names(
+    uow, before: Kitset, after: Kitset, actor: Actor, now: datetime,
+) -> tuple[RequestRename, ...]:
+    """The kit requests of a КБ take the names a person has just given its rows (owner 24.12.2026: the request showed
+    the КД wire, the picker looked for it). Called after the card is written, before the commit."""
+    return tuple(
+        outcome for index, assemblies, rows in _renamed_kbs(before, after)
+        for outcome in rename_positions_in(RenamePositionsCommand(
+            project=after.project, item_index=index, assemblies=assemblies, rows=rows, actor=actor, now=now,
+        ), _RequestsIn(uow))
+    )
 
 
 def stale_kit_requests(
@@ -251,11 +328,12 @@ def _waiting_marks(request: Any, task: Any) -> int:
     )
 
 
-def _quantities_differ(request: Any, task: Any) -> bool:
+def _quantities_differ(request: Any, task: Any, *, but: Collection[str] = ()) -> bool:
     """The request asks for other QUANTITIES than the КБ's composition, position by position (article + name). A
     position whose unit differs between the request and the composition (prod: ТВ-40 «шт» against «м») is not
     compared — that is a unit question, not an old quantity. A printed mark the composition no longer sends to the
-    kit (`is_printer_consumable`) is not an old quantity either: a request made before that rule still lists it."""
+    kit (`is_printer_consumable`) is not an old quantity either: a request made before that rule still lists it.
+    `but` — articles left out: their names differ, so a difference by name proves nothing about quantities."""
     have: dict[tuple[str, str], Decimal] = {}
     have_units: dict[tuple[str, str], set[str]] = {}
     for line in request.lines:
@@ -269,6 +347,8 @@ def _quantities_differ(request: Any, task: Any) -> bool:
         want[key] = want.get(key, Decimal("0")) + item.need
         want_units[key] = item.unit
     for key in set(have) | set(want):
+        if key[0] in but:
+            continue
         if key in have and key in want and not all(same_unit(unit, want_units[key]) for unit in have_units[key]):
             continue
         if key not in want and is_printed_mark(*key):
@@ -326,27 +406,36 @@ def remove_row(
 def _store(
     current: Kitset, updated: Kitset, keys: list[RowKey], versions: dict[RowKey, int], actor: Actor, now: datetime,
     techcards_uow: Callable[[], Any], fulfillment_uow: Callable[[], Any] | None,
-    *, reference_units: Mapping[str, str] | None = None,
-) -> None:
+    *, reference_units: Mapping[str, str] | None = None, follow_names: bool = False,
+) -> tuple[RequestRename, ...]:
     """The rows' reserves first, then the kitset under its version; on a failure the reserves go back to the stored
-    kitset and the failure is raised."""
+    kitset and the failure is raised. `follow_names` — changed names go to the kit requests with the kitset."""
     project = current.project
+    renames: tuple[RequestRename, ...] = ()
     try:
         if fulfillment_uow is not None:
             sync_rows(updated.project, updated, keys, actor, now, fulfillment_uow,
                       versions=versions, reference_units=reference_units)
-        with techcards_uow() as uow:
-            fresh = uow.kitsets.get(project)
-            if fresh is None:
-                raise KitsetNotFound(f"Карточка набора «{project}» не найдена")
-            if fresh.version != current.version:
-                raise ConcurrentKitsetUpdate("Карточка проекта изменена конкурентно — обновите")
-            uow.kitsets.save(updated)
-            uow.commit()
+        try:
+            with techcards_uow() as uow:
+                if uow.kitsets.get(project) is None:
+                    raise KitsetNotFound(f"Карточка набора «{project}» не найдена")
+                # Checked under the project lock: a save that waited for it never writes over the one it waited for.
+                uow.kitsets.save(updated, expected_version=current.version)
+                if follow_names:
+                    renames = _follow_names(uow, current, updated, actor, now)
+                uow.commit()
+        except (KitsetVersionConflict, StaleDataError, DBAPIError) as error:
+            # The requests are locked in creation order, a bulk pick writes them in its own: PostgreSQL may break the
+            # circle by stopping us. Nothing is written then, the save goes again (`save_rows`).
+            if isinstance(error, DBAPIError) and (isinstance(error, IntegrityError) or not lost_race(error)):
+                raise
+            raise ConcurrentKitsetUpdate("Карточка проекта изменена конкурентно — обновите") from error
     except Exception:
         if fulfillment_uow is not None:
             _restore(current.project, keys, actor, now, techcards_uow, fulfillment_uow, reference_units=reference_units)
         raise
+    return renames
 
 
 def _restore(
@@ -370,7 +459,8 @@ def open_stale_kits(
     kitset: Kitset, requests: Iterable[Any], *, reference_units: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """КБ whose open kit request (a status it is resized from, `RESIZE_FROM`) asks for other quantities than the spec
-    now (`_quantities_differ`). The card shows it until the request is recounted — here or anywhere else. A request that refuses to be resized is not reported here (the save's
+    now (`_quantities_differ`), or whose names differ from it (`names_not_in_composition` → `other_names`): there a recount replaces what still
+    waits and is refused while an old name holds a ГРН. The card shows it until the request is recounted — here or anywhere else. A request that refuses to be resized is not reported here (the save's
     answer says «Довыдача»). `requests` — the project's kit requests already read (the card's facts). →
     [{index, no, status}]; a request with waiting printed marks (`_waiting_marks`) is listed too, with `marks` — how
     many lines — and `old_quantities` — whether other quantities are old as well; `only_marks` — nothing else is in the
@@ -386,15 +476,38 @@ def open_stale_kits(
         request = live.get(kb)
         if request is None:
             continue
-        differ, marks = _quantities_differ(request, tasks.get(kb)), _waiting_marks(request, tasks.get(kb))
-        if not differ and not marks:
+        names = names_not_in_composition(request, _same_kb(kitset, kb))
+        differ = _quantities_differ(request, tasks.get(kb), but={article for article, _name in names})
+        marks = _waiting_marks(request, tasks.get(kb))
+        if not (differ or marks or names):
             continue
         stale.append({
             "index": assembly.index, "no": request.number, "status": request.status.value,
-            **({"marks": marks, "old_quantities": differ} if marks else {}),
+            **({"old_quantities": differ} if marks or names else {}),
+            **({"marks": marks} if marks else {}),
+            **({"other_names": list(names.values())} if names else {}),
             **({"only_marks": True} if marks == len(request.lines) and not _items(tasks.get(kb)) else {}),
         })
     return stale
+
+
+def requests_with_other_names(kitset: Kitset, requests: Iterable[Any]) -> list[dict[str, Any]]:
+    """Requests no recount reaches now that ask for a part by a name the КБ's composition does not have: an open
+    «Довыдача», a main kit on the handout shelf or partly out. The card says it for as long as it is so. The others are
+    `open_stale_kits`; closed and cancelled ones are history. → [{index, no, status, kind, positions, reason}]."""
+    found = []
+    live = {item_index_key(assembly.index) for assembly in kitset.live_assemblies}
+    for request in requests:
+        key = kit_key(request.purpose)
+        reason = why_name_stays(request)
+        if key is None or key[0] != project_key(kitset.project) or key[1] not in live or not reason \
+                or request.status not in _NAMED_IN:
+            continue
+        names = names_not_in_composition(request, _same_kb(kitset, key[1]))
+        if names:
+            found.append({"index": key[1], "no": request.number, "status": request.status.word,
+                          "kind": request.kind.value, "positions": list(names.values()), "reason": reason})
+    return found
 
 
 def resync_project(
