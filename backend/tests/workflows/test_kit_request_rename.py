@@ -329,15 +329,19 @@ def test_a_name_and_a_quantity_in_one_save_rename_now_and_recount_later(sessions
 # ── (5): одинаковый артикул КД, разные строки ───────────────────────────────────────────────────────────────────────
 
 
-def test_two_rows_of_one_article_stay_two_positions(sessions):
+def test_two_rows_of_one_article_never_follow_a_save(sessions):
+    """Провода одного артикула КД в нескольких цветах (случай владельца): строка заявки не знает, какая из них её, — имена
+    остаются, человек видит предупреждение, ждущее заменит пересчёт."""
     card(sessions, part(WIRE, "Красный"), part(WIRE, "Синий", per="3"))
     kit = request(line(WIRE, "Красный", "20"), line(WIRE, "Синий", "30"))
     put(sessions, kit)
-    before = facts(sessions)
-    rename(sessions, 1, "Зелёный")
-    assert names(sessions, kit) == [(WIRE, "Красный"), (WIRE, "Зелёный")] and facts(sessions) == before
-    rename(sessions, 0, "Зелёный 2")
-    assert names(sessions, kit) == [(WIRE, "Зелёный 2"), (WIRE, "Зелёный")] and facts(sessions) == before
+    before = stored(sessions, kit)
+    (left,) = rename(sessions, 1, "Зелёный")[3]
+    assert (left.unclear, left.reason) == (True, f"у артикула {WIRE} несколько строк — пересчитайте заявку")
+    assert stored(sessions, kit) == before and events(sessions) == []
+    assert change_run(sessions, "10").kit_error == ""
+    assert [(item.name, item.requirement) for item in stored(sessions, kit).lines] == [
+        ("Красный", Decimal("20")), ("Зелёный", Decimal("30"))]
 
 
 def test_a_row_that_no_longer_shares_the_name_is_not_guessed(sessions):
@@ -373,18 +377,15 @@ def test_a_row_renamed_to_its_neighbour_is_not_guessed(sessions):
 
 
 @pytest.mark.parametrize("extra", [{"per": "0"}, {"tolling": True}])
-def test_a_row_the_kit_never_lists_still_has_its_name(sessions, extra):
-    """Строка с нулём или давальческая в заявку не идёт, но её имя в составе есть: сосед переименован точно, а она сама —
-    не повод переименовать чужую позицию."""
+def test_a_row_the_kit_never_lists_counts_as_a_row(sessions, extra):
+    """Строка с нулём или давальческая в заявку не идёт, но у артикула в КБ она вторая: имя соседа за правкой не следует."""
     card(sessions, part(WIRE, "Красный"), part(WIRE, "Синий", **extra))
     kit, stock = request(line(WIRE, "Красный", "20")), lot("20")
     put(sessions, stock, kit)
-    bound(sessions, kit, "Красный", stock)
-    before = facts(sessions)
-    assert rename(sessions, 1, "Зелёный")[3] == ()  # такой позиции в заявке нет
-    assert under_lots(sessions, kit) == [("Красный", True)]
-    assert [item.reason for item in rename(sessions, 0, "Бордовый")[3]] == [""]
-    assert under_lots(sessions, kit) == [("Бордовый", True)] and facts(sessions) == before
+    kit = bound(sessions, kit, "Красный", stock)
+    assert rename(sessions, 1, "Зелёный")[3] == ()  # такой позиции в заявке нет — и говорить не о чем
+    assert [item.unclear for item in rename(sessions, 0, "Бордовый")[3]] == [True]
+    assert stored(sessions, kit) == kit
 
 
 def test_no_rename_at_all_a_lot_never_moves_to_the_other_wire(sessions):
@@ -699,3 +700,49 @@ def test_the_api_answers_what_followed_and_what_did_not(env):  # noqa: F811
     (left,) = edit("Корпус ещё новее")
     assert (left["status"], left["positions"], left["reason"]) == ("К выдаче", ["Корпус новый"], "комплект на полке выдачи — верните его в комплектацию и пересчитайте заявку")
     assert edit("Корпус ещё новее") == []
+
+
+# ── Встречные записи: карточка и заявка ────────────────────────────────────────────────────────────────────────────
+
+
+def test_a_save_the_database_stopped_goes_again(sessions, monkeypatch):
+    """Взаимная блокировка с массовой привязкой (40P01): наша транзакция откатилась целиком — сохранение повторяется."""
+    from sqlalchemy.exc import OperationalError
+
+    class Deadlock(Exception):
+        sqlstate = "40P01"
+
+    card(sessions, part(WIRE, OLD))
+    kit = request(line(WIRE, OLD, "20"))
+    put(sessions, kit)
+    follow, calls = kitset_reserve.rename_positions_in, []
+
+    def stopped(command, uow):
+        calls.append(command)
+        done = follow(command, uow)
+        if len(calls) <= stops:
+            raise OperationalError("UPDATE", {}, Deadlock())
+        return done
+
+    monkeypatch.setattr(kitset_reserve, "rename_positions_in", stopped)
+    stops = 1
+    assert [item.reason for item in rename(sessions, 0, NEW)[3]] == [""] and len(calls) == 2
+    assert names(sessions, kit) == [(WIRE, NEW)] and len(events(sessions)) == 1
+
+    stops = 99
+    with pytest.raises(kitset_reserve.ConcurrentKitsetUpdate):  # 409 «изменена конкурентно — обновите»
+        rename(sessions, 0, OLD)
+    assert names(sessions, kit) == [(WIRE, NEW)]
+
+
+def test_a_broken_database_is_not_taken_for_a_conflict(sessions, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    card(sessions, part(WIRE, OLD))
+
+    def broken(*_args):
+        raise OperationalError("UPDATE", {}, Exception("server closed the connection"))
+
+    monkeypatch.setattr(kitset_reserve, "_follow_names", broken)
+    with pytest.raises(OperationalError):
+        rename(sessions, 0, NEW)

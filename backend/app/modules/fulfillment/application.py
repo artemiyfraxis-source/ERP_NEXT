@@ -2444,10 +2444,9 @@ class RequestRename:
     unclear: bool = False
 
 
-_CLOSED_KITS = frozenset({FulfillmentStatus.ISSUED, FulfillmentStatus.RETURNED, FulfillmentStatus.DONE})
-# The request kept its names while one of several rows of the article was renamed: which lot is whose no name tells any
-# more (after a swap the names even agree), so no later rename of that article reaches this request.
-NAMES_KEPT = "fulfillment.names_kept"
+_CLOSED_KITS = frozenset({
+    FulfillmentStatus.ISSUED, FulfillmentStatus.RETURNED, FulfillmentStatus.DONE, FulfillmentStatus.CANCELLED,
+})
 
 
 def why_name_stays(request: FulfillmentRequest) -> str:
@@ -2467,25 +2466,15 @@ def rename_positions_in(command: RenamePositionsCommand, uow) -> tuple[RequestRe
     the caller's transaction (the caller commits): all of it or none, the composition save included. Only
     `uow.fulfillment` and `uow.audit` are used. A kit on the handout shelf or partly out and an article whose positions
     cannot be told apart (`rename_plan`) keep their names and come back with the reason; a closed or cancelled request is
-    history and is not mentioned. An article of several rows the request did not follow is journalled (`NAMES_KEPT`) and
-    never renamed in it later — a cancelled one too: it may be reopened with its lots."""
+    history and is not mentioned."""
     key = kit_key(f"{command.project} · {command.item_index}")
     if key is None:
         return ()
     done: list[RequestRename] = []
-    requests = uow.fulfillment.of_kbs_locked(key[0], [key[1]])
-    kept_in = {
-        request.id: {str(event.details.get("article", "")) for event in uow.audit.for_aggregate(request.id, (NAMES_KEPT,))}
-        for request in requests
-    }
-    # «Выдать набранное» moves the open lines of a main kit into its «Довыдача» as they are, names and lots too.
-    of_main = {article for request in requests for article in kept_in[request.id]
-               if request.kind is FulfillmentKind.MAIN and request.status is not FulfillmentStatus.CANCELLED}
-    for request in requests:
+    for request in uow.fulfillment.of_kbs_locked(key[0], [key[1]]):
         if request.status in _CLOSED_KITS:
             continue
-        parted = kept_in[request.id] | (of_main if request.kind is FulfillmentKind.EXTRA else set())
-        plan = request.rename_plan(command.rows, parted)
+        plan = request.rename_plan(command.rows)
 
         def outcome(positions: Iterable[str], reason: str = "", unclear: bool = False) -> RequestRename:
             return RequestRename(number=request.number, item_index=command.item_index, status=request.status,
@@ -2493,18 +2482,14 @@ def rename_positions_in(command: RenamePositionsCommand, uow) -> tuple[RequestRe
                                  unclear=unclear)
 
         stays = why_name_stays(request)
-        left = plan.unclear if request.status in RESIZE_FROM else (*plan.clear, *plan.unclear)
-        for article, names, several in left:
-            if several and article not in kept_in[request.id]:
-                _audit(request, NAMES_KEPT, command.actor, command.now, {
-                    "number": request.number, "article": article, "positions": list(names),
-                }, uow)
-        if request.status is FulfillmentStatus.CANCELLED:
-            continue
-        for article, names, several in left:
+        for article, names, several in plan.unclear:
             why = f"у артикула {article} несколько строк" if several else f"в заявке артикул {article} назван иначе"
             done.append(outcome(names, stays or f"{why} — пересчитайте заявку", unclear=not stays))
-        if request.status in RESIZE_FROM and plan.names:
+        if request.status not in RESIZE_FROM:
+            kept = [line.name for line in request.lines if line.id in plan.names]
+            if kept:
+                done.append(outcome(kept, stays))
+        elif plan.names:
             updated = request.renamed(plan.names)
             uow.fulfillment.add(updated)
             positions = tuple(dict.fromkeys(

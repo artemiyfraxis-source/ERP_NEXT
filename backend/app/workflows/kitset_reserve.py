@@ -21,6 +21,9 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.orm.exc import StaleDataError
+
 from app.modules.fulfillment.application import (
     HoldKitReserveCommand,
     RenamePositionsCommand,
@@ -40,9 +43,10 @@ from app.modules.fulfillment.domain import (
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentRepository
 from app.modules.techcards.kitsets import (
     KitAssembly, Kitset, KitComponent, KitLot, KitsetNotFound, component_unit, is_printed_mark, is_printer_consumable,
-    issue_lists, issue_tasks, project_key,
+    KitsetVersionConflict, issue_tasks, project_key,
 )
 from app.shared.identity import Actor
+from app.shared.persistence import lost_race
 
 _log = logging.getLogger(__name__)
 
@@ -226,8 +230,7 @@ def _renamed_kbs(before: Kitset, after: Kitset) -> list[tuple[str, tuple[Positio
     found = []
     for old, new in zip(before.live_assemblies, after.live_assemblies):
         rows = tuple(
-            PositionName(article=was.article.strip(), before=_row_name(was), after=_row_name(now_),
-                         listed=issue_lists(was, old))
+            PositionName(article=was.article.strip(), before=_row_name(was), after=_row_name(now_))
             for was, now_ in zip(old.components, new.components, strict=True)
         )
         if any(row.before != row.after for row in rows):
@@ -405,16 +408,21 @@ def _store(
         if fulfillment_uow is not None:
             sync_rows(updated.project, updated, keys, actor, now, fulfillment_uow,
                       versions=versions, reference_units=reference_units)
-        with techcards_uow() as uow:
-            fresh = uow.kitsets.get(project)
-            if fresh is None:
-                raise KitsetNotFound(f"Карточка набора «{project}» не найдена")
-            if fresh.version != current.version:
-                raise ConcurrentKitsetUpdate("Карточка проекта изменена конкурентно — обновите")
-            uow.kitsets.save(updated)
-            if follow_names:
-                renames = _follow_names(uow, current, updated, actor, now)
-            uow.commit()
+        try:
+            with techcards_uow() as uow:
+                if uow.kitsets.get(project) is None:
+                    raise KitsetNotFound(f"Карточка набора «{project}» не найдена")
+                # Checked under the project lock: a save that waited for it never writes over the one it waited for.
+                uow.kitsets.save(updated, expected_version=current.version)
+                if follow_names:
+                    renames = _follow_names(uow, current, updated, actor, now)
+                uow.commit()
+        except (KitsetVersionConflict, StaleDataError, DBAPIError) as error:
+            # The requests are locked in creation order, a bulk pick writes them in its own: PostgreSQL may break the
+            # circle by stopping us. Nothing is written then, the save goes again (`save_rows`).
+            if isinstance(error, DBAPIError) and (isinstance(error, IntegrityError) or not lost_race(error)):
+                raise
+            raise ConcurrentKitsetUpdate("Карточка проекта изменена конкурентно — обновите") from error
     except Exception:
         if fulfillment_uow is not None:
             _restore(current.project, keys, actor, now, techcards_uow, fulfillment_uow, reference_units=reference_units)

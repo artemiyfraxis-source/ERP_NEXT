@@ -232,12 +232,6 @@ it("reads the positions of a kit request renamed by the composition: было �
     + "НВ-4 0,08 синий: «Провод синий» → «UL1061 28awg синий» · причина: правка состава проекта");
 });
 
-it("reads a kit request that kept its names", () => {
-  expect(auditEventName("fulfillment.names_kept")).toBe("Наименование в заявке осталось прежним");
-  expect(auditDetails({ number: "REQ.26.0000142", article: "НВ-4 0,08", positions: ["Красный", "Синий"] }, "fulfillment.names_kept"))
-    .toBe("REQ.26.0000142 · артикул: НВ-4 0,08 · в заявке: «Красный», «Синий» · у артикула в составе несколько строк");
-});
-
 it("reads the reference value correction from a maintenance script", () => {
   expect(auditEventName("references.tech_record_value_corrected")).toBe("Значение справочника исправлено по документу производителя");
   expect(auditModule("references.tech_record_value_corrected")).toBe("Справочники");

@@ -288,3 +288,122 @@ def test_a_rename_between_the_read_and_the_write_of_the_sends_bind_is_waited_out
         assert [[(item.name, item.reserved) for item in kit.lines] for kit in uow.fulfillment.list()] == [
             [(case.NEW, 20)], [(case.OLD, 20)]]
         assert uow.warehouse.get(stock.id).reserved == 40
+
+
+def waiting_for_lock(sessions, seconds: float = 20) -> None:
+    """Кто-то в этой базе ждёт блокировку — событие базы, а не пауза."""
+    import time
+
+    from sqlalchemy import text
+
+    limit = time.monotonic() + seconds
+    with sessions() as session:
+        while time.monotonic() < limit:
+            if session.scalar(text(
+                "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid)"
+                " WHERE NOT l.granted AND a.datname = current_database()"
+            )):
+                return
+            session.rollback()
+            time.sleep(0.02)
+    raise AssertionError("никто не ждёт блокировку")
+
+
+def test_two_edits_of_the_card_while_the_first_waits_for_the_picker(renaming):
+    """Правка имени держит карточку, пока ждёт сборщика; второй человек правит другую ячейку. Раньше вторая запись молча
+    возвращала прежнее имя: версия карточки сверялась до ожидания."""
+    from sqlalchemy import select
+
+    from app.modules.fulfillment.infrastructure import FulfillmentRequestRow
+
+    case, sessions, kit, _stock = renaming
+    failed = []
+
+    def guarded(action):
+        try:
+            action()
+        except BaseException as error:  # noqa: BLE001 — checked below
+            failed.append(error)
+
+    read, uows = threading.Event(), []
+
+    def techcards():
+        """Второй: сообщает, что карточку для записи он уже прочитал, и дальше ждёт блокировку проекта."""
+        uow = case.techcards(sessions)()
+        uows.append(uow)
+        if len(uows) != 2:
+            return uow
+
+        class Read:
+            def __enter__(self):
+                uow.__enter__()
+                get = uow.kitsets.get
+
+                def get_and_tell(project):
+                    found = get(project)
+                    read.set()
+                    return found
+
+                uow.kitsets.get = get_and_tell
+                return uow
+
+            def __exit__(self, *error):
+                return uow.__exit__(*error)
+
+        return Read()
+
+    first = threading.Thread(target=guarded, args=(lambda: case.rename(sessions, 0, case.NEW),))
+    second = threading.Thread(target=guarded, args=(lambda: case.kitset_reserve.save_rows(
+        case.PROJECT, [{"index": "КБ1", "art": case.WIRE, "pos": 0, "per": "3"}], case.BY, case.NOW, techcards,
+        case.fulfillment(sessions)),))
+    with sessions() as picker:
+        picker.execute(select(FulfillmentRequestRow.id).where(FulfillmentRequestRow.id == kit.id).with_for_update())
+        first.start()
+        waiting_for_lock(sessions)  # имя записано в карточку, строка заявки занята сборщиком
+        second.start()
+        assert read.wait(20)
+    first.join(30)
+    second.join(30)
+
+    assert failed == [] and len(uows) > 2  # второй сохранил повтором, по свежей карточке
+    with case.techcards(sessions)() as uow:
+        row = uow.kitsets.get(case.PROJECT).assembly("КБ1").components[0]
+    assert (row.name, int(row.per_unit)) == (case.NEW, 3)
+    assert case.names(sessions, kit) == [(case.WIRE, case.NEW)]
+
+
+def test_a_rename_and_a_bulk_pick_that_lock_each_other_both_finish(renaming):
+    """Правка блокирует заявки КБ по порядку создания, массовая привязка — в своём: база останавливает одного (40P01), и
+    правка проходит повтором."""
+    from sqlalchemy import select, text
+
+    from app.modules.fulfillment.domain import FulfillmentKind
+    from app.modules.fulfillment.infrastructure import FulfillmentRequestRow
+
+    case, sessions, kit, _stock = renaming
+    extra = case.request(case.line(case.WIRE, case.OLD, "3"), number=2, kind=FulfillmentKind.EXTRA)
+    case.put(sessions, extra)
+    results = []
+
+    def composition():
+        try:
+            results.append(case.rename(sessions, 0, case.NEW)[3])
+        except BaseException as error:  # noqa: BLE001 — checked below
+            results.append(error)
+
+    def lock(session, item):
+        session.execute(select(FulfillmentRequestRow.id).where(FulfillmentRequestRow.id == item.id).with_for_update())
+
+    with sessions() as bulk:
+        bulk.execute(text("SET LOCAL deadlock_timeout = '10min'"))  # круг замечает и уступает правка, а не привязка
+        lock(bulk, extra)
+        editor = threading.Thread(target=composition)
+        editor.start()
+        waiting_for_lock(sessions)  # правка держит основную заявку и ждёт довыдачу
+        lock(bulk, kit)  # круг: получена, только когда база остановила правку
+        bulk.commit()
+    editor.join(60)
+
+    (outcome,) = results
+    assert [(item.number, item.reason) for item in outcome] == [(kit.number, ""), (extra.number, "")]
+    assert case.names(sessions, kit) == case.names(sessions, extra) == [(case.WIRE, case.NEW)]

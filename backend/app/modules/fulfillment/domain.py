@@ -7,7 +7,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 import re
-from typing import Collection, Mapping, Sequence
+from typing import Mapping, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.units import unit_key
@@ -116,23 +116,21 @@ class ItemNeed:
 
 @dataclass(frozen=True)
 class PositionName:
-    """One row of a КБ's composition around a person's save: its КД article, the name before and after («Наименование»,
-    else the article — as a kit request writes it) and whether a kit request lists it (`listed`: False — no need, customer
-    material, a marker consumable). Every row of the КБ is given: a name any row carries counts."""
+    """One row of a КБ's composition around a person's save: its КД article and the name before and after («Наименование»,
+    else the article — as a kit request writes it). Every row of the КБ is given, also the ones a request never lists (no
+    need, customer material, marker consumables)."""
 
     article: str
     before: str
     after: str
-    listed: bool = True
 
 
 @dataclass(frozen=True)
 class RenamePlan:
-    """What a composition save does to the names of one request: line id → the new name. `clear` / `unclear` — per article
-    the save renamed and the request has: (article, the request's names in question, the article has several rows)."""
+    """What a composition save does to the names of one request: line id → the new name; `unclear` — per article the save
+    renamed and the request did not follow: (article, the request's names of it, the article has several rows)."""
 
     names: dict[UUID, str]
-    clear: tuple[tuple[str, tuple[str, ...], bool], ...] = ()
     unclear: tuple[tuple[str, tuple[str, ...], bool], ...] = ()
 
 
@@ -685,17 +683,6 @@ class RemainderClosed:
 
 
 REMAINDER_REASON_LIMIT = 500
-
-
-def _same_names(have: set[tuple[str, str]], rows: Sequence[PositionName], renamed: PositionName) -> bool:
-    """The request (`have`) and the composition before the save name one article's positions alike: every name of the
-    request is a row's, and the only rows the request lacks are those a request never lists — then the renamed row must
-    be one it does."""
-    listed = {item_line_key(row.article, row.before): False for row in rows}
-    for row in rows:
-        listed[item_line_key(row.article, row.before)] |= row.listed
-    missing = set(listed) - have
-    return have <= set(listed) and (not missing or (renamed.listed and not any(listed[key] for key in missing)))
 
 
 @dataclass(frozen=True)
@@ -1371,43 +1358,31 @@ class FulfillmentRequest:
             version=self.version + 1,
         )
 
-    def rename_plan(self, rows: Sequence[PositionName], parted: Collection[str] = ()) -> RenamePlan:
+    def rename_plan(self, rows: Sequence[PositionName]) -> RenamePlan:
         """Which lines take the name a person has just given a composition row (owner 24.12.2026: «Наименование» is what
         the picker looks for). Every line of the position follows — waiting, on a lot, «есть, но не заведено», issued.
 
-        Only the rename itself is followed, nothing is guessed from which names are gone and which are new: a lot picked
-        for the red wire must not end up under the blue one's name. Per КД article all must hold: the save renamed exactly
-        ONE row; no other row carried its old name before or carries the new one after; the request has no line under the
-        new name; and until this save the request and the composition called the article's positions the same
-        (`_same_names`) — an earlier rename the request did not follow leaves its names one step behind, and the old name
-        may be another row's by now. After a swap the names agree again and the lots do not: `parted` — the articles of
-        several rows this request has once not followed — stay `unclear` for good. `unclear` keeps its names."""
+        Only for a КД article with ONE row in the КБ whose every line in the request carries the row's old name: then there
+        is no other position a line, and the lot under it, could belong to. A line does not know its row, and after a swap,
+        a shift or a «Довыдача» made of old lines the names alone do not tell the rows of one article apart — so an article
+        of several rows never follows a save. It is `unclear`: its names stay, a recount goes by article and name."""
         by_article: dict[str, list[PositionName]] = {}
         for row in rows:
             by_article.setdefault(item_line_key(row.article, "")[0], []).append(row)
         names: dict[UUID, str] = {}
-        parted = {item_line_key(article, "")[0] for article in parted}
-        clear, unclear = [], []
+        unclear = []
         for article, same in by_article.items():
             changed = [row for row in same if row.before != row.after]
             own = [line for line in self.lines if item_line_key(line.article, "")[0] == article]
             if not changed or not own:
                 continue
             have = {item_line_key(line.article, line.name) for line in own}
-            before = [item_line_key(row.article, row.before) for row in same]
-            after = [item_line_key(row.article, row.after) for row in same]
-            row = changed[0]
-            old, new = item_line_key(row.article, row.before), item_line_key(row.article, row.after)
-            if (article not in parted and len(changed) == 1 and before.count(old) == 1 and after.count(new) == 1 and old in have
-                    and (new == old or new not in have) and _same_names(have, same, row)):
-                moved = [line for line in own
-                         if item_line_key(line.article, line.name) == old and line.name != row.after]
-                if moved:
-                    names.update({line.id: row.after for line in moved})
-                    clear.append((row.article, tuple(dict.fromkeys(line.name for line in moved)), len(same) > 1))
-            elif have - set(after) or have & {item_line_key(item.article, item.before) for item in changed}:
-                unclear.append((row.article, tuple(dict.fromkeys(line.name for line in own)), len(same) > 1))
-        return RenamePlan(names=names, clear=tuple(clear), unclear=tuple(unclear))
+            old = {item_line_key(row.article, row.before) for row in changed}
+            if len(same) == 1 and have == old:
+                names.update({line.id: same[0].after for line in own if line.name != same[0].after})
+            elif have & old or have - {item_line_key(row.article, row.after) for row in same}:
+                unclear.append((same[0].article, tuple(dict.fromkeys(line.name for line in own)), len(same) > 1))
+        return RenamePlan(names=names, unclear=tuple(unclear))
 
     def _with_names(self, names: Mapping[UUID, str]) -> FulfillmentRequest:
         """The lines under their new names and НЕДОБОР with them; the version is the caller's."""
