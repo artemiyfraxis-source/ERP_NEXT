@@ -10,7 +10,7 @@ import type { Tone } from "./statusTone";
 import { CLOSED_STATUSES, kbName } from "./fulfillmentBoardModel";
 import { closedLine, LotPicker, projectOf } from "./FulfillmentPage";
 import { positionKey, positionStats } from "./fulfillmentShared";
-import { printOneLabel, useCanPrintLot } from "./FulfillmentLotPrint";
+import { focusScan, printOneLabel, useCanPrintLot } from "./FulfillmentLotPrint";
 import "./fulfillmentBoard.css";
 
 /* Набор проекта одной таблицей (обход склада 09.12.2026, макет 02-nabor-proekta): строки по местам хранения — как идти
@@ -144,6 +144,16 @@ export const kbColumnLabel = (request: FulfillmentRequest) => `${kbName(request)
 export function kbPickedFull(request: FulfillmentRequest) {
   const { waiting, absent } = positionStats(request.lines ?? []);
   return !CLOSED_STATUSES.includes(request.status) && waiting + absent === 0;
+}
+
+/** Шапка столбца КБ — тем же состоянием, что чип: класс, подсказка и имя кнопки из одного места. Подсвечены только
+    «набран полностью» (синим, с «✓») и «выдано» (зелёным); выданная частями остаётся обычной. */
+export function kbHeadState(request: FulfillmentRequest, state: KbState) {
+  const full = kbPickedFull(request);
+  const done = state === "issued" || (state === "ready" && full) ? state : undefined;
+  return { done, mark: Boolean(done) && full,
+    title: done === "ready" ? `набран полностью · ${KB_STATE_WORDS[state]}` : KB_STATE_WORDS[state],
+    aria: done === "ready" ? " — набран полностью" : done === "issued" ? " — выдано" : "" };
 }
 
 /** Заявка выдана вся: закрыта или закрыт её остаток («Закрыть остаток»). */
@@ -476,7 +486,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
     // Этикетка привязанной партии — по одной на партию, сколько бы КБ её ни взяли.
     if (canPrintLot) {
       for (const lot of new Map(row.picked.flatMap(({ line }) => (line.lot ? [[line.lot.id, line.lot] as const] : []))).values()) {
-        items.push({ label: `Печать ГРН ${lot.grn}${lot.package ? ` · ${lot.package}` : ""}`, run: () => run(() => printOneLabel(lot.id, lot.grn)) });
+        items.push({ label: `Печать ГРН ${lot.grn}${lot.package ? ` · ${lot.package}` : ""}`, run: () => { focusScan(document.activeElement); run(() => printOneLabel(lot.id, lot.grn)); } });
       }
     }
     // Взятое снимается по КБ и ГРН прямо отсюда — та же команда, что на вкладке КБ.
@@ -496,21 +506,19 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
   const cols = (narrow ? 12 : 14) + requests.length;
   const edge = (index: number) => `${index === 0 ? " is-first" : ""}${index === requests.length - 1 ? " is-last" : ""}`;
   const kbHeads = requests.map((request, index) => {
-    // «✓» — то же, что у чипа КБ (`kbPickedFull`); цвет — тот же, что у его точки и в легенде: «можно выдать» — синий,
-    // «выдано» — зелёный.
-    const full = kbPickedFull(request);
-    const state = grid.chips.get(request.id) ?? "none";
-    const name = `${kbColumnLabel(request)}${full ? "\u00a0✓" : ""}`;
-    return <th key={request.id} className={`kit-kb${edge(index)}`} data-done={full || state === "issued" ? state : undefined}
-      title={`${kbColumnLabel(request)}: ${full ? "набран полностью · " : ""}${KB_STATE_WORDS[state]}`}>
-      {onKb ? <button type="button" className="kit-kb-head" onClick={() => onKb(request.id)} aria-label={`Открыть ${kbColumnLabel(request)}${full ? " — набран полностью" : ""}`}>{name}</button>
+    const head = kbHeadState(request, grid.chips.get(request.id) ?? "none");
+    const label = kbColumnLabel(request);
+    // У довыдачи «✓» — второй строкой: столбец «КБ2 довыд.» от него не шире.
+    const name = !head.mark ? label : request.kind === "extra" ? <>{label}<br />✓</> : `${label}\u00a0✓`;
+    return <th key={request.id} className={`kit-kb${edge(index)}`} data-done={head.done} title={`${label}: ${head.title}`}>
+      {onKb ? <button type="button" className="kit-kb-head" onClick={() => onKb(request.id)} aria-label={`Открыть ${label}${head.aria}`}>{name}</button>
         : name}</th>;
   });
   const lookalikes = rows.filter((row) => row.item.group === "similar").length;
   const waitingRows = rows.filter((row) => row.item.group !== "picked").length;
   return <div className={`kit-table${narrow ? " is-narrow" : ""}${nothingPicked ? " is-unpicked" : ""}`}>
     <div className="kit-scan-row"><form className="kit-scan" onSubmit={(event) => void submit(event)}>
-      <input ref={field} type="search" value={query} autoFocus autoComplete="off" aria-label="Скан ГРН или поиск по набору"
+      <input ref={field} data-kit-scan="" type="search" value={query} autoFocus autoComplete="off" aria-label="Скан ГРН или поиск по набору"
         placeholder="Сканируйте ГРН с коробки — строка отметится сама; или ищите позицию, артикул, место"
         onChange={(event) => { setQuery(event.target.value); setScanNote(null); }} />
     </form><KbLegend /></div>

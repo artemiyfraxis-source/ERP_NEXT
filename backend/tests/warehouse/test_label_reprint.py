@@ -218,3 +218,27 @@ def test_the_lot_label_is_printed_by_the_storekeeper_and_by_the_kit_picker_only(
     with sessions() as session:
         assert len(session.scalars(select(LabelJobRow)).all()) == (1 if status == 200 else 0)
     assert [event.details["by"] for event in _events(sessions)] == (["Комплектовщик"] if status == 200 else [])
+
+
+def test_the_lot_label_route_refuses_an_unknown_caller_and_a_non_integer_count(stand):
+    client, sessions = stand
+    lot_id = _lot(client)
+    for copies in ("abc", 1.5, None):
+        assert _print(client, lot_id, copies=copies).status_code == 422
+    app.dependency_overrides.pop(authenticated_principal)
+    assert _print(client, lot_id).status_code == 401
+    with sessions() as session:
+        assert session.scalars(select(LabelJobRow)).all() == []
+
+
+def test_a_lot_with_nothing_left_still_gets_its_label(stand):
+    from app.modules.warehouse.infrastructure import StockLotRow
+
+    client, sessions = stand
+    lot_id = _lot(client)
+    with sessions() as session:
+        lot = session.scalars(select(StockLotRow)).one()
+        lot.written_off, lot.reserved = lot.inbound, 0  # остаток 0
+        session.commit()
+    answer = _print(client, lot_id)
+    assert answer.status_code == 200 and answer.json()["status"] == "queued"

@@ -6,6 +6,7 @@ import { LotPicker } from "./FulfillmentPage";
 import { KitTable } from "./FulfillmentKitTable";
 import { forgetLotPrints } from "./FulfillmentLotPrint";
 import { setRightsPrincipal } from "./rights";
+import { PageWindow } from "./PageWindow";
 import type { FulfillmentFound, FulfillmentLine, FulfillmentLot, FulfillmentRequest, Principal } from "./api";
 
 /* «Печать ГРН» в списке партий и подсветка набранных КБ (владелец 24.12.2026). */
@@ -155,9 +156,9 @@ it("a scan does not print: Enter in the field, Enter or a fast space on the key;
   expect(fireEvent.keyDown(key(), { key: " " })).toBe(false);
   expect(fireEvent.keyUp(key(), { key: " " })).toBe(false);
   // «код + Tab»: фокус не уходит на «Выбрать»
-  fireEvent.keyDown(key(), { key: "7" });
+  for (const symbol of "467") fireEvent.keyDown(key(), { key: symbol });
   expect(fireEvent.keyDown(key(), { key: "Tab" })).toBe(false);
-  fireEvent.keyDown(field(), { key: "7" });
+  for (const symbol of "467") fireEvent.keyDown(field(), { key: symbol });
   expect(fireEvent.keyDown(field(), { key: "Tab" })).toBe(false);
   expect(calls).toHaveLength(0);
   key().focus();
@@ -197,9 +198,112 @@ it("the header takes the legend's colour of its chip: picked in full — blue wi
   // выданная — зелёная, без «✓»: у её чипа стоит «закрыто»
   expect(head("КБ4")).toHaveAttribute("data-done", "issued");
   expect(head("КБ4").textContent).toBe("КБ4");
+  expect(screen.getByRole("button", { name: "Открыть КБ4 — выдано" })).toBeInTheDocument();
   view.rerender(board([request("r2", "КБ2", [reserved("a"), line("b", { name: "Гайка" })]), request("r3", "КБ3", [reserved("c"), reserved("d")])]));
   expect(head("КБ2")).not.toHaveAttribute("data-done");
   expect(head("КБ3")).toHaveAttribute("data-done", "ready");
   const css = readFileSync("src/fulfillmentBoard.css", "utf-8");
   expect(css).toMatch(/th\.kit-kb\[data-done="ready"\] \{ color: var\(--chip-info-fg\); background: var\(--kb-ready-head\); \}/);
+});
+
+/* Нажатия, как у сканера и человека: знак меняет поле с фокусом, Enter отправляет форму или нажимает кнопку, если его не
+   отменили. */
+function press(key: string) {
+  const at = document.activeElement as HTMLElement;
+  if (!fireEvent.keyDown(at, { key })) return;
+  if (at instanceof HTMLInputElement && key.length === 1) {
+    const selected = at.selectionStart !== at.selectionEnd;
+    const next = selected ? key : at.value + key;
+    fireEvent.change(at, { target: { value: at.maxLength > 0 ? next.slice(0, at.maxLength) : next } });
+    at.setSelectionRange?.(at.value.length, at.value.length);
+  }
+  if (key === "Enter") {
+    if (at instanceof HTMLButtonElement) fireEvent.click(at);
+    else if (at instanceof HTMLInputElement && at.form) fireEvent.submit(at.form);
+  }
+  fireEvent.keyUp(document.activeElement ?? at, { key });
+}
+const scan = (code: string, suffix = "Enter") => { for (const key of code) press(key); press(suffix); };
+
+const taken = (id: string, more: Partial<FulfillmentLine> = {}) =>
+  line(id, { reserved: "4", lot: { id: "lot-9", grn: "PPM.26.000010", package: "", storage_location: "1A1", warehouse: "ЦАР" }, ...more });
+const position = (over: Partial<NonNullable<FulfillmentFound["items"]>[number]>): FulfillmentFound => ({ ...nothing, items: [{ key: "a", article: "A-1", name: "Вилка", unit: "шт",
+  need: "4", taken: "4", waiting: "0", take: "0", group: "picked", note: "", match: "", kbs: [], lots: [], line_ids: [], picked_ids: ["a"], ...over }] });
+const inWindow = (found: FulfillmentFound, requests: FulfillmentRequest[], lots: FulfillmentLot[], runs: Array<() => Promise<unknown>> = []) =>
+  render(<PageWindow label="Набор" close={() => {}}><KitTable project="П" requests={requests} found={found} lots={lots} busy={false} canEdit
+    run={(operation) => runs.push(operation)} reload={async () => {}} /></PageWindow>);
+const scanField = () => screen.getByRole("searchbox", { name: "Скан ГРН или поиск по набору" });
+const posts = (calls: { url: string }[]) => ({ label: calls.filter((call) => call.url.endsWith("/label")).length, scan: calls.filter((call) => !call.url.endsWith("/label")).length });
+const scanAnswers = () => server((body) => (body && "copies" in body ? json(queued(body.copies)) : json({ detail: "ГРН не найден" }, 404)));
+
+it("after «Печать ГРН» from «⋯» two scans go to the scan field and print nothing more", async () => {
+  const calls = scanAnswers();
+  const runs: Array<() => Promise<unknown>> = [];
+  inWindow(position({}), [request("r2", "КБ2", [taken("a")])], [], runs);
+  fireEvent.click(screen.getByRole("button", { name: "Ещё действия: Вилка" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Печать ГРН PPM.26.000010" }));
+  expect(document.activeElement).toBe(scanField());
+  await runs[0]();
+  scan("FRX.26.0000098");
+  scan("FRX.26.0000099");
+  await waitFor(() => expect(posts(calls)).toEqual({ label: 1, scan: 2 }));
+});
+
+function openPicker() {
+  const calls = scanAnswers();
+  inWindow(position({ taken: "0", waiting: "4", group: "absent", picked_ids: [], line_ids: ["a"] }), [request("r2", "КБ2", [line("a")])], [lot]);
+  fireEvent.click(screen.getByRole("button", { name: "Ещё действия: Вилка" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Выбрать ГРН…" }));
+  return calls;
+}
+
+it("after a click on «Печать ГРН» the next scan goes to the scan field", async () => {
+  const calls = openPicker();
+  key().focus();
+  fireEvent.click(key());
+  expect(document.activeElement).toBe(scanField());
+  scan("FRX.26.0000099");
+  await waitFor(() => expect(posts(calls)).toEqual({ label: 1, scan: 1 }));
+});
+
+it.each(["Enter", "Tab"])("a scan ending in %s in the count field restores the number and is read by the scan field", async (suffix) => {
+  const calls = openPicker();
+  fireEvent.change(field(), { target: { value: "3" } });
+  field().focus();
+  (field() as HTMLInputElement).select();
+  scan("4607001234", suffix);
+  expect(document.activeElement).toBe(scanField());
+  await waitFor(() => expect(posts(calls)).toEqual({ label: 0, scan: 1 }));
+  // поле набора разобрало код и очистилось — строка вернулась с прежним числом
+  await waitFor(() => expect(field()).toHaveValue("3"));
+});
+
+it("two typed digits and Enter are not a scan: the number stays", () => {
+  openPicker();
+  field().focus();
+  (field() as HTMLInputElement).select();
+  scan("12");
+  expect(field()).toHaveValue("12");
+  expect(document.activeElement).toBe(field());
+});
+
+it("a 502 keeps the retry key; after two minutes the same count is a new job", async () => {
+  const calls = server(() => json({ detail: "Bad gateway" }, 502));
+  picker();
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+  const pressKey = async () => { fireEvent.click(key()); await waitFor(() => expect(key()).toBeEnabled()); };
+  await pressKey();
+  await pressKey();
+  expect(calls[1].body.idempotency_key).toBe(calls[0].body.idempotency_key);
+  now.mockReturnValue(1_000_000 + 121_000);
+  await pressKey();
+  expect(calls[2].body.idempotency_key).not.toBe(calls[0].body.idempotency_key);
+  now.mockRestore();
+});
+
+it("a КБ issued in part is not marked, even picked in full", () => {
+  render(board([request("r2", "КБ2", [reserved("a"), line("b", { reserved: "4", issued: "2" })], "Выдана частично")]));
+  expect(head("КБ2")).not.toHaveAttribute("data-done");
+  expect(head("КБ2").textContent).toBe("КБ2");
+  expect(head("КБ2").title).toBe("КБ2: не полностью");
 });

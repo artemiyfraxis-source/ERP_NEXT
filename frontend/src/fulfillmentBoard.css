@@ -348,7 +348,7 @@
 .kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="ready"] { color: var(--chip-info-fg); background: var(--kb-ready-bg); }
 .kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="issued"] { color: var(--chip-success-fg); background: var(--kb-issued-bg); }
 /* КБ набрана или выдана (владелец 24.12): шапка её столбца — цветом состояния из легенды, гуще ячеек, имя жирным. */
-.kit-table .table-wrap .kit-grid thead th.kit-kb[data-done] { padding-left: 0; padding-right: 0; font-weight: 700; white-space: nowrap; }
+.kit-table .table-wrap .kit-grid thead th.kit-kb[data-done] { padding-left: 0; padding-right: 0; font-weight: 700; }
 .kit-grid thead th.kit-kb[data-done] .kit-kb-head { padding-left: 0; padding-right: 0; font-weight: 700; }
 .kit-table .table-wrap .kit-grid thead th.kit-kb[data-done="ready"] { color: var(--chip-info-fg); background: var(--kb-ready-head); }
 .kit-table .table-wrap .kit-grid thead th.kit-kb[data-done="issued"] { color: var(--chip-success-fg); background: var(--kb-issued-head); }
@@ -460,9 +460,9 @@
 }
 /* 1024 и уже: список партий не шире окна — названия, место и ГРН переносятся, «Выбрать» и печать остаются в одну строку. */
 @media (max-width: 1180px) {
-  .lot-picker .lot-grid { width: 100%; }
-  .lot-picker .lot-grid .fb-loc { white-space: normal; }
-  .page-window .lot-picker .lot-grid :is(th, td) { padding-left: 6px; padding-right: 6px; }
+  .lot-picker:not(.bulk-lots) .lot-grid { width: 100%; }
+  .lot-picker:not(.bulk-lots) .lot-grid .fb-loc { white-space: normal; }
+  .page-window .lot-picker:not(.bulk-lots) .lot-grid :is(th, td) { padding-left: 6px; padding-right: 6px; }
 }
 @media (pointer: coarse) { .lot-grid .lot-print-copies, .lot-print-key { min-height: 40px; height: 40px; } }
 /* Планшет 1024: ещё одна КБ помещается; действия строки КБ целиком в таблице. */
