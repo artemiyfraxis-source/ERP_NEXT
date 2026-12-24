@@ -23,11 +23,11 @@ one, else the invoice's lines first, then the oldest expected arrival / order, e
 is left goes onto the last one with a surplus warning. Several rows of one line add up. A line already taken at a
 higher tier is not offered to a row matching it lower.
 
-`code_key` drops the sign of a fraction, so a pair found by any of this is checked once more (coordinator 24.12.2026):
-where the printed name or the article of the row contradicts the order's article by a sign — «НВИ 2.5-4», 2,5 mm², and
-«НВИ 25-4», 25 mm² (`upd_lines.contradicted_by_fraction`) — the pair is not made. The row goes to another line found no
-worse, or to one with its own article («НВИ 2,5-4», which `code_key` does not find) or with none to disagree with; else
-it stays unmatched and the order line says why.
+`code_key` drops the sign of a fraction, so the lines found are checked once more (coordinator 24.12.2026): where the
+printed name or the article of the row contradicts the order's article by a sign — «НВИ 2.5-4», 2,5 mm², and «НВИ 25-4»,
+25 mm² (`upd_lines.contradicted_by_fraction`) — the pair is not made, and the refusal is terminal. The row may then go
+only to a line with exactly its own article; the line — only to a row with exactly that article: neither falls to a
+shared fragment of a code or to similar words. Else the row stays unmatched and the order line says why.
 
 Quantities are compared in the line's unit: the row's shelf quantity, else its invoiced one when that unit is the
 line's; neither — the shelf quantity with a warning. Ticked (to be accepted) — a line matched by invoice / article /
@@ -56,6 +56,7 @@ from app.modules.purchasing.upd_sellers import seller_name_key
 from app.modules.receiving.application import DELIVERY_STATUSES
 from app.modules.receiving.domain import ReceivingLine
 from app.modules.warehouse.upd_lines import contradicted_by_fraction
+from app.shared.article_key import mark_fractions
 from app.shared.doc_reader.quantities import CHECK_UNREAD
 from app.shared.inn import checked_inn
 from app.workflows.article_key import code_key
@@ -67,6 +68,7 @@ ARTICLE, NAME, WEAK = 3, 2, 1
 CONFIDENCE = {ARTICLE: "article", NAME: "name", WEAK: "weak"}
 _INVOICE_SPLIT = re.compile(r"[,;]|\sи\s")
 _WORDS = re.compile(r"[\s,;()\[\]«»\"']+")
+_SIGN_RUN = re.compile(r"(?<=\d)[.,]{2,}(?=\d)")
 
 
 @dataclass(frozen=True)
@@ -328,31 +330,42 @@ def _arrival_order(item: Candidate) -> tuple:
             line.legacy_id)
 
 
-def _order_article(item: Candidate) -> str:
-    """What the order calls the part: its article, else the design article, else its name."""
-    return item.line.article.strip() or item.waiting.design_article.strip() or item.line.name.strip()
+def _against(row: UpdRow, ordered: str) -> str | None:
+    """The text of the row that contradicts what the order calls the part by the sign of a fraction; «» — the row has it and
+    agrees; None — the row says nothing of it. The printed name decides: where it has the article once and agrees, an
+    article of the row that does not is a misreading; with both parts in it («НВИ 2.5-4 (аналог НВИ 25-4)») it does not."""
+    name = row.upd_name or row.name
+    spoken = row.article if contradicted_by_fraction(ordered, row.article) else None
+    if contradicted_by_fraction(ordered, name):
+        return spoken or name
+    key, printed = (code_key(text.replace(",", "")) for text in (ordered, name))
+    return "" if key and printed.count(key) == 1 else spoken
 
 
 def _contradiction(row: UpdRow, item: Candidate) -> str:
-    """The text of the row that contradicts the order's article by the sign of a fraction; «» — none does."""
-    article = _order_article(item)
-    return next((text for text in (row.article, row.upd_name or row.name) if text and contradicted_by_fraction(article, text)), "")
+    """Why the row is not this line, by the sign of a fraction; «» — nothing speaks against it. An order without an article
+    has it in its name: the design article and the whole name are looked for in the row, then the row's article in the name."""
+    article, name = item.line.article.strip(), item.line.name.strip()
+    said = [(ordered, text) for ordered in ((article,) if article else (item.waiting.design_article.strip(), name))
+            if ordered and (text := _against(row, ordered)) is not None]
+    if not article and not said and contradicted_by_fraction(row.article, name, symmetric=True):
+        said = [(name, "" if contradicted_by_fraction(row.article, row.upd_name or row.name) else row.article)]
+    return next((f"В заказе «{ordered}», в УПД «{text}» (строка {row.index + 1}) — разные артикулы" for ordered, text in said if text), "")
 
 
-def _own_article(row: UpdRow, item: Candidate) -> bool:
-    """The order's article is the row's, a comma for a dot: `code_key` keeps the comma. No article in the order — true."""
-    if not (item.line.article.strip() or item.waiting.design_article.strip()):
-        return True
-    key, article, name = (
-        code_key(text.replace(",", ".")) for text in (_order_article(item), row.article, row.upd_name or row.name))
-    return key == article if article else bool(key and re.search(rf"(?<!\d){re.escape(key)}(?!\d)", name))
+def _exact_keys(*articles: str) -> set[str]:
+    """Articles as `code_key` has them, but with the signs of fractions and where the numbers beside them end."""
+    return {code_key(mark_fractions(_SIGN_RUN.sub(".", article), one_sign=True)) for article in articles if len(code_key(article)) >= 3}
 
 
-def _scored(row: UpdRow, pool: Sequence[Candidate]) -> tuple[list[tuple[int, float, Candidate]], dict[UUID, str]]:
-    """The lines the row may be, and line → why not for those the sign of a fraction tells apart from it."""
+def _same_article(row: UpdRow, item: Candidate) -> bool:
+    return bool(_exact_keys(row.article, row.supplier_code) & _exact_keys(item.line.article, item.waiting.design_article))
+
+
+def _scored(row: UpdRow, pool: Sequence[Candidate]) -> list[tuple[int, float, Candidate]]:
     keys = _row_codes(row)
     own_codes = _codes(row.name, row.upd_name, row.article)
-    scored, refused, refused_best = [], {}, (0, 0.0)
+    scored = []
     for item in pool:
         name = _name_score(row, item)
         if keys & item.codes:
@@ -365,13 +378,8 @@ def _scored(row: UpdRow, pool: Sequence[Candidate]) -> tuple[list[tuple[int, flo
             continue
         if tier < ARTICLE and own_codes and item.codes and not (item.codes & keys):
             continue  # both carry part numbers and none agree: «XH-2P» is not «XH-3P», whatever the words
-        if text := _contradiction(row, item):
-            refused[item.line.id] = f"В заказе «{_order_article(item)}», в УПД «{text}» (строка {row.index + 1}) — разные артикулы"
-            refused_best = max(refused_best, (tier, name - 0.02 if tier < ARTICLE else 0.0))
-            continue
         scored.append((tier, name, item))
-    # Refused by its article, the row does not fall to a worse found line of yet another one that only shares its words.
-    return [found for found in scored if found[:2] >= refused_best or _own_article(row, found[2])], refused
+    return scored
 
 
 def _quantity(value: Decimal, unit: str) -> str:
@@ -381,18 +389,25 @@ def _quantity(value: Decimal, unit: str) -> str:
 def match(rows: Sequence[UpdRow], pool: Sequence[Candidate]) -> tuple[dict[UUID, LineProposal], dict[int, list[UUID]],
                                                                        dict[int, int], dict[int, str], dict[UUID, list[str]]]:
     """Per line the rows it takes (with their share), per row the lines it went to, its tier, the doubt about it; per line
-    why a row left without one is not it."""
+    why a row is not it."""
     groups: list[tuple[int, float, UpdRow, list[Candidate]]] = []
-    refusals: dict[int, dict[UUID, str]] = {}
+    refusals: list[tuple[int, UUID, str]] = []
     for row in rows:
-        scored, refusals[row.index] = _scored(row, pool)
+        scored = _scored(row, pool)
         if not scored:
             continue
         tier = max(item[0] for item in scored)
         best = max(item[1] for item in scored if item[0] == tier)
         group = [item for score_tier, name, item in scored
                  if score_tier == tier and (tier == ARTICLE or name >= best - 0.02)]
+        refused = [(row.index, item.line.id, reason) for item in group if (reason := _contradiction(row, item))]
+        if refused:
+            refusals += refused
+            tier, group = ARTICLE, [item for item in pool if _same_article(row, item) and not _contradiction(row, item)]
         groups.append((tier, best, row, group))
+    refused_lines = {line_id for _, line_id, _ in refusals}
+    groups = [(tier, best, row, [item for item in group if item.line.id not in refused_lines or _same_article(row, item)])
+              for tier, best, row, group in groups]
     proposals: dict[UUID, LineProposal] = {}
     row_lines: dict[int, list[UUID]] = {}
     row_tiers: dict[int, int] = {}
@@ -432,8 +447,8 @@ def match(rows: Sequence[UpdRow], pool: Sequence[Candidate]) -> tuple[dict[UUID,
         if quantity is not None and quantity > proposal.line.ordered_quantity:
             _warn(proposal, f"По УПД больше заказа на {_quantity(quantity - proposal.line.ordered_quantity, proposal.line.unit)}")
     reasons: dict[UUID, list[str]] = {}
-    for index, refused in refusals.items():
-        for line_id, reason in refused.items() if index not in row_lines else ():
+    for index, line_id, reason in refusals:
+        if index not in row_lines or line_id not in proposals:
             reasons.setdefault(line_id, []).append(reason)
     return proposals, row_lines, row_tiers, row_doubts, reasons
 

@@ -461,6 +461,8 @@ _AGREE = frozenset(
     [place + place for place in _SIGN + _APART + _NOTHING + _INSIDE + _OWN_SIGN]
     + [apart + sign for apart in _APART for sign in _SIGN + _OWN_SIGN]
     + ["-=", "=-", " +", "+ ", "- ", " -"])
+# The same when neither text is the printed one: a separator on either side may be a sign.
+_AGREE_BOTH = _AGREE | {one + other for one in _SIGN + _OWN_SIGN for other in _APART + _SIGN + _OWN_SIGN}
 _ENDS_ASIDE = str.maketrans(_BOUNDARY + _INSIDE, _SEPARATOR + _NOTHING)
 
 
@@ -510,10 +512,13 @@ def _beside_fractions(key: str, places: str) -> str:
     return "".join(marked)
 
 
-def contradicted_by_fraction(article: str, name: str) -> bool:
+def contradicted_by_fraction(article: str, name: str, *, symmetric: bool = False) -> bool:
     """The printed name has the article by the loose key, but wherever it does, a sign of the one is none in the other
     (`_AGREE`; a separator in the name may be a sign lost). Where a number ends is not looked at: «КОЛЬЦО 2.5» is the
-    «КОЛЬЦО2.5» of a model. A comma that lists only separates here: «НВ-4, 0,35» is «НВ-4 0,35»."""
+    «КОЛЬЦО2.5» of a model. A comma that lists only separates here: «НВ-4, 0,35» is «НВ-4 0,35». `symmetric` — a separator
+    in the article may be a sign lost too: only a sign against digits together contradicts."""
+    agree = _AGREE_BOTH if symmetric else _AGREE
+
     def read(one: str) -> tuple[str, str]:
         key, gaps = _loose(_LIST_COMMA.sub("- ", _DASHES.sub("-", one)))
         return key, _places(key, gaps).translate(_ENDS_ASIDE)
@@ -521,7 +526,7 @@ def contradicted_by_fraction(article: str, name: str) -> bool:
     (key, places), (text, printed) = read(article.rstrip(" ,")), read(name)
     found = [start for start in range(len(text) - len(key) + 1) if text.startswith(key, start)] if key else []
     return bool(found) and not any(
-        all(printed[start + at] + places[at] in _AGREE for at in range(1, len(key))) for start in found)
+        all(printed[start + at] + places[at] in agree for at in range(1, len(key))) for start in found)
 
 
 def _printed_among(tries: list[str], keyed: dict[str, list[tuple[str, str]]]) -> tuple[str, str] | None:
