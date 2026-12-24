@@ -495,7 +495,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     setLines(linesRef.current);
     setScanFile(result.scan_file);
     setScanNote(result.note || `Распознано строк: ${next.added}`);
-    setScanMissing(result.missing ?? "");
+    setScanMissing([result.missing, result.remark].filter(Boolean).join(". "));
     next.lines.forEach((line, index) => { if (line !== before[index] && line.article.trim()) lookup(index, line.article); });
   }
 

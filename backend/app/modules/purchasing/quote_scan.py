@@ -25,7 +25,7 @@ from uuid import UUID
 from app.shared import vision_llm
 from app.shared.file_types import sniffed_type
 from app.shared.identity import Actor
-from app.shared.pdf_text import undecoded_remark
+from app.shared.pdf_remark import undecoded_remark
 
 from . import quote_import as qi
 from . import rfq as rfq_service

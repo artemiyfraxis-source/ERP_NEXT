@@ -29,7 +29,8 @@ from app.shared.archive_limits import MB, ArchiveTooLarge, open_archive, read_en
 from app.shared.invoice_header import parse_invoice_text as read_invoice_header
 from app.shared.invoice_lines import InvoiceLine, InvoiceTable, parse_invoice_table
 from app.shared.pdf_layout import PdfLayout, pdf_layout
-from app.shared.pdf_text import PdfLimitExceeded, pdf_text, undecoded_remark
+from app.shared.pdf_remark import undecoded_remark
+from app.shared.pdf_text import PdfLimitExceeded, pdf_text
 
 from .invoice_file import normalize_invoice_text, parse_invoice_text
 from .kp import MAX_UNPACKED_BYTES, Grid, KpFileError, KpFileTooLarge, _csv_grid, _xlsx_grid
