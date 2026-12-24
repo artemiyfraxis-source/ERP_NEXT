@@ -88,7 +88,8 @@ class Machine:
     def protect(self):
         """Before a dump that rotates the older ones away. No list — no rotation (backup-loop.sh `keep_newest`)."""
         hold = self.hold() or {}
-        self.s.save_protected([] if not hold else [hold["dump"]] if "dump" in hold else ["*"])
+        named = {one["dump"] for one in (hold, hold.get("earlier") or {}) if "dump" in one}
+        self.s.save_protected(["*"] if hold.get("state") == "unreadable" else sorted(named))
 
     # ── update.sh around the migration ───────────────────────────────────────────────────────────
 

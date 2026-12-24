@@ -107,6 +107,7 @@ case_name="a fix after --accept that does not help either"
 fix() {  # name — accepted, silent; then the next version from the button
   red "$1"; export STUB_UP_FAILS=1; recover --accept
   mkdir -p "$home/app.new"; cp -R "$repo/deploy" "$home/app.new/"; echo fix9999 > "$home/app.new/REVISION"
+  sleep 1   # the dumps of two updates are named by the second
   export STUB_PLAN=$'head 0090_z\npending 0090_z 0' STUB_HEAD=0090_z STUB_BUILD_ID=fix; update
 }
 fix silent-fix; unset STUB_UP_FAILS
