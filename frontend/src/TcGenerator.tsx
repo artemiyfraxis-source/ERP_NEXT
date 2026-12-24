@@ -1189,7 +1189,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const term = gen.getCompById(ep.termId);
     if (!term || !refs) return;
     const article = term.art || term.name;
-    const rows = gen.terRowsAt_(ep), rec = rows.length === 1 ? rows[0] : null, rivals = gen.terRivals_(article);
+    const rows = gen.terRows_(article, ep), rec = rows.length === 1 ? rows[0] : null, rivals = gen.terRivals_(article);
     const edits: Record<string, string> = { ...(terEdits[ep.id] || {}) };
     const ownStrip = (ep.stripLen || "").trim();
     if (ownStrip && ownStrip !== (rec?.strip || "").trim()) edits.strip = ownStrip;

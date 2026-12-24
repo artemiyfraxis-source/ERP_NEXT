@@ -1876,8 +1876,13 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   /** Длины зачистки из базы, какие берёт сборка у этого конца: обычно одна, у проводов разного сечения — у каждого своей строки. Строки их не называют (openStrip_) — пусто. */
   function terStrips_(e: Endpoint): string[] {
     const takes = takes_().filter((take) => take.ep.id === e.id && take.by !== "shown"), alone = wiresAt_(e).map((w) => ({ by: "hand", wires: [w] }));
-    const texts = (takes.length ? takes : alone.length ? alone : [{ by: "hand", wires: [] }]).map((take) => baseStrip_(e, take.by !== "hand", take.wires));
-    return texts.includes(null) ? [] : [...new Map(texts.map((text) => [stripKey_(text!), text!])).values()].filter(Boolean);
+    const all = takes.length ? takes : alone.length ? alone : [{ by: "hand", wires: [] }], found = new Map<string, string>();
+    for (const { by, wires } of all) {
+      const text = baseStrip_(e, by !== "hand", wires), key = stripKey_(by === "hand" ? text ?? "" : cutterStrip_(text));
+      if (text === null) return [];
+      if (text && !found.has(key)) found.set(key, text);
+    }
+    return [...found.values()];
   }
   /** Артикул, каким терминал записан в базе, когда нашёлся он только по десятичному знаку: «НВИ 2,5-4» состава — «НВИ 2.5-4» базы. Первый проход сервера такой строки не находит
    *  (technology._normalized_article: точка не значит ничего, запятая остаётся), второй — только для одного провода в контакте. "" — записан так же. */
@@ -7129,7 +7134,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     physicalAt_, physicalPinsAt_, physicalConnections_, topologyProblems_,
     getCompById, bomLists, wireComps_, wireCores_, isJacketedCable_, activeWires_, routedWireIdxs_, connections_, shieldCaseLinks_, cableCardWarnings_, pinoutWarnings_, endpointsOnSide_,
     cableRecOf_, cableSimilarOf_, usbEnd_, usbCores_, solderStripText_, isUlMulticore_, wireScreened_, isCoaxWire_, shieldBundle_, shieldMethodOpen_, crimpCutEpBlock_, unitCount_, coreColors_, refCoreColors_, coreColorWarnings_, corePinsOf_, endUnits_, cableEnds_, shieldCount_, isShieldPos_, shieldPinsAt_,
-    endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, epStripFor_, stripTaker_, findTerRecord_, terRivals_, terRowsAt_, terCell_, terStrips_, terOtherSign_, openStrip_, lugFor_, lugTooEarly_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,
+    endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, epStripFor_, stripTaker_, findTerRecord_, terRivals_, terRows_, terRowsAt_, terCell_, terStrips_, terOtherSign_, openStrip_, lugFor_, lugTooEarly_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,
     crimpCutTin_, crimpCutMinWires_, crimpTinNoApplicator_, crimpCutBatchNote_, crimpCutBatchLines_, checkTerminalFit_,
     cutLengthInfo, sharedLength, getLengthAdjustment_, twistWireIndices_, tinWireIndices_, getTwistPairs, twistProblems_, autoDetectTwistPairs,
     twistGeom_, twistDiaValue, twistDiaMissing_, twistDiaOld_, twistNote, complexWarning, isComplexKit_, isCoaxAssembly_, coaxFakra_, coaxCables_, coaxFakraMarks_, getActiveOpsFakra_, coaxBomConnectors_, coaxBomCable_, coaxBomCableComp_,

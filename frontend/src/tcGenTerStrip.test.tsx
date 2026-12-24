@@ -201,6 +201,9 @@ describe("several rows of one article for different sections", () => {
   it("wires of both sections at one connector: a batch of the cut for each, the length of each its own", () => {
     const D = kit([THIN, THICK], "UL1007 22 AWG", "UL1007 28 AWG"), S = form(D, { otp: true });
     expect([makeGen(D, S).validate().error, batches(D, S)]).toEqual(["", [["w0", "3,5", "3,5"], ["w1", "2,5", "3,5"]]]);
+    // Станку «3,0–3,5» и «3,5» — одно число: партия одна, и на форме оно одно.
+    const equal = kit([x(["30", "26"], "3,5"), THICK], "UL1007 22 AWG", "UL1007 28 AWG"), E = form(equal, { otp: true }), gen = makeGen(equal, E);
+    expect([batches(equal, E), gen.terStrips_(E.endpoints[0]), makeGen(D, S).terStrips_(S.endpoints[0])]).toEqual([[["w0+w1", "3,5", "3,5"]], ["3,0-3,5"], ["3,0-3,5", "2,0-2,5"]]);
     // Одна строка на оба сечения — одна партия, как и была.
     const one = kit([x(["30", "22"], "3,0-3,5")], "UL1007 22 AWG", "UL1007 28 AWG"), T = form(one, { otp: true });
     expect(batches(one, T)).toEqual([["w0+w1", "3,5", "3,5"]]);
@@ -322,7 +325,7 @@ describe("a card without a saved form", () => {
 
 describe("on the form", () => {
   /** Генератор новой карты; в базе — «КТ-1.5», в составе — «КТ-1,5» (`art`). `rows` — другие строки базы, `norm` — ответ подбора по сечению, `wires` — ещё провода. Что записано в базу, — в `sent`. */
-  async function open(strip: string, cable: Comp = WIRES[0], twin = "", { art = "КТ-1,5", rows = [], norm = [], wires = [] }: { art?: string; rows?: Array<Record<string, string>>; norm?: Row[]; wires?: Comp[] } = {}) {
+  async function open(strip: string, cable: Comp = WIRES[0], twin = "", { art = "КТ-1,5", name = art, rows = [], norm = [], wires = [] }: { art?: string; name?: string; rows?: Array<Record<string, string>>; norm?: Row[]; wires?: Comp[] } = {}) {
     const sent: string[] = [], fields = { terArticle: "КТ-1.5", terStrip: strip, terLPlus: "4", terApplicator: "S19", terStep: "2,5" };
     const records = (rows.length ? rows : [fields, ...(twin ? [{ ...fields, terArticle: twin, terStrip: "7–8" }] : [])]).map((own, i) => ({ id: `t${i + 1}`, tab: "ter", display_text: "", source_sheet: "", fields: own }));
     vi.spyOn(window, "confirm").mockImplementation((text) => { sent.push(`вопрос: ${text}`); return true; });
@@ -338,7 +341,7 @@ describe("on the form", () => {
       return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
     });
     const kit: KitsetBom = { project: "P-1", index: "КБ1", name: "Жгут опытный 180мм", run: "10", part_qty: "10", calc_source: "", calc_ops: [],
-      components: [cable, ...wires, { id: "ta", type: "Терминал", name: art, art, qty: 2 }, { id: "hub", type: "Соед", name: "Колодка К-2", art: "Колодка К-2", qty: 2 }].map((c) => ({ ...c, kd: "" }) as KitsetBom["components"][number]) };
+      components: [cable, ...wires, { id: "ta", type: "Терминал", name, art, qty: 2 }, { id: "hub", type: "Соед", name: "Колодка К-2", art: "Колодка К-2", qty: 2 }].map((c) => ({ ...c, kd: "" }) as KitsetBom["components"][number]) };
     const card = { id: "40000000-0000-0000-0000-000000000071", version: 1, project: "P-1", item_index: "КБ1", product_name: kit.name, source_calculation: "", deadline: null, status: "Черновик", revision: 0, manual_operation_keys: [], document: null,
       created_at: "2026-12-23T10:00:00+01:00", updated_at: "2026-12-23T10:00:00+01:00", issued_at: null } as unknown as ProjectTechcard;
     render(<TcGenerator card={card} busy={false} onBuild={vi.fn().mockResolvedValue(true)} onDiscard={vi.fn()} kit={kit} />);
@@ -362,6 +365,14 @@ describe("on the form", () => {
 
   it("«Записать в БД» changes the row the base has, whatever sign it is written with, and adds no second one", async () => {
     const { sent, end } = await open("2,0 - 2,5");
+    fireEvent.change(end.getByLabelText("L− А1"), { target: { value: "3" } });
+    fireEvent.click(end.getByRole("button", { name: "Записать в БД" }));
+    await end.findByText(/^Записано в БД\.ТЕР/);
+    expect(sent).toEqual([`PATCH t1 ${JSON.stringify({ edits: [{ field: "terLMinus", old: "", value: "3" }] })}`]);
+  });
+
+  it("«Записать в БД» of a terminal the kit names without an article: its row is found by the name, and no second one is offered", async () => {
+    const { sent, end } = await open("2,0 - 2,5", WIRES[0], "", { art: "", name: "КТ-1.5" });
     fireEvent.change(end.getByLabelText("L− А1"), { target: { value: "3" } });
     fireEvent.click(end.getByRole("button", { name: "Записать в БД" }));
     await end.findByText(/^Записано в БД\.ТЕР/);
