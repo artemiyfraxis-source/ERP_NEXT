@@ -2416,6 +2416,8 @@ class ResizeToRunCommand(VersionedFulfillmentCommand):
     run_to: str = ""
     # The КБ's new piece count (`kb_quantity_of` of the new run; None — not whole); KEEP_KB — leave it as it is.
     kb_quantity: int | None | object = KEEP_KB
+    # Article and name of every row of the КБ (`renamed_positions`); empty — no position is taken for a renamed one.
+    composition: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2463,28 +2465,39 @@ class RequestRename:
     reason: str = ""
 
 
+_CLOSED_KITS = frozenset({
+    FulfillmentStatus.ISSUED, FulfillmentStatus.RETURNED, FulfillmentStatus.DONE, FulfillmentStatus.CANCELLED,
+})
+UNCLEAR_POSITIONS = (
+    "какая позиция заявки какая строка состава, по наименованиям не видно — пересчитайте заявку; "
+    "позицию под ГРН сначала освободите"
+)
+# A «Довыдача» is never recounted by the composition: the person is not sent to do it.
+EXTRA_KEEPS_NAME = "пересчёт по спецификации довыдачу не меняет"
+
+
 def _why_not_renamed(request: FulfillmentRequest) -> str:
+    if request.kind is FulfillmentKind.EXTRA:
+        return EXTRA_KEEPS_NAME
     if request.status is FulfillmentStatus.READY:
         return "комплект на полке выдачи — верните его в комплектацию и пересчитайте заявку"
     if request.status is FulfillmentStatus.PARTLY_ISSUED:
         return "комплект уже выдан частично"
-    if request.status is FulfillmentStatus.CANCELLED:
-        return "заявка отменена"
-    return "комплект уже выдан"
-
-
-UNCLEAR_POSITIONS = "в составе несколько строк этого артикула, и заявка их не различает — пересчитайте заявку"
+    return UNCLEAR_POSITIONS
 
 
 def rename_positions_in(command: RenamePositionsCommand, uow) -> tuple[RequestRename, ...]:
     """The requests of the КБ — the main one and every «Довыдача» — take the composition's new names inside the caller's
     transaction (the caller commits): all of it or none, the composition save included. Only `uow.fulfillment` and
-    `uow.audit` are used. A request that may not change any more is left as it is and comes back with the reason."""
+    `uow.audit` are used. A kit on the handout shelf or partly out and a position that cannot be told apart are left as they
+    are and come back with the reason; a closed or cancelled request is history and is not mentioned."""
     key = kit_key(f"{command.project} · {command.item_index}")
     if key is None:
         return ()
     done: list[RequestRename] = []
     for request in uow.fulfillment.of_kbs_locked(key[0], [key[1]]):
+        if request.status in _CLOSED_KITS:
+            continue
         plan = request.rename_plan(command.rows)
 
         def outcome(positions: Iterable[str], reason: str = "") -> RequestRename:
@@ -2503,7 +2516,7 @@ def rename_positions_in(command: RenamePositionsCommand, uow) -> tuple[RequestRe
             _audit_renamed(updated, renames, "правка состава проекта", command.actor, command.now, uow)
             done.append(outcome(rename.text for rename in renames))
         if plan.unclear:
-            done.append(outcome(plan.unclear, UNCLEAR_POSITIONS))
+            done.append(outcome(plan.unclear, _why_not_renamed(request)))
     return tuple(done)
 
 
@@ -2571,7 +2584,7 @@ def resize_to_run(command: ResizeToRunCommand, uow: UnitOfWork) -> FulfillmentRe
     with uow:
         request = _versioned(command.request_id, command.expected_version, uow)
         _refuse_after_extra(request, uow)
-        resized = request.resized(command.needs, command.kb_quantity)
+        resized = request.resized(command.needs, command.kb_quantity, command.composition)
         if resized is request:
             return request
         updated = resized.stamped(command.now)

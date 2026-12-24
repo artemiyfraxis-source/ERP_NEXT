@@ -441,6 +441,8 @@ def _card(request: Request, kitset: Kitset) -> dict:
         } for assembly in kitset.assemblies],
         # Открытые заявки на комплектацию со старым количеством: пересчитаны где угодно — здесь их больше нет.
         "kit_stale": _kit_stale(kitset, facts.fulfillment, units),
+        # Открытые «Довыдачи» с наименованием, которого в составе уже нет: их пересчёт не меняет.
+        "extra_names": _extra_names(kitset, facts.fulfillment),
     }
 
 
@@ -449,6 +451,14 @@ def _kit_stale(kitset: Kitset, requests, units) -> list[dict[str, str]]:
         return reserve_flow.open_stale_kits(kitset, requests, reference_units=units)
     except Exception:  # noqa: BLE001 — the card opens without the warning rather than not at all
         logging.exception("kitset card %s: stale kit requests", kitset.project)
+        return []
+
+
+def _extra_names(kitset: Kitset, requests) -> list[dict[str, Any]]:
+    try:
+        return reserve_flow.extras_with_old_names(kitset, requests)
+    except Exception:  # noqa: BLE001 — as `_kit_stale`: a warning never keeps the card shut
+        logging.exception("kitset card %s: extra requests", kitset.project)
         return []
 
 
@@ -875,7 +885,7 @@ def issue(
                 kitset, payload.deadline, principal.actor, now, factory, references_uow=references_factory(request),
                 indexes=payload.indexes,
             )
-        except flow.KbExcludedMeanwhile as error:
+        except (flow.KbExcludedMeanwhile, flow.KitBindInterrupted) as error:
             if error.created:  # the requests made before the stop keep their ГРН reserves in order
                 try:
                     problem = reserve_flow.resync_project(
@@ -886,7 +896,7 @@ def issue(
                     logging.exception("kitset issue %s: reserve resync after a partial send", kitset.project)
                     problem = str(failure) or "ошибка пересчёта"
                 if problem:
-                    raise flow.KbExcludedMeanwhile(
+                    raise type(error)(
                         f"{str(error).rstrip('.')}; резерв не пересчитан: {problem}",
                     ) from error
             raise

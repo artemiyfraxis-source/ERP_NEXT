@@ -21,6 +21,7 @@ from typing import Any, Collection, Iterable, Mapping, Protocol
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.fulfillment.application import (
     BindLotCommand,
@@ -41,7 +42,7 @@ from app.modules.fulfillment.application import (
 )
 from app.modules.fulfillment.domain import (
     DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError, ItemNeed,
-    MANUAL_UNIT_NOTE, drifted_positions, item_index_key, item_line_key, kb_quantity_of,
+    MANUAL_UNIT_NOTE, item_index_key, item_line_key, kb_quantity_of, renamed_positions,
 )
 from app.modules.procurement.application import (
     ConcurrentProcurementUpdate,
@@ -141,7 +142,7 @@ from app.modules.techcards.card_holds import project_refusal
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardRepository
 from app.modules.techcards.kitset_infrastructure import SqlAlchemyKitsetRepository
 from app.workflows import stage_cascade
-from app.workflows.kitset_reserve import ConcurrentKitsetUpdate
+from app.workflows.kitset_reserve import ConcurrentKitsetUpdate, composition_names
 from app.modules.techcards.etk_parts import kit_article
 from app.modules.techcards.kitset_calc import PROJECT_SHEET, SPEC_SHEET, parse_calc_sheets
 from app.modules.techcards.partner_feed import CALC_SOURCE_PREFIX
@@ -774,12 +775,13 @@ def change_kitset_run(
     return result
 
 
-def _touched_marks(request: FulfillmentRequest, needs: Iterable[ItemNeed]) -> tuple[ItemNeed, ...]:
+def _touched_marks(
+    request: FulfillmentRequest, needs: Iterable[ItemNeed], composition: Iterable[tuple[str, str]],
+) -> tuple[ItemNeed, ...]:
     """Printed marks of a request the composition no longer sends to the kit: the need becomes what the storekeeper has
     already covered or issued, so a recount drops the waiting part only and is never refused because of them."""
-    keys = [item_line_key(item.article, item.name) for item in needs]
-    # Listed as it is, or under another name now (the composition renamed the row): `resized` compares it itself.
-    listed = {*keys, *drifted_positions(request.lines, keys)}
+    listed = {item_line_key(item.article, item.name) for item in needs}
+    listed |= set(renamed_positions(request.lines, composition)[0])  # under another name now: `resized` compares it itself
     kept: dict[tuple[str, str], ItemNeed] = {}
     for line in request.lines:
         key = item_line_key(line.article, line.name)
@@ -813,10 +815,12 @@ def _resize_kit_request(
         for item in (task.items if task is not None else ())
     )
 
+    composition = composition_names(assembly)
+
     def resize(current: FulfillmentRequest) -> FulfillmentRequest:
         return resize_to_run(ResizeToRunCommand(
             request_id=current.id, expected_version=current.version,
-            needs=(*needs, *_touched_marks(current, needs)),
+            needs=(*needs, *_touched_marks(current, needs, composition)), composition=composition,
             run_from=kit_number_payload(run_from), run_to=kit_number_payload(assembly.run),
             kb_quantity=kb_quantity_of(assembly.run), actor=command.actor, now=command.now,
         ), fulfillment_uow())
@@ -2023,14 +2027,28 @@ class KbExcludedMeanwhile(KitsetValidationError):
         self.created: list[dict[str, Any]] = []
 
 
+class KbChangedMeanwhile(KbExcludedMeanwhile):
+    """The КБ's composition or run was saved after the send read its card: the lines it computed are out of date."""
+
+
+class KitBindInterrupted(ConcurrentFulfillmentUpdate):
+    """The request just created kept changing under the send: its ГРН was not bound twice in a row (409). `created` — as
+    `KbExcludedMeanwhile`, the interrupted request included."""
+
+    def __init__(self, *args: object):
+        super().__init__(*args)
+        self.created: list[dict[str, Any]] = []
+
+
 class _StillOrdered:
     """The kit request's unit of work under the project lock `kb_exclusion` takes (PostgreSQL advisory `project-kb-run`,
-    SQLite BEGIN IMMEDIATE), with the КБ's exclusion re-read in that transaction before the request is created: an
-    exclusion committed first refuses the send; a send committed first is what «Снять с заказа» then sees as a live
-    request. The lock cannot span the whole send — each request is created in its own unit of work."""
+    SQLite BEGIN IMMEDIATE), with the card re-read in that transaction before the request is created: an exclusion or an
+    edit of the КБ's rows or run committed first refuses the send; a send committed first is what «Снять с заказа» and a
+    rename then see as a live request. The lock cannot span the whole send — each request is created in its own unit of
+    work."""
 
-    def __init__(self, inner, project: str, index: str):
-        self._inner, self._project, self._index = inner, project, index
+    def __init__(self, inner, project: str, assembly: KitAssembly):
+        self._inner, self._project, self._sent, self._index = inner, project, assembly, assembly.index
 
     def __enter__(self):
         self._inner.__enter__()
@@ -2043,8 +2061,10 @@ class _StillOrdered:
             lock_project_run(session, self._project)
             card = SqlAlchemyKitsetRepository(session).get(self._project)
             if card is not None and card.exclusion(self._index) is not None:
-                raise KbExcludedMeanwhile(
-                    f"Не отправлено — {self._index} снята с заказа — верните её в заказ, чтобы отправить.")
+                raise KbExcludedMeanwhile("снята с заказа")
+            fresh = card.assembly(self._index) if card is not None else self._sent
+            if fresh is None or (fresh.run, fresh.components) != (self._sent.run, self._sent.components):
+                raise KbChangedMeanwhile("состав изменился — откройте отправку заново")
         except BaseException as error:
             self._inner.__exit__(type(error), error, error.__traceback__)
             raise
@@ -2057,14 +2077,33 @@ class _StillOrdered:
         return getattr(self._inner, name)
 
 
-def _stopped_by_exclusion(index: str, created: list[dict[str, Any]], rest: list[str]) -> KbExcludedMeanwhile:
+def _stopped_send(index: str, cause: Exception, created: list[dict[str, Any]], rest: list[str]) -> KbExcludedMeanwhile:
     """«Созданы: REQ… (КБ2). Не отправлена КБ3: снята с заказа.» — what the stop left behind, so nobody presses blindly."""
     done = ", ".join(f"{item['no']} ({item['index']})" for item in created)
-    text = (f"Созданы: {done}. " if done else "Заявки не созданы. ") + f"Не отправлена {index}: снята с заказа"
+    text = (f"Созданы: {done}. " if done else "Заявки не созданы. ") + f"Не отправлена {index}: {cause}"
     text += "." if not rest else f"; не обработаны: {', '.join(rest)}."
-    error = KbExcludedMeanwhile(text)
+    error = type(cause)(text)
     error.created = list(created)
     return error
+
+
+def _bind_sent_lot(
+    request: FulfillmentRequest, line_id: UUID, lot_id: UUID, actor: Actor, now: datetime,
+    fulfillment_uow: Callable[[], FulfillmentUnitOfWork],
+) -> FulfillmentRequest:
+    """The ГРН of a row on the request just created. A rename or a picker who wrote between the two transactions raised
+    the version: the request is read again and the bind repeated once; the second conflict is the caller's."""
+    for attempt in (1, 2):
+        try:
+            return bind_lot(BindLotCommand(
+                request_id=request.id, expected_version=request.version, line_id=line_id, lot_id=lot_id, actor=actor, now=now,
+            ), fulfillment_uow())
+        except (ConcurrentFulfillmentUpdate, StaleDataError):
+            if attempt == 2:
+                raise
+            with fulfillment_uow() as uow:
+                request = uow.fulfillment.get(request.id) or request
+    raise AssertionError("unreachable")
 
 
 def _check_chosen(kitset: Kitset, chosen: set[str], live: dict) -> None:
@@ -2164,9 +2203,9 @@ def issue_from_kitset(
                 idempotency_key=f"kitset:{kitset.project}:{task.index}:{uuid4()}",
                 purpose=task.purpose, deadline=deadline, lines=tuple(lines), actor=actor, now=now,
                 kb_quantity=kb_quantity_of(next((item.run for item in kitset.assemblies if item.index == task.index), None)),
-            ), _StillOrdered(fulfillment_uow(), kitset.project, task.index))
+            ), _StillOrdered(fulfillment_uow(), kitset.project, kitset.assembly(task.index)))
         except KbExcludedMeanwhile as error:
-            raise _stopped_by_exclusion(task.index, result.created, [item.index for item in tasks[tasks.index(task) + 1:]]) from error
+            raise _stopped_send(task.index, error, result.created, [item.index for item in tasks[tasks.index(task) + 1:]]) from error
         shortfall = list(task.waiting)
         for item in task.items:
             stock = lots.get((item.lot.grn, item.lot.package)) if item.lot else None
@@ -2174,12 +2213,18 @@ def issue_from_kitset(
                 shortfall.append(f"{item.name}: единица ГРН {stock.grn} ({stock.unit}) не совпадает с потребностью ({item.unit})")
         for line_id, lot_id in bindings:
             try:
-                request = bind_lot(BindLotCommand(
-                    request_id=request.id, expected_version=request.version, line_id=line_id,
-                    lot_id=lot_id, actor=actor, now=now,
-                ), fulfillment_uow())
+                request = _bind_sent_lot(request, line_id, lot_id, actor, now, fulfillment_uow)
             except (FulfillmentValidationError, KeyError) as error:
                 shortfall.append(str(error))
+            except (ConcurrentFulfillmentUpdate, StaleDataError) as error:
+                rest = [item.index for item in tasks[tasks.index(task) + 1:]]
+                done = [*result.created, {"id": str(request.id), "no": request.number, "index": task.index, "shortfall": shortfall}]
+                stopped = KitBindInterrupted(
+                    f"Созданы: {', '.join(f'{item['no']} ({item['index']})' for item in done)}. Заявку {request.number} "
+                    "одновременно меняют — ГРН привязаны не все: проверьте её в «Комплектации»"
+                    + (f"; не обработаны: {', '.join(rest)}." if rest else "."))
+                stopped.created = done
+                raise stopped from error
         result.created.append({
             "id": str(request.id), "no": request.number, "index": task.index, "shortfall": shortfall,
         })

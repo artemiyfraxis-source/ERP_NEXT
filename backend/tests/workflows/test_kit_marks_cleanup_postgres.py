@@ -227,3 +227,64 @@ def test_a_picker_who_read_the_old_name_is_refused_whole_and_repeats_his_pick(re
     bind_lot(BindLotCommand(request_id=kit.id, expected_version=2, line_id=kit.lines[0].id, lot_id=stock.id,
                             actor=case.BY, now=case.NOW), case.fulfillment(sessions)())
     assert reserved(case, sessions, kit, stock) == (case.NEW, 20, True, 20)
+
+
+def test_a_rename_between_the_read_and_the_write_of_the_sends_bind_is_waited_out(factory):
+    """«Отправить на комплектацию»: заявка КБ1 создана, привязка ГРН прочитала её — и в этот момент правят имя строки."""
+    from datetime import date
+
+    from sqlalchemy.orm import sessionmaker as maker
+
+    from tests.workflows import test_kit_request_rename as case
+
+    with factory() as uow:
+        sessions = maker(bind=uow.session.get_bind(), expire_on_commit=False, class_=Session)
+    kitset, stock = case.sent_card(sessions)
+    read, renamed, results = threading.Event(), threading.Event(), []
+
+    def paused():
+        uow = case.fulfillment(sessions)()
+        enter = uow.__enter__
+
+        class Paused:
+            def __enter__(self):
+                enter()
+                get = uow.fulfillment.get
+
+                def get_then_wait(request_id):
+                    found = get(request_id)
+                    if not read.is_set():
+                        read.set()
+                        assert renamed.wait(20)
+                    return found
+
+                uow.fulfillment.get = get_then_wait
+                return self
+
+            def __exit__(self, *error):
+                return uow.__exit__(*error)
+
+            def __getattr__(self, name):
+                return getattr(uow, name)
+
+        return Paused()
+
+    def send():
+        try:
+            results.append(case.flow.issue_from_kitset(kitset, date(2026, 12, 30), case.BY, case.NOW, paused))
+        except BaseException as error:  # noqa: BLE001 — checked below
+            results.append(error)
+
+    thread = threading.Thread(target=send)
+    thread.start()
+    assert read.wait(20)
+    case.rename(sessions, 0, case.NEW)
+    renamed.set()
+    thread.join(60)
+
+    (result,) = results
+    assert [(item["index"], item["shortfall"]) for item in result.created] == [("КБ1", []), ("КБ2", [])]
+    with case.fulfillment(sessions)() as uow:
+        assert [[(item.name, item.reserved) for item in kit.lines] for kit in uow.fulfillment.list()] == [
+            [(case.NEW, 20)], [(case.OLD, 20)]]
+        assert uow.warehouse.get(stock.id).reserved == 40

@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import app.main  # noqa: F401 — вся схема
-from app.modules.fulfillment.application import BindLotCommand, bind_lot
+from app.modules.fulfillment.application import BindLotCommand, VersionedFulfillmentCommand, bind_lot, return_to_kitting
 from app.modules.fulfillment.domain import (
     FulfillmentKind, FulfillmentLine, FulfillmentRequest, FulfillmentStatus,
 )
@@ -56,10 +56,10 @@ def fulfillment(sessions):
     return lambda: SqlAlchemyFulfillmentUnitOfWork(sessions)
 
 
-def card(sessions, *components: KitComponent, run: str = "10") -> Kitset:
+def card(sessions, *components: KitComponent, run: str = "10", kbs: int = 1) -> Kitset:
     kitset = Kitset(
         project=PROJECT, customer="АО «Новый»", calc_source="",
-        assemblies=(KitAssembly("КБ1", "Жгут", Decimal(run), tuple(components)),),
+        assemblies=tuple(KitAssembly(f"КБ{n}", "Жгут", Decimal(run), tuple(components)) for n in range(1, kbs + 1)),
         updated_at=NOW, updated_by="Т", created_at=NOW,
     )
     with techcards(sessions)() as uow:
@@ -98,6 +98,32 @@ def stored(sessions, item: FulfillmentRequest) -> FulfillmentRequest:
 
 def names(sessions, item: FulfillmentRequest) -> list[tuple[str, str]]:
     return [(position.article, position.name) for position in stored(sessions, item).lines]
+
+
+def edit(sessions, *cells: tuple[int, dict]):
+    """Одно сохранение нескольких строк состава КБ1: (место, ячейки)."""
+    with techcards(sessions)() as uow:
+        rows = uow.kitsets.get(PROJECT).assembly("КБ1").components
+    return kitset_reserve.save_rows(
+        PROJECT, [{"index": "КБ1", "art": rows[pos].article, "pos": pos, **values} for pos, values in cells], BY, NOW,
+        techcards(sessions), fulfillment(sessions),
+    )
+
+
+def bound(sessions, kit: FulfillmentRequest, name: str, stock: StockLot) -> FulfillmentRequest:
+    now_ = stored(sessions, kit)
+    position = next(item for item in now_.lines if item.name == name)
+    return bind_lot(BindLotCommand(request_id=kit.id, expected_version=now_.version, line_id=position.id, lot_id=stock.id,
+                                   actor=BY, now=NOW), fulfillment(sessions)())
+
+
+def under_lots(sessions, kit: FulfillmentRequest) -> list[tuple[str, bool]]:
+    return [(item.name, item.lot is not None) for item in stored(sessions, kit).lines]
+
+
+def stale(sessions, kit: FulfillmentRequest) -> list[dict]:
+    with techcards(sessions)() as uow:
+        return kitset_reserve.open_stale_kits(uow.kitsets.get(PROJECT), [stored(sessions, kit)])
 
 
 def rename(sessions, pos: int, name: str, **cells):
@@ -252,10 +278,6 @@ def test_a_request_with_a_name_older_than_the_composition_is_found_by_its_articl
 @pytest.mark.parametrize(("status", "extra", "reason"), [
     (FulfillmentStatus.READY, {"handout_location": "Зона выдачи"}, "комплект на полке выдачи — верните его в комплектацию и пересчитайте заявку"),
     (FulfillmentStatus.PARTLY_ISSUED, {"pieces_issued": 4}, "комплект уже выдан частично"),
-    (FulfillmentStatus.ISSUED, {}, "комплект уже выдан"),
-    (FulfillmentStatus.RETURNED, {}, "комплект уже выдан"),
-    (FulfillmentStatus.DONE, {}, "комплект уже выдан"),
-    (FulfillmentStatus.CANCELLED, {}, "заявка отменена"),
 ])
 def test_a_request_past_picking_keeps_the_old_name_and_the_save_says_so(sessions, status, extra, reason):
     card(sessions, part(WIRE, OLD))
@@ -270,10 +292,35 @@ def test_a_request_past_picking_keeps_the_old_name_and_the_save_says_so(sessions
     assert [(item.number, item.status, item.positions, item.reason) for item in outcome] == [(kit.number, status, (OLD,), reason)]
 
 
-def test_a_closed_request_without_the_position_is_not_mentioned(sessions):
-    card(sessions, part(WIRE, OLD), part("XHP-4", "Колодка"))
-    put(sessions, request(line("XHP-4", "Колодка", "20"), status=FulfillmentStatus.DONE))
-    assert rename(sessions, 0, NEW)[3] == ()
+@pytest.mark.parametrize("status", [
+    FulfillmentStatus.ISSUED, FulfillmentStatus.RETURNED, FulfillmentStatus.DONE, FulfillmentStatus.CANCELLED,
+])
+def test_a_closed_request_is_history_and_is_not_mentioned(sessions, status):
+    card(sessions, part(WIRE, OLD))
+    kit = request(line(WIRE, OLD, "20"), status=status)
+    put(sessions, kit)
+    before = stored(sessions, kit)
+    assert rename(sessions, 0, NEW)[3] == () and stored(sessions, kit) == before
+
+
+def test_a_name_put_back_has_nothing_left_to_say(sessions):
+    card(sessions, part(WIRE, OLD))
+    kit = request(line(WIRE, OLD, "20"), status=FulfillmentStatus.READY, handout_location="Зона выдачи")
+    put(sessions, kit)
+    before = stored(sessions, kit)
+    assert [item.positions for item in rename(sessions, 0, NEW)[3]] == [(OLD,)]
+    assert rename(sessions, 0, OLD)[3] == () and stored(sessions, kit) == before
+
+
+def test_a_name_and_a_quantity_in_one_save_rename_now_and_recount_later(sessions):
+    card(sessions, part(WIRE, OLD))
+    kit = request(line(WIRE, OLD, "20"))
+    put(sessions, kit)
+    before = facts(sessions)
+    *_, outcome = edit(sessions, (0, {"name": NEW, "per": "3"}))
+    assert [item.reason for item in outcome] == [""] and names(sessions, kit) == [(WIRE, NEW)]
+    assert facts(sessions) == before
+    assert stale(sessions, kit) == [{"index": "КБ1", "no": kit.number, "status": "Новая"}]  # старое только количество
 
 
 # ── (5): одинаковый артикул КД, разные строки ───────────────────────────────────────────────────────────────────────
@@ -290,23 +337,120 @@ def test_two_rows_of_one_article_stay_two_positions(sessions):
     assert names(sessions, kit) == [(WIRE, "Зелёный 2"), (WIRE, "Зелёный")] and facts(sessions) == before
 
 
-def test_rows_that_shared_a_name_are_told_apart_by_their_place(sessions):
+def test_a_row_that_no_longer_shares_the_name_is_not_guessed(sessions):
+    """Две строки «Провод красный», одну переименовали: прежнее имя в составе осталось — какая часть заявки чья, не видно."""
     card(sessions, part(WIRE, OLD), part(WIRE, OLD, per="3"))
-    kit = request(line(WIRE, OLD, "20"), line(WIRE, OLD, "30"))
-    put(sessions, kit)
-    rename(sessions, 1, NEW)
-    assert [(item.name, item.requirement) for item in stored(sessions, kit).lines] == [(OLD, Decimal("20")), (NEW, Decimal("30"))]
+    for number, lines in enumerate(((line(WIRE, OLD, "20"), line(WIRE, OLD, "30")), (line(WIRE, OLD, "50"),)), start=1):
+        kit = request(*lines, number=number, kb="КБ1", kind=FulfillmentKind.MAIN if number == 1 else FulfillmentKind.EXTRA)
+        put(sessions, kit)
+    before = facts(sessions)
+    *_, outcome = rename(sessions, 1, NEW)
+    assert facts(sessions) == before and events(sessions) == []
+    assert [(item.positions, "не видно" in item.reason, "довыдачу не меняет" in item.reason) for item in outcome] == [
+        ((OLD,), True, False), ((OLD,), False, True)]
 
 
-def test_a_position_the_request_no_longer_tells_apart_is_left_with_a_warning(sessions):
-    """Снятая партия слила ждущие строки двух мест в одну (FF-6): какая часть — какая строка состава, не видно."""
-    card(sessions, part(WIRE, OLD), part(WIRE, OLD, per="3"))
-    kit = request(line(WIRE, OLD, "50"))
+def test_two_rows_that_swap_names_are_not_guessed(sessions):
+    card(sessions, part(WIRE, "Красный"), part(WIRE, "Синий", per="3"))
+    kit = request(line(WIRE, "Красный", "20"), line(WIRE, "Синий", "30"))
     put(sessions, kit)
     before = stored(sessions, kit)
-    *_, outcome = rename(sessions, 1, NEW)
+    *_, outcome = edit(sessions, (0, {"name": "Синий"}), (1, {"name": "Красный"}))
     assert stored(sessions, kit) == before
-    assert [item.positions for item in outcome] == [(OLD,)] and "не различает" in outcome[0].reason
+    assert [item.positions for item in outcome] == [("Красный", "Синий")]
+
+
+def test_a_row_renamed_to_its_neighbour_is_not_guessed(sessions):
+    card(sessions, part(WIRE, "Красный"), part(WIRE, "Синий", per="3"))
+    kit = request(line(WIRE, "Красный", "20"), line(WIRE, "Синий", "30"))
+    put(sessions, kit)
+    *_, outcome = rename(sessions, 1, "Красный")
+    assert names(sessions, kit) == [(WIRE, "Красный"), (WIRE, "Синий")]
+    assert [item.positions for item in outcome] == [("Синий",)]
+
+
+@pytest.mark.parametrize("extra", [{"per": "0"}, {"tolling": True}])
+def test_a_row_the_kit_never_lists_still_has_its_name(sessions, extra):
+    """Строка с нулём или давальческая в заявку не идёт, но её имя в составе есть: сосед переименован точно, а она сама —
+    не повод переименовать чужую позицию."""
+    card(sessions, part(WIRE, "Красный"), part(WIRE, "Синий", **extra))
+    kit, stock = request(line(WIRE, "Красный", "20")), lot("20")
+    put(sessions, stock, kit)
+    bound(sessions, kit, "Красный", stock)
+    before = facts(sessions)
+    assert rename(sessions, 1, "Зелёный")[3] == ()  # такой позиции в заявке нет
+    assert under_lots(sessions, kit) == [("Красный", True)]
+    assert [item.reason for item in rename(sessions, 0, "Бордовый")[3]] == [""]
+    assert under_lots(sessions, kit) == [("Бордовый", True)] and facts(sessions) == before
+
+
+def test_no_rename_at_all_a_lot_never_moves_to_the_other_wire(sessions):
+    """Ревью #1674, 1a: «Красный» обнулили, «Синий» включили — обе строки в составе, ни одно имя не ушло."""
+    card(sessions, part(WIRE, "Красный"), part(WIRE, "Синий", per="0"))
+    kit, stock = request(line(WIRE, "Красный", "20")), lot("20")
+    put(sessions, stock, kit)
+    bound(sessions, kit, "Красный", stock)
+    before = stored(sessions, kit)
+    edit(sessions, (0, {"per": "0"}), (1, {"per": "2"}))
+
+    assert stale(sessions, kit) == [{"index": "КБ1", "no": kit.number, "status": before.status.value}]  # «старое количество»
+    assert "сначала снимите ГРН" in change_run(sessions, "10").kit_error
+    assert stored(sessions, kit) == before
+
+
+def test_a_rename_of_the_other_wire_leaves_the_reserved_line_alone(sessions):
+    """Ревью #1674, 1b: то же до пересчёта, «Синий» → «Зелёный»."""
+    card(sessions, part(WIRE, "Красный"), part(WIRE, "Синий", per="0"))
+    kit, stock = request(line(WIRE, "Красный", "20")), lot("20")
+    put(sessions, stock, kit)
+    bound(sessions, kit, "Красный", stock)
+    edit(sessions, (0, {"per": "0"}), (1, {"per": "2"}))
+    before = stored(sessions, kit)
+    rename(sessions, 1, "Зелёный")
+    assert stored(sessions, kit) == before
+    assert "сначала снимите ГРН" in change_run(sessions, "10").kit_error
+    assert stored(sessions, kit) == before
+
+
+def test_two_renamed_rows_are_never_paired_by_their_order(sessions):
+    """Ревью #1674, 2: позиция, вернувшаяся в состав, стоит в заявке последней — порядок не тот, что в составе."""
+    card(sessions, part(WIRE, "Красный"), part(WIRE, "Синий"))
+    kit, stock = request(line(WIRE, "Красный", "20"), line(WIRE, "Синий", "20")), lot("20")
+    put(sessions, stock, kit)
+    for per in ("0", "2"):
+        edit(sessions, (0, {"per": per}))
+        assert change_run(sessions, "10").kit_error == ""
+    assert names(sessions, kit) == [(WIRE, "Синий"), (WIRE, "Красный")]
+    bound(sessions, kit, "Синий", stock)
+    with fulfillment(sessions)() as uow:
+        held = uow.fulfillment.get(kit.id)
+        held = held.mark_off_book(next(item.id for item in held.lines if item.waiting))
+        uow.fulfillment.add(replace(
+            held, status=FulfillmentStatus.READY, handout_location="Зона выдачи", version=held.version + 2))
+        uow.commit()
+
+    *_, outcome = edit(sessions, (0, {"name": "Бордовый"}), (1, {"name": "Голубой"}))
+    assert [(set(item.positions), item.reason.startswith("комплект на полке")) for item in outcome] == [({"Синий", "Красный"}, True)]
+    with fulfillment(sessions)() as uow:
+        shelf = uow.fulfillment.get(kit.id)
+    return_to_kitting(VersionedFulfillmentCommand(kit.id, shelf.version, BY, NOW), fulfillment(sessions)())
+    before = stored(sessions, kit)
+
+    (told,) = stale(sessions, kit)
+    assert (told["old_quantities"], told["unclear_names"], "old_names" in told) == (False, 2, False)
+    assert "сначала снимите ГРН" in change_run(sessions, "10").kit_error
+    assert stored(sessions, kit) == before
+    assert under_lots(sessions, kit) == [("Синий", True), ("Красный", False)]
+
+
+def test_a_run_increase_with_two_renamed_rows_goes_as_before_the_rename_rule(sessions):
+    card(sessions, part(WIRE, "Бордовый"), part(WIRE, "Голубой"))
+    kit = request(line(WIRE, "Красный", "20"), line(WIRE, "Синий", "20"))
+    put(sessions, kit)
+    result = change_run(sessions, "15")  # ничего не набрано: старые позиции уходят, новые встают на свои количества
+    assert result.kit_error == "" and events(sessions) == []
+    assert [(item.name, item.requirement) for item in stored(sessions, kit).lines] == [
+        ("Бордовый", Decimal("30")), ("Голубой", Decimal("30"))]
 
 
 def test_names_of_one_article_that_cannot_be_paired_are_left_with_a_warning(sessions):
@@ -332,7 +476,85 @@ def test_an_open_extra_follows_while_its_issued_main_kit_stays(sessions):
 
     assert (names(sessions, main), names(sessions, extra)) == ([(WIRE, OLD)], [(WIRE, NEW)])
     assert facts(sessions) == before
-    assert [(item.number, bool(item.reason)) for item in outcome] == [(main.number, True), (extra.number, False)]
+    assert [(item.number, bool(item.reason)) for item in outcome] == [(extra.number, False)]
+
+
+def test_the_card_names_an_open_extra_with_an_old_name(sessions):
+    """Пересчёт довыдачу не трогает: карточка говорит о ней, пока она открыта, и не зовёт пересчитывать."""
+    kitset = card(sessions, part(WIRE, NEW), part("XHP-4", "Колодка"))
+    extra = request(line(WIRE, OLD, "3"), line("XHP-4", "Колодка", "3"), number=2, kind=FulfillmentKind.EXTRA)
+    said = {"index": "КБ1", "no": extra.number, "positions": [OLD]}
+    assert kitset_reserve.extras_with_old_names(kitset, [extra]) == [{**said, "status": "Не начата"}]
+    shelf = replace(extra, status=FulfillmentStatus.READY)
+    assert kitset_reserve.extras_with_old_names(kitset, [shelf]) == [{**said, "status": "К выдаче"}]
+    silent = [replace(extra, status=FulfillmentStatus.DONE), replace(extra, purpose="729К.1 · КБ1 · Довыдача: брак"),
+              request(line(WIRE, OLD, "3")), request(line(WIRE, NEW, "3"), kind=FulfillmentKind.EXTRA)]
+    assert kitset_reserve.extras_with_old_names(kitset, silent) == []
+
+
+# ── Отправка на комплектацию и правка имени в одно время ───────────────────────────────────────────────────────────
+
+
+def sent_card(sessions, kbs: int = 2) -> tuple[Kitset, StockLot]:
+    from app.modules.techcards.kitsets import KitLot
+
+    stock = lot("100")
+    put(sessions, stock)
+    binding = KitLot(stock.id, "ЦАР", stock.grn)
+    return card(sessions, part(WIRE, OLD, lot=binding), kbs=kbs), stock
+
+
+def interrupted(sessions, times: int):
+    """Фабрика заявок: перед каждой из первых ``times`` привязок ГРН кто-то правит имя строки КБ1."""
+    left, opened = [times], []
+
+    def factory():
+        opened.append(1)
+        if len(opened) > 2 and left[0]:  # 1 — чтение живых заявок, 2 — создание заявки КБ1, дальше — привязка
+            left[0] -= 1
+            rename(sessions, 0, f"{NEW} {left[0]}")
+        return fulfillment(sessions)()
+
+    return factory
+
+
+def test_a_rename_between_the_request_and_its_lot_repeats_the_bind(sessions):
+    kitset, _stock = sent_card(sessions)
+    result = flow.issue_from_kitset(kitset, date(2026, 12, 30), BY, NOW, interrupted(sessions, 1))
+    assert [(item["index"], item["shortfall"]) for item in result.created] == [("КБ1", []), ("КБ2", [])]
+    with fulfillment(sessions)() as uow:
+        kits = uow.fulfillment.list()
+    assert [[(item.name, item.reserved) for item in kit.lines] for kit in kits] == [
+        [(f"{NEW} 0", Decimal("20"))], [(OLD, Decimal("20"))]]
+
+
+def test_a_second_conflict_stops_the_send_and_names_what_was_sent(sessions, monkeypatch):
+    kitset, stock = sent_card(sessions)
+
+    def busy(*_args):
+        raise flow.ConcurrentFulfillmentUpdate("Заявка изменилась после загрузки формы")
+
+    monkeypatch.setattr(flow, "bind_lot", busy)
+    with pytest.raises(flow.KitBindInterrupted) as stopped:
+        flow.issue_from_kitset(kitset, date(2026, 12, 30), BY, NOW, fulfillment(sessions))
+    assert str(stopped.value) == (
+        "Созданы: REQ.26.0000001 (КБ1). Заявку REQ.26.0000001 одновременно меняют — ГРН привязаны не все: проверьте её в "
+        "«Комплектации»; не обработаны: КБ2.")
+    assert [item["index"] for item in stopped.value.created] == ["КБ1"]
+    with fulfillment(sessions)() as uow:
+        assert uow.warehouse.get(stock.id).reserved == 0
+
+
+@pytest.mark.parametrize("cells", [{"name": NEW}, {"per": "3"}])
+def test_a_send_computed_from_an_old_card_is_refused(sessions, cells):
+    kitset, _stock = sent_card(sessions)
+    edit(sessions, (0, cells))
+    with pytest.raises(flow.KbChangedMeanwhile) as refused:
+        flow.issue_from_kitset(kitset, date(2026, 12, 30), BY, NOW, fulfillment(sessions))
+    assert str(refused.value) == (
+        "Заявки не созданы. Не отправлена КБ1: состав изменился — откройте отправку заново; не обработаны: КБ2.")
+    with fulfillment(sessions)() as uow:
+        assert uow.fulfillment.list() == []
 
 
 # ── (4): смена тиража видит переименованную позицию одной ───────────────────────────────────────────────────────────

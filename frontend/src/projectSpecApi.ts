@@ -16,6 +16,8 @@ export interface KitRequestNames {
   index: string;
   no: string;
   status: string;
+  /** «extra» — довыдача; нет поля — основная заявка. */
+  kind?: string;
   positions: string[];
   reason: string;
 }
