@@ -287,9 +287,10 @@ class TerminalRecord:
     # the lug rule (`lugs.ter_kind_of`). Not the series (`terComponent`) and not the gender. The pull-off force of a
     # section is borrowed only from parts of the same kind (review #1382).
     kind: str = CONTACT_KIND
+    archived: bool = False  # «В архив»: still found by its own article; among several articles of one key a live one goes before it
 
     @classmethod
-    def from_fields(cls, fields: Mapping[str, str]) -> TerminalRecord:
+    def from_fields(cls, fields: Mapping[str, str], *, archived: bool = False) -> TerminalRecord:
         # A row stored before the card keys existed still has its sheet columns: they give the card meanwhile.
         card = {**terminal_card_fields(fields), **{key: fields[key] for key in TER_CARD_KEYS if fields.get(key)}}
         return cls(
@@ -316,6 +317,7 @@ class TerminalRecord:
             awg_to=fields.get("awgTo", ""),
             mm2_from=fields.get("mm2From", ""),
             mm2_to=fields.get("mm2To", ""),
+            archived=archived,
         )
 
 
@@ -323,7 +325,7 @@ def terminal_card(fields: Mapping[str, str]) -> dict[str, str]:
     """The contact card the «Терминалы» screen shows: the record as the generator reads it (REEL / BAG, crimp, AWG,
     insulation, material, current, datasheet) plus the maker, series and product name; crimp texts canonical."""
     shown = normalize_terminal_fields(fields)
-    card = {key: str(value or "") for key, value in asdict(TerminalRecord.from_fields(shown)).items() if key != "kind"}
+    card = {key: str(value or "") for key, value in asdict(TerminalRecord.from_fields(shown)).items() if key not in ("kind", "archived")}
     for key, name in (("maker", "terManufacturer"), ("series", "terSeries"), ("product", "terComponent"),
                       ("type", "terType")):
         card[key] = str(shown.get(name) or "")
@@ -369,8 +371,15 @@ def _decimal_article(value: str) -> str:
     return _normalized_article(mark_fractions(re.sub(r"\s,\s*|,\s+", ";", str(value or "").strip()), one_sign=True))
 
 
+def lookup_keys(record: TerminalRecord) -> set[str]:
+    """What a card finds the row by without writing its article letter for letter (`find_terminal_records`): of two articles that share one of these
+    only the archive says which is meant."""
+    return {f"{look}|{found}" for article in (record.article, record.article_bag) if article
+            for look, key in (("key", _article_key), ("sign", _decimal_article)) if len(found := key(article)) >= 3}
+
+
 class SeveralTerminals(LookupError):
-    """Rows of several articles stand under the one key of the article asked for: whose terminal it is nobody can say. `articles` — theirs."""
+    """Live rows of several articles stand under the one key of the article asked for: whose terminal it is nobody can say. `articles` — theirs."""
 
     def __init__(self, articles: Iterable[str]) -> None:
         self.articles = tuple(sorted(set(articles)))
@@ -378,10 +387,10 @@ class SeveralTerminals(LookupError):
 
 
 def find_terminal_records(records: Iterable[TerminalRecord], article: str, *, any_sign: bool = False) -> tuple[TerminalRecord, ...]:
-    """The rows of a terminal by its REEL or BAG article (`_terminal_records_by`); () — no row, `SeveralTerminals` — rows of several articles. `any_sign` —
-    an article no row has is asked once more by its decimal sign: a card writes «2,5» where the base has «2.5», and the other way round (coordinator
-    22–23.12.2026). An article that is found without it is found as before. Only for one wire in one contact (`techcard_build._one_wire_per_contact`):
-    the lookup knows no other norm."""
+    """The rows of a terminal by its REEL or BAG article (`_terminal_records_by`); () — no row, `SeveralTerminals` — live rows of several articles.
+    `any_sign` — an article no row has is asked once more by its decimal sign: a card writes «2,5» where the base has «2.5», and the other way round
+    (coordinator 22–23.12.2026). An article that is found without it is found as before. Only for one wire in one contact
+    (`techcard_build._one_wire_per_contact`): the lookup knows no other norm."""
     records = tuple(records)
     return _terminal_records_by(_article_key, records, article) or (_terminal_records_by(_decimal_article, records, article) if any_sign else ())
 
@@ -396,19 +405,22 @@ def matching_terminal_records(records: Iterable[TerminalRecord], article: str, *
 
 def _terminal_records_by(key: Callable[[str], str], records: tuple[TerminalRecord, ...], article: str) -> tuple[TerminalRecord, ...]:
     """Exact, then by the key (`_article_key`, `_decimal_article`), then without a leading manufacturer word; () — no row. The stored articles keep
-    their spelling (owner 12.10.2026)."""
+    their spelling (owner 12.10.2026). An exact article is taken as it stands, archived or in two rows (the BAG article of two contacts); under one key
+    a live row goes before an archived one of another article («43030-0001» in the archive as a duplicate of «430300001»)."""
     def articles(item: TerminalRecord) -> tuple[str, ...]:
         return tuple(value for value in (item.article, item.article_bag) if value)
 
     def of_one(rows: tuple[TerminalRecord, ...]) -> tuple[TerminalRecord, ...]:
-        if len({row.article.casefold().strip() for row in rows}) > 1:
-            raise SeveralTerminals(row.article.strip() or row.article_bag.strip() for row in rows)
-        return rows
+        several = lambda some: len({row.article.casefold().strip() for row in some}) > 1  # noqa: E731
+        live = tuple(row for row in rows if not row.archived)
+        if several(live) or not live and several(rows) and key is _decimal_article:  # none live: the second look guesses nothing, as before
+            raise SeveralTerminals(row.article.strip() or row.article_bag.strip() for row in live or rows)
+        return live if live and several(rows) else rows
 
     exact = str(article or "").casefold().strip()
     matches = tuple(item for item in records if any(value.casefold().strip() == exact for value in articles(item)))
     if matches:
-        return of_one(matches)
+        return matches
     normalized = key(article)
     if len(normalized) >= 3:
         matches = tuple(item for item in records if any(key(value) == normalized for value in articles(item)))
@@ -479,7 +491,7 @@ class TerminalResolution:
     crimp_height: str
     pull_force: str
     by_section: tuple[TerminalSectionResolution, ...]
-    rivals: tuple[str, ...] = ()  # the base has rows of several articles for the one asked: none of them is taken (`SeveralTerminals`)
+    rivals: tuple[str, ...] = ()  # the base has live rows of several articles for the one asked: none of them is taken (`SeveralTerminals`)
 
 
 # A wire thicker than the maker's table: the thickest section's height +10 % (owner 10.12.2026: «берём от ближайшего

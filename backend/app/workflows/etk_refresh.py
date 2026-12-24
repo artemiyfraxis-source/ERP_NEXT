@@ -615,7 +615,8 @@ def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], tech
     """«В архив» / «Вернуть из архива» window (L15b): what the action changes in the issued ETKs, said before it.
 
     The build reads the record differently after the action only when another record of the same key exists — active or
-    itself archived (`resolvable_records`, `records_of_key`) — or, a return, when the record takes the mark's / article's
+    itself archived (`resolvable_records`, `records_of_key`), or a terminal of another article under one key of the
+    lookup (`rivals_of`) — or, a return, when the record takes the mark's / article's
     cells from an active row (`bring_up_to_date_plan`, shown by its own quick answer `/return-plan`); neither — `touches` is False and no card is
     affected, however it finds the record. Then every issued card naming the record's key by the same spelling
     (`reference_usage`; a card the builder leads to it by a similar name is not among them — the window says so) is
@@ -628,7 +629,7 @@ def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], tech
     `twin` — the active record the cards move to, "" when the key stays only in the archive. `pull` — a terminal that
     states a pull-off force: leaving or joining the read rows it moves the most frequent value of its maker, which other
     contacts without a norm take (`technology.section_pull_force`); their cards are not among the checked, the window says so."""
-    from app.modules.references.application import archived_record_reasons, bring_up_to_date_plan, open_tables, records_of_key
+    from app.modules.references.application import archived_record_reasons, bring_up_to_date_plan, open_tables, records_of_key, rivals_of
     from app.modules.references.technology import TerminalRecord
     from app.workflows.reference_usage import key_text, record_keys
     with references_factory() as uow:
@@ -638,13 +639,14 @@ def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], tech
             raise LookupError("Запись справочника не найдена")
         shelved = set(archived_record_reasons(uow))
         returning = record_id in shelved
-        same_key = records_of_key(record, uow)
+        same_key, rivals = records_of_key(record, uow), rivals_of(record, uow)
         twins = [other for other in same_key if other.id not in shelved]
+        moved_to = twins or [other for other in rivals if other.id not in shelved]
         plan = bring_up_to_date_plan(record, uow, shelved - {record_id}) if returning else ()
-    result: dict[str, Any] = {"cards": [], "total": 0, "checked": 0, "more": 0, "twin": key_text(twins[0]) if twins else "",
-                              "auto": auto_revision_enabled(), "failed": False, "review": [], "touches": bool(same_key or plan),
+    result: dict[str, Any] = {"cards": [], "total": 0, "checked": 0, "more": 0, "twin": key_text(moved_to[0]) if moved_to else "",
+                              "auto": auto_revision_enabled(), "failed": False, "review": [], "touches": bool(same_key or rivals or plan),
                               "pull": False}
-    if not same_key and not plan:
+    if not same_key and not rivals and not plan:
         return result  # nothing a card reads changes
     if same_key and record.tab in TERMINAL_TABS:
         # with no active twin the archived rows of the key join or leave the read ones together with it

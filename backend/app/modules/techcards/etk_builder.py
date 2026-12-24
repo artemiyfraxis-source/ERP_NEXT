@@ -4000,7 +4000,7 @@ def _terminal_warnings(op: Mapping[str, Any], position: int, code: str) -> list[
         missing_sections = [str(item.get("section") or "сечение не определено") for item in rows if not item.get("crimpHeightFrom")]
         calculated = [item for item in rows if item.get("crimpHeightFrom")]
         terminal = _terminal(side_op)
-        if missing_sections and not any(terminal in message for message in messages):
+        if missing_sections and not any(f"{MISSING_TERMINAL_NORM} {terminal} для" in message for message in messages):
             rivals = ", ".join(f"«{article}»" for article in terminal_norm.get("rivals") or [])
             messages.append(f"Операция {position} ({code}): {MISSING_TERMINAL_NORM} {terminal} для {', '.join(missing_sections)}"
                             + (f": в базе несколько строк с этим артикулом — {rivals}" if rivals else ""))

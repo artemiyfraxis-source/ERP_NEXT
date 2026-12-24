@@ -257,7 +257,8 @@ def test_a_changed_old_value_refuses_the_whole_group_unless_skipped(base, n1, ca
 
 @pytest.mark.parametrize("tab, article", [
     (TechOperationTab.LUG, "НШВИ 0.34-8"), (TechOperationTab.LUG, "НШВИ 0.34 - 8"),
-    (TechOperationTab.TERMINAL, "НШВИ 0.34-8"), (TechOperationTab.TERMINAL, "ВРПИ-М 1.5 (6.3)")])
+    (TechOperationTab.TERMINAL, "НШВИ 0.34-8"), (TechOperationTab.TERMINAL, "ВРПИ-М 1.5 (6.3)"),
+    (TechOperationTab.LUG, "НШВИ 0,34-8"), (TechOperationTab.TERMINAL, "НШВИ 0,34 - 8")])  # by the other sign of the fraction too
 def test_a_row_added_meanwhile_in_either_base_is_not_overwritten_nor_doubled(base, n1, tab, article, capsys):
     """The ETK looks a lug up in «Терминалы» and «Наконечники» together: a twin in the other base is a twin."""
     base.add(terminal(tab, article, terStrip="9"))

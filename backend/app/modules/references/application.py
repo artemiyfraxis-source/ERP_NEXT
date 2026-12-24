@@ -44,8 +44,8 @@ from .equipment import (
     prepare_equipment, normalize_equipment_fields, sync_name_edits, updated_display,
 )
 from .technology import (
-    COAX_CABLE_DIAMETERS_REASON, TECH_SNAPSHOT_SCHEMA_VERSION, _decimal_article, is_coax_cable_column, checked_numbers,
-    operation_grade_problem, schema_columns,
+    COAX_CABLE_DIAMETERS_REASON, TECH_SNAPSHOT_SCHEMA_VERSION, TerminalRecord, _decimal_article, is_coax_cable_column, checked_numbers,
+    lookup_keys, operation_grade_problem, schema_columns,
     schema_display_text, schema_keys, stored_schema_keys, sync_schema_fields, terminal_card_problems, terminal_field_twins,
 )
 
@@ -1412,6 +1412,16 @@ def records_of_key(record: TechOperationRecord, uow) -> list[TechOperationRecord
             if other.id != record.id and _resolution_keys(other) & keys]
 
 
+def rivals_of(record: TechOperationRecord, uow) -> list[TechOperationRecord]:
+    """The terminals of ANOTHER article a card finds under one key with this one («43030-0001» / «430300001», `technology.lookup_keys`): a card that writes
+    neither article takes the live one of them, so archiving or returning the record changes what it takes — as with a record of the same key."""
+    if record.tab not in TERMINAL_TABS:
+        return []
+    keys, own = lookup_keys(TerminalRecord.from_fields(record.fields)), _resolution_keys(record)
+    return [other for other in uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=100_000)
+            if other.id != record.id and not _resolution_keys(other) & own and lookup_keys(TerminalRecord.from_fields(other.fields)) & keys]
+
+
 def bring_up_to_date_plan(record: TechOperationRecord, uow, archived) -> tuple[FieldEdit, ...]:
     """«Вернуть из архива»: the cells the record takes from an active row of the same mark (a wire colour) or article (a
     БД.КОАКС connector × cable row) — an edit of the mark / the article writes them into the archived rows too, so
@@ -1486,7 +1496,8 @@ def resolvable_records(records: Sequence[TechOperationRecord], archived) -> list
     """The records a reader that RESOLVES a text (the ETK build, the generator, «найти норму терминала») reads: all but the
     archived ones an active record shares an identity with (`_identities` / mark × colour), in their own order. So where
     an active one has the same article the active one wins; without one nothing moves — a reader that takes the first of
-    two spellings («43030-0001» / «430300001») takes the one it took before the archive."""
+    two spellings takes the one it took before the archive. The lookup of a terminal is no such reader: of «43030-0001» /
+    «430300001» under one key it takes the active one (`technology.find_terminal_records`), so it is told which are archived."""
     if not archived:
         return list(records)
     active = [record for record in records if record.id not in archived]
@@ -1535,8 +1546,10 @@ def set_record_archived(command: RecordArchiveCommand, uow: UnitOfWork) -> dict[
             raise RecordArchiveConflict("Записи уже нет в архиве — список устарел, обновите его")
         others = {UUID(item) for item in current if item != key}
         # With another record of the key — active or archived — the ETK build resolves it differently after this
-        # (`resolvable_records`): the refresh is queued. Without one nothing a card reads changes — no request, no revision.
+        # (`resolvable_records`; a terminal — also beside one of another article under one key of the lookup, `rivals_of`): the
+        # refresh is queued. Without one nothing a card reads changes — no request, no revision.
         same_key = records_of_key(record, uow)
+        refresh = bool(same_key or rivals_of(record, uow))
         twins = [item for item in same_key if item.id not in others]
         brought: list[str] = []
         plan = () if command.archive else bring_up_to_date_plan(record, uow, others)
@@ -1550,9 +1563,9 @@ def set_record_archived(command: RecordArchiveCommand, uow: UnitOfWork) -> dict[
                 + ". Окно показывало другое — закройте его и откройте заново")
         if command.archive:
             uow.references.add(ReferenceEntry(uuid4(), ReferenceKind.RECORD_ARCHIVE, key, key, reason, len(current)),
-                               refresh=bool(same_key))
+                               refresh=refresh)
         else:
-            uow.references.discard(ReferenceKind.RECORD_ARCHIVE, key, refresh=bool(same_key))
+            uow.references.discard(ReferenceKind.RECORD_ARCHIVE, key, refresh=refresh)
             if plan:
                 _take_cells(record, plan, uow)
                 brought = [edit.field for edit in plan]

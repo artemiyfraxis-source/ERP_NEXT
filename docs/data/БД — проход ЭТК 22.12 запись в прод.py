@@ -250,7 +250,8 @@ def find(uow, tab: str, key: str):
         return rows[0]
     try:
         alike = find_terminal_records([TerminalRecord(article=str(r.fields.get(KEY) or ""),
-                                                      article_bag=str(r.fields.get("terArticleBag") or "")) for r in records], key)
+                                                      article_bag=str(r.fields.get("terArticleBag") or "")) for r in records], key,
+                                      any_sign=True)  # и под другим знаком: «НВИ 2,5-4» при «НВИ 2.5-4»
     except SeveralTerminals as several:  # не «нет строки»: создавать третью нельзя
         raise Refused(f"{key}: в базе несколько строк той же детали под другим написанием — {several}") from None
     if alike:

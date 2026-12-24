@@ -424,10 +424,10 @@ def test_a_sign_is_of_a_fraction_with_one_or_two_digits_before_it_and_at_most_th
     assert {article: _article_key(article) for article in dividers} == dividers
 
 
-def test_a_bag_article_of_two_contacts_is_nobodys():
-    """One BAG article in two rows of different REEL ones, asked letter for letter: main gave both rows and took the first."""
+def test_a_bag_article_of_two_contacts_is_nobodys_by_its_key():
+    """One BAG article in two rows of different REEL ones: letter for letter it is both, as on main (`test_article_spellings.py`); any other spelling is nobody's."""
     one, two = replace(LUG, article="REEL-1", article_bag="BAG-7"), replace(LUG, article="REEL-2", article_bag="BAG-7")
-    for asked in ("BAG-7", "bag 7"):
+    for asked in ("bag 7", "TE BAG-7"):
         assert matching_terminal_records((one, two), asked, any_sign=True) == ()
         with pytest.raises(SeveralTerminals) as several:
             find_terminal_records((one, two), asked)
