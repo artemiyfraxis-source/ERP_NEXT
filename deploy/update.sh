@@ -11,14 +11,16 @@
 #  4. migrations the new version brings = its alembic head vs alembic_version of production;
 #     none → no rehearsal; DESTRUCTIVE = True in one of them and its id not in status/migration-approved → stop
 #     («нужна отмашка владельца»); otherwise rehearse.sh on a copy of the dump (red → stop, production untouched);
-#  5. switch the code; with migrations: stop api+worker → second dump (…-final, the exact pre-migration state) →
-#     snapshot → alembic upgrade head → snapshot → compare on production (rehearse.sh migrate-script). From before the upgrade to
-#     the green check status/update-hold is on disk: not green → the owner decides (recover.sh), nothing is installed over it;
-#  6. candidate becomes erp-next:latest, `up -d`, /api/health?db=1 must name the head revision;
+#  5. with migrations: the mark status/update-hold, which stays until the new version has answered — whatever happens in between, the owner
+#     decides (recover.sh), nothing is installed over it → stop api+worker → second dump (…-final, the exact pre-migration state);
+#     candidate becomes erp-next:latest, the code is switched; with migrations: snapshot → alembic upgrade head → snapshot → compare
+#     on production (rehearse.sh migrate-script);
+#  6. `up -d`, /api/health?db=1 must name the head revision;
 #     then the LAN HTTPS listener if it is installed (lan.sh up; its failure is only a note in the result);
 # Time: systemd stops the whole run after 45 minutes (install-auto-update.sh). Past 25 it refuses to begin anything that
 # touches the production (step «time»): the update is red, the production untouched, the next run is faster.
-#  7. status/update-result.json {ok, step, message, revision, …} for the banner; exit 1 on any stop.
+#  7. status/update-result.json {ok, step, message, revision, …} for the banner; exit 1 on any stop. «ok: true» is written by
+#     serverstate.py `installed` alone, and only while the version answers.
 # The API never migrates on start (backend/docker-entrypoint.sh): it refuses a database that is not at its head.
 set -euo pipefail
 export ERP_HOME=${ERP_HOME:-/opt/erp}
@@ -36,7 +38,6 @@ code_rev=$(cat "$new/REVISION" 2>/dev/null || echo "?")
 # Scripts read now: the directories move in step 5.
 backup_sh=$(cat "$new/deploy/backup-loop.sh")
 migrate_sh=$(bash "$new/deploy/rehearse.sh" migrate-script)
-health_py=$(bash "$new/deploy/rehearse.sh" health-script)
 rehearse="$new/deploy/rehearse.sh"
 
 started=${ERP_UPDATE_STARTED:-$(date +%s)}   # auto-update.sh: its own start, the fetch counts too
@@ -103,29 +104,18 @@ pre_update_dump() {  # erp.sh name → verified backups/pre-update/erp_<name>.du
   [ -s "$pre_dir/erp_$2.dump" ] || return 1
   (cd "$pre_dir" && sha256sum -c --status "erp_$2.dump.sha256")
 }
-healthy() {  # erp.sh head → 0 when /api/health?db=1 names the head (3 minutes)
-  local _
-  for _ in $(seq 1 "${ERP_HEALTH_TRIES:-60}"); do
-    printf '%s\n' "$health_py" | "$1" exec -T api python - "$2" 2>/dev/null && return 0
-    sleep 3
-  done
-  printf '%s\n' "$health_py" | "$1" exec -T api python - "$2" >&2 || true
-  return 1
-}
-
-# Not beside auto-update.sh (which hands its lock over open, fd 9) nor recover.sh: push.ps1 and a hand start this script by itself.
-lock=$status_dir/auto-update.lock
-if ! [ "/proc/$$/fd/9" -ef "$lock" ]; then
-  exec 9>>"$lock"
-  flock -w "${ERP_UPDATE_LOCK_WAIT:-60}" 9 || fail "идёт другое обновление или recover.sh — ничего не изменено, повторить позже"
-fi
+# shellcheck source=deploy/lock.sh
+. "$new/deploy/lock.sh"
+# Not even a result: the one who has the lock is about to write his.
+server_lock "${ERP_LOCK_WAIT:-60}" || { finished=1; echo "ОБНОВЛЕНИЕ ОСТАНОВЛЕНО ($step): сервер занят другим обновлением или командой — ничего не изменено, повторить позже" >&2; exit 1; }
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null || fail "нужен python3 3.12 или новее: apt-get install -y python3 — обновление не начато"
 
 # A red data check waits for the owner: nothing is built or installed over it, whoever has started this (serverstate.py).
 hold=$status_dir/update-hold machine=$new/deploy/serverstate.py
 state() { python3 "$machine" "$@"; }
 if [ -e "$hold" ]; then
   step=hold
-  refused=$(state update-refusal) || fail "${refused:-стоит отметка $hold, а прочитать её нечем: нужен python3 3.12 или новее}"
+  refused=$(state update-refusal) || fail "${refused:-стоит отметка $hold, прочитать её не удалось}"
   step=start
 fi
 
@@ -148,10 +138,10 @@ done
 step=build
 export DOCKER_BUILDKIT=1  # the Dockerfile uses a BuildKit cache mount for the npm cache
 # APP_REVISION → dist/version.json: open tabs reload onto the new build when it changes (frontend/scripts/write-version.mjs).
-if ! docker build -t "$candidate" --build-arg "APP_REVISION=$code_rev" -f "$new/Dockerfile" "$new"; then
+if ! docker build -t "$candidate" --label "erp.revision=$code_rev" --build-arg "APP_REVISION=$code_rev" -f "$new/Dockerfile" "$new"; then
   echo "== $(date -Is) сборка образа не удалась — повторяю один раз (сбой сети/памяти бывает разовым)"
   sleep 15
-  docker build -t "$candidate" --build-arg "APP_REVISION=$code_rev" -f "$new/Dockerfile" "$new" || fail "новая версия не собралась — сервер работает на прежней"
+  docker build -t "$candidate" --label "erp.revision=$code_rev" --build-arg "APP_REVISION=$code_rev" -f "$new/Dockerfile" "$new" || fail "новая версия не собралась — сервер работает на прежней"
 fi
 
 step=images
@@ -254,15 +244,49 @@ else
   rm -f "$step_file"
   # The way out of a red data check, in a place no switch of versions moves.
   step=hold
-  python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null || fail "для миграций нужен python3 3.12 или новее — прод не тронут"
-  { mkdir -p "$ERP_HOME/recover" && cp "$new/deploy/recover.sh" "$new/deploy/serverstate.py" "$ERP_HOME/recover/" && sync; } || fail "не записан $ERP_HOME/recover — прод не тронут"
+  { mkdir -p "$ERP_HOME/recover" && cp "$new/deploy/recover.sh" "$new/deploy/lock.sh" "$new/deploy/serverstate.py" "$ERP_HOME/recover/" && sync; } || fail "не записан $ERP_HOME/recover — прод не тронут"
 fi
 
-# 5. Code switch (from here production changes).
+# 5. From here production changes.
 in_time "переключение"
-step=switch
-old_rev=$(cat "$prod/REVISION" 2>/dev/null || echo "?")
+step=hold
 [ ! -e "$hold" ] || state keep-code || fail "не сохранён код версии, к которой возвращаться, — прод не тронут"
+old_rev=$(cat "$prod/REVISION" 2>/dev/null || echo "?")
+if [ "$migrate" = 1 ]; then
+  # On disk before api and worker stop: cut off anywhere from here to the first answer of the new version, the server reads as red.
+  new_image=$(docker image inspect --format '{{.Id}}' "$candidate") || new_image=""
+  old_image=$(docker image inspect --format '{{.Id}}' "$latest") || old_image=""
+  taken=$dump
+  as_it_was() {  # why — nothing but the containers has changed
+    "$prod_erp" start api worker || true
+    why=$(state not-changed "$taken" 2>&1) || fail "$1. Прежняя версия не ответила: $why. $(state refusal-asked)"
+    fail "$1, работает прежняя версия"
+  }
+  state red "$code_rev" "$head" "$new_image" "$old_rev" "$db_rev" "$old_image" "$dump" || as_it_was "отметка перед миграцией не записана — миграции не начаты"
+  step=stop
+  "$prod_erp" stop api worker || as_it_was "не остановились api и worker — миграции не начаты"
+  step=final-backup
+  pre_update_dump "$prod_erp" "${stamp}-final" || as_it_was "вторая копия базы (перед миграцией) не снята — миграции не начаты"
+  final_dump=$pre_dir/erp_${stamp}-final.dump
+  state dumped "$final_dump" || as_it_was "отметка перед миграцией не записана — миграции не начаты"
+  taken=$final_dump
+fi
+
+had_latest=0
+docker image inspect "$latest" >/dev/null 2>&1 && had_latest=1
+promote() {  # keep the running image as :previous, the candidate becomes :latest
+  if [ "$had_latest" = 1 ]; then docker tag "$latest" "$previous"; fi
+  docker tag "$candidate" "$latest"
+}
+back() {  # to the image and the code that were here before
+  if [ "$had_latest" = 1 ]; then docker tag "$previous" "$latest"; fi
+  if [ "$new" != "$prod" ]; then
+    cd / && rm -rf "$ERP_HOME/app.failed" && mv "$prod" "$ERP_HOME/app.failed" && mv "$ERP_HOME/app.prev" "$prod"
+  fi
+  erp=$prod/deploy/erp.sh
+}
+step=switch
+promote   # before the code: with the new code in place, the old image is never taken for it
 if [ "$new" != "$prod" ]; then
   rm -rf "$ERP_HOME/app.prev"
   mv "$prod" "$ERP_HOME/app.prev"
@@ -271,36 +295,9 @@ fi
 machine=$prod/deploy/serverstate.py
 cd "$prod/deploy"
 erp=./erp.sh
-had_latest=0
-docker image inspect "$latest" >/dev/null 2>&1 && had_latest=1
-promote() {  # keep the running image as :previous, the candidate becomes :latest
-  if [ "$had_latest" = 1 ]; then docker tag "$latest" "$previous"; fi
-  docker tag "$candidate" "$latest"
-}
-demote() {  # back to the image that ran before
-  if [ "$had_latest" = 1 ]; then docker tag "$previous" "$latest"; fi
-}
 
 if [ "$migrate" = 1 ]; then
-  step=stop
-  "$erp" stop api worker || { "$erp" start api worker || true; fail "не остановились api и worker — миграции не начаты"; }
-  step=final-backup
-  if ! pre_update_dump "$erp" "${stamp}-final"; then
-    "$erp" start api worker || true
-    fail "вторая копия базы (перед миграцией) не снята — миграции не начаты, работает прежняя версия"
-  fi
-  final_dump=$pre_dir/erp_${stamp}-final.dump
-  # On disk before the database is touched: cut off anywhere from here to the green check, the server reads as red.
-  step=hold
-  new_image=$(docker image inspect --format '{{.Id}}' "$candidate") || new_image=""
-  old_image=$(docker image inspect --format '{{.Id}}' "$latest") || old_image=""
-  if ! state red "$code_rev" "$head" "$new_image" "$old_rev" "$db_rev" "$old_image" "$final_dump"; then
-    "$erp" start api worker || true
-    state not-changed "$final_dump" || true
-    fail "отметка перед миграцией не записана — миграции не начаты, работает прежняя версия"
-  fi
   step=migrate
-  promote
   mkdir -p "$status_dir/integrity"
   chown 10001 "$status_dir/integrity" 2>/dev/null || true
   code=0
@@ -309,40 +306,35 @@ if [ "$migrate" = 1 ]; then
     -e INTEGRITY_DIR=/integrity api sh -s || code=$?
   if [ "$code" != 0 ]; then
     case "$code" in 20) step=integrity-missing ;; 21) step=snapshot-before ;; 23) step=snapshot-after ;; 24) step=compare ;; esac
-    now_rev=$(db_revision "$erp" || echo "?")
-    if [ "$now_rev" = "$db_rev" ]; then
-      demote
+    # Only the client may have died: the container is removed and seen to be gone before the database is asked what it is now.
+    if why=$(state unmigrated 2>&1); then
+      back
       "$erp" start api worker || true
-      state not-changed "$final_dump" || true
+      why=$(state not-changed "$final_dump" 2>&1) || fail "миграции на сервере не прошли (код $code), база не изменилась ($db_rev). $why. $(state refusal-asked)"
       fail "миграции на сервере не прошли (код $code); база не изменилась ($db_rev), работает прежняя версия"
     fi
-    fail "база уже изменена ($now_rev), но проверка после миграции не прошла (код $code). API и worker остановлены. $(state refusal-asked)"
+    fail "проверка после миграции не прошла (код $code; $why). API и worker остановлены. $(state refusal-asked)"
   fi
-  state checked || fail "сверка без расхождений, но отметка $hold не снята: снять — sudo rm $hold, затем ./erp.sh up -d"
+  state checked || fail "сверка без расхождений, но отметка $hold не переписана. $(state refusal-asked)"
   echo "== миграции на сервере применены, сверка без расхождений (снимки: $status_dir/integrity)"
-else
-  promote
 fi
 
-# 6. Start the new version.
+# 6. Start the new version. Its first answer is what settles everything: the mark goes and the result is written there and then
+# (serverstate.py `installed`), not after the minutes that follow.
 step=start
-if ! "$erp" up -d || ! healthy "$erp" "$head"; then
+if [ "$migrate" = 1 ]; then message="установлена $code_rev; миграции до $head прошли репетицию и сверку"
+else message="установлена $code_rev; новых миграций нет"; fi
+if ! "$erp" up -d || ! why=$(state installed "$message" "$code_rev" "$db_rev" 2>&1); then
   if [ "$migrate" = 0 ]; then
-    demote
+    back
     "$erp" up -d || true
-    fail "новая версия не ответила /api/health?db=1 — вернул прежний образ, база не менялась"
+    fail "новая версия не ответила /api/health?db=1 — вернул прежний образ, база не менялась. ${why:-}"
   fi
-  fail "новая версия не ответила /api/health?db=1 после миграции; база на $head. Журнал: ./erp.sh logs api. Восстановить базу: ./restore.sh $final_dump"
+  fail "новая версия не ответила /api/health?db=1 после миграции; база на $head. $(state refusal)"
 fi
+finished=1
 
 step=post
 lan_note=$(bash "$prod/deploy/after-update.sh") || true
-[ ! -e "$hold" ] || state clear || echo "отметка $hold не снята — снять руками" >&2   # what the owner has decided is over: another version works
-step=finished
-finished=1
-if [ "$migrate" = 1 ]; then
-  write_result true "установлена $code_rev; миграции до $head прошли репетицию и сверку$lan_note"
-else
-  write_result true "установлена $code_rev; новых миграций нет$lan_note"
-fi
+[ -z "$lan_note" ] || state installed "$message$lan_note" "$code_rev" "$db_rev" || true
 echo "OK: $code_rev"

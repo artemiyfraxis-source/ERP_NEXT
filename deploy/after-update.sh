@@ -3,6 +3,9 @@
 # stdout — what the result of the update should mention; everything else goes to stderr.
 set -uo pipefail
 export ERP_HOME=${ERP_HOME:-/opt/erp}
+# shellcheck source=deploy/lock.sh
+. "$(dirname "$0")/lock.sh"
+server_lock "${ERP_LOCK_WAIT:-60}" || { echo "идёт обновление — завершающие шаги не начаты" >&2; exit 1; }
 prod=$ERP_HOME/app erp=$ERP_HOME/app/deploy/erp.sh stamp=$(date +%Y-%m-%d_%H%M%S) note=""
 exec 3>&1 1>&2 < /dev/null
 # Caddy mounts the single file ./Caddyfile: after the code switch it still reads the previous copy, and `up -d` does

@@ -29,7 +29,7 @@ setup() {  # name db_rev plan — fresh ERP_HOME: app (running, old1234) + app.n
   cp -R "$repo/deploy" "$home/app/deploy"; echo old1234 > "$home/app/REVISION"
   cp -R "$repo/deploy" "$home/app.new/deploy"; echo new5678 > "$home/app.new/REVISION"
   : > "$home/config/.env"
-  printf '%s\n' "$2" > "$home/stub/db_rev"; echo old > "$home/stub/image_latest"
+  printf '%s\n' "$2" > "$home/stub/db_rev"; echo old > "$home/stub/image_latest"; echo old > "$home/stub/image_of_api"
   : > "$home/docker.log"
   unset STUB_REHEARSAL_MIGRATE_RC STUB_PROD_MIGRATE_RC STUB_PROD_MIGRATE_COMMITS STUB_HEALTH_RC STUB_BUILD_RC
   unset STUB_IMAGE_MISSING STUB_PULL_RC
@@ -75,7 +75,7 @@ setup norev 0088_x "head 0088_x"
 run_update
 check "exit 0" [ "$rc" = 0 ]
 check "candidate image built" has "build -t erp-next:candidate"
-check "the build gets the new commit for /version.json" has "build -t erp-next:candidate --build-arg APP_REVISION=new5678 -f"
+check "the build gets the new commit for /version.json" has "build -t erp-next:candidate --label erp.revision=new5678 --build-arg APP_REVISION=new5678 -f"
 check "pre-update backup taken with a valid sha256" dump_ok "[0-9]"
 check "rehearsal skipped" hasnt "erp-rehearsal"
 check "api and worker not stopped" prod_hasnt "stop api worker"
@@ -269,7 +269,7 @@ mkdir -p "$ERP_HOME/app.new"; cp -R "$repo/deploy" "$ERP_HOME/app.new/"; echo ne
 run_update
 check "the next version is refused, whoever starts it" result_has '"step": "hold"'
 check "before anything is built" hasnt "build"
-check "production untouched" [ -z "$(prod_calls)" ]
+check "production is only asked what the database is at" [ -z "$(prod_calls | grep -v 'SELECT version_num')" ]
 echo '{"state": "re' > "$ERP_HOME/status/update-hold"; run_update
 check "a mark nobody can read refuses too, and says where to look" result_has 'Отметка не читается'
 
@@ -322,14 +322,14 @@ rm "$ERP_HOME/app.new/REVISION"
 run_update
 check "exit 0" [ "$rc" = 0 ]
 check "the build still runs, write-version.mjs replaces ? with the build time" \
-  has "build -t erp-next:candidate --build-arg APP_REVISION=? -f"
+  has "build -t erp-next:candidate --label erp.revision=? --build-arg APP_REVISION=? -f"
 
 case_name="image build fails twice"
 setup buildfail 0088_x "head 0088_x"
 export STUB_BUILD_RC=1
 PATH="$unix/nosleep:$PATH" run_update
 check "exit 1" [ "$rc" = 1 ]
-check "retried once, both with the commit" [ "$(log | grep -c -F -- 'build -t erp-next:candidate --build-arg APP_REVISION=new5678 -f')" = 2 ]
+check "retried once, both with the commit" [ "$(log | grep -c -F -- 'build -t erp-next:candidate --label erp.revision=new5678 --build-arg APP_REVISION=new5678 -f')" = 2 ]
 check "result step build" result_has '"step": "build"'
 check "no backup" no_dump ""
 check "code not switched" rev_is app old1234

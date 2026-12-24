@@ -22,10 +22,10 @@ red() {  # name — old1234 on 0088_x was updated to new5678 with a migration to
   cp -R "$repo/deploy" "$home/app/deploy"; echo old1234 > "$home/app/REVISION"
   cp -R "$repo/deploy" "$home/app.new/deploy"; echo new5678 > "$home/app.new/REVISION"
   : > "$home/config/.env"; : > "$home/docker.log"; echo key > "$home/config/github-deploy-key"
-  echo 0088_x > "$home/stub/db_rev"; echo up > "$home/stub/site"; echo old > "$home/stub/image_latest"; echo 100 > "$home/stub/oid"
+  echo 0088_x > "$home/stub/db_rev"; echo up > "$home/stub/site"; echo old > "$home/stub/image_latest"; echo old > "$home/stub/image_of_api"; echo long-ago > "$home/stub/started"; echo 100 > "$home/stub/oid"
   export ERP_HOME=$home STUB_STATE=$home/stub STUB_LOG=$home/docker.log ERP_LAN_UNIT_DIR=$home/units ERP_MIN_FREE_PCT=0 ERP_HEALTH_TRIES=1
-  export STUB_PLAN=$'head 0089_y\npending 0089_y 0' STUB_HEAD=0089_y STUB_BUILD_ID=new STUB_STARTED=2020-01-01T00:00:00Z
-  unset STUB_UP_FAILS
+  export STUB_PLAN=$'head 0089_y\npending 0089_y 0' STUB_HEAD=0089_y STUB_BUILD_ID=new
+  unset STUB_UP_FAILS STUB_CLIENT_DIES STUB_RM_FAILS
   STUB_PROD_MIGRATE_RC=24 STUB_PROD_MIGRATE_COMMITS=1 update
 }
 update() {  # -c: Windows refuses to move app.new while bash holds the script open
@@ -69,7 +69,7 @@ for asked in "" asked; do
   auto $asked
   check "${asked:-timer}: exit 1" [ "$rc" = 1 ]
   check "${asked:-timer}: GitHub is not even asked" [ ! -e "$home/src" ]
-  check "${asked:-timer}: docker is not asked for anything" [ ! -s "$home/docker.log" ]
+  check "${asked:-timer}: docker is asked only what the database is at" bash -c "! grep -v 'SELECT version_num' '$home/docker.log' | grep -q ."
   check "${asked:-timer}: the banner names both ways" banner "/recover/recover.sh --accept — данные верные"
   check "${asked:-timer}: …" banner "/recover/recover.sh --restore — вернуть базу"
 done
@@ -96,8 +96,8 @@ check "HOLD stands, the decision is on it" grep -q '"accepted": "1"' "$home/stat
 auto
 check "the timer installs nothing" [ ! -e "$home/src" ]
 
-touch "$home/update-now"; git -C "$work/main.git" rev-parse --short=7 HEAD > "$home/real"; mv "$home/status/update-hold" "$home/hold.json"
-sed "s/new5678/$(cat "$home/real")/" "$home/hold.json" > "$home/status/update-hold"; cp "$home/real" "$home/app/REVISION"; rm -f "$home/status/update-result.json"; auto
+git -C "$work/main.git" rev-parse --short=7 HEAD > "$home/real"; mv "$home/status/update-hold" "$home/hold.json"
+sed "s/new5678/$(cat "$home/real")/" "$home/hold.json" > "$home/status/update-hold"; cp "$home/real" "$home/app/REVISION"; rm -f "$home/status/update-result.json"; auto asked
 check "the button with nothing newer on main: exit 1" [ "$rc" = 1 ]
 check "no result says «уже установлена»" [ ! -e "$home/status/update-result.json" ]
 check "the banner names what is left" banner "--restore"
@@ -130,24 +130,38 @@ check "the migration container is stopped first" has "rm -f erp-migrate"
 check "nothing else is touched" hasnt "stop api worker"
 unset STUB_ONE_OFF
 
-case_name="two at a time"
-if PATH=${PATH/$pybin:/} command -v flock >/dev/null 2>&1; then
-  red together; ( exec 9>>"$home/status/auto-update.lock"; flock 9; : > "$home/held"; until [ -e "$home/let-go" ]; do sleep 0.1; done ) & holds=$!
-  until [ -e "$home/held" ]; do sleep 0.1; done
-  ERP_RECOVER_LOCK_WAIT=0 recover --accept
-  check "recover.sh beside an update: refused" says "идёт обновление"
-  mkdir -p "$home/app.new"; cp -R "$repo/deploy" "$home/app.new/"; echo fix9999 > "$home/app.new/REVISION"; : > "$home/docker.log"
-  ERP_UPDATE_LOCK_WAIT=0 update
-  check "push.ps1's update.sh beside recover.sh: refused" says "идёт другое обновление или recover.sh"
-  check "docker is not asked for anything" [ ! -s "$home/docker.log" ]
-  ( exec 9>>"$home/other"; ERP_UPDATE_LOCK_WAIT=0 update; echo "$rc" > "$home/rc" )
-  check "another file open as fd 9 is not the lock" says "идёт другое обновление или recover.sh"
-  : > "$home/let-go"; wait "$holds"
-  exec 9>>"$home/status/auto-update.lock"; flock 9; ERP_UPDATE_LOCK_WAIT=0 update; exec 9>&-
-  check "under auto-update.sh, which has it and hands it over: no waiting for itself" says "ОБНОВЛЕНИЕ ОСТАНОВЛЕНО (hold)"
-else
-  echo "recover.test.sh: who waits for whom is SKIPPED — no flock here (CI has it)"; [ "${CI:-}" != true ] || failed=$((failed + 1))
-fi
+case_name="only the client of the migration has died"
+fresh() {  # name — like red(), but the update itself is the case
+  red "$1"; rm -rf "$home/status/update-hold" "$home/app" "$home/app.prev"; cp -R "$repo/deploy" "$home/dep"; mkdir -p "$home/app" "$home/app.new"
+  mv "$home/dep" "$home/app/deploy"; echo old1234 > "$home/app/REVISION"; cp -R "$repo/deploy" "$home/app.new/deploy"; echo new5678 > "$home/app.new/REVISION"
+  echo 0088_x > "$home/stub/db_rev"; echo up > "$home/stub/site"; echo old > "$home/stub/image_latest"; echo old > "$home/stub/image_of_api"; : > "$home/docker.log"
+  sleep 1   # the dumps of two updates are named by the second
+}
+fresh client; export STUB_CLIENT_DIES=1; update; unset STUB_CLIENT_DIES
+check "the container is removed before the database is asked" bash -c "[ \"\$(grep -n 'rm -f erp-migrate' '$home/docker.log' | tail -1 | cut -d: -f1)\" -gt \"\$(grep -n 'name erp-migrate' '$home/docker.log' | head -1 | cut -d: -f1)\" ]"
+check "nothing has changed: no mark" [ -z "$(state)" ]
+check "the version before works" bash -c "[ \"\$(cat '$home/app/REVISION') \$(cat '$home/stub/site')\" = 'old1234 up' ]"
+fresh stuck; export STUB_CLIENT_DIES=1 STUB_RM_FAILS=1; update; unset STUB_CLIENT_DIES
+check "docker does not remove it: the mark stays" [ "$(state)" = red ]
+check "api and worker stay stopped" [ "$(cat "$home/stub/site")" = down ]
+recover --accept
+check "nor does --accept go on" says "контейнер миграции erp-migrate не остановлен"
+unset STUB_RM_FAILS; recover --accept
+check "once it goes, --accept runs the version that fits" [ "$(state) $(cat "$home/app/REVISION")" = "restored old1234" ]
+
+case_name="a press of the button from before the decision"
+red press; touch "$home/update-now"; restores 0 exchanged; recover --restore; auto
+check "the next timer run is no button" [ ! -e "$home/src" ]
+red late; touch -d '2 hours ago' "$home/update-now"; restores 0 exchanged; touch -d '2 hours ago' "$home/update-now"; recover --restore
+touch -d '2 hours ago' "$home/update-now"; auto
+check "nor is one that nobody has taken for hours" [ ! -e "$home/src" ]
+
+case_name="«возвращено», main is what is in app/, and the site is down"
+red down; restores 0 exchanged; recover --restore; git -C "$work/main.git" rev-parse --short=7 HEAD > "$home/app/REVISION"; echo down > "$home/stub/site"
+rm -f "$home/status/update-result.json"; export STUB_UP_FAILS=1 STUB_PLAN="head 0088_x"; auto asked; unset STUB_UP_FAILS
+check "nothing says «уже установлена»" bash -c "! grep -qs '\"ok\": true' '$home/status/update-result.json'"
+check "the mark stands" [ "$(state)" = restored ]
+check "the banner names the command" banner "recover.sh --accept"
 
 case_name="--restore"
 red back; restores 0 exchanged; recover --restore
@@ -177,7 +191,7 @@ restores 0 exchanged; recover --restore
 check "repeated, it goes in" [ "$(state)" = restored ]
 
 case_name="somebody has started the site meanwhile"
-red worked; restores 0 exchanged; export STUB_STARTED=2099-01-01T00:00:00Z; recover --restore
+red worked; restores 0 exchanged; echo tomorrow > "$home/stub/started"; recover --restore
 check "refused, with the hours" says "после этой копии сайт запускали: всё, что записали за 0 ч 0 мин после копии, пропадёт"
 check "nothing is touched" hasnt "stop api worker"
 recover --restore --lose-data-since-dump
@@ -185,10 +199,11 @@ check "said in so many words: done" [ "$(state)" = restored ]
 
 case_name="what the way back needs is gone"
 red dump; echo x >> "$(find "$home/backups/pre-update" -name '*-final.dump')"; recover --restore
-check "a damaged dump: refused" says "пропала или повреждена"
-check "nothing is touched" hasnt "stop api worker"
+check "a damaged dump is not restored" bash -c "! grep -q 'pg_restore' '$home/docker.log'"
+check "it says so, and that the version is ready for another dump" says "пропала или повреждена. Версия old1234 подготовлена"
+check "the mark stands" [ "$(state)" = red ]
 red image; echo old > "$home/stub/gone"; recover --restore
-check "no image: the exact command" grep -q "docker build -t erp-next:old1234 --build-arg APP_REVISION=old1234 -f .*/app.prev/Dockerfile .*/app.prev" "$home/out.log"
+check "no image: the exact command" grep -q "docker build -t erp-next:old1234 --label erp.revision=old1234 --build-arg APP_REVISION=old1234 -f .*/app.prev/Dockerfile .*/app.prev" "$home/out.log"
 echo again > "$home/stub/image_old1234"; restores 0 exchanged; recover --restore
 check "a rebuilt one will do" image_is again
 

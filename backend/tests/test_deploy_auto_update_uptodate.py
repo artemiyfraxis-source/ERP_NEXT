@@ -32,6 +32,28 @@ def _git(cwd: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
 
 
+def _server(tmp_path: Path, home: Path, revision: str) -> dict[str, str]:
+    """An installed version that answers (docker is test/deploy/stubs/docker) → the environment of the script."""
+    shutil.copytree(SCRIPT.parent, home / "app" / "deploy", ignore=shutil.ignore_patterns("__pycache__"))
+    (home / "app" / "REVISION").write_text(revision + "\n", encoding="utf-8")
+    (home / "config" / ".env").write_text("", encoding="utf-8")
+    state = tmp_path / "docker"
+    state.mkdir()
+    for name, text in (("db_rev", "0208_x"), ("site", "up"), ("image_latest", "old"), ("image_of_api", "old")):
+        (state / name).write_text(text + "\n", encoding="utf-8", newline="\n")
+    shims = tmp_path / "shims"  # flock (absent on Windows) and python3 (a Store stub on Windows)
+    shims.mkdir()
+    (shims / "flock").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="\n")
+    (shims / "python3").write_text(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n', encoding="utf-8",
+                                   newline="\n")
+    shutil.copy(SCRIPT.parents[1] / "test" / "deploy" / "stubs" / "docker", shims / "docker")
+    for shim in shims.iterdir():
+        shim.chmod(0o755)
+    return {**os.environ, "ERP_HOME": home.as_posix(), "ERP_BASH": str(BASH), "PYTHONUTF8": "1", "ERP_HEALTH_TRIES": "1",
+            "STUB_STATE": state.as_posix(), "STUB_LOG": (tmp_path / "docker.log").as_posix(),
+            "PATH": shims.as_posix() + os.pathsep + os.environ["PATH"]}
+
+
 def _setup(tmp_path: Path, *, request: bool, last_result: dict | None = None) -> tuple[Path, subprocess.CompletedProcess]:
     origin = tmp_path / "origin"
     origin.mkdir()
@@ -44,21 +66,13 @@ def _setup(tmp_path: Path, *, request: bool, last_result: dict | None = None) ->
     home = tmp_path / "erp"
     (home / "config").mkdir(parents=True)
     (home / "config" / "github-deploy-key").write_text("k", encoding="utf-8")
-    (home / "app").mkdir()
-    (home / "app" / "REVISION").write_text(short + "\n", encoding="utf-8")
     (home / "status").mkdir()
     if last_result is not None:
         (home / "status" / "update-result.json").write_text(json.dumps(last_result), encoding="utf-8")
     if request:
         (home / "update-now").write_text("", encoding="utf-8")
 
-    shims = tmp_path / "shims"  # flock (absent on Windows) and python3 (a Store stub on Windows)
-    shims.mkdir()
-    (shims / "flock").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="\n")
-    (shims / "python3").write_text(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n', encoding="utf-8",
-                                   newline="\n")
-    env = {**os.environ, "ERP_HOME": home.as_posix(), "ERP_GIT_REPO": origin.as_posix(),
-           "PATH": shims.as_posix() + os.pathsep + os.environ["PATH"]}
+    env = {**_server(tmp_path, home, short), "ERP_GIT_REPO": origin.as_posix()}
     proc = subprocess.run([BASH, str(SCRIPT)], env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
     return home, proc
 
@@ -73,7 +87,7 @@ def test_request_with_current_version_writes_fresh_ok_result(tmp_path: Path) -> 
     assert result["step"] == "finished"
     assert result["revision"] == short
     assert result["message"] == f"уже установлена {short}; новых миграций нет"
-    assert result["db_revision"] == "0208_x" and result["migration"] == "0208"
+    assert result["db_revision"] == "0208_x" and result["migration"] == "0208_x"  # what the database is at now
     finished = datetime.datetime.strptime(result["finished_at"], "%Y-%m-%dT%H:%M:%SZ").replace(
         tzinfo=datetime.timezone.utc)
     assert finished >= before  # the workflow requires finished_at later than its dispatch time
@@ -99,13 +113,7 @@ def test_failed_fetch_status_carries_fresh_finished_at(tmp_path: Path) -> None:
     (home / "config").mkdir(parents=True)
     (home / "config" / "github-deploy-key").write_text("k", encoding="utf-8")
     (home / "update-now").write_text("", encoding="utf-8")
-    shims = tmp_path / "shims"
-    shims.mkdir()
-    (shims / "flock").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="\n")
-    (shims / "python3").write_text(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n', encoding="utf-8",
-                                   newline="\n")
-    env = {**os.environ, "ERP_HOME": home.as_posix(), "ERP_GIT_REPO": (tmp_path / "missing").as_posix(),
-           "PATH": shims.as_posix() + os.pathsep + os.environ["PATH"]}
+    env = {**_server(tmp_path, home, "0000000"), "ERP_GIT_REPO": (tmp_path / "missing").as_posix()}
     proc = subprocess.run([BASH, str(SCRIPT)], env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert proc.returncode == 1
     status = json.loads((home / "status" / "update-status.json").read_text(encoding="utf-8"))
