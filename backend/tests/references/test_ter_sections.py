@@ -17,6 +17,7 @@ from app.modules.references.technology import (
     wire_section,
 )
 from app.workflows.techcard_build import wire_row_finder
+from tests.references.ter_row_cases import ANSWERS, answer, cases, hash_of
 
 FIXTURE = json.loads((Path(__file__).resolve().parents[3] / "frontend" / "src" / "__fixtures__" / "terSections.json")
                      .read_text(encoding="utf-8"))
@@ -56,3 +57,11 @@ def test_the_server_takes_the_first_of_the_rows_the_generator_finds_for_the_wire
     rows = [TerminalRecord.from_fields({"terArticle": "X", **FIXTURE["rows"][key]}) for key in item["rows"]]
     taken = terminal_record_for_section(rows, _section(item))
     assert [index for index, row in enumerate(rows) if row is taken] == item["pick"][:1]
+
+
+def test_the_answers_the_generator_is_checked_by_are_the_servers_own():
+    """5230 random pairs of a terminal's rows and a wire (`ter_row_cases`): the generator sets the machine by the very row the sheet of the crimp
+    prints, or builds no card (frontend/src/terSection.test.ts reads the same answers)."""
+    kept = json.loads(ANSWERS.read_text(encoding="utf-8"))
+    made = cases(kept["seed"], kept["cases"])
+    assert (hash_of(made), "".join(kept["answers"])) == (kept["hash"], "".join(answer(case) for case in made))
