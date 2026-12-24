@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from itertools import permutations, product
+from random import Random
 from uuid import UUID, uuid4
 
 import pytest
@@ -21,6 +23,7 @@ from app.modules.warehouse import scan_agents
 from app.modules.warehouse.infrastructure import WarehouseReceiptFileRow
 from app.modules.warehouse.scan_jobs import ScanJobRow
 from app.shared.http_auth import Principal, authenticated_principal
+from app.workflows import receiving_by_upd
 from app.workflows.receiving_by_upd import (
     SupplierBook,
     UpdHeader,
@@ -31,6 +34,7 @@ from app.workflows.receiving_by_upd import (
 )
 from tests.factories import Actor
 from tests.warehouse.test_receipts import NOW, stand  # noqa: F401 — fixture
+from tests.warehouse.test_upd_lines import _plain_articles
 
 ELITAN = UUID("00000000-0000-0000-0000-0000000000e1")
 ROMASHKA = UUID("00000000-0000-0000-0000-0000000000a2")
@@ -189,6 +193,118 @@ def test_part_numbers_that_disagree_are_never_matched_by_words():
     proposal = propose(HEADER, [row(0, article="XH-3P", name="Разъём XH-3P")], waiting(line(1)), BOOK)
 
     assert proposal.unmatched == [0] and proposal.lines[0].rows == []
+
+
+# --- the sign of a fraction in an article (coordinator 24.12.2026) ---
+
+# What is printed between «2» and «5-4» → its kind.
+FORMS = {".": "sign", ",": "sign", "..": "sign", ". ": "sign", " ": "apart", "-": "apart", ", ": "apart", "": "nothing"}
+
+
+def _found(proposal) -> set[str]:
+    return {item.line.article or item.line.name for item in proposal.lines if item.rows}
+
+
+def _as_before(monkeypatch, *args):
+    with monkeypatch.context() as patch:
+        patch.setattr(receiving_by_upd, "contradicted_by_fraction", lambda article, text: False)
+        return propose(*args)
+
+
+def test_every_form_of_the_printed_fraction_against_every_set_of_expected_lines(monkeypatch):
+    """A printed sign is never an order without it, digits printed together never an order with one; a separator may be
+    a sign lost, so it finds what it found before."""
+    cells = 0
+    for (form, kind), printed_in, fraction, places in product(
+            FORMS.items(), ("article and name", "name", "article"), ("НВИ 2.5-4", "НВИ 2,5-4"),
+            [order for count in (1, 2) for order in permutations((0, 1), count)]):
+        ordered = [(fraction, "НВИ 25-4")[place] for place in places]
+        cells += 1
+        article = f"НВИ 2{form}5-4"
+        upd = row(0, article="" if printed_in == "name" else article, name="Наконечник" if printed_in == "article" else f"Наконечник {article} КВТ")
+        lines = waiting(*(line(number, article=text, name=f"Наконечник {text}", order=f"З-{number}") for number, text in enumerate(ordered, 1)))
+        proposal, before = propose(HEADER, [upd], lines, BOOK), _as_before(monkeypatch, HEADER, [upd], lines, BOOK)
+        case = (form, printed_in, ordered)
+        if kind == "apart":
+            assert proposal == before, case
+            continue
+        right, wrong = (fraction, "НВИ 25-4") if kind == "sign" else ("НВИ 25-4", fraction)
+        assert _found(proposal) == {right} & set(ordered), case
+        assert proposal.unmatched == ([] if right in ordered else [0]), case
+        for item in proposal.lines:
+            if item.line.article == wrong:
+                assert (item.rows, item.ticked, item.document_quantity, item.confidence) == ([], False, None, ""), case
+                text = upd.article or upd.upd_name
+                assert item.warnings == ([] if right in ordered else [f"В заказе «{wrong}», в УПД «{text}» (строка 1) — разные артикулы"]), case
+            else:
+                assert item.document_quantity == Decimal("10") and item.warnings == [], case
+    assert cells == 8 * 3 * 2 * 4
+
+
+def test_the_printed_name_speaks_against_the_order_when_the_row_article_is_silent_or_wrong():
+    order = waiting(line(1, article="НВИ 25-4", name="Наконечник НВИ 25-4"))
+    for article in ("НВИ 25-4", "НВИ25-4", "НВИ 2.5-4"):  # a kept old reading may carry the article the model got wrong
+        proposal = propose(HEADER, [row(0, article=article, name="Наконечник НВИ 2,5-4 КВТ")], order, BOOK)
+        assert proposal.unmatched == [0] and not proposal.lines[0].ticked
+    # A name with a list comma, or with both parts in it, contradicts nothing.
+    for article, name in (("НВ-4 0,35", "Провод НВ-4, 0,35 красный"), ("НВИ 25-4", "Наконечник НВИ 2.5-4 (аналог НВИ 25-4)")):
+        proposal = propose(HEADER, [row(0, article=article, name=name)], waiting(line(1, article=article, name=name)), BOOK)
+        assert proposal.unmatched == [] and proposal.lines[0].ticked
+
+
+def test_latin_codes_in_the_names_and_the_design_article_are_checked_too():
+    upd = row(0, article="", name="Контакт SXH-001T-P0.6")
+    for order in (Waiting(line(1, article="SXH-001T-P06", name="Контакт")), Waiting(line(1, article="", name="Контакт SXH-001T-P06")),
+                  Waiting(line(1, article="", name="Контакт"), design_article="SXH-001T-P06")):
+        proposal = propose(HEADER, [upd], [order], BOOK)
+        assert proposal.unmatched == [0] and len(proposal.lines[0].warnings) == 1
+    proposal = propose(HEADER, [upd], [Waiting(line(1, article="", name="Контакт"), design_article="SXH-001T-P0.6")], BOOK)
+    assert proposal.lines[0].confidence == "article"
+
+
+def test_a_refused_row_does_not_fall_to_another_article_that_only_shares_its_words():
+    upd = [row(0, article="НВИ 2.5-4", name="Наконечник НВИ 2.5-4")]
+    refused, other = line(1, article="НВИ 25-4", name="Наконечник НВИ 25-4"), line(2, article="НВИ 2.5-6", name="Наконечник НВИ 2.5-6", order="З-2")
+    proposal = propose(HEADER, upd, waiting(refused, other), BOOK)
+    assert proposal.unmatched == [0] and _found(proposal) == set()
+    # The same with a comma in the УПД, where both are found by the words alone.
+    printed = [row(0, article="НКИ 1,25-4", name="Наконечник НКИ 1,25-4 изолированный медный лужёный")]
+    refused_by_name = line(1, article="НКИ 125-4", name="Наконечник НКИ 125-4 изолированный медный лужёный")
+    weaker = line(2, article="НКИ 1.25-6", name="Наконечник НКИ 1.25-6 изолированный", order="З-2")
+    assert _found(propose(HEADER, printed, waiting(weaker), BOOK)) == {"НКИ 1.25-6"}, "alone it is offered by its words, as before"
+    assert _found(propose(HEADER, printed, waiting(refused_by_name, weaker), BOOK)) == set(), "but not in place of the refused one"
+    unnamed = line(3, article="", name="Наконечник НВИ 2.5-4", order="З-3")  # no article to disagree with
+    assert _found(propose(HEADER, upd, waiting(refused, other, unnamed), BOOK)) == {"Наконечник НВИ 2.5-4"}
+
+
+def test_two_rows_and_two_orders_of_the_two_sizes_each_go_home():
+    rows = [row(0, article="НВИ 2.5-4", name="Наконечник НВИ 2.5-4", quantity="6"), row(1, article="НВИ 25-4", name="Наконечник НВИ 25-4", quantity="4")]
+    lines = [line(1, article="НВИ 25-4", name="Наконечник НВИ 25-4"), line(2, article="НВИ 2,5-4", name="Наконечник НВИ 2,5-4", order="З-2")]
+    for order in permutations(lines):
+        found = by_id(propose(HEADER, rows, waiting(*order), BOOK))
+        assert (found["SM-01"].rows, found["SM-02"].rows) == ([(1, Decimal("4"))], [(0, Decimal("6"))])
+        assert found["SM-01"].warnings == found["SM-02"].warnings == []
+
+
+def test_the_refused_line_does_not_count_for_its_warehouse():
+    lines = [line(1, article="НВИ 25-4", name="Наконечник НВИ 25-4", warehouse="ЖУК"), line(2, article="НВИ 2.5-4", name="Наконечник НВИ 2.5-4")]
+    proposal = propose(HEADER, [row(0, article="НВИ 2.5-4", name="Наконечник НВИ 2.5-4")], waiting(*lines), BOOK)
+    assert (proposal.warehouse, proposal.other_warehouses, _found(proposal)) == ("ЦАР", {}, {"НВИ 2.5-4"})
+
+
+def test_articles_without_a_fraction_are_proposed_as_before(monkeypatch):
+    rnd = Random(24)
+    articles = rnd.sample([article for article in _plain_articles() if 3 <= len(article) <= 60], 900)
+    paired = 0
+    for start in range(0, len(articles), 30):
+        some = articles[start:start + 30]
+        lines = waiting(*(line(number, article=article, name=f"Деталь {article}", order=f"З-{number}") for number, article in enumerate(some, 1)))
+        rows = [row(index, article=rnd.choice((article, "", article.replace("-", " "))), name=f"Деталь {article.replace('-', rnd.choice('- '))}, 100 шт")
+                for index, article in enumerate(rnd.sample(some, len(some)))]
+        proposal = propose(HEADER, rows, lines, BOOK)
+        assert proposal == _as_before(monkeypatch, HEADER, rows, lines, BOOK)
+        paired += len(rows) - len(proposal.unmatched)
+    assert paired > 600, paired
 
 
 def test_a_higher_tier_keeps_its_line_from_a_row_matching_it_by_words_only():
@@ -424,6 +540,21 @@ def test_proposal_and_acceptance_of_a_upd_over_two_orders_keep_the_scan_and_reac
         document = session.get(UpdDocumentRow, f"wh-{scan.rsplit('/', 1)[1]}")
         assert document is not None and document.number == "771" and document.origin == "scan"
         assert "СЧ-45" in document.basis
+
+
+def test_the_proposal_answer_names_the_two_articles_on_the_order_line(stand):  # noqa: F811
+    client, sessions = stand
+    _as("edit")
+    _supplier(sessions, "ООО «Элитан»", "7801234567")
+    _waiting(sessions, 1, article="НВИ 25-4", supplier="ООО «Элитан»")
+    answer = client.post("/api/receiving/upd/proposal", json={"recognised": RECOGNISED, "lines": [
+        {"article": "НВИ 2.5-4", "name": "Наконечник", "upd_name": "Наконечник НВИ 2.5-4 КВТ", "quantity": "10", "unit": "шт"}]})
+    assert answer.status_code == 200, answer.text
+    body = answer.json()
+    assert (body["unmatched"], body["matched"], body["orders"], body["rows"][0]["lines"]) == ([0], 0, [], [])
+    (only,) = body["lines"]
+    assert (only["ticked"], only["document_quantity"], only["rows"]) == (False, "", [])
+    assert only["warnings"] == ["В заказе «НВИ 25-4», в УПД «НВИ 2.5-4» (строка 1) — разные артикулы"]
 
 
 def test_acceptance_is_all_or_nothing_and_strangers_on_one_upd_are_refused(stand):  # noqa: F811

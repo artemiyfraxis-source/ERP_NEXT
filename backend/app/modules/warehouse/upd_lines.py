@@ -385,7 +385,7 @@ def item_line(name: str, quantity: Decimal | None, unit: str, *, supplier_code: 
     if not article or (read and _loose(read)[0].startswith(_loose(article)[0])):
         article = read
     else:
-        if _contradicted(article, printed):
+        if contradicted_by_fraction(article, printed):
             article = ""
         colour = ""
     pack = find_pack(name)
@@ -510,7 +510,7 @@ def _beside_fractions(key: str, places: str) -> str:
     return "".join(marked)
 
 
-def _contradicted(article: str, name: str) -> bool:
+def contradicted_by_fraction(article: str, name: str) -> bool:
     """The printed name has the article by the loose key, but wherever it does, a sign of the one is none in the other
     (`_AGREE`; a separator in the name may be a sign lost). Where a number ends is not looked at: «КОЛЬЦО 2.5» is the
     «КОЛЬЦО2.5» of a model. A comma that lists only separates here: «НВ-4, 0,35» is «НВ-4 0,35»."""
