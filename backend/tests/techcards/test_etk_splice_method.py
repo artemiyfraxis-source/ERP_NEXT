@@ -216,3 +216,7 @@ def test_bare_sleeve_strip_step_names_the_cards_strip_length_and_drops_the_gap_r
     assert "на 5,5 мм," in steps_text(op_by_key(build(source), "splice"))
     source["strip"] = {"a": False, "b": False, "lenA": "6", "lenB": ""}
     assert "на половину длины гильзы" in steps_text(op_by_key(build(source), "splice"))
+    # The base has several rows of the terminal and the generator took none: no length — neither the mark nor the other end's.
+    source["strip"] = {"a": True, "b": True, "lenA": "⚠ НЕТ ДАННЫХ", "lenB": "3,5"}
+    step = steps_text(op_by_key(build(source), "splice"))
+    assert "на половину длины гильзы" in step and "НЕТ ДАННЫХ" not in step and "3,5" not in step

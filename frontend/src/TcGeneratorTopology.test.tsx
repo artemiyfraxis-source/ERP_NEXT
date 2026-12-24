@@ -181,6 +181,21 @@ it("a lug whose base states a range: the field shows the larger number and the c
   expect(taken()).toBe("7");
 });
 
+it("a lug the base has in several rows for different sections: the end takes the row of its wire, or says why none", async () => {
+  const lug = (id: string, terArticle: string, mm2From: string, mm2To: string, terStrip: string) => ({ id, tab: "lug", ter_kind: "lug", fields: { terArticle, terComponent: "НВИ", mm2From, mm2To, terStrip, terLPlus: "0", terLMinus: "0" } });
+  const plain = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => (String(input).includes("tab=ter")
+    ? json({ metadata: null, columns: [], records: [lug("a", "НВИ X-4", "0,5", "1,5", "7"), lug("b", "НВИ X-4", "0,1", "0,2", "3,0 - 3,5"), lug("c", "НВИ Y-4", "0,1", "0,5", "7"), lug("d", "НВИ Y-4", "0,1", "0,2", "4")] }) : plain(input, init)));
+  await mount({ ...harness663(), topology: { version: 1, ends: [{ end: { idx: 8, unit: 0, side: "B" }, at: { kind: "lug", material: { art: "НКИ", name: "Кольцевой" }, crimp: "lug", strip: "6", lPlus: "0", lMinus: "0" } }] } });
+  const label = "Наконечник № 9.1, конец В", editor = within(screen.getByRole("group", { name: label })), field = () => editor.getByLabelText(`Зачистка: ${label}`);
+  fireEvent.change(editor.getByLabelText(`Материал: ${label}: артикул`), { target: { value: "НВИ X-4" } });
+  expect(field()).toHaveValue("3,5");
+  expect(editor.queryByText(/несколько строк/)).toBeNull();
+  fireEvent.change(editor.getByLabelText(`Материал: ${label}`), { target: { value: "art:НВИ Y-4" } }); // артикул из базы стал выбором в списке
+  expect(field()).toHaveValue("");
+  expect(editor.getByText(/^Длина и припуски не взяты: в БД\.ТЕР несколько строк «НВИ Y-4» \(0,1–0,5 мм² — 7 мм; 0,1–0,2 мм² — 4 мм\), и какая из них для провода «.+», по сечению не определить\.$/)).toBeInTheDocument();
+});
+
 it("applies per-end lug allowances to an individual segment without changing its other end", async () => {
   const { config, segments } = await mount();
   change("Конец В провода № 3", "lug");

@@ -547,4 +547,13 @@ describe("рисунок сростка с настоящим составом (
     const empty = { ...doc.op, fields: { spliceSets: [] } };
     expect(etkFigure(empty, FIG_BATCH, doc.ctx() as never)).toBe(svg);
   });
+
+  it("«⚠ НЕТ ДАННЫХ» вместо длины зачистки — плашка пробела, как без длины: ни «нет данных мм», ни длины другого конца", () => {
+    const strip = { a: true, b: true, lenA: "⚠ НЕТ ДАННЫХ", lenB: "3,5" };
+    const doc = (name: string) => { const made = DOC_CASES[name](), ctx = made.ctx() as { config?: object }; return etkFigure(made.op, FIG_BATCH, { ...ctx, config: { ...ctx.config, strip } } as never); };
+    for (const svg of [etkFigure(figSplice(), 0, figSpliceCtx({ strip })), doc("06-srostok-doc-odin"), doc("06-srostok-sets-odin")]) {
+      expect(svg).toContain('data-fig="splice"');
+      expect([chips(svg), words(svg).filter((word) => /НЕТ ДАННЫХ|3,5/i.test(word ?? ""))]).toEqual([["зачистка — нет в карте"], []]);
+    }
+  });
 });

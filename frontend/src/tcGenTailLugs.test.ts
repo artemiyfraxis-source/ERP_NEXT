@@ -166,6 +166,38 @@ it("two rows of one lug: neither is taken — chosen or picked by the section �
   expect([gen.tailLugType_(), new Set(gen.tailLugPlan_().map((r) => r.problem))]).toEqual(["НКИ", new Set(["в справочнике несколько строк: «НКИ 1,5-4», «НКИ 1.5-4»"])]);
 });
 
+// ── Несколько строк одного наконечника — на разные сечения ──
+const bySection = (id: string, from: string, to: string, terStrip: string, terLPlus = "") => lug(id, { terComponent: "НШВИ", terArticle: "НШВИ X-8", mm2From: from, mm2To: to, terStrip, terLPlus });
+const X8 = (...rows: typeof TER): GenData => ({ ...DL, lugRecords: lugRecordsOf(rows) });
+/** «НШВИ X-8» выбран всем четырём хвостам: 0,2 мм² (красный, чёрный) и 0,12 (белый, синий). */
+const everywhere = (data: GenData): GenState => { const S = lugs(harness(data)); return { ...S, tailLug: { ...S.tailLug!, arts: Object.fromEntries([R.r2t, R.k2t, R.w12t, R.b12t].map((idx) => [idx, "НШВИ X-8"])) } }; };
+
+it("rows of one lug for different sections: every wire takes its own row — two strips, each named by the section, and one crimp after both", () => {
+  const data = X8(bySection("thin", "0,1", "0,14", "7", "1"), bySection("thick", "0,2", "0,25", "10", "3"));
+  for (const S of [everywhere(data), lugs(harness(data))]) {
+    expect(makeGen(data, S).tailLugPlan_().map((r) => [r.idx, r.lug?.id, r.strip, r.open])).toEqual([[R.r2t, "thick", "10", ""], [R.k2t, "thick", "10", ""], [R.w12t, "thin", "7", ""], [R.b12t, "thin", "7", ""]]);
+    expect(strips(S, data)).toEqual([["stripLugF", "Зачистка под наконечники НШВИ X-8 (0,1–0,14 мм²) (7 мм) — 2 конц.", "", "7", 2], ["stripLugF2", "Зачистка под наконечники НШВИ X-8 (0,2–0,25 мм²) (10 мм) — 2 конц.", "", "10", 2]]);
+    const crimps = makeGen(data, S).getActiveOps().filter((o) => /^prsLug/.test(o.opKey));
+    expect(crimps.map((o) => [o.opKey, o.label, o.lugEnds!.length])).toEqual([["prsLugF1", "Опрессовка втулочных наконечников НШВИ X-8 — 4 шт", 4]]);
+    expect(makeGen(data, S).validate().error).toBe("");
+    // Обжать его раньше любой из двух зачисток нельзя.
+    const rest = opKeys(S, data).filter((key) => !/Lug/.test(key));
+    expect(opKeys({ ...S, opOrder: [...rest, "stripLugF2", "prsLugF1", "stripLugF"] }, data)).toEqual([...rest, "stripLugF2", "stripLugF", "prsLugF1"]);
+  }
+  const wires = (S: GenState) => (makeGen(data, { ...S, measureMode: "inner" }).buildConfig().wires as Array<{ length: number }>);
+  expect([wires(everywhere(data))[R.r2t].length, wires(everywhere(data))[R.w12t].length]).toEqual([63, 61]);
+});
+
+it("the section names no single row of the lug: the plan says so and «Проверить» stops; rows that agree are taken", () => {
+  const both = X8(bySection("a", "0,1", "0,25", "7"), bySection("b", "0,2", "0,5", "10")), S = everywhere(both), plan = makeGen(both, S).tailLugPlan_();
+  expect(plan.map((r) => [r.lug?.id ?? null, r.problem])).toEqual([...Array(2).fill([null, "в справочнике несколько строк «НШВИ X-8», и по сечению провода не выбрать"]), ["a", ""], ["a", ""]]);
+  const check = makeGen(both, S).validate();
+  expect([check.field, check.error]).toEqual(["Наконечник — НВ4 0,2 красный", "Длина зачистки наконечника: в БД.ТЕР несколько строк «НШВИ X-8» (0,1–0,25 мм² — 7 мм; 0,2–0,5 мм² — 10 мм), и какая из них для провода «НВ4 0,2 красный», по сечению не определить. Поправьте строки базы (сечения; лишнюю — в архив) и обновите страницу или выберите другой наконечник."]);
+  // Длина у обеих строк одна — выбирать нечего.
+  const same = X8(bySection("a", "0,1", "0,25", "5–6"), bySection("b", "0,2", "0,5", "6"));
+  expect([makeGen(same, everywhere(same)).validate().error, strips(everywhere(same), same).map((row) => row[3])]).toEqual(["", ["6"]]);
+});
+
 // ── Порядок операций, который технолог сохранил сам ──
 const opKeys = (S: GenState, data: GenData = DL) => makeGen(data, S).getActiveOps().map((o) => o.opKey);
 

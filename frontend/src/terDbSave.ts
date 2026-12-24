@@ -84,8 +84,8 @@ export function lMinusMissing(gen: Gen, S: GenState): string[] {
   return S.endpoints.filter((ep) => ep.method === "crimp" && ep.termId).flatMap((ep) => {
     const term = gen.getCompById(ep.termId);
     if (!term) return [];
-    const rec = gen.findTerRecord_(term.art);
-    if (rec && parseLengthVal_(rec.lMinus) > 0) return [];
+    // Строк на разные сечения несколько, и L− есть не в каждой: чего взять нельзя, говорит «Проверка» (openAllowanceWarnings_).
+    if (gen.terRowsAt_(ep).some((rec) => parseLengthVal_(rec.lMinus) > 0)) return [];
     return [`${gen.endName_(ep)} (${term.art || term.name})`];
   });
 }

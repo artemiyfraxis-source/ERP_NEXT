@@ -5,7 +5,7 @@
 import { harnessModel } from "./etkPfScheme";
 import type { PfBranch } from "./etkPfArt";
 import type { FigFacts } from "./etkFigFacts";
-import { chip, chipWidth, figSvg, fitText, gapText, text, textSize, wirePath, wireFill, FIG_W } from "./etkFigKit";
+import { chip, chipWidth, commonStripLen, figSvg, fitText, gapText, text, textSize, wirePath, wireFill, FIG_W } from "./etkFigKit";
 
 type Row = Record<string, unknown>;
 const obj = (value: unknown): Row => (value && typeof value === "object" && !Array.isArray(value) ? value as Row : {});
@@ -41,7 +41,7 @@ export function etkFigSplice(operation: Row, ctx: FigContext = {}): string {
   const method = str(own.method).trim();
   const sleeve = list(operation.components).find((row) => !/ТТК|ТУТ|трубк|термоус/i.test(`${str(row.art)} ${str(row.name)}`));
   const sleeveName = str(sleeve?.art || sleeve?.name).trim();
-  const strip = obj(obj(ctx.config).strip), stripLen = strip.a || strip.b ? str(strip.lenA || strip.lenB).trim() : "";
+  const stripLen = commonStripLen(ctx.config);
   const crimped = method === "sleeve" || (!method && !!sleeve);
   const tube = model.spliceTube, tubeLen = model.spliceTubeLen;
 

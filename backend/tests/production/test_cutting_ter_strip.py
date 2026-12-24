@@ -65,6 +65,21 @@ def test_the_makers_range_stays_on_the_sheet_of_the_crimp():
     assert [(end["art"], end["strip"]) for op in crimps for end in op["fields"]["crimpEnds"]] == [("НВИ 2,5-4", "5–6"), ("КТ-20", "3,0 - 3,5")]
 
 
+@pytest.mark.parametrize("wire, strip", [("UL1007 22 AWG", "3,0-3,5"), ("UL1007 28 AWG", "2,0-2,5"), ("UL1007 20 AWG", "")])
+@pytest.mark.parametrize("turned", [False, True])
+def test_the_sheet_of_the_crimp_prints_the_row_the_machine_is_set_by(wire, strip, turned):
+    """One terminal in two rows, for different sections. The generator sets the cut of the 22 AWG wire to 3,5, of the 28 AWG one to 2,5,
+    and has no number for 20 AWG (tcGenTerStrip.test.tsx, the same rows); the sheet of the crimp takes the same rows."""
+    rows = [TerminalRecord(article="X", strip="2,0-2,5", awg_from="30", awg_to="26"), TerminalRecord(article="X", strip="3,0-3,5", awg_from="24", awg_to="22")]
+    config = deepcopy(FIXTURE["otp"])
+    crimp = next(op for op in config["ops"] if op["type"] == "prsTerm")
+    crimp["ep"].update(termArt="X", termName="X")
+    crimp["wires"] = [{**crimp["wires"][0], "art": wire, "name": wire}]
+
+    [norm] = next(op for op in enrich_terminal_norms(config, rows[::-1] if turned else rows)["ops"] if op["type"] == "prsTerm")["terminalNorm"]["bySection"]
+    assert norm["strip"] == strip
+
+
 def test_a_length_the_base_has_twice_is_said_to_be_missing_wherever_the_cut_is_read():
     """Two active rows of one terminal: the generator takes neither. The sheet says so in the strip, the queue has no number and a
     warning, ОБ.019 none."""

@@ -1188,12 +1188,13 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const term = gen.getCompById(ep.termId);
     if (!term || !refs) return;
     const article = term.art || term.name;
-    const rec = gen.findTerRecord_(article), rivals = gen.terRivals_(article);
+    const rows = gen.terRowsAt_(ep), rec = rows.length === 1 ? rows[0] : null, rivals = gen.terRivals_(article);
     const edits: Record<string, string> = { ...(terEdits[ep.id] || {}) };
     const ownStrip = (ep.stripLen || "").trim();
     if (ownStrip && ownStrip !== (rec?.strip || "").trim()) edits.strip = ownStrip;
     const note = (text: string, error: boolean, busy = false) => setTerNotes((current) => ({ ...current, [ep.id]: { text, error, busy } }));
-    const problem = rivals.length ? `В БД.ТЕР несколько строк этого артикула: ${quotedArts(rivals)} — в какую писать, неизвестно. Оставьте одну действующую, лишнюю уберите в архив.` : terEditProblem(edits);
+    const problem = rivals.length ? `В БД.ТЕР несколько строк этого артикула: ${quotedArts(rivals)} — в какую писать, неизвестно. Оставьте одну действующую, лишнюю уберите в архив и обновите страницу.`
+      : rows.length > 1 ? `В БД.ТЕР несколько строк «${article}» на разные сечения — в какую писать, неизвестно. Правьте их в «Базе данных» и обновите страницу.` : terEditProblem(edits);
     if (problem) { note(problem, true); return; }
     const created = !rec?.id;
     if (created && !window.confirm(`Артикула «${article}» нет в БД.ТЕР.\nДобавить новую запись?`)) return;
@@ -1484,24 +1485,28 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const routedList = pinRouted(gen, S, ep);
     const conn = gen.getCompById(ep.connId);
     const term = gen.getCompById(ep.termId);
-    const ter = term ? gen.findTerRecord_(term.art) : null, terRivals = term ? gen.terRivals_(term.art) : [];
+    const terRows = term ? gen.terRowsAt_(ep) : [], ter = terRows.length === 1 ? terRows[0] : null, terRivals = term ? gen.terRivals_(term.art) : [];
     const set = (patch: Partial<Endpoint>) => update((current) => updateEndpoint(D, current, ep.id, patch));
     // ТУТ на чашки (b6, 17.12): выбор технолога или подбор по Ø провода; несколько подходят или ни одна — вопрос.
     const tutPick = crimp ? { comp: null, note: "", options: [] as Comp[] } : gen.solderTutPick_(ep);
-    const terValues = { lPlus: ter?.lPlus || "", lMinus: ter?.lMinus || "", step: ter?.step || "", applicator: ter?.applicator || "", ...(terEdits[ep.id] || {}) };
+    // Строк терминала на разные сечения несколько — поле пустое там, где они расходятся.
+    const cell = (key: "lPlus" | "lMinus" | "step" | "applicator") => (ter ? ter[key] || "" : terRows.length ? gen.terCell_(ep, key) : "");
+    const terValues = { lPlus: cell("lPlus"), lMinus: cell("lMinus"), step: cell("step"), applicator: cell("applicator"), ...(terEdits[ep.id] || {}) };
     const edits = terEdits[ep.id];
     // Длина зачистки у разъёма (stripLen) — своя для этого разъёма; в БД.ТЕР она попадает только кнопкой «Записать в БД».
     const stripOwn = (ep.stripLen || "").trim();
-    const stripDb = (ter?.strip || "").trim();
+    // У проводов разного сечения длины из базы разные — каждому своя: показаны обе. Строки её не называют — `stripOpen`: почему.
+    const stripDbs = terRows.length ? gen.terStrips_(ep) : [], stripDb = stripDbs.length === 1 ? stripDbs[0] : "", stripOpen = terRows.length > 1 ? gen.openStrip_(ep) : "";
     // Поле видно и проверяется у всякого конца, чью длину берёт сборка, — и когда терминал сняли, а набранная длина осталась. Берёт станок — в поле одно
     // число, каким он её возьмёт, а диапазон базы — рядом.
     const stripTaker = crimp ? gen.stripTaker_(ep) : "", stripRange = stripDb.replace(/\s*[-–—]\s*/, "–");
-    const stripCut = stripDb && stripTaker === "machine" ? cutterStrip_(stripDb) : stripDb;
+    const stripCut = stripTaker === "machine" ? stripDbs.map((text) => cutterStrip_(text)).join(" / ") : stripDbs.join(" / ");
     const stripDirty = !!stripOwn && stripOwn !== stripDb;
     const terDirty = stripDirty || (!!edits && (ter ? terChanges(ter, edits).length > 0 : Object.values(edits).some((value) => !!value?.trim())));
-    const stripNeeded = crimp && (!ep.otp || !!stripTaker) && !stripOwn && !stripDb;
-    const stripField = <Field label="Зачистка" className="mid" title={stripCut === stripDb || stripOwn ? undefined : `В БД.ТЕР — ${stripRange} мм. Станок ставит одно число: большее.`}
-      hint={stripOwn ? undefined : stripDb ? (stripCut === stripDb ? "из БД" : `из БД ${stripRange}`) : stripNeeded ? <span className="tone-danger">{term ? (terRivals.length ? "не взята" : "нет в БД") : "не задана"}</span> : undefined}>
+    const stripNeeded = crimp && (!ep.otp || !!stripTaker) && !stripOwn && !stripDbs.length;
+    const stripField = <Field label="Зачистка" className="mid" title={stripOwn ? undefined : stripDbs.length > 1 ? "В БД.ТЕР несколько строк этого терминала: у провода каждого сечения — длина своей строки." : stripCut === stripDb ? undefined
+      : `В БД.ТЕР — ${stripRange} мм. Станок ставит одно число: большее.`}
+      hint={stripOwn ? undefined : stripDbs.length > 1 ? "из БД по сечению" : stripDb ? (stripCut === stripDb ? "из БД" : `из БД ${stripRange}`) : stripNeeded ? <span className="tone-danger">{term ? (terRivals.length || terRows.length > 1 ? "не взята" : "нет в БД") : "не задана"}</span> : undefined}>
       <NumInput unit="мм" aria-label={`Зачистка ${name}`} value={ep.stripLen || ""} placeholder={stripCut || "—"} aria-invalid={stripNeeded || undefined} onChange={(event) => set({ stripLen: event.target.value })} /></Field>;
     // Своя разделка оболочки у обжимного конца (осталась от пайки или восстановлена из карты) действует на резку — и видна. Обычно её нет: разделка — у кабеля.
     const jacketField = crimp && ep.jacket !== undefined && gen.activeWires_().some((w) => gen.isJacketedCable_(w) && routedList.includes(w.idx))
@@ -1518,6 +1523,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     // «Применить» подставляет аппликатор подбора в поле БД.ТЕР, когда подбор однозначен и отличается от записанного.
     const picks = norm ? norm.by_section.filter((item) => item.found && item.applicator) : [];
     const pickApplicator = picks.length && picks.every((item) => item.applicator === picks[0].applicator) ? picks[0].applicator : "";
+    // Подбор спрашивает сервер по артикулу состава, а строку нашёл генератор — по другому десятичному знаку: ответ подбора не о ней.
+    const otherSign = terRows.length ? gen.terOtherSign_(term?.art) : "";
     const pinEnd = pinEnds.find((end) => end.id === ep.id);
     // Терминалов на разъём — по жилам, что сюда приходят (часть жил кабеля может идти на другой разъём или не участвовать).
     const routedSet = new Set(routedList);
@@ -1567,8 +1574,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         <div className="gfield"><span className="gfield-label">Монтаж</span>
           <Seg label={`Монтаж ${name}`} value={crimp ? "crimp" : "solder"} options={[["crimp", "Обжим"], ["solder", "Пайка"]]} onChange={(method) => set({ method })} /></div>
         {crimp && <Field label="Терминал"
-          hint={term ? <span className={ter ? undefined : "tone-danger"} title={terRivals.length ? `В БД.ТЕР: ${quotedArts(terRivals)}. Длина зачистки и L+/L− не взяты ни из одной строки: оставьте одну действующую, лишнюю уберите в архив.` : undefined}>
-            {termCount} шт{ter ? "" : terRivals.length ? ` · ${terRivals.length} ${plural(terRivals.length, "строка", "строки", "строк")} в БД.ТЕР` : " · нет в БД.ТЕР"}</span> : undefined}>
+          hint={term ? <span className={terRows.length && !stripOpen ? undefined : "tone-danger"} title={terRivals.length ? `В БД.ТЕР: ${quotedArts(terRivals)}. Длина зачистки и L+/L− не взяты ни из одной строки: оставьте одну действующую, лишнюю уберите в архив и обновите страницу.`
+            : stripOpen ? `Длина зачистки не взята: ${stripOpen}.` : undefined}>
+            {termCount} шт{stripOpen ? ` · ${terRows.length} ${plural(terRows.length, "строка", "строки", "строк")} в БД.ТЕР` : terRows.length ? "" : terRivals.length ? ` · ${terRivals.length} ${plural(terRivals.length, "строка", "строки", "строк")} в БД.ТЕР` : " · нет в БД.ТЕР"}</span> : undefined}>
           {selectComps(bomTerms, ep.termId, (id) => set({ termId: id }), `Терминал ${name}`)}</Field>}
         {complex && <Field label="Наименование по чертежу" className="lead"><input value={ep.label} placeholder="напр. GIMBAL, NODE, PWR…" onChange={(event) => set({ label: event.target.value })} /></Field>}
         {/* «Межплатная» (b3, 17.12): обозначение разъёма по чертежу — в названиях операций и метках «По разъёмам» вместо «А1». */}
@@ -1591,8 +1599,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         </>}
       </div>}
       {crimp && norm && norm.by_section.length > 0 && <div className="ep-norm">
-        <span>Подбор по сечению: {norm.by_section.map((item) => `${item.section || "сечение?"} → ${item.found ? `${item.applicator || "аппл. —"}, h=${item.crimp_height || "—"}${item.pull_force ? `, F=${item.pull_force}` : ""}${item.range_only ? " (по вилке)" : ""}` : "нет нормы"}`).join("; ")}</span>
-        {pickApplicator && pickApplicator !== terValues.applicator && <button type="button" className="btn-link" title={`Аппликатор ${pickApplicator} — в поле «Аппликатор»`} onClick={() => setTer("applicator", pickApplicator)}>Применить</button>}
+        <span>Подбор по сечению: {otherSign ? `в БД — «${otherSign}»; норма попадёт на лист, если в контакте один провод` : norm.by_section.map((item) => `${item.section || "сечение?"} → ${item.found ? `${item.applicator || "аппл. —"}, h=${item.crimp_height || "—"}${item.pull_force ? `, F=${item.pull_force}` : ""}${item.range_only ? " (по вилке)" : ""}` : "нет нормы"}`).join("; ")}</span>
+        {!otherSign && pickApplicator && pickApplicator !== terValues.applicator && <button type="button" className="btn-link" title={`Аппликатор ${pickApplicator} — в поле «Аппликатор»`} onClick={() => setTer("applicator", pickApplicator)}>Применить</button>}
       </div>}
       {crimp ? <div className="chip-row ep-opts">
         <Chip checked={ep.otp} onChange={(on) => set({ otp: on })}>Без зачистки (OTP)<small>провод зачищен заранее</small></Chip>
@@ -2433,17 +2441,20 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           const own = S.topology?.ends?.find((e) => sameWireEnd(e.end, end))?.at;
           if (own?.kind !== "lug") return null;
           const label = `Наконечник № ${row.num}, конец ${endRu(side)}`, kit = own.material;
-          const rivals = lugRivals(D.lugRecords || [], "art" in kit ? kit.art : components.find((c) => c.id === kit.compId)?.art || "");
+          const lugArtOf = (material: typeof kit) => ("art" in material ? material.art : components.find((c) => c.id === material.compId)?.art || "");
+          // Несколько строк наконечника на разные сечения — берётся строка этого провода; по сечению её не выбрать — `open`: почему.
+          const lugRow = (art: string) => { const found = lugByArt(D.lugRecords || [], art), w = gen.activeWires_().find((x) => x.idx === row.idx); return w ? gen.lugFor_(D.lugRecords || [], found, w) : { rec: found, open: "" }; };
+          const rivals = lugRivals(D.lugRecords || [], lugArtOf(kit)), { open: lugOpen } = lugRow(lugArtOf(kit));
           return <div className="form-grid" style={{ padding: "8px 0" }} role="group" aria-label={label}>
             <b className="wide">{label}</b>
             <TopologyMaterialSelect label={`Материал: ${label}`} value={own.material} options={lugMaterials} onChange={(material) => {
-              const art = "art" in material ? material.art : components.find((c) => c.id === material.compId)?.art || "";
-              const rec = lugByArt(D.lugRecords || [], art);
-              // Две строки этого наконечника в базе: числа прежнего наконечника ему не достаются — их вводят.
-              const kept = lugRivals(D.lugRecords || [], art).length ? { strip: "", lPlus: "", lMinus: "" } : own;
+              const art = lugArtOf(material), { rec, open } = lugRow(art);
+              // Числа не взять ни из одной строки этого наконечника: числа прежнего ему не достаются — их вводят.
+              const kept = open || lugRivals(D.lugRecords || [], art).length ? { strip: "", lPlus: "", lMinus: "" } : own;
               setAttachment(end, { ...own, material, crimp: lugCrimpOf(rec?.type || art) || own.crimp, strip: cutterStrip_(rec?.strip || "") || kept.strip, lPlus: rec?.lPlus ?? kept.lPlus, lMinus: rec?.lMinus ?? kept.lMinus });
             }} />
             {rivals.length > 0 && <small className="wide tone-danger" style={{ whiteSpace: "normal" }}>В БД.ТЕР несколько строк этого наконечника: {quotedArts(rivals)} — длина и припуски не взяты ни из одной.</small>}
+            {lugOpen && <small className="wide tone-danger" style={{ whiteSpace: "normal" }}>Длина и припуски не взяты: {lugOpen}.</small>}
             <label className="gfield"><span>Обжим</span><select style={{ minHeight: 40 }} aria-label={`Обжим: ${label}`} value={own.crimp} onChange={(e) => setAttachment(end, { ...own, crimp: e.target.value as typeof own.crimp })}>
               <option value="ferrule">Обжим втулочного наконечника</option><option value="lug">Обжим наконечника</option><option value="tube">Обжим трубчатого наконечника</option>
             </select></label>

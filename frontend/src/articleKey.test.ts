@@ -8,7 +8,8 @@ import { pairsFromSeries, normalizeTerminalArt } from "./terminalPick";
 
 /*
  * Состав пишет «НВИ 2,5-4», база — «НВИ 2.5-4»: генератор строки не находил и предлагал «Записать в БД» то, что там уже есть; а «1.0» читал как «10».
- * Написания — общие с сервером: __fixtures__/articleKeys.json, та же проверка его ключа — backend/tests/references/test_article_keys.py.
+ * Написания — общие с сервером: __fixtures__/articleKeys.json; его половина — backend/tests/references/test_article_keys.py. Доказано это для базы с одной строкой
+ * артикула: рядом с другими строками первый проход сервера отвечает иначе (articleKey.ts).
  */
 const GROUPS = fixture.groups as Array<{ key: string; spellings: string[]; why: string }>;
 const KNOWN = GROUPS.filter((group) => group.key.length >= 3);
@@ -39,7 +40,7 @@ describe("which row is taken when the base has several of one article", () => {
     ["of several archived none is written so — neither", [rec("a", "КТ-1,5", true), rec("b", "КТ 1.5", true)], "КТ_1.5", ["КТ 1.5", "КТ-1,5"]],
     ["«X(N)» is an article of its own: no live row for the archived «X»", [rec("old", "SXH-001T-P0.6", true), rec("reel", "SXH-001T-P0,6(N)")], "SXH-001T-P0.6", "old"],
     ["«X» and «X(N)», both live, are two contacts", [rec("plain", "SXH-001T-P0.6"), rec("reel", "SXH-001T-P0.6(N)")], "SXH-001T-P0,6", "plain"],
-    ["rows written the same are one terminal: the first", [rec("first", "КТ-1,5"), rec("second", "кт - 1,5")], "КТ-1.5", "first"],
+    ["rows written the same are one terminal: the first (which of them a wire gets, its section says)", [rec("first", "КТ-1,5"), rec("second", "кт - 1,5")], "КТ-1.5", "first"],
     ["the BAG article of one row and the REEL article of another", [rec("reel", "КТ-1,5"), rec("bag", "КТ-9", false, "КТ-1.5")], "КТ-1,5", ["КТ-1,5", "КТ-1.5"]],
     ["nothing asked, nothing found", [rec("a", "КТ-1,5")], " - ", []],
   ] as const)("%s", (_name, rows, art, expected) => expect(pick([...rows], art)).toEqual(expected));

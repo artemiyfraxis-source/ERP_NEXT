@@ -718,6 +718,7 @@ def _bare_sleeve_steps(op: Mapping[str, Any], config: Mapping[str, Any]) -> list
     strip = config.get("strip") if isinstance(config.get("strip"), Mapping) else {}
     # The same source as the splice figure: the generator's common strip (`build_config.strip`), its length is the card's own.
     strip_mm = str(strip.get("lenA") or strip.get("lenB") or "").strip().replace(".", ",") if strip.get("a") or strip.get("b") else ""
+    strip_mm = "" if strip_mm == _NO_DATA else strip_mm  # several rows of the terminal and none taken: no length, as without one
     strip_text = (f"Зачистить провода каждой стороны сростка на {strip_mm} мм, " if strip_mm else
                   "Зачистить провода каждой стороны сростка на половину длины гильзы (длина гильзы — по ДИ, нет в карте), ")
     work = [

@@ -63,6 +63,14 @@ export const chipWidth = (label: string) => textWidth(label, 12) * 1.04 + 18;
 /** «<что> — нет в карте». */
 export const gapText = (what: string) => `${what} — ${FIG_GAP}`;
 
+/** Длина зачистки для рисунков сростка — из общей разделки сборки (`build_config.strip`). «⚠ НЕТ ДАННЫХ» генератора (в базе несколько строк терминала, и ни одна не взята) — та
+ *  же пустая длина: рисунок ставит плашку пробела. */
+export function commonStripLen(config: unknown): string {
+  const strip = (config as { strip?: Record<string, unknown> | null } | null | undefined)?.strip ?? {};
+  const len = strip.a || strip.b ? String(strip.lenA || strip.lenB || "").trim() : "";
+  return /^⚠\s*нет данных$/i.test(len) ? "" : len;
+}
+
 /** Цвет жилы по названию провода (слово цвета в имени), без слова — серо-синий. */
 export function wireFill(name: string): string {
   return wireColor(name);

@@ -99,12 +99,18 @@ export const clean = (text: string) => checkId(text.replace(/^[•·\-\s]+/, "")
 /** Два написания одного артикула в базе («НВИ 2.5-4» и «НВИ 2,5-4»): генератор не берёт ни одну строку (tcGenLogic.terRivals_, tcGenLugs.lugRivals). */
 const TWO_ROWS = /несколько строк(?: с артикулом «[^»]*»)?: «([^»]+)»(?:, «[^»]+»)+/;
 
+/** Строки одного артикула на разные сечения, из которых проводу не взять припуска (tcGenLogic.openAllowanceWarnings_). */
+const ROWS_APART = /в БД\.ТЕР несколько строк «([^»]+)» \(/;
+
 /** Предупреждения формы: провод вне диапазона контакта ведёт к полю «Терминал А1», две строки базы на один артикул — к ним. */
 function formWarning(text: string): CheckItem {
   const shown = clean(text), twice = TWO_ROWS.exec(text);
   // Обе строки названы своим написанием: десятичная точка здесь не заменяется запятой, иначе они читались бы одинаково.
   if (twice) return { id: checkId(text), level: "warn", title: "Две строки базы на один артикул", text: checkId(text), where: "в «Базе данных»",
     target: { kind: "terminal", art: twice[1] }, fixLabel: "Открыть строки…", stored: checkId(text) };
+  const apart = ROWS_APART.exec(text);
+  if (apart) return { id: checkId(text), level: "warn", title: "Припуск по сечению не выбрать", text: checkId(text), where: "в «Базе данных»",
+    target: { kind: "terminal", art: apart[1] }, fixLabel: "Открыть строки…", stored: checkId(text) };
   // «… вне диапазона терминала A «…»» — сторона латиницей (A/B), по правилам 7 — «А» / «Б»; поле формы подписано ключом конца —
   // «Терминал А1», «Терминал В1» (ключ от правил не зависит).
   const terminal = /вне диапазона терминала\s+([АБВAB])(\d*)\s/.exec(shown);

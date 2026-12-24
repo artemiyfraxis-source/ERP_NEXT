@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { TcGenerator } from "./TcGenerator";
+import { resetGeneratorRefs, TcGenerator } from "./TcGenerator";
 import type { KitsetBom, ProjectTechcard } from "./api";
 import { formConfig, stateFromConfig } from "./genConfigRestore";
 import { cableRecFromFields, CRIMP_BOTH_, cutterStrip_, GEN_RULES_, initState, makeGen, terFromFields, updateEndpoint, withEndNames_, type Comp, type Endpoint, type GenData, type GenState, type TerRec } from "./tcGenLogic";
@@ -43,7 +43,7 @@ const cutFixtureNow = () => ({ ...Object.fromEntries(PATHS.map(([name, D, make])
 /** Что получит станок: зачистка своей операции резки, а нет её — общая разделка сборки. */
 const cutOf = (cfg: Row) => { const strip = ((cfg.ops as Row[]).find((op) => /^cutWire/.test(String(op.type)))!.strip ?? cfg.strip) as Row; return [strip.lenA, strip.lenB]; };
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); window.localStorage.clear(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); window.localStorage.clear(); resetGeneratorRefs(); });
 
 describe("one number for the cutting machine", () => {
   it.each([["3,0 - 3,5", "3,5"], ["5–6", "6"], ["2,50—3,50", "3,50"], ["6,35 - 7,62 (справочно)", "7,62"], ["3 - 3", "3"], ["3,5 - 3,0", "3,5"], ["2.9 - 3.4 мм", "3.4"], ["2,8", "2,8"], ["2,8 (справочно)", "2,8"], ["—", "—"], ["", ""],
@@ -311,14 +311,14 @@ describe("a card without a saved form", () => {
 });
 
 describe("on the form", () => {
-  /** Генератор новой карты; в базе — «КТ-1.5», в составе — «КТ-1,5». Что записано в базу, — в `sent`. */
-  async function open(strip: string, cable: Comp = WIRES[0], twin = "") {
+  /** Генератор новой карты; в базе — «КТ-1.5», в составе — «КТ-1,5» (`art`). `rows` — другие строки базы, `norm` — ответ подбора по сечению. Что записано в базу, — в `sent`. */
+  async function open(strip: string, cable: Comp = WIRES[0], twin = "", { art = "КТ-1,5", rows = [], norm = [] }: { art?: string; rows?: Array<Record<string, string>>; norm?: Row[] } = {}) {
     const sent: string[] = [], fields = { terArticle: "КТ-1.5", terStrip: strip, terLPlus: "4", terApplicator: "S19", terStep: "2,5" };
-    const records = [fields, ...(twin ? [{ ...fields, terArticle: twin, terStrip: "7–8" }] : [])].map((own, i) => ({ id: `t${i + 1}`, tab: "ter", display_text: "", source_sheet: "", fields: own }));
+    const records = (rows.length ? rows : [fields, ...(twin ? [{ ...fields, terArticle: twin, terStrip: "7–8" }] : [])]).map((own, i) => ({ id: `t${i + 1}`, tab: "ter", display_text: "", source_sheet: "", fields: own }));
     vi.spyOn(window, "confirm").mockImplementation((text) => { sent.push(`вопрос: ${text}`); return true; });
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const path = String(input), method = init?.method ?? "GET";
-      let body: unknown = { metadata: null, columns: [], records: [], items: [], series: [], cards: [], by_section: [], applicator: "", crimp_height: "", pull_force: "" };
+      let body: unknown = { metadata: null, columns: [], records: [], items: [], series: [], cards: [], by_section: norm, applicator: "", crimp_height: "", pull_force: "" };
       if (path.split("?")[0] === "/api/techcards/templates") body = { metadata: null, items: TEMPLATES.map((t) => ({ ...t, code: t.id, side: "", name: t.id, steps: 1, tooling: 1 })) };
       if (path.startsWith("/api/references/tech-operations")) {
         if (method !== "GET") sent.push(`${method} ${path.split("/").at(-1)} ${init!.body}`);
@@ -328,7 +328,7 @@ describe("on the form", () => {
       return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
     });
     const kit: KitsetBom = { project: "P-1", index: "КБ1", name: "Жгут опытный 180мм", run: "10", part_qty: "10", calc_source: "", calc_ops: [],
-      components: [cable, { id: "ta", type: "Терминал", name: "КТ-1,5", art: "КТ-1,5", qty: 2 }, { id: "hub", type: "Соед", name: "Колодка К-2", art: "Колодка К-2", qty: 2 }].map((c) => ({ ...c, kd: "" }) as KitsetBom["components"][number]) };
+      components: [cable, { id: "ta", type: "Терминал", name: art, art, qty: 2 }, { id: "hub", type: "Соед", name: "Колодка К-2", art: "Колодка К-2", qty: 2 }].map((c) => ({ ...c, kd: "" }) as KitsetBom["components"][number]) };
     const card = { id: "40000000-0000-0000-0000-000000000071", version: 1, project: "P-1", item_index: "КБ1", product_name: kit.name, source_calculation: "", deadline: null, status: "Черновик", revision: 0, manual_operation_keys: [], document: null,
       created_at: "2026-12-23T10:00:00+01:00", updated_at: "2026-12-23T10:00:00+01:00", issued_at: null } as unknown as ProjectTechcard;
     render(<TcGenerator card={card} busy={false} onBuild={vi.fn().mockResolvedValue(true)} onDiscard={vi.fn()} kit={kit} />);
@@ -363,17 +363,66 @@ describe("on the form", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Межплатная" })); // провод и его длина — из состава и названия
     const end = within(await screen.findByLabelText("Нормы терминала А1"));
     const [hint] = screen.getAllByText(/строки в БД\.ТЕР/);
-    expect([hint.textContent, hint.title]).toEqual(["1 шт · 2 строки в БД.ТЕР", "В БД.ТЕР: «КТ 1,5», «КТ-1.5». Длина зачистки и L+/L− не взяты ни из одной строки: оставьте одну действующую, лишнюю уберите в архив."]);
+    expect([hint.textContent, hint.title]).toEqual(["1 шт · 2 строки в БД.ТЕР", "В БД.ТЕР: «КТ 1,5», «КТ-1.5». Длина зачистки и L+/L− не взяты ни из одной строки: оставьте одну действующую, лишнюю уберите в архив и обновите страницу."]);
     expect([field().getAttribute("placeholder"), end.getByText("не взята").className, (end.getByLabelText("L+ А1") as HTMLInputElement).value]).toEqual(["—", "tone-danger", ""]);
     fireEvent.change(end.getByLabelText("L− А1"), { target: { value: "3" } });
     fireEvent.click(end.getByRole("button", { name: "Записать в БД" }));
-    expect(await end.findByRole("alert")).toHaveTextContent("В БД.ТЕР несколько строк этого артикула: «КТ 1,5», «КТ-1.5» — в какую писать, неизвестно. Оставьте одну действующую, лишнюю уберите в архив.");
+    expect(await end.findByRole("alert")).toHaveTextContent("В БД.ТЕР несколько строк этого артикула: «КТ 1,5», «КТ-1.5» — в какую писать, неизвестно. Оставьте одну действующую, лишнюю уберите в архив и обновите страницу.");
     expect(sent).toEqual([]);
     toCheck();
     const line = within(checkList()).getByText(/^Две строки базы на один артикул/).closest("li")!;
     expect(line).toHaveTextContent("В БД.ТЕР несколько строк с артикулом «КТ-1,5»: «КТ 1,5», «КТ-1.5» — длина зачистки и L+/L− не взяты ни из одной.");
     fireEvent.click(within(line).getByRole("button", { name: "Открыть строки…" }));
     expect(String(opened.mock.calls[0][0])).toContain(`section=references&tab=ter&q=${encodeURIComponent("КТ 1,5")}`);
+  });
+
+  const HONEST = "в БД — «КТ-1.5»; норма попадёт на лист, если в контакте один провод", ANSWER = "0,2 мм² → A9, h=0,9";
+  it.each([
+    ["КТ-1,5", false, HONEST],
+    // Первый проход сервера нашёл бы по запятой и чужую строку, без неё записанную: её нормы не показаны и не предложены.
+    ["КТ-1,5", true, HONEST],
+    // Записано так же, как в базе, или со словом изготовителя впереди: подбор сервера — о той же строке.
+    ["КТ-1.5", true, ANSWER], ["КВТ КТ-1.5", true, ANSWER], ["КТ-1.5", false, "0,2 мм² → нет нормы"],
+  ])("«Подбор по сечению» for «%s» of the kit, the server %s: %s", async (art, found, text) => {
+    const { end } = await open("2,0 - 2,5", WIRES[0], "", { art, norm: [{ section: "0,2 мм²", found, applicator: found ? "A9" : "", crimp_height: "0,9", pull_force: "", range_only: false }] });
+    expect((await screen.findAllByText(/^Подбор по сечению/))[0].textContent).toBe(`Подбор по сечению: ${text}`);
+    expect(screen.queryAllByRole("button", { name: "Применить" }).length > 0).toBe(text === ANSWER);
+    expect((end.getByLabelText("L+ А1") as HTMLInputElement).value).toBe("4"); // значения строки базы стоят в полях
+  });
+
+  describe("rows of one article for different sections", () => {
+    const at = (awgFrom: string, awgTo: string, terStrip: string, terLPlus: string) => ({ terArticle: "X", awgFrom, awgTo, terStrip, terLPlus, terStep: "2,5", terApplicator: "S19" });
+    const X = { art: "X", rows: [at("30", "26", "2,0-2,5", "2"), at("24", "22", "3,0-3,5", "5")] };
+
+    it("the card shows the row of the wire, and «Записать в БД» changes that row", async () => {
+      const { sent, end, field } = await open("", wire("w", "UL1007 22 AWG"), "", X);
+      preStripped();
+      expect([field().getAttribute("placeholder"), end.getByText("из БД 3,0–3,5").textContent, (end.getByLabelText("L+ А1") as HTMLInputElement).value]).toEqual(["3,5", "из БД 3,0–3,5", "5"]);
+      expect(screen.queryByText(/в БД\.ТЕР/)).not.toBeInTheDocument();
+      fireEvent.change(end.getByLabelText("L− А1"), { target: { value: "3" } });
+      fireEvent.click(end.getByRole("button", { name: "Записать в БД" }));
+      await waitFor(() => expect(sent).toEqual([`PATCH t2 ${JSON.stringify({ edits: [{ field: "terLMinus", old: "", value: "3" }] })}`]));
+    });
+
+    it("where the section does not decide: the card says why, «Записать в БД» writes nothing, «Проверить» stops at the field", async () => {
+      const { field, sent } = await open("", wire("w", "UL1007 20 AWG"), "", X), why = "в БД.ТЕР несколько строк «X» (30–26 AWG — 2,0–2,5 мм; 24–22 AWG — 3,0–3,5 мм), и какая из них для провода «UL1007 20 AWG», по сечению не определить";
+      fireEvent.click(screen.getByRole("tab", { name: "Межплатная" })); // провод и его длина — из состава и названия
+      const end = within(await screen.findByLabelText("Нормы терминала А1"));
+      preStripped();
+      const [hint] = screen.getAllByText(/строки в БД\.ТЕР/);
+      expect([hint.textContent, hint.title, field().getAttribute("placeholder"), end.getByText("не взята").className, (end.getByLabelText("L+ А1") as HTMLInputElement).value]).toEqual(["1 шт · 2 строки в БД.ТЕР", `Длина зачистки не взята: ${why}.`, "—", "tone-danger", ""]);
+      fireEvent.change(end.getByLabelText("L− А1"), { target: { value: "3" } });
+      fireEvent.click(end.getByRole("button", { name: "Записать в БД" }));
+      expect(await end.findByRole("alert")).toHaveTextContent("В БД.ТЕР несколько строк «X» на разные сечения — в какую писать, неизвестно. Правьте их в «Базе данных» и обновите страницу.");
+      expect(sent).toEqual([]);
+      toCheck();
+      expect(checkList()).toHaveTextContent(`Поле «Зачистка А1»: ${why}. Введите длину в это поле или поправьте строки базы (сечения; лишнюю — в архив) и обновите страницу.`);
+      fireEvent.click(within(checkList()).getAllByRole("button", { name: "Исправить…" })[0]);
+      await waitFor(() => expect(field()).toHaveFocus());
+      fireEvent.change(field(), { target: { value: "3" } });
+      toCheck();
+      expect(checkList()).not.toHaveTextContent("Введите длину в это поле");
+    });
   });
 
   it("words instead of a length stop «Проверить ЭТК» at the field; a number typed there lets it go", async () => {
@@ -389,8 +438,7 @@ describe("on the form", () => {
     expect(checkList()).not.toHaveTextContent("не число");
   });
 
-  it("a wrong number left from before the terminal was taken off, or from soldering, still has its field to be corrected in", async () => {
-    const { field } = await open("2,0 - 2,5", CABLE), jacket = () => screen.getByLabelText("Разделка оболочки А1");
+  describe("a wrong number left from before still has its field to be corrected in", () => {
     const fix = async (text: string, get: () => HTMLElement) => {
       toCheck();
       expect(checkList()).toHaveTextContent(text);
@@ -400,26 +448,37 @@ describe("on the form", () => {
       expect(get()).toBeInTheDocument(); // пока поле пустое, оно не пропадает из-под рук
       fireEvent.change(get(), { target: { value: "15" } });
     };
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 250)); });
-    fireEvent.change(screen.getByLabelText("Кабель 1"), { target: { value: "cab" } });
-    // Своей разделки оболочки у обжимного конца нет — поля тоже.
-    expect(screen.queryByLabelText("Разделка оболочки А1")).not.toBeInTheDocument();
-    const method = within(screen.getByRole("radiogroup", { name: "Монтаж А1" }));
-    fireEvent.click(method.getByRole("radio", { name: "Пайка" }));
-    fireEvent.change(jacket(), { target: { value: "15,," } });
-    fireEvent.click(method.getByRole("radio", { name: "Обжим" }));
-    await fix("Поле «Разделка оболочки А1»: «15,,» — не число", jacket);
+    const cable = async () => {
+      const { field } = await open("2,0 - 2,5", CABLE);
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 250)); });
+      fireEvent.change(screen.getByLabelText("Кабель 1"), { target: { value: "cab" } });
+      return field;
+    };
 
-    // Без роторного станка длину берёт «Разделка кабеля» — и у конца, с которого сняли терминал: поле остаётся.
-    fireEvent.click(screen.getByLabelText(/^Роторный станок/));
-    fireEvent.change(field(), { target: { value: "3,5," } });
-    fireEvent.change(screen.getByLabelText("Терминал А1"), { target: { value: "" } });
-    await fix("Поле «Зачистка А1»: «3,5,» — не число", field);
-    toCheck();
-    expect(checkList()).not.toHaveTextContent("не число");
-    // Верное число видно так же, а не взял его никто — нет и поля.
-    expect(field()).toHaveValue("15");
-    fireEvent.click(screen.getByLabelText(/^Роторный станок/));
-    expect(screen.queryByLabelText("Зачистка А1")).not.toBeInTheDocument();
+    it("the jacket, from soldering", async () => {
+      await cable();
+      const jacket = () => screen.getByLabelText("Разделка оболочки А1"), method = within(screen.getByRole("radiogroup", { name: "Монтаж А1" }));
+      // Своей разделки оболочки у обжимного конца нет — поля тоже.
+      expect(screen.queryByLabelText("Разделка оболочки А1")).not.toBeInTheDocument();
+      fireEvent.click(method.getByRole("radio", { name: "Пайка" }));
+      fireEvent.change(jacket(), { target: { value: "15,," } });
+      fireEvent.click(method.getByRole("radio", { name: "Обжим" }));
+      await fix("Поле «Разделка оболочки А1»: «15,,» — не число", jacket);
+    });
+
+    it("the strip, from before the terminal was taken off", async () => {
+      const field = await cable();
+      // Без роторного станка длину берёт «Разделка кабеля» — и у конца, с которого сняли терминал: поле остаётся.
+      fireEvent.click(screen.getByLabelText(/^Роторный станок/));
+      fireEvent.change(field(), { target: { value: "3,5," } });
+      fireEvent.change(screen.getByLabelText("Терминал А1"), { target: { value: "" } });
+      await fix("Поле «Зачистка А1»: «3,5,» — не число", field);
+      toCheck();
+      expect(checkList()).not.toHaveTextContent("не число");
+      // Верное число видно так же, а не взял его никто — нет и поля.
+      expect(field()).toHaveValue("15");
+      fireEvent.click(screen.getByLabelText(/^Роторный станок/));
+      expect(screen.queryByLabelText("Зачистка А1")).not.toBeInTheDocument();
+    });
   });
 });
