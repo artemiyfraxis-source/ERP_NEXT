@@ -695,6 +695,22 @@ def test_a_load_takes_the_spelling_an_active_record_has(references_api, active_f
     assert _stored(sessions, str(shelved.id)).fields.get("terStep", "") == ""
 
 
+def test_the_generators_form_takes_the_active_of_two_spellings(references_api):  # noqa: F811
+    """«Molex 97030-0001» of the form: two active rows under one key are nobody's; one of them archived as a duplicate — the norm of the other (review of #1673)."""
+    client = references_api
+    assert client.put(f"{URL}/snapshot", json={"schema_version": 14, "records": [
+        {"tab": "ter", "display_text": article, "source_sheet": "БД.ТЕР", "fields": {"terArticle": article, "terCrimpHeight": height, "awgFrom": "24", "awgTo": "20"}}
+        for article, height in (("97030-0001", "0,90"), ("970300001", "1,10"))]}).status_code == 200
+    ask = lambda article: client.post("/api/references/technology/resolve-terminal", json={"article": article, "wires": ["UL1007 22 AWG"]}).json()["crimp_height"]  # noqa: E731
+    rows = {record["fields"]["terArticle"]: record for record in _list(client, "ter")["records"]}
+    assert (ask("Molex 97030-0001"), ask("97030-0001"), ask("970300001")) == ("", "0,90", "1,10")
+    assert _archive(client, rows["97030-0001"], "дубль 970300001").status_code == 200
+    assert (ask("Molex 97030-0001"), ask("97030 0001")) == ("1,10", "1,10")
+    assert ask("97030-0001") == "0,90"  # its own article, letter for letter: what already names an archived record still finds it
+    assert _archive(client, rows["97030-0001"], back=True).status_code == 200
+    assert ask("Molex 97030-0001") == ""
+
+
 @pytest.mark.parametrize("writer", ["правка", "архив", "строение", "раздел", "обжим", "загрузка", "перенос", "привязка склада"])
 def test_a_row_deleted_while_its_writer_waited_is_never_written_back(references_api, monkeypatch, writer):  # noqa: F811
     """A mirror reload deletes the row while the writer waits for its registry row (`hold`): 409, the row stays deleted."""

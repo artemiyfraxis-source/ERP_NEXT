@@ -44,7 +44,7 @@ from .equipment import (
     prepare_equipment, normalize_equipment_fields, sync_name_edits, updated_display,
 )
 from .technology import (
-    COAX_CABLE_DIAMETERS_REASON, TECH_SNAPSHOT_SCHEMA_VERSION, is_coax_cable_column, checked_numbers,
+    COAX_CABLE_DIAMETERS_REASON, TECH_SNAPSHOT_SCHEMA_VERSION, _decimal_article, is_coax_cable_column, checked_numbers,
     operation_grade_problem, schema_columns,
     schema_display_text, schema_keys, stored_schema_keys, sync_schema_fields, terminal_card_problems, terminal_field_twins,
 )
@@ -558,7 +558,10 @@ def load_keys(tab: TechOperationTab, row: Mapping[str, str]) -> set[str]:
     synced = sync_schema_fields(tab.value, {name: str(value or "").strip() for name, value in row.items()})
     if tab == TechOperationTab.OPERATION:
         return {code.casefold() for fields in (row, synced) if (code := operation_code(fields))}
-    return {key for fields in (row, synced) for key, _words in _identities(tab, fields)}
+    keys = {key for fields in (row, synced) for key, _words in _identities(tab, fields)}
+    if tab in TERMINAL_TABS:  # «2,5» and «2.5» in two loads at once: the second one sees the row of the first and is refused
+        keys |= {f"sign|{_decimal_article(article)}" for fields in (row, synced) if (article := str(fields.get("terArticle") or "").strip())}
+    return keys
 
 
 def lock_new_identities(uow, tab: TechOperationTab, rows: Iterable[Mapping[str, str]]) -> None:
@@ -1483,7 +1486,8 @@ def resolvable_records(records: Sequence[TechOperationRecord], archived) -> list
     """The records a reader that RESOLVES a text (the ETK build, the generator, «найти норму терминала») reads: all but the
     archived ones an active record shares an identity with (`_identities` / mark × colour), in their own order. So where
     an active one has the same article the active one wins; without one nothing moves — a reader that takes the first of
-    two spellings («43030-0001» / «430300001») takes the one it took before the archive."""
+    two spellings takes the one it took before the archive. The lookup of a terminal is no such reader: of «43030-0001» /
+    «430300001» under one key it takes the active one (`technology.find_terminal_records`), so it is told which are archived."""
     if not archived:
         return list(records)
     active = [record for record in records if record.id not in archived]
