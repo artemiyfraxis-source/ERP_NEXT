@@ -200,7 +200,7 @@ describe("several rows of one article for different sections", () => {
   });
 
   it("the cores of a jacketed cable: its section is in the row of the cable base; by hand — the range of its own row", () => {
-      const core = (mm2: string, rotor: boolean) => { const D = cable(mm2), S = form(D, {}, { rotor }), gen = makeGen(D, S); return [gen.getActiveOps().find((op) => op.type === "stripCable" && op.side === "A")!.label, gen.validate().error]; };
+    const core = (mm2: string, rotor: boolean) => { const D = cable(mm2), S = form(D, {}, { rotor }), gen = makeGen(D, S); return [gen.getActiveOps().find((op) => op.type === "stripCable" && op.side === "A")!.label, gen.validate().error]; };
     expect([core("0,35", true), core("0,12", true), core("0,35", false)]).toEqual([["Зачистка жил под обжим А1 (3,5 мм) — 2 шт", ""], ["Зачистка жил под обжим А1 (2,5 мм) — 2 шт", ""], ["Разделка кабеля под обжим А1 (оболочка 20 мм, жилы 3,0-3,5 мм) — 1 конц.", ""]]);
     const why = "какая из них для провода «LiYY 2x0,25» (сечение не известно), по сечению не определить";
     expect([core("", true), core("", false)]).toEqual([["Зачистка жил под обжим А1 (? мм) — 2 шт", stop(why)[1]], ["Разделка кабеля под обжим А1 (оболочка 20 мм, жилы ? мм) — 1 конц.", stop(why)[1]]]);
@@ -218,6 +218,13 @@ describe("several rows of one article for different sections", () => {
       return [check.error, (check.cfg.wires as Row[]).map((w) => w.length), batches(D, S).map(([, lenA]) => lenA)]; };
     expect(card(rows, "UL1007 22 AWG", "UL1007 28 AWG")).toEqual(["", [182, 182], ["3,5", "2,5"]]);
     expect([card(rows, "UL1007 22 AWG"), card(rows, "UL1007 28 AWG"), card([rows[1], rows[0]], "UL1007 28 AWG")]).toEqual([["", [182], ["3,5"]], ["", [182], ["2,5"]], ["", [185], ["2,5"]]]);
+  });
+
+  it("the rows to choose from are those of the article the kit names, on the reel or loose, with the maker's word before it or not", () => {
+    // У строк на сечения артикул на катушке один, россыпью названа только первая; прочерк в «BAG» — не артикул.
+    const own = { terArticle: "КТ-77" }, rows = [x(["30", "26"], "2,0-2,5", { ...own, terArticleBag: "КТ-77-B" }), x(["24", "22"], "3,0-3,5", { ...own, terArticleBag: "-" }), terFromFields("y", { terArticle: "КТ-78", terArticleBag: "-", terStrip: "9" })];
+    const strip = (named: string) => { const D = data([wire("w", "UL1007 22 AWG")], named, "КТ-20", [...rows, ...BASE]); return cutOf(makeGen(D, form(D, { otp: true })).validate().cfg)[0]; };
+    expect(["КТ-77", "кт - 77", "JST КТ-77", "КТ-77-B", "JST КТ-77-B"].map(strip)).toEqual(["3,5", "3,5", "3,5", "2,5", "2,5"]);
   });
 
   it("a row in the archive is taken only while the terminal has no live one", () => {
