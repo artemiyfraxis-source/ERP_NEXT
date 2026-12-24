@@ -391,3 +391,31 @@ describe("a doubtful quantity of the УПД", () => {
     expect(sentLines(calls)![0].read_quantity).toBeUndefined();
   });
 });
+
+describe("a file with unknown characters", () => {
+  const remark = "В файле есть знаки без расшифровки (стр. 1, 3) — сверьте количества и цены с документом";
+  const answer = (result: object, found: UpdProposal) => mockApi({
+    "POST /api/receiving/upd/scan": () => json({ id: "j1", status: "done", error: "", recognising: false, scan_file: "/f", result }),
+    "POST /api/receiving/upd/proposal": () => json(found),
+  });
+
+  it("says so above the table, once", async () => {
+    answer({ ...scan, remark }, proposal);
+    await scanInReceiving();
+    expect(screen.getAllByText(remark)).toHaveLength(1);
+  });
+
+  it("says so where nothing of it is awaited", async () => {
+    answer({ ...scan, remark }, { ...proposal, lines: [], rows: [], unmatched: [], matched: 0, orders: [] });
+    render(<ReceivingPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Принять по УПД" }));
+    fireEvent.change(await screen.findByLabelText("Файл УПД"), { target: { files: [new File(["%PDF"], "upd.pdf", { type: "application/pdf" })] } });
+    expect(await screen.findByText(new RegExp(`^${remark.replace(/[()]/g, "\\$&")}\\. В листе ожидания нет позиций`))).toBeInTheDocument();
+  });
+
+  it("an answer without the field says nothing", async () => {
+    answer(scan, proposal);
+    await scanInReceiving();
+    expect(screen.queryByText(/расшифровки/)).toBeNull();
+  });
+});

@@ -79,6 +79,8 @@ export function sizeOfWidth(width: number | string | undefined): PageWindowSize 
 /** Кнопки, которые закрывают окно и бросают введённое: их щелчок у окна с `dirty` сначала спрашивает. */
 const WINDOW_CLOSE = ".td-x, [data-window-close]";
 
+/** Сроки одного скана — в `scanKeys`, одни на всю программу; через это окно их берут меню «⋯» и печать ГРН (`scanHandoff`). */
+export { SCAN_PAUSE_MS, SCAN_TAIL_MS } from "./scanKeys";
 const EDITABLE = "input, textarea, select, [contenteditable]:not([contenteditable=false])";
 
 /** Клавиша в слое НАД вопросом — палитре Ctrl+K (в дереве она раньше окна, на экране выше) или всплывашке, открытой позже:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
@@ -483,6 +483,19 @@ class SqlAlchemyFulfillmentRepository:
             select(func.coalesce(func.sum(FulfillmentLineRow.reserved), 0)).where(FulfillmentLineRow.lot_id == lot_id)
         )
         return Decimal(str(total or 0)) + SqlAlchemyKitReserveRepository(self.session).reserved_on_lot(lot_id)
+
+    def of_kbs_locked(self, project_key: str, item_indexes: Collection[str]) -> list[FulfillmentRequest]:
+        """Every request of these КБ of a project — main and «Довыдача», any status — in creation order, its rows locked
+        to the end of the transaction (PostgreSQL FOR UPDATE). A picker who committed first is read here with his lot;
+        one who writes after us is refused by the version he read. SQLite: no row locks, one writer at a time."""
+        rows = self.session.scalars(
+            select(FulfillmentRequestRow)
+            .where(FulfillmentRequestRow.project_key == project_key,
+                   FulfillmentRequestRow.item_index.in_(tuple(item_indexes)))
+            .order_by(FulfillmentRequestRow.created_at, FulfillmentRequestRow.number)
+            .with_for_update()
+        )
+        return self._domains(rows)
 
     def holders_on_lots(self, lot_ids) -> list[tuple[UUID, str, str, UUID, str, Decimal]]:
         """Kit lines holding reserve on the given lots: (request id, number, purpose, lot id, unit, reserved), the
