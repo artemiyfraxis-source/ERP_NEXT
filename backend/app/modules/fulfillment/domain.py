@@ -7,7 +7,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 import re
-from typing import Sequence
+from typing import Mapping, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.units import unit_key
@@ -112,6 +112,55 @@ class ItemNeed:
     name: str
     unit: str
     need: Decimal
+
+
+@dataclass(frozen=True)
+class PositionName:
+    """One row of a КБ's composition whose «Наименование» may have been edited: its КД article, the name before and
+    after the edit («Наименование», else the article — as a kit request writes it) and the need before it. The rows of a
+    КБ are given in composition order, the unchanged ones too: the order tells rows of one article apart."""
+
+    article: str
+    before: str
+    after: str
+    need: Decimal
+
+
+def _positions_of(lines: Sequence[FulfillmentLine]) -> list[tuple[str, str]]:
+    return list(dict.fromkeys(item_line_key(line.article, line.name) for line in lines))
+
+
+def drifted_positions(
+    lines: Sequence[FulfillmentLine], listed: Sequence[tuple[str, str]],
+) -> dict[tuple[str, str], tuple[str, str]]:
+    """Positions of a request the composition knows under another name: {the request's key: the composition's key}.
+
+    A position is its КД article and its place, the name alone never decides: what is left of one article on both sides
+    after the exact names are matched is the same positions renamed, in order. Different counts (a row was also added or
+    removed) or no article — not told apart, nothing is paired."""
+    have = _positions_of(lines)
+    want = list(dict.fromkeys(listed))
+    lost: dict[str, list[tuple[str, str]]] = {}
+    fresh: dict[str, list[tuple[str, str]]] = {}
+    for key in have:
+        if key[0] and key not in want:
+            lost.setdefault(key[0], []).append(key)
+    for key in want:
+        if key[0] and key not in have:
+            fresh.setdefault(key[0], []).append(key)
+    return {
+        old: new for article, keys in lost.items() if len(keys) == len(fresh.get(article, ()))
+        for old, new in zip(keys, fresh[article])
+    }
+
+
+@dataclass(frozen=True)
+class RenamePlan:
+    """What a composition rename does to one request: line id → its new name, and the positions (their names in the
+    request) it cannot tell apart."""
+
+    names: dict[UUID, str]
+    unclear: tuple[str, ...] = ()
 
 
 def _shown(value: Decimal) -> str:
@@ -225,6 +274,18 @@ def _note_without(note: str | None, names: set[str]) -> str | None:
     parts = [part.replace("\0", UNIT_FIX_HINT) for part in note.replace(UNIT_FIX_HINT, "\0").split("; ")]
     kept = [part for part in parts if not any(part.startswith((f"{name}:", f"{name} (")) for name in names)]
     return note if len(kept) == len(parts) else "; ".join(kept) or None
+
+def _note_renamed(note: str | None, names: Mapping[str, str]) -> str | None:
+    """A written НЕДОБОР with the parts about a renamed position («<имя>: …», «<имя> (ГРН): …») under its new name."""
+    if note is None or not names:
+        return note
+    parts = []
+    for part in note.replace(UNIT_FIX_HINT, "\0").split("; "):
+        old = next((name for name in sorted(names, key=len, reverse=True)
+                    if part.startswith((f"{name}:", f"{name} ("))), None)
+        parts.append((part if old is None else names[old] + part[len(old):]).replace("\0", UNIT_FIX_HINT))
+    return "; ".join(parts)
+
 
 def unit_mismatch(lot_unit: str | None, need_unit: str | None) -> str:
     """Why a lot cannot cover a need: both have a unit and they differ (spellings folded) → the refusal text, else "".
@@ -1326,10 +1387,80 @@ class FulfillmentRequest:
             version=self.version + 1,
         )
 
+    def rename_plan(self, rows: Sequence[PositionName]) -> RenamePlan:
+        """Which lines take a new name after a composition edit (owner 24.12.2026: «Наименование» is what the picker
+        looks for). Every line of a renamed position follows — waiting, on a lot, «есть, но не заведено» or issued. Rows
+        that shared one name and no longer do are told apart by `requirement_id` in composition order, and only while each
+        part still asks for its row's need; otherwise the position is `unclear` and keeps its name."""
+        found = {new: old for old, new in drifted_positions(
+            self.lines, [item_line_key(row.article, row.before) for row in rows]).items()}
+        grouped: dict[tuple[str, str], list[PositionName]] = {}
+        for row in rows:
+            grouped.setdefault(item_line_key(row.article, row.before), []).append(row)
+        names: dict[UUID, str] = {}
+        unclear: list[str] = []
+        for key, same in grouped.items():
+            same = [row for row in same if row.need > 0] or same  # a row with nothing to pick is not in the request
+            if all(row.before == row.after for row in same):
+                continue
+            own = [line for line in self.lines if item_line_key(line.article, line.name) == found.get(key, key)]
+            if not own:
+                # The article is in the request under names the composition does not have, and not one to one.
+                known = {item_line_key(row.article, row.before) for row in rows} | set(found.values())
+                unclear += dict.fromkeys(
+                    line.name for line in self.lines
+                    if key[0] and (at := item_line_key(line.article, line.name))[0] == key[0] and at not in known
+                )
+                continue
+            if len({row.after for row in same}) == 1:
+                parts = [(same[0].after, own)]
+            else:
+                by_place: dict[UUID, list[FulfillmentLine]] = {}
+                for line in own:
+                    by_place.setdefault(line.requirement_id, []).append(line)
+                places = list(by_place.values())
+                if len(places) != len(same) or any(
+                    sum((line.requirement for line in place), Decimal("0")) != row.need
+                    for place, row in zip(places, same)
+                ):
+                    unclear.append(own[0].name)
+                    continue
+                parts = [(row.after, place) for place, row in zip(places, same)]
+            for after, lines in parts:
+                names.update({line.id: after for line in lines if line.name != after})
+        return RenamePlan(names=names, unclear=tuple(dict.fromkeys(unclear)))
+
+    def _with_names(self, names: Mapping[UUID, str]) -> FulfillmentRequest:
+        """The lines under their new names and НЕДОБОР with them; the version is the caller's."""
+        if not names:
+            return self
+        kept = {line.name for line in self.lines if line.id not in names}
+        targets: dict[str, set[str]] = {}
+        for line in self.lines:
+            if line.id in names:
+                targets.setdefault(line.name, set()).add(names[line.id])
+        note = {old: min(new) for old, new in targets.items() if len(new) == 1 and old not in kept}
+        return replace(
+            self, lines=tuple(replace(line, name=names[line.id]) if line.id in names else line for line in self.lines),
+            shortfall_note=_note_renamed(self.shortfall_note, note),
+        )
+
+    def renamed(self, names: Mapping[UUID, str]) -> FulfillmentRequest:
+        """The named lines under their new names (`rename_plan`): no quantity, lot, mark, date or status changes. Only
+        while the request may still be changed (`RESIZE_FROM`)."""
+        if not names:
+            return self
+        if self.status not in RESIZE_FROM:
+            raise FulfillmentValidationError(f"Заявку {self.number} «{self.state_word}» не меняют.")
+        if any(not str(name).strip() for name in names.values()):
+            raise FulfillmentValidationError("Наименование позиции не может быть пустым")
+        return replace(self._with_names(names), version=self.version + 1)
+
     def resized(self, needs: Sequence[ItemNeed], kb_quantity: int | None | object = KEEP_KB) -> FulfillmentRequest:
         """The КБ's run changed (owner 02.12.2026, 115К.5: «заявка на комплектацию там же тоже не бьётся»): each
         position's need becomes the kitset's new one. `needs` — every position of the КБ by article + name (as
-        `item_line_key`); a position of the request the kitset no longer lists needs 0.
+        `item_line_key`); a position of the request the kitset no longer lists needs 0. A position the kitset lists under
+        another name (`drifted_positions`) is that position: it takes the name, then its need is compared.
 
         Growth adds to a waiting line of the position (the first one not marked «нет на складе») or appends a waiting
         line under the position's `requirement_id`; a position new to the request gets its own waiting line. A cut
@@ -1359,12 +1490,17 @@ class FulfillmentRequest:
             wanted[key] = item if known is None else replace(known, need=known.need + item.need)
         order = list(wanted)
         listed = set(order)
-        for line in self.lines:
+        drifted = drifted_positions(self.lines, order)
+        start = self._with_names({
+            line.id: wanted[drifted[key]].name for line in self.lines
+            if (key := item_line_key(line.article, line.name)) in drifted
+        })
+        for line in start.lines:
             key = item_line_key(line.article, line.name)
             if key not in wanted:
                 wanted[key] = ItemNeed(article=line.article, name=line.name, unit=line.unit, need=Decimal("0"))
                 order.append(key)
-        lines = list(self.lines)
+        lines = list(start.lines)
         changed = False
         manual: list[str] = []
         for key in order:
@@ -1420,7 +1556,7 @@ class FulfillmentRequest:
                 )
             kb = kb_quantity if isinstance(kb_quantity, int) and not isinstance(kb_quantity, bool) and kb_quantity >= 1 else None
         if not changed:
-            noted = self._with_notes(manual)
+            noted = start._with_notes(manual)
             if kb == self.kb_quantity and noted is self:
                 return self
             return replace(noted, kb_quantity=kb, version=self.version + 1)
@@ -1430,7 +1566,7 @@ class FulfillmentRequest:
         status = self.status
         if status is FulfillmentStatus.COMPLETE and any(not line.covered for line in resized):
             status = FulfillmentStatus.UNDERFILLED
-        updated = replace(self, lines=resized, status=status, shortfall_note=None, kb_quantity=kb, version=self.version + 1)
+        updated = replace(start, lines=resized, status=status, shortfall_note=None, kb_quantity=kb, version=self.version + 1)
         return updated._with_notes(manual)
 
     def without_waiting(self, line_ids: Sequence[UUID]) -> FulfillmentRequest:

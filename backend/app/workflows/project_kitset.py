@@ -41,7 +41,7 @@ from app.modules.fulfillment.application import (
 )
 from app.modules.fulfillment.domain import (
     DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError, ItemNeed,
-    MANUAL_UNIT_NOTE, item_index_key, item_line_key, kb_quantity_of,
+    MANUAL_UNIT_NOTE, drifted_positions, item_index_key, item_line_key, kb_quantity_of,
 )
 from app.modules.procurement.application import (
     ConcurrentProcurementUpdate,
@@ -777,7 +777,9 @@ def change_kitset_run(
 def _touched_marks(request: FulfillmentRequest, needs: Iterable[ItemNeed]) -> tuple[ItemNeed, ...]:
     """Printed marks of a request the composition no longer sends to the kit: the need becomes what the storekeeper has
     already covered or issued, so a recount drops the waiting part only and is never refused because of them."""
-    listed = {item_line_key(item.article, item.name) for item in needs}
+    keys = [item_line_key(item.article, item.name) for item in needs]
+    # Listed as it is, or under another name now (the composition renamed the row): `resized` compares it itself.
+    listed = {*keys, *drifted_positions(request.lines, keys)}
     kept: dict[tuple[str, str], ItemNeed] = {}
     for line in request.lines:
         key = item_line_key(line.article, line.name)

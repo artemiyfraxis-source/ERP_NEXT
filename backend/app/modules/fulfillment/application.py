@@ -52,6 +52,8 @@ from .domain import (
     LotSnapshot,
     OverReportCut,
     PortionTake,
+    PositionName,
+    RESIZE_FROM,
     Receiver,
     item_index_key,
     item_line_key,
@@ -2416,9 +2418,115 @@ class ResizeToRunCommand(VersionedFulfillmentCommand):
     kb_quantity: int | None | object = KEEP_KB
 
 
+@dataclass(frozen=True)
+class PositionRename:
+    """One position of a request under its new name."""
+
+    article: str
+    before: str
+    after: str
+
+    @property
+    def text(self) -> str:
+        return (f"{self.article}: " if self.article else "") + f"«{self.before}» → «{self.after}»"
+
+
+def position_renames(request: FulfillmentRequest, updated: FulfillmentRequest) -> tuple[PositionRename, ...]:
+    """What was renamed between two states of a request, once per position: the same line id under another name."""
+    names = {line.id: line.name for line in updated.lines}
+    return tuple(dict.fromkeys(
+        PositionRename(article=line.article, before=line.name, after=names[line.id])
+        for line in request.lines if line.id in names and names[line.id] != line.name
+    ))
+
+
+@dataclass(frozen=True)
+class RenamePositionsCommand:
+    """A person changed «Наименование» in the composition of a КБ: `rows` — the whole КБ (`PositionName`)."""
+
+    project: str
+    item_index: str
+    rows: tuple[PositionName, ...]
+    actor: Actor
+    now: datetime
+
+
+@dataclass(frozen=True)
+class RequestRename:
+    """One request after a composition rename: `positions` it took over, or — with a `reason` — kept under the old name."""
+
+    number: str
+    item_index: str
+    status: FulfillmentStatus
+    kind: FulfillmentKind
+    positions: tuple[str, ...]
+    reason: str = ""
+
+
+def _why_not_renamed(request: FulfillmentRequest) -> str:
+    if request.status is FulfillmentStatus.READY:
+        return "комплект на полке выдачи"
+    if request.status is FulfillmentStatus.PARTLY_ISSUED:
+        return "комплект уже выдан частично"
+    if request.status is FulfillmentStatus.CANCELLED:
+        return "заявка отменена"
+    return "комплект уже выдан"
+
+
+UNCLEAR_POSITIONS = "в составе несколько строк этого артикула, и заявка их не различает — пересчитайте заявку"
+
+
+def rename_positions_in(command: RenamePositionsCommand, uow) -> tuple[RequestRename, ...]:
+    """The requests of the КБ — the main one and every «Довыдача» — take the composition's new names inside the caller's
+    transaction (the caller commits): all of it or none, the composition save included. Only `uow.fulfillment` and
+    `uow.audit` are used. A request that may not change any more is left as it is and comes back with the reason."""
+    key = kit_key(f"{command.project} · {command.item_index}")
+    if key is None:
+        return ()
+    done: list[RequestRename] = []
+    for request in uow.fulfillment.of_kbs_locked(key[0], [key[1]]):
+        plan = request.rename_plan(command.rows)
+
+        def outcome(positions: Iterable[str], reason: str = "") -> RequestRename:
+            return RequestRename(number=request.number, item_index=command.item_index, status=request.status,
+                                 kind=request.kind, positions=tuple(dict.fromkeys(positions)), reason=reason)
+
+        if request.status not in RESIZE_FROM:
+            kept = [line.name for line in request.lines if line.id in plan.names]
+            if kept or plan.unclear:
+                done.append(outcome([*kept, *plan.unclear], _why_not_renamed(request)))
+            continue
+        updated = request.renamed(plan.names)
+        if updated is not request:
+            uow.fulfillment.add(updated)
+            renames = position_renames(request, updated)
+            _audit_renamed(updated, renames, "правка состава проекта", command.actor, command.now, uow)
+            done.append(outcome(rename.text for rename in renames))
+        if plan.unclear:
+            done.append(outcome(plan.unclear, UNCLEAR_POSITIONS))
+    return tuple(done)
+
+
+def _audit_renamed(
+    request: FulfillmentRequest, renames: Sequence[PositionRename], reason: str, actor: Actor, now: datetime, uow,
+) -> None:
+    _audit(request, "fulfillment.positions_renamed", actor, now, {
+        "number": request.number, "positions": [rename.text for rename in renames], "reason": reason,
+    }, uow)
+
+
 def need_changes(request: FulfillmentRequest, updated: FulfillmentRequest) -> dict[str, str]:
-    """{позиция: «было → стало»} потребности заявки — что пересчитал новый тираж КБ (аудит и окно «Изменить тираж»)."""
-    before, after = _needs_by_item(request), _needs_by_item(updated)
+    """{позиция: «было → стало»} потребности заявки — что пересчитал новый тираж КБ (аудит и окно «Изменить тираж»).
+    Переименованная позиция — одна: её прежняя потребность стоит под новым наименованием."""
+    names = {line.id: line.name for line in updated.lines}
+    renamed = {
+        item_line_key(line.article, line.name): names[line.id] for line in request.lines
+        if names.get(line.id, line.name) != line.name
+    }
+    before = _needs_by_item(replace(request, lines=tuple(
+        replace(line, name=renamed.get(item_line_key(line.article, line.name), line.name)) for line in request.lines
+    )))
+    after = _needs_by_item(updated)
     return {
         after.get(key, before.get(key))[0]: (
             f"{_display_number(before[key][1]) if key in before else '0'} → "
@@ -2457,7 +2565,8 @@ def _refuse_after_extra(request: FulfillmentRequest, uow: UnitOfWork) -> None:
 
 
 def resize_to_run(command: ResizeToRunCommand, uow: UnitOfWork) -> FulfillmentRequest:
-    """A new run of the КБ reaches its kit request: waiting lines grow or shrink to the new need. Nothing to change
+    """A new run of the КБ reaches its kit request: waiting lines grow or shrink to the new need, a position the
+    composition has renamed since takes the new name (journalled `fulfillment.positions_renamed`). Nothing to change
     → the request as it was, no write."""
     with uow:
         request = _versioned(command.request_id, command.expected_version, uow)
@@ -2468,11 +2577,15 @@ def resize_to_run(command: ResizeToRunCommand, uow: UnitOfWork) -> FulfillmentRe
         updated = resized.stamped(command.now)
         uow.fulfillment.add(updated)
         items = need_changes(request, updated)
-        _audit(updated, "fulfillment.resized_to_run", command.actor, command.now, {
-            "run": f"{command.run_from} → {command.run_to}", "status": updated.status.value, "items": items,
-            **({"kb_quantity": f"{request.kb_quantity} → {updated.kb_quantity}"}
-               if updated.kb_quantity != request.kb_quantity else {}),
-        }, uow)
+        renames = position_renames(request, updated)
+        if renames:
+            _audit_renamed(updated, renames, "пересчёт заявки по составу", command.actor, command.now, uow)
+        if items or not renames or updated.kb_quantity != request.kb_quantity:  # a rename alone resized nothing
+            _audit(updated, "fulfillment.resized_to_run", command.actor, command.now, {
+                "run": f"{command.run_from} → {command.run_to}", "status": updated.status.value, "items": items,
+                **({"kb_quantity": f"{request.kb_quantity} → {updated.kb_quantity}"}
+                   if updated.kb_quantity != request.kb_quantity else {}),
+            }, uow)
         uow.commit()
         return updated
 

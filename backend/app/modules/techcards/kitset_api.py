@@ -505,7 +505,8 @@ def save_lines(
     A picked ГРН is reserved for the row's КБ at once (a re-pick moves the reserve, a cleared ГРН releases it);
     `lot.version` from the picker refuses a lot changed since the list was loaded (409).
     A wrong «На 1 шт» / «% брака» is refused with the column (`field`), nothing is stored. `kits` — КБ whose live kit
-    request keeps the old quantities after this edit (the same run again in `PUT /run` recounts it)."""
+    request keeps the old quantities after this edit (the same run again in `PUT /run` recounts it). `names` — what a
+    changed «Наименование» did to the КБ's kit requests: renamed in this save (`reason` empty) or left with the reason."""
     units = flow.material_units(flow.reference_records(references_factory(request)))
     fulfillment = fulfillment_factory(request)
 
@@ -517,7 +518,7 @@ def save_lines(
                 edit["lot"] = {}
             edits.append(edit)
         try:
-            updated, count, before = reserve_flow.save_rows(
+            updated, count, before, renames = reserve_flow.save_rows(
                 project, edits, principal.actor, now, techcards_factory(request), fulfillment, reference_units=units,
             )
         except KitsetFieldError as error:  # под ячейкой, не баннером
@@ -531,7 +532,13 @@ def save_lines(
         except Exception:  # noqa: BLE001
             logging.exception("kitset lines %s: kit requests", project)
             kits = []
-        return {"project": updated.project, "updated": count, "version": updated.version, "kits": kits}
+        return {
+            "project": updated.project, "updated": count, "version": updated.version, "kits": kits,
+            "names": [{
+                "index": item.item_index, "no": item.number, "status": item.status.word, "kind": item.kind.value,
+                "positions": list(item.positions), "reason": item.reason,
+            } for item in renames],
+        }
 
     return {"res": _run(save)}
 
