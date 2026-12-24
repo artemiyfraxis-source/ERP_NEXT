@@ -19,10 +19,14 @@ from __future__ import annotations
 
 import re
 import zlib
+from collections.abc import Iterator
 
-_OBJECT = re.compile(rb"(\d+)\s+(\d+)\s+obj\b(.*?)\bendobj", re.S)
-_REF = re.compile(rb"(\d+)\s+\d+\s+R")
+_OBJECT = re.compile(rb"(?<!\d)(\d+)\s+\d+\s+obj\b")
+_END_OF_OBJECT = re.compile(rb"\bendobj")
+_REF = re.compile(rb"(?<!\d)(\d+)\s+\d+\s+R")
 _NAMED_REF = re.compile(rb"/([^\s/<>\[\]()]+)\s+(\d+)\s+\d+\s+R")
+_RANGE = re.compile(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(<[0-9A-Fa-f]+>)")
+_RANGE_OR_ARRAY = re.compile(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(<[0-9A-Fa-f]+>|\[[^\]]*\])")
 _HEX = re.compile(rb"<([0-9A-Fa-f\s]*)>")
 _DELIMITERS = b"()<>[]{}/%"
 _WHITESPACE = b" \t\r\n\f\x00"
@@ -79,12 +83,13 @@ def pdf_text(data: bytes) -> str:
 
 def _extract(data: bytes, budget: _Budget) -> str:
     objects = _objects(data, budget)
-    fonts = _fonts(objects, budget)
+    tables: dict = {}
+    fonts = _fonts(objects, budget, tables)
     pages = [body for body in objects.values() if re.search(rb"/Type\s*/Page(?![a-zA-Z])", _head(body))]
     lines: list[str] = []
     size = 0
     for page in pages:
-        names = _font_names(page, objects) or fonts["*"]
+        names = _font_names(page, objects, tables) or fonts["*"]
         for ref in _content_refs(page):
             stream = _stream(objects.get(ref, b""), budget)
             if stream:
@@ -111,9 +116,10 @@ def _undecoded_walk(data: bytes) -> tuple[tuple[int, ...], int]:
     try:
         budget = _Budget()
         objects = _objects(data, budget)
-        fonts = _fonts(objects, budget)
+        tables: dict = {}
+        fonts = _fonts(objects, budget, tables)
         for number, page in enumerate(_pages_in_order(objects), start=1):
-            names = _font_names(page, objects) or fonts["*"]
+            names = _font_names(page, objects, tables) or fonts["*"]
             for ref in _content_refs(page):
                 marks: list[str] = []
                 _show(_stream(objects.get(ref, b""), budget), names, fonts, marks, _undecoded)
@@ -198,8 +204,10 @@ def _undecoded(raw: bytes, font) -> str:
 
 def _objects(data: bytes, budget: _Budget) -> dict[int, bytes]:
     objects: dict[int, bytes] = {}
-    for match in _OBJECT.finditer(data):
-        objects[int(match.group(1))] = match.group(3)
+    at = 0
+    while (begin := _OBJECT.search(data, at)) and (end := _END_OF_OBJECT.search(data, begin.end())):  # no end — nothing after it has one
+        objects[int(begin.group(1))] = data[begin.end():end.start()]
+        at = end.end()
         if len(objects) > OBJECT_LIMIT:
             raise PdfLimitExceeded("PDF has more objects than the processing limit")
     for body in list(objects.values()):
@@ -247,7 +255,7 @@ def _stream(body: bytes, budget: _Budget) -> bytes:
     return raw
 
 
-def _fonts(objects: dict[int, bytes], budget: _Budget) -> dict:
+def _fonts(objects: dict[int, bytes], budget: _Budget, tables: dict | None = None) -> dict:
     """Font object → (code width, code → text); '*' is the name → font map of the whole file."""
     fonts: dict = {"*": {}}
     for number, body in objects.items():
@@ -261,28 +269,61 @@ def _fonts(objects: dict[int, bytes], budget: _Budget) -> dict:
             fonts[number] = (2, {})
         else:
             fonts[number] = (1, None)
-    for body in objects.values():
-        fonts["*"].update(_font_names(body, objects))
+    tables = {} if tables is None else tables
+    taken: dict[int, dict] = {}
+    for body in reversed(objects.values()):  # of two objects the later one names the font, so a table met again adds nothing
+        names = _font_names(body, objects, tables)
+        if id(names) not in taken:
+            taken[id(names)] = names
+            for name, ref in names.items():
+                fonts["*"].setdefault(name, ref)
     return fonts
 
 
-def _font_names(body: bytes, objects: dict[int, bytes]) -> dict[bytes, int]:
-    """`/F1 5 0 R` entries of the /Font dictionary reachable from a page or resources object."""
+def _font_names(body: bytes, objects: dict[int, bytes], tables: dict | None = None) -> dict[bytes, int]:
+    """`/F1 5 0 R` entries of the /Font dictionary reachable from a page or resources object. `tables` — what the objects shared
+    by many pages gave, by their numbers: each is read once."""
+    tables = {} if tables is None else tables
     head = _head(body)
     resources = re.search(rb"/Resources\s+(\d+)\s+\d+\s+R", head)
-    if resources:
-        head = _head(objects.get(int(resources.group(1)), b""))
-    font = re.search(rb"/Font\s*(<<.*?>>|(\d+)\s+\d+\s+R)", head, re.S)
-    if not font:
-        return {}
-    table = _head(objects.get(int(font.group(2)), b"")) if font.group(2) else font.group(1)
+    if not resources:
+        return _font_table(head, objects, tables)
+    key = "resources", int(resources.group(1))
+    if key not in tables:
+        tables[key] = _font_table(_head(objects.get(key[1], b"")), objects, tables)
+    return tables[key]
+
+
+def _font_table(head: bytes, objects: dict[int, bytes], tables: dict) -> dict[bytes, int]:
+    last = head.rfind(b">>")
+    for font in re.finditer(rb"/Font\s*(?:<<|(\d+)\s+\d+\s+R)", head):
+        if font.group(1):
+            key = "fonts", int(font.group(1))
+            if key not in tables:
+                tables[key] = _named_refs(_head(objects.get(key[1], b"")))
+            return tables[key]
+        if font.end() <= last:  # else nothing closes it
+            return _named_refs(head[font.end():head.find(b">>", font.end())])
+    return {}
+
+
+def _named_refs(table: bytes) -> dict[bytes, int]:
     return {name: int(ref) for name, ref in _NAMED_REF.findall(table)}
 
 
 def _content_refs(page: bytes) -> list[int]:
     head = _head(page)
-    match = re.search(rb"/Contents\s*(\[[^\]]*\]|\d+\s+\d+\s+R)", head)
+    cut = head.rfind(b"]") + 1  # after the last «]» no array is closed: there an open one is not looked through to the end
+    match = re.search(rb"/Contents\s*(\[[^\]]*\]|\d+\s+\d+\s+R)", head[:cut]) or re.search(rb"/Contents\s*(\d+\s+\d+\s+R)", head[cut:])
     return [int(ref) for ref in _REF.findall(match.group(1))] if match else []
+
+
+def _blocks(stream: bytes, begin: bytes, end: bytes) -> Iterator[bytes]:
+    """What stands between the words; without its end neither this one is a block nor anything after it."""
+    at = stream.find(begin)
+    while at >= 0 and (stop := stream.find(end, at + len(begin))) >= 0:
+        yield stream[at + len(begin):stop]
+        at = stream.find(begin, stop + len(end))
 
 
 def _cmap(stream: bytes, budget: _Budget) -> tuple[int, dict[int, str]]:
@@ -291,12 +332,13 @@ def _cmap(stream: bytes, budget: _Budget) -> tuple[int, dict[int, str]]:
     if space:
         width = max(1, len(space.group(1)) // 2)
     table: dict[int, str] = {}
-    for block in re.findall(rb"beginbfchar(.*?)endbfchar", stream, re.S):
+    for block in _blocks(stream, b"beginbfchar", b"endbfchar"):
         values = _HEX.findall(block)
         for source, target in zip(values[::2], values[1::2]):
             table[_int(source)] = _utf16(target)
-    for block in re.findall(rb"beginbfrange(.*?)endbfrange", stream, re.S):
-        for low, high, target in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(<[0-9A-Fa-f]+>|\[[^\]]*\])", block):
+    for block in _blocks(stream, b"beginbfrange", b"endbfrange"):
+        cut = block.rfind(b"]") + 1  # as in `_content_refs`
+        for low, high, target in _RANGE_OR_ARRAY.findall(block[:cut]) + _RANGE.findall(block[cut:]):
             start, stop = _int(low), _int(high)
             budget.spend_codes(min(max(stop - start, 0), 0xFFFF) + 1)
             if target.startswith(b"["):
