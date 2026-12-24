@@ -22,21 +22,36 @@ class StaleRecordError(Exception):
     pass
 
 
-class TerminalTwinError(ReferenceValidationError):
-    """A second row of one part in «Терминалы» / «Наконечники» (`technology.part_keys`; the UNIQUE index of `terminal_article_keys` holds the same). `article` —
-    the one being written, `twin` — the one of the row that is there, `table` — its table, "" — the table being written; `archived` — why it is in the archive,
-    None — it is not. A race lost at the index knows neither row: `twin` is ""."""
+@dataclass(frozen=True)
+class TerminalTwin:
+    """The row of «Терминалы» / «Наконечники» that already has the part being written (`technology.part_keys`)."""
+    article: str  # what is being written …
+    bag: bool = False  # … into the BAG cell, not the REEL one
+    row: str = ""  # that row, by its REEL article; "" — a race lost at the index: which row it is nobody knows
+    row_bag: str = ""  # its BAG article, when the part stands there
+    table: str = ""  # its table; "" — the one being written
+    archived: str | None = None  # why it is in the archive; None — it is live
 
-    def __init__(self, article: str, twin: str = "", *, table: str = "", archived: str | None = None) -> None:
-        self.article, self.twin, self.table, self.archived = article, twin, table, archived
-        where = f" в таблице «{table}»" if table else ""
-        if not twin:
-            words = f"Деталь «{article}» только что записали другой строкой — обновите список и откройте её"
-        elif archived is None:
-            words = f"Эта деталь уже есть в базе{where} — «{twin}»: вторую строку не создаю, откройте имеющуюся"
-        else:
-            words = (f"Эта деталь уже есть в базе{where} — «{twin}», но запись в архиве" + (f" (причина: {archived})" if archived else "")
+    @property
+    def place(self) -> str:
+        return f"«{self.row}»" + (f" (артикул BAG «{self.row_bag}»)" if self.row_bag else "") + (f" в таблице «{self.table}»" if self.table else "")
+
+
+class TerminalTwinError(ReferenceValidationError):
+    """A second row of one part: refused by whoever writes it, and by the UNIQUE index of `terminal_article_keys`."""
+
+    def __init__(self, twin: TerminalTwin) -> None:
+        self.twin = twin
+        found = (f"Артикул BAG «{twin.article}»" if twin.bag else "Эта деталь") + f" уже есть в базе — {twin.place}"
+        if not twin.row:
+            words = f"Деталь «{twin.article}» только что записали другой строкой — обновите список и откройте её"
+        elif twin.archived is not None:
+            words = (f"{found}, но запись в архиве" + (f" (причина: {twin.archived})" if twin.archived else "")
                      + ". Включите «Архив» над таблицей и верните её из архива — вторую такую запись не создаю")
+        elif twin.bag:
+            words = f"{found}: у детали одна действующая строка, откройте её"
+        else:
+            words = f"{found}: вторую строку не создаю, откройте имеющуюся"
         super().__init__(words)
 
 

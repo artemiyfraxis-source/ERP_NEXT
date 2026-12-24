@@ -34,7 +34,7 @@ from .domain import (
     ter_tab,
 )
 from .domain import WIRE_COLOR_FIELD, WIRE_ROW_OWN, check_wire_color, wire_color_rows, wire_identity
-from .domain import BASE_COLUMNS, CUSTOM_COLUMN_TABS, EDITABLE_TABS, MAX_COLUMN_NAME, cable_key, MAP_KINDS, MAX_ROW_EDITS, SHEET_TABLE_TABS, _clean_cell, normalized_cable_key, pair_is_blank, ReferenceEntry, ReferenceKind, ReferenceValidationError, StaleRecordError, TechOperationRecord, TechOperationTab, validate_entries
+from .domain import BASE_COLUMNS, CUSTOM_COLUMN_TABS, EDITABLE_TABS, MAX_COLUMN_NAME, cable_key, MAP_KINDS, MAX_ROW_EDITS, SHEET_TABLE_TABS, _clean_cell, normalized_cable_key, pair_is_blank, ReferenceEntry, ReferenceKind, ReferenceValidationError, StaleRecordError, TechOperationRecord, TechOperationTab, TerminalTwin, validate_entries
 from .domain import StockArticle, StockLinkChange, StockLinkEntry, StockLinkEvent
 from .domain import checked_values, shown_title
 from .lugs import ter_kind_of
@@ -66,7 +66,7 @@ class TechOperationRepository(Protocol):
     def deleted_mirror_records(self, records: tuple[TechOperationRecord, ...]) -> tuple[TechOperationRecord, ...]: ...
     def lock_identity(self, scope: str, key: str) -> None: ...  # held until the transaction ends (REFA-01)
     def lock_identities(self, scope: str, keys: Sequence[str]) -> None: ...  # the same, several keys in their order
-    def live_twin(self, record: TechOperationRecord) -> str: ...  # the article of a live row of the same part of a terminal; "" — none
+    def part_twin(self, record: TechOperationRecord, *, live: bool) -> TerminalTwin | None: ...  # another row of a part of the terminal, live or archived
     def replace(self, records: tuple[TechOperationRecord, ...], *, schema_version: int, source_updated_at: datetime | None, imported_at: datetime, keep_tabs: tuple[TechOperationTab, ...] = (), preserve_erp_edits: bool = False, keep_mirror_keys: frozenset[tuple[TechOperationTab, str]] = frozenset()) -> dict[str, int]: ...
     def metadata(self) -> dict | None: ...
 
@@ -436,7 +436,8 @@ def _part_locks(tab: TechOperationTab, fields: Mapping[str, str]) -> set[str]:
 def _check_unique(tab: TechOperationTab, fields: Mapping[str, str], uow: UnitOfWork,
                   self_id: UUID | None = None) -> None:
     """REFA-01: no second record of the same identity (`_identities`) in the base family — a double submit or a retry
-    after a refusal gives one record. Read under the transaction of the write, after `_lock_identity`."""
+    after a refusal gives one record. Read under the transaction of the write, after `_lock_identity`. A terminal that is
+    there (`self_id`) may take the article only an archived one has, as any part of it (the repository's `_refuse_twin`)."""
     identities = dict(_identities(tab, fields))
     if keys := sorted({*identities, *_part_locks(tab, fields)}):  # one order for every writer: two writers never wait on each other's second key
         uow.tech_operations.lock_identities(family_root(tab).value, keys)
@@ -451,6 +452,8 @@ def _check_unique(tab: TechOperationTab, fields: Mapping[str, str], uow: UnitOfW
         if same is not None:
             archived = archived_record_reasons(uow)
             if other.id in archived:  # one article, one row: the archived one comes back instead of a second one
+                if self_id is not None and tab in TERMINAL_TABS:
+                    continue
                 raise ReferenceValidationError(f"{identities[same]} {archived_message(archived[other.id])}")
             raise ReferenceValidationError(
                 f"{identities[same]} уже есть в базе — вторую такую запись не создаю, откройте имеющуюся")
@@ -1500,6 +1503,12 @@ def resolvable_records(records: Sequence[TechOperationRecord], archived) -> list
     return [record for record in records if record.id not in archived or not (_resolution_keys(record) & taken)]
 
 
+def live_first(records: Sequence[TechOperationRecord], archived) -> list[TechOperationRecord]:
+    """`resolvable_records` for a reader that takes the FIRST row of an article (the generator form): the archived ones after
+    all the live ones — a live terminal may have the article of an archived one as its BAG article."""
+    return sorted(resolvable_records(records, archived), key=lambda record: record.id in archived)
+
+
 @dataclass(frozen=True)
 class RecordArchiveCommand:
     record_id: UUID
@@ -1509,6 +1518,22 @@ class RecordArchiveCommand:
     archive: bool  # True — «В архив» (the person saw it active), False — «Вернуть из архива» (saw it archived)
     # «Вернуть»: the cells the window showed as brought up to date (field, old, new); None — it showed none
     brought: tuple[tuple[str, str, str], ...] | None = None
+
+
+def _refuse_part_switch(record: TechOperationRecord, archive: bool, uow: UnitOfWork) -> None:
+    """A terminal, a lug: the archive never hands a part from one row to another in silence (coordinator 24.12.2026). «Вернуть» — not beside a live row of the
+    part: two live ones there cannot be. «В архив» — not while an archived row has a part of this one: the cards that write the shared article would take the
+    norm of that row, and nothing asks for a check of the issued ones. An edit does ask, so the article leaves the live row first — then both ways are open."""
+    if not archive:
+        uow.tech_operations.lock_identities(family_root(record.tab).value, sorted(_part_locks(record.tab, record.fields)))
+    if (twin := uow.tech_operations.part_twin(record, live=not archive)) is None:
+        return
+    article = f"«{twin.article}»"
+    if archive:
+        raise ReferenceValidationError(f"В архив нельзя: у строки в архиве {twin.place} тот же артикул {article} — карты с {article} взяли бы норму из неё. "
+                                       f"Сначала уберите {article} из этой строки; если нужна та, после этого верните её из архива")
+    raise ReferenceValidationError(f"Вернуть нельзя: {'артикул BAG ' if twin.bag else ''}{article} — та же деталь, что действующая строка {twin.place}, а двух "
+                                   f"действующих строк у одной детали не бывает. Сначала уберите «{twin.row_bag or twin.row}» из той строки")
 
 
 def set_record_archived(command: RecordArchiveCommand, uow: UnitOfWork) -> dict[str, object]:
@@ -1545,11 +1570,8 @@ def set_record_archived(command: RecordArchiveCommand, uow: UnitOfWork) -> dict[
         same_key = records_of_key(record, uow)
         twins = [item for item in same_key if item.id not in others]
         brought: list[str] = []
-        if not command.archive and record.tab in TERMINAL_TABS:
-            uow.tech_operations.lock_identities(family_root(record.tab).value, sorted(_part_locks(record.tab, record.fields)))
-            if twin := uow.tech_operations.live_twin(record):
-                raise ReferenceValidationError(f"Вернуть нельзя: действует «{twin}» — это та же деталь, двух действующих строк у неё не бывает. "
-                                               "Сначала перенесите в архив ту")
+        if record.tab in TERMINAL_TABS:
+            _refuse_part_switch(record, command.archive, uow)
         plan = () if command.archive else bring_up_to_date_plan(record, uow, others)
         if not command.archive and set(command.brought or ()) != {(edit.field, edit.old, edit.value) for edit in plan}:
             # exactly what the person was shown, both ways: the active row changed since, or went to the archive itself

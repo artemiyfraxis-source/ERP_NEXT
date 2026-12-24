@@ -695,7 +695,7 @@ def test_a_load_takes_the_spelling_an_active_record_has(references_api, active_f
 
 def test_the_generators_form_takes_the_active_of_two_spellings(references_api):  # noqa: F811
     """«Molex 97030-0001» of the form where an older base has that article in the archive and «970300001» active: the norm of the active one (review of #1673).
-    The archived one does not come back beside it."""
+    Neither the archived one comes back beside it nor the active one follows it into the archive."""
     from dataclasses import replace
     client = references_api
     sessions = _sessions(client)
@@ -708,7 +708,10 @@ def test_the_generators_form_takes_the_active_of_two_spellings(references_api): 
     assert (ask("Molex 97030-0001"), ask("97030 0001"), ask("970300001")) == ("1,10", "1,10", "1,10")
     assert ask("97030-0001") == "0,90"  # its own article, letter for letter: what already names an archived record still finds it
     refused = _archive(client, {"id": str(shelved.id)}, back=True)
-    assert refused.status_code == 422 and refused.json()["detail"].startswith("Вернуть нельзя: действует «970300001» — это та же деталь"), refused.text
+    assert refused.status_code == 422 and refused.json()["detail"].startswith("Вернуть нельзя: «97030-0001» — та же деталь, что действующая строка «970300001», "), refused.text
+    # nor does the active one go to the archive after it: «Molex 97030-0001» would silently take «0,90»
+    refused = _archive(client, active)
+    assert refused.status_code == 422 and refused.json()["detail"].startswith("В архив нельзя: у строки в архиве «97030-0001» тот же артикул «970300001» — "), refused.text
     assert ask("Molex 97030-0001") == "1,10"
 
 

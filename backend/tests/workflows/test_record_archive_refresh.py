@@ -263,11 +263,11 @@ def _crimp_config(article: str) -> dict:
         "ep": {"termArt": article, "termName": "Контакт Micro-Fit"}, "wires": [wire]}]}
 
 
-def _terminal(sessions, article: str, *, archived: str | None = None, **cells):
+def _terminal(sessions, article: str, *, archived: str | None = None, place: str = "", **cells):
     """A new row as the commands write it; `archived` — one that an older base has beside a live row of its part."""
     from uuid import uuid4
     from app.modules.references.domain import TechOperationRecord
-    record = TechOperationRecord.create(tab=TechOperationTab.TERMINAL, display_text=article, search_text="", source_sheet="", sort_key=str(uuid4()),
+    record = TechOperationRecord.create(tab=TechOperationTab.TERMINAL, display_text=article, search_text="", source_sheet="", sort_key=place or str(uuid4()),
                                         fields={"terArticle": article, **cells}, edited_in_erp=True)
     if archived is not None:
         return plant(sessions, record, archived=archived)
@@ -295,6 +295,37 @@ def test_the_etk_that_names_the_archived_spelling_letter_for_letter_keeps_it(bas
     config = _crimp_config(DUPLICATE)
     _terminal(base, DUPLICATE, archived="дубль", terCrimpHeight="22 AWG: 0,50 - 0,60", awgFrom="24", awgTo="18")
     assert _crimp(_derive(base, config=config)) == ("0,50 - 0,60", [])
+
+
+def test_the_norm_of_a_card_never_goes_from_one_row_to_another_in_silence(base):
+    """The duplicate went to the archive and its article into the row that stays, as the BAG one: the card that writes this article letter for letter takes the live row —
+    whichever the base lists first — and the edit asks for a check of the issued cards. «В архив» asks for none, so it is refused while the other row is in the archive:
+    else the card would silently take the norm of that one. The article leaves the live row by an edit, and that asks too."""
+    from app.modules.references.application import EditRecordCommand, FieldEdit, edit_record
+    from app.modules.references.domain import ReferenceValidationError
+    import pytest
+    config = _crimp_config("ДУБЛЬ-7")
+    crimp = lambda: _crimp(_derive(base, config=config))  # noqa: E731
+
+    def edited(old: str, new: str) -> list[str]:
+        """The BAG article of the row that stays → the reasons of the checks asked for."""
+        _settle(base)
+        edit_record(EditRecordCommand(record_id=stays.id, edits=(FieldEdit("terArticleBag", old, new),), actor=ACTOR, now=T2), SqlAlchemyReferencesUnitOfWork(base))
+        return [item.reason for item in _pending(base)]
+    stays = _terminal(base, "ОСТАЁТСЯ-1", terCrimpHeight="22 AWG: 1,00 - 1,10", awgFrom="24", awgTo="18")
+    for place in ("а", "я"):  # the sheet has the archived one before the live one, or after it
+        duplicate = _terminal(base, f"ДУБЛЬ-{'7' if place == 'а' else '8'}", place=place, terCrimpHeight="22 AWG: 0,50 - 0,60", awgFrom="24", awgTo="18")
+        config = _crimp_config(duplicate.fields["terArticle"])
+        assert crimp() == ("0,50 - 0,60", [])
+        _settle(base)
+        _set(base, duplicate.id, True)
+        assert _pending(base) == [] and crimp() == ("0,50 - 0,60", [])  # its own article still finds it
+        assert edited("", duplicate.fields["terArticle"]) == ["reference"] and crimp() == ("1,00 - 1,10", [])
+        _settle(base)
+        with pytest.raises(ReferenceValidationError, match="В архив нельзя: у строки в архиве «ДУБЛЬ-.» тот же артикул"):
+            _set(base, stays.id, True)
+        assert _pending(base) == [] and crimp() == ("1,00 - 1,10", [])
+        assert edited(duplicate.fields["terArticle"], "") == ["reference"] and crimp() == ("0,50 - 0,60", [])
 
 
 def test_archiving_a_terminal_changes_nothing_the_build_reads(base):

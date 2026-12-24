@@ -426,8 +426,8 @@ def matching_terminal_records(records: Iterable[TerminalRecord], article: str, *
 
 def _terminal_records_by(key: Callable[[str], str], records: tuple[TerminalRecord, ...], article: str) -> tuple[TerminalRecord, ...]:
     """Exact, then by the key (`_article_key`, `_decimal_article`), then without a leading manufacturer word; () — no row. The stored articles keep
-    their spelling (owner 12.10.2026). An exact article is taken as it stands, archived or in two rows (the BAG article of two contacts); under one key
-    a live row goes before an archived one of another article («43030-0001» in the archive as a duplicate of «430300001»)."""
+    their spelling (owner 12.10.2026). An exact article is taken as it stands, in two rows too (the BAG article of two contacts), a live one before an
+    archived one; under one key a live row goes before an archived one of another article («43030-0001» in the archive as a duplicate of «430300001»)."""
     def articles(item: TerminalRecord) -> tuple[str, ...]:
         return tuple(value for value in (item.article, item.article_bag) if value)
 
@@ -441,7 +441,7 @@ def _terminal_records_by(key: Callable[[str], str], records: tuple[TerminalRecor
     exact = str(article or "").casefold().strip()
     matches = tuple(item for item in records if any(value.casefold().strip() == exact for value in articles(item)))
     if matches:
-        return matches
+        return tuple(item for item in matches if not item.archived) or matches
     normalized = key(article)
     if len(normalized) >= 3:
         matches = tuple(item for item in records if any(key(value) == normalized for value in articles(item)))
