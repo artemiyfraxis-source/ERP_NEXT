@@ -649,6 +649,8 @@ export interface WarehouseReceiptScan {
   note: string;
   /** «В документе 12 строк / 1 234,00 ₽, прочитано 11 / 1 100,00 ₽ — …»; "" — nothing is missing */
   missing?: string;
+  /** «В файле есть знаки без расшифровки (стр. 1, 3) — сверьте количества и цены с документом»; absent — none */
+  remark?: string;
 }
 
 /** МАССА 1 ШТ as typed: the weight of 1, 10 or 100 pieces, grams; any one is enough. */

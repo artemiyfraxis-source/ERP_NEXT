@@ -28,7 +28,7 @@ from sqlalchemy import delete, select
 from app.shared.doc_reader import closing
 from app.shared.identity import Actor
 from app.shared.inn import checked_inn
-from app.shared.pdf_text import undecoded_text
+from app.shared.pdf_remark import undecoded_text
 
 from . import upd_parse
 from .infrastructure import SupplierRow, UpdDocumentRow, UpdLineRow
