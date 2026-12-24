@@ -19,7 +19,9 @@ from app.modules.references.application import (
 )
 from app.modules.references.domain import TERMINAL_TABS, ReferenceValidationError, TechOperationRecord, TechOperationTab
 from app.modules.references.importers import ARCHIVED_REASON, import_rows
-from app.modules.references.infrastructure import LugRecordRow, SqlAlchemyReferencesUnitOfWork, TerminalRecordRow, archived_part_pairs, terminal_key_drift
+from app.modules.references.infrastructure import (
+    RECORD_ROWS, LugRecordRow, ReferenceEntryRow, SqlAlchemyReferencesUnitOfWork, TerminalRecordRow, _write_row, archived_part_pairs, terminal_key_drift,
+)
 from app.modules.references.load_mirror import ACTOR
 from app.modules.references.roundtrip import export_file, import_file
 from app.modules.references.technology import TerminalRecord, find_terminal_records, sync_schema_fields, terminal_parts
@@ -433,7 +435,7 @@ def _with_cells(write, sessions, cells: dict, spelling: str) -> list[str]:  # no
 def test_the_index_refuses_what_the_listener_did_not_see(sessions):  # noqa: F811
     """Rows and keys written by SQL: the database itself. A row written by SQL without its keys is not seen by the index — the drift check names it."""
     from sqlalchemy import insert
-    from app.modules.references.infrastructure import ReferenceRecordRow, TerminalArticleKeyRow, TerminalRecordRow
+    from app.modules.references.infrastructure import ReferenceRecordRow, TerminalArticleKeyRow
     _save(sessions, _record(LUG, "НВИ 2.5-4"))
     row = _record(TER, "НВИ 2,5-4")
     values = {name: getattr(row, name) for name in ("id", "display_text", "normalized_search", "source_sheet", "sort_key", "fields")}
@@ -447,7 +449,6 @@ def test_the_index_refuses_what_the_listener_did_not_see(sessions):  # noqa: F81
 
 
 def test_a_script_that_adds_two_rows_of_one_part_at_once_is_told_both(sessions):  # noqa: F811
-    from app.modules.references.infrastructure import RECORD_ROWS, _write_row
     with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
         for record in (_record(TER, "НВИ 2.5-4"), _record(LUG, "НВИ 2,5-4")):
             row = RECORD_ROWS[record.tab.value](id=record.id)
@@ -464,7 +465,6 @@ def test_one_row_to_the_archive_and_its_twin_back_in_one_flush(sessions, returne
     """A script that swaps them: what leaves the index goes first, in whichever order the flush meets the two (by the key alone one of the orders was refused)."""
     from sqlalchemy import select
     from app.modules.references.domain import ReferenceKind
-    from app.modules.references.infrastructure import ReferenceEntryRow
     low, high = sorted((uuid4(), uuid4()))
     returned = plant(sessions, replace(_record(returned_in, "ПАРА-1А.1"), id=low if returned_first else high), archived="дубль")
     shelved = plant(sessions, replace(_record(LUG if returned_in == TER else TER, "ПАРА 1А 1"), id=high if returned_first else low))
@@ -479,7 +479,6 @@ def test_one_row_to_the_archive_and_its_twin_back_in_one_flush(sessions, returne
 def test_a_row_changed_by_sql_is_put_right_on_the_screen(sessions):  # noqa: F811
     """Its stored keys are of the article it had: typed back, it is no twin of itself, and the keys are right again."""
     from sqlalchemy import update
-    from app.modules.references.infrastructure import TerminalRecordRow
     row = _save(sessions, _record(TER, "НВИ 2.5-4"))
     with sessions() as session:
         session.execute(update(TerminalRecordRow.__table__).where(TerminalRecordRow.id == row.id).values(fields={**row.fields, "terArticle": "ДРУГОЙ-1", REEL: "ДРУГОЙ-1"}))
@@ -538,9 +537,18 @@ def _stored(sessions, record_id) -> tuple[dict[str, bool]]:  # noqa: F811
 
 
 def _mirror_rows(*rows) -> tuple[TechRecordInput, ...]:
-    """(REEL, BAG, step[, the place in the sheet]) — a changed place is another mirror key of the same row."""
-    return tuple(TechRecordInput(tab=TER, display_text=reel, search_text="", source_sheet="БД.ТЕР", sort_key=place[0] if place else reel,
-                                 fields=sync_schema_fields("ter", {SHEET_SERIES: "XH", REEL: reel, BAG: bag, STEP: step})) for reel, bag, step, *place in rows)
+    """(REEL, BAG, step) of the lines of one series, as `read_mirror` gives them: the article is no part of the mirror key — the key is the maker, the series, the product
+    and the number of the line among the equal ones (411 of the 528 rows of the mirror share theirs), so a line above moves the keys of those below."""
+    return tuple(TechRecordInput(tab=TER, display_text="JST | XH | контакт", search_text="", source_sheet="БД.ТЕР", sort_key="",
+                                 fields=sync_schema_fields("ter", {SHEET_SERIES: "XH", REEL: reel, BAG: bag, STEP: step})) for reel, bag, step in rows)
+
+
+def _left_by_reload(sessions, *rows, archived: tuple[str, ...] = ()) -> None:  # noqa: F811
+    """The base as an earlier reload of these lines left it, nobody has edited them since; some went to the archive."""
+    lines = _mirror_rows(*rows)
+    for line, key in sorted(zip(lines, mirror_keys(lines)), key=lambda pair: pair[0].fields["terArticle"] not in archived):  # an older base: the archived one first
+        plant(sessions, TechOperationRecord.create(tab=TER, display_text=line.display_text, search_text="", source_sheet="БД.ТЕР", sort_key=line.sort_key, fields=line.fields, mirror_key=key),
+              archived="дубль" if line.fields["terArticle"] in archived else None)
 
 
 def _reload(sessions, *rows, preserve: bool = True) -> int:  # noqa: F811
@@ -554,31 +562,39 @@ def _stored_rows(sessions) -> dict:  # noqa: F811
     """REEL article → every stored cell of its row, the id among them."""
     from sqlalchemy import select
     with sessions() as session:
-        return {row["fields"]["terArticle"]: dict(row) for model in (TerminalRecordRow, LugRecordRow) for row in session.execute(select(model.__table__)).mappings()}
+        found = [dict(row) for model in (TerminalRecordRow, LugRecordRow) for row in session.execute(select(model.__table__)).mappings()]
+    assert len({row["fields"]["terArticle"] for row in found}) == len(found)
+    return {row["fields"]["terArticle"]: row for row in found}
 
 
-def _of_mirror(sessions, reel: str, bag: str = "", step: str = "", *place: str, archived: str | None = None) -> TechOperationRecord:  # noqa: F811
-    """A row an earlier reload has left, nobody has edited it since — in the archive (`archived`) or not."""
-    [row] = _mirror_rows((reel, bag, step, *place))
-    record = TechOperationRecord.create(tab=TER, display_text=reel, search_text="", source_sheet="БД.ТЕР", sort_key=row.sort_key, fields=row.fields, mirror_key=mirror_keys([row])[0])
-    return plant(sessions, record, archived=archived)
+def _steps(sessions) -> dict[str, str]:  # noqa: F811
+    return {article: row["fields"]["terStep"] for article, row in _stored_rows(sessions).items()}
+
+
+PAIR = (("43030-0001", "", "1"), ("430300001", "", "1"))
 
 
 @pytest.mark.parametrize("preserve", [True, False], ids=["load_mirror", "PUT snapshot"])
-def test_a_reload_keeps_the_live_row_of_a_part_that_is_in_the_archive_too(sessions, preserve):  # noqa: F811
+@pytest.mark.parametrize(("mirror", "follow"), [
+    ((*PAIR, ("ДРУГОЙ-1", "", "2"), ("ДРУГОЙ-2", "", "2")), {"ДРУГОЙ-1", "ДРУГОЙ-2"}),
+    ((("43030-0001", "", "9"), ("430300001", "39000039", "9"), ("ДРУГОЙ-1", "", "2"), ("ДРУГОЙ-2", "", "2")), {"ДРУГОЙ-1", "ДРУГОЙ-2"}),
+    # a line above: every key below it is another row's — the new line has the key of the archived row and is passed over, as on main
+    ((("НОВЫЙ-1", "", "2"), *PAIR, ("ДРУГОЙ-1", "", "2"), ("ДРУГОЙ-2", "", "2")), {"ДРУГОЙ-1", "ДРУГОЙ-2"}),
+    # the archived one is no more in the sheet: the live one has its key now, main passed it over and deleted its row
+    ((PAIR[1], ("ДРУГОЙ-1", "", "2"), ("ДРУГОЙ-2", "", "2")), {"ДРУГОЙ-1", "ДРУГОЙ-2"}),
+    ((PAIR[1], PAIR[0], ("ДРУГОЙ-2", "", "2"), ("ДРУГОЙ-1", "", "2")), {"ДРУГОЙ-1", "ДРУГОЙ-2"})],
+    ids=["тот же лист", "ячейки другие", "строка выше", "архивной в листе нет", "порядок другой"])
+def test_a_reload_keeps_the_live_row_of_a_part_that_is_in_the_archive_too(sessions, mirror, follow, preserve):  # noqa: F811
     """The pair of an older base, both rows from the mirror: the reload skipped the live one as «a part that stays» and deleted its row — the archived one alone was left
-    and the cards took its norm (review of #1677). The part is the ERP's now, as the mirror key of an archived row is: both rows stay as they are."""
-    _of_mirror(sessions, "43030-0001", step="1", archived="дубль")
-    _of_mirror(sessions, "430300001", step="2")
+    and the cards took its norm (review of #1677). The part is the ERP's now, as the mirror key of an archived row is: both rows stay as they are, the others follow."""
+    _left_by_reload(sessions, *PAIR, ("ДРУГОЙ-1", "", "1"), ("ДРУГОЙ-2", "", "1"), archived=("43030-0001",))
     before = _stored_rows(sessions)
     assert _norm(sessions, "43030 0001") == ["430300001"]
-    for rows in ([("43030-0001", "", "1"), ("430300001", "", "2")],  # the same mirror
-                 [("43030-0001", "", "1"), ("430300001", "", "9")],  # its cells changed
-                 [("43030-0001", "", "1", "Я"), ("430300001", "", "2", "Б")],  # sorted anew: neither row has its mirror key any more
-                 [("430300001", "39000039", "2")]):  # the archived one is gone from it
-        assert _reload(sessions, *rows, ("ДРУГОЙ-1", "", str(len(rows))), preserve=preserve) == len(rows)
-        assert {article: row for article, row in _stored_rows(sessions).items() if article != "ДРУГОЙ-1"} == before
-        assert _stored_rows(sessions)["ДРУГОЙ-1"]["fields"]["terStep"] == str(len(rows))  # the others follow the mirror
+    for _again in range(2):
+        assert _reload(sessions, *mirror, preserve=preserve) == len(mirror) - len(follow)
+        after = _stored_rows(sessions)
+        assert {article: after.pop(article)["fields"]["terStep"] for article in follow} == dict.fromkeys(follow, "2")
+        assert after == {article: before[article] for article in ("43030-0001", "430300001")}
         assert _norm(sessions, "43030 0001") == ["430300001"]
         with sessions() as session:
             assert terminal_key_drift(session) == []
@@ -591,26 +607,116 @@ def test_a_reload_keeps_the_row_whose_new_bag_article_is_another_rows_part(sessi
         plant(sessions, _record(TER, "ПАКЕТ-1"), archived="дубль")
     else:
         _save(sessions, _record(LUG if "наконечник" in held else TER, "ПАКЕТ-1"))
-    for reel, bag in (("КАТУШКА-1", ""), ("КАТУШКА-2", "ПАКЕТ-2"), ("КАТУШКА-3", "")):
-        _of_mirror(sessions, reel, bag, "1")
+    _left_by_reload(sessions, ("КАТУШКА-1", "", "1"), ("КАТУШКА-2", "ПАКЕТ-2", "1"), ("КАТУШКА-3", "", "1"), ("КАТУШКА-4", "", "1"))
     before = _stored_rows(sessions)
     # what a kept row holds is held too: «ПАКЕТ-2» stays the BAG article of «КАТУШКА-2», so neither a new row «ПАКЕТ-2» nor «КАТУШКА-3» with it is written
-    assert _reload(sessions, ("КАТУШКА-1", "ПАКЕТ-1", "2"), ("КАТУШКА-2", "ПАКЕТ 1", "2"), ("ПАКЕТ-2", "", "2"), ("КАТУШКА-3", "ПАКЕТ-2", "2"), ("НОВЫЙ-1", "", "2")) == 4
+    assert _reload(sessions, ("КАТУШКА-1", "ПАКЕТ-1", "2"), ("КАТУШКА-2", "ПАКЕТ 1", "2"), ("ПАКЕТ-2", "", "2"), ("КАТУШКА-3", "ПАКЕТ-2", "2"), ("КАТУШКА-4", "", "2"), ("НОВЫЙ-1", "", "2")) == 4
     after = _stored_rows(sessions)
-    assert after.pop("НОВЫЙ-1")["fields"]["terStep"] == "2"
-    assert after == before
+    assert {article: after.pop(article)["fields"]["terStep"] for article in ("КАТУШКА-4", "НОВЫЙ-1")} == {"КАТУШКА-4": "2", "НОВЫЙ-1": "2"}
+    assert after == {article: row for article, row in before.items() if article != "КАТУШКА-4"}
     # the mirror is put right: every row is written again
-    assert _reload(sessions, ("КАТУШКА-1", "", "2"), ("КАТУШКА-2", "ПАКЕТ-2", "2"), ("КАТУШКА-3", "", "2")) == 0
-    assert {article: row["fields"]["terStep"] for article, row in _stored_rows(sessions).items()} == {"ПАКЕТ-1": "", "КАТУШКА-1": "2", "КАТУШКА-2": "2", "КАТУШКА-3": "2"}
+    assert _reload(sessions, ("КАТУШКА-1", "", "3"), ("КАТУШКА-2", "ПАКЕТ-2", "3"), ("КАТУШКА-3", "", "3"), ("КАТУШКА-4", "", "3")) == 0
+    assert _steps(sessions) == {"ПАКЕТ-1": "", "КАТУШКА-1": "3", "КАТУШКА-2": "3", "КАТУШКА-3": "3", "КАТУШКА-4": "3"}
 
 
 def test_a_reload_does_not_lose_a_part_the_mirror_has_moved_to_a_skipped_row(sessions):  # noqa: F811
     """«ПАКЕТ-3» was a row of its own, the mirror has made it the BAG article of a row the ERP holds under another article: that row is skipped, so the part stays where it is."""
     _save(sessions, _record(TER, "КАТУШКА-3"))
-    _of_mirror(sessions, "ПАКЕТ-3", step="1")
+    _left_by_reload(sessions, ("ДРУГОЙ-1", "", "1"), ("ПАКЕТ-3", "", "1"))
     before = _stored_rows(sessions)
-    assert _reload(sessions, ("КАТУШКА-3", "ПАКЕТ-3", "2")) == 1
-    assert _stored_rows(sessions) == before
+    assert _reload(sessions, ("ДРУГОЙ-1", "", "2"), ("КАТУШКА-3", "ПАКЕТ-3", "2")) == 1
+    after = _stored_rows(sessions)
+    assert after.pop("ДРУГОЙ-1")["fields"]["terStep"] == "2" and after == {article: before[article] for article in ("КАТУШКА-3", "ПАКЕТ-3")}
+
+
+def test_a_reload_that_renames_a_row_to_a_part_of_the_erp_leaves_the_row_it_was(sessions):  # noqa: F811
+    """The line «СТАРЫЙ-1» says «ПРАВЛЕНА-1» now, which is an ERP row: the line is skipped, and the row of its mirror key — nowhere else in the mirror — stays. A key that a
+    new line above has only moved to another article holds nothing: those rows follow the mirror."""
+    _save(sessions, _record(TER, "ПРАВЛЕНА-1"))
+    _left_by_reload(sessions, ("СТАРЫЙ-1", "", "1"), ("ДРУГОЙ-1", "", "1"))
+    before = _stored_rows(sessions)
+    assert _reload(sessions, ("ПРАВЛЕНА-1", "", "2"), ("ДРУГОЙ-1", "", "2")) == 1
+    after = _stored_rows(sessions)
+    assert after.pop("ДРУГОЙ-1")["fields"]["terStep"] == "2" and after == {article: before[article] for article in ("ПРАВЛЕНА-1", "СТАРЫЙ-1")}
+    assert _reload(sessions, ("ПРАВЛЕНА-1", "", "3"), ("СТАРЫЙ-1", "", "3"), ("ДРУГОЙ-1", "", "3")) == 1
+    assert _steps(sessions) == {"ПРАВЛЕНА-1": "", "СТАРЫЙ-1": "3", "ДРУГОЙ-1": "3"}
+
+
+def test_a_row_the_mirror_has_no_more_goes_as_before(sessions):  # noqa: F811
+    """A line passed over because its mirror key is an edited row's says nothing of another row with that key: what left the sheet leaves the base, as on main."""
+    _left_by_reload(sessions, ("ОСТАЛСЯ-1", "", "1"), ("УШЁЛ-1", "", "1"))
+    plant(sessions, replace(_record(TER, "ПРАВЛЕНА-1"), mirror_key=mirror_keys(_mirror_rows(("ОСТАЛСЯ-1", "", ""), ("НОВЫЙ-1", "", "")))[1]))
+    assert _reload(sessions, ("ОСТАЛСЯ-1", "", "2"), ("НОВЫЙ-1", "", "2")) == 1
+    assert _steps(sessions) == {"ОСТАЛСЯ-1": "2", "ПРАВЛЕНА-1": ""}
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_no_sheet_takes_a_part_away_from_the_base(sessions, seed):  # noqa: F811
+    """Random bases — rows as the mirror left them, edited and renamed, archived, a live one beside an archived one of its part — and random sheets: lines dropped, added,
+    renamed, in another order, with another BAG article. Whatever the reload does: a row of the ERP is as it was; a part the sheet has and a live row had has a live row; a
+    line is skipped only for a part or a mirror key that stays, and a row of the mirror stays only for a skipped line."""
+    import random
+    rnd, written = random.Random(seed), 0
+    spell = lambda article: rnd.choice([article, article, article.replace("-", " "), article.replace(".", ","), article.replace("-", "")])  # noqa: E731
+    parts = lambda row: terminal_parts(row.fields).keys()  # noqa: E731
+    cells = lambda row: (row.fields, row.mirror_key, row.edited_in_erp, row.tab)  # noqa: E731
+
+    def keyed(lines) -> list[TechOperationRecord]:
+        rows = _mirror_rows(*lines)
+        return [TechOperationRecord.create(tab=TER, display_text=row.display_text, search_text="", source_sheet="", sort_key="", fields=row.fields, mirror_key=key)
+                for row, key in zip(rows, mirror_keys(rows))]
+    for _case in range(25):
+        names = [f"ДЕТ-{number}.5" for number in range(8)]
+        rnd.shuffle(names)
+        old = [(names.pop(), names.pop() if rnd.random() < .3 else "", "1") for _line in range(rnd.randint(2, 5))]
+        live, archived = [], []
+        for number, row in enumerate(keyed(old)):
+            fate = rnd.random()
+            if fate < .25:
+                archived.append(row)
+                if fate < .15:  # an older base: the live one beside it is the mirror's too, or the ERP's
+                    live.append(replace(_record(rnd.choice(TERMINAL_TABS), spell(row.fields["terArticle"])), mirror_key=rnd.choice(["", row.mirror_key]), edited_in_erp=rnd.random() < .4))
+            elif fate < .5:
+                live.append(replace(row, fields={**row.fields, "terStep": "erp", "terArticle": rnd.choice([row.fields["terArticle"], f"ПРАВКА-{number}.7"])}, edited_in_erp=True))
+            elif fate < .9:
+                live.append(row)
+        sheet = [(spell(rnd.choice([reel] * 6 + ["НОВЫЙ-7.1"])), rnd.choice([bag] * 4 + ["ПРАВКА-0.7", old[0][0]]), "2") for reel, bag, _step in old if rnd.random() < .85]
+        sheet.insert(rnd.randint(0, len(sheet)), (f"НОВЫЙ-{rnd.randint(0, 4)}.1", "", "2"))
+        if rnd.random() < .3:
+            rnd.shuffle(sheet)
+        lines, preserve = keyed(sheet), rnd.random() < .7
+        with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+            stored = lambda: {row.id: row for model in (TerminalRecordRow, LugRecordRow) for row in uow.session.query(model)}  # noqa: E731, B023
+            for row in (*archived, *live):
+                if row in archived:
+                    uow.session.add(ReferenceEntryRow(id=uuid4(), kind="record_archive", key=str(row.id), normalized_key=str(row.id), value="дубль", position=0))
+                _write_row(planted := RECORD_ROWS[row.tab.value](id=row.id), row, row.edited_in_erp)
+                uow.session.add(planted)
+            uow.session.flush()
+            before = {record_id: cells(row) for record_id, row in stored().items()}
+            shelf = {row.id for row in archived}
+            of_erp = shelf | {row.id for row in live if preserve and row.edited_in_erp}
+            held = {key for row in live for key in parts(row)}
+            try:
+                skipped = uow.tech_operations.replace(lines, schema_version=14, source_updated_at=NOW, imported_at=NOW, preserve_erp_edits=preserve,
+                                                      keep_tabs=tuple(tab for tab in TechOperationTab if tab not in TERMINAL_TABS))
+            except ReferenceValidationError as refused:
+                assert "две строки одной детали" in str(refused)
+                continue
+            after = stored()
+            stay = {record_id for record_id in before if record_id in after}
+            assert of_erp <= stay and all(cells(after[record_id]) == before[record_id] for record_id in stay)
+            in_sheet = {key for line in lines for key in parts(line)}
+            assert held & in_sheet <= {key for record_id, row in after.items() if record_id not in shelf for key in parts(row)}
+            new = [cells(row) for record_id, row in after.items() if record_id not in before]
+            left_out = [line for line in lines if (line.fields, line.mirror_key, False, "ter") not in new]
+            kept, keys = {key for record_id in stay for key in parts(after[record_id])}, {before[record_id][1] for record_id in of_erp}
+            assert sum(skipped.values()) == len(left_out) and all(parts(line) & kept or line.mirror_key in keys for line in left_out)
+            assert all(any(parts(after[record_id]) & parts(line) for line in left_out) or not parts(after[record_id]) & in_sheet for record_id in stay - of_erp)
+            assert terminal_key_drift(uow.session) == []
+            written += 1
+            uow.session.rollback()
+    assert written > 12
 
 
 def test_a_mirror_with_two_rows_of_one_part_is_not_loaded(sessions):  # noqa: F811

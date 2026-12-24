@@ -177,6 +177,19 @@ def test_one_article_one_row_an_archived_record_comes_back_instead_of_a_second_o
     assert edit.status_code == 422 and "в архиве" in edit.json()["detail"]
 
 
+@pytest.mark.parametrize(("tab", "fields", "name"), [
+    ("ter", {"terArticle": "ARC-1", "terSeries": "XH"}, "terArticle"), ("coax", {"coaxArticle": "ARC-1", "coaxWire": "RG-316"}, "coaxArticle"),
+    ("cab_multi", {"Марка": "ARC-1"}, "Марка"), ("mat", {"Наименование": "ARC-1", "Группа": "Припой"}, "Наименование")])
+def test_only_a_terminal_is_renamed_to_the_article_of_an_archived_record(references_api, tab, fields, name):  # noqa: F811
+    """A live terminal may take it (0276, coordinator 24.12.2026): its lookup puts the live row first. In the other bases the archived record comes back instead, as before."""
+    client = references_api
+    assert _archive(client, _create(client, tab, fields)).status_code == 200
+    live = _create(client, tab, {**fields, name: "ARC-2"})
+    edit = client.patch(f"{URL}/{live['id']}", json={"edits": [{"field": name, "old": "ARC-2", "value": "ARC-1"}]})
+    assert edit.status_code == (200 if tab == "ter" else 422), edit.text
+    assert tab == "ter" or "но запись в архиве" in edit.json()["detail"]
+
+
 def test_an_import_that_meets_an_archived_article_reports_it_and_adds_no_row(references_api):  # noqa: F811
     client = references_api
     record = _create(client, "ter", {"terArticle": "ARC-TEST-005", "Производитель": "Тест", "terSeries": "XH"})

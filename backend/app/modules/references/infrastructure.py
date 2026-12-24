@@ -1284,7 +1284,7 @@ class SqlAlchemyTechOperationRepository:
                      (family_root(TechOperationTab(row.tab)), row.mirror_key) in keep_mirror_keys}
         protected_keys = {(family_root(TechOperationTab(row.tab)), row.mirror_key) for row in rows
                           if row.id in protected and row.mirror_key}
-        skipped, wanted = {}, []
+        skipped, passed, wanted = {}, [], []
         for index, record in enumerate(records):
             row = matched.get(index)
             if ((row is not None and row.id in protected) or
@@ -1292,11 +1292,12 @@ class SqlAlchemyTechOperationRepository:
                     (preserve_erp_edits and (family_root(record.tab), record.mirror_key) in protected_keys)):
                 key = family_root(record.tab).value
                 skipped[key] = skipped.get(key, 0) + 1
+                passed.append(record)
                 continue
             if record.tab in keep_tabs:
                 continue
             wanted.append((record, row))
-        wanted = self._without_kept_parts(wanted, rows, protected, skipped)
+        wanted = self._without_kept_parts(wanted, passed, rows, protected, skipped)
         retained = protected | {row.id for _, row in wanted if row is not None}
         gone = {row.id for row in rows if row.id not in retained}
         identity.check_deletable(self.session, gone, reload=True)
@@ -1322,27 +1323,34 @@ class SqlAlchemyTechOperationRepository:
         return skipped
 
     @staticmethod
-    def _without_kept_parts(wanted, rows, protected, skipped):
+    def _without_kept_parts(wanted, passed, rows, protected, skipped):
         """A mirror row of a part whose row stays — edited in ERP, archived, of a table the reload leaves alone — is skipped and counted like the ERP's other
-        rows. A skipped row takes nothing away: the rows of the base it stands for, by its mirror key or by one of its parts, stay as they are too (added to
-        `protected`) — else the reload would delete the live row of a part and leave the archived one alone. What stays keeps its own parts, so it is asked
-        again until nothing more is skipped. Two rows of one part in the mirror itself stop the reload with both named: which is right nobody here can say."""
-        def known(item, tab):
-            return (family_root(tab), item.mirror_key), terminal_parts(item.fields or {})
+        rows. A skipped row takes nothing away: what it stands for in the base stays as it is too (added to `protected`), else the reload would delete the live
+        row of a part and leave the archived one alone. That is every row of its parts, for the rows `passed` over by their mirror key as well — the key of a
+        terminal is its maker, series, product and a number among the equal ones, so a line added or deleted above hands it to another article —, and the row of
+        its own key, when the mirror has none of that row's parts any more. What stays keeps its parts, so it is asked again until nothing more is skipped.
+        Two rows of one part in the mirror itself stop the reload with both named: which is right nobody here can say."""
+        def known(item) -> tuple[str, dict[str, str]]:
+            return item.mirror_key, terminal_parts(item.fields or {})
 
-        asked = {place: known(record, record.tab) for place, (record, _row) in enumerate(wanted) if record.tab in TERMINAL_TABS}
-        if not asked:
-            return wanted
-        base = {row.id: known(row, TechOperationTab(row.tab)) for row in rows if row.tab in TERMINAL_TITLES}
+        asked = {place: known(record) for place, (record, _row) in enumerate(wanted) if record.tab in TERMINAL_TABS}
+        over = [("", known(record)[1]) for record in passed if record.tab in TERMINAL_TABS]
+        base = {row.id: known(row) for row in rows if row.tab in TERMINAL_TITLES} if asked or over else {}
         kept = {key for record_id, (_mirror, parts) in base.items() if record_id in protected for key in parts}
-        stays, out = set(), set()  # the mirror keys of the rows kept here, the places skipped
-        while found := [place for place, (mirror, parts) in asked.items() if place not in out and (mirror in stays or parts.keys() & kept)]:
-            out.update(found)
+        in_mirror = {key for _mirror, parts in (*asked.values(), *over) for key in parts}
+        out: set[int] = set()
+        found = over
+        while True:
+            mirrors, stands_for = {mirror for mirror, _parts in found if mirror}, {key for _mirror, parts in found for key in parts}
             for record_id, (mirror, parts) in base.items():
-                if record_id not in protected and any(mirror == asked[place][0] or parts.keys() & asked[place][1].keys() for place in found):
+                if record_id not in protected and (stands_for.intersection(parts) or mirror in mirrors and not in_mirror.intersection(parts)):
                     protected.add(record_id)
-                    stays.add(mirror)
                     kept.update(parts)
+            places = [place for place, (_mirror, parts) in asked.items() if place not in out and kept.intersection(parts)]
+            if not places:
+                break
+            out.update(places)
+            found = [asked[place] for place in places]
         for place in out:
             key = family_root(wanted[place][0].tab).value
             skipped[key] = skipped.get(key, 0) + 1
