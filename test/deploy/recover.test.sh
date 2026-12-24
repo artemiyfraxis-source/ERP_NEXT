@@ -40,10 +40,11 @@ auto() {  # [asked]
   PATH="$pybin:$stubs:$PATH" ERP_GIT_REPO="$work/main.git" bash "$home/app/deploy/auto-update.sh" > "$home/out.log" 2>&1; rc=$?
 }
 restores() {  # exit-code [exchanged] — the restore.sh of the version before
-  local folder; folder=$(dirname "$(grep -lx old1234 "$home"/app*/REVISION | head -1)")
+  local revision; revision=$(grep -lx old1234 "$home"/app*/REVISION "$home"/recover/app*/REVISION 2>/dev/null | head -1)
+  [ -n "$revision" ] || { echo "FAIL [$case_name] the code of old1234 is gone"; failed=$((failed + 1)); return 1; }   # never a path without $home
   # shellcheck disable=SC2016 # its own variables
   printf '#!/usr/bin/env bash\necho "restore.sh $1" >> "$STUB_LOG"\n%s\nexit %s\n' \
-    "${2:+echo 200 > \"\$STUB_STATE/oid\"; echo 0088_x > \"\$STUB_STATE/db_rev\"; echo up > \"\$STUB_STATE/site\"}" "$1" > "$folder/deploy/restore.sh"
+    "${2:+echo 200 > \"\$STUB_STATE/oid\"; echo 0088_x > \"\$STUB_STATE/db_rev\"; echo up > \"\$STUB_STATE/site\"}" "$1" > "${revision%/*}/deploy/restore.sh"
 }
 check() {
   local what=$1; shift
@@ -114,11 +115,13 @@ fix silent-fix; unset STUB_UP_FAILS
 check "its check is green, it does not answer: HOLD stands" grep -q '"rev": "fix9999".*"accepted": "1"' "$home/status/update-hold"
 restores 0 exchanged; recover --restore --lose-data-since-dump
 check "--restore still leads to the version that worked" rev_is app old1234
+check "with the database of that time" [ "$(state) $(cat "$home/stub/db_rev")" = "restored 0088_x" ]
 check "with its image" image_is old
 export STUB_PROD_MIGRATE_RC=22; fix failed-fix; unset STUB_UP_FAILS STUB_PROD_MIGRATE_RC
 check "its migration fails, the database is as it was: the earlier decision stands" grep -q '"rev": "new5678".*"accepted": "1"' "$home/status/update-hold"
 restores 0 exchanged; recover --restore --lose-data-since-dump
 check "and so does its --restore" rev_is app old1234
+check "with the database of that time again" [ "$(state) $(cat "$home/stub/db_rev")" = "restored 0088_x" ]
 
 case_name="a migration that has outlived its update.sh"
 red alive; export STUB_ONE_OFF=erp-cli-run-1; recover --accept
