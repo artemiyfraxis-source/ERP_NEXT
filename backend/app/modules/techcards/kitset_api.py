@@ -548,6 +548,7 @@ def save_lines(
             "names": [{
                 "index": item.item_index, "no": item.number, "status": item.status.word, "kind": item.kind.value,
                 "positions": list(item.positions), "reason": item.reason, "unclear": item.unclear,
+                "lots": list(item.lots),
             } for item in renames],
         }
 

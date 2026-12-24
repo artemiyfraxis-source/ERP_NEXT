@@ -154,6 +154,7 @@ from app.modules.techcards.kitsets import (
     Kitset,
     KitsetNotFound,
     KitsetValidationError,
+    KitsetVersionConflict,
     SupplyLine,
     SupplyRow,
     SupplyStock,
@@ -426,10 +427,9 @@ def load_kitset(
             f"№ проекта в расчёте (ЗКЗ!B2) «{shown}» не подходит — впишите правильный № в поле „№ проекта“"
         )
     with techcards_uow() as uow:
-        if command.create_only:
-            # Take the project lock BEFORE the existence check (PostgreSQL): a calc load holding it commits first and
-            # is then seen here, instead of being overwritten by our save (which re-reads under the same lock).
-            lock_project_run(uow.session, data.project)
+        # The project lock BEFORE the read (PostgreSQL): a calc load or a person's edit holding it commits first and is
+        # then seen here — kept by the refresh or refusing the creation — instead of being overwritten by our save.
+        lock_project_run(uow.session, data.project)
         current = uow.kitsets.get(data.project)
         if current is not None and command.create_only:
             raise KitsetAlreadyExists(f"Проект {current.project} уже заведён")
@@ -455,7 +455,10 @@ def load_kitset(
                     )
             data = replace(data, project=current.project)
         kitset = write_from_calc(data, current, who=command.actor.name, now=command.now)
-        uow.kitsets.save(kitset)
+        try:
+            uow.kitsets.save(kitset, expected_version=current.version if current is not None else None)
+        except KitsetVersionConflict as error:
+            raise ConcurrentKitsetUpdate("Карточка проекта изменена конкурентно — обновите") from error
         # Тираж из расчёта — тоже запись «было → стало» в журнале, в этой же транзакции (ревью #1343, B2).
         record_run_changes(uow, current, kitset, reason="из расчёта", who=command.actor.name, now=command.now)
         _audit(uow, kitset.project, "techcards.kitset_loaded", command.actor, command.now, {
@@ -739,7 +742,10 @@ def change_kitset_run(
                 goods = SqlAlchemyFinishedGoodsRepository(uow.session)
                 goods.lock(facts.good_id)
                 _refuse_below_floor(assembly.index, assembly.run, *_run_floor(goods.get(facts.good_id)))
-            uow.kitsets.save(kitset)
+            try:  # the version is checked under the project lock: an edit this save waited for is never written over
+                uow.kitsets.save(kitset, expected_version=current.version)
+            except KitsetVersionConflict as error:
+                raise ConcurrentKitsetUpdate("Карточка проекта изменена — обновите и введите тираж снова") from error
             events = record_run_changes(uow, current, kitset, reason=reason or "…", who=command.actor.name, now=command.now)
             _audit(uow, kitset.project, "techcards.kitset_run_changed", command.actor, command.now, {
                 "index": assembly.index, "from": kit_number_payload(before.run), "to": kit_number_payload(assembly.run),

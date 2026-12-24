@@ -186,7 +186,8 @@ def test_a_rename_waits_for_the_picker_who_is_writing_and_keeps_his_lot(renaming
     assert written.wait(20)
     editor = threading.Thread(target=guarded, args=(composition,))
     editor.start()
-    assert not done.wait(1.5)  # ждёт сборщика, а не пишет поверх
+    waiting_for_lock(sessions)  # ждёт сборщика, а не пишет поверх
+    assert not done.is_set()
     release.set()
     picker.join(30)
     editor.join(30)
@@ -309,29 +310,25 @@ def waiting_for_lock(sessions, seconds: float = 20) -> None:
     raise AssertionError("никто не ждёт блокировку")
 
 
-def test_two_edits_of_the_card_while_the_first_waits_for_the_picker(renaming):
-    """Правка имени держит карточку, пока ждёт сборщика; второй человек правит другую ячейку. Раньше вторая запись молча
-    возвращала прежнее имя: версия карточки сверялась до ожидания."""
+def while_a_rename_waits(case, sessions, kit, action):
+    """Правка имени держит карточку, пока ждёт сборщика; ``action(фабрика карточек)`` успевает прочитать карточку до неё и
+    пишет после. → (отказы, сколько раз второй открывал карточку)."""
     from sqlalchemy import select
 
     from app.modules.fulfillment.infrastructure import FulfillmentRequestRow
 
-    case, sessions, kit, _stock = renaming
-    failed = []
+    failed, uows, read = [], [], threading.Event()
 
-    def guarded(action):
+    def guarded(run):
         try:
-            action()
-        except BaseException as error:  # noqa: BLE001 — checked below
+            run()
+        except BaseException as error:  # noqa: BLE001 — checked by the test
             failed.append(error)
 
-    read, uows = threading.Event(), []
-
     def techcards():
-        """Второй: сообщает, что карточку для записи он уже прочитал, и дальше ждёт блокировку проекта."""
         uow = case.techcards(sessions)()
         uows.append(uow)
-        if len(uows) != 2:
+        if len(uows) != 2:  # второе открытие — для записи
             return uow
 
         class Read:
@@ -353,9 +350,7 @@ def test_two_edits_of_the_card_while_the_first_waits_for_the_picker(renaming):
         return Read()
 
     first = threading.Thread(target=guarded, args=(lambda: case.rename(sessions, 0, case.NEW),))
-    second = threading.Thread(target=guarded, args=(lambda: case.kitset_reserve.save_rows(
-        case.PROJECT, [{"index": "КБ1", "art": case.WIRE, "pos": 0, "per": "3"}], case.BY, case.NOW, techcards,
-        case.fulfillment(sessions)),))
+    second = threading.Thread(target=guarded, args=(lambda: action(techcards),))
     with sessions() as picker:
         picker.execute(select(FulfillmentRequestRow.id).where(FulfillmentRequestRow.id == kit.id).with_for_update())
         first.start()
@@ -364,12 +359,36 @@ def test_two_edits_of_the_card_while_the_first_waits_for_the_picker(renaming):
         assert read.wait(20)
     first.join(30)
     second.join(30)
-
-    assert failed == [] and len(uows) > 2  # второй сохранил повтором, по свежей карточке
-    with case.techcards(sessions)() as uow:
-        row = uow.kitsets.get(case.PROJECT).assembly("КБ1").components[0]
-    assert (row.name, int(row.per_unit)) == (case.NEW, 3)
     assert case.names(sessions, kit) == [(case.WIRE, case.NEW)]
+    return failed, len(uows)
+
+
+def stored_kb(case, sessions):
+    with case.techcards(sessions)() as uow:
+        return uow.kitsets.get(case.PROJECT).assembly("КБ1")
+
+
+def test_two_edits_of_the_card_while_the_first_waits_for_the_picker(renaming):
+    """Второй человек правит другую ячейку. Раньше его запись молча возвращала прежнее имя: версия карточки сверялась до
+    ожидания."""
+    case, sessions, kit, _stock = renaming
+    failed, opened = while_a_rename_waits(case, sessions, kit, lambda techcards: case.kitset_reserve.save_rows(
+        case.PROJECT, [{"index": "КБ1", "art": case.WIRE, "pos": 0, "per": "3"}], case.BY, case.NOW, techcards,
+        case.fulfillment(sessions)))
+    assert failed == [] and opened > 2  # сохранил повтором, по свежей карточке
+    row = stored_kb(case, sessions).components[0]
+    assert (row.name, int(row.per_unit)) == (case.NEW, 3)
+
+
+def test_a_run_change_over_an_edit_it_waited_for_is_refused(renaming):
+    """Смена тиража по карточке, прочитанной до правки имени: 409, а не прежний состав поверх нового."""
+    case, sessions, kit, _stock = renaming
+    failed, _opened = while_a_rename_waits(case, sessions, kit, lambda techcards: case.flow.change_kitset_run(
+        case.flow.ChangeRunCommand(project=case.PROJECT, index="КБ1", run="15", expected_version=1, actor=case.BY, now=case.NOW,
+                                   reason="заказчик"), techcards, None, case.fulfillment(sessions)))
+    assert [type(error) for error in failed] == [case.kitset_reserve.ConcurrentKitsetUpdate]
+    kb = stored_kb(case, sessions)
+    assert (kb.components[0].name, int(kb.run)) == (case.NEW, 10)
 
 
 def test_a_rename_and_a_bulk_pick_that_lock_each_other_both_finish(renaming):

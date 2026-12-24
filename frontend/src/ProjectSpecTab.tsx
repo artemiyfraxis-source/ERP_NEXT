@@ -92,10 +92,11 @@ function lotBase(lot: KitsetLot | null) {
 type CardStaleKit = StaleKitRequest & { marks?: number; other_names?: string[]; old_quantities?: boolean; only_marks?: boolean };
 
 const NAMES_SHOWN = 5;
-function shortNames(names: string[]): string {
-  const rest = names.length - NAMES_SHOWN;
-  return names.slice(0, NAMES_SHOWN).map((name) => `«${name}»`).join(", ") + (rest > 0 ? ` и ещё ${rest}` : "");
+function shortList(items: string[]): string {
+  const rest = items.length - NAMES_SHOWN;
+  return items.slice(0, NAMES_SHOWN).join(", ") + (rest > 0 ? ` и ещё ${rest}` : "");
 }
+const shortNames = (names: string[]) => shortList(names.map((name) => `«${name}»`));
 
 function staleReason(kit: CardStaleKit): string {
   if (kit.only_marks) return ": в наборе только маркировка — расходник маркиратора, набирать нечего. Отмените заявку в «Комплектации».";
@@ -137,6 +138,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
   const failuresRef = useRef<Record<string, RowFailure>>({});
   const [staleKits, setStaleKits] = useState<Record<string, CardStaleKit>>({});
   const [oldNames, setOldNames] = useState<OldName[]>([]);
+  const [lotsToCheck, setLotsToCheck] = useState<string[]>([]);  // ГРН под переименованными позициями последней правки
   const [recounting, setRecounting] = useState("");
   const [autosave, setAutosave] = useState("правки сохраняются сами");
   const [picking, setPicking] = useState<{ assembly: KitsetAssembly; component: KitsetComponent } | null>(null);
@@ -338,6 +340,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
       if (!job.lot) setFailure(rowKey, null);
       if (res.kits?.length) setStaleKits((current) => ({ ...current, ...Object.fromEntries(res.kits.map((kit) => [kit.index, kit])) }));
       const names = res.names ?? [];
+      setLotsToCheck([...new Set(names.flatMap((item) => item.lots ?? []))]);
       if (res.names && cells.includes("name")) {
         // Ответ — всё об этом артикуле в КБ: прежние предупреждения о нём уходят, о других позициях остаются.
         const row = `${assembly.index}\u0000${component.art}`;
@@ -522,7 +525,8 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
   return <div className="kit-pane">
     <p className="page-sub">«ГРН склада» резервируется сразу при выборе; без ГРН позиция ждёт поставки. Правки сохраняются сами.{KIT_SCRAP_APPLIED ? "" : " Выдаём вровень: «% брака» пока не добавляется к «На партию», нехватку довыдают."}</p>
     {canEdit
-      ? <div className="page-actions"><button className="secondary" onClick={() => setIssuing(true)}>Отправить на комплектацию…</button><span className={failed ? "kit-autosave tone-danger" : "muted kit-autosave"} role="status">{status}</span></div>
+      ? <div className="page-actions"><button className="secondary" onClick={() => setIssuing(true)}>Отправить на комплектацию…</button><span className={failed ? "kit-autosave tone-danger" : "muted kit-autosave"} role="status">{status}</span>
+        {!saving && !failed && lotsToCheck.length > 0 && <span className="tone-warn kit-autosave" role="status">под ГРН {shortList(lotsToCheck)} — проверьте, что партия та</span>}</div>
       : <p className="page-sub">Раздел открыт на просмотр — править и отправлять нельзя.</p>}
     {orphans.length > 0 && <div className="error-banner" role="alert">{orphans.map((entry) => <div key={`${entry.index}-${entry.art}-${entry.pos}`}>
       Не сохранено «{entry.art}» ({entry.index}): {EARLIER}{entry.text} Строки КБ с тех пор изменились — обновите страницу и внесите правку заново.{" "}

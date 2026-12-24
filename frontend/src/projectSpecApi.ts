@@ -22,6 +22,8 @@ export interface KitRequestNames {
   reason: string;
   /** Открытая заявка: у артикула несколько строк или другое имя — какая позиция переименована, сервер не решает. */
   unclear?: boolean;
+  /** ГРН, под которыми стоят переименованные позиции: партию брали под прежним именем. */
+  lots?: string[];
 }
 
 export interface SpecLinesSaved {

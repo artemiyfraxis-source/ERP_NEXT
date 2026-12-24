@@ -201,6 +201,7 @@ def test_every_line_of_the_position_takes_the_name_and_no_number_moves(sessions)
         (kit.number, (f"{WIRE}: «{OLD}» → «{NEW}»",), ""),
     ]
     (event,) = events(sessions)
+    assert [item.lots for item in outcome] == [(stock.grn,)]  # что проверить: партию брали под прежним именем
     assert (event.aggregate_id, event.actor_name, event.details["positions"]) == (
         kit.id, "Технолог", [f"{WIRE}: «{OLD}» → «{NEW}»"])
 
@@ -692,7 +693,8 @@ def test_the_api_answers_what_followed_and_what_did_not(env):  # noqa: F811
         return answer.json()["res"]["names"]
 
     (followed,) = edit("Корпус новый")
-    assert (followed["index"], followed["no"], followed["reason"], followed["kind"]) == ("КБ1", "REQ.26.0000001", "", "main")
+    assert (followed["index"], followed["no"], followed["reason"], followed["kind"], followed["lots"]) == (
+        "КБ1", "REQ.26.0000001", "", "main", [])
     with app.state.fulfillment_uow_factory() as uow:
         (kit,) = uow.fulfillment.list()
         uow.fulfillment.add(replace(kit, status=FulfillmentStatus.READY, handout_location="Зона выдачи", version=kit.version + 1))

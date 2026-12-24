@@ -353,6 +353,19 @@ describe("SpecTab — сохранение строк по очереди", () =
     await waitFor(() => expect(screen.queryByText(left)).toBeNull());
   });
 
+  it("имя ушло в заявку, а позиция под ГРН: рядом с «сохранено» — какую партию проверить; следующая правка строку убирает", async () => {
+    vi.spyOn(projectSpecApi, "saveLines")
+      .mockResolvedValueOnce(ok({ names: [{ ...nameOf("REQ.26.0000001", ["XHP-4: «Колодка» → «Корпус»"]), lots: ["PPM.26.000003", "PPM.26.000004"] }] }))
+      .mockResolvedValueOnce(ok());
+    show();
+    type("Наименование XHP-4", "Корпус");
+    const check = await screen.findByText("под ГРН PPM.26.000003, PPM.26.000004 — проверьте, что партия та");
+    expect(check).toHaveClass("tone-warn");
+    expect(screen.getByText(/наименование обновлено и в заявке REQ\.26\.0000001/)).toBeInTheDocument();
+    type("На 1 шт XHP-4", "7");
+    await waitFor(() => expect(screen.queryByText(/проверьте, что партия та/)).toBeNull());
+  });
+
   it("полка выдачи и довыдача: строка из карточки, после перезагрузки она на месте, ответ сохранения её не повторяет", async () => {
     const extra = nameOf("REQ.26.0000007", ["Колодка"], "пересчёт по спецификации довыдачу не меняет", "extra");
     const shelf = nameOf("REQ.26.0000002", ["Колодка"], SHELF);

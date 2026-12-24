@@ -224,24 +224,32 @@ def _row_name(component: KitComponent) -> str:
     return component.name.strip() or component.article.strip()
 
 
-def _renamed_kbs(before: Kitset, after: Kitset) -> list[tuple[str, tuple[PositionName, ...]]]:
-    """КБ with a changed name and all their rows, old name → new one. A row edit never moves rows (`Kitset.with_edits`),
-    so a row is compared with itself: the row at its place."""
-    found = []
-    for old, new in zip(before.live_assemblies, after.live_assemblies):
-        rows = tuple(
+def _renamed_kbs(before: Kitset, after: Kitset) -> list[tuple[str, tuple[str, ...], tuple[PositionName, ...]]]:
+    """КБ with a changed name: (the assembly edited, every assembly with its number, all rows of them, old name → new one).
+    A row edit never moves rows (`Kitset.with_edits`), so a row is compared with itself: the row at its place."""
+    found: dict[str, tuple[str, tuple[str, ...], tuple[PositionName, ...]]] = {}
+    for old, new in zip(before.live_assemblies, after.live_assemblies, strict=True):
+        kb = item_index_key(new.index)
+        if kb in found or [_row_name(row) for row in old.components] == [_row_name(row) for row in new.components]:
+            continue
+        found[kb] = new.index, tuple(item.index for item in _same_kb(after, kb)), tuple(
             PositionName(article=was.article.strip(), before=_row_name(was), after=_row_name(now_))
-            for was, now_ in zip(old.components, new.components, strict=True)
+            for was_kb, now_kb in zip(_same_kb(before, kb), _same_kb(after, kb), strict=True)
+            for was, now_ in zip(was_kb.components, now_kb.components, strict=True)
         )
-        if any(row.before != row.after for row in rows):
-            found.append((new.index, rows))
-    return found
+    return list(found.values())
 
 
-def names_not_in_composition(request: Any, assembly: KitAssembly | None) -> dict[tuple[str, str], str]:
+def _same_kb(kitset: Kitset, kb: str) -> tuple[KitAssembly, ...]:
+    """Every assembly of the card with this КБ number, also one «снята с заказа»: «КБ1» and «КБ1А» are one КБ for a kit
+    request (`kit_key`)."""
+    return tuple(assembly for assembly in kitset.assemblies if item_index_key(assembly.index) == kb)
+
+
+def names_not_in_composition(request: Any, assemblies: Iterable[KitAssembly]) -> dict[tuple[str, str], str]:
     """Positions of a request whose КД article is in the КБ's composition, but under other names only: {position: the name
     it has in the request}. Says that they differ, not which row is which. All rows count, also those with no need."""
-    rows = [(component.article, _row_name(component)) for component in (assembly.components if assembly else ())]
+    rows = [(component.article, _row_name(component)) for assembly in assemblies for component in assembly.components]
     named = {item_line_key(article, name) for article, name in rows}
     articles = {key[0] for key in named} - {""}
     found: dict[tuple[str, str], str] = {}
@@ -265,9 +273,9 @@ def _follow_names(
     """The kit requests of a КБ take the names a person has just given its rows (owner 24.12.2026: the request showed
     the КД wire, the picker looked for it). Called after the card is written, before the commit."""
     return tuple(
-        outcome for index, rows in _renamed_kbs(before, after)
+        outcome for index, assemblies, rows in _renamed_kbs(before, after)
         for outcome in rename_positions_in(RenamePositionsCommand(
-            project=after.project, item_index=index, rows=rows, actor=actor, now=now,
+            project=after.project, item_index=index, assemblies=assemblies, rows=rows, actor=actor, now=now,
         ), _RequestsIn(uow))
     )
 
@@ -468,7 +476,7 @@ def open_stale_kits(
         request = live.get(kb)
         if request is None:
             continue
-        names = names_not_in_composition(request, assembly)
+        names = names_not_in_composition(request, _same_kb(kitset, kb))
         differ = _quantities_differ(request, tasks.get(kb), but={article for article, _name in names})
         marks = _waiting_marks(request, tasks.get(kb))
         if not (differ or marks or names):
@@ -488,15 +496,16 @@ def requests_with_other_names(kitset: Kitset, requests: Iterable[Any]) -> list[d
     «Довыдача», a main kit on the handout shelf or partly out. The card says it for as long as it is so. The others are
     `open_stale_kits`; closed and cancelled ones are history. → [{index, no, status, kind, positions, reason}]."""
     found = []
-    by_kb = {item_index_key(assembly.index): assembly for assembly in kitset.live_assemblies}
+    live = {item_index_key(assembly.index) for assembly in kitset.live_assemblies}
     for request in requests:
         key = kit_key(request.purpose)
         reason = why_name_stays(request)
-        if key is None or key[0] != project_key(kitset.project) or not reason or request.status not in _NAMED_IN:
+        if key is None or key[0] != project_key(kitset.project) or key[1] not in live or not reason \
+                or request.status not in _NAMED_IN:
             continue
-        names = names_not_in_composition(request, by_kb.get(key[1]))
+        names = names_not_in_composition(request, _same_kb(kitset, key[1]))
         if names:
-            found.append({"index": by_kb[key[1]].index, "no": request.number, "status": request.status.word,
+            found.append({"index": key[1], "no": request.number, "status": request.status.word,
                           "kind": request.kind.value, "positions": list(names.values()), "reason": reason})
     return found
 

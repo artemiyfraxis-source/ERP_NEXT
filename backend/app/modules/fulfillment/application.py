@@ -2420,13 +2420,16 @@ class ResizeToRunCommand(VersionedFulfillmentCommand):
 
 @dataclass(frozen=True)
 class RenamePositionsCommand:
-    """A person saved the composition of a КБ with a changed «Наименование»: `rows` — the whole КБ (`PositionName`)."""
+    """A person saved the composition of a КБ with a changed «Наименование»: `rows` — the whole КБ (`PositionName`).
+    `assemblies` — every assembly of the project with the КБ's number («КБ1», «КБ1А»): a request knows the number only
+    (`kit_key`), so with more than one it is not told whose rows it was made of."""
 
     project: str
     item_index: str
     rows: tuple[PositionName, ...]
     actor: Actor
     now: datetime
+    assemblies: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2442,6 +2445,8 @@ class RequestRename:
     reason: str = ""
     # An open main kit whose article could not be told apart: the person recounts it.
     unclear: bool = False
+    # ГРН the renamed lines are on: the lot was picked under the old name, the person checks it is the same part.
+    lots: tuple[str, ...] = ()
 
 
 _CLOSED_KITS = frozenset({
@@ -2482,6 +2487,13 @@ def rename_positions_in(command: RenamePositionsCommand, uow) -> tuple[RequestRe
                                  unclear=unclear)
 
         stays = why_name_stays(request)
+        if len(command.assemblies) > 1:
+            touched = [*(line.name for line in request.lines if line.id in plan.names),
+                       *(value for _article, names, _several in plan.unclear for value in names)]
+            if touched:
+                shared = " и ".join(command.assemblies)
+                done.append(outcome(touched, stays or f"у {shared} один номер — пересчитайте заявку", unclear=not stays))
+            continue
         for article, names, several in plan.unclear:
             why = f"у артикула {article} несколько строк" if several else f"в заявке артикул {article} назван иначе"
             done.append(outcome(names, stays or f"{why} — пересчитайте заявку", unclear=not stays))
@@ -2499,7 +2511,8 @@ def rename_positions_in(command: RenamePositionsCommand, uow) -> tuple[RequestRe
             _audit(updated, "fulfillment.positions_renamed", command.actor, command.now, {
                 "number": updated.number, "positions": list(positions), "reason": "правка состава проекта",
             }, uow)
-            done.append(outcome(positions))
+            done.append(replace(outcome(positions), lots=tuple(dict.fromkeys(
+                line.lot.grn for line in request.lines if line.id in plan.names and line.lot is not None))))
     return tuple(done)
 
 
