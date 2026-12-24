@@ -14,10 +14,10 @@ from app.workflows import vna_bench_checks as checks
 from app.workflows.vna_bench_checks import REFERENCE
 from tests.workflows import test_vna_bench_checks as kit
 from tests.workflows.test_vna_bench_api import (annul, calibrate_from_waiting, capture, control_heartbeat, env, matings, measure, post,  # noqa: F401
-                                                production_api, session_path, state, tokens_api, weekly_ready)
+                                                production_api, retry, session_path, state, tokens_api, weekly_ready)
 from tests.workflows.test_vna_bench_checks import measuring, monthly  # noqa: F401
 from tests.workflows.test_vna_control_api import (APPROVED, CARD, CHANGED_BEFORE, appoint, approve, ask, begin, connect, connector, kit_passed,  # noqa: F401
-                                                  later, take, weekly)
+                                                  later, lose_a_sweep, take, weekly)
 
 CHECK = {"code": "check_begun", "message": "Идёт проверка ВАЦ: закончите её или начните заново"}
 CURVE = {"code": "check_begun", "message": "Идёт съёмка эталонной кривой: закончите её или начните заново"}
@@ -87,6 +87,20 @@ def test_no_item_is_measured_through_a_curve_that_is_being_taken(weekly):  # noq
         assert measure(weekly, view, expect=409)["detail"] == CURVE
         after = state(weekly)["session"]
         assert (after["version"], after["checks"][-1]["status"], after["items"]) == (view["session"]["version"], "pending", [])
+    assert connect(weekly, 1.021)["status"] == "passed"
+
+
+def test_no_item_goes_over_a_lost_connection_of_a_curve_and_it_is_still_there_to_repeat(weekly):  # noqa: F811
+    """The instrument did not answer in the middle of the curve: its adapter stands there all the same, and the refusal leaves
+    the failed step where it was."""
+    ready(weekly)
+    take(weekly, 1.020)
+    view = lose_a_sweep(weekly, 1.022)
+    assert measure(weekly, view, expect=409)["detail"] == CURVE
+    after = state(weekly)["session"]
+    assert (after["version"], after["state"], after["can_retry"], after["items"]) == (view["session"]["version"], "recovery_required", True, [])
+    retry(weekly, state(weekly))
+    weekly["stub"].drive()
     assert connect(weekly, 1.021)["status"] == "passed"
 
 
