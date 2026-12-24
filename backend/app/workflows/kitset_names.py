@@ -17,6 +17,7 @@ import logging
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.operations.infrastructure import OperationsJobMarkRow
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
@@ -28,6 +29,8 @@ from app.modules.techcards.kitset_names import (
     apply_names,
     fetch_names,
 )
+from app.modules.techcards.kitsets import KitsetVersionConflict
+from app.shared.advisory_lock import lock_project_run
 from app.shared.clock import shop_now
 
 
@@ -114,11 +117,13 @@ def fill_project_names(
     result = fetch_names(kitset, fetcher, cap=cap)
     if result.fills:
         with techcards_uow() as uow:
+            # The project lock before the read: a person's edit holding it commits first and is kept, not written over.
+            lock_project_run(uow.session, project)
             fresh = uow.kitsets.get(project)
             if fresh is not None:
                 updated, written = apply_names(fresh, result.fills)
                 if written:
-                    uow.kitsets.save(updated)
+                    uow.kitsets.save(updated, expected_version=fresh.version)
                     uow.commit()
     return result
 
@@ -135,6 +140,8 @@ def kitset_names_tick(
         result = fill_project_names(
             project, lambda: SqlAlchemyTechcardsUnitOfWork(sessions), fetcher or HttpPageFetcher(),
         )
+    except (KitsetVersionConflict, StaleDataError):  # карточку правили в эту секунду: проект остаётся до следующего тика
+        return 0
     except Exception:  # noqa: BLE001 — битый проект не должен держать очередь
         logging.exception("tcKitNamesTick_:%s", project)
         queue.drop(project, now)
