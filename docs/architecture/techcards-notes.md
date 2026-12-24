@@ -156,7 +156,8 @@ $env:ERP_GOOGLE_SERVICE_ACCOUNT_JSON = 'C:\secrets\erp-reader.json'   # Google �
 `techcards_rebuild` пересобирает выданную карту формой генератора (`replay`, нужны Node.js и `npm run build:tcgen`) или меняет в её
 рецепте одну названную вещь (`patch press | shrink-card | cable-card | housing-parts | mark-places`). Без `--apply` он только
 показывает по каждой карте, что изменится и что он не тронет и почему. Запись — новая ревизия со списком изменений; прежние рецепты
-и принятые предупреждения идут в файл отката:
+и принятые предупреждения идут в файл отката. Время операции, введённое руками, `replay` не снимает: не вернулось из формы — карта
+держится, в причине названы операция, что в её времени меняется и что делать:
 
 ```powershell
 .\.venv\Scripts\python.exe -m app.workflows.techcards_rebuild patch press [--project №] [--card "№ КБn"]   # из backend, ERP_DATABASE_URL
