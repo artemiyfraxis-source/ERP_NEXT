@@ -168,6 +168,54 @@ describe("пересборка выданной ЭТК повторяет фор
   });
 });
 
+describe("введённое время у конца «Б» (правила 7) одинаково видят форма и пересборка", () => {
+  type Time = { tPrep: string; fp?: string };
+  const timeOf = (config: unknown) => ((config as Row).gen_state as { S: { times: Record<string, Time> } }).S.times.prsTermB1;
+  const prepOf = (config: Row | null) => (config!.ops as Row[]).find((op) => op.opKey === "prsTermB1")!.tPrep;
+  /** Карта, выпущенная формой: подготовка опрессовки Б1 введена руками — 77 с вместо 1800. `edit` — запись введённого времени до выпуска. */
+  async function issuedAtB(edit: (time: Time) => void = () => undefined): Promise<ProjectTechcard> {
+    const built = await formSends(card(null), kit(), async () => {
+      fireEvent.click(screen.getByRole("tab", { name: "Межплатная" }));
+      fireEvent.change(await screen.findByLabelText(/^Подготовка, сек: Опрессовка терминалов Б1/), { target: { value: "77" } });
+    });
+    edit(timeOf(built));
+    return card(built);
+  }
+
+  it("введено в форме — пересборка не снимает, запись времени та же", async () => {
+    const issued = await issuedAtB(), result = replay(issued, kit());
+    expect(result).toMatchObject({ from: "form", error: "", lost: [], dropped: [] });
+    expect(result.config).toEqual(await formSends(issued, kit()));
+    expect([prepOf(result.config), timeOf(result.config)]).toEqual(["77", timeOf(issued.document!.build_config)]);
+  });
+
+  it("отпечаток поставила пересборка — форма не снимает", async () => {
+    const stamped = timeOf((await issuedAtB()).document!.build_config).fp;
+    const old = await issuedAtB((time) => { delete time.fp; }), result = replay(old, kit());
+    expect([result.dropped, prepOf(result.config), timeOf(result.config).fp]).toEqual([[], "77", stamped]);
+    const again = card(result.config);
+    expect(await formSends(again, kit())).toEqual(result.config);
+    expect(replay(again, kit())).toMatchObject({ dropped: [], config: result.config });
+  });
+
+  it("терминал был другой — время снимают обе", async () => {
+    const issued = await issuedAtB((time) => { expect(time.fp).toContain('"kit-1"'); time.fp = time.fp!.replace('"kit-1"', '"kit-9"'); }), result = replay(issued, kit());
+    expect(result.dropped).toEqual(["«Опрессовка терминалов Б1»: изменились разъём, терминал или число — введённое время снято"]);
+    expect([prepOf(result.config), timeOf(result.config)]).toEqual(["1800", undefined]);
+    expect(await formSends(issued, kit())).toEqual(result.config);
+  });
+
+  it("карта по прежним правилам, у которой этот конец и в названии «В1», — как была", async () => {
+    const D = data(), S: GenState = { ...switchGenTab(initState(D), "inter"), genRules: 6 }, spec = makeGen(D, S).getActiveOps().find((op) => op.opKey === "prsTermB1")!;
+    expect(spec.label).toBe("Опрессовка терминалов В1");
+    const issued = card({ ...formConfig(D, S)!, gen_state: genSnapshot(D.components, { ...S,
+      times: { prsTermB1: { tmpl: "prs", tPrep: "77", tOp: "6", tMachine: "3", fp: timeFingerprint(spec, S.endpoints) } as never } }, {}, {}) });
+    const result = replay(issued, kit());
+    expect([result.error, result.dropped, prepOf(result.config)]).toEqual(["", [], "77"]);
+    expect(await formSends(issued, kit())).toEqual(result.config);
+  });
+});
+
 describe("чего форма не вернула — сказано, а не потеряно", () => {
   const issued = () => { const S = harness(); return card({ ...formConfig(data(), S)!, gen_state: genSnapshot(data().components, S, {}, {}) }); };
 
