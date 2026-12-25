@@ -36,7 +36,7 @@ from .application import (
     pack_shipment, pick_shipment, queue_project, register_good, rollback_acceptance, rollback_shipped, set_project_addressee, set_requested, set_tk_note,
     ship_project, unpick_line, update_documents,
 )
-from .customers_api import customers_router
+from .customers_api import add_customer_routes
 from .item_correction import CorrectionNote
 from .suggestions import addressee_suggestions
 from .documents import build_box_labels, build_delivery_note, build_packing_lists, storekeeper_signature
@@ -624,7 +624,7 @@ def project_addressee_suggestions(
         for item, result in zip(found, results)]}
 
 
-router.include_router(customers_router(editor=shipping_editor_principal, uow_factory=shipping_uow_factory, run=_run))
+add_customer_routes(router, editor=shipping_editor_principal, uow_factory=shipping_uow_factory, run=_run)
 
 
 @router.get("/project-addressees")

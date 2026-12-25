@@ -104,6 +104,9 @@ def _customer_values(fields: Mapping[str, Any], by: By, row: Any = None) -> dict
     def kept(name: str, empty: Any) -> Any:
         return getattr(row, name) if row is not None else empty
 
+    if row is not None:  # форма прислала сохранённое как есть: накопленное раньше («Самовывоз», ИНН с ошибкой) не мешает править другое
+        fields = {name: value for name, value in fields.items()
+                  if name not in ("name", "inn", "default_carrier") or value != getattr(row, name)}
     values: dict[str, Any] = {}
     if row is None or "name" in fields:
         values["name"] = master_name(fields.get("name"))

@@ -1,0 +1,394 @@
+"""Справочник заказчиков в самой базе (0279), на SQLite и на PostgreSQL: каждый CHECK / UNIQUE / FK отказывает плохой строке
+именем ограничения, и две операции сразу — за одно название и за «основной» — не оставляют двух.
+
+PostgreSQL — своя схема в loopback-базе erp_stock_test (CI, migrations-pg), ключи проверяются при COMMIT, как на сервере;
+без ERP_TEST_POSTGRES_URL эта половина пропускается."""
+
+from __future__ import annotations
+
+import os
+import threading
+from datetime import datetime
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import create_engine, event, func, insert, select, text, update
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
+from sqlalchemy.schema import CreateSchema, DropSchema
+
+import app.main  # noqa: F401 — вся схема
+from app.modules.shipping.api import _run
+from app.modules.shipping.customers_application import (
+    ADDRESS, CONTACT, By, add_record, archive_customer, create_customer, edit_customer, set_main_record, sort_value,
+)
+from app.modules.shipping.customers_infrastructure import (
+    CustomerAddressRow, CustomerContactRow, CustomerNameRow, CustomerProjectRow, CustomerRow, CustomerUseRow, SqlAlchemyCustomerDirectory,
+)
+from app.modules.shipping.infrastructure import ItemAddresseeRow, ProjectAddresseeRow, ShipmentRow, SqlAlchemyShippingUnitOfWork
+from app.shared.identity import Actor
+from app.shared.persistence import AuditEventRow, Base
+
+NOW = datetime(2026, 12, 25, 10, 0)
+BY = By(Actor(id=UUID(int=1), name="Менеджер", department="Продажи"), NOW)
+INN = "7700000016"
+# Как `migrations/env.py` после каждого обновления сервера: внешние ключи проверяются при COMMIT.
+_DEFER = """
+    SELECT format('ALTER TABLE %I.%I ALTER CONSTRAINT %I DEFERRABLE INITIALLY DEFERRED', n.nspname, t.relname, c.conname)
+    FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace
+    WHERE c.contype = 'f' AND n.nspname = current_schema()
+"""
+
+
+def _create_tables(engine) -> None:
+    """Только таблицы справочника и те, что на него ссылаются: вся схема на каждый тест — минуты."""
+    Base.metadata.create_all(engine, tables=[row_class.__table__ for row_class in (
+        CustomerRow, CustomerNameRow, CustomerAddressRow, CustomerContactRow, CustomerUseRow, CustomerProjectRow,
+        ShipmentRow, ProjectAddresseeRow, ItemAddresseeRow, AuditEventRow)])
+
+
+@pytest.fixture(params=["sqlite", "postgresql"])
+def engine(request, tmp_path):
+    if request.param == "sqlite":
+        engine = create_engine(f"sqlite+pysqlite:///{(tmp_path / 'erp.db').as_posix()}", poolclass=NullPool, connect_args={"timeout": 20})
+        event.listen(engine, "connect", lambda connection, _record: connection.execute("PRAGMA foreign_keys = ON"))
+        _create_tables(engine)
+        yield engine
+        engine.dispose()
+        return
+    raw = os.environ.get("ERP_TEST_POSTGRES_URL")
+    if raw is None:
+        pytest.skip("ERP_TEST_POSTGRES_URL is not set (customers directory not verified on PostgreSQL)")
+    url = make_url(raw)
+    if url.host not in {"localhost", "127.0.0.1", "::1"} or url.database != "erp_stock_test" or url.query:
+        pytest.fail("PostgreSQL tests require loopback database erp_stock_test without URL options")
+    url, schema = url.set(drivername="postgresql+psycopg"), f"erp_customers_{uuid4().hex}"
+    admin = create_engine(url, poolclass=NullPool)
+    engine = create_engine(url, poolclass=NullPool, connect_args={
+        "options": f"-cstatement_timeout=30000 -clock_timeout=20000 -csearch_path={schema}"})
+    with admin.begin() as connection:
+        connection.execute(CreateSchema(schema))
+    try:
+        _create_tables(engine)
+        with engine.begin() as connection:
+            for statement in connection.execute(text(_DEFER)).scalars().all():
+                connection.execute(text(statement))
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.begin() as connection:
+            connection.execute(DropSchema(schema, cascade=True))
+        admin.dispose()
+
+
+@pytest.fixture
+def sessions(engine):
+    return sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+
+
+A, B = UUID(int=0xA), UUID(int=0xB)                      # заказчики
+A_PLACE, B_PLACE = UUID(int=0xA1), UUID(int=0xB1)
+A_PERSON, B_PERSON = UUID(int=0xA2), UUID(int=0xB2)
+CUSTOMER = {"name_key": "лютик", "name": "Лютик", "last_project": "", "created_at": NOW, "updated_at": NOW}
+PLACE = {"customer_id": A, "text": "г. Тула, ул. Новая, д. 9", "key": "новый", "is_main": False, "created_at": NOW, "version": 1}
+PERSON = {"customer_id": A, "person": "Сидоров Сидор", "key": "сидоров|", "is_main": False, "created_at": NOW, "version": 1}
+USE = {"customer_id": A, "kind": "address", "key": "k", "value": "v", "extra": "", "uses": 1, "last_used_at": NOW, "last_project": ""}
+DECIDED = {"decided_at": NOW, "decided_by": "Менеджер"}
+CARD = {"project": "901К.1", "version": 1, **dict.fromkeys(("receiver", "shipping_point", "contact", "phone", "carrier", "updated_by"), "")}
+ITEM = {"project_key": "901К.1", "item_index": "КБ1", "version": 1, "override_fields": "", "updated_at": NOW,
+        **dict.fromkeys(("receiver", "shipping_point", "contact", "phone", "carrier", "updated_by"), "")}
+SHIPMENT = {"version": 1, "created_at": NOW, "status": "Новая", **dict.fromkeys((
+    "customer", "receiver", "shipping_point", "contact", "phone", "carrier", "upd_number", "upd_url", "pl_number", "dn_number",
+    "track_number", "manager", "note"), "")}
+
+
+@pytest.fixture
+def world(engine):
+    """Два заказчика со своими адресом и получателем; у первого — ИНН, основные адрес и получатель."""
+    with engine.begin() as db:
+        db.execute(insert(CustomerRow), [
+            {**CUSTOMER, "id": A, "inn": INN, "name_key": "ромашка", "name": "Ромашка"},
+            {**CUSTOMER, "id": B, "inn": None, "name_key": "василек", "name": "Василёк"}])
+        db.execute(insert(CustomerNameRow), [{"name_key": "ромашка", "customer_id": A, "name": "Ромашка", "created_at": NOW}])
+        db.execute(insert(CustomerAddressRow), [
+            {**PLACE, "id": A_PLACE, "key": "мира", "is_main": True}, {**PLACE, "id": B_PLACE, "customer_id": B, "key": "мира", "is_main": True}])
+        db.execute(insert(CustomerContactRow), [
+            {**PERSON, "id": A_PERSON, "key": "иванов|", "is_main": True}, {**PERSON, "id": B_PERSON, "customer_id": B, "key": "иванов|"}])
+    return engine
+
+
+def customer(**values):
+    return CustomerRow, {**CUSTOMER, **values}
+
+
+def place(**values):
+    return CustomerAddressRow, {**PLACE, **values}
+
+
+def person(**values):
+    return CustomerContactRow, {**PERSON, **values}
+
+
+def use(**values):
+    return CustomerUseRow, {**USE, **values}
+
+
+def shipment(**values):
+    return ShipmentRow, {**SHIPMENT, "number": "ОТГ-1", **values}
+
+
+BAD = {
+    # заказчик
+    "ck_shipping_customers_inn": [customer(inn="77000000"), customer(inn="")],
+    "ck_shipping_customers_inn_digits": [customer(inn="77000A0016"), customer(inn="770000001 ")],
+    "ck_shipping_customers_kpp": [customer(kpp="770001001"), customer(inn="7700000023", kpp="77000100"), customer(inn="500000000100", kpp="770001001"),
+                                  customer(inn="7700000023", kpp="77000100я")],
+    "ck_shipping_customers_terms": [customer(default_terms="ПОЧТОЙ")],
+    "ck_shipping_customers_carrier": [customer(default_terms="САМОВЫВОЗ", default_carrier="СДЭК")],
+    "ck_shipping_customers_verified": [customer(verified_at=NOW), customer(verified_by="Менеджер")],
+    "ck_shipping_customers_version": [customer(version=0)],
+    "ck_shipping_customers_name": [customer(name=""), customer(name_key="")],
+    "ux_shipping_customers_live_inn": [customer(inn=INN)],
+    "ux_shipping_customers_name_key_no_inn": [customer(name_key="василек")],
+    # названия
+    "shipping_customer_names_pkey": [(CustomerNameRow, {"name_key": "ромашка", "customer_id": B, "name": "Р", "created_at": NOW})],
+    "ck_shipping_customer_names_name": [(CustomerNameRow, {"name_key": "", "customer_id": B, "name": "Р", "created_at": NOW}),
+                                        (CustomerNameRow, {"name_key": "р", "customer_id": B, "name": "", "created_at": NOW})],
+    "fk_shipping_customer_names_customer": [(CustomerNameRow, {"name_key": "р", "customer_id": uuid4(), "name": "Р", "created_at": NOW})],
+    # адреса
+    "ck_shipping_customer_addresses_text": [place(text="  "), place(key="")],
+    "ck_shipping_customer_addresses_main": [place(customer_id=B, is_main=True, archived_at=NOW)],
+    "ck_shipping_customer_addresses_version": [place(version=0)],
+    "ux_shipping_customer_addresses_live_key": [place(key="мира")],
+    "ux_shipping_customer_addresses_main": [place(is_main=True)],
+    "fk_shipping_customer_addresses_customer": [place(customer_id=uuid4())],
+    # получатели
+    "ck_shipping_customer_contacts_person": [person(person=" "), person(key="")],
+    "ck_shipping_customer_contacts_main": [person(customer_id=B, is_main=True, archived_at=NOW)],
+    "ck_shipping_customer_contacts_version": [person(version=0)],
+    "ux_shipping_customer_contacts_live_key": [person(key="иванов|")],
+    "ux_shipping_customer_contacts_main": [person(is_main=True)],
+    "fk_shipping_customer_contacts_customer": [person(customer_id=uuid4())],
+    "fk_shipping_customer_contacts_address": [person(address_id=B_PLACE), person(address_id=uuid4())],
+    # решения о накопленном
+    "ck_shipping_customer_uses_decision": [use(decision="lost", **DECIDED)],
+    "ck_shipping_customer_uses_decided": [use(decision="hidden"), use(**DECIDED), use(decision="hidden", decided_by="Менеджер")],
+    "ck_shipping_customer_uses_record": [
+        use(address_id=A_PLACE), use(contact_id=A_PERSON), use(decision="hidden", address_id=A_PLACE, **DECIDED),
+        use(decision="added", **DECIDED), use(decision="same", contact_id=A_PERSON, **DECIDED),
+        use(decision="same", address_id=A_PLACE, contact_id=A_PERSON, **DECIDED),
+        use(kind="contact", decision="same", address_id=A_PLACE, **DECIDED), use(kind="carrier", decision="same", **DECIDED),
+        use(kind="carrier", decision="added", address_id=A_PLACE, **DECIDED)],
+    "ck_shipping_customer_uses_record_version": [use(record_version=1), use(decision="same", address_id=A_PLACE, record_version=1, **DECIDED),
+                                                 use(kind="carrier", decision="added", record_version=1, **DECIDED)],
+    "ck_shipping_customer_uses_version": [use(version=0)],
+    "fk_shipping_customer_uses_address": [use(decision="same", address_id=B_PLACE, **DECIDED)],
+    "fk_shipping_customer_uses_contact": [use(kind="contact", decision="same", contact_id=B_PERSON, **DECIDED)],
+    # откуда текст доставки
+    "ck_shipments_customer_records": [shipment(address_id=A_PLACE), shipment(contact_id=A_PERSON)],
+    "fk_shipments_customer": [shipment(customer_id=uuid4())],
+    "fk_shipments_address": [shipment(customer_id=A, address_id=B_PLACE)],
+    "fk_shipments_contact": [shipment(customer_id=A, contact_id=B_PERSON)],
+    "fk_shipping_project_addressees_address": [(ProjectAddresseeRow, {**CARD, "address_id": uuid4()})],
+    "fk_shipping_project_addressees_contact": [(ProjectAddresseeRow, {**CARD, "contact_id": uuid4()})],
+    "fk_shipping_item_addressees_address": [(ItemAddresseeRow, {**ITEM, "address_id": uuid4()})],
+    "fk_shipping_item_addressees_contact": [(ItemAddresseeRow, {**ITEM, "contact_id": uuid4()})],
+}
+GOOD = [
+    customer(inn="7700000023", kpp="770001001"), customer(inn=INN, archived_at=NOW), customer(default_terms="САМОВЫВОЗ"),
+    customer(default_carrier="СДЭК"), customer(verified_at=NOW, verified_by="Менеджер"),
+    (CustomerNameRow, {"name_key": "р", "customer_id": None, "name": "Р", "created_at": NOW}),
+    place(), place(key="мира", archived_at=NOW), person(address_id=A_PLACE), person(key="иванов|", archived_at=NOW),
+    use(), use(decision="hidden", **DECIDED), use(decision="added", address_id=A_PLACE, record_version=1, **DECIDED),
+    use(kind="contact", decision="same", contact_id=A_PERSON, **DECIDED), use(kind="carrier", decision="added", **DECIDED),
+    shipment(), shipment(customer_id=A, address_id=A_PLACE, contact_id=A_PERSON),
+    (ProjectAddresseeRow, {**CARD, "address_id": A_PLACE, "contact_id": B_PERSON}), (ItemAddresseeRow, {**ITEM, "address_id": A_PLACE}),
+]
+
+
+def _write(engine, row_class, values):
+    if "id" in row_class.__table__.c:
+        values = {"id": uuid4(), **values}
+    with engine.begin() as db:  # внешний ключ на PostgreSQL проверяется при COMMIT — он внутри
+        db.execute(insert(row_class), values)
+
+
+def test_the_database_refuses_every_bad_row(world):
+    for name, rows in BAD.items():
+        for row_class, values in rows:
+            with pytest.raises(IntegrityError) as refusal:
+                _write(world, row_class, values)
+            answer = str(refusal.value.orig)
+            if world.dialect.name == "postgresql":
+                assert refusal.value.orig.diag.constraint_name == name, (name, values, answer)
+            else:  # SQLite называет только CHECK
+                kind = {"c": "CHECK constraint failed: " + name, "f": "FOREIGN KEY", "u": "UNIQUE", "s": "UNIQUE"}[name[0]]
+                assert kind in answer, (name, values, answer)
+
+
+def test_the_database_takes_every_good_row(world):
+    for row_class, values in GOOD:
+        if "id" in row_class.__table__.c:
+            values = {"id": uuid4(), **values}
+        with world.connect() as db:
+            db.execute(insert(row_class), values)
+            if world.dialect.name == "postgresql":
+                db.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
+            db.rollback()
+
+
+def test_every_constraint_of_the_directory_has_its_bad_row():
+    """Новое ограничение без плохой строки в `BAD` роняет тест."""
+    tables = [row_class.__table__ for row_class in (CustomerRow, CustomerNameRow, CustomerAddressRow, CustomerContactRow, CustomerUseRow)]
+    known = {item.name for table in tables for item in (*table.constraints, *(index for index in table.indexes if index.unique)) if item.name}
+    before_0279 = {"ck_shipping_customer_uses_kind", "ck_shipping_customer_uses_value", "ux_shipping_customer_uses_key"}
+    targets = {"uq_shipping_customer_addresses_owner", "uq_shipping_customer_contacts_owner"}  # цели составных ключей: id и так один
+    assert known - before_0279 - targets <= set(BAD)
+
+
+def test_a_record_in_use_is_not_deleted(world):
+    """RESTRICT: на адрес ссылаются отправка, карточка, получатель и решение — удалить его база не даёт."""
+    _write(world, ShipmentRow, {**SHIPMENT, "number": "ОТГ-1", "customer_id": A, "address_id": A_PLACE})
+    _write(world, ProjectAddresseeRow, {**CARD, "contact_id": B_PERSON})
+    for statement in (CustomerAddressRow.__table__.delete().where(CustomerAddressRow.id == A_PLACE),
+                      CustomerContactRow.__table__.delete().where(CustomerContactRow.id == B_PERSON),
+                      CustomerRow.__table__.delete().where(CustomerRow.id == A)):
+        with pytest.raises(IntegrityError), world.begin() as db:
+            db.execute(statement)
+
+
+# ------------------------------------------------------------------ две операции сразу
+
+class _Paused(SqlAlchemyShippingUnitOfWork):
+    """Записала всё и ждёт перед COMMIT, пока вторая не дойдёт до своей записи."""
+
+    def __init__(self, sessions, written: threading.Event, go: threading.Event):
+        super().__init__(sessions)
+        self.written, self.go = written, go
+
+    def commit(self) -> None:
+        self.session.flush()
+        self.written.set()
+        self.go.wait(5)
+        super().commit()
+
+
+def race(sessions, first, second):
+    """`first(uow)` пишет и держит транзакцию; `second(uow)` начинается при ней. Ответ — итоги обеих: значение или отказ."""
+    written, go, results = threading.Event(), threading.Event(), {}
+
+    def run(name, operation, uow):
+        try:
+            results[name] = _run(lambda: operation(uow))
+        except HTTPException as error:
+            results[name] = error
+        finally:
+            written.set()
+
+    one = threading.Thread(target=run, args=("first", first, _Paused(sessions, written, go)))
+    two = threading.Thread(target=run, args=("second", second, SqlAlchemyShippingUnitOfWork(sessions)))
+    one.start()
+    assert written.wait(20)
+    two.start()
+    two.join(1)  # вторая либо ждёт замка первой, либо уже отказала
+    go.set()
+    one.join(30)
+    two.join(30)
+    assert not one.is_alive() and not two.is_alive()
+    return results["first"], results["second"]
+
+
+def test_two_writers_of_one_name_leave_one_customer(sessions):
+    first, second = race(sessions, lambda uow: create_customer({"name": "ООО «Ромашка»"}, BY, uow),
+                         lambda uow: create_customer({"name": "Ромашка"}, BY, uow))
+    assert first.name == "ООО «Ромашка»"
+    assert isinstance(second, HTTPException) and second.status_code == 409 and "обновите данные" in second.detail
+    with sessions() as session:
+        assert session.scalar(select(func.count()).select_from(CustomerRow)) == 1
+        assert str(session.get(CustomerNameRow, "ромашка").customer_id) == first.id
+
+
+def test_two_writers_of_main_leave_one_main(sessions):
+    made = create_customer({"name": "ООО «Ромашка»"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    owner = UUID(made.id)
+    for number in (1, 2):
+        made = add_record(ADDRESS, owner, {"text": f"г. Тула, ул. Мира, д. {number}"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    one, two = (UUID(record.id) for record in made.address_records)
+    results = race(sessions, lambda uow: set_main_record(ADDRESS, owner, one, 1, True, BY, uow),
+                   lambda uow: set_main_record(ADDRESS, owner, two, 1, True, BY, uow))
+    with sessions() as session:
+        main = list(session.scalars(select(CustomerAddressRow.id).where(CustomerAddressRow.is_main)))
+    # Замок заказчика (PostgreSQL) пропускает вторую после первой; без замка её останавливает UNIQUE.
+    assert not isinstance(results[0], HTTPException)
+    assert main == ([one] if isinstance(results[1], HTTPException) else [two])
+    if sessions.kw["bind"].dialect.name == "postgresql":
+        assert main == [two]
+
+
+def test_two_editors_of_one_version(sessions):
+    made = create_customer({"name": "ООО «Ромашка»"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    first, second = race(sessions, lambda uow: edit_customer(UUID(made.id), 1, {"comment": "первый"}, BY, uow),
+                         lambda uow: edit_customer(UUID(made.id), 1, {"comment": "второй"}, BY, uow))
+    assert first.comment == "первый" and isinstance(second, HTTPException) and second.status_code == 409
+    with sessions() as session:
+        assert (session.scalar(select(CustomerRow)).comment, session.scalar(select(CustomerRow)).version) == ("первый", 2)
+
+
+def test_a_customer_archived_meanwhile_takes_no_new_address(sessions):
+    made = create_customer({"name": "ООО «Ромашка»"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    owner = UUID(made.id)
+    _first, second = race(sessions, lambda uow: archive_customer(owner, 1, True, BY, uow),
+                          lambda uow: add_record(CONTACT, owner, {"person": "Иванов Иван"}, BY, uow))
+    if sessions.kw["bind"].dialect.name == "postgresql":  # замок заказчика; у SQLite в работе один писатель
+        assert isinstance(second, HTTPException) and "архиве" in second.detail
+
+
+def _needs_row_locks(sessions):
+    if sessions.kw["bind"].dialect.name == "sqlite":
+        pytest.skip("SQLite держит одного писателя: вторая запись отказывает «database is locked», а не ждёт строку")
+
+
+def _remember(uow):
+    with uow:
+        uow.customers.remember(project="901К.1", customer="Ромашка", now=NOW, address="г. Тула, ул. Мира, д. 1", contact="Иванов Иван")
+        uow.commit()
+
+
+def test_a_shipment_saved_while_the_customer_is_created_loses_nothing(sessions):
+    """Накопление из карточки проиграло гонку за название — со второго раза оно пишет тому же заказчику."""
+    _needs_row_locks(sessions)
+    race(sessions, lambda uow: create_customer({"name": "ООО «Ромашка»"}, BY, uow), _remember)
+    with sessions() as session:
+        owner = session.scalar(select(CustomerRow))
+        assert session.scalar(select(func.count()).select_from(CustomerRow)) == 1
+        assert session.get(CustomerProjectRow, "901К.1").customer_id == owner.id
+        assert {row.kind for row in session.scalars(select(CustomerUseRow))} == {"address", "contact"}
+
+
+def test_a_shipment_saved_while_its_value_is_sorted_keeps_both(sessions):
+    _needs_row_locks(sessions)
+    _remember(SqlAlchemyShippingUnitOfWork(sessions))
+    with sessions() as session:
+        row = session.scalar(select(CustomerUseRow).where(CustomerUseRow.kind == "address"))
+    race(sessions, lambda uow: sort_value(row.customer_id, row.id, 1, "hidden", BY, uow), _remember)
+    with sessions() as session:
+        row = session.get(CustomerUseRow, row.id)
+        assert (row.decision, row.uses, row.version) == ("hidden", 2, 2)
+
+
+def test_versions_are_guarded_by_the_update_itself(sessions):
+    """Запись по строке, прочитанной до чужой правки, отвергает сам UPDATE."""
+    made = create_customer({"name": "ООО «Ромашка»"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    with sessions() as session:
+        directory = SqlAlchemyCustomerDirectory(session)
+        row = directory.find("Ромашка")
+        with sessions() as other:
+            other.execute(update(CustomerRow).where(CustomerRow.id == UUID(made.id)).values(version=2, comment="чужой"))
+            other.commit()
+        row.comment, row.version = "мой", 2
+        with pytest.raises(HTTPException) as refusal:
+            _run(session.commit)
+        assert refusal.value.status_code == 409
