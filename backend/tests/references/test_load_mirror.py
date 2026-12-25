@@ -393,33 +393,47 @@ def test_reload_keeps_record_created_in_erp(tmp_path, uow):
     assert sum(result.skipped_edited.values()) == 0  # the new record has no mirror twin
 
 
-def test_the_load_names_the_terminals_it_left_as_they_were_and_did_not_add(tmp_path, uow, sessions):
-    """Nobody has edited them, so the count «правлено в ERP» is not their place (second review of #1677): the line of a part an ERP row has, and the row that stays because
-    an older base has an archived one of its part. In the output of the command and in the journal, by their articles."""
+def _contact(reel: str, bag: str = "") -> list[str]:
+    """A line of one series of one maker: its mirror key is its place among these lines, the article is no part of it."""
+    return by_header(TER_HEADER, **{"Тип\nразъема": "Обжимной контакт", "Производитель": "JST", "Product Name": "XH", "Series": "SXH", "Артикул\n контакта (REEL)": reel,
+                                    "Артикул\n контакта (BAG)": bag, "От AWG": "28", "До AWG": "22"})
+
+
+def test_every_terminal_of_the_sheet_is_written_or_told_and_why(tmp_path, uow, sessions):
+    """A line that is not written is told once: counted as the ERP's own, named by the row of its article that stayed as it was, or named as not added with what is known of the
+    reason. The count took everything the mirror key passes over, a line of a new article too, which was then named nowhere (third review of #1677). In the output of the command and
+    in the journal, by the articles."""
     from dataclasses import replace
-    from uuid import uuid4
     from sqlalchemy import select
-    from app.modules.references.application import CreateRecordCommand, create_record
+    from app.modules.references.application import EditRecordCommand, FieldEdit, RecordArchiveCommand, delete_record, edit_record, set_record_archived
     from app.shared.persistence import AuditEventRow
-    from tests.references.legacy_rows import plant
-    source = mirror(tmp_path)
-    create_record(CreateRecordCommand(TechOperationTab.LUG, {"terArticle": "НВИ 1,5-3", "terSeries": "НВИ"}, ACTOR, NOW), uow)
-    first = load_mirror(source, uow, dry_run=False, now=NOW)
-    assert (first.unrefreshed, first.not_added, sum(first.skipped_edited.values())) == ((), ("НВИ 1.5-3",), 0)
-    contact = _erp_record(uow, TechOperationTab.TERMINAL, "Molex | 43020, 43640 | Micro-Fit 3.0")
-    plant(sessions, replace(contact, id=uuid4(), mirror_key="", fields={**contact.fields, "terArticle": "43031-0001"}), archived="дубль")
-
-    second = load_mirror(source, uow, dry_run=False, now=NOW)
-
-    assert (second.unrefreshed, second.not_added, sum(second.skipped_edited.values())) == (("430310001",), ("НВИ 1.5-3",), 0)
+    sheet = lambda name, *lines: mirror(tmp_path / name, БД_ТЕР=tsv(TER_HEADER, *(_contact(*line) for line in lines)))  # noqa: E731
+    same = [("SXH-001T",), ("SXH-002T",), ("SXH-003T",)]
+    load_mirror(sheet("a", *same, ("SXH-004T",), ("SXH-005T",)), uow, dry_run=False, now=NOW)
     with uow:
-        assert uow.tech_operations.get(contact.id) == contact  # the live row is the row it was
-    told = format_report(second).splitlines()
-    assert "  БД.ТЕР: «430310001» — осталась прежней, хотя в ERP не правилась: её строка листа пропущена (та же деталь или то же место в листе — у другой записи)" in told
-    assert "  БД.ТЕР: «НВИ 1.5-3» — не добавлена: такая деталь уже есть у другой строки базы" in told
+        there = {record.fields["terArticle"]: record for record in uow.tech_operations.list(tab=TechOperationTab.TERMINAL, query="", limit=100)}
+    edit_record(EditRecordCommand(there["SXH-001T"].id, (FieldEdit("terArticle", "SXH-001T", "SXH-901T"),), ACTOR, NOW), uow)
+    set_record_archived(RecordArchiveCommand(there["SXH-002T"].id, "дубль", ACTOR, NOW, archive=True), uow)
+    delete_record(there["SXH-003T"].id, ACTOR, NOW, uow)
+
+    result = load_mirror(sheet("b", *same, ("SXH-004T", "SXH-901T"), ("SXH-005T",), ("SXH-006T", "SXH-901T")), uow, dry_run=False, now=NOW)
+
+    assert (result.skipped_edited["ter"], result.unrefreshed, result.not_added) == (1, ("SXH-004T",), {
+        "SXH-001T": "её место в листе занимает запись, правленная в ERP или архивная", "SXH-003T": "удалена в ERP, или её место в листе занимала удалённая запись",
+        "SXH-006T": "её артикул BAG «SXH-901T» уже есть у другой строки базы"})
+    with uow:
+        after = {record.fields["terArticle"]: record for record in uow.tech_operations.list(tab=TechOperationTab.TERMINAL, query="", limit=100)}
+    assert set(after) == {"SXH-901T", "SXH-002T", "SXH-004T", "SXH-005T"} and after["SXH-004T"] == there["SXH-004T"]
+    told = [line for line in format_report(result).splitlines() if line.startswith("  БД.ТЕР: «")]
+    assert told == [
+        "  БД.ТЕР: «SXH-004T» — осталась прежней, хотя в ERP не правилась: её строка листа пропущена (та же деталь или то же место в листе — у другой записи)",
+        *(f"  БД.ТЕР: «{article}» — не добавлена: {why}" for article, why in result.not_added.items())]
+    assert format_report(replace(result, not_added={"SXH-007T": ""})).endswith("\n  БД.ТЕР: «SXH-007T» — не добавлена")  # a reason nobody knows is not made up
     with sessions() as session:
         journal = [event.details for event in session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "references.tech_snapshot_replaced"))]
-    assert sorted((details.get("terminals_unrefreshed", []), details["terminals_not_added"]) for details in journal) == [([], ["НВИ 1.5-3"]), (["430310001"], ["НВИ 1.5-3"])]
+    [told] = [details for details in journal if "terminals_not_added" in details]
+    assert {name: told[name] for name in told if "ter" in name or "skipped" in name} == {
+        "skipped_edited_in_erp": 1, "skipped_deleted_in_erp": 1, "terminals_unrefreshed": ["SXH-004T"], "terminals_not_added": ["SXH-001T", "SXH-003T", "SXH-006T"]}
 
 
 def test_a_row_moved_to_another_base_and_edited_is_not_inserted_again_in_the_base_the_rule_gives(tmp_path, uow):

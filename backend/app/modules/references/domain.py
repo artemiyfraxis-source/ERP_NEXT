@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field as dc_field
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum
@@ -28,10 +28,9 @@ class TerminalTwin:
     article: str  # what is being written …
     bag: bool = False  # … into the BAG cell, not the REEL one
     row: str = ""  # that row, by its REEL article; "" — a race lost at the index: which row it is nobody knows
-    row_bag: str = ""  # its BAG article, when the part stands there
+    row_bag: str = ""  # its BAG article, when the part stands there and not in the REEL cell
     table: str = ""  # its table; "" — the one being written
     archived: str | None = None  # why it is in the archive; None — it is live
-    record_id: UUID | None = None
 
     @property
     def place(self) -> str:
@@ -40,12 +39,13 @@ class TerminalTwin:
 
 @dataclass(frozen=True)
 class SnapshotSkips:
-    """What a reload has not taken from the mirror. `edited` — sheet → its rows passed over by their mirror key: that record is edited in ERP or archived. Of the
-    terminals, which are told apart by their part: `unrefreshed` — the articles of the rows of the base that stay as they were and are neither edited (where edits
-    are kept) nor archived; `not_added` — the articles of the mirror's rows left out because another row has their part."""
+    """What a reload has not taken from the mirror. `edited` — sheet → its lines passed over because the base keeps its own record, edited in ERP or archived. Of the
+    terminals, by their articles: `unrefreshed` — the rows of the base that stay as they were and are neither edited (where edits are kept) nor archived; `not_added` —
+    the lines whose article no row of the base has after the load → why, "" where nobody knows. That one is asked of the base, not of the paths a line is dropped by:
+    a line of the sheet is in the base or it is named (coordinator 25.12.2026)."""
     edited: dict[str, int]
     unrefreshed: tuple[str, ...] = ()
-    not_added: tuple[str, ...] = ()
+    not_added: dict[str, str] = dc_field(default_factory=dict)
 
 
 class TerminalTwinError(ReferenceValidationError):
@@ -133,6 +133,7 @@ class TechOperationTab(str, Enum):
 # cable bases. A mirror reload replaces a family as a whole and routes each sheet row to its base (`application.
 # replace_snapshot_detailed`); a row moved or edited in ERP is known by (family, mirror key) whatever base it is in.
 TERMINAL_TABS = (TechOperationTab.TERMINAL, TechOperationTab.LUG)
+TERMINAL_TITLES = {TechOperationTab.TERMINAL.value: "Терминалы", TechOperationTab.LUG.value: "Наконечники"}
 EQUIPMENT_TABS = (TechOperationTab.EQUIPMENT, TechOperationTab.MEASURING, TechOperationTab.SUPPORTING,
                   TechOperationTab.APPLICATORS, TechOperationTab.DIES, TechOperationTab.TOOLS)
 # «Группа на экране» of an equipment model (owner 21.11.2026, migration 0216 holds the CHECK): the group of the screen

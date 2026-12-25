@@ -30,11 +30,11 @@ from .cables import (
 )
 from .domain import (
     CABLE_COLUMNS, CABLE_DROPPED, CABLE_KIND_BY_TAB, CABLE_KIND_VALUES, CABLE_TABS, CABLE_WRITABLE, COAX_DROPPED_COLUMNS,
-    SCREEN_GROUPS, TERMINAL_TABS, cable_fields, cable_list_own, cable_tab, custom_column_prefix, family_root, tab_family,
+    SCREEN_GROUPS, TERMINAL_TABS, TERMINAL_TITLES, cable_fields, cable_list_own, cable_tab, custom_column_prefix, family_root, tab_family,
     ter_tab,
 )
 from .domain import WIRE_COLOR_FIELD, WIRE_ROW_OWN, check_wire_color, wire_color_rows, wire_identity
-from .domain import BASE_COLUMNS, CUSTOM_COLUMN_TABS, EDITABLE_TABS, MAX_COLUMN_NAME, cable_key, MAP_KINDS, MAX_ROW_EDITS, SHEET_TABLE_TABS, _clean_cell, normalized_cable_key, pair_is_blank, ReferenceEntry, ReferenceKind, ReferenceValidationError, SnapshotSkips, StaleRecordError, TechOperationRecord, TechOperationTab, TerminalTwin, validate_entries
+from .domain import BASE_COLUMNS, CUSTOM_COLUMN_TABS, EDITABLE_TABS, MAX_COLUMN_NAME, cable_key, MAP_KINDS, MAX_ROW_EDITS, SHEET_TABLE_TABS, _clean_cell, normalized_cable_key, pair_is_blank, ReferenceEntry, ReferenceKind, ReferenceValidationError, SnapshotSkips, StaleRecordError, TechOperationRecord, TechOperationTab, validate_entries
 from .domain import StockArticle, StockLinkChange, StockLinkEntry, StockLinkEvent
 from .domain import checked_values, shown_title
 from .lugs import ter_kind_of
@@ -45,7 +45,7 @@ from .equipment import (
 )
 from .technology import (
     COAX_CABLE_DIAMETERS_REASON, TECH_SNAPSHOT_SCHEMA_VERSION, is_coax_cable_column, checked_numbers,
-    operation_grade_problem, schema_columns,
+    operation_grade_problem, part_cells, row_article, schema_columns,
     schema_display_text, schema_keys, stored_schema_keys, sync_schema_fields, terminal_card_problems, terminal_field_twins, terminal_parts,
 )
 
@@ -66,7 +66,7 @@ class TechOperationRepository(Protocol):
     def deleted_mirror_records(self, records: tuple[TechOperationRecord, ...]) -> tuple[TechOperationRecord, ...]: ...
     def lock_identity(self, scope: str, key: str) -> None: ...  # held until the transaction ends (REFA-01)
     def lock_identities(self, scope: str, keys: Sequence[str]) -> None: ...  # the same, several keys in their order
-    def part_twins(self, record: TechOperationRecord, *, live: bool) -> tuple[TerminalTwin, ...]: ...  # the rows of the parts of the terminal, live or archived
+    def part_twins(self, record: TechOperationRecord, *, live: bool) -> dict[UUID, set[str]]: ...  # the other rows, live or archived, of the terminal's parts → the keys shared
     def replace(self, records: tuple[TechOperationRecord, ...], *, schema_version: int, source_updated_at: datetime | None, imported_at: datetime, keep_tabs: tuple[TechOperationTab, ...] = (), preserve_erp_edits: bool = False, keep_mirror_keys: frozenset[tuple[TechOperationTab, str]] = frozenset(), deleted: tuple[TechOperationRecord, ...] = ()) -> SnapshotSkips: ...
     def metadata(self) -> dict | None: ...
 
@@ -213,8 +213,8 @@ class SnapshotReplaceResult:
     record_count: int
     skipped_edited: dict[str, int]
     skipped_deleted: tuple[TechOperationRecord, ...]
-    unrefreshed: tuple[str, ...] = ()  # `SnapshotSkips`: terminals the reload left as they were, terminals it did not add
-    not_added: tuple[str, ...] = ()
+    unrefreshed: tuple[str, ...] = ()  # `SnapshotSkips`: terminals the reload left as they were, terminals of the sheet the base has not got → why
+    not_added: dict[str, str] = dc_field(default_factory=dict)
 
 
 def replace_snapshot_report(command: ReplaceSnapshotCommand, uow: UnitOfWork, *, dry_run: bool = False) -> SnapshotReplaceResult:
@@ -273,7 +273,8 @@ def replace_snapshot_report(command: ReplaceSnapshotCommand, uow: UnitOfWork, *,
             details["skipped_deleted_in_erp"] = len(deleted)
         for name, articles in (("terminals_unrefreshed", skipped.unrefreshed), ("terminals_not_added", skipped.not_added)):
             if articles:
-                details[name] = list(articles[:AUDIT_KEYS_MAX])
+                more = len(articles) - AUDIT_KEYS_MAX
+                details[name] = [*list(articles)[:AUDIT_KEYS_MAX], *([f"… и ещё {more}"] if more > 0 else [])]
         _audit("references.tech_snapshot_replaced", command.actor, command.now, details, uow)
         uow.commit()
     return SnapshotReplaceResult(len(records), skipped.edited, deleted, skipped.unrefreshed, skipped.not_added)
@@ -1526,26 +1527,45 @@ class RecordArchiveCommand:
     brought: tuple[tuple[str, str, str], ...] | None = None
 
 
+def _listed(words: Iterable[str]) -> str:
+    """«a», «b» и «c»: every one, each once."""
+    *first, last = dict.fromkeys(words)
+    return f"{', '.join(first)} и {last}" if first else last
+
+
+def _cells_listed(row: TechOperationRecord, cells: Iterable[str]) -> str:
+    """The cells as the record window of that row names them: by the column of the sheet it has, else by the card's own name."""
+    twins = terminal_field_twins(row.fields)
+    names = [f"«{shown_title(next(iter(twins.get(cell, ())[1:]), cell))}»" for cell in cells]
+    return ("ячейки " if len(names) > 1 else "ячейку ") + _listed(names)
+
+
 def part_switch_refusal(record: TechOperationRecord, archive: bool, uow: UnitOfWork) -> str:
     """Why «В архив» (`archive`) or «Вернуть из архива» of a terminal, a lug is refused: a line of the reason, a line of what to do; "" — it is not. The archive
     never hands a part from one row to another in silence (coordinator 24.12.2026). «Вернуть» — not beside a live row of the part: two live ones there cannot
     be. «В архив» — not while an archived row has a part of this one: the cards that write the shared article would take the norm of that row, and nothing asks
-    for a check of the issued ones. An edit does ask, so the article leaves the live row first — then both ways are open."""
-    cells: dict[tuple[UUID, str], TerminalTwin] = {}  # the cells of live rows to clear, named as the record window of that row shows them
-    for twin in uow.tech_operations.part_twins(record, live=not archive) if record.tab in TERMINAL_TABS else ():
-        live, key = record if archive else uow.tech_operations.get(twin.record_id), "terArticleBag" if (twin.bag if archive else twin.row_bag) else "terArticle"
-        cells.setdefault((live.id, shown_title(next(iter(terminal_field_twins(live.fields).get(key, ())[1:]), key))), twin)
-    if not cells:
+    for a check of the issued ones. An edit does ask, so the article leaves the live row first — then both ways are open.
+    What to clear is asked of the live row as it is now (`part_cells`): every cell the shared articles stand in, all at once — with these empty the command passes."""
+    shared = uow.tech_operations.part_twins(record, live=not archive) if record.tab in TERMINAL_TABS else {}
+    others = [(other, keys) for record_id, keys in shared.items() if (other := uow.tech_operations.get(record_id)) and part_cells(other.fields, keys)]
+    if not others:
         return ""
-    ((_live, cell), twin), *more = cells.items()
+    others.sort(key=lambda item: "terArticle" not in part_cells(record.fields, item[1]))  # the row of the REEL article first
+    own = part_cells(record.fields, {key for _other, keys in others for key in keys})
+    live = [(record, own)] if archive else [(other, part_cells(other.fields, keys)) for other, keys in others]
+    name = lambda row: f"«{row_article(row.fields)}»"  # noqa: E731
+    places = _listed(name(other) + (f" в таблице «{TERMINAL_TITLES[other.tab.value]}»" if other.tab != record.tab else "") for other, _keys in others)
+    written = {f"«{article}»" for _row, cells in live for article in cells.values()}
+    articles, one, single = _listed(f"«{article}»" for _row, cells in live for article in cells.values()), len(others) == 1, len(written) == 1
     if archive:
-        return (f"В архив нельзя: у строки в архиве {twin.place} тот же артикул «{twin.article}» — карты с ним молча взяли бы норму из неё.\n"
-                f"Сначала очистите ячейку «{cell}» этой строки: карты с «{twin.article}» возьмут норму строки из архива, проверка выданных ЭТК запросится. "
-                + "".join(f"Так же очистите «{other}»: «{second.article}» тоже есть в архиве. " for (_live, other), second in more)
-                + "Нужна та строка — после этого верните её из архива.")
-    return (f"Вернуть нельзя: {'артикул BAG ' if twin.bag else ''}«{twin.article}» — та же деталь, что действующая строка {twin.place}, а двух действующих строк у одной "
-            f"детали не бывает.\nСначала очистите в той строке ячейку «{cell}»: карты с «{twin.row_bag or twin.row}» возьмут норму из этой записи, проверка выданных ЭТК запросится."
-            + "".join(f" Так же очистите «{other}» строки «{second.row}»: там «{second.row_bag or second.row}»." for (_live, other), second in more))
+        return (f"В архив нельзя: {'у строки' if one else 'у строк'} в архиве {places} {'тот же артикул' if single else 'те же артикулы'} {articles} — карты с "
+                f"{'ним' if single else 'ними'} молча взяли бы норму из {'неё' if one else 'них'}.\n"
+                f"Сначала очистите {_cells_listed(record, own)} этой строки: карты с {articles} возьмут норму {'строки' if one else 'строк'} из архива, проверка выданных ЭТК "
+                f"запросится. Нужна {'та строка' if one else 'одна из тех строк'} — после этого верните её из архива.")
+    clear = _listed(f"{'в той строке' if one else f'в строке {name(row)}'} {_cells_listed(row, cells)}" for row, cells in live)
+    return (f"Вернуть нельзя: {_listed(f'«{article}»' for article in own.values())} — {'та же деталь' if len(set(own.values())) == 1 else 'те же детали'}, что у "
+            f"{'действующей строки' if one else 'действующих строк'} {places}, а двух действующих строк у одной детали не бывает.\n"
+            f"Сначала очистите {clear}: карты с {articles} возьмут норму из этой записи, проверка выданных ЭТК запросится.")
 
 
 def _refuse_part_switch(record: TechOperationRecord, archive: bool, uow: UnitOfWork) -> None:

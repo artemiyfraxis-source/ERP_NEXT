@@ -721,7 +721,7 @@ def test_the_generators_form_takes_the_active_of_two_spellings(references_api): 
     assert (ask("Molex 97030-0001"), ask("97030 0001"), ask("970300001")) == ("1,10", "1,10", "1,10")
     assert ask("97030-0001") == "0,90"  # its own article, letter for letter: what already names an archived record still finds it
     refused = _archive(client, {"id": str(shelved.id)}, back=True)
-    assert refused.status_code == 422 and refused.json()["detail"].startswith("Вернуть нельзя: «97030-0001» — та же деталь, что действующая строка «970300001», "), refused.text
+    assert refused.status_code == 422 and refused.json()["detail"].startswith("Вернуть нельзя: «97030-0001» — та же деталь, что у действующей строки «970300001», "), refused.text
     # nor does the active one go to the archive after it: «Molex 97030-0001» would silently take «0,90»
     refused = _archive(client, active)
     assert refused.status_code == 422 and refused.json()["detail"].startswith("В архив нельзя: у строки в архиве «97030-0001» тот же артикул «970300001» — "), refused.text
@@ -734,7 +734,7 @@ def test_the_generators_form_takes_the_active_of_two_spellings(references_api): 
     assert plan(alone["id"]) == {"brought": []} == (_archive(client, alone), plan(alone["id"]))[1]
 
 
-def test_a_snapshot_names_the_terminals_it_left_as_they_were(references_api):  # noqa: F811
+def test_a_snapshot_names_the_terminals_it_left_as_they_were_and_did_not_add(references_api):  # noqa: F811
     """`PUT …/snapshot` and `PUT …/supplymap-snapshot`: main said the number of records only. With nothing to name the answer and the journal are as before."""
     from dataclasses import replace
     client = references_api
@@ -752,6 +752,11 @@ def test_a_snapshot_names_the_terminals_it_left_as_they_were(references_api):  #
     plant(sessions, replace(stored, id=uuid4(), mirror_key="", sort_key="0", fields={**stored.fields, "terArticle": "97030-0001"}), archived="дубль 970300001")
     assert (snapshot(), supplymap()) == ({"records": 1, "unrefreshed": ["970300001"]}, {"records": 1, "schema_version": 14, "unrefreshed": ["970300001"]})
     assert [details for details in journal() if "terminals_unrefreshed" in details] == [{"schema_version": 14, "records": 1, "terminals_unrefreshed": ["970300001"]}] * 2
+    row.update({"terArticle": "NEW-1", "terArticleBag": "97030-0001"})  # a new article whose BAG one the archived row has: the base has it nowhere
+    named = {"unrefreshed": ["970300001"], "not_added": ["NEW-1"]}
+    assert (snapshot(), supplymap()) == ({"records": 1, **named}, {"records": 1, "schema_version": 14, **named})
+    assert [details for details in journal() if "terminals_not_added" in details] == [
+        {"schema_version": 14, "records": 1, "terminals_unrefreshed": ["970300001"], "terminals_not_added": ["NEW-1"]}] * 2
     assert _stored(sessions, active["id"]) == stored
 
 

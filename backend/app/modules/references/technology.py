@@ -387,9 +387,22 @@ def part_keys(article: object) -> set[str]:
 
 
 def terminal_parts(fields: Mapping[str, str]) -> dict[str, str]:
-    """`part_keys` of the row's REEL and BAG articles → the article each is from; the REEL one when both are one part."""
+    """`part_keys` of the row's REEL and BAG articles → the article each is from; the REEL one when both are one part (in which cells it stands — `part_cells`)."""
     record = TerminalRecord.from_fields(fields)
     return {key: article.strip() for article in (record.article_bag, record.article) for key in part_keys(article)}
+
+
+def row_article(fields: Mapping[str, str]) -> str:
+    """The article a row of a terminal is called by: the REEL one, the BAG one where it has none; "" — neither."""
+    record = TerminalRecord.from_fields(fields)
+    return record.article.strip() or record.article_bag.strip()
+
+
+def part_cells(fields: Mapping[str, str], keys: Iterable[str]) -> dict[str, str]:
+    """The cells of a row where a part known by one of these `part_keys` stands → what is written there: `terArticle` (REEL), `terArticleBag`, or both, for one article may
+    stand in both. The only answer to «which cell»: asked of the row that is named, never worked out from the article of the other one (coordinator 25.12.2026)."""
+    record, keys = TerminalRecord.from_fields(fields), set(keys)
+    return {cell: article.strip() for cell, article in (("terArticle", record.article), ("terArticleBag", record.article_bag)) if part_keys(article) & keys}
 
 
 def lookup_keys(record: TerminalRecord) -> set[str]:

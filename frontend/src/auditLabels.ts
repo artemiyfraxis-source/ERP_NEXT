@@ -634,7 +634,7 @@ const DETAIL_LABELS: Record<string, string> = {
   cables_changed: "кабелей изменено", full_names_changed: "полных имён изменено", rows: "строк", left: "осталось",
   schema_version: "версия схемы", records: "записей", skipped_edited_in_erp: "пропущено (исправлено в ERP)",
   skipped_deleted_in_erp: "пропущено (удалено в ERP)", terminals_unrefreshed: "терминалы остались прежними, строка листа пропущена",
-  terminals_not_added: "терминалы не добавлены, такая деталь уже есть", tab: "вкладка", before: "было", after: "стало", shipment: "отправка",
+  terminals_not_added: "терминалы не добавлены", tab: "вкладка", before: "было", after: "стало", shipment: "отправка",
   assemblies: "сборок", templates: "шаблонов", ops: "операций", mode: "режим", auto_route: "маршрут автомата",
   final_route: "итоговый маршрут", pack_raised: "упаковка поднята", legacy_unit_id: "ID", category: "категория",
   warehouse_grn: "ГРН склада", purpose: "назначение", designation: "обозначение", assigned: "присвоено",

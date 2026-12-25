@@ -29,13 +29,13 @@ from .cable_structure import (
 )
 from .search_text import search_rows, search_words
 from .domain import (
-    EDITABLE_TABS, EQUIPMENT_TABS, MATERIAL_TABS, SCREEN_GROUPS, TERMINAL_TABS, ReferenceEntry, ReferenceKind, StockArticle, StockLinkChange, StockLinkEntry,
+    EDITABLE_TABS, EQUIPMENT_TABS, MATERIAL_TABS, SCREEN_GROUPS, TERMINAL_TABS, TERMINAL_TITLES, ReferenceEntry, ReferenceKind, StockArticle, StockLinkChange, StockLinkEntry,
     SnapshotSkips, StockLinkEvent, TechOperationRecord, TechOperationTab, ReferenceValidationError, TerminalTwin, TerminalTwinError, family_root,
 )
 from .equipment_catalogs import CATALOG_TABLES, equipment_tab
 from .equipment import INV_KEY, field as equipment_field
 from .material_catalogs import prepare as prepare_material
-from .technology import PART_KEY_MAX, PART_KEY_MIN, TerminalRecord, part_keys, terminal_parts
+from .technology import PART_KEY_MAX, PART_KEY_MIN, TerminalRecord, part_cells, part_keys, row_article, terminal_parts
 
 _log = logging.getLogger(__name__)
 
@@ -538,7 +538,6 @@ def _sync_record_registry(session: Session, _context, _instances) -> None:
                 session.delete(owner)
 
 
-TERMINAL_TITLES = {"ter": "Терминалы", "lug": "Наконечники"}
 DRY_RUN = "references_dry_run"  # in `session.info`: what the session writes is rolled back (`SqlAlchemyTechOperationRepository.locking`)
 _KEYS = TerminalArticleKeyRow.__table__
 
@@ -619,7 +618,7 @@ def terminal_key_drift(session: Session) -> list[tuple[str, dict[str, bool], dic
         for row in session.execute(select(model.id, model.fields)):
             wanted = dict.fromkeys(terminal_parts(row.fields or {}), str(row.id).lower() not in archived)
             if (has := stored.pop(row.id, {})) != wanted:
-                found.append((str((row.fields or {}).get("terArticle") or row.id), has, wanted))
+                found.append((row_article(row.fields or {}) or str(row.id), has, wanted))
     return [*found, *((f"строки нет: {record_id}", has, {}) for record_id, has in stored.items())]
 
 
@@ -630,7 +629,7 @@ def archived_part_pairs(session: Session) -> list[tuple[str, str, bool]]:
     found = set(session.execute(select(one.c.record_id, other.c.record_id, other.c.live).join(other, other.c.key == one.c.key).where(
         one.c.live.is_(False), other.c.record_id != one.c.record_id)).tuples())
     rows = _terminal_rows(session.connection(), {record_id for pair in found for record_id in pair[:2]})
-    named = lambda record_id: str(rows.get(record_id, ("", {}))[1].get("terArticle") or record_id)  # noqa: E731
+    named = lambda record_id: row_article(rows.get(record_id, ("", {}))[1]) or str(record_id)  # noqa: E731
     return sorted({(named(first), named(second), live) for first, second, live in found if live or named(first) <= named(second)})
 
 
@@ -642,16 +641,13 @@ def _terminal_rows(connection, record_ids) -> dict[UUID, tuple[str, dict[str, st
 
 def _twin(key: str, written: tuple[str, dict[str, str]], there: tuple[str, dict[str, str]] | None, archived: str | None = None) -> TerminalTwin:
     """Whose part `key` of the row being `written` is already: of the row `there` — both (base, cells); None — no row to be seen."""
-    def of(fields: dict[str, str]) -> tuple[str, str, bool]:
-        """(the REEL article, the article the key is of, it is the BAG one)."""
-        reel = TerminalRecord.from_fields(fields).article.strip()
-        return reel, terminal_parts(fields).get(key, ""), key not in part_keys(reel)
-
-    _reel, article, bag = of(written[1])
+    cells = part_cells(written[1], {key})
+    article, bag = next(iter(cells.values()), ""), "terArticle" not in cells
     if there is None:
         return TerminalTwin(article, bag)
-    reel, found, in_bag = of(there[1])
-    return TerminalTwin(article, bag, row=reel or found or "без артикула", row_bag=found if reel and in_bag else "",
+    name, found = row_article(there[1]), part_cells(there[1], {key})
+    in_bag = found.get("terArticleBag", "") if "terArticle" not in found else ""
+    return TerminalTwin(article, bag, row=name or "без артикула", row_bag=in_bag if in_bag != name else "",
                         table="" if there[0] == written[0] else TERMINAL_TITLES[there[0]], archived=archived)
 
 
@@ -1124,14 +1120,13 @@ class SqlAlchemyTechOperationRepository:
             there = _terminal_rows(self.session.connection(), [found.record_id]).get(found.record_id)
             raise TerminalTwinError(_twin(found.key, (record.tab.value, record.fields), there, reasons.get(found.record_id)))
 
-    def part_twins(self, record, *, live: bool) -> tuple[TerminalTwin, ...]:
-        """The other rows, live or archived, that have a part of `record`: at most one for its REEL article, then one for its BAG one. Asked by the archive commands."""
-        reel = part_keys(TerminalRecord.from_fields(record.fields).article)
-        found = {other.key: other.record_id for other in self.session.execute(select(_KEYS.c.key, _KEYS.c.record_id).where(
-            _KEYS.c.key.in_(terminal_parts(record.fields)), _KEYS.c.live.is_(live), _KEYS.c.record_id != record.id).order_by(_KEYS.c.record_id))}
-        rows = _terminal_rows(self.session.connection(), set(found.values()))
-        first = {key not in reel: key for key in sorted((key for key, record_id in found.items() if record_id in rows), reverse=True)}
-        return tuple(replace(_twin(key, (record.tab.value, record.fields), rows[found[key]]), record_id=found[key]) for _bag, key in sorted(first.items()))
+    def part_twins(self, record, *, live: bool) -> dict[UUID, set[str]]:
+        """The other rows, live or archived, that have a part of `record` → the `part_keys` they share with it. Asked by the archive commands."""
+        shared: dict[UUID, set[str]] = {}
+        for record_id, key in self.session.execute(select(_KEYS.c.record_id, _KEYS.c.key).where(
+                _KEYS.c.key.in_(terminal_parts(record.fields)), _KEYS.c.live.is_(live), _KEYS.c.record_id != record.id).order_by(_KEYS.c.record_id)):
+            shared.setdefault(record_id, set()).add(key)
+        return shared
 
     def _put(self, record, *, row=None):
         from . import equipment_identity as identity
@@ -1292,14 +1287,16 @@ class SqlAlchemyTechOperationRepository:
             if ((row is not None and row.id in protected) or
                     (family_root(record.tab), record.mirror_key) in archived_keys or
                     (preserve_erp_edits and (family_root(record.tab), record.mirror_key) in protected_keys)):
-                key = family_root(record.tab).value
-                skipped[key] = skipped.get(key, 0) + 1
                 passed.append(record)
+                if record.tab not in TERMINAL_TABS:  # whose line a terminal's is, its part says, not its mirror key: `_left_out`
+                    key = family_root(record.tab).value
+                    skipped[key] = skipped.get(key, 0) + 1
                 continue
             if record.tab in keep_tabs:
                 continue
             wanted.append((record, row))
-        wanted, unrefreshed, not_added = self._without_kept_parts(wanted, (*passed, *deleted), rows, protected, of_erp)
+        wanted, stay = self._without_kept_parts(wanted, (*passed, *deleted), rows, protected, of_erp)
+        unrefreshed = tuple(sorted({row_article(row.fields or {}) or row.display_text for row in stay}))
         retained = protected | {row.id for _, row in wanted if row is not None}
         gone = {row.id for row in rows if row.id not in retained}
         identity.check_deletable(self.session, gone, reload=True)
@@ -1322,12 +1319,40 @@ class SqlAlchemyTechOperationRepository:
         meta.schema_version, meta.source_updated_at, meta.imported_at = schema_version, source_updated_at, imported_at
         meta.record_count = sum(self.counts().values())
         self.session.flush()
+        left = {record.id for record in records} - {record.id for record, _row in wanted}
+        edited, not_added = self._left_out([record for record in (*records, *deleted) if record.tab in TERMINAL_TABS], left, {row.id for row in stay}, {
+            **dict.fromkeys((record.id for record in passed), "её место в листе занимает запись, правленная в ERP или архивная"),
+            **dict.fromkeys((record.id for record in deleted), "удалена в ERP, или её место в листе занимала удалённая запись")})
+        if edited:
+            skipped[TechOperationTab.TERMINAL.value] = edited
         return SnapshotSkips(skipped, unrefreshed, not_added)
+
+    def _left_out(self, lines, left, stay, why) -> tuple[int, dict[str, str]]:
+        """What the load has not brought of these terminals of the sheet, asked of the base as it is now, whatever path a line was dropped by → (how many of the lines `left` have
+        their row among the ERP's own, `SnapshotSkips.not_added`). A line is called by its article (`row_article`); its row is the one with this article letter for letter,
+        else one with its part. A line whose row is in `stay` is told by that row (`SnapshotSkips.unrefreshed`). `why` — what is known of a dropped line, by its id."""
+        names = lambda article: part_keys(article) or {article.casefold()} - {""}  # noqa: E731  (a short article has no key: it is compared itself)
+        has: dict[str, set[tuple[str, UUID]]] = {}
+        for model in (TerminalRecordRow, LugRecordRow) if lines else ():
+            for record_id, fields in self.session.execute(select(model.id, model.fields)):
+                terminal = TerminalRecord.from_fields(fields or {})
+                for article in (terminal.article.strip(), terminal.article_bag.strip()):
+                    for name in names(article):
+                        has.setdefault(name, set()).add((article, record_id))
+        edited, absent = 0, {}
+        for line in lines:
+            article, bag = row_article(line.fields), TerminalRecord.from_fields(line.fields).article_bag.strip()
+            found = {place for name in names(article) for place in has.get(name, ())}
+            if article and not found:
+                absent[article] = why.get(line.id) or (f"её артикул BAG «{bag}» уже есть у другой строки базы" if has.keys() & names(bag) else "")
+            elif line.id in left and not stay & ({row for text, row in found if text == article} or {row for _text, row in found}):
+                edited += 1
+        return edited, dict(sorted(absent.items()))
 
     @staticmethod
     def _without_kept_parts(wanted, passed, rows, protected, of_erp):
-        """→ (the rows to write, `SnapshotSkips.unrefreshed`, `SnapshotSkips.not_added`). A mirror row of a part whose row stays — `of_erp`: edited there, archived, of a
-        table the reload leaves alone — is left out. That takes nothing away: a row of the base stays as it is too (added to `protected`) when no row that is still
+        """→ (the rows to write, the rows of the base that stay as they were and are not the ERP's own). A mirror row of a part whose row stays — `of_erp`: edited there,
+        archived, of a table the reload leaves alone — is left out. That takes nothing away: a row of the base stays as it is too (added to `protected`) when no row that is still
         written brings its part, else the reload would delete the live row of a part and leave the archived one alone. So for the rows `passed` over by their
         mirror key as well, edited, archived or deleted in ERP: the key of a terminal is its maker, series, product and a number among the equal ones, a line
         added or deleted above hands it to another article. The row of the left-out row's own key stays only when the mirror has none of its parts any more.
@@ -1335,9 +1360,6 @@ class SqlAlchemyTechOperationRepository:
         named: which is right nobody here can say."""
         def known(item) -> tuple[str, dict[str, str]]:
             return item.mirror_key, terminal_parts(item.fields or {})
-
-        def articles(items) -> tuple[str, ...]:
-            return tuple(sorted({str(item.fields.get("terArticle") or next(iter(terminal_parts(item.fields).values()), "")) or item.display_text for item in items}))
 
         asked = {place: known(record) for place, (record, _row) in enumerate(wanted) if record.tab in TERMINAL_TABS}
         over = [("", known(record)[1]) for record in passed if record.tab in TERMINAL_TABS]
@@ -1363,10 +1385,8 @@ class SqlAlchemyTechOperationRepository:
             for key, article in parts.items() if place not in out else ():
                 if seen.setdefault(key, (place, article))[0] != place:
                     raise ReferenceValidationError(f"В таблице терминалов две строки одной детали: «{seen[key][1]}» и «{article}» — оставьте одну, ничего не загружено")
-        stay = [row for row in rows if row.id in base and row.id in protected and row.id not in of_erp]
-        of_stay = {key for row in stay for key in base[row.id][1]}
-        return ([item for place, item in enumerate(wanted) if place not in out], articles(stay),
-                articles(wanted[place][0] for place in out if not of_stay.intersection(asked[place][1])))
+        return ([item for place, item in enumerate(wanted) if place not in out],
+                [row for row in rows if row.id in base and row.id in protected and row.id not in of_erp])
 
     def metadata(self):
         row = self.session.get(TechOperationSnapshotRow, "current")
