@@ -197,10 +197,10 @@ def test_two_assemblies_with_one_number_are_one_kit_for_a_request(sessions, seco
     assert stored(sessions, kit) == kit and by_lot(sessions, kit) == {A: RED}
 
 
-def test_a_lot_the_calc_refresh_gave_to_the_only_row_left_follows_it(sessions):  # noqa: F811
-    """Известный остаток (в «Не закрыто»): «Обновить из расчёта» убрало вторую строку, а оставшейся отдало её имя и ГРН,
-    пересчёт отдал ей и партию B — как main. Дальше строка одна: возврат имени ведёт партию за собой, а человек видит,
-    какую партию проверить."""
+def test_a_row_the_calc_dropped_leaves_its_lot_under_its_own_name(sessions):  # noqa: F811
+    """Расчёт убрал одну из двух строк артикула. Раньше оставшаяся получала имя убранной, пересчёт — её партию, и возврат
+    имени вёл синий провод под «Красный». Теперь чужого имени она не берёт: какая из двух осталась, не видно — строка из
+    расчёта, прежние названы, а партия B остаётся под «Синим», пока её не снимут."""
     from app.modules.techcards.kitsets import CalcKitset
     from app.workflows import project_kitset as flow
 
@@ -208,18 +208,20 @@ def test_a_lot_the_calc_refresh_gave_to_the_only_row_left_follows_it(sessions): 
     kit, stock = request(line(WIRE, RED, "20"), line(WIRE, BLUE, "20")), lot("20", B)
     put(sessions, stock, kit)
     bound(sessions, kit, BLUE, stock)
-    flow.load_kitset(flow.LoadKitsetCommand(
+    result = flow.load_kitset(flow.LoadKitsetCommand(
         data=CalcKitset(PROJECT, "АО «Новый»", "", (replace(kitset.assemblies[0], components=(part(WIRE),)),)),
         number=PROJECT, deadline=None, ship={}, actor=BY, now=NOW,
     ), techcards(sessions), None, None)
+    assert result.notes == (
+        f"КБ1, артикул {WIRE}: в расчёте изменилось число строк — значения взяты из расчёта. Было: «{RED}» на 1 шт 2; "
+        f"«{BLUE}» на 1 шт 2. Проверьте и задайте заново.",)
     with techcards(sessions)() as uow:
-        assert [row.name for row in uow.kitsets.get(PROJECT).assembly("КБ1").components] == [BLUE]
-    assert change_run(sessions, "10").kit_error == ""
-    assert shown(stored(sessions, kit)) == [f"{BLUE} 20 {B}"]
-
-    *_, (outcome,) = edit(sessions, (0, {"name": RED}))
-    assert by_lot(sessions, kit) == {B: RED}
-    assert (outcome.reason, outcome.lots) == ("", (B,))
+        assert [row.name for row in uow.kitsets.get(PROJECT).assembly("КБ1").components] == [""]
+    before = stored(sessions, kit)
+    assert refused(change_run(sessions, "10"))
+    edit(sessions, (0, {"name": RED}))
+    assert refused(change_run(sessions, "10"))
+    assert stored(sessions, kit) == before and by_lot(sessions, kit) == {B: BLUE}
 
 
 # ── Перебор: строки артикула × правка × состояние позиции ──────────────────────────────────────────────────────────
