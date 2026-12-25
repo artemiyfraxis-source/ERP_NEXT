@@ -263,6 +263,20 @@ Object.assign(scenes, {
   "ahead-lost": { state: before, scan: kb, planFails: true },
   "queue-empty": { state: before, queue: { generated_at: at("14:40"), waiting_total: 0, tasks: [], instruments: [] } },
 });
+// Кабели на портах (docs/design/vna-port-cables-2026-12-25): откуда расстановка и окно, где её меняют.
+const inPlace = (one) => ({ instrument_id: one.number, ...one });
+const portCables = (extra = {}, over = false) => { const turn = (pair) => (over ? [pair[1], pair[0]] : pair).map(inPlace); return { version: 0, stated_at: null, stated_by: null, problem: null, cables: turn(cables), adapters: turn(fixed), ...extra }; };
+const swappedStand = { source: "card", port_adapter_problem: null, port_cables: portCables({ version: 1, stated_at: at("10:41"), stated_by: "Петров И. С." }, true),
+  ports: offer([1, 2].map((port) => ({ port, cables: [cables[2 - port]], permanent: [fixed[2 - port]] })), null, [null, null], [fixed[1], fixed[0]]) };
+const byNumber = { ...before, stand: { ...skeleton, port_cables: portCables() } };
+Object.assign(scenes, {
+  "cables-number": { state: byNumber },
+  "cables-window": { state: byNumber, press: "Поменять кабели местами…" },
+  "cables-stated": { state: { ...before, stand: swappedStand } },
+  "cables-item": { state: byNumber, scan: kb, plan: aheadKb },
+  "cables-gone": { state: { ...before, stand: { ...skeleton, port_cables: portCables({ version: 2, stated_by: "Петров И. С.", problem: "На портах ВАЦ записан кабель, которого больше нет в его карточке, — укажите заново, какой кабель на каком порту" }) } } },
+  "cables-gone-window": { state: { ...before, stand: { ...skeleton, port_cables: portCables({ version: 2, stated_by: "Петров И. С.", problem: "На портах ВАЦ записан кабель, которого больше нет в его карточке, — укажите заново, какой кабель на каком порту" }) } }, press: "Указать кабели…" },
+});
 const names = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(scenes);
 const sizes = (process.env.WIDTHS ? process.env.WIDTHS.split(",").map(Number) : [2560, 1920, 1366, 1024, 390]).map((width) => [width, { 2560: 1440, 1920: 1080, 390: 844 }[width] ?? 768]);
 const json = (route, body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });

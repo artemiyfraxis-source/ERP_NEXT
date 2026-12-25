@@ -12,6 +12,8 @@ from app.main import app
 from app.modules.production.infrastructure import (ProductionInstrumentRow, ProductionOperationRow,
     ProductionTaskRow, SqlAlchemyProductionUnitOfWork)
 from app.modules.production.rf_infrastructure import RfRepository
+from app.modules.production.vna_port_adapters import StatedPorts
+from app.modules.production.vna_port_cables import PortCablesRepository
 from app.modules.production.vna_session_infrastructure import VnaArtifactRow, VnaSessionRepository, VnaSessionRow
 from app.modules.warehouse import scan_jobs
 from app.workflows import vna_measurement_api as api
@@ -68,6 +70,15 @@ def env(capture, monkeypatch, request):  # noqa: F811
 def create(env, **extra):
     admin, _, _, _, payload, _ = env
     return admin.post(URL, json={**payload, **extra}, headers=_csrf(admin))
+
+
+def test_a_session_planned_before_the_cables_were_stated_anew_is_not_opened(env, monkeypatch):
+    said = iter([None, StatedPorts((uuid4(), uuid4()))])
+    monkeypatch.setattr(PortCablesRepository, "stated", lambda _self, _vna_id: next(said))
+    answer = create(env)
+    assert answer.status_code == 409 and "Расстановку кабелей" in answer.text
+    with env[3]() as session:
+        assert session.scalar(select(func.count()).select_from(VnaSessionRow)) == 0
 
 
 def action(env, view, name, **extra):

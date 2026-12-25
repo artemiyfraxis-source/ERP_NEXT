@@ -283,7 +283,7 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
           {([["на кабеле", false, one.with], ["снят", true, one.without]] as const).map(([text, value, option]) => <button key={text} type="button" className={choice.off[port] === value ? "on" : ""} aria-pressed={choice.off[port] === value}
             disabled={choice.locked || !editable || Boolean(locked) || !option.ok} title={option.reason ?? undefined} onClick={() => { if (choice.off[port] !== value) onAdapter?.(port, value); }}>{text}</button>)}</div>; })}
       {(choice?.note || cables && !calibrated) && <div className="choice-note" style={at("item", last)}>{choice?.note && <p>{choice.note}</p>}
-        {cables && !calibrated && <><p className={cables.problem ? "tone-warn" : "cap"}>{cables.problem || `Кабели ${cables.source}`}</p>{cables.open && <button type="button" className="secondary" disabled={Boolean(locked)} onClick={cables.open}>{cables.problem ? "Указать кабели…" : "Поменять кабели местами…"}</button>}</>}</div>}
+        {cables && !calibrated && <><p className={cables.problem ? "tone-warn" : "cap"}>{cables.problem || cables.source}</p>{cables.open && <button type="button" className="secondary" disabled={Boolean(locked)} onClick={cables.open}>{cables.problem ? "Указать кабели…" : "Поменять кабели местами…"}</button>}</>}</div>}
       {fold > 0 && ([1, 2] as const).map((port) => <div key={`more${port}`} className="act" data-side={port} style={at(zoneOf(port).from, last, 1, zoneOf(port).wide)}><button type="button" aria-label={`Данные кабеля и постоянного перехода порта ${port}`} onClick={() => setParts(true)}>Данные</button></div>)}
     </div></div>
     {note && <p className="vb-locked tone-warn" role="status">{note}</p>}

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { formatDayMonth } from "./format";
 import { PageWindow } from "./PageWindow";
 import { serverDay } from "./serverTime";
@@ -8,7 +8,7 @@ import type { VnaPortCables, VnaPortCablesInput, VnaPortCard } from "./vnaBenchA
    иначе. Прибору ничего не отправляется — меняется запись о том, что стоит. */
 
 /** Откуда расстановка на схеме: по номерам или со слов — чьих и когда. */
-export const cablesSource = (cables: VnaPortCables): string => cables.stated_by ? `указал ${cables.stated_by}${cables.stated_at ? `, ${formatDayMonth(serverDay(cables.stated_at))}` : ""}` : "стоят по номерам";
+export const cablesSource = (cables: VnaPortCables): string => cables.stated_by ? `Кабели указал ${cables.stated_by}${cables.stated_at ? `, ${formatDayMonth(serverDay(cables.stated_at))}` : ""}` : "Порты взяты по номерам кабелей";
 
 const turned = <T,>(pair: readonly T[], swap: boolean): T[] => swap ? [pair[1], pair[0]] : [...pair];
 
@@ -33,17 +33,17 @@ export function PortCablesWindow({ cables, save, close }: {
     setSaving(false);
     if (said) setRefusal(said); else close();
   }
-  const radio = (name: string, text: string, checked: boolean, choose: () => void) => <label key={text}><input type="radio" name={name} checked={checked} disabled={saving} onChange={choose} /> {text}</label>;
-  const card = (one: VnaPortCard) => `${one.number}${one.serial_number ? `, зав. № ${one.serial_number}` : ""}`;
+  const radio = (name: string, key: string, text: ReactNode, checked: boolean, choose: () => void) => <label key={key}><input type="radio" name={name} checked={checked} disabled={saving} onChange={choose} /> {text}</label>;
+  const card = (one: VnaPortCard, strong = false) => <span>{strong ? <b>{one.number}</b> : one.number}{one.serial_number && <>, <span className="vb-cables-serial">зав. № {one.serial_number}</span></>}</span>;
   return <PageWindow label="Кабели на портах ВАЦ" size="m" close={close}><div className="panel vna-window vb-cables">
     <div className="vna-window-head"><h2>{anew ? "Какой кабель на каком порту ВАЦ" : "Поменять кабели на портах ВАЦ местами"}</h2><button type="button" className="secondary" onClick={close} aria-label="Закрыть">×</button></div>
     {anew && <p className="tone-warn">{cables.problem}</p>}
-    {anew && <fieldset><legend>На порту 1 стоит кабель</legend>{cables.cables.map((one, index) => radio("vna-cable-1", card(one), swapCables === Boolean(index), () => setSwapCables(Boolean(index))))}</fieldset>}
-    {was && (anew ? <fieldset><legend>На порту 1 стоит постоянный переход</legend>{was.map((one, index) => radio("vna-adapter-1", card(one), swapAdapters === Boolean(index), () => setSwapAdapters(Boolean(index))))}</fieldset>
+    {anew && <fieldset><legend>На порту 1 стоит кабель</legend>{cables.cables.map((one, index) => radio("vna-cable-1", one.instrument_id, card(one), swapCables === Boolean(index), () => setSwapCables(Boolean(index))))}</fieldset>}
+    {was && (anew ? <fieldset><legend>На порту 1 стоит постоянный переход</legend>{was.map((one, index) => radio("vna-adapter-1", one.instrument_id, card(one), swapAdapters === Boolean(index), () => setSwapAdapters(Boolean(index))))}</fieldset>
       : <fieldset><legend>Постоянные переходы {was.map((one) => one.number).join(" и ")}</legend>
-        {radio("vna-adapters", "переехали вместе с кабелями", swapAdapters, () => setSwapAdapters(true))}{radio("vna-adapters", "остались на своих портах", !swapAdapters, () => setSwapAdapters(false))}</fieldset>)}
-    <table><thead><tr><th scope="col">Порт</th><th scope="col">Что стоит</th>{!anew && <><th scope="col">Сейчас</th><th scope="col">Зав. №</th></>}<th scope="col">{anew ? "Номер" : "Станет"}</th><th scope="col">Зав. №</th></tr></thead>
-      <tbody>{rows.map((row) => <tr key={`${row.port}${row.what}`}><td>{row.port}</td><td>{row.what}</td>{!anew && <><td>{row.now.number}</td><td>{row.now.serial_number || "—"}</td></>}<td><b>{row.next.number}</b></td><td>{row.next.serial_number || "—"}</td></tr>)}</tbody></table>
+        {radio("vna-adapters", "moved", "переехали вместе с кабелями", swapAdapters, () => setSwapAdapters(true))}{radio("vna-adapters", "stayed", "остались на своих портах", !swapAdapters, () => setSwapAdapters(false))}</fieldset>)}
+    <table><thead><tr><th scope="col">Порт</th><th scope="col">Что стоит</th>{!anew && <th scope="col">Сейчас в ERP</th>}<th scope="col">{anew ? "Номер" : "Станет"}</th></tr></thead>
+      <tbody>{rows.map((row) => <tr key={`${row.port}${row.what}`}><td>{row.port}</td><td>{row.what}</td>{!anew && <td>{card(row.now)}</td>}<td>{card(row.next, true)}</td></tr>)}</tbody></table>
     <p>Сверьте номера с кабелями. Следующие замеры запишутся с этой расстановкой, прежние записи останутся как есть.</p>
     {refusal && <p className="error-banner" role="alert">{refusal}</p>}
     <div className="vb-cables-acts"><button type="button" className="secondary" onClick={close}>Отмена</button>
