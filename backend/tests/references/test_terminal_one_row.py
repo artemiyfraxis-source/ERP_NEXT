@@ -196,7 +196,7 @@ def _mirror(sessions) -> dict:  # noqa: F811
         records=tuple(TechRecordInput(tab=TER, display_text=article, search_text="", source_sheet="БД.ТЕР", sort_key=article, fields={"terArticle": article, "terStep": "7"})
                       for article in spelled.values())), SqlAlchemyReferencesUnitOfWork(sessions))
     there = {article for article, _bag, _live, step, _id in _rows(sessions) if step == "7"}
-    assert result.skipped_edited == {"ter": sum(article not in there for article in spelled.values())}
+    assert (result.skipped_edited, result.unrefreshed, result.not_added) == ({}, (), tuple(sorted(article for article in spelled.values() if article not in there)))
     return {cell: "записано" if article in there else "пропущена" for cell, article in spelled.items()}
 
 
@@ -367,15 +367,16 @@ def test_a_live_row_takes_the_part_of_an_archived_one_and_the_archive_never_swit
     assert _norm(sessions, "39 000039") == [named]
     with sessions() as session:
         assert terminal_key_drift(session) == [] and archived_part_pairs(session) == [("39000039", named, True)]
-    place = f"«39-00-0038» (артикул BAG «{taken}»)" if field == "terArticleBag" else f"«{taken}»"
+    place, cell = (f"«39-00-0038» (артикул BAG «{taken}»)", "Артикул контакта (пакет)") if field == "terArticleBag" else (f"«{taken}»", "Артикул контакта (катушка)")
     with pytest.raises(ReferenceValidationError) as refused:
         _archive(sessions, duplicate, back=True)
     assert str(refused.value) == (f"Вернуть нельзя: «39000039» — та же деталь, что действующая строка {place} в таблице «Терминалы», а двух действующих строк у одной детали "
-                                  f"не бывает. Сначала уберите «{taken}» из той строки")
+                                  f"не бывает.\nСначала очистите в той строке ячейку «{cell}»: карты с «{taken}» возьмут норму из этой записи, проверка выданных ЭТК запросится.")
     with pytest.raises(ReferenceValidationError) as refused:
         _archive(sessions, kept)
-    assert str(refused.value) == (f"В архив нельзя: у строки в архиве «39000039» в таблице «Наконечники» тот же артикул «{taken}» — карты с «{taken}» взяли бы норму из неё. "
-                                  f"Сначала уберите «{taken}» из этой строки; если нужна та, после этого верните её из архива")
+    assert str(refused.value) == (f"В архив нельзя: у строки в архиве «39000039» в таблице «Наконечники» тот же артикул «{taken}» — карты с ним молча взяли бы норму из неё.\n"
+                                  f"Сначала очистите ячейку «{cell}» этой строки: карты с «{taken}» возьмут норму строки из архива, проверка выданных ЭТК запросится. "
+                                  "Нужна та строка — после этого верните её из архива.")
     assert {(row[0], row[2]) for row in _rows(sessions)} == {(named, True), ("39000039", False)}  # nothing was written
 
     _edit(sessions, kept, field, taken, before)
@@ -393,12 +394,47 @@ def test_the_pair_of_an_older_base_has_no_dead_end(sessions):  # noqa: F811
     _edit(sessions, live, "terArticle", "430300001", "43030-0001")
     assert _norm(sessions, "43030-0001") == ["43030-0001"] and _norm(sessions, "430300001") == ["43030-0001"]
     for record, back in ((duplicate, True), (live, False)):
-        with pytest.raises(ReferenceValidationError, match="Сначала уберите «43030-0001» из"):
+        with pytest.raises(ReferenceValidationError, match=r"\nСначала очистите .*ячейку «Артикул контакта \(катушка\)».* «43030-0001»"):
             _archive(sessions, record, back=back)
     _edit(sessions, live, "terArticle", "43030-0001", "")
     _archive(sessions, live)
     _archive(sessions, duplicate, back=True)
     assert {(article, is_live) for article, _bag, is_live, *_rest in _rows(sessions)} == {("43030-0001", True), ("", False)}
+
+
+def test_the_archive_names_the_cell_as_the_window_of_that_row_shows_it(sessions):  # noqa: F811
+    """The rows of the sheet have the column «Артикул контакта (REEL)» and no BAG one; a row of the generator's form has the card's own cells alone."""
+    plant(sessions, _record(TER, "ДУБЛЬ-1"), archived="дубль")
+    for fields, cell in (({SHEET_SERIES: "XH", REEL: "ЛИСТ-1", "terArticleBag": "ДУБЛЬ-1"}, "Артикул BAG (россыпь)"), ({"terSeries": "XH", "terArticle": "ДУБЛЬ 1"}, "Артикул контакта")):
+        row = plant(sessions, replace(_record(TER, "x"), fields=sync_schema_fields("ter", fields)))
+        with pytest.raises(ReferenceValidationError, match=re.escape(f"Сначала очистите ячейку «{cell}» этой строки")):
+            _archive(sessions, row)
+        with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+            uow.tech_operations.delete(row.id)
+            uow.commit()
+
+
+def test_a_duplicate_that_shares_both_articles_is_told_both_cells_at_once(sessions):  # noqa: F811
+    """A true duplicate has the REEL and the BAG article of the row that stays: one refusal, not two in turn. The BAG one may be in a third row."""
+    duplicate = plant(sessions, _record(TER, "39-00-0039", "39-00-0046"), archived="дубль")
+    live = plant(sessions, _record(TER, "39000039", "39000046"))
+    with pytest.raises(ReferenceValidationError) as refused:
+        _archive(sessions, live)
+    assert str(refused.value).split("\n")[1] == (
+        "Сначала очистите ячейку «Артикул контакта (катушка)» этой строки: карты с «39000039» возьмут норму строки из архива, проверка выданных ЭТК запросится. "
+        "Так же очистите «Артикул контакта (пакет)»: «39000046» тоже есть в архиве. Нужна та строка — после этого верните её из архива.")
+    _edit(sessions, live, "terArticleBag", "39000046", "")
+    third = _save(sessions, _record(LUG, "КАТУШКА-1"))
+    _edit(sessions, third, "terArticleBag", "", "39000046")
+    with pytest.raises(ReferenceValidationError) as refused:
+        _archive(sessions, duplicate, back=True)
+    assert str(refused.value).split("\n")[1] == (
+        "Сначала очистите в той строке ячейку «Артикул контакта (катушка)»: карты с «39000039» возьмут норму из этой записи, проверка выданных ЭТК запросится. "
+        "Так же очистите «Артикул контакта (пакет)» строки «КАТУШКА-1»: там «39000046».")
+    _edit(sessions, live, "terArticle", "39000039", "")
+    _edit(sessions, third, "terArticleBag", "39000046", "")
+    _archive(sessions, duplicate, back=True)
+    _archive(sessions, live)
 
 
 def test_no_new_row_of_an_archived_part(sessions):  # noqa: F811
@@ -552,11 +588,12 @@ def _left_by_reload(sessions, *rows, archived: tuple[str, ...] = ()) -> None:  #
               archived="дубль" if line.fields["terArticle"] in archived else None)
 
 
-def _reload(sessions, *rows, preserve: bool = True) -> int:  # noqa: F811
-    """A reload of БД.ТЕР, as `load_mirror` (`preserve`) and `PUT …/snapshot` do it → how many of its rows were skipped."""
-    return replace_snapshot_report(ReplaceSnapshotCommand(
+def _reload(sessions, *rows, preserve: bool = True) -> tuple[int, tuple[str, ...], tuple[str, ...]]:  # noqa: F811
+    """A reload of БД.ТЕР, as `load_mirror` (`preserve`) and `PUT …/snapshot` do it → (rows passed over by their mirror key, articles left as they were, articles not added)."""
+    result = replace_snapshot_report(ReplaceSnapshotCommand(
         schema_version=14, source_updated_at=NOW, actor=ACTOR, now=NOW, keep_other_tabs=True, preserve_erp_edits=preserve, declared_tabs=(TER,), records=_mirror_rows(*rows)),
-        SqlAlchemyReferencesUnitOfWork(sessions)).skipped_edited.get("ter", 0)
+        SqlAlchemyReferencesUnitOfWork(sessions))
+    return result.skipped_edited.get("ter", 0), result.unrefreshed, result.not_added
 
 
 def _stored_rows(sessions) -> dict:  # noqa: F811
@@ -592,7 +629,7 @@ def test_a_reload_keeps_the_live_row_of_a_part_that_is_in_the_archive_too(sessio
     before = _stored_rows(sessions)
     assert _norm(sessions, "43030 0001") == ["430300001"]
     for _again in range(2):
-        assert _reload(sessions, *mirror, preserve=preserve) == len(mirror) - len(follow)
+        assert _reload(sessions, *mirror, preserve=preserve) == (1, ("430300001",), ())  # the line that has the archived row's key is passed over, whatever its article
         after = _stored_rows(sessions)
         assert {article: after.pop(article)["fields"]["terStep"] for article in follow} == dict.fromkeys(follow, "2")
         assert after == {article: before[article] for article in ("43030-0001", "430300001")}
@@ -611,12 +648,13 @@ def test_a_reload_keeps_the_row_whose_new_bag_article_is_another_rows_part(sessi
     _left_by_reload(sessions, ("КАТУШКА-1", "", "1"), ("КАТУШКА-2", "ПАКЕТ-2", "1"), ("КАТУШКА-3", "", "1"), ("КАТУШКА-4", "", "1"))
     before = _stored_rows(sessions)
     # what a kept row holds is held too: «ПАКЕТ-2» stays the BAG article of «КАТУШКА-2», so neither a new row «ПАКЕТ-2» nor «КАТУШКА-3» with it is written
-    assert _reload(sessions, ("КАТУШКА-1", "ПАКЕТ-1", "2"), ("КАТУШКА-2", "ПАКЕТ 1", "2"), ("ПАКЕТ-2", "", "2"), ("КАТУШКА-3", "ПАКЕТ-2", "2"), ("КАТУШКА-4", "", "2"), ("НОВЫЙ-1", "", "2")) == 4
+    assert _reload(sessions, ("КАТУШКА-1", "ПАКЕТ-1", "2"), ("КАТУШКА-2", "ПАКЕТ 1", "2"), ("ПАКЕТ-2", "", "2"), ("КАТУШКА-3", "ПАКЕТ-2", "2"), ("КАТУШКА-4", "", "2"),
+                   ("НОВЫЙ-1", "", "2")) == (0, ("КАТУШКА-1", "КАТУШКА-2", "КАТУШКА-3"), ())
     after = _stored_rows(sessions)
     assert {article: after.pop(article)["fields"]["terStep"] for article in ("КАТУШКА-4", "НОВЫЙ-1")} == {"КАТУШКА-4": "2", "НОВЫЙ-1": "2"}
     assert after == {article: row for article, row in before.items() if article != "КАТУШКА-4"}
     # the mirror is put right: every row is written again
-    assert _reload(sessions, ("КАТУШКА-1", "", "3"), ("КАТУШКА-2", "ПАКЕТ-2", "3"), ("КАТУШКА-3", "", "3"), ("КАТУШКА-4", "", "3")) == 0
+    assert _reload(sessions, ("КАТУШКА-1", "", "3"), ("КАТУШКА-2", "ПАКЕТ-2", "3"), ("КАТУШКА-3", "", "3"), ("КАТУШКА-4", "", "3")) == (0, (), ())
     assert _steps(sessions) == {"ПАКЕТ-1": "", "КАТУШКА-1": "3", "КАТУШКА-2": "3", "КАТУШКА-3": "3", "КАТУШКА-4": "3"}
 
 
@@ -625,7 +663,7 @@ def test_a_reload_does_not_lose_a_part_the_mirror_has_moved_to_a_skipped_row(ses
     _save(sessions, _record(TER, "КАТУШКА-3"))
     _left_by_reload(sessions, ("ДРУГОЙ-1", "", "1"), ("ПАКЕТ-3", "", "1"))
     before = _stored_rows(sessions)
-    assert _reload(sessions, ("ДРУГОЙ-1", "", "2"), ("КАТУШКА-3", "ПАКЕТ-3", "2")) == 1
+    assert _reload(sessions, ("ДРУГОЙ-1", "", "2"), ("КАТУШКА-3", "ПАКЕТ-3", "2")) == (0, ("ПАКЕТ-3",), ())
     after = _stored_rows(sessions)
     assert after.pop("ДРУГОЙ-1")["fields"]["terStep"] == "2" and after == {article: before[article] for article in ("КАТУШКА-3", "ПАКЕТ-3")}
 
@@ -636,10 +674,10 @@ def test_a_reload_that_renames_a_row_to_a_part_of_the_erp_leaves_the_row_it_was(
     _save(sessions, _record(TER, "ПРАВЛЕНА-1"))
     _left_by_reload(sessions, ("СТАРЫЙ-1", "", "1"), ("ДРУГОЙ-1", "", "1"))
     before = _stored_rows(sessions)
-    assert _reload(sessions, ("ПРАВЛЕНА-1", "", "2"), ("ДРУГОЙ-1", "", "2")) == 1
+    assert _reload(sessions, ("ПРАВЛЕНА-1", "", "2"), ("ДРУГОЙ-1", "", "2")) == (0, ("СТАРЫЙ-1",), ("ПРАВЛЕНА-1",))
     after = _stored_rows(sessions)
     assert after.pop("ДРУГОЙ-1")["fields"]["terStep"] == "2" and after == {article: before[article] for article in ("ПРАВЛЕНА-1", "СТАРЫЙ-1")}
-    assert _reload(sessions, ("ПРАВЛЕНА-1", "", "3"), ("СТАРЫЙ-1", "", "3"), ("ДРУГОЙ-1", "", "3")) == 1
+    assert _reload(sessions, ("ПРАВЛЕНА-1", "", "3"), ("СТАРЫЙ-1", "", "3"), ("ДРУГОЙ-1", "", "3")) == (0, (), ("ПРАВЛЕНА-1",))
     assert _steps(sessions) == {"ПРАВЛЕНА-1": "", "СТАРЫЙ-1": "3", "ДРУГОЙ-1": "3"}
 
 
@@ -647,15 +685,53 @@ def test_a_row_the_mirror_has_no_more_goes_as_before(sessions):  # noqa: F811
     """A line passed over because its mirror key is an edited row's says nothing of another row with that key: what left the sheet leaves the base, as on main."""
     _left_by_reload(sessions, ("ОСТАЛСЯ-1", "", "1"), ("УШЁЛ-1", "", "1"))
     plant(sessions, replace(_record(TER, "ПРАВЛЕНА-1"), mirror_key=mirror_keys(_mirror_rows(("ОСТАЛСЯ-1", "", ""), ("НОВЫЙ-1", "", "")))[1]))
-    assert _reload(sessions, ("ОСТАЛСЯ-1", "", "2"), ("НОВЫЙ-1", "", "2")) == 1
+    assert _reload(sessions, ("ОСТАЛСЯ-1", "", "2"), ("НОВЫЙ-1", "", "2")) == (1, (), ())
     assert _steps(sessions) == {"ОСТАЛСЯ-1": "2", "ПРАВЛЕНА-1": ""}
+
+
+def _with_key(record, place: int, *rows):
+    """The record under the mirror key of that line of the sheet."""
+    return replace(record, mirror_key=mirror_keys(_mirror_rows(*rows))[place])
+
+
+def test_a_reload_refreshes_a_row_whose_part_another_line_still_brings(sessions):  # noqa: F811
+    """The sheet has «ПАРА-А» with the BAG article «ПАРА-Б» and a line of «ПАРА-Б» of its own; the ERP has taken the BAG article off «ПАРА-А». The line of «ПАРА-А» is passed
+    over as an edited one — it froze the untouched row «ПАРА-Б» for good, its own line was left out with it (second review of #1677)."""
+    sheet = lambda step, *more: (("ПАРА-А", "ПАРА-Б", step), ("ПАРА-Б", *(more or ("",)), step))  # noqa: E731
+    plant(sessions, _with_key(_record(TER, "ПАРА-А"), 0, *sheet("1")))
+    plant(sessions, replace(_with_key(_record(TER, "ПАРА-Б"), 1, *sheet("1")), edited_in_erp=False))
+    before = _stored_rows(sessions)["ПАРА-Б"]
+    assert _reload(sessions, *sheet("2")) == (1, (), ())
+    assert _steps(sessions) == {"ПАРА-А": "", "ПАРА-Б": "2"}
+    # the line of «ПАРА-Б» is no more in the sheet, or cannot be written itself: the row stays, for «ПАРА-А» is passed over all the same
+    _save(sessions, _record(LUG, "ЗАНЯТ-1"))
+    for lines in (sheet("3")[:1], sheet("3", "ЗАНЯТ-1")):
+        stays = _stored_rows(sessions)["ПАРА-Б"]
+        assert _reload(sessions, *lines) == (1, ("ПАРА-Б",), ())
+        assert _stored_rows(sessions)["ПАРА-Б"] == stays != before
+
+
+def test_a_row_deleted_in_the_erp_takes_nobody_along_when_its_line_leaves_the_sheet(sessions):  # noqa: F811
+    """The line below gets the mirror key of the deleted row and is thrown away as deleted — main deleted its row too."""
+    from app.modules.references.application import delete_record
+    lines = (("УДАЛЁН-1", "", "2"), ("ОСТАЛСЯ-1", "", "2"), ("ДРУГОЙ-1", "", "2"))
+    _left_by_reload(sessions, *((reel, bag, "1") for reel, bag, _step in lines))
+    before = _stored_rows(sessions)
+    delete_record(before["УДАЛЁН-1"]["id"], ACTOR, NOW, SqlAlchemyReferencesUnitOfWork(sessions))
+    assert _reload(sessions, *lines) == (0, (), ())
+    assert _steps(sessions) == {"ОСТАЛСЯ-1": "2", "ДРУГОЙ-1": "2"}
+    stays = _stored_rows(sessions)["ОСТАЛСЯ-1"]
+    for step in ("3", "4"):
+        assert _reload(sessions, *((reel, bag, step) for reel, bag, _step in lines[1:])) == (0, ("ОСТАЛСЯ-1",), ())
+        assert _stored_rows(sessions)["ОСТАЛСЯ-1"] == stays and _steps(sessions)["ДРУГОЙ-1"] == step
 
 
 @pytest.mark.parametrize("seed", range(4))
 def test_no_sheet_takes_a_part_away_from_the_base(sessions, seed):  # noqa: F811
-    """Random bases — rows as the mirror left them, edited and renamed, archived, a live one beside an archived one of its part — and random sheets: lines dropped, added,
-    renamed, in another order, with another BAG article. Whatever the reload does: a row of the ERP is as it was; a part the sheet has and a live row had has a live row; a
-    line is skipped only for a part or a mirror key that stays, and a row of the mirror stays only for a skipped line."""
+    """Random bases — rows as the mirror left them, edited and renamed, archived, deleted, a live one beside an archived one of its part — and random sheets: lines dropped,
+    added, renamed, in another order, with another BAG article. Whatever the reload does: a row of the ERP is as it was; a part the sheet has and a live row had has a live
+    row; and nothing is frozen that need not be — a line is left out only for its mirror key, for a part of an ERP row, or because writing it over the rows in its way would
+    take away a part of theirs that no other line brings. What stayed and what was not added is named."""
     import random
     rnd, written = random.Random(seed), 0
     spell = lambda article: rnd.choice([article, article, article.replace("-", " "), article.replace(".", ","), article.replace("-", "")])  # noqa: E731
@@ -666,11 +742,11 @@ def test_no_sheet_takes_a_part_away_from_the_base(sessions, seed):  # noqa: F811
         rows = _mirror_rows(*lines)
         return [TechOperationRecord.create(tab=TER, display_text=row.display_text, search_text="", source_sheet="", sort_key="", fields=row.fields, mirror_key=key)
                 for row, key in zip(rows, mirror_keys(rows))]
-    for _case in range(25):
-        names = [f"ДЕТ-{number}.5" for number in range(8)]
+    for case in range(25):
+        names = [f"ДЕТ-{number}.5" for number in range(10)]
         rnd.shuffle(names)
         old = [(names.pop(), names.pop() if rnd.random() < .3 else "", "1") for _line in range(rnd.randint(2, 5))]
-        live, archived = [], []
+        live, archived, dead = [], [], set()
         for number, row in enumerate(keyed(old)):
             fate = rnd.random()
             if fate < .25:
@@ -679,13 +755,16 @@ def test_no_sheet_takes_a_part_away_from_the_base(sessions, seed):  # noqa: F811
                     live.append(replace(_record(rnd.choice(TERMINAL_TABS), spell(row.fields["terArticle"])), mirror_key=rnd.choice(["", row.mirror_key]), edited_in_erp=rnd.random() < .4))
             elif fate < .5:
                 live.append(replace(row, fields={**row.fields, "terStep": "erp", "terArticle": rnd.choice([row.fields["terArticle"], f"ПРАВКА-{number}.7"])}, edited_in_erp=True))
-            elif fate < .9:
+            elif fate < .85:
                 live.append(row)
-        sheet = [(spell(rnd.choice([reel] * 6 + ["НОВЫЙ-7.1"])), rnd.choice([bag] * 4 + ["ПРАВКА-0.7", old[0][0]]), "2") for reel, bag, _step in old if rnd.random() < .85]
+            elif fate < .95:
+                dead.add(row.mirror_key)  # deleted in the ERP: the journal remembers its mirror key
+        sheet = [(spell(rnd.choice([reel] * 6 + ["НОВЫЙ-7.1"])), rnd.choice([bag] * 4 + ["ПРАВКА-0.7", old[0][0], old[-1][0]]), "2") for reel, bag, _step in old if rnd.random() < .85]
         sheet.insert(rnd.randint(0, len(sheet)), (f"НОВЫЙ-{rnd.randint(0, 4)}.1", "", "2"))
         if rnd.random() < .3:
             rnd.shuffle(sheet)
         lines, preserve = keyed(sheet), rnd.random() < .7
+        deleted = tuple(line for line in lines if preserve and line.mirror_key in dead)  # as `replace_snapshot_report` tells them
         with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
             stored = lambda: {row.id: row for model in (TerminalRecordRow, LugRecordRow) for row in uow.session.query(model)}  # noqa: E731, B023
             for row in (*archived, *live):
@@ -699,8 +778,9 @@ def test_no_sheet_takes_a_part_away_from_the_base(sessions, seed):  # noqa: F811
             of_erp = shelf | {row.id for row in live if preserve and row.edited_in_erp}
             held = {key for row in live for key in parts(row)}
             try:
-                skipped = uow.tech_operations.replace(lines, schema_version=14, source_updated_at=NOW, imported_at=NOW, preserve_erp_edits=preserve,
-                                                      keep_tabs=tuple(tab for tab in TechOperationTab if tab not in TERMINAL_TABS))
+                skips = uow.tech_operations.replace([line for line in lines if line not in deleted], schema_version=14, source_updated_at=NOW, imported_at=NOW, preserve_erp_edits=preserve,
+                                                    keep_tabs=tuple(tab for tab in TechOperationTab if tab not in TERMINAL_TABS), deleted=deleted,
+                                                    keep_mirror_keys=frozenset((TER, line.mirror_key) for line in deleted))
             except ReferenceValidationError as refused:
                 assert "две строки одной детали" in str(refused)
                 continue
@@ -708,12 +788,19 @@ def test_no_sheet_takes_a_part_away_from_the_base(sessions, seed):  # noqa: F811
             stay = {record_id for record_id in before if record_id in after}
             assert of_erp <= stay and all(cells(after[record_id]) == before[record_id] for record_id in stay)
             in_sheet = {key for line in lines for key in parts(line)}
-            assert held & in_sheet <= {key for record_id, row in after.items() if record_id not in shelf for key in parts(row)}
+            assert held & in_sheet <= {key for record_id, row in after.items() if record_id not in shelf for key in parts(row)}, (case, "a part is lost")
             new = [cells(row) for record_id, row in after.items() if record_id not in before]
             left_out = [line for line in lines if (line.fields, line.mirror_key, False, "ter") not in new]
-            kept, keys = {key for record_id in stay for key in parts(after[record_id])}, {before[record_id][1] for record_id in of_erp}
-            assert sum(skipped.values()) == len(left_out) and all(parts(line) & kept or line.mirror_key in keys for line in left_out)
-            assert all(any(parts(after[record_id]) & parts(line) for line in left_out) or not parts(after[record_id]) & in_sheet for record_id in stay - of_erp)
+            passed = [line for line in left_out if line in deleted or line.mirror_key in {before[record_id][1] for record_id in of_erp}]
+            named = lambda rows: tuple(sorted({row.fields["terArticle"] for row in rows}))  # noqa: E731
+            frozen = [after[record_id] for record_id in stay - of_erp]
+            of_erp_parts = {key for record_id in of_erp for key in parts(after[record_id])}
+            for line in left_out:
+                if line not in passed and not parts(line) & of_erp_parts:
+                    in_the_way = {key for row in frozen for key in parts(row) if parts(row) & parts(line)}
+                    assert in_the_way & in_sheet - parts(line), (case, "a line is left out for nothing", line.fields)
+            assert skips.edited.get("ter", 0) == len(passed) - len(deleted) and skips.unrefreshed == named(frozen), case
+            assert skips.not_added == named(line for line in left_out if line not in passed and not any(parts(row) & parts(line) for row in frozen)), case
             assert terminal_key_drift(uow.session) == []
             written += 1
             uow.session.rollback()

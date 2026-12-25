@@ -726,6 +726,33 @@ def test_the_generators_form_takes_the_active_of_two_spellings(references_api): 
     refused = _archive(client, active)
     assert refused.status_code == 422 and refused.json()["detail"].startswith("В архив нельзя: у строки в архиве «97030-0001» тот же артикул «970300001» — "), refused.text
     assert ask("Molex 97030-0001") == "1,10"
+    # the window asks before it asks for a reason: the same words, both ways; a record nothing stands against has no such key
+    plan = lambda record_id: client.get(f"{URL}/{record_id}/return-plan").json()  # noqa: E731
+    assert plan(active["id"]) == {"brought": [], "refused": refused.json()["detail"]}
+    assert plan(shelved.id)["refused"] == _archive(client, {"id": str(shelved.id)}, back=True).json()["detail"]
+    alone = _create(client, "ter", {"terArticle": "ALONE-1", "terSeries": "XH"})
+    assert plan(alone["id"]) == {"brought": []} == (_archive(client, alone), plan(alone["id"]))[1]
+
+
+def test_a_snapshot_names_the_terminals_it_left_as_they_were(references_api):  # noqa: F811
+    """`PUT …/snapshot` and `PUT …/supplymap-snapshot`: main said the number of records only. With nothing to name the answer and the journal are as before."""
+    from dataclasses import replace
+    client = references_api
+    sessions = _sessions(client)
+    row = {"terArticle": "970300001", "terCrimpHeight": "1,10"}
+    snapshot = lambda: client.put(f"{URL}/snapshot", json={"schema_version": 14, "records": [  # noqa: E731
+        {"tab": "ter", "display_text": "970300001", "source_sheet": "БД.ТЕР", "sort_key": "970300001", "fields": row}]}).json()
+    supplymap = lambda: client.put(f"{URL}/supplymap-snapshot", json={"meta": {"schemaVersion": 14, "updatedAt": "2026-12-24T12:00:00.000Z"}, "records": [  # noqa: E731
+        {"tabKey": "ter", "displayText": "970300001", "normalizedSearch": "", "sourceSheet": "БД.ТЕР", "sortKey": "970300001", **row}]}).json()
+    journal = lambda: [event.details for event in _events(sessions, "references.tech_snapshot_replaced")]  # noqa: E731
+    assert (snapshot(), supplymap()) == ({"records": 1}, {"records": 1, "schema_version": 14})
+    assert journal() == [{"schema_version": 14, "records": 1}] * 2
+    [active] = _list(client, "ter")["records"]
+    stored = _stored(sessions, active["id"])
+    plant(sessions, replace(stored, id=uuid4(), mirror_key="", sort_key="0", fields={**stored.fields, "terArticle": "97030-0001"}), archived="дубль 970300001")
+    assert (snapshot(), supplymap()) == ({"records": 1, "unrefreshed": ["970300001"]}, {"records": 1, "schema_version": 14, "unrefreshed": ["970300001"]})
+    assert [details for details in journal() if "terminals_unrefreshed" in details] == [{"schema_version": 14, "records": 1, "terminals_unrefreshed": ["970300001"]}] * 2
+    assert _stored(sessions, active["id"]) == stored
 
 
 @pytest.mark.parametrize("writer", ["правка", "архив", "строение", "раздел", "обжим", "загрузка", "перенос", "привязка склада"])

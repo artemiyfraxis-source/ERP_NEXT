@@ -30,7 +30,7 @@ from .cable_structure import (
 from .search_text import search_rows, search_words
 from .domain import (
     EDITABLE_TABS, EQUIPMENT_TABS, MATERIAL_TABS, SCREEN_GROUPS, TERMINAL_TABS, ReferenceEntry, ReferenceKind, StockArticle, StockLinkChange, StockLinkEntry,
-    StockLinkEvent, TechOperationRecord, TechOperationTab, ReferenceValidationError, TerminalTwin, TerminalTwinError, family_root,
+    SnapshotSkips, StockLinkEvent, TechOperationRecord, TechOperationTab, ReferenceValidationError, TerminalTwin, TerminalTwinError, family_root,
 )
 from .equipment_catalogs import CATALOG_TABLES, equipment_tab
 from .equipment import INV_KEY, field as equipment_field
@@ -625,7 +625,7 @@ def terminal_key_drift(session: Session) -> list[tuple[str, dict[str, bool], dic
 
 def archived_part_pairs(session: Session) -> list[tuple[str, str, bool]]:
     """(an archived row, another row of one of its parts, that one is live) by their articles: which of the two a card takes only the archive says. A live one
-    beside it commands do leave (`_refuse_twin`) and hold (`part_twin`); a second archived one comes from an older base or from SQL past the ERP."""
+    beside it commands do leave (`_refuse_twin`) and hold (`part_twins`); a second archived one comes from an older base or from SQL past the ERP."""
     one, other = _KEYS.alias("one"), _KEYS.alias("other")
     found = set(session.execute(select(one.c.record_id, other.c.record_id, other.c.live).join(other, other.c.key == one.c.key).where(
         one.c.live.is_(False), other.c.record_id != one.c.record_id)).tuples())
@@ -1109,7 +1109,7 @@ class SqlAlchemyTechOperationRepository:
         """A terminal that takes a part it did not have: the live row that has it refuses it before anything is written. An archived one refuses a new row
         only (`before` None) — the person returns that one instead of a second; a row that is there may take a part only the archive has (coordinator
         24.12.2026): nobody adds a row, a card takes the live one, and neither can the archived one be returned nor the live one follow it
-        into the archive (`part_twin`). Whoever writes past this, the index still refuses a second live one (`_sync_terminal_keys`)."""
+        into the archive (`part_twins`). Whoever writes past this, the index still refuses a second live one (`_sync_terminal_keys`)."""
         known, reel = terminal_parts(before or {}), part_keys(TerminalRecord.from_fields(record.fields).article)
         fresh = [key for key in terminal_parts(record.fields) if key not in known]
         others = self.session.execute(select(_KEYS.c.key, _KEYS.c.record_id).where(_KEYS.c.key.in_(fresh), _KEYS.c.record_id != record.id)).all() if fresh else ()
@@ -1124,14 +1124,14 @@ class SqlAlchemyTechOperationRepository:
             there = _terminal_rows(self.session.connection(), [found.record_id]).get(found.record_id)
             raise TerminalTwinError(_twin(found.key, (record.tab.value, record.fields), there, reasons.get(found.record_id)))
 
-    def part_twin(self, record, *, live: bool) -> TerminalTwin | None:
-        """Another row, live or archived, that has a part of `record`; its REEL article before the BAG one. Asked by the archive commands."""
+    def part_twins(self, record, *, live: bool) -> tuple[TerminalTwin, ...]:
+        """The other rows, live or archived, that have a part of `record`: at most one for its REEL article, then one for its BAG one. Asked by the archive commands."""
         reel = part_keys(TerminalRecord.from_fields(record.fields).article)
         found = {other.key: other.record_id for other in self.session.execute(select(_KEYS.c.key, _KEYS.c.record_id).where(
             _KEYS.c.key.in_(terminal_parts(record.fields)), _KEYS.c.live.is_(live), _KEYS.c.record_id != record.id).order_by(_KEYS.c.record_id))}
         rows = _terminal_rows(self.session.connection(), set(found.values()))
-        key = min((key for key, record_id in found.items() if record_id in rows), key=lambda key: (key not in reel, key), default=None)
-        return _twin(key, (record.tab.value, record.fields), rows[found[key]]) if key is not None else None
+        first = {key not in reel: key for key in sorted((key for key, record_id in found.items() if record_id in rows), reverse=True)}
+        return tuple(replace(_twin(key, (record.tab.value, record.fields), rows[found[key]]), record_id=found[key]) for _bag, key in sorted(first.items()))
 
     def _put(self, record, *, row=None):
         from . import equipment_identity as identity
@@ -1250,7 +1250,8 @@ class SqlAlchemyTechOperationRepository:
             identity.after_save(self.session, row, before[0] if before else None, before[1] if before else "")
 
     def replace(self, records, *, schema_version, source_updated_at, imported_at, keep_tabs=(), preserve_erp_edits=False,
-                keep_mirror_keys=frozenset()):
+                keep_mirror_keys=frozenset(), deleted=()) -> SnapshotSkips:
+        """`deleted` — the rows of the mirror whose record was deleted in ERP (`deleted_mirror_records`), not among `records`; `keep_mirror_keys` — their keys."""
         from . import equipment_identity as identity
         # Frozen pre-cutover snapshots must neither be overwritten nor deleted by any mirror.
         records = tuple(record for record in records if record.tab != TechOperationTab.MEASURING
@@ -1278,10 +1279,11 @@ class SqlAlchemyTechOperationRepository:
         # but existing siblings must survive even if they have never been edited in ERP.
         # Every row of an archived row's mirror key stays as it is (one mirror row gives every colour of a wire, and the
         # mirror cannot tell which colour is archived): the key is the ERP's now — not re-created, not deleted.
-        protected = {row.id for row in rows if TechOperationTab(row.tab) in keep_tabs or
-                     (preserve_erp_edits and row.edited_in_erp) or row.id in archived_rows or
-                     (family_root(TechOperationTab(row.tab)), row.mirror_key) in archived_keys or
-                     (family_root(TechOperationTab(row.tab)), row.mirror_key) in keep_mirror_keys}
+        of_erp = {row.id for row in rows if TechOperationTab(row.tab) in keep_tabs or
+                  (preserve_erp_edits and row.edited_in_erp) or row.id in archived_rows}
+        protected = of_erp | {row.id for row in rows if
+                              (family_root(TechOperationTab(row.tab)), row.mirror_key) in archived_keys or
+                              (family_root(TechOperationTab(row.tab)), row.mirror_key) in keep_mirror_keys}
         protected_keys = {(family_root(TechOperationTab(row.tab)), row.mirror_key) for row in rows
                           if row.id in protected and row.mirror_key}
         skipped, passed, wanted = {}, [], []
@@ -1297,7 +1299,7 @@ class SqlAlchemyTechOperationRepository:
             if record.tab in keep_tabs:
                 continue
             wanted.append((record, row))
-        wanted = self._without_kept_parts(wanted, passed, rows, protected, skipped)
+        wanted, unrefreshed, not_added = self._without_kept_parts(wanted, (*passed, *deleted), rows, protected, of_erp)
         retained = protected | {row.id for _, row in wanted if row is not None}
         gone = {row.id for row in rows if row.id not in retained}
         identity.check_deletable(self.session, gone, reload=True)
@@ -1320,18 +1322,22 @@ class SqlAlchemyTechOperationRepository:
         meta.schema_version, meta.source_updated_at, meta.imported_at = schema_version, source_updated_at, imported_at
         meta.record_count = sum(self.counts().values())
         self.session.flush()
-        return skipped
+        return SnapshotSkips(skipped, unrefreshed, not_added)
 
     @staticmethod
-    def _without_kept_parts(wanted, passed, rows, protected, skipped):
-        """A mirror row of a part whose row stays — edited in ERP, archived, of a table the reload leaves alone — is skipped and counted like the ERP's other
-        rows. A skipped row takes nothing away: what it stands for in the base stays as it is too (added to `protected`), else the reload would delete the live
-        row of a part and leave the archived one alone. That is every row of its parts, for the rows `passed` over by their mirror key as well — the key of a
-        terminal is its maker, series, product and a number among the equal ones, so a line added or deleted above hands it to another article —, and the row of
-        its own key, when the mirror has none of that row's parts any more. What stays keeps its parts, so it is asked again until nothing more is skipped.
-        Two rows of one part in the mirror itself stop the reload with both named: which is right nobody here can say."""
+    def _without_kept_parts(wanted, passed, rows, protected, of_erp):
+        """→ (the rows to write, `SnapshotSkips.unrefreshed`, `SnapshotSkips.not_added`). A mirror row of a part whose row stays — `of_erp`: edited there, archived, of a
+        table the reload leaves alone — is left out. That takes nothing away: a row of the base stays as it is too (added to `protected`) when no row that is still
+        written brings its part, else the reload would delete the live row of a part and leave the archived one alone. So for the rows `passed` over by their
+        mirror key as well, edited, archived or deleted in ERP: the key of a terminal is its maker, series, product and a number among the equal ones, a line
+        added or deleted above hands it to another article. The row of the left-out row's own key stays only when the mirror has none of its parts any more.
+        What stays keeps its parts, so it is asked again until nothing more is left out. Two rows of one part in the mirror itself stop the reload with both
+        named: which is right nobody here can say."""
         def known(item) -> tuple[str, dict[str, str]]:
             return item.mirror_key, terminal_parts(item.fields or {})
+
+        def articles(items) -> tuple[str, ...]:
+            return tuple(sorted({str(item.fields.get("terArticle") or next(iter(terminal_parts(item.fields).values()), "")) or item.display_text for item in items}))
 
         asked = {place: known(record) for place, (record, _row) in enumerate(wanted) if record.tab in TERMINAL_TABS}
         over = [("", known(record)[1]) for record in passed if record.tab in TERMINAL_TABS]
@@ -1341,7 +1347,8 @@ class SqlAlchemyTechOperationRepository:
         out: set[int] = set()
         found = over
         while True:
-            mirrors, stands_for = {mirror for mirror, _parts in found if mirror}, {key for _mirror, parts in found for key in parts}
+            coming = {key for place, (_mirror, parts) in asked.items() if place not in out for key in parts}
+            mirrors, stands_for = {mirror for mirror, _parts in found if mirror}, {key for _mirror, parts in found for key in parts} - coming
             for record_id, (mirror, parts) in base.items():
                 if record_id not in protected and (stands_for.intersection(parts) or mirror in mirrors and not in_mirror.intersection(parts)):
                     protected.add(record_id)
@@ -1351,15 +1358,15 @@ class SqlAlchemyTechOperationRepository:
                 break
             out.update(places)
             found = [asked[place] for place in places]
-        for place in out:
-            key = family_root(wanted[place][0].tab).value
-            skipped[key] = skipped.get(key, 0) + 1
         seen: dict[str, tuple[int, str]] = {}
         for place, (_mirror, parts) in asked.items():
             for key, article in parts.items() if place not in out else ():
                 if seen.setdefault(key, (place, article))[0] != place:
                     raise ReferenceValidationError(f"В таблице терминалов две строки одной детали: «{seen[key][1]}» и «{article}» — оставьте одну, ничего не загружено")
-        return [item for place, item in enumerate(wanted) if place not in out]
+        stay = [row for row in rows if row.id in base and row.id in protected and row.id not in of_erp]
+        of_stay = {key for row in stay for key in base[row.id][1]}
+        return ([item for place, item in enumerate(wanted) if place not in out], articles(stay),
+                articles(wanted[place][0] for place in out if not of_stay.intersection(asked[place][1])))
 
     def metadata(self):
         row = self.session.get(TechOperationSnapshotRow, "current")

@@ -74,6 +74,8 @@ class MirrorLoadResult:
     source_updated_at: datetime | None = None
     skipped_edited: dict[str, int] | None = None  # tab → mirror rows not applied because edited in ERP
     skipped_deleted: dict[str, list[str]] | None = None  # sheet family → deleted mirror row labels
+    unrefreshed: tuple[str, ...] = ()  # terminals left as they were, terminals not added (`SnapshotSkips`)
+    not_added: tuple[str, ...] = ()
 
 
 BUNDLED_MIRROR = Path(__file__).resolve().parents[3] / "data" / "reference-mirror"
@@ -226,7 +228,7 @@ def load_mirror(source: Path, uow: UnitOfWork, *, dry_run: bool, now: datetime) 
         deleted.setdefault(tab, []).append(label)
     return MirrorLoadResult(counts=counts, current=current, written=not dry_run, source_updated_at=source_updated_at,
                             skipped_edited={tab: result.skipped_edited.get(tab, 0) for tab in tables},
-                            skipped_deleted=deleted)
+                            skipped_deleted=deleted, unrefreshed=result.unrefreshed, not_added=result.not_added)
 
 
 def format_report(result: MirrorLoadResult) -> str:
@@ -240,6 +242,10 @@ def format_report(result: MirrorLoadResult) -> str:
         lines.append(f"  всего пропущено, правлено в ERP: {sum(result.skipped_edited.values())}")
     for tab, labels in (result.skipped_deleted or {}).items():
         lines.extend(f"  {TAB_LABELS[tab]}: {label} — удалено в ERP — пропущено" for label in labels)
+    terminals = TAB_LABELS[TechOperationTab.TERMINAL.value]
+    lines += [f"  {terminals}: «{article}» — осталась прежней, хотя в ERP не правилась: её строка листа пропущена (та же деталь или то же место в листе — у другой записи)"
+              for article in result.unrefreshed]
+    lines += [f"  {terminals}: «{article}» — не добавлена: такая деталь уже есть у другой строки базы" for article in result.not_added]
     return "\n".join(lines)
 
 

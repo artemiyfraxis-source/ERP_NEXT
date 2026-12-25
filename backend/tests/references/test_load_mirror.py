@@ -393,6 +393,35 @@ def test_reload_keeps_record_created_in_erp(tmp_path, uow):
     assert sum(result.skipped_edited.values()) == 0  # the new record has no mirror twin
 
 
+def test_the_load_names_the_terminals_it_left_as_they_were_and_did_not_add(tmp_path, uow, sessions):
+    """Nobody has edited them, so the count «правлено в ERP» is not their place (second review of #1677): the line of a part an ERP row has, and the row that stays because
+    an older base has an archived one of its part. In the output of the command and in the journal, by their articles."""
+    from dataclasses import replace
+    from uuid import uuid4
+    from sqlalchemy import select
+    from app.modules.references.application import CreateRecordCommand, create_record
+    from app.shared.persistence import AuditEventRow
+    from tests.references.legacy_rows import plant
+    source = mirror(tmp_path)
+    create_record(CreateRecordCommand(TechOperationTab.LUG, {"terArticle": "НВИ 1,5-3", "terSeries": "НВИ"}, ACTOR, NOW), uow)
+    first = load_mirror(source, uow, dry_run=False, now=NOW)
+    assert (first.unrefreshed, first.not_added, sum(first.skipped_edited.values())) == ((), ("НВИ 1.5-3",), 0)
+    contact = _erp_record(uow, TechOperationTab.TERMINAL, "Molex | 43020, 43640 | Micro-Fit 3.0")
+    plant(sessions, replace(contact, id=uuid4(), mirror_key="", fields={**contact.fields, "terArticle": "43031-0001"}), archived="дубль")
+
+    second = load_mirror(source, uow, dry_run=False, now=NOW)
+
+    assert (second.unrefreshed, second.not_added, sum(second.skipped_edited.values())) == (("430310001",), ("НВИ 1.5-3",), 0)
+    with uow:
+        assert uow.tech_operations.get(contact.id) == contact  # the live row is the row it was
+    told = format_report(second).splitlines()
+    assert "  БД.ТЕР: «430310001» — осталась прежней, хотя в ERP не правилась: её строка листа пропущена (та же деталь или то же место в листе — у другой записи)" in told
+    assert "  БД.ТЕР: «НВИ 1.5-3» — не добавлена: такая деталь уже есть у другой строки базы" in told
+    with sessions() as session:
+        journal = [event.details for event in session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "references.tech_snapshot_replaced"))]
+    assert sorted((details.get("terminals_unrefreshed", []), details["terminals_not_added"]) for details in journal) == [([], ["НВИ 1.5-3"]), (["430310001"], ["НВИ 1.5-3"])]
+
+
 def test_a_row_moved_to_another_base_and_edited_is_not_inserted_again_in_the_base_the_rule_gives(tmp_path, uow):
     # owner 29.10.2026: «Наконечники» and each cable kind are bases of their own (migration 0165); a reload knows a row
     # by its sheet family and mirror key, so a move by hand plus an edit holds

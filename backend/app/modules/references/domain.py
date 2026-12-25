@@ -31,10 +31,21 @@ class TerminalTwin:
     row_bag: str = ""  # its BAG article, when the part stands there
     table: str = ""  # its table; "" — the one being written
     archived: str | None = None  # why it is in the archive; None — it is live
+    record_id: UUID | None = None
 
     @property
     def place(self) -> str:
         return f"«{self.row}»" + (f" (артикул BAG «{self.row_bag}»)" if self.row_bag else "") + (f" в таблице «{self.table}»" if self.table else "")
+
+
+@dataclass(frozen=True)
+class SnapshotSkips:
+    """What a reload has not taken from the mirror. `edited` — sheet → its rows passed over by their mirror key: that record is edited in ERP or archived. Of the
+    terminals, which are told apart by their part: `unrefreshed` — the articles of the rows of the base that stay as they were and are neither edited (where edits
+    are kept) nor archived; `not_added` — the articles of the mirror's rows left out because another row has their part."""
+    edited: dict[str, int]
+    unrefreshed: tuple[str, ...] = ()
+    not_added: tuple[str, ...] = ()
 
 
 class TerminalTwinError(ReferenceValidationError):
