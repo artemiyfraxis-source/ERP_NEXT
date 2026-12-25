@@ -381,6 +381,7 @@ def load_projects(numbers: list[str], prod: dict[str, list[list[str]]], shop_gri
             report["failed"].append(f"{number}: расчёт не прочитан — {error}")
             continue
         report["loaded"].append(f"{result.project}: КБ {result.assemblies}, строк {result.lines}")
+        report["notes"] += [f"{result.project}: {note}" for note in result.notes]
 
     # 2. Реестр «Проекты»: строка SUPPLYMAP поверх той, что завела карточка; остальные строки ERP остаются.
     if projects:

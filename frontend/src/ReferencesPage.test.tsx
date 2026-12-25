@@ -794,7 +794,8 @@ it("«Архив · N» lists the archived records and «Вернуть из а�
   fireEvent.click(screen.getByRole("button", { name: "Вернуть из архива" }));
   const window = screen.getByRole("dialog", { name: /^Вернуть из архива: / });
   expect(within(window).getByText("дубль")).toBeInTheDocument();
-  fireEvent.change(within(window).getByLabelText("Причина"), { target: { value: "нужна" } });
+  await within(window).findByRole("button", { name: "Повторить" });
+  expect(within(window).queryByLabelText("Причина")).toBeNull(); // nothing to confirm before the answer: the server may refuse a terminal
   planFails = false;
   fireEvent.click(await within(window).findByRole("button", { name: "Повторить" }));
   expect(within(window).getByRole("button", { name: "Вернуть из архива" })).toBeDisabled(); // the cells are not shown yet
@@ -804,6 +805,41 @@ it("«Архив · N» lists the archived records and «Вернуть из а�
   fireEvent.click(within(window).getByRole("button", { name: "Вернуть из архива" }));
   await waitFor(() => expect(posted).toEqual([{ reason: "нужна", brought: [{ field: "terStep", old: "1,5", new: "1,7" }] }]));
   expect(await screen.findByText(/возвращена из архива/)).toBeInTheDocument();
+});
+
+it("a terminal whose part another row has: the archive window says the server's refusal at once and asks no reason, either way", async () => {
+  const shelved = { ...terRecord, id: "t2", archived: true, archive_reason: "дубль", archive_by: "Технолог", archive_at: "2026-12-22T10:00:00" };
+  const words = { t1: "В архив нельзя: у строки в архиве «97030-0001» тот же артикул.\nСначала очистите ячейку.", t2: "Вернуть нельзя: «97030-0001» — та же деталь" };
+  const asked: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
+    if (path === "/api/references/bases") return json({ bases: [] });
+    const plan = /tech-operations\/(t[12])\/return-plan$/.exec(path);
+    if (plan) return json({ brought: [], refused: words[plan[1] as "t1" | "t2"] });
+    if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, columns: terColumns, archived_count: 1,
+      records: path.includes("include_archived=true") ? [terRecord, shelved] : [terRecord] });
+    if (/\/(usage|reissue)$/.test(path)) asked.push(path);
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<ReferencesPage principal={admin} initialTab="ter" />);
+  fireEvent.click(await screen.findByText("T-DS1070-SC600"));
+  fireEvent.click(await screen.findByRole("button", { name: "В архив…" }));
+  const archive = screen.getByRole("dialog", { name: /^В архив: / });
+  expect(within(archive).queryByLabelText("Причина")).toBeNull(); // the answer first
+  expect([...(await within(archive).findByRole("alert")).children].map((line) => line.textContent)).toEqual(words.t1.split("\n")); // why, then what to do
+  expect(within(archive).queryByLabelText("Причина")).toBeNull();
+  expect(within(archive).queryByRole("button", { name: "В архив" })).toBeNull();
+  expect(asked).toEqual([]); // neither the places nor the issued ETK are looked for: nothing will happen
+  fireEvent.click(within(archive).getByRole("button", { name: "Отмена" }));
+  fireEvent.click(within(screen.getByRole("dialog")).getAllByRole("button", { name: /Закрыть/ })[0]);
+  fireEvent.click(await screen.findByRole("button", { name: "Архив · 1" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Вернуть из архива" }));
+  const back = screen.getByRole("dialog", { name: /^Вернуть из архива: / });
+  expect(await within(back).findByRole("alert")).toHaveTextContent(words.t2);
+  expect(within(back).getByText("дубль")).toBeInTheDocument();
+  expect(within(back).queryByLabelText("Причина")).toBeNull();
+  expect(within(back).queryByRole("button", { name: "Вернуть из архива" })).toBeNull();
 });
 
 it("«В архив…» of a record with an active twin names the issued ETK that move to it instead of the promise", async () => {

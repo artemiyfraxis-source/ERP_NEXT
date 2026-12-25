@@ -9,8 +9,11 @@ from app.modules.fulfillment.domain import FulfillmentLine, FulfillmentRequest, 
 from app.modules.techcards.kitset_calc import calc_project_number, parse_calc_sheets
 from app.modules.techcards.kitsets import (
     customer_is_placeholder,
+    CalcKitset,
+    KitAssembly,
     KitComponent,
     KitLot,
+    Kitset,
     KitsetValidationError,
     SupplyRow,
     SupplyStock,
@@ -22,6 +25,7 @@ from app.modules.techcards.kitsets import (
     project_key,
     sort_kitsets,
     supply_lines,
+    refresh_from_calc,
     write_from_calc,
 )
 from app.workflows.project_kitset import generator_bom, supply_kitting
@@ -144,6 +148,249 @@ def test_refresh_keeps_person_edits_and_lot_binding():
                                       who="Технолог", now=NOW)
     assert cleared.assembly("КБ1").components[0].lot is None
 
+
+
+# ── «Обновить из расчёта» и несколько строк одного артикула в КБ ─────────────────────────────────────────────────────
+
+TWIN = "ТТК 4,8/1,6мм"
+LOT = {"lot_id": str(uuid4()), "warehouse": "ЦАР", "grn": "FRX.26.0000001"}
+RED, BLUE, GREEN = "Красный", "Синий", "Зелёный"
+
+
+def _twins(*rows: str | tuple[str, str], kb: str = "КБ1"):
+    """Расчёт, где артикул стоит в КБ (тираж КБ1 — 10) несколькими строками: «на 1 шт» или (наименование, «на 1 шт»)."""
+    sheets = calc_sheets()
+    named = [("Трубка", row) if isinstance(row, str) else row for row in rows]
+    sheets["СПЯ"] = grid([
+        ["Сборка", "Артикул КД", "Тип", "Наименование", "Кол-во на комплект", "Ссылка"],
+        *([kb, TWIN, "ТТК", name, per, "Склад"] for name, per in named),
+    ])
+    return parse(sheets)
+
+
+def _was(*held: str, kb: str = "КБ1") -> str:
+    """Замечание: число строк артикула в расчёте изменилось, вот что держали прежние."""
+    return (f"{kb}, артикул {TWIN}: в расчёте изменилось число строк — значения взяты из расчёта. Было: {'; '.join(held)}. "
+            "Проверьте и задайте заново.")
+
+
+def _tube(per: str, *, name: str = "Трубка", scrap: str = "5", link: str = "Склад", grn: str | None = None):
+    """Строка артикула: на 1 шт, % брака, наименование, ссылка, ГРН и сколько её на тираж 10."""
+    return per, scrap, name, link, grn, str((Decimal(per) * 10).quantize(Decimal("0.01")))
+
+
+def _held(kitset, kb: str = "КБ1"):
+    assembly = kitset.assembly(kb)
+    return [(str(row.per_unit), str(row.scrap_pct), row.name, row.link, row.lot.grn if row.lot else None,
+             str(row.batch(Decimal(10)).quantize(Decimal("0.01")))) for row in assembly.components]
+
+
+def _stored(per: tuple[str, ...], *edits: dict):
+    kitset = write_from_calc(_twins(*per), None, who="Т", now=NOW)
+    if edits:
+        kitset, _ = kitset.with_edits([{"index": "КБ1", "art": TWIN, **edit} for edit in edits], who="Т", now=NOW)
+    return kitset
+
+
+@pytest.fixture()
+def no_scrap(monkeypatch):
+    monkeypatch.setattr(kitsets, "SCRAP_APPLIED", False)
+
+
+def test_two_rows_with_different_quantities_and_no_edits_keep_their_own(no_scrap):
+    """Две строки одного артикула с одним именем, 0,5 и 0,3 на жгут, расчёт тот же, никто ничего не вводил (на проде —
+    2 КБ): обе становились 0,3, и КБ просила 0,6 вместо 0,8."""
+    for per in (("0.5", "0.3"), ("0.74", "0.3")):
+        stored = _stored(per)
+        again, notes = refresh_from_calc(_twins(*per), stored, who="Т", now=NOW)
+        assert _held(again) == _held(stored) == [_tube(value) for value in per] and notes == ()
+        (task,) = issue_tasks(again, set())
+        assert sum(item.need for item in task.items) == sum(Decimal(value) for value in per) * 10
+
+
+@pytest.mark.parametrize("calc", [("1", "2"), ("1", "3"), ("4", "2")], ids=["расчёт тот же", "изменена вторая", "изменена первая"])
+@pytest.mark.parametrize(("edit", "first", "second"), [
+    ({}, {}, {}),
+    ({"pos": 0, "lot": LOT}, {"grn": LOT["grn"]}, {}),
+    ({"pos": 0, "name": "Трубка FRX"}, {"name": "Трубка FRX"}, {}),
+    ({"pos": 1, "name": "Трубка FRX"}, {}, {"name": "Трубка FRX"}),
+    ({"pos": 0, "per": "5"}, {"per": "5"}, {}),
+    ({"pos": 1, "per": "5"}, {}, {"per": "5"}),
+    ({"pos": 1, "scrap": "7"}, {}, {"scrap": "7"}),
+    ({"pos": 0, "link": "https://s.example/1"}, {"link": "https://s.example/1"}, {}),
+], ids=["без правок", "ГРН у первой", "имя первой", "имя второй", "на 1 шт первой", "на 1 шт второй", "брак второй", "ссылка первой"])
+def test_each_of_two_rows_of_one_article_keeps_its_own(no_scrap, calc, edit, first, second):
+    """Строк столько же — каждая остаётся при своём. Число из расчёта сохранённую строку не меняет — как и у одной."""
+    stored = _stored(("1", "2"), *([edit] if edit else []))
+    expected = [_tube(**{"per": "1", **first}), _tube(**{"per": "2", **second})]
+    assert _held(stored) == expected
+    again, notes = refresh_from_calc(_twins(*calc), stored, who="Т", now=NOW)
+    assert (_held(again), notes) == (expected, ())
+
+
+GRN = LOT["grn"]
+ON_FIRST, NAMED = {"pos": 0, "lot": LOT}, {"pos": 0, "name": "Трубка FRX"}
+
+
+@pytest.mark.parametrize(("was", "edits", "calc", "expected"), [
+    # разные наименования: имя ведёт строку, только пока строк столько же
+    (((RED, "1"), (BLUE, "2")), (ON_FIRST,), ((RED, "1"), (BLUE, "2")), [_tube("1", name=RED, grn=GRN), _tube("2", name=BLUE)]),
+    (((RED, "1"), (BLUE, "1")), (ON_FIRST,), ((RED, "1"), (BLUE, "1")), [_tube("1", name=RED, grn=GRN), _tube("1", name=BLUE)]),
+    (("1", "2", "3"), ({"pos": 0, "per": "5"}, {"pos": 2, "scrap": "7"}), ("1", "2", "3"),
+     [_tube("5"), _tube("2"), _tube("3", scrap="7")]),
+    (("1", "1"), ({"pos": 1, "per": "4"},), ("1", "1"), [_tube("1"), _tube("4")]),
+    # расчёт переставил или заменил строки: введённое остаётся на своём месте (в «Не закрыто»)
+    (("1", "2"), (NAMED,), ("2", "1"), [_tube("1", name="Трубка FRX"), _tube("2")]),
+    (((RED, "1"), (BLUE, "2")), (ON_FIRST,), ((BLUE, "2"), (GREEN, "3")), [_tube("1", name=RED, grn=GRN), _tube("2", name=BLUE)]),
+], ids=["имена и ГРН", "имена, поровну на 1 шт", "три строки", "поровну на 1 шт", "переставлены", "одна заменена"])
+def test_as_many_rows_as_before_keep_their_own_in_order(no_scrap, was, edits, calc, expected):
+    again, notes = refresh_from_calc(_twins(*calc), _stored(was, *edits), who="Т", now=NOW)
+    assert (_held(again), notes) == (expected, ())
+
+
+@pytest.mark.parametrize(("was", "edits", "calc", "held"), [
+    # ревью #1687
+    (((RED, "1"), (BLUE, "2")), (ON_FIRST,), ((GREEN, "3"), (RED, "1"), (BLUE, "2")),
+     ("«Красный» на 1 шт 1", f"ГРН {GRN} снят с «Красный»", "«Синий» на 1 шт 2")),
+    (((RED, "1"), (BLUE, "2")), (ON_FIRST,), ((BLUE, "1"),),
+     ("«Красный» на 1 шт 1", f"ГРН {GRN} снят с «Красный»", "«Синий» на 1 шт 2")),
+    (((RED, "1"), (BLUE, "1")), (), ((GREEN, "1"), (RED, "1"), (BLUE, "1")), ("«Красный» на 1 шт 1", "«Синий» на 1 шт 1")),
+    (((RED, "1"), (BLUE, "2")), (ON_FIRST,), ((BLUE, "7"),),
+     ("«Красный» на 1 шт 1", f"ГРН {GRN} снят с «Красный»", "«Синий» на 1 шт 2")),
+    (("2", "2"), ({"pos": 1, "per": "5"},), ("2",), ("«Трубка» на 1 шт 2", "«Трубка» на 1 шт 5")),
+    (("1",), ({"pos": 0, "per": "2"},), ("1", "2"), ("«Трубка» на 1 шт 2",)),
+    # остальное
+    (("1", "2"), (), ("1", "2", "7"), ("«Трубка» на 1 шт 1", "«Трубка» на 1 шт 2")),
+    (("1", "2", "3"), (), ("2", "3"), ("«Трубка» на 1 шт 1", "«Трубка» на 1 шт 2", "«Трубка» на 1 шт 3")),
+    (("1",), ({**ON_FIRST, **NAMED},), ("1", "1"), ("«Трубка FRX» на 1 шт 1", f"ГРН {GRN} снят с «Трубка FRX»")),
+    (("1", "2"), (NAMED, {"pos": 1, "name": "Трубка FRX"}), ("7",), ("«Трубка FRX» на 1 шт 1", "«Трубка FRX» на 1 шт 2")),
+    (("1", "2"), ({"pos": 0, "scrap": "7", "link": "https://s.example/1"},), ("1",),
+     ("«Трубка» на 1 шт 1, % брака 7, ссылка https://s.example/1", "«Трубка» на 1 шт 2")),
+    ((("", "1"), ("", "2")), (), ("1",), (f"«{TWIN}» на 1 шт 1", f"«{TWIN}» на 1 шт 2")),
+], ids=["B1 новая строка первой", "B2 осталась синяя с числом красной", "B2 три поровну", "B3 осталась синяя, число другое",
+        "F4 убрана введённая", "F4 одна введённая стала двумя", "добавлена", "убрана одна из трёх", "ГРН и имя, 1 → 2",
+        "одно имя у обеих", "брак и ссылка", "без наименования"])
+def test_another_number_of_rows_takes_the_calculation_and_names_what_was(no_scrap, was, edits, calc, held):
+    """Строк стало больше или меньше: какая из них какая, не видно ни по имени, ни по числу — строки берутся из расчёта,
+    ни одно значение и ни один ГРН не переходят на другую строку, и всё прежнее названо."""
+    fresh = _twins(*calc)
+    again, notes = refresh_from_calc(fresh, _stored(was, *edits), who="Т", now=NOW)
+    assert _held(again) == _held(write_from_calc(fresh, None, who="Т", now=NOW))
+    assert notes == (_was(*held),)
+    assert refresh_from_calc(fresh, again, who="Т", now=NOW)[1] == ()  # второй раз строк столько же — сказать нечего
+
+
+@pytest.mark.parametrize(("edits", "notes"), [
+    ((), ()),
+    ((ON_FIRST,), (f"КБ1: ГРН {GRN} снят с «Трубка»: строки больше нет в расчёте.",)),
+])
+@pytest.mark.parametrize("was", [("1",), ("1", "2")])
+def test_an_article_gone_from_the_calculation(no_scrap, was, edits, notes):
+    again, said = refresh_from_calc(_twins(), _stored(was, *edits), who="Т", now=NOW)
+    assert (_held(again), said) == ([], notes)
+
+
+def test_the_same_article_twice_in_two_assemblies(no_scrap):
+    def both(first, second):
+        one, two = _twins(*first), _twins(*second, kb="КБ2")
+        return replace(one, assemblies=(one.assemblies[0], two.assemblies[1]))
+
+    data = both(("0.5", "0.3"), ("0.74", "0.3"))
+    stored = write_from_calc(data, None, who="Т", now=NOW)
+    again, notes = refresh_from_calc(data, stored, who="Т", now=NOW)
+    assert (_held(again), _held(again, "КБ2"), notes) == (
+        [_tube("0.5"), _tube("0.3")], [_tube("0.74"), _tube("0.3")], ())
+    again, notes = refresh_from_calc(both(("0.5", "0.3"), ("9",)), stored, who="Т", now=NOW)
+    assert (_held(again), _held(again, "КБ2")) == ([_tube("0.5"), _tube("0.3")], [_tube("9")])
+    assert notes == (_was("«Трубка» на 1 шт 0.74", "«Трубка» на 1 шт 0.3", kb="КБ2"),)
+
+
+def _write_from_calc_203055f29(
+    data: CalcKitset, current: Kitset | None, *, who: str, now: datetime, keep_manual_run: bool = True,
+) -> Kitset:
+    """`write_from_calc` кода main 203055f29, до построчного сопоставления: у артикула с одной строкой итог тот же."""
+    kept: dict[tuple[str, str], KitComponent] = {}
+    if current is not None:
+        for assembly in current.assemblies:
+            for component in assembly.components:
+                kept[(assembly.index, component.article)] = component
+    assemblies = []
+    for assembly in data.assemblies:
+        components = []
+        for component in assembly.components:
+            keep = kept.get((assembly.index, component.article))
+            if keep is None:
+                components.append(component)
+                continue
+            components.append(replace(
+                component,
+                per_unit=keep.per_unit,
+                scrap_pct=keep.scrap_pct,
+                name=keep.name or component.name,
+                link=keep.link or component.link,
+                lot=keep.lot,
+            ))
+        previous = current.assembly(assembly.index) if current is not None else None
+        listed = {component.article for component in components}
+        components += [item for item in (previous.components if previous else ()) if item.manual and item.article not in listed]
+        ops = assembly.calc_ops
+        if ops is None and previous is not None:
+            ops = previous.calc_ops
+        run, run_manual = assembly.run, False
+        if keep_manual_run and previous is not None and previous.run_manual:
+            run, run_manual = previous.run, True
+        assemblies.append(replace(
+            assembly, components=tuple(components), calc_ops=ops, run=run, run_manual=run_manual,
+        ))
+    return Kitset(
+        project=data.project,
+        customer=data.customer,
+        calc_source=data.calc_source,
+        assemblies=tuple(assemblies),
+        updated_at=now,
+        updated_by=who,
+        created_at=current.created_at if current is not None else now,
+        version=current.version + 1 if current is not None else 1,
+        folder_url=current.folder_url if current is not None else "",
+        # Снятие КБ с заказа живёт своими строками, не в JSON сборок: обновление из расчёта его не снимает.
+        exclusions=current.exclusions if current is not None else (),
+    )
+
+
+def test_an_article_with_one_row_is_refreshed_as_before():
+    """Случайные карточки без повторов артикула в КБ: итог до знака тот же, что у прежнего кода."""
+    import random
+
+    rng = random.Random(1225)
+    articles = [f"A{n}" for n in range(6)]
+
+    def component(article, stored):
+        lot = KitLot(uuid4(), "ЦАР", f"FRX.26.{rng.randrange(9)}") if stored and rng.random() < 0.3 else None
+        return KitComponent(
+            article, rng.choice(("Провод", "Разъём", "")), name=rng.choice(("", "Имя", "Другое")),
+            link=rng.choice(("", "https://s.example/1")), per_unit=Decimal(rng.choice(("0", "1", "1.50", "2"))),
+            scrap_pct=rng.choice((None, Decimal("3"))), lot=lot, manual=stored and rng.random() < 0.2)
+
+    def assemblies(stored):
+        return tuple(KitAssembly(
+            f"КБ{n}", rng.choice(("", "Жгут")), Decimal(rng.randrange(1, 9)),
+            tuple(component(article, stored) for article in rng.sample(articles, rng.randrange(len(articles)))),
+            calc_ops=rng.choice((None, (), ({"code": "CUT"},))), run_manual=stored and rng.random() < 0.3,
+        ) for n in rng.sample(range(1, 5), rng.randrange(1, 5)))
+
+    checked = 0
+    for _ in range(400):
+        current = None if rng.random() < 0.1 else Kitset(
+            project="708К.4", customer="З", calc_source="c", assemblies=assemblies(True), updated_at=NOW, updated_by="Т",
+            created_at=NOW, version=rng.randrange(1, 9))
+        data = CalcKitset("708К.4", "З", "c", assemblies(False))
+        keep = rng.random() < 0.5
+        before = _write_from_calc_203055f29(data, current, who="Х", now=NOW, keep_manual_run=keep)
+        after, notes = refresh_from_calc(data, current, who="Х", now=NOW, keep_manual_run=keep)
+        assert repr(after) == repr(before)
+        assert all("строки больше нет в расчёте" in note for note in notes)
+        checked += current is not None
+    assert checked > 300
 
 
 def test_a_run_typed_in_erp_is_a_whole_number_and_survives_the_refresh():

@@ -30,11 +30,11 @@ from .cables import (
 )
 from .domain import (
     CABLE_COLUMNS, CABLE_DROPPED, CABLE_KIND_BY_TAB, CABLE_KIND_VALUES, CABLE_TABS, CABLE_WRITABLE, COAX_DROPPED_COLUMNS,
-    SCREEN_GROUPS, TERMINAL_TABS, cable_fields, cable_list_own, cable_tab, custom_column_prefix, family_root, tab_family,
+    SCREEN_GROUPS, TERMINAL_TABS, TERMINAL_TITLES, cable_fields, cable_list_own, cable_tab, custom_column_prefix, family_root, tab_family,
     ter_tab,
 )
 from .domain import WIRE_COLOR_FIELD, WIRE_ROW_OWN, check_wire_color, wire_color_rows, wire_identity
-from .domain import BASE_COLUMNS, CUSTOM_COLUMN_TABS, EDITABLE_TABS, MAX_COLUMN_NAME, cable_key, MAP_KINDS, MAX_ROW_EDITS, SHEET_TABLE_TABS, _clean_cell, normalized_cable_key, pair_is_blank, ReferenceEntry, ReferenceKind, ReferenceValidationError, StaleRecordError, TechOperationRecord, TechOperationTab, validate_entries
+from .domain import BASE_COLUMNS, CUSTOM_COLUMN_TABS, EDITABLE_TABS, MAX_COLUMN_NAME, cable_key, MAP_KINDS, MAX_ROW_EDITS, SHEET_TABLE_TABS, _clean_cell, normalized_cable_key, pair_is_blank, ReferenceEntry, ReferenceKind, ReferenceValidationError, SnapshotSkips, StaleRecordError, TechOperationRecord, TechOperationTab, validate_entries
 from .domain import StockArticle, StockLinkChange, StockLinkEntry, StockLinkEvent
 from .domain import checked_values, shown_title
 from .lugs import ter_kind_of
@@ -44,9 +44,9 @@ from .equipment import (
     prepare_equipment, normalize_equipment_fields, sync_name_edits, updated_display,
 )
 from .technology import (
-    COAX_CABLE_DIAMETERS_REASON, TECH_SNAPSHOT_SCHEMA_VERSION, _decimal_article, is_coax_cable_column, checked_numbers,
-    operation_grade_problem, schema_columns,
-    schema_display_text, schema_keys, stored_schema_keys, sync_schema_fields, terminal_card_problems, terminal_field_twins,
+    COAX_CABLE_DIAMETERS_REASON, TECH_SNAPSHOT_SCHEMA_VERSION, is_coax_cable_column, checked_numbers,
+    operation_grade_problem, part_cells, row_article, schema_columns,
+    schema_display_text, schema_keys, stored_schema_keys, sync_schema_fields, terminal_card_problems, terminal_field_twins, terminal_parts,
 )
 
 
@@ -66,7 +66,8 @@ class TechOperationRepository(Protocol):
     def deleted_mirror_records(self, records: tuple[TechOperationRecord, ...]) -> tuple[TechOperationRecord, ...]: ...
     def lock_identity(self, scope: str, key: str) -> None: ...  # held until the transaction ends (REFA-01)
     def lock_identities(self, scope: str, keys: Sequence[str]) -> None: ...  # the same, several keys in their order
-    def replace(self, records: tuple[TechOperationRecord, ...], *, schema_version: int, source_updated_at: datetime | None, imported_at: datetime, keep_tabs: tuple[TechOperationTab, ...] = (), preserve_erp_edits: bool = False, keep_mirror_keys: frozenset[tuple[TechOperationTab, str]] = frozenset()) -> dict[str, int]: ...
+    def part_twins(self, record: TechOperationRecord, *, live: bool) -> dict[UUID, set[str]]: ...  # the other rows, live or archived, of the terminal's parts → the keys shared
+    def replace(self, records: tuple[TechOperationRecord, ...], *, schema_version: int, source_updated_at: datetime | None, imported_at: datetime, keep_tabs: tuple[TechOperationTab, ...] = (), preserve_erp_edits: bool = False, keep_mirror_keys: frozenset[tuple[TechOperationTab, str]] = frozenset(), deleted: tuple[TechOperationRecord, ...] = ()) -> SnapshotSkips: ...
     def metadata(self) -> dict | None: ...
 
 
@@ -212,6 +213,8 @@ class SnapshotReplaceResult:
     record_count: int
     skipped_edited: dict[str, int]
     skipped_deleted: tuple[TechOperationRecord, ...]
+    unrefreshed: tuple[str, ...] = ()  # `SnapshotSkips`: terminals the reload left as they were, terminals of the sheet the base has not got → why
+    not_added: dict[str, str] = dc_field(default_factory=dict)
 
 
 def replace_snapshot_report(command: ReplaceSnapshotCommand, uow: UnitOfWork, *, dry_run: bool = False) -> SnapshotReplaceResult:
@@ -262,14 +265,19 @@ def replace_snapshot_report(command: ReplaceSnapshotCommand, uow: UnitOfWork, *,
             source_updated_at=command.source_updated_at, imported_at=command.now,
             preserve_erp_edits=command.preserve_erp_edits,
             keep_mirror_keys=frozenset((family_root(record.tab), record.mirror_key) for record in deleted if record.mirror_key),
-        ) or {}
+            deleted=deleted,
+        ) or SnapshotSkips({})
         details = {"schema_version": command.schema_version, "records": len(records)}
         if command.preserve_erp_edits:
-            details["skipped_edited_in_erp"] = sum(skipped.values())
+            details["skipped_edited_in_erp"] = sum(skipped.edited.values())
             details["skipped_deleted_in_erp"] = len(deleted)
+        for name, articles in (("terminals_unrefreshed", skipped.unrefreshed), ("terminals_not_added", skipped.not_added)):
+            if articles:
+                more = len(articles) - AUDIT_KEYS_MAX
+                details[name] = [*list(articles)[:AUDIT_KEYS_MAX], *([f"… и ещё {more}"] if more > 0 else [])]
         _audit("references.tech_snapshot_replaced", command.actor, command.now, details, uow)
         uow.commit()
-    return SnapshotReplaceResult(len(records), skipped, deleted)
+    return SnapshotReplaceResult(len(records), skipped.edited, deleted, skipped.unrefreshed, skipped.not_added)
 
 
 @dataclass(frozen=True)
@@ -426,15 +434,22 @@ def _lock_identity(uow: UnitOfWork, tab: TechOperationTab, key: str) -> None:
         uow.tech_operations.lock_identity(family_root(tab).value, key)
 
 
+def _part_locks(tab: TechOperationTab, fields: Mapping[str, str]) -> set[str]:
+    """The locks of a terminal's part (`technology.terminal_parts`): of two writers of one part by two signs the second one sees the row of the first and is
+    refused in words, not by the index."""
+    return {f"part|{key}" for key in terminal_parts(fields)} if tab in TERMINAL_TABS else set()
+
+
 def _check_unique(tab: TechOperationTab, fields: Mapping[str, str], uow: UnitOfWork,
                   self_id: UUID | None = None) -> None:
     """REFA-01: no second record of the same identity (`_identities`) in the base family — a double submit or a retry
-    after a refusal gives one record. Read under the transaction of the write, after `_lock_identity`."""
+    after a refusal gives one record. Read under the transaction of the write, after `_lock_identity`. A terminal that is
+    there (`self_id`) may take the article only an archived one has, as any part of it (the repository's `_refuse_twin`)."""
     identities = dict(_identities(tab, fields))
+    if keys := sorted({*identities, *_part_locks(tab, fields)}):  # one order for every writer: two writers never wait on each other's second key
+        uow.tech_operations.lock_identities(family_root(tab).value, keys)
     if not identities:
         return
-    for key in sorted(identities):  # one order for every writer: two writers never wait on each other's second key
-        _lock_identity(uow, tab, key)
     for other in uow.tech_operations.list(tab=tab_family(tab), query="", limit=100_000):
         if other.id == self_id:
             continue
@@ -444,6 +459,8 @@ def _check_unique(tab: TechOperationTab, fields: Mapping[str, str], uow: UnitOfW
         if same is not None:
             archived = archived_record_reasons(uow)
             if other.id in archived:  # one article, one row: the archived one comes back instead of a second one
+                if self_id is not None and tab in TERMINAL_TABS:
+                    continue
                 raise ReferenceValidationError(f"{identities[same]} {archived_message(archived[other.id])}")
             raise ReferenceValidationError(
                 f"{identities[same]} уже есть в базе — вторую такую запись не создаю, откройте имеющуюся")
@@ -558,10 +575,7 @@ def load_keys(tab: TechOperationTab, row: Mapping[str, str]) -> set[str]:
     synced = sync_schema_fields(tab.value, {name: str(value or "").strip() for name, value in row.items()})
     if tab == TechOperationTab.OPERATION:
         return {code.casefold() for fields in (row, synced) if (code := operation_code(fields))}
-    keys = {key for fields in (row, synced) for key, _words in _identities(tab, fields)}
-    if tab in TERMINAL_TABS:  # «2,5» and «2.5» in two loads at once: the second one sees the row of the first and is refused
-        keys |= {f"sign|{_decimal_article(article)}" for fields in (row, synced) if (article := str(fields.get("terArticle") or "").strip())}
-    return keys
+    return {key for fields in (row, synced) for key in (*(key for key, _words in _identities(tab, fields)), *_part_locks(tab, fields))}
 
 
 def lock_new_identities(uow, tab: TechOperationTab, rows: Iterable[Mapping[str, str]]) -> None:
@@ -738,7 +752,8 @@ def _edit_in(record_id: UUID, edits: tuple[FieldEdit, ...], now: datetime, uow: 
     updated = replace(updated, normalized_search=_search_text(updated))
     _check_material_group(updated.tab, updated.fields, edited)
     _check_core_colors(record.cable_kind if record.tab in CABLE_TABS else None, updated.fields, edited)
-    if _identities(record.tab, record.fields) != _identities(record.tab, updated.fields):
+    if (_identities(record.tab, record.fields), _part_locks(record.tab, record.fields)) \
+            != (_identities(record.tab, updated.fields), _part_locks(record.tab, updated.fields)):  # a terminal — its BAG article too
         _check_unique(record.tab, updated.fields, uow, record.id)
     if record.cable_kind == CableKind.WIRE.value and edited & {MARK_FIELD, WIRE_COLOR_FIELD}:
         _check_wire_row(updated.fields, uow, record.id)
@@ -1495,6 +1510,12 @@ def resolvable_records(records: Sequence[TechOperationRecord], archived) -> list
     return [record for record in records if record.id not in archived or not (_resolution_keys(record) & taken)]
 
 
+def live_first(records: Sequence[TechOperationRecord], archived) -> list[TechOperationRecord]:
+    """`resolvable_records` for a reader that takes the FIRST row of an article (the generator form): the archived ones after
+    all the live ones — a live terminal may have the article of an archived one as its BAG article."""
+    return sorted(resolvable_records(records, archived), key=lambda record: record.id in archived)
+
+
 @dataclass(frozen=True)
 class RecordArchiveCommand:
     record_id: UUID
@@ -1504,6 +1525,54 @@ class RecordArchiveCommand:
     archive: bool  # True — «В архив» (the person saw it active), False — «Вернуть из архива» (saw it archived)
     # «Вернуть»: the cells the window showed as brought up to date (field, old, new); None — it showed none
     brought: tuple[tuple[str, str, str], ...] | None = None
+
+
+def _listed(words: Iterable[str]) -> str:
+    """«a», «b» и «c»: every one, each once."""
+    *first, last = dict.fromkeys(words)
+    return f"{', '.join(first)} и {last}" if first else last
+
+
+def _cells_listed(row: TechOperationRecord, cells: Iterable[str]) -> str:
+    """The cells as the record window of that row names them: by the column of the sheet it has, else by the card's own name."""
+    twins = terminal_field_twins(row.fields)
+    names = [f"«{shown_title(next(iter(twins.get(cell, ())[1:]), cell))}»" for cell in cells]
+    return ("ячейки " if len(names) > 1 else "ячейку ") + _listed(names)
+
+
+def part_switch_refusal(record: TechOperationRecord, archive: bool, uow: UnitOfWork) -> str:
+    """Why «В архив» (`archive`) or «Вернуть из архива» of a terminal, a lug is refused: a line of the reason, a line of what to do; "" — it is not. The archive
+    never hands a part from one row to another in silence (coordinator 24.12.2026). «Вернуть» — not beside a live row of the part: two live ones there cannot
+    be. «В архив» — not while an archived row has a part of this one: the cards that write the shared article would take the norm of that row, and nothing asks
+    for a check of the issued ones. An edit does ask, so the article leaves the live row first — then both ways are open.
+    What to clear is asked of the live row as it is now (`part_cells`): every cell the shared articles stand in, all at once — with these empty the command passes."""
+    shared = uow.tech_operations.part_twins(record, live=not archive) if record.tab in TERMINAL_TABS else {}
+    others = [(other, keys) for record_id, keys in shared.items() if (other := uow.tech_operations.get(record_id)) and part_cells(other.fields, keys)]
+    if not others:
+        return ""
+    others.sort(key=lambda item: "terArticle" not in part_cells(record.fields, item[1]))  # the row of the REEL article first
+    own = part_cells(record.fields, {key for _other, keys in others for key in keys})
+    live = [(record, own)] if archive else [(other, part_cells(other.fields, keys)) for other, keys in others]
+    name = lambda row: f"«{row_article(row.fields)}»"  # noqa: E731
+    places = _listed(name(other) + (f" в таблице «{TERMINAL_TITLES[other.tab.value]}»" if other.tab != record.tab else "") for other, _keys in others)
+    written = {f"«{article}»" for _row, cells in live for article in cells.values()}
+    articles, one, single = _listed(f"«{article}»" for _row, cells in live for article in cells.values()), len(others) == 1, len(written) == 1
+    if archive:
+        return (f"В архив нельзя: {'у строки' if one else 'у строк'} в архиве {places} {'тот же артикул' if single else 'те же артикулы'} {articles} — карты с "
+                f"{'ним' if single else 'ними'} молча взяли бы норму из {'неё' if one else 'них'}.\n"
+                f"Сначала очистите {_cells_listed(record, own)} этой строки: карты с {articles} возьмут норму {'строки' if one else 'строк'} из архива, проверка выданных ЭТК "
+                f"запросится. Нужна {'та строка' if one else 'одна из тех строк'} — после этого верните её из архива.")
+    clear = _listed(f"{'в той строке' if one else f'в строке {name(row)}'} {_cells_listed(row, cells)}" for row, cells in live)
+    return (f"Вернуть нельзя: {_listed(f'«{article}»' for article in own.values())} — {'та же деталь' if len(set(own.values())) == 1 else 'те же детали'}, что у "
+            f"{'действующей строки' if one else 'действующих строк'} {places}, а двух действующих строк у одной детали не бывает.\n"
+            f"Сначала очистите {clear}: карты с {articles} возьмут норму из этой записи, проверка выданных ЭТК запросится.")
+
+
+def _refuse_part_switch(record: TechOperationRecord, archive: bool, uow: UnitOfWork) -> None:
+    if not archive:  # two returns of one part at once: the second one sees the row of the first
+        uow.tech_operations.lock_identities(family_root(record.tab).value, sorted(_part_locks(record.tab, record.fields)))
+    if refusal := part_switch_refusal(record, archive, uow):
+        raise ReferenceValidationError(refusal)
 
 
 def set_record_archived(command: RecordArchiveCommand, uow: UnitOfWork) -> dict[str, object]:
@@ -1540,6 +1609,8 @@ def set_record_archived(command: RecordArchiveCommand, uow: UnitOfWork) -> dict[
         same_key = records_of_key(record, uow)
         twins = [item for item in same_key if item.id not in others]
         brought: list[str] = []
+        if record.tab in TERMINAL_TABS:
+            _refuse_part_switch(record, command.archive, uow)
         plan = () if command.archive else bring_up_to_date_plan(record, uow, others)
         if not command.archive and set(command.brought or ()) != {(edit.field, edit.old, edit.value) for edit in plan}:
             # exactly what the person was shown, both ways: the active row changed since, or went to the archive itself

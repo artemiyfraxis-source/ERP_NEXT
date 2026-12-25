@@ -5645,8 +5645,9 @@ export const referencesApi = {
     method: "POST", body: JSON.stringify({ reason, brought }) }),
   /** «Где используется» перед «В архив» — сведения, не запрет: первые места, сколько всего, успела ли проверка. */
   recordUsage: (id: string) => api<RecordUsage>(`/api/references/tech-operations/${id}/usage`),
-  /** Ячейки, которые возврат перепишет по действующей строке той же марки / артикула, — быстрый ответ, без проверки ЭТК. */
-  recordReturnPlan: (id: string) => api<{ brought: BroughtCell[] }>(`/api/references/tech-operations/${id}/return-plan`),
+  /** Ячейки, которые возврат перепишет по действующей строке той же марки / артикула, — быстрый ответ, без проверки ЭТК. `refused` — сервер
+   *  откажет в «В архив» / «Вернуть» при любой причине: почему и что сделать. */
+  recordReturnPlan: (id: string) => api<{ brought: BroughtCell[]; refused?: string }>(`/api/references/tech-operations/${id}/return-plan`),
   /** Что архив / возврат изменит в выданных ЭТК — отдельно от «Где используется», чтобы список мест не ждал проверки ЭТК. */
   recordReissue: (id: string) => api<RecordReissue>(`/api/references/tech-operations/${id}/reissue`),
   equipmentNumber: (type: string) =>
@@ -6476,6 +6477,8 @@ export interface KitsetLoadResult {
   requests_error?: string;
   /** Не пусто — резерв ГРН пересчитался не полностью. */
   reserve_error?: string;
+  /** Что «Обновить из расчёта» не сохранило: строки артикула, число которых изменилось, снятый ГРН. */
+  notes?: string[];
 }
 
 export interface KdPullResult {

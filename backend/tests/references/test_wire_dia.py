@@ -7,6 +7,7 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,7 +15,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.modules.references.application import SaveGaugeCommand, save_gauge, structure_hookups
 from app.modules.references.cable_structure import HookupWire, WireGauge, gauge_gost_awg
-from app.modules.references.domain import CABLE_TABS, TechOperationTab, gost_awg_map
+from app.modules.references.domain import CABLE_TABS, TERMINAL_TABS, ReferenceEntry, ReferenceKind, TechOperationTab, gost_awg_map
 from app.modules.references.importers import import_hookups
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.references.load_mirror import ACTOR, load_mirror
@@ -291,6 +292,22 @@ def test_the_batch_generator_gets_prov_with_the_cable_list_of_each_row(real_base
     assert refs["prov"], "the real base holds БД.ПРОВ rows"
     assert all(set(row) == {"cable_kind", "fields"} and row["cable_kind"] in {"wire", "multi", "lan", "coax"} for row in refs["prov"])
     assert generator_refs(_Techcards, None)["prov"] == []
+
+
+def test_the_batch_generator_gets_the_terminals_in_the_order_of_the_base_while_none_is_archived(real_base):
+    """The archived ones go last (`live_first`); with none of them the payload of the form is what it was, byte for byte."""
+    refs = generator_refs(_Techcards, real_base.factory)
+    with real_base.factory() as uow:
+        rows = uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=5000)
+        archived = [str(rows[place].id) for place in (0, len(rows) // 2)]
+        for key in archived:
+            uow.references.add(ReferenceEntry(uuid4(), ReferenceKind.RECORD_ARCHIVE, key, key, "проверка", 0))
+        uow.commit()
+    as_listed = [{"id": str(row.id), "fields": row.fields} for row in rows]
+    assert len(rows) > 500 and json.dumps(refs["ter"], ensure_ascii=False) == json.dumps(as_listed, ensure_ascii=False)
+    after = generator_refs(_Techcards, real_base.factory)
+    assert after["ter"] == [row for row in as_listed if row["id"] not in archived] + [row for row in as_listed if row["id"] in archived]
+    assert {name: rows for name, rows in after.items() if name != "ter"} == {name: rows for name, rows in refs.items() if name != "ter"}
 
 
 def test_the_batch_generator_reads_whole_sheets_across_the_split_bases(real_base):
