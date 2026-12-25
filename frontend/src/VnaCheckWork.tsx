@@ -15,6 +15,9 @@ import "./VnaCheckWork.css";
 
 type Act = (key: string, operation: () => Promise<VnaBenchState>) => Promise<boolean>;
 
+/** Второй выход из остановки; первый — пройти проверку заново. */
+const ANNUL = "Неверна сама проверка — её аннулирует суперадминистратор: карточка ВАЦ → «Журнал проверок ВАЦ».";
+
 const REPEAT_WORDS: RemeasureWords = { title: "Повтор меры", label: "Причина повтора", submit: "Повторить меру", once: true,
   presets: [...REMEASURE_PRESETS.slice(0, 2), { label: "Не та мера", text: "Подключена не та мера" }] };
 
@@ -140,7 +143,7 @@ export function MonthlyCheck({ check, session, calibration, due, canEdit, busy, 
     {noCalibration}
     {repeatKey}
     {anew(!repeat)}
-    {!repeat && due?.status === "failed" && <p className="muted-text">Неверна сама проверка — её аннулирует суперадминистратор в карточке ВАЦ.</p>}
+    {!repeat && due?.status === "failed" && <p className="muted-text">{ANNUL}</p>}
     {dropped}
   </section>;
 
@@ -175,7 +178,7 @@ export function MonthlyCheck({ check, session, calibration, due, canEdit, busy, 
         : <p role="status">Читаем описания мер из прибора…</p>}
     </section>}
     {pieces.length > 0 && <div className="vna-check-table">
-      <p className="muted-text">Доля допуска по подключениям, не больше 1</p>
+      <p className="muted-text">Доля допуска по подключениям, не больше 1{check.limits_note && `. ${check.limits_note}`}</p>
       <PiecesTable pieces={pieces} current={failed ? null : current} />
     </div>}
   </div>;
@@ -246,7 +249,7 @@ export function WeeklyCheck({ check, session, calibration, due, control, fresh, 
       {noCalibration}
       {changed && anew("Снять новую кривую", "reference")}
       {anew("Провести проверку заново", undefined, !changed)}
-      {stops && !changed && !turned && <p className="muted-text">Неверна сама проверка — её аннулирует суперадминистратор в карточке ВАЦ.</p>}
+      {stops && !changed && !turned && <p className="muted-text">{ANNUL}</p>}
     </>}
   </section>;
 

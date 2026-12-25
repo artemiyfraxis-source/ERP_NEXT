@@ -58,7 +58,7 @@ const CHECK_NAME: Record<string, string> = { weekly: "Еженедельная",
  *  проверка: «не остановлены» рядом с ней было бы неправдой. */
 export function checkNotice(due: VnaBenchDue, stopped = false): { head: string; rest: string; failed: boolean } | null {
   const name = `${CHECK_NAME[due.kind] ?? "Плановая"} проверка ВАЦ`;
-  if (due.status === "failed") return { head: `${name} не пройдена`, rest: "замеры остановлены, пока её не пройдут", failed: true };
+  if (due.status === "failed") return { head: `${name} не пройдена`, rest: "замеры остановлены, пока её не пройдут или не аннулируют", failed: true };
   if (due.status !== "due" && due.status !== "overdue") return null;
   const dayOf = (moment: string) => formatDayMonth(serverDay(moment));   // день цеха: сервер шлёт момент в UTC, и ночью его дата — вчерашняя
   const day = due.due_at ? dayOf(due.due_at) : "";

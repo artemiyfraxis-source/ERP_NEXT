@@ -118,7 +118,7 @@ it("a failed weekly check says what to do in order, and only with the measures p
   expect(within(result).getByRole("heading", { name: "Проверка не пройдена" })).toBeInTheDocument();
   expect(result).toHaveTextContent("Замеры этим ВАЦ остановлены.");
   expect(result).toHaveTextContent("Почистите разъёмы перехода и стенда, проверьте кабели и затяжку, откалибруйте АКМ заново и повторите проверку. Не пройдёт и она — проведите ежемесячную, мерами 6650F27.");
-  expect(result).toHaveTextContent("Неверна сама проверка — её аннулирует суперадминистратор в карточке ВАЦ.");
+  expect(result).toHaveTextContent("Неверна сама проверка — её аннулирует суперадминистратор: карточка ВАЦ → «Журнал проверок ВАЦ».");
   expect(rows()).toEqual([["Переход с эталонной кривой от 16.12.2026", "0,0261 > 0,0156", "0,012 ≤ 0,100", "больше предела"]]);
   expect(screen.getByRole("cell", { name: /^0,0261 >\s0,0156$/ })).toHaveClass("tone-danger");
   expect(screen.getByRole("cell", { name: /^0,012 ≤\s0,100$/ })).not.toHaveClass("tone-danger");

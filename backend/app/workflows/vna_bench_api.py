@@ -5315,8 +5315,8 @@ def _gates(uow, row, now, kind):
     if kind in MEASURING:
         failed = [d for d in VnaCheckRepository(uow.session).due(row.instrument_id, now) if d["status"] == "failed"]
         if failed:
-            raise Refusal("control_failed", f"Последняя проверка «{failed[0]['label']}» не пройдена — замеры остановлены "
-                                            "до выяснения причины (СТО ФРАК-002-2026, разд. 14)")
+            raise Refusal("control_failed", f"Последняя проверка «{failed[0]['label']}» не пройдена — замеры остановлены: пройдите проверку "
+                                            "заново или аннулируйте её в карточке ВАЦ → «Журнал проверок ВАЦ» (суперадминистратор)")
         from .vna_bench_checks import refuse_a_piece   # the checks import this module
         refuse_a_piece(uow, row)
 

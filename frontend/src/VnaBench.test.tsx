@@ -1008,6 +1008,7 @@ it("the weekly check goes by the appointed adapter, and its curve is measured fr
   const { row } = await openChecks();
   await waitFor(() => expect(row(/^Еженедельная — контрольный переход ВО\.004$/)).toHaveTextContent("У контрольного перехода ВО.004 нет эталонной кривой — снимите её."));   // до нажатия
   expect(row(/^Еженедельная/)).toHaveTextContent("не больше погрешности ВАЦ. Пределы предварительные — до сверки на стенде.");
+  expect(row(/^Ежемесячная/)).toHaveTextContent("три подключения с поворотом на 120°. Пределы предварительные — до сверки на стенде.");
   expect(within(row(/^Еженедельная/)).getByRole("button", { name: "Начать" })).toBeDisabled();
   expect(within(row(/^Ежемесячная/)).getByRole("button", { name: "Начать" })).toBeEnabled();
   expect(row(/^Эталонная кривая — переход ВО\.004$/)).toHaveTextContent("ещё не снята");
