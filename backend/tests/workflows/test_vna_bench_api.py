@@ -398,10 +398,16 @@ def measure(env, view, target=None, expect=200, reason=REMEASURE):
                 expect)
 
 
-def taken_off(env, expect=200):
-    """«Снято — к изделиям»: the operator has taken the piece of the check off the cables, and items are measured again."""
-    view = state(env)
-    return post(env, session_path(view, "/check-piece/removed"), {"version": view["session"]["version"]}, expect)
+def on_cables(view) -> dict:
+    """What the window shows of a piece of a check that may be on the cables, and of which press; {} — it shows nothing."""
+    return next((check["on_cables"] for check in view["session"]["checks"] if check["on_cables"]), {})
+
+
+def taken_off(env, expect=200, view=None):
+    """«Снято — к изделиям»: the operator has taken the piece of the check off the cables, and items are measured again. `view` — what his
+    window has shown, when it is behind."""
+    view = view or state(env)
+    return post(env, session_path(view, "/check-piece/removed"), {"version": view["session"]["version"], "press": on_cables(view).get("press", "-")}, expect)
 
 
 def weekly_ready(env) -> UUID:

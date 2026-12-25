@@ -52,16 +52,19 @@ from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and f
     env,
     env as bench_env,
     grid,
+    measure,
     port,
     post,
     session_path,
     state,
     straight,
+    taken_off,
     touchstone,
 )
 from tests.workflows.test_vna_bench_api_more import (_adapter_assembly, _kb_session, _port_adapters, _second_adapter,
                                                      _si_grid_session, _stand_card)
 from tests.workflows.test_vna_bench_checks import measuring  # noqa: F401 — a stand that can begin a monthly check
+from tests.workflows.test_vna_bench_failures import HUNG, fail
 from tests.workflows.test_vna_bench_manual_chain import TARGET, bench, face  # noqa: F401 — the «своя сборка» stand
 from tests.workflows.test_vna_bench_stand import _sma_stand
 from tests.workflows.test_vna_control_api import weekly  # noqa: F401 — a stand that can take a reference curve
@@ -298,6 +301,7 @@ EXPECTED = {
     "gate.piece_jumper": ("check_piece", "На кабелях может стоять перемычка вилка – розетка MA6666C-11 (проверка ВАЦ). Снимите её и подтвердите"),
     "gate.piece_measure": ("check_piece", "На кабелях может стоять мера ХХ вилка 6650F27-KM (проверка ВАЦ). Снимите её и подтвердите"),
     "gate.piece_none": ("stale", "На кабелях уже ничего нет — экран обновлён"),
+    "gate.piece_other": ("stale", "В проверке ВАЦ с тех пор нажали «Измерить» — экран обновлён. Снимите ВО.004 с кабелей и подтвердите"),
     "gate.profile": ("profile_changed", "Профиль сессии изменён после калибровки — откалибруйте заново"),
     "gate.remeasure": ("remeasure_reason",
         "Повторное измерение — только с причиной (СТО ФРАК-002 п. 12.4.1): укажите, что было не так с подключением — "
@@ -322,6 +326,7 @@ EXPECTED = {
         "Повторить этот шаг нельзя — нажмите «Прервать сеанс и вернуть прибор в состояние до сеанса»"),
     "retry.nothing": ("stale",
         "Повторить этот шаг нельзя — нажмите «Прервать сеанс и вернуть прибор в состояние до сеанса»"),
+    "retry.piece": ("check_piece", "На кабелях может стоять ВО.004 (проверка ВАЦ). Снимите его и подтвердите"),
     # the session's adapters of the old pickers — `set_ports`
     "ports.both": ("invalid", "Один переход не может стоять на обоих портах — выберите для одного из них другой"),
     "ports.busy": ("device_busy", "Дождитесь окончания команды"),
@@ -997,14 +1002,21 @@ def test_the_gate_of_a_failed_control_and_of_an_old_calibration(env):  # noqa: F
 
 def test_the_gate_of_the_control_adapter_on_the_cables(weekly):  # noqa: F811
     dut = dict(kind="instrument", instrument_id=str(weekly["ids"]["dut"]))
-    says("gate.piece_none", sent(weekly, "/check-piece/removed"))
+    says("gate.piece_none", sent(weekly, "/check-piece/removed", {"press": "-"}))
     weekly_check.appoint(weekly)
     weekly_check.kit_passed(weekly)
     weekly_check.take(weekly, 1.020)
     says("gate.piece_adapter", pressed(weekly, dut))
+    says("gate.piece_other", sent(weekly, "/check-piece/removed", {"press": "-"}))
     weekly_check.connect(weekly, 1.022, 1.021)   # the curve is measured and approved: the adapter is where it was
     weekly_check.approve(weekly)
     says("gate.piece_adapter", pressed(weekly, dut))
+    taken_off(weekly)
+    fail(weekly, "capture", HUNG, times=1)
+    measure(weekly, state(weekly), dict(kind="instrument", instrument_id=str(weekly_check.adapter(weekly, "ВО.012"))))
+    weekly["stub"].drive()
+    sent(weekly, f"/checks/{state(weekly)['session']['checks'][-1]['id']}/next", {"mode": "reference"})   # it is over: refused, and ВО.004 is there
+    says("retry.piece", sent(weekly, "/retry"))
 
 
 def test_the_gate_of_a_piece_of_the_kit_on_the_cables(measuring):  # noqa: F811

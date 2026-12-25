@@ -287,6 +287,11 @@ class VnaSessionRepository:
             raise domain.SessionConflict("Сессия изменилась — обновите шаг")
         self.session.refresh(row)
 
+    def touch(self, row, now):
+        """Bench: something was put on record that is no step of the session. Only its version grows, so that a window that has not
+        seen it is told so; the state stays as it is, a failed step where it stands."""
+        self._change(row, now)
+
     def set_ports(self, row, ports: dict, now):
         """Bench: the stand adapters mounted on the cables of port 1 / 2 (owner 02.12.2026) — kept for the whole session."""
         self._change(row, now, snapshot={**row.snapshot, "ports": ports})

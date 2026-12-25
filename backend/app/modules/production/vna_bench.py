@@ -416,6 +416,7 @@ REFUSAL_CODES = (
     ("АКМ заменён или не подключён", "acm_missing"),
     ("Статус коррекции не «Кор»", "correction_lost"),
     ("Профиль сессии изменён", "profile_changed"),
+    ("Замер не записан: на кабелях", "check_piece"),   # vna_bench_checks.OnCables.dropped
     ("ВАЦ ждёт восстановления настроек", "vna_unrestored"),   # vna_sessions.UNRESTORED_FENCE
 )
 

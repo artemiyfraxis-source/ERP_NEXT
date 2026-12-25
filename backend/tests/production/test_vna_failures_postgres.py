@@ -10,7 +10,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 import os
-from threading import Barrier
+from threading import Barrier, Event
 import time
 from types import SimpleNamespace
 from uuid import uuid4
@@ -28,6 +28,7 @@ from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production import vna_bench as bench
 from app.modules.production import vna_failures as failures
 from app.modules.production.infrastructure import ProductionInstrumentRow, SqlAlchemyProductionUnitOfWork
+from app.modules.production.vna_bench_protocol import screen_hash
 from app.modules.production.vna_check_infrastructure import VnaCheckRow
 from app.modules.production.vna_session_infrastructure import (
     VnaArtifactRow, VnaBenchItemRow, VnaCommandRow, VnaSessionRepository, VnaSessionRow,
@@ -40,6 +41,7 @@ from app.workflows import vna_bench_checks as checks
 
 NOW = datetime(2026, 12, 22, 10, 18, tzinfo=UTC)
 TIMED_OUT = "ВАЦ: The operation has timed out."
+HUNG = "ВАЦ не ответил за 120 с на «capture»; результат неизвестен"
 
 
 def _closure(*tables):
@@ -262,55 +264,126 @@ def test_a_check_and_an_item_pressed_at_once_are_never_both_recorded(sessions, m
         assert len(list(session.scalars(select(VnaCommandRow).where(VnaCommandRow.status == "pending")))) == 1
 
 
-def test_the_word_and_the_next_connection_at_once_leave_the_piece_on_the_cables(sessions, monkeypatch):
-    """«Снято — к изделиям» in one window, «Измерить» of the check in the other, both with the version they have seen. One of them is told
-    that the session has changed — and whichever it is, the control adapter may be on the cables after both: the word covers only the
-    steps before it, and the press that came after it says so even when it is refused."""
-    row_id, _ = bench_session(sessions, answered=True)
-    run, calibration = bench.run("control_standard", number="ВО.004"), uuid4()
-    pressed = {**bench.step("device_status", item=run), checks.PRESSED: dict(calibration=str(calibration), piece="ВО.004")}
+PIECE = "На кабелях может стоять ВО.004 (проверка ВАЦ). Снимите его и подтвердите"
+
+
+def pressed_check(sessions, *, lost: bool):
+    """A weekly check «Измерить» was pressed in once: its sweep gave nothing, or was lost and can be repeated. → the session, its operator,
+    the check and that press."""
+    row_id, command_id = bench_session(sessions, answered=True)
+    run, calibration, profile = bench.run("control_standard", number="ВО.004", instrument_id=str(uuid4())), uuid4(), bench.adapter_profile()
+    screen, about = bench.plain_screen(profile), bench.connection(run, "dut", 1, str(uuid4()))
+    sweep = bench.capture_step(profile, screen_hash(screen), "Контрольный переход ВО.004", about, human=False)
     with sessions.begin() as session:
         row = session.get(VnaSessionRow, row_id)
-        # The key of the calibration in force: which row it is of matters to nobody here.
-        session.add(VnaCheckRow(id=calibration, instrument_id=row.instrument_id, kind="kit_standards", passed=True, performed_at=NOW, recorded_at=NOW, source="erp-vna-bench",
-                                payload_hash="0" * 64, operator="", actor="", calibration_id="", acm_serial="", profile="", standard_inventory="СИ.003", reference="",
-                                kit_ratio=0.5, note=""))
+        session.add(VnaCheckRow(id=calibration, instrument_id=row.instrument_id, kind="session", passed=True, performed_at=NOW, recorded_at=NOW,
+                                source="erp-vna-bench", payload_hash="0" * 64, operator="", actor="", calibration_id="", acm_serial="", profile="",
+                                reference="", note=""))
         session.flush()
-        row.state, row.error, row.steps, row.step, operator = "ready", "", [*row.steps, pressed], 3, row.operator_id
-        row.calibration_check_id, row.calibrated_at, row.calibration_temps, row.profile_hash = calibration, NOW, {}, "0" * 64
-    start, lock = Barrier(2), VnaSessionRepository.lock
+        row.steps = [*row.steps, bench.step("device_status", item=run), bench.screen_step(screen, run),
+                     *({**one, checks.PRESSED: str(calibration)} for one in (bench.step("device_status", item=run), sweep))]
+        row.step, row.state, row.error = (5, "recovery_required", HUNG) if lost else (6, "ready", "")
+        row.snapshot = {"profile": profile.model_dump(mode="json"), "profile_kind": "adapter",
+                        "cables": [dict(instrument_id=str(uuid4()), end="B") for _ in range(2)],
+                        checks.PRESS: dict(id="the press before", step=4, run_id=run["run_id"], kind=run["kind"], piece="ВО.004")}
+        row.calibration_check_id, row.calibrated_at, row.calibration_temps = calibration, NOW, {}
+        row.profile_hash = bench.profile_hash(row.snapshot["profile"])
+        command = session.get(VnaCommandRow, command_id)
+        command.op, command.expected_step, command.status, command.result = "capture", 5, "uncertain", {"error": HUNG}
+        operator = row.operator_id
+    return row_id, SimpleNamespace(actor=api.Actor(id=operator, name="Контролёр", department="ОТК"), roles=frozenset()), run["run_id"]
 
-    def locked(repository, row):
-        start.wait(10)   # both have read the session by now
-        return lock(repository, row)
-    monkeypatch.setattr(VnaSessionRepository, "lock", locked)
-    monkeypatch.setattr(api, "_state", lambda *_args, **_more: {})
-    factory, principal = lambda: SqlAlchemyProductionUnitOfWork(sessions), SimpleNamespace(actor=api.Actor(id=operator, name="Контролёр", department="ОТК"))
+
+ORDERS = ("at once", "the word first", "the word between the record of the press and its request")
+
+
+@pytest.mark.parametrize("order", ORDERS)
+@pytest.mark.parametrize("lost", [False, True], ids=["nothing taken", "a lost step"])
+def test_the_word_and_the_next_connection_at_once_leave_the_piece_on_the_cables(sessions, monkeypatch, lost, order):
+    """«Снято — к изделиям» in one window, «Измерить» of the check in the other, both with what they have shown: the requests themselves.
+    Whichever is told that the session has changed, the control adapter may be on the cables after both: the word is of the press its
+    window has shown, and this one is on record before anything can refuse it."""
+    row_id, principal, check_id = pressed_check(sessions, lost=lost)
+    monkeypatch.setattr(api, "_state", lambda *_args, **_more: {})   # what the window is answered, and the ledger of joints: not of this test
+    monkeypatch.setattr(api, "_count", lambda *_args: None)
+    factory, note, together = lambda: SqlAlchemyProductionUnitOfWork(sessions), checks.note_the_press, Barrier(2)
+    noted, spoken = Event(), Event()
+
+    def noting(*args, **more):
+        if order == "the word first":
+            assert spoken.wait(20)
+        note(*args, **more)
+        noted.set()
+        if order == ORDERS[2]:
+            assert spoken.wait(20)
+    monkeypatch.setattr(checks, "note_the_press", noting)
 
     def word():
-        return checks.piece_removed(row_id, api.Version(version=5), principal, NOW, factory)
-
-    def press():
-        def action(_uow, repository, row):
-            api._version(row, 5)
-            repository.append(row, [pressed], NOW)
-        return api._act(factory, row_id, principal, NOW, action, refused=lambda: checks._press_refused(factory, row_id, run["run_id"]))
+        if order == ORDERS[2]:
+            assert noted.wait(20)
+        try:
+            return told(lambda: checks.piece_removed(row_id, checks.RemovedInput(version=5, press="the press before"), principal, NOW, factory))
+        finally:
+            spoken.set()
 
     def told(asked):
+        if order == "at once":
+            together.wait(10)
         try:
             asked()
-            return "recorded"
+            return "accepted"
         except HTTPException as refused:
             return refused.status_code, refused.detail["code"]
     with ThreadPoolExecutor(2) as pool:
-        answers = [answer.result(30) for answer in [pool.submit(told, one) for one in (word, press)]]
-    assert sorted(answers, key=str) == [(409, "stale"), "recorded"]
+        said, pressed = [answer.result(60) for answer in (
+            pool.submit(word), pool.submit(told, lambda: checks.check_next(row_id, check_id, checks.NextInput(version=5), principal, NOW, factory)))]
+    if order == "the word first":
+        assert (said, pressed) == ("accepted", (409, "stale"))
+    elif order == ORDERS[2]:
+        assert (said, pressed) == ((409, "stale"), "accepted")
+    else:
+        assert sorted((said, pressed), key=str) == [(409, "stale"), "accepted"]
     with factory() as uow:
         row = uow.session.get(VnaSessionRow, row_id)
-        words = uow.audit.for_aggregate(row.instrument_id, (checks.REMOVED,))
-        assert [one.details["steps"] for one in words] == ([3] if answers[0] == "recorded" else [])
-        found = checks.on_the_cables(uow, row, VnaSessionRepository(uow.session).items(row.id), api._commands(uow, row))
-        assert found.refusal == "На кабелях может стоять ВО.004 (проверка ВАЦ). Снимите его и подтвердите"
+        words = [one.details["press"] for one in uow.audit.for_aggregate(row.instrument_id, (checks.REMOVED,))]
+        assert words == (["the press before"] if said == "accepted" else [])
+        found = checks.on_the_cables(uow, row)
+        assert found.refusal == PIECE and found.press["id"] != "the press before"
+
+
+def test_an_answer_of_the_instrument_waits_for_a_press_that_is_being_put_on_record(sessions, monkeypatch):
+    """The item is being swept, its answer comes while «Измерить» of the check is written down in another window. The answer takes the lock
+    of the session first (`VnaSessionRepository.complete`), so what the recorder reads then has the press in it."""
+    row_id, principal, check_id = pressed_check(sessions, lost=False)
+    with sessions.begin() as session:
+        row = session.get(VnaSessionRow, row_id)
+        row.state, row.step = bench.executing_state("capture"), 5
+        row.snapshot = {key: value for key, value in row.snapshot.items() if key != checks.PRESS}
+        command = session.scalars(select(VnaCommandRow)).one()
+        command.status, command.expected_version, command.result = "claimed", 5, {}
+        command_id = command.id
+    factory, hold, held = lambda: SqlAlchemyProductionUnitOfWork(sessions), VnaSessionRepository.hold, Event()
+
+    def slowly(repository, session_id):
+        row = hold(repository, session_id)
+        held.set()
+        time.sleep(.5)   # the answer has asked for the lock by now
+        return row
+    monkeypatch.setattr(VnaSessionRepository, "hold", slowly)
+
+    def answer():
+        with factory() as uow:
+            repository = VnaSessionRepository(uow.session)
+            row = repository.get(row_id)
+            assert held.wait(20)
+            repository.complete(row, command_id, 5, 5, None, HUNG, NOW, advance=False)   # an answer all the same: the lock is what matters
+            found = checks.on_the_cables(uow, row)
+            uow.commit()
+            return found and found.refusal
+    with ThreadPoolExecutor(2) as pool:
+        came = pool.submit(answer)
+        pool.submit(checks.note_the_press, factory, row_id, principal, check_id).result(30)
+        assert came.result(30) == PIECE
 
 
 @pytest.mark.parametrize("now", (datetime(2027, 3, 28, 10, tzinfo=SHOP_TZ), datetime(2027, 10, 31, 10, tzinfo=SHOP_TZ)),

@@ -21,8 +21,8 @@ from app.workflows.vna_bench_checks import HOLDS, REFERENCE
 from tests.identity.test_api_tokens import _csrf
 from tests.workflows import test_vna_bench_checks as kit
 from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, KIT, REMEASURE, TEMPS, URL, annul, calibrate_from_waiting, capture,  # noqa: F401
-                                                control_heartbeat, env, matings, measure, port, post, production_api, retry, session_path,
-                                                state, taken_off, tokens_api, weekly_ready)
+                                                control_heartbeat, env, matings, measure, on_cables, port, post, production_api, retry,
+                                                session_path, state, taken_off, tokens_api, weekly_ready)
 from tests.workflows.test_vna_bench_api_more import _adapter_assembly
 from tests.workflows.test_vna_bench_checks import measuring, monthly  # noqa: F401
 from tests.workflows.test_vna_bench_failures import HUNG, fail, heal
@@ -90,7 +90,7 @@ def held_by(env) -> str | None:  # noqa: F811
 
 def to_take_off(env) -> str | None:  # noqa: F811
     """The line of the window: at most one check of the session has it, gone on with or not."""
-    [said] = [check["on_cables"] for check in state(env)["session"]["checks"] if check["on_cables"]] or [None]
+    [said] = [check["on_cables"]["text"] for check in state(env)["session"]["checks"] if check["on_cables"]] or [None]
     return said
 
 
@@ -292,12 +292,13 @@ def test_the_tables_have_every_cell():
 
 
 def test_the_word_of_the_operator_is_kept_who_when_and_which_piece(stand):
-    """An event of the VNA's audit, where nothing is ever changed: it speaks of the steps made so far, and only of them."""
+    """An event of the VNA's audit, where nothing is ever changed: it names the press it is of, and nothing after it is covered."""
     begin_check(stand, "monthly")
     press(stand, 4)   # ХХ three times, КЗ
     check = state(stand)["session"]["checks"][-1]
     later(stand, minutes=1)
     control_heartbeat(stand["agent"], version=checks.KIT_AGENT)
+    shown = on_cables(state(stand))
     view = taken_off(stand)
     assert to_take_off(stand) is None and view["session"]["checks"][-1]["holds"] is None
     with stand["sessions"]() as session:
@@ -305,12 +306,22 @@ def test_the_word_of_the_operator_is_kept_who_when_and_which_piece(stand):
         [event] = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == checks.REMOVED))
         now = stand["clock"].now
         assert (event.aggregate_id, event.actor_name, as_utc(vna_bench_api.bench.aware(event.occurred_at, now))) == (row.instrument_id, "Admin", as_utc(now))
-        assert event.details == {"session_id": str(row.id), "check_id": check["id"], "piece": "мера КЗ розетка 6650F27-DF",
+        assert event.details == {"session_id": str(row.id), "check_id": check["id"], "piece": "мера КЗ розетка 6650F27-DF", "press": shown["press"],
                                  "calibration_id": str(row.calibration_check_id), "steps": len(row.steps)}
     press(stand)   # the check goes on from its fifth connection — and the piece is on the cables again
     assert [one["status"] for one in state(stand)["session"]["checks"][-1]["phases"]][:6] == ["passed"] * 5 + ["pending"]
     assert held_by(stand) == HELD_BY["monthly"] and answers(stand, "мера КЗ розетка 6650F27-DF") == "hhhh"
     assert cut_short(stand) == []   # nothing of it was given up
+
+
+def test_the_word_does_not_bring_back_a_check_whose_sweep_was_refused(stand):
+    """«К изделиям»: the reason stays with the check, and it does not wait for its connection again."""
+    begin_check(stand, "monthly")
+    first_press(stand, "refused")
+    check = state(stand)["session"]["checks"][-1]
+    assert check["status"] == "refused" and check["refusal"]
+    after = taken_off(stand)["session"]["checks"][-1]
+    assert (after["status"], after["refusal"], after["on_cables"]) == ("refused", check["refusal"], None)
 
 
 def test_the_word_covers_a_press_the_server_has_refused_too(stand):
@@ -344,14 +355,33 @@ def test_a_check_whose_piece_was_taken_off_to_go_to_the_items_does_not_lead_the_
     assert (held_by(stand), to_take_off(stand)) == (HELD_BY["monthly"], line(OPEN))   # connected again, it leads again
 
 
-def test_the_word_leaves_a_lost_step_behind(stand):
-    """«Повторить» would sweep what is on the cables now — an item — and write it down as the piece."""
+def test_the_word_leaves_a_lost_step_of_the_check_behind(stand):
+    """«Повторить» would sweep what is on the cables now — an item — and write it down as the piece. Whoever presses it all the same, in a
+    window that is behind, has put the piece on the cables again."""
     begin_check(stand, "weekly")
     first_press(stand, "lost")
+    behind = state(stand)
     taken_off(stand)
     view = state(stand)
-    assert not view["session"]["can_retry"] and view["calibration"]["valid"]
-    assert retry(stand, view, 409, target=None, check_id=view["session"]["checks"][-1]["id"])["detail"]["code"] == "stale"
+    assert not view["session"]["can_retry"] and view["calibration"]["valid"] and to_take_off(stand) is None
+    assert retry(stand, behind, 409)["detail"]["code"] == "stale"
+    assert answers(stand, "ВО.009") == "hhhh"
+    taken_off(stand)
+    assert answers(stand, "ВО.009") == "ffff"
+
+
+def test_the_word_is_of_the_press_its_window_has_shown(stand):
+    """«Снимите ВО.009» stood on this screen when «Измерить» was pressed in another one, and refused: the version of the session is the same,
+    the piece is not off."""
+    begin_check(stand, "reference")
+    press(stand)
+    shown = state(stand)
+    press(stand, seen=shown["session"]["version"] - 1, expect=409)
+    assert state(stand)["session"]["version"] == shown["session"]["version"]
+    assert taken_off(stand, 409, view=shown)["detail"] == {
+        "code": "stale", "message": "В проверке ВАЦ с тех пор нажали «Измерить» — экран обновлён. Снимите ВО.009 с кабелей и подтвердите"}
+    assert answers(stand, "ВО.009") == "hhhh"
+    taken_off(stand)
     assert answers(stand, "ВО.009") == "ffff"
 
 
@@ -363,9 +393,10 @@ def test_a_word_of_nothing_of_a_moving_instrument_or_of_somebody_else_is_not_tak
     post(stand, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"], "mode": REFERENCE})
     assert taken_off(stand, 409)["detail"] == {"code": "device_busy", "message": "Прибор выполняет команду — дождитесь её окончания"}
     stand["stub"].drive()
-    behind = {"version": state(stand)["session"]["version"] - 1}
-    assert post(stand, session_path(view, "/check-piece/removed"), behind, 409)["detail"]["code"] == "stale"
-    word = {"version": state(stand)["session"]["version"]}
+    now = state(stand)
+    word = {"version": now["session"]["version"], "press": on_cables(now)["press"]}
+    assert post(stand, session_path(view, "/check-piece/removed"), {**word, "version": word["version"] - 1}, 409)["detail"]["code"] == "stale"
+    post(stand, session_path(view, "/check-piece/removed"), {"version": word["version"]}, 422)   # it has to say what it is about
     with monkeypatch.context() as patch:   # an administrator too: the one who has connected it says so
         patch.setitem(app.dependency_overrides, authenticated_principal, lambda: Principal(
             actor=Actor(id=uuid4(), name="Администратор", department="ERP"), email="admin@example.test",
@@ -392,11 +423,12 @@ def test_the_cables_of_a_closed_session_are_nobodys(stand):
     assert to_take_off(stand) is None
     measure(stand, state(stand), stand["items"]["СИ"])
     stand["stub"].drive()
-    begin_check(stand, "weekly")
+    begin_check(stand, "monthly")
     press(stand)
     with stand["sessions"]() as session:
         assert len(session.scalars(select(VnaSessionRow).order_by(VnaSessionRow.created_at.desc())).first().steps) < said
-    assert measure(stand, state(stand), stand["items"]["СИ"], expect=409)["detail"] == refusal("ВО.009")
+    assert measure(stand, state(stand), stand["items"]["СИ"], expect=409)["detail"] == refusal(OPEN)
+    assert held_by(stand) == HELD_BY["monthly"]   # and the check that goes on leads the window
 
 
 @pytest.mark.parametrize("first", ["the check", "the item"])
@@ -423,7 +455,7 @@ def test_of_the_word_and_the_next_connection_pressed_at_once_the_piece_wins(stan
     begin_check(stand, "reference")
     press(stand)
     view, check = state(stand), state(stand)["session"]["checks"][-1]
-    asked = {"the word": ("/check-piece/removed", {"version": view["session"]["version"]}),
+    asked = {"the word": ("/check-piece/removed", {"version": view["session"]["version"], "press": on_cables(view)["press"]}),
              "the next connection": (f"/checks/{check['id']}/next", {"version": view["session"]["version"], "mode": REFERENCE})}
     post(stand, session_path(view, asked[first][0]), asked[first][1])
     stand["stub"].drive()
@@ -537,12 +569,13 @@ def test_the_next_connection_of_an_older_item_is_not_taken_through_a_check_eithe
 
 
 def test_a_check_begun_before_the_release_holds_by_what_was_taken_of_it(measuring):  # noqa: F811
-    """Its steps say nothing of the press; its connections say under which calibration they were made, and the step which piece it was."""
+    """No press of it was put on record; its connections say under which calibration they were made, and the step which piece it was."""
     kit.begin(measuring)
     kit.press(measuring, times=1)
     with measuring["sessions"]() as session:
         row = session.scalars(select(VnaSessionRow)).one()
         row.steps = [{key: value for key, value in step.items() if key != checks.PRESSED} for step in row.steps]
+        row.snapshot = {key: value for key, value in row.snapshot.items() if key != checks.PRESS}
         session.commit()
     assert held_by(measuring) == HELD_BY["monthly"] and to_take_off(measuring) == "Снимите меру ХХ вилка с кабелей"
     assert measure(measuring, state(measuring), expect=409)["detail"] == refusal("мера ХХ вилка")

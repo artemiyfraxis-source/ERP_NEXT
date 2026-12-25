@@ -17,6 +17,7 @@ remain blocked until characterized standards and an independent physical bench c
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields
 from datetime import date, datetime, time, timedelta
@@ -1914,6 +1915,9 @@ def _item_view(uow, repository, row, run, all_runs, items, commands, label_jobs,
     recorded = [it.recorded_at for it in run_rows if it.recorded_at is not None]
     unfinished = not verdict or not verdict["final"]
     refusal = _refusal(row, run, all_runs) if unfinished and not busy else None
+    if refusal is None and not run_rows and not busy and row.state == "ready":
+        # Swept, and nothing was recorded of it; the reason went with a later step, the screen of another item. It has no next connection.
+        refusal = dict(code="refused", message="Замер не записан — подключите изделие и измерьте его ещё раз")
     pair = run.get("pair") if run["kind"] == "instrument" else None
     labels = ([run["instrument_id"]] + ([pair["instrument_id"]] if pair else [])
               if recorded and run["kind"] == "instrument" else None)
@@ -2001,7 +2005,7 @@ def _state(uow, principal, now, vna=None, row=None):
         status = "open" if row.state not in TERMINAL else "closed" if row.state == "recorded" else "aborted"
         can_retry = bench.retryable(row) and (row.operator_id == principal.actor.id or _admin(principal))
         failure = _failure(uow, row, commands, now, can_retry)
-        mounted = on_the_cables(uow, row, items, commands) if status == "open" and not bench.calibration_refusal(row.calibrated_at, now) else None
+        mounted = on_the_cables(uow, row) if status == "open" and not bench.calibration_refusal(row.calibrated_at, now) else None
         holder = holding(row, items, commands, mounted.stated) if mounted else None
         session = dict(id=str(row.id), version=row.version, status=status, state=row.state, started_at=row.created_at,
                        operator=row.snapshot["operator"]["name"], owned=row.operator_id == principal.actor.id,
@@ -2017,7 +2021,7 @@ def _state(uow, principal, now, vna=None, row=None):
                        command=_command_view(row, commands),
                        items=[_item_view(uow, repository, row, r, runs, items, commands, label_jobs, now) for r in runs if r["kind"] in ITEMS],
                        checks=[_check_view(uow, row, r, runs, items, commands, holds=hold_text(r) if holder and holder["run_id"] == r["run_id"] else None,
-                                           on_cables=mounted.take_off if mounted and mounted.run["run_id"] == r["run_id"] else None)
+                                           on_cables=mounted.view if mounted and mounted.press["run_id"] == r["run_id"] else None)
                                for r in runs if r["kind"] in CHECK_NAMES],
                        characterization=_kit_view(uow, row, commands)
                        if row.snapshot.get("profile_kind") == "characterization" else None)
@@ -2191,7 +2195,7 @@ RECOVERY_TEXT = (f"ВАЦ не выполнил шаг — нажмите «По
 
 def _act(factory, session_id, principal, now, action, *, recovery=False, admin_ok=False, automatic=False,
          again: Callable[[VnaSessionRow, dict], bool] | None = None, disconnects: bool = False,
-         press: _Press | Callable[[object, VnaSessionRow], _Press] | None = None, refused: Callable[[], None] | None = None,
+         press: _Press | Callable[[object, VnaSessionRow], _Press] | None = None, keeps: Collection[str] = (),
          sides: Callable[[object, VnaSessionRow], None] | None = None):
     """Run one session change under the session lock and answer the full state.
     A session whose device answer was lost accepts only recovery (the abort endpoint) until it is restored.
@@ -2203,7 +2207,7 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
     same connection.
     `press`: the operator has connected something and says so («Измерить», «Снять»): refused for its joints or for the calibration, it
     was a connection all the same (`_book_refused`). A function — asked of the session as it is at the press.
-    `refused`: what a refused press leaves on record besides, for whatever reason it was refused — a write of its own.
+    `keeps`: nothing is begun, so a failed step of an object of these kinds is not left behind.
     `disconnects`: whatever is on the cables comes off — the ACM of a calibration, the measure of a check, another adapter on
     a port.
     `sides`: does the page say of the adapters what the stand says (`_refuse_other_side`)? Asked first: a page that is behind is refused
@@ -2216,16 +2220,16 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
             if sides is not None:
                 sides(uow, row)
             press = press(uow, row) if callable(press) else press
-        _expire(factory, now, session_id=session_id)
-        if again is not None or disconnects:
-            _another_on_the_cables(factory, session_id, again or _never)
         try:
+            _expire(factory, now, session_id=session_id)
+            if again is not None or disconnects:
+                _another_on_the_cables(factory, session_id, again or _never)
             with factory() as uow:
                 row = _owned(uow, session_id, principal, admin_ok=recovery or admin_ok)
                 repository = VnaSessionRepository(uow.session)
                 repository.lock(row)
                 lost, over, version, start = None, False, row.version, len(row.steps)
-                if row.state == "recovery_required" and not recovery:
+                if row.state == "recovery_required" and not recovery and (_lost_object(row) or {}).get("kind") not in keeps:
                     lost = _lost_connection(uow, row)
                     if automatic and lost is not None:
                         return _state(uow, principal, now, row=row)
@@ -2262,9 +2266,6 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
             if press is not None and code in OFF_THE_CABLES:
                 with _after_a_refusal(session_id, "the wear is not on record"):
                     _book_refused(factory, session_id, press, again or _never, version, start, now)
-            if refused is not None:
-                with _after_a_refusal(session_id, "the piece of the check is not on record"):
-                    refused()
             if leaving and code == "chain_changed":
                 _leave_the_old_chain(factory, session_id, press, again or _never, now)
             if again is not None or disconnects:
@@ -3565,6 +3566,8 @@ def retry(session_id: UUID, payload: RetryInput, principal: Person, now: Now, fa
     re-read the device and, with the calibration intact, run the step again in the same session, keeping the
     calibration. A step that never reached the instrument runs again as it is, whatever it was (22.12.2026). A lost
     calibration step or settings write leaves only the stop. Only for the object on the screen. The opener or an admin."""
+    from .vna_bench_checks import note_the_press, refuse_a_piece, refuse_weekly_sweep   # the checks import this module
+
     def action(uow, repository, row):
         _version(row, payload.version)
         if row.operator_id != principal.actor.id and not _admin(principal):
@@ -3574,12 +3577,13 @@ def retry(session_id: UUID, payload: RetryInput, principal: Person, now: Now, fa
         # The step runs again for its own object and with its own chain: the operator must be looking at these. The reading
         # before a repeated step (`retry_check`) has none of its own: the steps after it have.
         lost = _lost_object(row)
+        if lost is not None and lost["kind"] in MEASURING:
+            refuse_a_piece(uow, row)
         if lost is not None:
             _refuse_another_object(uow, row, lost, payload)
         if lost is not None and lost["kind"] in ITEMS:
             _refuse_changed_chain(uow, row, lost, payload.chain_token, retry=True)
         if lost is not None and lost["kind"] == "control_standard":
-            from .vna_bench_checks import refuse_weekly_sweep   # the checks import this module
             refuse_weekly_sweep(uow, row, lost, payload.mode)
         # The same connection is swept again — ERP cannot see whether it was re-screwed: one key, counted once.
         if (connection := _lost_connection(uow, row)) is not None:
@@ -3591,6 +3595,7 @@ def retry(session_id: UUID, payload: RetryInput, principal: Person, now: Now, fa
                 _mated_anew(row, _next_sweep(row, row.step))
             _repeated(uow, row, connection, _next_sweep(row, row.step))
         repository.act(row, "retry", row.version, row.step, now)
+    note_the_press(factory, session_id, principal, payload.check_id, admin_ok=True)
     return _act(factory, session_id, principal, now, action, recovery=True,
                 sides=lambda uow, row: _refuse_other_side(uow, row, payload.target, payload.capture, payload.chain_token))
 
@@ -6547,8 +6552,6 @@ def complete_command(uow, row, command_id, payload, now):
         unread = isinstance(error, UnreadSweep)
         if command.op == "capture":
             _refused(uow, row, command, item, decision["error"], now)
-    if command.op == "capture" and item.get("kind") == "instrument":
-        _auto_record(uow, repository, row, command, item, now)
     if command.op == "capture":
         if note := _capture_matings(uow, row, command, item, now):
             decision["error"] = "; ".join(filter(None, (decision.get("error"), note)))
@@ -6635,14 +6638,30 @@ def _judge(uow, repository, row, command, item, now) -> dict:
     if refusal:
         _refused(uow, row, command, item, refusal, now)
         return dict(tail=[], error=refusal, **bench.UNCALIBRATED)
-    judge = {"instrument": _instrument, "assembly": _assembly, "adhoc": _adhoc, "flex": _flex, "control_standard": _control,
-             "kit_standards": _kit, "kit_characterization": _kit_capture}[kind]
-    outcome = judge(uow, repository, row, command, artifact, item, data, now)
-    if kind == "adhoc":   # заводской № своей сборки: повтор у других замеров — один раз, при записи
+    if kind in MEASURING:
+        return _record_item(uow, repository, row, command, artifact, item, data, now)
+    return {"flex": _flex, "control_standard": _control, "kit_standards": _kit}[kind](
+        uow, repository, row, command, artifact, item, data, now)
+
+
+def _record_item(uow, repository, row, command, artifact, item, data, now) -> dict:
+    """The one way a measurement of an item gets into ERP: its row, the record of a КБ, the piece of a kit, the file on the card of a СИ.
+    Every door ends here — «Измерить», the next connection, «Повторить», an answer that was on its way already — so it is asked here,
+    under the lock of the session, what may stand between the cables (`on_the_cables`). The doors ask it as well, to say so before
+    the sweep. Of a sweep that may be of the piece of a check nothing is recorded: the file stays with its command, why — in the audit."""
+    from .vna_bench_checks import on_the_cables   # the checks import this module
+    if (found := on_the_cables(uow, row)) is not None:
+        _refused(uow, row, command, item, found.dropped, now)
+        return dict(tail=[], error=found.dropped)
+    outcome = {"instrument": _instrument, "assembly": _assembly, "adhoc": _adhoc, "kit_characterization": _kit_capture}[item["kind"]](
+        uow, repository, row, command, artifact, item, data, now)
+    if item["kind"] == "adhoc":   # заводской № своей сборки: повтор у других замеров — один раз, при записи
         rows = repository.items(row.id, item["run_id"])
         if rows and rows[-1].command_id == command.id:
             _store_same_number(uow, rows, item["run_id"])
     _journal_remeasure(uow, repository, row, item, now)   # 12.4.1: only once the result is stored
+    if item["kind"] == "instrument":
+        _auto_record(uow, repository, row, command, item, now)
     return outcome
 
 
