@@ -151,6 +151,24 @@ def test_archived_rows_alone_are_no_answer_of_the_second_look():
 
 
 @pytest.mark.parametrize("any_sign", [False, True])
+def test_an_exact_article_of_an_archived_row_and_of_a_live_one_is_the_live_ones(any_sign):
+    """The duplicate is in the archive, its article is the BAG one of the row that stays, or its REEL one (coordinator 24.12.2026): letter for letter it is the live row
+    too, whichever the base lists first — main gave both, and the norm of the first. What only an archived row has is found as before."""
+    shelved = replace(HYPHEN, archived=True)
+    for live in (replace(PLAIN, article="REEL-1", article_bag="43030-0001"), replace(PLAIN, article="43030-0001")):
+        for rows in ((shelved, live), (live, shelved)):
+            for asked in ("43030-0001", " 43030-0001 ", *CARDS):
+                assert find_terminal_records(rows, asked, any_sign=any_sign) == ((live,) if asked.strip() == "43030-0001" or live.article == "REEL-1" else rows)
+                if asked.strip() == "43030-0001":
+                    assert resolve_terminal(rows, asked, (wire_section("UL1007 20 AWG"),), any_sign=any_sign).crimp_height == "1,10"
+    own = replace(shelved, article_bag="43030-0002")
+    for rows in ((own, PLAIN), (PLAIN, own)):  # its other article nobody else has
+        assert find_terminal_records(rows, "43030-0002", any_sign=any_sign) == (own,)
+    both = (shelved, replace(PLAIN, article="43030-0001", archived=True))
+    assert find_terminal_records(both, "43030-0001", any_sign=any_sign) == both == _main_lookup(both, any_sign)("43030-0001")
+
+
+@pytest.mark.parametrize("any_sign", [False, True])
 def test_a_bag_article_of_two_contacts_written_letter_for_letter_is_taken_as_on_main(any_sign):
     """One BAG article in the rows of two REEL ones: both rows, and the norm of the first one that fits the wire — as on main. By the key it is nobody's."""
     one, two = replace(HYPHEN, article="REEL-1", article_bag="BAG-7"), replace(PLAIN, article="REEL-2", article_bag="BAG-7")

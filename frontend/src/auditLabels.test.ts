@@ -320,6 +320,8 @@ it("«В архив» of a base record names the table in Russian, the record an
   expect(auditDetails({ record_id: "a1b2c3d4-0000-0000-0000-000000000001", tab: "prov", display_text: "ПВАМ 0,50 синий", reason: "дубль" },
     "references.record_archived")).toBe("таблица: Монтажные провода · запись: ПВАМ 0,50 синий · причина: дубль");
   // загрузка назвала архивные строки, которые записала вместе со своими
+  expect(auditDetails({ schema_version: 14, records: 2, terminals_unrefreshed: ["430300001"], terminals_not_added: ["НВИ 1.5-3", "НВИ 2.5-4"] }, "references.tech_snapshot_replaced"))
+    .toBe("версия схемы: 14 · записей: 2 · терминалы остались прежними, строка листа пропущена: 430300001 · терминалы не добавлены: НВИ 1.5-3, НВИ 2.5-4");
   expect(auditDetails({ archived_rows: ["S-111F · RG-8", "ПВАМ 0,50 · синий"] }, "references.table_imported"))
     .toBe("строки в архиве: S-111F · RG-8, ПВАМ 0,50 · синий");
   expect(auditDetails({ tab: "ter", display_text: "SXH-001T", reason: "нужна", brought_up_to_date: ["terStep"] }, "references.record_restored"))

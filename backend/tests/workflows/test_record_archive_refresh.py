@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import pytest
+
 from app.modules.references.application import (
     RecordArchiveCommand, archived_record_reasons, bring_up_to_date_plan, set_record_archived,
 )
@@ -15,6 +17,7 @@ from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.references.load_mirror import ACTOR
 from app.workflows.etk_refresh import reissue_preview, run_refresh
 from app.workflows.techcard_build import load_refs
+from tests.references.legacy_rows import plant
 from tests.references.test_load_mirror import sessions  # noqa: F401  (fixture)
 from tests.workflows.test_etk_refresh import (  # noqa: F401  (fixture)
     ARTICLE, DEPTH, _depths, _derive, _pending, _revisions, _row, _settle, _store, base,
@@ -237,23 +240,16 @@ def test_the_last_active_of_two_duplicates_and_the_return_of_one_say_which_etk_c
 
 
 def test_a_terminal_that_states_a_pull_force_says_the_calculated_forces_of_others_were_not_checked(base):
-    from uuid import uuid4
-    from app.modules.references.domain import TechOperationRecord
-    def add(article, **cells):
-        record = TechOperationRecord.create(tab=TechOperationTab.TERMINAL, display_text=article, search_text="", source_sheet="",
-                                            sort_key=str(uuid4()), fields={"terArticle": article, **cells}, edited_in_erp=True)
-        with SqlAlchemyReferencesUnitOfWork(base) as uow:
-            uow.tech_operations.save(record)
-            uow.commit()
-        return record.id
+    add = lambda article, **cells: _terminal(base, article, **cells).id  # noqa: E731
     ask = lambda record_id: reissue_preview(record_id, lambda: SqlAlchemyReferencesUnitOfWork(base), _techcards(base), now=T2)["pull"]  # noqa: E731
     stated, silent, alone = add("PULL-1", terPullForceMin="20 AWG: 63,7"), add("PULL-2"), add("PULL-3", terPullForceMin="20 AWG: 63,7")
-    add("PULL-1")
-    add("PULL-2")
+    # an older base has an archived row of the same article: the active one in the archive too — both are read again
+    _terminal(base, "PULL-1", archived="дубль")
+    _terminal(base, "PULL-2", archived="дубль")
     assert (ask(stated), ask(silent), ask(alone)) == (True, False, False)  # alone: archived or not, it stays read
     # the last active one states nothing, the archived one of its key does: with it both are read again
     silent_twin = add("PULL-4")
-    _set(base, add("PULL-4", terPullForceMin="20 AWG: 63,7"), True)
+    _terminal(base, "PULL-4", archived="дубль", terPullForceMin="20 AWG: 63,7")
     assert ask(silent_twin) is True
 
 
@@ -269,11 +265,14 @@ def _crimp_config(article: str) -> dict:
         "ep": {"termArt": article, "termName": "Контакт Micro-Fit"}, "wires": [wire]}]}
 
 
-def _terminal(sessions, article: str, **cells):
+def _terminal(sessions, article: str, *, archived: str | None = None, place: str = "", **cells):
+    """A new row as the commands write it; `archived` — one that an older base has beside a live row of its part."""
     from uuid import uuid4
     from app.modules.references.domain import TechOperationRecord
-    record = TechOperationRecord.create(tab=TechOperationTab.TERMINAL, display_text=article, search_text="", source_sheet="", sort_key=str(uuid4()),
+    record = TechOperationRecord.create(tab=TechOperationTab.TERMINAL, display_text=article, search_text="", source_sheet="", sort_key=place or str(uuid4()),
                                         fields={"terArticle": article, **cells}, edited_in_erp=True)
+    if archived is not None:
+        return plant(sessions, record, archived=archived)
     with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
         uow.tech_operations.save(record)
         uow.commit()
@@ -286,43 +285,62 @@ def _crimp(document) -> tuple[str, list[str]]:
 
 
 def test_the_build_takes_the_live_row_of_two_spellings(base):
-    """«Molex 43030-0001» with the rows «43030-0001» and «430300001»: no norm, and the warning names both. One of them in the archive — the norm of the other; the
-    return brings the warning back. The archive command itself says and queues what it did before: the next refresh brings the norm to the issued card."""
+    """An older base has «43030-0001» in the archive beside the live «430300001» — no command makes such a pair since 0276: «Molex 43030-0001» of a card takes the
+    live one, and so it stays."""
     config = _crimp_config(f"Molex {DUPLICATE}")
-    twin = _terminal(base, DUPLICATE, terCrimpHeight="22 AWG: 0,50 - 0,60", awgFrom="24", awgTo="18")
-    several = ("", [f"Операция 1 (PRS_TERMINAL_auto): нет нормы терминала Molex {DUPLICATE} для 22 AWG: в базе несколько строк с этим артикулом — «{DUPLICATE}», «{REEL}»"])
-    _store(base, _derive(base, config=config), inputs=config)
-    _settle(base)
-    for archive, becomes in ((True, ("0,83 - 0,93", [])), (False, several)):
-        assert _crimp(_derive(base, config=config)) != becomes
-        _set(base, twin.id, archive)
-        assert _pending(base) == [] and _crimp(_derive(base, config=config)) == becomes
-        report = run_refresh(base, now=T2, everything=True)
-        assert report.count("revised") == 1 and report.count("conflict") == 0, report.text()
-        assert _crimp(_revisions(base)[-1].document) == becomes
+    before = _crimp(_derive(base, config=config))
+    _terminal(base, DUPLICATE, archived="дубль", terCrimpHeight="22 AWG: 0,50 - 0,60", awgFrom="24", awgTo="18")
+    assert before == ("0,83 - 0,93", []) == _crimp(_derive(base, config=config))
 
 
 def test_the_etk_that_names_the_archived_spelling_letter_for_letter_keeps_it(base):
     config = _crimp_config(DUPLICATE)
-    twin = _terminal(base, DUPLICATE, terCrimpHeight="22 AWG: 0,50 - 0,60", awgFrom="24", awgTo="18")
-    _store(base, _derive(base, config=config), inputs=config)
-    _settle(base)
-    _set(base, twin.id, True)
-    assert run_refresh(base, now=T2, everything=True).count("revised", "refreshed", "conflict") == 0
-    assert _crimp(_revisions(base)[-1].document) == ("0,50 - 0,60", [])
+    _terminal(base, DUPLICATE, archived="дубль", terCrimpHeight="22 AWG: 0,50 - 0,60", awgFrom="24", awgTo="18")
+    assert _crimp(_derive(base, config=config)) == ("0,50 - 0,60", [])
 
 
-def test_archiving_a_terminal_without_another_spelling_changes_nothing_the_build_reads(base):
-    """The stamp of the bases is what it was: no card is due for a check."""
+@pytest.mark.parametrize("field", ["terArticleBag", "terArticle"])
+def test_the_norm_of_a_card_never_goes_from_one_row_to_another_in_silence(base, field):
+    """The duplicate went to the archive and its article into the row that stays, as the BAG or the REEL one: the card that writes this article letter for letter takes the
+    live row — whichever the base lists first — and the edit asks for a check of the issued cards. «В архив» asks for none, so it is refused while the other row is in the
+    archive: else the card would silently take the norm of that one. The refusal says to clear the cell and that the check is asked for then: it is, with either cell."""
+    from app.modules.references.application import EditRecordCommand, FieldEdit, edit_record
+    from app.modules.references.domain import ReferenceValidationError
+    config = _crimp_config("ДУБЛЬ-7")
+    crimp = lambda: _crimp(_derive(base, config=config))  # noqa: E731
+
+    def edited(old: str, new: str) -> list[str]:
+        """The article cell of the row that stays → the reasons of the checks asked for."""
+        _settle(base)
+        edit_record(EditRecordCommand(record_id=stays.id, edits=(FieldEdit(field, old, new),), actor=ACTOR, now=T2), SqlAlchemyReferencesUnitOfWork(base))
+        return [item.reason for item in _pending(base)]
+    stays, own = _terminal(base, "ОСТАЁТСЯ-1", terCrimpHeight="22 AWG: 1,00 - 1,10", awgFrom="24", awgTo="18"), "" if field == "terArticleBag" else "ОСТАЁТСЯ-1"
+    for place in ("а", "я"):  # the sheet has the archived one before the live one, or after it
+        duplicate = _terminal(base, f"ДУБЛЬ-{'7' if place == 'а' else '8'}", place=place, terCrimpHeight="22 AWG: 0,50 - 0,60", awgFrom="24", awgTo="18")
+        config = _crimp_config(duplicate.fields["terArticle"])
+        assert crimp() == ("0,50 - 0,60", [])
+        _settle(base)
+        _set(base, duplicate.id, True)
+        assert _pending(base) == [] and crimp() == ("0,50 - 0,60", [])  # its own article still finds it
+        assert edited(own, duplicate.fields["terArticle"]) == ["reference"] and crimp() == ("1,00 - 1,10", [])
+        _settle(base)
+        with pytest.raises(ReferenceValidationError, match="(?s)В архив нельзя: у строки в архиве «ДУБЛЬ-.» тот же артикул.* проверка выданных ЭТК запросится"):
+            _set(base, stays.id, True)
+        assert _pending(base) == [] and crimp() == ("1,00 - 1,10", [])
+        own = ""
+        assert edited(duplicate.fields["terArticle"], own) == ["reference"] and crimp() == ("0,50 - 0,60", [])
+
+
+def test_archiving_a_terminal_changes_nothing_the_build_reads(base):
+    """The stamp of the bases is what it was, so no card is due for a check; only an archived row beside a live one of its part is in it."""
     record = _terminal(base, "ALONE-1", terCrimpHeight="22 AWG: 0,50", awgFrom="24", awgTo="18")
     _terminal(base, "X-1")
     short = _terminal(base, "X1")  # two characters: the lookup asks for no such key, so «X-1» is no other spelling of it
-    stamp = lambda: load_refs(lambda: SqlAlchemyReferencesUnitOfWork(base)).stamp  # noqa: E731
-    before = stamp()
+    refs = lambda: load_refs(lambda: SqlAlchemyReferencesUnitOfWork(base))  # noqa: E731
+    before = refs()
     for row in (record, short):
         _set(base, row.id, True)
-        assert stamp() == before
-    twin = _terminal(base, DUPLICATE)
-    after = stamp()
-    _set(base, twin.id, True)
-    assert stamp() != after  # here the archive decides
+        assert refs().stamp == before.stamp and refs().archived_terminals == ()
+    _terminal(base, DUPLICATE, archived="дубль")
+    after = refs()
+    assert [after.terminal_rows[place]["terArticle"] for place in after.archived_terminals] == [DUPLICATE]
