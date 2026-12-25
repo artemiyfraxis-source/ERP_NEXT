@@ -1225,6 +1225,28 @@ it("a weekly check whose only connection was lost is opened by the main key too,
   expect(within(dialog.getByRole("group", { name: "Еженедельная проверка" })).getByRole("button", { name: "Измерить" })).toBeEnabled();
 });
 
+it.each([["weekly", () => taking(0, { id: "w1", kind: "weekly", mode: "compare", phases: [{ ...taking(0).phases[0], connection_no: null, connections_total: null }] })],
+  ["monthly", () => monthlyCheck({ version: 4, holds: null, on_cables: null, phases: [1, 2, 3].map((no) => monthlyPhase(no, "pending")) })], ["reference", () => taking(0)],
+] as [string, () => VnaBenchCheck][])("a %s check opened by mistake: with an item chosen the main key measures it; with «Измерить» pressed in the check it leads there", async (_, opened) => {
+  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(withChecks(opened()));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [si035] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  const measure = vi.spyOn(vnaBenchApi, "measure").mockResolvedValue(withChecks(opened())), keys = () => [...document.querySelectorAll(".vb-keys button")].map((key) => key.textContent);
+  const first = render(<VnaBench canEdit />);
+  await waitFor(() => expect(keys()).toEqual(["Продолжить проверку ВАЦ"]));   // ничего не выбрано
+  await findObject("СИ.035");
+  fireEvent.click(await screen.findByRole("button", { name: "Измерить" }));
+  await waitFor(() => expect(measure).toHaveBeenCalledExactlyOnceWith("s1", 4, si035, plan));
+  first.unmount();
+  read.mockResolvedValue(withChecks({ ...opened(), holds: "Идёт проверка ВАЦ: сначала закончите её", on_cables: ON_CABLES }));
+  render(<VnaBench canEdit />);
+  await findObject("СИ.035");
+  await waitFor(() => expect(keys()).toEqual(["Продолжить проверку ВАЦ"]));
+  expect(screen.queryByRole("button", { name: "Измерить" })).toBeNull();
+  expect(measure).toHaveBeenCalledTimes(1);
+});
+
 it("one line and one key lead to the checks, whatever state they are in", async () => {
   const due = [{ kind: "weekly" as const, due_at: null, last_at: null, status: "due" as const }], lost = { text: "ВАЦ не ответил вовремя. Нажмите «Повторить».", detail: null, go_on: true, name: "контрольный переход ВО.004",
     target: null, through: null, chain_token: null, capture: null, check_id: "c1", mode: "reference" as const };
@@ -1483,7 +1505,7 @@ it("measures the same object again after a final verdict, with its chain", async
   await waitFor(() => expect(screen.queryByRole("form", { name: "Повторное измерение" })).not.toBeInTheDocument());
 });
 
-it.each([["a new curve with a connection taken", () => taking(1)], ["a monthly check that waits", () => monthlyCheck({ phases: [1, 2, 3].map((no) => monthlyPhase(no, "pending")) })],
+it.each([["a new curve with a connection taken", () => taking(1)], ["a monthly check that waits, a server that does not say what was pressed", () => monthlyCheck({ phases: [1, 2, 3].map((no) => monthlyPhase(no, "pending")) })],
   ["a monthly check broken off after a connection", () => heldMonthly()],
 ] as [string, () => VnaBenchCheck][])("the reason of a re-measure waits for the end of a check led in another window (%s): its piece on the cables is not written down as the item", async (_, begun) => {
   vi.useFakeTimers({ shouldAdvanceTime: true });

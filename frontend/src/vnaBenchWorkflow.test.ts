@@ -59,7 +59,7 @@ describe("the single workplace action", () => {
     // Съёмку кривой открыли, но «Измерить» в ней не нажимали: выбранное изделие меряют; ничего не выбрано — больше на стенде делать нечего.
     expect(kind(check("c", "reference"))).toBe("measure");
     expect(benchMainAction(value, null, null)).toEqual({ kind: "check", label: "Продолжить проверку ВАЦ" });
-    expect([kind(check("w", "weekly")), kind(check("m", "monthly"))]).toEqual(["check", "check"]);
+    expect([kind(check("w", "weekly")), kind(check("m", "monthly"))]).toEqual(["check", "check"]);   // сервер до 24.12.2026 о нажатом не говорит
     // Держит — и когда последний шаг прервали, и когда шагов нет: карточку стенда изменили посреди проверки (`kit_choice`).
     for (const extra of [{}, stopped, { ...stopped, phases: [] }]) for (const one of ["weekly", "monthly", "reference"] as const) expect(kind(check("a", one, { holds, ...extra }))).toBe("check");
     // Поверх неё открыли съёмку или еженедельную: держит всё та же.
@@ -71,6 +71,21 @@ describe("the single workplace action", () => {
     expect(kind(check("m", "monthly"))).toBe("step");
   });
 
+  it.each([["weekly", 1], ["monthly", 21], ["reference", 3]] as const)("a %s check nobody has pressed in leaves the main key to the chosen item; with one step done it does not", (kind, steps) => {
+    const value = state(), go = { kind: "check", label: "Продолжить проверку ВАЦ" }, waits = Array.from({ length: steps }, () => ({ status: "pending" })), left = { text: "Снимите ВО.004 с кабелей", press: "p1" };
+    /** Главная клавиша с выбранным изделием и без него. */
+    const keys = (extra: object) => {
+      value.session!.checks = [{ id: "c", version: 1, kind, status: "pending", phases: waits, result_text: null, refusal: null, holds: null, on_cables: null, started_at: "", finished_at: null, ...extra } as never];
+      return [benchMainAction(value, target, plan), benchMainAction(value, null, null)];
+    };
+    expect(keys({})).toEqual([{ kind: "measure", label: "Измерить" }, go]);   // открыта по ошибке; ничего не выбрано — на стенде больше делать нечего
+    // Один шаг сделан. У еженедельной он единственный: она кончилась, и сначала снимают переход; к остальным возвращаются.
+    const one = kind === "weekly" ? { status: "passed", phases: [{ status: "passed" }], finished_at: "x" } : { phases: [{ status: "passed" }, ...waits.slice(1)], holds: "Идёт проверка ВАЦ: сначала закончите её" };
+    expect(keys({ ...one, on_cables: left })).toEqual(Array(2).fill(kind === "weekly" ? { kind: "removed", label: "Снято — к изделиям" } : go));
+    // «Измерить» нажали, а развёртка не удалась: мера на кабелях та же.
+    expect(keys({ status: "refused", refusal: { code: "refused", message: "" }, holds: "Идёт проверка ВАЦ: сначала закончите её", on_cables: left })).toEqual([go, go]);
+  });
+
   it("what a check has left on the cables comes off before any item, whatever became of the check; the word of the server alone decides", () => {
     const value = state(), LEFT = { text: "Снимите ВО.004 с кабелей", press: "p1" };
     const check = (id: string, kind: "monthly" | "reference" | "weekly", extra: object = {}) => ({ id, version: 1, kind, status: "pending" as const, phases: [], result_text: null, refusal: null, started_at: "", finished_at: null, ...extra });
@@ -79,9 +94,9 @@ describe("the single workplace action", () => {
     at(check("w", "weekly", over));
     expect(benchMainAction(value, target, plan)).toEqual({ kind: "removed", label: "Снято — к изделиям" });
     for (const kind of ["weekly", "monthly", "reference"] as const) expect(at(check("a", kind, over))).toEqual(["removed", "removed"]);
-    // Начали заново или другую поверх: шаг проверки ждёт — ведут к нему; съёмку могли открыть случайно, и выбранное изделие важнее её.
-    expect(at(check("a", "monthly", given), check("b", "monthly"))).toEqual(["check", "check"]);
-    expect(at(check("a", "reference", given), check("b", "reference"))).toEqual(["removed", "check"]);
+    // Начали заново или другую поверх, «Измерить» в ней ещё не нажимали: открыть её могли случайно, и выбранное изделие важнее — но сначала снять.
+    for (const kind of ["weekly", "monthly", "reference"] as const) expect(at(check("a", kind, given), check("b", kind, { holds: null }))).toEqual(["removed", "check"]);
+    expect(at(check("a", "monthly", given), check("b", "monthly"))).toEqual(["check", "check"]);   // прежний сервер о нажатом не говорит
     expect(at(check("a", "monthly", { holds: "Идёт ежемесячная проверка ВАЦ: сначала закончите её", on_cables: LEFT }))).toEqual(["check", "check"]);
     // Сказали «снято», откалибровали заново или сервер об этом не говорит — изделия.
     expect(at(check("w", "weekly", { ...over, on_cables: null }))).toEqual(["measure", "measure"]);

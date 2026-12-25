@@ -183,9 +183,10 @@ export function benchMainAction(state: VnaBenchState, target: VnaBenchTarget | n
     || session.checks.some((check) => check.status === "running"));
   if (running) return { kind: "wait", label: "Выполняется…", reason: "Дождитесь завершения текущего действия" };
   // Проверка держит стенд или ждёт подключения, а её окно закрыто: ничего не выполняется — следующий шаг там. Без калибровки её не
-  // продолжить. Съёмку кривой могли открыть и случайно: пока «Измерить» в ней не нажимали, выбранное изделие меряют.
+  // продолжить. Открыть любую могли и случайно: пока «Измерить» в ней не нажимали, выбранное изделие меряют. Прежний сервер о нажатом не
+  // говорит (поля `holds` нет) — тогда еженедельная и ежемесячная идут первыми, как шли.
   const begun = begunCheck(session), waits = begun ?? session?.checks.find((check) => check.status === "pending");
-  if (waits && state.calibration.valid && (begun || !target || !isCurveRun(waits))) return { kind: "check", label: "Продолжить проверку ВАЦ" };
+  if (waits && state.calibration.valid && (begun || !target || waits.holds === undefined && !isCurveRun(waits))) return { kind: "check", label: "Продолжить проверку ВАЦ" };
   // Проверке делать больше нечего, а её мера, может быть, ещё на кабелях: сначала снять. Не пройдена — изделий не измерит никто, дальше
   // снова проверка.
   if (onCables(session) && state.calibration.valid) return stopped(state) ? { kind: "check", label: "Проверить ВАЦ", failed: true } : { kind: "removed", label: TAKEN_OFF };

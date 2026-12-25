@@ -345,7 +345,7 @@ def kit_response(standard: KitStandard, hz: float, system_z0: float = 50.0) -> c
 # S2VNA describes the loads and the jumper of the 6650F27 as ideal ones, and no file says what they really are. So the makers' documents
 # decide what the piece itself may take (25.12.2026; preliminary until they are compared with the real kit and СТО изм. 3 is signed):
 # - a load reflects «≤ −31 дБ» by the passport of the kit (раздел 2, табл. 1, с. 2). The limit before was of РЭ S50180 ч. 1, табл. 13 —
-#   ±0,005 to 10 GHz, ±0,008 above: of a load whose actual value has been determined, and a good one of ours could not pass by it;
+#   ±0,005 to 10 GHz, ±0,008 above: of a load whose actual value has been determined, and a good one of ours may be out by it;
 # - the jumper takes away up to 0,2 dB, as an adapter of its kind may (РЭ ADP1A, табл. 2.6, с. 19); its own passport gives no figure. It
 #   never adds: what comes out above the description is the VNA's.
 LOAD_OWN_GAMMA = 0.0282
