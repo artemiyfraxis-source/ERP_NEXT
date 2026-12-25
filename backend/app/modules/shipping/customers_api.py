@@ -1,7 +1,7 @@
 """HTTP справочника заказчиков. Читают «Отгрузка» и «Отгрузка — склад»; пишет право, которое правит отправки
 (`shipping_editor_principal`: правка любого из двух разделов) — и архив с возвратом тоже.
 
-Каждая команда отвечает заказчиком целиком: `{"customer": …}`. Маршруты встают в роутер отгрузки (`api.py`) — оттуда же право
+Каждая команда отвечает заказчиком целиком: `{"customer": …, "notice": …}`; `notice` — что проверить человеку, или null. Маршруты встают в роутер отгрузки (`api.py`) — оттуда же право
 правки, доступ к базе и перевод отказов в HTTP."""
 
 from collections.abc import Callable
@@ -139,7 +139,8 @@ def add_customer_routes(router: APIRouter, *, editor: Callable, uow_factory: Cal
     Uow = Annotated[Callable, Depends(uow_factory)]
 
     def answer(operation: Callable[[], CustomerSummary]) -> dict:
-        return {"customer": customer_result(run(operation))}
+        row = run(operation)
+        return {"customer": customer_result(row), "notice": row.notice or None}
 
     @router.get("/customers")
     def customers_directory(

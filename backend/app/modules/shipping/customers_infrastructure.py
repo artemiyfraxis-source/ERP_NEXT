@@ -260,13 +260,14 @@ class SqlAlchemyCustomerDirectory:
         )).order_by(CustomerRow.updated_at.desc())))
 
     def _called(self, key: str) -> list[CustomerRow]:
-        """Действующие заказчики, между которыми решается написание: кого так называют сейчас, а нет таких — кого называли."""
+        """Действующие, между которыми решается написание: названный так сейчас без ИНН (он один — UNIQUE), иначе все
+        названные так сейчас, иначе те, кого так называли раньше."""
         live = [row for row in self.claimants(key) if row.archived_at is None]
-        return [row for row in live if row.name_key == key] or live
+        now = [row for row in live if row.name_key == key]
+        return [row for row in now if row.inn is None] or now or live
 
     def owner(self, key: str) -> CustomerRow | None:
-        """Чьё написание: единственного действующего, кого так называют; никого так не называют — единственного, кого так
-        называли раньше. Несколько — ничьё: не угадываем. Архивный не владеет ничем."""
+        """Чьё одно лишь название — единственного из `_called`. Несколько — ничьё: не угадываем. Архивный не владеет ничем."""
         called = self._called(key)
         return called[0] if len(called) == 1 else None
 
@@ -312,7 +313,7 @@ class SqlAlchemyCustomerDirectory:
                               version=1)
             self.session.add(row)
             self.claim_name(row, now)
-        elif number and row.inn is None:
+        elif number and row.inn is None and not self.by_inn(number):  # чужой (архивный) ИНН другому не приписываем
             row.inn, row.version = number, row.version + 1  # название уже было известно, ИНН узнали позже
         return row
 
@@ -405,7 +406,18 @@ class SqlAlchemyCustomerDirectory:
         return self._locked(CustomerRow, CustomerRow.id == customer_id)
 
     def locked_value(self, customer_id: UUID, value_id: UUID) -> CustomerUseRow | None:
-        return self._locked(CustomerUseRow, CustomerUseRow.id == value_id, CustomerUseRow.customer_id == customer_id)
+        """Накопленное значение под замком; ТК — вместе с остальными ТК заказчика: возврат одной передаёт «поставила ТК»
+        другой. Замки по порядку id и раньше заказчика — встречные операции не ждут друг друга по кругу."""
+        mine = CustomerUseRow.id == value_id, CustomerUseRow.customer_id == customer_id
+        if self.session.scalar(select(CustomerUseRow.kind).where(*mine)) == "carrier":
+            self.carriers(customer_id, lock=True)
+        return self._locked(CustomerUseRow, *mine)
+
+    def carriers(self, customer_id: UUID, *, lock: bool = False) -> list[CustomerUseRow]:
+        query = select(CustomerUseRow).where(CustomerUseRow.customer_id == customer_id, CustomerUseRow.kind == "carrier").order_by(CustomerUseRow.id)
+        if lock:
+            query = query.with_for_update(key_share=True).execution_options(populate_existing=True)
+        return list(self.session.scalars(query))
 
     def locked_carrier_source(self, customer_id: UUID) -> CustomerUseRow | None:
         """Накопленное значение, которое поставило нынешнюю ТК заказчика. Под замком — раньше заказчика, как у накопления."""

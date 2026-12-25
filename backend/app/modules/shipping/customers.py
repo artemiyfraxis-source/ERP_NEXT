@@ -276,3 +276,4 @@ class CustomerSummary:
     address_records: tuple[AddressRecord, ...] = ()
     contact_records: tuple[ContactRecord, ...] = ()
     values: tuple[OldValue, ...] = ()  # накопленные значения: разобранные и нет
+    notice: str = ""  # что стоит проверить человеку после команды; отказом не является

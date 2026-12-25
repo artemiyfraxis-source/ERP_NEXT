@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -86,19 +86,26 @@ def _customer(uow: UnitOfWork, customer_id: UUID, version: int | None = None, *,
 
 
 def _refuse_taken(uow: UnitOfWork, *, key: str, inn: str | None, own_id: UUID | None = None) -> None:
-    """Название и ИНН держит действующий заказчик. Архивный не держит ничего — только при заведении нового напоминаем,
-    что такой уже был."""
+    """Нынешнее название и ИНН держит действующий заказчик; прежнее написание свободно (`_former_notice`). Архивный не
+    держит ничего — только при заведении нового напоминаем, что такой уже был."""
     if inn:
         for other in uow.customers.by_inn(inn):
             if other.id != own_id and other.archived_at is None:
                 raise ShippingConflict(f"ИНН {inn} уже записан у заказчика «{other.name}»")
     # Одно название у двух организаций бывает, но тогда их различает ИНН — у обеих.
-    others = [other for other in uow.customers.claimants(key) if other.id != own_id and not (inn and other.inn and inn != other.inn)]
+    others = [other for other in uow.customers.claimants(key)
+              if other.id != own_id and other.name_key == key and not (inn and other.inn and inn != other.inn)]
     for other in others:
         if other.archived_at is None:
             raise ShippingConflict(f"Заказчик с таким названием уже есть: «{other.name}». Другая организация — укажите ИНН у обеих")
     if others and own_id is None:
         raise ShippingConflict(f"Заказчик «{others[0].name}» с таким названием в архиве: верните его или укажите ИНН у обоих")
+
+
+def _former_notice(uow: UnitOfWork, key: str, own_id: UUID | None = None) -> str:
+    former = [f"«{other.name}»" for other in uow.customers.claimants(key)
+              if other.id != own_id and other.archived_at is None and other.name_key != key]
+    return f"Так раньше назывался заказчик {', '.join(former)}: проверьте, что это не он" if former else ""
 
 
 def _customer_values(fields: Mapping[str, Any], by: By, row: Any = None) -> dict:
@@ -138,11 +145,12 @@ def create_customer(fields: Mapping[str, Any], by: By, uow: UnitOfWork) -> Custo
     with uow:
         values = _customer_values(fields, by)
         _refuse_taken(uow, key=values["name_key"], inn=values.get("inn"))
+        notice = _former_notice(uow, values["name_key"])
         row = uow.customers.new_customer(by.now, **values)
         uow.customers.claim_name(row, by.now)
         _audit(uow, row.id, "created", by, {
             key: _plain(value) for key, value in values.items() if key != "name_key" and value not in (None, "")})
-        return _done(uow, row.id)
+        return replace(_done(uow, row.id), notice=notice)
 
 
 def edit_customer(customer_id: UUID, version: int, fields: Mapping[str, Any], by: By, uow: UnitOfWork) -> CustomerSummary:
@@ -161,8 +169,9 @@ def edit_customer(customer_id: UUID, version: int, fields: Mapping[str, Any], by
             uow.customers.claim_name(row, by.now)
         if source is not None and "after_default_carrier" in details:
             source.sets_carrier = False  # ТК теперь выбрал человек: возврат накопленного её не снимет
+        notice = _former_notice(uow, row.name_key, row.id) if renamed else ""
         _audit(uow, row.id, "edited", by, {"customer": row.name, **details})
-        return _done(uow, row.id)
+        return replace(_done(uow, row.id), notice=notice)
 
 
 def archive_customer(customer_id: UUID, version: int, archived: bool, by: By, uow: UnitOfWork) -> CustomerSummary:
@@ -424,8 +433,15 @@ def return_value(customer_id: UUID, value_id: UUID, version: int, by: By, uow: U
         record_id = row.address_id or row.contact_id
         if row.decision == ADDED and row.kind == CARRIER:
             if row.sets_carrier:  # ТК поставило это значение, и человек её с тех пор не менял
-                customer.default_carrier, customer.version, row.sets_carrier = "", customer.version + 1, False
-                details["carrier_cleared"] = "да"
+                row.sets_carrier = False
+                uow.customers.flush()
+                heir = next((other for other in uow.customers.carriers(customer_id) if other.id != row.id and other.decision == ADDED
+                             and master_carrier(other.value) == customer.default_carrier), None)
+                if heir is not None:
+                    heir.sets_carrier = True  # на той же ТК стоит ещё одно решение: ТК остаётся, снимет её его возврат
+                else:
+                    customer.default_carrier, customer.version = "", customer.version + 1
+                    details["carrier_cleared"] = "да"
         elif row.decision == ADDED:
             record = _record(uow, row.kind, customer_id, record_id)
             others = [item for item in uow.customers.values_of(record.id) if item.id != row.id]
