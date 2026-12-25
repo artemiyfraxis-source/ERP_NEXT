@@ -1,4 +1,4 @@
-import { CALIBRATION_REFUSALS, fixtureChain, refusalText, type VnaBenchCheck, type VnaBenchFixture, type KitBand, type KitCaptureInput, type KitPiece, type KitView, type VnaBenchFailureView, type VnaRetrySaid, type VnaBenchItem, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchStepKey, type VnaBenchTarget } from "./vnaBenchApi";
+import { CALIBRATION_REFUSALS, fixtureChain, refusalText, type VnaBenchCheck, type VnaBenchFixture, type KitBand, type KitCaptureInput, type KitPiece, type KitView, type VnaBenchFailureView, type VnaRetrySaid, type VnaBenchItem, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchStepKey, type VnaBenchTarget, type VnaOnCables } from "./vnaBenchApi";
 
 /** Шаги калибровки, которые прислал сервер: с 26.11.2026 — одна «Калибровка АКМ» (доверительный тест и нагрузку
  *  владелец отменил); старый сеанс — свои четыре шага. */
@@ -102,13 +102,13 @@ export const isCurveRun = (check: VnaBenchCheck) => check.mode === "reference";
 export const CURVE_ELSEWHERE = "Кривую снимают в новом окне";
 /** Проверка, которую продолжают: в ней нажимали «Измерить». Какая — говорит сервер. */
 export const begunCheck = (session: VnaBenchSession | null): VnaBenchCheck | null => session?.checks.find((check) => check.holds) ?? null;
-/** Что снять с кабелей, прежде чем мерить изделия: «Снимите ВО.004 с кабелей». "" — ничего: сервер замеру не откажет. Кабелей не видит никто,
+/** Что снять с кабелей, прежде чем мерить изделия: «Снимите ВО.004 с кабелей». null — ничего: сервер замеру не откажет. Кабелей не видит никто,
  *  кроме оператора, — поэтому говорит сервер, а кончается это его словом или новой калибровкой. */
-export const onCables = (session: VnaBenchSession | null): string => session?.checks.find((check) => check.on_cables)?.on_cables ?? "";
-/** Проверке делать больше нечего, а её мера, может быть, ещё на кабелях. Не пройдена — замеры стоят, и дальше снова проверка, а не изделия. */
-const toTakeOff = (state: VnaBenchState, session: VnaBenchSession | null): boolean =>
-  Boolean(onCables(session)) && state.calibration.valid && !state.due?.some((due) => due.status === "failed");
-const TAKEN_OFF = "Снято — к изделиям";
+export const onCables = (session: VnaBenchSession | null): VnaOnCables | null => session?.checks.find((check) => check.on_cables)?.on_cables ?? null;
+/** Потерян замер изделия или меры — не шаг проверки и не показ экрана. */
+export const lostSweep = (session: VnaBenchSession | null): boolean => session?.state === "recovery_required"
+  && Boolean(session.failure?.target || session.failure?.capture);
+const TAKEN_OFF = "Снято — к изделиям", stopped = (state: VnaBenchState) => Boolean(state.due?.some((due) => due.status === "failed"));
 
 /** Only UI navigation is derived here; the server remains the authority for commands and verdicts. */
 export function benchMainAction(state: VnaBenchState, target: VnaBenchTarget | null, plan: VnaBenchPlan | null): BenchAction {
@@ -123,7 +123,10 @@ export function benchMainAction(state: VnaBenchState, target: VnaBenchTarget | n
     || session.checks.some((check) => check.status === "pending" || check.status === "running"));
   if (running) return { kind: "wait", label: "Выполняется…", reason: "Дождитесь завершения текущего действия" };
   if (!session) return { kind: "open", label: target?.kind === "assembly" ? "Открыть сеанс для КБ" : "Открыть сеанс" };
-  if (toTakeOff(state, session)) return { kind: "removed", label: TAKEN_OFF };
+  // Проверке делать больше нечего, а её мера, может быть, ещё на кабелях: сначала снять. Не пройдена — изделий не измерит никто, дальше
+  // снова проверка.
+  if (onCables(session) && state.calibration.valid) return !stopped(state) ? { kind: "removed", label: TAKEN_OFF }
+    : { kind: "wait", label: "Измерить", reason: "Сначала пройдите проверку ВАЦ: «···», «Проверки ВАЦ»" };
   // Калибровка сеанса не годится объекту (полоса, шаг прил. А.2): новый сеанс на нужной сетке и снова АКМ (владелец 02.12.2026).
   if (plan?.refusal?.code === "other_calibration") return { kind: "open", label: plan.grid_step_mhz ? "Откалибровать на частой сетке" : "Откалибровать под этот объект",
     reason: "" };

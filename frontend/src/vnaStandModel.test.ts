@@ -232,11 +232,16 @@ it("never calls the stand ready while a failed check of the VNA stops the measur
   expect(status({ state: stopped, target: kb, plan: {} as VnaBenchPlan, item: { target: kb, verdict } as never }).text).toBe("Годен");
   expect(status({ state: stopped, action: { kind: "check", label: "Продолжить проверку ВАЦ" } }))
     .toEqual({ tone: "warn", text: "Проверка ВАЦ ждёт", detail: "Проверка не закончена: что и куда подключить — в её окне." });
+  // Мера непройденной ещё на кабелях: главная клавиша ведёт к новой проверке, а незаконченной нет.
+  expect(status({ state: stopped, target: kb, action: { kind: "check", label: "Проверить ВАЦ", failed: true } })).toMatchObject({ tone: "danger", text: "Замеры остановлены" });
 });
 
 it("a piece of a check on the cables: the stand is not ready, whatever is chosen", () => {
   const action = { kind: "removed" as const, label: "Снято — к изделиям" };
   for (const extra of [{}, { target: kb }, { target: kb, plan: {} as VnaBenchPlan }]) expect(status({ state: stateOf({ session: sessionOf() }), action, ...extra })).toEqual({ tone: "warn", text: "Кабели заняты" });
+  // И когда потерян замер изделия: повторять нечего, пока её не сняли. Показ экрана повторяют и так.
+  const stuck = (failure: object) => status({ state: stateOf({ session: sessionOf({ state: "recovery_required", can_retry: true, failure: { text: "", detail: null, ...failure } }) }), action });
+  expect([stuck({ target: kb }).text, stuck({ capture: { standard_id: "p" } }).text, stuck({}).text]).toEqual(["Кабели заняты", "Кабели заняты", "Последний шаг не выполнен"]);
 });
 
 it("walks from no session to ready: warm-up, calibration, nothing chosen, plan, ready", () => {

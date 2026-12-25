@@ -1229,7 +1229,11 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
   /** Новый сеанс под объект: на частой сетке (шаг прил. А.2 выбранной КБ) или на полосе ЭТК КБ / сетке «ОТК — переход». */
   const reopenInput = (): VnaBenchSessionInput | undefined => plan?.grid_step_mhz ? { step_mhz: plan.grid_step_mhz } : sessionInput(target);
   async function execute() {
-    if (action.kind === "removed") { if (session && canEdit && !busy) await act("check-piece", () => vnaBenchApi.pieceRemoved(session.id, session.version)); return; }
+    if (action.kind === "removed") {
+      const left = onCables(session);
+      if (session && left && canEdit && !busy) await act("check-piece", () => vnaBenchApi.pieceRemoved(session.id, session.version, left.press));
+      return;
+    }
     if (!canEdit || busy || actionReason) return;
     if (action.kind === "open") { await open(session ? reopenInput() : sessionInput(target)); return; }
     if (!session) return;
@@ -1365,7 +1369,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
         <span className="machine-muted">{gridText ? `Сетка ${gridText}. ` : ""}{STEP_HINTS.calibration}</span></>;
     }
     if (running) return <strong>{hint}</strong>;
-    if (action.kind === "removed") return <strong role="status">{onCables(session)}</strong>;
+    if (action.kind === "removed") return <strong role="status">{onCables(session)?.text}</strong>;
     if (target && plan && !plan.refusal && !verdict?.final) {
       return <>{plan.connection_hint && <strong>{plan.connection_hint}</strong>}
         <span className="machine-muted">Калибровка {clock(state.calibration.calibrated_at)} покрывает {bandMhz(plan.band_mhz[0], plan.band_mhz[1])}
@@ -1392,7 +1396,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     // Повторный замер (СТО ФРАК-002 п. 12.4.1): КБ с записанным замером — сразу форма причины; после отказа сервера
     // `remeasure_reason` (объект уже измерен в сеансе, замер из другого сеанса) — тоже, с сохранённым текстом.
     if (action.kind === "removed") return stopOnly ? null : <HandKey key="removed" className="primary vnac-big" disabled={busy} onPress={() => void execute()}>{action.label}</HandKey>;
-    if (!finalShown && (remeasureAsked || kbOnRecord())) return remeasureForm();
+    if (!finalShown && !onCables(session) && (remeasureAsked || kbOnRecord())) return remeasureForm();
     if (finalShown) return null;
     // Пока не выбрано, что меряем, кнопки «Измерить» нет: причина — строкой рядом (рендер владельца 21.12.2026).
     if (!target && action.kind === "measure") return null;

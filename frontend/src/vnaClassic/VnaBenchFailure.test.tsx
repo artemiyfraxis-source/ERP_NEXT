@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { VnaBench } from "./VnaBench";
 import { productionApi } from "../api";
@@ -287,7 +287,7 @@ it("the same item through other adapters: the plan on the screen is not the lost
   expect(key).toBeDisabled();
 });
 
-it.each([["may be on the cables", "Снимите ВО.009 с кабелей", "Начните проверку заново."],   // замеру сервер откажет
+it.each([["may be on the cables", { text: "Снимите ВО.009 с кабелей", press: "p1" }, "Начните проверку заново."],   // замеру сервер откажет
   ["is off the cables", null, "Измерьте выбранное — или начните проверку заново."]])(
 "a lost phase of a check whose piece %s: «Повторить» is the main key only while nothing else is chosen", async (_, on_cables, advice) => {
   const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state({ state: "ready", failure: null, error: null, can_retry: false }));
@@ -303,6 +303,26 @@ it.each([["may be on the cables", "Снимите ВО.009 с кабелей", "
   expect(screen.getByRole("button", { name: "Повторить: контрольная мера СИ.009" }).closest("[role=alert]")).toHaveTextContent(
     `«Повторить» снимет фазу проверки: контрольная мера СИ.009. ${advice}`);
   expect(retry).not.toHaveBeenCalled();
+});
+
+it("a lost sweep of an item, and the control adapter may be on the cables: here too it comes off first, and «Повторить» waits for the word", async () => {
+  const check = { id: "k1", version: 41, kind: "weekly" as const, status: "passed" as const, phases: [], result_text: null, refusal: null, on_cables: { text: "Снимите ВО.004 с кабелей", press: "p7" }, started_at: FROM, finished_at: "x" };
+  vi.spyOn(vnaBenchApi, "plan").mockRejectedValue(new Error("план здесь не важен"));
+  const before = lost(si("СИ.035"), "СИ.035"), after = lost(si("СИ.035"), "СИ.035");
+  before.session!.checks = [check]; after.session!.checks = [{ ...check, on_cables: null }];
+  const said = vi.spyOn(vnaBenchApi, "pieceRemoved").mockImplementation(async () => { vi.spyOn(vnaBenchApi, "state").mockResolvedValue(after); return after; });
+  show(before);
+  const key = await screen.findByRole("button", { name: "Снято — к изделиям" }), repeat = () => screen.getByRole("button", { name: "Повторить: СИ.035" });
+  await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
+  for (let turn = 0; turn < 3; turn += 1) await act(async () => {});   // план ответил: дальше клавишу держит только слово о кабелях
+  expect([key.className.split(" ")[0], repeat().className, (repeat() as HTMLButtonElement).disabled]).toEqual(["primary", "secondary", true]);
+  expect(repeat().closest("[role=alert]")).toHaveTextContent("Снимите ВО.004 с кабелей и подтвердите, потом подключите СИ.035 напрямую и нажмите «Повторить».");
+  expect(repeat().closest("[role=alert]")).not.toHaveTextContent("Можно и просто продолжить");
+  expect(document.querySelector(".vnac-strip-text")).toHaveTextContent("Кабели заняты");
+  fireEvent.click(key);
+  await waitFor(() => expect(said).toHaveBeenCalledExactlyOnceWith("s1", 41, "p7"));
+  await waitFor(() => expect(repeat()).toHaveClass("primary"));
+  expect(screen.queryByRole("button", { name: "Снято — к изделиям" })).toBeNull();
 });
 
 it("the phase of a check is repeated with the check the screen is in", async () => {

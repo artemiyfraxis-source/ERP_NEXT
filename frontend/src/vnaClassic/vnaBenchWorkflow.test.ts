@@ -203,10 +203,12 @@ it("while a new reference curve waits for a connection, the main key says where 
 
 it("what a check has left on the cables comes off first here too, once no check waits and none has stopped the measurements", () => {
   const at = (check: object, extra: object = {}, chosen: VnaBenchTarget | null = target) => { const value = { ...state(), ...extra };
-    value.session = { ...value.session!, checks: [{ id: "c", version: 1, kind: "weekly", mode: "compare", status: "passed", phases: [], result_text: null, refusal: null, on_cables: "Снимите ВО.004 с кабелей", started_at: "", finished_at: "x", ...check }] };
-    return benchMainAction(value as VnaBenchState, chosen, plan).kind; };
-  expect([at({}), at({}, {}, null), at({ on_cables: null }), at({ status: "pending", finished_at: null })]).toEqual(["removed", "removed", "measure", "wait"]);
-  expect(at({ status: "failed" }, { due: [{ kind: "weekly", due_at: null, last_at: "x", status: "failed" }] })).toBe("measure");
+    value.session = { ...value.session!, checks: [{ id: "c", version: 1, kind: "weekly", mode: "compare", status: "passed", phases: [], result_text: null, refusal: null, on_cables: { text: "Снимите ВО.004 с кабелей", press: "p1" }, started_at: "", finished_at: "x", ...check }] };
+    return benchMainAction(value as VnaBenchState, chosen, plan); };
+  expect([at({}), at({}, {}, null), at({ on_cables: null }), at({ status: "pending", finished_at: null })].map((one) => one.kind)).toEqual(["removed", "removed", "measure", "wait"]);
+  // Не пройдена: изделий не измерит никто, дальше снова проверка.
+  expect(at({ status: "failed" }, { due: [{ kind: "weekly", due_at: null, last_at: "x", status: "failed" }] })).toEqual(
+    { kind: "wait", label: "Измерить", reason: "Сначала пройдите проверку ВАЦ: «···», «Проверки ВАЦ»" });
 });
 
 it("the check the screen is in: the last one that has not finished, a lost sweep of its phase included", () => {

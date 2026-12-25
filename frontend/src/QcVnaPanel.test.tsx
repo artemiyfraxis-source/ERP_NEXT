@@ -106,10 +106,22 @@ it("a check of the VNA that waits is finished at the bench: the panel says so an
 
 it("what a check has left on the cables is said off at the bench: the panel names it and measures nothing", async () => {
   const left = bench([]);
-  left.session!.checks = [{ id: "c1", version: 3, kind: "weekly", status: "passed", phases: [], on_cables: "Снимите ВО.004 с кабелей", result_text: null, refusal: null, started_at: "2026-12-08T10:05:00+01:00", finished_at: "2026-12-08T10:06:00+01:00" }];
+  left.session!.checks = [{ id: "c1", version: 3, kind: "weekly", status: "passed", phases: [], on_cables: { text: "Снимите ВО.004 с кабелей", press: "p1" }, result_text: null, refusal: null, started_at: "2026-12-08T10:05:00+01:00", finished_at: "2026-12-08T10:06:00+01:00" }];
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(left);
   open();
   expect(await screen.findByText("Снимите ВО.004 с кабелей и подтвердите это в окне стенда: «Снято — к изделиям».")).toBeInTheDocument();
+  await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
+  expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Закрыть сеанс"]);
+});
+
+it("a failed check with its piece still on the cables: the panel sends to the checks and measures nothing", async () => {
+  const failed = bench([]);
+  failed.due = [{ kind: "weekly", due_at: null, last_at: "2026-12-08T10:06:00+01:00", status: "failed" }];
+  failed.session!.checks = [{ id: "c1", version: 3, kind: "weekly", status: "failed", phases: [], on_cables: { text: "Снимите ВО.004 с кабелей", press: "p1" }, result_text: null, refusal: null, started_at: "2026-12-08T10:05:00+01:00",
+    finished_at: "2026-12-08T10:06:00+01:00" }];
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(failed);
+  open();
+  expect(await screen.findByText("Проверка ВАЦ не пройдена — замеры остановлены. Что делать — в окне стенда: «Проверить ВАЦ».")).toBeInTheDocument();
   await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
   expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Закрыть сеанс"]);
 });

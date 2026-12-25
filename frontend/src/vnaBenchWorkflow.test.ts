@@ -72,7 +72,7 @@ describe("the single workplace action", () => {
   });
 
   it("what a check has left on the cables comes off before any item, whatever became of the check; the word of the server alone decides", () => {
-    const value = state(), LEFT = "Снимите ВО.004 с кабелей";
+    const value = state(), LEFT = { text: "Снимите ВО.004 с кабелей", press: "p1" };
     const check = (id: string, kind: "monthly" | "reference" | "weekly", extra: object = {}) => ({ id, version: 1, kind, status: "pending" as const, phases: [], result_text: null, refusal: null, started_at: "", finished_at: null, ...extra });
     const at = (...checks: ReturnType<typeof check>[]) => { value.session!.checks = checks; return [benchMainAction(value, target, plan).kind, benchMainAction(value, null, null).kind]; };
     const over = { status: "passed", finished_at: "x", on_cables: LEFT }, given = { status: "refused", refusal: { code: "stopped", message: "" }, on_cables: LEFT };
@@ -85,9 +85,10 @@ describe("the single workplace action", () => {
     expect(at(check("a", "monthly", { holds: "Идёт ежемесячная проверка ВАЦ: сначала закончите её", on_cables: LEFT }))).toEqual(["check", "check"]);
     // Сказали «снято», откалибровали заново или сервер об этом не говорит — изделия.
     expect(at(check("w", "weekly", { ...over, on_cables: null }))).toEqual(["measure", "measure"]);
-    // Не пройдена: замеры стоят, дальше снова проверка. Калибровки нет: сначала она — АКМ встанет на место меры.
+    // Не пройдена: изделий не измерит никто, дальше снова проверка. Калибровки нет: сначала она — АКМ встанет на место меры.
     value.due = [{ kind: "weekly", due_at: null, last_at: "x", status: "failed" }];
-    expect(at(check("w", "weekly", { ...over, status: "failed" }))).toEqual(["measure", "measure"]);
+    expect(at(check("w", "weekly", { ...over, status: "failed" }))).toEqual(["check", "check"]);
+    expect(benchMainAction(value, target, plan)).toEqual({ kind: "check", label: "Проверить ВАЦ", failed: true });
     value.due = []; value.calibration.valid = false;
     expect(at(check("w", "weekly", over))).toEqual(["step", "step"]);
   });

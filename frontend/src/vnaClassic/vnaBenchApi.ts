@@ -320,6 +320,10 @@ export interface VnaBenchCheckPhase {
   result_text: string | null;
 }
 
+/** Что снять с кабелей — словами для строки — и нажатие «Измерить» в проверке, для которого это подключили: слово оператора — о нём и ни о чём
+ *  после него. */
+export interface VnaOnCables { text: string; press: string }
+
 export interface VnaBenchCheck {
   id: string;
   version: number;
@@ -333,8 +337,9 @@ export interface VnaBenchCheck {
    *  сами этого не считают. Прежний сервер поля не присылает. */
   holds?: string | null;
   /** «Снимите ВО.004 с кабелей»: мера этой проверки или контрольный переход, может быть, ещё на кабелях — и когда проверка закончена, начата
-   *  заново или брошена. Пока оператор не скажет, что снял (`pieceRemoved`), сервер откажет любому замеру. Не больше одной в сеансе. */
-  on_cables?: string | null;
+   *  заново или брошена. Пока оператор не скажет, что снял (`pieceRemoved`), сервер не измерит и не запишет ни одного изделия. Не больше
+   *  одной в сеансе. */
+  on_cables?: VnaOnCables | null;
   status: VnaBenchStatus;
   phases: VnaBenchCheckPhase[];
   result_text: string | null;
@@ -727,8 +732,8 @@ export const vnaBenchApi = {
   checkNext: (sessionId: string, checkId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/checks/${id(checkId)}/next`, { version }),
   /** «Снято — к изделиям»: мера проверки или контрольный переход сняты с кабелей. Слово оператора — в журнале ВАЦ. */
-  pieceRemoved: (sessionId: string, version: number) =>
-    post<VnaBenchState>(`/sessions/${id(sessionId)}/check-piece/removed`, { version }),
+  pieceRemoved: (sessionId: string, version: number, press: string) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/check-piece/removed`, { version, press }),
   /** Прервать текущую команду и вернуть прибор оператору. */
   /** Прервать сеанс. `dropCalibration` — оператор подтвердил, что действующая калибровка будет стёрта: без этого сервер откажет. */
   abort: (sessionId: string, version: number, dropCalibration = false) =>

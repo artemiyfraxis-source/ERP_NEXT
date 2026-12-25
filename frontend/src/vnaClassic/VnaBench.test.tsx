@@ -955,9 +955,9 @@ it("a curve whose last step was broken off is not thrown away here either: it ho
 });
 
 it("what a check has left on the cables: here too one line beside one key, and the word goes to the server", async () => {
-  const over = (on_cables: string | null) => state({ due: [{ kind: "weekly", due_at: null, last_at: null, status: "due" }], session: session({ version: 7, steps: allPassed, checks: [{ id: "c1", version: 7, kind: "weekly", mode: "compare", number: "ВО.004",
+  const over = (on_cables: { text: string; press: string } | null) => state({ due: [{ kind: "weekly", due_at: null, last_at: null, status: "due" }], session: session({ version: 7, steps: allPassed, checks: [{ id: "c1", version: 7, kind: "weekly", mode: "compare", number: "ВО.004",
     status: "passed", refusal: null, result_text: null, on_cables, started_at: "2026-12-23T12:00:00+01:00", finished_at: "2026-12-23T12:06:00+01:00", phases: [] }] }) });
-  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(over("Снимите ВО.004 с кабелей"));
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(over({ text: "Снимите ВО.004 с кабелей", press: "p1" }));
   const said = vi.spyOn(vnaBenchApi, "pieceRemoved").mockResolvedValue(over(null));
   render(<VnaBench canEdit />);
   const key = await screen.findByRole("button", { name: "Снято — к изделиям" });
@@ -969,7 +969,7 @@ it("what a check has left on the cables: here too one line beside one key, and t
   expect([..."N8B140", "Enter"].map((one) => fireEvent.keyDown(key, { key: one })).at(-1)).toBe(false);
   expect(said).not.toHaveBeenCalled();
   fireEvent.click(key);
-  await waitFor(() => expect(said).toHaveBeenCalledExactlyOnceWith("s1", 7));
+  await waitFor(() => expect(said).toHaveBeenCalledExactlyOnceWith("s1", 7, "p1"));
   await waitFor(() => expect(screen.queryByText("Снимите ВО.004 с кабелей")).toBeNull());
 });
 

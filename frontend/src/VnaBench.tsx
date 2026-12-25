@@ -28,7 +28,7 @@ import { HandKey } from "./VnaHandKey";
 import { afterWrite, dropped, pendingPicks, pickPort, withPicks, withShown, type Picks, type Port } from "./vnaPicks";
 import { AGAIN, bareTarget, benchKey, needAhead, portsWords, usePlanBefore, withChosen } from "./vnaPlanBefore";
 import { TYPED_TEXT, Typed, useByHand, useTyped } from "./vnaTyped";
-import { begunCheck, benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, checkStep, checkWhere, isCurveRun, isUnderway, kitDefaultFixtures, kitMainAction, linksKey, linksNamed, onCables, saidLinks, sideMark, openCheck, sameObject, withLinks, workingCheck, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
+import { begunCheck, benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, checkStep, checkWhere, isCurveRun, isUnderway, kitDefaultFixtures, kitMainAction, linksKey, linksNamed, lostSweep, onCables, saidLinks, sideMark, openCheck, sameObject, withLinks, workingCheck, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
 import {
   CALIBRATION_REFUSALS,
   arinstBenchApi,
@@ -1500,8 +1500,9 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     turned: (text, after) => { if (kitMode) kitTurned(text); else void reread(text, after, true); },
     // Второе касание кнопки «Вернуть переходы…» не должно попасть по «Повторить», пока на схеме ещё прежние.
     planning: Boolean(sessionId && target && !kitMode && !plan && !planError && !error) };
-  // Потеряно одно, на схеме другое: «Повторить» не главная — главное снова то, что делают с выбранным.
-  const lostOther = failedStep && session.can_retry ? lostElsewhere(session, chosen) : "", retryFirst = failedStep && !lostOther;
+  // Потеряно одно, на схеме другое: «Повторить» не главная — главное снова то, что делают с выбранным. Не главная и пока на кабелях, может
+  // быть, мера проверки: её повтор снял бы вместо изделия.
+  const lostOther = failedStep && session.can_retry ? lostElsewhere(session, chosen) : "", retryFirst = failedStep && !lostOther && !(action.kind === "removed" && lostSweep(session));
   // Потерян шаг проверки — повторяют его, клавишей полосы: «Продолжить проверку» и строка о проверках рядом были бы о том же.
   const lostCheck = Boolean(failedStep && session.failure?.check_id), begun = begunCheck(session);
   // Следующее дело — не замер: проверка или то, что после неё осталось на кабелях. План, стенд и причина перемера подождут.
@@ -1523,7 +1524,8 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
   async function execute() {
     if (action.kind === "check") { openChecks?.(); return; }
     if (action.kind === "removed") {
-      if (!session || !canEdit || busy || !await act("check-piece", () => vnaBenchApi.pieceRemoved(session.id, session.version))) return;
+      const left = onCables(session);
+      if (!session || !left || !canEdit || busy || !await act("check-piece", () => vnaBenchApi.pieceRemoved(session.id, session.version, left.press))) return;
       if (!target) scanNext();   // «к изделиям»: дальше — скан
       return;
     }
@@ -1932,7 +1934,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
       {past && item && <LastResult item={item} big={big}><ItemResult item={item} busy={busy || blockedStart} retryLabel={session && canEdit ? () => act("label", () => vnaBenchApi.printLabel(session.id, item.id, item.version)) : undefined} /></LastResult>}
       {planError && target && !aside && (!finalShown || redo) && standStatus.detail !== planError && <p className="vb-hint tone-warn">План замера не прочитан: {planError}</p>}
       {redo && failedStep && !planError && plan?.refusal && <p className="vb-hint tone-warn">Перемерить пока нельзя. {barred}</p>}</>;
-    const takeOff = action.kind === "removed" && <p className="vb-do" role="status">{onCables(session)}</p>;
+    const takeOff = action.kind === "removed" && <p className="vb-do" role="status">{onCables(session)?.text}</p>;
     if (resultUp && item) return <>{outcome(item)}{unready && <p className="vb-hint tone-warn">{dot(unready)}</p>}{finalShown && barred && <p className="vb-hint tone-warn">Перемерить пока нельзя. {barred}</p>}{calibrationAction && calibrationProblem && <p className="vb-hint tone-warn">{calibrationProblem}</p>}{tail}{takeOff}</>;
     if (running) return <><p className="vb-big">{standTitle.split(" · ")[0]}</p>{detail}{session?.command && <p className="cap">{session.command.label}{session.command.state === "queued" ? ", ждёт агента" : ""}{since ? `, с ${since}` : ""}</p>}</>;
     if (calibrating && session?.command) return <CalibrationProgress since={session.command.since} />;

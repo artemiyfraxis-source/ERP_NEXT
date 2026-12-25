@@ -32,6 +32,8 @@ const PLANS: Record<string, [VnaBenchTarget, object | null]> = {
   "своя сборка: ok": [own, usual], "своя сборка: without a correction": [own, { ...usual, adapters: [{ ...usual.adapters[0], corrected: false }] }], "своя сборка: refused": [own, { ...usual, refusal: { code: "adapter_uncharacterized", message: "сначала померьте" } }], "своя сборка: not read": [own, null],
   "СИ: another calibration": [si, { ...alone.plan, stand: undefined, refusal: { code: "other_calibration", message: "другая сетка" } }], "a kit": [kit, null],
 };
+const LEFT = [{ id: "c1", version: 1, kind: "weekly", mode: "compare", status: "passed", on_cables: { text: "Снимите ВО.004 с кабелей", press: "p1" }, phases: [], result_text: null, refusal: null,
+  started_at: "2026-12-22T09:00:00+01:00", finished_at: "2026-12-22T09:01:00+01:00" }];
 const failure = (over: object) => ({ state: "recovery_required", can_retry: true, failure: { text: "Не вышло.", detail: null, go_on: true, name: null, target: null, capture: null, check_id: null, ...over } });
 const COLD = [{ key: "calibration", status: "pending", result_text: null, refusal: null, finished_at: null }];
 const STEPS: Record<string, (target: VnaBenchTarget) => object> = {
@@ -42,8 +44,12 @@ const STEPS: Record<string, (target: VnaBenchTarget) => object> = {
   // «Измерить» в проверке нажали, а последний шаг прерван: она держит стенд — на кабелях её мера.
   "a begun check was broken off": () => ({ checks: [{ id: "c1", version: 1, kind: "monthly", status: "refused", holds: "Идёт ежемесячная проверка ВАЦ: сначала закончите её", phases: [1, 2].map((no) => ({ key: "thru", label: "Перемычка", status: no === 1 ? "passed" : "pending", connection_no: no,
     connections_total: 3, result_text: null })), result_text: null, refusal: { code: "stopped", message: "" }, started_at: "2026-12-22T09:00:00+01:00", finished_at: null }] }),
-  "a piece of a check is on the cables": () => ({ checks: [{ id: "c1", version: 1, kind: "weekly", mode: "compare", status: "passed", on_cables: "Снимите ВО.004 с кабелей", phases: [], result_text: null, refusal: null,
-    started_at: "2026-12-22T09:00:00+01:00", finished_at: "2026-12-22T09:01:00+01:00" }] }),
+  "a piece of a check is on the cables": () => ({ checks: LEFT }),
+  // «Измерить» в проверке отклонили, а изделие ждало повтора: ВО.004 на кабелях, потерянный шаг — на месте.
+  "this sweep is lost, a piece of a check is on the cables": (target) => ({ ...failure({ name: "она", target }), checks: LEFT }),
+  "another sweep is lost, a piece of a check is on the cables": () => ({ ...failure({ name: "другая", target: { ...kb, position: 9 } }), checks: LEFT }),
+  "a view is lost, a piece of a check is on the cables": () => ({ ...failure({}), checks: LEFT }),
+  "a failed check, its piece is on the cables": () => ({ stopped: true, checks: [{ ...LEFT[0], status: "failed" }] }),
   "a check of the VNA waits": () => ({ checks: [{ id: "c1", version: 1, kind: "monthly", status: "pending", phases: [{ key: "thru", label: "Перемычка", status: "pending", connection_no: 1, connections_total: 3, result_text: null }],
     result_text: null, refusal: null, started_at: "2026-12-22T09:00:00+01:00", finished_at: null }] }), "a failed check stops the VNA": () => ({ stopped: true }),
 };

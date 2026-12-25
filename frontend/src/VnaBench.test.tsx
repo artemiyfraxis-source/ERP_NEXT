@@ -1244,11 +1244,11 @@ it("one line and one key lead to the checks, whatever state they are in", async 
 });
 
 /** Проверка кончилась, а её контрольный переход, может быть, ещё на кабелях. */
-const LEFT = "Снимите ВО.004 с кабелей";
-const over = (extra: Partial<VnaBenchCheck> = {}): VnaBenchCheck => ({ ...taking(0), id: "w1", kind: "weekly", mode: "compare", status: "passed", finished_at: "2026-12-23T12:06:00+01:00", on_cables: LEFT, phases: [], ...extra });
+const LEFT = "Снимите ВО.004 с кабелей", ON_CABLES = { text: LEFT, press: "p1" };
+const over = (extra: Partial<VnaBenchCheck> = {}): VnaBenchCheck => ({ ...taking(0), id: "w1", kind: "weekly", mode: "compare", status: "passed", finished_at: "2026-12-23T12:06:00+01:00", on_cables: ON_CABLES, phases: [], ...extra });
 const DUE = [{ kind: "weekly" as const, due_at: null, last_at: null, status: "due" as const }];
 
-it("what a check has left on the cables: one line over one key; the word goes with the version on the screen, and the next scan is of an item", async () => {
+it("what a check has left on the cables: one line over one key; the word goes with what the screen shows, and the next scan is of an item", async () => {
   const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ due: DUE, session: session({ version: 7, steps: allPassed, checks: [over()] }) }));
   const free = state({ due: DUE, session: session({ version: 8, steps: allPassed, checks: [over({ on_cables: null })] }) });
   const said = vi.spyOn(vnaBenchApi, "pieceRemoved").mockImplementation(async () => { read.mockResolvedValue(free); return free; });
@@ -1259,14 +1259,14 @@ it("what a check has left on the cables: one line over one key; the word goes wi
   expect([document.querySelector(".vb-notice"), screen.queryByRole("button", { name: "Проверить ВАЦ" })]).toEqual([null, null]);   // срок проверки подождёт
   expect(document.activeElement).not.toBe(key);
   fireEvent.click(key);
-  await waitFor(() => expect(said).toHaveBeenCalledExactlyOnceWith("s1", 7));
+  await waitFor(() => expect(said).toHaveBeenCalledExactlyOnceWith("s1", 7, "p1"));
   await waitFor(() => expect(screen.queryByText(LEFT)).toBeNull());
   expect(screen.getByRole("button", { name: "Проверить ВАЦ" })).toBeInTheDocument();
   expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Скан этикетки или номер" }));
 });
 
 it("the word is only of a hand: a label scanned while the key has the focus gives none, and closing the checks does not leave the focus on it", async () => {
-  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(withChecks({ ...over({ on_cables: LEFT, holds: "Идёт еженедельная проверка ВАЦ: сначала закончите её", status: "pending", finished_at: null }), phases: [{ ...taking(0).phases[0], connection_no: null, connections_total: null }] }));
+  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(withChecks({ ...over({ holds: "Идёт еженедельная проверка ВАЦ: сначала закончите её", status: "pending", finished_at: null }), phases: [{ ...taking(0).phases[0], connection_no: null, connections_total: null }] }));
   vi.spyOn(vnaControlApi, "bench").mockResolvedValue(control());
   const done = withChecks(over()), next = vi.spyOn(vnaBenchApi, "checkNext").mockImplementation(async () => { read.mockResolvedValue(done); return done; }), said = vi.spyOn(vnaBenchApi, "pieceRemoved").mockResolvedValue(done);
   render(<VnaBench canEdit />);
@@ -1285,12 +1285,21 @@ it("the word is only of a hand: a label scanned while the key has the focus give
   expect(said).not.toHaveBeenCalled();
 });
 
-it("a failed weekly check: the measurements stand still, and what is next is a check — no word of the cables is asked for", async () => {
-  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ due: [{ kind: "weekly", due_at: null, last_at: "2026-12-23T12:06:00+01:00", status: "failed" }], session: session({ steps: allPassed, checks: [over({ status: "failed" })] }) }));
-  render(<VnaBench canEdit />);
-  expect(await screen.findByRole("button", { name: "Проверить ВАЦ" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Снято — к изделиям" })).toBeNull();
-  expect(document.querySelector(".vb-lamp")).toHaveTextContent("Замеры остановлены");
+it("a failed weekly check, its adapter still on the cables: the one key leads to the checks, with an item chosen too — nothing is offered to measure", async () => {
+  const done = item({ verdict: { code: "fail", worst_vswr: 1.2, worst_mhz: 9000, norm_vswr: 1.06, uncertainty: 0.01, reason: null, final: true }, recorded_at: "2026-12-23T12:01:00+01:00" });
+  for (const items of [[], [item({ refusal: { code: "refused", message: "Замер не записан" } })], [done]]) {
+    vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ due: [{ kind: "weekly", due_at: null, last_at: "2026-12-23T12:06:00+01:00", status: "failed" }],
+      session: session({ steps: allPassed, items, checks: [over({ status: "failed" })] }) }));
+    const { unmount } = render(<VnaBench canEdit />);
+    const key = await screen.findByRole("button", { name: "Проверить ВАЦ" });
+    await waitFor(() => expect([...document.querySelectorAll(".vna-bench button.primary")]).toEqual([key]));
+    for (const name of [/^Измерить/, "Перемерить", "Снято — к изделиям"]) expect(screen.queryByRole("button", { name })).toBeNull();
+    if (items[0] !== done) expect(document.querySelector(".vb-lamp")).toHaveTextContent("Замеры остановлены");
+    expect(document.querySelector(".vb-notice")).toHaveTextContent("Еженедельная проверка ВАЦ не пройдена");
+    fireEvent.click(key);
+    expect(await screen.findByRole("dialog", { name: "Проверки ВАЦ" })).toBeInTheDocument();
+    unmount();
+  }
 });
 
 /** Еженедельная кончилась «не пройдена»: `/state` это уже знает, а о контрольном переходе прочитано ещё до неё — «новую кривую снять можно». */

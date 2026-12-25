@@ -373,6 +373,10 @@ export interface VnaWeeklyValues { vswr_dev: number | null; vswr_limit: number |
 export interface VnaBenchRepeat { measure: string; places: string[]; label: string }
 export type VnaBenchRepeated = VnaBenchRepeat & { reason: string; by: string; at: string };
 
+/** Что снять с кабелей — словами для строки — и нажатие «Измерить» в проверке, для которого это подключили: слово оператора — о нём и ни о чём
+ *  после него. */
+export interface VnaOnCables { text: string; press: string }
+
 export interface VnaBenchCheck {
   id: string;
   version: number;
@@ -387,8 +391,9 @@ export interface VnaBenchCheck {
    *  сами этого не считают. Прежний сервер поля не присылает. */
   holds?: string | null;
   /** «Снимите ВО.004 с кабелей»: мера этой проверки или контрольный переход, может быть, ещё на кабелях — и когда проверка закончена, начата
-   *  заново или брошена. Пока оператор не скажет, что снял (`pieceRemoved`), сервер откажет любому замеру. Не больше одной в сеансе. */
-  on_cables?: string | null;
+   *  заново или брошена. Пока оператор не скажет, что снял (`pieceRemoved`), сервер не измерит и не запишет ни одного изделия. Не больше
+   *  одной в сеансе. */
+  on_cables?: VnaOnCables | null;
   started_at: string;
   finished_at: string | null;
   /** Какую меру сейчас можно измерить ещё раз (СТО изм. 3, 14.8.2) и какую уже повторяют: кто решил и почему. */
@@ -846,8 +851,8 @@ export const vnaBenchApi = {
   repeatMeasure: (sessionId: string, checkId: string, version: number, measure: string, reason: string) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/checks/${id(checkId)}/repeat`, { version, measure, reason }),
   /** «Снято — к изделиям»: мера проверки или контрольный переход сняты с кабелей. Слово оператора — в журнале ВАЦ. */
-  pieceRemoved: (sessionId: string, version: number) =>
-    post<VnaBenchState>(`/sessions/${id(sessionId)}/check-piece/removed`, { version }),
+  pieceRemoved: (sessionId: string, version: number, press: string) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/check-piece/removed`, { version, press }),
   /** Прервать текущую команду и вернуть прибор оператору. */
   /** Прервать сеанс. `dropCalibration` — оператор подтвердил, что действующая калибровка будет стёрта: без этого сервер откажет. */
   abort: (sessionId: string, version: number, dropCalibration = false) =>
