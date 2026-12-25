@@ -404,11 +404,13 @@ def test_the_pair_of_an_older_base_has_no_dead_end(sessions):  # noqa: F811
 
 def test_the_archive_names_the_cell_as_the_window_of_that_row_shows_it(sessions):  # noqa: F811
     """The rows of the sheet have the column «Артикул контакта (REEL)» and no BAG one; a row of the generator's form has the card's own cells alone."""
-    plant(sessions, _record(TER, "ДУБЛЬ-1"), archived="дубль")
+    duplicate = plant(sessions, _record(TER, "ДУБЛЬ-1"), archived="дубль")
     for fields, cell in (({SHEET_SERIES: "XH", REEL: "ЛИСТ-1", "terArticleBag": "ДУБЛЬ-1"}, "Артикул BAG (россыпь)"), ({"terSeries": "XH", "terArticle": "ДУБЛЬ 1"}, "Артикул контакта")):
         row = plant(sessions, replace(_record(TER, "x"), fields=sync_schema_fields("ter", fields)))
         with pytest.raises(ReferenceValidationError, match=re.escape(f"Сначала очистите ячейку «{cell}» этой строки")):
             _archive(sessions, row)
+        with pytest.raises(ReferenceValidationError, match=re.escape(f"Сначала очистите в той строке ячейку «{cell}»")):
+            _archive(sessions, duplicate, back=True)
         with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
             uow.tech_operations.delete(row.id)
             uow.commit()
