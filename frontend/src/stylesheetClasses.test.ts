@@ -44,3 +44,16 @@ describe("project card links row", () => {
     expect(css).toMatch(/\.kit-links \.link-button \{[^}]*padding: 0;/);
   });
 });
+
+describe("stage menu inside a table cell", () => {
+  // 25.12: «в узкой ячейке ничего не переносится» досталось и выпадающему окну этапа в реестре проектов —
+  // девять кнопок этапа шли одной строкой и выходили за край окна.
+  it("is left out of the cell's «nothing wraps» rule and wraps its own rows", () => {
+    const css = readFileSync(`${SRC}/styles.css`, "utf8") as string;
+    const everything = [...css.matchAll(/^([^{}\n]*td[^{}\n]*:where\(\*[^{}\n]*)\{[^}]*nowrap[^}]*\}/gm)].map((match) => match[1]);
+    expect(everything.length).toBeGreaterThan(0);
+    for (const selector of everything) expect(selector).toContain(":not(.proj-status-menu, .proj-status-menu *)");
+    expect(css).toMatch(/^\.proj-status-menu \{[^}]*white-space: normal;/m);
+    expect(css).toMatch(/^\.psm-row \{[^}]*flex-wrap: wrap;/m);
+  });
+});
