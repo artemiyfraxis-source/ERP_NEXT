@@ -465,6 +465,7 @@ def load_kitset(
         record_run_changes(uow, current, kitset, reason="из расчёта", who=command.actor.name, now=command.now)
         _audit(uow, kitset.project, "techcards.kitset_loaded", command.actor, command.now, {
             "assemblies": str(len(kitset.assemblies)), "lines": str(kitset.lines),
+            **({"notes": " ".join(notes)} if notes else {}),  # a ГРН taken off a row is findable after the screen is closed
         })
         uow.commit()
     result = LoadKitsetResult(project=kitset.project, assemblies=len(kitset.assemblies), lines=kitset.lines, notes=notes)

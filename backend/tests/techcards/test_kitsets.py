@@ -154,18 +154,24 @@ def test_refresh_keeps_person_edits_and_lot_binding():
 
 TWIN = "ТТК 4,8/1,6мм"
 LOT = {"lot_id": str(uuid4()), "warehouse": "ЦАР", "grn": "FRX.26.0000001"}
-CHECK = f"КБ1: у артикула {TWIN} несколько строк, расчёт изменил их число — "
-TAKEN, PLACED = CHECK + "значения взяты из расчёта, проверьте.", CHECK + "проверьте, что введённые значения остались у своей строки."
+RED, BLUE, GREEN = "Красный", "Синий", "Зелёный"
 
 
-def _twins(*per: str, kb: str = "КБ1"):
-    """Расчёт, где артикул стоит в КБ (тираж КБ1 — 10) несколькими строками с одним наименованием."""
+def _twins(*rows: str | tuple[str, str], kb: str = "КБ1"):
+    """Расчёт, где артикул стоит в КБ (тираж КБ1 — 10) несколькими строками: «на 1 шт» или (наименование, «на 1 шт»)."""
     sheets = calc_sheets()
+    named = [("Трубка", row) if isinstance(row, str) else row for row in rows]
     sheets["СПЯ"] = grid([
         ["Сборка", "Артикул КД", "Тип", "Наименование", "Кол-во на комплект", "Ссылка"],
-        *([kb, TWIN, "ТТК", "Трубка", value, "Склад"] for value in per),
+        *([kb, TWIN, "ТТК", name, per, "Склад"] for name, per in named),
     ])
     return parse(sheets)
+
+
+def _was(*held: str, kb: str = "КБ1") -> str:
+    """Замечание: число строк артикула в расчёте изменилось, вот что держали прежние."""
+    return (f"{kb}, артикул {TWIN}: в расчёте изменилось число строк — значения взяты из расчёта. Было: {'; '.join(held)}. "
+            "Проверьте и задайте заново.")
 
 
 def _tube(per: str, *, name: str = "Трубка", scrap: str = "5", link: str = "Склад", grn: str | None = None):
@@ -222,46 +228,66 @@ def test_each_of_two_rows_of_one_article_keeps_its_own(no_scrap, calc, edit, fir
     assert (_held(again), notes) == (expected, ())
 
 
-TYPED = {"pos": 0, "per": "5", "name": "Трубка FRX"}
-GONE = f"КБ1: ГРН {LOT['grn']} снят с «Трубка»: строки больше нет в расчёте."
+GRN = LOT["grn"]
+ON_FIRST, NAMED = {"pos": 0, "lot": LOT}, {"pos": 0, "name": "Трубка FRX"}
 
 
-@pytest.mark.parametrize(("was", "edits", "calc", "expected", "notes"), [
-    # расчёт добавил строку
-    (("1", "2"), (), ("1", "2", "7"), [_tube("1"), _tube("2"), _tube("7")], ()),
-    (("1", "2"), (), ("7", "1", "2"), [_tube("7"), _tube("1"), _tube("2")], ()),
-    (("1", "2"), (TYPED,), ("1", "2", "7"), [_tube("5", name="Трубка FRX"), _tube("2"), _tube("7")], (PLACED,)),
-    (("1",), (TYPED,), ("1", "2"), [_tube("5", name="Трубка FRX"), _tube("2")], (PLACED,)),
-    (("1",), ({"pos": 0, "name": "Трубка FRX"},), ("1", "1"), [_tube("1", name="Трубка FRX"), _tube("1")], (PLACED,)),
-    (("1",), (), ("1", "1"), [_tube("1"), _tube("1")], ()),
-    # ГРН держит первая строка артикула: новая встала выше — ГРН на ней, резерв не пропадает
-    (("1", "2"), ({"pos": 0, "lot": LOT},), ("7", "1", "2"), [_tube("7", grn=LOT["grn"]), _tube("1"), _tube("2")], ()),
-    # расчёт убрал строку, и видно какую
-    (("1", "2"), (), ("2",), [_tube("2")], ()),
-    (("1", "2"), (TYPED,), ("2",), [_tube("2")], ()),
-    (("1", "2"), ({"pos": 0, "lot": LOT},), ("2",), [_tube("2")], (GONE,)),
-    (("1", "2"), ({"pos": 0, "lot": LOT},), ("1",), [_tube("1", grn=LOT["grn"])], ()),
-    (("2", "2"), (), ("2",), [_tube("2")], ()),
-    # убрал, а какую — не видно: общее у оставшихся сохраняется, остальное из расчёта
-    (("1", "2"), (), ("7",), [_tube("7")], (TAKEN,)),
-    (("1", "2"), ({"pos": 0, "lot": LOT},), ("7",), [_tube("7", grn=LOT["grn"])], (TAKEN,)),
-    (("2", "2"), ({"pos": 0, "name": "Трубка FRX"},), ("2",), [_tube("2")], (TAKEN,)),
-    (("1", "2"), ({"pos": 0, "name": "Трубка FRX"}, {"pos": 1, "name": "Трубка FRX"}), ("7",), [_tube("7", name="Трубка FRX")], (TAKEN,)),
-    (("1", "2"), ({"pos": 0, "per": "5"}, {"pos": 1, "per": "5"}), ("1",), [_tube("5")], ()),
-    # строки больше нет совсем — и у артикула с одной строкой
-    (("1",), ({"pos": 0, "lot": LOT},), (), [], (GONE,)),
-    (("1", "2"), (), (), [], ()),
-    # три строки
-    (("1", "2", "3"), (TYPED, {"pos": 2, "scrap": "7"}), ("1", "2", "3"), [_tube("5", name="Трубка FRX"), _tube("2"), _tube("3", scrap="7")], ()),
-    (("1", "2", "3"), (TYPED,), ("2", "3"), [_tube("2"), _tube("3")], ()),
-    (("1", "2", "3"), (TYPED,), ("1", "3"), [_tube("1"), _tube("3")], (TAKEN,)),
-    # расчёт переставил строки: правка остаётся на своём месте, сумма та же, если её не вводили
-    (("1", "2"), (), ("2", "1"), [_tube("1"), _tube("2")], ()),
-    (("1", "2"), (TYPED,), ("2", "1"), [_tube("5", name="Трубка FRX"), _tube("2")], ()),
+@pytest.mark.parametrize(("was", "edits", "calc", "expected"), [
+    # разные наименования: имя ведёт строку, только пока строк столько же
+    (((RED, "1"), (BLUE, "2")), (ON_FIRST,), ((RED, "1"), (BLUE, "2")), [_tube("1", name=RED, grn=GRN), _tube("2", name=BLUE)]),
+    (((RED, "1"), (BLUE, "1")), (ON_FIRST,), ((RED, "1"), (BLUE, "1")), [_tube("1", name=RED, grn=GRN), _tube("1", name=BLUE)]),
+    (("1", "2", "3"), ({"pos": 0, "per": "5"}, {"pos": 2, "scrap": "7"}), ("1", "2", "3"),
+     [_tube("5"), _tube("2"), _tube("3", scrap="7")]),
+    (("1", "1"), ({"pos": 1, "per": "4"},), ("1", "1"), [_tube("1"), _tube("4")]),
+    # расчёт переставил или заменил строки: введённое остаётся на своём месте (в «Не закрыто»)
+    (("1", "2"), (NAMED,), ("2", "1"), [_tube("1", name="Трубка FRX"), _tube("2")]),
+    (((RED, "1"), (BLUE, "2")), (ON_FIRST,), ((BLUE, "2"), (GREEN, "3")), [_tube("1", name=RED, grn=GRN), _tube("2", name=BLUE)]),
+], ids=["имена и ГРН", "имена, поровну на 1 шт", "три строки", "поровну на 1 шт", "переставлены", "одна заменена"])
+def test_as_many_rows_as_before_keep_their_own_in_order(no_scrap, was, edits, calc, expected):
+    again, notes = refresh_from_calc(_twins(*calc), _stored(was, *edits), who="Т", now=NOW)
+    assert (_held(again), notes) == (expected, ())
+
+
+@pytest.mark.parametrize(("was", "edits", "calc", "held"), [
+    # ревью #1687
+    (((RED, "1"), (BLUE, "2")), (ON_FIRST,), ((GREEN, "3"), (RED, "1"), (BLUE, "2")),
+     ("«Красный» на 1 шт 1", f"ГРН {GRN} снят с «Красный»", "«Синий» на 1 шт 2")),
+    (((RED, "1"), (BLUE, "2")), (ON_FIRST,), ((BLUE, "1"),),
+     ("«Красный» на 1 шт 1", f"ГРН {GRN} снят с «Красный»", "«Синий» на 1 шт 2")),
+    (((RED, "1"), (BLUE, "1")), (), ((GREEN, "1"), (RED, "1"), (BLUE, "1")), ("«Красный» на 1 шт 1", "«Синий» на 1 шт 1")),
+    (((RED, "1"), (BLUE, "2")), (ON_FIRST,), ((BLUE, "7"),),
+     ("«Красный» на 1 шт 1", f"ГРН {GRN} снят с «Красный»", "«Синий» на 1 шт 2")),
+    (("2", "2"), ({"pos": 1, "per": "5"},), ("2",), ("«Трубка» на 1 шт 2", "«Трубка» на 1 шт 5")),
+    (("1",), ({"pos": 0, "per": "2"},), ("1", "2"), ("«Трубка» на 1 шт 2",)),
+    # остальное
+    (("1", "2"), (), ("1", "2", "7"), ("«Трубка» на 1 шт 1", "«Трубка» на 1 шт 2")),
+    (("1", "2", "3"), (), ("2", "3"), ("«Трубка» на 1 шт 1", "«Трубка» на 1 шт 2", "«Трубка» на 1 шт 3")),
+    (("1",), ({**ON_FIRST, **NAMED},), ("1", "1"), ("«Трубка FRX» на 1 шт 1", f"ГРН {GRN} снят с «Трубка FRX»")),
+    (("1", "2"), (NAMED, {"pos": 1, "name": "Трубка FRX"}), ("7",), ("«Трубка FRX» на 1 шт 1", "«Трубка FRX» на 1 шт 2")),
+    (("1", "2"), ({"pos": 0, "scrap": "7", "link": "https://s.example/1"},), ("1",),
+     ("«Трубка» на 1 шт 1, % брака 7, ссылка https://s.example/1", "«Трубка» на 1 шт 2")),
+    ((("", "1"), ("", "2")), (), ("1",), (f"«{TWIN}» на 1 шт 1", f"«{TWIN}» на 1 шт 2")),
+], ids=["B1 новая строка первой", "B2 осталась синяя с числом красной", "B2 три поровну", "B3 осталась синяя, число другое",
+        "F4 убрана введённая", "F4 одна введённая стала двумя", "добавлена", "убрана одна из трёх", "ГРН и имя, 1 → 2",
+        "одно имя у обеих", "брак и ссылка", "без наименования"])
+def test_another_number_of_rows_takes_the_calculation_and_names_what_was(no_scrap, was, edits, calc, held):
+    """Строк стало больше или меньше: какая из них какая, не видно ни по имени, ни по числу — строки берутся из расчёта,
+    ни одно значение и ни один ГРН не переходят на другую строку, и всё прежнее названо."""
+    fresh = _twins(*calc)
+    again, notes = refresh_from_calc(fresh, _stored(was, *edits), who="Т", now=NOW)
+    assert _held(again) == _held(write_from_calc(fresh, None, who="Т", now=NOW))
+    assert notes == (_was(*held),)
+    assert refresh_from_calc(fresh, again, who="Т", now=NOW)[1] == ()  # второй раз строк столько же — сказать нечего
+
+
+@pytest.mark.parametrize(("edits", "notes"), [
+    ((), ()),
+    ((ON_FIRST,), (f"КБ1: ГРН {GRN} снят с «Трубка»: строки больше нет в расчёте.",)),
 ])
-def test_rows_of_one_article_after_the_calculation_changed_them(no_scrap, was, edits, calc, expected, notes):
-    again, said = refresh_from_calc(_twins(*calc), _stored(was, *edits), who="Т", now=NOW)
-    assert (_held(again), said) == (expected, notes)
+@pytest.mark.parametrize("was", [("1",), ("1", "2")])
+def test_an_article_gone_from_the_calculation(no_scrap, was, edits, notes):
+    again, said = refresh_from_calc(_twins(), _stored(was, *edits), who="Т", now=NOW)
+    assert (_held(again), said) == ([], notes)
 
 
 def test_the_same_article_twice_in_two_assemblies(no_scrap):
@@ -276,7 +302,7 @@ def test_the_same_article_twice_in_two_assemblies(no_scrap):
         [_tube("0.5"), _tube("0.3")], [_tube("0.74"), _tube("0.3")], ())
     again, notes = refresh_from_calc(both(("0.5", "0.3"), ("9",)), stored, who="Т", now=NOW)
     assert (_held(again), _held(again, "КБ2")) == ([_tube("0.5"), _tube("0.3")], [_tube("9")])
-    assert notes == (TAKEN.replace("КБ1", "КБ2"),)
+    assert notes == (_was("«Трубка» на 1 шт 0.74", "«Трубка» на 1 шт 0.3", kb="КБ2"),)
 
 
 def _write_from_calc_203055f29(

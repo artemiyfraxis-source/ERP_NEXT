@@ -199,8 +199,8 @@ def test_two_assemblies_with_one_number_are_one_kit_for_a_request(sessions, seco
 
 def test_a_row_the_calc_dropped_leaves_its_lot_under_its_own_name(sessions):  # noqa: F811
     """Расчёт убрал одну из двух строк артикула. Раньше оставшаяся получала имя убранной, пересчёт — её партию, и возврат
-    имени вёл синий провод под «Красный». Теперь чужого имени она не берёт: какая из двух осталась, по расчёту не видно —
-    наименование из расчёта, человеку сказано проверить, а партия B остаётся под «Синим», пока её не снимут."""
+    имени вёл синий провод под «Красный». Теперь чужого имени она не берёт: какая из двух осталась, не видно — строка из
+    расчёта, прежние названы, а партия B остаётся под «Синим», пока её не снимут."""
     from app.modules.techcards.kitsets import CalcKitset
     from app.workflows import project_kitset as flow
 
@@ -213,7 +213,8 @@ def test_a_row_the_calc_dropped_leaves_its_lot_under_its_own_name(sessions):  # 
         number=PROJECT, deadline=None, ship={}, actor=BY, now=NOW,
     ), techcards(sessions), None, None)
     assert result.notes == (
-        f"КБ1: у артикула {WIRE} несколько строк, расчёт изменил их число — значения взяты из расчёта, проверьте.",)
+        f"КБ1, артикул {WIRE}: в расчёте изменилось число строк — значения взяты из расчёта. Было: «{RED}» на 1 шт 2; "
+        f"«{BLUE}» на 1 шт 2. Проверьте и задайте заново.",)
     with techcards(sessions)() as uow:
         assert [row.name for row in uow.kitsets.get(PROJECT).assembly("КБ1").components] == [""]
     before = stored(sessions, kit)

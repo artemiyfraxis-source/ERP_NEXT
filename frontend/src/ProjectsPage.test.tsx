@@ -795,7 +795,7 @@ describe("ProjectsPage", () => {
     const fetchMock = vi.mocked(fetch);
     const base = fetchMock.getMockImplementation()!;
     const linked = { ...card, calc_source: "https://docs.google.com/spreadsheets/d/1AbC/edit" };
-    const notes = ["КБ1: у артикула ТТК 4,8/1,6мм несколько строк, расчёт изменил их число — значения взяты из расчёта, проверьте.",
+    const notes = ["КБ1, артикул ТТК 4,8/1,6мм: в расчёте изменилось число строк — значения взяты из расчёта. Было: «Трубка» на 1 шт 0.5; «Трубка» на 1 шт 0.3. Проверьте и задайте заново.",
       "КБ1: ГРН FRX.26.0000001 снят с «Трубка»: строки больше нет в расчёте."];
     fetchMock.mockImplementation(async (input, init) => {
       const url = decodeURIComponent(String(input));

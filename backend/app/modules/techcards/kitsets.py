@@ -597,9 +597,6 @@ def _lot(value: Any) -> KitLot | None:
     )
 
 
-_KEPT = ("per_unit", "scrap_pct", "name", "link")
-
-
 def _with_stored(fresh: KitComponent, stored: KitComponent) -> KitComponent:
     """A calculation row with what the stored row of it holds."""
     return replace(
@@ -612,65 +609,39 @@ def _with_stored(fresh: KitComponent, stored: KitComponent) -> KitComponent:
     )
 
 
-def _refreshed_article(
-    fresh: list[KitComponent], stored: list[KitComponent],
-) -> tuple[list[KitComponent], str]:
-    """The rows of ONE article of a КБ: what each calculation row holds now, and what the person has to check ('' —
-    nothing). A stored row gives its values to one row only: two pieces of one tube, 0,5 and 0,3 per harness, are two needs.
-
-    As many rows as before — in order. The calculation changed their number — first the rows with the calculation's own
-    «на 1 шт» are the same rows, then:
-    - it ADDED rows: the stored ones left take the free places in order, the others are new;
-    - it REMOVED rows: with a free place left it is not known whose it is. It keeps what all the stored rows left agree on
-      (whichever it is, the value is the same) and takes the rest from the calculation."""
-    if len(fresh) == len(stored):
-        return [_with_stored(row, was) for row, was in zip(fresh, stored)], ""
-    left, places = list(stored), list(range(len(fresh)))
-    rows = list(fresh)
-    guessed = False
-    for place in list(places):
-        same = [row for row in left if row.per_unit == fresh[place].per_unit]
-        free = [other for other in places if fresh[other].per_unit == fresh[place].per_unit]
-        if not same:
-            continue
-        differ = len({tuple(getattr(row, name) for name in (*_KEPT, "lot")) for row in same}) > 1
-        if len(fresh) < len(stored) and differ and len(same) > len(free):
-            continue  # more rows with this number than places, and they are not alike: which one went is not known
-        rows[place] = _with_stored(fresh[place], same[0])
-        # An edited row and more places with its number than rows: it may have been any of them.
-        guessed = guessed or (len(free) > len(same) and any(
-            getattr(rows[place], name) != getattr(fresh[place], name) for name in _KEPT))
-        left.remove(same[0])
-        places.remove(place)
-    if not left or not places:
-        return rows, "placed" if guessed else ""
-    if len(fresh) > len(stored):
-        for place, was in zip(places, left):
-            rows[place] = _with_stored(fresh[place], was)
-        return rows, "placed"
-    agreed = {name: getattr(left[0], name) for name in _KEPT if len({getattr(row, name) for row in left}) == 1}
-    for place, was in zip(places, left):
-        known = {name: value for name, value in agreed.items() if value or name not in ("name", "link")}
-        rows[place] = replace(fresh[place], lot=was.lot, **known)
-    return rows, "" if len(agreed) == len(_KEPT) else "taken"
-
-
-_REFRESH_CHECKS = {
-    "taken": "значения взяты из расчёта, проверьте",
-    "placed": "проверьте, что введённые значения остались у своей строки",
-}
+def _dropped_note(index: str, article: str, stored: list[KitComponent], fresh: list[KitComponent]) -> str:
+    """What the rows of an article held before the calculation changed their number. The card does not keep whether a value
+    was typed or came from an earlier calculation, so every row is named with its number; «% брака» and ссылка only when the
+    calculation cannot have given them now."""
+    links = {row.link for row in fresh}
+    held = []
+    for row in stored:
+        name = f"«{row.name or article}»"
+        text = f"{name} на 1 шт {_display(row.per_unit)}"
+        if row.scrap_pct != default_scrap(row.type):
+            text += f", % брака {_display(row.scrap_pct)}"
+        if row.link and row.link not in links:
+            text += f", ссылка {row.link}"
+        held.append(text)
+        if row.lot is not None:
+            held.append(f"ГРН {row.lot.grn} снят с {name}")
+    return (f"{index}, артикул {article}: в расчёте изменилось число строк — значения взяты из расчёта. "
+            f"Было: {'; '.join(held)}. Проверьте и задайте заново.")
 
 
 def refresh_from_calc(
     data: CalcKitset, current: Kitset | None, *, who: str, now: datetime, keep_manual_run: bool = True,
 ) -> tuple[Kitset, tuple[str, ...]]:
-    """`tcKitsetWrite_(keepEdits=true)`: rows rebuilt from the calculation, a person's numbers kept. → (the card, what the
-    person has to know: values that could not be kept or may stand at the wrong row, a ГРН whose row is gone).
+    """`tcKitsetWrite_(keepEdits=true)`: rows rebuilt from the calculation, a person's numbers kept. → (the card, what was
+    NOT kept, for the person).
 
-    Kept per КБ + артикул, row by row (`_refreshed_article`): на 1 шт и % брака always; наименование and ссылка when the
-    person filled them (введённое сильнее расчёта); the lot binding (расчёт про склад ничего не знает). Rows the
-    technologist added (`manual`) stay at the end of their КБ; once the calculation lists the same article, its row takes
-    over. A run typed in ERP (`run_manual`) stays too — unless `keep_manual_run` is off (the rows are typed anew).
+    Kept per КБ + артикул, row by row: на 1 шт и % брака always; наименование and ссылка when the person filled them
+    (введённое сильнее расчёта); the lot binding (расчёт про склад ничего не знает). An article with as many rows as before
+    keeps them in order, each its own. When the calculation has more or fewer rows of the article, nothing tells which row is
+    which — names and numbers may be a person's edits — so none is guessed: the rows are the calculation's, and what the
+    stored ones held is named (`_dropped_note`). Rows the technologist added (`manual`) stay at the end of their КБ; once the
+    calculation lists the same article, its row takes over. A run typed in ERP (`run_manual`) stays too — unless
+    `keep_manual_run` is off (the rows are typed anew).
     """
     stored: dict[tuple[str, str], list[KitComponent]] = {}
     for assembly in current.assemblies if current is not None else ():
@@ -687,18 +658,11 @@ def refresh_from_calc(
             before = stored.get((assembly.index, article), [])
             if not before:
                 continue
-            rows, check = _refreshed_article([components[place] for place in mine], before)
-            if len(rows) != len(before) and rows[0].lot is None:
-                # The reserve of an article is held by its first row (`kitset_reserve.row_wants`): a lot that came to stand
-                # lower would lose it.
-                bound = next((place for place, row in enumerate(rows) if row.lot is not None), None)
-                if bound is not None:
-                    rows[0], rows[bound] = replace(rows[0], lot=rows[bound].lot), replace(rows[bound], lot=None)
-            for place, row in zip(mine, rows):
-                components[place] = row
-            if check:
-                notes.append(f"{assembly.index}: у артикула {article} несколько строк, расчёт изменил их число — "
-                             f"{_REFRESH_CHECKS[check]}.")
+            if len(before) != len(mine):
+                notes.append(_dropped_note(assembly.index, article, before, [components[place] for place in mine]))
+                continue
+            for place, was in zip(mine, before):
+                components[place] = _with_stored(components[place], was)
         previous = current.assembly(assembly.index) if current is not None else None
         listed = {component.article for component in components}
         components += [item for item in (previous.components if previous else ()) if item.manual and item.article not in listed]
@@ -711,12 +675,10 @@ def refresh_from_calc(
         assemblies.append(replace(
             assembly, components=tuple(components), calc_ops=ops, run=run, run_manual=run_manual,
         ))
-    held = {(assembly.index, component.article, _lot_binding(component.lot))
-            for assembly in assemblies for component in assembly.components if component.lot is not None}
-    for (index, article), rows in stored.items():
-        for row in rows:
-            if row.lot is not None and (index, article, _lot_binding(row.lot)) not in held:
-                notes.append(f"{index}: ГРН {row.lot.grn} снят с «{row.name or article}»: строки больше нет в расчёте.")
+    listed = {(assembly.index, component.article) for assembly in assemblies for component in assembly.components}
+    notes += [f"{index}: ГРН {row.lot.grn} снят с «{row.name or article}»: строки больше нет в расчёте."
+              for (index, article), rows in stored.items() if (index, article) not in listed
+              for row in rows if row.lot is not None]
     return Kitset(
         project=data.project,
         customer=data.customer,
@@ -729,7 +691,7 @@ def refresh_from_calc(
         folder_url=current.folder_url if current is not None else "",
         # Снятие КБ с заказа живёт своими строками, не в JSON сборок: обновление из расчёта его не снимает.
         exclusions=current.exclusions if current is not None else (),
-    ), tuple(dict.fromkeys(notes))
+    ), tuple(notes)
 
 
 def write_from_calc(
