@@ -5,9 +5,13 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from functools import lru_cache
+from hashlib import sha256
 from math import log
 import re
 from typing import Callable, Iterable, Mapping, Sequence
+
+from app.shared.article_key import mark_fractions
 
 from .equipment import parse_inventory
 from .lugs import LUG, ter_kind_of
@@ -284,9 +288,10 @@ class TerminalRecord:
     # the lug rule (`lugs.ter_kind_of`). Not the series (`terComponent`) and not the gender. The pull-off force of a
     # section is borrowed only from parts of the same kind (review #1382).
     kind: str = CONTACT_KIND
+    archived: bool = False  # «В архив»: still found by its own article; among several articles of one key a live one goes before it
 
     @classmethod
-    def from_fields(cls, fields: Mapping[str, str]) -> TerminalRecord:
+    def from_fields(cls, fields: Mapping[str, str], *, archived: bool = False) -> TerminalRecord:
         # A row stored before the card keys existed still has its sheet columns: they give the card meanwhile.
         card = {**terminal_card_fields(fields), **{key: fields[key] for key in TER_CARD_KEYS if fields.get(key)}}
         return cls(
@@ -313,6 +318,7 @@ class TerminalRecord:
             awg_to=fields.get("awgTo", ""),
             mm2_from=fields.get("mm2From", ""),
             mm2_to=fields.get("mm2To", ""),
+            archived=archived,
         )
 
 
@@ -320,7 +326,7 @@ def terminal_card(fields: Mapping[str, str]) -> dict[str, str]:
     """The contact card the «Терминалы» screen shows: the record as the generator reads it (REEL / BAG, crimp, AWG,
     insulation, material, current, datasheet) plus the maker, series and product name; crimp texts canonical."""
     shown = normalize_terminal_fields(fields)
-    card = {key: str(value or "") for key, value in asdict(TerminalRecord.from_fields(shown)).items() if key != "kind"}
+    card = {key: str(value or "") for key, value in asdict(TerminalRecord.from_fields(shown)).items() if key not in ("kind", "archived")}
     for key, name in (("maker", "terManufacturer"), ("series", "terSeries"), ("product", "terComponent"),
                       ("type", "terType")):
         card[key] = str(shown.get(name) or "")
@@ -353,62 +359,126 @@ def _normalized_article(value: str) -> str:
     return re.sub(r"[\s./()_-]", "", str(value or "").casefold())
 
 
+@lru_cache(maxsize=4096)  # every article of the base is asked for its key at every crimp
+def _article_key(value: str) -> str:
+    """An article as it is written, without spaces . / ( ) _ - and case, its fractions kept (`mark_fractions`): «НВИ 2.5-4» is neither «НВИ 25-4» nor
+    «НВИ 2.54» — main dropped the dot, review of #1645 — nor «НВИ 2,5-4». Without a fraction a boundary means nothing: «43030-0001» is «430300001»."""
+    return _normalized_article(mark_fractions(value))
+
+
+@lru_cache(maxsize=4096)
 def _decimal_article(value: str) -> str:
-    """An article by its numbers: the sign between two digits stays, comma and dot alike, and so does the boundary between two numbers.
-    «НВИ 2,5-4» is «НВИ 2.5-4»; it is neither «НВИ 25-4» nor «НВИ 2.54», and «X1, 2», a list, is not «X1.2»."""
-    text = re.sub(r"(?<=\d)[.,](?=\d)", "·", str(value or ""))
-    return _normalized_article(re.sub(r"(?<=\d)[\s./()_-]+(?=\d)", "|", text))
+    """The same with a comma for a dot: «НВИ 2,5-4» is «НВИ 2.5-4»; it is neither «НВИ 25-4» nor «НВИ 2.54», nor «X 100,5» «X 1005»; and «X1, 2», a list,
+    is not «X1.2»."""
+    return _normalized_article(mark_fractions(re.sub(r"\s,\s*|,\s+", ";", str(value or "").strip()), one_sign=True))
 
 
-def matching_terminal_records(
-    records: Iterable[TerminalRecord], article: str, *, any_sign: bool = False,
-) -> tuple[TerminalRecord, ...]:
-    """The rows of a terminal by its REEL or BAG article (`_terminal_records_by`). `any_sign` — an article no row has is asked once
-    more by its decimal sign: a card writes «2,5» where the base has «2.5», and the other way round (coordinator 22–23.12.2026); rows
-    of several articles are none, whose terminal it is nobody can say. An article that is found without it is found as before. Only for
-    one wire in one contact (`techcard_build._one_wire_per_contact`): the lookup knows no other norm."""
+PART_KEY_MIN, PART_KEY_MAX = 3, 200  # shorter ones no lookup asks for; a longer cell is no article and is kept as its digest
+
+
+def part_keys(article: object) -> set[str]:
+    """Under what the base knows an article as a part — «одна деталь — одна действующая строка» (coordinator 24.12.2026, `terminal_article_keys`): its key as
+    it is written, for the first look of a card, and its key by any sign, spaces beside the sign allowed. Two articles that share one are one part, for no
+    look of a card would tell their rows apart: «НВИ 2.5-4», «НВИ 2,5-4» and «нви 2 , 5 / 4», or «45.7373.8006» and «45-7373-8006». Neither key alone does it.
+    Migration 0276 holds a frozen copy: another rule here needs a migration that fills the table anew."""
+    keys = {_article_key(str(article or "")), _normalized_article(mark_fractions(article, one_sign=True))}
+    return {key if len(key) <= PART_KEY_MAX else f"{key[:PART_KEY_MAX - 65]}#{sha256(key.encode('utf-8')).hexdigest()}"
+            for key in keys if len(key) >= PART_KEY_MIN}
+
+
+def terminal_parts(fields: Mapping[str, str]) -> dict[str, str]:
+    """`part_keys` of the row's REEL and BAG articles → the article each is from; the REEL one when both are one part (in which cells it stands — `part_cells`)."""
+    record = TerminalRecord.from_fields(fields)
+    return {key: article.strip() for article in (record.article_bag, record.article) for key in part_keys(article)}
+
+
+def row_article(fields: Mapping[str, str]) -> str:
+    """The article a row of a terminal is called by: the REEL one, the BAG one where it has none; "" — neither."""
+    record = TerminalRecord.from_fields(fields)
+    return record.article.strip() or record.article_bag.strip()
+
+
+def part_cells(fields: Mapping[str, str], keys: Iterable[str]) -> dict[str, str]:
+    """The cells of a row where a part known by one of these `part_keys` stands → what is written there: `terArticle` (REEL), `terArticleBag`, or both, for one article may
+    stand in both. The only answer to «which cell»: asked of the row that is named, never worked out from the article of the other one (coordinator 25.12.2026)."""
+    record, keys = TerminalRecord.from_fields(fields), set(keys)
+    return {cell: article.strip() for cell, article in (("terArticle", record.article), ("terArticleBag", record.article_bag)) if part_keys(article) & keys}
+
+
+def lookup_keys(record: TerminalRecord) -> set[str]:
+    """What a card finds the row by without writing its article letter for letter (`find_terminal_records`): of two articles that share one of these
+    only the archive says which is meant."""
+    return {f"{look}|{found}" for article in (record.article, record.article_bag) if article
+            for look, key in (("key", _article_key), ("sign", _decimal_article)) if len(found := key(article)) >= 3}
+
+
+class SeveralTerminals(LookupError):
+    """Live rows of several articles stand under the one key of the article asked for: whose terminal it is nobody can say. `articles` — theirs."""
+
+    def __init__(self, articles: Iterable[str]) -> None:
+        self.articles = tuple(sorted(set(articles)))
+        super().__init__(", ".join(f"«{article}»" for article in self.articles))
+
+
+def find_terminal_records(records: Iterable[TerminalRecord], article: str, *, any_sign: bool = False) -> tuple[TerminalRecord, ...]:
+    """The rows of a terminal by its REEL or BAG article (`_terminal_records_by`); () — no row, `SeveralTerminals` — live rows of several articles.
+    `any_sign` — an article no row has is asked once more by its decimal sign: a card writes «2,5» where the base has «2.5», and the other way round
+    (coordinator 22–23.12.2026). An article that is found without it is found as before. Only for one wire in one contact
+    (`techcard_build._one_wire_per_contact`): the lookup knows no other norm."""
     records = tuple(records)
-    found = _terminal_records_by(_normalized_article, records, article)
-    if found or not any_sign:
-        return found
-    found = _terminal_records_by(_decimal_article, records, article)
-    return found if len({record.article.casefold().strip() for record in found}) == 1 else ()
+    return _terminal_records_by(_article_key, records, article) or (_terminal_records_by(_decimal_article, records, article) if any_sign else ())
+
+
+def matching_terminal_records(records: Iterable[TerminalRecord], article: str, *, any_sign: bool = False) -> tuple[TerminalRecord, ...]:
+    """`find_terminal_records` for one who only needs the rows: of several articles — none."""
+    try:
+        return find_terminal_records(records, article, any_sign=any_sign)
+    except SeveralTerminals:
+        return ()
 
 
 def _terminal_records_by(key: Callable[[str], str], records: tuple[TerminalRecord, ...], article: str) -> tuple[TerminalRecord, ...]:
-    """Exact, then by the key — without spaces . / ( ) _ - and case —, then without a leading manufacturer word. The stored articles
-    keep their spelling (owner 12.10.2026)."""
+    """Exact, then by the key (`_article_key`, `_decimal_article`), then without a leading manufacturer word; () — no row. The stored articles keep
+    their spelling (owner 12.10.2026). An exact article is taken as it stands, in two rows too (the BAG article of two contacts), a live one before an
+    archived one; under one key a live row goes before an archived one of another article («43030-0001» in the archive as a duplicate of «430300001»)."""
     def articles(item: TerminalRecord) -> tuple[str, ...]:
         return tuple(value for value in (item.article, item.article_bag) if value)
+
+    def of_one(rows: tuple[TerminalRecord, ...]) -> tuple[TerminalRecord, ...]:
+        several = lambda some: len({row.article.casefold().strip() for row in some}) > 1  # noqa: E731
+        live = tuple(row for row in rows if not row.archived)
+        if several(live) or not live and several(rows) and key is _decimal_article:  # none live: the second look guesses nothing, as before
+            raise SeveralTerminals(row.article.strip() or row.article_bag.strip() for row in live or rows)
+        return live if live and several(rows) else rows
 
     exact = str(article or "").casefold().strip()
     matches = tuple(item for item in records if any(value.casefold().strip() == exact for value in articles(item)))
     if matches:
-        return matches
+        return tuple(item for item in matches if not item.archived) or matches
     normalized = key(article)
     if len(normalized) >= 3:
         matches = tuple(item for item in records if any(key(value) == normalized for value in articles(item)))
         if matches:
-            return matches
+            return of_one(matches)
     # JST «SYM-001T-P0.6(N)»: «(N)» — внутренняя пометка JST об изменении количества на катушке, контакт тот же
     # (в документации JST артикул без суффикса; 394К.10, 26.10.2026).
     reel_free = key(re.sub(r"\(\s*n\s*\)\s*$", "", str(article or "").strip(), flags=re.IGNORECASE))
     if len(reel_free) >= 3 and reel_free != normalized:
         matches = tuple(item for item in records if any(key(value) == reel_free for value in articles(item)))
         if matches:
-            return matches
+            return of_one(matches)
     words = str(article or "").strip().split()
     without_manufacturer = key(" ".join(words[1:])) if len(words) > 1 else ""
     if len(without_manufacturer) >= 3:
         matches = tuple(item for item in records if any(key(value) == without_manufacturer for value in articles(item)))
         if matches:
-            return matches
+            return of_one(matches)
     # Complete the documented SYM reel alias for a JST-prefixed article only after every existing path misses.
     # https://www.jst.com/resources/faq/ — (N) on SYM-001T-P0.6 changes the reel quantity, not the contact.
     if words and words[0].casefold() == "jst" and re.search(r"\(\s*n\s*\)\s*$", article, re.IGNORECASE):
         base = key(re.sub(r"\(\s*n\s*\)\s*$", "", " ".join(words[1:]), flags=re.IGNORECASE))
         if base == key("SYM-001T-P0.6"):
-            return tuple(item for item in records if any(key(value) == base for value in articles(item)))
+            return of_one(tuple(item for item in records if any(key(value) == base for value in articles(item))))
     return ()
 
 
@@ -455,6 +525,7 @@ class TerminalResolution:
     crimp_height: str
     pull_force: str
     by_section: tuple[TerminalSectionResolution, ...]
+    rivals: tuple[str, ...] = ()  # the base has live rows of several articles for the one asked: none of them is taken (`SeveralTerminals`)
 
 
 # A wire thicker than the maker's table: the thickest section's height +10 % (owner 10.12.2026: «берём от ближайшего
@@ -611,8 +682,11 @@ def resolve_terminal(
     *,
     any_sign: bool = False,
 ) -> TerminalResolution:
-    records = tuple(records)
-    candidates = matching_terminal_records(records, article, any_sign=any_sign)
+    records, rivals = tuple(records), ()
+    try:
+        candidates = find_terminal_records(records, article, any_sign=any_sign)
+    except SeveralTerminals as several:
+        candidates, rivals = (), several.articles
     unique_sections = tuple(dict.fromkeys(section for section in sections if section.label))
     resolved = []
     for section in unique_sections:
@@ -664,6 +738,7 @@ def resolve_terminal(
             else "; ".join(f"{item.section}: {item.pull_force}" for item in found if item.pull_force)
         ),
         by_section=tuple(resolved),
+        rivals=rivals,
     )
 
 

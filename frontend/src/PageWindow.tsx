@@ -83,7 +83,7 @@ const WINDOW_CLOSE = ".td-x, [data-window-close]";
  *  скан случайную букву и Enter — нажать Enter ещё раз. */
 export const SCAN_PAUSE_MS = 1000;
 /** Конец одного скана бывает из двух клавиш (Tab и Enter, пробел и Enter): вторая в пределах этой паузы (мс) — ещё он же. */
-const SCAN_TAIL_MS = 100;
+export const SCAN_TAIL_MS = 100;
 const EDITABLE = "input, textarea, select, [contenteditable]:not([contenteditable=false])";
 
 /** Клавиша в слое НАД вопросом — палитре Ctrl+K (в дереве она раньше окна, на экране выше) или всплывашке, открытой позже:

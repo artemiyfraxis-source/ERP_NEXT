@@ -1825,9 +1825,8 @@ def _item_view(uow, repository, row, run, all_runs, items, commands, label_jobs,
     # СИ: the latest series (a recalibration starts a new one); КБ: every attempt, linked by the VSWR rule.
     rows = _last_group(run_rows) if run["kind"] in ("instrument", "adhoc") else run_rows
     target_card = None   # the СИ's own identity for the screen (its own key: `target` is echoed back by clients)
-    busy = any(c.status in ("pending", "claimed") for c in commands
-               if (row.steps[c.expected_step].get("item") or {}).get("run_id") == run["run_id"]
-               if c.expected_step < len(row.steps))
+    busy = any(c.status in ("pending", "claimed") for c in commands if c.expected_step < len(row.steps)   # a stop: its step is after the last one
+               and (row.steps[c.expected_step].get("item") or {}).get("run_id") == run["run_id"])
     last, target = rows[-1] if rows else None, _target_view(uow, run, rows)
     if run["kind"] == "instrument":
         card_ = uow.session.get(ProductionInstrumentRow, UUID(str(run["instrument_id"])))

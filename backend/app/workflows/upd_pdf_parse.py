@@ -46,7 +46,7 @@ from app.shared.doc_reader import pages as doc_pages
 from app.shared.doc_reader import reader as doc_reader
 from app.shared.doc_reader.transport import LlmConfig, LlmError, llm_config as config_of
 from app.shared.identity import Actor
-from app.shared.pdf_text import undecoded_remark
+from app.shared.pdf_remark import undecoded_remark
 
 log = logging.getLogger(__name__)
 

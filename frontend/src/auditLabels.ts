@@ -275,6 +275,7 @@ const EVENT_NAMES: Record<string, string> = {
   "fulfillment.off_book_marked": "Отмечено выданным вне учёта",
   "fulfillment.over_report_confirmed": "Приёмка сверх сданного подтверждена",
   "fulfillment.remainder_closed": "Остаток комплекта закрыт",
+  "fulfillment.positions_renamed": "Позиции заявки переименованы по составу",
   "fulfillment.resized_to_run": "Комплект подогнан под тираж",
   "fulfillment.returned_to_kitting": "Возвращено в комплектацию",
   "fulfillment.returned_to_stock": "Возвращено на склад",
@@ -615,7 +616,7 @@ const DETAIL_LABELS: Record<string, string> = {
   events: "записей", task_number: "задание", performer: "исполнитель", pressed_by: "нажал",
   level: "уровень", access_level: "уровень доступа", shop_worker: "монтажник", site_master: "мастер площадки",
   login: "логин", role: "прежняя роль", changes: "изменения", exceptions: "исключения", levels: "уровни", people: "люди",
-  note: "примечание", viewed: "сотрудник",
+  note: "примечание", notes: "не сохранено", viewed: "сотрудник",
   act_quantity: "кол-во по акту", location: "место",
   source: "источник", target: "куда", users: "сотрудников", head: "руководитель", previous: "был",
   scopes: "области", expires_at: "до", tls: "сертификат", topic: "задание", attempts: "попыток", error: "ошибка", released: "снято",
@@ -635,7 +636,8 @@ const DETAIL_LABELS: Record<string, string> = {
   aliases: "синонимов", aliases_added: "синонимов добавлено", aliases_removed: "синонимов убрано", refused: "отказано",
   cables_changed: "кабелей изменено", full_names_changed: "полных имён изменено", rows: "строк", left: "осталось",
   schema_version: "версия схемы", records: "записей", skipped_edited_in_erp: "пропущено (исправлено в ERP)",
-  skipped_deleted_in_erp: "пропущено (удалено в ERP)", tab: "вкладка", before: "было", after: "стало", shipment: "отправка",
+  skipped_deleted_in_erp: "пропущено (удалено в ERP)", terminals_unrefreshed: "терминалы остались прежними, строка листа пропущена",
+  terminals_not_added: "терминалы не добавлены", tab: "вкладка", before: "было", after: "стало", shipment: "отправка",
   assemblies: "сборок", templates: "шаблонов", ops: "операций", mode: "режим", auto_route: "маршрут автомата",
   final_route: "итоговый маршрут", pack_raised: "упаковка поднята", legacy_unit_id: "ID", category: "категория",
   warehouse_grn: "ГРН склада", purpose: "назначение", designation: "обозначение", assigned: "присвоено",
@@ -871,6 +873,10 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
     const state = String(details.key_state ?? "");
     const why = state === "ending" ? `кончался (осталось дней: ${shown(details.days_left)})` : BENCH_KEY_STATES[state] ?? shown(state);
     return [`ПК: ${shown(details.pc)}`, "выдан ключ прежнего вида, без права стенда", `прежний ключ: ${why}`];
+  }
+  if (eventType === "fulfillment.positions_renamed") {
+    const positions = Array.isArray(details.positions) ? details.positions.map(String).join("; ") : "";
+    return [shown(details.number), positions, details.reason && `причина: ${shown(details.reason)}`].filter(Boolean) as string[];
   }
   if (eventType === "identity.api_token_revoked") return [`токен: ${shown(details.name)}`];
   if (ITEM_CORRECTION_EVENTS.has(eventType)) return itemCorrection(details, eventType.endsWith("_undone"));

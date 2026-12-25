@@ -313,6 +313,7 @@ def load(
         "erp": result.erp, "erp_error": result.erp_error, "ship": result.ship, "ship_error": result.ship_error,
         "ship_to_error": result.ship_to_error, "deadline_error": result.deadline_error,
         "requests": requests, "requests_error": requests_error, "reserve_error": reserve_error,
+        "notes": list(result.notes),
     }}
 
 
@@ -441,6 +442,9 @@ def _card(request: Request, kitset: Kitset) -> dict:
         } for assembly in kitset.assemblies],
         # Открытые заявки на комплектацию со старым количеством: пересчитаны где угодно — здесь их больше нет.
         "kit_stale": _kit_stale(kitset, facts.fulfillment, units),
+        # Заявки, до которых пересчёт сейчас не доходит (открытая «Довыдача», полка выдачи, выдана частично), с
+        # наименованиями не как в составе.
+        "kit_names": _kit_names(kitset, facts.fulfillment),
     }
 
 
@@ -449,6 +453,14 @@ def _kit_stale(kitset: Kitset, requests, units) -> list[dict[str, str]]:
         return reserve_flow.open_stale_kits(kitset, requests, reference_units=units)
     except Exception:  # noqa: BLE001 — the card opens without the warning rather than not at all
         logging.exception("kitset card %s: stale kit requests", kitset.project)
+        return []
+
+
+def _kit_names(kitset: Kitset, requests) -> list[dict[str, Any]]:
+    try:
+        return reserve_flow.requests_with_other_names(kitset, requests)
+    except Exception:  # noqa: BLE001 — as `_kit_stale`: a warning never keeps the card shut
+        logging.exception("kitset card %s: names of kit requests", kitset.project)
         return []
 
 
@@ -505,7 +517,8 @@ def save_lines(
     A picked ГРН is reserved for the row's КБ at once (a re-pick moves the reserve, a cleared ГРН releases it);
     `lot.version` from the picker refuses a lot changed since the list was loaded (409).
     A wrong «На 1 шт» / «% брака» is refused with the column (`field`), nothing is stored. `kits` — КБ whose live kit
-    request keeps the old quantities after this edit (the same run again in `PUT /run` recounts it)."""
+    request keeps the old quantities after this edit (the same run again in `PUT /run` recounts it). `names` — what a
+    changed «Наименование» did to the КБ's kit requests: renamed in this save (`reason` empty) or left with the reason."""
     units = flow.material_units(flow.reference_records(references_factory(request)))
     fulfillment = fulfillment_factory(request)
 
@@ -517,7 +530,7 @@ def save_lines(
                 edit["lot"] = {}
             edits.append(edit)
         try:
-            updated, count, before = reserve_flow.save_rows(
+            updated, count, before, renames = reserve_flow.save_rows(
                 project, edits, principal.actor, now, techcards_factory(request), fulfillment, reference_units=units,
             )
         except KitsetFieldError as error:  # под ячейкой, не баннером
@@ -531,7 +544,14 @@ def save_lines(
         except Exception:  # noqa: BLE001
             logging.exception("kitset lines %s: kit requests", project)
             kits = []
-        return {"project": updated.project, "updated": count, "version": updated.version, "kits": kits}
+        return {
+            "project": updated.project, "updated": count, "version": updated.version, "kits": kits,
+            "names": [{
+                "index": item.item_index, "no": item.number, "status": item.status.word, "kind": item.kind.value,
+                "positions": list(item.positions), "reason": item.reason, "unclear": item.unclear,
+                "lots": list(item.lots),
+            } for item in renames],
+        }
 
     return {"res": _run(save)}
 
@@ -868,7 +888,7 @@ def issue(
                 kitset, payload.deadline, principal.actor, now, factory, references_uow=references_factory(request),
                 indexes=payload.indexes,
             )
-        except flow.KbExcludedMeanwhile as error:
+        except (flow.KbExcludedMeanwhile, flow.KitBindInterrupted) as error:
             if error.created:  # the requests made before the stop keep their ГРН reserves in order
                 try:
                     problem = reserve_flow.resync_project(
@@ -879,7 +899,7 @@ def issue(
                     logging.exception("kitset issue %s: reserve resync after a partial send", kitset.project)
                     problem = str(failure) or "ошибка пересчёта"
                 if problem:
-                    raise flow.KbExcludedMeanwhile(
+                    raise type(error)(
                         f"{str(error).rstrip('.')}; резерв не пересчитан: {problem}",
                     ) from error
             raise
