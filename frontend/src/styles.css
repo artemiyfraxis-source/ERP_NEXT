@@ -3242,7 +3242,7 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .psm-item[data-tone="warning"] { color: var(--chip-warning-fg); }
 .psm-item[data-tone="danger"] { color: var(--chip-danger-fg); }
 .psm-item[data-tone="neutral"] { color: var(--chip-neutral-fg); }
-.proj-status-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; width: min(420px, 86vw); display: grid; white-space: normal; gap: 6px; padding: 10px 12px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--card, var(--card)); box-shadow: 0 10px 30px rgba(0,0,0,.14); cursor: default; }
+.proj-status-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; width: min(420px, 86vw); display: grid; white-space: normal; text-align: left; gap: 6px; padding: 10px 12px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--card, var(--card)); box-shadow: 0 10px 30px rgba(0,0,0,.14); cursor: default; }
 .psm-head { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted-foreground); margin-top: 2px; }
 .psm-row { display: flex; flex-wrap: wrap; gap: 5px; }
 .psm-item { border: 1px solid var(--border); border-radius: 999px; background: var(--card); padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }

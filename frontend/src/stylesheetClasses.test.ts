@@ -54,6 +54,8 @@ describe("stage menu inside a table cell", () => {
     expect(everything.length).toBeGreaterThan(0);
     for (const selector of everything) expect(selector).toContain(":not(.proj-status-menu, .proj-status-menu *)");
     expect(css).toMatch(/^\.proj-status-menu \{[^}]*white-space: normal;/m);
+    // На телефоне значение ячейки прижато вправо — заголовки окна («Этап», «Отметки») уезжали вправо вместе с ним.
+    expect(css).toMatch(/^\.proj-status-menu \{[^}]*text-align: left;/m);
     expect(css).toMatch(/^\.psm-row \{[^}]*flex-wrap: wrap;/m);
   });
 });
