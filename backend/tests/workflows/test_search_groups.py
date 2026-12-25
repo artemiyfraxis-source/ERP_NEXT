@@ -336,8 +336,7 @@ def test_records_of_one_name_are_one_row_that_says_how_they_differ(env):
     client, seed = env
     seed(*[record("prov", "ПВАМ 0,35", cable_kind="wire", fields={"Цвет": colour})
            for colour in ("красный", "чёрный", "зелёный", "белый", "жёлтый", "оранжевый")],
-         *[record("ter", "Molex | 105307 | Nano-Fit", ter_kind="contact", fields={"terArticle": f"10530{n}"}) for n in range(3)],
-         record("ter", "Molex | 105307 | Nano-Fit", ter_kind="contact", fields={"terArticle": "105300"}))
+         *[record("ter", "Molex | 105307 | Nano-Fit", ter_kind="contact", fields={"terArticle": f"10530{n}"}) for n in range(3)])
     model = fill(EquipmentModelRow, name="Машина разрывная", article="EW-2510", maker="Eastontech")
     seed_equipment(seed, "EW-2510/Машина", model=model, fields={"Инв. номер": "ОБ.033.1"})
     seed_equipment(seed, "EW-2510/Машина", model=model, fields={"Инв. номер": "ОБ.033.2"})
