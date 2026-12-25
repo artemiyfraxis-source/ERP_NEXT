@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
+import { useMenuScanGuard } from "./scanHandoff";
 
 export type RowAction = {
   label: string;
@@ -56,7 +57,8 @@ export function RowActionMenu({ label, items, disabled, caption, buttonClass }: 
     setPlace(fitsBelow || box.top < height ? { top: box.bottom + 2, right } : { bottom: window.innerHeight - box.top + 2, right });
   }
 
-  return <span className="row-action-menu" ref={root} onClick={(event) => event.stopPropagation()}>
+  const guard = useMenuScanGuard(() => setPlace(null), opener);
+  return <span className="row-action-menu" ref={root} onClick={(event) => event.stopPropagation()} {...guard}>
     <button type="button" ref={opener} className={buttonClass ?? (caption ? "row-action-open captioned" : "row-action-open")} aria-label={label} aria-expanded={Boolean(place)} aria-haspopup="menu" disabled={disabled} onClick={toggle}>{caption ?? "⋯"}</button>
     {place && createPortal(
       <div className="row-action-popup" role="menu" ref={popup} style={{ position: "fixed", ...place }}>

@@ -29,6 +29,7 @@ from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.techcards import infrastructure as _techcards  # noqa: F401  (таблица запросов обновления ЭТК)
 from app.shared.identity import Actor
 from app.shared.persistence import create_schema
+from tests.references.legacy_rows import plant
 from tests.references.test_load_mirror import sessions  # noqa: F401  (fixture)
 from tests.workflows.test_etk_refresh import CONFIG, T0, _derive, _revisions, _settle, _store, base as etk_base  # noqa: F401
 
@@ -257,7 +258,8 @@ def test_a_changed_old_value_refuses_the_whole_group_unless_skipped(base, n1, ca
 
 @pytest.mark.parametrize("tab, article", [
     (TechOperationTab.LUG, "НШВИ 0.34-8"), (TechOperationTab.LUG, "НШВИ 0.34 - 8"),
-    (TechOperationTab.TERMINAL, "НШВИ 0.34-8"), (TechOperationTab.TERMINAL, "ВРПИ-М 1.5 (6.3)")])
+    (TechOperationTab.TERMINAL, "НШВИ 0.34-8"), (TechOperationTab.TERMINAL, "ВРПИ-М 1.5 (6.3)"),
+    (TechOperationTab.LUG, "НШВИ 0,34-8"), (TechOperationTab.TERMINAL, "НШВИ 0,34 - 8")])  # by the other sign of the fraction too
 def test_a_row_added_meanwhile_in_either_base_is_not_overwritten_nor_doubled(base, n1, tab, article, capsys):
     """The ETK looks a lug up in «Терминалы» and «Наконечники» together: a twin in the other base is a twin."""
     base.add(terminal(tab, article, terStrip="9"))
@@ -265,6 +267,17 @@ def test_a_row_added_meanwhile_in_either_base_is_not_overwritten_nor_doubled(bas
     assert base.write("N1")[0] == 2
     assert article in capsys.readouterr().out
     assert base.rows() == before
+
+
+def test_two_rows_of_the_article_in_other_spellings_are_a_refusal_not_an_empty_place(base, n1, capsys):
+    """The lookup gives none of two articles under one key: that is no «нет строки», a third row must not be created. Since 0276 only an older base has two — one
+    of them in the archive."""
+    base.add(terminal(TechOperationTab.LUG, "НШВИ 0.34 - 8", terStrip="9"))
+    plant(base.sessions, terminal(TechOperationTab.TERMINAL, "НШВИ 0.34/8", terStrip="10"), archived="дубль")
+    before = base.rows()
+    assert base.write("N1")[0] == 2
+    out = capsys.readouterr().out
+    assert "НШВИ 0.34-8: в базе несколько строк той же детали под другим написанием — «НШВИ 0.34 - 8», «НШВИ 0.34/8»" in out and base.rows() == before
 
 
 def test_a_key_that_differs_from_its_sheet_column_is_refused(base, capsys):

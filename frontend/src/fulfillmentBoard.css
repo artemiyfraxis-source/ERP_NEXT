@@ -347,6 +347,12 @@
 .kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="part"] { color: var(--chip-warning-fg); background: var(--kb-part-bg); }
 .kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="ready"] { color: var(--chip-info-fg); background: var(--kb-ready-bg); }
 .kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="issued"] { color: var(--chip-success-fg); background: var(--kb-issued-bg); }
+/* КБ набрана или выдана (владелец 24.12): шапка её столбца — цветом состояния из легенды, гуще ячеек, имя жирным. */
+.kit-table .table-wrap .kit-grid thead th.kit-kb:is([data-done], [data-mark]) { padding-left: 0; padding-right: 0; }
+.kit-grid thead th.kit-kb:is([data-done], [data-mark]) .kit-kb-head { padding-left: 0; padding-right: 0; }
+.kit-table .table-wrap .kit-grid thead th.kit-kb[data-done], .kit-grid thead th.kit-kb[data-done] .kit-kb-head { font-weight: 700; }
+.kit-table .table-wrap .kit-grid thead th.kit-kb[data-done="ready"] { color: var(--chip-info-fg); background: var(--kb-ready-head); }
+.kit-table .table-wrap .kit-grid thead th.kit-kb[data-done="issued"] { color: var(--chip-success-fg); background: var(--kb-issued-head); }
 .kit-kb-head { padding: 2px 4px; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .kit-kb-head:hover { background: var(--accent); color: var(--foreground); }
 .kit-kb-head:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
@@ -438,6 +444,26 @@
 .fb-doubt { margin: 0; color: var(--chip-warning-fg); font-size: 13px; font-weight: 600; }
 .lot-picker .lot-grid .fb-loc { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .lot-picker .search { max-width: 560px; }
+/* «Печать ГРН» в строке партии (владелец 24.12): число и кнопка справа от «Выбрать»; ответ печати — строкой под ними. */
+.lot-picker .lot-grid td.lot-act { white-space: nowrap; }
+.lot-print { display: inline-grid; grid-template-columns: auto auto; gap: 2px 4px; margin-left: 8px; vertical-align: top; }
+.lot-grid .lot-print-copies { box-sizing: border-box; width: 40px; height: var(--control-h-cell); padding: 0 4px; text-align: center; font-variant-numeric: tabular-nums; }
+.lot-print-copies[aria-invalid="true"] { border-color: var(--tone-danger); }
+.lot-print-key { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 112px; }
+.lot-print-note { display: block; margin-top: 2px; width: 0; min-width: 100%; white-space: normal; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--chip-success-fg); }
+.lot-print-note.is-failed { color: var(--chip-danger-fg); }
+@media (max-width: 1440px) {
+  .lot-print { margin-left: 4px; }
+  .lot-print-key { min-width: 32px; padding-left: 8px; padding-right: 8px; }
+  .lot-print-word { display: none; }
+}
+/* 1024 и уже: список партий не шире окна — названия, место и ГРН переносятся, «Выбрать» и печать остаются в одну строку. */
+@media (max-width: 1180px) {
+  .lot-picker:not(.bulk-lots) .lot-grid { width: 100%; }
+  .lot-picker:not(.bulk-lots) .lot-grid .fb-loc { white-space: normal; }
+  .page-window .lot-picker:not(.bulk-lots) .lot-grid :is(th, td) { padding-left: 6px; padding-right: 6px; }
+}
+@media (pointer: coarse) { .lot-grid .lot-print-copies, .lot-print-key { min-height: 40px; height: 40px; } }
 /* Планшет 1024: ещё одна КБ помещается; действия строки КБ целиком в таблице. */
 @media (max-width: 1180px) {
   .kit-table.is-narrow { --kit-place: 88px; --kit-btn: 164px; }

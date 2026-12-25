@@ -22,7 +22,7 @@ The reference tables are read once per batch: `load_refs` → immutable `Refs`, 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace as dc_replace
 from decimal import Decimal
@@ -60,7 +60,7 @@ from app.modules.references.domain import (
 from app.modules.references.wire_dia import outer_by_series
 from app.modules.references.shrink_temperature import ShrinkTemperature, read_stored as read_shrink_temperature
 from app.modules.references.technology import (
-    TECH_SNAPSHOT_SCHEMA_VERSION, TerminalRecord, WireSection, fold_wire_section, matching_terminal_records,
+    TECH_SNAPSHOT_SCHEMA_VERSION, TerminalRecord, WireSection, fold_wire_section, lookup_keys, matching_terminal_records,
     resolve_terminal, row_wire_section, terminal_record_for_section, wire_section,
 )
 from app.modules.references import technology as technology_rules, wire_marks as wire_marks_rules
@@ -68,6 +68,7 @@ from app.modules.references.wire_marks import WireMarks, finish_mismatch
 from app.modules.techcards import etk_derive
 from app.modules.techcards.etk_builder import CRIMP_TYPES, ROTARY_CUTS, WIRE_REFERENCE_KEY, WIRE_SIMILAR_KEY, vswr_control
 from app.modules.techcards.etk_derive import ACCEPTED_NORMS_KEY, NORM_UPDATES_KEY
+from app.shared import article_key as article_key_rules
 from app.shared.persistence import AuditEventRow
 from app.modules.techcards.operation_cards import resolve_template_id
 from app.modules.techcards.etk_heat_shrink import (
@@ -103,6 +104,9 @@ class Refs:
     equipment_models: tuple[Mapping[str, Any], ...] = ()
     template_tools: tuple[Mapping[str, Any], ...] = ()
     heat_shrink_rows: tuple[Mapping[str, Any], ...] = ()
+    # Places in `terminal_rows` of the archived terminals that a row of another article stands beside under one key (`_archived_rivals`): only
+    # there the archive decides which row a card takes. Part of the stamp only when there are such.
+    archived_terminals: tuple[int, ...] = ()
     # The time norms of БД.ОП by code for `enrich_operation_norms` (walkthrough 21.12, TC-03): {key, code, name, tOp, tPrep,
     # tMachine, record_id}; the archived codes (their cards keep the stored times). Who changed a norm and when is read
     # from the journal only when a norm differs (`norm_edits`), never part of the stamp.
@@ -126,7 +130,7 @@ class Refs:
 
     @cached_property
     def terminal_records(self) -> tuple[TerminalRecord, ...]:
-        return tuple(TerminalRecord.from_fields(fields) for fields in self.terminal_rows)
+        return tuple(TerminalRecord.from_fields(fields, archived=place in self.archived_terminals) for place, fields in enumerate(self.terminal_rows))
 
     @cached_property
     def stamp(self) -> str:
@@ -140,6 +144,8 @@ class Refs:
             "equipment_models": self.equipment_models, "template_tools": self.template_tools,
             "heat_shrink": self.heat_shrink_rows,
         }
+        if self.archived_terminals:
+            parts["archived_terminals"] = self.archived_terminals
         if self.norms:
             parts.update(operation_norms=self.operation_norms, archived_operations=self.archived_operations)
         for name, part in parts.items():
@@ -155,6 +161,19 @@ def _card_stamp(card: CoaxCard) -> dict[str, Any]:
         "max_ghz": str(card.max_operating_ghz or ""),
         "loss": sorted((str(point.freq_mhz), point.kind, point.source, str(point.loss_db_m)) for point in card.attenuation),
     }
+
+
+def _archived_rivals(records: Sequence[Any], shelved: Container[Any]) -> tuple[int, ...]:
+    """Places of the archived terminals that share a key of the lookup with a row of another article."""
+    places = [place for place, record in enumerate(records) if record.id in shelved]
+    if not places:
+        return ()
+    terminals = [TerminalRecord.from_fields(record.fields) for record in records]
+    named: dict[str, set[str]] = {}
+    for terminal in terminals:
+        for key in lookup_keys(terminal):
+            named.setdefault(key, set()).add(terminal.article.casefold().strip())
+    return tuple(place for place in places if any(len(named[key]) > 1 for key in lookup_keys(terminals[place])))
 
 
 def load_refs(references_factory: Callable[[], ReferencesUnitOfWork], *, coax: bool = True, norms: bool = False,
@@ -182,7 +201,8 @@ def load_refs(references_factory: Callable[[], ReferencesUnitOfWork], *, coax: b
             # The wire Ø come from the cable bases, not from the snapshot: the ETK gets them even without it.
             return Refs(None, gauges=gauges, hookups=hookups, wire_rows=wire_rows,
                         equipment_models=equipment_models, template_tools=template_tools, heat_shrink_rows=heat_shrink_rows)
-        terminal = _rows(resolvable_records(as_if(uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=10_000)), shelved))
+        terminal_records = resolvable_records(as_if(uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=10_000)), shelved)
+        terminal, archived_terminals = _rows(terminal_records), _archived_rivals(terminal_records, shelved)
         # ГОСТ section → AWG from «Сечения AWG ↔ мм²» of the база монтажных проводов (the old СПР.КАБ AWG table is
         # retired, owner 12.10.2026); the stored map only when the sizes table is empty.
         gost_awg = gauge_gost_awg(gauges) or gost_awg_map(uow.references.list())
@@ -203,7 +223,7 @@ def load_refs(references_factory: Callable[[], ReferencesUnitOfWork], *, coax: b
             "source_updated_at": metadata["source_updated_at"].isoformat() if metadata["source_updated_at"] else None,
             "imported_at": metadata["imported_at"].isoformat(),
         }),
-        terminal_rows=terminal, gost_awg=MappingProxyType(dict(gost_awg)), equipment=equipment, operations=operations,
+        terminal_rows=terminal, archived_terminals=archived_terminals, gost_awg=MappingProxyType(dict(gost_awg)), equipment=equipment, operations=operations,
         gauges=gauges, hookups=hookups, wire_rows=wire_rows, coax_rows=coax_rows, dia_rows=dia_rows,
         coax_cards=coax_cards, equipment_models=equipment_models, template_tools=template_tools, heat_shrink_rows=heat_shrink_rows,
         operation_norms=operation_norms, archived_operations=archived, norms=norms,
@@ -840,7 +860,7 @@ def manual_times(config: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return times if isinstance(times, Mapping) else None
 
 
-def _typed_by_hand(op: Mapping[str, Any], own: Mapping[str, Any], op_keys: set[str]) -> bool:
+def typed_by_hand(op: Mapping[str, Any], own: Mapping[str, Any], op_keys: set[str]) -> bool:
     """The form's rule (`opRow`): the operation's own entry under the same card is the technologist's time (with or
     without the PR #1511 fingerprint). An operation that borrows the card of another key (`tmplFrom`, not an operation
     of its own) uses that key's entry: an entry of a key no operation has, under the same card, with exactly the stored
@@ -869,7 +889,7 @@ def _same_operation(op: Mapping[str, Any], item: Mapping[str, Any], index: int, 
 
 def apply_accepted_norms(config: Mapping[str, Any]) -> Mapping[str, Any]:
     """The config whose operations hold the norms a norm pass issued (`ACCEPTED_NORMS_KEY`); no such key — as given. A
-    time the technologist typed in the form (`_typed_by_hand`) wins over an issued norm."""
+    time the technologist typed in the form (`typed_by_hand`) wins over an issued norm."""
     accepted = config.get(ACCEPTED_NORMS_KEY) if isinstance(config, Mapping) else None
     if not accepted:
         return config
@@ -879,7 +899,7 @@ def apply_accepted_norms(config: Mapping[str, Any]) -> Mapping[str, Any]:
     op_keys = {str(op.get("opKey")) for op in ops if op.get("opKey")}
     twins = Counter((str(op.get("opNum") or "").strip(), str(op.get("type") or "")) for op in ops if not op.get("opKey"))
     for index, op in enumerate(result.get("ops") or []):
-        if not isinstance(op, dict) or _typed_by_hand(op, own, op_keys):
+        if not isinstance(op, dict) or typed_by_hand(op, own, op_keys):
             continue
         for item in accepted:
             if isinstance(item, Mapping) and item.get("field") in NORM_FIELDS and _same_operation(op, item, index, twins):
@@ -934,7 +954,7 @@ def enrich_operation_norms(config: Mapping[str, Any], refs: Refs) -> dict[str, A
             continue
         code = str(op.get("opNum") or "").strip()
         row = rows.get(code) if code else None
-        if row is None or archive_key(code) in archived or _typed_by_hand(op, own, op_keys):
+        if row is None or archive_key(code) in archived or typed_by_hand(op, own, op_keys):
             continue
         # «Погонная» operation: the time per piece and the machine time come from the nodes (`linearTiming`, refreshed by
         # `enrich_linear_timing` anyway) — its tOp / tMachine are not brought, never listed without an effect.
@@ -1306,9 +1326,11 @@ def _enrich_side(
             }
             for item in resolution.by_section
         ],
+        # Rows of several articles stand under this one: the warning names them — only then the key.
+        **({"rivals": list(resolution.rivals)} if resolution.rivals else {}),
     }
 
 
 # What this module and the reference rules it uses decide reaches the ETK document: a change in them alone must still
 # trigger the refresh check of the stored cards (review #1452).
-etk_derive.register_builder_modules(sys.modules[__name__], wire_marks_rules, technology_rules)
+etk_derive.register_builder_modules(sys.modules[__name__], wire_marks_rules, technology_rules, article_key_rules)

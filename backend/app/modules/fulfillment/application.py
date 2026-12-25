@@ -52,6 +52,8 @@ from .domain import (
     LotSnapshot,
     OverReportCut,
     PortionTake,
+    PositionName,
+    RESIZE_FROM,
     Receiver,
     item_index_key,
     item_line_key,
@@ -2414,6 +2416,104 @@ class ResizeToRunCommand(VersionedFulfillmentCommand):
     run_to: str = ""
     # The КБ's new piece count (`kb_quantity_of` of the new run; None — not whole); KEEP_KB — leave it as it is.
     kb_quantity: int | None | object = KEEP_KB
+
+
+@dataclass(frozen=True)
+class RenamePositionsCommand:
+    """A person saved the composition of a КБ with a changed «Наименование»: `rows` — the whole КБ (`PositionName`).
+    `assemblies` — every assembly of the project with the КБ's number («КБ1», «КБ1А»): a request knows the number only
+    (`kit_key`), so with more than one it is not told whose rows it was made of."""
+
+    project: str
+    item_index: str
+    rows: tuple[PositionName, ...]
+    actor: Actor
+    now: datetime
+    assemblies: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class RequestRename:
+    """One request after a composition rename: `positions` it took over («было → стало»), or — with a `reason` — the names
+    it kept."""
+
+    number: str
+    item_index: str
+    status: FulfillmentStatus
+    kind: FulfillmentKind
+    positions: tuple[str, ...]
+    reason: str = ""
+    # An open main kit whose article could not be told apart: the person recounts it.
+    unclear: bool = False
+    # ГРН the renamed lines are on: the lot was picked under the old name, the person checks it is the same part.
+    lots: tuple[str, ...] = ()
+
+
+_CLOSED_KITS = frozenset({
+    FulfillmentStatus.ISSUED, FulfillmentStatus.RETURNED, FulfillmentStatus.DONE, FulfillmentStatus.CANCELLED,
+})
+
+
+def why_name_stays(request: FulfillmentRequest) -> str:
+    """Why nothing in the composition reaches the names of this request; '' — a recount does. A «Довыдача» is never
+    recounted by the composition, so the person is not sent to do it."""
+    if request.kind is FulfillmentKind.EXTRA:
+        return "пересчёт по спецификации довыдачу не меняет"
+    if request.status is FulfillmentStatus.READY:
+        return "комплект на полке выдачи — верните его в комплектацию и пересчитайте заявку"
+    if request.status is FulfillmentStatus.PARTLY_ISSUED:
+        return "комплект уже выдан частично"
+    return ""
+
+
+def rename_positions_in(command: RenamePositionsCommand, uow) -> tuple[RequestRename, ...]:
+    """The requests of the КБ — the main one and every «Довыдача» — take the name the person has just given a row, inside
+    the caller's transaction (the caller commits): all of it or none, the composition save included. Only
+    `uow.fulfillment` and `uow.audit` are used. A kit on the handout shelf or partly out and an article whose positions
+    cannot be told apart (`rename_plan`) keep their names and come back with the reason; a closed or cancelled request is
+    history and is not mentioned."""
+    key = kit_key(f"{command.project} · {command.item_index}")
+    if key is None:
+        return ()
+    done: list[RequestRename] = []
+    for request in uow.fulfillment.of_kbs_locked(key[0], [key[1]]):
+        if request.status in _CLOSED_KITS:
+            continue
+        plan = request.rename_plan(command.rows)
+
+        def outcome(positions: Iterable[str], reason: str = "", unclear: bool = False) -> RequestRename:
+            return RequestRename(number=request.number, item_index=command.item_index, status=request.status,
+                                 kind=request.kind, positions=tuple(dict.fromkeys(positions)), reason=reason,
+                                 unclear=unclear)
+
+        stays = why_name_stays(request)
+        if len(command.assemblies) > 1:
+            touched = [*(line.name for line in request.lines if line.id in plan.names),
+                       *(value for _article, names, _several in plan.unclear for value in names)]
+            if touched:
+                shared = " и ".join(command.assemblies)
+                done.append(outcome(touched, stays or f"у {shared} один номер — пересчитайте заявку", unclear=not stays))
+            continue
+        for article, names, several in plan.unclear:
+            why = f"у артикула {article} несколько строк" if several else f"в заявке артикул {article} назван иначе"
+            done.append(outcome(names, stays or f"{why} — пересчитайте заявку", unclear=not stays))
+        if request.status not in RESIZE_FROM:
+            kept = [line.name for line in request.lines if line.id in plan.names]
+            if kept:
+                done.append(outcome(kept, stays))
+        elif plan.names:
+            updated = request.renamed(plan.names)
+            uow.fulfillment.add(updated)
+            positions = tuple(dict.fromkeys(
+                (f"{line.article}: " if line.article else "") + f"«{line.name}» → «{plan.names[line.id]}»"
+                for line in request.lines if line.id in plan.names
+            ))
+            _audit(updated, "fulfillment.positions_renamed", command.actor, command.now, {
+                "number": updated.number, "positions": list(positions), "reason": "правка состава проекта",
+            }, uow)
+            done.append(replace(outcome(positions), lots=tuple(dict.fromkeys(
+                line.lot.grn for line in request.lines if line.id in plan.names and line.lot is not None))))
+    return tuple(done)
 
 
 def need_changes(request: FulfillmentRequest, updated: FulfillmentRequest) -> dict[str, str]:

@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent as R
 import { COLUMNS, distinctKbNames, foldedByDefault, handedCount, matchesFilter, NO_FILTER, PAGE_SIZE, productionGroups, todoView, type BoardCard, type BoardFilter, type BoardRights, type CardAction, type ColumnId, type KbRow } from "./intakeBoard";
 import { plural } from "./format";
 import { StatusChip } from "./StatusChip";
+import { useMenuScanGuard } from "./scanHandoff";
 
 /* Доска «Приёмка с производства»: пять колонок по стадиям, поиск и чипы над ними. Карточка — проект или отправка;
    клик открывает окно, главная кнопка двигает дальше, «⋯» — остальное. Первые 20 карточек колонки, дальше «ещё N».
@@ -54,6 +55,7 @@ export function CardMenu({ items, label }: { items: MenuItem[]; label: string })
     document.addEventListener("keydown", escape, true);
     return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", escape, true); };
   }, [open]);
+  const guard = useMenuScanGuard(() => setOpen(false), trigger);
   if (!items.length) return null;
   const move = (event: ReactKeyboardEvent) => {
     const list = entries(); const at = list.indexOf(document.activeElement as HTMLButtonElement);
@@ -62,7 +64,7 @@ export function CardMenu({ items, label }: { items: MenuItem[]; label: string })
     event.preventDefault();
     list[(at + step + list.length) % list.length]?.focus();
   };
-  return <span className="board-menu" ref={box} onClick={(event) => event.stopPropagation()}>
+  return <span className="board-menu" ref={box} onClick={(event) => event.stopPropagation()} {...guard}>
     <button type="button" ref={trigger} className="secondary small board-menu-btn" aria-haspopup="menu" aria-expanded={open} aria-label={`Ещё действия: ${label}`}
       onClick={() => setOpen(!open)} onKeyDown={(event) => { if (event.key === "ArrowDown" && !open) { event.preventDefault(); setOpen(true); } }}>⋯</button>
     {open && <span className="board-menu-list" role="menu" onKeyDown={move}>{items.map((item) => <button key={item.label} type="button" role="menuitem" disabled={item.disabled}

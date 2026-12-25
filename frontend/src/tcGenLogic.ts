@@ -1631,8 +1631,8 @@ const wirePrints_ = (ops: OpSpec[]): string[] => ops.flatMap((op) => {
   return (op.cutUnits || []).flatMap(() => (laser.mode === "full" ? [laser.middle] : [laser.front, laser.back])).filter(Boolean);
 });
 
-/** `oldLetters` — сборка без букв правил 7 («В» вместо «Б»): только для окна перевода (rulesDiff_), чтобы отделить смену
- *  букв от остальных отличий. */
+/** `oldLetters` — сборка без букв правил 7 («В» вместо «Б»): для окна перевода (rulesDiff_), чтобы отделить смену букв от
+ *  остальных отличий, и для названия операции в отпечатке введённого времени (форма и пересборка выданных карт). */
 export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } = {}) {
   S = withSerialTemplate_(D, S);
   // Только карты с буквами «А/Б»: у прежних правил «Что маркируем» — как набрано, байт в байт.

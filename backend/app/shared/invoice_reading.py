@@ -18,7 +18,8 @@ from dataclasses import dataclass, field
 from .invoice_header import InvoiceHeader, parse_invoice_text
 from .invoice_lines import InvoiceLine, parse_invoice_lines
 from .pdf_layout import pdf_layout
-from .pdf_text import PdfLimitExceeded, pdf_text, undecoded_remark
+from .pdf_remark import undecoded_remark
+from .pdf_text import PdfLimitExceeded, pdf_text
 
 # Bumped when the reading learns something (RB kaiten.ts PARSER_VERSION was 3 when it was ported).
 PARSER_VERSION = "rb3"
