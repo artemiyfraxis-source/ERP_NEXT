@@ -119,7 +119,7 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
   /** Окно выбора закрылось. До сеанса фокус уходит в поле скана: на клавише Enter следующего скана открыл бы окно снова. */
   onClosed?: () => void;
   /** Кабели на портах можно поменять местами — до сеанса: откуда расстановка и окно, где её меняют. */
-  cables?: { source: string; problem: string; open: (() => void) | null } | null;
+  cables?: { source: string; problem: string; asked: boolean; open: (() => void) | null } | null;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, row: 13, nut: 22, draw: 46 });
@@ -282,8 +282,8 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
         return one && <div key={`ch${port}`} className="seg-tabs choice" data-port={port} role="group" aria-label={`Калибровка порта ${port}: переход${one.number ? ` ${one.number}` : ""}`} style={at(from, last, 1, columns)}>
           {([["на кабеле", false, one.with], ["снят", true, one.without]] as const).map(([text, value, option]) => <button key={text} type="button" className={choice.off[port] === value ? "on" : ""} aria-pressed={choice.off[port] === value}
             disabled={choice.locked || !editable || Boolean(locked) || !option.ok} title={option.reason ?? undefined} onClick={() => { if (choice.off[port] !== value) onAdapter?.(port, value); }}>{text}</button>)}</div>; })}
-      {(choice?.note || cables && !calibrated) && <div className="choice-note" style={at("item", last)}>{choice?.note && <p>{choice.note}</p>}
-        {cables && !calibrated && <><p className={cables.problem ? "tone-warn" : "cap"}>{cables.problem || cables.source}</p>{cables.open && <button type="button" className="secondary" disabled={Boolean(locked)} onClick={cables.open}>{cables.problem ? "Указать кабели…" : "Поменять кабели местами…"}</button>}</>}</div>}
+      {(choice?.note || cables && !calibrated) && <div className="choice-note" style={at("item", last)}>{choice?.note && !cables?.problem && <p>{choice.note}</p>}
+        {cables && !calibrated && <><p className={cables.problem ? "tone-warn" : "cap"}>{cables.problem || cables.source}</p>{cables.open && <button type="button" className="secondary" disabled={Boolean(locked)} onClick={cables.open}>{cables.asked ? "Указать кабели…" : "Поменять кабели местами…"}</button>}</>}</div>}
       {fold > 0 && ([1, 2] as const).map((port) => <div key={`more${port}`} className="act" data-side={port} style={at(zoneOf(port).from, last, 1, zoneOf(port).wide)}><button type="button" aria-label={`Данные кабеля и постоянного перехода порта ${port}`} onClick={() => setParts(true)}>Данные</button></div>)}
     </div></div>
     {note && <p className="vb-locked tone-warn" role="status">{note}</p>}

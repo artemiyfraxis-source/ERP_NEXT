@@ -37,19 +37,30 @@ class StatedPorts:
     adapters: tuple[object, object] | None = None
 
 
-CABLES_CHANGED = ("На портах ВАЦ записан кабель, которого больше нет в его карточке, — укажите заново, какой кабель на каком "
-                  "порту")
+CABLES_CHANGED = ("На портах ВАЦ записан кабель, который убран из его карточки или не используется, — укажите заново, какой "
+                  "кабель на каком порту")
 ADAPTER_CHANGED = ("На порту {} записан постоянный переход, которого больше нет в карточке ВАЦ, — укажите заново, что стоит на "
                    "портах")
+ADAPTER_IDLE = "На порту {} записан {}, он больше не используется, — укажите заново, что стоит на портах"
 
 
-def port_cables(cables: Iterable[object], stated: StatedPorts | None = None) -> tuple[list, str | None]:
-    """THE cables of ports 1 and 2 and a problem text. `cables` — the keys of the test cables of the VNA in the order of the
-    registry (by inventory number): that is the order of the ports while nothing is stated."""
-    found = list(cables)
-    if stated is None or len(found) != 2:
-        return found, None
-    return (list(stated.cables), None) if set(stated.cables) == set(found) else (found, CABLES_CHANGED)
+def eligible_cables(cables: Iterable[tuple[object, bool]]) -> list:
+    """The cables a person may name, (key, in use) in the order of the registry: the ones in use. Fewer than two in use — all of
+    them: the only pair of a VNA works as it always did, whatever its cards say."""
+    cables = list(cables)
+    in_use = [key for key, usable in cables if usable]
+    return in_use if len(in_use) >= 2 else [key for key, _ in cables]
+
+
+def port_cables(cables: Iterable[tuple[object, bool]], stated: StatedPorts | None = None) -> tuple[list, str | None]:
+    """THE cables of ports 1 and 2 and a problem text. `cables` — (key, in use) of the test cables of the VNA in the order of the
+    registry (by inventory number): that is the order of the ports while nothing is stated. More than two of them are no pair
+    until a person names one; a stated cable that is gone or replaced must be stated anew."""
+    cables = list(cables)
+    if stated is None:
+        return [key for key, _ in cables], None
+    eligible = eligible_cables(cables)
+    return (list(stated.cables), None) if set(stated.cables) <= set(eligible) else (eligible[:2], CABLES_CHANGED)
 
 
 def port_adapter_sides(rf: RfDetails) -> tuple[int, int] | None:
@@ -61,6 +72,13 @@ def port_adapter_sides(rf: RfDetails) -> tuple[int, int] | None:
     male = [i for i, p in enumerate(rf.interfaces) if (p.series, p.body, p.center) == ("3.5mm", "вилка", "штырь")]
     female = [i for i, p in enumerate(rf.interfaces) if (p.series, p.body, p.center) == ("3.5mm", "розетка", "гнездо")]
     return (female[0], male[0]) if len(male) == 1 and len(female) == 1 else None
+
+
+def eligible_adapters(children: Iterable[tuple[object, str, RfDetails, bool]]) -> list:
+    """The permanent adapters a person may name: the ones in use, in the order of the ports by number."""
+    found = sorted(((number, str(key), key) for key, number, rf, usable in children if usable and port_adapter_sides(rf)),
+                   key=lambda entry: (port_order(entry[0]), entry[1]))
+    return [entry[2] for entry in found]
 
 
 def select_port_adapters(children: Iterable[tuple[object, str, RfDetails]], without: Collection[int] = (),
@@ -75,15 +93,18 @@ def select_port_adapters(children: Iterable[tuple[object, str, RfDetails]], with
     the other port stays the one it always is: a single candidate is enough for it, but never the card of the port that
     goes without. Whose card it is, the ones out of use tell (`idle`, as `children`): they keep their places
     (`port_adapter_places`), and a port whose own card is broken works without only -> a problem.
-    `stated` — a person said which adapter is on which port: the same rules, his places instead of the numbers; no third card
-    takes the place of a stated one."""
+    `stated` — a person said which adapter is on which port: both must still be there and in use, else nothing opens until it is
+    said anew (asked first: with none left in use the plane would silently become the cable end). He could name no pair (fewer
+    than two in use): the cards out of use hold no place by number then."""
     children, idle = list(children), list(idle)
+    if stated is not None and stated.adapters is not None:
+        return _stated_adapters(stated.adapters, {key for key, _, rf in children if port_adapter_sides(rf)}, without, idle)
+    if stated is not None:
+        idle = []
     found = sorted(((number, str(key), key) for key, number, rf in children if port_adapter_sides(rf)),
                    key=lambda entry: (port_order(entry[0]), entry[1]))
     if not found:
         return [], None
-    if stated is not None and stated.adapters is not None:
-        return _stated_adapters(stated.adapters, {entry[2] for entry in found}, without, idle)
     if len(found) == 1 and not without:
         return [], (f"У ВАЦ найден один постоянный переход порта ({found[0][0]}); нужны два — по одному на порт")
     chosen = [None if port in without else entry[2] for port, entry in zip((1, 2), (found[0], found[:2][-1]))]
@@ -98,9 +119,8 @@ def select_port_adapters(children: Iterable[tuple[object, str, RfDetails]], with
 def _stated_adapters(adapters, usable, without, idle) -> tuple[list, str | None]:
     broken = {key: number for key, number, rf in idle if port_adapter_sides(rf)}
     for port, key in enumerate(adapters, start=1):
-        if port not in without and key not in usable:
-            return [], (f"{broken[key]} отмечен «Не используется» — откройте сеанс без перехода на порту {port}"
-                        if key in broken else ADAPTER_CHANGED.format(port))
+        if key not in usable:
+            return [], ADAPTER_IDLE.format(port, broken[key]) if key in broken else ADAPTER_CHANGED.format(port)
     return [None if port in without else key for port, key in enumerate(adapters, start=1)], None
 
 
@@ -108,8 +128,8 @@ def port_adapter_places(children: Iterable[tuple[object, str, RfDetails, bool]],
     """The card that belongs to port 1 and to port 2, for the choice before a session: [key | None, key | None]. `children` —
     (key, inventory number, rf, in use). Two in use — as `select_port_adapters`. Otherwise a card out of use keeps its
     place by number (the screen says why that port has none), and a card that is alone stands for either port. `stated` — the
-    places a person named, in use or not."""
-    children = list(children)
+    places a person named, in use or not; he named none — the cards out of use hold no place."""
+    children = [one for one in children if stated is None or stated.adapters is not None or one[3]]
     if stated is not None and stated.adapters is not None:
         known = {key for key, _, rf, _ in children if port_adapter_sides(rf)}
         return [key if key in known else None for key in stated.adapters]

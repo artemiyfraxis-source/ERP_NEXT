@@ -17,7 +17,7 @@ from app.modules.production.api import production_uow_factory, techcards_uow_fac
 from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.vna_bench_protocol import ARINST_WIRE_OPS, V2_OPS
-from app.modules.production.vna_port_cables import PortCablesRepository
+from app.modules.production.vna_port_cables import SEEN_OLD, PortCablesRepository
 from app.modules.production.vna_session_infrastructure import VnaArtifactRow, VnaCommandRow, VnaSessionRepository, VnaSessionRow, protocol
 from app.modules.production.vna_sessions import (TERMINAL, Digest, Override, SessionConflict, StrictModel, closed_unrestored,
                                                 ordered_steps, resolved_profile)
@@ -63,6 +63,7 @@ class StartInput(StrictModel):
     agent_id: str = Field(min_length=1, max_length=80)
     overrides: list[Override] = Field(default_factory=list, max_length=3)
     qualification_reason: str = Field(default="", max_length=500)
+    cables_version: int | None = Field(default=None, ge=0)   # of «Кабели на портах» as the screen showed it, `SessionInput`
 
 
 class ActionInput(StrictModel):
@@ -113,7 +114,9 @@ def create_session(payload: StartInput, principal: Person, now: Now, factory: Fa
                    refs_factory: Annotated[Callable | None, Depends(references_uow_factory)]):
     with _errors():
         with factory() as uow:
-            stated = PortCablesRepository(uow.session).stated(payload.instrument_id)
+            cables_version = PortCablesRepository(uow.session).version(payload.instrument_id)
+            if payload.cables_version not in (None, cables_version):
+                raise SessionConflict(SEEN_OLD)
             # Expire the instrument's sessions first: a stale command or a 12 h idle bench session frees the lease.
             active = [row.id for row in uow.session.scalars(select(VnaSessionRow).where(
                 VnaSessionRow.instrument_id == payload.instrument_id, VnaSessionRow.state.not_in(TERMINAL)))]
@@ -157,8 +160,8 @@ def create_session(payload: StartInput, principal: Person, now: Now, factory: Fa
             repository = VnaSessionRepository(uow.session)
             if repository.active(payload.instrument_id, instrument["serial"]):
                 raise SessionConflict("Прибор занят активной сессией ВАЦ")
-            if PortCablesRepository(uow.session).stated(payload.instrument_id) != stated:   # the plan was made for other ports
-                raise SessionConflict("Расстановку кабелей на портах только что изменили — откройте сессию ещё раз")
+            if PortCablesRepository(uow.session).version(payload.instrument_id) != cables_version:   # the plan was made for other ports
+                raise SessionConflict(SEEN_OLD)
             try:
                 # Only uniqueness errors from inserting the lease become conflicts.
                 with uow.session.begin_nested():

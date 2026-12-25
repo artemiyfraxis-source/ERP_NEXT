@@ -12,7 +12,6 @@ from app.main import app
 from app.modules.production.infrastructure import (ProductionInstrumentRow, ProductionOperationRow,
     ProductionTaskRow, SqlAlchemyProductionUnitOfWork)
 from app.modules.production.rf_infrastructure import RfRepository
-from app.modules.production.vna_port_adapters import StatedPorts
 from app.modules.production.vna_port_cables import PortCablesRepository
 from app.modules.production.vna_session_infrastructure import VnaArtifactRow, VnaSessionRepository, VnaSessionRow
 from app.modules.warehouse import scan_jobs
@@ -73,12 +72,14 @@ def create(env, **extra):
 
 
 def test_a_session_planned_before_the_cables_were_stated_anew_is_not_opened(env, monkeypatch):
-    said = iter([None, StatedPorts((uuid4(), uuid4()))])
-    monkeypatch.setattr(PortCablesRepository, "stated", lambda _self, _vna_id: next(said))
-    answer = create(env)
-    assert answer.status_code == 409 and "Расстановку кабелей" in answer.text
+    versions = iter([1, 2, 2, 2, 2])
+    monkeypatch.setattr(PortCablesRepository, "version", lambda _self, _vna_id: next(versions))
+    for body in ({}, dict(cables_version=1)):   # said anew while it was planned; the screen had shown the one before
+        answer = create(env, **body)
+        assert answer.status_code == 409 and "Расстановку кабелей изменили — проверьте схему" in answer.text
     with env[3]() as session:
         assert session.scalar(select(func.count()).select_from(VnaSessionRow)) == 0
+    assert create(env, cables_version=2).status_code == 200
 
 
 def action(env, view, name, **extra):

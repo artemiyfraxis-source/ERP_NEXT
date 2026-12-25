@@ -14,7 +14,7 @@ from app.modules.production.application import ConcurrentProductionUpdate
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.infrastructure import ProductionInstrumentRow
 from app.modules.production.vna_control_standard import VNA_APP
-from app.modules.production.vna_port_adapters import StatedPorts, port_adapter_sides
+from app.modules.production.vna_port_adapters import StatedPorts
 from app.modules.production.vna_port_cables import PortCablesRepository
 from app.modules.production.vna_session_infrastructure import VnaSessionRepository
 from app.shared.events import AuditEvent
@@ -40,12 +40,14 @@ def _standing(uow, vna) -> dict:
     """What stands on the ports now, as the window shows it before a session: `port_cables` of the skeleton."""
     now = bench._card_stand(uow, vna).get("port_cables")
     if now is None:
-        raise bench.Refusal("station_setup", "В карточке ВАЦ должно быть ровно два тестовых кабеля — указывать нечего")
+        raise bench.Refusal("station_setup", "В карточке ВАЦ меньше двух тестовых кабелей — указывать нечего")
     return now
 
 
-def _named(uow, ports: StatedPorts) -> list[dict]:
-    """For the journal: the numbers and the ids, port by port."""
+def _named(uow, ports: StatedPorts | None) -> list[dict]:
+    """For the journal: the numbers and the ids, port by port; nothing stood there by any rule — an empty list."""
+    if ports is None:
+        return []
     number = lambda key: uow.session.get(ProductionInstrumentRow, key).inventory_number  # noqa: E731
     adapters = ports.adapters or (None, None)
     return [dict(port=port, cable=number(cable), cable_id=str(cable), adapter=number(adapter) if adapter else None,
@@ -53,13 +55,18 @@ def _named(uow, ports: StatedPorts) -> list[dict]:
             for port, (cable, adapter) in enumerate(zip(ports.cables, adapters), start=1)]
 
 
-def _stated(uow, vna, payload: PortCablesInput) -> StatedPorts:
-    cables = {card.id for card in bench._accessories(uow, vna.id, "test_cable")}
-    if set(payload.cables) != cables:
-        raise ProductionValidationError("Укажите оба тестовых кабеля из карточки ВАЦ — по одному на порт")
-    rf = bench.RfRepository(uow.session)
-    children = uow.session.scalars(bench.select(ProductionInstrumentRow).where(ProductionInstrumentRow.parent_id.in_([vna.id, *cables])))
-    adapters = {card.id for card in children if card.id not in cables and port_adapter_sides(rf.get(card.id))}
+def _by_number(before: dict) -> StatedPorts | None:
+    """What stood on the ports while nobody had said anything."""
+    keys = lambda cards: None if not cards or None in cards else tuple(UUID(one["instrument_id"]) for one in cards)  # noqa: E731
+    cables = keys(before["cables"])
+    return StatedPorts(cables, keys(before["adapters"])) if cables else None
+
+
+def _stated(payload: PortCablesInput, eligible: dict) -> StatedPorts:
+    """Only the cards the window offers: `eligible` of `port_cables`, read again under the lock."""
+    cables, adapters = ({UUID(one["instrument_id"]) for one in eligible[kind]} for kind in ("cables", "adapters"))
+    if len(set(payload.cables)) != 2 or not set(payload.cables) <= cables:
+        raise ProductionValidationError("Укажите два разных тестовых кабеля из карточки ВАЦ — по одному на порт")
     if payload.adapters is None:
         if len(adapters) >= 2:
             raise ProductionValidationError("Укажите и постоянные переходы: какой на каком порту")
@@ -84,14 +91,16 @@ def state_port_cables(payload: PortCablesInput, principal: Person, now: Now, fac
             vna = uow.session.get(ProductionInstrumentRow, vna_id)
             if VnaSessionRepository(uow.session).active(vna_id, (vna.serial_number or "").strip()):
                 raise bench.Refusal("session_open", SESSION_OPEN)
-            before, ports = _standing(uow, vna), _stated(uow, vna, payload)
-            keys = lambda cards: tuple(UUID(one["instrument_id"]) for one in cards) if cards else None  # noqa: E731
-            was = PortCablesRepository(uow.session).stated(vna_id) or StatedPorts(keys(before["cables"]), keys(before["adapters"]))
-            if ports != was or before["problem"]:
-                try:
-                    PortCablesRepository(uow.session).state(vna_id, ports, payload.version, principal.actor, now)
-                except ConcurrentProductionUpdate as error:
-                    raise bench.Refusal("cables_changed", str(error)) from error
+            statement = PortCablesRepository(uow.session)
+            try:   # before anything else: the cards of the window were those of that statement
+                statement.expect(vna_id, payload.version, now)
+            except ConcurrentProductionUpdate as error:
+                raise bench.Refusal("cables_changed", str(error)) from error
+            before = _standing(uow, vna)
+            ports, stated = _stated(payload, before["eligible"]), statement.stated(vna_id)
+            if ports != stated:   # the order by number, once said, is a statement too: a new card does not move it
+                was = stated or _by_number(before)
+                statement.state(vna_id, ports, payload.version, principal.actor, now)
                 uow.audit.add(AuditEvent(
                     id=uuid4(), aggregate_id=vna_id, event_type=EVENT, occurred_at=now,
                     actor=Actor(id=principal.actor.id, name=principal.actor.name, department=principal.actor.department),

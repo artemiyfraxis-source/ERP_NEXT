@@ -80,6 +80,15 @@ it("shows the task as «831К. · КБ1» with the norm, the progress and items 
   expect(dialog.textContent).not.toMatch(/ПЗ-/);
 });
 
+it("the session for the task carries the version of the port cables the card was read with", async () => {
+  const cables = { version: 3, stated_at: null, stated_by: "Контролёр", problem: null, cables: [], adapters: null };
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench({ stand: { source: "card", ports: [], port_cables: cables } }));
+  const started = vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(bench({ session: session() }));
+  open();
+  fireEvent.click(await screen.findByRole("button", { name: "Настроить ВАЦ под задание" }));
+  await waitFor(() => expect(started).toHaveBeenCalledExactlyOnceWith({ assembly: { task_id: "t1" }, cables_version: 3 }));
+});
+
 it("never takes the VNA by itself: one button prepares it for the task, then AKM calibration and the next item", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench());
   const started = vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(bench({ session: session() }));

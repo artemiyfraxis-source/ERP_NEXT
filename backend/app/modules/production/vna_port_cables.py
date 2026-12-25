@@ -12,13 +12,14 @@ from uuid import UUID
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, Uuid, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from app.shared.clock import shop_day, shop_moment
 from app.shared.identity import Actor
 from app.shared.persistence import Base
 from .application import ConcurrentProductionUpdate
 from .vna_port_adapters import StatedPorts
 
 TABLE = "production_vna_port_cables"
-CHANGED = "Расстановку кабелей уже изменил другой пользователь — проверьте её на экране и повторите"
+SEEN_OLD = "Расстановку кабелей изменили — проверьте схему"
 # Frozen in 0278_vna_port_cables; change only through a new migration. Both adapters or none; no card in two places, nor the VNA.
 PORT_CHECKS = {
     "ck_vna_port_cables_version": "version >= 1",
@@ -64,11 +65,26 @@ class PortCablesRepository:
         return None if row is None else StatedPorts(
             (row.cable1_id, row.cable2_id), None if row.adapter1_id is None else (row.adapter1_id, row.adapter2_id))
 
+    def version(self, vna_id: UUID) -> int:
+        """0 — nothing is stated."""
+        row = self.row(vna_id)
+        return 0 if row is None else row.version
+
+    def expect(self, vna_id: UUID, version: int, now: datetime) -> None:
+        """`version` — of the statement the person had on the screen: another one is there — who said it and when."""
+        row = self.row(vna_id)
+        if (0 if row is None else row.version) == version:
+            return
+        if row is None:
+            raise ConcurrentProductionUpdate(SEEN_OLD)
+        when = shop_moment(row.stated_at)
+        day = "" if shop_day(when) == shop_day(now) else f"{when:%d.%m} "
+        raise ConcurrentProductionUpdate(f"Расстановку уже изменил {row.stated_by_name} {day}в {when:%H:%M} — проверьте схему")
+
     def state(self, vna_id: UUID, ports: StatedPorts, version: int, actor: Actor, now: datetime) -> VnaPortCablesRow:
         """`version` — of the row the person had on the screen, 0 — there was none."""
+        self.expect(vna_id, version, now)
         row = self.row(vna_id)
-        if (row.version if row is not None else 0) != version:
-            raise ConcurrentProductionUpdate(CHANGED)
         if row is None:
             row = VnaPortCablesRow(vna_id=vna_id)
             self.session.add(row)

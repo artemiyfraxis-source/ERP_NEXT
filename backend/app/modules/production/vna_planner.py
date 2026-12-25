@@ -10,7 +10,7 @@ from uuid import UUID
 from .adapter_band import AdapterBand, adapter_band, pooled_file_text
 from .instrument_norms import norm_by_id
 from .rf_interfaces import RfDetails, RfInterface, mates
-from .vna_port_adapters import CABLES_CHANGED, StatedPorts, port_adapter_sides, select_port_adapters
+from .vna_port_adapters import StatedPorts, port_adapter_sides, port_cables, select_port_adapters
 from .rf_kit_characterization import CHARACTERIZED_DEFINITION, LOADS_DEFINITION
 
 # SMA-MF06 keeps its 50-ohm loads in both states: loads only (СИ.004 as delivered) and, after activation of the measured
@@ -455,8 +455,9 @@ def plan_connections(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], 
     registry as before. `stated` — the cables and the permanent adapters a person named port by port; None — by number."""
     limits = dict(max_depth=max_depth, max_states=max_states, max_paths=max_paths)
     permanent, problem = _find_port_adapters(instrument, assets, band_ghz, without, stated)
-    if stated is not None and not set(stated.cables) <= {a.id for a in assets if a.rf.role == "test_cable" and a.parent_id == instrument.id}:
-        problem = CABLES_CHANGED
+    if stated is not None:
+        problem = port_cables([(a.id, a.available and a.quantity != 0) for a in assets if a.rf.role == "test_cable"
+                               and a.parent_id == instrument.id], stated)[1] or problem
     if problem:
         return dict(status="blocked", problems=[problem], calibration_connections=[], measurement_connections=[],
                     calibration_plane=[], method=None, automatic_acceptance=False)

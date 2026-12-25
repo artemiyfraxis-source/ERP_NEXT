@@ -120,7 +120,8 @@ def test_every_kind_of_item_is_planned_on_the_same_ports_everywhere(env, monkeyp
             "" if i + 1 in without else adapters[i] for i in (0, 1)]
         named = [[s["label"].split(" · ")[0] for s in c["steps"] if s["role"] == "test_cable"] for c in plan["measurement_connections"]]
         assert named == [[c] for c in cables]
-    assert len(events(env)) == (1 if any(STATEMENTS[said] or ()) else 0)   # said what is already so — nothing to write
+    with env["sessions"]() as session:   # «as by number» is a stored row as any other
+        assert (session.scalar(select(VnaPortCablesRow.version)), len(events(env))) == ((1, 1) if STATEMENTS[said] else (None, 0))
 
 
 # ---- what may be said, and when -----------------------------------------------------------------------------------------
@@ -142,6 +143,15 @@ def test_it_is_said_once_journaled_and_read_back(env):  # noqa: F811
     assert say(env, turned(CABLES, True), turned(ADAPTERS, True))["stand"]["port_cables"]["version"] == 1 and len(events(env)) == 1   # the same again
     assert drawn(say(env)) == [(["СИ.100"], ["СИ.006"]), (["СИ.101"], ["СИ.007"])]   # and back
     assert [e["was"] for e in events(env)][1] == event["now"]
+
+
+def test_the_order_by_number_once_said_is_kept_when_a_card_with_a_lower_number_comes(env):  # noqa: F811
+    _port_adapters(env)
+    assert say(env)["stand"]["port_cables"]["version"] == 1 and say(env)["stand"]["port_cables"]["version"] == 1
+    event, = events(env)
+    assert event["was"] == event["now"]
+    _stand_card(env, "СИ.001", "Переход ADP1A-35M-35F", MF, parent=UUID(S2_INSTRUMENT))
+    assert drawn(state(env)) == [(["СИ.100"], ["СИ.006"]), (["СИ.101"], ["СИ.007"])]
     assert env["stub"].poll() is None   # nothing was asked of the instrument
 
 
@@ -161,9 +171,25 @@ def test_with_a_session_open_nothing_is_taken_and_the_session_keeps_its_cables(e
 def test_the_second_of_two_people_sees_what_the_first_has_said(env):  # noqa: F811
     _port_adapters(env)
     say(env, turned(CABLES, True), turned(ADAPTERS, True), 0)
-    answer = say(env, turned(CABLES, True), ADAPTERS, 0, 409)["detail"]
-    assert answer["code"] == "cables_changed" and "другой пользователь" in answer["message"]
-    assert len(events(env)) == 1
+    said_at = env["clock"].now
+    for later, when in ((timedelta(minutes=5), f"в {said_at:%H:%M}"), (timedelta(days=1), f"{said_at:%d.%m} в {said_at:%H:%M}")):
+        env["clock"].now = said_at + later
+        for cables, adapters in ((CABLES, ADAPTERS), (turned(CABLES, True), turned(ADAPTERS, True))):   # even the very same said again
+            assert say(env, cables, adapters, 0, 409)["detail"] == dict(
+                code="cables_changed", message=f"Расстановку уже изменил Admin {when} — проверьте схему")
+    assert len(events(env)) == 1 and drawn(state(env))[0] == (["СИ.101"], ["СИ.007"])
+
+
+def test_a_session_is_opened_only_with_the_ports_the_screen_showed(env, monkeypatch):  # noqa: F811
+    task_id, *_ = _real_plan_setup(env, monkeypatch, [])
+    say(env, turned(CABLES, True), turned(ADAPTERS, True), 0)
+    for body in ({}, dict(assembly=dict(task_id=str(task_id)))):
+        for seen in (0, 2):
+            assert post(env, "/sessions", {**body, "cables_version": seen}, 409)["detail"] == dict(
+                code="cables_changed", message="Расстановку кабелей изменили — проверьте схему")
+    assert state(env)["session"] is None
+    post(env, "/sessions", dict(cables_version=1))
+    assert [c["inventory_number"] for c in snapshot(env)["cables"]] == ["СИ.101", "СИ.100"]
 
 
 def test_a_session_prepared_before_the_statement_is_not_opened_with_the_old_cables(env, monkeypatch):  # noqa: F811
@@ -187,7 +213,7 @@ def test_only_the_cards_of_this_vna_each_on_one_port(env):  # noqa: F811
     other = _stand_card(env, "СИ.150", "Переход", MF)   # not on this VNA
     ids = {number: str(key) for number, key in cards(env, *CABLES).items()}
     a, b = ids["СИ.100"], ids["СИ.101"]
-    for cables, adapters, words in (([a, a], [one, two], "оба тестовых кабеля"), ([a, str(one)], [two, one], "оба тестовых кабеля"),
+    for cables, adapters, words in (([a, a], [one, two], "два разных тестовых кабеля"), ([a, str(one)], [two, one], "два разных тестовых кабеля"),
                                     ([a, b], [one, one], "два разных"), ([a, b], [one, other], "два разных"), ([a, b], None, "и постоянные переходы")):
         answer = post(env, "/port-cables", dict(version=0, cables=cables, adapters=[str(i) for i in adapters] if adapters else None), 422)
         assert words in answer["detail"]["message"], answer
@@ -204,26 +230,91 @@ def test_a_vna_without_permanent_adapters_says_its_cables_alone(env):  # noqa: F
     assert [c["plane"]["inventory_number"] for c in snapshot(env)["cables"]] == ["СИ.101", "СИ.100"]
 
 
-def test_a_stated_card_out_of_use_keeps_its_port_and_one_that_is_gone_must_be_said_anew(env):  # noqa: F811
-    one, two = _port_adapters(env)
-    third = _stand_card(env, "СИ.019", "Переход ADP1A-35M-35F", MF, parent=UUID(S2_INSTRUMENT))
-    say(env, turned(CABLES, True), turned(ADAPTERS, True))
-    idle(env, two)   # the adapter of port 1: the third card does not take its place
-    answer = post(env, "/sessions", expect=409)["detail"]
-    assert answer["message"] == "СИ.007 отмечен «Не используется» — откройте сеанс без перехода на порту 1"
-    assert [p["port_adapter"]["number"] for p in state(env)["stand"]["ports"]] == ["СИ.007", "СИ.006"]
-    with env["sessions"]() as session:   # and now its card has left the VNA
-        session.get(ProductionInstrumentRow, two).parent_id = None
+def leaves(env, *keys):  # noqa: F811
+    """The cards are taken off the VNA in the registry."""
+    with env["sessions"]() as session:
+        for key in keys:
+            session.get(ProductionInstrumentRow, key).parent_id = None
         session.commit()
+
+
+def offered(said):
+    return ([c and c["number"] for c in said["cables"]], said["adapters"] and [a and a["number"] for a in said["adapters"]],
+            [c["number"] for c in said["eligible"]["cables"]], [a["number"] for a in said["eligible"]["adapters"]], said["choose"])
+
+
+def test_a_worn_adapter_is_replaced_and_the_new_one_opens_sessions(env, monkeypatch):  # noqa: F811
+    target, opens = kb(env, monkeypatch)
+    one, two = (cards(env, *ADAPTERS)[number] for number in ADAPTERS)
+    say(env, CABLES, turned(ADAPTERS, True))
+    with env["sessions"]() as session:
+        same = replace(bench_api.RfRepository(session).get(one), version=0)
+    assert offered(state(env)["stand"]["port_cables"]) == (list(CABLES), ["СИ.007", "СИ.006"], list(CABLES), list(ADAPTERS), False)
+    _stand_card(env, "СИ.019", "Переход ADP1A-35M-35F", same, parent=UUID(S2_INSTRUMENT))
+    said = state(env)["stand"]["port_cables"]   # a new card: nothing stops, but which one is where is asked by choice
+    assert offered(said) == (list(CABLES), ["СИ.007", "СИ.006"], list(CABLES), [*ADAPTERS, "СИ.019"], True) and said["problem"] is None
+    assert early(env, target, **opens)["refusal"] is None
+    idle(env, two)
     said = state(env)["stand"]["port_cables"]
-    assert "На порту 1 записан постоянный переход, которого больше нет" in said["problem"] and said["version"] == 1
-    assert [a["number"] for a in said["adapters"]] == ["СИ.006", "СИ.019"]   # what it starts from: by number
-    assert post(env, "/sessions", expect=409)["detail"]["code"] == "cables_changed"
-    view = say(env, turned(CABLES, True), ("СИ.019", "СИ.006"), 1)
-    assert view["stand"]["port_cables"]["problem"] is None and drawn(view) == [(["СИ.101"], ["СИ.019"]), (["СИ.100"], ["СИ.006"])]
-    assert events(env)[-1]["was"][0]["adapter"] == "СИ.007"
+    assert offered(said) == (list(CABLES), [None, "СИ.006"], list(CABLES), ["СИ.006", "СИ.019"], True)
+    assert said["problem"] == "На порту 1 записан СИ.007, он больше не используется, — укажите заново, что стоит на портах"
+    for body in ({}, dict(without_port_adapter=[1]), dict(without_port_adapter=[1, 2]), opens):
+        assert post(env, "/sessions", body, 409)["detail"] == dict(code="cables_changed", message=said["problem"])
+    assert "два разных" in say(env, CABLES, turned(ADAPTERS, True), 1, 422)["detail"]["message"]   # the idle one is not offered
+    view = say(env, CABLES, ("СИ.019", "СИ.006"), 1)
+    assert view["stand"]["port_cables"]["problem"] is None and view["stand"]["port_cables"]["choose"] is False
+    assert drawn(view) == [(["СИ.100"], ["СИ.019"]), (["СИ.101"], ["СИ.006"])] and events(env)[-1]["was"][0]["adapter"] == "СИ.007"
+    assert early(env, target, **opens) == in_a_session(env, target, **opens)
+    assert [c["port_adapter"]["inventory_number"] for c in snapshot(env)["cables"]] == ["СИ.019", "СИ.006"]
+
+
+@pytest.mark.parametrize("second_idle", [False, True], ids=["both removed", "one removed, one out of use"])
+def test_with_the_stated_adapters_gone_no_session_opens_on_the_cable_ends(env, monkeypatch, second_idle):  # noqa: F811
+    task_id, *_ = _real_plan_setup(env, monkeypatch, [])
+    one, two = (cards(env, *ADAPTERS)[number] for number in ADAPTERS)
+    say(env, turned(CABLES, True), turned(ADAPTERS, True))
+    leaves(env, two, *(() if second_idle else (one,)))
+    if second_idle:
+        idle(env, one)
+    said = state(env)["stand"]["port_cables"]
+    assert said["problem"] == "На порту 1 записан постоянный переход, которого больше нет в карточке ВАЦ, — укажите заново, что стоит на портах"
+    assert offered(said) == (["СИ.101", "СИ.100"], None, list(CABLES), [], True)
+    for body in ({}, dict(without_port_adapter=[1, 2]), dict(assembly=dict(task_id=str(task_id)))):
+        assert post(env, "/sessions", body, 409)["detail"] == dict(code="cables_changed", message=said["problem"])
+    plan = vna_plan_api.vna_plan(task_id, _[0], UUID(S2_INSTRUMENT), None, env["clock"].now, app.state.production_uow_factory, None, None)
+    assert plan["chains"]["status"] == "blocked" and said["problem"] in plan["chains"]["problems"]
+    assert drawn(say(env, turned(CABLES, True), None)) == [(["СИ.101"], []), (["СИ.100"], [])]   # said: the cables alone
     calibrated(env)
-    assert third and one
+    assert [c["plane"]["inventory_number"] for c in snapshot(env)["cables"]] == ["СИ.101", "СИ.100"]
+
+
+@pytest.mark.parametrize("bare", [1, 2])
+def test_one_adapter_left_in_use_stands_on_the_port_the_operator_says(env, bare):  # noqa: F811
+    one, two = _port_adapters(env)
+    say(env, turned(CABLES, True), turned(ADAPTERS, True))   # СИ.006 is on port 2
+    idle(env, two)
+    said = state(env)["stand"]["port_cables"]
+    assert said["adapters"] is None and [a["number"] for a in said["eligible"]["adapters"]] == ["СИ.006"]
+    say(env, turned(CABLES, True), None)
+    assert "нужны два" in post(env, "/sessions", expect=409)["detail"]["message"]
+    post(env, "/sessions", dict(without_port_adapter=[bare]))
+    assert [(c.get("port_adapter") or {}).get("inventory_number") for c in snapshot(env)["cables"]] == ([None, "СИ.006"] if bare == 1 else ["СИ.006", None])
+
+
+def test_a_third_cable_is_asked_about_and_the_two_named_open_a_session(env):  # noqa: F811
+    _port_adapters(env)
+    with env["sessions"]() as session:
+        details = bench_api.RfRepository(session).get(env["ids"]["cable1"])
+    third = _stand_card(env, "СИ.102", "Кабель C50SMNM.2", replace(details, version=0), parent=UUID(S2_INSTRUMENT))
+    view = state(env)["stand"]
+    many = "В карточке ВАЦ больше двух тестовых кабелей — укажите, какой на каком порту"
+    assert view["ports"] == [] and view["port_cables"]["problem"] == many
+    assert offered(view["port_cables"]) == ([None, None], list(ADAPTERS), [*CABLES, "СИ.102"], list(ADAPTERS), True)
+    assert post(env, "/sessions", expect=409)["detail"]["message"] == many
+    view = say(env, ("СИ.102", "СИ.100"), ADAPTERS, 0)
+    assert events(env)[-1]["was"] == [] and view["stand"]["port_cables"]["problem"] is None and view["stand"]["port_cables"]["choose"]
+    calibrated(env)
+    assert [c["inventory_number"] for c in snapshot(env)["cables"]] == ["СИ.102", "СИ.100"] and third
 
 
 def test_a_replaced_cable_opens_no_session_until_it_is_said_where_it_is(env, monkeypatch):  # noqa: F811
@@ -236,7 +327,8 @@ def test_a_replaced_cable_opens_no_session_until_it_is_said_where_it_is(env, mon
         session.commit()
     _stand_card(env, "СИ.102", "Кабель C50SMNM.2", replace(details, version=0), parent=UUID(S2_INSTRUMENT))
     said = state(env)["stand"]["port_cables"]
-    assert "записан кабель, которого больше нет" in said["problem"] and [c["number"] for c in said["cables"]] == ["СИ.101", "СИ.102"]
+    assert "записан кабель, который убран" in said["problem"]
+    assert offered(said) == (["СИ.101", None], ["СИ.007", "СИ.006"], ["СИ.101", "СИ.102"], list(ADAPTERS), True)
     for body in ({}, dict(assembly=dict(task_id=str(task_id)))):
         answer = post(env, "/sessions", body, 409)["detail"]
         assert answer == dict(code="cables_changed", message=said["problem"])
