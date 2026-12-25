@@ -158,7 +158,7 @@ it("a photo of a quote is sent, read by the model: the reader, the date and anot
       if (path.endsWith("/quotes/import")) {
         return json({
           source: "file", reader: "model", model: "main", vat_included: false, default_vat_rate: "22", unread: [],
-          remark: "В файле есть знаки без расшифровки (стр. 1) — сверьте цифры с документом",
+          remark: "В файле есть знаки без расшифровки (стр. 1) — сверьте количества и цены с документом",
           lines: [row({ source_name: "Розетка 2 конт.", rfq_line_id: "a", matched_by: "model", price: "12" })],
           unmatched: [row({ source_name: "Доставка курьером", price: "500" })],
           header: { number: "77", date: "2026-10-20", valid_until: null, inn: "", document_name: "ООО «Гамма»", supplier_id: null,
@@ -176,7 +176,7 @@ it("a photo of a quote is sent, read by the model: the reader, the date and anot
   expect(posts[0]).toMatchObject({ path: "/api/purchasing/rfqs/r1/quotes/import", body: { file_name: "КП фото.jpg" } });
   expect(within(review).getByText("Распознано моделью")).toBeInTheDocument();
   expect(within(review).getByText(/поставщик в документе: ООО «Гамма» · № 77 от 20\.10\.2026/)).toBeInTheDocument();
-  expect(within(review).getByText("В файле есть знаки без расшифровки (стр. 1) — сверьте цифры с документом")).toBeInTheDocument();
+  expect(within(review).getByText("В файле есть знаки без расшифровки (стр. 1) — сверьте количества и цены с документом")).toBeInTheDocument();
   expect(within(review).getAllByRole("status")[0]).toHaveTextContent("В документе другой поставщик, чем выбран для КП: «ООО «Гамма»»");
   expect(within(review).getByText("по модели")).toBeInTheDocument();
   fireEvent.change(within(review).getByLabelText("Позиция для «Доставка курьером»"), { target: { value: "skip" } });

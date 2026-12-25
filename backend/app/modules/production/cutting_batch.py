@@ -15,7 +15,7 @@ from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 import re
 
 from .cutting import (BATCH_RECIPE_VERSION, CABLE_CUTS, CUT, LABELS, SUPPORTED, TUBES, CuttingRecipe, _own_ops,
-                      digest, number, printed)
+                      digest, machine_strip, number, printed)
 from .domain import ProductionOperation, unit_factors
 from .plan import normalize_project_number
 
@@ -112,7 +112,7 @@ def _strip_side(strip: Mapping, side: str, warnings: list[str]) -> dict | None:
     warnings.extend(item for item in own if "режим зачистки" not in item)
     if found is None:
         return None
-    return {"length_mm": _plain(_amount(strip.get("len" + side.upper()))), "mode": found["mode"]}
+    return {"length_mm": _plain(_amount(machine_strip(strip.get("len" + side.upper())))), "mode": found["mode"]}
 
 
 def _marking(op: Mapping, raw: Mapping) -> str:

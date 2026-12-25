@@ -259,7 +259,7 @@ def test_a_document_with_codes_without_a_character_says_so_on_the_order_screen(p
     number, _lines = order(client, sessions, PARTS[:1])
     title = "Счёт на оплату № 45 от 01.10.2026"
     found = recognize(client, number, composite_fonts_pdf({"F1": {"unicode": title}}, [("F1", 40, 700, [title + "$"])])).json()
-    assert found["hint"].endswith("; В файле есть знаки без расшифровки (стр. 1) — сверьте цифры с документом")
+    assert found["hint"].endswith("; В файле есть знаки без расшифровки (стр. 1) — сверьте количества и цены с документом")
 
 
 def test_foreign_currency_document_is_shown_but_not_applied(procurement_api):

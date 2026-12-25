@@ -253,9 +253,10 @@ def test_the_wire_lookup_and_section_rules_count_in_the_builder_hash(monkeypatch
 
     from app.modules.references import technology, wire_marks
     from app.modules.techcards import etk_derive
+    from app.shared import article_key
     from app.workflows import techcard_build
 
-    assert {techcard_build, wire_marks, technology} <= set(etk_derive._FEEDING_MODULES)
+    assert {techcard_build, wire_marks, technology, article_key} <= set(etk_derive._FEEDING_MODULES)  # the last: under which key a terminal is found
     before = etk_derive.builder_hash()
     monkeypatch.setattr(etk_derive, "_FEEDING_MODULES", list(etk_derive._FEEDING_MODULES))
     etk_derive.register_builder_modules(colorsys)  # one more module's source in the hash: the hash changes

@@ -518,17 +518,20 @@ def split_group(group_id, version, member_ids, actor, now, uow, *, cancel=False)
         return result
 
 
-def _baseline_key(group, member, task, uow, *, current_path=False):
-    """The member's pinned recipe key computed with the CURRENT code (the stored group key may come from older code), on
-    the group's own path (strict or combined, by its recipe version); `current_path` — on the path a new launch takes."""
+def _baseline(group, member, task, uow, *, current_path=False):
+    """The member's pinned ETK read with the CURRENT code (the stored key and row may come from older code), on the group's
+    own path (strict or combined, by its recipe version); `current_path` — on the path a new launch takes. None — nothing
+    is pinned, or it gives no recipe any more."""
     pinned = member.row_snapshot.get("document")
-    if pinned:
-        recipe, _ = recipe_for_operation(task.project, group.site, pinned, task.operations, member.operation_id,
-                                         version=None if current_path else group.recipe_version,
-                                         machine_row=machine_rows(uow))
-        if recipe is not None:
-            return recipe.key
-    return group.current_key
+    if not pinned:
+        return None
+    return recipe_for_operation(task.project, group.site, pinned, task.operations, member.operation_id,
+                                version=None if current_path else group.recipe_version, machine_row=machine_rows(uow))[0]
+
+
+def _baseline_key(group, member, task, uow, *, current_path=False):
+    recipe = _baseline(group, member, task, uow, current_path=current_path)
+    return group.current_key if recipe is None else recipe.key
 
 
 def _adopt_key(group, recipe):
@@ -595,11 +598,15 @@ def revalidate_group(group_id, version, current, actor, now, uow):
             document, card_version = current.get(task.id, (None, None))
             recipe, reason = recipe_for_operation(task.project, group.site, document, task.operations, member.operation_id,
                                                   version=group.recipe_version, machine_row=machine_rows(uow))
-            if recipe is None or recipe.key != _baseline_key(group, member, task, uow) or any(
-                member.row_snapshot.get(key) != value for key, value in recipe.row.items()
+            pinned = _baseline(group, member, task, uow)
+            # The row was written when the group was made; the pinned ETK read by today's code says whether the ETK changed or
+            # only the way it is read (a strip range was once no number) — that is no reason to refuse the work.
+            if recipe is None or recipe.key != (group.current_key if pinned is None else pinned.key) or not (
+                all(member.row_snapshot.get(key) == value for key, value in recipe.row.items())
+                or pinned is not None and pinned.row == recipe.row
             ):
                 raise ProductionValidationError(f"{task.item}: параметры изменились; выдайте новую работу отдельно. {reason}")
-            member.row_snapshot = {**member.row_snapshot, "validated_card_version": card_version}
+            member.row_snapshot = {**member.row_snapshot, **recipe.row, "validated_card_version": card_version}
             checked.append(recipe)
         if checked and len({recipe.key for recipe in checked}) != 1:
             raise ProductionValidationError("Рецепт резки у КБ группы расходится; выдайте новую работу отдельно")

@@ -256,5 +256,5 @@ def test_a_quote_with_codes_without_a_character_is_read_as_before_and_says_so(sc
     whole, lost = (_send(client, rfq, composite_fonts_pdf({"F1": {"unicode": known}}, [("F1", 40, 700, [row])])).json()
                    for known in (row, row.replace("ъ", "")))
     assert "remark" not in whole
-    assert lost.pop("remark") == "В файле есть знаки без расшифровки (стр. 1) — сверьте цифры с документом"
+    assert lost.pop("remark") == "В файле есть знаки без расшифровки (стр. 1) — сверьте количества и цены с документом"
     assert lost["reader"] == whole["reader"] == "text" and len(lost["unmatched"] + lost["lines"]) == 1
