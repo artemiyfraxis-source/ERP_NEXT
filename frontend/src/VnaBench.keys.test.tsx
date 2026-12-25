@@ -34,6 +34,9 @@ const PLANS: Record<string, [VnaBenchTarget, object | null]> = {
 };
 const LEFT = [{ id: "c1", version: 1, kind: "weekly", mode: "compare", status: "passed", on_cables: { text: "Снимите ВО.004 с кабелей", press: "p1" }, phases: [], result_text: null, refusal: null,
   started_at: "2026-12-22T09:00:00+01:00", finished_at: "2026-12-22T09:01:00+01:00" }];
+/** Проверку открыли, «Измерить» в ней не нажимали: сервер не говорит ни `holds`, ни `on_cables`. */
+const OPENED = { id: "c1", version: 1, kind: "monthly", status: "pending", holds: null, on_cables: null, phases: [{ key: "thru", label: "Перемычка", status: "pending", connection_no: 1, connections_total: 3, result_text: null }],
+  result_text: null, refusal: null, started_at: "2026-12-22T09:00:00+01:00", finished_at: null };
 const failure = (over: object) => ({ state: "recovery_required", can_retry: true, failure: { text: "Не вышло.", detail: null, go_on: true, name: null, target: null, capture: null, check_id: null, ...over } });
 const COLD = [{ key: "calibration", status: "pending", result_text: null, refusal: null, finished_at: null }];
 const STEPS: Record<string, (target: VnaBenchTarget) => object> = {
@@ -50,8 +53,8 @@ const STEPS: Record<string, (target: VnaBenchTarget) => object> = {
   "another sweep is lost, a piece of a check is on the cables": () => ({ ...failure({ name: "другая", target: { ...kb, position: 9 } }), checks: LEFT }),
   "a view is lost, a piece of a check is on the cables": () => ({ ...failure({}), checks: LEFT }),
   "a failed check, its piece is on the cables": () => ({ stopped: true, checks: [{ ...LEFT[0], status: "failed" }] }),
-  "a check of the VNA waits": () => ({ checks: [{ id: "c1", version: 1, kind: "monthly", status: "pending", phases: [{ key: "thru", label: "Перемычка", status: "pending", connection_no: 1, connections_total: 3, result_text: null }],
-    result_text: null, refusal: null, started_at: "2026-12-22T09:00:00+01:00", finished_at: null }] }), "a failed check stops the VNA": () => ({ stopped: true }),
+  "a check of the VNA waits": () => ({ checks: [{ ...OPENED, holds: "Идёт ежемесячная проверка ВАЦ: сначала закончите её" }] }), "a check was opened by mistake": () => ({ checks: [OPENED] }),
+  "a failed check stops the VNA": () => ({ stopped: true }),
 };
 const verdict = (over: object) => ({ code: "pass", worst_vswr: 1.1, worst_mhz: 100, norm_vswr: 1.35, uncertainty: 0.02, reason: "", final: true, ...over });
 const ITEMS: Record<string, object | null> = { none: null, pass: verdict({}), fail: verdict({ code: "fail" }), "to decide": verdict({ code: "border", final: false, decision_needed: true }), "to confirm": verdict({ final: false, confirmation_needed: true }) };
@@ -99,6 +102,21 @@ it.each(["carried", "extra"])("a waiting check goes before the stand of the piec
   await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
   for (let turn = 0; turn < 3; turn += 1) await act(async () => {});
   expect([...document.querySelectorAll(".vb-keys button")].map((key) => key.textContent)).toEqual(["Продолжить проверку ВАЦ"]);
+});
+
+it.each(["carried", "extra"])("a check opened by mistake changes nothing for the chosen item: the same lamp and keys, whatever stands on the ports (%s) and whether its plan was read", async (stood) => {
+  for (const plan of [usual, null]) {
+    const seen: (string | null | undefined)[][] = [];
+    for (const step of ["ready", "a check was opened by mistake"]) {
+      show(bench(kb, plan, STANDS[stood], STEPS[step](kb), null), plan);
+      await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
+      for (let turn = 0; turn < 3; turn += 1) await act(async () => {});
+      seen.push([document.querySelector(".vb-lamp strong")?.textContent, ...[...document.querySelectorAll(".vb-keys button")].map((key) => key.textContent)]);
+      cleanup(); vi.restoreAllMocks();
+    }
+    expect(seen[1]).toEqual(seen[0]);
+    expect(seen[0]).not.toContain("Продолжить проверку ВАЦ");
+  }
 });
 
 it("a waiting check goes before a plan that was not read: there is nothing to read it for yet", async () => {
