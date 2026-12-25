@@ -469,7 +469,14 @@ export interface VnaPortAdapterOption { ok: boolean; reason?: string | null }
 export interface VnaPortAdapterChoice extends VnaBenchIdent { instrument_id: string | null; number: string | null;
   /** Карточка перехода; ключей нет — сервер прислал только номер. */
   name?: string; text?: string; with: VnaPortAdapterOption; without: VnaPortAdapterOption; now?: "with" | "without" | null }
+export interface VnaPortCard extends VnaBenchIdent { instrument_id: string; number: string; name: string; text: string }
+/** Кто на каком порту стоит — до сеанса: порт 1, порт 2. `version` 0 — никто не указывал, порядок по номерам. `problem` — указанной карточки
+ *  у ВАЦ больше нет: показано по номерам, указать надо заново. `adapters` null — двух постоянных переходов у ВАЦ нет. */
+export interface VnaPortCables { version: number; stated_at: string | null; stated_by: string | null; problem: string | null; cables: VnaPortCard[]; adapters: VnaPortCard[] | null }
+export interface VnaPortCablesInput { version: number; cables: [string, string]; adapters: [string, string] | null }
 export interface VnaBenchStand { source: "card" | "session"; ports: VnaBenchStandPort[];
+  /** Старый сервер ключа не присылает; в сеансе его нет: кабели меняют между сеансами. */
+  port_cables?: VnaPortCables;
   /** Что стоит на портах (VNA-T4b) — только в открытом сеансе; старый сервер ключа не присылает. */
   links?: VnaStandPortLinks[];
   /** Почему сеанс не откроется, если ни на одном порту переход не снять (один переход на два порта); только до сеанса. */
@@ -798,6 +805,8 @@ export const vnaBenchApi = {
   targets: () => api<{ targets: VnaBenchInstrumentTarget[] }>(`${BASE}/targets`),
   /** План замера объекта в этом сеансе: экран, полоса, точки, ПЧ, мощность, графики, шкалы, норма. */
   plan: (sessionId: string, target: VnaBenchTarget) => post<VnaBenchPlan>(`/sessions/${id(sessionId)}/plan`, { target }),
+  /** «Поменять кабели местами»: что стоит на портах. Прибору ничего не отправляется; при открытом сеансе сервер откажет. */
+  portCables: (input: VnaPortCablesInput) => post<VnaBenchState>("/port-cables", input),
   /** План до сеанса: тот же ответ, что дал бы сеанс, открытый с этими полями. Ничего не пишет и прибор не спрашивает. */
   planBefore: (opens: VnaBenchSessionInput, target: VnaBenchTarget) => post<VnaPlanBefore>("/plan", { ...opens, target }),
   /** Начать замер объекта (подключение 1). */

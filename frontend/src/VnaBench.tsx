@@ -24,6 +24,7 @@ import { countedMeasure, latestVerdict, verdictBig } from "./vswrLegacyBorder";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
 import { canLeave, leaveWords, MonthlyCheck, WeeklyCheck } from "./VnaCheckWork";
 import { VnaPlanAhead } from "./VnaPlanAhead";
+import { cablesSource, PortCablesWindow } from "./VnaPortCables";
 import { HandKey } from "./VnaHandKey";
 import { afterWrite, dropped, pendingPicks, pickPort, withPicks, withShown, type Picks, type Port } from "./vnaPicks";
 import { AGAIN, bareTarget, benchKey, needAhead, portsWords, usePlanBefore, withChosen } from "./vnaPlanBefore";
@@ -57,7 +58,7 @@ import {
   type VnaBenchIdent,
   type VnaBenchItem,
   type VnaBenchAdapter,
-  type VnaBenchPlan, type VnaPlanParts,
+  type VnaBenchPlan, type VnaPlanParts, type VnaPortCablesInput,
   type VnaBenchSession,
   type VnaBenchSessionInput,
   type VnaBenchState,
@@ -635,6 +636,25 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onC
     }
   };
 
+  /** «Поменять кабели местами»: отказ возвращается строкой — его показывает окно, в котором нажали. Прибору ничего не отправляется. */
+  const stateCables = async (input: VnaPortCablesInput): Promise<string> => {
+    if (gone.current || operationPending.current) return "Дождитесь окончания предыдущего действия и нажмите ещё раз";
+    operationPending.current = true;
+    stateGeneration.current += 1;
+    stateRequest.current = null;
+    setBusy("port-cables"); setOpenError("");
+    try {
+      accept(await vnaBenchApi.portCables(input));
+      return "";
+    } catch (reason) {
+      setAttempt((value) => value + 1);   // стенд уже другой — покажем его под окном
+      return refusalOf(reason);
+    } finally {
+      operationPending.current = false;
+      setBusy("");
+    }
+  };
+
   if (!state) {
     return <section className="vna-bench" aria-label="ВАЦ — рабочее место">
       {(close || onJournal) && <div className="vna-head"><div className="vna-head-title"><h2>ВАЦ</h2></div>
@@ -745,7 +765,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onC
       freshReadings={!loadError && state.device.agent_online && state.device.vna_online !== false}
       view={session && canAct && state.calibration.valid ? (assembly: boolean) => <ViewSwitch session={session} screens={screens} assembly={assembly}
         disabled={Boolean(busy) || Boolean(session.command)} show={showScreen} /> : undefined}
-      loadError={loadError} openError={session ? "" : openError} forgetOpenError={() => setOpenError("")} adapterChoice={adapterChoice} onAdapter={(port, off) => { setOpenError(""); setBareWanted((now) => [...now.filter((one) => one !== port), ...(off ? [port] : [])]); }}
+      loadError={loadError} openError={session ? "" : openError} forgetOpenError={() => setOpenError("")} stateCables={stateCables} adapterChoice={adapterChoice} onAdapter={(port, off) => { setOpenError(""); setBareWanted((now) => [...now.filter((one) => one !== port), ...(off ? [port] : [])]); }}
       openChecks={session && canAct ? () => setPanel("checks") : undefined} checkSteps={checkSteps}
       abort={session?.command && canRecover && session.state !== "aborting" ? abortCommand : undefined} abortBusy={Boolean(busy)}
       onPlan={(target, plan) => { if (session) seenPlans.current.set(seenKey(session.id, target), plan); }}
@@ -975,9 +995,11 @@ export const fixtureSummary = (target: Extract<VnaBenchTarget, { kind: "instrume
 };
 /** Норма объекта одной строкой (один раз на экране): «норма КСВН ≤ 1,298, 1–4 000 МГц (IEC 61169-8)». */
 function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calibrationValid, canEdit, busy, blockedStart, act, open, header, visible, freshReadings, view, loadError,
-  openChecks, checkSteps = 0, abort, abortBusy = false, onPlan, openError = "", forgetOpenError, latest, reload, adapterChoice, onAdapter }: {
+  openChecks, checkSteps = 0, abort, abortBusy = false, onPlan, openError = "", forgetOpenError, stateCables, latest, reload, adapterChoice, onAdapter }: {
   /** Слова сервера «сеанс не открылся» — о том изделии и о том состоянии стенда, при которых нажали. */
   openError?: string; forgetOpenError: () => void;
+  /** Записать, какой кабель на каком порту; "" — записано, иначе — почему нет. */
+  stateCables: (input: VnaPortCablesInput) => Promise<string>;
   /** Последний ответ сервера: может быть новее `state` этого рендера. */
   latest: { current: VnaBenchState | null };
   reload: () => Promise<VnaBenchState | null>;
@@ -1201,6 +1223,12 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     if (id) next.pair_with = id;
     setPickNote(dropped(picksOf(target)?.ports, id ? "взята другая пара" : "пара убрана"));
     takeEarly(next, null);
+  }
+  const portCables = session ? undefined : state.stand?.port_cables, [cablesOpen, setCablesOpen] = useState(false);
+  async function writeCables(input: VnaPortCablesInput): Promise<string> {
+    const said = await stateCables(input), own = picksOf(targetNow.current);
+    if (!said && own && targetNow.current) { setPickNote(dropped(own.ports, "кабели на портах другие, переходы подобраны заново")); takeEarly(bareTarget(targetNow.current), null); }
+    return said;
   }
   /** «На кабеле / снят»: конец порта другой — переходы подбираются заново. */
   function changePort(port: 1 | 2, off: boolean) {
@@ -2033,7 +2061,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     const row = (await loadVnaQueue().catch(() => null))?.instruments.find((one) => one.instrument_id === instrumentId);
     if (row) await lookup(row.inventory_number);
   }
-  return <>{askWindow}{header(scanForm, chosen, restoreLinks)}
+  return <>{askWindow}{portCables && cablesOpen && <PortCablesWindow cables={portCables} save={writeCables} close={() => setCablesOpen(false)} />}{header(scanForm, chosen, restoreLinks)}
     <VnaConsole status={lamp} side={resultUp && item?.recorded_at && item.target.kind === "assembly" ? `записано в ${clock(item.recorded_at)}` : ""} read={readout()} keys={keys} label={resultUp ? "Замер" : "Действие"} kind={target?.kind} step={calibrationAction && !resultUp ? "calibration" : undefined}>
       {batchTask && <VnaBatch overview={batch} error={overviewError} onRetry={() => setOverviewTick((value) => value + 1)} current={target?.kind === "assembly" ? target.position : 0} next={next?.position ?? null} locked={Boolean(inProgress || busy && running)} onPick={(picked) => void pick(picked)} />}
       {!kitMode && <RecentMeasures refresh={recentKey} without={batch ? new Set(batch.serials.map((serial) => serial.factory_number ?? "")) : undefined} />}
@@ -2051,7 +2079,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
         </li>)}
       </ul>}
       {itemFields()}
-      {!(kitMode && ready && kitSession) && <VnaStand chain={kitOver ? { ...standChain, stage: "uncalibrated", item: null, pair: null, drawn: { 1: [], 2: [] }, views: null, warnings: [], wanted: [] } : standChain} editable={canEdit && session?.owned !== false && !(kitMode && session)} locked={standLocked} declare={declareStand} find={findAdapter} acm={state.device.acm?.model} notice={chainNotice} note={pickNote} adapters={kitOver && adapterChoice ? { ...adapterChoice, note: "С этим откроется и сеанс набора" } : adapterChoice} onAdapter={changePort} adding={aheadChain ? null : adding} onAdding={setAdding} pairOpen={pairOpen && !aheadChain} onPairOpen={setPairOpen} onPair={canEdit ? choosePair : undefined} />}
+      {!(kitMode && ready && kitSession) && <VnaStand chain={kitOver ? { ...standChain, stage: "uncalibrated", item: null, pair: null, drawn: { 1: [], 2: [] }, views: null, warnings: [], wanted: [] } : standChain} editable={canEdit && session?.owned !== false && !(kitMode && session)} locked={standLocked} declare={declareStand} find={findAdapter} acm={state.device.acm?.model} notice={chainNotice} note={pickNote} cables={portCables && !kitOver ? { source: cablesSource(portCables), problem: portCables.problem ?? "", open: canEdit ? () => setCablesOpen(true) : null } : null} adapters={kitOver && adapterChoice ? { ...adapterChoice, note: "С этим откроется и сеанс набора" } : adapterChoice} onAdapter={changePort} adding={aheadChain ? null : adding} onAdding={setAdding} pairOpen={pairOpen && !aheadChain} onPairOpen={setPairOpen} onPair={canEdit ? choosePair : undefined} />}
       {plan && (plan.adapter_to_measure || noteOf(plan)) && correction()}
       {picking ? <div className="vb-choose">{(session || choosing) && configurator}{!choosing && <VnaQueue onTake={(task, serial) => void takeFromQueue(task, serial)} onTakeInstrument={(id) => void takeInstrument(id)} measuredStamp={recentKey} />}{!choosing && !session && <CalibrationFacts state={state} />}</div>
         : aheadChain ? <VnaPlanAhead found={early.found} chain={aheadChain} error={early.error} note={earlyPlan ? noteOf(earlyPlan) : ""} numberOf={(id) => [...aheadChain.drawn[1], ...aheadChain.drawn[2]].find((row) => row.id === id)?.number ?? numberOfCard(id)} retry={early.retry} 

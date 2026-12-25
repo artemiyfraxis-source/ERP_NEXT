@@ -19,6 +19,7 @@ from app.modules.production.adapter_band import correction_sweeps
 from app.modules.production.adapter_files import adapter_file_problem
 from app.modules.production.instrument_norms import vna_model
 from app.modules.production.vna_bench import VNA_MODEL
+from app.modules.production.vna_port_cables import PortCablesRepository
 from app.modules.production.vna_planner import (RfAsset, _find_port_adapters, band_judgement, plan_connections,
                                                 rf_data_unconfirmed)
 from app.modules.production.vna_profiles import derive_profile
@@ -104,16 +105,16 @@ def _two_port(chains: dict) -> bool:
 
 
 def _plan_within_resource(instrument, dut, assets, band_ghz, worn: dict[UUID, str],
-                          without: frozenset[int] = frozenset()) -> dict:
+                          without: frozenset[int] = frozenset(), stated=None) -> dict:
     """The connections of a КБ without the adapters over their mating resource (`worn` — {card: «ресурс исчерпан: 500
     из 500»}, owner: never a stand link): to the planner they are not available, so it takes another. When no two-port
     chain is left without them, `resource_refusal` names the very ones the plan would have taken — the bench measures a
     КБ by two ports only and refuses with these words; a one-port plan of the ОТК session says them as a warning."""
     chains = plan_connections(instrument, dut, [replace(a, available=False) if a.id in worn else a for a in assets],
-                              band_ghz, band_rule=True, without=without)
+                              band_ghz, band_rule=True, without=without, stated=stated)
     if not worn or _two_port(chains):
         return chains
-    whole = plan_connections(instrument, dut, assets, band_ghz, band_rule=True, without=without)
+    whole = plan_connections(instrument, dut, assets, band_ghz, band_rule=True, without=without, stated=stated)
     named = {str(a.id): f"{a.number or a.label}: {worn[a.id]}" for a in assets if a.id in worn}
     steps = [step for connection in whole["measurement_connections"] for step in connection["steps"]]
     refusal = resource_refusal("; ".join(dict.fromkeys(
@@ -164,6 +165,7 @@ def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID, _principal:
         registry = {item.id: item for item in uow.instruments.list()}
         if instrument_id not in registry:
             raise HTTPException(404, "ВАЦ не найден")
+        stated = PortCablesRepository(uow.session).stated(instrument_id)   # which cable and adapter are on which port
         repository = RfRepository(uow.session)
         details = repository.list()
         # A filename alone is insufficient: require two-port data, 50 ohms and complete band coverage.
@@ -218,7 +220,7 @@ def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID, _principal:
         # The mating resource is asked of the stand adapters only: the permanent port adapters, as the planner picks them,
         # sit inside the calibration (coordinator 22.12.2026: no stop by their resource until the owner decides). A plan
         # the planner refuses for those adapters keeps its own reason.
-        permanent, unfit = _find_port_adapters(instrument, assets, band_ghz, without)
+        permanent, unfit = _find_port_adapters(instrument, assets, band_ghz, without, stated)
         inside = {a.id for a in permanent or () if a is not None}
         asked = [] if unfit else [key for key, one in details.items()
                                   if one.role == "adapter" and key in registry and key not in inside]
@@ -245,7 +247,7 @@ def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID, _principal:
                           if a.id in covered and not rf_data_unconfirmed(a.rf) else None,
                           gamma_basis=_gamma_basis(a, whole, band_ghz) if rf_data_unconfirmed(a.rf) else "")
                   for a in assets]
-        chains = _plan_within_resource(instrument, dut, assets, band_ghz, worn, without)
+        chains = _plan_within_resource(instrument, dut, assets, band_ghz, worn, without, stated)
     else:
         chains = dict(status="blocked", problems=problems or ["Не задана полоса нормы"], method=None,
                       calibration_connections=[], measurement_connections=[], calibration_plane=[], automatic_acceptance=False)

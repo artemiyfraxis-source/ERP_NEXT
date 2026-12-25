@@ -21,6 +21,7 @@ from app.modules.production import mating_infrastructure as _production_matings 
 from app.modules.production import vna_session_infrastructure as _production_vna_sessions  # noqa: F401
 from app.modules.production import instrument_concession_infrastructure as _production_concessions  # noqa: F401
 from app.modules.production import vna_screen_infrastructure as _production_vna_screens  # noqa: F401
+from app.modules.production import vna_port_cables as _production_vna_port_cables  # noqa: F401
 from app.modules.production import downtime_infrastructure as _production_downtime  # noqa: F401
 from app.modules.production import machines as _production_machines  # noqa: F401
 from app.modules.production import resource_infrastructure as _production_resources  # noqa: F401
