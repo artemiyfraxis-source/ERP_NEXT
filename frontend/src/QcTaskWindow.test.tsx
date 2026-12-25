@@ -81,7 +81,7 @@ it("shows the task as «831К. · КБ1» with the norm, the progress and items 
 });
 
 it("the session for the task carries the version of the port cables the card was read with", async () => {
-  const cables = { version: 3, stated_at: null, stated_by: "Контролёр", problem: null, cables: [], adapters: null };
+  const cables = { version: 3, stated_at: null, stated_by: "Контролёр", notice: null, cables: [], adapters: null };
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench({ stand: { source: "card", ports: [], port_cables: cables } }));
   const started = vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(bench({ session: session() }));
   open();

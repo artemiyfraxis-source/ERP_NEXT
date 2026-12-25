@@ -68,8 +68,8 @@ from app.modules.production.rf_kit_characterization_infrastructure import (RfKit
                                                                            RfStandardCharacterizationRow)
 from app.modules.production.rf_interfaces import RfDetails, RfInterface, parse_interfaces
 from app.modules.production.vna_profiles import stand_limit_note
-from app.modules.production.vna_port_adapters import (PortPlane, calibrated_part_hash, plane_record, eligible_adapters, eligible_cables,
-                                                      port_adapter_places, port_adapter_sides, port_cables, port_planes, select_port_adapters)
+from app.modules.production.vna_port_adapters import (PortPlane, adapters_turned, cables_in_order, calibrated_part_hash, in_use, plane_record,
+                                                      port_adapter_places, port_adapter_sides, port_planes, select_in_order)
 from app.modules.production.vna_port_cables import SEEN_OLD, PortCablesRepository
 from app.modules.production.resource_claims import ResourcesBusy
 from app.modules.production.vna_planner import frequency_limit_note, rf_data_unconfirmed
@@ -396,12 +396,10 @@ def _accessories(uow, vna_id, role):
     return [r for r in rows if rf.get(r.id).role == role]
 
 
-def _port_cables(uow, vna_id) -> tuple[list, str | None]:
-    """The test cables of the VNA in the order of its ports — as a person stated it, else by inventory number — and why that
-    statement does not hold any more (`vna_port_adapters.port_cables`, the one rule)."""
+def _port_cables(uow, vna_id) -> list:
+    """The test cables of the VNA port by port: by inventory number, or as a person stated the order of these two."""
     cards = {card.id: card for card in _accessories(uow, vna_id, "test_cable")}
-    order, problem = port_cables([(key, _offered(card)) for key, card in cards.items()], PortCablesRepository(uow.session).stated(vna_id))
-    return [cards[key] for key in order], problem
+    return [cards[key] for key in cables_in_order(cards, PortCablesRepository(uow.session).stated(vna_id))[0]]
 
 
 def _session_row(uow, vna_id):
@@ -921,21 +919,21 @@ def _opened_without(snapshot: dict) -> frozenset[int]:
 def _find_port_adapters(uow, vna_id, cable_ids, without=()) -> tuple[list[dict | None], list[dict | None]]:
     """(the permanent adapters of ports 1 and 2 — 3,5 мм M–F child cards of the VNA or of a port cable, None on a port
     without one; the `port_adapter_off` of each port the operator chose to work `without`, None on the others): the card
-    that belongs to the port (`port_adapter_places`, as `/state` names it), unless it stands on the other one."""
+    that belongs to the port (`port_adapter_places`, as `/state` names it), unless it stands on the other one. Two of them
+    stand as a person stated their order (`adapters_turned`)."""
     rf = RfRepository(uow.session)
     rows = uow.session.scalars(select(ProductionInstrumentRow).where(
         ProductionInstrumentRow.parent_id.in_([vna_id, *cable_ids])).order_by(ProductionInstrumentRow.inventory_number))
-    by_id = {r.id: r for r in rows if r.id not in cable_ids}
-    known = [(r.id, r.inventory_number, rf.get(r.id), _active_adapter(r)) for r in by_id.values()]
-    stated = PortCablesRepository(uow.session).stated(vna_id)
-    chosen, problem = select_port_adapters([one[:3] for one in known if one[3]], without,
-                                           [one[:3] for one in known if not one[3]], stated)
-    if problem:   # words of their own: the window says a general sentence for `station_setup`
-        raise Refusal("cables_changed" if stated is not None else "station_setup", problem)
-    chosen = [None if key is None else by_id[key] for key in chosen]
+    known = [(r, r.inventory_number, rf.get(r.id)) for r in rows if r.id not in cable_ids]
+    everyone = [(*one, _active_adapter(one[0])) for one in known]
+    turned, _ = adapters_turned([(r.id, *rest) for r, *rest in everyone], PortCablesRepository(uow.session).stated(vna_id))
+    chosen, problem = select_in_order([one for one in known if _active_adapter(one[0])], without,
+                                      [one for one in known if not _active_adapter(one[0])], turned)
+    if problem:
+        raise Refusal("station_setup", problem)
     if not chosen:   # no such card in use: the plane is the cable end anyway, there is nothing to take off
         return [None, None], [None, None]
-    places = [None if key is None or by_id[key] in chosen else by_id[key] for key in port_adapter_places(known, stated)]
+    places = [None if r in chosen else r for r in port_adapter_places(everyone)[::-1 if turned else 1]]
     return ([r and dict(instrument_id=str(r.id), inventory_number=r.inventory_number,
                         end="A" if port_adapter_sides(rf.get(r.id))[1] == 0 else "B") for r in chosen],
             [dict(instrument_id=str(r.id) if r else None, inventory_number=r.inventory_number if r else None)
@@ -1406,8 +1404,7 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
 PRECISION = "3.5mm"
 
 
-def _active_adapter(card) -> bool:
-    return str(getattr(card.status, "value", card.status)) != "Не используется" and (card.quantity or 0) >= 1
+_active_adapter = in_use
 
 
 def _offered(card) -> bool:
@@ -2731,7 +2728,7 @@ class _Setup(NamedTuple):
     serial: str
     acm_id: UUID
     cable_ids: list[UUID]
-    cables_version: int      # of the statement who stands on which port, as it was read for this setup
+    cables_version: int        # of the statement of their order, as it was read for this setup
     ends: list[str]
     without: tuple[int, ...]   # the ports whose permanent adapter is off
     profile: Profile
@@ -2751,19 +2748,16 @@ def _session_setup(payload: SessionInput, principal, now, factory, techcards_fac
         if payload.cables_version not in (None, cables_version):
             raise Refusal("cables_changed", SEEN_OLD)
         acms = [uow.session.get(ProductionInstrumentRow, payload.acm_id)] if payload.acm_id else _accessories(uow, vna_id, "auto_calibration")
-        cables, cables_problem = (([uow.session.get(ProductionInstrumentRow, c.instrument_id) for c in payload.cables], None)
-                                  if payload.cables else _port_cables(uow, vna_id))
+        cables = ([uow.session.get(ProductionInstrumentRow, c.instrument_id) for c in payload.cables] if payload.cables
+                  else _port_cables(uow, vna_id))
         ends = [c.end for c in payload.cables] if payload.cables else ["B", "B"]
         if len(acms) != 1 or acms[0] is None:
             raise Refusal("station_setup", "Укажите АКМ рабочего места: в карточке ВАЦ должна быть ровно одна "
                                            "принадлежность с ролью «АКМ»")
         if len(cables) != 2 or any(c is None for c in cables):
-            raise Refusal("station_setup", MANY_CABLES if len(cables) > 2 else
-                          "В карточке ВАЦ должно быть два тестовых кабеля — по одному на порт")
-        if cables_problem:
-            raise Refusal("cables_changed", cables_problem)
+            raise Refusal("station_setup", "В карточке ВАЦ должно быть два тестовых кабеля — по одному на порт")
         acm_id, cable_ids = acms[0].id, [c.id for c in cables]
-        if payload.without_port_adapter or cables_version:   # said before a КБ is planned for a setup that cannot be
+        if payload.without_port_adapter:   # said before a КБ is planned for a setup that cannot be
             _find_port_adapters(uow, vna_id, cable_ids, payload.without_port_adapter)
         task = uow.production.get(payload.assembly.task_id) if payload.assembly else None
         operation_id = None
@@ -5243,13 +5237,15 @@ def _rf_of(uow, ids) -> dict:
         for row in uow.session.scalars(select(RfDetailsRow).where(RfDetailsRow.instrument_id.in_(ids)))}
 
 
-MANY_CABLES = "В карточке ВАЦ больше двух тестовых кабелей — укажите, какой на каком порту"
+# The stated order is of other cards: the ports are by number again. (cables, adapters) — whose order is void.
+PORTS_VOID = {(True, False): "Состав кабелей на портах изменился — порты снова взяты по номерам, проверьте",
+              (False, True): "Состав переходов на портах изменился — переходы снова взяты по номерам, проверьте",
+              (True, True): "Состав кабелей и переходов на портах изменился — порты снова взяты по номерам, проверьте"}
 
 
 def _card_stand(uow, vna) -> dict:
     """The stand a new session would open with, from the VNA card: the same choice as `_port_cables` and `_find_port_adapters`,
-    made from five statements instead of a dozen. `port_cables` — who stands on which port, who said so and who else may
-    (`_port_cables_view`); it is there with more than two cables too, when no session opens until a person names two."""
+    made from five statements instead of a dozen. `port_cables` — the order of the ports and who stated it."""
     children = list(uow.session.scalars(select(ProductionInstrumentRow).where(ProductionInstrumentRow.parent_id == vna.id)
                                         .order_by(ProductionInstrumentRow.inventory_number)))
     grandchildren = list(uow.session.scalars(select(ProductionInstrumentRow).where(
@@ -5257,49 +5253,31 @@ def _card_stand(uow, vna) -> dict:
     details = _rf_of(uow, [c.id for c in (*children, *grandchildren)])
     role = lambda card_: details.get(card_.id, RfDetails()).role  # noqa: E731
     cables = [c for c in children if role(c) == "test_cable"]
-    if len(cables) < 2:
+    if len(cables) != 2:
         return dict(source="card", ports=[])
-    statement = PortCablesRepository(uow.session)
-    stated, cards = statement.stated(vna.id), {c.id: c for c in (*children, *grandchildren)}
-    registered = [(c.id, _offered(c)) for c in cables]
-    order, cables_problem = port_cables(registered, stated)
-    if len(order) > 2:
-        order, cables_problem = [], MANY_CABLES
-    cables = [cards[key] for key, _ in registered]
     cable_ids = {c.id for c in cables}
     accessories = sorted((c for c in (*children, *grandchildren) if (c.parent_id == vna.id or c.parent_id in cable_ids)
                           and c.id not in cable_ids), key=lambda c: c.inventory_number)
-    known = [(c.id, c.inventory_number, details.get(c.id, RfDetails()), _active_adapter(c)) for c in accessories]
-    cables = [cards[key] for key in order]
-    chosen, problem = select_port_adapters([one[:3] for one in known if one[3]], (), [one[:3] for one in known if not one[3]], stated)
-    permanent = [None, None] if problem or not chosen else [cards[key] for key in chosen]   # a half-set refuses the session: cables only
-    places = [None if key is None else cards[key] for key in port_adapter_places(known, stated)]
+    known = [(c, c.inventory_number, details.get(c.id, RfDetails())) for c in accessories]
+    everyone, statement = [(*one, _active_adapter(one[0])) for one in known], PortCablesRepository(uow.session)
+    row, stated, cards = statement.row(vna.id), statement.stated(vna.id), {c.id: c for c in cables}
+    order, cables_void = cables_in_order(cards, stated)
+    turned, adapters_void = adapters_turned([(c.id, *rest) for c, *rest in everyone], stated)
+    chosen, problem = select_in_order([one for one in known if _active_adapter(one[0])], turned=turned)
+    permanent = [None, None] if problem or not chosen else list(chosen)   # a half-set refuses the session: cables only
+    places = port_adapter_places(everyone)[::-1 if turned else 1]
     registry = RfRepository(uow.session)
 
     def view(card_):
         return _stand_view(uow, registry, card_.id, details=details.get(card_.id, RfDetails())) if card_ else None
-    said = _port_cables_view(statement.row(vna.id), stated, eligible_cables(registered), order, eligible_adapters(known),
-                             cables_problem or (problem if stated is not None and stated.adapters is not None else None),
-                             lambda key: dict(instrument_id=str(key), **view(cards[key])))
+    cables, named = [cards[key] for key in order], lambda c: dict(instrument_id=str(c.id), **view(c))
+    said = dict(version=row.version if row else 0, stated_at=row.stated_at if row else None, stated_by=row.stated_by_name if row else None,
+                notice=PORTS_VOID.get((cables_void, adapters_void)), cables=[named(c) for c in cables],
+                adapters=[named(a) for a in permanent] if None not in permanent else None)
     return dict(source="card", port_adapter_problem=problem, port_cables=said, ports=[
         dict(port=index + 1, cables=[view(cable)], permanent=[view(adapter)] if adapter else [],
              port_adapter=_port_adapter_option(place, view(place)))
         for index, (cable, adapter, place) in enumerate(zip(cables, permanent, places))])
-
-
-def _port_cables_view(row, stated, cables, on_ports, adapters, problem, card) -> dict:
-    """`stand.port_cables`: port by port the cable and the permanent adapter that stand there and may be named again (None — the
-    stated one may not), `eligible` — every card that may. `choose` — they are not the same cards: a card is gone, out of use or
-    new, so which one is where has to be asked; else the two pairs may only change places. `adapters` None — fewer than two."""
-    standing = [key if key in cables else None for key in (stated.cables if stated is not None else on_ports or (None, None))]
-    held = None
-    if len(adapters) >= 2:
-        held = [key if key in adapters else None for key in (stated.adapters if stated is not None and stated.adapters else adapters[:2])]
-    listed = lambda keys: [None if key is None else card(key) for key in keys]  # noqa: E731
-    return dict(version=row.version if row else 0, stated_at=row.stated_at if row else None, stated_by=row.stated_by_name if row else None,
-                problem=problem, cables=listed(standing), adapters=held and listed(held),
-                choose=bool(problem) or set(standing) != set(cables) or held is not None and set(held) != set(adapters),
-                eligible=dict(cables=listed(cables), adapters=listed(adapters)))
 
 
 NO_PORT_ADAPTER = "у ВАЦ в реестре нет постоянного перехода порта"

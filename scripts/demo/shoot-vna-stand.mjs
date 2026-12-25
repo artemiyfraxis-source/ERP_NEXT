@@ -265,14 +265,9 @@ Object.assign(scenes, {
 });
 // Кабели на портах (docs/design/vna-port-cables-2026-12-25): откуда расстановка и окно, где её меняют.
 const inPlace = (one) => ({ instrument_id: one.number, ...one });
-const portCables = (extra = {}, over = false) => { const turn = (pair) => (over ? [pair[1], pair[0]] : pair).map(inPlace); return { version: 0, stated_at: null, stated_by: null, problem: null, cables: turn(cables), adapters: turn(fixed), ...extra }; };
+const portCables = (extra = {}, over = false) => { const turn = (pair) => (over ? [pair[1], pair[0]] : pair).map(inPlace); return { version: 0, stated_at: null, stated_by: null, notice: null, cables: turn(cables), adapters: turn(fixed), ...extra }; };
 const swappedStand = { source: "card", port_adapter_problem: null, port_cables: portCables({ version: 1, stated_at: at("10:41"), stated_by: "Петров И. С." }, true),
   ports: offer([1, 2].map((port) => ({ port, cables: [cables[2 - port]], permanent: [fixed[2 - port]] })), null, [null, null], [fixed[1], fixed[0]]) };
-const newCable = { ...cables[1], number: "ВО.957", serial_number: "TST-0455" }, spare = { ...fixed[0], number: "ВО.949", serial_number: "TST-949", grn: "FRX.26.901211" };
-const cableGone = portCables({ version: 2, stated_by: "Петров И. С.", cables: [inPlace(cables[0]), null], choose: true, eligible: { cables: [cables[0], newCable].map(inPlace), adapters: fixed.map(inPlace) },
-  problem: "На портах ВАЦ записан кабель, который убран из его карточки или не используется, — укажите заново, какой кабель на каком порту" });
-const wornAdapter = { ...before, stand: { ...skeleton, ports: offer(stand().ports.map((one) => ({ ...one, permanent: [] })), null, ["ВО.912 отмечен «Не используется»", null]), port_cables: portCables({ version: 2, stated_by: "Петров И. С.", choose: true,
-  adapters: [null, inPlace(fixed[1])], eligible: { cables: cables.map(inPlace), adapters: [fixed[1], spare].map(inPlace) }, problem: "На порту 1 записан ВО.912, он больше не используется, — укажите заново, что стоит на портах" }) } };
 const turnCables = ["Поменять кабели местами…", "Поменять: ВО.919 на порту 1, ВО.918 на порту 2"];
 const byNumber = { ...before, stand: { ...skeleton, port_cables: portCables() } };
 Object.assign(scenes, {
@@ -280,16 +275,12 @@ Object.assign(scenes, {
   "cables-window": { state: byNumber, press: "Поменять кабели местами…" },
   "cables-stated": { state: { ...before, stand: swappedStand } },
   "cables-item": { state: byNumber, scan: kb, plan: aheadKb },
-  "cables-gone": { state: { ...before, stand: { ...skeleton, port_cables: cableGone } } },
-  "cables-gone-window": { state: { ...before, stand: { ...skeleton, port_cables: cableGone } }, press: "Указать кабели…" },
   // Отказы: слова сервера стоят над схемой, окно закрыто.
   "cables-refused-session": { state: byNumber, steps: turnCables, stated: { code: "session_open", message: "Закройте сеанс: кабели на портах меняют между сеансами" },
     after: { session: session({ steps: step("pending") }), calibration: noCalibration, stand: { ...stand(), ports: offer(stand().ports, "with") } } },
   "cables-refused-other": { state: byNumber, steps: turnCables, stated: { code: "cables_changed", message: "Расстановку уже изменил Петров И. С. в 10:41 — проверьте схему" }, after: { stand: swappedStand } },
-  // Переход порта 1 износился, у ВАЦ появился третий: спрашивают, что на каком порту.
-  "cables-third": { state: wornAdapter },
-  "cables-third-window": { state: wornAdapter, press: "Указать кабели…" },
-  "cables-many": { state: { ...before, stand: { source: "card", ports: [], port_adapter_problem: null, port_cables: portCables({ cables: [null, null], choose: true, problem: "В карточке ВАЦ больше двух тестовых кабелей — укажите, какой на каком порту", eligible: { cables: [...cables, newCable].map(inPlace), adapters: fixed.map(inPlace) } }) } }, press: "Указать кабели…" },
+  // Состав карточек не тот, о котором говорили: порты снова по номерам, ничего не остановлено.
+  "cables-void": { state: { ...before, stand: { ...skeleton, port_cables: portCables({ version: 2, stated_at: at("10:41", "2026-12-20"), stated_by: "Петров И. С.", notice: "Состав переходов на портах изменился — переходы снова взяты по номерам, проверьте" }) } } },
 });
 const names = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(scenes);
 const sizes = (process.env.WIDTHS ? process.env.WIDTHS.split(",").map(Number) : [2560, 1920, 1366, 1024, 390]).map((width) => [width, { 2560: 1440, 1920: 1080, 390: 844 }[width] ?? 768]);

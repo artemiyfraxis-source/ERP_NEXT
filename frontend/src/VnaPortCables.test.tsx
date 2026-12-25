@@ -19,13 +19,13 @@ const si = { kind: "instrument", instrument_id: "x1", number: "ВО.950", name: 
 let write: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   session = null;
-  stated = { version: 0, stated_at: null, stated_by: null, problem: null, cables: [card("ВО.918"), card("ВО.919")], adapters: [card("ВО.912"), card("ВО.913")] };
+  stated = { version: 0, stated_at: null, stated_by: null, notice: null, cables: [card("ВО.918"), card("ВО.919")], adapters: [card("ВО.912"), card("ВО.913")] };
   vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => state());
   vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [] });
   vi.spyOn(vnaBenchApi, "history").mockResolvedValue({ rows: [], truncated: false });
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] } as never);
   write = vi.spyOn(vnaBenchApi, "portCables").mockImplementation(async (input: VnaPortCablesInput) => {
-    stated = { version: input.version + 1, stated_at: "2026-12-25T10:40:00+01:00", stated_by: "Петров И. С.", problem: null, choose: false, cables: input.cables.map(card), adapters: input.adapters && input.adapters.map(card) };
+    stated = { version: input.version + 1, stated_at: "2026-12-25T10:40:00+01:00", stated_by: "Петров И. С.", notice: null, cables: input.cables.map(card), adapters: input.adapters && input.adapters.map(card) };
     return state(); });
 });
 afterEach(() => { vi.restoreAllMocks(); });
@@ -143,44 +143,17 @@ it("another person has said the same while the window was open: a poll does not 
   } finally { vi.useRealTimers(); }
 });
 
-const group = (window_: HTMLElement, name: string) => within(within(window_).getByRole("group", { name }));
-
-it("the adapter of port 1 is worn and a new one has come: the window asks and offers every card that may be there", async () => {
-  stated = { ...stated, version: 2, stated_by: "Петров И. С.", problem: "На порту 1 записан ВО.913, он больше не используется, — укажите заново, что стоит на портах", choose: true,
-    adapters: [null, card("ВО.912")], eligible: { cables: [card("ВО.918"), card("ВО.919")], adapters: [card("ВО.912"), card("ВО.946")] } };
+it("the stated order was of other cards: the scheme says so instead of whose words they were, and it can be confirmed or changed right there", async () => {
+  stated = { ...stated, version: 2, stated_by: "Петров И. С.", stated_at: "2026-12-24T10:00:00+01:00", notice: "Состав переходов на портах изменился — переходы снова взяты по номерам, проверьте" };
   render(<VnaBench canEdit />);
-  await waitFor(() => expect(note()).toHaveTextContent("На порту 1 записан ВО.913, он больше не используется"));
-  const window_ = await open("Указать кабели…"), first = group(window_, "Порт 1: постоянный переход"), second = group(window_, "Порт 2: постоянный переход");
-  expect(first.getAllByRole("radio").map((one) => (one as HTMLInputElement).checked)).toEqual([false, false]);   // неизвестно — не угадываем
-  expect(second.getByRole("radio", { name: /ВО\.912/ })).toBeChecked();
-  expect(group(window_, "Порт 1: кабель").getByRole("radio", { name: "ВО.918, зав. № TST-918" })).toBeChecked();
-  expect(within(window_).getByRole("button", { name: "Выберите, что на каждом порту" })).toBeDisabled();
-  fireEvent.click(first.getByRole("radio", { name: "ВО.946, зав. № TST-946" }));
-  fireEvent.click(within(window_).getByRole("button", { name: "Записать: ВО.918 на порту 1, ВО.919 на порту 2" }));
-  await waitFor(() => expect(write).toHaveBeenCalledWith({ version: 2, cables: ["ВО.918", "ВО.919"], adapters: ["ВО.946", "ВО.912"] }));
-});
-
-it("three cards for two ports: a card taken for one port leaves the other; what is already said is not written again", async () => {
-  stated = { ...stated, version: 2, stated_by: "Петров И. С.", choose: true, eligible: { cables: [card("ВО.918"), card("ВО.919")], adapters: [card("ВО.912"), card("ВО.913"), card("ВО.946")] } };
-  render(<VnaBench canEdit />);
-  const window_ = await open("Указать кабели…"), one = group(window_, "Порт 1: постоянный переход"), two = group(window_, "Порт 2: постоянный переход");
-  expect(within(window_).getByRole("button", { name: /^Записать:/ })).toBeDisabled();
-  fireEvent.click(one.getByRole("radio", { name: /ВО\.913/ }));   // стоял на порту 2 — порты поменялись
-  expect(two.getByRole("radio", { name: /ВО\.912/ })).toBeChecked();
-  fireEvent.click(two.getByRole("radio", { name: /ВО\.946/ }));
-  expect(one.getByRole("radio", { name: /ВО\.913/ })).toBeChecked();
-  fireEvent.click(group(window_, "Порт 1: кабель").getByRole("radio", { name: /ВО\.919/ }));
-  fireEvent.click(within(window_).getByRole("button", { name: "Записать: ВО.919 на порту 1, ВО.918 на порту 2" }));
-  await waitFor(() => expect(write).toHaveBeenCalledWith({ version: 2, cables: ["ВО.919", "ВО.918"], adapters: ["ВО.913", "ВО.946"] }));
-});
-
-it("one permanent adapter left in use: only the cables are asked about, and the window says where its port is chosen", async () => {
-  stated = { ...stated, adapters: null, eligible: { cables: [card("ВО.918"), card("ВО.919")], adapters: [card("ВО.912")] } };
-  render(<VnaBench canEdit />);
-  const window_ = await open();
-  expect(window_).toHaveTextContent("Постоянный переход в работе один — ВО.912.");
-  fireEvent.click(within(window_).getByRole("button", { name: /^Поменять:/ }));
-  await waitFor(() => expect(write).toHaveBeenCalledWith({ version: 0, cables: ["ВО.919", "ВО.918"], adapters: null }));
+  await waitFor(() => expect(note()).toHaveTextContent("Состав переходов на портах изменился — переходы снова взяты по номерам, проверьте"));
+  expect(note()).not.toHaveTextContent("Кабели указал");
+  expect(within(note() as HTMLElement).getByRole("button", { name: "Поменять кабели местами…" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Открыть сеанс" })).toBeEnabled();   // ничего не остановлено
+  fireEvent.click(screen.getByRole("button", { name: "Всё верно" }));
+  await waitFor(() => expect(note()).toHaveTextContent("Кабели указал Петров И. С., 25.12"));
+  expect(write).toHaveBeenCalledExactlyOnceWith({ version: 2, cables: ["ВО.918", "ВО.919"], adapters: ["ВО.912", "ВО.913"] });
+  expect(screen.queryByRole("button", { name: "Всё верно" })).not.toBeInTheDocument();
 });
 
 it("a session is opened with the version of the ports on the screen; changed meanwhile — the server's words, and the scheme is read again", async () => {

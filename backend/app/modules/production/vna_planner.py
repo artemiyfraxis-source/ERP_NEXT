@@ -10,7 +10,7 @@ from uuid import UUID
 from .adapter_band import AdapterBand, adapter_band, pooled_file_text
 from .instrument_norms import norm_by_id
 from .rf_interfaces import RfDetails, RfInterface, mates
-from .vna_port_adapters import StatedPorts, port_adapter_sides, port_cables, select_port_adapters
+from .vna_port_adapters import PortOrder, port_adapter_sides, select_in_order
 from .rf_kit_characterization import CHARACTERIZED_DEFINITION, LOADS_DEFINITION
 
 # SMA-MF06 keeps its 50-ohm loads in both states: loads only (СИ.004 as delivered) and, after activation of the measured
@@ -196,22 +196,20 @@ def _usable_links(eligible):
             and not (a.rf.role == "adapter" and _is_sma_ff(a))]
 
 
-def _find_port_adapters(instrument, assets, band, without=(), stated: StatedPorts | None = None):
+def _find_port_adapters(instrument, assets, band, without=(), turned=False):
     """(adapters of ports 1 and 2 | None for the old cable-end plane, problem text | None).
 
     A permanent port adapter is a 3,5 мм M–F child card of the VNA (the registry keeps the VNA's accessories as its
     children; only a measuring instrument can be a parent) or of a port cable, should the registry allow it later.
-    `without` — the ports the bench session was opened without one on: None in their place. `stated` — what a person said stands
-    on the ports (`vna_port_adapters`)."""
+    `without` — the ports the bench session was opened without one on: None in their place. `turned` — a person said they stand
+    the other way round (`PortOrder`)."""
     cables = {a.id for a in assets if a.rf.role == "test_cable"}
-    known = [a for a in assets if (a.parent_id == instrument.id or a.parent_id in cables) and a.id != instrument.id]
-    children, idle = ([(a.id, a.number, a.rf) for a in known if (a.available and a.quantity >= 1) == usable] for usable in (True, False))
-    # What is out of use is asked about a stated adapter only: without a statement the plan stays as it was.
-    chosen, problem = select_port_adapters(children, without, idle if stated is not None else (), stated)
+    children = [(a, a.number, a.rf) for a in assets
+                if (a.parent_id == instrument.id or a.parent_id in cables) and a.id != instrument.id and a.available
+                and a.quantity >= 1]
+    chosen, problem = select_in_order(children, without, (), turned)
     if problem:
         return None, problem
-    by_id = {a.id: a for a in known}
-    chosen = [None if key is None else by_id[key] for key in chosen]
     if not chosen:
         return None, None
     for item in chosen:
@@ -220,9 +218,9 @@ def _find_port_adapters(instrument, assets, band, without=(), stated: StatedPort
     return tuple(chosen), None
 
 
-def _of_the_port(links, own_cable):
-    """The accessories a path of one port may take: with a stated cable, no other test cable."""
-    return links if own_cable is None else [a for a in links if a.rf.role != "test_cable" or a.id == own_cable]
+def _own_first(links, cable):
+    """The stated cable of the port before the others: of equally good chains the one with it is taken, no chain is lost."""
+    return links if cable is None else sorted(links, key=lambda a: a.id != cable)
 
 
 def _cable_routes(port, target, links, limits):
@@ -273,12 +271,11 @@ def _visible(path, plane, permanent):
 
 def _two_port_plan(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], assets: list[RfAsset],
                      band_ghz: tuple[float, float], *, max_depth=4, max_states=4000, max_paths=96,
-                     permanent=(None, None), at_cable=(False, False), own_cables=(None, None), unconfirmed=False, unbased=False,
+                     permanent=(None, None), at_cable=(False, False), cables=(None, None), unconfirmed=False, unbased=False,
                      band_rule=False) -> dict:
     """`band_rule`: the caller set every asset's file span and characterization (`vna_plan_api`) — a chain whose
     post-calibration adapter the bench would refuse (`_band_refusals`) is not planned; with no other chain the plan is
-    blocked with the bench's reason (`band_refusals`). `at_cable` — per port, `_port_routes`; `own_cables` — per port the stated
-    cable, `_of_the_port`."""
+    blocked with the bench's reason (`band_refusals`). `at_cable` — per port, `_port_routes`; `cables` — per port, `_own_first`."""
     limits = dict(max_depth=max_depth, max_states=max_states, max_paths=max_paths)
     def blocked(message, **extra):
         return dict(status="blocked", problems=[message], calibration_connections=[], measurement_connections=[],
@@ -301,8 +298,8 @@ def _two_port_plan(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], as
                   key=lambda a: (a.rf.role != "auto_calibration", a.label))
     if not kits:
         return blocked("Нет доступного подтверждённого АКМ или полного 6650F27 на всю полосу нормы")
-    routes = [_port_routes(p, perm, d, _of_the_port(links, own), limits, at)
-              for p, d, perm, at, own in zip(instrument.rf.interfaces, dut, permanent, at_cable, own_cables)]
+    routes = [_port_routes(p, perm, d, _own_first(links, cable), limits, at)
+              for p, d, perm, at, cable in zip(instrument.rf.interfaces, dut, permanent, at_cable, cables)]
     truncated = any(result[1] for result in routes)
     best = refused = None
     judged = {}
@@ -447,22 +444,19 @@ def _one_orientation(port, measured, far_end, links, kits, loads, limits, perman
 
 def plan_connections(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], assets: list[RfAsset],
                      band_ghz: tuple[float, float], *, max_depth=4, max_states=4000, max_paths=96,
-                     band_rule=False, without=(), stated: StatedPorts | None = None) -> dict:
+                     band_rule=False, without=(), order: PortOrder = PortOrder()) -> dict:
     """`band_rule` (the API, which sets file spans and characterizations): the adapter band rule of the bench
     (`adapter_band`) — the plan never takes a chain the bench would refuse, and says why when no other chain exists.
     `without` — the configuration of a bench session: the ports (1, 2) it was opened without a permanent adapter on. There
     the plane is the free end of the port cable; the other port keeps its adapter. Empty — the adapters are found in the
-    registry as before. `stated` — the cables and the permanent adapters a person named port by port; None — by number."""
+    registry as before. `order` — which of the two cables and of the two adapters a person said is on which port."""
     limits = dict(max_depth=max_depth, max_states=max_states, max_paths=max_paths)
-    permanent, problem = _find_port_adapters(instrument, assets, band_ghz, without, stated)
-    if stated is not None:
-        problem = port_cables([(a.id, a.available and a.quantity != 0) for a in assets if a.rf.role == "test_cable"
-                               and a.parent_id == instrument.id], stated)[1] or problem
+    permanent, problem = _find_port_adapters(instrument, assets, band_ghz, without, order.turned)
     if problem:
         return dict(status="blocked", problems=[problem], calibration_connections=[], measurement_connections=[],
                     calibration_plane=[], method=None, automatic_acceptance=False)
     permanent, at_cable = permanent or (None, None), tuple(port in without for port in (1, 2))
-    stand = dict(permanent=permanent, at_cable=at_cable, own_cables=stated.cables if stated is not None else (None, None))
+    stand = dict(permanent=permanent, at_cable=at_cable, cables=order.cables or (None, None))
     two_port = _two_port_plan(instrument, dut, assets, band_ghz, band_rule=band_rule, **stand, **limits)
     if two_port["status"] != "blocked":
         return two_port  # Two-port measurement is the owner's default, including qualified adapter methods.
@@ -505,8 +499,7 @@ def plan_connections(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], 
     has_post_adapters = False
     post_all = []
     for index, (measured, far_end) in enumerate((dut, tuple(reversed(dut)))):
-        best, limited = _one_orientation(instrument.rf.interfaces[0], measured, far_end,
-                                         _of_the_port(links, stand["own_cables"][0]), kits, loads, limits,
+        best, limited = _one_orientation(instrument.rf.interfaces[0], measured, far_end, _own_first(links, stand["cables"][0]), kits, loads, limits,
                                          permanent[0], at_cable[0])
         truncated |= limited
         if best is None:

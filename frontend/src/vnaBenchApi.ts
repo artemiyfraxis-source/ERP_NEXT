@@ -471,11 +471,9 @@ export interface VnaPortAdapterChoice extends VnaBenchIdent { instrument_id: str
   /** Карточка перехода; ключей нет — сервер прислал только номер. */
   name?: string; text?: string; with: VnaPortAdapterOption; without: VnaPortAdapterOption; now?: "with" | "without" | null }
 export interface VnaPortCard extends VnaBenchIdent { instrument_id: string; number: string; name: string; text: string }
-/** Кто на каком порту стоит — до сеанса: порт 1, порт 2. `version` 0 — никто не указывал, порядок по номерам. `problem` — сеанс не откроется,
- *  пока не укажут заново; на месте карточки, которой у ВАЦ больше нет, — null. `adapters` null — двух постоянных переходов в работе нет.
- *  `eligible` — все карточки, которые можно указать; `choose` — это не те же, что стоят: спрашивают, что на каком порту. */
-export interface VnaPortCables { version: number; stated_at: string | null; stated_by: string | null; problem: string | null; cables: (VnaPortCard | null)[]; adapters: (VnaPortCard | null)[] | null;
-  choose?: boolean; eligible?: { cables: VnaPortCard[]; adapters: VnaPortCard[] } }
+/** Кто на каком порту стоит — до сеанса: порт 1, порт 2. `version` 0 — никто не указывал, порядок по номерам. `notice` — указан порядок других
+ *  карточек: порты снова взяты по номерам. `adapters` null — двух постоянных переходов на портах нет. */
+export interface VnaPortCables { version: number; stated_at: string | null; stated_by: string | null; notice: string | null; cables: VnaPortCard[]; adapters: VnaPortCard[] | null }
 export interface VnaPortCablesInput { version: number; cables: [string, string]; adapters: [string, string] | null }
 export interface VnaBenchStand { source: "card" | "session"; ports: VnaBenchStandPort[];
   /** Старый сервер ключа не присылает; в сеансе его нет: кабели меняют между сеансами. */

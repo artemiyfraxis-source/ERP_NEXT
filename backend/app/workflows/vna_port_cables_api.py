@@ -33,21 +33,20 @@ class PortCablesInput(BaseModel):
     instrument_id: UUID | None = None   # the bench VNA by default
     version: int = Field(ge=0)          # of the statement on the screen; 0 — none yet, by number
     cables: Pair                        # port 1, port 2
-    adapters: Pair | None               # the same; None — the VNA has not two permanent adapters
+    adapters: Pair | None               # the same; None — not two permanent adapters stand there
 
 
-def _standing(uow, vna) -> dict:
+def _standing(uow, vna) -> StatedPorts:
     """What stands on the ports now, as the window shows it before a session: `port_cables` of the skeleton."""
     now = bench._card_stand(uow, vna).get("port_cables")
     if now is None:
-        raise bench.Refusal("station_setup", "В карточке ВАЦ меньше двух тестовых кабелей — указывать нечего")
-    return now
+        raise bench.Refusal("station_setup", "В карточке ВАЦ должно быть два тестовых кабеля — по одному на порт")
+    keys = lambda cards: tuple(UUID(one["instrument_id"]) for one in cards)  # noqa: E731
+    return StatedPorts(keys(now["cables"]), keys(now["adapters"]) if now["adapters"] else None)
 
 
-def _named(uow, ports: StatedPorts | None) -> list[dict]:
-    """For the journal: the numbers and the ids, port by port; nothing stood there by any rule — an empty list."""
-    if ports is None:
-        return []
+def _named(uow, ports: StatedPorts) -> list[dict]:
+    """For the journal: the numbers and the ids, port by port."""
     number = lambda key: uow.session.get(ProductionInstrumentRow, key).inventory_number  # noqa: E731
     adapters = ports.adapters or (None, None)
     return [dict(port=port, cable=number(cable), cable_id=str(cable), adapter=number(adapter) if adapter else None,
@@ -55,25 +54,13 @@ def _named(uow, ports: StatedPorts | None) -> list[dict]:
             for port, (cable, adapter) in enumerate(zip(ports.cables, adapters), start=1)]
 
 
-def _by_number(before: dict) -> StatedPorts | None:
-    """What stood on the ports while nobody had said anything."""
-    keys = lambda cards: None if not cards or None in cards else tuple(UUID(one["instrument_id"]) for one in cards)  # noqa: E731
-    cables = keys(before["cables"])
-    return StatedPorts(cables, keys(before["adapters"])) if cables else None
-
-
-def _stated(payload: PortCablesInput, eligible: dict) -> StatedPorts:
-    """Only the cards the window offers: `eligible` of `port_cables`, read again under the lock."""
-    cables, adapters = ({UUID(one["instrument_id"]) for one in eligible[kind]} for kind in ("cables", "adapters"))
-    if len(set(payload.cables)) != 2 or not set(payload.cables) <= cables:
-        raise ProductionValidationError("Укажите два разных тестовых кабеля из карточки ВАЦ — по одному на порт")
-    if payload.adapters is None:
-        if len(adapters) >= 2:
-            raise ProductionValidationError("Укажите и постоянные переходы: какой на каком порту")
-        return StatedPorts(tuple(payload.cables))
-    if len(set(payload.adapters)) != 2 or not set(payload.adapters) <= adapters:
-        raise ProductionValidationError("Укажите два разных постоянных перехода из карточки ВАЦ — по одному на порт")
-    return StatedPorts(tuple(payload.cables), tuple(payload.adapters))
+def _stated(payload: PortCablesInput, now: StatedPorts) -> StatedPorts:
+    """Only the order is stated: the same two cables and the same two adapters that stand there, read again under the lock."""
+    if set(payload.cables) != set(now.cables):
+        raise ProductionValidationError("Укажите оба кабеля, что стоят на портах, — по одному на порт")
+    if set(payload.adapters or ()) != set(now.adapters or ()):
+        raise ProductionValidationError("Укажите оба постоянных перехода, что стоят на портах, — по одному на порт")
+    return StatedPorts(tuple(payload.cables), tuple(payload.adapters) if payload.adapters else None)
 
 
 @router.post(bench.PREFIX + "/port-cables")
@@ -96,10 +83,9 @@ def state_port_cables(payload: PortCablesInput, principal: Person, now: Now, fac
                 statement.expect(vna_id, payload.version, now)
             except ConcurrentProductionUpdate as error:
                 raise bench.Refusal("cables_changed", str(error)) from error
-            before = _standing(uow, vna)
-            ports, stated = _stated(payload, before["eligible"]), statement.stated(vna_id)
-            if ports != stated:   # the order by number, once said, is a statement too: a new card does not move it
-                was = stated or _by_number(before)
+            was = _standing(uow, vna)
+            ports = _stated(payload, was)
+            if ports != statement.stated(vna_id):   # the order by number, once said, is a statement too
                 statement.state(vna_id, ports, payload.version, principal.actor, now)
                 uow.audit.add(AuditEvent(
                     id=uuid4(), aggregate_id=vna_id, event_type=EVENT, occurred_at=now,

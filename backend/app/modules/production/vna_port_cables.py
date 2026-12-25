@@ -1,7 +1,7 @@
-"""Which cable and which permanent adapter are on ports 1 and 2 of a VNA, as a person said (owner, 25.12.2026; 0278).
+"""In what order the two port cables and the two permanent adapters of a VNA stand, as a person said (owner, 25.12.2026; 0278).
 
-One row per VNA; no row — by inventory number, as before. The rule that reads it is `vna_port_adapters` (`port_cables`,
-`select_port_adapters`, `port_adapter_places`); here is only the storage. The row is the present; who changed it, when, what was
+One row per VNA; no row — by inventory number, as before. Which cards stand there the registry decides, not this row; the rule
+that reads it is `vna_port_adapters` (`cables_in_order`, `adapters_turned`); here is only the storage. The row is the present; who changed it, when, what was
 and what is, stays in the journal (`production.vna_port_cables_stated`). Callers own the transaction and the event."""
 
 from __future__ import annotations
