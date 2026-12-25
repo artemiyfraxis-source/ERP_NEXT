@@ -803,7 +803,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onC
     {panel === "checks" && session && <PageWindow label="Проверки ВАЦ" close={closePanel} size="table" scanRefusal="Скан не принят: закройте окно проверок и отсканируйте ещё раз.">
       <div className="panel vna-window vna-bench vna-checks-window">
         <div className="vna-window-head"><h2>Проверки ВАЦ</h2>
-          <button type="button" className="secondary small" onClick={closePanel}>Закрыть</button></div>
+          <button type="button" className="secondary" aria-label="Закрыть" title="Закрыть (Esc)" onClick={closePanel}>×</button></div>
         <p className="machine-muted">{CHECKS_WHAT}</p>
         {messages}
         <ChecksPanel state={state} session={session} canEdit={canAct} busy={Boolean(busy)}
