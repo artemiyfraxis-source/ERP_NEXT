@@ -191,6 +191,8 @@ def add_customer_routes(router: APIRouter, *, editor: Callable, uow_factory: Cal
     @router.post("/customers/{customer_id}/values/{value_id}/add")
     def add_value(customer_id: UUID, value_id: UUID, payload: AddValuePayload, principal: Editor, now: Now, uow: Uow) -> dict:
         """«Добавить в справочник»: запись из накопленного значения; у ТК — ТК заказчика по умолчанию."""
+        if payload.address is not None and payload.contact is not None:
+            raise HTTPException(status_code=422, detail="Поправки — либо к адресу, либо к получателю, не к обоим сразу")
         fixes = _sent(payload.address or payload.contact) if payload.address or payload.contact else {}
         return answer(lambda: sort_value(customer_id, value_id, payload.version, ADDED, By(principal.actor, now), uow(), fields=fixes))
 

@@ -86,17 +86,19 @@ def _customer(uow: UnitOfWork, customer_id: UUID, version: int | None = None, *,
 
 
 def _refuse_taken(uow: UnitOfWork, *, key: str, inn: str | None, own_id: UUID | None = None) -> None:
+    """Название и ИНН держит действующий заказчик. Архивный не держит ничего — только при заведении нового напоминаем,
+    что такой уже был."""
     if inn:
         for other in uow.customers.by_inn(inn):
             if other.id != own_id and other.archived_at is None:
                 raise ShippingConflict(f"ИНН {inn} уже записан у заказчика «{other.name}»")
-    for other in uow.customers.name_holders(key):
-        # Одно название у двух организаций бывает, но тогда их различает ИНН — у обеих.
-        if other.id == own_id or (inn and other.inn and inn != other.inn):
-            continue
-        if other.archived_at is not None:
-            raise ShippingConflict(f"Заказчик «{other.name}» с таким названием в архиве: верните его или укажите ИНН у обоих")
-        raise ShippingConflict(f"Заказчик с таким названием уже есть: «{other.name}». Другая организация — укажите ИНН у обеих")
+    # Одно название у двух организаций бывает, но тогда их различает ИНН — у обеих.
+    others = [other for other in uow.customers.claimants(key) if other.id != own_id and not (inn and other.inn and inn != other.inn)]
+    for other in others:
+        if other.archived_at is None:
+            raise ShippingConflict(f"Заказчик с таким названием уже есть: «{other.name}». Другая организация — укажите ИНН у обеих")
+    if others and own_id is None:
+        raise ShippingConflict(f"Заказчик «{others[0].name}» с таким названием в архиве: верните его или укажите ИНН у обоих")
 
 
 def _customer_values(fields: Mapping[str, Any], by: By, row: Any = None) -> dict:
@@ -137,7 +139,7 @@ def create_customer(fields: Mapping[str, Any], by: By, uow: UnitOfWork) -> Custo
         values = _customer_values(fields, by)
         _refuse_taken(uow, key=values["name_key"], inn=values.get("inn"))
         row = uow.customers.new_customer(by.now, **values)
-        uow.customers.settle_name(row.name_key, row.name, by.now)
+        uow.customers.claim_name(row, by.now)
         _audit(uow, row.id, "created", by, {
             key: _plain(value) for key, value in values.items() if key != "name_key" and value not in (None, "")})
         return _done(uow, row.id)
@@ -145,18 +147,20 @@ def create_customer(fields: Mapping[str, Any], by: By, uow: UnitOfWork) -> Custo
 
 def edit_customer(customer_id: UUID, version: int, fields: Mapping[str, Any], by: By, uow: UnitOfWork) -> CustomerSummary:
     with uow:
+        source = uow.customers.locked_carrier_source(customer_id) if "default_carrier" in fields else None
         row = _customer(uow, customer_id, version)
         values = _customer_values(fields, by, row)
         renamed = values.get("name_key", row.name_key) != row.name_key
         if renamed or values.get("inn", row.inn) != row.inn:
             _refuse_taken(uow, key=values.get("name_key", row.name_key), inn=values.get("inn", row.inn), own_id=row.id)
-        old_inn = row.inn
         details = _apply(row, values)
         if not details:
             return uow.customers.summary(customer_id)
         row.version += 1
-        if renamed or row.inn != old_inn:
-            uow.customers.settle_customer(row, by.now)
+        if renamed:
+            uow.customers.claim_name(row, by.now)
+        if source is not None and "after_default_carrier" in details:
+            source.sets_carrier = False  # ТК теперь выбрал человек: возврат накопленного её не снимет
         _audit(uow, row.id, "edited", by, {"customer": row.name, **details})
         return _done(uow, row.id)
 
@@ -171,7 +175,6 @@ def archive_customer(customer_id: UUID, version: int, archived: bool, by: By, uo
             _refuse_taken(uow, key=row.name_key, inn=row.inn, own_id=row.id)
         row.archived_at = by.now if archived else None
         row.version += 1
-        uow.customers.settle_customer(row, by.now)
         _audit(uow, row.id, "archived" if archived else "restored", by, {"customer": row.name})
         return _done(uow, row.id)
 
@@ -244,8 +247,15 @@ def _new_record(uow: UnitOfWork, kind: str, customer_id: UUID, fields: Mapping[s
     values = _record_values(uow, kind, customer_id, fields)
     _refuse_same_record(uow, kind, customer_id, values["key"])
     row = uow.customers.new_record(kind, customer_id, by.now, is_main=False, **values)
-    details = _make_main(uow, kind, row, True) if fields.get("main") else {}
-    return row, {**details, **({"main": "да"} if row.is_main else {})}
+    return row, _first_main(uow, kind, row, fields)
+
+
+def _first_main(uow: UnitOfWork, kind: str, row: Any, fields: Mapping[str, Any]) -> dict:
+    """`main` при добавлении — только пока основного нет: сменить его — отдельная команда (`set_main_record`)."""
+    if not fields.get("main") or any(other.is_main for other in uow.customers.records(kind, row.customer_id)):
+        return {}
+    row.is_main = True
+    return {"main": "да"}
 
 
 def edit_record(kind: str, customer_id: UUID, record_id: UUID, version: int, fields: Mapping[str, Any], by: By,
@@ -337,21 +347,23 @@ def _add_from_value(uow: UnitOfWork, customer: Any, row: Any, fields: Mapping[st
         raise ShippingValidationError("Поправки относятся к другому виду значения")
     if row.kind == CARRIER:
         carrier = master_carrier(row.value)
-        if customer.default_carrier:
-            raise ShippingConflict(f"У заказчика уже указана ТК «{customer.default_carrier}»: смените её в карточке заказчика")
-        check_defaults(customer.default_terms, carrier)
-        customer.default_carrier, customer.version = carrier, customer.version + 1
+        if customer.default_carrier and customer.default_carrier != carrier:
+            raise ShippingConflict(f"ТК по умолчанию уже «{customer.default_carrier}» — смените её в карточке заказчика")
+        if not customer.default_carrier:
+            check_defaults(customer.default_terms, carrier)
+            customer.default_carrier, customer.version, row.sets_carrier = carrier, customer.version + 1, True
         return {"record": carrier}
     source = {"text": row.value} if row.kind == ADDRESS else {"person": row.value, "phone": row.extra}
-    key = _record_values(uow, row.kind, customer.id, {**source, **fields})["key"]
-    same = [item for item in uow.customers.records(row.kind, customer.id) if item.key == key]
+    values = _record_values(uow, row.kind, customer.id, {**source, **fields})
+    same = [item for item in uow.customers.records(row.kind, customer.id) if item.key == values["key"]]
     if any(item.archived_at is None for item in same):
         raise ShippingConflict(f"{WORDS[row.kind][1]} уже есть в справочнике: выберите «Это то же, что …»")
-    # Та же запись в архиве (вернули значение и добавили снова) — она и возвращается, а не заводится вторая.
-    back = None if fields else next((item for item in same if row.kind == ADDRESS or item.address_id is None), None)
+    # Та же запись в архиве (вернули значение и добавили снова) — возвращается она, а не заводится вторая.
+    back = next((item for item in same if _can_come_back(uow, item, fields)), None)
     if back is not None:
+        _apply(back, {name: value for name, value in values.items() if name in fields})
         _set_archived(back, False, by)
-        record, details = back, {"record_restored": "да"}
+        record, details = back, {"record_restored": "да", **_first_main(uow, row.kind, back, fields)}
     else:
         record, details = _new_record(uow, row.kind, customer.id, {**source, **fields}, by)
     if row.kind == ADDRESS:
@@ -360,6 +372,12 @@ def _add_from_value(uow: UnitOfWork, customer: Any, row: Any, fields: Mapping[st
         row.contact_id = record.id
     row.record_version = record.version
     return {"record": _label(row.kind, record), **details}
+
+
+def _can_come_back(uow: UnitOfWork, item: Any, fields: Mapping[str, Any]) -> bool:
+    """Получатель возвращается со своим адресом, поэтому не с архивным — если адрес не прислали другой."""
+    address_id = getattr(item, "address_id", None)
+    return address_id is None or "address_id" in fields or _record(uow, ADDRESS, item.customer_id, address_id).archived_at is None
 
 
 def sort_value(customer_id: UUID, value_id: UUID, version: int, decision: str, by: By, uow: UnitOfWork, *,
@@ -405,8 +423,8 @@ def return_value(customer_id: UUID, value_id: UUID, version: int, by: By, uow: U
         details = {"decision": row.decision}
         record_id = row.address_id or row.contact_id
         if row.decision == ADDED and row.kind == CARRIER:
-            if customer.default_carrier and customer.default_carrier == master_carrier(row.value):
-                customer.default_carrier, customer.version = "", customer.version + 1
+            if row.sets_carrier:  # ТК поставило это значение, и человек её с тех пор не менял
+                customer.default_carrier, customer.version, row.sets_carrier = "", customer.version + 1, False
                 details["carrier_cleared"] = "да"
         elif row.decision == ADDED:
             record = _record(uow, row.kind, customer_id, record_id)

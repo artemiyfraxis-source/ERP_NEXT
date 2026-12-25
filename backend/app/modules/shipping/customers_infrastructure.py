@@ -12,13 +12,12 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, UniqueConstraint, Uuid,
-    or_, select, text,
+    false, or_, select, text,
 )
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Mapped, Session, mapped_column
-from sqlalchemy.orm.exc import StaleDataError
 
-from app.shared.persistence import Base
+from app.shared.persistence import Base, lost_race
 from app.shared.project_number import normalize_project_number
 
 from .customers import (
@@ -71,6 +70,7 @@ USE_CHECKS = {
         "(decision IS NOT NULL AND decision = 'added' AND kind = 'carrier' AND address_id IS NULL AND contact_id IS NULL)"),
     "ck_shipping_customer_uses_record_version": (
         "record_version IS NULL OR (decision IS NOT NULL AND decision = 'added' AND kind <> 'carrier')"),
+    "ck_shipping_customer_uses_sets_carrier": "NOT sets_carrier OR (decision IS NOT NULL AND decision = 'added' AND kind = 'carrier')",
     "ck_shipping_customer_uses_version": "version >= 1",
 }
 
@@ -89,7 +89,7 @@ class CustomerRow(Base):
     __tablename__ = "shipping_customers"
     __table_args__ = (
         _partial("ux_shipping_customers_live_inn", "inn", where="archived_at IS NULL"),
-        _partial("ux_shipping_customers_name_key_no_inn", "name_key", where="inn IS NULL"),
+        _partial("ux_shipping_customers_live_name_no_inn", "name_key", where="inn IS NULL AND archived_at IS NULL"),
         *_checks(CUSTOMER_CHECKS),
     )
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
@@ -112,15 +112,14 @@ class CustomerRow(Base):
 
 
 class CustomerNameRow(Base):
-    """Написание названия → заказчик. `customer_id` NULL — чьё это название, не решено (одинаковые названия у разных ИНН):
-    по нему заказчика не угадывают и нового не заводят."""
+    """Заказчика так называют или называли: по строке на каждое его написание, прежние остаются. Чьё написание сейчас —
+    не хранится, а выводится при чтении (`SqlAlchemyCustomerDirectory.owner`)."""
 
     __tablename__ = "shipping_customer_names"
     __table_args__ = _checks(NAME_CHECKS)
-    name_key: Mapped[str] = mapped_column(String(512), primary_key=True)
-    customer_id: Mapped[UUID | None] = mapped_column(
-        Uuid, ForeignKey("shipping_customers.id", name="fk_shipping_customer_names_customer", ondelete="CASCADE"),
-        nullable=True, index=True)
+    customer_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("shipping_customers.id", name="fk_shipping_customer_names_customer", ondelete="CASCADE"), primary_key=True)
+    name_key: Mapped[str] = mapped_column(String(512), primary_key=True, index=True)
     name: Mapped[str] = mapped_column(String(512), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
@@ -177,7 +176,8 @@ class CustomerContactRow(Base):
 class CustomerUseRow(Base):
     """Накопленное значение заказчика и решение человека о нём: `added` — из него сделана запись справочника (у ТК —
     ТК заказчика по умолчанию), `same` — это уже имеющаяся запись, `hidden` — убрано; NULL — не разобрано.
-    `record_version` — версия записи сразу после «добавить»: пока она та же, возврат убирает и запись."""
+    `record_version` — версия записи сразу после «добавить»: пока она та же, возврат убирает и запись.
+    `sets_carrier` — нынешнюю ТК заказчика поставило это значение; человек сменил ТК — отметка снята."""
 
     __tablename__ = "shipping_customer_uses"
     __table_args__ = (
@@ -188,6 +188,7 @@ class CustomerUseRow(Base):
         ForeignKeyConstraint(["contact_id", "customer_id"],
                              ["shipping_customer_contacts.id", "shipping_customer_contacts.customer_id"],
                              name="fk_shipping_customer_uses_contact", ondelete="RESTRICT"),
+        _partial("ux_shipping_customer_uses_sets_carrier", "customer_id", where="sets_carrier"),
         *_checks(USE_CHECKS),
     )
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
@@ -203,6 +204,7 @@ class CustomerUseRow(Base):
     address_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True, index=True)
     contact_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True, index=True)
     record_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sets_carrier: Mapped[bool] = mapped_column(Boolean(), nullable=False, default=False, server_default=false())
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     decided_by: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
@@ -221,14 +223,6 @@ class CustomerProjectRow(Base):
 RECORDS = {"address": CustomerAddressRow, "contact": CustomerContactRow}
 
 
-def _owner(holders: list[CustomerRow]) -> CustomerRow | None:
-    """Чьё название: среди действующих (нет таких — среди архивных) единственный без ИНН, иначе единственный вообще.
-    Несколько с разными ИНН — не угадываем."""
-    rows = [row for row in holders if row.archived_at is None] or holders
-    without = [row for row in rows if row.inn is None]
-    return without[0] if len(without) == 1 else rows[0] if len(rows) == 1 else None
-
-
 def _naive(value: datetime) -> datetime:
     return value.replace(tzinfo=None) if value.tzinfo else value
 
@@ -239,16 +233,16 @@ class SqlAlchemyCustomerDirectory:
 
     # ----- поиск
     def find(self, name: object, inn: object = None) -> CustomerRow | None:
-        """По ИНН (сперва действующий, затем архивный); без ИНН — по решённому написанию названия."""
+        """Действующий заказчик: по ИНН; без ИНН — чьё это написание сейчас."""
         number = valid_inn(inn) or extract_inn(name)
         if number:
             row = next(iter(self.by_inn(number)), None)
-            if row is not None:
+            if row is not None and row.archived_at is None:
                 return row
         key = customer_key(name)
         if not key:
             return None
-        row = self._named(key)
+        row = self.owner(key)
         # Свой ИНН у записи подходит лишь заказчику без известного ИНН; «ИП Иванов» без ИНН — не конкретный заказчик:
         # чужой ИНН к нему не приписываем.
         if number and (row is None or row.inn is not None or is_generic_name(name)):
@@ -259,30 +253,35 @@ class SqlAlchemyCustomerDirectory:
         rows = self.session.scalars(select(CustomerRow).where(CustomerRow.inn == inn).order_by(CustomerRow.updated_at.desc()))
         return sorted(rows, key=lambda row: row.archived_at is not None)
 
-    def _named(self, key: str) -> CustomerRow | None:
-        settled = self.session.get(CustomerNameRow, key)
-        if settled is None:
-            return _owner(self.name_holders(key))  # заказчик записан мимо справочника названий
-        return self.session.get(CustomerRow, settled.customer_id) if settled.customer_id is not None else None
+    def claimants(self, key: str) -> list[CustomerRow]:
+        """Все, кого так называют или называли, архивные тоже."""
+        return list(self.session.scalars(select(CustomerRow).where(or_(
+            CustomerRow.name_key == key, CustomerRow.id.in_(select(CustomerNameRow.customer_id).where(CustomerNameRow.name_key == key)),
+        )).order_by(CustomerRow.updated_at.desc())))
 
-    def name_holders(self, key: str) -> list[CustomerRow]:
-        """Все, кого так называют: название у заказчика сейчас или прежнее написание, решённое в его пользу."""
-        rows = list(self.session.scalars(select(CustomerRow).where(CustomerRow.name_key == key).order_by(CustomerRow.updated_at.desc())))
-        settled = self.session.get(CustomerNameRow, key)
-        if settled is not None and settled.customer_id is not None and all(row.id != settled.customer_id for row in rows):
-            alias = self.session.get(CustomerRow, settled.customer_id)
-            rows += [alias] if alias is not None else []
-        return rows
+    def _called(self, key: str) -> list[CustomerRow]:
+        """Действующие заказчики, между которыми решается написание: кого так называют сейчас, а нет таких — кого называли."""
+        live = [row for row in self.claimants(key) if row.archived_at is None]
+        return [row for row in live if row.name_key == key] or live
 
-    def ambiguous(self, name: object, inn: object = None) -> bool:
-        """Название без ИНН, а чьё оно — не решено: подходит нескольким заказчикам с разными ИНН."""
-        if valid_inn(inn) or extract_inn(name):
+    def owner(self, key: str) -> CustomerRow | None:
+        """Чьё написание: единственного действующего, кого так называют; никого так не называют — единственного, кого так
+        называли раньше. Несколько — ничьё: не угадываем. Архивный не владеет ничем."""
+        called = self._called(key)
+        return called[0] if len(called) == 1 else None
+
+    def held_back(self, name: object, inn: object = None) -> bool:
+        """Заказчика не нашли, но и заводить нового накоплению нельзя: название подходит нескольким действующим или
+        известно только у архивных — архив не отменяется следующим сохранением карточки."""
+        if self.find(name, inn) is not None:
             return False
-        key = customer_key(name)
-        if not key or self.find(name, inn) is not None:
-            return False
-        settled = self.session.get(CustomerNameRow, key)
-        return (settled is not None and settled.customer_id is None) or bool(self.name_holders(key))
+        number = valid_inn(inn) or extract_inn(name)
+        known = self.claimants(customer_key(name))
+        if not number:
+            return bool(known)
+        # С ИНН — тот же заказчик в архиве: по ИНН или по названию, у которого ИНН не был известен («ИП …» — не примета).
+        return bool(self.by_inn(number)) or (not is_generic_name(name) and any(
+            row.archived_at is not None and row.inn is None for row in known) and not any(row.archived_at is None for row in known))
 
     def for_project(self, project: str) -> CustomerRow | None:
         link = self.session.get(CustomerProjectRow, normalize_project_number(project))
@@ -292,25 +291,12 @@ class SqlAlchemyCustomerDirectory:
         return list(self.session.scalars(select(CustomerProjectRow.project_key).where(CustomerProjectRow.customer_id == customer_id)))
 
     # ----- запись
-    def settle_name(self, key: str, name: str, now: datetime) -> None:
-        """Чьё это написание: единственного действующего заказчика (без ИНН — раньше остальных); одинаковые названия у
-        разных ИНН — ничьё. Написание один раз появилось — и остаётся, даже когда заказчика переименовали."""
+    def claim_name(self, customer: CustomerRow, now: datetime) -> None:
+        """Нынешнее название — в список написаний заказчика; прежние там остаются."""
         self.session.flush()
-        owner = _owner(self.name_holders(key))
-        row = self.session.get(CustomerNameRow, key)
-        if row is None:
-            self.session.add(CustomerNameRow(name_key=key, customer_id=owner.id if owner else None, name=name[:512], created_at=now))
-        elif row.customer_id != (owner.id if owner else None):
-            row.customer_id = owner.id if owner else None
-        self.session.flush()
-
-    def settle_customer(self, customer: CustomerRow, now: datetime) -> None:
-        """Название, ИНН или архив заказчика изменились — все его написания решаются заново."""
-        self.session.flush()
-        for row in list(self.session.scalars(select(CustomerNameRow).where(
-                CustomerNameRow.customer_id == customer.id, CustomerNameRow.name_key != customer.name_key))):
-            self.settle_name(row.name_key, row.name, now)
-        self.settle_name(customer.name_key, customer.name, now)
+        if self.session.get(CustomerNameRow, (customer.id, customer.name_key)) is None:
+            self.session.add(CustomerNameRow(customer_id=customer.id, name_key=customer.name_key, name=customer.name, created_at=now))
+            self.session.flush()
 
     def ensure(self, name: object, now: datetime, inn: object = None) -> CustomerRow | None:
         display = clean_name(name)[:512]
@@ -319,16 +305,15 @@ class SqlAlchemyCustomerDirectory:
             return None
         number = valid_inn(inn) or extract_inn(name)
         row = self.find(name, number)
-        if row is None and self.ambiguous(name, number):
+        if row is None and self.held_back(name, number):
             return None  # не выбираем «первого попавшегося» и не заводим нового: ни связи, ни применений
         if row is None:
             row = CustomerRow(id=uuid4(), inn=number, name_key=key, name=display, created_at=now, updated_at=now, last_project="",
                               version=1)
             self.session.add(row)
-            self.settle_name(key, display, now)
+            self.claim_name(row, now)
         elif number and row.inn is None:
             row.inn, row.version = number, row.version + 1  # название уже было известно, ИНН узнали позже
-            self.settle_customer(row, now)
         return row
 
     def link_project(self, project: str, customer: CustomerRow, now: datetime) -> None:
@@ -364,19 +349,24 @@ class SqlAlchemyCustomerDirectory:
     ) -> CustomerRow | None:
         """Одна запись данных доставки проекта/отправки заказчика: ссылка на проект и применения адреса, получателя, ТК.
         Накопление вторично: любая ошибка его записи откатывает только его savepoint и не роняет сохранение. Проиграло
-        гонку с правкой справочника — один повтор: чужая запись уже видна."""
+        гонку с правкой справочника (ключ, версия, взаимная блокировка) — один повтор по заново прочитанным строкам."""
         for last in (False, True):
             try:
                 with self.session.begin_nested():
                     return self._remember(
                         project=project, customer=customer, now=now, inn=inn, address=address, contact=contact, phone=phone,
                         carrier=carrier, upd_type=upd_type, uses=uses)
-            except (IntegrityError, StaleDataError):
-                if last:
-                    return None
-            except SQLAlchemyError:
-                return None  # сбой накопления (длина, база) не блокирует сохранение данных доставки
+            except SQLAlchemyError as error:
+                if last or not lost_race(error):
+                    return None  # сбой накопления не блокирует сохранение данных доставки
+                self._forget_read()
         return None
+
+    def _forget_read(self) -> None:
+        """Строки справочника, прочитанные до чужой правки, перечитать: иначе повтор проиграл бы ей той же старой версией."""
+        for row in list(self.session.identity_map.values()):
+            if isinstance(row, (CustomerRow, CustomerNameRow, CustomerUseRow, CustomerProjectRow)):
+                self.session.expire(row)
 
     def _remember(
         self, *, project: str, customer: str, now: datetime, inn: object, address: str, contact: str,
@@ -416,6 +406,10 @@ class SqlAlchemyCustomerDirectory:
 
     def locked_value(self, customer_id: UUID, value_id: UUID) -> CustomerUseRow | None:
         return self._locked(CustomerUseRow, CustomerUseRow.id == value_id, CustomerUseRow.customer_id == customer_id)
+
+    def locked_carrier_source(self, customer_id: UUID) -> CustomerUseRow | None:
+        """Накопленное значение, которое поставило нынешнюю ТК заказчика. Под замком — раньше заказчика, как у накопления."""
+        return self._locked(CustomerUseRow, CustomerUseRow.customer_id == customer_id, CustomerUseRow.sets_carrier)
 
     def record(self, kind: str, customer_id: UUID, record_id: UUID):
         """Адрес или получатель именно этого заказчика; чужой — как несуществующий. Читается под замком заказчика."""

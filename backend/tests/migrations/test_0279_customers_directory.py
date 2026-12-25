@@ -1,5 +1,5 @@
 """0279: справочник заказчиков — вверх, вниз, снова вверх на засеянной базе: строк столько же, текст доставки каждой карточки
-и отправки тот же до знака, у каждого названия одна строка; откат отказывает, когда есть введённое человеком."""
+и отправки тот же до знака, у каждого заказчика строка названия; откат отказывает, когда есть введённое человеком."""
 
 from __future__ import annotations
 
@@ -81,10 +81,8 @@ def test_up_down_up_keeps_every_row_and_every_delivery_text(database):
     command.upgrade(config, HEAD)
     assert _rows(engine) == before
     with engine.connect() as db:
-        names = {row.name_key: row.customer_id for row in db.execute(text("SELECT name_key, customer_id FROM shipping_customer_names"))}
-        assert (names.pop("ромашка"), names.pop("ип иванов")) == (None, D)  # два ИНН — ничьё; без ИНН — раньше остальных
-        assert names == {row.name_key: row.id for row in db.execute(text(
-            "SELECT name_key, id FROM shipping_customers WHERE name_key NOT IN ('ромашка', 'ип иванов')"))}
+        assert set(db.execute(text("SELECT customer_id, name_key, name FROM shipping_customer_names"))) == set(db.execute(text(
+            "SELECT id, name_key, name FROM shipping_customers")))  # по строке на заказчика — нынешнее название, и у тёзок тоже
         for table in ("shipping_customer_addresses", "shipping_customer_contacts"):
             assert db.execute(text(f"SELECT count(*) FROM {table}")).scalar_one() == 0  # из накопленного записи не создаются
         assert db.execute(text("SELECT count(*) FROM shipping_customer_uses WHERE decision IS NOT NULL OR version <> 1")).scalar_one() == 0
@@ -108,7 +106,7 @@ def test_up_down_up_keeps_every_row_and_every_delivery_text(database):
     ("INSERT INTO shipping_customer_contacts (id, customer_id, person, key, is_main, created_at, version) "
      "VALUES ('01', :a, 'Иванов', 'иванов|', 0, '2026-12-25', 1)", "получатели"),
     ("UPDATE shipping_customer_uses SET decision = 'hidden', decided_at = '2026-12-25', decided_by = 'Менеджер'", "разобранные"),
-    ("UPDATE shipping_customers SET name = 'АО «Василёк»', name_key = 'ао василек' WHERE id = :d", None),
+    ("UPDATE shipping_customers SET name = 'АО «Василёк»', name_key = 'ао василек' WHERE id = :d", "прежние названия"),
     ("UPDATE shipments SET customer_id = :a", "ссылки отправок"),
     ("INSERT INTO shipping_customer_names (name_key, customer_id, name, created_at) VALUES ('старое', :a, 'Старое', '2026-12-25')", "прежние названия"),
 ])
@@ -118,9 +116,6 @@ def test_downgrade_refuses_to_lose_what_people_entered(database, entered, what):
     with engine.begin() as db:
         db.execute(text(entered), {name: value for name, value in (("a", A), ("d", D)) if f":{name}" in entered})
     before = evidence(engine)
-    if what is None:  # «ИП Иванов» остаётся названием другого заказчика — терять нечего
-        command.downgrade(config, BEFORE)
-        return
     with pytest.raises(RuntimeError, match=f"Откат 0279 невозможен.*{what}"):
         command.downgrade(config, BEFORE)
     assert evidence(engine) == before

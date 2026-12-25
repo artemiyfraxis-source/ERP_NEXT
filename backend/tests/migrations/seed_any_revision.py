@@ -381,6 +381,7 @@ _OVER_CHECK: dict[tuple[str, str], Any] = {
     # 0279: a seeded customer value is not sorted out — no record, no who/when; a seeded main record is not archived.
     **{("shipping_customer_uses", name): None for name in ("address_id", "contact_id", "decided_at")},
     ("shipping_customer_uses", "decided_by"): "",
+    ("shipping_customer_uses", "sets_carrier"): False,
     # Two composite keys share `customer_id` (the address's and the recipient's): a seeded shipment names neither.
     **{("shipments", name): None for name in ("address_id", "contact_id")},
     ("shipping_customer_addresses", "archived_at"): None,

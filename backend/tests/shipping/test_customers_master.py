@@ -14,8 +14,9 @@ from sqlalchemy.pool import StaticPool
 
 from app.main import app
 from app.modules.shipping import customers_backfill
+from app.modules.shipping.customers import customer_key
 from app.modules.shipping.customers_infrastructure import (
-    CustomerAddressRow, CustomerNameRow, CustomerRow, CustomerUseRow, SqlAlchemyCustomerDirectory,
+    CustomerAddressRow, CustomerNameRow, CustomerProjectRow, CustomerRow, CustomerUseRow, SqlAlchemyCustomerDirectory,
 )
 from app.modules.shipping.infrastructure import ShipmentRow, SqlAlchemyShippingUnitOfWork
 from app.shared.clock import shop_now
@@ -155,28 +156,12 @@ def test_name_and_inn_are_taken_once(env):
     refused(edit(client, twin, inn=INN), 409, INN)
     ok(client.post(f"{URL}/{made['id']}/archive", json={"version": 1}))
     refused(client.post(URL, json={"name": "Ромашка"}), 409, "уже есть")  # второй — действующий
-    refused(edit(client, twin, inn=INN), 409, "архиве", "верните")  # то же название и тот же ИНН — это он и есть
-    other = create(client, "АО «Василёк»", inn=INN)  # сам по себе архивный ИНН не держит
-    assert other["inn"] == INN
+    assert ok(edit(client, twin, inn=INN))["inn"] == INN  # архивный не держит ни названия, ни ИНН
     refused(client.post(f"{URL}/{made['id']}/restore", json={"version": 2}), 409, INN)
 
 
-def test_twins_with_different_inn_leave_the_bare_name_nobodys(env):
-    """Как и раньше читал поиск: по одному названию между двумя ИНН не выбирают; ушёл один в архив — название второго."""
-    client, sessions = env
-    first, second = create(client, inn=INN), create(client, inn=INN_2)
-    before = dump(sessions)["shipping_customers"]
-    remember(sessions, "ООО «Ромашка»", project="905К.1", contact="Петров Пётр")
-    assert dump(sessions)["shipping_customers"] == before
-    with sessions() as session:
-        assert session.get(CustomerNameRow, "ромашка").customer_id is None
-    ok(client.post(f"{URL}/{first['id']}/archive", json={"version": 1}))
-    remember(sessions, "ООО «Ромашка»", project="905К.1", contact="Петров Пётр")
-    assert ok(client.get(f"{URL}/{second['id']}"))["projects"] == ["905К.1"]
-
-
 def test_a_renamed_customer_keeps_the_old_spelling(env):
-    """Написание, решённое однажды, нового заказчика не заводит: карточка со старым названием находит переименованного."""
+    """Карточка со старым названием находит переименованного, а не заводит второго."""
     client, sessions = env
     made = create(client)
     changed = ok(edit(client, made, name="ООО «Ромашка Плюс»"))
@@ -188,17 +173,149 @@ def test_a_renamed_customer_keeps_the_old_spelling(env):
     assert ok(edit(client, changed, name="ООО «Ромашка»"))["name"] == "ООО «Ромашка»"  # назад — своё же написание
 
 
-def test_an_unrecognised_spelling_never_creates_a_customer(env):
+def owner_of(sessions, name="ООО «Ромашка»"):
+    """Кого находит карточка с одним названием, без ИНН."""
+    with sessions() as session:
+        row = SqlAlchemyCustomerDirectory(session).find(name)
+        return str(row.id) if row else None
+
+
+def test_renaming_one_twin_gives_the_bare_name_to_the_other_at_once(env):
     client, sessions = env
+    first, second = create(client, inn=INN), create(client, inn=INN_2)
+    assert owner_of(sessions) is None
+    remember(sessions, "ООО «Ромашка»", project="905К.1", contact="Петров Пётр")  # ничьё: ни связи, ни нового заказчика
+    assert len(client.get(URL).json()["customers"]) == 2
+    second = ok(edit(client, second, name="ООО «Лютик»"))
+    assert owner_of(sessions) == first["id"] and "ООО «Ромашка»" in second["names"]
+    remember(sessions, "ООО «Ромашка»", project="905К.1", contact="Петров Пётр")
+    assert ok(client.get(f"{URL}/{first['id']}"))["projects"] == ["905К.1"]
+
+
+def test_archiving_a_namesake_returns_the_former_spelling_to_the_renamed_customer(env):
+    client, sessions = env
+    renamed = ok(edit(client, create(client, inn=INN), name="ООО «Лютик»"))
+    assert owner_of(sessions) == renamed["id"]
+    namesake = create(client, inn=INN_2)
+    assert owner_of(sessions) == namesake["id"]  # так сейчас называют его
+    ok(client.post(f"{URL}/{namesake['id']}/archive", json={"version": 1}))
+    assert owner_of(sessions) == renamed["id"]  # никогда не архивного
+
+
+def brute_owner(client, name="ООО «Ромашка»"):
+    """Модель без базы: по ответу API — кто действует, как называется и какие написания у него были."""
+    live = [row for row in client.get(URL, params={"archived": True}).json()["customers"] if row["archived_at"] is None]
+    key = customer_key(name)
+    now = {row["id"] for row in live if customer_key(row["name"]) == key}
+    ever = {row["id"] for row in live if key in {customer_key(spelling) for spelling in row["names"]}}
+    assert now <= ever  # нынешнее название — тоже среди написаний
+    deciding = now or ever
+    return deciding.pop() if len(deciding) == 1 else None
+
+
+CLAIMS = {
+    "one": lambda client: [create(client, inn=INN)],
+    "one_without_inn": lambda client: [create(client)],
+    "twins": lambda client: [create(client, inn=INN), create(client, inn=INN_2)],
+    "renamed": lambda client: [ok(edit(client, create(client, inn=INN), name="ООО «Лютик»"))],
+    "renamed_and_namesake": lambda client: [ok(edit(client, create(client, inn=INN), name="ООО «Лютик»")), create(client, inn=INN_2)],
+}
+NAME_COMMANDS = {
+    "create": lambda client, row: client.post(URL, json={"name": "ООО «Ромашка»", "inn": INN_IP}),
+    "create_without_inn": lambda client, row: client.post(URL, json={"name": "ООО «Ромашка»"}),
+    "rename_away": lambda client, row: edit(client, row, name="АО «Василёк»"),
+    "rename_back": lambda client, row: edit(client, row, name="Ромашка"),
+    "inn_set": lambda client, row: edit(client, row, inn=INN_IP),
+    "inn_cleared": lambda client, row: edit(client, row, inn=None),
+    "archive": lambda client, row: client.post(f"{URL}/{row['id']}/archive", json={"version": row["version"]}),
+    "restore": lambda client, row: client.post(f"{URL}/{row['id']}/restore", json={"version": row["version"]}),
+}
+
+
+@pytest.mark.parametrize("claims", CLAIMS)
+@pytest.mark.parametrize("second", NAME_COMMANDS)
+@pytest.mark.parametrize("first", NAME_COMMANDS)
+def test_the_owner_of_a_name_is_what_the_model_says_after_any_two_commands(env, claims, first, second):
+    client, sessions = env
+    rows = CLAIMS[claims](client)
+    assert owner_of(sessions) == brute_owner(client)
+    for name in (first, second):
+        for row in rows:
+            row = ok(client.get(f"{URL}/{row['id']}"))
+            assert NAME_COMMANDS[name](client, row).status_code in (200, 409)  # отказ ничего не меняет — модель та же
+            assert owner_of(sessions) == brute_owner(client), (name, row["name"])
+
+
+def test_the_same_model_holds_for_a_namesake_without_inn(env):
+    """Без ИНН рядом с тёзкой с ИНН (так бывает у накопленных «ИП …») — название ничьё: раньше оно доставалось первому."""
+    client, sessions = env
+    remember(sessions, "ИП Иванов", project="901К.1", contact="Иванов Иван")
+    remember(sessions, "ИП Иванов, ИНН 500000000100", project="902К.1", contact="Иванов Иван")
+    assert len(client.get(URL).json()["customers"]) == 2
+    assert owner_of(sessions, "ИП Иванов") is brute_owner(client, "ИП Иванов") is None
+
+
+def links(sessions):
     with sessions() as session:
-        session.add(CustomerNameRow(name_key="лютик", customer_id=None, name="Лютик", created_at=NOW))
-        session.commit()
-    remember(sessions, "ООО «Лютик»", contact="Иванов Иван")
-    with sessions() as session:
-        assert session.query(CustomerRow).count() == 0
-    made = create(client, "ООО «Лютик»")  # человек решил — написание его
-    with sessions() as session:
-        assert str(session.get(CustomerNameRow, "лютик").customer_id) == made["id"]
+        return {row.project_key: str(row.customer_id) for row in session.scalars(select(CustomerProjectRow))}
+
+
+def gathered_rows(sessions):
+    rows = dump(sessions)
+    return rows["shipping_customers"], rows["shipping_customer_names"], rows["shipping_customer_uses"], links(sessions)
+
+
+def test_saving_a_card_does_not_undo_the_archive(env):
+    """Архивного заказчика называет ГП проекта: карточка сохраняется, заказчиков столько же, ничего не привязано и не
+    накоплено; вернули из архива — следующее сохранение снова пишет ему."""
+    client, sessions = env
+    made = create(client, "Заказчик")
+    ok(client.post(f"{URL}/{made['id']}/archive", json={"version": 1}))
+    before = gathered_rows(sessions)
+    _stock(client)  # регистрация ГП проекта с этим заказчиком
+    card = _card(client, shipping_point="г. Тула, ул. Мира, д. 1", contact="Иванов Иван")
+    assert card["shipping_point"] == "г. Тула, ул. Мира, д. 1"
+    assert gathered_rows(sessions) == before and links(sessions) == {}
+    restored = ok(client.post(f"{URL}/{made['id']}/restore", json={"version": 2}))
+    assert restored["unsorted"] == []
+    saved = client.put("/api/shipping/project-addressee", json={
+        "project": card["project"], "version": card["version"], "contact": "Петров Пётр"})
+    assert saved.status_code == 200, saved.text
+    (row,) = client.get(URL).json()["customers"]
+    assert (row["id"], row["projects"]) == (made["id"], [card["project"]])
+    assert [item["value"] for item in row["contacts"]] == ["Петров Пётр"]
+
+
+@pytest.mark.parametrize("fields,text,found", [
+    ({}, "ООО Ромашка", False), ({"inn": INN}, "ООО Ромашка", False),
+    ({"inn": INN}, "АО Василёк, ИНН 7700000016", False),  # тот же ИНН — тот же заказчик, он в архиве
+    ({}, "ООО Ромашка, ИНН 7700000016", False),  # ИНН у архивного не был известен
+    ({"inn": INN}, "ООО Ромашка, ИНН 7700000023", True),  # другая организация с тем же названием
+    ({"inn": INN}, "АО Василёк", True),  # такого не знает никто — заводится, как раньше
+])
+def test_a_writer_creates_only_what_nobody_holds(env, fields, text, found):
+    client, sessions = env
+    made = create(client, **fields)
+    ok(client.post(f"{URL}/{made['id']}/archive", json={"version": 1}))
+    before = gathered_rows(sessions)
+    remember(sessions, text, contact="Иванов Иван")
+    if found:
+        (fresh,) = client.get(URL).json()["customers"]
+        assert links(sessions) == {"901К.1": fresh["id"]}
+    else:
+        assert gathered_rows(sessions) == before
+
+
+def test_a_namesake_that_took_the_name_blocks_only_the_return(env):
+    client, _ = env
+    made = create(client)
+    ok(client.post(f"{URL}/{made['id']}/archive", json={"version": 1}))
+    refused(client.post(URL, json={"name": "Ромашка"}), 409, "архиве", "верните")
+    other = ok(edit(client, create(client, "АО «Василёк»"), name="Ромашка"))  # переименовать архивный не мешает
+    refused(client.post(f"{URL}/{made['id']}/restore", json={"version": 2}), 409, "уже есть")
+    other = ok(edit(client, other, inn=INN))
+    ok(client.post(f"{URL}/{other['id']}/archive", json={"version": other["version"]}))
+    ok(client.post(f"{URL}/{made['id']}/restore", json={"version": 2}))
 
 
 def test_archive_hides_the_customer_and_restore_brings_it_back(env):
@@ -208,9 +325,6 @@ def test_archive_hides_the_customer_and_restore_brings_it_back(env):
     assert archived["archived_at"] and archived["version"] == 2
     assert client.get(URL).json()["customers"] == []
     assert [row["id"] for row in client.get(URL, params={"archived": True}).json()["customers"]] == [made["id"]]
-    remember(sessions, "Ромашка", contact="Иванов Иван")  # накопление идёт к нему же, нового заказчика нет
-    with sessions() as session:
-        assert session.query(CustomerRow).count() == 1
     refused(client.post(URL, json={"name": "Ромашка"}), 409, "архиве", "верните")
     refused(client.post(f"{URL}/{made['id']}/archive", json={"version": 2}), 409, "уже в архиве")
     assert ok(client.post(f"{URL}/{made['id']}/restore", json={"version": 2}))["archived_at"] is None
@@ -266,7 +380,9 @@ def test_addresses_and_recipients(env):
     assert (place["text"], place["consignee"], place["main"]) == ("г. Тула, ул. Мира д. 1", "ООО «Склад»", True)
     refused(client.post(f"{URL}/{made['id']}/addresses", json={"text": "г. Тула, ул. Мира д. 1"}), 409, "уже есть")
     made = address(client, made, "г. Тула, ул. Садовая, д. 2", main=True)
-    assert [(item["main"], item["version"]) for item in made["address_records"]] == [(False, 2), (True, 1)]  # основной один
+    assert [(item["main"], item["version"]) for item in made["address_records"]] == [(True, 1), (False, 1)]  # основной уже есть
+    made = ok(client.post(f"{URL}/{made['id']}/addresses/{made['address_records'][1]['id']}/main", json={"version": 1}))
+    assert [(item["main"], item["version"]) for item in made["address_records"]] == [(False, 2), (True, 2)]  # сменила команда
     made = contact(client, made, "иванов иван", "8 900 000 00 01", address_id=place["id"])
     person = made["contact_records"][0]
     assert (person["person"], person["phone"], person["address_id"]) == ("Иванов Иван", "+7 900 000-00-01", place["id"])
@@ -409,6 +525,72 @@ def test_wrong_ways_to_sort_are_refused(gathered):
     refused(sort(client, made, value(made, "address"), "same", record_id=place["id"]), 409, "архиве")
     ok(edit(client, ok(client.get(f"{URL}/{made['id']}")), default_carrier="Деловые линии"))
     refused(sort(client, made, value(made, "carrier"), "add"), 409, "Деловые линии")
+
+
+def test_the_customers_own_carrier_is_only_noted(gathered):
+    """Накопленная ТК — та же, что уже указана человеком: решение записано, заказчик не тронут; возврат её не снимает."""
+    client, _, customer = gathered
+    customer = ok(edit(client, customer, default_carrier="СДЭК"))
+    after = ok(sort(client, customer, value(customer, "carrier"), "add"))
+    assert (after["version"], after["default_carrier"], value(after, "carrier", "sorted")["decision"]) == (customer["version"], "СДЭК", "added")
+    after = ok(sort(client, after, value(after, "carrier", "sorted"), "return"))
+    assert (after["version"], after["default_carrier"]) == (customer["version"], "СДЭК")
+
+
+def test_another_carrier_is_refused_with_where_to_act_and_stays_a_suggestion(gathered):
+    client, sessions, customer = gathered
+    customer = ok(edit(client, customer, default_carrier="Деловые линии"))
+    before = dump(sessions)
+    refused(sort(client, customer, value(customer, "carrier"), "add"), 409, "ТК по умолчанию уже «Деловые линии»", "в карточке заказчика")
+    assert dump(sessions) == before and customer["carriers"][0]["value"] == "сдек"
+
+
+@pytest.mark.parametrize("later,left", [
+    ([], ""), ([{"comment": "Звонить заранее"}], ""),  # другая правка ТК не касается
+    ([{"default_carrier": "Деловые линии"}], "Деловые линии"), ([{"default_carrier": "Деловые линии"}, {"default_carrier": "СДЭК"}], "СДЭК"),
+])
+def test_put_back_clears_only_the_carrier_nobody_changed_since(gathered, later, left):
+    client, _, customer = gathered
+    customer = ok(sort(client, customer, value(customer, "carrier"), "add"))
+    assert customer["default_carrier"] == "СДЭК"
+    for fields in later:
+        customer = ok(edit(client, customer, **fields))
+    customer = ok(sort(client, customer, value(customer, "carrier", "sorted"), "return"))
+    assert customer["default_carrier"] == left
+
+
+@pytest.mark.parametrize("kind,group,new", [
+    ("address", "address_records", {"text": "г. Тула, ул. Садовая, д. 2"}), ("contact", "contact_records", {"person": "Петров Пётр"})])
+def test_adding_never_moves_the_main_flag(gathered, kind, group, new):
+    client, _, customer = gathered
+    path = {"address": "addresses", "contact": "contacts"}[kind]
+    customer = ok(client.post(f"{URL}/{customer['id']}/{path}", json={**new, "main": True}))
+    main = customer[group][0]
+    assert main["main"]
+    customer = ok(sort(client, customer, value(customer, kind), "add", **{kind: {"main": True}}))
+    assert customer[group][0] == main and not customer[group][1]["main"]
+    customer = ok(sort(client, customer, value(customer, kind, "sorted"), "return"))
+    assert customer[group][0] == main and customer[group][1]["archived_at"]  # возвращать основному нечего
+
+
+@pytest.mark.parametrize("kind,group", [("address", "address_records"), ("contact", "contact_records")])
+def test_adding_again_with_main_brings_back_the_same_record(gathered, kind, group):
+    client, _, customer = gathered
+    for _ in range(3):
+        customer = ok(sort(client, customer, value(customer, kind), "add", **{kind: {"main": True}}))
+        (record,) = customer[group]
+        assert record["main"] and record["archived_at"] is None  # основного не было — стал им
+        customer = ok(sort(client, customer, value(customer, kind, "sorted"), "return"))
+        (record,) = customer[group]
+        assert record["archived_at"] and not record["main"]
+
+
+def test_corrections_for_both_kinds_at_once_are_refused(gathered):
+    client, sessions, customer = gathered
+    before = dump(sessions)
+    refused(sort(client, customer, value(customer, "address"), "add", address={"comment": "x"}, contact={"phone": "+7 900 000-00-05"}),
+            422, "либо к адресу, либо к получателю")
+    assert dump(sessions) == before
 
 
 def test_pickup_is_hidden_not_added_and_a_typo_is_fixed_while_adding(env):

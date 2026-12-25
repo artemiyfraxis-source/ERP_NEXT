@@ -15,8 +15,9 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import create_engine, event, func, insert, select, text, update
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema, DropSchema
 
@@ -117,6 +118,7 @@ def world(engine):
             {**PLACE, "id": A_PLACE, "key": "мира", "is_main": True}, {**PLACE, "id": B_PLACE, "customer_id": B, "key": "мира", "is_main": True}])
         db.execute(insert(CustomerContactRow), [
             {**PERSON, "id": A_PERSON, "key": "иванов|", "is_main": True}, {**PERSON, "id": B_PERSON, "customer_id": B, "key": "иванов|"}])
+        db.execute(insert(CustomerUseRow), [{**USE, "id": uuid4(), "kind": "carrier", "key": "сдэк", "decision": "added", "sets_carrier": True, **DECIDED}])
     return engine
 
 
@@ -152,9 +154,9 @@ BAD = {
     "ck_shipping_customers_version": [customer(version=0)],
     "ck_shipping_customers_name": [customer(name=""), customer(name_key="")],
     "ux_shipping_customers_live_inn": [customer(inn=INN)],
-    "ux_shipping_customers_name_key_no_inn": [customer(name_key="василек")],
+    "ux_shipping_customers_live_name_no_inn": [customer(name_key="василек")],
     # названия
-    "shipping_customer_names_pkey": [(CustomerNameRow, {"name_key": "ромашка", "customer_id": B, "name": "Р", "created_at": NOW})],
+    "shipping_customer_names_pkey": [(CustomerNameRow, {"name_key": "ромашка", "customer_id": A, "name": "Р", "created_at": NOW})],
     "ck_shipping_customer_names_name": [(CustomerNameRow, {"name_key": "", "customer_id": B, "name": "Р", "created_at": NOW}),
                                         (CustomerNameRow, {"name_key": "р", "customer_id": B, "name": "", "created_at": NOW})],
     "fk_shipping_customer_names_customer": [(CustomerNameRow, {"name_key": "р", "customer_id": uuid4(), "name": "Р", "created_at": NOW})],
@@ -184,6 +186,9 @@ BAD = {
         use(kind="carrier", decision="added", address_id=A_PLACE, **DECIDED)],
     "ck_shipping_customer_uses_record_version": [use(record_version=1), use(decision="same", address_id=A_PLACE, record_version=1, **DECIDED),
                                                  use(kind="carrier", decision="added", record_version=1, **DECIDED)],
+    "ck_shipping_customer_uses_sets_carrier": [use(kind="carrier", sets_carrier=True), use(decision="hidden", sets_carrier=True, **DECIDED),
+                                               use(decision="added", address_id=A_PLACE, sets_carrier=True, **DECIDED)],
+    "ux_shipping_customer_uses_sets_carrier": [use(kind="carrier", decision="added", sets_carrier=True, **DECIDED)],
     "ck_shipping_customer_uses_version": [use(version=0)],
     "fk_shipping_customer_uses_address": [use(decision="same", address_id=B_PLACE, **DECIDED)],
     "fk_shipping_customer_uses_contact": [use(kind="contact", decision="same", contact_id=B_PERSON, **DECIDED)],
@@ -200,7 +205,9 @@ BAD = {
 GOOD = [
     customer(inn="7700000023", kpp="770001001"), customer(inn=INN, archived_at=NOW), customer(default_terms="САМОВЫВОЗ"),
     customer(default_carrier="СДЭК"), customer(verified_at=NOW, verified_by="Менеджер"),
-    (CustomerNameRow, {"name_key": "р", "customer_id": None, "name": "Р", "created_at": NOW}),
+    customer(name_key="василек", archived_at=NOW), customer(name_key="василек", inn="7700000023"),
+    (CustomerNameRow, {"name_key": "ромашка", "customer_id": B, "name": "Р", "created_at": NOW}),
+    use(customer_id=B, kind="carrier", decision="added", sets_carrier=True, **DECIDED),
     place(), place(key="мира", archived_at=NOW), person(address_id=A_PLACE), person(key="иванов|", archived_at=NOW),
     use(), use(decision="hidden", **DECIDED), use(decision="added", address_id=A_PLACE, record_version=1, **DECIDED),
     use(kind="contact", decision="same", contact_id=A_PERSON, **DECIDED), use(kind="carrier", decision="added", **DECIDED),
@@ -308,7 +315,7 @@ def test_two_writers_of_one_name_leave_one_customer(sessions):
     assert isinstance(second, HTTPException) and second.status_code == 409 and "обновите данные" in second.detail
     with sessions() as session:
         assert session.scalar(select(func.count()).select_from(CustomerRow)) == 1
-        assert str(session.get(CustomerNameRow, "ромашка").customer_id) == first.id
+        assert [str(row.customer_id) for row in session.scalars(select(CustomerNameRow))] == [first.id]
 
 
 def test_two_writers_of_main_leave_one_main(sessions):
@@ -377,6 +384,110 @@ def test_a_shipment_saved_while_its_value_is_sorted_keeps_both(sessions):
     with sessions() as session:
         row = session.get(CustomerUseRow, row.id)
         assert (row.decision, row.uses, row.version) == ("hidden", 2, 2)
+
+
+def test_the_retry_reads_the_customer_again(sessions):
+    """Заказчика прочитали до чужой правки, а гонку проиграли за ключ значения: повтор идёт уже по новой версии."""
+    _needs_row_locks(sessions)
+    _remember(SqlAlchemyShippingUnitOfWork(sessions))
+    with sessions() as session:
+        owner = session.scalar(select(CustomerRow.id))
+    place = {"project": "901К.1", "customer": "Ромашка", "now": NOW, "address": "г. Тула, ул. Новая, д. 9"}
+
+    def edited(uow):
+        with uow:
+            uow.customers.remember(**place)
+            row = uow.customers.locked_customer(owner)
+            row.comment, row.version = "Звонить заранее", row.version + 1
+            uow.commit()
+
+    def saved(uow):
+        with uow:
+            known = uow.customers.for_project("901К.1")
+            assert known.version == 1  # устаревший к моменту записи
+            assert uow.customers.remember(**place) is not None
+            uow.commit()
+
+    results = race(sessions, edited, saved)
+    assert not any(isinstance(result, HTTPException) for result in results), results
+    with sessions() as session:
+        assert (session.get(CustomerRow, owner).comment, session.get(CustomerRow, owner).version) == ("Звонить заранее", 2)
+        assert session.scalar(select(CustomerUseRow.uses).where(CustomerUseRow.key == "г тула ул новая д 9")) == 2
+
+
+def test_a_real_deadlock_loses_no_accumulation(sessions):
+    """Накопление держит значение и ждёт заказчика, а соперник — наоборот: база снимает одного, накопление всё равно на месте."""
+    _needs_row_locks(sessions)
+    _remember(SqlAlchemyShippingUnitOfWork(sessions))
+    held, done = threading.Event(), {}
+
+    def rival():
+        with sessions() as session:
+            try:
+                session.execute(update(CustomerRow).values(comment="соперник"))
+                held.set()
+                threading.Event().wait(1)
+                session.execute(update(CustomerUseRow).values(last_project="902К.1"))
+                session.commit()
+            except OperationalError as error:
+                done["rival"] = error.orig.sqlstate
+
+    thread = threading.Thread(target=rival)
+    thread.start()
+    assert held.wait(20)
+    _remember(SqlAlchemyShippingUnitOfWork(sessions))  # не отказывает
+    thread.join(30)
+    assert not thread.is_alive() and done.get("rival") in (None, "40P01")
+    with sessions() as session:
+        assert {row.uses for row in session.scalars(select(CustomerUseRow))} == {2}
+
+
+@pytest.mark.parametrize("sqlstate,tries,kept", [("40P01", 2, True), ("40001", 2, True), ("57014", 1, False)])
+def test_a_deadlock_is_retried_once_and_other_failures_refuse_nobody(sessions, monkeypatch, sqlstate, tries, kept):
+    class Stopped(Exception):
+        pass
+
+    Stopped.sqlstate = sqlstate
+    calls, real = [], SqlAlchemyCustomerDirectory._remember
+
+    def once_stopped(self, **values):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OperationalError("UPDATE", {}, Stopped())
+        return real(self, **values)
+
+    monkeypatch.setattr(SqlAlchemyCustomerDirectory, "_remember", once_stopped)
+    _remember(SqlAlchemyShippingUnitOfWork(sessions))  # сохранение проходит в любом случае
+    with sessions() as session:
+        assert (len(calls), session.scalar(select(func.count()).select_from(CustomerRow)) == 1) == (tries, kept)
+
+
+def test_a_lost_race_with_a_stale_customer_still_accumulates(sessions, monkeypatch):
+    """То же, что на PostgreSQL выше, но на обеих базах: первая попытка проиграла за ключ, а заказчик в руках — старый."""
+    _remember(SqlAlchemyShippingUnitOfWork(sessions))
+    real, calls = SqlAlchemyCustomerDirectory._remember, []
+
+    def lost_first(self, **values):
+        calls.append(1)
+        if len(calls) == 1:
+            raise IntegrityError("INSERT", {}, Exception("duplicate key"))
+        return real(self, **values)
+
+    with SqlAlchemyShippingUnitOfWork(sessions) as uow:
+        known = uow.customers.for_project("901К.1")
+        uow.session.rollback()  # SQLite: не держать чтение, пока пишет другой; строка в руках остаётся прочитанной
+        assert known.version == 1
+        with sessions() as other:
+            other.execute(update(CustomerRow).values(version=2, comment="чужой"))
+            other.commit()
+        set_committed_value(known, "version", 1)
+        monkeypatch.setattr(SqlAlchemyCustomerDirectory, "_remember", lost_first)
+        assert uow.customers.remember(project="901К.1", customer="Ромашка", now=NOW, contact="Петров Пётр") is not None
+        uow.commit()
+    with sessions() as session:
+        row = session.scalar(select(CustomerRow))
+        assert (row.version, row.comment, len(calls)) == (2, "чужой", 2)
+        assert session.scalar(select(func.count()).select_from(CustomerUseRow)) == 3
 
 
 def test_versions_are_guarded_by_the_update_itself(sessions):

@@ -4,18 +4,18 @@
 Что добавляется:
 - `shipping_customers`: КПП, комментарий, условия доставки и ТК по умолчанию, «проверен» (кто, когда), архив, версия.
   CHECK: ИНН — цифры; КПП — 9 знаков и только при ИНН из 10 цифр; при самовывозе нет ТК; «проверен» — кто и когда вместе.
-  UNIQUE ИНН — среди действующих (частичный индекс вместо прежнего ключа): архивный ИНН не держит;
-- `shipping_customer_names` — написание названия → заказчик (NULL — чьё оно, не решено);
+  UNIQUE ИНН и UNIQUE название без ИНН — среди действующих (частичные индексы вместо прежних): архивный их не держит;
+- `shipping_customer_names` — как заказчика называют и называли: строка на (заказчик, написание). Чьё написание сейчас, не
+  хранится: его читают как единственного действующего из названных так;
 - `shipping_customer_addresses`, `shipping_customer_contacts` — адреса и получатели заказчика: один действующий ключ и не
   больше одного основного на заказчика (частичные UNIQUE), архивная запись не основная; адрес получателя — того же
   заказчика (составной ключ);
 - `shipping_customer_uses` — решение человека о накопленном значении: какая запись, кто, когда (составные ключи — запись
-  того же заказчика);
+  того же заказчика) и поставило ли значение ТК заказчика (`sets_carrier`);
 - `shipping_project_addressees`, `shipping_item_addressees` — `address_id`, `contact_id`; `shipments` — ещё и `customer_id`:
   откуда в справочнике взят текст доставки. Пустые; FK RESTRICT; у отправки адрес и получатель — её заказчика.
 
-Данные: одна строка названия на каждое название заказчиков (одно название у нескольких разных ИНН — ничьё, как и раньше
-читал поиск). Карточки, отправки, накопленные значения и связи проектов не меняются; из накопленных значений записи не
+Данные: по одной строке названия на заказчика — нынешнее. Карточки, отправки, накопленные значения и связи проектов не меняются; из накопленных значений записи не
 создаются — их разбирает человек. DESTRUCTIVE = False.
 
 Откат отказывает, пока в справочнике есть введённое человеком: восстановить это не из чего.
@@ -32,8 +32,10 @@ DESTRUCTIVE = False
 
 CUSTOMERS, NAMES = "shipping_customers", "shipping_customer_names"
 ADDRESSES, CONTACTS, USES = "shipping_customer_addresses", "shipping_customer_contacts", "shipping_customer_uses"
+SETS_CARRIER = "ux_shipping_customer_uses_sets_carrier"
 CARDS, ITEMS, SHIPMENTS = "shipping_project_addressees", "shipping_item_addressees", "shipments"
 OLD_INN, LIVE_INN = "ux_shipping_customers_inn", "ux_shipping_customers_live_inn"
+OLD_NAME, LIVE_NAME = "ux_shipping_customers_name_key_no_inn", "ux_shipping_customers_live_name_no_inn"
 
 # Литералы — те же, что в app.modules.shipping.customers_infrastructure (миграция код приложения не тянет).
 CUSTOMER_CHECKS = {
@@ -71,6 +73,7 @@ USE_CHECKS = {
         "(decision IS NOT NULL AND decision = 'added' AND kind = 'carrier' AND address_id IS NULL AND contact_id IS NULL)"),
     "ck_shipping_customer_uses_record_version": (
         "record_version IS NULL OR (decision IS NOT NULL AND decision = 'added' AND kind <> 'carrier')"),
+    "ck_shipping_customer_uses_sets_carrier": "NOT sets_carrier OR (decision IS NOT NULL AND decision = 'added' AND kind = 'carrier')",
     "ck_shipping_customer_uses_version": "version >= 1",
 }
 SHIPMENT_CHECK = ("ck_shipments_customer_records", "customer_id IS NOT NULL OR (address_id IS NULL AND contact_id IS NULL)")
@@ -82,7 +85,7 @@ CUSTOMER_COLUMNS = (
 )
 USE_COLUMNS = (
     ("decision", sa.String(16), None), ("address_id", sa.Uuid(), None), ("contact_id", sa.Uuid(), None),
-    ("record_version", sa.Integer(), None), ("decided_at", sa.DateTime(timezone=True), None),
+    ("record_version", sa.Integer(), None), ("sets_carrier", sa.Boolean(), sa.false()), ("decided_at", sa.DateTime(timezone=True), None),
     ("decided_by", sa.String(255), ""), ("version", sa.Integer(), "1"),
 )
 RECORD_KEYS = (("address_id", ADDRESSES), ("contact_id", CONTACTS))
@@ -109,23 +112,25 @@ def _owned(batch, table: str) -> None:
 
 
 def upgrade() -> None:
+    op.drop_index(OLD_NAME, table_name=CUSTOMERS)
     with op.batch_alter_table(CUSTOMERS) as batch:
         _add(batch, CUSTOMER_COLUMNS)
         batch.drop_constraint(OLD_INN, type_="unique")
         for name, sql in CUSTOMER_CHECKS.items():
             batch.create_check_constraint(name, sql)
     _unique(LIVE_INN, CUSTOMERS, ["inn"], "archived_at IS NULL")
+    _unique(LIVE_NAME, CUSTOMERS, ["name_key"], "inn IS NULL AND archived_at IS NULL")
 
     op.create_table(
         NAMES,
-        sa.Column("name_key", sa.String(512), primary_key=True),
         sa.Column("customer_id", sa.Uuid(), sa.ForeignKey(
-            f"{CUSTOMERS}.id", name="fk_shipping_customer_names_customer", ondelete="CASCADE"), nullable=True),
+            f"{CUSTOMERS}.id", name="fk_shipping_customer_names_customer", ondelete="CASCADE"), primary_key=True),
+        sa.Column("name_key", sa.String(512), primary_key=True),
         sa.Column("name", sa.String(512), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         *_checks(NAME_CHECKS),
     )
-    op.create_index(f"ix_{NAMES}_customer_id", NAMES, ["customer_id"])
+    op.create_index(f"ix_{NAMES}_name_key", NAMES, ["name_key"])
     op.create_table(
         ADDRESSES,
         sa.Column("id", sa.Uuid(), primary_key=True),
@@ -171,6 +176,7 @@ def upgrade() -> None:
         _owned(batch, USES)
         for name, sql in USE_CHECKS.items():
             batch.create_check_constraint(name, sql)
+    _unique(SETS_CARRIER, USES, ["customer_id"], "sets_carrier")
     for table in (CARDS, ITEMS):
         with op.batch_alter_table(table) as batch:
             for column, target in RECORD_KEYS:
@@ -186,26 +192,8 @@ def upgrade() -> None:
     for table in (USES, CARDS, ITEMS, SHIPMENTS):
         for column, _target in RECORD_KEYS:
             op.create_index(f"ix_{table}_{column}", table, [column])
-    _fill_names(op.get_bind())
-
-
-def _fill_names(connection) -> None:
-    """Строка на каждое название; чьё оно — тем же правилом, каким заказчика по названию находили до сих пор."""
-    customers = sa.table(CUSTOMERS, sa.column("id", sa.Uuid()), sa.column("inn"), sa.column("name_key"), sa.column("name"),
-                         sa.column("created_at", sa.DateTime(timezone=True)))
-    names = sa.table(NAMES, sa.column("name_key"), sa.column("customer_id", sa.Uuid()), sa.column("name"),
-                     sa.column("created_at", sa.DateTime(timezone=True)))
-    by_key: dict[str, list] = {}
-    for row in connection.execute(sa.select(customers).order_by(customers.c.created_at, customers.c.id)):
-        by_key.setdefault(row.name_key, []).append(row)
-    rows = []
-    for key, holders in by_key.items():
-        without = [row for row in holders if row.inn is None]
-        owner = without[0] if len(without) == 1 else holders[0] if len(holders) == 1 else None
-        shown = owner or holders[0]
-        rows.append({"name_key": key, "customer_id": owner.id if owner else None, "name": shown.name, "created_at": shown.created_at})
-    if rows:
-        connection.execute(names.insert(), rows)
+    op.execute(sa.text(f"INSERT INTO {NAMES} (customer_id, name_key, name, created_at) "
+                       f"SELECT id, name_key, name, created_at FROM {CUSTOMERS}"))
 
 
 ENTERED = {  # введённое человеком: из карточек и отправок не восстановить
@@ -216,8 +204,8 @@ ENTERED = {  # введённое человеком: из карточек и �
         f"SELECT count(*) FROM {CUSTOMERS} WHERE kpp IS NOT NULL OR comment <> '' OR default_terms IS NOT NULL "
         "OR default_carrier <> '' OR verified_at IS NOT NULL OR archived_at IS NOT NULL"),
     "прежние названия заказчиков": (
-        f"SELECT count(*) FROM {NAMES} WHERE NOT EXISTS "
-        f"(SELECT 1 FROM {CUSTOMERS} WHERE {CUSTOMERS}.name_key = {NAMES}.name_key)"),
+        f"SELECT count(*) FROM {NAMES} WHERE NOT EXISTS (SELECT 1 FROM {CUSTOMERS} "
+        f"WHERE {CUSTOMERS}.id = {NAMES}.customer_id AND {CUSTOMERS}.name_key = {NAMES}.name_key)"),
     "ссылки отправок и карточек": " + ".join(
         [f"SELECT (SELECT count(*) FROM {SHIPMENTS} WHERE customer_id IS NOT NULL)",
          *(f"(SELECT count(*) FROM {table} WHERE address_id IS NOT NULL OR contact_id IS NOT NULL)" for table in (CARDS, ITEMS))]),
@@ -245,6 +233,7 @@ def downgrade() -> None:
             for column, _target in RECORD_KEYS:
                 batch.drop_constraint(f"fk_{table}_{column.removesuffix('_id')}", type_="foreignkey")
                 batch.drop_column(column)
+    op.drop_index(SETS_CARRIER, table_name=USES)
     with op.batch_alter_table(USES) as batch:
         for name in USE_CHECKS:
             batch.drop_constraint(name, type_="check")
@@ -256,9 +245,11 @@ def downgrade() -> None:
     op.drop_table(ADDRESSES)
     op.drop_table(NAMES)
     op.drop_index(LIVE_INN, table_name=CUSTOMERS)
+    op.drop_index(LIVE_NAME, table_name=CUSTOMERS)
     with op.batch_alter_table(CUSTOMERS) as batch:
         for name in CUSTOMER_CHECKS:
             batch.drop_constraint(name, type_="check")
         for name, _kind, _default in CUSTOMER_COLUMNS:
             batch.drop_column(name)
         batch.create_unique_constraint(OLD_INN, ["inn"])
+    _unique(OLD_NAME, CUSTOMERS, ["name_key"], "inn IS NULL")
