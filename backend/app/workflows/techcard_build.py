@@ -1323,9 +1323,12 @@ def _enrich_side(
                 **({"crimpHeightFrom": item.height_from, "crimpHeightNote": item.height_note} if item.calculated else {}),
                 **({"crimpHeightThinner": True} if item.calculated and item.height_thinner else {}),
                 **({"pullForceNote": item.pull_note} if item.pull_note else {}),
+                # Why the base's cells give this wire nothing (`technology.cell_gap`): said by the warning — only then the key.
+                **({"gap": item.gap} if item.gap else {}),
             }
             for item in resolution.by_section
         ],
+        **({"gap": resolution.gap} if resolution.gap else {}),
         # Rows of several articles stand under this one: the warning names them — only then the key.
         **({"rivals": list(resolution.rivals)} if resolution.rivals else {}),
     }

@@ -60,6 +60,14 @@ it("a crimp height calculated outside the maker's table is checked as before and
   expect(setupVerdict(needs, held("НВ4 0,5", "SYM-001T-P0.6", { applicator: "A7", crimp_height_mm: "1.05" }), record())).toEqual({ kind: "fits" });
 });
 
+it("a wire of the step without a norm: the height of the other wire is not asked of the machine", () => {
+  const keys = new Set(["applicator", "crimp_height_mm"]), other = crimp("T-1", "НВ4 0,2", "A7", "0,80–0,90");
+  const needs = (gap: { gap?: string }) => lineNeeds(asStep(step("s", null, [{ ...crimp("T-1", "НВ4 0,5", "A7"), ...gap }, other])), keys).needs;
+  expect(needs({ gap: "запись о нескольких проводах" })).toMatchObject({ contact: { text: "T-1" } });
+  expect(needs({ gap: "запись о нескольких проводах" }).crimp_height_mm).toBeUndefined();
+  expect(needs({}).crimp_height_mm).toBeDefined(); // a queue answered without the reason: as before
+});
+
 it("nothing recorded on the machine — everything the row needs is a difference; a row that needs nothing is not judged", () => {
   expect(verdictText(setupVerdict(lineNeeds(asCut(cut("c", "RTK 031"))), null))).toBe("нужна наладка: Провод RTK 031");
   expect(setupVerdict(lineNeeds(asStep(step("s"))), held("ПВАМ 0,5"))).toEqual({ kind: "none" });

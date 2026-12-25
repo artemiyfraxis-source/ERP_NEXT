@@ -1,5 +1,6 @@
 import re
 
+from app.modules.references.technology import FOR_SEVERAL, UNKNOWN_WORDS
 from app.modules.techcards.connector_catalog_data import CATALOG_FAMILIES, CATALOG_SERIES
 from app.modules.techcards.connector_housings import CATALOG_SAMPLES, FAMILIES, housing_of
 from app.modules.techcards.connector_series import (
@@ -236,6 +237,17 @@ def test_terminal_payload_carries_crimp_height_and_pull_force():
     assert (c["crimp_height"], c["pull_force"]) == ("24 AWG: 0,76–0,81; 22 AWG: 0,84", "24 AWG: 29,3–35; 22 AWG: 44,1")
     assert (d["crimp_height"], d["pull_force"]) == ("", "")
     assert [t["ins_crimp_height"] for t in (a, b, c, d)] == ["", "", "", ""]
+
+
+def test_a_contact_whose_cells_are_not_for_one_wire_is_not_split_by_sizes():
+    """The view of the base shows each cell as it is written, with its own words, and says why no wire takes a norm from it: a value of two wires must not
+    stand in the row of one size (the screen makes such a row out of «22 AWG: 1,10 (2 провода)»)."""
+    words = {"terCrimpHeight": "24 AWG: 0,85\n22 AWG: 1,10 (2 провода)", "terPullForceMin": "24 AWG: 29,3\n22 AWG: 44,1", "terPullForceMax": "24 AWG: 35"}
+    held, force, known = terminals_for(("GHR",), [{"terSeries": "GHR", "terArticle": "P-1", **words}, {"terSeries": "GHR", "terArticle": "P-2", **words, "terCrimpHeight": "24 AWG: 0,85", "terPullForceMin": "медный 24 AWG: 29,3"},
+                                                  {"terSeries": "GHR", "terArticle": "P-3", **words, "terCrimpHeight": "24 AWG: 0,85"}])
+    assert (held["crimp_height"], held["pull_force"], held["crimp_gap"]) == ("24 AWG: 0,85; 22 AWG: 1,10 (2 провода)", "от: 24 AWG: 29,3; 22 AWG: 44,1; до: 24 AWG: 35", FOR_SEVERAL)
+    assert (force["pull_force"], force["crimp_gap"]) == ("от: медный 24 AWG: 29,3; до: 24 AWG: 35", UNKNOWN_WORDS)
+    assert "crimp_gap" not in known and known["pull_force"] == "24 AWG: 29,3–35; 22 AWG: 44,1"
 
 
 def test_terminal_payload_carries_insulation_crimp_height_per_awg():

@@ -3079,6 +3079,8 @@ export interface ConnectorTerminal {
   pull_force: string;
   /** Высота обжима по изоляции, тем же текстом по AWG, что crimp_height. */
   ins_crimp_height?: string;
+  /** Почему из ячеек высоты и усилия ничего не берёт один провод («2 провода», незнакомое слово); поля нет — ячейки для одного провода. */
+  crimp_gap?: string;
 }
 
 export interface ConnectorSeries {

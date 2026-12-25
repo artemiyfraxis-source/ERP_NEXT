@@ -22,6 +22,8 @@ export interface MachineQueueCrimp {
   /** Норма вне таблицы производителя (владелец 10.12.2026): «расчётная: … — подтвердить на пробных образцах»; норма производителя — `null`. */
   crimp_height_note?: string | null;
   pull_force_note?: string | null;
+  /** Почему у этого провода нет нормы: ячейка базы не для одного провода. Высота другого провода шага — не его высота. */
+  gap?: string;
 }
 
 export interface MachineQueueJob { id: string; number: string; progress_quantity: number | null }
