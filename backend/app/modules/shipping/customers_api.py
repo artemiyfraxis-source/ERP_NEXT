@@ -1,0 +1,219 @@
+"""HTTP справочника заказчиков. Читают «Отгрузка» и «Отгрузка — склад»; пишет право, которое правит отправки
+(`shipping_editor_principal`: правка любого из двух разделов) — и архив с возвратом тоже.
+
+Каждая команда отвечает заказчиком целиком: `{"customer": …}`. Роутер собирает `api.py` — оттуда же право правки,
+доступ к базе и перевод отказов в HTTP."""
+
+from collections.abc import Callable
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.shared.clock import shop_now
+from app.shared.http_auth import Principal, shipping_view_principal
+
+from .customers import CustomerSummary, OldValue, Usage
+from .customers_application import (
+    ADDED, ADDRESS, CONTACT, HIDDEN, SAME, By, add_record, archive_customer, archive_record, create_customer, edit_customer, edit_record,
+    return_value, set_main_record, sort_value,
+)
+from .domain import DeliveryTerms
+
+
+class _Payload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class CustomerFields(_Payload):
+    """Меняются только присланные поля; пустое или null стирает (кроме названия)."""
+
+    name: str | None = Field(default=None, max_length=1000)
+    inn: str | None = Field(default=None, max_length=64)
+    kpp: str | None = Field(default=None, max_length=64)
+    comment: str | None = Field(default=None, max_length=5000)
+    default_terms: DeliveryTerms | None = None
+    default_carrier: str | None = Field(default=None, max_length=255)
+    verified: bool | None = None
+
+
+class AddressFields(_Payload):
+    text: str | None = Field(default=None, max_length=5000)
+    consignee: str | None = Field(default=None, max_length=512)
+    comment: str | None = Field(default=None, max_length=5000)
+
+
+class ContactFields(_Payload):
+    person: str | None = Field(default=None, max_length=255)
+    phone: str | None = Field(default=None, max_length=128)
+    address_id: UUID | None = None
+
+
+class NewAddress(AddressFields):
+    main: bool = False
+
+
+class NewContact(ContactFields):
+    main: bool = False
+
+
+class Version(_Payload):
+    version: int = Field(ge=1)
+
+
+class CustomerPatch(CustomerFields, Version):
+    pass
+
+
+class AddressPatch(AddressFields, Version):
+    pass
+
+
+class ContactPatch(ContactFields, Version):
+    pass
+
+
+class MainPayload(Version):
+    main: bool = True
+
+
+class AddValuePayload(Version):
+    """Запись из накопленного значения; `address` / `contact` — поправки к нему (опечатка, чужой телефон)."""
+
+    address: NewAddress | None = None
+    contact: NewContact | None = None
+
+
+class SameValuePayload(Version):
+    record_id: UUID
+
+
+def _sent(payload: BaseModel) -> dict:
+    return payload.model_dump(exclude_unset=True, exclude={"version"})
+
+
+def _moment(value: datetime | None) -> str | None:
+    return value.isoformat() if value else None
+
+
+def _usage_result(usage: Usage) -> dict:
+    return {"value": usage.value, "extra": usage.extra, "uses": usage.uses, "last_project": usage.last_project,
+            "last_used_at": _moment(usage.last_used_at)}
+
+
+def _value_result(item: OldValue) -> dict:
+    return {"id": item.id, "kind": item.kind, **_usage_result(item.usage), "decision": item.decision, "record_id": item.record_id,
+            "decided_at": _moment(item.decided_at), "decided_by": item.decided_by, "version": item.version}
+
+
+def customer_result(row: CustomerSummary) -> dict:
+    return {
+        # Прежние поля окна «Заказчики»: накопленные значения с числом применений.
+        "id": row.id, "name": row.name, "inn": row.inn, "last_project": row.last_project, "upd_type": row.upd_type,
+        "updated_at": _moment(row.updated_at), "projects": list(row.projects),
+        "addresses": [_usage_result(item) for item in row.addresses],
+        "contacts": [_usage_result(item) for item in row.contacts],
+        "carriers": [_usage_result(item) for item in row.carriers],
+        # Запись справочника (0279).
+        "version": row.version, "kpp": row.kpp, "comment": row.comment, "default_terms": row.default_terms,
+        "default_carrier": row.default_carrier, "verified_at": _moment(row.verified_at), "verified_by": row.verified_by,
+        "archived_at": _moment(row.archived_at), "names": list(row.names),
+        "address_records": [{
+            "id": item.id, "text": item.text, "consignee": item.consignee, "comment": item.comment, "main": item.is_main,
+            "archived_at": _moment(item.archived_at), "version": item.version} for item in row.address_records],
+        "contact_records": [{
+            "id": item.id, "person": item.person, "phone": item.phone, "address_id": item.address_id, "main": item.is_main,
+            "archived_at": _moment(item.archived_at), "version": item.version} for item in row.contact_records],
+        # «Не разобрано» и то, что человек уже разобрал (решение можно отменить).
+        "unsorted": [_value_result(item) for item in row.values if item.decision is None],
+        "sorted": [_value_result(item) for item in row.values if item.decision is not None],
+    }
+
+
+def customers_router(*, editor: Callable, uow_factory: Callable, run: Callable) -> APIRouter:
+    router = APIRouter(prefix="/customers")
+    Reader = Annotated[Principal, Depends(shipping_view_principal)]
+    Editor = Annotated[Principal, Depends(editor)]
+    Now = Annotated[datetime, Depends(shop_now)]
+    Uow = Annotated[Callable, Depends(uow_factory)]
+
+    def answer(operation: Callable[[], CustomerSummary]) -> dict:
+        return {"customer": customer_result(run(operation))}
+
+    @router.get("")
+    def customers_directory(
+        _principal: Reader, uow: Uow,
+        archived: Annotated[bool, Query(description="Вместе с архивными")] = False,
+    ) -> dict:
+        """Справочник заказчиков: реквизиты, адреса, получатели и накопленные значения с числом применений."""
+        with uow() as opened: rows = run(lambda: opened.customers.summaries())
+        return {"customers": [customer_result(row) for row in rows if archived or row.archived_at is None]}
+
+    @router.get("/{customer_id}")
+    def customer_card(customer_id: UUID, _principal: Reader, uow: Uow) -> dict:
+        with uow() as opened: row = run(lambda: opened.customers.summary(customer_id))
+        if row is None:
+            raise HTTPException(status_code=404, detail="Заказчик не найден")
+        return {"customer": customer_result(row)}
+
+    @router.post("")
+    def create(payload: CustomerFields, principal: Editor, now: Now, uow: Uow) -> dict:
+        return answer(lambda: create_customer(_sent(payload), By(principal.actor, now), uow()))
+
+    @router.put("/{customer_id}")
+    def edit(customer_id: UUID, payload: CustomerPatch, principal: Editor, now: Now, uow: Uow) -> dict:
+        return answer(lambda: edit_customer(customer_id, payload.version, _sent(payload), By(principal.actor, now), uow()))
+
+    def records(kind: str, path: str, new_payload: type, patch_payload: type) -> None:
+        """Одни и те же команды у адресов и у получателей."""
+        @router.post(f"/{{customer_id}}/{path}", name=f"add_{kind}")
+        def add(customer_id: UUID, payload: new_payload, principal: Editor, now: Now, uow: Uow) -> dict:  # type: ignore[valid-type]
+            return answer(lambda: add_record(kind, customer_id, _sent(payload), By(principal.actor, now), uow()))
+
+        @router.put(f"/{{customer_id}}/{path}/{{record_id}}", name=f"edit_{kind}")
+        def change(customer_id: UUID, record_id: UUID, payload: patch_payload, principal: Editor, now: Now, uow: Uow) -> dict:  # type: ignore[valid-type]
+            return answer(lambda: edit_record(kind, customer_id, record_id, payload.version, _sent(payload), By(principal.actor, now), uow()))
+
+        @router.post(f"/{{customer_id}}/{path}/{{record_id}}/main", name=f"main_{kind}")
+        def main(customer_id: UUID, record_id: UUID, payload: MainPayload, principal: Editor, now: Now, uow: Uow) -> dict:
+            return answer(lambda: set_main_record(kind, customer_id, record_id, payload.version, payload.main, By(principal.actor, now), uow()))
+
+        @router.post(f"/{{customer_id}}/{path}/{{record_id}}/{{action}}", name=f"archive_{kind}")
+        def archive_one(customer_id: UUID, record_id: UUID, action: Literal["archive", "restore"], payload: Version, principal: Editor,
+                        now: Now, uow: Uow) -> dict:
+            return answer(lambda: archive_record(kind, customer_id, record_id, payload.version, action == "archive",
+                                                 By(principal.actor, now), uow()))
+
+    records(ADDRESS, "addresses", NewAddress, AddressPatch)
+    records(CONTACT, "contacts", NewContact, ContactPatch)
+
+    @router.post("/{customer_id}/values/{value_id}/add")
+    def add_value(customer_id: UUID, value_id: UUID, payload: AddValuePayload, principal: Editor, now: Now, uow: Uow) -> dict:
+        """«Добавить в справочник»: запись из накопленного значения; у ТК — ТК заказчика по умолчанию."""
+        fixes = _sent(payload.address or payload.contact) if payload.address or payload.contact else {}
+        return answer(lambda: sort_value(customer_id, value_id, payload.version, ADDED, By(principal.actor, now), uow(), fields=fixes))
+
+    @router.post("/{customer_id}/values/{value_id}/same")
+    def same_value(customer_id: UUID, value_id: UUID, payload: SameValuePayload, principal: Editor, now: Now, uow: Uow) -> dict:
+        """«Это то же, что …»: значение относится к имеющейся записи."""
+        return answer(lambda: sort_value(customer_id, value_id, payload.version, SAME, By(principal.actor, now), uow(),
+                                         record_id=payload.record_id))
+
+    @router.post("/{customer_id}/values/{value_id}/hide")
+    def hide_value(customer_id: UUID, value_id: UUID, payload: Version, principal: Editor, now: Now, uow: Uow) -> dict:
+        """«Убрать»: значение больше не показывается и не предлагается."""
+        return answer(lambda: sort_value(customer_id, value_id, payload.version, HIDDEN, By(principal.actor, now), uow()))
+
+    @router.post("/{customer_id}/values/{value_id}/return")
+    def put_back(customer_id: UUID, value_id: UUID, payload: Version, principal: Editor, now: Now, uow: Uow) -> dict:
+        """Отменить решение: значение снова в «Не разобрано»."""
+        return answer(lambda: return_value(customer_id, value_id, payload.version, By(principal.actor, now), uow()))
+
+    # Последним: иначе «/addresses» читалось бы как действие.
+    @router.post("/{customer_id}/{action}")
+    def archive(customer_id: UUID, action: Literal["archive", "restore"], payload: Version, principal: Editor, now: Now, uow: Uow) -> dict:
+        return answer(lambda: archive_customer(customer_id, payload.version, action == "archive", By(principal.actor, now), uow()))
+
+    return router

@@ -378,6 +378,13 @@ _COUPLED_VALUES: dict[tuple[str, str], Any] = {
 # the one value that needs them: a seeded tech record is `tab = 'ter'` (the first literal of the БД.ТЕР card CHECKs,
 # 0115), and a БД.ТЕР row is always in a list (0155_ter_lug_kind).
 _OVER_CHECK: dict[tuple[str, str], Any] = {
+    # 0279: a seeded customer value is not sorted out — no record, no who/when; a seeded main record is not archived.
+    **{("shipping_customer_uses", name): None for name in ("address_id", "contact_id", "decided_at")},
+    ("shipping_customer_uses", "decided_by"): "",
+    # Two composite keys share `customer_id` (the address's and the recipient's): a seeded shipment names neither.
+    **{("shipments", name): None for name in ("address_id", "contact_id")},
+    ("shipping_customer_addresses", "archived_at"): None,
+    ("shipping_customer_contacts", "archived_at"): None,
     # 0190: the generic sample job is TSPL; marking evidence belongs only to gdi_png jobs.
     ("warehouse_label_jobs", "format"): "tspl",
     **{("warehouse_label_jobs", name): None for name in (

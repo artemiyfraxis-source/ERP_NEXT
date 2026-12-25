@@ -1,4 +1,4 @@
-"""Справочник заказчиков отгрузки: ключи сравнения. Заказчик — по ИНН, а пока ИНН неизвестен — по названию без регистра,
+"""Справочник заказчиков отгрузки: ключи сравнения и правила записи (заказчик, адрес, получатель). Заказчик — по ИНН, а пока ИНН неизвестен — по названию без регистра,
 кавычек и лишних пробелов (форма собственности ООО/АО остаётся: «ООО МЕГАТРОН» и «АО МЕГАТРОН» — разные)."""
 
 from __future__ import annotations
@@ -8,15 +8,18 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from .normalize_rules import _ANY_QUOTE, fix_quotes, normalize_address
+from app.shared.inn import OWN_INNS, inn_valid
 
-_INN = re.compile(r"(?i)\bинн[\s:№#.=]*(\d{10}(?:\d{2})?)(?!\d)")
+from .domain import OWN_COURIER, DeliveryTerms, ShippingValidationError, normalize_phone_input, normalized_name
+from .normalize_rules import _PICKUP, fix_quotes, normalize_address, normalize_carrier
+
+_INN = re.compile(r"(?i)\bинн[\s:№#.=]*([0-9]{10}(?:[0-9]{2})?)(?!\d)")
 _INN_FRAGMENT = re.compile(r"(?i)[,;(]?\s*\bинн[\s:№#.=]*\d{10}(?:\d{2})?(?!\d)\)?")
 
 
 def valid_inn(value: object) -> str | None:
     digits = str(value or "").strip()
-    return digits if re.fullmatch(r"\d{10}|\d{12}", digits) else None
+    return digits if re.fullmatch(r"[0-9]{10}|[0-9]{12}", digits) else None
 
 
 def extract_inn(*texts: object) -> str | None:
@@ -88,6 +91,121 @@ def contact_key(contact: object, phone: object) -> str:
     return bounded_key(re.sub(r"\s+", " ", str(contact or "").casefold().replace("ё", "е")).strip() + "|" + phone_key(phone))
 
 
+# ------------------------------------------------------------------ правила записи (справочник ведёт человек, 0279)
+
+# ТК — фиксированный список (carriers.tsx, владелец 22.10.2026). Самовывоз — способ доставки (`terms`), не ТК и не адрес.
+CARRIERS: tuple[str, ...] = ("СДЭК", "Деловые линии", "Почта России", OWN_COURIER, "Яндекс Доставка")
+PICKUP_REFUSAL = "Самовывоз — способ доставки: укажите его в условиях доставки, а не как {what}"
+LIMITS = {"name": 512, "text": 5000, "consignee": 512, "person": 255, "phone": 128, "comment": 5000}
+LABELS = {"name": "Название", "text": "Адрес", "consignee": "Грузополучатель", "person": "Получатель", "phone": "Телефон",
+          "comment": "Комментарий"}
+
+
+def _line(field_name: str, value: object) -> str:
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    if len(text) > LIMITS[field_name]:
+        raise ShippingValidationError(f"{LABELS[field_name]}: не длиннее {LIMITS[field_name]} знаков")
+    return text
+
+
+def comment_text(value: object) -> str:
+    text = str(value or "").strip()
+    if len(text) > LIMITS["comment"]:
+        raise ShippingValidationError(f"Комментарий: не длиннее {LIMITS['comment']} знаков")
+    return text
+
+
+def is_pickup(text: object) -> bool:
+    return bool(_PICKUP.search(str(text or "")))
+
+
+def master_name(value: object) -> str:
+    text = _line("name", value)
+    if extract_inn(text):
+        raise ShippingValidationError("ИНН укажите в своём поле, а не в названии")
+    text = clean_name(text)
+    if not text or not customer_key(text):
+        raise ShippingValidationError("Укажите название заказчика")
+    if is_pickup(text):
+        raise ShippingValidationError(PICKUP_REFUSAL.format(what="заказчика"))
+    return text
+
+
+def master_inn(value: object) -> str | None:
+    """ИНН, который вводит человек: 10 или 12 цифр с верными контрольными, не наш. Пусто — «без ИНН»."""
+    text = re.sub(r"\s+", "", str(value or ""))
+    if not text:
+        return None
+    if valid_inn(text) is None:
+        raise ShippingValidationError("ИНН — 10 цифр у организации или 12 у предпринимателя")
+    if not inn_valid(text):
+        raise ShippingValidationError(f"ИНН {text} с ошибкой: не сходятся контрольные цифры")
+    if text in OWN_INNS:
+        raise ShippingValidationError("Это наш собственный ИНН, а не заказчика")
+    return text
+
+
+def master_kpp(value: object, inn: str | None) -> str | None:
+    """КПП: 4 цифры, 2 цифры или латинские заглавные, 3 цифры; только у организации — с ИНН из 10 цифр."""
+    text = re.sub(r"\s+", "", str(value or "")).upper()
+    if not text:
+        return None
+    if not re.fullmatch(r"[0-9]{4}[0-9A-Z]{2}[0-9]{3}", text):
+        raise ShippingValidationError("КПП — 9 знаков, например 770101001")
+    if inn is None or len(inn) != 10:
+        raise ShippingValidationError("КПП бывает только у организации: сначала укажите ИНН из 10 цифр")
+    return text
+
+
+def master_carrier(value: object) -> str:
+    text = normalize_carrier(value).text
+    if is_pickup(text):
+        raise ShippingValidationError(PICKUP_REFUSAL.format(what="ТК"))
+    if text and text not in CARRIERS:
+        raise ShippingValidationError(f"ТК «{text}» нет в списке: {', '.join(CARRIERS)}")
+    return text
+
+
+def check_defaults(terms: str | None, carrier: str) -> None:
+    if carrier and terms == DeliveryTerms.PICKUP.value:
+        raise ShippingValidationError("При самовывозе ТК не указывают: уберите ТК или смените условия доставки")
+
+
+def address_fields(values: dict) -> dict:
+    """Присланные поля адреса (`text`, `consignee`, `comment`) в виде для записи; `key` — ключ сравнения текста."""
+    result = {}
+    if "text" in values:
+        text = _line("text", values["text"])
+        if is_pickup(text):
+            raise ShippingValidationError(PICKUP_REFUSAL.format(what="адрес"))
+        fix = normalize_address(text)
+        result["text"] = text if fix.manual else fix.text
+        result["key"] = address_key(result["text"])
+        if not result["key"]:
+            raise ShippingValidationError("Укажите адрес")
+    if "consignee" in values:
+        result["consignee"] = normalized_name("receiver", _line("consignee", values["consignee"]))
+    if "comment" in values:
+        result["comment"] = comment_text(values["comment"])
+    return result
+
+
+def contact_fields(values: dict, person: str = "", phone: str = "") -> dict:
+    """Присланные поля получателя (`person`, `phone`); `person`/`phone` — сохранённые, их ключ складывается из обоих."""
+    result = {}
+    if "person" in values:
+        result["person"] = normalized_name("contact", _line("person", values["person"]))
+        if not re.search(r"\w", result["person"]):
+            raise ShippingValidationError("Укажите получателя — кого спросить при доставке")
+        if is_pickup(result["person"]):
+            raise ShippingValidationError(PICKUP_REFUSAL.format(what="получателя"))
+    if "phone" in values:
+        result["phone"] = normalize_phone_input(_line("phone", values["phone"])).strip("—")
+    if result:
+        result["key"] = contact_key(result.get("person", person), result.get("phone", phone))
+    return result
+
+
 @dataclass(frozen=True)
 class Usage:
     value: str
@@ -95,6 +213,42 @@ class Usage:
     uses: int
     last_used_at: datetime | None
     last_project: str
+
+
+@dataclass(frozen=True)
+class AddressRecord:
+    id: str
+    text: str
+    consignee: str
+    comment: str
+    is_main: bool
+    archived_at: datetime | None
+    version: int
+
+
+@dataclass(frozen=True)
+class ContactRecord:
+    id: str
+    person: str
+    phone: str
+    address_id: str | None
+    is_main: bool
+    archived_at: datetime | None
+    version: int
+
+
+@dataclass(frozen=True)
+class OldValue:
+    """Накопленное значение (`shipping_customer_uses`) и что с ним решил человек: `decision` None — «не разобрано»."""
+
+    id: str
+    kind: str
+    usage: Usage
+    decision: str | None
+    record_id: str | None
+    decided_at: datetime | None
+    decided_by: str
+    version: int
 
 
 @dataclass(frozen=True)
@@ -109,3 +263,16 @@ class CustomerSummary:
     addresses: tuple[Usage, ...] = field(default_factory=tuple)
     contacts: tuple[Usage, ...] = field(default_factory=tuple)
     carriers: tuple[Usage, ...] = field(default_factory=tuple)
+    # Запись, которую ведёт человек (0279). Поля выше — прежний ответ окна «Заказчики».
+    kpp: str | None = None
+    comment: str = ""
+    default_terms: str | None = None
+    default_carrier: str = ""
+    verified_at: datetime | None = None
+    verified_by: str = ""
+    archived_at: datetime | None = None
+    version: int = 1
+    names: tuple[str, ...] = ()
+    address_records: tuple[AddressRecord, ...] = ()
+    contact_records: tuple[ContactRecord, ...] = ()
+    values: tuple[OldValue, ...] = ()  # накопленные значения: разобранные и нет
