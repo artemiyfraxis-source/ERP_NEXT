@@ -802,7 +802,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
           pendingLabel={editing.moveTo && editing.moveTo !== techTab ? `Перенести в «${MOVE_LABELS[editing.moveTo] ?? editing.moveTo}»` : undefined}
           onSave={saveRecord}
           onStale={() => loadTech(techTab)}
-          danger={editing.id !== null && canRemove && ARCHIVE_TABS.has(techTab) ? { label: "В архив…", run: () => setArchiving({ id: editing.id!, name: name || "запись" }) } : undefined}
+          danger={editing.id !== null && canRemove && ARCHIVE_TABS.has(techTab) ? { label: "В архив…", run: () => setArchiving({ id: editing.id!, name: name || "запись", ...(terLike ? { mayRefuse: true } : {}) }) } : undefined}
           onCopy={(copied) => setEditing({ id: null, copy: (editing.copy ?? 0) + 1,
             values: Object.fromEntries(Object.entries(copied).map(([field, value]) => [field, clearedInCopy(techTab, field, fieldTitle(field)) ? "" : value])) })}
           options={(field) => headerKey(fieldTitle(field)) === "тип контакта" ? CONTACT_TYPES : terLike && YES_NO_FIELDS.has(headerKey(fieldTitle(field))) ? yesNoChoices(values[field] ?? "") : undefined}

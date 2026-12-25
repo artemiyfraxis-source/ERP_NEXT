@@ -68,6 +68,8 @@ def article_key(
 # A sign between two digits makes a fraction when one or two digits stand before it and at most three after: «2.5», «P0,6», «1.25», «2. 5». In
 # «45.7373.8006» and «СЦНК.685169.002» the dots only divide groups of digits, as a hyphen would. A fraction may begin with its sign, «НВИ .5-4»;
 # the comma of a list does not begin one: «контакт (Male), 22-26AWG».
+# Read wrongly in free text, for a side that marks names and not articles alone: «(Male),22-26AWG» without the space — «,22» is a fraction; «М4. 2,5» —
+# «4.2,5»; three digits before the sign — «101,6» is «1016», no fraction.
 # The marks are letters: no key of the application folds or strips them (`article_match.compact` leaves only letters and digits, a scan's
 # key reads «|» as 1), and no article has them side by side.
 DOT_MARK, COMMA_MARK, BOUNDARY_MARK = "щжщ", "щжжщ", "жщж"

@@ -19,6 +19,7 @@ from app.modules.warehouse.domain import StockLot
 from app.shared.bulk_import import ImportRowIn
 from app.shared.persistence import AuditEventRow
 from app.workflows import reference_usage
+from tests.references.legacy_rows import plant
 from tests.references.test_api import references_api  # noqa: F401  (fixture)
 from tests.references.test_stock_links import stock_refs  # noqa: F401  (fixture)
 
@@ -176,6 +177,19 @@ def test_one_article_one_row_an_archived_record_comes_back_instead_of_a_second_o
     assert edit.status_code == 422 and "в архиве" in edit.json()["detail"]
 
 
+@pytest.mark.parametrize(("tab", "fields", "name"), [
+    ("ter", {"terArticle": "ARC-1", "terSeries": "XH"}, "terArticle"), ("coax", {"coaxArticle": "ARC-1", "coaxWire": "RG-316"}, "coaxArticle"),
+    ("cab_multi", {"Марка": "ARC-1"}, "Марка"), ("mat", {"Наименование": "ARC-1", "Группа": "Припой"}, "Наименование")])
+def test_only_a_terminal_is_renamed_to_the_article_of_an_archived_record(references_api, tab, fields, name):  # noqa: F811
+    """A live terminal may take it (0276, coordinator 24.12.2026): its lookup puts the live row first. In the other bases the archived record comes back instead, as before."""
+    client = references_api
+    assert _archive(client, _create(client, tab, fields)).status_code == 200
+    live = _create(client, tab, {**fields, name: "ARC-2"})
+    edit = client.patch(f"{URL}/{live['id']}", json={"edits": [{"field": name, "old": "ARC-2", "value": "ARC-1"}]})
+    assert edit.status_code == (200 if tab == "ter" else 422), edit.text
+    assert tab == "ter" or "но запись в архиве" in edit.json()["detail"]
+
+
 def test_an_import_that_meets_an_archived_article_reports_it_and_adds_no_row(references_api):  # noqa: F811
     client = references_api
     record = _create(client, "ter", {"terArticle": "ARC-TEST-005", "Производитель": "Тест", "terSeries": "XH"})
@@ -281,9 +295,7 @@ def test_an_import_updates_the_active_twin_of_an_archived_record(references_api)
     sessions = _sessions(client)
     active = _create(client, "ter", {"terArticle": "ARC-TWIN-1", "Производитель": "Тест", "terSeries": "XH"})
     stored = _stored(sessions, active["id"])
-    twin = replace(stored, id=uuid4(), fields={**stored.fields, "terStep": "9,9"})
-    _store(sessions, twin)
-    assert _archive(client, {"id": str(twin.id)}).status_code == 200
+    twin = plant(sessions, replace(stored, id=uuid4(), fields={**stored.fields, "terStep": "9,9"}), archived="дубль")
 
     report = import_rows("ter", SqlAlchemyReferencesUnitOfWork(sessions), [
         ImportRowIn(fields={"terArticle": "ARC-TWIN-1", "terStep": "1,7"})], ACTOR, NOW, dry_run=False)
@@ -684,8 +696,7 @@ def test_a_load_takes_the_spelling_an_active_record_has(references_api, active_f
     active, shelved = (replace(seed, id=uuid4(), display_text=article, sort_key=order, fields={**seed.fields, "terArticle": article})
                        for article, order in (("970300001", "a" if active_first else "z"), ("97030-0001", "m")))
     _store(sessions, active)
-    _store(sessions, shelved)
-    assert _archive(client, {"id": str(shelved.id)}).status_code == 200
+    plant(sessions, shelved, archived="дубль")
 
     report = import_rows("ter", SqlAlchemyReferencesUnitOfWork(sessions), [
         ImportRowIn(fields={"terArticle": "97030-0001", "terStep": "1,7"})], ACTOR, NOW, dry_run=False)
@@ -696,19 +707,57 @@ def test_a_load_takes_the_spelling_an_active_record_has(references_api, active_f
 
 
 def test_the_generators_form_takes_the_active_of_two_spellings(references_api):  # noqa: F811
-    """«Molex 97030-0001» of the form: two active rows under one key are nobody's; one of them archived as a duplicate — the norm of the other (review of #1673)."""
+    """«Molex 97030-0001» of the form where an older base has that article in the archive and «970300001» active: the norm of the active one (review of #1673).
+    Neither the archived one comes back beside it nor the active one follows it into the archive."""
+    from dataclasses import replace
     client = references_api
+    sessions = _sessions(client)
     assert client.put(f"{URL}/snapshot", json={"schema_version": 14, "records": [
-        {"tab": "ter", "display_text": article, "source_sheet": "БД.ТЕР", "fields": {"terArticle": article, "terCrimpHeight": height, "awgFrom": "24", "awgTo": "20"}}
-        for article, height in (("97030-0001", "0,90"), ("970300001", "1,10"))]}).status_code == 200
+        {"tab": "ter", "display_text": "970300001", "source_sheet": "БД.ТЕР", "fields": {"terArticle": "970300001", "terCrimpHeight": "1,10", "awgFrom": "24", "awgTo": "20"}}]}).status_code == 200
     ask = lambda article: client.post("/api/references/technology/resolve-terminal", json={"article": article, "wires": ["UL1007 22 AWG"]}).json()["crimp_height"]  # noqa: E731
-    rows = {record["fields"]["terArticle"]: record for record in _list(client, "ter")["records"]}
-    assert (ask("Molex 97030-0001"), ask("97030-0001"), ask("970300001")) == ("", "0,90", "1,10")
-    assert _archive(client, rows["97030-0001"], "дубль 970300001").status_code == 200
-    assert (ask("Molex 97030-0001"), ask("97030 0001")) == ("1,10", "1,10")
+    [active] = _list(client, "ter")["records"]
+    stored = _stored(sessions, active["id"])
+    shelved = plant(sessions, replace(stored, id=uuid4(), sort_key="0", fields={**stored.fields, "terArticle": "97030-0001", "terCrimpHeight": "0,90"}), archived="дубль 970300001")
+    assert (ask("Molex 97030-0001"), ask("97030 0001"), ask("970300001")) == ("1,10", "1,10", "1,10")
     assert ask("97030-0001") == "0,90"  # its own article, letter for letter: what already names an archived record still finds it
-    assert _archive(client, rows["97030-0001"], back=True).status_code == 200
-    assert ask("Molex 97030-0001") == ""
+    refused = _archive(client, {"id": str(shelved.id)}, back=True)
+    assert refused.status_code == 422 and refused.json()["detail"].startswith("Вернуть нельзя: «97030-0001» — та же деталь, что у действующей строки «970300001», "), refused.text
+    # nor does the active one go to the archive after it: «Molex 97030-0001» would silently take «0,90»
+    refused = _archive(client, active)
+    assert refused.status_code == 422 and refused.json()["detail"].startswith("В архив нельзя: у строки в архиве «97030-0001» тот же артикул «970300001» — "), refused.text
+    assert ask("Molex 97030-0001") == "1,10"
+    # the window asks before it asks for a reason: the same words, both ways; a record nothing stands against has no such key
+    plan = lambda record_id: client.get(f"{URL}/{record_id}/return-plan").json()  # noqa: E731
+    assert plan(active["id"]) == {"brought": [], "refused": refused.json()["detail"]}
+    assert plan(shelved.id)["refused"] == _archive(client, {"id": str(shelved.id)}, back=True).json()["detail"]
+    alone = _create(client, "ter", {"terArticle": "ALONE-1", "terSeries": "XH"})
+    assert plan(alone["id"]) == {"brought": []} == (_archive(client, alone), plan(alone["id"]))[1]
+
+
+def test_a_snapshot_names_the_terminals_it_left_as_they_were_and_did_not_add(references_api):  # noqa: F811
+    """`PUT …/snapshot` and `PUT …/supplymap-snapshot`: main said the number of records only. With nothing to name the answer and the journal are as before."""
+    from dataclasses import replace
+    client = references_api
+    sessions = _sessions(client)
+    row = {"terArticle": "970300001", "terCrimpHeight": "1,10"}
+    snapshot = lambda: client.put(f"{URL}/snapshot", json={"schema_version": 14, "records": [  # noqa: E731
+        {"tab": "ter", "display_text": "970300001", "source_sheet": "БД.ТЕР", "sort_key": "970300001", "fields": row}]}).json()
+    supplymap = lambda: client.put(f"{URL}/supplymap-snapshot", json={"meta": {"schemaVersion": 14, "updatedAt": "2026-12-24T12:00:00.000Z"}, "records": [  # noqa: E731
+        {"tabKey": "ter", "displayText": "970300001", "normalizedSearch": "", "sourceSheet": "БД.ТЕР", "sortKey": "970300001", **row}]}).json()
+    journal = lambda: [event.details for event in _events(sessions, "references.tech_snapshot_replaced")]  # noqa: E731
+    assert (snapshot(), supplymap()) == ({"records": 1}, {"records": 1, "schema_version": 14})
+    assert journal() == [{"schema_version": 14, "records": 1}] * 2
+    [active] = _list(client, "ter")["records"]
+    stored = _stored(sessions, active["id"])
+    plant(sessions, replace(stored, id=uuid4(), mirror_key="", sort_key="0", fields={**stored.fields, "terArticle": "97030-0001"}), archived="дубль 970300001")
+    assert (snapshot(), supplymap()) == ({"records": 1, "unrefreshed": ["970300001"]}, {"records": 1, "schema_version": 14, "unrefreshed": ["970300001"]})
+    assert [details for details in journal() if "terminals_unrefreshed" in details] == [{"schema_version": 14, "records": 1, "terminals_unrefreshed": ["970300001"]}] * 2
+    row.update({"terArticle": "NEW-1", "terArticleBag": "97030-0001"})  # a new article whose BAG one the archived row has: the base has it nowhere
+    named = {"unrefreshed": ["970300001"], "not_added": ["NEW-1"]}
+    assert (snapshot(), supplymap()) == ({"records": 1, **named}, {"records": 1, "schema_version": 14, **named})
+    assert [details for details in journal() if "terminals_not_added" in details] == [
+        {"schema_version": 14, "records": 1, "terminals_unrefreshed": ["970300001"], "terminals_not_added": ["NEW-1"]}] * 2
+    assert _stored(sessions, active["id"]) == stored
 
 
 @pytest.mark.parametrize("writer", ["правка", "архив", "строение", "раздел", "обжим", "загрузка", "перенос", "привязка склада"])
@@ -959,7 +1008,7 @@ def test_the_check_of_the_issued_etk_is_its_own_request_and_says_when_it_cannot(
     alone = client.get(f"{URL}/{record['id']}/reissue").json()
     assert (alone["cards"], alone["failed"], alone["touches"]) == ([], False, False)  # no twin: nothing a card reads changes
     from dataclasses import replace
-    _store(_sessions(client), replace(_stored(_sessions(client), record["id"]), id=uuid4()))
+    plant(_sessions(client), replace(_stored(_sessions(client), record["id"]), id=uuid4()), archived="дубль")
     assert client.get(f"{URL}/{record['id']}/reissue").json()["failed"] is True
 
 

@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, fields as dataclass_fields, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import lru_cache
+from hashlib import sha256
 from math import log
 import re
 import unicodedata
@@ -449,6 +450,38 @@ def _decimal_article(value: str) -> str:
     return _normalized_article(mark_fractions(re.sub(r"\s,\s*|,\s+", ";", str(value or "").strip()), one_sign=True))
 
 
+PART_KEY_MIN, PART_KEY_MAX = 3, 200  # shorter ones no lookup asks for; a longer cell is no article and is kept as its digest
+
+
+def part_keys(article: object) -> set[str]:
+    """Under what the base knows an article as a part — «одна деталь — одна действующая строка» (coordinator 24.12.2026, `terminal_article_keys`): its key as
+    it is written, for the first look of a card, and its key by any sign, spaces beside the sign allowed. Two articles that share one are one part, for no
+    look of a card would tell their rows apart: «НВИ 2.5-4», «НВИ 2,5-4» and «нви 2 , 5 / 4», or «45.7373.8006» and «45-7373-8006». Neither key alone does it.
+    Migration 0276 holds a frozen copy: another rule here needs a migration that fills the table anew."""
+    keys = {_article_key(str(article or "")), _normalized_article(mark_fractions(article, one_sign=True))}
+    return {key if len(key) <= PART_KEY_MAX else f"{key[:PART_KEY_MAX - 65]}#{sha256(key.encode('utf-8')).hexdigest()}"
+            for key in keys if len(key) >= PART_KEY_MIN}
+
+
+def terminal_parts(fields: Mapping[str, str]) -> dict[str, str]:
+    """`part_keys` of the row's REEL and BAG articles → the article each is from; the REEL one when both are one part (in which cells it stands — `part_cells`)."""
+    record = TerminalRecord.from_fields(fields)
+    return {key: article.strip() for article in (record.article_bag, record.article) for key in part_keys(article)}
+
+
+def row_article(fields: Mapping[str, str]) -> str:
+    """The article a row of a terminal is called by: the REEL one, the BAG one where it has none; "" — neither."""
+    record = TerminalRecord.from_fields(fields)
+    return record.article.strip() or record.article_bag.strip()
+
+
+def part_cells(fields: Mapping[str, str], keys: Iterable[str]) -> dict[str, str]:
+    """The cells of a row where a part known by one of these `part_keys` stands → what is written there: `terArticle` (REEL), `terArticleBag`, or both, for one article may
+    stand in both. The only answer to «which cell»: asked of the row that is named, never worked out from the article of the other one (coordinator 25.12.2026)."""
+    record, keys = TerminalRecord.from_fields(fields), set(keys)
+    return {cell: article.strip() for cell, article in (("terArticle", record.article), ("terArticleBag", record.article_bag)) if part_keys(article) & keys}
+
+
 def lookup_keys(record: TerminalRecord) -> set[str]:
     """What a card finds the row by without writing its article letter for letter (`find_terminal_records`): of two articles that share one of these
     only the archive says which is meant."""
@@ -483,8 +516,8 @@ def matching_terminal_records(records: Iterable[TerminalRecord], article: str, *
 
 def _terminal_records_by(key: Callable[[str], str], records: tuple[TerminalRecord, ...], article: str) -> tuple[TerminalRecord, ...]:
     """Exact, then by the key (`_article_key`, `_decimal_article`), then without a leading manufacturer word; () — no row. The stored articles keep
-    their spelling (owner 12.10.2026). An exact article is taken as it stands, archived or in two rows (the BAG article of two contacts); under one key
-    a live row goes before an archived one of another article («43030-0001» in the archive as a duplicate of «430300001»)."""
+    their spelling (owner 12.10.2026). An exact article is taken as it stands, in two rows too (the BAG article of two contacts), a live one before an
+    archived one; under one key a live row goes before an archived one of another article («43030-0001» in the archive as a duplicate of «430300001»)."""
     def articles(item: TerminalRecord) -> tuple[str, ...]:
         return tuple(value for value in (item.article, item.article_bag) if value)
 
@@ -498,7 +531,7 @@ def _terminal_records_by(key: Callable[[str], str], records: tuple[TerminalRecor
     exact = str(article or "").casefold().strip()
     matches = tuple(item for item in records if any(value.casefold().strip() == exact for value in articles(item)))
     if matches:
-        return matches
+        return tuple(item for item in matches if not item.archived) or matches
     normalized = key(article)
     if len(normalized) >= 3:
         matches = tuple(item for item in records if any(key(value) == normalized for value in articles(item)))
