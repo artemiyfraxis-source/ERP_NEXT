@@ -687,6 +687,16 @@ def test_two_loads_of_one_new_key_give_one_row(sessions):
     assert [len(_named(sessions, f"NEW-{number}")) for number in (1, 2, 3)] == [1, 1, 1]
 
 
+def test_two_loads_of_one_terminal_by_two_signs_give_one_row(sessions):
+    """«…P0.6» and «…P0,6» are one contact: the second load waits for the row of the first and is refused (review of #1673)."""
+    report = _behind(sessions, lambda uow: _ter_load(sessions, {"terArticle": "SXH-009T-P0.6"}, uow=uow),
+                     lambda: _ter_load(sessions, {"terArticle": "SXH-009T-P0,6"}, {"terArticle": "NEW-5"}))
+    assert not isinstance(report, Exception), report
+    assert report.created == ["NEW-5"]
+    assert {item.key: item.reason for item in report.refused} == {"SXH-009T-P0,6": "в базе есть «SXH-009T-P0.6» — напишите артикул так же"}
+    assert (len(_named(sessions, "SXH-009T-P0.6")), len(_named(sessions, "SXH-009T-P0,6"))) == (1, 0)
+
+
 @pytest.mark.parametrize("load_first", [True, False])
 def test_a_load_and_a_new_record_of_one_key_give_one_row(sessions, load_first):
     from app.modules.references.domain import ReferenceValidationError
@@ -1047,3 +1057,110 @@ def _attempt(run):
         return run()
     except Exception as error:  # noqa: BLE001 — the test reads what the writer got
         return error
+
+
+# --- 0276: «одна деталь — одна действующая строка», two writers at once ---
+
+FIRST, SECOND = "ГОНКА 2.5-4", "ГОНКА 2,5-4"  # one part by two signs
+EXISTING = {FIRST: "ДРУГАЯ-1", SECOND: "ДРУГАЯ-2"}  # the row a writer edits
+
+
+def _part_row(article: str, bag: str = ""):
+    from app.modules.references.domain import TechOperationRecord
+    from app.modules.references.technology import sync_schema_fields
+    return TechOperationRecord.create(tab=TechOperationTab.TERMINAL, display_text=article, search_text="", source_sheet="", sort_key=article,
+                                      fields=sync_schema_fields("ter", {ARTICLE: article, "Артикул контакта (BAG)": bag, SERIES: "XH"}), edited_in_erp=True)
+
+
+def _part_writer(sessions, how: str, article: str):
+    """One way to write the part, ready to run: the row it edits, the archived row it returns and the file it loads are made before the race. A command takes its locks
+    first (`_check_unique`, `lock_new_identities`), a data script — `save` alone — none."""
+    from dataclasses import replace
+    from app.modules.references.application import EditRecordCommand, FieldEdit, edit_record
+    from app.modules.references.importers import import_rows
+    from app.modules.references.technology import terminal_parts
+    from app.shared.bulk_import import ImportRowIn
+    from tests.references.legacy_rows import plant
+    beside = f"РЯДОМ-{EXISTING[article][-1]}"
+    unit = lambda uow: uow or SqlAlchemyReferencesUnitOfWork(sessions)  # noqa: E731
+    row = plant(sessions, _part_row(EXISTING[article])) if "правка" in how or "Excel" in how or "BAG" in how else \
+        plant(sessions, _part_row(article), archived="дубль") if how == "возврат" else None
+    if how.startswith("загрузка"):
+        part = {"terArticle": EXISTING[article], "terArticleBag": article} if "BAG" in how else {"terArticle": article}
+        rows = [ImportRowIn(fields=fields) for fields in (part, {"terArticle": beside})]
+        return lambda uow=None: import_rows("lug" if "наконечник" in how else "ter", unit(uow), rows, ACTOR, NOW, dry_run=False, limiter=None)
+    if how.startswith("Excel"):
+        def renamed(data):
+            next(line for line in data if line[data[0].index(ARTICLE)] == EXISTING[article])[data[0].index(ARTICLE)] = article
+        content = _file(sessions, "ter", renamed if "правка" in how else _added({ARTICLE: article, SERIES: "XH"}, {ARTICLE: beside, SERIES: "XH"}))
+        return lambda uow=None: _excel_load(sessions, content, uow)
+    if how == "запись":
+        return lambda uow=None: create_record(CreateRecordCommand(tab=TechOperationTab.LUG, fields={"terArticle": article, "terSeries": "XH"}, actor=ACTOR, now=NOW), unit(uow))
+    if how.startswith("правка"):
+        field = "terArticle" if "REEL" in how else "terArticleBag"
+        return lambda uow=None: edit_record(EditRecordCommand(record_id=row.id, edits=(FieldEdit(field, row.fields[field], article),), actor=ACTOR, now=NOW), unit(uow))
+    if how == "возврат":
+        return lambda uow=None: set_record_archived(RecordArchiveCommand(record_id=row.id, reason="нужна", actor=ACTOR, now=NOW, archive=False, brought=()), unit(uow))
+    written = _part_row(article) if row is None else replace(row, fields=_part_row(EXISTING[article], article).fields)
+    assert set(terminal_parts({"terArticle": article})) <= set(terminal_parts(written.fields))
+
+    def script(uow=None):
+        with unit(uow) as held:
+            held.tech_operations.save(written)
+            held.commit()
+    return script
+
+
+SEEN, SO, AT_THE_INDEX = "уже есть в базе — «ГОНКА 2.5-4»", "в базе есть «ГОНКА 2.5-4» — напишите артикул так же", f"Деталь «{SECOND}» только что записали другой строкой"
+ARCHIVE = "Вернуть нельзя: «ГОНКА 2,5-4» — та же деталь, что у действующей строки «ГОНКА 2.5-4»"
+
+
+@pytest.mark.parametrize(("first", "second", "said"), [
+    # the locks: the later one waits for the first and sees its row
+    ("запись", "запись", SEEN), ("загрузка", "запись", SEEN), ("правка BAG", "запись", "уже есть в базе — «ДРУГАЯ-1» (артикул BAG «ГОНКА 2.5-4»)"), ("запись", "правка REEL", SEEN),
+    ("запись", "правка BAG", "Артикул BAG «ГОНКА 2,5-4» уже есть в базе — «ГОНКА 2.5-4» в таблице «Наконечники»"),
+    ("загрузка", "загрузка", SO), ("загрузка", "загрузка наконечников", "в базе есть «ГОНКА 2.5-4» в таблице «Терминалы» — вторую строку не создаю"),
+    ("загрузка наконечников", "загрузка", SO), ("Excel", "Excel", SEEN), ("Excel", "загрузка", SO), ("загрузка", "Excel", SEEN), ("Excel", "запись", SEEN), ("запись", "Excel", SEEN),
+    ("Excel, правка", "запись", SEEN), ("запись", "Excel, правка", SEEN), ("Excel, правка", "Excel, правка", SEEN),
+    ("возврат", "возврат", ARCHIVE), ("возврат", "правка BAG", "Артикул BAG «ГОНКА 2,5-4» уже есть в базе — «ГОНКА 2.5-4»"),
+    # no locks: the index
+    ("скрипт", "запись", AT_THE_INDEX), ("запись", "скрипт", AT_THE_INDEX), ("скрипт", "загрузка", "появилась, пока загрузка ждала"), ("скрипт", "Excel", AT_THE_INDEX),
+    ("скрипт, правка BAG", "возврат", AT_THE_INDEX),
+    ("загрузка BAG", "загрузка BAG", "артикул BAG «ГОНКА 2,5-4» только что записали другой строкой — повторите загрузку")])
+def test_two_writers_of_one_part_by_two_signs_one_wins_and_the_other_is_told(sessions, first, second, said):
+    """The later one waits — for the locks, or for the index where one of the two is a script — and is refused in words (422), not with an error of the server. Of a file only
+    the row of the part is refused, the one beside it is written."""
+    from fastapi import HTTPException
+    from app.modules.references.api import _run_edit
+    from app.modules.references.infrastructure import terminal_key_drift
+    from app.modules.references.technology import terminal_parts
+    ahead, behind = _part_writer(sessions, first, FIRST), _part_writer(sessions, second, SECOND)
+    result = _behind(sessions, ahead, lambda: _run_edit(behind))
+    if second.startswith("загрузка"):
+        assert result.created == ["РЯДОМ-2"] and [item.key for item in result.refused] == [EXISTING[SECOND] if "BAG" in second else SECOND], result
+        reason = result.refused[0].reason
+    elif second.startswith("Excel"):
+        added = [cell["value"] for item in result.created for cell in item["fields"] if cell["value"] != "XH"]
+        assert added == ([] if "правка" in second else ["РЯДОМ-2"]) and not result.updated and len(result.errors) == 1, result.as_dict()
+        reason = result.errors[0]["reason"]
+    else:
+        assert isinstance(result, HTTPException) and result.status_code == 422, result
+        reason = result.detail
+    assert said in reason
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        archived = archived_record_reasons(uow)
+        rows = [record for record in uow.tech_operations.list(tab=(TechOperationTab.TERMINAL, TechOperationTab.LUG), query="", limit=1000) if record.id not in archived]
+        part = set(terminal_parts({"terArticle": FIRST}))
+        assert sum(bool(part & set(terminal_parts(record.fields))) for record in rows) == 1 and terminal_key_drift(uow.session) == []
+
+
+def test_a_row_that_has_just_taken_an_archived_part_does_not_go_to_the_archive(sessions):
+    """«В архив» waits for the edit of its own row and is asked over the cells the edit has left: with the article of an archived row in them it is refused."""
+    from app.modules.references.domain import ReferenceValidationError
+    from tests.references.legacy_rows import plant
+    plant(sessions, _part_row(SECOND), archived="дубль")
+    edit = _part_writer(sessions, "правка BAG", FIRST)
+    [live] = _named(sessions, EXISTING[FIRST])
+    result = _behind(sessions, edit, lambda: _attempt(lambda: set_record_archived(
+        RecordArchiveCommand(record_id=live.id, reason="не нужна", actor=ACTOR, now=NOW, archive=True), SqlAlchemyReferencesUnitOfWork(sessions))))
+    assert isinstance(result, ReferenceValidationError) and "В архив нельзя: у строки в архиве «ГОНКА 2,5-4» тот же артикул «ГОНКА 2.5-4»" in str(result), result

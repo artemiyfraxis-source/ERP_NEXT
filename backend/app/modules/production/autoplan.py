@@ -58,6 +58,7 @@ from .domain import (
     add_work_seconds,
     next_working_moment,
 )
+from .cutting import machine_strip
 from .launchable import route_from_document, stage_name, unknown_time_warning
 from .equipment_catalog import EMPTY, EquipmentCatalog
 from .machine_load import MachineStep, _machine, code_mismatch_text, lay_out, operation_occupancies, planned_windows
@@ -170,7 +171,7 @@ def setup_key(
     wires = _join(_mapping(item).get("art") or _mapping(item).get("name") for item in fields.get("wires") or [])
     strip = _mapping(fields.get("strip") or op.get("strip") or (config.get("strip") if kind == "cutWire" else None))
     strip_lengths = "/".join(
-        _text(strip.get(f"len{side.upper()}")) if strip.get(side) else "—" for side in ("a", "b")
+        _text(machine_strip(strip.get(f"len{side.upper()}"))) if strip.get(side) else "—" for side in ("a", "b")
     ) if strip else ""
 
     if kind in CRIMP_TYPES and (applicator or terminal):

@@ -393,6 +393,49 @@ def test_reload_keeps_record_created_in_erp(tmp_path, uow):
     assert sum(result.skipped_edited.values()) == 0  # the new record has no mirror twin
 
 
+def _contact(reel: str, bag: str = "") -> list[str]:
+    """A line of one series of one maker: its mirror key is its place among these lines, the article is no part of it."""
+    return by_header(TER_HEADER, **{"Тип\nразъема": "Обжимной контакт", "Производитель": "JST", "Product Name": "XH", "Series": "SXH", "Артикул\n контакта (REEL)": reel,
+                                    "Артикул\n контакта (BAG)": bag, "От AWG": "28", "До AWG": "22"})
+
+
+def test_every_terminal_of_the_sheet_is_written_or_told_and_why(tmp_path, uow, sessions):
+    """A line that is not written is told once: counted as the ERP's own, named by the row of its article that stayed as it was, or named as not added with what is known of the
+    reason. The count took everything the mirror key passes over, a line of a new article too, which was then named nowhere (third review of #1677). In the output of the command and
+    in the journal, by the articles."""
+    from dataclasses import replace
+    from sqlalchemy import select
+    from app.modules.references.application import EditRecordCommand, FieldEdit, RecordArchiveCommand, delete_record, edit_record, set_record_archived
+    from app.shared.persistence import AuditEventRow
+    sheet = lambda name, *lines: mirror(tmp_path / name, БД_ТЕР=tsv(TER_HEADER, *(_contact(*line) for line in lines)))  # noqa: E731
+    same = [("SXH-001T",), ("SXH-002T",), ("SXH-003T",)]
+    load_mirror(sheet("a", *same, ("SXH-004T",), ("SXH-005T",)), uow, dry_run=False, now=NOW)
+    with uow:
+        there = {record.fields["terArticle"]: record for record in uow.tech_operations.list(tab=TechOperationTab.TERMINAL, query="", limit=100)}
+    edit_record(EditRecordCommand(there["SXH-001T"].id, (FieldEdit("terArticle", "SXH-001T", "SXH-901T"),), ACTOR, NOW), uow)
+    set_record_archived(RecordArchiveCommand(there["SXH-002T"].id, "дубль", ACTOR, NOW, archive=True), uow)
+    delete_record(there["SXH-003T"].id, ACTOR, NOW, uow)
+
+    result = load_mirror(sheet("b", *same, ("SXH-004T", "SXH-901T"), ("SXH-005T",), ("SXH-006T", "SXH-901T")), uow, dry_run=False, now=NOW)
+
+    assert (result.skipped_edited["ter"], result.unrefreshed, result.not_added) == (1, ("SXH-004T",), {
+        "SXH-001T": "её место в листе занимает запись, правленная в ERP или архивная", "SXH-003T": "удалена в ERP, или её место в листе занимала удалённая запись",
+        "SXH-006T": "её артикул BAG «SXH-901T» уже есть у другой строки базы"})
+    with uow:
+        after = {record.fields["terArticle"]: record for record in uow.tech_operations.list(tab=TechOperationTab.TERMINAL, query="", limit=100)}
+    assert set(after) == {"SXH-901T", "SXH-002T", "SXH-004T", "SXH-005T"} and after["SXH-004T"] == there["SXH-004T"]
+    told = [line for line in format_report(result).splitlines() if line.startswith("  БД.ТЕР: «")]
+    assert told == [
+        "  БД.ТЕР: «SXH-004T» — осталась прежней, хотя в ERP не правилась: её строка листа пропущена (та же деталь или то же место в листе — у другой записи)",
+        *(f"  БД.ТЕР: «{article}» — не добавлена: {why}" for article, why in result.not_added.items())]
+    assert format_report(replace(result, not_added={"SXH-007T": ""})).endswith("\n  БД.ТЕР: «SXH-007T» — не добавлена")  # a reason nobody knows is not made up
+    with sessions() as session:
+        journal = [event.details for event in session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "references.tech_snapshot_replaced"))]
+    [told] = [details for details in journal if "terminals_not_added" in details]
+    assert {name: told[name] for name in told if "ter" in name or "skipped" in name} == {
+        "skipped_edited_in_erp": 1, "skipped_deleted_in_erp": 1, "terminals_unrefreshed": ["SXH-004T"], "terminals_not_added": ["SXH-001T", "SXH-003T", "SXH-006T"]}
+
+
 def test_a_row_moved_to_another_base_and_edited_is_not_inserted_again_in_the_base_the_rule_gives(tmp_path, uow):
     # owner 29.10.2026: «Наконечники» and each cable kind are bases of their own (migration 0165); a reload knows a row
     # by its sheet family and mirror key, so a move by hand plus an edit holds

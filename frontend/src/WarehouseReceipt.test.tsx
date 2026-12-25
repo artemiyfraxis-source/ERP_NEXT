@@ -1418,6 +1418,25 @@ it("the rack layout did not load: the header says places are checked by their fo
   expect(await screen.findByText(/раскладка стеллажей не загрузилась: место проверяется по виду/)).toBeInTheDocument();
 });
 
+it("a file with unknown characters says so above the table on a line of its own, and nothing is held", async () => {
+  const remark = "В файле есть знаки без расшифровки (стр. 1, 3) — сверьте количества и цены с документом";
+  const missing = "В документе 2 строки, прочитано 1 — недостающие строки сверьте с документом";
+  mockApi({
+    "POST /api/stock/receipts/scan": () => json({ id: "scan", status: "done", result: {
+      scan_file: "/api/stock/receipts/files/f", note: "", missing, remark, recognised: { supplier: "Поставщик", inn: "", upd_number: "7" },
+      lines: [{ article: "B-2", name: "Разъём B-2", quantity: "20", unit: "шт" }],
+    } }),
+  });
+  await openSupply();
+  fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: [new File(["x"], "upd.pdf", { type: "application/pdf" })] } });
+  const lines = [await screen.findByText(missing), screen.getByText(remark)]; // the whole text of an element each
+  expect(lines.map((line) => line.classList.contains("warning-inline"))).toEqual([true, true]);
+  expect(lines[0].nextElementSibling).toBe(lines[1]);
+  chooseCategories();
+  expect(cellOf("Кол-во", 1)).toHaveValue("20");
+  expect(rowAccept(1)).toBeEnabled();
+});
+
 it("a doubtful quantity of the УПД waits beside the empty cell: the row goes only as confirmed or as typed", async () => {
   const check = "проверьте количество по документу";
   const line = (article: string, extra: Record<string, string> = {}) => ({ article, name: `Разъём ${article}`, quantity: "20", unit: "шт", ...extra });

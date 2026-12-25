@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field as dc_field
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum
@@ -20,6 +20,50 @@ class ReferenceValidationError(ValueError):
 
 class StaleRecordError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class TerminalTwin:
+    """The row of «Терминалы» / «Наконечники» that already has the part being written (`technology.part_keys`)."""
+    article: str  # what is being written …
+    bag: bool = False  # … into the BAG cell, not the REEL one
+    row: str = ""  # that row, by its REEL article; "" — a race lost at the index: which row it is nobody knows
+    row_bag: str = ""  # its BAG article, when the part stands there and not in the REEL cell
+    table: str = ""  # its table; "" — the one being written
+    archived: str | None = None  # why it is in the archive; None — it is live
+
+    @property
+    def place(self) -> str:
+        return f"«{self.row}»" + (f" (артикул BAG «{self.row_bag}»)" if self.row_bag else "") + (f" в таблице «{self.table}»" if self.table else "")
+
+
+@dataclass(frozen=True)
+class SnapshotSkips:
+    """What a reload has not taken from the mirror. `edited` — sheet → its lines passed over because the base keeps its own record, edited in ERP or archived. Of the
+    terminals, by their articles: `unrefreshed` — the rows of the base that stay as they were and are neither edited (where edits are kept) nor archived; `not_added` —
+    the lines whose article no row of the base has after the load → why, "" where nobody knows. That one is asked of the base, not of the paths a line is dropped by:
+    a line of the sheet is in the base or it is named (coordinator 25.12.2026)."""
+    edited: dict[str, int]
+    unrefreshed: tuple[str, ...] = ()
+    not_added: dict[str, str] = dc_field(default_factory=dict)
+
+
+class TerminalTwinError(ReferenceValidationError):
+    """A second row of one part: refused by whoever writes it, and by the UNIQUE index of `terminal_article_keys`."""
+
+    def __init__(self, twin: TerminalTwin) -> None:
+        self.twin = twin
+        found = (f"Артикул BAG «{twin.article}»" if twin.bag else "Эта деталь") + f" уже есть в базе — {twin.place}"
+        if not twin.row:
+            words = f"Деталь «{twin.article}» только что записали другой строкой — обновите список и откройте её"
+        elif twin.archived is not None:
+            words = (f"{found}, но запись в архиве" + (f" (причина: {twin.archived})" if twin.archived else "")
+                     + ". Включите «Архив» над таблицей и верните её из архива — вторую такую запись не создаю")
+        elif twin.bag:
+            words = f"{found}: у детали одна действующая строка, откройте её"
+        else:
+            words = f"{found}: вторую строку не создаю, откройте имеющуюся"
+        super().__init__(words)
 
 
 class ReferenceKind(str, Enum):
@@ -89,6 +133,7 @@ class TechOperationTab(str, Enum):
 # cable bases. A mirror reload replaces a family as a whole and routes each sheet row to its base (`application.
 # replace_snapshot_detailed`); a row moved or edited in ERP is known by (family, mirror key) whatever base it is in.
 TERMINAL_TABS = (TechOperationTab.TERMINAL, TechOperationTab.LUG)
+TERMINAL_TITLES = {TechOperationTab.TERMINAL.value: "Терминалы", TechOperationTab.LUG.value: "Наконечники"}
 EQUIPMENT_TABS = (TechOperationTab.EQUIPMENT, TechOperationTab.MEASURING, TechOperationTab.SUPPORTING,
                   TechOperationTab.APPLICATORS, TechOperationTab.DIES, TechOperationTab.TOOLS)
 # «Группа на экране» of an equipment model (owner 21.11.2026, migration 0216 holds the CHECK): the group of the screen
