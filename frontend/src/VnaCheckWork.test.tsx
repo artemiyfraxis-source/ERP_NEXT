@@ -53,6 +53,17 @@ it("says what goes where now, by the mark on the piece, and one key measures it"
   expect(screen.queryByRole("button", { name: /Повторить меру/ })).toBeNull();
 });
 
+it("says that the limits are preliminary as long as the server does", () => {
+  show(check({ limits_note: "Пределы предварительные — до сверки на стенде" }));
+  expect(screen.getByText("Доля допуска по подключениям, не больше 1. Пределы предварительные — до сверки на стенде")).toBeInTheDocument();
+  cleanup();
+  show(check({ limits_note: "" }));   // сверили: оговорки больше нет; прежний сервер её не присылает
+  expect(screen.getByText("Доля допуска по подключениям, не больше 1")).toBeInTheDocument();
+  cleanup();
+  show(check());
+  expect(screen.getByText("Доля допуска по подключениям, не больше 1")).toBeInTheDocument();
+});
+
 it("lists the check by piece: the share of the tolerance of each connection, the worst with its limit, then the steps to come", () => {
   show(check({ phases: phases({ open_p1: GOOD, short_p1: BAD, load_p1: [0.36, null, null] }) }));
   expect(screen.getAllByRole("rowheader")).toHaveLength(7);
@@ -109,7 +120,7 @@ it("where nothing may be repeated it says why, what to do and who can annul the 
   const result = screen.getByRole("region", { name: "Итог проверки" });
   expect(result).toHaveTextContent("Вне допуска: ХХ розетка, 6650F27-KF, порт 1; Перемычка розетка – розетка, MA6666B-11, между портами.");
   expect(result).toHaveTextContent("Повторить можно только одну меру. Почистите разъёмы, проверьте кабели и проведите проверку заново.");
-  expect(result).toHaveTextContent("Неверна сама проверка — её аннулирует суперадминистратор в карточке ВАЦ.");
+  expect(result).toHaveTextContent("Неверна сама проверка — её аннулирует суперадминистратор: карточка ВАЦ → «Журнал проверок ВАЦ».");
   expect(within(result).getAllByRole("button").map((button) => button.className)).toEqual(["primary vna-big"]);
   cleanup();
   show(failed({ phases: phases(every({ thru: BAD }), { thru: BAD }), repeated: { ...repeatOf("thru", "Перемычка"), reason: "грязь", by: "ОТК", at: "" } }), { due: stops });

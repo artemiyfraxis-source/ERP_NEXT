@@ -2594,9 +2594,10 @@ function ChecksPanel({ state, session, canEdit, busy, act }: {
   const shared = { session, calibration: state.calibration, canEdit, busy, act };
   const going = (kind: VnaBenchCheck["kind"]) => { const check = underway(kind); return check && { now: ["идёт", checkStep(check)].filter(Boolean).join(": "),
     action: check.status === "running" ? "" : "Начать заново…", open: check === working }; };
-  const rows: CheckRow[] = CHECKS.map(({ kind, title, what }) => ({ key: kind, title, what, due: dueText(dueOf(kind)), dueLabel: "Срок", last: lastOf(kind),
+  const note = control?.limits_note ? ` ${control.limits_note}.` : "";
+  const rows: CheckRow[] = CHECKS.map(({ kind, title, what }) => ({ key: kind, title, what: `${what}${note}`, due: dueText(dueOf(kind)), dueLabel: "Срок", last: lastOf(kind),
     action: `Начать${asks(kind)}`, start: () => void begin(kind), ...(kind === "monthly" && anew && { action: "Начать заново…", open: true }), ...going(kind), ...(kind === "weekly" && control && {
-      title: adapter ? `${title} ${adapter.number}` : title, what: `${what}${control.limits_note && ` ${control.limits_note}.`}`, problem: control.compare_problem }) }));
+      title: adapter ? `${title} ${adapter.number}` : title, problem: control.compare_problem }) }));
   if (control && adapter) rows.push({ key: "curve", title: `Эталонная кривая — переход ${adapter.number}`, action: tail && isCurveRun(tail) && canLeave(tail) && tail.status !== "running" ? "Начать заново…" : `Снять кривую${asks("weekly")}`, ...going("reference"),
     what: "Три подключения; с ней сравнивает еженедельная проверка. Действует после утверждения в карточке ВАЦ.", dueLabel: "Действует",
     due: control.waiting ? { text: "ждёт утверждения", tone: "tone-warn" } : curve ? { text: `от ${formatDay(viewerDay(curve.measured_at ?? curve.approved_at))}`, tone: "tone-ok" }

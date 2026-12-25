@@ -22,8 +22,8 @@ from app.shared.persistence import AuditEventRow
 from app.workflows import vna_bench_checks as checks
 from tests.workflows import test_vna_bench_api as stand
 from tests.workflows.test_vna_bench_api import (KIT, annul, calibrate, calibrate_from_waiting, capture, control_heartbeat,  # noqa: F401
-                                                env, matings, measure, post, production_api, session_path, state, straight,
-                                                taken_off, tokens_api, weekly_ready)
+                                                env, gamma, grid, matings, measure, post, production_api, session_path, state,
+                                                straight, taken_off, tokens_api, touchstone, weekly_ready)
 from tests.warehouse.test_vna_jobs import S2_INSTRUMENT
 from tests.workflows.test_vna_bench_api_more import _port_adapters
 
@@ -218,7 +218,7 @@ def test_the_journal_says_the_share_of_each_piece_and_both_series_of_a_repeated_
     pieces = kit()
     rows = measured(pieces, short_p1=1.31)
     assert checks.journal_note(checks.series_of(pieces, rows)) == (
-        "Доля допуска √(U²+δ²) по мерам: ХХ п.1 0,5; КЗ п.1 1,31; СН п.1 0,5; ХХ п.2 0,5; КЗ п.2 0,5; СН п.2 0,5; "
+        "Доля допуска по мерам: ХХ п.1 0,5; КЗ п.1 1,31; СН п.1 0,5; ХХ п.2 0,5; КЗ п.2 0,5; СН п.2 0,5; "
         "перемычка 0,5")
     series = checks.series_of(pieces, [*rows, *connected(pieces[1], ratio=0.62, again=True)], again=["short_p1"])
     note = checks.journal_note(series, "грязь на разъёме")
@@ -260,7 +260,7 @@ def test_the_words_of_a_series_follow_what_is_compared():
             for target, standard in (("port1", "LOAD"), ("thru", "THRU"))]
     assert said == ["СН п.1 — |Г| 0,5 при пределе 0,25", "перемычка — ΔS21 0,5 дБ при пределе 0,25 дБ"]
     assert checks.journal_note([], "", said) == (
-        "Доля допуска √(U²+δ²) по мерам: . Вне допуска до этой проверки: СН п.1 — |Г| 0,5 при пределе 0,25; "
+        "Доля допуска по мерам: . Вне допуска до этой проверки: СН п.1 — |Г| 0,5 при пределе 0,25; "
         "перемычка — ΔS21 0,5 дБ при пределе 0,25 дБ")
 
 
@@ -386,7 +386,7 @@ def test_a_kit_of_both_connectors_passes_from_what_todays_window_sends(env, plan
     assert check["result_text"] == "худшая доля допуска 0 ≤ 1"   # the pieces of the stub are ideal
     assert "перемычка" not in check["phases"][-1]["result_text"] and "ΔS21" in check["phases"][-1]["result_text"]
     [(passed, note)] = journal(env)
-    assert passed and note.startswith("Доля допуска √(U²+δ²) по мерам: ХХ п.1 ") and "; перемычка " in note
+    assert passed and note.startswith("Доля допуска по мерам: ХХ п.1 ") and "; перемычка " in note
     with env["sessions"]() as session:
         assert session.scalar(select(func.count()).select_from(VnaBenchItemRow).where(VnaBenchItemRow.kind == "kit_standards")) == 21
     assert [(due["kind"], due["status"]) for due in state(env)["due"]] == [("weekly", "due"), ("monthly", "ok")]
@@ -735,6 +735,45 @@ def test_a_check_opened_by_the_repeat_goes_on_after_another_run(monthly):
     assert [passed for passed, _note in journal(monthly)] == [True, False, True]   # the first is what the curve of the weekly check rests on
 
 
+def really(env, load=1.023, loss=0.145):  # noqa: F811
+    """The pieces as they are and not as S2VNA describes them: loads of this КСВН, a jumper that takes away so many dB. By default — as they
+    were measured on 16.11.2026."""
+    stub, described = env["stub"], env["stub"].sweep
+
+    def sweep(profile):
+        kind, f = stub.connected[1]["type"], grid(profile)
+        if kind == "LOAD":
+            return touchstone(f, [gamma(load)] * len(f), [complex(1e-6)] * len(f))
+        return touchstone(f, [0j] * len(f), [complex(10 ** (-loss / 20))] * len(f)) if kind == "THRU" else described(profile)
+    stub.sweep = sweep
+
+
+def test_a_good_kit_passes_though_s2vna_describes_it_as_an_ideal_one(monthly):
+    """Till 25.12.2026 the limits left nothing for the pieces themselves: this kit did not pass, and the VNA was stopped."""
+    begin(monthly)
+    really(monthly)
+    press(monthly)
+    check = check_of(monthly)
+    assert (check["status"], check["result_text"], check["limits_note"]) == ("passed", "худшая доля допуска 0,48 ≤ 1", checks.LIMITS_NOTE)
+    said = {phase["key"]: phase["worst"]["text"] for phase in check["phases"]}
+    assert said["load_p1"] == said["load_p2"] == "|Г| 0,011 ≤ 0,029" and said["thru"] == "ΔS21 0,145 ≤ 0,3 дБ"
+    [(passed, note)] = journal(monthly)
+    assert passed and "СН п.1 0,39; " in note and note.endswith("перемычка 0,48")
+
+
+@pytest.mark.parametrize(("piece", "out"), [
+    (dict(load=1.07), "|Г| 0,034 > 0,029"), (dict(loss=0.31), "ΔS21 0,31 > 0,3 дБ"), (dict(loss=-0.11), "ΔS21 0,11 > 0,1 дБ")])
+def test_a_kit_beyond_the_makers_documents_stops_the_vna_and_both_ways_out_are_said(measuring, piece, out):
+    begin(measuring)
+    really(measuring, **piece)
+    press(measuring)
+    check = check_of(measuring)
+    assert check["status"] == "failed" and out in {phase["worst"]["text"] for phase in check["phases"]}
+    assert measure(measuring, state(measuring), expect=409)["detail"] == {"code": "control_failed", "message": (
+        "Последняя проверка «Меры 6650F27 (ежемесячно)» не пройдена — замеры остановлены: пройдите проверку заново или аннулируйте её в "
+        "карточке ВАЦ → «Журнал проверок ВАЦ» (суперадминистратор)")}
+
+
 def test_a_share_just_over_the_limit_never_reads_as_the_limit(monthly, monkeypatch):
     monkeypatch.setattr(checks, "judge_kit_standard", lambda *_of: SimpleNamespace(ratio=1.004, deviation=0.03514, limit=0.035))
     begin(monthly)
@@ -743,7 +782,7 @@ def test_a_share_just_over_the_limit_never_reads_as_the_limit(monthly, monkeypat
     assert (check["status"], check["result_text"]) == ("failed", "худшая доля допуска 1,004 > 1")
     assert check["phases"][2]["result_text"] == "Δ отражения 0,0351 > 0,035 дБ — не годен; по трём подключениям 1,004 допуска"
     [(passed, note)] = journal(monthly)
-    assert not passed and note.startswith("Доля допуска √(U²+δ²) по мерам: ХХ п.1 1,004; ")
+    assert not passed and note.startswith("Доля допуска по мерам: ХХ п.1 1,004; ")
 
 
 def test_a_repeat_is_not_taken_under_a_calibration_that_has_run_out(monthly):

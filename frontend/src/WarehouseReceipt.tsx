@@ -109,7 +109,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   const [printing, setPrinting] = useState<ReadonlySet<string>>(() => new Set());
   // the delivery-wide line under «Категория ГРН для всех строк» (owner 10.12): what the scan said about the lines
   const [scanNote, setScanNote] = useState("");
-  const [scanMissing, setScanMissing] = useState("");
+  const [scanWarnings, setScanWarnings] = useState<string[]>([]); // над таблицей, каждое своей строкой
   /** One «Принять» at a time: the delivery is created by the first one, every next row joins it (never a second one). */
   const chain = useRef<Promise<void>>(Promise.resolve());
   /** The delivery as the queue sees it NOW: a queued «Принять» reads it when it runs, not from the render it was clicked
@@ -495,7 +495,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     setLines(linesRef.current);
     setScanFile(result.scan_file);
     setScanNote(result.note || `Распознано строк: ${next.added}`);
-    setScanMissing([result.missing, result.remark].filter(Boolean).join(". "));
+    setScanWarnings([result.missing, result.remark].flatMap((text) => text ? [text] : []));
     next.lines.forEach((line, index) => { if (line !== before[index] && line.article.trim()) lookup(index, line.article); });
   }
 
@@ -529,7 +529,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
 
   /** «Сканировать»: задание уходит на ПК склада, ответ опрашиваем каждые 1,5 с, не дольше 130 с. */
   async function scanFromScanner(fresh = false) {
-    if (fresh) { setScanPages([]); setScanMissing(""); setScanFile(""); setScanEdo(false); setExpected(null); }
+    if (fresh) { setScanPages([]); setScanWarnings([]); setScanFile(""); setScanEdo(false); setExpected(null); }
     setScanning(true);
     setError("");
     setScanError("");
@@ -591,7 +591,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
       setHeader(headerFromReceipt(saved));
       setScanFile(saved.scan_file ?? "");
       setScanNote(""); // of the scan taken before, not of this delivery
-      setScanMissing("");
+      setScanWarnings([]);
       setScanPages([]);
       setScanEdo(false);
       const next = withTrailingBlank([...lots.map(lineFromLot), ...restored].slice(0, RECEIPT_LIMIT));
@@ -960,7 +960,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     setScanEdo(false);
     setExpected(null);
     setScanNote("");
-    setScanMissing("");
+    setScanWarnings([]);
     setNote("");
     setError("");
     setPlaceRow(null);
@@ -1309,7 +1309,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
               <button type="button" className="primary small" disabled={busy || inFlight.size > 0} onClick={() => setInReceiving(expected.delivery)}>Принять в Приёмке</button>
             </p>
           )}
-          {scanMissing && <p className="warning-inline wr-expected" role="status">{scanMissing}</p>}
+          {scanWarnings.map((text) => <p key={text} className="warning-inline wr-expected" role="status">{text}</p>)}
           <div className="wr-table-tools">
             <span className="rg-hint">Место — в первой строке (можно сканером), Enter копирует вниз · серым — по артикулу · Ctrl+V — блок из Excel</span>
             <span className="rg-spacer" />

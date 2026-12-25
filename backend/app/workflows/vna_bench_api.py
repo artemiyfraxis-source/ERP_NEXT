@@ -3595,13 +3595,16 @@ def retry(session_id: UUID, payload: RetryInput, principal: Person, now: Now, fa
         # The step runs again for its own object and with its own chain: the operator must be looking at these. The reading
         # before a repeated step (`retry_check`) has none of its own: the steps after it have.
         lost = _lost_object(row)
-        if lost is not None and lost["kind"] in MEASURING:
+        # Not with a calibration that has run out: then nothing is recorded whatever is on the cables (`_judge`), the step only finds that
+        # out and gives the session back to «Откалибровать» — and no window offers another way there, nor «Снято».
+        in_force = not bench.calibration_refusal(row.calibrated_at, now)
+        if lost is not None and lost["kind"] in MEASURING and in_force:
             refuse_a_piece(uow, row)
         if lost is not None:
             _refuse_another_object(uow, row, lost, payload)
         if lost is not None and lost["kind"] in ITEMS:
             _refuse_changed_chain(uow, row, lost, payload.chain_token, retry=True)
-        if lost is not None and lost["kind"] == "control_standard":
+        if lost is not None and lost["kind"] == "control_standard" and in_force:
             refuse_weekly_sweep(uow, row, lost, payload.mode)
         # The same connection is swept again — ERP cannot see whether it was re-screwed: one key, counted once.
         if (connection := _lost_connection(uow, row)) is not None:
@@ -5343,8 +5346,8 @@ def _gates(uow, row, now, kind):
     if kind in MEASURING:
         failed = [d for d in VnaCheckRepository(uow.session).due(row.instrument_id, now) if d["status"] == "failed"]
         if failed:
-            raise Refusal("control_failed", f"Последняя проверка «{failed[0]['label']}» не пройдена — замеры остановлены "
-                                            "до выяснения причины (СТО ФРАК-002-2026, разд. 14)")
+            raise Refusal("control_failed", f"Последняя проверка «{failed[0]['label']}» не пройдена — замеры остановлены: пройдите проверку "
+                                            "заново или аннулируйте её в карточке ВАЦ → «Журнал проверок ВАЦ» (суперадминистратор)")
         from .vna_bench_checks import refuse_a_piece   # the checks import this module
         refuse_a_piece(uow, row)
 

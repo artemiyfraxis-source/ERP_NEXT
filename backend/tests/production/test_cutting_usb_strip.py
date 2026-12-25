@@ -54,16 +54,15 @@ def test_the_cutting_machine_gets_one_strip_length_of_a_usb_card(card, stripped)
     assert not [text for values in queue for text in values["warnings"] if "длина зачистки" in text]
 
 
-def test_a_range_in_the_cut_is_what_the_queue_cannot_read():
-    """What the fixture guards against: the same card with the range left in the cut."""
+def test_a_card_built_with_the_range_in_the_cut_gives_the_same_number():
+    """A card issued before the generator sent one number: the larger of its range (owner 07.12, test_cutting_strip_range.py)."""
     config = deepcopy(FIXTURE["mixedWire"])
     wire = next(op for op in config["ops"] if op["type"] == "cutWireStrip" and op["strip"]["lenA"] == "4")
     wire["strip"].update(lenA="3–4", lenB="3–4")
 
     _queue, lines = _cuts(config)
 
-    assert [line["warnings"] for line in lines if line["art"] == "МГТФ 0,12 красный"] == [
-        ["нет в ЭТК: длина зачистки А", "нет в ЭТК: длина зачистки Б"]]
+    assert [(line["strip_a"]["length_mm"], line["strip_b"]["length_mm"], line["warnings"]) for line in lines if line["art"] == "МГТФ 0,12 красный"] == [("4", "4", [])]
 
 
 def _nominal(recipe: dict) -> tuple[Decimal | None, Decimal | None]:

@@ -5,7 +5,8 @@ One append-only record per check written by the VNA program on the VNA's own car
   test and LOAD on both ports: no numbers, passed); older rows hold the confidence test (4.1 limits) and both LOADs;
 - flex — the cable bend check (10.6): LOAD on each cable end stays ≤ 1.06 and S21/S12 of a thru within ±0.05 dB;
 - control_standard — weekly: the control adapter (СИ.009) against its stored reference curve, deviation ≤ U;
-- kit_standards — monthly: the 6650F27 standards against their description, √(U² + δ²) (МП п. 10.6.61).
+- kit_standards — monthly: the 6650F27 standards against their description, within the U of the VNA and what the makers' documents
+  allow the standard itself (МП п. 10.6.61, `KitTolerance`).
 The verdict is recomputed here and by CHECK constraints in the database: a record whose numbers disagree with its
 verdict cannot be stored.
 """
@@ -341,36 +342,35 @@ def kit_response(standard: KitStandard, hz: float, system_z0: float = 50.0) -> c
     return numerator / denominator
 
 
-# РЭ S50180 ч. 1 вер. 26.1, табл. 13 (СТО ФРАК-002-2026 ред. 2, 14): the error of the LOAD description, ±0,005 up to
-# 10 GHz and ±0,008 above. The 0,05 there is the LOAD's own |Γ| limit, not the error of its description.
-LOAD_DESCRIPTION_GAMMA = ((10e9, 0.005), (math.inf, 0.008))
+# S2VNA describes the loads and the jumper of the 6650F27 as ideal ones, and no file says what they really are. So the makers' documents
+# decide what the piece itself may take (25.12.2026; preliminary until they are compared with the real kit and СТО изм. 3 is signed):
+# - a load reflects «≤ −31 дБ» by the passport of the kit (раздел 2, табл. 1, с. 2). The limit before was of РЭ S50180 ч. 1, табл. 13 —
+#   ±0,005 to 10 GHz, ±0,008 above: of a load whose actual value has been determined, and a good one of ours could not pass by it;
+# - the jumper takes away up to 0,2 dB, as an adapter of its kind may (РЭ ADP1A, табл. 2.6, с. 19); its own passport gives no figure. It
+#   never adds: what comes out above the description is the VNA's.
+LOAD_OWN_GAMMA = 0.0282
+THRU_OWN_LOSS_DB = 0.2
 
 
 @dataclass(frozen=True)
 class KitTolerance:
-    """δ — the uncertainty of the standard's description (МП п. 10.6.61). LOAD: described Γ = 0 with the description
-    error of РЭ ч. 1, табл. 13 per band (`LOAD_DESCRIPTION_GAMMA`; a band edge belongs to the lower band). OPEN, SHORT
-    and thrus have no stated δ in the documents: 0, the stricter criterion — U alone."""
+    """δ — what the description of a standard leaves out, beside the U of the VNA (МП п. 10.6.61). OPEN and SHORT have none in the
+    documents: 0, the stricter criterion — U alone."""
     reflection_db: float = 0.0
-    load_gamma: tuple[tuple[float, float], ...] = LOAD_DESCRIPTION_GAMMA   # (to Hz, ±|Γ|)
+    load_gamma: float = LOAD_OWN_GAMMA
     thru_db: float = 0.0
+    thru_loss_db: float = THRU_OWN_LOSS_DB   # downwards only, on top of the rest
 
     def __post_init__(self):
-        if isinstance(self.load_gamma, (int, float)):   # one value for the whole band
-            object.__setattr__(self, "load_gamma", ((math.inf, float(self.load_gamma)),))
-        values = (self.reflection_db, self.thru_db, *(value for _, value in self.load_gamma))
-        if not self.load_gamma or not all(math.isfinite(v) and v >= 0 for v in values):
+        if not all(math.isfinite(value) and value >= 0 for value in (self.reflection_db, self.load_gamma, self.thru_db, self.thru_loss_db)):
             raise ProductionValidationError("Погрешность описания меры не может быть отрицательной.")
-
-    def load_at(self, hz: float) -> float:
-        return next((value for top, value in self.load_gamma if hz <= top), self.load_gamma[-1][1])
 
 
 @dataclass(frozen=True)
 class KitCheck:
-    ratio: float       # the worst deviation / √(U² + δ²); ≤ 1 passes
+    ratio: float       # the worst deviation / its limit; ≤ 1 passes
     deviation: float
-    limit: float
+    limit: float       # of a thru: the wider one where it passed less than its description, the narrower where it passed more
 
 
 def kit_standard(standard: KitStandard, port: int, sweeps: Sequence[TwoPort], tolerance: KitTolerance = KitTolerance(),
@@ -386,12 +386,13 @@ def kit_standard(standard: KitStandard, port: int, sweeps: Sequence[TwoPort], to
             model = kit_response(standard, hz)
             if standard.type == "THRU":
                 limit = math.hypot(tx_u(hz), tolerance.thru_db)
-                pairs = [(abs(db(data.trace(name)[index]) - db(model)), limit) for name in ("S21", "S12")]
+                off = [db(data.trace(name)[index]) - db(model) for name in ("S21", "S12")]
+                pairs = [(abs(one), limit + (tolerance.thru_loss_db if one < 0 else 0.0)) for one in off]
             else:
                 measured = data.trace("S11" if port == 1 else "S22")[index]
                 if standard.type == "LOAD":
                     u = vswr_u(hz, 1.0) / 2   # near Γ = 0 a VSWR error δS is a |Γ| error of δS/2
-                    pairs = [(abs(abs(measured) - abs(model)), math.hypot(u, tolerance.load_at(hz)))]
+                    pairs = [(abs(abs(measured) - abs(model)), math.hypot(u, tolerance.load_gamma))]
                 else:
                     pairs = [(abs(db(measured) - db(model)), math.hypot(reflection_u_db(hz), tolerance.reflection_db))]
             for deviation, limit in pairs:

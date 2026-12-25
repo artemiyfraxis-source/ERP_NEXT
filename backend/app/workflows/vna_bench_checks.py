@@ -320,7 +320,7 @@ def journal_note(series: Sequence[Series], reason: str = "", left_out: Sequence[
     shares = "; ".join(f"{one.measure.short} {share_text(one.ratio)}"
                        + (f" (повтор, первая серия {share_text(first[one.measure.key])})" if one.again else "")
                        for one in deciding(series))
-    return (f"Доля допуска √(U²+δ²) по мерам: {shares}" + (f". Причина повтора: {reason}" if reason else "")
+    return (f"Доля допуска по мерам: {shares}" + (f". Причина повтора: {reason}" if reason else "")
             + (f". Вне допуска до этой проверки: {'; '.join(left_out)}" if left_out else ""))
 
 
@@ -332,7 +332,7 @@ FLEX_PHASES = (("load_p1", "LOAD на кабеле порта 1, кабель и
                ("thru_flex", "Перемычка, кабели изогнуты", "thru_bent"))
 REFERENCE = "reference"   # the mode of a weekly run that takes a new curve
 OF_A_CURVE = and_(VnaBenchItemRow.kind == "control_standard", VnaBenchItemRow.result["mode"].as_string() == REFERENCE)   # a connection of one
-LIMITS_NOTE = "Пределы предварительные — до сверки на стенде"   # until the bench check with the owner; then these words go
+LIMITS_NOTE = "Пределы предварительные — до сверки на стенде"   # of the three checks alike; goes when СТО изм. 3 is signed
 FLEX_DROPPED = "Шевеление кабелей отменено владельцем (26.11.2026): после калибровки АКМ оно не нужно"
 NEWER_CHECK = "После этой проверки начата новая — продолжайте её"
 HOLDS = {name: f"Идёт {what}: сначала закончите её" for name, what in (
@@ -487,10 +487,10 @@ def _check_view(uow, row, run, all_runs, items, commands, holds: str | None = No
     # its result for a passed weekly check, nor go on with it (`check_next`).
     kind = REFERENCE if run.get("mode") == REFERENCE else CHECK_NAMES[run["kind"]]
     return dict(id=run["run_id"], version=row.version, kind=kind, status=status, phases=view,
-                result_text=text, refusal=refusal, holds=holds, on_cables=on_cables,
+                result_text=text, refusal=refusal, holds=holds, on_cables=on_cables, limits_note=LIMITS_NOTE if monthly or weekly else "",
                 started_at=started, finished_at=finals[-1].created_at if finished else None,
                 **({"journaled": bool(finals), **_repeat_view(row, run, made, rows, series)} if monthly
-                   else dict(mode=run.get("mode") or "compare", number=run["number"], limits_note=LIMITS_NOTE, approved=approved,
+                   else dict(mode=run.get("mode") or "compare", number=run["number"], approved=approved,
                              shared=run.get("stand_use") == "shared") if weekly else {}))
 
 
@@ -1248,4 +1248,5 @@ def _kit(uow, repository, row, command, artifact, item, data, now):
                       check_text=f"худшая доля допуска {share_text(worst)} {against(worst, 1)} 1")
     _add(repository, row, command, artifact.id, item, "pass" if ratio <= 1 else "fail", result, now)
     return {} if result.get("check_passed", True) else dict(
-        error="Меры набора вне допуска — замеры остановить до выяснения причины (СТО разд. 14)")
+        error="Меры набора вне допуска — замеры остановлены: пройдите проверку заново или аннулируйте её в карточке ВАЦ → "
+              "«Журнал проверок ВАЦ» (суперадминистратор)")

@@ -92,7 +92,7 @@ it("an overdue check says which, since when, the last one and whether it stops t
   // Сервер шлёт UTC: четверть первого ночи 21-го в цехе — это ещё 20-е по UTC.
   expect(checkNotice({ ...due, due_at: "2026-12-20T23:15:00Z" })?.head).toBe("Еженедельная проверка ВАЦ просрочена с 21.12");
   expect(checkNotice({ ...due, last_at: null })?.rest).toBe("раньше не выполнялась, замеры не остановлены");
-  expect(checkNotice({ ...due, kind: "monthly", status: "failed" })).toEqual({ head: "Ежемесячная проверка ВАЦ не пройдена", rest: "замеры остановлены, пока её не пройдут", failed: true });
+  expect(checkNotice({ ...due, kind: "monthly", status: "failed" })).toEqual({ head: "Ежемесячная проверка ВАЦ не пройдена", rest: "замеры остановлены, пока её не пройдут или не аннулируют", failed: true });
   expect(checkNotice({ ...due, status: "ok" })).toBeNull();
   const never = { ...due, status: "due" as const, due_at: null, last_at: null };
   expect(checkNotice(never)).toEqual({ head: "Еженедельная проверка ВАЦ ещё не выполнялась", rest: "замеры не остановлены", failed: false });
@@ -104,7 +104,7 @@ it("next to a check that has stopped the measurements no other line says they ar
     { kind: "monthly" as const, due_at: null, last_at: "2026-12-22T08:00:00+01:00", status: "failed" as const }];
   const { container, rerender } = render(<VnaCheckNotice state={{ due } as VnaBenchState} />);
   const lines = () => [...container.querySelectorAll("p")].map((line) => line.textContent);
-  expect(lines()).toEqual(["Ежемесячная проверка ВАЦ не пройдена замеры остановлены, пока её не пройдут", "Еженедельная проверка ВАЦ просрочена с 20.12 последняя 14.12"]);
+  expect(lines()).toEqual(["Ежемесячная проверка ВАЦ не пройдена замеры остановлены, пока её не пройдут или не аннулируют", "Еженедельная проверка ВАЦ просрочена с 20.12 последняя 14.12"]);
   expect(container.querySelector(".vb-notice")).toHaveAttribute("data-tone", "danger");
   rerender(<VnaCheckNotice state={{ due: [{ ...due[0], due_at: null, last_at: null, status: "due" }, due[1]] } as VnaBenchState} />);
   expect(lines()[1]).toBe("Еженедельная проверка ВАЦ ещё не выполнялась");

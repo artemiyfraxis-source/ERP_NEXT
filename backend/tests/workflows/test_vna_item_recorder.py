@@ -4,6 +4,7 @@ every door is tried with the piece of a check on the cables, each way it may hav
 recorded. Then once more with the doors left open: the recorder alone holds. The stub agent answers for the instrument."""
 
 import ast
+import re
 from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
@@ -15,6 +16,7 @@ from sqlalchemy.exc import OperationalError
 import app as erp
 from app.modules.production import vna_bench as bench
 from app.modules.production.infrastructure import ProductionInstrumentFileRow, ProductionVswrMeasurementRow
+from app.modules.production.rf_kit_characterization_infrastructure import RfStandardCharacterizationRow
 from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaSessionRepository, VnaSessionRow
 from app.modules.production.vna_sessions import SessionConflict
 from app.modules.warehouse.label_jobs import LabelJobRow
@@ -22,17 +24,18 @@ from app.shared.persistence import AuditEventRow
 from app.workflows import vna_bench_api
 from app.workflows import vna_bench_checks as checks
 from tests.workflows import test_kit_characterization_bench as of_a_kit
-from tests.workflows.test_vna_bench_api import (capture, control_heartbeat, env, matings, measure, post, production_api, retry,  # noqa: F401
-                                                session_path, state, taken_off, tokens_api)
-from tests.workflows.test_vna_bench_failures import HUNG, fail, heal
-from tests.workflows.test_vna_check_guard import ITEMS, answers, begin_check, first_press, line, refusal, stand, to_take_off  # noqa: F401
-from tests.workflows.test_vna_control_api import connector, later, weekly  # noqa: F401
+from tests.workflows.test_vna_bench_api import (calibrate_from_waiting, capture, control_heartbeat, env, matings, measure, post,  # noqa: F401
+                                                production_api, retry, session_path, state, taken_off, tokens_api)
+from tests.workflows.test_vna_bench_failures import HUNG, NOT_SENT, fail, heal
+from tests.workflows.test_vna_check_guard import ITEMS, answers, begin_check, first_press, line, press, refusal, stand, to_take_off  # noqa: F401
+from tests.workflows.test_vna_control_api import CHANGED_BEFORE, connector, later, weekly  # noqa: F401
 from tests.workflows.test_kit_characterization_bench import bench_env, env as kit_env  # noqa: F401
 
 WAYS = ("accepted", "lost", "refused")   # what became of «Измерить» of the check: its connection taken, its sweep lost, the request refused
 SAID = refusal("ВО.009")   # by a door, before the sweep; and by the recorder, of a sweep that was made:
 DROPPED = {"code": "check_piece", "message": "Замер не записан: на кабелях мог стоять ВО.009 (проверка ВАЦ)"}
 RECORDED = ("production.instrument_file_uploaded", "production.vswr_recorded", "production.vna_bench_remeasure")
+TIMES = {HUNG: 1, NOT_SENT: 3}   # answers in a row that lose a sweep for good: a command that never left ERP gives out twice more by itself
 
 
 def written(env) -> dict:  # noqa: F811
@@ -59,9 +62,9 @@ def press_check(env, way):  # noqa: F811
     first_press(env, "denied" if way == "refused" else way)
 
 
-def lose(env, target):  # noqa: F811
+def lose(env, target, error=HUNG):  # noqa: F811
     """The sweep of the item is lost; what the window shows then."""
-    fail(env, "capture", HUNG, times=1)
+    fail(env, "capture", error, times=TIMES[error])
     measure(env, state(env), target)
     env["stub"].drive()
     heal(env)
@@ -263,6 +266,39 @@ def test_a_check_pressed_while_the_item_is_swept_leaves_no_measurement_of_the_it
     assert state(stand)["session"]["items"][-1]["verdict"]["final"] and written(stand)["rows"] == before["rows"] + 1
 
 
+@pytest.mark.parametrize("error", [HUNG, NOT_SENT], ids=["swept", "never sent"])
+@pytest.mark.parametrize("lost", ["a СИ", "a connection of the curve"])
+def test_a_calibration_that_has_run_out_does_not_shut_the_way_to_a_new_one(stand, lost, error):  # noqa: F811
+    """A sweep is lost, «Измерить» of a check is refused, and then the calibration is four hours old. The window offers no «Снято» any more
+    and lets nobody calibrate before «Повторить»: refused as well, it would leave the operator nothing but to stop the session. It reads the
+    instrument, records nothing — the calibration is asked before anything else is — and gives the session back to «Откалибровать»."""
+    begin_check(stand, "reference")
+    if lost == "a СИ":
+        lose(stand, stand["items"]["СИ"], error)
+        press_check(stand, "refused")
+        refused = SAID
+    else:
+        fail(stand, "capture", error, times=TIMES[error])
+        press(stand)
+        heal(stand)
+        connector(stand, "3.5mm")   # the card of a cable was put right meanwhile
+        refused = CHANGED_BEFORE
+    before = written(stand)
+    assert retry(stand, state(stand), 409)["detail"] == refused and to_take_off(stand) == line("ВО.009")
+    stand["clock"].now += timedelta(hours=4, minutes=1)
+    control_heartbeat(stand["agent"], version=checks.KIT_AGENT)
+    view = state(stand)
+    assert view["session"]["can_retry"] and not view["session"]["failure"]["go_on"] and to_take_off(stand) is None
+    retry(stand, view)
+    stand["stub"].drive()
+    view = state(stand)
+    assert (view["session"]["state"], view["calibration"]["valid"], written(stand)) == ("ready", False, before)
+    calibrate_from_waiting(stand, view)   # the ACM is where ВО.009 was
+    measure(stand, state(stand), stand["items"]["СИ"])
+    stand["stub"].drive()
+    assert state(stand)["session"]["items"][-1]["verdict"]["final"] and written(stand)["rows"] == before["rows"] + 1
+
+
 def test_what_was_not_recorded_names_the_piece_whatever_it_is():
     left = [checks.OnCables(dict(id="1", kind=kind, piece=piece), 0).dropped for kind, piece in (
         ("control_standard", "ВО.009"), ("kit_standards", "КЗ розетка 6650F27-DF"), ("kit_standards", "Перемычка розетка – розетка MA6666B-11"))]
@@ -339,47 +375,154 @@ def test_a_refused_repeat_of_a_step_of_the_check_is_a_press_too(stand, page):  #
 
 # ---- by the code itself: nobody else writes a measurement of an item ------------------------------------------------------
 
+BENCH, CHECKS, CONTROL = "workflows/vna_bench_api.", "workflows/vna_bench_checks.", "workflows/vna_control_api."
+UPLOAD, PLAN, STOCK = "workflows/coax_vswr_api.", "workflows/vna_measurement_api.", "workflows/purchasing_items_stock."
+VSWR, ROWS, PRODUCTION = "modules/production/vswr.", "modules/production/infrastructure.", "modules/production/"
+SWEPT, KEPT, A_CHECK, NAMESAKE = "at the sweep", "the store itself", "not an item: the row of a check", "not an item: a namesake"
 RECORDERS = {"_instrument", "_assembly", "_adhoc", "_kit_capture", "_auto_record"}
+# What a measurement of an item is written down with, and everybody in the whole application who uses it, each with the reason why he may.
+# A sweep of the bench goes through `_record_item`, which asks what is on the cables. «By hand» — what does not come from the cables now: a
+# file somebody has chosen, a decision on a measurement that is recorded. A new writer in any module fails the test: it goes through the
+# recorder, or it is named here and says why it need not.
+# «Row()» — a row of this table is made; «owner.method» — of a repository; «[key]» — a key of a record; else a function, by its name.
+WRITERS = {
+    # the row of a sweep: from the table up to the answer of the instrument, where every sweep comes from
+    "VnaBenchItemRow()": {PRODUCTION + "vna_session_infrastructure.VnaSessionRepository.add_item": KEPT},
+    "add_item": {BENCH + "_add": SWEPT, STOCK + "build_match_index": NAMESAKE, STOCK + "run_import": NAMESAKE},
+    "_add": {**{BENCH + name: SWEPT for name in ("_instrument", "_instrument_pair", "_assembly", "_adhoc")}, BENCH + "_load": A_CHECK,
+             **{CHECKS + name: A_CHECK for name in ("_flex", "_control", "_curve_connection", "_kit")}},
+    "_instrument_pair": {BENCH + "_instrument": SWEPT},
+    **{name: {BENCH + "_record_item": SWEPT} for name in ("_adhoc", "_kit_capture", "_auto_record")},
+    "_instrument": {BENCH + "_record_item": SWEPT, "workflows/qc_plan_api.build_plan": NAMESAKE,
+                    "modules/warehouse/labels/defaults.default_template": NAMESAKE},
+    "_assembly": {BENCH + "_record_item": SWEPT, "modules/techcards/partner_feed._project": NAMESAKE},
+    "_record_item": {BENCH + "_judge": SWEPT},
+    "_judge": {BENCH + "complete_command": SWEPT},
+    "complete_command": {PLAN + "command_result": SWEPT},
+    # an attempt of a КБ
+    "ProductionVswrMeasurementRow()": {ROWS + "SqlAlchemyVswrRepository.add": KEPT},
+    "SqlAlchemyVswrRepository.add": {},   # many read by one of their own; written is through the unit of work
+    "vswr.add": {VSWR + "_record_attempt": SWEPT, VSWR + "border_decision": "by hand", VSWR + "confirm_pass": "by hand"},
+    "_record_attempt": {VSWR + "record_vswr": SWEPT, VSWR + "preview_vswr": "not an item: judged and never kept"},
+    "record_vswr": {BENCH + "_assembly": SWEPT, UPLOAD + "upload_measurement": "by hand: a file the ОТК has chosen",
+                    PLAN + "record_session": "by hand: a session by the plan of a КБ, where no check can be begun"},
+    "border_decision": {BENCH + "decide": "by hand: «Принять» or «Брак» of a recorded one"},
+    "confirm_pass": {BENCH + "confirm": "by hand: the «годен» of a recorded one"},
+    # a file on the card of a СИ
+    "ProductionInstrumentFileRow()": {ROWS + "SqlAlchemyInstrumentFileRepository.add": KEPT},
+    "SqlAlchemyInstrumentFileRepository.add": {},
+    "instrument_files.add": {BENCH + "_card_file": SWEPT, PRODUCTION + "quality.attach_instrument_file": "by hand"},
+    "attach_instrument_file": {PRODUCTION + "api.upload_instrument_file": "by hand: a file somebody has chosen"},
+    "_card_file": {BENCH + "_record_series": SWEPT, BENCH + "_record_pair": SWEPT, CONTROL + "_put_in_force": "not an item: an approved curve"},
+    "_record_pair": {BENCH + "_record_series": SWEPT},
+    "_record_series": {BENCH + "_auto_record": SWEPT, BENCH + "record": "by hand: «Записать в карточку» of a recorded one",
+                       BENCH + "record_instrument_measurement": "by hand"},
+    "record_instrument_measurement": {"workflows/instrument_concessions_api.grant_concession": "by hand: a decision on a recorded one"},
+    # a piece of a kit: its sweeps in the session, then the curve of them
+    "[captures]": {BENCH + "_kit_capture": SWEPT, BENCH + "_session_setup": "not an item: a new session has none", BENCH + "_kit_view": "not an item: shown",
+                   "modules/warehouse/vna_jobs_api.recent": NAMESAKE},
+    "RfStandardCharacterizationRow()": {PRODUCTION + "rf_kit_characterization_infrastructure.RfKitRepository.append_revision": KEPT},
+    "append_revision": {BENCH + "characterization_save": "by hand: «Сохранить» of recorded sweeps"},
+}
+TABLES = {row.__tablename__: f"{row.__name__}()" for row in (
+    VnaBenchItemRow, ProductionVswrMeasurementRow, ProductionInstrumentFileRow, RfStandardCharacterizationRow)}
 
 
-def functions() -> dict[tuple[str, str], list[ast.AST]]:
-    """Every function of the application by its module and name (its inner ones in it as well); "" — what a module does outside of them."""
-    found: dict[tuple[str, str], list[ast.AST]] = {}
-    for path in Path(erp.__file__).parent.rglob("*.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                found.setdefault((path.stem, node.name), []).append(node)
-        found[path.stem, ""] = [node for node in tree.body if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ImportFrom))]
+def last(name: str) -> str:
+    return name.rsplit(".", 1)[-1]
+
+
+def functions_of(tree: ast.Module) -> dict[str, list[ast.AST]]:
+    """The functions of a module and the methods of its classes, inner ones in them; "" — what is outside of all."""
+    found: dict[str, list[ast.AST]] = {}
+    for node in tree.body:
+        for one in node.body if isinstance(node, ast.ClassDef) else [node]:
+            name = one.name if isinstance(one, (ast.FunctionDef, ast.AsyncFunctionDef)) else ""
+            found.setdefault(f"{node.name}.{name}" if name and one is not node else name, []).append(one)
     return found
 
 
-def name_of(node) -> str:
-    return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ""
+def imported(tree: ast.Module) -> list[tuple[str, ast.alias]]:
+    return [(last(node.module or ""), one) for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) for one in node.names]
 
 
-def test_no_other_function_writes_a_measurement_of_an_item():
-    parts = {key: [one for node in nodes for one in ast.walk(node)] for key, nodes in functions().items()}
-    uses = {key: {name_of(one) for one in inside} for key, inside in parts.items()}
-    calls = {key: {name_of(one.func) for one in inside if isinstance(one, ast.Call)} for key, inside in parts.items()}
-    keys = {key: {one.value for each in inside if isinstance(each, ast.Dict) for one in each.keys if isinstance(one, ast.Constant)} for key, inside in parts.items()}
-    bench_modules = {module for module, _ in parts if module.startswith("vna_")}
+def uses(nodes: list[ast.AST], renamed: dict[str, str]) -> set[str]:
+    """What a function uses, in the words of `WRITERS`. `renamed` — what its module has imported under another name."""
+    inside, given = [one for node in nodes for one in ast.walk(node)], {}
 
-    def who(name, where=uses, modules=("vna_bench_api", "vna_bench_checks")):
-        return {function for (module, function), names in where.items() if name in names and module in modules}
-    # The row of a sweep is made in one place, and asked for by its recorder: of an item, or of a check and of the LOAD of an old calibration.
-    assert {key for key, names in calls.items() if "VnaBenchItemRow" in names} == {("vna_session_infrastructure", "add_item")}
-    assert who("add_item", modules=bench_modules) == {"_add"}
-    of_an_item, of_a_check = {"_instrument", "_instrument_pair", "_assembly", "_adhoc"}, {"_flex", "_control", "_curve_connection", "_kit", "_load"}
-    assert who("_add") == of_an_item | of_a_check and who("_instrument_pair") == {"_instrument"}
-    # The record of a КБ, the piece of a characterized kit.
-    assert who("record_vswr") == {"_assembly"} and who("captures", keys) == {"_kit_capture"}
-    # The files on a card: at the sweep, or by hand of rows that are recorded already; and the curve of a control adapter.
-    assert {function for (_, function), names in uses.items() if "_card_file" in names} == {"_record_series", "_record_pair", "_put_in_force"}
-    assert who("_record_pair") == {"_record_series"}
-    assert who("_record_series") == {"_auto_record", "record", "action", "record_instrument_measurement"}   # `action` — of `record`
-    # And every recorder is reached through one function, which is reached by the answer of the instrument alone.
-    for recorder in RECORDERS:
-        assert who(recorder, modules=bench_modules) == {"_record_item"}, recorder
-    assert who("_record_item", modules=bench_modules) == {"_judge"} and who("_judge") == {"complete_command"}
-    assert {"on_the_cables", *RECORDERS} <= uses["vna_bench_api", "_record_item"]
+    def names(node) -> set[str]:
+        if isinstance(node, ast.Call):
+            return names(node.func)
+        if isinstance(node, ast.Name):
+            return {renamed.get(node.id, node.id), *given.get(node.id, ())}
+        return {node.attr} if isinstance(node, ast.Attribute) else set()
+    for node in inside:   # another name given in here: `table = SomeRow`, `store = uow.vswr`, `files = SomeRepository(session)`
+        for to in node.targets if isinstance(node, ast.Assign) else ():
+            for name, value in zip(to.elts, node.value.elts) if isinstance(to, ast.Tuple) and isinstance(node.value, ast.Tuple) else [(to, node.value)]:
+                if isinstance(name, ast.Name):
+                    given.setdefault(name.id, set()).update(names(value))
+    found = {name for one in inside if isinstance(one, (ast.Name, ast.Attribute)) for name in names(one)}
+    for one in inside:
+        if isinstance(one, ast.Attribute):
+            found |= {f"{owner}.{one.attr}" for owner in names(one.value)}
+        elif isinstance(one, ast.Call):   # the row itself, or `insert(SomeRow)`, `bulk_insert_mappings(SomeRow, …)`
+            found |= {f"{name}()" for each in (ast.walk(one) if any("insert" in name for name in names(one.func)) else [one.func]) for name in names(each)}
+        elif isinstance(one, ast.keyword):
+            found.add(f"[{one.arg}]")
+        elif isinstance(one, ast.Constant) and isinstance(one.value, str):
+            found |= {TABLES.get(table, "") for table in re.findall(r'insert\s+into\s+"?(\w+)', one.value, re.IGNORECASE)}
+        for key in one.keys if isinstance(one, ast.Dict) else [one.slice] if isinstance(one, ast.Subscript) and isinstance(one.ctx, ast.Store) else ():
+            found |= {f"[{key.value}]"} if isinstance(key, ast.Constant) else set()
+    return found
+
+
+def test_nobody_else_in_the_whole_application_writes_a_measurement_of_an_item():
+    root, found, doors, taken = Path(erp.__file__).parent, {what: set() for what in WRITERS}, set(), set()
+    words = {*TABLES, *(word for what in WRITERS for word in re.findall(r"\w+", what) if word != "add")}
+    for path in root.rglob("*.py"):
+        text, module = path.read_text(encoding="utf-8"), path.relative_to(root).with_suffix("").as_posix()
+        if not any(word in text for word in words):
+            continue
+        tree = ast.parse(text)
+        taken |= {(home, one.name) for home, one in imported(tree)}
+        renamed = {one.asname: one.name for _, one in imported(tree) if one.asname}
+        for name, nodes in functions_of(tree).items():
+            for what in WRITERS.keys() & uses(nodes, renamed):
+                found[what].add(f"{module}.{name}")
+            doors |= {f"{module}.{name}" for node in nodes if any(
+                last(ast.unparse(by.func)) in ("post", "put", "patch") for by in getattr(node, "decorator_list", ()) if isinstance(by, ast.Call))}
+    assert found == {what: set(who) for what, who in WRITERS.items()}
+    # The list is whole: whoever writes is written for in his turn, up to a request — of the agent of the VNA, or of a person.
+    whole = {last(what) for what in WRITERS}
+    ends = {name for who in WRITERS.values() for name, why in who.items() if last(name) not in whole and not why.startswith("not an item")}
+    assert ends <= doors and not {(last(name.rpartition(".")[0].replace("/", ".")), last(name)) for name in ends} & taken
+    # And the recorder asks, whatever it is going to write.
+    bench_api = functions_of(ast.parse(Path(vna_bench_api.__file__).read_text(encoding="utf-8")))
+    assert {"on_the_cables", *RECORDERS} <= uses(bench_api["_record_item"], {})
+
+
+@pytest.mark.parametrize(("source", "what"), [pytest.param(source, what, id=name) for name, what, source in (
+    ("a function under another name", "record_vswr",
+     "from .vswr import record_vswr as keep\ndef door(uow, one):\n    return guard(lambda: keep(one, uow))"),
+    ("a function of a module", "record_vswr",
+     "from app.modules.production import vswr\ndef door(uow, one):\n    return vswr.record_vswr(one, uow)"),
+    ("the unit of work of a class", "vswr.add", "class Door:\n    def write(self, one):\n        self.uow.vswr.add(one, b'')"),
+    ("a repository in a variable", "instrument_files.add", "def door(uow, one):\n    store = uow.instrument_files\n    store.add(one)"),
+    ("a repository of one's own", "SqlAlchemyVswrRepository.add", "def door(session, one):\n    SqlAlchemyVswrRepository(session).add(one, b'')"),
+    ("the same in a variable", "SqlAlchemyInstrumentFileRepository.add",
+     "def door(session, one):\n    files = SqlAlchemyInstrumentFileRepository(session)\n    files.add(one)"),
+    ("a row under another name", "ProductionVswrMeasurementRow()",
+     "from .infrastructure import ProductionVswrMeasurementRow as Row\ndef door(session):\n    session.add(Row(id=1))"),
+    ("a row in a variable", "VnaBenchItemRow()", "def door(session):\n    table, now = VnaBenchItemRow, None\n    session.add(table(id=1))"),
+    ("an insert of rows", "ProductionInstrumentFileRow()",
+     "def door(session, rows):\n    session.execute(pg_insert(infrastructure.ProductionInstrumentFileRow).values(rows))"),
+    ("an insert of the table", "ProductionVswrMeasurementRow()",
+     "def door(connection):\n    connection.execute(ProductionVswrMeasurementRow.__table__.insert(), {})"),
+    ("SQL", "VnaBenchItemRow()", "def door(connection):\n    connection.execute(text('INSERT INTO production_vna_bench_items (id) VALUES (1)'))"),
+    ("a new record", "[captures]", "def door(row, one):\n    row.snapshot = {**row.snapshot, 'captures': [one]}"),
+    ("a key of a record", "[captures]", "def door(row, one):\n    row.snapshot['characterization']['captures'] = [one]"),
+    ("a record by dict()", "[captures]", "def door(row, one):\n    row.snapshot = dict(row.snapshot, captures=[one])"))])
+def test_a_writer_is_seen_however_it_is_written(source, what):
+    tree = ast.parse(source)
+    [door] = [nodes for name, nodes in functions_of(tree).items() if name]
+    assert what in WRITERS and what in uses(door, {one.asname: one.name for _, one in imported(tree) if one.asname})

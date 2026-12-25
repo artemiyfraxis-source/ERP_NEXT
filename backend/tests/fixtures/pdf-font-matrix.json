@@ -1109,11 +1109,11 @@
 "a font missing from the resources | encrypted": "9af0f3e2d03f c5f66176a148 08f4fa291b4a --- none",
 "Tesseract, four pages | plain": "0d7e0d33d2cd 8c70231e8ab6 e8a0e9bbe3f1 --- none",
 "Tesseract, four pages | encrypted": "54d4311af351 fc08aadb36ad a5a31779dd06 --- none",
-"backend/tests/fixtures/ocr/quote.pdf": "d4ebc889609f 58c7da02a092 cc4e47b40524 --- none",
-"backend/tests/fixtures/ocr/upd.pdf": "4cebbb565e14 09f612788789 b958669a0662 --- none",
-"docs/design/si-passport-2026-12-04/after/passport-sample.pdf": "635c2cdd750d ed19aaaf9d3f 99be9ec4e906 --- none",
-"backend/tests/fixtures/sto-sample.pdf": "01d3478edf6b b363e1d42df9 322565a557d3 --- none",
-"docs/screens/coax-vswr-1022/passport-print.pdf": "f119b665ac54 2c05d97fee8c 9ac57f64d2df --- none",
+"ocr/quote.pdf": "d4ebc889609f 58c7da02a092 cc4e47b40524 --- none",
+"ocr/upd.pdf": "4cebbb565e14 09f612788789 b958669a0662 --- none",
+"passport-sample.pdf": "635c2cdd750d ed19aaaf9d3f 99be9ec4e906 --- none",
+"sto-sample.pdf": "01d3478edf6b b363e1d42df9 322565a557d3 --- none",
+"passport-print.pdf": "f119b665ac54 2c05d97fee8c 9ac57f64d2df --- none",
 "cp1251": "858cd4ffa1a2 6058358c52f7 b722c9cb2677 --- none",
 "composite": "10fe3bf4a630 1ef7da8b54b6 1eff729c288e --- none"
 }

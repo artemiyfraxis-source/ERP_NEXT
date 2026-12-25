@@ -313,6 +313,7 @@ def load(
         "erp": result.erp, "erp_error": result.erp_error, "ship": result.ship, "ship_error": result.ship_error,
         "ship_to_error": result.ship_to_error, "deadline_error": result.deadline_error,
         "requests": requests, "requests_error": requests_error, "reserve_error": reserve_error,
+        "notes": list(result.notes),
     }}
 
 

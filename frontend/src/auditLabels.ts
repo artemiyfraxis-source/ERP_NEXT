@@ -620,7 +620,7 @@ const DETAIL_LABELS: Record<string, string> = {
   events: "записей", task_number: "задание", performer: "исполнитель", pressed_by: "нажал",
   level: "уровень", access_level: "уровень доступа", shop_worker: "монтажник", site_master: "мастер площадки",
   login: "логин", role: "прежняя роль", changes: "изменения", exceptions: "исключения", levels: "уровни", people: "люди",
-  note: "примечание", viewed: "сотрудник",
+  note: "примечание", notes: "не сохранено", viewed: "сотрудник",
   act_quantity: "кол-во по акту", location: "место",
   source: "источник", target: "куда", users: "сотрудников", head: "руководитель", previous: "был",
   scopes: "области", expires_at: "до", tls: "сертификат", topic: "задание", attempts: "попыток", error: "ошибка", released: "снято",
