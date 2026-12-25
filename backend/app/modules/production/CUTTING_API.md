@@ -177,6 +177,8 @@ All control actions require production edit permission and an optimistic `versio
   work separately. It does not silently replace the issued task document or later PFs. A row whose task was
   re-pinned (`tasks/{id}/norms/refresh`) to another ETK revision than the row's frozen one is refused (422, «Обновить
   из ЭТК»): acknowledging only the card version would let the group start and then refuse every later task change.
+  The new reading is compared with the stored row and with the row's own frozen ETK read by today's code (`_baseline`):
+  a group made before a change of the reading rules is not refused for that change; its row takes the new reading.
 
 - `POST /.../{id}/refresh-etk`: `{version}`, edit permission. For an unstarted (`open`, no work session) group: atomically
   re-pins every active member task to its current issued ETK revision (same effect as `tasks/{id}/norms/refresh`),
@@ -251,6 +253,11 @@ without routed `wires` («провода операции №n не развед
 length or material only add a line warning «нет в ЭТК: …». Existing groups keep their path by `recipe_version`
 (`recipe_for_operation(version=…)`, `_baseline_key`); «Обновить из ЭТК» / restructure of an unstarted strict group
 regroups its rows into the combined group (the group adopts the key when all its rows move).
+
+A strip length written as a range is one number for the machine, the larger one (`cutting.machine_strip`, owner 07.12.2026:
+«5–6 → 6»): «3,0 - 3,5» and «3,00 - 3,50» are 3,5 — in the lines here, in the cutting queue and in the autoplan's set-up
+key (a cut with or without crimping). The ETK keeps the range. «6–5», «3±0,5» and words stay «нет в ЭТК: длина зачистки».
+Another number is another set-up. Lines stored before the rule are read again only by `revalidate` and `refresh-etk`.
 
 Reads: for `recipe_version === 3` the group adds `machine {model, label, unit_id, unit_label} | null`,
 `progress {kb_done, kb_total, pieces_done, pieces_total}`, `lines` (all active members' lines in work order:
@@ -549,6 +556,7 @@ row. `cutting_queue.py`, routes in `cutting_api.py`. Computed on every read — 
   code then label. The catalog is read only when the app has the references factory.
 - A missing or odd ETK value never drops a row: the value is `null` and `warnings` says «нет в ЭТК: длина / провод /
   зачистка А / режим зачистки А / …». A grouped row whose frozen ETK lacks the cut stays with «нет в ЭТК: резка кабеля».
+  A wire's strip given as a range is its larger number («3,0 - 3,5» → `strip_a: "3,5"`), as in the combined list.
 - Order: setup key (wire, then side A and B strip values/mode/diameters, then laser marking mode), then length short →
   long (unknown last), then project, КБ, task number. `setup_change` — the row's setup key differs from the previous
   row (always true on the first); `setup_text` — the banner («Заправьте RTK 031 · зачистка А: 3/7,6/12,7 мм, полная ·
