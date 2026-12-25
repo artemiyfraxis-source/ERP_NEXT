@@ -249,7 +249,17 @@ class Machine:
         """The database stays as it is; the version that fits it runs."""
         hold = self.hold() or {}
         hold = hold if hold.get("state") == "restored" else self._red()
+        return self._unpressed(lambda: self._accept(hold))
+
+    def _unpressed(self, decision):
+        """A press of the button from before the decision is not one after it, nor is one from while it was being carried out."""
         self.s.drop_request()
+        try:
+            return decision()
+        finally:
+            self.s.drop_request()
+
+    def _accept(self, hold):
         self._quiet()
         now, earlier = self.s.db_revision(), hold.get("earlier") or {}
         if not now:
@@ -278,7 +288,9 @@ class Machine:
     def restore(self, sure=False):
         """The dump taken right before the migration, and the version that worked with it. Repeated, it does all of it again."""
         hold = self._red()
-        self.s.drop_request()
+        return self._unpressed(lambda: self._restore(hold, sure))
+
+    def _restore(self, hold, sure):
         folder, image = self._version(hold["old"], hold["old_image"])
         if not self.s.db_revision():
             raise Refused("база не отвечает — ./erp.sh logs db")
@@ -397,7 +409,8 @@ class Server:
             shutil.rmtree(self.home / place, ignore_errors=True)
 
     def exchange(self, one, two):
-        """The two folders trade names in one step: there is always an app/ — the timers' scripts live in it."""
+        """The two folders trade names in one step: there is always an app/ — every script is started from it. (Three steps only where the
+        system or its file system cannot: Windows, where the tests run; ext4, xfs and btrfs can.)"""
         first, second = self.home / one, self.home / two
         libc = ctypes.CDLL(None) if sys.platform == "linux" else None
         if not libc or not hasattr(libc, "renameat2") or libc.renameat2(-100, os.fsencode(first), -100, os.fsencode(second), 2) != 0:
@@ -544,7 +557,6 @@ class Server:
             (self.status / "update-status.json").unlink(missing_ok=True)
 
     def drop_request(self):
-        """A press of the button from before the decision is not one after it."""
         (self.home / "update-now").unlink(missing_ok=True)
 
     def result(self, text, revision, head, was):
@@ -573,6 +585,8 @@ def main(arguments):
             machine.red(**dict(zip(FACTS, arguments[1:], strict=True)))
         elif command in ("dumped", "not-changed"):
             (machine.dumped if command == "dumped" else machine.not_changed)(arguments[1])
+        elif command == "exchange":
+            server.exchange(*arguments[1:3])
         elif command == "installed":
             machine.installed(*arguments[1:4])
         elif command in ("accept", "restore"):

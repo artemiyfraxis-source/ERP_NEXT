@@ -13,7 +13,7 @@ once and with every kind of operation failing throughout.
     K7  the mark goes, and «установлена» is said, only while the installed version answers from its own image and no migration is left.
 
 The lock is taken for granted here: one event at a time, and what an event has started goes on under the lock when its parent dies
-(recover.test.sh holds every entry point to that). Two things are outside: the clock (nothing is decided by it but the age of a press of the
+(locks.test.sh holds every entry point to that). Two things are outside: the clock (nothing is decided by it but the age of a press of the
 button), and a file half-written — every file that decides is written aside, synced and renamed, which the file system does whole.
 """
 
@@ -58,7 +58,7 @@ class Lab:
 
     def fresh(self):
         self.log, self.cuts, self.calls, self.fail_at, self.broken, self.restore_ends, self.commits_at, self.client_dies = [], None, [], None, None, "well", None, False
-        self.differs = True
+        self.differs, self.pressed_at = True, None
         return self
 
     # the lab itself
@@ -78,9 +78,11 @@ class Lab:
         """Does this call go through? A step as well: the power may go before it."""
         self.step()
         self.calls.append(operation)
-        self.differs = self.differs or operation == self.broken or len(self.calls) in (self.fail_at, self.commits_at) or self.client_dies and operation == "migration"
+        self.differs = self.differs or operation == self.broken or len(self.calls) in (self.fail_at, self.commits_at, self.pressed_at) or self.client_dies and operation == "migration"
         if len(self.calls) == self.commits_at:
             self.commit_behind()
+        if len(self.calls) == self.pressed_at:
+            self.request = "fresh"
         return operation != self.broken and len(self.calls) != self.fail_at
 
     def commit_behind(self):
@@ -308,7 +310,7 @@ def rotate(lab, newest=None):
             del lab.dumps[path]
 
 
-def update_sh(lab, revision):
+def update_sh(lab, revision, unpacked):
     machine, version = Machine(lab), lab.versions[revision]
     if lab.held is not None and machine.update_refusal():
         return False
@@ -339,15 +341,12 @@ def update_sh(lab, revision):
     lab.log.append("install")
     if not lab.tag(old_image, "previous") or not lab.tag(revision, LATEST):
         return False  # set -e
-    lab.folders |= {"app.prev": old, "app": revision, **{place: None for place in ("app.new", "app.push") if lab.folders[place] == revision}}
+    if not attempt(lambda: lab.move(unpacked, "app.prev")) or not attempt(lambda: lab.exchange("app", "app.prev")):
+        return False  # set -e
     lab.step()
 
     def back():
-        if not lab.tag(old_image, LATEST):
-            return False
-        lab.step()
-        lab.folders |= {"app.failed": revision, "app": lab.folders["app.prev"], "app.prev": None}
-        return True
+        return lab.tag(old_image, LATEST) and put_back(lab)
 
     if migrates:
         lab.log.append("migrate")
@@ -379,6 +378,13 @@ def update_sh(lab, revision):
         return False
     lab.after_update()
     return True
+
+
+def put_back(lab):
+    """The code before takes the place of the one that has failed: every rename is a step of its own, and app/ is there after each."""
+    done = attempt(lambda: lab.exchange("app", "app.prev")) and attempt(lambda: lab.move("app.prev", "app.failed"))
+    lab.step()
+    return done
 
 
 def attempt(call):
@@ -415,16 +421,19 @@ def run(lab):
     if knows and lab.held is not None and not attempt(machine.keep_code):
         return
     lab.folders["app.new"] = lab.main
-    if update_sh(lab, lab.main):
+    if update_sh(lab, lab.main, "app.new"):
         return
     hold = machine.hold() or {}
     lab.words = machine.refusal(False)
     if knows and (hold.get("state") == "unreadable" or hold.get("state") == "red" and hold["rev"] == lab.main):
         return
     if lab.folders["app"] == lab.main and lab.folders["app.prev"]:
-        lab.step()
-        lab.folders |= {"app.failed": lab.folders["app"], "app": lab.folders["app.prev"], "app.prev": None}
-        lab.step()
+        if knows:
+            put_back(lab)
+        else:  # main's, as it is now: two renames. Its way is out of our hands; the first release brings no migration
+            lab.step()
+            lab.folders |= {"app.failed": lab.folders["app"], "app": lab.folders["app.prev"], "app.prev": None}
+            lab.step()
         lab.images.add(lab.folders["app"])
         lab.tags[LATEST] = lab.folders["app"]
         lab.up()
@@ -438,7 +447,7 @@ def press(lab):
 def push(lab):
     """push.ps1: a folder of its own, then update.sh; what it says goes to the person."""
     lab.folders["app.push"] = lab.main
-    if not update_sh(lab, lab.main):
+    if not update_sh(lab, lab.main, "app.push"):
         lab.words = Machine(lab).refusal(False)
 
 
@@ -522,6 +531,7 @@ def assert_after(before, after, name):
     assert "dump" not in hold or hold["dump"] in after.dumps, "K3: the dump HOLD names is gone"
     assert "dump" not in hold or after.dumps[hold["dump"]]["of"] == hold["old"], "K2: the dump and the version to go back to are not of one time"
     assert not after.db["lost"] or now in ("red", "unreadable"), "K4: lost rows are in use, and nobody has decided"
+    assert not ({"accept", "restore"} & set(after.log) and "done" in after.log and after.request), "K1: a press from before the end of the decision is left"
     if name == "--restore (well)" and "done" in after.log:
         assert not before.dumps[json.loads(before.held)["dump"]]["worked"], "K6: work since the dump is lost without a word"
 
@@ -535,7 +545,8 @@ def by_the_book(lab):
     else:
         by_hand(lab)
     lab.held = None
-    update_sh(lab.fresh(), paper["old"])
+    lab.folders["app.push"] = paper["old"]
+    update_sh(lab.fresh(), paper["old"], "app.push")
     if not lab.serves():  # that one does not work either: the button, when main has a fix
         commit(lab.fresh(), "migration")
         press(lab)
@@ -621,12 +632,12 @@ def assert_way_out(lab):
 # ── The walk ─────────────────────────────────────────────────────────────────────────────────────
 
 
-def play(before, prepare, event, fail_at=None, broken=None, commits_at=None, client_dies=False):
+def play(before, prepare, event, fail_at=None, broken=None, commits_at=None, client_dies=False, pressed_at=None):
     lab = before.copy().fresh()
     if prepare:
         prepare(lab)
-    lab.cuts, lab.fail_at, lab.broken, lab.commits_at, lab.client_dies = [], fail_at, broken, commits_at, client_dies
-    lab.differs = not (fail_at or broken or commits_at or client_dies)
+    lab.cuts, lab.fail_at, lab.broken, lab.commits_at, lab.client_dies, lab.pressed_at = [], fail_at, broken, commits_at, client_dies, pressed_at
+    lab.differs = not (fail_at or broken or commits_at or client_dies or pressed_at)
     event(lab)
     cuts, lab.cuts = lab.cuts, None
     for one in [one for one in cuts if one and one.migrating]:  # not the power: only update.sh was killed, its container goes on
@@ -722,18 +733,20 @@ def every_event(before):
         whole, _ = play(before, prepare, event)
         often = sorted(one for one, times in Counter(whole.calls).items() if times > 1)  # the others are «call N fails»
         failures = [(None, None, None), *((number + 1, None, None) for number in range(len(whole.calls))), *((None, one, None) for one in often)]
-        failures = [(*one, False) for one in failures]
+        failures = [(*one, False, None) for one in failures]
+        if {"accept", "restore"} & set(whole.log):  # and the button may be pressed at any moment
+            failures += [(None, None, None, False, number + 1) for number in range(len(whole.calls))]
         if before.left_behind:  # it may go through at any moment
-            failures += [(None, None, number + 1, False) for number in range(len(whole.calls))]
+            failures += [(None, None, number + 1, False, None) for number in range(len(whole.calls))]
         if "migration" in whole.calls:  # `compose run` dies, the container goes on and may go through at any moment
             alone, _ = play(before, prepare, event, client_dies=True)
-            failures += [(None, None, number, True) for number in (None, *range(whole.calls.index("migration") + 2, len(alone.calls) + 1))]
-        for fail_at, broken, commits_at, client_dies in failures:
-            lab, cuts = play(before, prepare, event, fail_at, broken, commits_at, client_dies)
+            failures += [(None, None, number, True, None) for number in (None, *range(whole.calls.index("migration") + 2, len(alone.calls) + 1))]
+        for fail_at, broken, commits_at, client_dies, pressed_at in failures:
+            lab, cuts = play(before, prepare, event, fail_at, broken, commits_at, client_dies, pressed_at)
             for cut, after in enumerate((lab, *cuts)):
                 if after is None:
                     continue
-                what = name + (f" [call {fail_at} fails]" if fail_at else f" [{broken} fails]" if broken else f" [the migration goes through at call {commits_at}]" if commits_at else "") + (" [compose run dies]" if client_dies else "") + (f" [cut {cut}]" if cut else "")
+                what = name + (f" [call {fail_at} fails]" if fail_at else f" [{broken} fails]" if broken else f" [the migration goes through at call {commits_at}]" if commits_at else "") + (" [compose run dies]" if client_dies else "") + (f" [pressed at call {pressed_at}]" if pressed_at else "") + (f" [cut {cut}]" if cut else "")
                 try:
                     assert_after(before, after, name)
                     settle(after)
@@ -743,7 +756,7 @@ def every_event(before):
                         reached[found] = after.copy().fresh(), what, whole_version(after)
                 except (AssertionError, LookupError, TypeError) as error:
                     return f"{error!r}\n  HOLD: {after.held}\n  log: {after.log}\n  {after.folders} {after.db} {after.dumps}\n  {what}", runs
-                runs["cut" if cut else "failure" if fail_at or broken or client_dies else "whole"] += 1
+                runs["cut" if cut else "failure" if fail_at or broken or client_dies else "beside" if commits_at or pressed_at else "whole"] += 1
     return reached, runs
 
 
@@ -779,7 +792,7 @@ def main():
     for wanted in ("clean", "red", "restored", "unreadable"):
         assert names[wanted], f"state «{wanted}» was never met"
     print("states: " + ", ".join(f"{name} {count}" for name, count in sorted(names.items())))
-    print(f"serverstate_test.py: every sequence of up to {depth} events from each of 3 servers{"" if level else " (and any longer one)"}: {len(states)} states, {len(events())} events; {runs['whole']} transitions whole, "
+    print(f"serverstate_test.py: every sequence of up to {depth} events from each of 3 servers{"" if level else " (and any longer one)"}: {len(states)} states, {len(events())} events; {runs['whole']} transitions whole, {runs['beside']} with a migration going through or the button pressed meanwhile, "
           f"{runs['failure']} with a failing operation, {runs['cut']} with a power cut; {time.monotonic() - began:.0f} s; K1–K7 hold")
 
 

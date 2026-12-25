@@ -104,6 +104,14 @@ pre_update_dump() {  # erp.sh name → verified backups/pre-update/erp_<name>.du
   [ -s "$pre_dir/erp_$2.dump" ] || return 1
   (cd "$pre_dir" && sha256sum -c --status "erp_$2.dump.sha256")
 }
+keep_commands() {  # recover/: whole files only, whatever is cut off — the ones there may be needed now, or be read by a recover.sh that waits
+  local one
+  mkdir -p "$ERP_HOME/recover" || return 1
+  for one in serverstate.py lock.sh recover.sh; do cp "$new/deploy/$one" "$ERP_HOME/recover/$one.new" || return 1; done
+  sync || return 1
+  for one in serverstate.py lock.sh recover.sh; do mv -f "$ERP_HOME/recover/$one.new" "$ERP_HOME/recover/$one" || return 1; done
+  sync
+}
 # shellcheck source=deploy/lock.sh
 . "$new/deploy/lock.sh"
 # Not even a result: the one who has the lock is about to write his.
@@ -244,7 +252,7 @@ else
   rm -f "$step_file"
   # The way out of a red data check, in a place no switch of versions moves.
   step=hold
-  { mkdir -p "$ERP_HOME/recover" && cp "$new/deploy/recover.sh" "$new/deploy/lock.sh" "$new/deploy/serverstate.py" "$ERP_HOME/recover/" && sync; } || fail "не записан $ERP_HOME/recover — прод не тронут"
+  keep_commands || fail "не записан $ERP_HOME/recover — прод не тронут"
 fi
 
 # 5. From here production changes.
@@ -281,16 +289,21 @@ promote() {  # keep the running image as :previous, the candidate becomes :lates
 back() {  # to the image and the code that were here before
   if [ "$had_latest" = 1 ]; then docker tag "$previous" "$latest"; fi
   if [ "$new" != "$prod" ]; then
-    cd / && rm -rf "$ERP_HOME/app.failed" && mv "$prod" "$ERP_HOME/app.failed" && mv "$ERP_HOME/app.prev" "$prod"
+    cd /
+    state exchange app app.prev
+    rm -rf "$ERP_HOME/app.failed"
+    mv "$ERP_HOME/app.prev" "$ERP_HOME/app.failed"
   fi
+  machine=$ERP_HOME/recover/serverstate.py   # the version in app/ may not have it, or have an older one
   erp=$prod/deploy/erp.sh
 }
 step=switch
 promote   # before the code: with the new code in place, the old image is never taken for it
 if [ "$new" != "$prod" ]; then
   rm -rf "$ERP_HOME/app.prev"
-  mv "$prod" "$ERP_HOME/app.prev"
-  mv "$new" "$prod"
+  mv "$new" "$ERP_HOME/app.prev"
+  machine=$ERP_HOME/app.prev/deploy/serverstate.py
+  state exchange app app.prev   # in one step: there is always an app/ — every command there is starts from it
 fi
 machine=$prod/deploy/serverstate.py
 cd "$prod/deploy"

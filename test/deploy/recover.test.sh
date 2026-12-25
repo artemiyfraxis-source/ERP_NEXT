@@ -152,6 +152,11 @@ check "once it goes, --accept runs the version that fits" [ "$(state) $(cat "$ho
 case_name="a press of the button from before the decision"
 red press; touch "$home/update-now"; restores 0 exchanged; recover --restore; auto
 check "the next timer run is no button" [ ! -e "$home/src" ]
+red meanwhile; restores 0 exchanged
+# shellcheck disable=SC2016 # a line of restore.sh
+sed -i '1a : > "$ERP_HOME/update-now"' "$home"/app*/deploy/restore.sh
+recover --restore
+check "one that comes while the command is at work goes with it" [ "$(state) $(ls "$home/update-now" 2>/dev/null)" = "restored " ]
 red late; touch -d '2 hours ago' "$home/update-now"; restores 0 exchanged; touch -d '2 hours ago' "$home/update-now"; recover --restore
 touch -d '2 hours ago' "$home/update-now"; auto
 check "nor is one that nobody has taken for hours" [ ! -e "$home/src" ]

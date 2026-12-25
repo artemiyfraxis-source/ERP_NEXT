@@ -30,10 +30,11 @@ New-Item -ItemType Directory $tmp | Out-Null
 
 git -C $ErpRepo fetch origin
 $rev = (git -C $ErpRepo rev-parse --short $Ref).Trim()
-git -C $ErpRepo archive --format=tar.gz -o "$tmp\app.tar.gz" $Ref
+$name = "$rev-$(Get-Date -Format yyyyMMddHHmmss)"   # of this push alone: it may wait for the lock while the next one is copied
+git -C $ErpRepo archive --format=tar.gz -o "$tmp\erp-app-$name.tar.gz" $Ref
 if (Test-Path $SupplymapRepo) {
   git -C $SupplymapRepo fetch origin
-  git -C $SupplymapRepo archive --format=tar.gz -o "$tmp\supplymap.tar.gz" origin/main
+  git -C $SupplymapRepo archive --format=tar.gz -o "$tmp\erp-supplymap-$name.tar.gz" origin/main
 }
 
 & scp @ssh "$tmp\*.tar.gz" "${target}:/tmp/"
@@ -52,29 +53,29 @@ set -e
 mkdir -p /opt/erp/status; exec 9>>/opt/erp/status/auto-update.lock
 flock -w 60 9 || { echo 'идёт обновление или recover.sh — ничего не изменено, повторить позже' >&2; exit 1; }
 mkdir -p /opt/erp/supplymap
-if [ -f /tmp/supplymap.tar.gz ]; then rm -rf /opt/erp/supplymap/*; tar -xzf /tmp/supplymap.tar.gz -C /opt/erp/supplymap; fi
+if [ -f /tmp/erp-supplymap-$name.tar.gz ]; then rm -rf /opt/erp/supplymap/*; tar -xzf /tmp/erp-supplymap-$name.tar.gz -C /opt/erp/supplymap; fi
 if [ -d /opt/erp/app ]; then
   # A folder of its own: app.new may hold the code that recover.sh needs.
-  rm -rf /opt/erp/app.push; mkdir -p /opt/erp/app.push; tar -xzf /tmp/app.tar.gz -C /opt/erp/app.push
+  rm -rf /opt/erp/app.push; mkdir -p /opt/erp/app.push; tar -xzf /tmp/erp-app-$name.tar.gz -C /opt/erp/app.push
   echo $rev > /opt/erp/app.push/REVISION
   if [ "$prep" = 1 ]; then bash /opt/erp/app.push/deploy/prepare-host.sh; fi
   bash /opt/erp/app.push/deploy/update.sh
 else
-  mkdir -p /opt/erp/app; tar -xzf /tmp/app.tar.gz -C /opt/erp/app
+  mkdir -p /opt/erp/app; tar -xzf /tmp/erp-app-$name.tar.gz -C /opt/erp/app
   echo $rev > /opt/erp/app/REVISION
   bash /opt/erp/app/deploy/prepare-host.sh
   bash /opt/erp/app/deploy/bootstrap.sh $Domain
 fi
-rm -f /tmp/app.tar.gz /tmp/supplymap.tar.gz
+rm -f /tmp/erp-app-$name.tar.gz /tmp/erp-supplymap-$name.tar.gz /tmp/erp-push-$name.sh
 "@
 $remote = $remote -replace "`r", ''
 # The script goes as a BOM-less file, not through a pipe: Windows PowerShell prefixes piped stdin with a BOM and bash
 # then reads «<BOM>set» on line 1 (08.12.2026: the push stopped after unpacking app.new).
 $remoteFile = Join-Path $tmp 'remote.sh'
 [IO.File]::WriteAllText($remoteFile, $remote, (New-Object System.Text.UTF8Encoding $false))
-& scp @ssh $remoteFile "${target}:/tmp/erp-push-remote.sh"
+& scp @ssh $remoteFile "${target}:/tmp/erp-push-$name.sh"
 if ($LASTEXITCODE) { throw 'scp script failed' }
-& ssh @ssh $target "${sudo}bash /tmp/erp-push-remote.sh"
+& ssh @ssh $target "${sudo}bash /tmp/erp-push-$name.sh"
 if ($LASTEXITCODE) { throw "deploy failed on $Server" }
 Remove-Item -Recurse -Force $tmp
 Write-Host "Выложено: $rev"

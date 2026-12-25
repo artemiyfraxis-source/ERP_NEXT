@@ -133,7 +133,7 @@ if [ -e "$hold" ] && ! state is-not-red "$short"; then
 fi
 if [ -d "$ERP_HOME/app.prev" ] && [ "$(cat "$ERP_HOME/app/REVISION" 2>/dev/null)" = "$short" ]; then
   echo "== откат на $(cat "$ERP_HOME/app.prev/REVISION")" >>"$log"
-  rm -rf "$ERP_HOME/app.failed"; mv "$ERP_HOME/app" "$ERP_HOME/app.failed"; mv "$ERP_HOME/app.prev" "$ERP_HOME/app"
+  state exchange app app.prev >>"$log" 2>&1 && rm -rf "$ERP_HOME/app.failed" && mv "$ERP_HOME/app.prev" "$ERP_HOME/app.failed"
   (cd "$ERP_HOME/app/deploy" && ./erp.sh build api && ./erp.sh up -d) >>"$log" 2>&1
 fi
 retry=""; [ "$attempts" -lt 3 ] && [ ! -e "$hold" ] && retry="повтор при следующем обновлении ($attempts из 3), сразу: erp-update now"

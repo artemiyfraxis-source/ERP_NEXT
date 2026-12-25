@@ -35,6 +35,7 @@ updating=$(cd "$repo/deploy" && grep -lF update-result.json ./*.sh ./*.ps1 | xar
 check "C: no script that writes the result of an update writes it" none '"ok": *(true|True)|write_result true' "$updating"
 check "A: serverstate.py starts everything in one place" one 'subprocess\.(run|Popen|call|check_output)\(' "$machine"
 check "A: and there the lock is handed over" bash -c "sed -n '/def _spawn/,/def _write/p' '$repo/deploy/serverstate.py' | grep -q 'close_fds=False'"
+check "app/ is never moved away: it only trades places, in one step" none 'mv [^;&]*("\$prod"|/app"|/app)( |$)' "$shell"
 takers=$(cd "$repo/deploy" && grep -lE '^server_lock ' ./*.sh | tr -d './' | tr '\n' ' ')
 check "A: every entry point takes it" [ "${takers//sh /.sh }" = "after-update.sh auto-update.sh recover.sh restore.sh update.sh " ]
 check "A: none closes or reuses fd 9" none '(^|[^0-9])9(>|<|>>|>&|<&)' "$(grep -v 'exec 9>>"\$lock"' <<< "$shell" | grep -v 'exec 9>>/opt/erp/status/auto-update.lock' | grep -v '9>> "\$root/.lock"')"
@@ -56,12 +57,12 @@ server() {  # name — a red data check waits; main has a new commit; a dump lie
  "dump": "$home/backups/daily/one.dump", "taken": "$home/backups/daily/one.dump", "runs": "c0ffee@"}
 J
   echo 0089_y > "$home/stub/db_rev"; echo down > "$home/stub/site"; echo new > "$home/stub/image_latest"; echo 100 > "$home/stub/oid"; : > "$home/docker.log"
-  touch "$home/update-now"; tar -cz -C "$home/app.new" . > "$home/tmp/app.tar.gz"
+  touch "$home/update-now"; tar -cz -C "$home/app.new" . > "$home/tmp/erp-app-push777-1.tar.gz"
   export ERP_HOME=$home STUB_STATE=$home/stub STUB_LOG=$home/docker.log ERP_LAN_UNIT_DIR=$home/units ERP_LOCK_WAIT=0 ERP_RESTORE_LOCK_WAIT=0
   export ERP_HEALTH_TRIES=1 ERP_MIN_FREE_PCT=0 STUB_PLAN="head 0089_y" STUB_HEAD=0089_y
   # What push.ps1 runs on the server, word for word but for the places — and never the two scripts that prepare a new machine: this may
   # be somebody's machine. /tmp/ first: $home itself may lie there.
-  sed -n '/^\$remote = @"/,/^"@/p' "$repo/deploy/push.ps1" | sed -e '1d;$d' -e 's/\r$//' -e "s#/tmp/#$home/tmp/#g; s#/opt/erp#$home#g; s/\\\$rev/push777/g; s/\\\$prep/0/g; s/\\\$Domain/lan/g" \
+  sed -n '/^\$remote = @"/,/^"@/p' "$repo/deploy/push.ps1" | sed -e '1d;$d' -e 's/\r$//' -e "s#/tmp/#$home/tmp/#g; s#/opt/erp#$home#g; s/\\\$rev/push777/g; s/\\\$name/push777-1/g; s/\\\$prep/0/g; s/\\\$Domain/lan/g" \
     -e 's/flock -w 60/flock -w 0/; s/bash [^ ]*\(prepare-host\|bootstrap\)\.sh[^;]*/exit 99/' > "$home/push.sh"
 }
 everything() { (cd "$home" && find . -type f ! -name out.log ! -name auto-update.lock -exec sha256sum {} + | sort -k2); }
@@ -110,6 +111,11 @@ orphan() {  # command script — $script of the version waits; python alone is k
 if command -v cygpath >/dev/null 2>&1; then
   echo "locks.test.sh: the child of a dead parent is SKIPPED — a Windows Python does not hand fd 9 on (the server and CI are Linux)"
 else
+  case_name="two folders trade places"; server exchange
+  start python3 -c "import pathlib, sys; sys.path.insert(0, '$repo/deploy'); import serverstate
+pathlib.Path.rename = None   # not even one ordinary rename
+serverstate.Server('$home').exchange('app', 'app.prev')"
+  check "in one step, there is an app/ at any moment" [ "$(cat "$home/app/REVISION") $(cat "$home/app.prev/REVISION")" = "old1234 new5678" ]
   orphan restore restore.sh
   orphan accept after-update.sh
 fi
