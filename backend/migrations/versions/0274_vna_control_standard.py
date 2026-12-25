@@ -57,7 +57,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "0274_vna_control_standard"
-down_revision = "0273_evidence_rows_immutable"
+down_revision = "0276_terminal_article_keys"
 branch_labels = None
 depends_on = None
 DESTRUCTIVE = False

@@ -47,6 +47,28 @@ def test_both_warnings_of_one_terminal_in_order_and_each_recognised_by_its_own_s
     assert art.search(warnings[1])[1] == "SYM-001T-P0.6"
 
 
+def test_the_warning_names_the_rows_when_the_base_has_several_for_the_article():
+    """No row is taken then (`technology.SeveralTerminals`): the technologist must not look for a missing one. The generator still knows the warning."""
+    norm = {"bySection": [{"section": "1,5 мм² (16 AWG)", "found": False}]}
+    several = etk_builder._terminal_warnings({"type": "prsTerm", "ep": {"termArt": "43030 0001"}, "terminalNorm": {**norm, "rivals": ["43030-0001", "430300001"]}}, 1, "PRS")
+    assert several == ["Операция 1 (PRS): нет нормы терминала 43030 0001 для 1,5 мм² (16 AWG): в базе несколько строк с этим артикулом — «43030-0001», «430300001»"]
+    assert re.search(rf"{WORDS['missing']}\s+(.+?)\s+для\s", several[0])[1] == "43030 0001"
+    assert etk_builder._terminal_warnings({"type": "prsTerm", "ep": {"termArt": "43030 0001"}, "terminalNorm": norm}, 1, "PRS") == ["Операция 1 (PRS): нет нормы терминала 43030 0001 для 1,5 мм² (16 AWG)"]
+
+
+def test_the_warning_of_end_b_stands_though_the_text_of_end_a_has_its_article():
+    """The rows named for end А are articles too, and «…P0.6» stands inside «…P0.6(N)»: main looked for the article of end В anywhere in the text and left its warning out."""
+    row, code = {"section": "22 AWG", "found": False}, "CUT_WIRE+2crimp"
+    def told(one: str, two: str, **norm) -> list[str]:
+        return etk_builder._terminal_warnings({"type": "cutWireCrimp", "ep": {"termArt": one}, "epB": {"termArt": two},
+                                               "terminalNorm": {"bySection": [row], **norm}, "terminalNormB": {"bySection": [row]}}, 2, code)
+    head = f"Операция 2 ({code}): нет нормы терминала"
+    assert told("43030 0001", "43030-0001", rivals=["43030-0001", "430300001"]) == [
+        f"{head} 43030 0001 для 22 AWG: в базе несколько строк с этим артикулом — «43030-0001», «430300001»; {head} 43030-0001 для 22 AWG"]
+    assert told("SYM-001T-P0.6(N)", "SYM-001T-P0.6") == [f"{head} SYM-001T-P0.6(N) для 22 AWG; {head} SYM-001T-P0.6 для 22 AWG"]
+    assert told("SYM-001T-P0.6", "SYM-001T-P0.6") == [f"{head} SYM-001T-P0.6 для 22 AWG"]  # one terminal on both ends: once, as before
+
+
 def test_thinner_wire_warning_says_minus_ten_percent():
     op = {"type": "cutWireCrimp", "ep": {"termArt": "39000079"}, "terminalNorm": {"bySection": [
         {"section": "1 мм² (18 AWG)", "found": False, "crimpHeight": "1,03–1,12", "pullForce": "68,5",

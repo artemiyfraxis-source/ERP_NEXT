@@ -22,7 +22,7 @@ from app.modules.references.add_rights import references_add_principal
 from app.modules.references.api import _map_rights, references_archive_principal
 from app.modules.shipping import api as shipping_api
 from app.modules.techcards import api as techcards_api
-from app.modules.warehouse import scan_jobs_api, api as warehouse_api
+from app.modules.warehouse import labels_api, scan_jobs_api, api as warehouse_api
 from app.shared import http_auth
 from app.shared.http_auth import Principal, authenticated_principal
 from app.workflows import project_drawings_print
@@ -93,6 +93,8 @@ DEPENDENCIES = {
     "archived_codes": techcards_api.archived_codes_principal,
     "eqsetup_view": equipment_setup_api.eqsetup_view_principal,
     "eqsetup_edit": equipment_setup_api.eqsetup_edit_principal,
+    # Этикетка партии (24.12.2026): «Склад — правка» или «Комплектация — правка»; роли — в test_label_reprint.py.
+    "lot_label": labels_api.lot_label_principal,
 }
 
 

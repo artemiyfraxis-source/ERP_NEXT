@@ -117,7 +117,7 @@ it("lists documents with status, source, other-buyer chips and the corrected sel
 });
 
 it("a parsed document with codes without a character is marked on its tile, with the text in the title; other remarks stay in the card", async () => {
-  const remark = "В файле есть знаки без расшифровки (стр. 1) — сверьте цифры с документом";
+  const remark = "В файле есть знаки без расшифровки (стр. 1) — сверьте количества и цены с документом";
   mockServer();
   const server = vi.mocked(globalThis.fetch).getMockImplementation()!;
   vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => String(input).split("?")[0] === "/api/purchasing/upd" ? json(listing([

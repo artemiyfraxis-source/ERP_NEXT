@@ -951,6 +951,8 @@ function InvoiceFileUpload({ lineId, disabled, onUploaded }: {
   );
 }
 
+const isUndecoded = (issue: string) => issue.startsWith("В файле есть знаки без расшифровки");
+
 const invoiceRub = (kopecks: number) =>
   `${(kopecks / 100).toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₽`;
 
@@ -964,10 +966,12 @@ function InvoiceReadingSummary({ reading, checks }: { reading: InvoiceReading; c
       ? `сумма ${invoiceRub(reading.total)}${reading.vat_free ? " без НДС" : reading.vat !== null ? `, НДС ${invoiceRub(reading.vat)}` : ""}`
       : "",
   ].filter(Boolean);
+  const unread = reading.issues.filter((issue) => !isUndecoded(issue)); // знаки без расшифровки — своя строка: поля прочитаны
   return (
     <div className="invoice-reading">
       {facts.length > 0 && <small className="hint">По счёту: {facts.join(" · ")}</small>}
-      {reading.issues.length > 0 && <small className="hint">Не прочитано: {reading.issues.join("; ")}</small>}
+      {unread.length > 0 && <small className="hint">Не прочитано: {unread.join("; ")}</small>}
+      {reading.issues.filter(isUndecoded).map((issue) => <div key={issue} className="warning-inline" role="status">{issue}</div>)}
       {checks.map((check) => check.level === "warning"
         ? <div key={check.text} className="warning-inline" role="status">{check.text}</div>
         : <small key={check.text} className="hint">{check.text}</small>)}

@@ -788,6 +788,27 @@ describe("ProjectsPage", () => {
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url) === "/api/techcards/kitsets/load")).toBe(true));
     const [, init] = fetchMock.mock.calls.find(([url]) => String(url) === "/api/techcards/kitsets/load")!;
     expect(JSON.parse(String(init?.body))).toEqual({ url: linked.calc_source, number: "708К.4" });
+    expect(document.querySelector(".warning-banner")).toBeNull();  // проверять нечего (и в ответе прежней версии поля нет)
+  });
+
+  it("«Обновить из расчёта» называет, что проверить: строки одного артикула, снятый ГРН, резерв", async () => {
+    const fetchMock = vi.mocked(fetch);
+    const base = fetchMock.getMockImplementation()!;
+    const linked = { ...card, calc_source: "https://docs.google.com/spreadsheets/d/1AbC/edit" };
+    const notes = ["КБ1, артикул ТТК 4,8/1,6мм: в расчёте изменилось число строк — значения взяты из расчёта. Было: «Трубка» на 1 шт 0.5; «Трубка» на 1 шт 0.3. Проверьте и задайте заново.",
+      "КБ1: ГРН FRX.26.0000001 снят с «Трубка»: строки больше нет в расчёте."];
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = decodeURIComponent(String(input));
+      if (url === "/api/techcards/kitsets/load") return json({ res: { project: "708К.4", assemblies: 1, lines: 2, notes, reserve_error: "партия занята" } });
+      if (url === "/api/techcards/kitsets/708К.4" && (init?.method || "GET") === "GET") return json(linked);
+      return base(input, init);
+    });
+    render(<ProjectsPage principal={editor} />);
+    await openCard();
+    fireEvent.click(await screen.findByRole("button", { name: "Ещё действия с проектом 708К.4" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Обновить из расчёта/ }));
+    await waitFor(() => expect(document.querySelector(".warning-banner")?.textContent)
+      .toBe(`${notes.join(" ")} Резерв ГРН пересчитан не полностью: партия занята`));
   });
 
   it("shows the project folder link and sets it from the «Ещё» menu with a Russian error for a bad address", async () => {
