@@ -6466,6 +6466,8 @@ export interface KitsetLoadResult {
   requests_error?: string;
   /** Не пусто — резерв ГРН пересчитался не полностью. */
   reserve_error?: string;
+  /** Что проверить после «Обновить из расчёта»: значения строк одного артикула, снятый ГРН. */
+  notes?: string[];
 }
 
 export interface KdPullResult {

@@ -168,7 +168,7 @@ from app.modules.techcards.kitsets import (
     customer_is_placeholder,
     project_number_valid,
     supply_lines,
-    write_from_calc,
+    refresh_from_calc,
 )
 from app.modules.techcards.project_cards import ProjectTechcard, TechcardStatus
 from app.shared.events import AuditEvent
@@ -228,6 +228,8 @@ class LoadKitsetResult:
     ship_error: str = ""
     ship_to_error: str = ""
     deadline_error: str = ""
+    # «Обновить из расчёта»: what of the stored rows was not kept as it stood (`refresh_from_calc`).
+    notes: tuple[str, ...] = ()
 
 
 def _audit(uow, project: str, event_type: str, actor: Actor, now: datetime, details: dict[str, str]) -> None:
@@ -454,7 +456,7 @@ def load_kitset(
                         f"или откройте {current.project} и обновите его из расчёта."
                     )
             data = replace(data, project=current.project)
-        kitset = write_from_calc(data, current, who=command.actor.name, now=command.now)
+        kitset, notes = refresh_from_calc(data, current, who=command.actor.name, now=command.now)
         try:
             uow.kitsets.save(kitset, expected_version=current.version if current is not None else None)
         except KitsetVersionConflict as error:
@@ -465,7 +467,7 @@ def load_kitset(
             "assemblies": str(len(kitset.assemblies)), "lines": str(kitset.lines),
         })
         uow.commit()
-    result = LoadKitsetResult(project=kitset.project, assemblies=len(kitset.assemblies), lines=kitset.lines)
+    result = LoadKitsetResult(project=kitset.project, assemblies=len(kitset.assemblies), lines=kitset.lines, notes=notes)
 
     # Проект — в реестр ERP: одна сущность, а не параллельный список. Существующий не трогаем.
     if production_uow is not None:

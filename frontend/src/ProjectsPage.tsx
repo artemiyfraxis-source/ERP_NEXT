@@ -164,6 +164,7 @@ function CreateFromCalc({ canRequest, close, done }: {
         res.ship_error && `очередь отгрузки: ${res.ship_error}`,
         res.requests_error && `заявки не созданы: ${res.requests_error}`,
         res.reserve_error && `резерв ГРН: ${res.reserve_error}`,
+        ...(res.notes ?? []),
       ].filter(Boolean);
       const made = requestsNote(res);
       done(res.project, `Проект «${res.project}»: сборок ${res.assemblies}, позиций ${res.lines}` + (made ? `, ${made}` : "")
