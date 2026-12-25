@@ -68,8 +68,8 @@ def article_key(
 # A sign between two digits makes a fraction when one or two digits stand before it and at most three after: «2.5», «P0,6», «1.25», «2. 5». In
 # «45.7373.8006» and «СЦНК.685169.002» the dots only divide groups of digits, as a hyphen would. A fraction may begin with its sign, «НВИ .5-4»;
 # the comma of a list does not begin one: «контакт (Male), 22-26AWG».
-# The marks are letters: no key of the application folds or strips them (`article_match.compact` leaves only letters and digits, `snap_key` reads
-# «|» as 1), and no article has them side by side.
+# The marks are letters: no key of the application folds or strips them (`article_match.compact` leaves only letters and digits, a scan's
+# key reads «|» as 1), and no article has them side by side.
 DOT_MARK, COMMA_MARK, BOUNDARY_MARK = "щжщ", "щжжщ", "жщж"
 _LEADING = "ж"  # «4-.5» is no «4.5»: a sign without a digit before it begins with this one too
 _SIGN = re.compile(r"(?:(?<!\d)(\d{1,2})\s?([.,])\s?|(?<![\w.,])(?<!\d\s)(\.\s?|,))(?=\d{1,3}(?!\d))")
@@ -89,7 +89,7 @@ def mark_fractions(text: object, *, one_sign: bool = False) -> str:
     a fraction ends and the next number begins, or the other way round: «НВИ 2.5-4» is neither «НВИ 25-4» nor «НВИ 2.54». A boundary without
     a fraction beside it means nothing, as before: «43030-0001» is «430300001». With `one_sign` a sign that only divides digits is marked too, or its
     comma would make «100,5» «1005»: «45,7373,8006» is «45.7373.8006», but neither is «4573738006» then. For keys only: never shown, never stored. A key that
-    reads look-alikes as digits (`snap_key`: «PO.6» is «P0.6») must do so before the marks: a sign beside a letter is none."""
+    reads look-alikes as digits («PO.6» is «P0.6») must do so before the marks: a sign beside a letter is none."""
     marked = _mark_signs(text, one_sign)
     if one_sign:
         marked = re.sub(r"(?<=\d)[.,](?=\d)", DOT_MARK, marked)

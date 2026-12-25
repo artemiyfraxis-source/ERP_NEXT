@@ -18,7 +18,7 @@ import { pinoutRecord, restorePinout } from "./pinoutCheck";
 import { generatorData, refsFromRecords, type BatchBom, type BatchRefs } from "./tcGenBatch";
 import { opWithoutCardWarning } from "./tcGenCheck";
 import {
-  ensureSeparateLengths, initState, KIT_NOT_IN_OPERATIONS_KEY_, makeGen, opOrderFromConfig, restoreCoaxState, savedComplex, splMethodFromConfig, switchGenTab,
+  endLettersAB_, ensureSeparateLengths, initState, KIT_NOT_IN_OPERATIONS_KEY_, makeGen, opOrderFromConfig, restoreCoaxState, savedComplex, splMethodFromConfig, switchGenTab,
   withCoaxVswrFromConfig, withOtkFromConfig, type Comp, type Endpoint, type Gen, type GenData, type GenState, type OpSpec, type OpTimes,
 } from "./tcGenLogic";
 import { markMatsFromRecords, seedMarks } from "./tcGenMarks";
@@ -84,8 +84,15 @@ export function timeFingerprint(spec: OpSpec, endpoints: Endpoint[]): string {
 }
 
 /** Введённые времена живут, пока живёт операция и её карта (эффект droppedTimes формы). null — менять нечего. */
-function settledTimes(gen: Gen, S: GenState, trusted: boolean): { times: GenState["times"]; notes: string[] } | null {
+function settledTimes(D: GenData, gen: Gen, S: GenState, trusted: boolean): { times: GenState["times"]; notes: string[] } | null {
   const ops = gen.getActiveOps();
+  // Правила 7 меняют в названии операции только букву конца («В1» → «Б1»): отпечаток — по прежней букве, как у формы (TcGenerator, sameLetters).
+  let labels: Map<string, string> | null = null;
+  const sameLetters = (spec: OpSpec): OpSpec => {
+    if (!endLettersAB_(S)) return spec;
+    labels ??= new Map(makeGen(D, S, { oldLetters: true }).getActiveOps().map((op) => [op.opKey, op.label]));
+    return { ...spec, label: labels.get(spec.opKey) ?? spec.label };
+  };
   const present = new Map(ops.map((spec) => [spec.opKey, spec]));
   const borrowed = new Set(ops.map((spec) => spec.tmplFrom).filter(Boolean));
   const times: Record<string, StampedTimes> = {};
@@ -97,7 +104,7 @@ function settledTimes(gen: Gen, S: GenState, trusted: boolean): { times: GenStat
     const name = `«${spec?.label || key}»`;
     if (!spec) { notes.push(`${name}: операции больше нет — введённое время снято`); continue; }
     if (own.tmpl !== gen.opRow(spec).templateId) { notes.push(`${name}: сменилась карта — введённое время снято`); continue; }
-    const print = timeFingerprint(spec, S.endpoints);
+    const print = timeFingerprint(sameLetters(spec), S.endpoints);
     if (own.fp === undefined) {
       if (trusted) stamped = true;
       times[key] = trusted ? { ...own, fp: print } : own;
@@ -153,7 +160,7 @@ export function replayCard(refs: ReturnType<typeof rebuildRefs>, item: RebuildIt
   for (let pass = 0; pass < 10; pass++) {
     const gen = makeGen(D, S);
     if (gen.topologyProblems_().length) break;
-    const templates = gen.stickTemplates(), times = settledTimes(gen, S, opened.trusted);
+    const templates = gen.stickTemplates(), times = settledTimes(D, gen, S, opened.trusted);
     if (!templates && !times) break;
     if (times) dropped.push(...times.notes);
     S = { ...S, ...(templates ? { selectedTemplates: templates } : {}), ...(times ? { times: times.times } : {}) };

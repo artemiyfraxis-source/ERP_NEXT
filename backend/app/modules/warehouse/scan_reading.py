@@ -56,7 +56,7 @@ class ScanReading:
     checks: tuple[str, ...] = ()
     missing: str = ""  # «В документе 12 строк / 1 234,00 ₽, прочитано 11 / 1 100,00 ₽ — …», shown above the table
     # Where the PDF's text, when the reading was made from it, has codes without a character: «стр. 1, 2», of a merge
-    # «лист 2, стр. 1» (`pdf_text.undecoded_text`).
+    # «лист 2, стр. 1».
     undecoded: str = ""
 
     @property

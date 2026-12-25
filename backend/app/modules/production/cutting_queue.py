@@ -25,7 +25,7 @@ from sqlalchemy import select
 from app.shared.events import AuditEvent
 from app.shared.persistence import AuditEventRow
 from .application import AssignProductionCommand, ConcurrentProductionUpdate, assign_task, lock_reflow_projects
-from .cutting import BATCH_RECIPE_VERSION, CABLE_CUTS, CUT, cutting_project_label, digest, recipe_kind
+from .cutting import BATCH_RECIPE_VERSION, CABLE_CUTS, CUT, cutting_project_label, digest, machine_strip, recipe_kind
 from .cutting_batch import setup_identity
 from .cutting_application import check_access, check_group_sites
 from .cutting_infrastructure import CuttingGroupRow, CuttingMemberRow, CuttingWorkRow
@@ -199,7 +199,7 @@ def _wire_side(strip: Mapping, side: str, warnings: list[str]) -> dict | None:
         return {"value": "", "mode": "", "program": "", "diameters": ""}
     if not strip.get(side):
         return None
-    value = _decimal(strip.get("len" + side.upper()))
+    value = _decimal(machine_strip(strip.get("len" + side.upper())))
     mode = _text(strip.get("mode" + side.upper()))
     if value is None:
         warnings.append(f"нет в ЭТК: длина зачистки {_RU[side.upper()]}")

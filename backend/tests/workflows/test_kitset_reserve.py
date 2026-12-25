@@ -272,6 +272,45 @@ def test_refresh_releases_a_dropped_row_and_recounts_a_changed_run(env):
     assert_clean(engine)
 
 
+def test_refresh_keeps_the_reserve_of_an_article_that_stands_twice(env):
+    """Две строки одного артикула, ГРН у первой: обновление из того же расчёта резерв не снимает (раньше — молча), а у
+    строки, которой в расчёте больше нет, снятый ГРН называет ответ."""
+    client, engine = env
+
+    def refresh(*per):
+        sheets = calc_sheets()
+        sheets["СПЯ"] = grid([
+            sheets["СПЯ"][0], *(["КБ1", ART, "Разъём", "Корпус Molex", value, "Склад"] for value in per)])
+        app.state.kitset_sheets_reader = FakeSheets(sheets)
+        answer = client.post("/api/techcards/kitsets/load", json={"url": CALC, "number": PROJECT})
+        assert answer.status_code == 200, answer.text
+        return answer.json()["res"]["notes"]
+
+    refresh("2", "3")
+    assert refresh("2", "3") == []
+    housing = lot("FRX.26.0000001", "100")
+    put(housing)
+    picked = client.put(f"/api/techcards/kitsets/{PROJECT}/lines", json={"edits": [
+        {"index": "КБ1", "art": ART, "pos": 0, "lot": binding(housing)}]})
+    assert picked.status_code == 200, picked.text
+    assert [row.quantity for row in reserves(engine)] == [Decimal("20")]
+
+    assert refresh("2", "3") == []
+    assert [row.quantity for row in reserves(engine)] == [Decimal("20")]
+    said = refresh("7", "2", "3")  # строк стало три: ГРН ни на какую из них не переходит, резерв снят и назван
+    assert said == [
+        f"КБ1, артикул {ART}: в расчёте изменилось число строк — значения взяты из расчёта. Было: «Корпус Molex» на 1 шт 2; "
+        "ГРН FRX.26.0000001 снят с «Корпус Molex»; «Корпус Molex» на 1 шт 3. Проверьте и задайте заново."]
+    assert reserves(engine) == [] and stored(housing).reserved == 0
+    card = client.get(f"/api/techcards/kitsets/{PROJECT}").json()["assemblies"][0]["components"]
+    assert [(row["per"], row["lot"], row["reserve"]) for row in card] == [("7", None, None), ("2", None, None), ("3", None, None)]
+    with Session(engine) as session:  # экран закрыли — снятый ГРН находится в журнале
+        loaded = [row.details for row in session.scalars(select(AuditEventRow).where(
+            AuditEventRow.event_type == "techcards.kitset_loaded").order_by(AuditEventRow.occurred_at))]
+    assert [details["notes"] for details in loaded if "notes" in details][-1] == said[0]
+    assert_clean(engine)
+
+
 def test_refresh_does_not_backfill_bindings_without_a_reserve(env):
     client, engine = env
     item = lot("FRX.26.0000001", "100")
