@@ -22,10 +22,12 @@ from sqlalchemy import create_engine, select
 from app.main import app
 from app.modules.warehouse import receipt_ocr, receipts_application
 from app.modules.warehouse.infrastructure import WarehouseReceiptFileRow
+from app.modules.warehouse.plain_scans import _view
 from app.modules.warehouse.receipt_scan import NO_TEXT, OCR_MISSING, PARTLY, parse_upd_text, recognise_upd
 from app.modules.warehouse.scan_agents import ScanAgentRow
 from app.modules.warehouse.scan_jobs import (
     CANCELLED, CLAIMED_TIMEOUT, NO_ANSWER, NO_REASON, PENDING_TIMEOUT, ScanJobRow,
+    scan_failure_text,
 )
 from app.modules.warehouse.scan_jobs_api import SCAN_AGENT_ONLY
 from app.shared.doc_reader.pages import PIXELS_MAX
@@ -624,3 +626,58 @@ def test_the_invoice_is_read_from_the_basis_of_transfer_only(basis):
         f"{basis}\n"
     )
     assert (found.invoice_number, found.invoice_date) == ("916", date(2026, 10, 19))
+
+
+UNKNOWN_WIA = "An unknown error has occurred with the WIA device."
+BUSY_WIA = "The WIA device is busy."
+
+
+@pytest.mark.parametrize("raw, starts", [
+    (UNKNOWN_WIA, "Сканер сообщил о неизвестной ошибке"),
+    ("Exception from HRESULT: 0x80210001", "Сканер сообщил о неизвестной ошибке"),
+    ("Произошла неизвестная ошибка устройства WIA.", "Сканер сообщил о неизвестной ошибке"),
+    (BUSY_WIA, "Сканер занят"),
+    ("Exception from HRESULT: 0x80210006", "Сканер занят"),
+    ("Сканер: The remote server returned an error: (503) Server Unavailable.", "Сканер занят"),
+    ("The WIA device is warming up.", "Сканер прогревается"),
+    ("Paper is jammed in the scanner's document feeder.", "Замялась бумага"),
+    ("Exception from HRESULT: 0x80210002", "Замялась бумага"),
+    ("There are no documents in the document feeder.", "В податчике нет бумаги"),
+    ("Exception from HRESULT: 0x80210003", "В податчике нет бумаги"),
+    ("There is a problem with the scanner's paper.", "Сканер не смог взять бумагу"),
+    ("One or more of the device's covers is open.", "Открыта крышка"),
+    ("Exception from HRESULT: 0x80210016", "Открыта крышка"),
+    ("The WIA device is offline.", "Сканер не найден или выключен"),
+    ("Exception from HRESULT: 0x80210005", "Сканер не найден или выключен"),
+    ("Exception from HRESULT: 0x80210015", "Сканер не найден или выключен"),
+    ("Сканер: Unable to connect to the remote server", "Сканер не найден или выключен"),
+    ("Сканер: The operation has timed out.", "Сканер не ответил вовремя"),
+    # the agent's two attempts: the latest, named first, decides
+    (f"{BUSY_WIA} (первая попытка: {UNKNOWN_WIA})", "Сканер занят"),
+    (f"{UNKNOWN_WIA} (первая попытка: {BUSY_WIA})", "Сканер сообщил о неизвестной ошибке"),
+])
+def test_every_known_scanner_failure_has_a_russian_reason(raw, starts):
+    words = scan_failure_text(raw)
+    assert words.startswith(starts) and "нажмите «Сканировать» ещё раз" in words
+
+
+def test_an_unknown_failure_is_kept_whole_and_our_own_sentences_stay():
+    assert scan_failure_text("Catastrophic failure 0x8000FFFF") == "Сканер не ответил: Catastrophic failure 0x8000FFFF"
+    for ours in (NO_ANSWER, NO_REASON, CANCELLED, "Скан УПД — файл PDF, JPG или PNG", "Сканер занят",
+                 "Выбранный сканер WIA не найден — проверьте подключение и выберите сканер в ERP", ""):
+        assert scan_failure_text(ours) == ours
+
+
+def test_both_readers_show_one_reason_and_the_column_keeps_the_raw_text(queue):
+    """An agent already installed sends the bare Windows text, as before."""
+    admin, agent, clock, sessions = queue
+    job_id = _new_job(admin)
+    _claim(agent)
+    assert TestClient(app).post(_result(job_id), json={"error": UNKNOWN_WIA}, headers=agent).status_code == 200
+    shown = _job(admin, job_id)["error"]
+    assert shown == scan_failure_text(UNKNOWN_WIA) != UNKNOWN_WIA
+    with sessions() as session:
+        row = session.get(ScanJobRow, UUID(job_id))
+        assert row.error == UNKNOWN_WIA
+        assert _view(row)["error"] == shown  # the МФУ card
+

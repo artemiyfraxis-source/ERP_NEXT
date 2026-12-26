@@ -26,7 +26,7 @@ from .infrastructure import WarehouseReceiptFileRow
 from .receipts_application import MERGED_PAGES_MAX, SCAN_FILE_LIMIT, as_pdf, checked_scan
 from .scan_jobs import (
     CANCELLED, DONE, FAILED, OPEN_STATUSES, ScanJob, ScanJobRow, _expire, _session, create_job, fail_job,
-    finish_with_file, open_for_result,
+    finish_with_file, open_for_result, scan_failure_text,
 )
 from .scan_agents import LIVE_FOR, ScanAgentRow
 
@@ -152,7 +152,7 @@ def store_plain_scan(uow: UnitOfWork, job_id: UUID, file_name: str, content: byt
 def _view(row: ScanJobRow) -> dict:
     settings = row.capture_settings or {}
     return {
-        "id": str(row.id), "status": row.status, "error": row.error or "", "by": row.requested_by,
+        "id": str(row.id), "status": row.status, "error": scan_failure_text(row.error or ""), "by": row.requested_by,
         "at": row.created_at.isoformat(), "finished_at": row.finished_at.isoformat() if row.finished_at else None,
         "color": settings.get("color", ""), "dpi": settings.get("dpi"), "pages": settings.get("pages"),
         "append_to": settings.get("append_to"), "scanner": row.target_scanner or "",

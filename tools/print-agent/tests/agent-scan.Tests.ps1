@@ -246,3 +246,61 @@ Describe 'JPEG-only eSCL scanner' {
         $result.Ext | Should Be 'pdf'
     }
 }
+
+Describe 'Повтор при временном сбое WIA' {
+    function New-WiaError {
+        param([string]$Text, [int]$Code)
+        New-Object Runtime.InteropServices.COMException($Text, $Code)
+    }
+    It 'неизвестная ошибка: одна повторная попытка через 2 с, скан получен' {
+        $script:calls = 0
+        Mock Start-Sleep {}
+        Mock Invoke-WiaScan {
+            $script:calls++
+            if ($script:calls -eq 1) { throw (New-WiaError 'An unknown error has occurred with the WIA device.' -2145320959) }
+            @{ Ext = 'pdf' }
+        }
+        (Invoke-ScannerScan -Device '{w}').Ext | Should Be 'pdf'
+        $script:calls | Should Be 2
+        Assert-MockCalled Start-Sleep -Times 1 -Exactly -Scope It -ParameterFilter { $Seconds -eq 2 }
+    }
+    It 'занят дважды: оба текста, вторая попытка первой, третьей нет' {
+        $script:calls = 0
+        Mock Start-Sleep {}
+        Mock Invoke-WiaScan {
+            $script:calls++
+            throw (New-WiaError "busy $script:calls" -2145320954)
+        }
+        $message = ''
+        try { Invoke-ScannerScan -Device '{w}' } catch { $message = $_.Exception.Message }
+        $script:calls | Should Be 2
+        $message | Should Be 'busy 2 (первая попытка: busy 1)'
+    }
+    It 'нет бумаги, крышка открыта, не найден: без повтора' {
+        Mock Start-Sleep {}
+        foreach ($code in @(-2145320957, -2145320938, -2145320955)) {
+            $script:calls = 0
+            $script:code = $code
+            Mock Invoke-WiaScan { $script:calls++; throw (New-WiaError 'wia' $script:code) }
+            { Invoke-ScannerScan -Device '{w}' } | Should Throw
+            $script:calls | Should Be 1
+        }
+        $script:calls = 0
+        Mock Invoke-WiaScan { $script:calls++; throw 'Выбранный сканер WIA не найден' }
+        { Invoke-ScannerScan -Device '{w}' } | Should Throw
+        $script:calls | Should Be 1
+        Assert-MockCalled Start-Sleep -Times 0 -Exactly -Scope It
+    }
+    It 'сбой после подачи из лотка не повторяется: первый лист не теряется' {
+        $script:calls = 0
+        Mock Start-Sleep {}
+        Mock Invoke-WiaScan {
+            $script:calls++
+            $script:WiaSheetMayHaveMoved = $true
+            throw (New-WiaError 'x' -2145320959)
+        }
+        { Invoke-ScannerScan -Device '{w}' } | Should Throw
+        $script:calls | Should Be 1
+    }
+}
+
