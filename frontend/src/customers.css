@@ -89,4 +89,7 @@
 @media (pointer: coarse) {
   .cust-x { width: 44px; height: 44px; }
   .cust-todo.small, .cust-acts :is(.small, .link-button), .link-button.cust-inline { min-height: 40px; }
+  .cust-facts .link-button.cust-inline { margin: -10px 0; }
 }
+/* Карточки строк на телефоне: ширина «по тексту» у таблицы с шириной колонок увела бы длинное название за экран. */
+@media (max-width: 720px) { :is(.customers-page, .cust-card) .data-table table.sized td.text > .cell-wrap { width: auto; } }

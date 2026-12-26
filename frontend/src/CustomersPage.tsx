@@ -29,23 +29,26 @@ const muted = (text: string) => <span className="muted">{text}</span>;
 const mainAddress = (row: Customer) => row.address_records.find((item) => item.main && !item.archived_at)?.text ?? "";
 const mainContact = (row: Customer) => row.contact_records.find((item) => item.main && !item.archived_at)?.person ?? "";
 
+/** Уже 1600 px колонки переносят слова раньше и получатель спрятан, уже 1100 — и адрес: счётчики и «Разобрать» остаются на экране. */
 function columnsOf(open: (row: Customer) => void, canEdit: boolean, width: number): DataColumn<Customer>[] {
+  const narrow = width < 1600;
   return [
-    { key: "name", title: "Заказчик", value: (row) => row.name, wrap: true, width: 190, maxWidth: 360 },
+    { key: "name", title: "Заказчик", value: (row) => row.name, wrap: true, width: 170, maxWidth: narrow ? 190 : 360 },
     { key: "inn", title: "ИНН", value: (row) => row.inn ?? "без ИНН", exportValue: (row) => row.inn ?? "", render: (row) => row.inn ?? muted("без ИНН") },
     { key: "projects", title: "Проектов", value: (row) => row.projects.length, numeric: true },
     { key: "shipments", title: "Отправок", value: (row) => row.shipments_count, numeric: true, render: (row) => row.shipments_count ?? muted("—") },
-    { key: "last_shipped", title: "Последняя отправка", value: (row) => row.last_shipped_at, exportValue: (row) => formatDay(row.last_shipped_at), render: (row) => formatDay(row.last_shipped_at) || muted("—") },
+    { key: "last_shipped", title: "Последняя отправка", value: (row) => row.last_shipped_at, exportValue: (row) => formatDay(row.last_shipped_at), render: (row) => formatDay(row.last_shipped_at) || muted("—"),
+      wrap: narrow, width: narrow ? 74 : undefined },
     { key: "unsorted", title: "Не разобрано", hint: "Накопленные адреса, получатели и ТК, по которым ещё нет решения", value: (row) => row.unsorted.length || "—",
       sortValue: (row) => row.unsorted.length, exportValue: (row) => row.unsorted.length,
       render: (row) => !row.unsorted.length ? muted("—") : !canEdit || row.archived_at ? row.unsorted.length
         : <button type="button" className="secondary small cust-todo" aria-label={`Разобрать накопленное: ${row.name}, ${row.unsorted.length}`} onClick={(event) => { event.stopPropagation(); open(row); }}>Разобрать {row.unsorted.length}</button> },
-    { key: "verified", title: "Проверен", value: (row) => verifiedText(row) || "не проверен", render: (row) => verifiedText(row) || muted("не\u00a0проверен"), wrap: true, width: 100, maxWidth: 240 },
+    { key: "verified", title: "Проверен", value: (row) => verifiedText(row) || "не проверен", render: (row) => verifiedText(row) || muted("не\u00a0проверен"), wrap: true, width: 90, maxWidth: narrow ? 100 : 240 },
     { key: "address", title: "Основной адрес", value: (row) => mainAddress(row) || "не указан", exportValue: mainAddress, render: (row) => mainAddress(row) || muted("—"),
-      wrap: true, grow: true, minWidth: 160, hidden: width < 1100 },
+      wrap: true, grow: true, minWidth: 140, hidden: width < 1100 },
     { key: "contact", title: "Основной получатель", value: (row) => mainContact(row) || "не указан", exportValue: mainContact, render: (row) => mainContact(row) || muted("—"),
-      wrap: true, width: 140, hidden: width < 1500 },
-    { key: "carrier", title: "ТК по умолчанию", value: (row) => row.default_carrier || "не задана", exportValue: (row) => row.default_carrier, render: (row) => row.default_carrier || muted("—") },
+      wrap: true, width: 140, hidden: narrow },
+    { key: "carrier", title: "ТК по умолчанию", value: (row) => row.default_carrier || "не задана", exportValue: (row) => row.default_carrier, render: (row) => row.default_carrier || muted("—"), wrap: narrow, width: narrow ? 86 : undefined },
   ];
 }
 
