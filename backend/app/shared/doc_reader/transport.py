@@ -8,6 +8,7 @@
 * A call: POST `{base}/chat/completions`, stdlib urllib. 5xx / 429 / timeout → one retry; then the fallback model once
   (`ask`). A 400 naming an optional parameter (`response_format`, `temperature`, `reasoning_effort`, `max_tokens`)
   drops it and asks again — relays differ in what they take.
+* Why a call failed goes back as a code (`Cause`): the texts of the service may carry anything, a code carries nothing.
 * The key is never logged nor answered: errors are cleaned of it; the log has model, seconds and tokens per call."""
 
 from __future__ import annotations
@@ -85,11 +86,27 @@ def key_hint(key: str) -> str:
     return f"{key[:5]}…{key[-4:]}" if len(key) >= 16 else "…"
 
 
+TIMEOUT, NO_CONNECTION, NOT_JSON, EMPTY_ANSWER, BAD_ANSWER, NO_TIME = (
+    "timeout", "no_connection", "not_json", "empty_answer", "bad_answer", "no_time")
+MAIN, FALLBACK = "main", "fallback"
+
+
+@dataclass(frozen=True)
+class Cause:
+    """Why one attempt to read a document or a page of it gave nothing: a machine code («timeout», «http_429» …), who
+    tried (`MAIN` / `FALLBACK` model, or what the caller names) and the page, 1-based; 0 — the whole document."""
+
+    code: str
+    by: str = ""
+    page: int = 0
+
+
 class LlmError(RuntimeError):
-    def __init__(self, text: str, *, status: int | None = None, retry: bool = False):
+    def __init__(self, text: str, *, status: int | None = None, retry: bool = False, code: str = ""):
         super().__init__(text)
         self.status = status
         self.retry = retry
+        self.code = code or (f"http_{status}" if status else BAD_ANSWER)
 
 
 def _clean(text: str, key: str) -> str:
@@ -120,7 +137,9 @@ def _post(config: LlmConfig, payload: dict, timeout: float) -> dict:
                        retry=status >= 500 or status == 429) from None
     except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as error:
         reason = getattr(error, "reason", None) or error
-        raise LlmError(_clean(f"нет ответа: {reason}", config.api_key), retry=True) from None
+        late = isinstance(reason, TimeoutError) or "timed out" in str(reason).casefold()
+        raise LlmError(_clean(f"нет ответа: {reason}", config.api_key), retry=True,
+                       code=TIMEOUT if late else NO_CONNECTION) from None
     try:
         answer = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
@@ -147,7 +166,7 @@ def message_text(answer: dict) -> str:
     try:
         content = answer["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError):
-        raise LlmError("в ответе нет текста") from None
+        raise LlmError("в ответе нет текста", code=EMPTY_ANSWER) from None
     if isinstance(content, list):
         content = "".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
     return str(content or "")
@@ -166,7 +185,7 @@ def parse_answer(text: str) -> dict:
             continue
         if isinstance(data, dict):
             return data
-    raise LlmError("модель ответила не JSON")
+    raise LlmError("модель ответила не JSON", code=NOT_JSON if text else EMPTY_ANSWER)
 
 
 def json_options(config: LlmConfig) -> dict[str, object]:
@@ -184,6 +203,7 @@ class Answer:
     error: str = ""  # every failed call, «model: why», joined by «; »
     status: int | None = None  # the last failed call's HTTP status (None — no HTTP answer)
     retry: bool = False  # the last failure was a 5xx / 429 / timeout (or the time ran out)
+    causes: tuple[Cause, ...] = ()  # every failed call, in order; () for an answer that was given
 
 
 def ask(config: LlmConfig, messages: list, options: Mapping[str, object], *, deadline: float, label: str,
@@ -191,13 +211,16 @@ def ask(config: LlmConfig, messages: list, options: Mapping[str, object], *, dea
     """The main model (one retry on 5xx / 429 / timeout), then the fallback model once — each call within what is left
     of `deadline`. `label` names the call in the log («стр. 2», «текст PDF»)."""
     errors: list[str] = []
+    causes: list[Cause] = []
     last: LlmError | None = None
-    for model, tries in zip(config.models(), (2, 1)):
+    for by, model, tries in zip((MAIN, FALLBACK), config.models(), (2, 1)):
         for _attempt in range(tries):
             remaining = deadline - clock()
             if remaining < MIN_LEFT:
                 errors.append("время на распознавание вышло")
-                return Answer(None, error="; ".join(errors), status=last.status if last else None, retry=True)
+                causes.append(Cause(NO_TIME, by))
+                return Answer(None, error="; ".join(errors), status=last.status if last else None, retry=True,
+                              causes=tuple(causes))
             started = clock()
             try:
                 answer = complete(config, model, messages, options, min(call_timeout, remaining))
@@ -205,6 +228,7 @@ def ask(config: LlmConfig, messages: list, options: Mapping[str, object], *, dea
             except LlmError as error:
                 log.warning("Документ: модель %s, %s — %s (%.1f с)", model, label, error, clock() - started)
                 errors.append(f"{model}: {error}")
+                causes.append(Cause(error.code, by))
                 last = error
                 if error.retry:
                     continue
@@ -215,7 +239,7 @@ def ask(config: LlmConfig, messages: list, options: Mapping[str, object], *, dea
                      usage.get("completion_tokens", "?"))
             return Answer(data, model)
     return Answer(None, error="; ".join(errors) or "модель не ответила", status=last.status if last else None,
-                  retry=last.retry if last else False)
+                  retry=last.retry if last else False, causes=tuple(causes))
 
 
 def check(config: LlmConfig) -> list[dict]:

@@ -23,13 +23,13 @@ import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.shared.inn import inn_valid, inns_in_text
 from app.shared.pdf_text import PdfLimitExceeded, pdf_text
 
 from . import closing
-from .transport import CALL_TIMEOUT, LlmConfig, ask, json_options
+from .transport import CALL_TIMEOUT, Cause, LlmConfig, ask, json_options
 
 MIN_TEXT_LETTERS = 200  # fewer Cyrillic letters — a scan without a real text layer
 PARALLEL = 4
@@ -38,15 +38,20 @@ DOCUMENT_BUDGET = 200.0  # seconds for a whole document by default (the warehous
 log = logging.getLogger(__name__)
 
 
-def text_layer(content: bytes) -> str:
-    """The PDF's own text when it is a real one (an electronic document, not a scan); '' otherwise."""
+def text_layer_or_why(content: bytes) -> tuple[str, str]:
+    """(the PDF's own text when it is a real one, the code of what stopped the reading of it — «» for a plain scan)."""
     try:
         text = pdf_text(content)
     except PdfLimitExceeded:
-        return ""
+        return "", "text_too_heavy"
     except Exception:  # noqa: BLE001 — a broken text layer only means «read the pictures»
-        return ""
-    return text if len(re.findall("[А-Яа-яЁё]", text or "")) >= MIN_TEXT_LETTERS else ""
+        return "", "text_damaged"
+    return (text if len(re.findall("[А-Яа-яЁё]", text or "")) >= MIN_TEXT_LETTERS else ""), ""
+
+
+def text_layer(content: bytes) -> str:
+    """The PDF's own text when it is a real one (an electronic document, not a scan); '' otherwise."""
+    return text_layer_or_why(content)[0]
 
 
 @dataclass(frozen=True)
@@ -55,6 +60,7 @@ class PageAnswer:
     data: dict | None  # the model's JSON; None — no model read the page
     model: str = ""
     error: str = ""
+    causes: tuple[Cause, ...] = ()  # why no model read it, with the page's number
 
 
 def _row_numbers(data: Mapping) -> list[int]:
@@ -87,7 +93,7 @@ def read_page(config: LlmConfig, jpeg: bytes, page: int, deadline: float, clock:
     answer = ask(config, messages, json_options(config), deadline=deadline, label=f"стр. {page}", clock=clock,
                  call_timeout=call_timeout)
     if answer.data is None:
-        return PageAnswer(page, None, error=answer.error)
+        return PageAnswer(page, None, error=answer.error, causes=tuple(replace(cause, page=page) for cause in answer.causes))
     if gap_retry and numbering_gap(answer.data):
         log.info("Документ: модель %s, стр. %d — пропуск в номерах строк %s, читаю ещё раз", answer.model, page,
                  _row_numbers(answer.data))
@@ -114,7 +120,7 @@ def read_text(config: LlmConfig, prompt: str, *, clock: Callable[[], float] = ti
     """An electronic document: the prompt carries its text layer, no pictures — one call."""
     answer = ask(config, [{"role": "user", "content": prompt}], json_options(config), deadline=clock() + budget,
                  label="текст PDF", clock=clock, call_timeout=call_timeout)
-    return PageAnswer(1, answer.data, model=answer.model, error=answer.error)
+    return PageAnswer(1, answer.data, model=answer.model, error=answer.error, causes=answer.causes)
 
 
 def misread_inn(data: Mapping | None, keys: Sequence[str] = ("sellerInn", "buyerInn")) -> bool:
@@ -144,6 +150,7 @@ class ClosingReading:
     source: str = ""  # «text» | «pages» | «» (nothing to read)
     models: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
+    causes: tuple[Cause, ...] = ()  # the same failures as codes; page 0 — the text of the whole document
 
     @property
     def read(self) -> bool:
@@ -170,7 +177,7 @@ def read_closing(config: LlmConfig, *, text: str, pictures: Callable[[], list[by
         answer = read_text(config, closing.prompt(tag, text, types=types), clock=clock, budget=budget,
                            call_timeout=call_timeout)
         return ClosingReading((with_text_inns(answer.data, text),), "text", (answer.model,),
-                              (answer.error,) if answer.error else ())
+                              (answer.error,) if answer.error else (), answer.causes)
     jpegs = pictures()
     if not jpegs:
         return ClosingReading()
@@ -179,4 +186,5 @@ def read_closing(config: LlmConfig, *, text: str, pictures: Callable[[], list[by
     return ClosingReading(
         tuple(answer.data for answer in answers), "pages", tuple(answer.model for answer in answers if answer.model),
         tuple(f"стр. {answer.page}: {answer.error}" for answer in answers if answer.error),
+        tuple(cause for answer in answers for cause in answer.causes),
     )
