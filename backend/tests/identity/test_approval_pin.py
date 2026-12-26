@@ -164,15 +164,15 @@ def test_the_policy_is_the_login_pins(env, pin):
     refused = _set(client, pin=pin or " ")
 
     assert refused.status_code == 422 and refused.json()["detail"] == "Разрешительный ПИН — 6–8 цифр."
-    assert _failures(sessions, "login:zinger") == 0  # the policy is checked before the current secret
+    assert _failures(sessions, "confirm:zinger") == 0  # the policy is checked before the current secret
 
 
-def test_a_wrong_current_secret_is_a_failed_sign_in_and_a_series_locks(env):
+def test_a_wrong_current_secret_is_a_failed_attempt_and_a_series_locks(env):
     client, sessions = env
     wrong = _set(client, current="not-my-password")
 
     assert wrong.status_code == 422 and wrong.json()["detail"] == "Текущий пароль или PIN входа указан неверно."
-    assert _failures(sessions, "login:zinger") == 1
+    assert _failures(sessions, "confirm:zinger") == 1 and _failures(sessions, "login:zinger") == 0
     assert _events(sessions, "identity.login_failed")[0].details["method"] == "approval_pin_set"
     for _ in range(LOGIN_FAIL_LIMIT - 1):
         _set(client, current="000000")
@@ -265,7 +265,7 @@ def test_confirm_right_wrong_and_lockout(env):
     for _ in range(LOGIN_FAIL_LIMIT - 1):
         with pytest.raises(AuthenticationError):
             _confirm(sessions, "000000")
-    with pytest.raises(AuthenticationRateLimited, match="Подождите 10 минут"):
+    with pytest.raises(AuthenticationRateLimited, match="Попробуйте через 1 мин"):
         _confirm(sessions, APPROVAL)
     failed = _events(sessions, "identity.login_failed")
     assert len(failed) == LOGIN_FAIL_LIMIT and {event.details["method"] for event in failed} == {"noupd"}

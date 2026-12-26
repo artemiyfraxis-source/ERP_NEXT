@@ -99,24 +99,6 @@ def create_user(args: argparse.Namespace, sessions: sessionmaker[Session]) -> No
         print(f"Created {user.login} ({user.id}), level {level}")
 
 
-def pin_reveal(args: argparse.Namespace, sessions: sessionmaker[Session]) -> None:
-    """SUPPLYMAP pinRevealOn / pinRevealOff: «узнать PIN при первом входе» on the login screen."""
-    from app.modules.identity.application import set_pin_reveal
-    from app.modules.identity.infrastructure import IdentityUserRow, SqlAlchemyIdentityUnitOfWork
-
-    enabled = args.state == "on"
-    set_pin_reveal(enabled, SqlAlchemyIdentityUnitOfWork(sessions))
-    if enabled:
-        with sessions() as session:
-            seen = len(list(session.scalars(select(IdentityUserRow.id).where(IdentityUserRow.seen_at.is_not(None)))))
-        print(
-            "Режим «узнать пароль при первом входе» ВКЛЮЧЁН. Уже входивших (пароль им не выдаётся): "
-            f"{seen}. Выключить: pin-reveal off."
-        )
-    else:
-        print("Режим «узнать пароль» ВЫКЛЮЧЕН — вход только по PIN.")
-
-
 CONSOLE_ACTOR_NAME = "Консоль сервера"
 
 
@@ -154,8 +136,6 @@ def main() -> None:
         default=[],
         help="Personal exception on top of the level row, for example procurement=edit",
     )
-    reveal = subparsers.add_parser("pin-reveal", help="«узнать PIN при первом входе» (pinRevealOn/Off)")
-    reveal.add_argument("state", choices=("on", "off"))
     release = subparsers.add_parser("release-login", help="lift a login lock (one account, or --all)")
     release.add_argument("login", nargs="?", default="")
     release.add_argument("--all", action="store_true", help="every login lock: accounts, addresses, the overall count")
@@ -169,8 +149,6 @@ def main() -> None:
     try:
         if args.command == "create-user":
             create_user(args, sessions)
-        elif args.command == "pin-reveal":
-            pin_reveal(args, sessions)
         elif args.command == "release-login":
             release_login(args, sessions)
     finally:

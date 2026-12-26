@@ -1,5 +1,6 @@
-"""Вход по PIN и «Режим админа» (SUPPLYMAP Portal.gs portalLogin / portalRevealPin_ / portalLoginBlocked_ /
-portalToggleAdmin, Staff.gs portalStaffGet `pinSet` / portalStaffSave `pin`)."""
+"""Вход по PIN — для сотрудников цеха и склада, не для администраторов — и «Режим админа» (SUPPLYMAP Portal.gs
+portalLogin / portalToggleAdmin, Staff.gs portalStaffGet `pinSet` / portalStaffSave `pin`). Сколько неверных PIN закрывают
+вход — test_login_limits.py."""
 
 import sqlite3
 from datetime import datetime, timedelta
@@ -15,14 +16,16 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
-from app.modules.identity.application import set_pin_reveal
+from app.modules.identity.application import LOGIN_FAIL_LIMIT, PIN_BAD
 from app.modules.identity.domain import (
     ADMIN_MODE_EMAIL,
     IdentityUser,
     IdentityValidationError,
+    assigned_pin,
     hash_password,
     hash_pin,
     new_pin,
+    simple_pin,
     validate_pin,
 )
 from app.modules.identity.infrastructure import (
@@ -61,7 +64,18 @@ def test_pin_policy_rejects_the_rest(pin):
 def test_new_pin_is_six_digits_without_leading_zero():
     for _ in range(200):
         pin = new_pin()
-        assert len(pin) == 6 and pin.isdigit() and pin[0] != "0"
+        assert len(pin) == 6 and pin.isdigit() and pin[0] != "0" and not simple_pin(pin)
+
+
+@pytest.mark.parametrize("pin", ["123456", "12345678", "654321", "890123", "210987", "111111", "00000000", "121212", "1212121", "123123", "12312312"])
+def test_a_simple_pin_is_not_given_to_anyone(pin):
+    with pytest.raises(IdentityValidationError, match="Слишком простой PIN"):
+        assigned_pin(pin)
+
+
+@pytest.mark.parametrize("pin", ["135790", "246802", "112233", "123465", "198211", "121213", "13572468"])
+def test_other_pins_are(pin):
+    assert assigned_pin(f" {pin} ") == pin
 
 
 def test_pin_is_stored_as_argon2id():
@@ -113,9 +127,10 @@ def _pin(client: TestClient, who: str | UUID, pin: str):
     return client.post("/api/auth/pin-login", json={"who": str(who), "pin": pin})
 
 
-def _signed_in(who: str | UUID, pin: str) -> TestClient:
+def _signed_in(login: str) -> TestClient:
+    """By login and password, as administrators do."""
     client = TestClient(app)
-    response = _pin(client, who, pin)
+    response = client.post("/api/auth/login", json={"login": login, "password": f"{login}-password"})
     assert response.status_code == 200, response.text
     client.headers["X-CSRF-Token"] = client.cookies.get("erp_csrf")
     return client
@@ -128,7 +143,7 @@ def _events(sessions, event_type: str) -> list[AuditEventRow]:
 
 def test_login_list_has_active_staff_names_only(pin_api):
     body = TestClient(app).get("/api/auth/login-staff").json()
-    assert [row["name"] for row in body["staff"]] == ["Admin", "Buyer", "Newbie", "Victor"]
+    assert [row["name"] for row in body["staff"]] == ["Buyer", "Newbie"]  # whom a PIN signs in: no administrators
     # Open before sign-in and reachable from the internet (SHELL-18): no department, login or e-mail.
     assert all(set(row) == {"id", "name"} for row in body["staff"])
     assert "gone" not in str(body) and "Цех" not in str(body)
@@ -136,7 +151,8 @@ def test_login_list_has_active_staff_names_only(pin_api):
 
 def test_pin_login_by_picked_employee_opens_a_session(pin_api):
     sessions, _ = pin_api
-    client = _signed_in(BUYER_ID, "123456")
+    client = TestClient(app)
+    assert _pin(client, BUYER_ID, "123456").status_code == 200  # a PIN given before the rule of simple ones still works
     me = client.get("/api/auth/me").json()
     assert me["user"]["id"] == str(BUYER_ID)
     # The session carries the access level (buyer → Технический руководитель).
@@ -160,93 +176,62 @@ def test_wrong_pin_and_unknown_employee_answer_alike(pin_api):
     unknown = _pin(client, "40000000-0000-0000-0000-00000000ffff", "654321")
     inactive = _pin(client, GONE_ID, "111111")
     assert wrong.status_code == unknown.status_code == inactive.status_code == 401
-    assert wrong.json()["detail"] == unknown.json()["detail"] == inactive.json()["detail"] == "Неверный сотрудник или PIN."
+    assert wrong.json() == unknown.json() == inactive.json() == {"detail": PIN_BAD}
+    assert PIN_BAD == (
+        "Неверный сотрудник или PIN. Проверьте, кто выбран, и введите PIN ещё раз. "
+        "Забыли PIN — новый назначит администратор."
+    )
     failed = _events(sessions, "identity.login_failed")
     assert len(failed) == 3 and all(event.details["method"] == "pin" for event in failed)
 
 
-def test_pin_not_assigned_is_said_and_not_counted(pin_api):
+def test_a_pin_not_assigned_is_answered_like_a_wrong_one_and_the_journal_says_why(pin_api):
     sessions, _ = pin_api
-    response = _pin(TestClient(app), NEWBIE_ID, "123456")
-    assert response.status_code == 422
-    assert response.json()["detail"] == "PIN ещё не назначен — обратись к администратору."
+    response = _pin(TestClient(app), NEWBIE_ID, "135790")
+    assert response.status_code == 401 and response.json() == {"detail": PIN_BAD}
+    [failed] = _events(sessions, "identity.login_failed")
+    assert failed.aggregate_id == NEWBIE_ID and failed.details["reason"] == "PIN не назначен"
+
+
+@pytest.mark.parametrize("who", [BUYER_ID, NEWBIE_ID, ADMIN_ID, "stranger@example.test"])
+@pytest.mark.parametrize("pin", ["", "12345", "123456789", "12a456", "１２３４５６"])
+def test_what_is_no_pin_is_not_an_attempt_whoever_it_is_for(pin_api, who, pin):
+    """An empty PIN used to be «я не знаю свой PIN»: the mode is gone, the PIN comes from the administrator."""
+    sessions, _ = pin_api
+    response = _pin(TestClient(app), who, pin)
+    assert response.status_code == 422 and response.json() == {"detail": "Введите PIN — 6–8 цифр."}
     assert _events(sessions, "identity.login_failed") == []
 
 
-def test_pin_attempts_share_the_id4_account_limit(pin_api):
-    client = TestClient(app)
-    for _ in range(10):
-        assert _pin(client, BUYER_ID, "000000").status_code == 401
-    blocked = _pin(client, BUYER_ID, "123456")
-    assert blocked.status_code == 429
-    assert blocked.json()["detail"] == "Слишком много попыток. Подождите 10 минут."
-    # the same account counter as the login+password path
-    assert client.post("/api/auth/login", json={"login": "buyer", "password": "buyer-password"}).status_code == 429
+# ── Администраторы — только по логину и паролю ──────────────────────────────────────────────────────
 
 
-def test_pin_attempts_count_toward_the_address_limit_not_a_lock_of_everyone(pin_api):
-    """Audit U09: 30 wrong PINs from one address close that address; an employee at another address still signs in."""
-    attacker = TestClient(app, client=("203.0.113.7", 50000))
-    for index in range(30):
-        _pin(attacker, f"nobody{index}@example.test", "000000")
-    blocked = _pin(attacker, BUYER_ID, "123456")
-    assert blocked.status_code == 429
-    assert blocked.json()["detail"] == "Слишком много неудачных попыток с этого устройства. Подождите 10 минут."
-    assert _pin(TestClient(app, client=("192.168.1.20", 50000)), BUYER_ID, "123456").status_code == 200
-
-
-# ── «Узнать PIN» при первом входе (portalRevealPin_) ────────────────────────────────────────────────
-
-
-def _reveal_on(sessions):
-    set_pin_reveal(True, SqlAlchemyIdentityUnitOfWork(sessions))
-
-
-def test_empty_pin_with_the_mode_off_asks_for_the_pin(pin_api):
-    response = _pin(TestClient(app), NEWBIE_ID, "")
-    assert response.status_code == 422 and response.json()["detail"] == "Введи PIN."
-
-
-def test_empty_pin_reveals_a_new_pin_once_to_a_newcomer(pin_api):
+@pytest.mark.parametrize(("who", "pin", "login"), [(ADMIN_ID, "99887766", "admin"), (VICTOR_ID, "24681357", "victor")])
+def test_an_administrators_right_pin_is_a_wrong_one(pin_api, who, pin, login):
+    """A superadministrator, and the account that may switch «Режим админа» on: refused, counted and closed like any wrong
+    PIN — the answer does not tell a right one."""
     sessions, _ = pin_api
-    _reveal_on(sessions)
-    client = TestClient(app)
-    revealed = _pin(client, NEWBIE_ID, "").json()
-    assert revealed["reveal"] is True and revealed["name"] == "Newbie"
-    assert len(revealed["pin"]) == 6 and revealed["pin"][0] != "0"
-    assert "erp_session" not in client.cookies  # no session yet: the person signs in with it
-    [event] = _events(sessions, "identity.pin_revealed")
-    assert event.aggregate_id == NEWBIE_ID
-    # Until the first sign-in the door stays open (each ask issues a new PIN, the old one stops working).
-    again = _pin(client, NEWBIE_ID, "").json()
-    assert _pin(client, NEWBIE_ID, revealed["pin"]).status_code == 401
-    assert _pin(client, NEWBIE_ID, again["pin"]).status_code == 200
-    closed = _pin(TestClient(app), NEWBIE_ID, "")
-    assert closed.status_code == 422
-    assert closed.json()["detail"] == "Введи PIN. Пароль ты уже получал — если забыл, обратись к администратору."
+    right, wrong = _pin(TestClient(app), who, pin), _pin(TestClient(app), who, "105382")
+    assert right.status_code == wrong.status_code == 401 and right.json() == wrong.json() == {"detail": PIN_BAD}
+    failed = _events(sessions, "identity.login_failed")
+    assert [event.details["attempt"] for event in failed] == ["1", "2"]
+    assert {event.details["reason"] for event in failed} == {"администраторы входят только по паролю"}
+    for _ in range(LOGIN_FAIL_LIMIT - 2):
+        assert _pin(TestClient(app), who, pin).status_code == 401
+    assert _pin(TestClient(app), who, pin).status_code == 429
+    assert _signed_in(login).get("/api/auth/me").status_code == 200
 
 
-def test_reveal_is_never_given_to_an_administrator(pin_api):
-    sessions, _ = pin_api
-    _reveal_on(sessions)
-    response = _pin(TestClient(app), ADMIN_ID, "")
-    assert response.status_code == 422 and response.json()["detail"] == "Введи PIN."
-    assert _events(sessions, "identity.pin_revealed") == []
-
-
-def test_reveal_does_not_bypass_the_unknown_employee_check(pin_api):
-    sessions, _ = pin_api
-    _reveal_on(sessions)
-    response = _pin(TestClient(app), "stranger@example.test", "")
-    assert response.status_code == 401
-    assert len(_events(sessions, "identity.login_failed")) == 1
-
-
-def test_password_sign_in_counts_as_the_first_sign_in(pin_api):
-    sessions, _ = pin_api
-    _reveal_on(sessions)
-    TestClient(app).post("/api/auth/login", json={"login": "newbie", "password": "newbie-password"})
-    assert _pin(TestClient(app), NEWBIE_ID, "").status_code == 422
+def test_an_employee_made_a_superadministrator_signs_in_by_password_from_then_on(pin_api):
+    admin = _signed_in("admin")
+    card = {"name": "Buyer", "department": "Цех", "site": "", "active": True}
+    assert admin.put(f"/api/auth/staff/{BUYER_ID}", json={**card, "access_level": "superadmin"}).status_code == 200
+    assert _pin(TestClient(app), BUYER_ID, "123456").status_code == 401
+    assert "Buyer" not in str(TestClient(app).get("/api/auth/login-staff").json())
+    assert _signed_in("buyer").get("/api/auth/me").json()["access_level"] == "superadmin"
+    # The level is taken back — the PIN is good again.
+    assert admin.put(f"/api/auth/staff/{BUYER_ID}", json={**card, "access_level": "operator"}).status_code == 200
+    assert _pin(TestClient(app), BUYER_ID, "123456").status_code == 200
 
 
 # ── «Сотрудники»: PIN назначает админ, видит статус ─────────────────────────────────────────────────
@@ -254,28 +239,37 @@ def test_password_sign_in_counts_as_the_first_sign_in(pin_api):
 
 def test_staff_screen_shows_pin_status_and_sets_a_pin(pin_api):
     sessions, _ = pin_api
-    admin = _signed_in(ADMIN_ID, "99887766")
+    admin = _signed_in("admin")
     rows = {row["login"]: row for row in admin.get("/api/auth/staff").json()["users"]}
     assert rows["buyer"]["pin_set"] is True and rows["newbie"]["pin_set"] is False
+    assert {login: row["pin_sign_in"] for login, row in rows.items()} == {
+        "admin": False, "victor": False, "buyer": True, "newbie": True, "gone": True,
+    }
     assert "pin_hash" not in str(rows)
 
     bad = admin.put(f"/api/auth/staff/{NEWBIE_ID}", json={
         "name": "Newbie", "department": "Цех", "role": "staff", "site": "", "active": True, "pin": "1234",
     })
     assert bad.status_code == 422 and bad.json()["detail"] == "PIN — 6–8 цифр."
+    simple = admin.put(f"/api/auth/staff/{NEWBIE_ID}", json={
+        "name": "Newbie", "department": "Цех", "role": "staff", "site": "", "active": True, "pin": "7654321",
+    })
+    assert simple.status_code == 422 and simple.json()["detail"] == (
+        "Слишком простой PIN: цифры подряд (123456) и повторы (111111, 121212) не подходят. Введите другой."
+    )
 
     saved = admin.put(f"/api/auth/staff/{NEWBIE_ID}", json={
-        "name": "Newbie", "department": "Цех", "role": "staff", "site": "", "active": True, "pin": "7654321",
+        "name": "Newbie", "department": "Цех", "role": "staff", "site": "", "active": True, "pin": "7604321",
     })
     assert saved.status_code == 200 and saved.json()["user"]["pin_set"] is True
     [event] = [e for e in _events(sessions, "identity.user_updated") if e.aggregate_id == NEWBIE_ID]
-    assert event.details["pin"] == "назначен" and "7654321" not in str(event.details)
-    assert _pin(TestClient(app), NEWBIE_ID, "7654321").status_code == 200
+    assert event.details["pin"] == "назначен" and "7604321" not in str(event.details)
+    assert _pin(TestClient(app), NEWBIE_ID, "7604321").status_code == 200
 
 
 def test_admin_creates_an_employee_with_a_pin_and_no_password(pin_api):
     sessions, _ = pin_api
-    admin = _signed_in(ADMIN_ID, "99887766")
+    admin = _signed_in("admin")
     created = admin.post("/api/auth/staff", json={
         "email": "kladov@example.test", "name": "Кладовщиков", "role": "receiver", "pin": "13572468",
     })
@@ -292,7 +286,7 @@ def test_admin_creates_an_employee_with_a_pin_and_no_password(pin_api):
 
 
 def test_admin_mode_is_only_for_the_god_mode_account(pin_api):
-    buyer = _signed_in(BUYER_ID, "123456")
+    buyer = _signed_in("buyer")
     response = buyer.post("/api/auth/admin-mode", json={"on": True})
     assert response.status_code == 403
     assert response.json()["detail"] == "Режим админа недоступен для этого аккаунта."
@@ -300,7 +294,7 @@ def test_admin_mode_is_only_for_the_god_mode_account(pin_api):
 
 def test_admin_mode_lifts_the_session_to_the_level_admin_and_back(pin_api):
     sessions, _ = pin_api
-    victor = _signed_in(VICTOR_ID, "24681357")
+    victor = _signed_in("victor")
     me = victor.get("/api/auth/me").json()
     assert me["roles"] == ["commercial"] and me["can_admin_mode"] is True and me["admin_mode"] is False
     assert victor.get("/api/auth/staff").status_code == 403
@@ -327,9 +321,9 @@ def test_admin_mode_lifts_the_session_to_the_level_admin_and_back(pin_api):
 
 def test_admin_mode_belongs_to_the_session_and_expires_after_six_hours(pin_api):
     _, clock = pin_api
-    victor = _signed_in(VICTOR_ID, "24681357")
+    victor = _signed_in("victor")
     victor.post("/api/auth/admin-mode", json={"on": True})
-    other = _signed_in(VICTOR_ID, "24681357")
+    other = _signed_in("victor")
     assert other.get("/api/auth/me").json()["admin_mode"] is False
     clock["now"] = NOW + timedelta(hours=6, minutes=1)
     assert victor.get("/api/auth/me").json()["admin_mode"] is False
@@ -364,10 +358,35 @@ def test_migration_marks_everyone_who_already_signed_in_as_seen(tmp_path):
     command.downgrade(config, "0065_procurement_supplier_order_documents")
 
 
+def test_the_admin_mode_does_not_reach_a_superadministrators_password_and_pin(pin_api):
+    victor = _signed_in("victor")
+    assert victor.post("/api/auth/admin-mode", json={"on": True}).json()["admin_mode"] is True
+    card = {"name": "Admin", "department": "Цех", "access_level": "superadmin", "site": "", "active": True}
+    for secret in ({"password": "another-password"}, {"pin": "918273"}):
+        refused = victor.put(f"/api/auth/staff/{ADMIN_ID}", json={**card, **secret})
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["detail"] == "Пароль и PIN суперадминистратора меняет только суперадминистратор."
+    assert _signed_in("admin").put(f"/api/auth/staff/{ADMIN_ID}", json={**card, "pin": "918273"}).status_code == 200
+
+
+@pytest.mark.parametrize("secret", [{"password": "victor-password-2"}, {"pin": "918273"}])
+def test_an_own_new_secret_given_in_the_directory_keeps_the_admin_mode_until_its_time(pin_api, secret):
+    """«Сотрудники» is open by that mode: without it the screen would close on the person in the middle of the work."""
+    _, clock = pin_api
+    victor = _signed_in("victor")
+    assert victor.post("/api/auth/admin-mode", json={"on": True}).json()["admin_mode"] is True
+    card = {"name": "Victor", "department": "Цех", "role": "pm", "site": "", "active": True}
+    saved = victor.put(f"/api/auth/staff/{VICTOR_ID}", json={**card, **secret})
+    assert saved.status_code == 200, saved.text
+    assert victor.get("/api/auth/me").json()["admin_mode"] is True and victor.get("/api/auth/staff").status_code == 200
+    clock["now"] = NOW + timedelta(hours=6, minutes=1)
+    assert victor.get("/api/auth/me").json()["admin_mode"] is False
+
+
 def test_an_own_password_change_starts_a_fresh_session_without_the_admin_mode(pin_api):
     """Walk 08.12 (ADMIN-07): the session that changed the password goes on under a new cookie, but «Режим админа» is
     not carried over — `/me` says it is off at once, so the screen does not show a mode the server no longer grants."""
-    victor = _signed_in(VICTOR_ID, "24681357")
+    victor = _signed_in("victor")
     assert victor.post("/api/auth/admin-mode", json={"on": True}).json()["admin_mode"] is True
     changed = victor.post("/api/auth/password", json={"current": "victor-password", "new": "victor-password-2"})
     assert changed.status_code == 200, changed.text

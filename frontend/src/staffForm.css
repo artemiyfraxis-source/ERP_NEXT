@@ -4,3 +4,27 @@
 .staff-form-error { margin: 12px 0 0; }
 .staff-credentials { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .staff-credentials > span { flex: 1 1 auto; user-select: all; }
+/* «Вход: закрыт для новых устройств до 23.12 12:22 · ещё 1» — целиком: на широком экране строкой, уже — в две. Место под неё
+   на ноутбуке и планшете дают поля ячеек и длинные ФИО, должность, отдел и доступ: они там тоже переносятся. */
+.status-chip.staff-lock { height: auto; min-height: 20px; padding: 2px 8px; border-radius: 10px; line-height: 16px; white-space: normal; }
+@media (min-width: 721px) and (max-width: 1500px) {
+  .status-chip.staff-lock { font-size: 11.5px; }
+  .staff-page .data-table .grid th, .staff-page .data-table .grid td { padding-left: 8px; padding-right: 8px; }
+  .staff-page .data-table .grid td.key > .cell-wrap { max-width: 142px; }
+  .staff-page .data-table .grid td.key strong { white-space: normal; }
+  .staff-page .data-table .grid td[data-label="Должность"] > .cell-wrap { max-width: 124px; }
+  .staff-page .data-table .grid td[data-label="Отдел"] > .cell-wrap { max-width: 126px; }
+  .staff-page .data-table .grid td[data-label="Доступ"] > .cell-wrap { max-width: 130px; }
+  .staff-page .data-table .grid td[data-label="Вход"] > .cell-wrap { max-width: 176px; }
+}
+@media (min-width: 721px) and (max-width: 1100px) {
+  .staff-page .data-table .grid th, .staff-page .data-table .grid td { padding-left: 7px; padding-right: 7px; }
+  .staff-page .data-table .grid td.key > .cell-wrap { max-width: 108px; }
+  .staff-page .data-table .grid td[data-label="Должность"] > .cell-wrap { max-width: 104px; }
+  .staff-page .data-table .grid td[data-label="Отдел"] > .cell-wrap { max-width: 106px; }
+}
+/* Если строка всё же шире экрана, «⋯» прижата к правому краю, как ФИО — к левому. */
+@media (min-width: 721px) {
+  .staff-page .data-table .grid td[data-label=""], .staff-page .data-table .grid th[data-col="actions"] { position: sticky; right: 0; }
+  .staff-page .data-table .grid td[data-label=""] { background: var(--card); }
+}

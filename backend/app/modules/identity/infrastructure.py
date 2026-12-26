@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import Counter
 from datetime import date, timedelta
 from typing import Any
 from uuid import UUID
@@ -22,24 +23,31 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    case,
     delete,
     false,
     func,
+    null,
+    or_,
     select,
     text,
     update,
 )
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker
 
-from app.shared.persistence import Base
+from app.shared.persistence import AuditEventRow, Base
 from app.shared.persistence import SqlAlchemyAuditRepository, SqlAlchemyOutboxRepository
 from app.shared.clock import as_utc
 
 from .application import ApiToken, ApprovalCredentials, IdentitySession, PinRecord
-from .domain import FULL_ACCESS_LEVELS, LEVEL_SEED, AccessMode, IdentityUser, normalize_login
+from .domain import BROWSER_ID_VERSION, FULL_ACCESS_LEVELS, LEVEL_SEED, AccessMode, IdentityUser, normalize_login
 from .documents import Acknowledgement, Document, DocumentKind, DocumentScope, DocumentVersion
 from .leave import LeaveConflict, LeaveKind, LeaveRequest, LeaveSignature, LeaveStatus, signature_order
 from .level_migration import followed_flags, level_for_role, shop_worker_rule, site_master_rule
+from .login_limits import ADDRESS, EVERYBODY, GLOBAL_KEY, IN_BROWSER, UNKNOWN_LOGIN, SignInBusy, Throttle
 
 
 # A row inserted without a level (a fixture, an old caller that knows only the role) takes it from its role, and the
@@ -72,7 +80,7 @@ class IdentityUserRow(Base):
     role: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     site: Mapped[str | None] = mapped_column(String(64))
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    # portal_seen_<email> (Portal.gs portalMarkSeen_): the first successful sign-in; closes «узнать PIN».
+    # portal_seen_<email> (Portal.gs portalMarkSeen_): the first successful sign-in.
     seen_at: Mapped[Any | None] = mapped_column(DateTime(timezone=True))
     # «Личная карточка» (0085): кадровые поля.
     personnel_number: Mapped[str | None] = mapped_column(String(32))
@@ -418,7 +426,7 @@ class IdentityDepartmentRow(Base):
 
 
 class IdentitySettingRow(Base):
-    """Identity switches the owner flips at run time (SUPPLYMAP ScriptProperties), e.g. `pin_reveal`."""
+    """Switches of the sign-in (0066). Its only one, `pin_reveal`, went with the mode on 22.12.2026: nothing reads it."""
 
     __tablename__ = "identity_settings"
 
@@ -446,6 +454,9 @@ class IdentityUiSettingRow(Base):
 
 
 class IdentityLoginThrottleRow(Base):
+    """A counter of wrong attempts (login_limits.py). `window_started_at` — the last attempt of an account's series, the
+    start of the window of an address and of everybody together."""
+
     __tablename__ = "identity_login_throttles"
 
     key: Mapped[str] = mapped_column(String(512), primary_key=True)
@@ -454,6 +465,12 @@ class IdentityLoginThrottleRow(Base):
     )
     failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     rate_limit_audited_at: Mapped[Any | None] = mapped_column(DateTime(timezone=True))
+
+
+_THROTTLES = IdentityLoginThrottleRow.__table__
+# How long an attempt waits for its turn at an account (a turn is a few milliseconds long) before it is told to repeat.
+TURN_WAIT = "3s"
+LOCK_NOT_AVAILABLE = "55P03"
 
 
 # Identity tables that are history all the same: a leave request and its signatures (0089), the documents, their
@@ -584,6 +601,7 @@ class SqlAlchemyIdentityRepository:
                 expires_at=session.expires_at,
                 absolute_expires_at=session.absolute_expires_at,
                 revoked_at=session.revoked_at,
+                admin_mode_until=session.admin_mode_until,
             )
         )
 
@@ -625,89 +643,171 @@ class SqlAlchemyIdentityRepository:
         row.revoked_at = revoked_at
         return True
 
-    def _throttle(self, key: str) -> IdentityLoginThrottleRow | None:
-        return self.session.get(IdentityLoginThrottleRow, key, with_for_update=True)
+    # ── Counters of wrong attempts (login_limits.py) ──
+
+    def throttles(self, keys: tuple[str, ...]) -> dict[str, Throttle]:
+        return self._read_throttles(_THROTTLES.c.key.in_(keys))
+
+    def staff_throttles(self) -> dict[str, Throttle]:
+        """Every counter but those of logins nobody has."""
+        return self._read_throttles(~_THROTTLES.c.key.startswith(UNKNOWN_LOGIN, autoescape=True))
+
+    def _read_throttles(self, condition) -> dict[str, Throttle]:
+        rows = self.session.execute(select(_THROTTLES).where(condition))
+        return {
+            row.key: Throttle(row.failures, as_utc(row.window_started_at), row.rate_limit_audited_at is not None)
+            for row in rows
+        }
 
     def lock_throttle_keys(self, keys: tuple[str, ...]) -> None:
-        if self.session.bind is None or self.session.bind.dialect.name != "postgresql":
+        """One transaction at a time per counter, until it ends (SQLite has a single writer anyway). Waits TURN_WAIT at
+        most and gives the connection back. The limit covers this wait only — the transaction's own lock_timeout is put
+        back."""
+        if self.session.get_bind().dialect.name != "postgresql":
             return
-        for key in sorted(set(keys)):
-            lock_id = int.from_bytes(
-                hashlib.sha256(key.encode("utf-8")).digest()[:8],
-                byteorder="big",
-                signed=True,
-            )
-            self.session.execute(
-                text("SELECT pg_advisory_xact_lock(:lock_id)"),
-                {"lock_id": lock_id},
-            )
+        previous = self.session.scalar(text("SELECT current_setting('lock_timeout')"))
+        self.session.execute(text("SELECT set_config('lock_timeout', :wait, true)"), {"wait": TURN_WAIT})
+        try:
+            for key in sorted(set(keys)):
+                lock_id = int.from_bytes(hashlib.sha256(key.encode("utf-8")).digest()[:8], byteorder="big", signed=True)
+                self.session.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": lock_id})
+        except DBAPIError as error:
+            if getattr(error.orig, "sqlstate", None) == LOCK_NOT_AVAILABLE:
+                raise SignInBusy from error
+            raise
+        self.session.execute(text("SELECT set_config('lock_timeout', :value, true)"), {"value": previous})
 
-    def cleanup_security_state(
-        self,
-        now,
-        throttle_window: timedelta,
-        session_retention: timedelta,
-    ) -> None:
-        self.session.execute(
-            delete(IdentityLoginThrottleRow).where(
-                IdentityLoginThrottleRow.window_started_at <= now - throttle_window
-            )
-        )
-        cutoff = now - session_retention
-        self.session.execute(
-            delete(IdentitySessionRow).where(
-                (IdentitySessionRow.absolute_expires_at <= cutoff)
-                | (IdentitySessionRow.revoked_at <= cutoff)
-            )
-        )
-
-    def failure_count(self, key: str, now, window: timedelta) -> int:
-        row = self._throttle(key)
-        if row is None or as_utc(row.window_started_at) <= as_utc(now) - window:
-            return 0
-        return row.failures
-
-    def increment_failure(self, key: str, now, window: timedelta) -> None:
-        row = self._throttle(key)
-        if row is None:
-            self.session.add(
-                IdentityLoginThrottleRow(key=key, window_started_at=now, failures=1)
-            )
-            return
-        if as_utc(row.window_started_at) <= as_utc(now) - window:
-            row.window_started_at = now
-            row.failures = 1
-            return
-        row.failures += 1
+    def add_failure(self, key: str, now, window: timedelta, *, from_last: bool = False) -> int:
+        """One more wrong attempt, in one statement — no attempt of another transaction is lost; returns how many there
+        are now. A counter older than `window` starts again from this one. `from_last` — an account's series: its moment
+        is the last attempt, and the closure this attempt makes is not in the journal yet."""
+        insert = {"postgresql": pg_insert, "sqlite": sqlite_insert}[self.session.get_bind().dialect.name]
+        row = insert(_THROTTLES).values(key=key, window_started_at=now, failures=1)
+        old = _THROTTLES.c.window_started_at <= now - window
+        return self.session.scalar(row.on_conflict_do_update(index_elements=[_THROTTLES.c.key], set_={
+            "failures": case((old, 1), else_=_THROTTLES.c.failures + 1),
+            "window_started_at": (
+                row.excluded.window_started_at if from_last
+                else case((old, row.excluded.window_started_at), else_=_THROTTLES.c.window_started_at)
+            ),
+            "rate_limit_audited_at": (
+                null() if from_last else case((old, null()), else_=_THROTTLES.c.rate_limit_audited_at)
+            ),
+        }).returning(_THROTTLES.c.failures))
 
     def mark_rate_limit_audited(self, key: str, now) -> bool:
-        row = self._throttle(key)
-        if row is None or row.rate_limit_audited_at is not None:
+        """True — this call is the one that writes the closure into the journal."""
+        return self.session.execute(
+            update(_THROTTLES)
+            .where(_THROTTLES.c.key == key, _THROTTLES.c.rate_limit_audited_at.is_(None))
+            .values(rate_limit_audited_at=now)
+        ).rowcount == 1
+
+    def drop_forgotten_throttles(self, windows_before, series_before) -> None:
+        """Addresses whose window has passed, and series nobody has added to for longer than any of them is remembered. The
+        overall counters stay: there are three, and an old one starts again by itself."""
+        key, moment = _THROTTLES.c.key, _THROTTLES.c.window_started_at
+        self._drop_unless_in_use(select(key).where(or_(
+            (moment <= series_before) & ~key.startswith(EVERYBODY, autoescape=True),
+            (moment <= windows_before) & key.startswith(ADDRESS, autoescape=True),
+        )))
+
+    def drop_unknown_logins(self, kept: int, *, but: str) -> bool:
+        """Of the logins nobody has, the oldest beyond `kept` — `but` for the one just counted. True — there were such."""
+        unknown = _THROTTLES.c.key.startswith(UNKNOWN_LOGIN, autoescape=True)
+        extra = (self.session.scalar(select(func.count()).select_from(_THROTTLES).where(unknown)) or 0) - kept
+        if extra <= 0:
             return False
-        row.rate_limit_audited_at = now
+        self._drop_unless_in_use(
+            select(_THROTTLES.c.key).where(unknown, _THROTTLES.c.key != but)
+            .order_by(_THROTTLES.c.window_started_at).limit(extra)
+        )
         return True
 
+    def _drop_unless_in_use(self, keys) -> None:
+        """Those another attempt is writing now are passed over: an attempt that waits here keeps its own counters locked,
+        and the other may be waiting for one of them."""
+        if found := self.session.scalars(keys.with_for_update(skip_locked=True)).all():
+            self.session.execute(delete(_THROTTLES).where(_THROTTLES.c.key.in_(found)))
+
     def reset_failures(self, key: str) -> None:
-        row = self._throttle(key)
-        if row is not None:
-            self.session.delete(row)
+        self.session.execute(delete(_THROTTLES).where(_THROTTLES.c.key == key))
 
     def release_throttles(self, keys: tuple[str, ...] | None) -> int:
-        statement = delete(IdentityLoginThrottleRow)
+        """Deletes the counters of these accounts with those of their known browsers; None — every counter, in the order
+        an attempt writes them (record_miss), so the two do not wait for each other in a circle."""
+        key = _THROTTLES.c.key
         if keys is not None:
-            statement = statement.where(IdentityLoginThrottleRow.key.in_(keys))
-        return int(self.session.execute(statement).rowcount or 0)
+            parts = [or_(*(or_(key == one, key.startswith(one + IN_BROWSER, autoescape=True)) for one in keys))]
+        else:
+            address, everybody = key.startswith(ADDRESS, autoescape=True), key.startswith(EVERYBODY, autoescape=True)
+            parts = [~or_(address, everybody), address, key == GLOBAL_KEY, everybody]
+        return sum(self.session.execute(delete(_THROTTLES).where(part)).rowcount or 0 for part in parts)
 
-    def live_throttles(self, now, window: timedelta) -> dict[str, tuple[int, object]]:
-        # A handful of rows (cleanup drops closed windows on every sign-in); the window is compared in UTC here, as
-        # `failure_count` does, so SQLite's naive datetimes read the same as PostgreSQL's.
-        rows = self.session.scalars(select(IdentityLoginThrottleRow))
-        start = as_utc(now) - window
-        return {
-            row.key: (row.failures, as_utc(row.window_started_at))
-            for row in rows
-            if as_utc(row.window_started_at) > start
-        }
+    def last_in_browser(self, session_id: UUID, now, signed_out_after) -> UUID | None:
+        """Who signed in on this browser last, while it is known (login_limits.py): the session it opened is not too old,
+        nor left too long ago, was not ended by a new password or PIN or by an administrator, and the employee works
+        here."""
+        row = self.session.execute(
+            self._known_browsers(now, signed_out_after).where(IdentitySessionRow.id == session_id)
+        ).first()
+        return row.user_id if row is not None else None
+
+    def known_browsers(self, now, signed_out_after) -> dict[str, int]:
+        """The same browsers, all of them: who signed in there last → how many. A session opened before browsers were known
+        has none (domain.browser_session_id)."""
+        return dict(Counter(
+            str(row.user_id) for row in self.session.execute(self._known_browsers(now, signed_out_after))
+            if row.id.version == BROWSER_ID_VERSION
+        ))
+
+    @staticmethod
+    def _known_browsers(now, signed_out_after):
+        return (
+            select(IdentitySessionRow.id, IdentitySessionRow.user_id)
+            .join(IdentityUserRow, IdentityUserRow.id == IdentitySessionRow.user_id)
+            .where(
+                IdentitySessionRow.absolute_expires_at > now,
+                or_(IdentitySessionRow.revoked_at.is_(None), IdentitySessionRow.revoked_at > signed_out_after),
+                IdentityUserRow.active.is_(True),
+            )
+        )
+
+    def replace_in_browser(self, session_id: UUID, now) -> None:
+        """The session a browser had before the one it is opening: nobody holds its cookies any more, and it is not a
+        browser of its own."""
+        self.session.execute(
+            update(IdentitySessionRow)
+            .where(IdentitySessionRow.id == session_id, IdentitySessionRow.absolute_expires_at > now)
+            .values(revoked_at=func.coalesce(IdentitySessionRow.revoked_at, now), absolute_expires_at=now)
+            .execution_options(synchronize_session=False)
+        )
+
+    def drop_ended_sessions(self, before) -> None:
+        self.session.execute(
+            delete(IdentitySessionRow).where(
+                (IdentitySessionRow.absolute_expires_at <= before) | (IdentitySessionRow.revoked_at <= before)
+            )
+        )
+
+    def end_pin_sessions(self, user_id: UUID, ended_at) -> int:
+        """A session has no mark of how it was opened; the journal has: the sign-in of the same employee at the same moment,
+        with `method` when it was not the password. The device stays known: nobody has learned a secret of theirs."""
+        by_password = select(AuditEventRow.id).where(
+            AuditEventRow.aggregate_id == IdentitySessionRow.user_id,
+            AuditEventRow.event_type == "identity.login_succeeded",
+            AuditEventRow.occurred_at == IdentitySessionRow.created_at,
+            AuditEventRow.details["method"].as_string().is_(None),
+        ).exists()
+        return self.session.execute(
+            update(IdentitySessionRow)
+            .where(
+                IdentitySessionRow.user_id == user_id, IdentitySessionRow.revoked_at.is_(None),
+                IdentitySessionRow.expires_at > ended_at, ~by_password,
+            )
+            .values(revoked_at=ended_at)
+            .execution_options(synchronize_session=False)
+        ).rowcount
 
     def deactivate_user(self, user_id: UUID) -> IdentityUser | None:
         row = self.session.get(IdentityUserRow, user_id, with_for_update=True)
@@ -716,8 +816,8 @@ class SqlAlchemyIdentityRepository:
         row.active = False
         return _user_domain(row)
 
-    def revoke_user_sessions(self, user_id: UUID, revoked_at, *, keep: UUID | None = None) -> int:
-        statement = (
+    def revoke_user_sessions(self, user_id: UUID, revoked_at) -> int:
+        result = self.session.execute(
             update(IdentitySessionRow)
             .where(
                 IdentitySessionRow.user_id == user_id,
@@ -725,9 +825,13 @@ class SqlAlchemyIdentityRepository:
             )
             .values(revoked_at=revoked_at)
         )
-        if keep is not None:
-            statement = statement.where(IdentitySessionRow.id != keep)
-        result = self.session.execute(statement)
+        # Those they had signed out of themselves too: nothing of these sessions is good any more, the browsers they
+        # were opened in are not known (`last_in_browser`).
+        self.session.execute(
+            update(IdentitySessionRow)
+            .where(IdentitySessionRow.user_id == user_id, IdentitySessionRow.absolute_expires_at > revoked_at)
+            .values(absolute_expires_at=revoked_at)
+        )
         return result.rowcount
 
     # ── «Сотрудники» (ID-8) ──
@@ -906,7 +1010,6 @@ class SqlAlchemyIdentityRepository:
         return PinRecord(
             user=_user_domain(user_row),
             pin_hash=credential.pin_hash if credential is not None else None,
-            seen=user_row.seen_at is not None,
         )
 
     def set_pin(self, user_id: UUID, pin_hash: str) -> None:
@@ -951,20 +1054,6 @@ class SqlAlchemyIdentityRepository:
         row = self.session.get(IdentityUserRow, user_id)
         if row is not None and row.seen_at is None:
             row.seen_at = now
-
-    def setting(self, key: str) -> str | None:
-        row = self.session.get(IdentitySettingRow, key)
-        return None if row is None else row.value
-
-    def set_setting(self, key: str, value: str | None) -> None:
-        row = self.session.get(IdentitySettingRow, key)
-        if value is None:
-            if row is not None:
-                self.session.delete(row)
-        elif row is None:
-            self.session.add(IdentitySettingRow(key=key, value=value))
-        else:
-            row.value = value
 
     def ui_settings(self, user_id: UUID) -> dict[str, str]:
         """{view: JSON text} of one person's own screen layouts."""

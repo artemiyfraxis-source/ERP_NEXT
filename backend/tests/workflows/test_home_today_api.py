@@ -19,6 +19,8 @@ from app.database import (
 from app.main import app
 from app.workflows import home_today_api
 from app.modules.fulfillment.infrastructure import FulfillmentRequestRow
+from app.modules.identity.domain import browser_session_id
+from app.modules.identity.infrastructure import IdentityLoginThrottleRow, IdentitySessionRow, IdentityUserRow
 from app.modules.production.infrastructure import ProductionInstrumentRow, ProductionPlanProjectRow
 from app.modules.production.plan import PLAN_KINDS, PlanEvent
 from app.modules.receiving.infrastructure import ReceivingLineRow
@@ -303,6 +305,27 @@ def test_quality_sees_instruments_whose_verification_runs_out(env):
     assert found["instruments_due"]["hint"] == "СИ.001 Анализатор цепей"
     assert (found["instruments_due"]["section"], found["instruments_due"]["params"]) == ("references", {"tab": "ob_measuring"})
     assert found["qc_boxes"]["count"] == 0
+
+
+def test_lifting_locks_is_offered_only_for_a_sign_in_that_waits_for_it(env):
+    """Closed for new devices only — the employee signs in on their own; a signature is not the sign-in."""
+    client, seed, _statements = env
+    _as({}, level="superadmin")
+    owner = IdentityUserRow(id=uuid4(), login="owner", email="owner@example.test", name="Хозяин ПК", department="Цех", role="staff",
+                            active=True, access_level="operator")
+    seed(owner)
+    seed(IdentitySessionRow(
+        id=browser_session_id("a browser"), user_id=owner.id, token_hash="t" * 64, csrf_hash="c" * 64, created_at=NOW,
+        last_seen_at=NOW, expires_at=NOW + timedelta(days=14), absolute_expires_at=NOW + timedelta(days=30),
+    ))
+
+    def closed(*keys: str) -> dict:
+        seed(*(IdentityLoginThrottleRow(key=key, window_started_at=NOW, failures=10) for key in keys))
+        return rows(client)["login_locks"]
+
+    assert closed("pin:petrov", "login:petrov", "confirm:petrov", "approval:petrov")["count"] == 0
+    found = closed(f"pin:smirnova#{owner.id}", "pin:smirnova", f"login:ivanov#{owner.id}")
+    assert found["count"] == 2 and found["hint"] == "сотрудников: 2"
 
 
 def test_administrator_rows_answer_on_an_empty_base(env):

@@ -19,15 +19,14 @@ from app.shared.http_auth import Principal
 from app.shared.identity import Actor
 from app.shared.events import AuditEvent
 from app.shared.clock import as_utc
-from app.shared.notifications import TECHNOLOGIST_AUDIENCE, notification_requested, publish_notification
 
 from .domain import (
     ADMIN_MODE_LEVEL,
     FULL_ACCESS_LEVELS,
+    PIN_RE,
     AccessMode,
+    browser_session_id,
     can_admin_mode,
-    hash_pin,
-    new_pin,
     IdentityUser,
     IdentityValidationError,
     validate_password,
@@ -39,14 +38,31 @@ from .domain import (
     verify_password,
 )
 from .level_migration import level_for_role
-
-
-class AuthenticationError(ValueError):
-    pass
-
-
-class AuthenticationRateLimited(AuthenticationError):
-    pass
+from .login_limits import (  # noqa: F401 — the names other modules take from here
+    CONFIRMATION,
+    KNOWN_AFTER_SIGN_OUT,
+    LOCK_RELEASE_HINT,
+    LOGIN_FAIL_LIMIT,
+    PASSWORD,
+    PIN,
+    SYSTEM_ACTOR,
+    UNKNOWN_CLIENT,
+    Attempt,
+    AuthenticationError,
+    AuthenticationRateLimited,
+    Limit,
+    Throttle,
+    hold,
+    login_locks,
+    record_miss,
+    refuse_closed,
+    release_login_locks,
+    release_user_login_lock,
+    series_over,
+    sign_in_attempt,
+    sign_in_place,
+    signed_in_attempt,
+)
 
 
 @dataclass(frozen=True)
@@ -68,24 +84,29 @@ class IdentitySession:
 
 
 @dataclass(frozen=True)
-class LoginResult:
-    session_token: str
-    csrf_token: str
-    principal: Principal
+class SessionSecrets:
+    """What the browser keeps of the session it opened, a cookie each; the row holds only their hashes. `browser` is not
+    a key to anything: it says this browser has been signed in to before (login_limits.py)."""
+
+    session: str
+    csrf: str
+    browser: str
 
 
 @dataclass(frozen=True)
-class PinReveal:
-    """portalRevealPin_: the new PIN of an employee who has never signed in, shown once."""
-    name: str
-    pin: str
+class LoginResult:
+    secrets: SessionSecrets
+    principal: Principal
+
+    @property
+    def session_token(self) -> str:
+        return self.secrets.session
 
 
 @dataclass(frozen=True)
 class PinRecord:
     user: IdentityUser
     pin_hash: str | None
-    seen: bool  # portal_seen_<email>: signed in at least once
 
 
 @dataclass(frozen=True)
@@ -98,7 +119,7 @@ class ApprovalCredentials:
 
 
 class PinRefused(AuthenticationError):
-    """Not a failed attempt (no counter moves): the PIN is not assigned, or the reveal door is closed."""
+    """Not a failed attempt (no counter moves): what was typed is no PIN, or the approval PIN is not set."""
 
 
 @dataclass(frozen=True)
@@ -115,26 +136,35 @@ class IdentityRepository(Protocol):
     def session_with_user(self, token_hash: str) -> tuple[IdentitySession, IdentityUser] | None: ...
     def update_session(self, session: IdentitySession) -> bool: ...
     def revoke_session(self, token_hash: str, revoked_at: datetime) -> bool: ...
+    def drop_ended_sessions(self, before: datetime) -> None: ...
+    def end_pin_sessions(self, user_id: UUID, ended_at: datetime) -> int:
+        """Ends the open sessions of this employee but those opened by a password; returns how many."""
+        ...
+    # Counters of wrong attempts (login_limits.py)
+    def throttles(self, keys: tuple[str, ...]) -> dict[str, Throttle]: ...
+    def staff_throttles(self) -> dict[str, Throttle]:
+        """Every counter but those of logins nobody has."""
+        ...
     def lock_throttle_keys(self, keys: tuple[str, ...]) -> None: ...
-    def cleanup_security_state(
-        self,
-        now: datetime,
-        throttle_window: timedelta,
-        session_retention: timedelta,
-    ) -> None: ...
-    def failure_count(self, key: str, now: datetime, window: timedelta) -> int: ...
-    def increment_failure(self, key: str, now: datetime, window: timedelta) -> None: ...
+    def add_failure(self, key: str, now: datetime, window: timedelta, *, from_last: bool = False) -> int:
+        """One more wrong attempt, atomically; returns how many there are now."""
+        ...
     def mark_rate_limit_audited(self, key: str, now: datetime) -> bool: ...
+    def drop_forgotten_throttles(self, windows_before: datetime, series_before: datetime) -> None: ...
+    def drop_unknown_logins(self, kept: int, *, but: str) -> bool: ...
     def reset_failures(self, key: str) -> None: ...
     def release_throttles(self, keys: tuple[str, ...] | None) -> int:
-        """Delete the counters of `keys` (None — every counter); returns how many there were."""
+        """Delete the counters of these accounts with those of their known browsers (None — every counter); returns how
+        many there were."""
         ...
-    def live_throttles(self, now: datetime, window: timedelta) -> dict[str, tuple[int, datetime]]:
-        """Every counter whose window is still open: key → (failures, window start)."""
+    def last_in_browser(self, session_id: UUID, now: datetime, signed_out_after: datetime) -> UUID | None: ...
+    def known_browsers(self, now: datetime, signed_out_after: datetime) -> dict[str, int]:
+        """Who signed in last → on how many browsers."""
         ...
+    def replace_in_browser(self, session_id: UUID, now: datetime) -> None: ...
     def deactivate_user(self, user_id: UUID) -> IdentityUser | None: ...
-    def revoke_user_sessions(self, user_id: UUID, revoked_at: datetime, *, keep: UUID | None = None) -> int:
-        """Revoke the user's open sessions except `keep` (the session making the change); returns how many."""
+    def revoke_user_sessions(self, user_id: UUID, revoked_at: datetime) -> int:
+        """Ends every session of the user and forgets the browsers they were opened in; returns how many were open."""
         ...
     # «Сотрудники» (ID-8, staff.py)
     def all_users(self) -> list[IdentityUser]: ...
@@ -158,7 +188,7 @@ class IdentityRepository(Protocol):
     def all_user_level_access(self) -> dict[UUID, dict[str, AccessMode]]: ...
     def replace_level_access(self, level: str, cells: dict[str, AccessMode]) -> None: ...
     def replace_user_level_access(self, user_id: UUID, overrides: dict[str, AccessMode]) -> None: ...
-    # PIN login (Portal.gs portalLogin / portalRevealPin_) and «Режим админа» (portalToggleAdmin)
+    # PIN login (Portal.gs portalLogin) and «Режим админа» (portalToggleAdmin)
     def pin_record(self, who: str) -> PinRecord | None: ...
     def set_pin(self, user_id: UUID, pin_hash: str) -> None: ...
     def pin_set_ids(self) -> set[UUID]: ...
@@ -167,8 +197,6 @@ class IdentityRepository(Protocol):
     def set_approval_pin(self, user_id: UUID, pin_hash: str | None, set_at: datetime | None) -> None: ...
     def approval_pin_dates(self) -> dict[UUID, datetime]: ...
     def mark_seen(self, user_id: UUID, now: datetime) -> None: ...
-    def setting(self, key: str) -> str | None: ...
-    def set_setting(self, key: str, value: str | None) -> None: ...
     def set_admin_mode(self, session_id: UUID, until: datetime | None) -> bool: ...
     # «Смотреть как сотрудник»
     def set_view_as(self, session_id: UUID, target_id: UUID | None, until: datetime | None) -> bool: ...
@@ -194,30 +222,8 @@ class UnitOfWork(Protocol):
 
 SESSION_TTL = timedelta(days=14)
 SESSION_ABSOLUTE_TTL = timedelta(days=30)
-THROTTLE_WINDOW = timedelta(minutes=10)
-# Login throttling (audit U09, 10.10.2026; was SUPPLYMAP Portal.gs:252-306 ID-4, where 30 failures over all accounts
-# closed the login for everyone — the right password included). In a 10-minute window:
-# - an ACCOUNT closes after 10 failures from any number of addresses (many addresses guessing one account);
-# - a CLIENT ADDRESS closes after 30 failures over any accounts (one address fanning out over many accounts);
-# - 30 failures over all accounts no longer lock anyone out: the administrators are alerted and the login turns
-#   GUARDED — an address with 3 failures of its own is refused, while one that has not failed (the employee typing
-#   the right PIN) still signs in. That keeps a distributed guess slow without a hard lock of the whole shop.
-# An administrator lifts a lock early (journal «Блокировка входа снята») on the «Сотрудники» screen — one employee
-# (`release_user_login_lock`) or every lock (`release_login_locks`) — or, when no administrator can sign in, from the
-# server console (`python -m app.identity_admin release-login`).
-LOGIN_FAIL_LIMIT = 10
-CLIENT_FAIL_LIMIT = 30
-GLOBAL_ALERT_THRESHOLD = 30
-GUARDED_CLIENT_FAIL_LIMIT = 3
-GLOBAL_KEY = "global:login"
-# Where the administrator lifts a lock (the alert below and the «Сотрудники» screen say the same).
-LOCK_RELEASE_HINT = (
-    "Снять блокировку раньше: «Сотрудники» → «⋯» в строке сотрудника → «Снять блокировку входа» "
-    "(заблокированные устройства — «Снять все блокировки входа» над списком). Записи — в системном журнале."
-)
-SECURITY_STATE_RETENTION = timedelta(days=7)
+SECURITY_STATE_RETENTION = KNOWN_AFTER_SIGN_OUT  # how long an ended session's row is kept: its browser is known by it
 DUMMY_PASSWORD_HASH = hash_password("not-a-real-user-password", salt=b"\0" * 16)
-SYSTEM_ACTOR = Actor(id=UUID(int=0), name="Identity", department="Система")
 
 
 def _audit(
@@ -244,6 +250,12 @@ def _audit(
 def user_level(user: IdentityUser) -> str:
     """The stored level; a user built in memory without one follows the legacy role."""
     return user.access_level or level_for_role(user.role)
+
+
+def signs_in_by_pin(user: IdentityUser) -> bool:
+    """The PIN is for the shop's own devices: an account that opens everything — a full level, or one that may switch
+    «Режим админа» on — signs in by login and password only."""
+    return user_level(user) not in FULL_ACCESS_LEVELS and not can_admin_mode(user.email)
 
 
 def session_level(user: IdentityUser, *, admin_mode: bool = False) -> str:
@@ -295,124 +307,83 @@ def _session_admin_mode(session: IdentitySession, user: IdentityUser, now: datet
     )
 
 
-def _rate_limited(
-    uow: UnitOfWork, account_key: str, client_key: str, identifier: str, now: datetime, *, method: str | None = None,
-) -> tuple[int, int]:
-    """Raises when this account or this client address is closed (see LOGIN_FAIL_LIMIT above); otherwise returns
-    (failures of the account, failures overall) for the next attempt. The overall count never closes the login by
-    itself — it only tightens the per-address limit. `method` names a check that is not a sign-in (an approval PIN)
-    in the lock's journal entry."""
-    uow.identity.cleanup_security_state(now, THROTTLE_WINDOW, SECURITY_STATE_RETENTION)
-    uow.identity.lock_throttle_keys((account_key, client_key, GLOBAL_KEY))
-    login_failures = uow.identity.failure_count(account_key, now, THROTTLE_WINDOW)
-    client_failures = uow.identity.failure_count(client_key, now, THROTTLE_WINDOW)
-    global_failures = uow.identity.failure_count(GLOBAL_KEY, now, THROTTLE_WINDOW)
-    guarded = global_failures >= GLOBAL_ALERT_THRESHOLD
-    client_limit = GUARDED_CLIENT_FAIL_LIMIT if guarded else CLIENT_FAIL_LIMIT
-    if login_failures >= LOGIN_FAIL_LIMIT:
-        limited_key, limited_by = account_key, "login"
-        message = "Слишком много попыток. Подождите 10 минут."
-    elif client_failures >= client_limit:
-        limited_key, limited_by = client_key, "guarded" if guarded and client_failures < CLIENT_FAIL_LIMIT else "client"
-        message = "Слишком много неудачных попыток с этого устройства. Подождите 10 минут."
-    else:
-        return login_failures, global_failures
-    if uow.identity.mark_rate_limit_audited(limited_key, now):
-        _audit(
-            uow,
-            aggregate_id=UUID(int=0),
-            event_type="identity.login_rate_limited",
-            actor=SYSTEM_ACTOR,
-            now=now,
-            details={
-                "identifier_hash": secret_hash(identifier),
-                "client_key": client_key,
-                "limited_by": limited_by,
-                **({"method": method} if method else {}),
-            },
-        )
-        uow.commit()
-    raise AuthenticationRateLimited(message)
+# ── Вход: логин и пароль, PIN ──────────────────────────────────────────────────────────────────────────────────
+# A sign-in is two short transactions with the check of the secret between them: Argon2 takes tens of milliseconds, and
+# while it runs neither a database connection nor the account's counter is held. The first refuses a closed account
+# before any work; the second takes the account's turn, looks again — of many attempts sent at once only those within the
+# limit count, a right one among the rest included — and settles the attempt. A process works on a few of them at a time
+# (`sign_in_place`), so before all that comes one look at the browser: known ones have places of their own.
+
+BAD_LOGIN = "Неверный логин или пароль. Проверьте раскладку и Caps Lock. Забыли пароль — обратитесь к администратору."
+PIN_BAD = (
+    "Неверный сотрудник или PIN. Проверьте, кто выбран, и введите PIN ещё раз. Забыли PIN — новый назначит администратор."
+)
+PIN_FORMAT = "Введите PIN — 6–8 цифр."
 
 
-def _record_failure(
-    uow: UnitOfWork,
-    *,
-    account_key: str,
-    client_key: str,
-    identifier: str,
-    user_id: UUID | None,
-    failures: tuple[int, int],
-    now: datetime,
-    method: str,
-) -> None:
-    """portalLoginFail_: both counters, the journal with the attempt number, the owner at a threshold."""
-    uow.identity.increment_failure(account_key, now, THROTTLE_WINDOW)
-    uow.identity.increment_failure(client_key, now, THROTTLE_WINDOW)
-    uow.identity.increment_failure(GLOBAL_KEY, now, THROTTLE_WINDOW)
-    attempt = failures[0] + 1
-    total = failures[1] + 1
-    details = {
-        "identifier_hash": secret_hash(identifier),
-        "client_key": client_key,
-        "attempt": str(attempt),
-        "total": str(total),
-    }
-    if method != "password":
-        details["method"] = method
-    _audit(
-        uow,
-        aggregate_id=user_id or UUID(int=0),
-        event_type="identity.login_failed",
-        actor=SYSTEM_ACTOR,
-        now=now,
-        details=details,
-    )
-    # …and exactly at a threshold the owner is told (SUPPLYMAP e-mailed CONFIG.ERROR_ALERT_EMAIL; ERP puts it
-    # into the administrators' notification feed).
-    if attempt == LOGIN_FAIL_LIMIT or total == GLOBAL_ALERT_THRESHOLD:
-        publish_notification(uow.outbox, notification_requested(
-            key=f"login-bruteforce:{secret_hash(identifier)}:{now.isoformat()}",
-            now=now,
-            title="Подбор пароля при входе",
-            body=(
-                f"Неудачных входов за 10 мин: по учётной записи «{identifier}» — {attempt}, всего — {total}. "
-                + (
-                    "Эта учётная запись заблокирована до конца окна. "
-                    if attempt >= LOGIN_FAIL_LIMIT else
-                    "Включён усиленный режим: устройства с ошибками входа блокируются, остальные входят как обычно. "
-                )
-                + LOCK_RELEASE_HINT
-            ),
-            kind="security",
-            audiences=(TECHNOLOGIST_AUDIENCE,),
-        ))
-    uow.commit()
+def _new_secrets() -> SessionSecrets:
+    return SessionSecrets(*(secrets.token_urlsafe(32) for _ in range(3)))
 
 
-def _open_session(
-    uow: UnitOfWork, user: IdentityUser, account_key: str, client_key: str, now: datetime, method: str,
+def _last_here(uow: UnitOfWork, browser: str, now: datetime) -> UUID | None:
+    """Who signed in on this browser last; None — the ERP does not know it."""
+    if not browser:
+        return None
+    with uow:
+        return uow.identity.last_in_browser(browser_session_id(browser), now, now - SECURITY_STATE_RETENTION)
+
+
+def _account_now(uow: UnitOfWork, user_id: UUID, checked: str, limit: Limit) -> IdentityUser | None:
+    """The account with its row locked — if the secret just checked is still its secret: the check ran outside the
+    transaction, and an administrator could change the secret or the account meanwhile."""
+    user = uow.identity.user_for_update(user_id)
+    stored = uow.identity.approval_credentials(user_id)
+    if user is None or not user.active or stored is None:
+        return None
+    if limit is PIN:
+        return user if stored.pin_hash == checked and signs_in_by_pin(user) else None
+    return user if stored.password_hash == checked else None
+
+
+def _settle(
+    uow: UnitOfWork, attempt: Attempt, right: bool, checked: str, now: datetime, *, browser: str, refusal: str,
+    reason: str = "",
 ) -> LoginResult:
-    session_token = secrets.token_urlsafe(32)
-    csrf_token = secrets.token_urlsafe(32)
+    with uow:
+        # The employee's row before the turn, as everywhere a secret is typed again.
+        user = _account_now(uow, attempt.user.id, checked, attempt.limit) if right and attempt.user is not None else None
+        hold(uow, attempt)
+        refuse_closed(uow, attempt, now)
+        if user is None:
+            record_miss(uow, attempt, now, reason=reason)
+            raise AuthenticationError(refusal)
+        return _open_session(uow, user, attempt, browser, now)
+
+
+def _open_session(uow: UnitOfWork, user: IdentityUser, attempt: Attempt, browser: str, now: datetime) -> LoginResult:
+    kept = _new_secrets()
     session = IdentitySession(
-        id=uuid4(),
+        id=browser_session_id(kept.browser),
         user_id=user.id,
-        token_hash=secret_hash(session_token),
-        csrf_hash=secret_hash(csrf_token),
+        token_hash=secret_hash(kept.session),
+        csrf_hash=secret_hash(kept.csrf),
         created_at=now,
         last_seen_at=now,
         expires_at=now + SESSION_TTL,
         absolute_expires_at=now + SESSION_ABSOLUTE_TTL,
     )
-    uow.identity.reset_failures(account_key)
+    series_over(uow, attempt)
+    uow.identity.drop_ended_sessions(now - SECURITY_STATE_RETENTION)
+    if browser:  # its cookies are replaced: one browser — one session
+        uow.identity.replace_in_browser(browser_session_id(browser), now)
     uow.identity.add_session(session)
-    # portalMarkSeen_: the first successful sign-in closes the «узнать PIN» door for this employee.
     uow.identity.mark_seen(user.id, now)
     principal = _principal_for(uow, user)
-    details = {"client_key": client_key}
-    if method != "password":
-        details["method"] = method
+    details = {"client_key": attempt.client_key}
+    if attempt.method != "password":
+        details["method"] = attempt.method
+    if not attempt.trusted:
+        details["source"] = attempt.browser
     _audit(
         uow,
         aggregate_id=user.id,
@@ -422,7 +393,7 @@ def _open_session(
         details=details,
     )
     uow.commit()
-    return LoginResult(session_token=session_token, csrf_token=csrf_token, principal=principal)
+    return LoginResult(secrets=kept, principal=principal)
 
 
 def login(
@@ -432,105 +403,20 @@ def login(
     uow: UnitOfWork,
     *,
     client_key: str,
+    browser: str = "",
 ) -> LoginResult:
+    """`browser` — the value this browser keeps from an earlier sign-in (SessionSecrets.browser), "" — it has none."""
     now = as_utc(now)
-    normalized = normalize_login(login)
-    login_key = f"login:{normalized}"
-    with uow:
-        failures = _rate_limited(uow, login_key, client_key, normalized, now)
-        record = uow.identity.credentials_for_login(normalized)
-        encoded = record[1] if record is not None and record[0].active else DUMMY_PASSWORD_HASH
-        if not verify_password(password, encoded) or record is None or not record[0].active:
-            _record_failure(
-                uow, account_key=login_key, client_key=client_key, identifier=normalized,
-                user_id=record[0].id if record is not None else None, failures=failures, now=now, method="password",
-            )
-            raise AuthenticationError("Неверный логин или пароль")
-        return _open_session(uow, record[0], login_key, client_key, now, "password")
-
-
-def release_login_locks(actor: Actor, now: datetime, uow: UnitOfWork, *, login: str | None = None) -> int:
-    """The administrator's emergency path: lift the lock of one account (`login`) or every login counter (None —
-    accounts, addresses and the overall count) before the 10-minute window ends. Journalled; returns how many counters
-    were dropped (0 — there was no lock, nothing changes but the journal)."""
-    now = as_utc(now)
-    keys = None if login is None else (f"login:{normalize_login(login)}",)
-    with uow:
-        released = uow.identity.release_throttles(keys)
-        _audit(
-            uow,
-            aggregate_id=UUID(int=0),
-            event_type="identity.login_lock_released",
-            actor=actor,
-            now=now,
-            details={"login": normalize_login(login) if login is not None else "все", "released": str(released)},
-        )
-        uow.commit()
-    return released
-
-
-def account_keys(user: IdentityUser) -> tuple[str, ...]:
-    """The counters that close this employee's sign-in: the login and the e-mail (both sign in), as `login()` and
-    `login_with_pin()` key them."""
-    names = {normalize_login(value) for value in (user.login, user.email) if str(value or "").strip()}
-    return tuple(sorted(f"login:{name}" for name in names))
-
-
-@dataclass(frozen=True)
-class LoginLocks:
-    """What is closed right now: account counter key → locked until (UTC), and how many client addresses are closed."""
-
-    accounts: dict[str, datetime]
-    devices: int
-
-    def until(self, user: IdentityUser) -> datetime | None:
-        times = [self.accounts[key] for key in account_keys(user) if key in self.accounts]
-        return max(times) if times else None
-
-
-def login_locks(now: datetime, uow: UnitOfWork) -> LoginLocks:
-    """The «Сотрудники» view of the ID-4 limits: the same thresholds `_rate_limited` refuses at."""
-    now = as_utc(now)
-    with uow:
-        live = uow.identity.live_throttles(now, THROTTLE_WINDOW)
-    guarded = live.get(GLOBAL_KEY, (0, now))[0] >= GLOBAL_ALERT_THRESHOLD
-    client_limit = GUARDED_CLIENT_FAIL_LIMIT if guarded else CLIENT_FAIL_LIMIT
-    return LoginLocks(
-        accounts={
-            key: as_utc(started) + THROTTLE_WINDOW
-            for key, (failures, started) in live.items()
-            if key.startswith("login:") and failures >= LOGIN_FAIL_LIMIT
-        },
-        devices=sum(1 for key, (failures, _) in live.items() if key.startswith("client:") and failures >= client_limit),
-    )
-
-
-def release_user_login_lock(user_id: UUID, actor: Actor, now: datetime, uow: UnitOfWork) -> int:
-    """«Снять блокировку входа» in «Сотрудники»: drops this employee's account counters (login and e-mail) before the
-    window ends. Journalled on the employee; returns how many counters were dropped (0 — nothing was closed)."""
-    now = as_utc(now)
-    with uow:
-        user = uow.identity.user_by_id(user_id)
-        if user is None:
-            raise KeyError("Сотрудник не найден.")
-        released = uow.identity.release_throttles(account_keys(user))
-        _audit(
-            uow,
-            aggregate_id=user.id,
-            event_type="identity.login_lock_released",
-            actor=actor,
-            now=now,
-            details={"login": user.login, "name": user.name or user.email, "released": str(released)},
-        )
-        uow.commit()
-    return released
-
-
-# ── Вход по PIN (Portal.gs portalLogin / portalRevealPin_) ─────────────────────────────────────────────
-
-PIN_BAD = "Неверный сотрудник или PIN."
-PIN_NOT_ASSIGNED = "PIN ещё не назначен — обратись к администратору."
-PIN_REVEAL_SETTING = "pin_reveal"  # PORTAL_REVEAL_PROP_: '1' — «узнать PIN при первом входе» is on
+    typed = normalize_login(login)
+    last = _last_here(uow, browser, now)
+    with sign_in_place(known=last is not None):
+        with uow:
+            record = uow.identity.credentials_for_login(typed)
+            user = record[0] if record is not None and record[0].active else None
+            attempt = sign_in_attempt(PASSWORD, typed, user, last, client_key=client_key)
+            refuse_closed(uow, attempt, now)
+        encoded = record[1] if user is not None else DUMMY_PASSWORD_HASH
+        return _settle(uow, attempt, verify_password(password, encoded), encoded, now, browser=browser, refusal=BAD_LOGIN)
 
 
 def login_with_pin(
@@ -540,68 +426,61 @@ def login_with_pin(
     uow: UnitOfWork,
     *,
     client_key: str,
-) -> LoginResult | PinReveal:
+    browser: str = "",
+) -> LoginResult:
     """portalLogin(who, pin): `who` is the employee picked from the list (their id) or an e-mail / login (the
-    fallback path). An empty PIN is not a mistake but «я не знаю свой PIN» — portalRevealPin_. The same answer for an
-    unknown employee and a wrong PIN, so the form is not an oracle; both count against the ID-4 limits."""
+    fallback path). One answer, counted alike, for an employee nobody knows, a wrong PIN, one not assigned and an account
+    the PIN does not open (`signs_in_by_pin`): the form tells nothing about whom it was asked for; the journal says why."""
+    pin = str(pin if pin is not None else "").strip()
+    if not PIN_RE.fullmatch(pin):
+        raise PinRefused(PIN_FORMAT)
     now = as_utc(now)
     who = str(who or "").strip()
-    pin = str(pin if pin is not None else "")
+    last = _last_here(uow, browser, now)
+    with sign_in_place(known=last is not None):
+        with uow:
+            record = uow.identity.pin_record(who)
+            user = record.user if record is not None and record.user.active else None
+            attempt = sign_in_attempt(PIN, who.casefold(), user, last, client_key=client_key)
+            refuse_closed(uow, attempt, now)
+        encoded, reason = DUMMY_PASSWORD_HASH, ""
+        if user is not None:
+            if not signs_in_by_pin(user):
+                reason = "администраторы входят только по паролю"
+            elif not record.pin_hash:
+                reason = "PIN не назначен"
+            else:
+                encoded = record.pin_hash
+        right = verify_password(pin, encoded)
+        return _settle(uow, attempt, right, encoded, now, browser=browser, refusal=PIN_BAD, reason=reason)
+
+
+def end_pin_sessions_of_administrators(uow: UnitOfWork, now: datetime) -> int:
+    """A PIN does not sign administrators in (`signs_in_by_pin`), and their sessions opened by one before that was the rule
+    end too (issue_logins.py, after every update); the journal says how many. Finds nothing — writes nothing."""
+    now = as_utc(now)
     with uow:
-        record = uow.identity.pin_record(who)
-        if record is not None and not record.user.active:
-            record = None  # an employee without login rights is not in the directory
-        # The same key as the password sign-in and the administrator's release (`account_keys`): normalised.
-        identifier = normalize_login(record.user.login) if record is not None else who.casefold()
-        account_key = f"login:{identifier}"
-        failures = _rate_limited(uow, account_key, client_key, identifier, now)
-        if record is None:
-            verify_password(pin, DUMMY_PASSWORD_HASH)  # the same time as a real check
-            _record_failure(
-                uow, account_key=account_key, client_key=client_key, identifier=identifier, user_id=None,
-                failures=failures, now=now, method="pin",
+        administrators = [user for user in uow.identity.all_users() if not signs_in_by_pin(user)]
+        ended = sum(uow.identity.end_pin_sessions(user.id, now) for user in administrators)
+        if ended:
+            _audit(
+                uow, aggregate_id=UUID(int=0), event_type="identity.admin_pin_sessions_ended", actor=SYSTEM_ACTOR, now=now,
+                details={"sessions": str(ended), "reason": "администраторы входят только по логину и паролю"},
             )
-            raise AuthenticationError(PIN_BAD)
-        if not pin:
-            return _reveal_pin(uow, record, now)
-        if not record.pin_hash:
-            raise PinRefused(PIN_NOT_ASSIGNED)
-        if not verify_password(pin, record.pin_hash):
-            _record_failure(
-                uow, account_key=account_key, client_key=client_key, identifier=identifier,
-                user_id=record.user.id, failures=failures, now=now, method="pin",
-            )
-            raise AuthenticationError(PIN_BAD)
-        return _open_session(uow, record.user, account_key, client_key, now, "pin")
+            uow.commit()
+    return ended
 
 
-def _reveal_pin(uow: UnitOfWork, record: PinRecord, now: datetime) -> PinReveal:
-    """portalRevealPin_: the stored PIN is a hash, so «show» means issue a new one, store its hash, show it once.
-    Only while the mode is on, never to an administrator, and only until the employee's first sign-in."""
-    if uow.identity.setting(PIN_REVEAL_SETTING) != "1":
-        raise PinRefused("Введи PIN.")
-    # «уже входил» is worded apart, as in SUPPLYMAP; the mode being off and an administrator answer alike.
-    if record.seen:
-        raise PinRefused("Введи PIN. Пароль ты уже получал — если забыл, обратись к администратору.")
-    if user_level(record.user) in FULL_ACCESS_LEVELS:
-        raise PinRefused("Введи PIN.")
-    pin = new_pin()
-    uow.identity.set_pin(record.user.id, hash_pin(pin))
-    _audit(
-        uow,
-        aggregate_id=record.user.id,
-        event_type="identity.pin_revealed",  # «Выдан пароль для первого входа»
-        actor=SYSTEM_ACTOR,
-        now=now,
-        details={"name": record.user.name or record.user.email},
-    )
-    uow.commit()
-    return PinReveal(name=record.user.name or record.user.email, pin=pin)
-
-
-def pin_reveal_enabled(uow: UnitOfWork) -> bool:
+def login_staff(uow: UnitOfWork) -> list[IdentityUser]:
+    """portalStaffLite_: active employees by name, for the pickers of signed-in screens."""
     with uow:
-        return uow.identity.setting(PIN_REVEAL_SETTING) == "1"
+        users = [user for user in uow.identity.all_users() if user.active]
+    return sorted(users, key=lambda user: (user.name.casefold().replace("ё", "е"), user.login))
+
+
+def pin_staff(uow: UnitOfWork) -> list[IdentityUser]:
+    """Whom the PIN screen offers: those a PIN can open the ERP for."""
+    return [user for user in login_staff(uow) if signs_in_by_pin(user)]
 
 
 # ── Кто может разрешить (workflows/ship_no_upd.py; the PIN itself — approval_pin.py) ───────────────────────────────
@@ -630,20 +509,6 @@ def section_editors(section: str, uow: UnitOfWork) -> list[IdentityUser]:
             if user.active and _section_edit(user, section, matrix.get(user_level(user), {}), exceptions.get(user.id, {}))
         ]
     return sorted(people, key=lambda user: ((user.name or user.email).casefold(), str(user.id)))
-
-
-def set_pin_reveal(enabled: bool, uow: UnitOfWork) -> None:
-    """pinRevealOn / pinRevealOff (the owner, from the CLI)."""
-    with uow:
-        uow.identity.set_setting(PIN_REVEAL_SETTING, "1" if enabled else None)
-        uow.commit()
-
-
-def login_staff(uow: UnitOfWork) -> list[IdentityUser]:
-    """portalStaffLite_: the login list — active employees by name, no e-mails."""
-    with uow:
-        users = [user for user in uow.identity.all_users() if user.active]
-    return sorted(users, key=lambda user: (user.name.casefold().replace("ё", "е"), user.login))
 
 
 # ── «Режим админа» (Portal.gs portalToggleAdmin) ──────────────────────────────────────────────────────
@@ -918,47 +783,68 @@ def own_profile(user_id: UUID, uow: UnitOfWork) -> IdentityUser:
 
 @dataclass(frozen=True)
 class PasswordChanged:
-    """`closed_sessions` — the employee's other sessions ended; `session_token` / `csrf_token` — the new secrets of the
-    session that made the change (None when it was not a browser session)."""
+    """`closed_sessions` — the employee's other sessions ended; `secrets` — the new ones of the session that made the
+    change (None when it was not a browser session)."""
 
     closed_sessions: int
-    session_token: str | None = None
-    csrf_token: str | None = None
+    secrets: SessionSecrets | None = None
+
+
+BAD_CURRENT_PASSWORD = "Текущий пароль указан неверно."
+
+
+def renew_session(
+    uow: UnitOfWork, session: IdentitySession, now: datetime, *, keep_admin_mode: bool = False,
+) -> SessionSecrets:
+    """The browser whose employee has just got a new password or PIN by their own hand goes on in a fresh session — the
+    same deadlines, new secrets — so they are not thrown out of the screen they are on, and a copy of the old cookie is
+    dead. «Смотреть как сотрудник» is not carried over; «Режим админа» only for a screen that opens by it (`keep_admin_mode`,
+    until the same moment) — elsewhere the screen re-reads `/me` and shows it off."""
+    kept = _new_secrets()
+    uow.identity.add_session(replace(
+        session, id=browser_session_id(kept.browser), token_hash=secret_hash(kept.session),
+        csrf_hash=secret_hash(kept.csrf), last_seen_at=now, revoked_at=None,
+        admin_mode_until=session.admin_mode_until if keep_admin_mode else None,
+        view_as_user_id=None, view_as_until=None,
+    ))
+    return kept
 
 
 def change_own_password(
     user_id: UUID, current: str, new: str, actor: Actor, now: datetime, uow: UnitOfWork,
-    *, session: IdentitySession | None = None,
+    *, session: IdentitySession | None = None, client_key: str = UNKNOWN_CLIENT,
 ) -> PasswordChanged:
-    """The employee changes their own password: the current one must match. SUPPLYMAP had PINs issued by the
-    administrator and no self-service change; ERP passwords are still issued by the administrator (no «узнать пароль
-    при первом входе»), and the holder may replace theirs.
+    """The employee changes their own password: the current one must match (counted as every secret typed again,
+    login_limits.CONFIRMATION). SUPPLYMAP had PINs issued by the administrator and no self-service change; ERP passwords
+    are still issued by the administrator, and the holder may replace theirs.
 
     Like the administrator's change, it ends every session of the employee (the rule «смена пароля отзывает все
-    сессии»: whoever knew the old password or stole a cookie is out). The browser that made the change goes on in a
-    fresh session — new token and CSRF secret, the same deadlines; «Режим админа» and «Смотреть как сотрудник» are
-    not carried over — so the person is not thrown out of the screen they are on, and the old cookie is dead. API tokens are not sessions and stay as they are."""
+    сессии»: whoever knew the old password or stole a cookie is out); this browser goes on (`renew_session`). API tokens
+    are not sessions and stay as they are."""
     validate_password(new)
     if current == new:
         raise IdentityValidationError("Новый пароль совпадает с текущим.")
     now = as_utc(now)
     with uow:
+        # The row lock first: a sign-in with the old password that is being settled now ends before this change or
+        # after it, and in the latter case does not open.
+        user = uow.identity.user_for_update(user_id)
+        if user is None:
+            raise AuthenticationError(BAD_CURRENT_PASSWORD)
+        attempt = signed_in_attempt(CONFIRMATION, user, client_key=client_key, method="смена своего пароля")
+        hold(uow, attempt)
+        refuse_closed(uow, attempt, now)
         encoded = uow.identity.password_hash(user_id)
         if encoded is None or not verify_password(current, encoded):
-            raise AuthenticationError("Текущий пароль указан неверно.")
+            record_miss(uow, attempt, now)
+            raise AuthenticationError(BAD_CURRENT_PASSWORD)
+        series_over(uow, attempt)
         uow.identity.set_password(user_id, hash_password(new))
         revoked = uow.identity.revoke_user_sessions(user_id, now)
-        session_token = csrf_token = None
+        kept = None
         if session is not None and session.user_id == user_id:
-            session_token = secrets.token_urlsafe(32)
-            csrf_token = secrets.token_urlsafe(32)
-            # A fresh session: the same deadlines, but no elevated state — «Режим админа» and «Смотреть как
-            # сотрудник» are not carried over (the screen re-reads `/me` and shows them off).
-            uow.identity.add_session(replace(
-                session, id=uuid4(), token_hash=secret_hash(session_token), csrf_hash=secret_hash(csrf_token),
-                last_seen_at=now, revoked_at=None, admin_mode_until=None, view_as_user_id=None, view_as_until=None,
-            ))
-            revoked -= 1  # the changing session itself goes on under the new token
+            kept = renew_session(uow, session, now)
+            revoked -= 1  # the changing session itself goes on under the new secrets
         _audit(
             uow,
             aggregate_id=user_id,
@@ -968,7 +854,7 @@ def change_own_password(
             details={},
         )
         uow.commit()
-    return PasswordChanged(max(revoked, 0), session_token, csrf_token)
+    return PasswordChanged(max(revoked, 0), kept)
 
 
 # ── Токены API (owner 05.10.2026): Claude Code and a server agent call the API without a browser session ────────
@@ -996,6 +882,7 @@ API_TOKEN_SCOPES: dict[str, str] = {
     # Мост станка на его ПК (owner 18.11.2026, «Станки»): only POST /api/production/machines/agent/report — read-only
     # snapshots of the PLC; the first report binds the token and the PC to the ОБ.
     "machine:report": "Снимки станка (мост на ПК станка)",
+    "vna:control": "Управление ВАЦ (агент ПК стенда)",
 }
 API_TOKEN_MAX_DAYS = 365
 API_TOKEN_NAME_MAX = 128

@@ -10,7 +10,8 @@ password unless --reset; the technical «admin» account is left alone. An accou
 repo (PUBLIC_PASSWORDS — the demo «preview») is switched off. The list is a CSV in UTF-8 with BOM and «;» —
 Excel and Notepad open the Cyrillic as is. Passwords are printed nowhere else. A run that issues nothing leaves the
 list alone; a run that issues something keeps the previous list as logins-<stamp>.csv. update.sh runs it after every
-deploy, so a new employee gets a login on the next update.
+deploy, so a new employee gets a login on the next update. The same run ends the sessions administrators opened by PIN
+(`end_pin_sessions_of_administrators`): they sign in by login and password only.
 """
 
 from __future__ import annotations
@@ -19,15 +20,23 @@ import argparse
 import csv
 import os
 import secrets
-from app.shared.clock import shop_now
+from app.shared.clock import as_utc, shop_now
 from pathlib import Path
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.database import build_engine
+from app.modules.identity.application import end_pin_sessions_of_administrators
 from app.modules.identity.domain import hash_password, short_login, translit, verify_password
-from app.modules.identity.infrastructure import IdentityCredentialRow, IdentityIdentifierRow, IdentityUserRow
+from app.modules.identity.infrastructure import (
+    IdentityCredentialRow,
+    IdentityIdentifierRow,
+    IdentityUserRow,
+    SqlAlchemyIdentityRepository,
+    SqlAlchemyIdentityUnitOfWork,
+)
+from app.modules.identity.login_limits import CONFIRMATION, PASSWORD, account_keys
 
 __all__ = ["issue", "short_login", "translit"]
 
@@ -43,6 +52,7 @@ def new_password() -> str:
 
 
 def issue(session: Session, *, reset: bool) -> list[dict[str, str]]:
+    repository = SqlAlchemyIdentityRepository(session)
     taken = set(session.scalars(select(IdentityIdentifierRow.identifier)))
     rows: list[dict[str, str]] = []
     users = sorted(session.scalars(select(IdentityUserRow).where(IdentityUserRow.active.is_(True))), key=lambda u: u.name)
@@ -55,6 +65,7 @@ def issue(session: Session, *, reset: bool) -> list[dict[str, str]]:
             login = short_login(user.name, taken)
             taken.add(login)
             session.add(IdentityIdentifierRow(identifier=login, user_id=user.id))  # the e-mail identifier stays
+            repository.release_throttles(account_keys(user))  # counted by login: they would stay behind with the old one
             user.login = login
         credential = session.get(IdentityCredentialRow, user.id)
         if credential is not None and any(verify_password(p, credential.password_hash) for p in PUBLIC_PASSWORDS):
@@ -67,6 +78,9 @@ def issue(session: Session, *, reset: bool) -> list[dict[str, str]]:
                 session.add(IdentityCredentialRow(user_id=user.id, password_hash=hash_password(password)))
             else:
                 credential.password_hash = hash_password(password)
+                # As any other new password: nothing opened by the old one is good, nothing tried on it counts.
+                repository.release_throttles(account_keys(user, PASSWORD, CONFIRMATION))
+                repository.revoke_user_sessions(user.id, as_utc(shop_now()))
         rows.append({
             "ФИО": user.name, "Логин": user.login, "Пароль": password or "(прежний)",
             "Роль": user.role, "Отдел": user.department, "Почта": user.email,
@@ -84,6 +98,9 @@ def main() -> None:
         raise SystemExit("Set ERP_DATABASE_URL")
     engine = build_engine(url)
     try:
+        ended = end_pin_sessions_of_administrators(SqlAlchemyIdentityUnitOfWork(sessionmaker(bind=engine)), shop_now())
+        if ended:
+            print(f"Закрыто входов администраторов по PIN: {ended} — теперь они входят по логину и паролю")
         with Session(engine) as session:
             rows = issue(session, reset=args.reset)
             issued = sum(1 for r in rows if r["Пароль"] != "(прежний)")

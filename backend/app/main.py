@@ -19,7 +19,8 @@ from .modules.techcards.kitset_names import tls_exception_hosts
 from .shared.clock import SHOP_TZ, shop_moment, shop_now
 from .shared.http_auth import Principal
 from .modules.identity import api as identity_api
-from .modules.identity.middleware import IdentitySessionMiddleware
+from .modules.identity.login_limits import SignInBusy
+from .modules.identity.middleware import IdentitySessionMiddleware, cookie_setting
 from .shared.http_limits import RequestBodyLimitMiddleware
 from .shared.security_headers import SecurityHeadersMiddleware
 from .shared.public_url import public_settings
@@ -152,11 +153,13 @@ async def production_resources_busy(_request: Request, error: ResourcesBusy) -> 
     return JSONResponse(status_code=503, content={"detail": str(error)}, headers={"Retry-After": "5"})
 
 
-app.state.cookie_secure = os.getenv("ERP_COOKIE_SECURE", "1").strip().lower() not in {
-    "0",
-    "false",
-    "no",
-}
+@app.exception_handler(SignInBusy)
+async def sign_in_busy(_request: Request, error: SignInBusy) -> JSONResponse:
+    """Too many attempts at once: this one was not checked and may be repeated."""
+    return JSONResponse(status_code=503, content={"detail": str(error)}, headers={"Retry-After": "3"})
+
+
+app.state.cookie_secure = cookie_setting(os.getenv("ERP_COOKIE_SECURE", "1"))
 configured_rack_layout()  # a broken ERP_WAREHOUSE_RACK_LAYOUT stops the start, not the first placement
 public_settings()  # reject a malformed public origin or passport key before accepting requests
 # Supplier domains read without a certificate check (audit U09): shown on «Системный журнал» and in /api/health?detail.

@@ -256,6 +256,7 @@ const EVENT_NAMES: Record<string, string> = {
   "identity.user_access_saved": "Исключения доступа сохранены",
   "identity.admin_mode_on": "Режим администратора включён",
   "identity.admin_mode_off": "Режим администратора выключен",
+  "identity.admin_pin_sessions_ended": "Входы администраторов по PIN закрыты",
   "identity.view_as_on": "Просмотр от лица сотрудника начат",
   "identity.view_as_off": "Просмотр от лица сотрудника закончен",
   "identity.login_lock_released": "Блокировка входа снята",
@@ -645,6 +646,7 @@ const DETAIL_LABELS: Record<string, string> = {
   after_shipping_point: "адрес отгрузки стало", before_terms: "условия было", after_terms: "условия стало",
   before_upd_type: "тип УПД было", after_upd_type: "тип УПД стало", schema: "схема", total: "всего",
   job_title: "должность", qualification: "квалификация", personnel_number: "таб. №", manager: "руководитель", active: "активен",
+  limited_by: "что закрыто", sessions: "входов",
 };
 
 /* Служебное: ключи клиента и отпечатки входа — для расследований, не для чтения. */
@@ -657,7 +659,15 @@ function secretWord(key: string, value: unknown): string {
   return /(^|_)pin(_|$)/.test(key) ? "задан" : "изменён";
 }
 /* Значения «способа» и пароля словами экрана. */
-const WORDS: Record<string, string> = { pin: "PIN", password: "пароль", "сменён": "изменён", "назначен": "назначен" };
+const WORDS: Record<string, string> = {
+  pin: "PIN", password: "пароль", "сменён": "изменён", "назначен": "назначен",
+  signature: "подпись", approval_pin_set: "смена разрешительного ПИН", noupd: "разрешение отгрузить без УПД",
+};
+/* «Что закрыто» после неверных попыток. Учётная запись — это вход, если вводили PIN или пароль для входа; иначе
+   подтверждение: подпись, свой пароль, разрешение. */
+const LIMITED_WORDS: Record<string, string> = { login: "вход сотрудника", client: "адрес", guarded: "адрес (усиленный режим)" };
+const limitedWord = (value: string, method: unknown) =>
+  value === "login" && typeof method === "string" && !["", "pin", "password"].includes(method) ? "подтверждение сотрудника" : LIMITED_WORDS[value];
 const MODE_WORDS: Record<string, string> = { "": "закрыт", none: "закрыт", view: "просмотр", edit: "полный" };
 /* Исключения доступа сотрудника: пусто = «как у уровня», «none» = закрыт (access.py: пустая запись — нет исключения). */
 const PERSON_MODE_WORDS: Record<string, string> = { ...MODE_WORDS, "": "как у уровня" };
@@ -891,6 +901,7 @@ const BENCH_KEY_STATES: Record<string, string> = {
 const TOKEN_SCOPES: Record<string, string> = {
   tcgen: "Генератор техкарт", assembly: "Черновики сборки", "refs:read": "Чтение базы данных", "refs:write": "Загрузка в базу данных",
   "labels:print": "Печать этикеток (агент склада)", "scan:upload": "Сканирование УПД (агент склада)", "machine:report": "Снимки станка (мост на ПК станка)",
+  "vna:control": "Управление ВАЦ (агент ПК стенда)",
 };
 
 /** Детали события одной строкой: русские подписи, без UUID, служебных id, ключей клиента и хешей. Ключ без подписи
@@ -903,7 +914,9 @@ export function auditDetails(details: Record<string, unknown>, eventType = ""): 
   const keyed = entries.filter(([key]) => UUID.test(key)).length;
   // Квитанция повтора (есть отпечаток): её `key` — ключ повтора, как `replay_key` (старые «Готово» очереди резки).
   const replay = "fingerprint" in details;
-  const labelOf = (key: string) => key === "name" && eventType.startsWith("identity.user_") ? "ФИО" : DETAIL_LABELS[key];
+  const labelOf = (key: string) => key === "name" && eventType.startsWith("identity.user_") ? "ФИО"
+    // У записей ОТК `attempt` — номер проверки изделия, подряд идут только попытки входа.
+    : key === "attempt" && eventType.startsWith("identity.") ? "попытка подряд" : DETAIL_LABELS[key];
   const rest: string[] = [];
   const parts: string[] = [];
   for (const [key, value] of entries) {
@@ -916,6 +929,7 @@ export function auditDetails(details: Record<string, unknown>, eventType = ""): 
       : key === "topic" && typeof value === "string" ? auditEventName(value)
       : SECRET_KEY.test(key) ? secretWord(key, value)
       : key === "method" && typeof value === "string" ? WORDS[value] ?? shown(value)
+      : key === "limited_by" && typeof value === "string" ? limitedWord(value, details.method) ?? shown(value)
       : shown(value);
     if (!text) continue;
     if (label !== undefined) parts.push(`${label}: ${text}`);

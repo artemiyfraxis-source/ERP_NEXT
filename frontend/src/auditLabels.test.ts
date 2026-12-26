@@ -93,6 +93,22 @@ it("names the acceptance rollback and reads the confirm beyond handed-over in wo
   expect(auditDetails({ beyond_tasks: { handed_over: "0", accepted: "5", beyond: "5" } })).not.toMatch(/beyond|object/);
 });
 
+it("says in Russian what wrong attempts have closed and how the secret was given", () => {
+  const closed = (details: Record<string, string>) =>
+    auditDetails({ identifier_hash: "ab", client_key: "client:12ca", ...details }, "identity.login_rate_limited");
+  expect(closed({ login: "petrov", limited_by: "login", method: "pin", source: "новое устройство", reason: "5 неверных подряд, закрыто на 1 мин" }))
+    .toBe("логин: petrov · что закрыто: вход сотрудника · способ: PIN · источник: новое устройство · причина: 5 неверных подряд, закрыто на 1 мин");
+  expect(closed({ limited_by: "login", method: "signature" })).toBe("что закрыто: подтверждение сотрудника · способ: подпись");
+  expect(closed({ limited_by: "login", method: "approval_pin_set" })).toBe("что закрыто: подтверждение сотрудника · способ: смена разрешительного ПИН");
+  expect(closed({ limited_by: "login", method: "noupd" })).toBe("что закрыто: подтверждение сотрудника · способ: разрешение отгрузить без УПД");
+  expect(closed({ limited_by: "client", method: "password" })).toBe("что закрыто: адрес · способ: пароль");
+  expect(closed({ limited_by: "guarded" })).toBe("что закрыто: адрес (усиленный режим)");
+  // Rows written before `method` was: only the sign-in was limited then.
+  expect(closed({ limited_by: "login" })).toBe("что закрыто: вход сотрудника");
+  expect(auditDetails({ login: "petrov", attempt: "5", total: "12" }, "identity.login_failed")).toBe("логин: petrov · попытка подряд: 5 · всего: 12");
+  expect(auditDetails({ attempt: 2 }, "production.qc_item_rework_done")).not.toContain("подряд");
+});
+
 it("turns the technical details of identity events into Russian", () => {
   expect(auditDetails({ client_key: "client:12ca", identifier_hash: "ab" })).toBe("");
   expect(auditDetails({ client_key: "client:12ca", method: "pin" })).toBe("способ: PIN");

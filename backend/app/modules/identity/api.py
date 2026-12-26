@@ -18,12 +18,13 @@ from .application import (
     API_TOKEN_MAX_DAYS,
     API_TOKEN_NAME_MAX,
     API_TOKEN_SCOPES,
+    BAD_LOGIN,
     ApiToken,
     AuthenticationError,
     AuthenticationRateLimited,
     LoginResult,
     PinRefused,
-    PinReveal,
+    SessionSecrets,
     UnitOfWork,
     change_own_password,
     issue_api_token,
@@ -34,11 +35,13 @@ from .application import (
     login_with_pin,
     logout,
     deactivate_user,
+    pin_staff,
     release_login_locks,
     release_user_login_lock,
     revoke_api_token,
     ViewAsRefused,
     role_label,
+    signs_in_by_pin,
     start_view_as,
     stop_view_as,
     toggle_admin_mode,
@@ -59,8 +62,8 @@ from .domain import (
     IdentityUser,
     IdentityValidationError,
     level_label,
-    secret_hash,
 )
+from .login_limits import PIN, AccountLock, LoginLocks, client_key
 from .staff import (
     PERSONNEL_FIELDS,
     WORK_FLAGS,
@@ -79,7 +82,7 @@ from .staff import (
     update_employee,
 )
 from .level_migration import level_for_role
-from .middleware import cookie_names, security_cookie
+from .middleware import browser_cookie, browser_cookie_name, cookie_kinds, cookie_names, session_cookies
 
 
 router = APIRouter(prefix="/api/auth", tags=["identity"])
@@ -122,36 +125,44 @@ def _principal_result(principal: Principal) -> dict:
 
 
 def _client_key(request: Request) -> str:
-    client_address = request.client.host if request.client else "unknown"
-    return f"client:{secret_hash(client_address)}"
+    return client_key(request.client.host if request.client else None)
+
+
+def _closed(error: AuthenticationRateLimited) -> HTTPException:
+    return HTTPException(status_code=429, detail=str(error), headers={"Retry-After": str(error.retry_after)})
 
 
 def _start_session(request: Request, response: Response, result: LoginResult) -> dict:
-    _session_cookies(request, response, result.session_token, result.csrf_token)
+    _session_cookies(request, response, result.secrets)
     return _principal_result(result.principal)
 
 
-def _session_cookies(request: Request, response: Response, session_token: str, csrf_token: str) -> None:
-    secure = bool(getattr(request.app.state, "cookie_secure", True))
+def _session_cookies(request: Request, response: Response, kept: SessionSecrets) -> None:
+    secure = cookie_kinds(request)[0]
     session_cookie, csrf_cookie = cookie_names(secure)
-    response.set_cookie(
-        session_cookie,
-        session_token,
-        max_age=30 * 24 * 60 * 60,
-        httponly=True,
-        secure=secure,
-        samesite="strict",
-        path="/",
-    )
-    response.set_cookie(
-        csrf_cookie,
-        csrf_token,
-        max_age=30 * 24 * 60 * 60,
-        httponly=False,
-        secure=secure,
-        samesite="strict",
-        path="/",
-    )
+    # The page reads the CSRF secret to send it back in a header; the other two are not for scripts.
+    for name, value, for_scripts in (
+        (session_cookie, kept.session, False),
+        (csrf_cookie, kept.csrf, True),
+        (browser_cookie_name(secure), kept.browser, False),
+    ):
+        response.set_cookie(
+            name,
+            value,
+            max_age=30 * 24 * 60 * 60,
+            httponly=not for_scripts,
+            secure=secure,
+            samesite="strict",
+            path="/",
+        )
+    # One set of cookies in a browser: the page would send the CSRF secret of a stale one with every write.
+    _forget_cookies(request, response, (*cookie_names(not secure), browser_cookie_name(not secure)), secure=not secure)
+
+
+def _forget_cookies(request: Request, response: Response, names: tuple[str, ...], *, secure: bool) -> None:
+    for name in names:
+        if name in request.cookies:
+            response.delete_cookie(name, path="/", secure=secure, samesite="strict")
 
 
 @router.post("/login")
@@ -169,17 +180,18 @@ def login_route(
             now,
             uow_factory(),
             client_key=_client_key(request),
+            browser=browser_cookie(request),
         )
     except AuthenticationRateLimited as error:
-        raise HTTPException(status_code=429, detail=str(error)) from error
+        raise _closed(error) from error
     except (AuthenticationError, IdentityValidationError) as error:
-        raise HTTPException(status_code=401, detail="Неверный логин или пароль") from error
+        raise HTTPException(status_code=401, detail=BAD_LOGIN) from error
     except IntegrityError as error:
         raise HTTPException(status_code=409, detail="Повторите попытку входа") from error
     return _start_session(request, response, result)
 
 
-# ── Вход по PIN (SUPPLYMAP Portal.gs portalStaffLite_ / portalLogin / portalRevealPin_) ────────────────
+# ── Вход по PIN (SUPPLYMAP Portal.gs portalStaffLite_ / portalLogin) ──────────────────────────────────
 
 
 def _login_list(users: list[IdentityUser]) -> list[dict]:
@@ -209,9 +221,9 @@ def _login_list(users: list[IdentityUser]) -> list[dict]:
 def login_staff_route(
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
-    """The PIN login list before sign-in (portalStaffLite_): active employees — id and name only (see `_login_list`).
-    Screens of signed-in people read `/people` instead."""
-    return {"staff": _login_list(login_staff(uow_factory()))}
+    """The PIN login list before sign-in (portalStaffLite_): active employees a PIN can sign in — id and name only (see
+    `_login_list`). Screens of signed-in people read `/people` instead."""
+    return {"staff": _login_list(pin_staff(uow_factory()))}
 
 
 @router.get("/people")
@@ -232,7 +244,7 @@ def people_route(
 
 class PinLoginInput(BaseModel):
     who: str = Field(min_length=1, max_length=255)  # the employee id from the list, or an e-mail / login
-    pin: str = Field(default="", max_length=128)  # empty → «узнать PIN» on the first sign-in
+    pin: str = Field(default="", max_length=128)
 
 
 @router.post("/pin-login")
@@ -244,18 +256,17 @@ def pin_login_route(
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     try:
-        result = login_with_pin(payload.who, payload.pin, now, uow_factory(), client_key=_client_key(request))
+        result = login_with_pin(
+            payload.who, payload.pin, now, uow_factory(), client_key=_client_key(request), browser=browser_cookie(request),
+        )
     except AuthenticationRateLimited as error:
-        raise HTTPException(status_code=429, detail=str(error)) from error
+        raise _closed(error) from error
     except PinRefused as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except AuthenticationError as error:
         raise HTTPException(status_code=401, detail=str(error)) from error
     except IntegrityError as error:
         raise HTTPException(status_code=409, detail="Повторите попытку входа") from error
-    if isinstance(result, PinReveal):
-        # Shown once: the screen asks to write it down and fills the PIN field.
-        return {"reveal": True, "name": result.name, "pin": result.pin}
     return _start_session(request, response, result)
 
 
@@ -383,14 +394,16 @@ def change_password_route(
     try:
         changed = change_own_password(
             principal.actor.id, payload.current, payload.new, principal.actor, now, uow_factory(),
-            session=getattr(request.state, "identity_session", None),
+            session=getattr(request.state, "identity_session", None), client_key=_client_key(request),
         )
+    except AuthenticationRateLimited as error:
+        raise _closed(error) from error
     except AuthenticationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except IdentityValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    if changed.session_token and changed.csrf_token:
-        _session_cookies(request, response, changed.session_token, changed.csrf_token)
+    if changed.secrets is not None:
+        _session_cookies(request, response, changed.secrets)
     return {"closed_sessions": changed.closed_sessions}
 
 
@@ -430,7 +443,7 @@ def set_approval_pin_route(
             client_key=_client_key(request),
         )
     except AuthenticationRateLimited as error:
-        raise HTTPException(status_code=429, detail=str(error)) from error
+        raise _closed(error) from error
     except (AuthenticationError, IdentityValidationError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except KeyError as error:
@@ -492,18 +505,18 @@ def logout_route(
     now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> None:
-    secure = bool(getattr(request.app.state, "cookie_secure", True))
-    session_cookie, csrf_cookie = cookie_names(secure)
+    token, _ = session_cookies(request)
     # While viewing as someone, the person signing out is the viewer; the view ends with the session.
     logout(
-        security_cookie(request, session_cookie),
+        token,
         principal.viewer or principal.actor,
         now,
         uow_factory(),
         viewed=principal.actor if principal.viewer is not None else None,
     )
-    response.delete_cookie(session_cookie, path="/", secure=secure, samesite="strict")
-    response.delete_cookie(csrf_cookie, path="/", secure=secure, samesite="strict")
+    # The browser's own cookie stays: this device has been signed in to and is not a stranger to the next one.
+    for secure in (True, False):
+        _forget_cookies(request, response, cookie_names(secure), secure=secure)
 
 
 @router.post("/users/{user_id}/deactivate")
@@ -536,8 +549,8 @@ class EmployeeCreateInput(BaseModel):
     access_level: str = Field(default="", max_length=16)
     role: str = Field(default="", max_length=64)
     site: str = Field(default="", max_length=8)
-    password: str = Field(default="", max_length=128)  # empty → PIN only
-    pin: str = Field(default="", max_length=16)  # 6–8 digits; empty → none yet
+    password: str = Field(default="", max_length=128)  # empty → generated, in the answer once
+    pin: str = Field(default="", max_length=16)  # 6–8 digits; empty → generated, for whom a PIN signs in
     # Кадровые поля «Личной карточки», all optional.
     personnel_number: str = Field(default="", max_length=64)
     job_title: str = Field(default="", max_length=255)
@@ -621,6 +634,7 @@ def _employee(user: IdentityUser, pin_set: bool = False, approval_pin_at: dateti
         "site": user.site or "",
         "active": user.active,
         "pin_set": pin_set,
+        "pin_sign_in": signs_in_by_pin(user),  # False — the account opens by login and password only
         "approval_pin_set": approval_pin_at is not None,
         "approval_pin_set_at": approval_pin_at.isoformat() if approval_pin_at is not None else None,
         **_personnel(user),
@@ -650,9 +664,26 @@ def _staff_errors(error: Exception) -> HTTPException:
 _STAFF_ERRORS = (KeyError, StaffForbidden, StaffConflict, IdentityValidationError, IntegrityError)
 
 
-def _lock_state(until: datetime | None) -> dict:
-    """The employee's sign-in lock (10 failures in 10 minutes): until when, in UTC ISO; null — not locked."""
-    return {"login_locked_until": until.isoformat() if until is not None else None}
+def _locks_of(user: IdentityUser, locks: LoginLocks) -> list[AccountLock]:
+    """Without the PIN of an account it does not sign in anyway: nothing is closed for them by that."""
+    return [lock for lock in locks.of(user) if lock.what != PIN.name or signs_in_by_pin(user)]
+
+
+def _lock_state(locks: list[AccountLock]) -> dict:
+    """What of the employee's is closed after wrong attempts and until when, in UTC ISO (login_limits.py): `sign_in` — the
+    sign-in, not only a secret asked again of someone signed in; where — `new_devices`, on `devices` known ones, or
+    `everywhere`. `login_locked_until` — the last of the sign-in's; null — it is open."""
+    sign_in = [lock.until for lock in locks if lock.sign_in]
+    return {
+        "login_locked_until": max(sign_in).isoformat() if sign_in else None,
+        "login_locks": [
+            {
+                "what": lock.what, "until": lock.until.isoformat(), "sign_in": lock.sign_in,
+                "new_devices": lock.new_devices, "devices": lock.devices, "everywhere": lock.everywhere,
+            }
+            for lock in locks
+        ],
+    }
 
 
 @router.get("/staff")
@@ -667,7 +698,7 @@ def staff_route(
     locks = login_locks(now, uow_factory())
     return {
         "users": [
-            {**_employee(user, user.id in directory.pin_set, approvals.get(user.id)), **_lock_state(locks.until(user))}
+            {**_employee(user, user.id in directory.pin_set, approvals.get(user.id)), **_lock_state(_locks_of(user, locks))}
             for user in directory.users
         ],
         # Client addresses closed by the ID-4 limits (not tied to one employee): «Снять все блокировки входа».
@@ -693,15 +724,21 @@ def create_employee_route(
         )
     except _STAFF_ERRORS as error:
         raise _staff_errors(error) from error
-    # The PIN is shown once so the administrator can hand it over (owner: «все пины мне … заводить новых сам»).
-    # A password generated for a blank field is returned here once and nowhere else; a typed one is never echoed.
-    return {"user": _employee(created.user, pin_set=True), "pin": created.pin, "generated_password": created.password or None}
+    # The PIN is shown once so the administrator can hand it over (owner: «все пины мне … заводить новых сам»); empty —
+    # the account signs in by password only. A password generated for a blank field is returned here once and nowhere
+    # else; a typed one is never echoed.
+    return {
+        "user": _employee(created.user, pin_set=bool(created.pin)), "pin": created.pin,
+        "generated_password": created.password or None,
+    }
 
 
 @router.put("/staff/{user_id}")
 def update_employee_route(
     user_id: UUID,
     payload: EmployeeUpdateInput,
+    request: Request,
+    response: Response,
     principal: Annotated[Principal, Depends(staffdir_principal)],
     now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
@@ -714,11 +751,15 @@ def update_employee_route(
         and not (key in WORK_FLAGS and value is None)
     }
     try:
-        user = update_employee(
+        updated = update_employee(
             user_id, EmployeeChange(**fields), principal.actor, now, uow_factory(), actor_level=principal.level,
+            session=getattr(request.state, "identity_session", None),
         )
     except _STAFF_ERRORS as error:
         raise _staff_errors(error) from error
+    if updated.secrets is not None:  # their own password or PIN: this browser goes on in a fresh session
+        _session_cookies(request, response, updated.secrets)
+    user = updated.user
     return {"user": _employee(user, pin_assigned(user.id, uow_factory()), approval_pin_set_at(user.id, uow_factory()))}
 
 
@@ -906,7 +947,7 @@ def release_login_locks_route(
     now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
-    """Lift the login lock of one account, or every login lock, before its 10 minutes end. Journalled."""
+    """Lift the login lock of one account, or every login lock, before its time. Journalled."""
     released = release_login_locks(principal.actor, now, uow_factory(), login=payload.login)
     return {"released": released}
 
@@ -918,13 +959,13 @@ def release_user_login_lock_route(
     now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
-    """«Снять блокировку входа» in the «Сотрудники» row menu: the employee's login and e-mail counters. Journalled on
-    the employee («Блокировка входа снята»)."""
+    """«Снять блокировку входа» in the «Сотрудники» row menu: every counter of the employee. Journalled on the employee
+    («Блокировка входа снята»)."""
     try:
         released = release_user_login_lock(user_id, principal.actor, now, uow_factory())
     except KeyError as error:
         raise HTTPException(status_code=404, detail="Сотрудник не найден.") from error
-    return {"released": released, "login_locked_until": None}
+    return {"released": released, **_lock_state([])}
 
 
 # ── Токены API: administrator only; the secret is in the create answer once and nowhere else ──────────

@@ -191,10 +191,10 @@ def test_a_wrong_secret_is_refused_and_counted_like_a_failed_login(erp):
         sign_leave(request.id, 1, actor(EMPLOYEE), "000000", NOW, erp.identity(), client_key=CLIENT)
     with erp.identity() as uow:
         assert uow.leave.get(request.id).status is LeaveStatus.DRAFT
-        assert uow.identity.failure_count("login:fitter", NOW, timedelta(minutes=10)) == 1
+        assert uow.identity.throttles(("login:fitter", "confirm:fitter")).keys() == {"confirm:fitter"}
     with erp.sessions() as session:
         assert session.scalar(select(func.count()).select_from(IdentityLeaveSignatureRow)) == 0
-        assert session.get(IdentityLoginThrottleRow, "login:fitter").failures == 1
+        assert session.get(IdentityLoginThrottleRow, "confirm:fitter").failures == 1
 
 
 def test_nobody_approves_their_own_request_and_only_the_manager_line_decides(erp):

@@ -788,7 +788,9 @@ def _login_locks(request: Request, now: datetime) -> dict | None:
     from app.modules.identity.application import login_locks
 
     locks = login_locks(now, factory())
-    accounts = len(locks.accounts)
+    # Whose sign-in waits for the administrator. Closed for new devices only — the employee signs in on their own, and
+    # lifting would let the strangers go on; a signature or an approval is not the sign-in.
+    accounts = sum(any(lock.sign_in and not lock.new_devices for lock in closed) for closed in locks.accounts.values())
     count = accounts + locks.devices
     who = ", ".join(part for part in (f"сотрудников: {accounts}" if accounts else "",
                                       f"адресов: {locks.devices}" if locks.devices else "") if part)

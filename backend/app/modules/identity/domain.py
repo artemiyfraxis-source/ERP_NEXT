@@ -238,12 +238,27 @@ def verify_password(password: str, encoded: str) -> bool:
 # PORTAL_PIN_RE_: one policy for the administrator's PIN and the staff screen — 6–8 digits.
 PIN_RE = re.compile(r"^[0-9]{6,8}$")  # as JS \d: ASCII digits only
 PIN_POLICY = "PIN — 6–8 цифр."
+PIN_TOO_SIMPLE = "Слишком простой PIN: цифры подряд (123456) и повторы (111111, 121212) не подходят. Введите другой."
 
 
 def validate_pin(pin: str) -> str:
     value = str(pin if pin is not None else "").strip()
     if not PIN_RE.fullmatch(value):
         raise IdentityValidationError(PIN_POLICY)
+    return value
+
+
+def simple_pin(pin: str) -> bool:
+    """Digits in a row either way (123456, 987654, 890123) or a repeated group of one to three (111111, 121212, 123123)."""
+    steps = {(int(right) - int(left)) % 10 for left, right in zip(pin, pin[1:])}
+    return steps in ({1}, {9}) or any(pin == (pin[:size] * len(pin))[:len(pin)] for size in (1, 2, 3))
+
+
+def assigned_pin(pin: str) -> str:
+    """A PIN the administrator gives to an employee. A PIN given earlier keeps working whatever it is."""
+    value = validate_pin(pin)
+    if simple_pin(value):
+        raise IdentityValidationError(PIN_TOO_SIMPLE)
     return value
 
 
@@ -265,8 +280,10 @@ def new_password() -> str:
 
 
 def new_pin() -> str:
-    """portalNewPin_: six digits, the first is not zero (a PIN typed as a number loses a leading zero)."""
-    return str(secrets.randbelow(9) + 1) + "".join(str(secrets.randbelow(10)) for _ in range(5))
+    """portalNewPin_: six digits, the first is not zero (a PIN typed as a number loses a leading zero), never a simple one."""
+    while simple_pin(pin := str(secrets.randbelow(9) + 1) + "".join(str(secrets.randbelow(10)) for _ in range(5))):
+        pass
+    return pin
 
 
 # ── «Режим админа» (Portal.gs portalCanAdminMode_ / portalToggleAdmin) ─────────────────────────────────────
@@ -298,6 +315,18 @@ def effective_permissions(
 
 def secret_hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+BROWSER_ID_VERSION = 8  # RFC 9562: a UUID of one's own making. Sessions opened before browsers were known have random ones (4)
+
+
+def browser_session_id(secret: str) -> UUID:
+    """The id of the session row a browser opened: 122 bits of the SHA-256 of the random value the browser keeps in its
+    own cookie (login_limits.py «known browser»), marked as such by the version. The row holds only this hash, the value
+    is not there."""
+    number = int.from_bytes(hashlib.sha256(secret.encode("utf-8")).digest()[:16], "big")
+    number = number & ~(0xF << 76) | BROWSER_ID_VERSION << 76
+    return UUID(int=number & ~(0b11 << 62) | 0b10 << 62)
 
 
 # ── «Сотрудники» (ID-8, SUPPLYMAP Staff.gs portalStaffGet/portalStaffSave/staffDepts_) ─────────────

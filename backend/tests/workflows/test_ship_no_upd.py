@@ -205,7 +205,7 @@ def test_a_wrong_pin_is_a_failed_login_and_a_series_locks_even_the_right_pin(env
     locked = _approve(client, shipment)
 
     assert _failures(sessions, "approval:zinger") == LOGIN_FAIL_LIMIT
-    assert locked.status_code == 429 and "Подождите 10 минут" in locked.json()["detail"]
+    assert locked.status_code == 429 and "Попробуйте через 1 мин" in locked.json()["detail"]
     assert client.get("/api/shipping/shipments").json()["shipments"][0]["no_upd_approved_by"] == ""
     with sessions() as session:
         failed = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "identity.login_failed")).all()

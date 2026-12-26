@@ -68,13 +68,6 @@ export interface PersonOption {
   department: string;
 }
 
-/** portalRevealPin_: the new PIN of a newcomer, shown once. */
-export interface PinReveal {
-  reveal: true;
-  name: string;
-  pin: string;
-}
-
 export interface RequestSchema {
   required: string[];
   purposes: string[];
@@ -3346,6 +3339,8 @@ export class ApiError extends Error {
     public readonly detail?: unknown,
     /** Всё тело ответа с ошибкой: рядом с `detail` сервер кладёт разбор (`code`, `rows`). */
     public readonly body?: unknown,
+    /** Через сколько секунд сервер просит повторить (`Retry-After`). */
+    public readonly retryAfter?: number,
   ) {
     super(message);
   }
@@ -3694,7 +3689,8 @@ async function requestOnce<T>(path: string, init: ApiInit): Promise<T> {
       if (response.status === 401 && path !== "/api/auth/login" && path !== "/api/auth/pin-login") {
         window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT));
       }
-      throw new ApiError(errorMessage(payload.detail, response.status), response.status, payload.detail, payload);
+      const pause = Number(response.headers.get("Retry-After") ?? NaN);
+      throw new ApiError(errorMessage(payload.detail, response.status), response.status, payload.detail, payload, Number.isFinite(pause) ? pause : undefined);
     }
     if (response.status === 204) return undefined as T;
     // `blob` — a picture (label preview PNG), not JSON.
@@ -3735,9 +3731,8 @@ export const identityApi = {
   loginStaff: () => api<{ staff: LoginStaff[] }>("/api/auth/login-staff"),
   /** Active employees with departments for pickers of signed-in screens. */
   people: () => api<{ staff: PersonOption[] }>("/api/auth/people"),
-  /** An empty PIN asks for «узнать PIN» (first sign-in); the answer is then a PinReveal, not a session. */
   pinLogin: (who: string, pin: string) =>
-    announced(api<Principal | PinReveal>("/api/auth/pin-login", { method: "POST", body: JSON.stringify({ who, pin }), safe: true })),
+    announced(api<Principal>("/api/auth/pin-login", { method: "POST", body: JSON.stringify({ who, pin }), safe: true })),
   adminMode: (on: boolean) =>
     announced(api<Principal>("/api/auth/admin-mode", { method: "POST", body: JSON.stringify({ on }), safe: true })),
   logout: () => announced(api<void>("/api/auth/logout", { method: "POST", safe: true })),
@@ -3831,11 +3826,17 @@ export interface Employee extends PersonnelFields {
   site_master: boolean;
   /** portalStaffGet `pinSet`: a PIN is assigned (the PIN itself never comes back). */
   pin_set?: boolean;
+  /** false — вход только по логину и паролю (администраторы): PIN этой учётке ERP не открывает. */
+  pin_sign_in?: boolean;
   /** «Разрешительный ПИН»: задан ли и когда; задаёт сам сотрудник, администратор только сбрасывает. */
   approval_pin_set?: boolean;
   approval_pin_set_at?: string | null;
-  /** Вход закрыт после 10 неверных попыток — до этого момента (ISO, UTC); null — не заблокирован. */
+  /** Вход закрыт после неверных попыток — до этого момента (ISO, UTC); null — открыт. */
   login_locked_until?: string | null;
+  /** Что именно закрыто («PIN», «пароль», …) и до какого момента. `sign_in` false — вход открыт, закрыт повторный ввод
+   *  секрета вошедшим (подпись, разрешение). Где закрыто: `new_devices` — там, где ещё никто не входил, `devices` — на
+   *  скольких знакомых устройствах, `everywhere` — ни одного открытого не осталось. */
+  login_locks?: Array<{ what: string; until: string; sign_in?: boolean; new_devices: boolean; devices?: number; everywhere?: boolean }>;
 }
 
 /** Уровень доступа; `full` — суперадминистратор и администратор: всегда полный доступ, матрица их не меняет. */

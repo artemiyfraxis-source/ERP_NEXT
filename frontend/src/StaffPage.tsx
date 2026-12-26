@@ -6,8 +6,8 @@ import { DataTable, type DataColumn } from "./DataTable";
 import { RowActionMenu } from "./RowActionMenu";
 import { StatusChip } from "./StatusChip";
 import { SuggestInput } from "./SuggestInput";
-import { formatDate } from "./format";
-import { formatServerClock, parseServerTime, shopNow } from "./serverTime";
+import { NBSP, countLabel, formatDate } from "./format";
+import { formatServerClock, formatServerMoment, parseServerTime, shopNow, viewerDay } from "./serverTime";
 
 /** ID-8 «Сотрудники» (SUPPLYMAP Staff.gs portalStaffGet/portalStaffSave): the administrator creates and
  *  edits employees and keeps the department list. The PIN (6–8 digits) and the optional password are set here and
@@ -47,10 +47,28 @@ function draftProblem(draft: Draft): string {
   if (draft.password && (passwordLength < 8 || passwordLength > 128)) return "Пароль — от 8 до 128 символов";
   return "";
 }
-/** «до 14:32» — the end of a sign-in lock, by the shop's clock. */
-const lockTime = (iso: string) => formatServerClock(iso);
-/** The lock is still on now (the list may be read a while ago). */
-const lockedNow = (user: Employee) => Boolean(user.login_locked_until && (parseServerTime(user.login_locked_until)?.getTime() ?? 0) > shopNow().getTime());
+type LoginLock = NonNullable<Employee["login_locks"]>[number];
+/** How much is closed: every device there is, all new ones, some of those people sign in on, only signatures and approvals. */
+const lockWeight = (lock: LoginLock) => lock.everywhere ? 3 : lock.sign_in === false ? 0 : lock.new_devices ? 2 : 1;
+/** «до 14:32», tomorrow and later «до 23.12 14:32» — the end of a sign-in lock, by the shop's clock. */
+const lockTime = (iso: string) => viewerDay(iso) === viewerDay(shopNow()) ? formatServerClock(iso) : formatServerMoment(iso);
+/** What is still closed now (the list may be read a while ago), the most of it first. A version that knew no devices
+ *  answered only when the sign-in opens. */
+const locksNow = (user: Employee): LoginLock[] =>
+  (user.login_locks ?? (user.login_locked_until ? [{ what: "вход", until: user.login_locked_until, new_devices: false, everywhere: true }] : []))
+    .filter((lock) => (parseServerTime(lock.until)?.getTime() ?? 0) > shopNow().getTime())
+    .sort((left, right) => lockWeight(right) - lockWeight(left) || right.until.localeCompare(left.until));
+const lockPlace = (lock: LoginLock) => lock.everywhere ? "везде" : lock.sign_in === false ? "" : lock.new_devices ? "на новых устройствах"
+  : `на ${countLabel(lock.devices ?? 1, ["устройстве", "устройствах", "устройствах"])}`;
+/** «PIN — до 14:32 (на новых устройствах); подтверждение паролем или PIN — до 14:05». */
+const lockList = (locks: LoginLock[]) => locks.map((lock) => {
+  const place = lockPlace(lock);
+  return `${lock.what} — до ${lockTime(lock.until)}${place && ` (${place})`}`;
+}).join("; ");
+/** In two lines «до 14:32», «23.12 14:32» and «· ещё 1» stay whole; search and Excel keep the plain text. */
+const wrapAtWords = (text: string) => text.replace(/ (?=\d)/g, NBSP).replace("· ", `·${NBSP}`);
+/** The PIN column: a PIN does not open the ERP for administrators. */
+const pinState = (user: Employee) => user.pin_sign_in === false ? "не нужен" : user.pin_set ? "задан" : "не задан";
 const sameName = (left: string, right: string) => left.trim().toLocaleLowerCase("ru").replace(/ё/g, "е").replace(/\s+/g, " ")
   === right.trim().toLocaleLowerCase("ru").replace(/ё/g, "е").replace(/\s+/g, " ");
 /** The form holds something not saved yet: closing it asks first (ADMIN-11). */
@@ -58,6 +76,7 @@ const draftChanged = (draft: Draft, initial: Draft) => (Object.keys(draft) as (k
 /** Tooltips that keep the two things apart: the access level drives permissions, the position is a personnel fact. */
 const LEVEL_HINT = "что сотрудник может открывать и править в ERP; должность — в блоке «Кадры»";
 const LEVEL_LOCKED_HINT = "Уровень «Суперадминистратор» выдаёт и снимает только суперадминистратор";
+const SECRETS_LOCKED_HINT = "меняет суперадминистратор";
 const SITE_HINT = "ЦАР / ЖУК — площадка, на которой работает сотрудник; пусто — все площадки";
 const SHOP_WORKER_HINT = "Исполнитель операций в цеху: ему назначают задания производства";
 const SITE_MASTER_HINT = "Руководит монтажниками площадки: они видны в его личной карточке";
@@ -205,7 +224,8 @@ export function StaffPage({ openCard, openUserId }: {
     await load();
     const parts = [`Сохранено: ${user.name}`];
     if (draft.pin.trim()) parts.push("PIN назначен");
-    if (draft.password) parts.push("пароль сменён — прежние входы закрыты");
+    if (draft.password) parts.push("пароль сменён");
+    if (draft.pin.trim() || draft.password) parts.push("прежние входы закрыты");
     return parts.join(", ");
   }, true);
 
@@ -214,12 +234,12 @@ export function StaffPage({ openCard, openUserId }: {
     setData((current) => current && { ...current, users: current.users.map((item) => item.id === user.id ? { ...item, approval_pin_set: false, approval_pin_set_at: null } : item) });
   };
 
-  /** «Снять блокировку входа»: сотрудник снова входит по паролю и PIN, не дожидаясь 10 минут (в журнал). */
+  /** «Снять блокировку входа»: сотрудник снова входит по паролю и PIN раньше срока (в журнал). */
   const releaseLock = (user: Employee) => {
-    if (!window.confirm(`Снять блокировку входа сотрудника ${user.name}? После 10 неверных попыток вход закрыт до ${lockTime(user.login_locked_until ?? "")}.`)) return;
+    if (!window.confirm(`Снять блокировку входа сотрудника ${user.name}? Закрыто после неверных попыток: ${lockList(locksNow(user))}.`)) return;
     void run(async () => {
       await staffApi.releaseLoginLock(user.id);
-      setData((current) => current && { ...current, users: current.users.map((item) => item.id === user.id ? { ...item, login_locked_until: null } : item) });
+      setData((current) => current && { ...current, users: current.users.map((item) => item.id === user.id ? { ...item, login_locked_until: null, login_locks: [] } : item) });
       return `Блокировка входа снята: ${user.name}`;
     });
   };
@@ -295,7 +315,7 @@ export function StaffPage({ openCard, openUserId }: {
 
   /** `users` — the list just loaded, when the form opens before `data` reaches the render (sent from the card). */
   function startEdit(user: Employee, users?: Employee[]) {
-    const { pin_set: _pinSet, approval_pin_set: _approval, approval_pin_set_at: _approvalAt, role: _role, access_level_label: _levelLabel, login_locked_until: _locked, ...fields } = user;
+    const { pin_set: _pinSet, pin_sign_in: _pinSignIn, approval_pin_set: _approval, approval_pin_set_at: _approvalAt, role: _role, access_level_label: _levelLabel, login_locked_until: _locked, login_locks: _locks, ...fields } = user;
     const names = users ? personLabels(users) : labels;
     const managerText = user.manager_id ? names.get(user.manager_id) ?? "" : "";
     const draft: Draft = { ...fields, password: "", pin: "", managerText };
@@ -306,7 +326,17 @@ export function StaffPage({ openCard, openUserId }: {
   const nameOf = (id: string | undefined) => data?.users.find((user) => user.id === id)?.name ?? "";
   const offCount = data?.users.filter((user) => !user.active).length ?? 0;
   const anyPersonnelNumber = (data?.users ?? []).some((user) => user.personnel_number);
-  const entryState = (user: Employee) => !user.active ? "отключён" : lockedNow(user) ? `заблокирован до ${lockTime(user.login_locked_until ?? "")}` : "активен";
+  /** «Вход»: what is closed, in words. Red — no device is left to sign in on with that secret; amber — there is one. Of
+   *  several the most, and how many more: all of them are in the tooltip and in the question before lifting. */
+  const entryState = (user: Employee): { text: string; tone: "neutral" | "success" | "warning" | "danger" } => {
+    if (!user.active) return { text: "отключён", tone: "neutral" };
+    const locks = locksNow(user);
+    if (!locks.length) return { text: "активен", tone: "success" };
+    const [most, ...more] = locks;
+    const word = most.everywhere ? "закрыт" : most.sign_in === false ? "закрыто подтверждение"
+      : most.new_devices ? "закрыт для новых устройств" : `закрыт ${lockPlace(most)}`;
+    return { text: `${word} до ${lockTime(most.until)}${more.length ? ` · ещё ${more.length}` : ""}`, tone: most.everywhere ? "danger" : "warning" };
+  };
   const shown = data?.users.filter((user) => showOff || user.active) ?? [];
   const columns: DataColumn<Employee>[] = [
     // Long names and positions wrap instead of pushing «Вход» and «⋯» off the screen (ADMIN-05).
@@ -320,23 +350,29 @@ export function StaffPage({ openCard, openUserId }: {
     { key: "login", title: "Логин", value: (user) => user.login },
     // The e-mail is a second login, rarely looked at: in «Колонки» and Excel, so «Вход» and «⋯» fit 1366 px (ADMIN-05).
     { key: "email", title: "E-mail", value: (user) => user.email, hidden: true, export: true },
-    { key: "department", title: "Отдел", value: (user) => user.department, filter: true },
+    { key: "department", title: "Отдел", value: (user) => user.department, filter: true, wrap: true, maxWidth: 220 },
     { key: "site", title: "Площадка", value: (user) => user.site || "все", filter: true },
-    { key: "level", title: "Доступ", hint: LEVEL_HINT, value: (user) => levelLabel(user), filter: true },
+    { key: "level", title: "Доступ", hint: LEVEL_HINT, value: (user) => levelLabel(user), filter: true, wrap: true, maxWidth: 220 },
     // ADMIN-06: who has no PIN cannot sign in on the ТСД.
-    { key: "pin", title: "PIN", value: (user) => user.pin_set ? "задан" : "не задан", filter: true,
-      render: (user) => <StatusChip tone={user.pin_set ? "success" : "warning"}>{user.pin_set ? "задан" : "не задан"}</StatusChip> },
+    { key: "pin", title: "PIN", value: pinState, filter: true,
+      render: (user) => <StatusChip tone={user.pin_sign_in === false ? "neutral" : user.pin_set ? "success" : "warning"}
+        title={user.pin_sign_in === false ? "Администраторы входят только по логину и паролю" : undefined}>{pinState(user)}</StatusChip> },
     {
-      key: "active", title: "Вход", value: (user) => entryState(user), filter: true,
-      render: (user) => <StatusChip tone={!user.active ? "neutral" : lockedNow(user) ? "danger" : "success"}
-        title={lockedNow(user) ? "10 неверных попыток входа — «⋯» → «Снять блокировку входа»" : undefined}>{entryState(user)}</StatusChip>,
+      key: "active", title: "Вход", value: (user) => entryState(user).text, filter: true, wrap: true, maxWidth: 360,
+      render: (user) => {
+        const { text, tone } = entryState(user);
+        const locks = user.active ? locksNow(user) : [];
+        return locks.length
+          ? <StatusChip className="staff-lock" tone={tone} title={`Неверные попытки входа: ${lockList(locks)}. «⋯» → «Снять блокировку входа»`}>{wrapAtWords(text)}</StatusChip>
+          : <StatusChip tone={tone}>{text}</StatusChip>;
+      },
     },
     {
       key: "actions", title: "", width: 44, value: () => "",
       render: (user) => <RowActionMenu label={`Действия: ${user.name}`} disabled={busy} items={[
         ...(openCard ? [{ label: "Открыть карточку", run: () => openCard(user.id) }] : []),
         { label: "Править", run: () => startEdit(user) },
-        ...(lockedNow(user) ? [{ label: "Снять блокировку входа", run: () => releaseLock(user) }] : []),
+        ...(locksNow(user).length ? [{ label: "Снять блокировку входа", run: () => releaseLock(user) }] : []),
         // A switched-off employee cannot be erased again (the server refuses): the row offers to switch the sign-in on.
         user.active ? { label: "Удалить", danger: true, run: () => remove(user) } : { label: "Включить вход", run: () => void enable(user) },
       ]} />,
@@ -356,9 +392,9 @@ export function StaffPage({ openCard, openUserId }: {
       {data && !editing && <div className="page-actions"><button className="primary" onClick={() => setEditing({ id: null, draft: { ...EMPTY_DRAFT }, initial: EMPTY_DRAFT })}>+ Сотрудник</button></div>}</header>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {credentials && <div className="success-banner staff-credentials" role="status">
-      <span>Сотрудник {credentials.name} заведён, вход — {credentials.login}, {credentials.password ? `пароль — ${credentials.password}` : "пароль — тот, что вы задали"}; PIN для ТСД — {credentials.pin} (запишите, больше не покажем)</span>
+      <span>Сотрудник {credentials.name} заведён, вход — {credentials.login}, {credentials.password ? `пароль — ${credentials.password}` : "пароль — тот, что вы задали"}{credentials.pin ? `; PIN для ТСД — ${credentials.pin}` : ""} (запишите, больше не покажем)</span>
       <button type="button" className="secondary small" onClick={() => {
-        const lines = [`Логин: ${credentials.login}`, credentials.password ? `Пароль: ${credentials.password}` : "", `PIN для ТСД: ${credentials.pin}`].filter(Boolean).join("\n");
+        const lines = [`Логин: ${credentials.login}`, credentials.password ? `Пароль: ${credentials.password}` : "", credentials.pin ? `PIN для ТСД: ${credentials.pin}` : ""].filter(Boolean).join("\n");
         void navigator.clipboard?.writeText(lines).then(() => { setCredentials(null); setNotice("Данные для входа скопированы и скрыты"); }, () => setError("Не удалось скопировать — выделите текст и скопируйте вручную."));
       }}>Скопировать</button>
       <button type="button" className="secondary small" onClick={() => setCredentials(null)}>Скрыть</button>
@@ -446,6 +482,8 @@ function EmployeeForm({ error, data, labels, editing, actorIsSuperadmin, busy, o
   // A holder of a full level cannot be moved by an administrator; the full options are shut for everyone but a superadmin.
   const storedLevel = stored?.access_level;
   const levelLocked = !actorIsSuperadmin && data.levels.some((level) => level.full && level.key === storedLevel);
+  // An administrator has no PIN sign-in: a new one gets no PIN by itself.
+  const passwordOnly = stored?.pin_sign_in === false || data.levels.some((level) => level.full && level.key === draft.access_level);
   const setManager = (text: string) => onChange({ ...draft, managerText: text, manager_id: managerIdByLabel.get(text.trim()) ?? null });
   return <PageWindow label={creating ? "Новый сотрудник" : "Правка сотрудника"} size="l" close={onCancel}><div className="panel" id="staff-edit-form">
     <h2>{creating ? "Новый сотрудник" : `Правка: ${draft.name}`}</h2>
@@ -481,8 +519,8 @@ function EmployeeForm({ error, data, labels, editing, actorIsSuperadmin, busy, o
           <option value="">все площадки</option>
           {data.sites.map((site) => <option key={site.code} value={site.code}>{site.code} · {site.city}</option>)}
         </select></label>
-        <label>{creating ? "Пароль" : "Новый пароль"}<input aria-label={creating ? "Пароль" : "Новый пароль"} type="password" autoComplete="new-password" placeholder={creating ? "8–128 символов; пусто — создадим и покажем" : "пусто — не менять"} value={draft.password} onChange={(event) => set("password", event.target.value)} /></label>
-        <label className={creating ? "pair" : undefined}>{creating ? "PIN" : "Новый PIN"}<input aria-label={creating ? "PIN" : "Новый PIN"} inputMode="numeric" autoComplete="off" maxLength={8} placeholder={creating ? "6–8 цифр, пусто — сгенерируем и покажем" : "пусто — не менять"} value={draft.pin} onChange={(event) => set("pin", event.target.value)} /></label>
+        <label>{creating ? "Пароль" : "Новый пароль"}<input aria-label={creating ? "Пароль" : "Новый пароль"} type="password" autoComplete="new-password" disabled={levelLocked} placeholder={levelLocked ? SECRETS_LOCKED_HINT : creating ? "8–128 символов; пусто — создадим и покажем" : "пусто — не менять"} value={draft.password} onChange={(event) => set("password", event.target.value)} /></label>
+        <label className={creating ? "pair" : undefined}>{creating ? "PIN" : "Новый PIN"}<input aria-label={creating ? "PIN" : "Новый PIN"} inputMode="numeric" autoComplete="off" maxLength={8} disabled={levelLocked} placeholder={levelLocked ? SECRETS_LOCKED_HINT : passwordOnly ? "не нужен: вход только по паролю" : creating ? "6–8 цифр, пусто — сгенерируем и покажем" : "пусто — не менять"} value={draft.pin} onChange={(event) => set("pin", event.target.value)} /></label>
         {stored && <ApprovalPinReset user={stored} onReset={onApprovalPinReset} />}
         <div className="staff-flags">
           <label className="staff-switch" title={SHOP_WORKER_HINT}><input type="checkbox" role="switch" aria-label="Монтажник (работает в цеху)" checked={draft.shop_worker} onChange={(event) => set("shop_worker", event.target.checked)} /><span>Монтажник (работает в цеху)</span></label>
