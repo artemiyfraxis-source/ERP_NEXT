@@ -6,14 +6,28 @@
 # alembic_version), STUB_HEALTH_RC. The production database revision lives in $STUB_STATE/db_rev.
 # The LAN listener (docker-compose.lan.yml): STUB_LAN_VALIDATE_RC, STUB_LAN_UP_RC, STUB_LAN_RELOAD_RC; $STUB_STATE/lan_running
 # = its container runs, lan_caddyfile = the config it reads, lan_broken = it does not answer until it is recreated.
+# recover.test.sh: $STUB_STATE/image_<tag> — the image a tag points at, site — up | down (`stop api worker`, `up -d`; STUB_UP_FAILS —
+# for good), oid — the database that is called erp, gone — an image that was cleaned up; STUB_ONE_OFF — a `compose run` container still at work;
+# image_of_api — what the API container was made from; label_<image> — the revision update.sh has built it from; migration — the container
+# erp-migrate is there (STUB_CLIENT_DIES: only the client of `compose run` has died; STUB_RM_FAILS: docker does not remove it).
 set -u
 printf '%s\n' "$*" >> "$STUB_LOG"
 case "${1:-}" in
   info) exit 0 ;;
-  build) exit "${STUB_BUILD_RC:-0}" ;;
-  image) case "${3:-}" in *@sha256:*) [ -z "${STUB_IMAGE_MISSING:-}" ]; exit $? ;; *) exit 0 ;; esac ;;
+  build) [ "${STUB_BUILD_RC:-0}" != 0 ] || { echo "${STUB_BUILD_ID:-new}" > "$STUB_STATE/image_candidate"
+      sed -n 's/.*--label erp.revision=\([^ ]*\).*/\1/p' <<< "$*" > "$STUB_STATE/label_${STUB_BUILD_ID:-new}"; }
+    exit "${STUB_BUILD_RC:-0}" ;;
+  rm) [ -n "${STUB_RM_FAILS:-}" ] || rm -f "$STUB_STATE/migration"; exit 0 ;;
+  image) if [ "${3:-}" = --format ]; then
+      case "$5" in erp-next:*) id=$(cat "$STUB_STATE/image_${5#*:}" 2>/dev/null) ;; *) id=$5 ;; esac
+      [ -n "$id" ] && [ "$id" != "$(cat "$STUB_STATE/gone" 2>/dev/null)" ] && { case "$4" in *Labels*) cat "$STUB_STATE/label_$id" 2>/dev/null || true ;; *) echo "$id" ;; esac; }; exit $?
+    fi
+    case "${3:-}" in *@sha256:*) [ -z "${STUB_IMAGE_MISSING:-}" ]; exit $? ;; *) exit 0 ;; esac ;;
   pull) exit "${STUB_PULL_RC:-0}" ;;
-  tag) exit 0 ;;
+  ps) case "$*" in *erp-migrate*) [ ! -e "$STUB_STATE/migration" ] || echo dead ;; *oneoff=True*) [ -z "${STUB_ONE_OFF:-}" ] || echo "$STUB_ONE_OFF" ;; *) echo c0ffee ;; esac; exit 0 ;;
+  inspect) case "$3" in *Image*) cat "$STUB_STATE/image_of_api" 2>/dev/null ;; *) echo "c0ffee@$(cat "$STUB_STATE/started" 2>/dev/null)" ;; esac; exit 0 ;;
+  tag) case "$2" in erp-next:*) cp "$STUB_STATE/image_${2#*:}" "$STUB_STATE/image_${3#*:}" 2>/dev/null ;; *) echo "$2" > "$STUB_STATE/image_${3#*:}" ;; esac
+    exit 0 ;;
   run) case "$*" in *" --entrypoint getconf "*) [ -z "${STUB_LIBC-2.41}" ] || echo "glibc ${STUB_LIBC-2.41}"; exit 0 ;; esac
     cat > /dev/null; printf '%s\n' "${STUB_PLAN:-}"; exit 0 ;;   # the plan helper: docker run -i <image> python -
   compose) shift ;;
@@ -58,12 +72,21 @@ case "$*" in
   "exec -T backup bash -s -- --pre-update "*)
     BACKUP_ROOT=$ERP_HOME/backups bash -s -- --pre-update "${!#}"; exit $? ;;
   "exec -T db psql"*datcollversion*) printf '%s\n' "${STUB_COLLATIONS-erp 2.41 2.41}"; exit 0 ;;
+  "exec -T db psql"*pg_stat_activity*) echo 0; exit 0 ;;
+  "exec -T db psql"*"SELECT oid"*) cat "$STUB_STATE/oid"; exit 0 ;;
   "exec -T db psql"*) cat "$STUB_STATE/db_rev"; exit 0 ;;
+  "stop api worker") echo down > "$STUB_STATE/site"; exit 0 ;;
+  "start api worker") echo up > "$STUB_STATE/site"; echo "$RANDOM" > "$STUB_STATE/started"; exit 0 ;;
+  "up --no-start"*) cp "$STUB_STATE/image_latest" "$STUB_STATE/image_of_api"; echo none > "$STUB_STATE/started"; exit 0 ;;
+  "up -d") cp "$STUB_STATE/image_latest" "$STUB_STATE/image_of_api" 2>/dev/null
+    [ -n "${STUB_UP_FAILS:-}" ] || { echo up > "$STUB_STATE/site"; echo "$RANDOM" > "$STUB_STATE/started"; }; exit 0 ;;
   "run --rm --no-deps -T"*" api sh -s")
     cat > /dev/null
     rc=${STUB_PROD_MIGRATE_RC:-0}
+    [ -z "${STUB_CLIENT_DIES:-}" ] || { : > "$STUB_STATE/migration"; exit 137; }
     if [ "$rc" = 0 ] || [ -n "${STUB_PROD_MIGRATE_COMMITS:-}" ]; then echo "$STUB_HEAD" > "$STUB_STATE/db_rev"; fi
+    [ -z "${STUB_KILL_MIGRATION:-}" ] || kill -9 "$(cat "$STUB_STATE/pid")"   # update.sh: the power goes right after the COMMIT
     exit "$rc" ;;
-  "exec -T api python - "*) cat > /dev/null; exit "${STUB_HEALTH_RC:-0}" ;;
+  "exec -T api python - "*) cat > /dev/null; [ "$(cat "$STUB_STATE/site" 2>/dev/null)" != down ] || exit 1; exit "${STUB_HEALTH_RC:-0}" ;;
   *) exit 0 ;;
 esac

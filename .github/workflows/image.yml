@@ -16,6 +16,11 @@ on:
       - test/deploy/image-start.sh
       - test/deploy/update-real.sh
       - test/deploy/first-release-real.sh
+      - test/deploy/recover.test.sh
+      - test/deploy/locks.test.sh
+      - test/deploy/serverstate*
+      - test/deploy/python.sh
+      - test/deploy/stubs/docker
       - backend/requirements*
       - backend/docker-entrypoint.sh
       - frontend/package*
@@ -47,5 +52,23 @@ jobs:
         run: |
           git fetch -q --depth=1 origin +refs/heads/main:refs/remotes/origin/main
           sudo bash test/deploy/first-release-real.sh
-      - name: Обновление с миграцией по всему протоколу
+      # Drafts have no `check`: the update scripts and the machine of a red data check, on Linux and with the real flock.
+      - name: Сценарии обновления, блокировка и отметка на заглушках
+        run: |
+          code=0
+          for name in locks recover update auto-update backup restore; do bash "test/deploy/$name.test.sh" || code=1; done
+          exit "$code"
+      - name: Обновление с миграцией по всему протоколу, красная сверка и оба выхода
+        if: ${{ !cancelled() }}
         run: sudo bash test/deploy/update-real.sh
+
+  sequences:
+    # deploy/serverstate.py on a server in memory: no Docker, Python alone.
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Красная сверка после миграции — все последовательности из пяти событий
+        run: bash test/deploy/serverstate.test.sh 5

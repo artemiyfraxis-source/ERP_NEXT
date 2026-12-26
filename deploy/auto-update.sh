@@ -19,18 +19,30 @@ key=$ERP_HOME/config/github-deploy-key
 src=$ERP_HOME/src
 status_dir=$ERP_HOME/status
 status=$status_dir/update-status.json
-state=$status_dir/auto-update.state
+attempts_file=$status_dir/auto-update.state
 log=$status_dir/update-last.log
 mkdir -p "$status_dir"; chmod 755 "$status_dir"
 [ -f "$key" ] || { echo "нет ключа $key — автообновление не настроено (install-auto-update.sh)"; exit 0; }
 export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
-exec 9>"$status_dir/auto-update.lock"; flock -n 9 || exit 0
+here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=deploy/lock.sh
+. "$here/lock.sh"
+server_lock 0 || exit 0
+state() { python3 "$here/serverstate.py" "$@"; }
+# A press of the button (`erp-update now`, update-request.sh) is for the run that takes it, within the hour: found later, after a decision
+# or by the night timer, it is no press any more.
+asked=""
+if [ -f "$ERP_HOME/update-now" ]; then
+  age=$(($(date +%s) - $(stat -c %Y "$ERP_HOME/update-now")))
+  rm -f "$ERP_HOME/update-now"
+  if [ "$age" -ge 0 ] && [ "$age" -le 3600 ]; then asked=1; fi
+fi
 
 write_status() {  # kind reason retry
   python3 - "$status" "$1" "$2" "$3" <<'PY'
 import json, sys, datetime
 path, kind, reason, retry = sys.argv[1:5]
-body = {"ok": False, "kind": kind, "reason": " ".join(reason.split())[:400], "retry": retry or None,
+body = {"ok": False, "kind": kind, "reason": " ".join(reason.split())[:1000], "retry": retry or None,
         # The banner's time, and the button workflow (update-server.yml) fails fast on a status newer than its request:
         # UTC ISO 8601.
         "finished_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
@@ -38,23 +50,19 @@ open(path + ".tmp", "w", encoding="utf-8").write(json.dumps(body, ensure_ascii=F
 PY
   mv "$status.tmp" "$status"; chmod 644 "$status"
 }
+hold=$status_dir/update-hold   # a red data check waits for the owner, or he has gone back to the dump (serverstate.py)
 clear_status() { [ "$(python3 -c "import json;print(json.load(open('$status')).get('kind',''))" 2>/dev/null)" = "${1:-}" ] && rm -f "$status"; }
 
-write_uptodate() {  # revision: update-result.json in update.sh's «finished» format, so the workflow sees a fresh result
-  python3 - "$status_dir/update-result.json" "$1" <<'PY'
-import json, sys, datetime
-path, rev = sys.argv[1:3]
-try:
-    last = json.load(open(path, encoding="utf-8"))
-except (OSError, ValueError):
-    last = {}
-body = {"ok": True, "step": "finished", "message": "уже установлена %s; новых миграций нет" % rev, "revision": rev,
-        "migration": last.get("migration", ""), "db_revision": last.get("db_revision", ""), "approve": "",
-        "finished_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
-open(path + ".tmp", "w", encoding="utf-8").write(json.dumps(body, ensure_ascii=False) + "\n")
-PY
-  chmod 644 "$status_dir/update-result.json.tmp" && mv "$status_dir/update-result.json.tmp" "$status_dir/update-result.json"
-}
+# 0. HOLD: nothing is even fetched. What cannot be read or asked is HOLD too.
+if [ -e "$hold" ]; then
+  state answered >/dev/null 2>&1 || true
+fi
+if [ -e "$hold" ]; then
+  if ! words=$(state refusal${asked:+-asked}); then
+    write_status update "${words:-Автообновления остановлены: стоит отметка status/update-hold}" ""
+    echo "${words:-стоит отметка $hold}"; exit 1
+  fi
+fi
 
 # 1. Fetch.
 fetch_log=$status_dir/fetch.log
@@ -78,39 +86,58 @@ full=$(git -C "$src" rev-parse origin/main)
 current=$(cat "$ERP_HOME/app/REVISION" 2>/dev/null || echo none)
 # 2. Up to date (REVISION may be a short sha written by push.ps1).
 if [ -n "$current" ] && [ "${full#"$current"}" != "$full" ]; then
-  [ -f "$status" ] && clear_status update
+  if [ -e "$hold" ] && ! state is-not-red; then   # the data is taken, this version does not answer, and main has nothing newer
+    words=$(state refusal) || true
+    write_status update "На main нет ничего новее $current. ${words:-Стоит отметка status/update-hold}" ""; exit 1
+  fi
   # A button/`erp-update now` request must get an answer, or the workflow waits for its whole timeout (20.11.2026,
   # runs 44665483896 and 44723206031: main had already been installed). A scheduled run (no request) stays silent.
-  [ -f "$ERP_HOME/update-now" ] && write_uptodate "$current"
-  rm -f "$ERP_HOME/update-now"
-  echo "уже последняя версия: $current"; exit 0
+  if [ -z "$asked" ]; then
+    if ! why=$(state healthy 2>&1); then
+      write_status start "Версия $current установлена, но не работает: $why. Поставить её заново — кнопка «Обновить сервер»" ""; exit 1
+    fi
+    [ -f "$status" ] && { clear_status update; clear_status start; }
+    state protect || true
+    echo "уже последняя версия: $current"; exit 0
+  fi
+  if state installed "уже установлена $current; новых миграций нет" "$current" ""; then
+    echo "уже последняя версия: $current"; exit 0
+  fi
+  echo "версия $current на месте, но не работает — ставлю её заново"
 fi
 
 # Retry budget for a failing commit: 3 scheduled runs; `erp-update now` ($ERP_HOME/update-now) always tries.
-read -r failed_rev attempts _ 2>/dev/null < "$state" || { failed_rev=""; attempts=0; }
+read -r failed_rev attempts _ 2>/dev/null < "$attempts_file" || { failed_rev=""; attempts=0; }
 [ "$failed_rev" = "$full" ] || attempts=0
-if [ "$attempts" -ge 3 ] && [ ! -f "$ERP_HOME/update-now" ]; then exit 0; fi
-rm -f "$ERP_HOME/update-now"
+if [ "$attempts" -ge 3 ] && [ -z "$asked" ]; then exit 0; fi
 
 # 3. Update.
 short=$(git -C "$src" rev-parse --short=7 "$full")
 echo "== $(date -Is) обновление $current → $short" | tee "$log"
+[ ! -e "$hold" ] || state keep-code || { write_status update "Не сохранён код версии, к которой возвращаться, — ничего не изменено" ""; exit 1; }
 rm -rf "$ERP_HOME/app.new"; mkdir -p "$ERP_HOME/app.new"
 git -C "$src" archive "$full" | tar -x -C "$ERP_HOME/app.new"
 echo "$short" > "$ERP_HOME/app.new/REVISION"
 if bash "$ERP_HOME/app.new/deploy/update.sh" >>"$log" 2>&1; then
-  rm -f "$state"; [ -f "$status" ] && clear_status update
+  rm -f "$attempts_file"; [ -f "$status" ] && clear_status update
   echo "OK: $short"; exit 0
 fi
 
-# 4. Failure: back to the previous code.
-attempts=$((attempts + 1)); echo "$full $attempts $(date +%s)" > "$state"
+# 4. Failure: back to the previous code — but not from a database a migration has changed and nobody has checked.
+attempts=$((attempts + 1)); echo "$full $attempts $(date +%s)" > "$attempts_file"
 reason=$(grep '^ОБНОВЛЕНИЕ ОСТАНОВЛЕНО' "$log" | tail -1)   # update.sh's own words; any other line may quote data
+if [ -e "$hold" ] && ! state is-not-red "$short"; then
+  words=$(state refusal) || true   # names the owner's two commands, whatever has stopped the update
+  write_status update "${words:-$reason}" ""
+  exit 1
+fi
 if [ -d "$ERP_HOME/app.prev" ] && [ "$(cat "$ERP_HOME/app/REVISION" 2>/dev/null)" = "$short" ]; then
   echo "== откат на $(cat "$ERP_HOME/app.prev/REVISION")" >>"$log"
-  rm -rf "$ERP_HOME/app.failed"; mv "$ERP_HOME/app" "$ERP_HOME/app.failed"; mv "$ERP_HOME/app.prev" "$ERP_HOME/app"
+  state exchange app app.prev >>"$log" 2>&1 && rm -rf "$ERP_HOME/app.failed" && mv "$ERP_HOME/app.prev" "$ERP_HOME/app.failed"
   (cd "$ERP_HOME/app/deploy" && ./erp.sh build api && ./erp.sh up -d) >>"$log" 2>&1
 fi
-retry=""; [ "$attempts" -lt 3 ] && retry="повтор при следующем обновлении ($attempts из 3), сразу: erp-update now"
-write_status update "${reason:-версия $short не поднялась, журнал на сервере: erp-update status}" "$retry"
+retry=""; [ "$attempts" -lt 3 ] && [ ! -e "$hold" ] && retry="повтор при следующем обновлении ($attempts из 3), сразу: erp-update now"
+reason=${reason:-версия $short не поднялась, журнал на сервере: erp-update status}
+if [ -e "$hold" ]; then words=$(state refusal) || true; reason="$reason. $words"; fi   # what still stands
+write_status update "$reason" "$retry"
 exit 1
