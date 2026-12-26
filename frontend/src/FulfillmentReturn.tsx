@@ -64,19 +64,32 @@ function positionsOf(request: FulfillmentRequest): Position[] {
   return issued.length ? issued : all;
 }
 
-/** Строки партий — первыми: годное на склад возвращается только в партию, строка «есть, не заведено» берёт лишь остаток
- *  (если он годный, сервер откажет и назовёт причину). */
-const lotsFirst = (lines: FulfillmentLine[]) => [...lines].sort((a, b) => Number(!a.lot) - Number(!b.lot));
+/** Сумма по позиции раскладывается по её строкам, каждая берёт не больше своего места (`roomOf`). Сначала годное — партиями
+ *  вперёд: на склад оно возвращается только в партию; если его вписано больше, чем есть места в партиях, остаток уходит в
+ *  строку «есть, не заведено», и сервер откажет. Потом брак — в оставшееся место, начиная со строки без партии, чтобы не
+ *  занимать у партии место под годное следующего возврата. */
+function shareOut(position: Position, entry: Entry, roomOf: (line: FulfillmentLine) => number) {
+  let { good, dr, dm } = readEntry(entry, wholeOf(position));
+  const lotsFirst = [...position.lines].sort((a, b) => Number(!a.lot) - Number(!b.lot));
+  const room = new Map(lotsFirst.map((line) => [line.id, roomOf(line)]));
+  const take = (line: FulfillmentLine, want: number) => {
+    const part = Math.min(want, room.get(line.id)!);
+    room.set(line.id, round(room.get(line.id)! - part));
+    return part;
+  };
+  const shares = lotsFirst.map((line) => {
+    const g = take(line, good); good = round(good - g);
+    return { line, g, dr: 0, dm: 0 };
+  });
+  for (const share of [...shares].sort((a, b) => Number(Boolean(a.line.lot)) - Number(Boolean(b.line.lot)))) {
+    share.dr = take(share.line, dr); dr = round(dr - share.dr);
+    share.dm = take(share.line, dm); dm = round(dm - share.dm);
+  }
+  return shares;
+}
 
-/** Сумма по позиции раскладывается по её строкам: каждая берёт не больше своего выданного (годное, затем брак). */
 function spread(position: Position, entry: Entry, place: string) {
-  let { good, dr: defectReturned, dm: defectMissing } = readEntry(entry, wholeOf(position));
-  return lotsFirst(position.lines).map((line) => {
-    let room = Number(line.issued);
-    const take = (want: number) => { const part = Math.min(want, room); room = round(room - part); return part; };
-    const g = take(good); good = round(good - g);
-    const dr = take(defectReturned); defectReturned = round(defectReturned - dr);
-    const dm = take(defectMissing); defectMissing = round(defectMissing - dm);
+  return shareOut(position, entry, (line) => Number(line.issued)).map(({ line, g, dr, dm }) => {
     // Место строке — только когда годное кладём в партию без своей ячейки: «переместить» двигает всю партию, а не выданную часть.
     const home = String(line.lot?.storage_location ?? "").trim();
     return { line_id: line.id, returned_good: String(g), defective_returned: String(dr), defective_missing: String(dm), storage_location: g > 0 && line.lot && !home && place.trim() ? place.trim() : null };
@@ -202,15 +215,9 @@ function stockPositionsOf(request: FulfillmentRequest): StockPosition[] {
     .map((item) => ({ ...item, already: round(item.lines.reduce((sum, line) => sum + returnedOf(line), 0)) }));
 }
 
-/** Сумма по позиции раскладывается по строкам: каждая берёт не больше своего остатка (выдано минус уже возвращённое). */
+/** Та же раскладка (`shareOut`), место строки — остаток: выдано минус уже возвращённое. */
 function spreadNow(position: StockPosition, entry: Entry, place: string) {
-  let { good, dr: defectReturned, dm: defectMissing } = readEntry(entry, wholeOf(position));
-  return lotsFirst(position.lines).map((line) => {
-    let room = Math.max(0, round(Number(line.issued) - returnedOf(line)));
-    const take = (want: number) => { const part = Math.min(want, room); room = round(room - part); return part; };
-    const g = take(good); good = round(good - g);
-    const dr = take(defectReturned); defectReturned = round(defectReturned - dr);
-    const dm = take(defectMissing); defectMissing = round(defectMissing - dm);
+  return shareOut(position, entry, (line) => Math.max(0, round(Number(line.issued) - returnedOf(line)))).map(({ line, g, dr, dm }) => {
     const homeless = g > 0 && Boolean(line.lot) && !homeOf(line); // без партии («есть, не заведено») места нет — сервер его не примет
     return { homeless, any: g + dr + dm > 0, payload: { line_id: line.id, returned_good: String(g), defective_returned: String(dr), defective_missing: String(dm), storage_location: homeless && place.trim() ? place.trim() : null } };
   });

@@ -160,6 +160,43 @@ it.each([
   expect(sentLines()).toEqual(expected);
 });
 
+it("брак не занимает место в партии: брак 4, затем годное 5 — всё годное уходит в партию", async () => {
+  serve();
+  const lines = mixed();
+  const view = stockWindow(kit({ lines }));
+  type(screen.getByLabelText("Брак возвращён Провод"), "4");
+  fireEvent.click(submitStock());
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(sentLines()).toEqual({ off: ["0", "4", "0"] }); // только брак — в строку без партии, партию не трогаем
+
+  view.unmount();
+  stockWindow(kit({ version: 4, lines: [{ ...lines[0], defective_returned: "4" }, lines[1]] }));
+  type(goodField(), "5");
+  fireEvent.click(submitStock());
+  await waitFor(() => expect(posts).toHaveLength(2));
+  expect(sentLines()).toEqual({ lot: ["5", "0", "0"] });
+});
+
+it("«Комплект вернулся»: только брак — в строку без партии", async () => {
+  serve();
+  render(<ReturnWindow requests={[kit({ status: "КБ Возвращена", return_location: "Р-1", lines: mixed() })]} close={noop} done={noop} stale={noop} />);
+  type(screen.getByLabelText("Брак не возвращён Провод"), "4");
+  fireEvent.click(screen.getByRole("button", { name: /^Провести/ }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(sentLines()).toEqual({ off: ["0", "0", "4"], lot: ["0", "0", "0"] });
+});
+
+it("дробные доли по строкам сходятся с вписанным до 1e-6", async () => {
+  serve();
+  stockWindow(kit({ lines: [wire({ id: "off", issued: "0.333333", lot: null }), wire({ id: "lot", issued: "0.666667" })] }));
+  type(goodField(), "0,5");
+  type(screen.getByLabelText("Брак возвращён Провод"), "0,4");
+  type(screen.getByLabelText("Брак не возвращён Провод"), "0,1");
+  fireEvent.click(submitStock());
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(sentLines()).toEqual({ lot: ["0.5", "0.066667", "0.1"], off: ["0", "0.333333", "0"] });
+});
+
 it("«Комплект вернулся»: годное сначала в строки партий", async () => {
   serve();
   render(<ReturnWindow requests={[kit({ status: "КБ Возвращена", return_location: "Р-1", lines: mixed() })]} close={noop} done={noop} stale={noop} />);
