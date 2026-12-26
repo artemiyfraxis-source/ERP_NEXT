@@ -458,7 +458,7 @@ def load_kitset(
                 raise KitsetValidationError("Не заполнен заказчик (ЗКЗ!B3) — заполните его в расчёте")
             data = replace(data, customer=current.customer)
             customer_note = f"Заказчик в расчёте (ЗКЗ!B3) не заполнен, оставлен «{current.customer}»."
-        if customer_is_lead_title(data.customer) and not command.create_only:  # the partner's feed creates as before
+        elif customer_is_lead_title(data.customer) and not command.create_only:  # the partner's feed creates as before
             if current is None:
                 raise KitsetValidationError(
                     "Вместо заказчика в расчёте (ЗКЗ!B3) — название обращения из CRM. Впишите туда заказчика и повторите")

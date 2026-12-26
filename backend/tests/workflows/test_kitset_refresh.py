@@ -22,6 +22,7 @@ from app.modules.requests.google_sheets import NOT_CONFIGURED
 from app.modules.requests.application import CalcSheetError
 from app.modules.shipping.infrastructure import FinishedGoodRow, SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+from app.modules.techcards.kitsets import KitLot
 from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
@@ -141,9 +142,9 @@ def test_a_kit_request_keeps_the_kb_in_the_order_and_is_named(stand):
     first, second = _refresh(client, "КБ1"), _refresh(client, "КБ1")
 
     words = ("КБ2 больше нет в расчёте, в заказе оставлена: "
-             "заявка на комплектацию REQ.26.0000001 (Новая) — сначала отмените её")
+             "заявка на комплектацию REQ.26.0000001 (Не начата)")
     assert first["notes"] == second["notes"] == [
-        f"{words}. Если она не нужна, после этого снимите её: «Состав» → «Снять с заказа…»."]
+        f"{words}. Если КБ не нужна, отмените это и снимите её: «Состав» → «Снять с заказа…»."]
     assert [item.index for item in _stored().live_assemblies] == ["КБ1", "КБ2"] and _goods() == ["КБ1", "КБ2"]
     assert _journal() == [("КБ2", "kb_missing_in_calc", words)]  # one row per departure, not per refresh
     with app.state.fulfillment_uow_factory() as uow:
@@ -207,6 +208,28 @@ def test_a_kb_back_in_the_calculation_returns_to_the_order_by_itself(stand):
     assert [item.index for item in _stored().live_assemblies] == ["КБ1", "КБ2"] and _goods() == ["КБ1", "КБ2"]
     # …and a later departure takes it out again: that return was not a person's.
     assert "снята с заказа" in _refresh(client, "КБ1")["notes"][0]
+
+
+def test_a_returned_kb_says_that_its_reserve_did_not_come_back(stand):
+    client, _sessions = stand
+    with app.state.techcards_uow_factory() as uow:
+        card = uow.kitsets.get(PROJECT)
+        lot = KitLot(lot_id=None, warehouse="ЦАР", grn="FRX.26.0000001")
+        uow.kitsets.save(replace(card, version=card.version + 1, assemblies=(card.assemblies[0], replace(
+            card.assemblies[1], components=(replace(card.assemblies[1].components[0], lot=lot),)))))
+        uow.commit()
+    _refresh(client, "КБ1")
+    assert _refresh(client, "КБ1", "КБ2")["notes"] == [
+        "КБ2 снова есть в расчёте — возвращена в заказ. Резерв её ГРН не вернулся: партии займёт отправка на комплектацию."]
+    assert _stored().assembly("КБ2").components[0].lot == lot
+
+
+def test_two_kbs_change_places_in_one_refresh(stand):
+    client, _sessions = stand
+    _refresh(client, "КБ1")  # КБ2 is out
+    notes = _refresh(client, "КБ2")["notes"]
+    assert notes[0].startswith("КБ2 снова есть в расчёте") and notes[1].startswith("КБ1 больше нет в расчёте — снята с заказа")
+    assert [item.index for item in _stored().live_assemblies] == ["КБ2"]
 
 
 def test_a_kb_a_person_returned_stays_in_the_order(stand):

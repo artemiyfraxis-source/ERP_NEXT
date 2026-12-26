@@ -15,6 +15,7 @@ person took out («Снять с заказа…») is never touched."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection
 from dataclasses import replace
 from datetime import datetime
@@ -22,6 +23,7 @@ from datetime import datetime
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from app.modules.fulfillment.domain import FulfillmentStatus
 from app.modules.production.infrastructure import SqlAlchemyPlanEventRepository
 from app.modules.shipping.application import DropKbCommand, drop_kb
 from app.modules.techcards.kitsets import Kitset, index_key
@@ -37,7 +39,17 @@ AUTO_RETURN = "Обновление из расчёта"
 MISSING_FIELD = "kb_missing_in_calc"
 BACK_FIELD = "kb_back_in_calc"
 
+# The advice `_obstacles` ends a request or a task with: said once for the КБ, and not in the journal.
+_CANCEL_FIRST = re.compile(r" — сначала отмените (?:её|его|их)$")
 _GOODS_HOLD = "в готовой продукции уже есть движение"
+
+
+def _board_word(hold: str) -> str:
+    """The state of a kit request as the kitting board names it («Не начата»), not as it is stored («Новая»)."""
+    if hold.startswith("заявк"):
+        for status in FulfillmentStatus:
+            hold = hold.replace(f"({status.value})", f"({status.word})")
+    return hold
 
 
 def _drop_goods(uow, kitset: Kitset, index: str, shipping, actor: Actor, now: datetime) -> tuple[bool, bool]:
@@ -84,7 +96,8 @@ def settle_kbs(
             }
         return last_mark.get(index_key(index), "")
 
-    for assembly in current.assemblies:
+    # The КБ of the calculation first: a КБ it returns to the order counts when the last one is looked for.
+    for assembly in sorted(current.assemblies, key=lambda item: index_key(item.index) not in in_calc):
         index = assembly.index
         taken_out = kitset.exclusion(index)
         if index_key(index) in in_calc:
@@ -93,26 +106,29 @@ def settle_kbs(
                 words = f"{index} снова есть в расчёте — возвращена в заказ"
                 journal(index, words, RESTORED_FIELD)
                 _audit(uow, kitset.project, "techcards.kb_restored", actor, now, {"index": index, "why": "calc"})
-                notes.append(words + ".")
+                # The reserve resync after the refresh goes by the rows that hold one; these gave theirs back.
+                bound = any(row.lot is not None for row in kitset.assembly(index).components)
+                notes.append(words + "." + (" Резерв её ГРН не вернулся: партии займёт отправка на комплектацию." if bound else ""))
             elif taken_out is None and marked(index) == MISSING_FIELD:
                 journal(index, f"{index} снова есть в расчёте", BACK_FIELD)
             continue
         if taken_out is not None:
             continue
         shipping = _shipping(uow.session)
-        holds = _obstacles(uow.session, kitset, index, shipping)
+        named = [_board_word(hold) for hold in _obstacles(uow.session, kitset, index, shipping)]
+        holds = [_CANCEL_FIRST.sub("", hold) for hold in named]
+        # Requests and tasks a person can cancel; goods that moved keep the КБ for good.
+        cancellable = all(_CANCEL_FIRST.search(hold) for hold in named)
         rows = [item for item in kitset.exclusions if item.item_index == index_key(index)]
         returned = bool(rows) and rows[-1].reason == LEFT_REASON and rows[-1].restored_by not in (None, AUTO_RETURN)
         dropped = False
         if not holds and not returned and len(kitset.live_assemblies) > 1:
             free, dropped = _drop_goods(uow, kitset, index, shipping, actor, now)
             if not free:
-                holds = [_GOODS_HOLD]
+                holds, cancellable = [_GOODS_HOLD], False
         if holds:
             words = f"{index} больше нет в расчёте, в заказе оставлена: {'; '.join(holds)}"
-            # Goods that moved keep the КБ for good; requests and tasks a person can cancel.
-            tail = (" Если она не нужна, после этого снимите её: «Состав» → «Снять с заказа…»."
-                    if all("сначала отмен" in hold for hold in holds) else "")
+            tail = (" Если КБ не нужна, отмените это и снимите её: «Состав» → «Снять с заказа…»." if cancellable else "")
         elif returned:
             words, tail = f"{index} больше нет в расчёте, в заказе оставлена: её вернул в заказ {rows[-1].restored_by}", ""
         elif len(kitset.live_assemblies) <= 1:
