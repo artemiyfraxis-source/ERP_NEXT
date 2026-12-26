@@ -745,6 +745,42 @@ def document_diff(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None, 
     return changes
 
 
+# What stays of a crimp line without a number (`without_norm_words`), by the field of the operation it stands in: the terminal, its applicator and strip length are the card.
+_LINES_WITHOUT_NORM = {"crimpEnds": ("ends", "art", "name", "applicator", "strip"), "crimpBySection": ("applicator", "strip")}
+# «Операция 2 (PRS): нет нормы терминала X» — of what such a warning is; «для …», the reason and the rows it names are its words (`etk_builder._terminal_warnings`).
+_MISSING_NORM = re.compile(rf"Операция \d+ \(.*?\): {etk_builder.MISSING_TERMINAL_NORM} .+?(?= для )")
+
+
+def without_norm_words(document: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The document as the automatic revision compares it (coordinator 26.12.2026): a crimp that had no number and still has none is the same crimp, whatever words tell of it — the
+    size it is named by, the reason. A line with a number stands whole, so a number that appears, goes or changes is a change; and so is a «нет нормы терминала» warning that was
+    not there before or is gone."""
+    def lines(rows: Sequence[Any], kept: Sequence[str]) -> list[Any]:
+        found: list[Any] = []
+        for row in rows:
+            if isinstance(row, Mapping) and not str(row.get("crimpHeight") or "").strip() and not str(row.get("pullForce") or "").strip():
+                row = {key: row[key] for key in kept if key in row}
+                if row in found:
+                    continue
+            found.append(row)
+        return found
+
+    def operation(item: Any) -> Any:
+        fields = item.get("fields") if isinstance(item, Mapping) else None
+        told = {key: lines(fields[key], kept) for key, kept in _LINES_WITHOUT_NORM.items() if isinstance(fields.get(key), list)} if isinstance(fields, Mapping) else {}
+        return {**item, "fields": {**fields, **told}} if told else item
+    result = dict(document or {})
+    if isinstance(result.get("operations"), list):
+        result["operations"] = [operation(item) for item in result["operations"]]
+    if isinstance(result.get("warnings"), list):
+        told: list[Any] = []
+        for warning in result["warnings"]:
+            heads = dict.fromkeys(_MISSING_NORM.findall(str(warning)))
+            told += [head for head in heads if head not in told] if heads else [warning]
+        result["warnings"] = told
+    return result
+
+
 def title_diff(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> list[dict[str, str]]:
     """Operation titles only (the operation title and its card name), same shape as `document_diff`. Not part of
     `document_diff` on purpose: a title alone never re-issues an ETK; a caller that renames on purpose asks for it."""
