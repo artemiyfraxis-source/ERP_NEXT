@@ -1264,7 +1264,8 @@ def _crimped(
     by `double` (the whole end, `perTerm` in each), by `doublePins` and, on a topology, by nothing but the same contact named twice — in `pins`, or at one end of the table of equal
     ends (`groupEnds`). `pins` are those of the operation's own end. No shared contact — the wires as the operation lists them."""
     rule = {"per": max(2, _pieces(endpoint.get("perTerm") or 2)) if endpoint.get("double") else 1, "doubled": tuple(str(pin) for pin in endpoint.get("doublePins") or ())}
-    counts = [max(1, _pieces(wire.get("qty")) * _pieces(wire.get("cores"))) for wire in wires]
+    none_here = [any(re.fullmatch(r"0+(?:[.,]0+)?", str(wire.get(key)).strip()) for key in ("qty", "cores")) for wire in wires]  # of the cable only the screen comes here
+    counts = [0 if none else max(1, _pieces(wire.get("qty")) * _pieces(wire.get("cores"))) for wire, none in zip(wires, none_here)]
     table = [(str(row.get("epId") or "").strip(), str(row.get("wire") or "").strip(), tuple(_contacts(row.get("pin")))) for row in operation.get("groupEnds") or () if isinstance(row, Mapping)]
     pins = operation.get("pins") if own_pins and isinstance(operation.get("pins"), list) else []
     ends: dict[str, list[tuple[str, CrimpedWire]]] = {}

@@ -31,6 +31,9 @@ import re
 from types import ModuleType
 from typing import Any
 
+from app.shared import crimp_norm
+from app.shared.crimp_norm import heights_text, notes_text
+
 from . import etk_builder, etk_heat_shrink, etk_live, etk_marking, etk_wording, operation_cards, project_cards
 from .domain import pf_split, route as route_domain
 from .etk_builder import NOT_ACCEPTABLE, _route_ops, build_etk
@@ -52,7 +55,7 @@ NO_INPUTS_MESSAGE = "нет входных данных для пересбор�
 
 # The modules whose code decides what `build_etk` and `stamp_templates` give (`etk_wording` — the step words and the
 # wire-end letters of a card with `endLetters`, 22.12.2026).
-_BUILDER_MODULES = (etk_builder, etk_heat_shrink, etk_live, etk_marking, etk_wording, operation_cards, project_cards, pf_split,
+_BUILDER_MODULES = (crimp_norm, etk_builder, etk_heat_shrink, etk_live, etk_marking, etk_wording, operation_cards, project_cards, pf_split,
                     route_domain)
 # The modules outside techcards whose code decides what the build gets (the references enrichment: `techcard_build`, the
 # wire lookup and the section rules — review #1452). They register themselves (`register_builder_modules`): this module
@@ -537,6 +540,8 @@ def _param_changes(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[tuple
             continue
         label = _PARAM_LABELS.get(str(key))
         before, after = _param_value(left.get(key)), _param_value(right.get(key))
+        if key == "crimpHeight" and any(notes_text(side.get("crimpEnds")) for side in (left, right)):  # a height that carries a mark is not shown without it
+            before, after = (heights_text(side.get(key), side.get("crimpEnds")) for side in (left, right))
         if label is None or before == after:
             others += 1  # a key without a Russian name, or a change only in what is not shown
         else:

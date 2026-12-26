@@ -15,6 +15,7 @@ import unicodedata
 from typing import Callable, Collection, Iterable, Mapping, Sequence
 
 from app.shared.article_key import mark_fractions
+from app.shared.crimp_norm import CALCULATED_MARK, SUMMED_MARK
 
 from .equipment import parse_inventory
 from .lugs import LUG, ter_kind_of
@@ -121,14 +122,17 @@ class WireSection:
 
 
 NO_SECTION = "провод без сечения"
+# Why nobody can say which wires of a card meet in a contact (`SharedContact.unsaid`).
+UNSAID = "карта не говорит, какие провода вместе в одном контакте — значение не взято"
+ONE_EACH = "лист говорит «двойной обжим», а контакты названы по одному — уточните, какие провода в одном контакте"
 
 
 @dataclass(frozen=True)
 class SharedContact:
     """Several wires in one contact: their norm is one for all of them together (coordinator 26.12.2026). `wires` — their sections, the thinnest first (`shared_contact`);
-    `unsaid` — the card does not say which of these wires meet, so nobody can give the norm."""
+    `unsaid` — why the card does not tell which of these wires meet, so nobody can give the norm."""
     wires: tuple[WireSection, ...]
-    unsaid: bool = False
+    unsaid: str = ""
 
     @property
     def copper(self) -> Decimal:
@@ -150,13 +154,14 @@ class SharedContact:
         return " + ".join(f"{size} {unit}" for size, unit in sizes)
 
 
-def shared_contact(sections: Iterable[WireSection], *, unsaid: bool = False) -> SharedContact:
+def shared_contact(sections: Iterable[WireSection], *, unsaid: str = "") -> SharedContact:
     return SharedContact(tuple(sorted(sections, key=lambda wire: (wire.copper, wire.awg))), unsaid)
 
 
 @dataclass(frozen=True)
 class CrimpedWire:
-    """A wire of one end of a crimp operation, as the card has it: its section, how many conductors it is and the contacts named for them; fewer contacts — of the rest the card does not say."""
+    """A wire of one end of a crimp operation, as the card has it: its section, how many conductors it is (0 — of a cable only the screen comes here, on a line of its own) and the contacts
+    named for them; fewer contacts — of the rest the card does not say."""
     section: WireSection
     count: int = 1
     contacts: tuple[str, ...] = ()
@@ -177,20 +182,23 @@ Contact = tuple["WireSection | SharedContact", tuple[int, ...]]  # what a contac
 
 def wires_by_contact(wires: Sequence[CrimpedWire], *, per: int = 1, doubled: Collection[str] = ()) -> list[Contact]:
     """Who shares a contact at one end, by the card alone (coordinator 26.12.2026), in the card's order: a contact named for several conductors holds them all, every other wire is
-    alone. `per` — «двойной обжим»: so many wires in every contact of the end. `doubled` — the contacts marked as holding two: when the card does not name both wires of one, the
-    wires without a contact may be there."""
-    conductors = [(place, contact) for place, wire in enumerate(wires) for contact in (*wire.contacts, *(None,) * (max(1, wire.count) - len(wire.contacts)))]
+    alone. `per` — «двойной обжим»: so many wires in every contact of the end; more contacts named than that leaves, and the card contradicts itself. `doubled` — the contacts marked as
+    holding two: when the card does not name both wires of one, the wires without a contact may be there."""
+    conductors = [(place, contact) for place, wire in enumerate(wires) for contact in (*wire.contacts, *(None,) * (wire.count - len(wire.contacts)))]
     held: dict[str, list[int]] = {}
     for place, contact in conductors:
         if contact is not None:
             held.setdefault(contact, []).append(place)
 
-    def contact_of(group: Sequence[int], *, unsaid: bool = False) -> Contact:
+    def contact_of(group: Sequence[int], *, unsaid: str = "") -> Contact:
         what = wires[group[0]].section if len(group) == 1 else shared_contact((wires[place].beside for place in group), unsaid=unsaid)
         return what, tuple(dict.fromkeys(group))
     if per > 1:
-        groups = _groups_of_end(wires, [place for place, _contact in conductors], held, per)
-        return [contact_of(group) for group in groups] if groups else [contact_of([place for place, _contact in conductors], unsaid=True)] if conductors else []
+        places = [place for place, _contact in conductors]
+        if len(held) > -(-len(places) // per):
+            return [contact_of(places, unsaid=ONE_EACH)]
+        groups = _groups_of_end(wires, conductors, held, per)
+        return [contact_of(group) for group in groups] if groups else [contact_of(places, unsaid=UNSAID)] if conductors else []
     half_named = {contact for contact in doubled if len(held.get(contact, ())) < 2} if any(contact is None for _place, contact in conductors) else set()
     unsure = [place for place, contact in conductors if contact is None or contact in half_named] if half_named else []
     alike = len({wires[place].beside for place in unsure}) == 1
@@ -204,19 +212,21 @@ def wires_by_contact(wires: Sequence[CrimpedWire], *, per: int = 1, doubled: Col
             found.append(contact_of([place]))
         elif contact is not None and contact not in half_named and (group := held.pop(contact, None)):
             found.append(contact_of(group))
-    return [*found, contact_of(unsure, unsaid=True)] if unsure else found
+    return [*found, contact_of(unsure, unsaid=UNSAID)] if unsure else found
 
 
-def _groups_of_end(wires: Sequence[CrimpedWire], places: Sequence[int], held: Mapping[str, Sequence[int]], per: int) -> list[list[int]]:
+def _groups_of_end(wires: Sequence[CrimpedWire], conductors: Sequence[tuple[int, str | None]], held: Mapping[str, Sequence[int]], per: int) -> list[list[int]]:
     """The conductors of a «двойной обжим» end by contacts, `per` in each; [] — the card does not say, or says it in two ways. It is known when the wires are alike, whoever meets whom;
     when they all fit one contact; when every row of the card is one conductor — the sheet lists them so, the next `per` rows are one terminal (`etk_builder._double_crimp_rows`);
     and when a contact is named for several of them. What the contacts say must be what the sheet lists: the fitter reads the sheet."""
     kinds = lambda groups: Counter(shared_contact(wires[place].beside for place in group) for group in groups)  # noqa: E731
     in_turn = lambda items: [items[start:start + per] for start in range(0, len(items), per)]  # noqa: E731
-    listed = in_turn(list(places))
+    places = [place for place, _contact in conductors]
+    listed = in_turn(places)
     alike = len({wires[place].beside for place in places}) == 1
-    if not any(len(group) > 1 for group in held.values()):  # no contact is named for two: the contacts say nothing of who meets whom
-        return listed if alike or len(places) <= per or len(places) == len(wires) else []
+    if not any(len(group) > 1 for group in held.values()):  # no contact is named for two: the contacts say nothing of who meets whom, unless the sheet lists two of them together
+        apart = any(len({contact for _place, contact in group if contact is not None}) > 1 for group in in_turn(list(conductors)))
+        return listed if alike or not apart and (len(places) <= per or len(places) == len(wires)) else []
     told = [list(group) for group in held.values()]
     if sum(map(len, told)) < len(places):
         return listed if alike and max(map(len, told)) <= per else []
@@ -864,11 +874,11 @@ def height_rule_text(thinner: bool = False) -> str:
 
 
 def calculated_height_note(height_from: str, thinner: bool = False) -> str:
-    return f"расчётная: вне диапазона производителя, от {height_from} {height_rule_text(thinner)} — подтвердить на пробных образцах"
+    return f"{CALCULATED_MARK}: вне диапазона производителя, от {height_from} {height_rule_text(thinner)} — подтвердить на пробных образцах"
 
 
 def summed_height_note(copper: str) -> str:
-    return f"по сумме сечений {copper} мм² — подтвердить на пробных образцах"
+    return f"{SUMMED_MARK} {copper} мм² — подтвердить на пробных образцах"
 
 
 def calculated_pull_note(maker: str) -> str:
@@ -996,7 +1006,6 @@ def _calculated(
 
 
 # Why a contact with several wires has no norm (coordinator 26.12.2026): what the card does not say or what the base lacks — said so that the technologist knows what to add.
-UNSAID = "карта не говорит, какие провода вместе в одном контакте — значение не взято"
 UNKNOWN_COPPER = "сечение одного из проводов в контакте неизвестно — сумму сечений не посчитать"
 
 
@@ -1072,7 +1081,7 @@ def _shared_norm(candidates: Sequence[TerminalRecord], shared: SharedContact) ->
     if not candidates:  # the terminal is not in the base: said as of one wire
         return nothing
     if shared.unsaid or not shared.copper:
-        return none(UNSAID if shared.unsaid else UNKNOWN_COPPER)
+        return none(shared.unsaid or UNKNOWN_COPPER)
     for record in candidates:
         entry = _entry_of_these(read_shared_cell(record.crimp_height), shared)
         if entry and entry.value:

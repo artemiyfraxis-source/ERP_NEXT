@@ -135,7 +135,7 @@ class MovePayload(BaseModel):
 
 
 class WireContactsPayload(BaseModel):
-    count: int = Field(default=1, ge=1, le=500)
+    count: int = Field(default=1, ge=0, le=500)  # 0 — of a cable only the screen comes here, it has a line of its own
     contacts: list[str] = Field(default_factory=list, max_length=500)
 
 
@@ -377,7 +377,7 @@ def resolve_terminal_norm(
         payload.article,
         sections,
     )
-    # `gap` — why the cells of the base give the wire nothing: only then the key, and no number beside it. `note` — what stands beside the height of several wires in one contact.
+    # `gap` — why the cells of the base give the wires nothing: only then the key, and no number beside it. `note` — the mark of a height that is not the maker's own: it stands beside the number.
     return {
         "applicator": result.applicator,
         "crimp_height": result.crimp_height,
@@ -392,7 +392,7 @@ def resolve_terminal_norm(
                 "range_only": item.range_only,
                 "found": item.found,
                 **({"gap": item.gap} if item.gap else {}),
-                **({"note": item.height_note} if item.summed else {}),
+                **({"note": item.height_note} if item.height_note else {}),
             }
             for item in result.by_section
         ],

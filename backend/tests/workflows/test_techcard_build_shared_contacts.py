@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from app.modules.references.technology import FOR_SEVERAL, UNREAD, UNSAID, TerminalRecord
-from app.modules.techcards.etk_builder import _heights_by_wires
+from app.modules.references.technology import FOR_SEVERAL, ONE_EACH, UNKNOWN_COPPER, UNREAD, UNSAID, TerminalRecord
+from app.shared.crimp_norm import heights_text
 from app.workflows.techcard_build import enrich_terminal_norms
 from tests.workflows.test_techcard_build_crimp_gaps import OTHER, _checks, _document, _operation, _shown
 
@@ -49,7 +49,9 @@ WHO = {
     # (wires, marks of the operation, marks of its end) → the lines of the sheet
     "простой обжим": ((A(20), A(20)), {}, {}, [("20 AWG", "1,00", "60", "")]),
     "двойной обжим": ((A(20), A(20)), {}, DOUBLE, [PAIR]),
-    "двойной, контакты по одному": ((A(20), A(20)), {"pins": ["1", "2"]}, DOUBLE, [PAIR]),
+    "двойной, контакты по одному": ((A(20), A(20)), {"pins": ["1", "2"]}, DOUBLE, [("20 AWG вместе", "", "", ONE_EACH)]),
+    "двойной, контакты по одному, провода разные": ((A(22), A(20)), {"pins": ["1", "2"]}, DOUBLE, [("22 AWG, 20 AWG вместе", "", "", ONE_EACH)]),
+    "двойной, четыре провода и четыре контакта": ((A(20),) * 4, {"pins": ["1", "2", "3", "4"]}, DOUBLE, [("20 AWG вместе", "", "", ONE_EACH)]),
     "двойные контакты": ((A(20), A(20), A(20)), {"pins": ["1", "1", "2"]}, {"doublePins": [1]}, [PAIR, ("20 AWG", "1,00", "60", "")]),
     "контакт дважды без отметки": ((A(20), A(20), A(22)), {"pins": ["1", "1", "2"]}, {}, [PAIR, ("22 AWG", "0,90", "44", "")]),
     "двойной контакт, провода не названы": ((A(20), A(22), A(20)), {}, {"doublePins": [1]}, [("22 AWG, 20 AWG вместе", "", "", UNSAID)]),
@@ -138,7 +140,17 @@ def test_each_of_several_heights_has_its_own_mark_in_the_check():
     calculated = "расчётная: вне диапазона производителя, от 17 AWG +10 % — подтвердить на пробных образцах"
     assert heights(A(22), A(20), A(14)) == f"22 AWG: 0,90; 20 AWG: 1,00; 14 AWG: 1,43 мм (14 AWG — {calculated})"
     entry = {"ends": ["A"], "section": "2×20 AWG", "crimpHeight": "1,30", "crimpHeightNote": SUM}
-    assert _heights_by_wires({"crimpEnds": [entry, {"ends": ["B"], "section": "20 AWG", "crimpHeight": "1,00"}]}) == ""  # the text of two ends names the ends
+    two_ends = heights_text("1,30 (А) / 1,00 (Б)", [entry, {"ends": ["B"], "section": "20 AWG", "crimpHeight": "1,00"}])  # the text of two ends names the ends
+    assert two_ends == f"1,30 (А) / 1,00 (Б) мм (2×20 AWG — {SUM})"
+
+
+def test_a_cable_whose_screen_alone_comes_to_a_shared_contact_is_no_wire_of_it():
+    """The generator lists the cable with no core here («qty: 0», «cores: 0») and its screen on a line of its own: the copper of a screen is not known, so there is a reason — and no phantom core."""
+    for none in ({"qty": 0}, {"cores": 0}, {"qty": "0"}):
+        operation = _operation("prsTerm", "UL2464 22 AWG", "Экран UL2464 22 AWG", A(20), A(20), pins=["", "3", "3", "1"])  # a phantom core would have its own line, 22 AWG: 0,90
+        operation["wires"][0] |= none
+        fields = _document([ROW, OTHER], operation)["operations"][0]["fields"]
+        assert _lines(fields) == [("провод без сечения + 20 AWG", "", "", UNKNOWN_COPPER), ("20 AWG", "1,00", "60", "")], none
 
 
 def test_a_crimp_at_both_ends_judges_each_end_by_its_own_contacts():

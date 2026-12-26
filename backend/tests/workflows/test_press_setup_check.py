@@ -80,7 +80,7 @@ def test_the_height_of_several_wires_goes_with_its_mark_into_the_journal_too():
     """Two wires in one contact, the height by their copper together (coordinator 26.12.2026): an assumption, so its mark stands wherever the number does — a difference from a nominal
     without a tolerance as well, where the one of a single wire is written as before."""
     note = summed_height_note("1,04")
-    assert note.startswith(press.SUMMED) and press.SUMMED == SUMMED_TERMINAL_MARK
+    assert note.startswith(SUMMED_TERMINAL_MARK)
     doc = etk("1,30")
     doc["operations"][0]["fields"]["crimpEnds"][0] |= {"section": "2×20 AWG", "crimpHeightNote": note}
     off = press.check(press.required(doc, 3), {"crimp_height_mm": "1,34", "applicator": "A-0039"}, "39-00-0039")
@@ -88,10 +88,10 @@ def test_the_height_of_several_wires_goes_with_its_mark_into_the_journal_too():
     doc["operations"][0]["fields"]["crimpEnds"][0]["crimpHeight"] = "1,30 ± 0,05"
     outside = press.check(press.required(doc, 3), {"crimp_height_mm": "1,40", "applicator": "A-0039"}, "39-00-0039")
     assert press.refusal(outside.needs_as_is).startswith(f"Вне допуска ЭТК: Высота обжима жилы 1,40 — нужно 1,30 ± 0,05 мм (из ЭТК · допуск 1,25–1,35 · {note})")
-    for own in ({}, {"crimpHeightNote": CALCULATED}):  # one wire: as it was
+    for own, mark in (({}, ""), ({"crimpHeightNote": CALCULATED}, f" · {CALCULATED}")):  # one wire: the maker's own as it was, a calculated one with its mark as well
         plain = etk("1,30")
         plain["operations"][0]["fields"]["crimpEnds"][0] |= own
-        assert press.check(press.required(plain, 3), {"crimp_height_mm": "1,34", "applicator": "A-0039"}, "39-00-0039").nominal_only[0]["required"] == "1,30 мм (из ЭТК · допуск не задан, отличие +0,04 мм)"
+        assert press.check(press.required(plain, 3), {"crimp_height_mm": "1,34", "applicator": "A-0039"}, "39-00-0039").nominal_only[0]["required"] == f"1,30 мм (из ЭТК · допуск не задан, отличие +0,04 мм{mark})"
 
 
 @pytest.fixture

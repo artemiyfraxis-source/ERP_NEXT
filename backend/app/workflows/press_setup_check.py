@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from app.modules.equipment_setup.setup_model import decimal_of
+from app.shared.crimp_norm import CALCULATED_MARK, height_text
 
 CONTACT, APPLICATOR, HEIGHT = "contact", "applicator", "crimp_height_mm"
 DEFAULT_LABELS = {CONTACT: "Клемма", APPLICATOR: "Аппликатор", HEIGHT: "Высота обжима жилы"}
@@ -130,8 +131,6 @@ def _codes(text: str) -> set[str]:
 
 
 MISSING = "не записано"
-CALCULATED = "расчётная"
-SUMMED = "по сумме сечений"  # several wires in one contact, the height is for their copper together (coordinator 26.12.2026)
 
 
 def check(need: Required, values: Mapping[str, str], contact: str, labels: Mapping[str, str] | None = None,
@@ -157,29 +156,25 @@ def check(need: Required, values: Mapping[str, str], contact: str, labels: Mappi
         result.checked.add(labels[APPLICATOR].casefold())
         if not applicator or _applicator(applicator) not in _codes(need.applicator):
             result.needs_as_is.append(deviation(APPLICATOR, f"{need.applicator} (из ЭТК)", applicator))
-    height_text = _text(values.get(HEIGHT))
-    height = _decimal(height_text) if height_text else None
-    if height_text and height is None:
-        result.unreadable.append(f"{labels[HEIGHT]}: «{height_text}» — не число")
+    typed = _text(values.get(HEIGHT))
+    height = _decimal(typed) if typed else None
+    if typed and height is None:
+        result.unreadable.append(f"{labels[HEIGHT]}: «{typed}» — не число")
     limits, middle = (bounds(need.crimp_height), nominal(need.crimp_height)) if need.crimp_height else (None, None)
     if (limits or middle is not None) and can(HEIGHT):
         result.checked.add(labels[HEIGHT].casefold())
-        words = "" if not limits or "–" in need.crimp_height or "-" in need.crimp_height else \
-            f" · допуск {_comma(limits[0])}–{_comma(limits[1])}"
-        if need.crimp_height_note:
-            words += f" · {need.crimp_height_note}"
-        if not height_text:
-            result.needs_as_is.append(deviation(HEIGHT, f"{need.crimp_height} мм (из ЭТК{words})", ""))
+        words = "" if not limits or "–" in need.crimp_height or "-" in need.crimp_height else f"допуск {_comma(limits[0])}–{_comma(limits[1])}"
+        needed = height_text(need.crimp_height, need.crimp_height_note, "из ЭТК", words)
+        if not typed:
+            result.needs_as_is.append(deviation(HEIGHT, needed, ""))
         elif height is None:
             pass  # unreadable — refused above
         elif limits:
             if not limits[0] - MARGIN <= height <= limits[1] + MARGIN:
-                result.needs_as_is.append(deviation(HEIGHT, f"{need.crimp_height} мм (из ЭТК{words})", height_text))
+                result.needs_as_is.append(deviation(HEIGHT, needed, typed))
         elif abs(height - middle) >= MARGIN:
-            mark = f" · {need.crimp_height_note}" if SUMMED in need.crimp_height_note else ""  # an assumption: its mark goes wherever the number does
-            result.nominal_only.append(deviation(
-                HEIGHT, f"{need.crimp_height} мм (из ЭТК · допуск не задан, отличие {'+' if height > middle else '−'}"
-                        f"{_comma(abs(height - middle))} мм{mark})", height_text))
+            off = f"{'+' if height > middle else '−'}{_comma(abs(height - middle))} мм"
+            result.nominal_only.append(deviation(HEIGHT, height_text(need.crimp_height, need.crimp_height_note, "из ЭТК", f"допуск не задан, отличие {off}"), typed))
     return result
 
 
@@ -188,7 +183,7 @@ def refusal(found: list[dict]) -> str:
     missing = [item for item in found if not item["recorded"]]
     words = "; ".join(f"{item['parameter']} {MISSING} — нужно {item['required']}" if not item["recorded"]
                       else f"{item['parameter']} {item['recorded']} — нужно {item['required']}" for item in found)
-    calculated = not missing and all(item["parameter"] == DEFAULT_LABELS[HEIGHT] and CALCULATED in item["required"]
+    calculated = not missing and all(item["parameter"] == DEFAULT_LABELS[HEIGHT] and CALCULATED_MARK in item["required"]
                                      for item in found)
     head = "Не записано по ЭТК" if len(missing) == len(found) else "Вне расчётной нормы ЭТК" if calculated \
         else "Вне допуска ЭТК" if not missing and all(

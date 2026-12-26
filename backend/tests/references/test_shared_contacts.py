@@ -12,7 +12,7 @@ import re
 import pytest
 
 from app.modules.references.technology import (
-    TWICE, UNKNOWN_COPPER, UNREAD, UNSAID, CrimpedWire, SharedContact, TerminalRecord, WireSection, read_shared_cell, resolve_terminal, shared_contact, wire_section, wires_by_contact,
+    ONE_EACH, TWICE, UNKNOWN_COPPER, UNREAD, UNSAID, CrimpedWire, SharedContact, TerminalRecord, WireSection, read_shared_cell, resolve_terminal, shared_contact, wire_section, wires_by_contact,
 )
 from tests.references.test_crimp_cells import SEEDS, Cells
 
@@ -26,7 +26,7 @@ LENDER = replace(ROW, article="L-1", awg_from="30", awg_to="10", mm2_from="0,05"
 def _ask(rows, *names: str, unsaid: bool = False):
     """(height, force, what stands beside the height, the reason) of these wires in one contact — of its line and of the operation's common fields alike."""
     rows = [rows] if isinstance(rows, TerminalRecord) else rows
-    resolution = resolve_terminal([*rows, LENDER], "T-1", (shared_contact(map(wire, names), unsaid=unsaid),))
+    resolution = resolve_terminal([*rows, LENDER], "T-1", (shared_contact(map(wire, names), unsaid=UNSAID if unsaid else ""),))
     [item] = resolution.by_section
     assert (resolution.crimp_height, resolution.pull_force) == (item.crimp_height, item.pull_force)
     assert not item.gap or [value for name, value in asdict(item).items() if value and name not in ("section", "applicator", "gap")] == []
@@ -57,8 +57,12 @@ SAID = {
     "отметка осталась от снятого провода": ([("22 AWG", 1, "1"), ("20 AWG", 1, "2")], 1, ("1",), ["22 AWG", "20 AWG"]),
     "двойной, одинаковые": ([("20 AWG", 4, "")], 2, (), ["2×20 AWG", "2×20 AWG"]),
     "двойной, нечётное число": ([("20 AWG", 1, ""), ("20 AWG", 2, "")], 2, (), ["2×20 AWG", "20 AWG"]),
+    "двойной, нечётное число, контакты названы": ([("20 AWG", 1, "1"), ("20 AWG", 1, "1"), ("20 AWG", 1, "2")], 2, (), ["2×20 AWG", "20 AWG"]),
     "двойной, одинаковые, назван один контакт": ([("20 AWG", 3, "1 1")], 2, (), ["2×20 AWG", "20 AWG"]),
-    "двойной, все в одном": ([("22 AWG", 1, "1"), ("20 AWG", 1, "2")], 2, (), ["22 AWG + 20 AWG"]),
+    "двойной, все в одном": ([("22 AWG", 1, "1"), ("20 AWG", 1, "")], 2, (), ["22 AWG + 20 AWG"]),
+    "двойной, контакты разделяют пару листа": ([("22 AWG", 1, "1"), ("20 AWG", 1, "2"), ("22 AWG", 1, ""), ("20 AWG", 1, "")], 2, (), ["22 AWG, 20 AWG вместе"]),
+    "двойной, одинаковые, контакты названы у половины": ([("20 AWG", 4, "1 2")], 2, (), ["2×20 AWG", "2×20 AWG"]),
+    "жил здесь нет, только экран": ([("22 AWG", 0, ""), ("Экран LiYCY 4x0,5", 1, "3"), ("20 AWG", 1, "3")], 1, (), ["провод без сечения + 20 AWG"]),
     "двойной, как в листе": ([("22 AWG", 1, ""), ("20 AWG", 1, ""), ("20 AWG", 1, ""), ("20 AWG", 1, "")], 2, (), ["22 AWG + 20 AWG", "2×20 AWG"]),
     "двойной, контакты согласны с листом": ([("22 AWG", 1, "1"), ("20 AWG", 1, "1"), ("22 AWG", 1, "2"), ("20 AWG", 1, "2")], 2, (), ["22 AWG + 20 AWG"] * 2),
     "двойной, контакты против листа": ([("22 AWG", 1, "1"), ("20 AWG", 1, "2"), ("22 AWG", 1, "1"), ("20 AWG", 1, "2")], 2, (), ["22 AWG, 20 AWG вместе"]),
@@ -77,7 +81,19 @@ def test_who_shares_a_contact_is_what_the_card_says(case):
     held = wires_by_contact([CrimpedWire.named(name, wire(name), count, contacts.split()) for name, count, contacts in rows], per=per, doubled=doubled)
     assert [what.label for what, _places in held] == expected and [what.label for what, _places in held if isinstance(what, SharedContact) and what.unsaid] == [name for name in expected if "вместе" in name]
     # every wire of the card is somewhere
-    assert {place for _what, places in held for place in places} == set(range(len(rows)))
+    assert {place for _what, places in held for place in places} == {place for place, (_name, count, _contacts) in enumerate(rows) if count}
+
+
+@pytest.mark.parametrize("rows, per", [([("22 AWG", 1, "1"), ("20 AWG", 1, "2")], 2), ([("20 AWG", 4, "1 2 3 4")], 2), ([("20 AWG", 1, str(contact)) for contact in range(1, 5)], 2),
+                                       ([("20 AWG", 4, "1 1 2 3")], 2), ([("20 AWG", 4, "1 2 3")], 2), ([("20 AWG", 4, "1 2 3 4")], 3)])
+def test_a_double_crimp_whose_contacts_are_named_one_by_one_contradicts_itself(rows, per):
+    """The sheet says «двойной обжим» and names more contacts than that leaves: nobody can say what is crimped, so there is a reason of its own and no norm — not the sum either."""
+    [(what, places)] = wires_by_contact([CrimpedWire.named(name, wire(name), count, contacts.split()) for name, count, contacts in rows], per=per)
+    assert (what.unsaid, set(places)) == (ONE_EACH, set(range(len(rows))))
+    [item] = resolve_terminal([replace(ROW, crimp_height="20 AWG: 1,00; 17 AWG: 1,30; 22+20 AWG: 1,12; 20+20 AWG: 1,33", pull_force_min="22 AWG: 44; 20 AWG: 60")], "T-1", (what,)).by_section
+    assert (item.crimp_height, item.pull_force, item.gap) == ("", "", ONE_EACH)
+    # one wire of a «двойной обжим» end, and as many contacts as the pairs need, are no contradiction
+    assert wires_by_contact([CrimpedWire.named("20 AWG", wire("20 AWG"), 1, ["1"])], per=2) == [(wire("20 AWG"), (0,))]
 
 
 def test_an_end_without_wires_holds_nothing():

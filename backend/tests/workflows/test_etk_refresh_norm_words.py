@@ -108,6 +108,20 @@ def test_a_card_built_before_the_rule_for_two_wires_is_left_alone():
     assert _norm_warnings(etk_derive.with_accepted(new, etk_derive.accepted_warnings(card.document))) == _norm_warnings(new)
 
 
+@pytest.mark.parametrize("wires", [1, 2])
+def test_a_draft_is_rebuilt_with_the_new_words(wires):
+    """The silence is for issued cards alone (coordinator 26.12.2026): a draft is nobody's sheet yet, it is refreshed as before — without a revision."""
+    config, now = _config(wires), _refs(CELLS[wires]["нет, иначе"])
+    old, new = _document(config, _refs(CELLS[wires]["нет"])), _document(config, now)
+    issued = _issued(config, old)
+    assert _refresh(issued, now)[2].status == "unchanged"
+    draft = replace(issued, status=TechcardStatus.DRAFT, revision=0, issued_at=None)
+    saved, revision, result = _refresh(draft, now)
+    assert (result.status, revision, saved.status, saved.revision) == ("refreshed", None, TechcardStatus.DRAFT, 0) and result.changes
+    assert _norm_warnings(saved.document) == _norm_warnings(new) != _norm_warnings(old)
+    assert _refresh(saved, now)[2].status == "unchanged"  # nothing new the next night
+
+
 def test_what_else_changes_issues_the_revision_with_the_new_words_in_it():
     config, cells = _config(2), CELLS[2]
     card = _issued(config, _document(config, _refs(cells["нет"])))

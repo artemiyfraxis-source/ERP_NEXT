@@ -14,6 +14,8 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from dataclasses import replace as _replace
 
+from app.shared.crimp_norm import CALCULATED_MARK, SUMMED_MARK, height_sentence, heights_text, notes_text
+
 from .domain.pf_split import generator_split, same_split, validate_coax_finishing
 from .domain.route import (
     Block, Route, RouteError, RouteOp, chain_route, derive_route, parse_route, route_json, route_levels, route_totals,
@@ -3486,28 +3488,13 @@ CALCULATED_NOTE_KEYS = ("crimpHeightNote", "pullForceNote")
 # the frontend in `frontend/src/terminalNormWarnings.json` (contract test `test_terminal_norm_warning_contract.py`).
 MISSING_TERMINAL_NORM = "нет нормы терминала"
 CALCULATED_TERMINAL_NORM = "норма терминала"
-CALCULATED_TERMINAL_MARK = "расчётная"
-SUMMED_TERMINAL_MARK = "по сумме сечений"  # several wires in one contact, the height is for their copper together (`techcard_build._enrich_side`)
-
-
-def _heights_by_wires(fields: Mapping[str, Any]) -> str:
-    """Several heights at one end, one of them for wires together: each on its own with its own mark — the sheet and the print set such a text line by line (`etkToleranceLines`), and a
-    number must not lose its mark on the way. "" — no such height: the text is as it was."""
-    entries = [item for item in fields.get("crimpEnds") or [] if isinstance(item, Mapping) and item.get("crimpHeight")]
-    if len({str(item["crimpHeight"]) for item in entries}) < 2 or len({str(item.get("ends")) for item in entries}) > 1 or not any(
-            str(item.get("crimpHeightNote") or "").startswith(SUMMED_TERMINAL_MARK) for item in entries):
-        return ""
-    marks = [f" ({item['crimpHeightNote']})" if item.get("crimpHeightNote") else "" for item in entries]
-    return "; ".join(f"{item.get('section')}: {item['crimpHeight']} мм{mark}" for item, mark in zip(entries, marks))
+CALCULATED_TERMINAL_MARK = CALCULATED_MARK
+SUMMED_TERMINAL_MARK = SUMMED_MARK  # several wires in one contact, the height is for their copper together (`techcard_build._enrich_side`)
 
 
 def _calculated_notes(fields: Mapping[str, Any], key: str) -> str:
-    """The notes `key` of the crimp entries: one note as is; several entries — each with its section («20 AWG — …»)."""
-    entries = [item for item in fields.get("crimpEnds") or [] if isinstance(item, Mapping)]
-    noted = [item for item in entries if item.get(key)]
-    if len({str(item[key]) for item in noted}) == 1 and len(entries) == len(noted):
-        return str(noted[0][key])
-    return "; ".join(dict.fromkeys(f"{item.get('section') or item.get('art')} — {item[key]}" for item in noted))
+    """The notes `key` of the crimp entries (`shared.crimp_norm.notes_text`)."""
+    return notes_text(fields.get("crimpEnds"), key)
 
 
 def _wire_group(labels: Sequence[str]) -> str:
@@ -3877,18 +3864,15 @@ def _resolve_card(
         if step.kind == "Контроль" and tolerance in {"", "-", "—"}:
             lowered = text.casefold()
             if fields.get("crimpHeight") is not None and re.search(r"datasheet|высота обжима|геометр", lowered):
-                tolerance = f"{fields.get('crimpHeight')} мм".strip()
-                if note := _calculated_notes(fields, "crimpHeightNote"):
-                    tolerance = _heights_by_wires(fields) or f"{tolerance} ({note})"
-                    height_named = True
+                tolerance = heights_text(fields.get("crimpHeight"), fields.get("crimpEnds")) or "мм"
+                height_named = height_named or bool(_calculated_notes(fields, "crimpHeightNote"))
             elif fields.get("pullForce") is not None and re.search(r"pull[\s-]?test|разрыв|усилие обрыва", lowered):
                 tolerance = f"{fields.get('pullForce')} Н".strip()
                 if note := _calculated_notes(fields, "pullForceNote"):
                     tolerance = f"{tolerance} ({note})"
         if not height_named and step.kind == "Контроль" and re.search(r"высота обжима", text.casefold()):
             text = f"{text.rstrip()} " + " ".join(
-                f"{item.get('section') or item.get('art')}: {item['crimpHeight']} мм — {item['crimpHeightNote']}."
-                for item in calculated_heights)
+                height_sentence(item.get("section") or item.get("art"), item["crimpHeight"], item["crimpHeightNote"]) for item in calculated_heights)
             height_named = True
         if re.search(r"тестовый\s*рез", text.casefold()) and tolerance.strip() in {"", "-", "—"}:
             tolerance = str(fields.get("cutTolerance") or "")
