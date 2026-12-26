@@ -47,3 +47,20 @@ def test_up_and_down_touch_no_row(tmp_path, monkeypatch):
 def test_a_card_that_stands_on_a_port_cannot_be_deleted(name):
     key, = VnaPortCablesRow.__table__.c[name].foreign_keys
     assert key.target_fullname == "production_instruments.id" and key.ondelete == "RESTRICT"
+
+
+@pytest.mark.parametrize("rows, seeded, adapters", [(2, 0, False), (3, 3, False), (6, 6, True)])
+def test_the_next_migration_is_tried_over_rows_of_this_table(tmp_path, monkeypatch, rows, seeded, adapters):
+    """The generic seeder gives one parent to every foreign key of a row; here the cards must differ."""
+    monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
+    config = Config(Path(__file__).parents[2] / "alembic.ini")
+    config.set_main_option("sqlalchemy.url", f"sqlite+pysqlite:///{(tmp_path / 'seeded.db').as_posix()}")
+    command.upgrade(config, REVISION)
+    engine = create_engine(config.get_main_option("sqlalchemy.url"))
+    try:
+        assert seed(engine, rows=rows).get(MIGRATION.TABLE, 0) == seeded
+        with engine.connect() as connection:
+            found = connection.scalar(select(func.count(VnaPortCablesRow.adapter1_id)))
+        assert found == (seeded if adapters else 0)
+    finally:
+        engine.dispose()
