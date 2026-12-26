@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
+from app.shared.inn import OWN_INNS
 from app.shared.project_number import normalize_project_number
 
 from .application import (
@@ -130,6 +131,17 @@ def _former_notice(uow: UnitOfWork, key: str, own_id: UUID | None = None) -> str
     return f"Так раньше назывался заказчик {', '.join(former)}: проверьте, что это не он" if former else ""
 
 
+def _nobodys_notice(uow: UnitOfWork, key: str, owned: bool) -> str:
+    """Название было чьим-то (`owned`), а теперь его носят несколько: сколько проектов, где оно без ИНН, это касается."""
+    if not owned or uow.customers.owner(key) is not None or len([row for row in uow.customers.claimants(key) if row.archived_at is None]) < 2:
+        return ""
+    names = [name for _project, name in _project_names(uow).values() if _spelling(name) == (key, "")]
+    if not names:
+        return ""
+    return (f"Название «{clean_name(names[0])}» теперь носят несколько заказчиков: проектов, где оно написано без ИНН, — {len(names)}, "
+            "заказчик у них больше не определяется")
+
+
 def _customer_values(fields: Mapping[str, Any], by: By, row: Any = None) -> dict:
     """Присланные поля заказчика в виде для записи; неприсланное не проверяется и не меняется."""
     def kept(name: str, empty: Any) -> Any:
@@ -173,12 +185,12 @@ def create_customer(fields: Mapping[str, Any], by: By, uow: UnitOfWork) -> Custo
 def _new_customer(uow: UnitOfWork, fields: Mapping[str, Any], by: By, details: Mapping[str, Any] | None = None) -> tuple[Any, str]:
     values = _customer_values(fields, by)
     _refuse_taken(uow, key=values["name_key"], inn=values.get("inn"))
-    notice = _former_notice(uow, values["name_key"])
+    notice, owned = _former_notice(uow, values["name_key"]), uow.customers.owner(values["name_key"]) is not None
     row = uow.customers.new_customer(by.now, **values)
     uow.customers.claim_name(row, by.now)
     _audit(uow, row.id, "shipping.customer_created", by, {
         key: _plain(value) for key, value in values.items() if key != "name_key" and value not in (None, "")} | dict(details or {}))
-    return row, notice
+    return row, _joined(notice, _nobodys_notice(uow, row.name_key, owned))
 
 
 def edit_customer(customer_id: UUID, version: int, fields: Mapping[str, Any], by: By, uow: UnitOfWork) -> CustomerSummary:
@@ -191,15 +203,18 @@ def edit_customer(customer_id: UUID, version: int, fields: Mapping[str, Any], by
         renamed = values.get("name_key", row.name_key) != row.name_key
         if renamed or values.get("inn", row.inn) != row.inn:
             _refuse_taken(uow, key=values.get("name_key", row.name_key), inn=values.get("inn", row.inn), own_id=row.id)
+        key = values.get("name_key", row.name_key)
+        owned = uow.customers.owner(key) is not None
         details = _apply(row, values)
         if not details:
             return uow.customers.summary(customer_id)
         row.version += 1
+        uow.customers.flush()
         if renamed:
             uow.customers.claim_name(row, by.now)
         if source is not None and "after_default_carrier" in details:
             source.sets_carrier = False  # ТК теперь выбрал человек: возврат накопленного её не снимет
-        notice = _former_notice(uow, row.name_key, row.id) if renamed else ""
+        notice = _joined(_former_notice(uow, key, row.id) if renamed else "", _nobodys_notice(uow, key, owned))
         _audit(uow, row.id, "shipping.customer_edited", by, {"customer": row.name, **details})
         return replace(_done(uow, row.id), notice=notice)
 
@@ -215,10 +230,12 @@ def archive_customer(customer_id: UUID, version: int, archived: bool, by: By, uo
             raise ShippingConflict("Заказчик уже в архиве" if archived else "Заказчик не в архиве")
         if not archived:
             _refuse_taken(uow, key=row.name_key, inn=row.inn, own_id=row.id)
+        owned = uow.customers.owner(row.name_key) is not None
         row.archived_at = by.now if archived else None
         row.version += 1
+        uow.customers.flush()
         _audit(uow, row.id, "shipping.customer_archived" if archived else "shipping.customer_restored", by, {"customer": row.name})
-        return _done(uow, row.id)
+        return replace(_done(uow, row.id), notice=_nobodys_notice(uow, row.name_key, owned))
 
 
 def _done(uow: UnitOfWork, customer_id: UUID) -> CustomerSummary:
@@ -705,8 +722,9 @@ def _source_under_lock(uow: UnitOfWork, name: str) -> _Source:
     uow.customers.lock_name(text)
     if not set(named()) <= set(projects):
         raise ConcurrentShippingUpdate("Проектов с этим названием стало больше: повторите действие")
-    number = matching_inn(text)
-    notice = "ИНН в названии не проходит проверку — не записан" if extract_inn(text) and number is None else ""
+    number, written = matching_inn(text), extract_inn(text)
+    notice = "" if number or not written else "В названии наш собственный ИНН — не записан" if written in OWN_INNS \
+        else "ИНН в названии не проходит проверку — не записан"
     return _Source(text, number, tuple(projects), notice)
 
 
