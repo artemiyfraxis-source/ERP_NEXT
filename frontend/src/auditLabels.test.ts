@@ -352,3 +352,28 @@ it("the storekeeper's answer about a doubtful УПД quantity is a phrase in bot
   expect(delivery(plain)).not.toContain("прочитано");
   expect(delivery({ ...plain, legacy_id: "SM-01", reading: typed }, plain)).toContain("строк: 2 · SM-01: прочитано 250, принято 205");
 });
+
+it("names the customers directory events and their details in Russian", () => {
+  expect(auditEventName("shipping.customer_created")).toBe("Заказчик заведён");
+  expect(auditEventName("shipping.customer_contact_main_cleared")).toBe("Получатель заказчика больше не основной");
+  expect(auditModule("shipping.customer_value_same")).toBe("Отгрузка");
+  expect(auditDetails({
+    customer: "ООО «Ромашка»", before_inn: "", after_inn: "7700000016", before_verified_at: "", after_verified_at: "2026-12-25T10:00:00",
+    before_verified_by: "", after_verified_by: "Иванов И.",
+  }, "shipping.customer_edited")).toBe(
+    "заказчик: ООО «Ромашка» · ИНН было: — · ИНН стало: 7700000016 · проверил было: — · проверил стало: Иванов И.");
+  expect(auditDetails({ customer: "ООО «Ромашка»", kind: "carrier", value: "сдек", decision: "added", carrier_cleared: "да" },
+    "shipping.customer_value_returned")).toBe(
+    "заказчик: ООО «Ромашка» · вид: ТК · значение: сдек · было решено: добавлено в справочник · ТК по умолчанию снята: да");
+  expect(auditDetails({ customer: "ООО «Ромашка»", value: "г. Тула, ул. Мира, д. 1", was_main: "г. Тула, ул. Садовая, д. 2" },
+    "shipping.customer_address_main_set")).toBe(
+    "заказчик: ООО «Ромашка» · значение: г. Тула, ул. Мира, д. 1 · был основным: г. Тула, ул. Садовая, д. 2");
+});
+
+it("has a label for every detail key the customers directory writes", () => {
+  const keys = ["name", "inn", "kpp", "comment", "default_terms", "default_carrier", "verified_by", "text", "consignee", "person", "phone"];
+  const written = Object.fromEntries([...keys.flatMap((key) => [[`before_${key}`, "а"], [`after_${key}`, "б"]]),
+    ...[...keys, "customer", "kind", "value", "record", "decision", "main", "was_main", "record_restored", "record_archived", "carrier_cleared"]
+      .map((key) => [key, "в"])]);
+  expect(auditDetails(written, "shipping.customer_edited")).not.toMatch(/прочее|[a-z]_/);
+});

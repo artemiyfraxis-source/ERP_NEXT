@@ -34,7 +34,9 @@ export function etkPressRequired(document: Record<string, unknown> | null | unde
   if (!entries.length) return null;
   const bySection = (pick: (entry: typeof entries[number]) => string | undefined) => {
     const values = distinct(entries.map(pick));
-    if (values.length < 2) return values[0] ?? "";
+    // Провод без нормы (`gap`) рядом с проводом с нормой: высота — по сечениям, а не одна на операцию.
+    const partly = values.length === 1 && entries.some((entry) => entry.gap && !pick(entry)?.trim());
+    if (values.length < 2 && !partly) return values[0] ?? "";
     return entries.map((entry) => `${entry.section || entry.wire || EMPTY}: ${pick(entry)?.trim() || EMPTY}`).join("; ");
   };
   // Высота вне таблицы производителя — с пометкой; у разных высот по сечениям — с сечением.

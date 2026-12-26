@@ -1245,6 +1245,26 @@ def _pieces(value: object) -> int:
     return int(float(text)) if re.fullmatch(r"\d+(?:\.0+)?", text) else 0 if text else 1
 
 
+def _contacts(value: object) -> list[str]:
+    """«1, 2, 3», «1-4» → every contact by itself."""
+    found: list[str] = []
+    for item in str(value or "").split(","):
+        ends = re.fullmatch(r"\s*(\d{1,4})\s*[-–]\s*(\d{1,4})\s*", item)
+        found += [str(number) for number in range(int(ends[1]), int(ends[2]) + 1)] if ends else [item.strip()] if item.strip() else []
+    return found
+
+
+def _two_wires_in_a_contact(operation: Mapping[str, Any], endpoint: Mapping[str, Any], *, own_pins: bool) -> bool:
+    """The card says so: `double` / `doublePins`, or (a topology) one contact named twice — in `pins`, or at one end of the table of equal ends. Their norm is not that of one
+    wire: the reasons a cell has for one wire are not for them either (coordinator 25.12.2026)."""
+    if endpoint.get("double") or endpoint.get("doublePins"):
+        return True
+    rows, pins = [row for row in operation.get("groupEnds") or () if isinstance(row, Mapping)], operation.get("pins") if own_pins else None
+    named = [(str(row.get("epId") or "").strip(), contact) for row in rows for contact in _contacts(row.get("pin"))] if rows else \
+        [("", contact) for item in (pins if isinstance(pins, list) else ()) for contact in _contacts(item)]
+    return len(named) != len(set(named))
+
+
 def _one_wire_per_contact(operation: Mapping[str, Any], endpoint: Mapping[str, Any], wires: Sequence[Mapping[str, Any]], *, own_pins: bool, topology: bool) -> bool:
     """The card proves that every terminal of this end holds one wire. Two wires in one contact are marked by `double` / `doublePins` only
     on a simple card; on a topology («Сложная сборка») the generator writes nothing but the same contact twice in `pins`, and nothing at
@@ -1295,7 +1315,8 @@ def _enrich_side(
     # the lookup knows only one wire. Such an end keeps the answer it had: a row found by the decimal sign alone would put the 135 Н of
     # one wire in place of «нет нормы» (coordinator 23.12.2026).
     any_sign = _one_wire_per_contact(operation, endpoint, wires, own_pins=norm_key == "terminalNorm", topology=topology)
-    resolution = resolve_terminal(terminal_records, article, sections, any_sign=any_sign)
+    resolution = resolve_terminal(terminal_records, article, sections, any_sign=any_sign,
+                                  together=_two_wires_in_a_contact(operation, endpoint, own_pins=norm_key == "terminalNorm"))
     # The ETK names each contact's norms per end: which wires a section row crimps and the contact's strip length.
     candidates = matching_terminal_records(terminal_records, article, any_sign=any_sign)
     by_label = {section.label: section for section in sections if section.label}
@@ -1323,9 +1344,12 @@ def _enrich_side(
                 **({"crimpHeightFrom": item.height_from, "crimpHeightNote": item.height_note} if item.calculated else {}),
                 **({"crimpHeightThinner": True} if item.calculated and item.height_thinner else {}),
                 **({"pullForceNote": item.pull_note} if item.pull_note else {}),
+                # Why the base's cells give this wire nothing (`technology.cell_gap`): said by the warning — only then the key.
+                **({"gap": item.gap} if item.gap else {}),
             }
             for item in resolution.by_section
         ],
+        **({"gap": resolution.gap} if resolution.gap else {}),
         # Rows of several articles stand under this one: the warning names them — only then the key.
         **({"rivals": list(resolution.rivals)} if resolution.rivals else {}),
     }

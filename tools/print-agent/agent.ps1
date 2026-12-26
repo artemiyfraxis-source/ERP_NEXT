@@ -75,7 +75,7 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 
 $script:LogMaxBytes = 1MB
 # Версия агента: сервер читает эту строку из файла и сравнивает с тем, что агент сообщил (поднять число при каждом изменении).
-$script:AgentVersion = '2.16.1'
+$script:AgentVersion = '2.16.2'
 $script:VnaIdnNextProbe = [datetime]::MinValue
 $script:TaskName = 'Fraxis — печать этикеток'
 $script:HeartbeatEverySec = 120
@@ -2625,6 +2625,7 @@ function Invoke-WiaScan {
     if (-not $info) { throw 'Выбранный сканер WIA не найден — проверьте подключение и выберите сканер в ERP' }
     $scanner = $info.Connect()
     $feeder = $false
+    $maybeFeeder = $false
     $originalSource = $null
     try {
         $originalSource = [int]$scanner.Properties.Item('3088').Value
@@ -2632,7 +2633,10 @@ function Invoke-WiaScan {
             $scanner.Properties.Item('3088').Value = 1
         }
         $feeder = (([int]$scanner.Properties.Item('3088').Value -band 1) -ne 0)
-    } catch { Write-Log "Скан: источник WIA по умолчанию: $($_.Exception.Message)" }
+    } catch {
+        Write-Log "Скан: источник WIA по умолчанию: $($_.Exception.Message)"
+        $maybeFeeder = $null -ne $originalSource -and ($originalSource -band 1) -ne 0
+    }
     try {
         $item = $scanner.Items.Item(1)
         # 6146 — тип изображения (1 цвет, 2 оттенки серого), 6147/6148 — разрешение; драйвер может их не принять.
@@ -2647,6 +2651,7 @@ function Invoke-WiaScan {
         try { $dpiX = [double]$item.Properties.Item('6147').Value; $dpiY = [double]$item.Properties.Item('6148').Value } catch {}
         $pages = New-Object 'Collections.Generic.List[object]'
         do {
+            if ($feeder -or $maybeFeeder) { $script:WiaSheetMayHaveMoved = $true }
             try { $img = $item.Transfer('{B96B3CAE-0728-11D3-9D7B-0000F81EF32E}') }
             catch {
                 $cause = $_.Exception
@@ -2670,6 +2675,34 @@ function Invoke-WiaScan {
     }
 }
 
+# 2.16.2: временный сбой WIA (неизвестная ошибка, занят) — одна повторная попытка через 2 с. «Нет бумаги», «открыта
+# крышка», «не найден» не повторяются. Код HRESULT не зависит от языка Windows.
+function Test-WiaTransient {
+    param($Exception)
+    for ($cause = $Exception; $cause; $cause = $cause.InnerException) {
+        # 0x80210001 WIA_ERROR_GENERAL_ERROR, 0x80210006 WIA_ERROR_BUSY
+        if ($cause.HResult -eq -2145320959 -or $cause.HResult -eq -2145320954) { return $true }
+        if ($cause.Message -match 'unknown error has occurred with the WIA|WIA device is busy') { return $true }
+    }
+    return $false
+}
+
+function Invoke-WiaScanRetried {
+    param([string]$Device, $Settings)
+    $script:WiaSheetMayHaveMoved = $false
+    try { return Invoke-WiaScan -Device $Device -Settings $Settings }
+    catch {
+        # После подачи из лотка повтор взял бы следующий лист и молча потерял первый.
+        if ($script:WiaSheetMayHaveMoved -or -not (Test-WiaTransient $_.Exception)) { throw }
+        $first = $_.Exception.Message
+        Write-Log "Скан: временный сбой WIA, повтор через 2 с: $first"
+        Start-Sleep -Seconds 2
+        # Сначала текст второй попытки: по нему ERP называет причину.
+        try { return Invoke-WiaScan -Device $Device -Settings $Settings }
+        catch { throw "$($_.Exception.Message) (первая попытка: $first)" }
+    }
+}
+
 function Invoke-ScannerScan {
     param([string]$Address, [string]$Device, $Settings)
     if ($Address -and ((-not $Device) -or $Device -eq $Address)) {
@@ -2681,7 +2714,7 @@ function Invoke-ScannerScan {
         }
         return $scan
     }
-    return Invoke-WiaScan -Device $Device -Settings $Settings
+    return Invoke-WiaScanRetried -Device $Device -Settings $Settings
 }
 
 # multipart/form-data байтами: тело бинарное, заголовки в UTF-8, CRLF.
@@ -2809,7 +2842,13 @@ function Invoke-ScanPollOnce {
         } elseif ($claim.job.settings) { Invoke-ScannerScan -Address $ScannerAddress -Device $device -Settings $claim.job.settings }
         else { Invoke-ScannerScan -Address $ScannerAddress -Device $device }
         $fileName = if ($scan.FileName) { $scan.FileName } else { "capture.$($scan.Ext)" }
-        Send-ScanFile -Url $resultUrl -AuthToken $AuthToken -Bytes $scan.Bytes -FileName $fileName -ContentType $scan.Mime -MachineId $machineId -CaptureSettings $scan.CaptureSettings
+        try {
+            Send-ScanFile -Url $resultUrl -AuthToken $AuthToken -Bytes $scan.Bytes -FileName $fileName -ContentType $scan.Mime -MachineId $machineId -CaptureSettings $scan.CaptureSettings
+        } catch {
+            # 2.16.2: сбой отправки — не сбой сканера, ERP не должна советовать проверять сканер.
+            if ($claim.job.kind -eq 'vna') { throw }
+            throw "Скан сделан, но не отправлен в ERP: $($_.Exception.Message)"
+        }
         Write-Log "Скан отправлен: задание $id, $($scan.Bytes.Length) байт, $($scan.Mime)"
     } catch {
         $err = $_.Exception.Message

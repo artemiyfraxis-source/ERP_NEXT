@@ -47,6 +47,25 @@ def test_both_warnings_of_one_terminal_in_order_and_each_recognised_by_its_own_s
     assert art.search(warnings[1])[1] == "SYM-001T-P0.6"
 
 
+def test_the_reason_of_a_cell_that_is_not_for_one_wire_is_told_and_the_screen_still_knows_the_warning():
+    """One warning per terminal and reason, apart from the sections the base simply has no norm for; both ends of one terminal say it once."""
+    words, several = "в ячейке есть слова, которые нельзя отнести к одному проводу — значение не взято", "в ячейке есть запись о нескольких проводах в контакте — для одного провода значение не взято"
+    rows = [{"section": "30 AWG", "found": False}, {"section": "24 AWG", "found": False, "gap": words}, {"section": "22 AWG", "found": False, "gap": words},
+            {"section": "20 AWG", "found": False, "gap": several}, {"section": "26 AWG", "found": True, "crimpHeight": "0,80"}]
+    end = {"termArt": "SYM-001T-P0.6"}
+    op = {"type": "cutWireCrimp", "ep": end, "epB": end, "terminalNorm": {"bySection": rows}, "terminalNormB": {"bySection": rows}}
+    warnings = etk_builder._terminal_warnings(op, 2, "CUT_WIRE+2crimp")
+    head = "Операция 2 (CUT_WIRE+2crimp): нет нормы терминала SYM-001T-P0.6 для"
+    assert warnings == [f"{head} 30 AWG", f"{head} 24 AWG, 22 AWG: {words}", f"{head} 20 AWG: {several}"]
+    unknown = etk_builder._terminal_warnings({**op, "epB": None, "terminalNorm": {"bySection": [], "gap": several}}, 2, "PRS")
+    assert unknown == [f"Операция 2 (PRS): нет нормы терминала SYM-001T-P0.6 для провода неизвестного сечения: {several}"]
+    art = re.compile(rf"{WORDS['missing']}\s+(.+?)\s+для\s")  # `NO_NORM_ART` of `tcGenCheck.ts`: «Открыть терминал…»
+    calculated = re.compile(rf"^{WORDS['calculated']}\s+.+\s{WORDS['calculatedMark']}")
+    for text in (*warnings, *unknown):
+        tail = text.split("): ", 1)[1]
+        assert re.search(WORDS["missing"], tail) and art.search(tail)[1] == "SYM-001T-P0.6" and not calculated.search(tail)
+
+
 def test_the_warning_names_the_rows_when_the_base_has_several_for_the_article():
     """No row is taken then (`technology.SeveralTerminals`): the technologist must not look for a missing one. The generator still knows the warning."""
     norm = {"bySection": [{"section": "1,5 мм² (16 AWG)", "found": False}]}
