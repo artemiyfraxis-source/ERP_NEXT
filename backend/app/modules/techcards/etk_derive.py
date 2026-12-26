@@ -31,6 +31,9 @@ import re
 from types import ModuleType
 from typing import Any
 
+from app.shared import crimp_norm
+from app.shared.crimp_norm import heights_text, notes_text
+
 from . import etk_builder, etk_heat_shrink, etk_live, etk_marking, etk_wording, operation_cards, project_cards
 from .domain import pf_split, route as route_domain
 from .etk_builder import NOT_ACCEPTABLE, _route_ops, build_etk
@@ -52,7 +55,7 @@ NO_INPUTS_MESSAGE = "нет входных данных для пересбор�
 
 # The modules whose code decides what `build_etk` and `stamp_templates` give (`etk_wording` — the step words and the
 # wire-end letters of a card with `endLetters`, 22.12.2026).
-_BUILDER_MODULES = (etk_builder, etk_heat_shrink, etk_live, etk_marking, etk_wording, operation_cards, project_cards, pf_split,
+_BUILDER_MODULES = (crimp_norm, etk_builder, etk_heat_shrink, etk_live, etk_marking, etk_wording, operation_cards, project_cards, pf_split,
                     route_domain)
 # The modules outside techcards whose code decides what the build gets (the references enrichment: `techcard_build`, the
 # wire lookup and the section rules — review #1452). They register themselves (`register_builder_modules`): this module
@@ -537,6 +540,8 @@ def _param_changes(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[tuple
             continue
         label = _PARAM_LABELS.get(str(key))
         before, after = _param_value(left.get(key)), _param_value(right.get(key))
+        if key == "crimpHeight" and any(notes_text(side.get("crimpEnds")) for side in (left, right)):  # a height that carries a mark is not shown without it
+            before, after = (heights_text(side.get(key), side.get("crimpEnds")) for side in (left, right))
         if label is None or before == after:
             others += 1  # a key without a Russian name, or a change only in what is not shown
         else:
@@ -743,6 +748,42 @@ def document_diff(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None, 
         if left != right:
             changes.append({"operation_key": "", "label": "Карта", "field": DOCUMENT_NORM_FIELD, "old": left, "new": right})
     return changes
+
+
+# What stays of a crimp line without a number (`without_norm_words`), by the field of the operation it stands in: the terminal, its applicator and strip length are the card.
+_LINES_WITHOUT_NORM = {"crimpEnds": ("ends", "art", "name", "applicator", "strip"), "crimpBySection": ("applicator", "strip")}
+# «Операция 2 (PRS): нет нормы терминала X» — of what such a warning is; «для …», the reason and the rows it names are its words (`etk_builder._terminal_warnings`).
+_MISSING_NORM = re.compile(rf"Операция \d+ \(.*?\): {etk_builder.MISSING_TERMINAL_NORM} .+?(?= для )")
+
+
+def without_norm_words(document: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The document as the automatic revision compares it (coordinator 26.12.2026): a crimp that had no number and still has none is the same crimp, whatever words tell of it — the
+    size it is named by, the reason. A line with a number stands whole, so a number that appears, goes or changes is a change; and so is a «нет нормы терминала» warning that was
+    not there before or is gone."""
+    def lines(rows: Sequence[Any], kept: Sequence[str]) -> list[Any]:
+        found: list[Any] = []
+        for row in rows:
+            if isinstance(row, Mapping) and not str(row.get("crimpHeight") or "").strip() and not str(row.get("pullForce") or "").strip():
+                row = {key: row[key] for key in kept if key in row}
+                if row in found:
+                    continue
+            found.append(row)
+        return found
+
+    def operation(item: Any) -> Any:
+        fields = item.get("fields") if isinstance(item, Mapping) else None
+        told = {key: lines(fields[key], kept) for key, kept in _LINES_WITHOUT_NORM.items() if isinstance(fields.get(key), list)} if isinstance(fields, Mapping) else {}
+        return {**item, "fields": {**fields, **told}} if told else item
+    result = dict(document or {})
+    if isinstance(result.get("operations"), list):
+        result["operations"] = [operation(item) for item in result["operations"]]
+    if isinstance(result.get("warnings"), list):
+        told: list[Any] = []
+        for warning in result["warnings"]:
+            heads = dict.fromkeys(_MISSING_NORM.findall(str(warning)))
+            told += [head for head in heads if head not in told] if heads else [warning]
+        result["warnings"] = told
+    return result
 
 
 def title_diff(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> list[dict[str, str]]:

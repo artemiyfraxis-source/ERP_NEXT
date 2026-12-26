@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { badText, judge, needsFromEtk, needText, orderRows, parseNorm, sourceNeeds, type Need } from "./machineSetupModel";
+import { badText, judge, needsFromEtk, needText, orderRows, parseNorm, sourceEtalon, sourceNeeds, sourceTogether, type Need } from "./machineSetupModel";
 
 it("judges a typed value at once: one word, comma decimals; an empty value where a norm exists is «не записано»", () => {
   const length: Need = { kind: "number", norm: parseNorm("4855", "0…+5")! };
@@ -25,6 +25,21 @@ it("an applicator fits when it is any code of the ETK list (Cyrillic = Latin); a
   expect(judge({ kind: "name", text: "A: 1; B: 2", applicator: false }, "1")).toBe("");  // per section — not comparable
 });
 
+it("a setup task without a queue row learns from the ETK itself that two wires share a contact; a lone wire — as before", () => {
+  const etk = (section: string, gap?: string) => ({ position: 2, document: { operations: [{ position: 2, code: "PRS", fields: { crimpEnds: [{ ends: ["A"], art: "T-1", wire: "НВ4 0,5", section, crimpHeight: "", ...(gap ? { gap } : {}) }] } }] } });
+  const together = sourceTogether(null, etk("2×0,5 мм² (20 AWG)", "причина"));
+  expect(together).toEqual({ crimps: [{ wire: "НВ4 0,5", section: "2×0,5 мм² (20 AWG)" }], wire: "2×НВ4 0,5", reason: true, heights: [{ text: "нормы нет: причина", none: true }] });
+  expect(needsFromEtk(etk("2×0,5 мм² (20 AWG)").document, 2).wire).toEqual({ kind: "name", text: "2×НВ4 0,5", applicator: false, together: true });
+  expect(needsFromEtk(etk("0,5 мм² (20 AWG)").document, 2)).not.toHaveProperty("wire");  // a lone wire — as before
+  const etalon = (wire: string) => ({ id: wire, wire, contact: "T-1", version: 1, values: { crimp_height_mm: "1.24" }, created_by: "Иван", created_at: "2026-12-20T10:00:00+01:00" });
+  expect(sourceEtalon([etalon("НВ4 0,5")], together, "T-1", "")).toMatchObject({ etalon: null, partly: null, missing: expect.stringMatching(/^Эталона для этих проводов вместе нет/) });
+  expect(sourceEtalon([etalon("НВ4 0,5"), etalon("2×НВ4 0,5")], together, "T-1", "").etalon?.wire).toBe("2×НВ4 0,5");
+  expect([sourceTogether(null, etk("0,5 мм² (20 AWG)")), sourceTogether(null, null)]).toEqual([null, null]);
+  // An answer of the queue without the crimps of its row (an older server): the ETK says it.
+  const bare = { kind: "step", key: "s", row: { key: "s" } } as unknown as Parameters<typeof sourceTogether>[0];
+  expect(sourceTogether(bare, etk("2×0,5 мм² (20 AWG)", "причина"))).toEqual(together);
+});
+
 it("takes the cut length and its tolerance from the ETK operation; the long dash crimp height of a press too", () => {
   const document = { operations: [{ position: 1, code: "CUT_COAX+2strip", fields: { lengthKd: "4855мм", cutTolerance: "0…+5 мм" } }] };
   const needs = needsFromEtk(document, 1);
@@ -32,6 +47,17 @@ it("takes the cut length and its tolerance from the ETK operation; the long dash
   expect(needsFromEtk(document, 2)).toEqual({});
   const press = { operations: [{ position: 3, fields: { crimpEnds: [{ ends: ["A"], art: "39-00-0039", wire: "ПуГВ", section: "0,5", applicator: "A-0039", crimpHeight: "1,10—1,20" }] } }] };
   expect(needsFromEtk(press, 3).crimp_height_mm).toMatchObject({ kind: "number", norm: { min: 1.1, max: 1.2 } });
+});
+
+it("a height that is not the maker's own brings its mark: of two wires in one contact, and a calculated one", () => {
+  const sum = "по сумме сечений 1,04 мм² — подтвердить на пробных образцах";
+  const press = (note: string) => ({ operations: [{ position: 3, fields: { crimpEnds: [{ ends: ["A"], art: "T-1", wire: "UL1007 20 AWG", section: "2×20 AWG", applicator: "A7", crimpHeight: "1,30 ± 0,05", crimpHeightNote: note }] } }] });
+  const need = needsFromEtk(press(sum), 3).crimp_height_mm;
+  expect(need).toMatchObject({ note: sum });
+  expect(needText(need)).toBe(`1,30 ± 0,05 мм, 1,25–1,35 мм (${sum})`);
+  const calculated = "расчётная: вне диапазона производителя, от 22 AWG +10 % — подтвердить на пробных образцах";
+  expect(needText(needsFromEtk(press(calculated), 3).crimp_height_mm)).toBe(`1,30 ± 0,05 мм, 1,25–1,35 мм (${calculated})`);
+  expect(needsFromEtk(press(""), 3).crimp_height_mm).not.toHaveProperty("note"); // the maker's own: as it was
 });
 
 it("the chosen row's values win over the ETK's own: length from the row with the ETK tolerance, wire from the row", () => {

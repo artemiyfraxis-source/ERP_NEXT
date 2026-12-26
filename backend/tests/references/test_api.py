@@ -1,4 +1,7 @@
+from copy import deepcopy
 from datetime import datetime
+import json
+from pathlib import Path
 from uuid import UUID
 
 import pytest
@@ -8,8 +11,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
-from app.modules.references.technology import FOR_SEVERAL
+from app.modules.references.technology import FOR_SEVERAL, UNKNOWN_COPPER, UNSAID, TerminalRecord
 from app.workflows.instrument_catalog import SqlAlchemyInstrumentReferencesUnitOfWork
+from app.workflows.techcard_build import enrich_terminal_norms
 from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
@@ -216,8 +220,7 @@ def test_the_form_asks_for_an_article_as_the_base_writes_it(references_api):
 
 
 def test_the_form_is_told_why_a_cell_of_the_base_gives_one_wire_nothing(references_api):
-    """The reason stands beside «нет нормы» and no number does (coordinator 25.12.2026); an answer without one has the keys it always had. Two wires in one contact are
-    asked for with `together`: the reasons of one wire are not for them, they are given the list as before."""
+    """The reason stands beside «нет нормы» and no number does (coordinator 25.12.2026); an answer without one has the keys it always had."""
     pairs = "22+22 AWG: 1,00–1,10; 22+20 AWG: 1,05–1,15"
     row = lambda article, height: {"tab": "ter", "display_text": article, "source_sheet": "БД.ТЕР", "fields": {  # noqa: E731
         "terArticle": article, "terApplicator": "M49", "terCrimpHeight": height, "terPullForceMin": "22 AWG: 44,1", "awgFrom": "22", "awgTo": "20"}}
@@ -228,9 +231,50 @@ def test_the_form_is_told_why_a_cell_of_the_base_gives_one_wire_nothing(referenc
     assert ask("PAIR-1", "UL1007 22 AWG") == {**nothing, "by_section": [{"section": "22 AWG", **nothing, "range_only": False, "found": False, "gap": FOR_SEVERAL}]}
     assert ask("PAIR-1", "провод") == {**nothing, "by_section": [], "gap": FOR_SEVERAL}  # no section is read in the name of the wire
     plain = {"section": "22 AWG", "crimp_height": "1,10", "pull_force": "44,1", "applicator": "M49", "range_only": False, "found": True}
-    assert ask("PLAIN-1", "UL1007 22 AWG") == ask("PLAIN-1", "UL1007 22 AWG", together=True) == {"crimp_height": "1,10", "pull_force": "44,1", "applicator": "M49", "by_section": [plain]}
-    assert ask("PAIR-1", "UL1007 22 AWG", "UL1007 22 AWG", together=True) == {
-        "crimp_height": pairs, "pull_force": "44,1", "applicator": "M49", "by_section": [{**plain, "crimp_height": pairs, "range_only": True}]}
+    assert ask("PLAIN-1", "UL1007 22 AWG") == {"crimp_height": "1,10", "pull_force": "44,1", "applicator": "M49", "by_section": [plain]}
+
+
+def test_the_form_says_who_shares_a_contact_and_gets_the_norm_of_the_card(references_api):
+    """The same facts, wire by wire, and the same rule as the card's (`technology.wires_by_contact`): a contact named twice without the «двойной» mark is two wires for the form too."""
+    references_api.put("/api/references/tech-operations/snapshot", json={"schema_version": 14, "records": [{"tab": "ter", "display_text": "T-1", "source_sheet": "БД.ТЕР", "fields": {
+        "terArticle": "T-1", "terApplicator": "M49", "terCrimpHeight": "22 AWG: 0,90; 20 AWG: 1,00; 17 AWG: 1,30", "terPullForceMin": "22 AWG: 44; 20 AWG: 60", "awgFrom": "24", "awgTo": "16",
+        "mm2From": "0,2", "mm2To": "1,5"}}]})
+    a20, note = "UL1007 20 AWG", "по сумме сечений 1,04 мм² — подтвердить на пробных образцах"
+    pair = {"section": "2×20 AWG", "crimp_height": "1,30", "pull_force": "60", "applicator": "M49", "range_only": False, "found": True, "note": note}
+    one = {"section": "20 AWG", "crimp_height": "1,00", "pull_force": "60", "applicator": "M49", "range_only": False, "found": True}
+    ask = lambda *wires, **more: references_api.post("/api/references/technology/resolve-terminal", json={"article": "T-1", "wires": list(wires), "gost_awg": {}, **more}).json()  # noqa: E731
+    twice = [{"count": 1, "contacts": ["1"]}, {"count": 1, "contacts": ["1"]}, {"count": 1, "contacts": ["2"]}]
+    assert ask(a20, a20)["by_section"] == ask(a20, a20, contacts=[{}, {"contacts": ["2"]}])["by_section"] == [one]  # nothing is shared
+    assert ask(a20, a20, a20, contacts=twice)["by_section"] == [pair, one]
+    assert ask(a20, contacts=[{"count": 2}], per=2)["by_section"] == ask(a20, a20, per=2)["by_section"] == [pair]
+    assert ask(a20, contacts=[{"count": 3}], doubled=["7"])["by_section"] == [pair, one]
+    assert ask(a20, "UL1007 22 AWG", contacts=[{"count": 2}, {"count": 2}], per=2)["by_section"][0]["gap"] == UNSAID
+    assert ask(a20, "Экран UL2464 22 AWG", contacts=[{"contacts": ["1"]}] * 2)["by_section"][0]["gap"] == UNKNOWN_COPPER
+    [thick] = ask("UL1007 14 AWG")["by_section"]  # a calculated height of one wire has its mark as well: a number that is not the maker's own is never answered alone
+    assert (thick["found"], thick["crimp_height"], thick["note"]) == (False, "1,43", "расчётная: вне диапазона производителя, от 17 AWG +10 % — подтвердить на пробных образцах")
+    assert ask(a20, "Экран UL2464 22 AWG", contacts=[{"count": 0}, {"contacts": ["1"]}])["by_section"][0]["section"] == "22 AWG"  # of a cable only the screen comes here: no 422, no phantom core
+    held = ask("UL2464 22 AWG", "Экран UL2464 22 AWG", a20, contacts=[{"count": 0}, {"contacts": ["1"]}, {"contacts": ["1"]}])["by_section"]
+    assert [(row["section"], row["gap"]) for row in held] == [("провод без сечения + 20 AWG", UNKNOWN_COPPER)]
+    assert references_api.post("/api/references/technology/resolve-terminal", json={"article": "T-1", "wires": [a20], "contacts": [{"count": 501}]}).status_code == 422
+
+
+FORM_AND_CARD = json.loads((Path(__file__).resolve().parents[3] / "frontend" / "src" / "__fixtures__" / "sharedContactEnds.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", FORM_AND_CARD)
+def test_the_form_and_the_card_of_one_end_get_one_norm(references_api, case):
+    """What the generator's form asks for an end and the crimp operation it writes into the card (`tcGenSharedContacts.test.ts` keeps the pairs): the line under the connector is the norm the ETK
+    will have, with its mark or its reason."""
+    fields = {"terArticle": "T-1", "terApplicator": "A7", "terCrimpHeight": "22 AWG: 0,90; 20 AWG: 1,00; 17 AWG: 1,30; 15 AWG: 1,60", "terPullForceMin": "22 AWG: 44; 20 AWG: 60",
+              "awgFrom": "24", "awgTo": "14", "mm2From": "0,2", "mm2To": "2"}
+    references_api.put("/api/references/tech-operations/snapshot", json={"schema_version": 14, "records": [{"tab": "ter", "display_text": "T-1", "source_sheet": "БД.ТЕР", "fields": fields}]})
+    form, card = FORM_AND_CARD[case]["form"], FORM_AND_CARD[case]["card"]
+    told = references_api.post("/api/references/technology/resolve-terminal", json={"article": card["ep"]["termArt"], "gost_awg": {}, **form}).json()["by_section"]
+    [operation] = enrich_terminal_norms({"ops": [deepcopy(card)]}, [TerminalRecord.from_fields(fields)], {})["ops"]
+    lines = lambda rows, height, force, note: [(row["section"], row[height], row[force], row.get("gap", ""), row.get(note, "")) for row in rows]  # noqa: E731
+    printed = lines(operation["terminalNorm"]["bySection"], "crimpHeight", "pullForce", "crimpHeightNote")
+    assert lines(told, "crimp_height", "pull_force", "note") == printed
+    assert any("×" in section or " + " in section or section.endswith(" вместе") for section, *_rest in printed)  # the case is about a shared contact
 
 
 def test_rejects_outdated_technology_snapshot_schema(references_api):

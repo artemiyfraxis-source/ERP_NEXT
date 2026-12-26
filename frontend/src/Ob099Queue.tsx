@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode } from "react";
+import { sectionWithUnit, wiresTogether } from "./crimpContact";
 import { EMPTY, formatDayMonth, formatNumber } from "./format";
 import type { MachineQueueCrimp, MachineQueueRow } from "./machineQueueApi";
 import type { Ob099Live, UnitSetup } from "./machinesApi";
@@ -35,7 +36,7 @@ const count = (text: string | undefined) => {
 function wireOf(item: MachineQueueCrimp): string {
   const wire = (item.wire ?? "").trim(), section = (item.section ?? "").trim();
   if (!section) return wire;
-  return wire.includes(section) ? wire : `${wire ? `${wire} ` : ""}${section} мм²`;
+  return wiresTogether(wire, section) || (wire.includes(section) ? wire : `${wire ? `${wire} ` : ""}${sectionWithUnit(section)}`);
 }
 
 export function crimpFacts(crimp: MachineQueueCrimp[] | undefined) {

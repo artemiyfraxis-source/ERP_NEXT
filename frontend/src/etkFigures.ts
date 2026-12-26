@@ -6,6 +6,7 @@ import {
   ETK_CHECK_HEIGHT, ETK_CHECK_PULL, crimpText, etkEmptyCavities, etkHousingSvg, housingWarn, pinRanges, type EtkHousing, cutToleranceFor, etkCardMeasures, etkCrimpEnds, etkCutEnds, etkCutLengths, etkIsLugCrimp,
   etkLugCuffColor, etkTubePieces, etkTolerance, etkWireColor, mm, num, type CutEnd, type EtkCrimpEnd,
 } from "./etkDraw";
+import { figureMark, heightText, sectionWithUnit, sharedContact, wiresTogether } from "./crimpContact";
 import { wireSection } from "./etkDocOps";
 import { etkEndLetter } from "./etkEndLetter";
 import { etkFigSplice, type FigContext } from "./etkFigSplice";
@@ -127,14 +128,15 @@ export function etkFigCut(operation: Row, batch = 0): string {
 // ---------- 2 и 3. Обжим контакта ----------
 type CrimpView = {
   wire: string; section: string; art: string; applicator: string; strip: string; height: string; pull: string;
-  calcHeight: boolean; calcPull: boolean; measuresHeight: boolean; measuresPull: boolean; more: EtkCrimpEnd[];
+  heightNote: string; calcPull: boolean; measuresHeight: boolean; measuresPull: boolean; more: EtkCrimpEnd[];
 };
 
 /** Что рисует обжим: провод (имя из карты), контакт и нормы первой записи обжима (или поля операции); записей несколько
  *  (разные сечения) — остальные идут строками под нормой. */
 function crimpView(operation: Row): CrimpView {
   const fields = obj(operation.fields), entries = etkCrimpEnds(fields), first = entries[0];
-  const wires = list(fields.wires), wire = wireName(wires[0] ?? {}) || (first?.wire ?? "").trim();
+  // Несколько проводов в контакте — их общее имя: сечения стоят рядом, у каждого своё.
+  const wires = list(fields.wires), common = (first?.wire ?? "").trim(), wire = (sharedContact(first?.section ?? "") && common) || wireName(wires[0] ?? {}) || common;
   const strip = obj(fields.strip), stripOwn = str(strip.lenA || strip.lenB).trim();
   // Ячейка базы не для одного провода: чисел у записи нет, и числа другого сечения из общего поля — не её.
   const own = (value: string | undefined, common: unknown) => (first?.gap ? "" : value || str(common)).trim();
@@ -143,21 +145,22 @@ function crimpView(operation: Row): CrimpView {
   return {
     wire, section: ((first?.section ?? "").trim() || wireSection(wire)), art, applicator: crimpText(first?.applicator || fields.applicator),
     strip: (first?.strip || stripOwn).trim(), height, pull,
-    calcHeight: !!(first?.crimpHeightNote || str(fields.crimpHeightNote).trim()), calcPull: !!(first?.pullForceNote || str(fields.pullForceNote).trim()),
+    // Своей высоты у первой записи нет — показана общая строка операции, и пометка той записи, чья в ней высота.
+    heightNote: ((first?.crimpHeight ? first.crimpHeightNote : entries.map((entry) => entry.crimpHeightNote).find(Boolean)) || str(fields.crimpHeightNote)).trim(), calcPull: !!(first?.pullForceNote || str(fields.pullForceNote).trim()),
     measuresHeight: etkCardMeasures(operation, ETK_CHECK_HEIGHT), measuresPull: etkCardMeasures(operation, ETK_CHECK_PULL),
     more: entries.slice(1),
   };
 }
 
 const pullFigText = (value: string) => { const v = crimpText(value); return /[–;:]/.test(v) ? `${v} Н` : `не менее ${v} Н`; };
-const withSection = (name: string, section: string) => (section && !name.includes(section) ? `${name} ${section}` : name);
+const withSection = (name: string, section: string) => wiresTogether(name, section) || (section && !name.includes(section) ? `${name} ${section}` : name);
 
 function moreRows(view: CrimpView, x: number, y: number, lug: boolean): string {
   if (!view.more.length) return "";
   let out = text(x, y, "Другие сечения партии", "m");
   view.more.slice(0, 4).forEach((entry, at) => {
-    const section = entry.section ? (/мм/.test(entry.section) ? entry.section : `${entry.section} мм²`) : entry.wire || "";
-    const parts = [section, lug ? "" : entry.crimpHeight ? `${crimpText(entry.crimpHeight)} мм` : "высота — нет в карте",
+    const section = sectionWithUnit(entry.section ?? "") || entry.wire || "";
+    const parts = [section, lug ? "" : entry.crimpHeight ? heightText(crimpText(entry.crimpHeight), entry.crimpHeightNote) : "высота — нет в карте",
       entry.pullForce ? pullFigText(entry.pullForce) : "отрыв — нет в карте"].filter(Boolean);
     out += fitText(x, y + 20 + at * 18, parts.join(" · "), 900, "l");
   });
@@ -191,7 +194,9 @@ export function etkFigCrimp(operation: Row): string {
     if (!view.height) s += chip(792, 112, FIG_WARN, "warn") + text(792, 140, "замер без допуска", "m");
     else {
       s += text(792, 118, crimpText(view.height), "xl", "start", 'data-crimp-height="1"') + text(792, 138, "мм", "l");
-      if (view.calcHeight) s += chip(792, 160, "расч.", "calc") + text(792, 190, "норма рассчитана по", "m") + text(792, 206, "ближайшему сечению", "m");
+      const mark = figureMark(view.heightNote), copper = /сечений\s+(\S+ мм²)/.exec(view.heightNote)?.[1];
+      if (mark) s += chip(792, 160, mark, "calc") + (mark === "расч." ? ["норма рассчитана по", "ближайшему сечению"] : [`сечений ${copper ?? "проводов"}`, "подтвердить на", "пробных образцах"])
+        .map((line, at) => text(792, 190 + at * 16, line, "m")).join("");
     }
   }
   if (showPull) {

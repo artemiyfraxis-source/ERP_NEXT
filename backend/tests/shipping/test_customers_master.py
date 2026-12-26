@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
-from app.modules.shipping import customers_application, customers_backfill
+from app.modules.shipping import application, customers_application, customers_backfill
 from app.modules.shipping.customers import customer_key
 from app.modules.shipping.customers_api import HISTORY_EVENTS
 from app.modules.shipping.customers_infrastructure import (
@@ -78,8 +78,11 @@ def contact(client, customer, person="Иванов Иван", phone="+7 900 000-
     return ok(client.post(f"{URL}/{customer['id']}/contacts", json={"person": person, "phone": phone, **fields}))
 
 
-def remember(sessions, customer="ООО «Ромашка»", project="901К.1", **values):
+def remember(sessions, customer="ООО «Ромашка»", project="901К.1", *, created=True, **values):
+    """Сохранение карточки заказчика; `created` — его сперва завели (карточка сама заказчика не заводит)."""
     with sessions() as session:
+        if created:
+            SqlAlchemyCustomerDirectory(session).ensure(customer, NOW)
         SqlAlchemyCustomerDirectory(session).remember(project=project, customer=customer, now=NOW, **values)
         session.commit()
 
@@ -275,8 +278,8 @@ def test_the_owner_of_a_name_is_what_the_model_says_after_any_two_commands(env, 
 
 
 def test_cards_alone_link_a_bare_name_as_before(env):
-    """Ни одной новой команды: «ООО Мега» завела заказчика без ИНН, «Мега, ИНН …» — другого; следующая «ООО Мега»
-    снова привязывается к первому и копит у него — как до 0279."""
+    """Заведены «ООО Мега» без ИНН и «Мега, ИНН …»: следующая «ООО Мега» снова привязывается к первому и копит у него —
+    как до 0279."""
     client, sessions = env
     remember(sessions, "ООО Мега", project="901К.1", contact="Иванов Иван")
     remember(sessions, "Мега, ИНН 7700000016", project="902К.1", contact="Петров Пётр")
@@ -327,24 +330,20 @@ def test_saving_a_card_does_not_undo_the_archive(env):
     assert [item["value"] for item in row["contacts"]] == ["Петров Пётр"]
 
 
-@pytest.mark.parametrize("fields,text,found", [
-    ({}, "ООО Ромашка", False), ({"inn": INN}, "ООО Ромашка", False),
-    ({"inn": INN}, "АО Василёк, ИНН 7700000016", False),  # тот же ИНН — тот же заказчик, он в архиве
-    ({}, "ООО Ромашка, ИНН 7700000016", False),  # ИНН у архивного не был известен
-    ({"inn": INN}, "ООО Ромашка, ИНН 7700000023", True),  # другая организация с тем же названием
-    ({"inn": INN}, "АО Василёк", True),  # такого не знает никто — заводится, как раньше
+@pytest.mark.parametrize("fields,text", [
+    ({}, "ООО Ромашка"), ({"inn": INN}, "ООО Ромашка"),
+    ({"inn": INN}, "АО Василёк, ИНН 7700000016"),  # тот же ИНН — тот же заказчик, он в архиве
+    ({}, "ООО Ромашка, ИНН 7700000016"),  # ИНН у архивного не был известен
+    ({"inn": INN}, "ООО Ромашка, ИНН 7700000023"),  # другая организация с тем же названием
+    ({"inn": INN}, "АО Василёк"),  # такого не знает никто
 ])
-def test_a_writer_creates_only_what_nobody_holds(env, fields, text, found):
+def test_a_writer_creates_nobody(env, fields, text):
     client, sessions = env
     made = create(client, **fields)
     ok(client.post(f"{URL}/{made['id']}/archive", json={"version": 1}))
     before = gathered_rows(sessions)
-    remember(sessions, text, contact="Иванов Иван")
-    if found:
-        (fresh,) = client.get(URL).json()["customers"]
-        assert links(sessions) == {"901К.1": fresh["id"]}
-    else:
-        assert gathered_rows(sessions) == before
+    remember(sessions, text, contact="Иванов Иван", created=False)
+    assert gathered_rows(sessions) == before
 
 
 def test_a_namesake_that_took_the_name_blocks_only_the_return(env):
@@ -401,11 +400,12 @@ def test_an_unchanged_save_writes_nothing(env):
 
 
 def test_junk_gathered_before_does_not_block_the_other_fields(env):
-    """ИНН с ошибкой пришёл из текста карточки: комментарий править можно, а новый ИНН проверяется."""
+    """ИНН с ошибкой записан раньше: комментарий править можно, а новый ИНН проверяется."""
     client, sessions = env
-    remember(sessions, "ООО Ромашка, ИНН 7700000017", contact="Иванов Иван")
+    with sessions() as session:
+        session.add(CustomerRow(id=uuid4(), inn="7700000017", name_key="ромашка", name="Ромашка", created_at=NOW, updated_at=NOW))
+        session.commit()
     (customer,) = client.get(URL).json()["customers"]
-    assert customer["inn"] == "7700000017"
     customer = ok(edit(client, customer, name=customer["name"], inn=customer["inn"], comment="Проверить ИНН"))
     refused(edit(client, customer, inn="7700000018"), 422, "контрольные")
     assert ok(edit(client, customer, inn=INN))["inn"] == INN
@@ -654,7 +654,12 @@ def test_corrections_for_both_kinds_at_once_are_refused(gathered):
 
 def test_pickup_is_hidden_not_added_and_a_typo_is_fixed_while_adding(env):
     client, sessions = env
-    remember(sessions, address="самовывоз", contact="Иванов Иван", phone="уточнить", carrier="Самовывоз")
+    remember(sessions, contact="Иванов Иван", phone="уточнить")
+    with sessions() as session:  # накопленное до того, как самовывоз перестал копиться
+        owner = session.scalar(select(CustomerRow.id))
+        for kind in ("address", "carrier"):
+            session.add(CustomerUseRow(id=uuid4(), customer_id=owner, kind=kind, key="самовывоз", value="Самовывоз", uses=1, last_used_at=NOW))
+        session.commit()
     (customer,) = client.get(URL).json()["customers"]
     for kind in ("address", "carrier"):
         refused(sort(client, customer, value(customer, kind), "add"), 422, "Самовывоз")
@@ -725,6 +730,7 @@ def test_editors_of_shipments_write_and_readers_only_read(env):
 
 def test_directory_commands_never_touch_a_shipment_or_a_card(env):
     client, sessions = env
+    create(client, "Заказчик")
     good = _stock(client)
     card = _card(client, receiver="Заказчик", shipping_point="г. Тула, ул. Мира, д. 1", contact="Иванов Иван")
     version = _decide(client)["version"] or card["version"]
@@ -791,6 +797,16 @@ def test_shipments_belong_to_the_written_customer_else_to_the_customer_of_the_pr
     assert ok(edit(client, card, comment="x"))["shipments"] == card["shipments"]
 
 
+def test_a_shipment_of_two_customers_projects_is_seen_at_both(env):
+    client, sessions = env
+    remember(sessions, "ООО «Ромашка»", project="901К.1", contact="Иванов Иван")
+    remember(sessions, "АО «Василёк»", project="903К.1", contact="Петров Пётр")
+    ship(sessions, "ОТГ-1", "901К.1", "903К.1", shipped_at=date(2026, 12, 3))  # заказчик не записан
+    rows = client.get(URL).json()["customers"]
+    assert [(row["shipments_count"], row["last_shipped_at"]) for row in rows] == [(1, "2026-12-03")] * 2
+    assert [[item["number"] for item in ok(client.get(f"{URL}/{row['id']}"))["shipments"]] for row in rows] == [["ОТГ-1"]] * 2
+
+
 def test_the_list_costs_the_same_queries_for_any_number_of_customers(env):
     client, sessions = env
     asked = []
@@ -841,7 +857,7 @@ def test_history_is_this_customers_directory_events_newest_first(env, monkeypatc
 
 def test_history_reads_every_event_the_directory_writes():
     """Новое событие справочника попадает в историю: перечень сверяется с литералами команд."""
-    source = Path(customers_application.__file__).read_text(encoding="utf-8")
+    source = "".join(Path(module.__file__).read_text(encoding="utf-8") for module in (customers_application, application))
     assert set(re.findall(r'"(shipping\.customer_\w+)"', source)) == set(HISTORY_EVENTS)
 
 

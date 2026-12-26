@@ -48,6 +48,8 @@ from math import ceil
 from typing import Any, Iterable, Mapping, Sequence
 from uuid import UUID
 
+from app.shared.crimp_norm import heights_text
+
 from .domain import (
     BusyInterval,
     EtkOperation,
@@ -174,15 +176,17 @@ def setup_key(
         _text(machine_strip(strip.get(f"len{side.upper()}"))) if strip.get(side) else "—" for side in ("a", "b")
     ) if strip else ""
 
+    # The key compares the height as it is; what the master reads carries its mark, a height by the sum of sections is an assumption.
+    height_words = f"высота обжима {heights_text(height, fields.get('crimpEnds') or norm.get('bySection'))}" if height else ""
     if kind in CRIMP_TYPES and (applicator or terminal):
         adjust = height or sections
         return key(
             (applicator, terminal), f"терминал {terminal or '—'}, аппликатор {applicator or '—'}",
-            (adjust,), f"высота обжима {height} мм" if height else (f"сечение {sections}" if sections else ""),
+            (adjust,), height_words or (f"сечение {sections}" if sections else ""),
         )
     if kind in CUT_CRIMP_TYPES and (wires or applicator or terminal):
         adjust_label = ", ".join(part for part in (
-            f"высота обжима {height} мм" if height else "", f"зачистка {strip_lengths} мм" if strip_lengths else "",
+            height_words, f"зачистка {strip_lengths} мм" if strip_lengths else "",
         ) if part)
         return key(
             (wires, applicator, terminal), f"провод {wires or '—'}, терминал {terminal or '—'}, аппликатор {applicator or '—'}",

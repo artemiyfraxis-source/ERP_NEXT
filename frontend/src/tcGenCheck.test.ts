@@ -76,6 +76,13 @@ describe("шаг «Проверка» генератора (RD9)", () => {
     expect(item).toMatchObject({ id: checkId(text), level: "warn", target: { kind: "terminal", art: "SYM-001T-P0.6" } });
   });
 
+  it("«Норма обжима по сумме сечений» (координатор 26.12.2026): два провода в контакте без своей записи — своим названием, принимается по своему ключу", () => {
+    const text = "Операция 2 (PRS_TERMINAL_auto): норма терминала SXH-001T-P0.6 для 2×22 AWG по сумме сечений 0,66 мм² — подтвердить на пробных образцах";
+    const [item] = collectChecks({ opLabels: ["Резка", "Опрессовка"], preview: { warnings: [text], operations: [], hasRoute: true } });
+    expect(item).toEqual({ id: checkId(text), level: "warn", title: "Норма обжима по сумме сечений", text: `Операция 2 «Опрессовка»: ${text.slice(text.indexOf("норма"))}.`,
+      where: "нормы — в «Базе данных» → «Терминалы»", target: { kind: "terminal", art: "SXH-001T-P0.6" }, fixLabel: "Открыть терминал…" });
+  });
+
   it("принятое уходит на сервер с ключами его предупреждений: состав вне операций — когда приняты все строки", () => {
     const kit = "Состав КБ не вошёл ни в одну операцию: A × 1 — контакт; B × 2 — провод";
     const items = collectChecks({ unusedKit: ["A × 1 — контакт", "B × 2 — провод"], pinout: [{ id: "ep1", key: "А1", conn: "" }],

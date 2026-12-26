@@ -13,9 +13,14 @@ reader for the warehouse and the УПД registry); they are re-exported here, so
 from __future__ import annotations
 
 # shutil / subprocess: the programs are looked up and run through these modules (tests patch them from here).
+import re
 import shutil  # noqa: F401
 import subprocess  # noqa: F401
 import tempfile
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.shared.doc_reader.pages import (  # noqa: F401 — re-exported for the warehouse's callers and tests
@@ -35,6 +40,9 @@ from app.shared.doc_reader.pages import (  # noqa: F401 — re-exported for the 
     _words,
     page_images,
     page_turn,
+    time_left,
+    until,
+    watch,
 )
 
 
@@ -61,12 +69,53 @@ def _read_page(tesseract: str, image: Path) -> str:
     return best
 
 
+@dataclass
+class PagesRead:
+    """The numbers of the pages `ocr_text` read, and of those there was no time for; `asked` — it was called at all."""
+
+    read: list[int] = field(default_factory=list)
+    late: list[int] = field(default_factory=list)
+    asked: bool = False
+
+
+_pages_read: ContextVar[PagesRead | None] = ContextVar("receipt_ocr_pages", default=None)
+
+
+@contextmanager
+def pages_read() -> Iterator[PagesRead]:
+    """What `ocr_text` read inside the block, page by page."""
+    token = _pages_read.set(PagesRead())
+    try:
+        yield _pages_read.get()  # type: ignore[misc]
+    finally:
+        _pages_read.reset(token)
+
+
+def page_number(image: Path) -> int:
+    """«page-07.png» → 7: a page in the middle may not have been drawn."""
+    digits = re.search(r"(\d+)$", image.stem)
+    return int(digits[1]) if digits else 1
+
+
+def page_texts(images: Sequence[Path]) -> tuple[list[tuple[int, str]], list[int]]:
+    """(page number and tesseract's text of every page there was time for, the numbers of the others)."""
+    texts: list[tuple[int, str]] = []
+    for image in images:
+        text = page_text(image) if time_left() > 0 else ""
+        if not text and time_left() <= 0:
+            break  # not started, or cut off in the middle
+        texts.append((page_number(image), text))
+    return texts, [page_number(image) for image in images[len(texts):]]
+
+
 def ocr_text(content: bytes, kind: str | None) -> str:
     """The recognised text of a PDF / JPG / PNG ('' — nothing read). OcrUnavailable — a program is missing."""
-    tesseract = _program("tesseract")
+    _program("tesseract")
     with tempfile.TemporaryDirectory(prefix="erp-ocr-") as temporary:
-        images = page_images(content, kind, Path(temporary))
-        return "\n".join(text for image in images if (text := _read_page(tesseract, image).strip()))
+        texts, late = page_texts(page_images(content, kind, Path(temporary)))
+    if (told := _pages_read.get()) is not None:
+        told.read, told.late, told.asked = [number for number, _ in texts], late, True
+    return "\n".join(text for _, text in texts if text)
 
 
 def page_text(image: Path) -> str:
