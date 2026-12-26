@@ -25,7 +25,7 @@ import { shopNow } from "./serverTime";
    Кладовщик может внести их сам теми же полями. Чего не хватает — решает сервер (`missing_data`, `missing_ship`):
    экран только показывает его слова. */
 
-/** В выпадашках только ЭДО и бумажный (владелец 02.12.2026); «Без УПД» ставится кнопкой «—» у типа УПД. */
+/** В выпадашках только ЭДО и бумажный (владелец 02.12.2026); «Без УПД» ставится ссылкой «без УПД» (в таблице — «—») у типа УПД. */
 export const UPD_TYPES: Array<[UpdType, string]> = [["ЭДО", "ЭДО"], ["БУМАГА", "Бумажный"]];
 export const updLabel = (value: string | null | undefined) => (value === "БЕЗ УПД" ? "Без УПД" : UPD_TYPES.find(([key]) => key === value)?.[1] ?? "");
 
@@ -121,11 +121,13 @@ const readDataUrl = (file: File) => new Promise<{ name: string; type: string; ba
 });
 
 /** Кнопка «—»: «данных нет, отправляем без них». */
-export function DashButton({ onClick, label, on = false, title = "Данных нет — отправляем без них", disabled = false }: {
+export function DashButton({ onClick, label, on = false, title = "Данных нет — отправляем без них", disabled = false, text = "" }: {
   onClick: () => void; label: string; on?: boolean; title?: string; disabled?: boolean;
+  /** Словами вместо «—»: там, где рядом нет легенды таблицы. */
+  text?: string;
 }) {
-  return <button type="button" className={on ? "dashbtn on" : "dashbtn"} title={title} aria-label={`Нет данных: ${label}`} disabled={disabled}
-    onMouseDown={(event) => event.preventDefault()} onClick={onClick}>—</button>;
+  return <button type="button" className={text ? "link-button" : on ? "dashbtn on" : "dashbtn"} title={title} aria-label={`Нет данных: ${label}`} disabled={disabled}
+    onMouseDown={(event) => event.preventDefault()} onClick={onClick}>{text || "—"}</button>;
 }
 
 /** «Ждёт данных: адрес доставки, № УПД» или «Готова к отгрузке»; `ship` — со списком для «Отгрузить» (с треком ТК). */

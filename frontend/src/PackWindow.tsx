@@ -384,7 +384,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
           {emptyBoxes.length > 0 && ` · пустое место: ${emptyBoxes.join(", ")}`}</span>}
       </div>
 
-      <Step no={3} title="Данные отправки"><span className="pw-hint">— заполните сейчас или поставьте «—», если их нет; менеджер может дописать позже</span></Step>
+      <Step no={3} title="Данные отправки"><span className="pw-hint">— заполните сейчас или отметьте «нет данных»; менеджер может дописать позже</span></Step>
       <DeliveryFields className="wide-grid" values={{ receiver: value("receiver"), contact: value("contact"), phone: value("phone"), shipping_point: value("shipping_point"),
         terms: value("terms"), carrier: value("carrier"), upd_type: value("upd_type") }} stored={{ phone: String(base.phone ?? "") }}
         disabled={!canEdit} showDash={canEdit} noUpd={noUpd} required={need} directory={directory}
@@ -393,7 +393,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
       <div className="pw-bar">
         <span className="pw-grow">{chosen.length
           ? <>{totals.map((item) => item.index).join(", ")} · {formatNumber(total)} шт · {placesText(boxes.length)}{gross > 0 ? ` · брутто ${fmt(gross)} кг` : ""}
-            {noUpd && <> · <span className="tone-warn">без УПД («—»)</span></>}
+            {noUpd && <> · <span className="tone-warn">без УПД</span></>}
             {open.length > 0 && <> · <span className="tone-warn">не внесено: {open.join(", ")}</span></>}</>
           : <span className="muted">Отметьте КБ и укажите, сколько упаковать</span>}</span>
         {targets.length > 0 && <label className="pw-into">Куда упаковать
