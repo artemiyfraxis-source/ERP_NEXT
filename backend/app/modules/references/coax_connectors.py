@@ -38,6 +38,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from app.shared.report_files import default_report
+
 from .domain import cable_key
 from .importers import COAX_CARD_COLUMNS
 from .technology import (
@@ -244,7 +246,7 @@ def export_body(export: CoaxExport) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Тело загрузки коаксиальных разъёмов gsm-repiteri.ru в БД.КОАКС "
                                                  "(POST /api/references/import/coax)")
-    parser.add_argument("--export", default=str(EXPORT_FILE), metavar="FILE", help="куда записать тело загрузки")
+    parser.add_argument("--export", default=str(default_report(EXPORT_FILE)), metavar="FILE", help="куда записать тело загрузки")
     parser.add_argument("--source", default=str(GSM_FILE), help="файл разъёмов (coax-connectors-gsm.json)")
     parser.add_argument("--mirror", default=str(MIRROR_COAX), help="БД.КОАКС.tsv — какие пары уже есть в базе")
     args = parser.parse_args(argv)
@@ -255,7 +257,11 @@ def main(argv: list[str] | None = None) -> int:
     except (GsmFileError, OSError) as error:
         print(f"Файл не читается: {error}", file=sys.stderr)
         return 2
-    Path(args.export).write_text(export_body(export), encoding="utf-8", newline="")
+    try:
+        Path(args.export).write_text(export_body(export), encoding="utf-8", newline="")
+    except OSError as error:
+        print(f"Файл не записан: {args.export}: {error.strerror or error}", file=sys.stderr)
+        return 2
     print(f"Разъёмов на сайте {export.connectors} → строк БД.КОАКС {len(export.rows)} (разъём × кабель), "
           f"из них уже в базе {export.existing} (только карточка), склеено повторов {len(export.merged)} → {args.export}")
     return 0

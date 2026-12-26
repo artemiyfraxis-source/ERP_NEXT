@@ -1,10 +1,10 @@
 ﻿# Deploy from the owner's Windows PC: packs origin/main of ERP_NEXT (and SUPPLYMAP for the imports) with
 # `git archive` — the working tree, branches and stash are not touched — copies it to the server and runs
 # bootstrap.sh (first time) or update.sh (every next time, with a backup first).
-#   .\deploy\push.ps1 -Server erp-server                 # ERP from origin/main (сервер в цеху, пользователь erp)
+#   .\deploy\push.ps1 -Server erp-server                 # ERP from origin/main (сервер в цеху; -User или ERP_SERVER_USER)
 #   .\deploy\push.ps1 -Server 203.0.113.10 -Ref <sha>    # a specific commit (rollback)
-#   .\deploy\push.ps1 -Server 203.0.113.10 -GoogleKey $HOME\Downloads\techmap-498119-….json   # first time
-#   .\deploy\push.ps1 -Server 192.168.1.85 -GoogleKey … -LoadBase   # + admin, staff, references; secrets come back to
+#   .\deploy\push.ps1 -Server 203.0.113.10 -GoogleKey <ключ erp-reader>.json   # first time
+#   .\deploy\push.ps1 -Server 203.0.113.10 -GoogleKey … -LoadBase   # + admin, staff, references; secrets come back to
 #       $HOME\Documents\AI\Projects\erp-server-secrets (admin.txt, staff-pins.txt — not in git)
 # The first install also runs prepare-host.sh (static IP, root LV, RAID for backups); -Prepare reruns it.
 param(
@@ -12,7 +12,7 @@ param(
   [string]$Ref = 'origin/main',
   [string]$Key = "$HOME\.ssh\erp_server",
   [string]$Domain = 'lan',
-  [string]$User = 'erp',     # sudo без пароля (см. deploy/README.md)
+  [string]$User = $env:ERP_SERVER_USER,   # пользователь сервера, sudo без пароля (см. deploy/README.md)
   [string]$GoogleKey = '',   # JSON-ключ erp-reader: кладётся в /opt/erp/config/secrets до установки
   [switch]$Prepare,          # повторить prepare-host.sh (при первой установке идёт сам)
   [switch]$LoadBase,         # после выкладки: deploy/load-real-data.sh base и пароли на этот ПК
@@ -21,6 +21,7 @@ param(
   [string]$SupplymapRepo = (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'SUPPLYMAP')
 )
 $ErrorActionPreference = 'Stop'
+if (-not $User) { throw 'не задан пользователь сервера: -User <имя> или переменная ERP_SERVER_USER' }
 $ssh = @('-i', $Key, '-o', 'StrictHostKeyChecking=accept-new')
 $target = "$User@$Server"
 $sudo = if ($User -eq 'root') { '' } else { 'sudo -n ' }

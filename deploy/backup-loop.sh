@@ -21,6 +21,7 @@
 #                         BACKUP_MAX_AGE_HOURS (26).
 # Every dump: a name that is never reused (date, time to the second, -2/-3… when taken), checked with pg_restore --list,
 # its .sha256 written before it appears under its name, never replacing a file. Weekly/monthly copies carry the .sha256.
+# Dumps and their folders are readable by root only; the off-server copy asks for them through backup-read.sh.
 # Every dump and every rotation runs under flock /backups/.lock (restore.sh takes the same lock on the host), so a
 # restore never sees its source replaced or rotated away, and two dumps never run at once (BACKUP_LOCK_WAIT, 3600 s).
 # Before a dump: free space ≥ max(BACKUP_MIN_FREE_MB (1024), 2 × the newest dump), else the dump fails.
@@ -28,6 +29,7 @@
 # last attempt, its result and exit code, failures in a row. A failed nightly dump is retried every
 # BACKUP_RETRY_MINUTES (60) until the next scheduled one; on start, a stale or missing last success means a dump now.
 set -u
+umask 077   # backup-status.json is opened to everybody by write_status
 root=${BACKUP_ROOT:-/backups}
 KEEP_DAILY=${KEEP_DAILY:-7}; KEEP_WEEKLY=${KEEP_WEEKLY:-0}; KEEP_MONTHLY=${KEEP_MONTHLY:-0}
 KEEP_PRE_UPDATE=${KEEP_PRE_UPDATE:-10}; KEEP_PRE_RESTORE=${KEEP_PRE_RESTORE:-10}
@@ -114,6 +116,7 @@ write_dump() {  # dir stem exact(0|1) → <dir>/<stem>.dump + .sha256, never rep
   local dir=$1 stem=$2 exact=$3 base n=1 part hash
   made=""
   mkdir -p "$dir" || { reason="не создан каталог $dir"; return 1; }
+  chmod 700 "$dir" 2>/dev/null || true   # a folder made before 23.12.2026: its older dumps close with it
   base=$stem.dump
   while [ -e "$dir/$base" ] || [ -e "$dir/$base.sha256" ]; do
     if [ "$exact" = 1 ]; then reason="копия $dir/$base уже есть — не заменяю"; return 1; fi
@@ -152,6 +155,7 @@ locked() {  # cmd... — under the backup lock (restore.sh holds it on the host;
 copy_once() {  # kind(weekly|monthly) — one copy per day, with its .sha256
   local dir=$root/$1
   mkdir -p "$dir"
+  chmod 700 "$dir" 2>/dev/null || true
   # shellcheck disable=SC2012  # our own names
   if ls -1 "$dir"/erp_"$(date +%Y-%m-%d)"_*.dump >/dev/null 2>&1; then return 0; fi
   cp -n -- "$made" "$dir/" && cp -n -- "$made.sha256" "$dir/"
@@ -276,6 +280,10 @@ case "${1:-}" in
   --pre-restore) named pre-restore "$root/pre-restore" "$KEEP_PRE_RESTORE" "${2:-}" "${3:-}"; exit ;;
   --health) health; exit ;;
 esac
+# Folders made before 23.12.2026 close here, not at their next dump (some get one a year).
+for folder in daily weekly monthly intraday manual pre-update pre-restore; do
+  [ ! -d "$root/$folder" ] || chmod 700 "$root/$folder" 2>/dev/null || true
+done
 failed=0
 if ! fresh; then
   log "последней удачной копии нет или она старше $MAX_AGE_HOURS ч — копия сейчас"

@@ -11,8 +11,8 @@ id=erp-lan-test-$$
 cleanup() {
   if [ -n "${docker_ok:-}" ]; then
     docker ps -aq --filter "label=com.docker.compose.project=$id" | xargs -r docker rm -f >/dev/null 2>&1
-    docker rm -f "$id-api" >/dev/null 2>&1
-    docker network rm "$id" >/dev/null 2>&1
+    docker rm -f "$id-api" "$id-funnel" "$id-office" >/dev/null 2>&1
+    docker network rm "$id" "$id-funnel" "$id-office" >/dev/null 2>&1
   fi
   rm -rf "$work"
 }
@@ -33,6 +33,11 @@ json_handles "$repo/deploy/Caddyfile" > "$work/main.handles"
 json_handles "$repo/deploy/Caddyfile.lan" > "$work/lan.handles"
 check "three /*.json handles" [ "$(grep -c 'handle /' "$work/main.handles")" = 3 ]
 check "the /*.json handles are the same in both Caddyfiles" cmp -s "$work/main.handles" "$work/lan.handles"
+check "the main Caddyfile believes only the Docker gateway about the visitor" \
+  [ "$(grep -E '^\s*trusted_proxies( |$)' "$repo/deploy/Caddyfile" | tr -s '\t ' ' ')" = " trusted_proxies static 172.16.0.0/12" ]
+check "the LAN Caddyfile believes nobody" bash -c "! grep -q trusted_proxies '$repo/deploy/Caddyfile.lan'"
+caddy=$(sed -n 's/^ *image: *\(caddy:[^ ]*\).*/\1/p' "$repo/deploy/docker-compose.yml")
+check "both listeners run the same Caddy" grep -qF "image: $caddy" "$repo/deploy/docker-compose.lan.yml"
 check ".env.example leaves the LAN listener off" [ "$(grep -c -E '^ERP_LAN_(BIND|NAME|DNS)=$' "$repo/deploy/.env.example")" = 3 ]
 
 if docker info >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then docker_ok=1
@@ -62,10 +67,10 @@ check "LAN compose publishes only the LAN address" \
   [ "$(lan_config ERP_LAN_BIND=192.0.2.10 ERP_LAN_NAME=erp.example.test | ports)" = "caddy-lan 192.0.2.10:443:443" ]
 
 # --- main Caddyfile --------------------------------------------------------------------------------------------------
-for _ in 1 2 3; do docker pull -q caddy:2 >> "$work/out.log" 2>&1 && break; sleep 5; done
+for _ in 1 2 3; do docker pull -q "$caddy" >> "$work/out.log" 2>&1 && break; sleep 5; done
 for domain in :80 erp.example.test; do
   check "deploy/Caddyfile is valid with ERP_DOMAIN=$domain" bash -c "docker run --rm --network none -e 'ERP_DOMAIN=$domain' \
-    -v '$repo/deploy/Caddyfile:/etc/caddy/Caddyfile:ro' caddy:2 \
+    -v '$repo/deploy/Caddyfile:/etc/caddy/Caddyfile:ro' '$caddy' \
     caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >> '$work/out.log' 2>&1"
 done
 
@@ -116,7 +121,7 @@ cat > "$work/api.Caddyfile" <<'S'
 S
 docker network create "$id" >> "$work/out.log" 2>&1
 docker run -d --name "$id-api" --network "$id" --network-alias api -p "127.0.0.1:$api_port:8000" \
-  -v "$work/api.Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 >> "$work/out.log" 2>&1
+  -v "$work/api.Caddyfile:/etc/caddy/Caddyfile:ro" "$caddy" >> "$work/out.log" 2>&1
 
 lan() { PATH="$work/bin:$PATH" bash "$ERP_HOME/app/deploy/lan.sh" "$@" >> "$work/out.log" 2>&1; }
 get() { curl -sS --max-time 10 --noproxy '*' --resolve "$name:$port:127.0.0.1" "$@" 2>> "$work/out.log"; }
@@ -161,4 +166,28 @@ check "lan.sh watch starts it again" lan watch
 check "and it answers" [ "$(get -o /dev/null -w '%{http_code}' "https://$name:$port/api/health")" = 200 ]
 check "lan.sh down" lan down
 check "no container left" [ -z "$(docker ps -aq --filter "label=com.docker.compose.project=$id")" ]
+
+# --- live main Caddyfile: who tells the visitor's address and scheme --------------------------------------------------
+# A request from this machine enters a container from the gateway of its network: 172.16/12 is the way the Funnel comes,
+# any other network stands for a PC with its own address.
+main_caddy() {  # name network-prefix → sets $gateway, $http (its port)
+  local octet
+  gateway=""
+  for _ in 1 2 3 4 5 6 7 8; do
+    octet=$((RANDOM % 250 + 1))
+    docker network create --subnet "$2.$octet.0/24" --gateway "$2.$octet.1" "$id-$1" >> "$work/out.log" 2>&1 && gateway=$2.$octet.1 && break
+  done
+  docker network connect --alias api "$id-$1" "$id-api" >> "$work/out.log" 2>&1
+  http=$(free_port)
+  docker run -d --name "$id-$1" --network "$id-$1" -p "127.0.0.1:$http:80" -e ERP_DOMAIN=:80 \
+    -v "$repo/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$ERP_HOME/status:/srv/status:ro" "$caddy" >> "$work/out.log" 2>&1
+  curl -sS --max-time 10 --noproxy '*' --retry 10 --retry-all-errors --retry-delay 1 -D "$work/$1.headers" -o "$work/$1.body" \
+    -H 'X-Forwarded-For: 198.51.100.4, 203.0.113.9' -H 'X-Forwarded-Proto: https' "http://127.0.0.1:$http/api/health" 2>> "$work/out.log"
+}
+main_caddy funnel 172.29
+check "through the Funnel the api gets the visitor's own address, one, and https" grep -q '^xff=203\.0\.113\.9 proto=https ' "$work/funnel.body"
+check "and the browser gets no HSTS" bash -c "grep -q '^HTTP/1.1 200' '$work/funnel.headers' && ! grep -qi '^strict-transport-security' '$work/funnel.headers'"
+main_caddy office 10.213
+check "a PC is known by its own address and scheme, whatever it writes" grep -qF "xff=$gateway proto=http " "$work/office.body"
+check "and the api's headers pass as they are" grep -qi '^strict-transport-security' "$work/office.headers"
 finish ""

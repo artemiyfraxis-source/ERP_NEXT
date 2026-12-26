@@ -13,6 +13,8 @@ DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
 ENTRYPOINT = Path(__file__).resolve().parents[1] / "docker-entrypoint.sh"
 SQLALCHEMY_POOL = 5 + 10  # a process without ERP_DB_POOL_SIZE / ERP_DB_MAX_OVERFLOW (the outbox worker, a CLI)
 CLIS_AT_ONCE = 3  # update.sh's migration + integrity snapshot + an operator's `erp.sh cli`
+HOST_GB = 61  # what the shop server reports (23.12.2026)
+SYSTEM_GB = 6  # what no container may count on: the host itself and a share of the file cache
 RESERVED = 3 + 2  # superuser_reserved_connections + pg_dump of the backup container and a psql
 
 
@@ -52,6 +54,34 @@ def test_parallel_queries_get_shared_memory_and_workers_fit():
     assert _default(db["shm_size"]) not in {"", "64m", "64mb"}
     assert int(settings["max_parallel_workers"]) <= int(settings["max_worker_processes"])
     assert int(settings["max_parallel_workers_per_gather"]) <= int(settings["max_parallel_workers"])
+
+
+def _gigabytes(value: str) -> float:
+    value = _default(value) if str(value).startswith("${") else str(value)
+    found = re.fullmatch(r"(\d+)(g|gb|m|mb)", value.lower())
+    assert found, value
+    return int(found.group(1)) / (1024 if found.group(2) in {"m", "mb"} else 1)
+
+
+def test_the_ceilings_of_the_other_containers_leave_the_database_its_memory():
+    """All at once, a rehearsal beside the working production: every ceiling reached and PostgreSQL's worst case (its
+    buffers plus a sort in each connection) still fit the host. The database itself has no ceiling."""
+    services = yaml.safe_load((DEPLOY / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
+    rehearsal = yaml.safe_load((DEPLOY / "docker-compose.rehearsal.yml").read_text(encoding="utf-8"))["services"]
+    services |= yaml.safe_load((DEPLOY / "docker-compose.lan.yml").read_text(encoding="utf-8"))["services"]
+    database = services.pop("db")
+    assert "mem_limit" not in database
+    settings = _postgres_settings(database)
+    postgres = _gigabytes(settings["shared_buffers"]) + \
+        int(_default(settings["max_connections"])) * _gigabytes(settings["work_mem"]) + \
+        _gigabytes(settings["maintenance_work_mem"])
+    ceilings = {name: _gigabytes(service["mem_limit"])
+                for name, service in [*services.items(), *((f"rehearsal {n}", s) for n, s in rehearsal.items())]}
+    assert sum(ceilings.values()) + postgres <= HOST_GB - SYSTEM_GB, (ceilings, postgres)
+    # The ceiling is for a runaway request, not for daily work: 2 GB for each API process.
+    assert ceilings["api"] >= 2 * int(_default(services["api"]["environment"]["ERP_API_WORKERS"]))
+    for service in [*services.values(), *rehearsal.values()]:
+        assert service["memswap_limit"] == service["mem_limit"]
 
 
 def test_the_rehearsal_and_local_runs_stay_on_one_process_and_postgres_defaults():

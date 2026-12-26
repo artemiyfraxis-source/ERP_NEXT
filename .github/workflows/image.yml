@@ -1,0 +1,51 @@
+# Builds the server image as deploy/update.sh does and starts it with the production compose files on a throwaway database
+# (test/deploy/image-start.sh), then takes it through a whole update with a migration
+# (test/deploy/update-real.sh) and an installation of `main` through the update to this commit
+# (test/deploy/first-release-real.sh). Without it the first build of a changed Dockerfile happens on the shop's server.
+# A workflow of its own, not a job of check.yml: it runs only for the paths below, and the merge gate (scripts/ops/pr-gate.sh)
+# reads check.yml, where every job must be green — a skipped one is not. For these paths look at this one too before a
+# merge. Drafts are not left out: few PRs touch these files, and a broken image is better known before the review.
+name: image
+
+on:
+  pull_request:
+    paths: &paths
+      - Dockerfile
+      - .dockerignore
+      - deploy/**
+      - test/deploy/image-start.sh
+      - test/deploy/update-real.sh
+      - test/deploy/first-release-real.sh
+      - backend/requirements*
+      - backend/docker-entrypoint.sh
+      - frontend/package*
+      - .github/workflows/image.yml
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  image:
+    # Never on our own runners: they live on the server, and this one takes port 80.
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Сборка образа и запуск на пустой базе
+        run: bash test/deploy/image-start.sh
+      - name: С main на этот коммит прежними сценариями
+        run: |
+          git fetch -q --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+          sudo bash test/deploy/first-release-real.sh
+      - name: Обновление с миграцией по всему протоколу
+        run: sudo bash test/deploy/update-real.sh

@@ -64,7 +64,8 @@ run_script "$work/with"
 check "exit 0" [ "$rc" = 0 ]
 check "snapshot → upgrade → snapshot → compare" \
   [ "$(calls)" = "db_integrity snapshot|alembic upgrade head|db_integrity snapshot|db_integrity compare|" ]
-check "snapshots written to INTEGRITY_DIR" [ -s "$work/integrity/before.json" ] && [ -s "$work/integrity/after.json" ]
+check "snapshots written to INTEGRITY_DIR" [ -s "$work/integrity/before.json" ]
+check "snapshots written to INTEGRITY_DIR (2)" [ -s "$work/integrity/after.json" ]
 
 case_name="compare finds differences"
 run_script "$work/with" FAKE_COMPARE_RC=1

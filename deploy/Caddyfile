@@ -1,5 +1,16 @@
+{
+	servers {
+		# Tailscale Funnel comes to port 80 through the Docker gateway: only from there X-Forwarded-For and -Proto are read,
+		# so the API sees the visitor's address and https. A shop PC comes from its own address and is taken by it.
+		trusted_proxies static 172.16.0.0/12
+		trusted_proxies_strict
+	}
+}
 {$ERP_DOMAIN} {
 	encode zstd gzip
+	# The name behind the Funnel also leads to the LAN listener (Caddyfile.lan): no year-long HSTS on it, as there.
+	@proxied remote_ip 172.16.0.0/12
+	header @proxied -Strict-Transport-Security
 	# Banner «Обновление не установилось»: deploy/auto-update.sh writes it on the host, the site polls it.
 	handle /update-status.json {
 		root * /srv/status
@@ -16,6 +27,8 @@
 		file_server
 	}
 	handle {
-		reverse_proxy api:8000
+		reverse_proxy api:8000 {
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 }

@@ -6,8 +6,10 @@ name: erp-lan
 
 services:
   caddy-lan:   # not `caddy`: on the shared network that name belongs to the main one
-    image: caddy:2
+    image: caddy:2@sha256:0c994536bddb66445885237f1a5dcc1916bccea922661c76b4e9fc24061f9b52
     restart: unless-stopped
+    mem_limit: 512m
+    memswap_limit: 512m
     ports: ["${ERP_LAN_BIND:?set ERP_LAN_BIND in config/.env}:443:443"]
     environment:
       ERP_LAN_NAME: ${ERP_LAN_NAME:?set ERP_LAN_NAME in config/.env}

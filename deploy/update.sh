@@ -3,8 +3,11 @@
 #   бэкап → прогон на копии → сверка количеств строк → только потом прод.
 # auto-update.sh / push.ps1 unpack the new tree into $ERP_HOME/app.new and run this script from there.
 #  1. free disk ≥ ERP_MIN_FREE_PCT (20%) for backups and Docker, else refuse;
-#  2. build the new image as erp-next:candidate (production keeps running erp-next:latest);
+#  2. build the new image as erp-next:candidate (production keeps running erp-next:latest); fetch the images the new
+#     compose files name by digest and the server does not have yet — before anything is stopped;
 #  3. ALWAYS a pre-update dump: backups/pre-update/erp_<stamp>.dump + .sha256 (own rotation, 10), stack brought up if down;
+#     then the sort order of text (step «collation»): the version every database recorded = the one of the running PostgreSQL
+#     = the C library of the PostgreSQL image the new version names; else refuse — indexes on text would be read wrongly;
 #  4. migrations the new version brings = its alembic head vs alembic_version of production;
 #     none → no rehearsal; DESTRUCTIVE = True in one of them and its id not in status/migration-approved → stop
 #     («нужна отмашка владельца»); otherwise rehearse.sh on a copy of the dump (red → stop, production untouched);
@@ -12,6 +15,8 @@
 #     snapshot → alembic upgrade head → snapshot → compare on production (rehearse.sh migrate-script);
 #  6. candidate becomes erp-next:latest, `up -d`, /api/health?db=1 must name the head revision;
 #     then the LAN HTTPS listener if it is installed (lan.sh up; its failure is only a note in the result);
+# Time: systemd stops the whole run after 45 minutes (install-auto-update.sh). Past 25 it refuses to begin anything that
+# touches the production (step «time»): the update is red, the production untouched, the next run is faster.
 #  7. status/update-result.json {ok, step, message, revision, …} for the banner; exit 1 on any stop.
 # The API never migrates on start (backend/docker-entrypoint.sh): it refuses a database that is not at its head.
 set -euo pipefail
@@ -33,6 +38,7 @@ migrate_sh=$(bash "$new/deploy/rehearse.sh" migrate-script)
 health_py=$(bash "$new/deploy/rehearse.sh" health-script)
 rehearse="$new/deploy/rehearse.sh"
 
+started=${ERP_UPDATE_STARTED:-$(date +%s)}   # auto-update.sh: its own start, the fetch counts too
 step=start head="" db_rev="" approve="" finished=0
 mkdir -p "$status_dir"
 
@@ -46,8 +52,8 @@ write_result() {  # ok(true|false) message
   {
     printf '{"ok": %s, "step": %s, "message": %s, "revision": %s' "$1" "$(json_str "$step")" "$(json_str "$2")" \
       "$(json_str "$code_rev")"
-    printf ', "migration": %s, "db_revision": %s, "approve": %s, "at": %s' "$(json_str "$head")" \
-      "$(json_str "$db_rev")" "$(json_str "$approve")" "$(json_str "$(date '+%d.%m.%Y %H:%M')")"
+    printf ', "migration": %s, "db_revision": %s, "approve": %s' "$(json_str "$head")" \
+      "$(json_str "$db_rev")" "$(json_str "$approve")"
     # The button workflow (update-server.yml) waits for a finished_at later than its own start: UTC ISO 8601.
     printf ', "finished_at": %s}\n' "$(json_str "$(date -u '+%Y-%m-%dT%H:%M:%SZ')")"
   } > "$tmp"
@@ -67,6 +73,13 @@ on_exit() {
   fi
 }
 trap on_exit EXIT
+
+in_time() {  # what is about to begin
+  local spent=$(( ($(date +%s) - started) / 60 ))
+  [ "$spent" -lt "${ERP_UPDATE_BUDGET_MIN:-25}" ] && return 0
+  step="time"
+  fail "прошло $spent мин, на $1 времени уже не хватит — прод не тронут. Долго качаются образы — скачать их заранее (deploy/README.md «Образы и пакеты»)"
+}
 
 free_pct() { df -P "$1" | awk 'NR == 2 { if ($2 > 0) print int($4 * 100 / $2); else print 0 }'; }
 wait_db() {  # erp.sh
@@ -124,7 +137,18 @@ if ! docker build -t "$candidate" --build-arg "APP_REVISION=$code_rev" -f "$new/
   docker build -t "$candidate" --build-arg "APP_REVISION=$code_rev" -f "$new/Dockerfile" "$new" || fail "новая версия не собралась — сервер работает на прежней"
 fi
 
+step=images
+images=$(sed -n 's/^ *image: *\([^ ]*@sha256:[0-9a-f]\{64\}\).*/\1/p' "$new"/deploy/docker-compose*.yml | sort -u)
+for image in $images; do
+  docker image inspect "$image" >/dev/null 2>&1 && continue
+  in_time "новые образы"
+  echo "== $(date -Is) новый образ $image"
+  timeout -k 10 300 docker pull -q "$image" || { sleep 15; timeout -k 10 300 docker pull -q "$image"; } ||
+    fail "не скачался образ ${image%%@*} — сервер работает на прежней версии"
+done
+
 # 3. Pre-update backup, always.
+in_time "копию и переключение"
 step=backup
 prod_erp=$prod/deploy/erp.sh
 "$prod_erp" up -d db backup || fail "не поднялись база и копирование — обновление не начато"
@@ -132,6 +156,22 @@ wait_db "$prod_erp" || fail "база не отвечает — обновлен
 pre_update_dump "$prod_erp" "$stamp" || fail "копия базы перед обновлением не снята или не прошла проверку sha256"
 dump=$pre_dir/erp_$stamp.dump
 echo "== копия базы: $dump"
+
+# 3a. The sort order of text comes from the C library of the PostgreSQL image. Asked before the new container exists: when
+# it differs, nothing of the production has been changed or restarted and there is nothing to take back.
+step=collation
+pg_image=$(sed -n 's/^ *image: *\(postgres:[^ ]*\).*/\1/p' "$new/deploy/docker-compose.yml" | head -1)
+new_libc=$(docker run --rm --network none --entrypoint getconf "$pg_image" GNU_LIBC_VERSION | awk '{ print $2 }' | tr -d '\r') || new_libc=""
+[ -n "$new_libc" ] || fail "не определена версия сортировки в образе ${pg_image%%@*} новой версии"
+# libc collations only. No recorded version («-») is not a mismatch: template0 never has one, nor has a database in «C».
+collations=$("$prod_erp" exec -T db psql -U erp -d erp -tAF ' ' -c "SELECT datname, coalesce(datcollversion, '-'),
+  coalesce(pg_database_collation_actual_version(oid), '-') FROM pg_database WHERE datlocprovider = 'c' ORDER BY 1") || fail "не прочитаны версии сортировки баз"
+while read -r name recorded actual; do
+  [ -n "$name" ] && [ "$recorded" != - ] || continue
+  if [ "$recorded" != "$actual" ] || [ "$recorded" != "$new_libc" ]; then
+    fail "сортировка базы $name: записана $recorded, у работающего PostgreSQL $actual, в новом образе $new_libc — нужна переиндексация (deploy/README.md «Образы и пакеты»); прод не тронут"
+  fi
+done <<< "$(tr -d '\r' <<< "$collations")"
 
 # 4. What the new version brings.
 step=plan
@@ -197,6 +237,7 @@ else
 fi
 
 # 5. Code switch (from here production changes).
+in_time "переключение"
 step=switch
 if [ "$new" != "$prod" ]; then
   rm -rf "$ERP_HOME/app.prev"
@@ -283,7 +324,25 @@ if [ "${ETK_AUTO_REVISION:-}" = 1 ] || grep -qs '^ETK_AUTO_REVISION=1' "$ERP_HOM
 else
   "$erp" cli python -m app.workflows.etk_refresh --all --dry-run || echo "Пробный запуск ревизий ЭТК не прошёл" >&2
 fi
-"$erp" cli python -m app.modules.identity.issue_logins --out /app/data/import/logins.csv || echo "Логины не выданы" >&2
+# Списки выданных паролей и перенесённая локальная база лежат в config/ (только root), а не в import/, которую читает API:
+# папку списков видит лишь разовый контейнер, который их пишет (его пользователь — 10001).
+logins=$ERP_HOME/config/logins
+if ! { mkdir -p "$logins" && chmod 700 "$logins"; }; then
+  echo "Папка списков входов не создана: $logins — старые списки не перенесены, логины не выданы" >&2; logins=""
+fi
+[ -z "$logins" ] || chown 10001 "$logins" 2>/dev/null || true
+for file in "$ERP_HOME"/import/logins*.csv "$ERP_HOME"/import/real.db*; do
+  # import/ belongs to the container's user: a link there is not followed, and modes change only in root's own folder.
+  { [ -n "$logins" ] && [ -f "$file" ] && [ ! -L "$file" ]; } || continue
+  name=$(basename "$file") own=$ERP_HOME/config/.moving-$stamp
+  case "$name" in *.csv) to=$logins/$name ;; *) to=$ERP_HOME/config/$name ;; esac
+  [ ! -e "$to" ] || to=${to%.*}-$stamp.${to##*.}
+  if ! { mv -n -- "$file" "$own" && [ -f "$own" ] && [ ! -L "$own" ] && chmod 600 "$own" && mv -n -- "$own" "$to"; }; then
+    echo "не перенесён из import/: $name" >&2
+    [ ! -L "$own" ] || rm -f -- "$own"
+  fi
+done
+[ -z "$logins" ] || "$erp" run --rm -v "$logins:/logins" api python -m app.modules.identity.issue_logins --out /logins/logins.csv || echo "Логины не выданы" >&2
 # The auto-update timer and command come from this repo too: refresh them when they are installed.
 if [ -f /etc/systemd/system/erp-auto-update.timer ]; then
   bash "$prod/deploy/install-auto-update.sh" >/dev/null || echo "Таймер автообновления не обновлён" >&2

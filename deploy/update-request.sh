@@ -8,6 +8,8 @@ export ERP_HOME=${ERP_HOME:-/opt/erp}
 REPO=${ERP_GIT_REPO:-git@github.com:artemiyfraxis-source/ERP_NEXT.git}
 key=$ERP_HOME/config/github-deploy-key
 seen=$ERP_HOME/status/update-request.seen
+slug=${ERP_GITHUB_REPO:-$(printf '%s' "$REPO" | sed 's#^.*github\.com[:/]##; s#\.git$##')}
+github_api=${ERP_GITHUB_API:-https://api.github.com}
 [ -f "$key" ] || exit 0
 export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 # Every GitHub step is time-bounded (19.11.2026: a stalled fetch hung 33 min and blocked the release). On a timeout we
@@ -24,9 +26,31 @@ req=$(printf '%s' "$lsout" | cut -f1)
 if [ ! -f "$seen" ]; then echo "$req" > "$seen"; exit 0; fi
 [ "$(cat "$seen")" = "$req" ] && exit 0
 echo "запрос обновления $req"
-# Approval of a destructive migration rides in the request commit message («approve=<rev>»). Read it only from the
-# update-request branch commit itself; a request without it clears any earlier approval.
-approved=""
+# Approval of a destructive migration rides in the request commit message («approve=<rev> run=<id>»). Read it only from
+# the update-request branch commit itself; a request without it clears any earlier approval. The message is only a
+# pointer: the approval counts when GitHub says that run is the button of `main`, pressed by the repository owner for this
+# very revision. Otherwise the update goes on without it, and update.sh stops at a destructive migration.
+confirmed() {  # revision run → 0 yes, 1 no, 2 GitHub gave no answer
+  local answer code
+  [ -n "$2" ] || return 1
+  answer=$(curl -sS --max-time 30 -H 'Accept: application/vnd.github+json' -w '\n%{http_code}' \
+    "$github_api/repos/$slug/actions/runs/$2" 2>/dev/null) || return 2
+  code=${answer##*$'\n'}
+  case "$code" in 200) ;; 404) return 1 ;; *) return 2 ;; esac
+  printf '%s' "${answer%$'\n'*}" | PYTHONIOENCODING=utf-8 python3 -c '
+import json, sys
+slug, revision = sys.argv[1:3]
+run = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+owner = slug.split("/")[0].casefold()
+people = [str((run.get(key) or {}).get("login")).casefold() for key in ("actor", "triggering_actor")]
+sys.exit(0 if (
+    run.get("event") == "workflow_dispatch" and run.get("head_branch") == "main"
+    and str(run.get("path")).split("@")[0] == ".github/workflows/update-server.yml"
+    and str((run.get("repository") or {}).get("full_name")).casefold() == slug.casefold()
+    and people == [owner, owner] and str(run.get("display_title")).split()[-1:] == ["approve=" + revision]
+) else 1)' "$slug" "$1" 2>/dev/null || return 1
+}
+approved="" run="" asked=""
 tmp=$(mktemp -d)
 # Only the commit object is needed: a partial fetch without trees (08.12.2026: at ~20-50 KB/s the full depth-1 tree,
 # ~8 MB, never fit in 120 s and the button hung 45 min; the commit alone is ~70 KB).
@@ -38,9 +62,36 @@ if git init -q --bare "$tmp" 2>/dev/null && git -C "$tmp" remote add origin "$RE
     else echo "не удалось загрузить запрос с GitHub (код $rc), повтор через 2 минуты"; fi
     exit 1  # $seen not updated yet, so the next run retries this same request
   fi
-  approved=$(git -C "$tmp" log -1 --format=%B FETCH_HEAD 2>/dev/null | grep -Eo 'approve=[0-9a-z_]+' | head -n1 | cut -d= -f2)
+  message=$(git -C "$tmp" log -1 --format=%B FETCH_HEAD 2>/dev/null)
+  asked=$(git -C "$tmp" log -1 --format=%ct FETCH_HEAD 2>/dev/null)
+  approved=$(grep -Eo 'approve=[0-9a-z_]+' <<< "$message" | head -n1 | cut -d= -f2)
+  run=$(grep -Eo 'run=[0-9]+' <<< "$message" | head -n1 | cut -d= -f2)
 fi
 rm -rf "$tmp"
+# The server or GitHub was out of reach for long: an update asked for at night must not start in the middle of the shift.
+if [ -n "$asked" ] && [ $(($(date +%s) - asked)) -gt "${ERP_REQUEST_MAX_AGE:-3600}" ]; then
+  echo "запрос устарел (старше часа) — не выполняется"
+  echo "$req" > "$seen"; : > "$ERP_HOME/status/migration-approved"
+  python3 - "$ERP_HOME/status/update-status.json" <<'PY' && mv "$ERP_HOME/status/update-status.json.tmp" "$ERP_HOME/status/update-status.json"
+import datetime, json, os, sys
+path = sys.argv[1] + ".tmp"
+with open(path, "w", encoding="utf-8") as out:
+    json.dump({"ok": False, "kind": "update", "reason": "запрос устарел — нажмите «Обновить сервер» снова", "retry": None,
+               "finished_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}, out, ensure_ascii=False)
+os.chmod(path, 0o644)
+PY
+  exit 0
+fi
+if [ -n "$approved" ]; then
+  confirmed "$approved" "$run"; rc=$?
+  if [ "$rc" = 2 ]; then
+    echo "GitHub не ответил, кто дал отмашку на миграцию $approved, повтор через 2 минуты"
+    exit 1  # $seen not updated yet, so the next run retries this same request
+  elif [ "$rc" != 0 ]; then
+    echo "отмашка на миграцию $approved не учтена: её даёт только владелец кнопкой «Обновить сервер»"
+    approved=""
+  fi
+fi
 echo "$req" > "$seen"
 mkdir -p "$ERP_HOME/status"
 printf '%s

@@ -1,7 +1,8 @@
 # Fraxis ERP Next — one image for the API, the outbox worker and the one-off CLIs (migrations, imports).
 # Build context is the repo root; see deploy/README.md.
 
-FROM node:22-slim AS web
+# Base images by digest, Python packages by hash: deploy/README.md «Образы и пакеты» — how to move them.
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS web
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 # Lockfile-only layer: cached while package*.json is unchanged. The npm cache mount (BuildKit) survives failed builds,
@@ -31,22 +32,23 @@ RUN npm run build && npm run build:tcgen
 ARG APP_REVISION=
 RUN node scripts/write-version.mjs dist
 
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 TZ=Europe/Moscow
 WORKDIR /app/backend
 # Node.js runs the techcard generator form without a browser (app.workflows.techcards_all generate).
 # tesseract (rus+eng) + poppler's pdftoppm: OCR of a paper УПД from the warehouse scanner (warehouse/receipt_ocr.py).
 RUN apt-get update && apt-get install -y --no-install-recommends nodejs tesseract-ocr tesseract-ocr-rus poppler-utils \
     && rm -rf /var/lib/apt/lists/*
-COPY backend/requirements.lock.txt ./
-RUN pip install -r requirements.lock.txt
+COPY deploy/requirements.hashed.txt /tmp/requirements.hashed.txt
+RUN pip install --require-hashes -r /tmp/requirements.hashed.txt && rm /tmp/requirements.hashed.txt
 COPY backend/ ./
 COPY scripts/ /app/scripts/
 # The Windows scan/print agent: the server hands out install.ps1 / agent.ps1 and tells old agents to update.
 COPY tools/print-agent/agent.ps1 tools/print-agent/install.ps1 /app/tools/print-agent/
 COPY --from=web /src/frontend/dist /app/frontend/dist
 COPY --from=web /src/frontend/dist-tools /app/frontend/dist-tools
-RUN useradd --system --uid 10001 erp && chown -R erp /app
+# The code, the site and the agent files stay root's; the process owns only its data folder.
+RUN useradd --system --uid 10001 erp && mkdir -p /app/data/import && chown -R erp /app/data
 USER erp
 EXPOSE 8000
 # main.py serves /app/frontend/dist itself (parents[2] of app/main.py), so one process covers site + API.

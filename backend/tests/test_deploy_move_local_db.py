@@ -41,7 +41,7 @@ NOW = datetime(2026, 12, 22, 9, 0)
 
 def test_the_server_is_asked_before_anything_is_stopped():
     steps = (QUESTION, "auto-update-local.ps1') -Uninstall", "'erp.stop') (Get-Date", "& scp @ssh", "./erp.sh backup-now",
-             "trap './erp.sh up -d api worker", "./erp.sh stop api worker", "sqlite_to_postgres.py --sqlite")
+             "trap 'rm -f ../../import/real.db; ./erp.sh up -d api worker", "./erp.sh stop api worker", "sqlite_to_postgres.py --sqlite")
     places = [TEXT.index(step) for step in steps]
     assert places == sorted(places)
 
@@ -159,6 +159,26 @@ def test_a_refusing_server_leaves_the_local_erp_running(tmp_path):
 
 
 @pytest.mark.skipif(POWERSHELL is None, reason="нужен PowerShell")
+@pytest.mark.parametrize(("script", "arguments", "given"), [
+    ("move-local-db.ps1", ["-SourceZone", "Europe/Berlin"], {}),
+    ("move-local-db.ps1", ["-SourceZone", "Europe/Berlin"], {"ERP_SERVER": "127.0.0.1"}),
+    ("move-local-db.ps1", ["-SourceZone", "Europe/Berlin"], {"ERP_SERVER_USER": "nobody"}),
+    ("push.ps1", ["-Server", "127.0.0.1"], {}),
+], ids=["move", "move-without-the-user", "move-without-the-address", "push-without-the-user"])
+def test_without_the_server_in_the_environment_nothing_is_called(tmp_path, script, arguments, given):
+    bin_dir, log = tmp_path / "bin", tmp_path / "calls.log"
+    _stand_ins(bin_dir)
+    # Called from a script, as from a window: with -File Windows PowerShell leaves $PSScriptRoot empty in the defaults of push.ps1.
+    call = tmp_path / "call.ps1"
+    call.write_text(f"[Console]::OutputEncoding = [Text.Encoding]::UTF8\n& '{SCRIPT.with_name(script)}' {' '.join(arguments)}\n",
+                    encoding="utf-8-sig")
+    done = _powershell(call, bin_dir, **{"ERP_SERVER": "", "ERP_SERVER_USER": "", "CALLS": str(log), "SAYS": "0", "NO_COLOR": "1", **given})
+    assert done.returncode != 0 and not log.exists()
+    said = "".join((done.stdout + done.stderr).replace("|", " ").split())  # the console breaks lines anywhere, pwsh with a «|»
+    assert "ERP_SERVER_USER" in said
+
+
+@pytest.mark.skipif(POWERSHELL is None, reason="нужен PowerShell")
 def test_a_free_server_lets_the_move_go_on(tmp_path):
     (tmp_path / "demo" / "backend" / "erp.stop").mkdir(parents=True)  # erp.stop cannot be written: the move ends right there
     done, calls, demo = _move(tmp_path, server_says=0)
@@ -233,6 +253,7 @@ case " $FAILS " in *" $step "*) exit 10 ;; esac  # the worst code to fail with: 
     log = tmp_path / "opt" / "erp" / "app" / "deploy" / "calls.log"
     calls = log.read_bytes().decode().split("\n")[:-1] if log.exists() else []
     assert " ".join(call.split(" ")[0] for call in calls) == steps, done.stderr
+    assert not (tmp_path / "opt" / "erp" / "import" / "real.db").exists()  # the API's folder keeps no copy, whatever the end
     assert done.returncode == ends if ends is not None else done.returncode not in (0, UNTOUCHED)
     if ends == 0:
         assert calls[3].endswith(" --yes") and calls[4] == "up up -d api worker"
