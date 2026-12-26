@@ -36,6 +36,7 @@ from .application import (
     pack_shipment, pick_shipment, queue_project, register_good, rollback_acceptance, rollback_shipped, set_project_addressee, set_requested, set_tk_note,
     ship_project, unpick_line, update_documents,
 )
+from .customers_api import add_customer_routes
 from .item_correction import CorrectionNote
 from .suggestions import addressee_suggestions
 from .documents import build_box_labels, build_delivery_note, build_packing_lists, storekeeper_signature
@@ -623,25 +624,7 @@ def project_addressee_suggestions(
         for item, result in zip(found, results)]}
 
 
-def _usage_result(usage) -> dict:
-    return {"value": usage.value, "extra": usage.extra, "uses": usage.uses, "last_project": usage.last_project,
-            "last_used_at": usage.last_used_at.isoformat() if usage.last_used_at else None}
-
-
-@router.get("/customers")
-def customers_directory(
-    _principal: Annotated[Principal, Depends(shipping_view_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)],
-) -> dict:
-    """Справочник заказчиков отгрузки: адреса, получатели и ТК с числом применений — для чтения."""
-    with uow_factory() as uow: rows = _run(lambda: uow.customers.summaries())
-    return {"customers": [{
-        "id": row.id, "name": row.name, "inn": row.inn, "last_project": row.last_project, "upd_type": row.upd_type,
-        "updated_at": row.updated_at.isoformat() if row.updated_at else None, "projects": list(row.projects),
-        "addresses": [_usage_result(item) for item in row.addresses],
-        "contacts": [_usage_result(item) for item in row.contacts],
-        "carriers": [_usage_result(item) for item in row.carriers],
-    } for row in rows]}
+add_customer_routes(router, editor=shipping_editor_principal, uow_factory=shipping_uow_factory, run=_run)
 
 
 @router.get("/project-addressees")

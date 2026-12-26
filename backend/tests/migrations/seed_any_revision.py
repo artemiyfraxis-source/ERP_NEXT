@@ -100,10 +100,21 @@ def seed(engine: Engine, rows: int = ROWS) -> dict[str, int]:
                 for index, value in enumerate(values):
                     value.update(tab="ob", equipment_model_id=parents["equipment_model_id"][index % len(parents["equipment_model_id"] )],
                                  fields={"Тип": "Оборудование", "Наименование": "Тестовый станок", "Инв. номер": f"ОБ.{index + 1:03}"})
+            if table.name == "production_vna_port_cables" and not _different_cards(values, parents["vna_id"]):
+                continue
             connection.execute(table.insert(), values)
             inserted[table.name] = len(values)
         _seed_terminal_keys(connection, metadata, inserted)
     return inserted
+
+
+def _different_cards(values, cards) -> bool:
+    """0278: the VNA, its two cables and its two permanent adapters are five different cards (`ck_vna_port_cables_…`), the generic
+    fill gives one card to all of them. Fewer than five cards — no adapters; fewer than three — no row (False)."""
+    for index, value in enumerate(values):
+        own = [cards[(index + step) % len(cards)] for step in range(5)]
+        value.update(zip(("vna_id", "cable1_id", "cable2_id", "adapter1_id", "adapter2_id"), own if len(cards) >= 5 else own[:3] + [None, None]))
+    return len(cards) >= 3
 
 
 _TERMINAL_KEYS = "terminal_article_keys"
@@ -413,6 +424,14 @@ _COUPLED_VALUES: dict[tuple[str, str], Any] = {
 # the one value that needs them: a seeded tech record is `tab = 'ter'` (the first literal of the БД.ТЕР card CHECKs,
 # 0115), and a БД.ТЕР row is always in a list (0155_ter_lug_kind).
 _OVER_CHECK: dict[tuple[str, str], Any] = {
+    # 0279: a seeded customer value is not sorted out — no record, no who/when; a seeded main record is not archived.
+    **{("shipping_customer_uses", name): None for name in ("address_id", "contact_id", "decided_at")},
+    ("shipping_customer_uses", "decided_by"): "",
+    ("shipping_customer_uses", "sets_carrier"): False,
+    # Two composite keys share `customer_id` (the address's and the recipient's): a seeded shipment names neither.
+    **{("shipments", name): None for name in ("address_id", "contact_id")},
+    ("shipping_customer_addresses", "archived_at"): None,
+    ("shipping_customer_contacts", "archived_at"): None,
     # 0190: the generic sample job is TSPL; marking evidence belongs only to gdi_png jobs.
     ("warehouse_label_jobs", "format"): "tspl",
     **{("warehouse_label_jobs", name): None for name in (

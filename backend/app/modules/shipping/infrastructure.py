@@ -114,10 +114,26 @@ ADDRESSEE_PACK_CHECK = (
 )
 
 
+# Откуда в справочнике заказчиков взят текст доставки (0279); показывают и печатают по-прежнему текст.
+# Адрес и получатель отправки — того же заказчика (составные ключи), поэтому без заказчика их нет.
+SHIPMENT_CUSTOMER_CHECK = (
+    "ck_shipments_customer_records", "customer_id IS NOT NULL OR (address_id IS NULL AND contact_id IS NULL)")
+
+
+def _directory_key(table: str, column: str) -> ForeignKey:
+    target = {"customer_id": "shipping_customers", "address_id": "shipping_customer_addresses",
+              "contact_id": "shipping_customer_contacts"}[column]
+    return ForeignKey(f"{target}.id", name=f"fk_{table}_{column.removesuffix('_id')}", ondelete="RESTRICT")
+
+
 class ShipmentRow(Base):
     __tablename__ = "shipments"
     __table_args__ = (
         Index("ix_shipments_created_id", "created_at", "id"),
+        CheckConstraint(SHIPMENT_CUSTOMER_CHECK[1], name=SHIPMENT_CUSTOMER_CHECK[0]),
+        *(ForeignKeyConstraint([f"{kind}_id", "customer_id"], [f"{table}.id", f"{table}.customer_id"],
+                               name=f"fk_shipments_{kind}", ondelete="RESTRICT")
+          for kind, table in (("address", "shipping_customer_addresses"), ("contact", "shipping_customer_contacts"))),
         CheckConstraint(SHIPMENT_NO_UPD_CHECK[1], name=SHIPMENT_NO_UPD_CHECK[0]),
     )
 
@@ -153,6 +169,9 @@ class ShipmentRow(Base):
     # Разрешение «отгрузить без УПД» (0162): имя разрешившего и время; пусто — нет разрешения.
     no_upd_approved_by: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
     no_upd_approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    customer_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), _directory_key("shipments", "customer_id"), nullable=True, index=True)
+    address_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True, index=True)
+    contact_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True, index=True)
     __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
 
 
@@ -675,6 +694,8 @@ class ProjectAddresseeRow(Base):
     pack_decided: Mapped[bool] = mapped_column(Boolean(), nullable=False, default=False, server_default="0")
     pack_decided_by: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
     pack_decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    address_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), _directory_key("shipping_project_addressees", "address_id"), nullable=True, index=True)
+    contact_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), _directory_key("shipping_project_addressees", "contact_id"), nullable=True, index=True)
     __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
 
 
@@ -1550,6 +1571,8 @@ class ItemAddresseeRow(Base):
     override_fields: Mapped[str] = mapped_column(String(255), nullable=False)
     updated_by: Mapped[str] = mapped_column(String(255), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    address_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), _directory_key("shipping_item_addressees", "address_id"), nullable=True, index=True)
+    contact_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), _directory_key("shipping_item_addressees", "contact_id"), nullable=True, index=True)
     __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
 
 
