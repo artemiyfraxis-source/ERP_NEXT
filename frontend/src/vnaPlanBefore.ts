@@ -120,7 +120,7 @@ const NOTHING: Asked = { found: null, error: "", at: null, ports: null, doubt: 0
  *  `chosen` — переходы или пару в `target` выбрал человек: так и спрашиваем. */
 export function usePlanBefore(target: VnaBenchTarget | null, chosen: boolean, fields: VnaBenchSessionInput, choice: StandPortChoice | null, state: VnaBenchState, openError: string, freed: () => void) {
   const [seen, setSeen] = useState<Asked>(NOTHING), [known, setKnown] = useState(true), [attempt, setAttempt] = useState(0), [hidden, setHidden] = useState(() => document.hidden);
-  const about = target && known ? chosen ? target : bareTarget(target) : null, bench = benchKey(state), keyOf = (one: VnaBenchTarget) => JSON.stringify([one, fields, attempt]);
+  const about = target && known ? chosen ? target : bareTarget(target) : null, bench = benchKey(state), keyOf = (one: VnaBenchTarget) => JSON.stringify([one, fields, state.stand?.port_cables?.version ?? 0, attempt]);
   const now = { key: about ? keyOf(about) : "", bench, openError, tick: (seen.found?.closed || seen.doubt && openError && Date.now() - seen.doubt >= READ_MS) && !hidden && looksFree(state) && state !== seen.at ? state : null };
   const was = useRef<typeof now>({ ...now, key: "" }), request = useRef(0), waiting = useRef(false), advising = useRef(false);
   useEffect(() => () => { request.current += 1; }, []);
