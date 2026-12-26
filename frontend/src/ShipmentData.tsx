@@ -283,7 +283,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
     const records = canEditHead && !shipped ? directory.changes(pickup) : {};
     const summary = canEditHead && !records.contact_id ? problemSummary(deliveryProblems({ phone }, { phone: shipment.phone })) : "";
     if (summary) { setError(summary); return; }
-    setSaving(true); setError(""); setWarning("");
+    setSaving(true); setError(""); setWarning(""); setDeliveryNotice("");
     try {
       let current = shipment;
       let head: Record<string, unknown> = {};
@@ -393,10 +393,10 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
         ? `Отправка старше ${SHIPPED_DAYS} дней: позицию в ней исправляет руководитель командной строкой на сервере.` : undefined} />
       {error && <div className="error-banner" role="alert">{error}</div>}
       {warning && <p className="warning-inline" role="status">Сохранено. {warning}</p>}
-      {deliveryNotice && <p className="ship-data-sub" role="status">{deliveryNotice}</p>}
+      {deliveryNotice && <p className="warning-inline" role="status">{deliveryNotice}</p>}
       <div className="ship-actions"><span className="ship-actions-end">
         {canEditHead && <button type="button" className="secondary" disabled={saving || reading} onClick={async () => {
-          setSaving(true); setError(""); setDeliveryNotice("");
+          setSaving(true); setError(""); setWarning(""); setDeliveryNotice("");
           try {
             const { shipment: refreshed, warnings } = await shippingApi.head(shipment.id, { version: shipment.version, refresh_delivery: true });
             adopt(refreshed); setUpdType(refreshed.upd_type ?? "");

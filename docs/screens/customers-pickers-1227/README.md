@@ -50,6 +50,24 @@
 | Доставка КБ внутри карточки проекта | [2560](project-2560.png) | [1920](project-1920.png) | [1366](project-1366.png) | [1024](project-1024.png) | [390](project-390.png) |
 | Данные отправки проекта внутри карточки | [2560](data-2560.png) | [1920](data-1920.png) | [1366](data-1366.png) | [1024](data-1024.png) | [390](data-390.png) |
 
+## После сохранения: слова сервера и отправка с прежним текстом
+
+| Состояние | 2560 | 1920 | 1366 | 1024 | 390 |
+|---|---|---|---|---|---|
+| Данные доставки проекта: прежняя доставка осталась в упакованной отправке | [2560](card-warning-2560.png) | [1920](card-warning-1920.png) | [1366](card-warning-1366.png) | [1024](card-warning-1024.png) | [390](card-warning-390.png) |
+| Данные отправки проекта: то же | [2560](data-warning-2560.png) | [1920](data-warning-1920.png) | [1366](data-warning-1366.png) | [1024](data-warning-1024.png) | [390](data-warning-390.png) |
+| Данные отправки: перепечатать PL и DN | [2560](shipment-warning-2560.png) | [1920](shipment-warning-1920.png) | [1366](shipment-warning-1366.png) | [1024](shipment-warning-1024.png) | [390](shipment-warning-390.png) |
+| Данные отправки: «Взять данные КБ» | [2560](shipment-refresh-2560.png) | [1920](shipment-refresh-1920.png) | [1366](shipment-refresh-1366.png) | [1024](shipment-refresh-1024.png) | [390](shipment-refresh-390.png) |
+| Карточка отправки на доске: перепечатать PL и DN | [2560](board-warning-2560.png) | [1920](board-warning-1920.png) | [1366](board-warning-1366.png) | [1024](board-warning-1024.png) | [390](board-warning-390.png) |
+| Карточка отправки на доске: трек записан по прежним данным | [2560](board-track-2560.png) | [1920](board-track-1920.png) | [1366](board-track-1366.png) | [1024](board-track-1024.png) | [390](board-track-390.png) |
+| Упаковка в отправку с УПД: слова сервера в сообщении | [2560](pack-said-2560.png) | [1920](pack-said-1920.png) | [1366](pack-said-1366.png) | [1024](pack-said-1024.png) | [390](pack-said-390.png) |
+| «+ Заявка»: адрес убрали в архив, пока окно открыто | [2560](request-refused-2560.png) | [1920](request-refused-1920.png) | [1366](request-refused-1366.png) | [1024](request-refused-1024.png) | [390](request-refused-390.png) |
+| Данные отправки: запись поправили, в отправке прежний текст — вписанный, «Доставка закреплена за этой отправкой» | [2560](shipment-kept-2560.png) | [1920](shipment-kept-1920.png) | [1366](shipment-kept-1366.png) | [1024](shipment-kept-1024.png) | [390](shipment-kept-390.png) |
+| Карточка отправки на доске: та же отправка | [2560](board-kept-2560.png) | [1920](board-kept-1920.png) | [1366](board-kept-1366.png) | [1024](board-kept-1024.png) | [390](board-kept-390.png) |
+
+![Прежний текст отправки, 1366](shipment-kept-1366.png)
+![Прежняя доставка осталась, 1366](card-warning-1366.png)
+
 ## Разбор построенного (design-critique, ui-guidelines-audit)
 
 | Находка | Важность | Решение |
