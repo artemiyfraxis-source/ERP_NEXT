@@ -148,7 +148,7 @@ class _Sheet:
         give = ZERO if other_unit else min(need, self._left(lot))
         self._offer_row(line, lot, f"{lot.grn} — проверьте", need, give, unknown=other_unit)
         self.given[lot.lot_id] = self.given.get(lot.lot_id, ZERO) + give
-        what = ", ".join(part for part in (stock.article, stock.name) if part) if stock is not None else ""
+        what = ", ".join(part for part in dict.fromkeys((stock.article, stock.name)) if part) if stock is not None else ""
         why = f"партия в {stock.unit}, нужно в {line.unit}" if other_unit else offer.note.removesuffix(" — проверьте")
         if ZERO < give < need:
             why += f"; в партии {shown_quantity(give)} из {_amount(need, line.unit)}"

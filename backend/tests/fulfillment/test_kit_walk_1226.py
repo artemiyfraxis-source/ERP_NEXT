@@ -3,20 +3,20 @@
 целым числом; счёт позиций в сообщениях; «проект отменён». Количества на складе проверяются рядом с каждым новым словом."""
 
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import select
 
-from app.main import app
 from app.modules.fulfillment.application import DeleteFulfillmentCommand, delete_fulfillment
 from app.modules.fulfillment.infrastructure import FulfillmentRequestRow
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.production.plan import PLAN_KINDS, PlanEvent, PlanProjectSnapshot
 from app.modules.warehouse.domain import StockLot
-from app.shared.clock import shop_now
+from app.shared.events import AuditEvent
+from app.shared.persistence import AuditEventRow
 from tests.factories import Actor
 from tests.fulfillment.test_pick_api import NOW, PROJECT, env, reserved_on  # noqa: F401
 
@@ -204,7 +204,7 @@ def test_the_sheet_marks_a_lookalike_and_never_calls_it_a_shortage(env):
     assert brief(printed) == [("НВ4 0,5 красный", f"{wire.grn} — проверьте", "1A1 · ЦАР", "24", "—", "10")]
     assert "НЕДОБОР" not in printed["note"]
     assert printed["note"].startswith(
-        "ПРОВЕРЬТЕ ПАРТИЮ: НВ4 0,5 красный — PPM.26.000003 «НВ-4 0.5 красный, НВ-4 0.5 красный»: похоже по наименованию; "
+        "ПРОВЕРЬТЕ ПАРТИЮ: НВ4 0,5 красный — PPM.26.000003 «НВ-4 0.5 красный»: похоже по наименованию; "
         "в партии 10 из 24 м"
     )
 
@@ -303,9 +303,11 @@ def test_a_cancelled_kb_is_not_part_of_the_order_and_a_free_text_project_keeps_i
 # ── Кто держит партию (KIT-07) ────
 
 
-def _note(client, kb: str, project: str = PROJECT) -> tuple[str, str]:
-    return next((position["group"], position["note"]) for position in order(client, project)["positions"]
-                if position["kb"] == kb and position["group"] != "picked")
+def _note(client, kb: str, project: str = PROJECT) -> tuple[bool, str]:
+    """(нечего взять, кто держит). Группа и партии по нулю — прежние: старый экран видит то же, что раньше."""
+    position = next(item for item in order(client, project)["positions"] if item["kb"] == kb and item["group"] != "picked")
+    assert position["group"] == "similar" and {lot_["free"] for lot_ in position["lots"]} == {"0"}
+    return position["nothing_to_take"], position["note"]
 
 
 def test_a_lot_wholly_in_this_request_is_not_somebody_elses(env):
@@ -314,11 +316,11 @@ def test_a_lot_wholly_in_this_request_is_not_somebody_elses(env):
     request = kit(client, "КБ1", (*XHP, "40", "шт"))
     client.post(f"/api/issues/{request['id']}/lines/{request['lines'][0]['id']}/bind",
                 json={"version": request["version"], "lot_id": str(housing.id)})
-    assert _note(client, "КБ1") == ("absent", "PPM.26.000002: вся партия уже взята в этот заказ")
+    assert _note(client, "КБ1") == (True, "PPM.26.000002: вся партия уже взята в этот заказ")
     row = items(client)[XHP[1]]
-    assert (row["group"], row["note"], row["lots"]) == ("absent", "не хватает: КБ1 — 15 шт", [])
+    assert (row["group"], row["note"], row["take"], row["nothing_to_take"]) == ("similar", "не хватает: КБ1 — 15 шт", "0", True)
     one = client.get(f"/api/issues/{request['id']}/found").json()["positions"]
-    assert [position["note"] for position in one if position["group"] == "absent"] == [
+    assert [position["note"] for position in one if position["nothing_to_take"]] == [
         "PPM.26.000002: вся партия уже взята в этот заказ"]
 
 
@@ -327,11 +329,11 @@ def test_a_lot_in_another_kb_of_the_project_even_on_the_handout_shelf_is_this_or
     shelf(factory, "PPM.26.000002", "25", *XHP)
     kb1, kb2 = kit(client, "КБ1", (*XHP, "25", "шт")), kit(client, "КБ2", (*XHP, "5", "шт"))
     # Ещё не взято: остаток посчитан для КБ1.
-    assert _note(client, "КБ2") == ("absent", "PPM.26.000002: свободный остаток партии посчитан для КБ1 этого заказа")
+    assert _note(client, "КБ2") == (True, "PPM.26.000002: свободный остаток партии посчитан для КБ1 этого заказа")
     take(client, kb1)
-    assert _note(client, "КБ2") == ("absent", "PPM.26.000002: вся партия уже взята в этот заказ")
+    assert _note(client, "КБ2") == (True, "PPM.26.000002: вся партия уже взята в этот заказ")
     ready(client, kb1)
-    assert _note(client, "КБ2") == ("absent", "PPM.26.000002: вся партия уже взята в этот заказ")
+    assert _note(client, "КБ2") == (True, "PPM.26.000002: вся партия уже взята в этот заказ")
     refused = take(client, kb2)["lines"][0]
     assert (refused["taken"], refused["refused"]) == ("0", "PPM.26.000002: вся партия уже взята в этот заказ")
 
@@ -344,10 +346,10 @@ def test_a_lot_of_another_order_or_shared_with_it_is_said_so(env):
     take(client, ours)
     kit(client, "КБ2", (*XHP, "5", "шт"))
     assert _note(client, "КБ2") == (
-        "absent", "PPM.26.000002: часть партии уже в этом заказе, остальное — в резерве у других заявок")
+        True, "PPM.26.000002: часть партии уже в этом заказе, остальное — в резерве у других заявок")
     kit(client, "КБ1", (*XHP, "5", "шт"), project="777К.1")
     assert _note(client, "КБ1", "777К.1") == (
-        "absent", "по наименованию есть PPM.26.000002, но занята: в резерве у других заявок")
+        True, "по наименованию есть PPM.26.000002, но занята: в резерве у других заявок")
 
 
 # ── Точное совпадение артикула и наименования (KIT-12) ────
@@ -411,32 +413,31 @@ def test_a_fractional_need_of_a_composition_is_still_marked_whole_and_metres_spl
 # ── «+ Заявка» (KIT-22) ────
 
 
-def test_a_typed_deadline_that_has_passed_is_refused_and_a_repeat_after_midnight_is_not(env):
-    client, factory, _sessions = env
+def test_a_passed_deadline_is_accepted_with_a_warning(env):
+    """Просроченный заказ набирают именно тогда, когда срок уже прошёл: сервер предупреждает, а не отказывает."""
+    client, _factory, _sessions = env
     body = {"purpose": "Стенд 5", "lines": [{"name": "Клемма", "unit": "шт", "requirement": "5"}]}
     late = client.post("/api/issues", headers={"Idempotency-Key": "late"}, json={**body, "deadline": "2020-01-01"})
-    assert late.status_code == 422
-    assert late.json()["detail"] == "Дедлайн 01.01.2020 уже прошёл — укажите сегодняшний день или позже"
-    with factory() as uow:
-        assert uow.session.scalar(select(func.count()).select_from(FulfillmentRequestRow)) == 0
-    today = {**body, "deadline": NOW.date().isoformat()}
-    made = client.post("/api/issues", headers={"Idempotency-Key": "today"}, json=today)
-    assert made.status_code == 200, made.text
-    app.dependency_overrides[shop_now] = lambda: datetime(2026, 12, 9, 0, 5)  # ответ потерян, повтор после полуночи
-    again = client.post("/api/issues", headers={"Idempotency-Key": "today"}, json=today)
-    assert again.status_code == 200 and again.json()["request"]["id"] == made.json()["request"]["id"]
+    assert late.status_code == 200, late.text
+    assert late.json()["request"]["deadline"] == "2020-01-01"
+    assert late.json()["warnings"] == ["Срок уже прошёл — заявка встанет в «Просрочено»"]
+    today = client.post("/api/issues", headers={"Idempotency-Key": "today"},
+                        json={**body, "deadline": NOW.date().isoformat()})
+    assert today.json()["warnings"] == []
+    missing = client.post("/api/issues", headers={"Idempotency-Key": "none"}, json=body)
+    assert missing.status_code == 422 and missing.json()["detail"] == "Укажите дедлайн."
 
 
-@pytest.mark.parametrize(("stock", "status", "events"), [
-    ("10", "Укомплектован", ["fulfillment.completed", "fulfillment.created"]), ("3", "Новая", ["fulfillment.created"]),
+@pytest.mark.parametrize(("extra", "stock", "status", "events"), [
+    ({"picked_by_hand": True}, "10", "Укомплектован", ["fulfillment.completed", "fulfillment.created"]),
+    ({"picked_by_hand": True}, "3", "Новая", ["fulfillment.created"]),
+    ({}, "10", "Новая", ["fulfillment.created"]),  # «Заявка по расчёту» и прежний экран
 ])
-def test_a_request_created_with_lots_is_complete_only_when_every_line_is_covered(env, stock, status, events):
-    from app.shared.persistence import AuditEventRow
-
+def test_a_request_with_lots_picked_by_hand_is_complete_when_they_cover_it(env, extra, stock, status, events):
     client, factory, _sessions = env
     lot_ = shelf(factory, "PPM.26.000001", stock, *XHP)
     made = client.post("/api/issues", headers={"Idempotency-Key": "manual"}, json={
-        "purpose": "Стенд 5", "deadline": "2026-12-20",
+        "purpose": "Стенд 5", "deadline": "2026-12-20", **extra,
         "lines": [{"article": XHP[0], "name": XHP[1], "unit": "шт", "requirement": "5", "lot_id": str(lot_.id)}]})
     request = made.json()["request"]
     assert (request["status"], request["version"]) == (status, 1)
@@ -444,6 +445,81 @@ def test_a_request_created_with_lots_is_complete_only_when_every_line_is_covered
     with factory() as uow:
         stored = uow.session.scalars(select(AuditEventRow.event_type).where(AuditEventRow.aggregate_id == UUID(request["id"])))
         assert sorted(stored) == events
+
+
+def test_a_calculation_may_ask_for_a_fraction_of_a_piece(env):
+    client, factory, _sessions = env
+    lot_ = shelf(factory, "PPM.26.000001", "10", *XHP)
+    made = client.post("/api/issues", headers={"Idempotency-Key": "calc"}, json={
+        "purpose": "591К.3", "deadline": "2020-01-01", "short_note": ["DB-9M: нет на складе (−4)"],
+        "lines": [{"article": XHP[0], "name": XHP[1], "unit": "шт", "requirement": "2.5", "lot_id": str(lot_.id)}]})
+    assert made.status_code == 200, made.text
+    assert made.json()["request"]["status"] == "Новая" and reserved_on(factory, lot_.id) == Decimal("2.5")
+    assert [line["requirement"] for line in made.json()["request"]["lines"]] == ["2.5"]
+    assert made.json()["warnings"] == [
+        "Срок уже прошёл — заявка встанет в «Просрочено»",
+        "«Корпус JST XHP-4»: 2,5 шт — штуки не целым числом, проверьте количество"]
+
+
+@pytest.mark.parametrize("field", ["returned_good", "defective_returned", "defective_missing"])
+def test_pieces_come_back_whole_and_a_fraction_only_where_a_fraction_went_out(env, field):
+    client, factory, _sessions = env
+    whole, broken = shelf(factory, "PPM.26.000001", "50", *XHP), shelf(factory, "PPM.26.000002", "50", "KD-3", "Гильза")
+    wire = shelf(factory, "PPM.26.000003", "50", "RG-174", "Кабель RG-174", unit="м")
+    done = kit(client, "КБ1", (*XHP, "20", "шт"), ("KD-3", "Гильза", "2.5", "шт"), ("RG-174", "Кабель RG-174", "20", "м"))
+    take(client, done)
+    issue(client, done)
+    line_of = {line["name"]: line["id"] for line in done["lines"]}
+
+    def back(*names: str, quantity: str):
+        return client.post(f"/api/issues/{done['id']}/return-to-stock", json={
+            "version": fresh(client, done)["version"],
+            "lines": [{"line_id": line_of[name], field: quantity} for name in names]})
+
+    refused = back(XHP[1], "Кабель RG-174", quantity="1.5")
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == "«Корпус JST XHP-4», возврат: штуки — целым числом, а указано 1,5"
+    assert fresh(client, done)["returns"] == []  # не записано ничего, и у метров рядом тоже
+    assert back("Гильза", "Кабель RG-174", quantity="1.5").status_code == 200
+    assert back(XHP[1], quantity="2").status_code == 200
+    with factory() as uow:
+        written = [uow.warehouse.get(item.id).written_off for item in (whole, broken, wire)]
+    good = field == "returned_good"
+    assert written == ([Decimal("18"), Decimal("1"), Decimal("18.5")] if good else [Decimal("20"), Decimal("2.5"), Decimal("20")])
+
+
+# ── Возвраты для «Истории» карточки ────
+
+
+def test_the_list_says_who_returned_what_and_where_it_went(env):
+    client, factory, _sessions = env
+    housing = shelf(factory, "PPM.26.000001", "50", *XHP)
+    done = kit(client, "КБ1", (*XHP, "20", "шт"))
+    take(client, done)
+    issue(client, done)
+    line = done["lines"][0]["id"]
+    assert fresh(client, done)["returns"] == []
+
+    def back(**quantities: str) -> None:
+        response = client.post(f"/api/issues/{done['id']}/return-to-stock", json={
+            "version": fresh(client, done)["version"], "lines": [{"line_id": line, **quantities}]})
+        assert response.status_code == 200, response.text
+
+    back(returned_good="3", defective_returned="1")
+    back(defective_missing="2")
+    row = {"line_id": line, "name": XHP[1], "unit": "шт"}
+    # Оба возврата — в один миг часов теста: порядок между ними не важен.
+    assert sorted(fresh(client, done)["returns"], key=lambda entry: -len(entry["lines"])) == [
+        {"at": NOW.isoformat(), "by": "Кладовщик", "lines": [{**row, "qty": "3", "to": "stock"}, {**row, "qty": "1", "to": "scrap"}]},
+        {"at": NOW.isoformat(), "by": "Кладовщик", "lines": [{**row, "qty": "2", "to": "scrap_missing"}]},
+    ]
+    with factory() as uow:  # старое «Возврат принят» строк не хранило
+        uow.audit.add(AuditEvent(
+            id=uuid4(), aggregate_id=UUID(done["id"]), event_type="fulfillment.return_completed",
+            actor=Actor(name="Прежний кладовщик", department="Склад"), occurred_at=NOW, details={"returned_good": "3"}))
+        assert uow.warehouse.get(housing.id).written_off == Decimal("17")
+        uow.commit()
+    assert [entry["lines"] for entry in fresh(client, done)["returns"] if entry["by"] == "Прежний кладовщик"] == [[]]
 
 
 # ── Счёт позиций и партий (KIT-16) ────

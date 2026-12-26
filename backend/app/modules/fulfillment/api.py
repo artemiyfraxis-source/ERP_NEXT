@@ -94,7 +94,7 @@ from .application import (
 )
 from .domain import (
     PORTION_FROM, DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError,
-    Receiver, kit_title, plural, project_of, shown_quantity,
+    Receiver, broken_piece, kit_title, plural, project_of, shown_quantity,
 )
 from .issue_sheet import build_issue_print_sheet
 from .pick_found import (
@@ -135,6 +135,8 @@ class CreatePayload(BaseModel):
     lines: list[CreateLinePayload] = Field(min_length=1, max_length=500)
     # queueIssueRequest shortNote: shortfalls already known on picking (IssueCalc: «нет на складе»).
     short_note: list[Annotated[str, Field(max_length=1024)]] = Field(default_factory=list, max_length=500)
+    # «+ Заявка»: the person chose every lot himself. Absent («Заявка по расчёту», an old screen) — the request stays «Новая».
+    picked_by_hand: bool = False
 
 
 class CalcPreviewPayload(BaseModel):
@@ -367,6 +369,29 @@ def _result(request: FulfillmentRequest, start: KitStart | None | object = _NO_S
     return body
 
 
+# Where the returned quantity went, by the field of the journal's row (`fulfillment.returned_to_stock`).
+_RETURNED_TO = (("returned_good", "stock"), ("defective_returned", "scrap"), ("defective_missing", "scrap_missing"))
+
+
+def _returns(request: FulfillmentRequest, uow: UnitOfWork) -> list[dict]:
+    """«История» of the card: who returned what and when, from the journal, oldest first. `to`: «stock» — good, back in its
+    lot; «scrap» — a defect handed back; «scrap_missing» — a defect not handed back. The legacy «Возврат принят» kept no
+    lines: an entry with `lines` empty. A request nothing came back on is not looked up."""
+    if not any(line.returned_good or line.defective_returned or line.defective_missing for line in request.lines):
+        return []
+    units = {str(line.id): line.unit for line in request.lines}
+    return [{
+        "at": _stamp(event.occurred_at),
+        "by": event.actor.name,
+        "lines": [
+            {"line_id": row["line_id"], "name": row.get("name", ""), "qty": row[field],
+             "unit": units.get(row["line_id"], ""), "to": to}
+            for row in event.details.get("lines") or () for field, to in _RETURNED_TO if Decimal(row.get(field) or "0") > 0
+        ],
+    } for event in uow.audit.for_aggregate(
+        request.id, ("fulfillment.returned_to_stock", "fulfillment.return_completed"))]
+
+
 def _results(http_request: Request, requests) -> list[dict]:
     """Request results with `workshop_start`/`executor`: one production read per project of the batch."""
     requests = list(requests)
@@ -429,6 +454,7 @@ def requests(
             request.id: handout_place(request, uow) for request in page
             if request.status is FulfillmentStatus.COMPLETE or request.partly_issuable
         }
+        returns = {request.id: _returns(request, uow) for request in page}
     links = links_for_requests(page, getattr(http_request.app.state, "techcards_uow_factory", None))
     # «Сдано больше, чем выдано»: one batched read of production for the whole page (null — production not wired, the
     # kit has no КБ quantity, or its status does not take a confirmation: only PORTION_FROM kits are read, so a 300-row
@@ -464,6 +490,7 @@ def requests(
             line["links"] = links.get(UUID(line["id"]), [])
             if arrivals is not None:
                 line["arrival"] = _arrival_field(arrivals.get(UUID(line["id"])))
+        result["returns"] = returns[request.id]
         result["ready_pieces"] = ready.get(request.id)
         result["over_reported"] = over_reported(result["ready_pieces"], request.pieces_issued, request.pieces_waived)
         if request.id in places:
@@ -695,6 +722,9 @@ def print_return_sheet(
     return _print_response(request_id, uow_factory, now, lambda request, now, _uow: build_issue_return_sheet(request, now))
 
 
+OVERDUE_WARNING = "Срок уже прошёл — заявка встанет в «Просрочено»"
+
+
 @router.post("")
 def create(
     payload: CreatePayload,
@@ -703,7 +733,9 @@ def create(
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
-    return _run(lambda: create_fulfillment(
+    """`warnings` — что сказать человеку, не отказывая: прошедший срок принимается (просроченный заказ набирают именно
+    тогда, когда срок уже прошёл), дробные штуки тоже (их приносит расчёт, руками там не поправить)."""
+    body = _run(lambda: create_fulfillment(
         CreateFulfillmentCommand(
             idempotency_key=idempotency_key,
             purpose=payload.purpose.strip(),
@@ -718,10 +750,14 @@ def create(
             short_note=tuple(payload.short_note),
             actor=principal.actor,
             now=now,
-            typed_deadline=True,
+            picked_by_hand=payload.picked_by_hand,
         ),
         uow_factory(),
     ))
+    warnings = [OVERDUE_WARNING] if payload.deadline is not None and payload.deadline < now.date() else []
+    warnings += [f"«{line.name}»: {shown_quantity(line.requirement)} {line.unit} — штуки не целым числом, проверьте количество"
+                 for line in payload.lines if broken_piece(line.requirement, line.unit)]
+    return {**body, "warnings": warnings}
 
 
 @router.post("/{request_id}/lines/{line_id}/bind")
@@ -1024,6 +1060,7 @@ def _position(position: FoundPosition) -> dict:
         "need": _number(position.need),
         "group": position.group,
         "note": position.note,
+        "nothing_to_take": position.nothing_to_take,
         "match": position.match,
         "lots": [{
             "lot_id": str(lot.lot_id), "grn": lot.grn, "package": lot.package, "free": _number(lot.free),
@@ -1072,8 +1109,8 @@ def project_found(
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """Окно проекта: каждая позиция открытых заявок проекта (КБ по порядку) — «найдено» (точные выдаваемые партии
-    покрывают строку тем, что ей даст резерв), «похоже» (короткая партия, другая единица, нечёткое совпадение), «нет»
-    (`note` — кто держит партию, если она есть), «набрано». `items` — позиции по всем КБ заказа, включая полку выдачи и
+    покрывают строку тем, что ей даст резерв), «похоже» (короткая партия, другая единица, нечёткое совпадение), «нет»,
+    «набрано»; `nothing_to_take` — партия на складе есть, но строке из неё ничего не взять (`note` — кто её держит). `items` — позиции по всем КБ заказа, включая полку выдачи и
     выданные (`kbs[].closed`, `issued`); `positions` и `counts` — только то, что ещё набирают. Только чтение."""
     project = project.strip()
     with uow_factory() as uow:
@@ -1091,7 +1128,7 @@ def _item(item: FoundItem) -> dict:
         "key": item.key, "article": item.article, "name": item.name, "unit": item.unit,
         "need": _number(item.need), "taken": _number(item.taken), "waiting": _number(item.waiting),
         "take": _number(item.take), "issued": _number(item.issued), "group": item.group, "note": item.note,
-        "match": item.match,
+        "nothing_to_take": item.nothing_to_take, "match": item.match,
         "kbs": [{
             "request_id": str(kb.request_id), "kb": kb.kb, "need": _number(kb.need), "taken": _number(kb.taken),
             "waiting": _number(kb.waiting), "take": _number(kb.take), "issued": _number(kb.issued), "closed": kb.closed,

@@ -10,7 +10,7 @@ from decimal import Decimal
 from hashlib import sha256
 import json
 import re
-from typing import Callable, Iterable, Mapping, Protocol, Sequence
+from typing import Callable, Iterable, Protocol, Sequence
 from uuid import UUID, uuid4, uuid5
 
 from app.modules.procurement.domain import StockCover, project_key
@@ -182,9 +182,9 @@ class CreateFulfillmentCommand:
     # How many pieces the КБ is (the kitset run, `kb_quantity_of`): a main kit from a kitset is issued in portions by
     # it; None — a manual request, a «Довыдача»: issued whole only.
     kb_quantity: int | None = None
-    # A person types the date («+ Заявка», «Заявка по расчёту»): one that has passed is refused. A project's kits are
-    # sent with the project's own deadline, overdue or not — never refused for it.
-    typed_deadline: bool = False
+    # A person chose the lots himself («+ Заявка»): with every line covered the request is «Укомплектован» at once, as
+    # after «Взять отмеченные». A request made from a project or a calculation stays «Новая».
+    picked_by_hand: bool = False
 
 
 @dataclass(frozen=True)
@@ -898,10 +898,6 @@ def create_fulfillment(
                     "Idempotency key уже использован для другой заявки"
                 )
             return existing
-        if command.typed_deadline and command.deadline is not None and command.deadline < command.now.date():
-            raise FulfillmentValidationError(
-                f"Дедлайн {command.deadline.strftime('%d.%m.%Y')} уже прошёл — укажите сегодняшний день или позже"
-            )
         kit = kit_key(command.purpose) if command.kind is FulfillmentKind.MAIN else None
         live = uow.fulfillment.live_kit_request(*kit) if kit is not None else None
         if live is not None:
@@ -923,8 +919,8 @@ def create_fulfillment(
         )
         # issueCreateTasks_: a line with a picked lot reserves min(need, БАЛАНС − РЕЗЕРВ) right away; what the lot
         # does not cover becomes a row without a lot (waits for a delivery, shows in НЕДОБОР); a lot that is gone or
-        # empty leaves the whole line waiting. Every line covered → «Укомплектован», as after «Взять отмеченные»
-        # (walkthrough 26.12: a fully reserved request stayed «Новая» and waited for one more press); otherwise «Новая».
+        # empty leaves the whole line waiting. The request stays «Новая» — except one whose lots a person chose and
+        # which they cover in full (`picked_by_hand`, walkthrough 26.12: it waited for one more press).
         reserved = 0
         shortfall = [str(note).strip() for note in command.short_note if str(note).strip()]
         for line, lot_id in zip(command.lines, _picked_lots(command)):
@@ -957,7 +953,7 @@ def create_fulfillment(
             reserved += 1
         written = bool(command.lot_ids or command.short_note)
         created = request
-        if request.fully_reserved:
+        if command.picked_by_hand and request.fully_reserved:
             request = request.mark_complete().stamped(command.now)
         request = replace(request, version=1, shortfall_note="; ".join(shortfall) if written else None)
         uow.fulfillment.add(request)

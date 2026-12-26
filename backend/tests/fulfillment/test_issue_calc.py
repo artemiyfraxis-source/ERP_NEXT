@@ -85,7 +85,7 @@ def test_preview_then_create_through_the_ordinary_request_path(fulfillment_api):
 
     assert created.status_code == 200, created.text
     request = created.json()["request"]
-    assert request["status"] == "Укомплектован"  # every line got its lot (walkthrough 26.12)
+    assert request["status"] == "Новая"
     assert request["shortfall"] == "DB-9M: нет на складе (−4)"
     with factory() as uow:
         assert uow.warehouse.get(wire.id).reserved == Decimal("10")

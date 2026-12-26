@@ -316,11 +316,16 @@ def _positive(value: Decimal, label: str) -> Decimal:
     return normalized
 
 
+def broken_piece(quantity: Decimal, unit: str | None) -> bool:
+    """«1,5 шт»: pieces are counted, not measured."""
+    return _unit_key(unit) in _PIECE_UNITS and Decimal(quantity) != Decimal(quantity).to_integral_value()
+
+
 def require_whole_pieces(quantity: Decimal, unit: str | None, label: str) -> None:
-    """One rule for every quantity a person types («Исправить единицу», «Довыдать», «Есть, не заведено…»): pieces are
-    counted, not measured (walkthrough 26.12: 0,5 шт and 1,5 шт passed). Needs a composition brings are not typed and
-    are not checked."""
-    if _unit_key(unit) in _PIECE_UNITS and Decimal(quantity) != Decimal(quantity).to_integral_value():
+    """One rule for every quantity a person types («Исправить единицу», «Довыдать», «Есть, не заведено…», a return;
+    walkthrough 26.12: 0,5 шт and 1,5 шт passed). Needs a composition or a calculation brings are not typed and never
+    refused — a new request only warns of them."""
+    if broken_piece(quantity, unit):
         raise FulfillmentValidationError(f"{label}: штуки — целым числом, а указано {shown_quantity(quantity)}")
 
 
@@ -1288,12 +1293,22 @@ class FulfillmentRequest:
         expected = {line.id for line in self.lines}
         if set(dispositions) != expected:
             raise FulfillmentValidationError("Укажите результат возврата по каждой позиции")
-        return replace(
-            self,
-            status=FulfillmentStatus.DONE,
-            lines=tuple(line.settle_return(*dispositions[line.id]) for line in self.lines),
-            version=self.version + 1,
-        )
+        lines = tuple(line.settle_return(*dispositions[line.id]) for line in self.lines)
+        self._refuse_broken_returns(dispositions)
+        return replace(self, status=FulfillmentStatus.DONE, lines=lines, version=self.version + 1)
+
+    def _refuse_broken_returns(self, dispositions: Mapping[UUID, tuple[Decimal, Decimal, Decimal]]) -> None:
+        """A return is typed by hand, so pieces come back whole (`require_whole_pieces`) — except of a position that went
+        out as a fraction, or already came back as one before this rule: its rest could never be returned."""
+        fractional = {
+            portion_group_key(line) for line in self.lines
+            if any(broken_piece(value, line.unit) for value in (
+                line.issued, line.returned_good, line.defective_returned, line.defective_missing))
+        }
+        for line in self.lines:
+            if line.id in dispositions and portion_group_key(line) not in fractional:
+                for quantity in dispositions[line.id]:
+                    require_whole_pieces(quantity, line.unit, f"«{line.name}», возврат")
 
     def return_to_stock(
         self,
@@ -1318,6 +1333,7 @@ class FulfillmentRequest:
         )
         if lines == self.lines:
             raise FulfillmentValidationError("Укажите количество возврата хотя бы по одной позиции")
+        self._refuse_broken_returns(dispositions)
         return replace(self, lines=lines, version=self.version + 1)
 
     def cancel(self) -> FulfillmentRequest:

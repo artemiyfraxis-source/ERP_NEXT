@@ -7,9 +7,9 @@
 только своего проекта), и строке хватает того, что даст ей `_reserve_for_kit`: ДОСТУПНО плюс «Со склада» её проекта
 плюс резерв техкарты ЕЁ КБ — резерв техкарты другой КБ этой строке не свободен. Строки идут КБ по порядку, партии по
 ГРН — как резервирует `_fill_line_fifo`, и найденная строка забирает свою часть у строк после неё. Короткая партия,
-другая единица или нечёткое совпадение — «похоже»: такую позицию кладовщик подбирает сам. Партия, из которой строке не
-достанется ничего (вся уже взята, занята, не выдаётся), «похоже» не делает: выбирать нечего — это «нет», а кто её держит,
-говорит `note` («вся партия уже взята в этот заказ», обход 26.12).
+другая единица или нечёткое совпадение — «похоже»: такую позицию кладовщик подбирает сам. Партия есть, но строке из неё
+не достанется ничего (вся уже взята, занята, не выдаётся) — `nothing_to_take`: выбирать нечего, а кто её держит, говорит
+`note` («вся партия уже взята в этот заказ», обход 26.12).
 
 «Набрать найденное» пересчитывает группы в своей транзакции и резервирует только строки, которые там «найдено» (все
 или выбранные), существующим `_fill_line_fifo` — те же правила резерва и журнал привязок, что у «Привязать партии
@@ -77,9 +77,12 @@ class FoundPosition:
     # их не хватает, — для листа набора (не для ответа экрану).
     exact_ids: tuple[UUID, ...] = field(default=(), compare=False)
     # Почему «похоже» (окно набора пишет это в строке): «другая единица», «не хватает: есть 10 шт», «похожий артикул»;
-    # почему «нет», когда партия по наименованию на складе есть, но строке из неё ничего не взять.
+    # кто держит партию, когда строке из неё ничего не взять (`nothing_to_take`).
     note: str = ""
     match: str = ""  # чем совпала первая партия строки (подпись «по наименованию» / «тот же артикул» на экране)
+    # Партия позиции на складе есть, но взять из неё нечего — «Выбрать…» открыло бы пустой список. Группа при этом
+    # прежняя («похоже» с партиями по нулю): экран, который признака не знает, показывает то же, что раньше.
+    nothing_to_take: bool = False
 
 
 def _item(line: FulfillmentLine) -> tuple[str, str]:
@@ -265,7 +268,7 @@ def _project_positions(
 
             item = matches.item(line)
             # Решение координатора RD3: запасной путь по артикулу КД — только когда наименование не нашло НИ ОДНОЙ партии
-            # (ни свободной, ни занятой); нашло, но всё занято — «нет» с причиной, не «найдено» по артикулу.
+            # (ни свободной, ни занятой); нашло, но всё занято — «похоже» с причиной, не «найдено» по артикулу.
             by_name = bool(item.named)
             named_busy = by_name and not any(free_here(lot) for _match, lot in item.named)
             pool, pool_exact = (item.named_pool, item.named_exact) if by_name else (item.by_article, item.article_exact)
@@ -299,12 +302,12 @@ def _project_positions(
                 if free_here(lot):
                     shown.append(_found_lot(lot, initial[lot.id], match=match))
             if named_busy:
-                note = busy_note(item.named[0][1])
-                if shown:  # свободна партия того же артикула КД: выбрать есть из чего; занятые — следом, с нулём
-                    shown += [_found_lot(lot, ZERO, match=match) for match, lot in item.named[:LOTS_SHOWN - len(shown)]]
+                nothing = not shown  # свободна партия того же артикула КД — выбрать есть из чего
+                shown += [_found_lot(lot, ZERO, match=match)  # занята: строке не даёт ничего
+                          for match, lot in item.named[:LOTS_SHOWN - len(shown)]]
                 result.append(FoundPosition(
-                    **base, group=SIMILAR if shown else ABSENT, lots=tuple(shown), note=note,
-                    match=shown[0].match if shown else "",
+                    **base, group=SIMILAR, lots=tuple(shown), note=busy_note(item.named[0][1]),
+                    match=shown[0].match if shown else "", nothing_to_take=nothing,
                 ))
                 continue
             article_only = [lot for match, lot in pool
@@ -315,6 +318,7 @@ def _project_positions(
                                    budget, kb_key) if shown
                 else busy_note(pool_exact[0], "артикулу КД") if pool_exact else "",
                 match=shown[0].match if shown else "", exact_ids=tuple(lot.id for lot in exact),
+                nothing_to_take=not shown and bool(pool_exact),
             ))
     return result
 
@@ -550,7 +554,7 @@ def _take_order(
 def _refusal(position: FoundPosition) -> str:
     if position.group == PICKED:
         return "уже набрана"
-    if position.group == SIMILAR:
+    if position.group == SIMILAR and not position.nothing_to_take:
         return f"{position.note or 'похожий артикул'} — выберите партию"
     return position.note or "на складе нет — ждёт поставки"
 

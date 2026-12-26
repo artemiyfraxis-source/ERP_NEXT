@@ -215,8 +215,8 @@ def test_two_part_numbers_in_the_name_keep_both_lots_similar(env):
 
 
 def test_a_busy_lot_found_by_name_never_lets_the_kd_article_alone_decide(env):
-    """Решение координатора RD3: наименование нашло партию, но она занята — строка не «найдено» по артикулу КД. Выбирать
-    нечего, поэтому это «нет» с причиной, а не «похоже» с пустым выбором (обход 26.12, KIT-07)."""
+    """Решение координатора RD3: наименование нашло партию, но она занята — строка «похоже» с причиной, а не «найдено»
+    по артикулу КД."""
     client, factory, _sessions = env
     smp = lot(factory, "PPM.26.000030", "10", article="SMP-04V-BC", name="Колодка")
     bl = lot(factory, "PPM.26.000031", "10", article="BL2018P-04", name="Корпус")
@@ -225,7 +225,7 @@ def test_a_busy_lot_found_by_name_never_lets_the_kd_article_alone_decide(env):
     assert held["taken"] == 1 and reserved_on(factory, smp.id) == Decimal("10")
     request = kit(client, "КБ1", ("BL2018P-04", "SMP-04V-BC", "2"))
     [position] = client.get(f"/api/issues/projects/{PROJECT}/found").json()["positions"]
-    assert (position["group"], position["lots"]) == ("absent", [])
+    assert position["group"] == "similar" and position["nothing_to_take"] is True
     assert position["note"] == f"по наименованию есть {smp.grn}, но занята: в резерве у других заявок"
     body = take(client, (request, request["lines"][0]["id"])).json()
     assert body["taken"] == 0 and reserved_on(factory, bl.id) == 0

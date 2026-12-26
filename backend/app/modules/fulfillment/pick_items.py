@@ -117,6 +117,7 @@ class FoundItem:
     substitute: bool = False
     picked_relation: str = ""
     issued: Decimal = ZERO  # сколько из взятого уже ушло в цех, по всем КБ
+    nothing_to_take: bool = False  # ждёт, партия на складе есть, но ни одной КБ из неё ничего не взять (`note` — почему)
 
 
 def _exact_lots(matches: _Matches, line: FulfillmentLine, issuable) -> list[StockLot]:
@@ -232,6 +233,7 @@ def _items(
             group, note, match, shown = SIMILAR, similar.note, similar.match, similar.lots
         else:
             group, note, match, shown = ABSENT, next((position.note for position in found if position.note), ""), "", ()
+        held = [position.nothing_to_take for position in found if position.group in (SIMILAR, ABSENT)]
         taken = sum((kb.taken for kb in item_kbs), ZERO)
         if group in (SIMILAR, ABSENT) and taken > 0:
             # Часть уже взята, точных партий больше нет: строка говорит, каким КБ и сколько не хватает (следующая партия
@@ -249,6 +251,7 @@ def _items(
             substitute=relation_of == REPLACED,
             picked_relation=relation_of,
             issued=sum((kb.issued for kb in item_kbs), ZERO),
+            nothing_to_take=group in (SIMILAR, ABSENT) and bool(held) and all(held),
         ))
     return result
 
