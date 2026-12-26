@@ -33,6 +33,9 @@ it("a setup task without a queue row learns from the ETK itself that two wires s
   expect(sourceEtalon([etalon("НВ4 0,5")], together, "T-1", "")).toMatchObject({ etalon: null, partly: null, missing: expect.stringMatching(/^Эталона для этих проводов вместе нет/) });
   expect(sourceEtalon([etalon("НВ4 0,5"), etalon("2×НВ4 0,5")], together, "T-1", "").etalon?.wire).toBe("2×НВ4 0,5");
   expect([sourceTogether(null, etk("0,5 мм² (20 AWG)")), sourceTogether(null, null)]).toEqual([null, null]);
+  // An answer of the queue without the crimps of its row (an older server): the ETK says it.
+  const bare = { kind: "step", key: "s", row: { key: "s" } } as unknown as Parameters<typeof sourceTogether>[0];
+  expect(sourceTogether(bare, etk("2×0,5 мм² (20 AWG)", "причина"))).toEqual(together);
 });
 
 it("takes the cut length and its tolerance from the ETK operation; the long dash crimp height of a press too", () => {

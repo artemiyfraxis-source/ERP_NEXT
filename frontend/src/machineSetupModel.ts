@@ -47,10 +47,10 @@ export function sourceNeeds(line: QueueLine | null, keys: ReadonlySet<string>, e
   return { ...needsFromEtk(etk?.document, etk?.position ?? null), ...lineNeeds(line, keys, etk).needs };
 }
 
-/** Работа обжимает несколько проводов в одном контакте: записи обжима строки очереди (без неё — ЭТК операции) и высота каждой словами. null — таких контактов у неё нет. */
+/** Работа обжимает несколько проводов в одном контакте: записи обжима строки очереди (нет строки или записей в ней — ЭТК операции) и высота каждой словами. null — таких контактов у неё нет. */
 export function sourceTogether(line: QueueLine | null, etk: LineEtk | null): PressRequired["together"] | null {
-  const crimps = line?.kind === "step" ? line.row.crimp ?? [] : null;
-  if (!crimps) return etkPressRequired(etk?.document, etk?.position ?? -1)?.together ?? null;
+  const crimps = line?.kind === "step" ? line.row.crimp ?? [] : [];
+  if (!crimps.length) return etkPressRequired(etk?.document, etk?.position ?? -1)?.together ?? null;
   return !crimps.some((crimp) => sharedContact(crimp.section ?? "")) ? null
     : togetherOf(crimps.map((crimp) => ({ wire: crimp.wire, section: crimp.section, height: crimp.crimp_height, note: crimp.crimp_height_note, gap: crimp.gap })));
 }
