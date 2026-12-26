@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
@@ -109,13 +110,16 @@ def fulfillment_api():
 
 def test_receiver_binds_a_human_selected_lot_and_issues_only_the_complete_kit(fulfillment_api):
     client, lot, factory = fulfillment_api
+    with factory() as uow:  # метры: в конце возвращают полметра, а штуки возвращают только целиком
+        uow.warehouse.add(replace(uow.warehouse.get(lot.id), unit="м", version=lot.version + 1))
+        uow.commit()
     created = client.post(
         "/api/issues",
         headers={"Idempotency-Key": "kitset-35k-s-13-kb-1"},
         json={
             "purpose": "35К.С.13 / КБ-1",
             "deadline": "2026-10-01",
-            "lines": [{"article": "КД-1", "name": "Разъём", "unit": "шт", "requirement": "6"}],
+            "lines": [{"article": "КД-1", "name": "Разъём", "unit": "м", "requirement": "6"}],
         },
     )
     body = created.json()["request"]

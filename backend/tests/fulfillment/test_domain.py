@@ -118,7 +118,7 @@ def test_incomplete_or_issued_request_cannot_bypass_gates():
 
 
 def test_return_records_good_defects_and_consumed_without_exceeding_issued():
-    original = request(line("5"))
+    original = request(replace(line("5"), unit="м"))  # метры: штуки возвращают только целиком
     # a legacy «КБ Выдана» row (issued before a full issue closed the kit): the old two-step return still works
     issued = replace(
         original.bind_line(original.lines[0].id, lot(), Decimal("5")).mark_complete().mark_ready("Полка 1").mark_issued(),

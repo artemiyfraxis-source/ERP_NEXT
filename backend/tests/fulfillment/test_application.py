@@ -143,8 +143,9 @@ def stock(quantity: str, suffix: str) -> StockLot:
 
 
 def test_human_lot_binding_and_whole_kit_issue_are_one_stock_transaction():
-    first_lot = stock("6", "0000001")
-    second_lot = stock("4", "0000002")
+    # Метры: в конце возвращают полметра, а штуки возвращают только целиком.
+    first_lot = replace(stock("6", "0000001"), unit="м")
+    second_lot = replace(stock("4", "0000002"), unit="м")
     uow = Uow(first_lot, second_lot)
     actor = Actor(name="Технолог", department="КБ")
     now = datetime(2026, 9, 22, 8, 0)
@@ -157,7 +158,7 @@ def test_human_lot_binding_and_whole_kit_issue_are_one_stock_transaction():
                 FulfillmentLine.create(
                     article="КД-001",
                     name="Разъём",
-                    unit="шт",
+                    unit="м",
                     requirement=Decimal("10"),
                 ),
             ),
@@ -171,7 +172,7 @@ def test_human_lot_binding_and_whole_kit_issue_are_one_stock_transaction():
             idempotency_key="kitset:591K.3:KB-1:v1",
             purpose="591К.3 / КБ-1",
             deadline=date(2026, 10, 1),
-            lines=(FulfillmentLine.create(article="КД-001", name="Разъём", unit="шт", requirement=Decimal("10")),),
+            lines=(FulfillmentLine.create(article="КД-001", name="Разъём", unit="м", requirement=Decimal("10")),),
             actor=actor,
             now=now,
         ),
