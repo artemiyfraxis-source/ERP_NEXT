@@ -24,6 +24,10 @@ interface Field {
   refusal: RegExp;
 }
 
+/** Строка у кнопок: слова сервера всегда на месте, о непринятом скане — следом, а не вместо них. */
+const Said = ({ error, alert, scan }: { error: string; alert: boolean; scan: boolean }) =>
+  <span className="cust-say tone-danger" role={alert || scan ? "alert" : undefined}>{error}{error && scan && ". "}{scan && SCAN_REFUSED}</span>;
+
 interface FormProps { title: string; action: string; size: "s" | "m"; fields: (values: Values) => Field[]; values: Values; creating?: boolean; error?: string;
   /** Поле тянет за собой другое: при самовывозе ТК снимается. */
   adjust?: (values: Values, changed: string) => Values;
@@ -72,6 +76,7 @@ export function CustomerForm({ title, action, size, fields: fieldsOf, values: cu
   const typed = useHandTyped(JSON.stringify(values), (before) => setValues(JSON.parse(before) as Values));
 
   function set(key: string, raw: string) {
+    typed.answered();  // мышью или вставкой — тоже рука; буквы самого скана идут сюда раньше, чем он узнан
     const value = fields.find((field) => field.key === key)?.clean?.(raw) ?? raw;
     setValues((now) => { const next = { ...now, [key]: value }; return adjust ? adjust(next, key) : next; });
     setErrors((now) => { const { [key]: _gone, "": _general, ...rest } = now; return rest; });
@@ -80,6 +85,7 @@ export function CustomerForm({ title, action, size, fields: fieldsOf, values: cu
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (running.current) return;
+    typed.answered();
     const wrong = Object.fromEntries(fields.flatMap((field) => {
       const value = (values[field.key] ?? "").trim();
       const problem = field.required && !value ? field.required : value && field.key in changed ? field.check?.(value) : undefined;
@@ -123,7 +129,7 @@ export function CustomerForm({ title, action, size, fields: fieldsOf, values: cu
         </div>;
       })}</div>
       <div className="form-actions">
-        <span className="cust-say tone-danger" role={errors[""] || typed.refused ? "alert" : undefined}>{typed.refused ? SCAN_REFUSED : errors[""] || (wrong ? `Не сохранено: исправьте ${countLabel(wrong, ["поле", "поля", "полей"])}` : "")}</span>
+        <Said error={errors[""] || (wrong ? `Не сохранено: исправьте ${countLabel(wrong, ["поле", "поля", "полей"])}` : "")} alert={Boolean(errors[""])} scan={typed.refused} />
         <button type="button" className="secondary" data-window-close="" onClick={close}>Отмена</button>
         <button type="submit" className="primary" disabled={busy} aria-busy={busy || undefined}>{busy ? "Сохраняем…" : action}</button>
       </div>
@@ -191,6 +197,7 @@ export function SameWindow({ value, records, save, close }: {
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (running.current) return;
+    typed.answered();
     if (!picked) { setError("Выберите запись"); return; }
     running.current = true; setBusy(true); setError("");
     try { await save(picked); } catch (reason) { if (live.current) setError(failureText(reason, "Не сохранено")); } finally { running.current = false; if (live.current) setBusy(false); }
@@ -199,8 +206,8 @@ export function SameWindow({ value, records, save, close }: {
     <header><h2>Это то же, что…</h2><button type="button" className="cust-x td-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
     <p>{KIND_WORDS[value.kind]} «{valueText(value)}» относится к записи:</p>
     <div className="cust-pick" role="radiogroup" aria-label="Запись справочника">{records.map((record) => <label key={record.id}>
-      <input type="radio" name="customer_record" checked={picked === record.id} onChange={() => { setPicked(record.id); setError(""); }} /><span>{record.text}</span></label>)}</div>
-    <div className="form-actions"><span className="cust-say tone-danger" role={error || typed.refused ? "alert" : undefined}>{typed.refused ? SCAN_REFUSED : error}</span>
+      <input type="radio" name="customer_record" checked={picked === record.id} onChange={() => { typed.answered(); setPicked(record.id); setError(""); }} /><span>{record.text}</span></label>)}</div>
+    <div className="form-actions"><Said error={error} alert={Boolean(error)} scan={typed.refused} />
       <button type="button" className="secondary" onClick={close}>Отмена</button>
       <button type="submit" className="primary" disabled={busy} aria-busy={busy || undefined}>{busy ? "Сохраняем…" : "Отнести к записи"}</button></div>
   </form></PageWindow>;

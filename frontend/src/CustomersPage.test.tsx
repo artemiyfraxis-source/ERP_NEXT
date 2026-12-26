@@ -136,6 +136,44 @@ describe("скан сканером", () => {
     await waitFor(() => expect(writes()).toHaveLength(1));
   });
 
+  it("после скана слова сервера видны: «Это то же, что…» — скан, выбор мышью, отказ 409 и 422", async () => {
+    cards.b = { ...BIRCH, address_records: [address("a9", "г. Тула, ул. Примерная, д. 5", { main: true }), address("a8", "г. Клин, ул. Старая, д. 3")] } as unknown as Customer;
+    const card = await openCard("ООО «Берёзка»");
+    fireEvent.click(within(within(card).getAllByText("г. Тула, ул. Примерная, д. 5")[0].closest("tr")!).getByRole("button", { name: "Это то же, что…" }));
+    const pick = screen.getByRole("dialog", { name: "Это то же, что…" });
+    const radio = within(pick).getByRole("radio", { name: "г. Клин, ул. Старая, д. 3" });
+    for (const [status, detail] of [[409, "Адрес в архиве: сначала верните его"], [422, "Выберите запись справочника"]] as const) {
+      answer = (call) => call.url.endsWith("/same") ? json({ detail }, status) : undefined;
+      scanInto(radio);
+      expect(within(pick).getByRole("alert")).toHaveTextContent(REFUSED);
+      fireEvent.click(within(pick).getAllByRole("radio").find((item) => !(item as HTMLInputElement).checked)!);
+      expect(within(pick).queryByRole("alert")).toBeNull();  // мышью ответили — о скане больше не говорим
+      scanInto(radio);
+      fireEvent.click(within(pick).getByRole("button", { name: "Отнести к записи" }));  // и сразу кнопкой после скана
+      await waitFor(() => expect(within(pick).getByRole("alert").textContent).toBe(detail));
+      scanInto(radio);
+      expect(within(pick).getByRole("alert").textContent).toBe(`${detail}. ${REFUSED}`);  // новый скан слов сервера не прячет
+    }
+  });
+
+  it("после скана слова сервера видны: реквизиты — общий отказ 409 и 500, вставка снимает слова о скане", async () => {
+    const card = await openCard("ООО «Ромашка»");
+    fireEvent.click(within(card).getByRole("button", { name: "Изменить…" }));
+    const form = await screen.findByRole("dialog", { name: "Реквизиты заказчика" });
+    const comment = within(form).getByLabelText("Комментарий");
+    for (const [status, detail] of [[409, "Заказчик в архиве: сначала верните его"], [500, "Сбой ERP, повторите"]] as const) {
+      answer = (call) => call.method === "PUT" ? json({ detail }, status) : undefined;
+      scanInto(comment);
+      expect(within(form).getByRole("alert")).toHaveTextContent(REFUSED);
+      fireEvent.change(comment, { target: { value: `Вставлено ${status}` } });
+      expect(within(form).queryByRole("alert")).toBeNull();
+      scanInto(comment);
+      fireEvent.click(within(form).getByRole("button", { name: "Сохранить" }));
+      await waitFor(() => expect(within(form).getByRole("alert").textContent).toContain(detail));
+      expect(within(form).queryByText(new RegExp(REFUSED))).toBeNull();
+    }
+  });
+
   it("на вопросе об архиве и на кнопках карточки — ничего не нажимает", async () => {
     const card = await openCard("ООО «Берёзка»");
     for (const name of ["Убрать: Самовывоз", "Изменить…", "В архив…", "Закрыть"]) scanInto(within(card).getByRole("button", { name }));
@@ -307,6 +345,29 @@ describe("карточка", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(lateRefusal("ООО «Берёзка»", new TypeError("fetch"))).toMatch(/проверьте, записалось ли$/);  // связь оборвалась: «не сохранено» было бы догадкой
     expect(lateRefusal("ООО «Берёзка»", new ApiError("Сбой", 500))).not.toContain("Не сохранено");
+  });
+
+  it("поздний отказ снимает удавшееся сохранение того же заказчика — не открытие карточки и не чужое сохранение", async () => {
+    let release: (response: Response) => void = () => undefined;
+    const later = (call: Call) => call.url.endsWith("/hide") ? new Promise<Response>((resolve) => { release = resolve; }) : undefined;
+    let card = await openCard("ООО «Берёзка»");
+    answer = later;
+    fireEvent.click(within(card).getByRole("button", { name: "Убрать: Самовывоз" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Закрыть" }));
+    release(json({ detail: "Заказчик в архиве: сначала верните его" }, 409));
+    const banner = /Не сохранено\. ООО «Берёзка»/;
+    await screen.findByText(banner);
+    answer = () => undefined;
+    const reopen = async (name: string) => { fireEvent.click(rowOf(name)); const found = await screen.findByRole("dialog", { name: `Заказчик ${name}` }); await within(found).findByText("ИНН"); return found; };
+    card = await reopen("ООО «Ромашка»");
+    fireEvent.click(within(card).getByRole("button", { name: "Снять отметку" }));
+    await within(card).findByText("Отметка о проверке снята");
+    fireEvent.click(within(card).getByRole("button", { name: "Закрыть" }));
+    card = await reopen("ООО «Берёзка»");
+    expect(screen.getByText(banner)).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole("button", { name: "Отметить" }));
+    await within(card).findByText("Заказчик проверен");
+    expect(screen.queryByText(banner)).toBeNull();
   });
 
   it("«Это то же, что…» — выбор записи; без записей такой кнопки нет", async () => {

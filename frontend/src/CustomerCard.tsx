@@ -59,7 +59,8 @@ const Rows = <T extends { id: string }>({ label, rows, columns }: { label: strin
 export function CustomerCard({ id, title, canEdit, canOpenProjects, notice: given = null, close, onChanged, onLateRefusal }: {
   id: string; title: string; canEdit: boolean; canOpenProjects: boolean;
   /** Замечание сервера о только что заведённом заказчике. */
-  notice?: string | null; close: () => void; onChanged: (customer: Customer) => void;
+  notice?: string | null; close: () => void; /** `saved` — ответ удавшейся команды, а не перечитанная карточка. */
+  onChanged: (customer: Customer, saved?: boolean) => void;
   /** Карточку закрыли раньше ответа, а сервер отказал: показать на реестре — человек считает, что записалось. */
   onLateRefusal: (text: string) => void;
 }) {
@@ -92,7 +93,7 @@ export function CustomerCard({ id, title, canEdit, canOpenProjects, notice: give
     setBusy(true); setSay(null);
     try {
       const answer = await operation();
-      onChanged(answer.customer);
+      onChanged(answer.customer, true);
       if (!live.current) return null;
       setCustomer(answer.customer);
       if (answer.notice) setNotice(answer.notice);

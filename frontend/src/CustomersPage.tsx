@@ -56,7 +56,9 @@ export function CustomersPage({ principal }: { principal: Principal }) {
   const canEdit = canWrite(principal, "shipping") || canWrite(principal, "shipping_goods");
   const [rows, setRows] = useState<Customer[] | null>(null);
   const [error, setError] = useState("");
-  const [refused, setRefused] = useState("");
+  /** Отказы, пришедшие после закрытия окна, — по одному на заказчика (у нового — «new»): следующее удавшееся сохранение снимает свой. */
+  const [refused, setRefused] = useState<Array<{ id: string; text: string }>>([]);
+  const settle = useCallback((id: string, text = "") => setRefused((now) => [...now.filter((item) => item.id !== id), ...(text ? [{ id, text }] : [])]), []);
   const [attempt, setAttempt] = useState(0);
   const [filter, setFilter] = useUrlChoice<Filter>("filter", FILTERS.map((item) => item.key), "all");
   const [opened, setOpened] = useState<{ id: string; notice?: string | null } | null>(() => (urlParam("customer") ? { id: urlParam("customer") } : null));
@@ -77,9 +79,9 @@ export function CustomersPage({ principal }: { principal: Principal }) {
   const open = useCallback((id: string, notice: string | null = null) => { setOpened({ id, notice }); setUrlParam("customer", id); }, []);
   const close = () => { setOpened(null); setUrlParam("customer", null); };
   /** Ответ карточки или команды встаёт в строку реестра; нового заказчика в списке ещё нет. */
-  const changed = useCallback((customer: Customer) => { fresher.current.set(customer.id, customer); setRows((now) => now && (now.some((row) => row.id === customer.id)
+  const changed = useCallback((customer: Customer, saved = false) => { if (saved) settle(customer.id); fresher.current.set(customer.id, customer); setRows((now) => now && (now.some((row) => row.id === customer.id)
     ? now.map((row) => (row.id === customer.id ? customer : row))
-    : [...now, customer].sort((a, b) => a.name.localeCompare(b.name, "ru")))); }, []);
+    : [...now, customer].sort((a, b) => a.name.localeCompare(b.name, "ru")))); }, [settle]);
   const [width] = useState(() => window.innerWidth);
   const columns = useMemo(() => columnsOf((row) => open(row.id), canEdit, width), [open, canEdit, width]);
   const shown = useMemo(() => (rows ?? []).filter(FILTERS.find((item) => item.key === filter)!.test), [rows, filter]);
@@ -87,7 +89,7 @@ export function CustomersPage({ principal }: { principal: Principal }) {
   return <section className="page customers-page">
     <header className="page-head"><h1>Заказчики</h1></header>
     {error && <div className="error-banner" role="alert">{error} <button type="button" className="link-button cust-inline" onClick={() => setAttempt((count) => count + 1)}>Повторить</button></div>}
-    {refused && <div className="error-banner cust-banner" role="alert"><span>{refused}</span><button type="button" className="secondary small" onClick={() => setRefused("")}>Понятно</button></div>}
+    {refused.map((item) => <div key={item.id} className="error-banner cust-banner" role="alert"><span>{item.text}</span><button type="button" className="secondary small" onClick={() => settle(item.id)}>Понятно</button></div>)}
     {/* Не загрузилось — таблицы нет: пустая сказала бы «заказчиков нет». */}
     {rows === null ? !error && <div className="empty">Загрузка…</div>
       : <DataTable frame label="Заказчики" storageKey="shipping-customers:v2" rows={shown} columns={columns} rowKey={(row) => row.id} exportName="Заказчики" renderAll
@@ -97,12 +99,12 @@ export function CustomersPage({ principal }: { principal: Principal }) {
             onClick={() => setFilter(item.key)}>{item.label} · {rows.filter(item.test).length}</button>)}
           primary={canEdit && <button type="button" className="primary small" onClick={() => startCreating(true)}>+ Заказчик</button>} />}
     {opened && <CustomerCard key={opened.id} id={opened.id} title={rows?.find((row) => row.id === opened.id)?.name ?? "Заказчик"} notice={opened.notice}
-      canEdit={canEdit} canOpenProjects={canSee(principal, "projects")} close={close} onChanged={changed} onLateRefusal={setRefused} />}
+      canEdit={canEdit} canOpenProjects={canSee(principal, "projects")} close={close} onChanged={changed} onLateRefusal={(text) => settle(opened.id, text)} />}
     {creating && <RequisitesForm title="Новый заказчик" action="Завести заказчика" creating close={() => startCreating(false)} save={async (fields) => {
       const own = creation.current;
       const answer = await customersApi.create(Object.fromEntries(Object.entries(nullable(fields, "inn", "kpp", "default_terms")).filter(([, value]) => value)))
-        .catch((reason) => { if (own !== creation.current) setRefused(lateRefusal(fields.name, reason)); throw reason; });
-      changed(answer.customer);
+        .catch((reason) => { if (own !== creation.current) settle("new", lateRefusal(fields.name, reason)); throw reason; });
+      changed(answer.customer); settle("new");
       if (own !== creation.current) return;
       startCreating(false); open(answer.customer.id, answer.notice);
     }} />}
