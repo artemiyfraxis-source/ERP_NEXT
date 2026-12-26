@@ -5,7 +5,7 @@
 правки, доступ к базе и перевод отказов в HTTP."""
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -17,10 +17,17 @@ from app.shared.http_auth import Principal, shipping_view_principal
 
 from .customers import CustomerSummary, OldValue, Usage
 from .customers_application import (
-    ADDED, ADDRESS, CONTACT, HIDDEN, SAME, By, add_record, archive_customer, archive_record, create_customer, edit_customer, edit_record,
+    ADDED, ADDRESS, CONTACT, HIDDEN, RECORD_EVENTS, SAME, VALUE_EVENTS, By, add_record, archive_customer, archive_record, create_customer, edit_customer, edit_record,
     return_value, set_main_record, sort_value,
 )
 from .domain import DeliveryTerms
+
+HISTORY_LIMIT = 200
+# Все события, которые пишет справочник (`customers_application`): чужое событие на тот же ключ в историю не попадает.
+HISTORY_EVENTS = (
+    "shipping.customer_created", "shipping.customer_edited", "shipping.customer_archived", "shipping.customer_restored",
+    "shipping.customer_value_returned", *VALUE_EVENTS.values(), *(name for events in RECORD_EVENTS.values() for name in events.values()),
+)
 
 
 class _Payload(BaseModel):
@@ -94,7 +101,7 @@ def _sent(payload: BaseModel) -> dict:
     return payload.model_dump(exclude_unset=True, exclude={"version"})
 
 
-def _moment(value: datetime | None) -> str | None:
+def _moment(value: date | datetime | None) -> str | None:
     return value.isoformat() if value else None
 
 
@@ -120,6 +127,11 @@ def customer_result(row: CustomerSummary) -> dict:
         "version": row.version, "kpp": row.kpp, "comment": row.comment, "default_terms": row.default_terms,
         "default_carrier": row.default_carrier, "verified_at": _moment(row.verified_at), "verified_by": row.verified_by,
         "archived_at": _moment(row.archived_at), "names": list(row.names),
+        "shipments_count": row.shipments_count, "last_shipped_at": _moment(row.last_shipped_at),
+        # Сами отправки — у карточки и в ответах команд; в списке заказчиков их нет.
+        **({} if row.shipments is None else {"shipments": [{
+            "id": item.id, "number": item.number, "status": item.status, "shipped_at": _moment(item.shipped_at),
+            "created_at": _moment(item.created_at)} for item in row.shipments]}),
         "address_records": [{
             "id": item.id, "text": item.text, "consignee": item.consignee, "comment": item.comment, "main": item.is_main,
             "archived_at": _moment(item.archived_at), "version": item.version} for item in row.address_records],
@@ -147,7 +159,7 @@ def add_customer_routes(router: APIRouter, *, editor: Callable, uow_factory: Cal
         _principal: Reader, uow: Uow,
         archived: Annotated[bool, Query(description="Вместе с архивными")] = False,
     ) -> dict:
-        """Справочник заказчиков: реквизиты, адреса, получатели и накопленные значения с числом применений."""
+        """Справочник заказчиков: реквизиты, адреса, получатели, накопленные значения с числом применений, число отправок."""
         with uow() as opened: rows = run(lambda: opened.customers.summaries())
         return {"customers": [customer_result(row) for row in rows if archived or row.archived_at is None]}
 
@@ -157,6 +169,18 @@ def add_customer_routes(router: APIRouter, *, editor: Callable, uow_factory: Cal
         if row is None:
             raise HTTPException(status_code=404, detail="Заказчик не найден")
         return {"customer": customer_result(row)}
+
+    @router.get("/customers/{customer_id}/history")
+    def customer_history(customer_id: UUID, _principal: Reader, uow: Uow) -> dict:
+        """«История» карточки: события справочника об этом заказчике, новые первыми, последние 200. `more` — были и раньше:
+        весь журнал — в «Системном журнале»."""
+        with uow() as opened:
+            found = run(lambda: opened.customers.history(customer_id, HISTORY_EVENTS, HISTORY_LIMIT))
+            if found is None:
+                raise HTTPException(status_code=404, detail="Заказчик не найден")
+            rows, more = found
+            return {"events": [{"id": str(item.id), "event_type": item.event_type, "actor": item.actor_name,
+                                "occurred_at": _moment(item.occurred_at), "details": item.details} for item in rows], "more": more}
 
     @router.post("/customers")
     def create(payload: CustomerFields, principal: Editor, now: Now, uow: Uow) -> dict:

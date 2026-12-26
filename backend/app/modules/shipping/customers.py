@@ -6,7 +6,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 
 from app.shared.inn import OWN_INNS, inn_valid
 
@@ -252,6 +252,15 @@ class OldValue:
 
 
 @dataclass(frozen=True)
+class CustomerShipment:
+    id: str
+    number: str
+    status: str
+    shipped_at: date | None
+    created_at: datetime
+
+
+@dataclass(frozen=True)
 class CustomerSummary:
     id: str
     name: str
@@ -276,4 +285,8 @@ class CustomerSummary:
     address_records: tuple[AddressRecord, ...] = ()
     contact_records: tuple[ContactRecord, ...] = ()
     values: tuple[OldValue, ...] = ()  # накопленные значения: разобранные и нет
+    # Отправки заказчика без отменённых (`_shipment_owners`): число и последний день отгрузки — у всех, сам список — у карточки.
+    shipments_count: int = 0
+    last_shipped_at: date | None = None
+    shipments: tuple[CustomerShipment, ...] | None = None
     notice: str = ""  # что стоит проверить человеку после команды; отказом не является

@@ -106,7 +106,7 @@ from .workflows import qc_plan_api
 from .workflows import qc_items_api
 from .workflows import batch_passport
 from .workflows import otk_passport_print
-from .workflows import vna_bench_api, vna_bench_checks, vna_control_api, vna_measurement_api, vna_screens_api
+from .workflows import vna_bench_api, vna_bench_checks, vna_control_api, vna_measurement_api, vna_port_cables_api, vna_screens_api
 from .workflows import vna_queue_api
 from .workflows import receiving_by_upd_api
 from .workflows import shipping_upd_scan_api
@@ -262,6 +262,7 @@ app.include_router(otk_passport_print.router)
 app.include_router(vna_measurement_api.router)
 app.include_router(vna_bench_api.router)
 app.include_router(vna_bench_checks.router)
+app.include_router(vna_port_cables_api.router)
 app.include_router(vna_control_api.router)
 app.include_router(vna_queue_api.router)
 app.include_router(vna_screens_api.router)

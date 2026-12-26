@@ -348,6 +348,7 @@ const EVENT_NAMES: Record<string, string> = {
   "production.vna_check_repeat_asked": "Повтор меры в проверке ВАЦ",
   "production.vna_check_abandoned": "Начатая проверка ВАЦ прервана",
   "production.vna_check_piece_removed": "Кабели ВАЦ освобождены после проверки",
+  "production.vna_port_cables_stated": "Указано, какие кабели и переходы стоят на портах ВАЦ",
   "production.vna_control_adapter_appointed": "Назначен контрольный переход ВАЦ",
   "production.vna_reference_curve_approved": "Утверждена эталонная кривая ВАЦ",
   "production.vna_screen_shown": "Экран КСВН показан",
@@ -686,12 +687,16 @@ const CUSTOMER_LABELS: Record<string, string> = {
 const CUSTOMER_WORDS: Record<string, string> = {
   address: "адрес", contact: "получатель", carrier: "ТК", added: "добавлено в справочник", same: "отнесено к записи", hidden: "убрано",
 };
+/** Значение без подписи показывается, только если это слова: не ключ записи, не хеш, не «true» и не время машины. */
+const humanText = (value: unknown) => typeof value === "number" || (typeof value === "string" && !UUID.test(value) && !HASHLIKE.test(value)
+  && !/^(?:true|false|null)$/i.test(value) && !/^\d{4}-\d\d-\d\dT/.test(value));
 function customerDetails(details: Record<string, unknown>): string[] {
   return Object.entries(details).flatMap(([key, value]) => {
     const [, when, base] = /^(?:(before|after)_)?(.+)$/.exec(key) ?? ["", undefined, key];
     // Когда проверил — время самого события; адрес получателя записан ссылкой.
     if (base === "verified_at" || base === "address_id") return [];
     const text = key === "kind" || key === "decision" ? CUSTOMER_WORDS[String(value)] ?? String(value) : String(value ?? "");
+    if (!(base in CUSTOMER_LABELS) && (!text || !humanText(value))) return [];
     const label = CUSTOMER_LABELS[base] ?? "прочее";
     if (!when) return text ? [`${label}: ${text}`] : [];
     return [`${label} ${when === "before" ? "было" : "стало"}: ${text || "—"}`];
