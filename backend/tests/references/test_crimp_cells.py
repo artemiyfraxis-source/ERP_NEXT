@@ -19,7 +19,7 @@ import pytest
 
 from app.modules.references.technology import (
     FOR_SEVERAL, TWICE, UNKNOWN_WORDS, UNREAD, WIRE_AWG_MM2, TerminalRecord, TerminalResolution, TerminalSectionResolution, WireSection, cell_gap, normalize_crimp_text,
-    one_wire_gap, read_crimp_cell, resolve_terminal, scaled_crimp_height, wire_section,
+    one_wire_gap, read_crimp_cell, read_shared_cell, resolve_terminal, scaled_crimp_height, wire_section,
 )
 from tests.references.one_wire_norms import terminals
 
@@ -36,7 +36,9 @@ SEVERAL = [mark.strip() for mark in """
     multi-wire, Multi-wire, multiple wires, together, joined, splice, bundle, combined, parallel, grouped, each wire, more than one wire, more than 1 wire, total section, 2 wires, 2-wire,
     2 pcs, 2 pcs., pcs, 2 pieces, 2 conductors, conductors, 2 cores, дважды, удвоенный, twice, проводов 2, жил - 2, кол-во проводов: 2, количество 2, qty 2, n=2,
     для 2, на 2, for 2, 2-й провод, с другим проводом, ещё один провод, cдвоенный провод, двa провода, oба провода""".split(",")]
-TOGETHER = ["22+22 AWG", "22 + 20 AWG", "0,5+0,5 мм²", "0,5 мм² + 0,35 мм²", "22 AWG+20 AWG", "20+20+22 AWG", "2,5+0,22+0,14 мм²", "AWG 22 + AWG 20", "4+0,5 мм²",
+# The labels the grammar reads: an entry for these wires, which is not for one of them and does not close the cell for it (coordinator 26.12.2026).
+READ_TOGETHER = ["22+22 AWG", "22 + 20 AWG", "0,5+0,5 мм²", "0,5 мм² + 0,35 мм²", "22 AWG+20 AWG", "20+20+22 AWG", "2,5+0,22+0,14 мм²", "4+0,5 мм²", "сдвоенный провод 1,0+0,5 мм²", "2×22 AWG", "3 x 0,5 мм²"]
+TOGETHER = [*READ_TOGETHER, "AWG 22 + AWG 20", "сдвоенный провод 20+20+22 AWG", "сдвоенный 22 AWG",
             "22/22 AWG", "22 / 20 AWG", "22/22", "22&22 AWG", "22 & 20 AWG", "22 и 22 AWG", "22 AWG и 20 AWG", "22 and 22 AWG", "0,5/0,5 мм²", "22-22 AWG", "0,5-0,5 мм²", "2-22 AWG", "(2) 22 AWG",
             "2#22 AWG", "2 AWG 22", "22\\22 AWG", "22|20 AWG"]
 # Said of one wire, or of nothing we know: the reason must not speak of several wires.
@@ -83,11 +85,26 @@ LENDER = replace(ROW, article="L-1", awg_from="30", awg_to="10", pull_force_min=
 
 
 def test_the_cells_the_base_has_are_known():
-    """611 different cells of the mirror and of production (18.12.2026) were read: all but those of three contacts for two wires. Here — the mirror."""
+    """611 different cells of the mirror and of production (18.12.2026) were read: all, but one wire has nothing in those of two contacts that list two wires alone. Here — the mirror."""
     cells = {(cell, force) for row in terminals() for cell, force in ((row.crimp_height, False), (row.pull_force_min, True), (row.pull_force_max, True)) if cell}
     assert len(cells) > 230
-    assert {cell: gap for cell, force in cells if (gap := cell_gap(cell, force))} == {
-        "17 AWG: 1,45 ± 0,05\n16 AWG: 1,52 ± 0,05\nсдвоенный провод 0,5+0,5 мм²: 1,45 ± 0,05\nсдвоенный провод 1,0+0,5 мм²: 1,52 ± 0,05": FOR_SEVERAL}
+    assert {cell: gap for cell, force in cells if (gap := cell_gap(cell, force) or read_shared_cell(cell, force).gap)} == {}
+
+
+def test_an_entry_for_several_wires_is_not_for_one_and_does_not_close_the_cell():
+    """The technologist is told to add «20+20 AWG: …» for a double crimp: the single wires of the contact must keep their norm (coordinator 26.12.2026)."""
+    for label in READ_TOGETHER:
+        assert (cell_gap(f"{label}: 1,10"), cell_gap(f"{label}: 49", force=True)) == (FOR_SEVERAL, FOR_SEVERAL)  # nothing else in the cell
+        for cell in (f"20 AWG: 1,20; {label}: 1,10", f"{label}: 1,10\n20 AWG: 1,20"):
+            row = replace(ROW, crimp_height=cell, pull_force_min=f"20 AWG: 60; {label}: 44")
+            [item] = resolve_terminal((row, LENDER), "T-1", (WIRES[2],)).by_section
+            assert (item.crimp_height, item.pull_force, item.found, item.gap) == ("1,20", "60", True, ""), cell
+    for label in (label for label in TOGETHER if label not in READ_TOGETHER):  # not written so: whose the entry is nobody can say
+        assert cell_gap(f"20 AWG: 1,20; {label}: 1,10") != "", label
+    for cell in ("1,10; 22+20 AWG: 1,20", "22 AWG: 1,10; 22+20 AWG: 1,20; 20+22 AWG: 1,30", "22 AWG: 1,10; 22+20 AWG"):  # a value of nobody, the same wires twice, no value
+        assert cell_gap(cell) == FOR_SEVERAL, cell
+    [thin] = resolve_terminal((replace(ROW, awg_from="22", awg_to="20", crimp_height="22 AWG: 1,00; 22+22 AWG: 1,30; 20 AWG: 1,10"), LENDER), "T-1", (OUTSIDE[0],)).by_section
+    assert (thin.crimp_height, thin.height_from) == ("1,21", "20 AWG")  # a norm is calculated from the entries of one wire
 
 
 @pytest.mark.parametrize(("cell", "force"), [*((cell, False) for cell in KNOWN_HEIGHTS), *((cell, True) for cell in KNOWN_FORCES)])
@@ -111,10 +128,12 @@ def test_what_the_form_shows_and_saves_is_for_one_wire_when_the_cell_is():
 
 
 def test_every_spelling_of_several_wires_says_so_wherever_it_stands():
-    assert len(SPELLINGS) == 185
-    # «22/22» alone may be two values: only beside a unit or a colon it is two sizes.
-    assert {(mark, cell) for mark in SEVERAL for cell in _spelled(mark) if cell_gap(cell) != FOR_SEVERAL} == set()
-    assert {(mark, cell) for mark in TOGETHER for cell in (f"{mark}: 1,10", f"20 AWG: 1,10; {mark}: 1,20", f"{mark}\n1,10") if cell_gap(cell) != FOR_SEVERAL} == {("22/22", "22/22\n1,10")}
+    assert len(SPELLINGS) == 190
+    # «22/22» alone may be two values: only beside a unit or a colon it is two sizes. «2× 20 AWG: 1,20» on a line of its own is an entry the grammar reads.
+    times = {mark for mark in SEVERAL if re.fullmatch(r"[2-6]\s*[×xх]", mark, re.IGNORECASE)}
+    assert {(mark, cell) for mark in SEVERAL for cell in _spelled(mark) if cell_gap(cell) != FOR_SEVERAL} == {(mark, f"22 AWG: 1,10\n{mark} 20 AWG: 1,20") for mark in times} and len(times) == 6
+    assert {(mark, cell) for mark in TOGETHER for cell in (f"{mark}: 1,10", f"20 AWG: 1,10; {mark}: 1,20", f"{mark}\n1,10") if cell_gap(cell) != FOR_SEVERAL} == {
+        ("22/22", "22/22\n1,10"), *((mark, f"20 AWG: 1,10; {mark}: 1,20") for mark in READ_TOGETHER)}
     assert cell_gap("22/22\n1,10") == UNREAD
 
 
@@ -144,12 +163,10 @@ def test_a_wire_takes_the_entry_of_its_size_however_it_is_written(cell, wire, he
 
 
 def test_a_wire_of_no_known_gauge_takes_nothing_from_a_list_by_gauge():
-    """10 мм² is no gauge of the table: main gave such a wire the entry of «0 AWG», which is 53 мм². Two such wires in one contact have it still, to the letter of main (coordinator 26.12.2026)."""
+    """10 мм² is no gauge of the table: main gave such a wire the entry of «0 AWG», which is 53 мм²."""
     row = replace(ROW, awg_from="", awg_to="", mm2_from="6", mm2_to="50", crimp_height="10 AWG: 5,0; 0 AWG: 9,0", pull_force_min="10 AWG: 355; 0 AWG: 1500")
     resolution = resolve_terminal((row, LENDER), "T-1", (wire_section("НВ4 10,0"),))
     assert _left(resolution) == [] and _reasons(resolution) == {""}
-    [item] = resolve_terminal((row, LENDER), "T-1", (wire_section("НВ4 10,0"),), together=True).by_section
-    assert (item.crimp_height, item.pull_force, item.found) == _on_main(row.crimp_height, row.pull_force_min, 0) == ("9,0", "1500", True)
 
 
 @pytest.mark.parametrize("turned", [False, True], ids=["своя строка первая", "чужая строка первая"])
@@ -190,12 +207,11 @@ def test_the_upper_force_is_read_as_the_lower_one(low, high, wire, force):
 
 @pytest.mark.parametrize(("low", "shown"), [("", ""), ("29", "29")])
 def test_a_wire_outside_the_row_is_not_shown_the_list_of_the_upper_force(low, shown):
-    """Beside «нет нормы» main printed it whole; what the row gives every wire alike is still there. Two wires in one contact have what main gives."""
+    """Beside «нет нормы» main printed it whole; what the row gives every wire alike is still there."""
     row = replace(ROW, awg_from="24", awg_to="22", mm2_from="", mm2_to="", crimp_height="1,10", pull_force_min=low, pull_force_max=UPPER)
     for wire in OUTSIDE:
         resolution = resolve_terminal((row, LENDER), "T-1", (wire,))
         assert (resolution.by_section[0].found, resolution.by_section[0].pull_force, resolution.pull_force, resolution.crimp_height) == (False, "", shown, "1,10")
-        assert resolve_terminal((row, LENDER), "T-1", (wire, wire), together=True).pull_force == (f"{low} - {UPPER}" if low else UPPER)
 
 
 @pytest.mark.parametrize(("high", "reason"), [("24 AWG: 35; 22 AWG: 40 (2 провода)", FOR_SEVERAL), ("24 AWG: 35; 22 AWG медный: 40", UNKNOWN_WORDS), ("24 AWG: 35; 24 AWG: 40", TWICE), ("24 AWG: 35 40", UNREAD)])
@@ -288,8 +304,14 @@ class Cells:
         unit = pick(("", "", " мм", " (12 Н)"))
         return text + unit, text if "Н" in unit else text + unit, "12" if "Н" in unit else ""
 
+    def together(self) -> str:
+        """A label of several wires, as the grammar reads it."""
+        pick = self.random.choice
+        (one, two), (own, other) = (self.random.sample(tuple(BESIDE), 2) for _ in range(2))
+        return pick((f"{one}+{two} AWG", f"{one} + {one} AWG", f"{BESIDE[own]}+{BESIDE[other]} мм²", f"сдвоенный провод {BESIDE[own]}+{BESIDE[own]} мм2", f"{one} AWG + {BESIDE[own]} мм²", f"{pick('23')}{pick(('×', ' x ', 'х'))}{one} AWG"))
+
     def known(self, force: bool) -> tuple[str, list[Entry], bool]:
-        """(the cell, its entries, does main read it as a list by size or as one value)."""
+        """(the cell, its entries for one wire, does main read it as a list by size or as one value)."""
         pick, sizes = self.random.choice, self.random.sample(tuple(BESIDE), self.random.randint(1, 5))
         style = pick(("one", "awg", "awg", "awg", "mm2", "mm2", "beside", "before", "mixed"))
         if style == "one":
@@ -308,12 +330,14 @@ class Cells:
             if self.random.random() < .4:  # a range of other gauges, or one that holds the rest
                 text, ends = pick((("36–32 AWG", (36, 32)), ("12-14 AWG", (14, 12)), ("30 - 16 AWG", (30, 16))))
                 labels.insert(self.random.randint(0, len(labels)), (text, ends, None))
+        if self.random.random() < .25:  # and an entry for several wires in one contact: it is nobody's of the others
+            labels.insert(self.random.randint(0, len(labels)), (self.together(), None, None))
         cell, entries = "", []
         for label, awg, mm2 in labels:
             text, value, own = ("—", "", "") if self.random.random() < .1 else self.value(force)
             cell += f"{label}{pick((':', ' :'))} {text}{pick(('; ', ';', chr(10), ' ' + chr(10)))}"
-            entries.append(Entry(awg, mm2, value, own))
-        return cell, entries, all(re.match(r"\d+(?:\s*[–-]\s*\d+)?\s*AWG$", label, re.IGNORECASE) for label, _awg, _mm2 in labels)
+            entries += [Entry(awg, mm2, value, own)] if awg or mm2 else []
+        return cell, entries, all(re.match(r"\d+(?:\s*[–-]\s*\d+)?\s*AWG$", label, re.IGNORECASE) for label, awg, mm2 in labels if awg or mm2)
 
     def unknown(self) -> str:
         """A piece no grammar of one wire knows: a random word, torn by a hyphen, in brackets, a spelling of several wires, a number of nobody, a sign."""
@@ -327,6 +351,14 @@ class Cells:
         piece, places = self.unknown(), [found.end() for found in re.finditer(r"[:;\n]| (?=[\d(])|(?<=\d)(?=$|;|\n| )", cell)] + [0, len(cell)]
         at = self.random.choice(places)
         return f"{cell[:at]} {piece}{self.random.choice((' ', ' ', ': ', '; ', chr(10)))}{cell[at:]}"
+
+
+def _of_one_wire(cell: str) -> str:
+    """The cell without the entries for several wires, as this test reads them: «2 x 18 AWG: …», «22+20 AWG: …»."""
+    size = r"[\d,]+\s*(?:AWG|мм[2²]|mm²)"
+    value = r"(?:—|\d,\d{3}(?:\s*[–±-]\s*\d,\d+)?(?:\s*мм|\s*Н|\s*\(12 Н\))?)"
+    several = re.compile(rf"\s*(?:(?:сдвоенный провод )?(?:[\d,]+\s*(?:AWG|мм²)?\s*\+\s*)+{size}|[2-6]\s*[×xх*]\s*{size})\s*:\s*{value}\s*", re.IGNORECASE)
+    return "\n".join(part for part in re.split(r"[;\n]", cell) if not several.fullmatch(part))
 
 
 def _on_main(height: str, force: str, awg: int, upper: str = "") -> tuple[str, str, bool]:
@@ -401,8 +433,7 @@ def test_every_entry_the_grammar_lets_through_is_the_norm_of_a_wire(seed):
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_a_wire_takes_its_own_entry_and_one_unknown_piece_takes_every_number_away(seed):
-    """Clean cells: a wire of the row takes the entry of its size, a wire outside it a calculated norm or nothing. A cell main reads as a list by size or as one value reads as on main —
-    and of two wires in one contact every cell does, the spoiled ones too."""
+    """Clean cells: a wire of the row takes the entry of its size, a wire outside it a calculated norm or nothing. A cell main reads as a list by size or as one value reads as on main."""
     cells, seen, reasons = Cells(1223 + seed), Counter(), Counter()
     for turn in range(900):
         (height, heights, plain), (force, forces, plain_force) = cells.known(False), cells.known(True)
@@ -429,14 +460,18 @@ def test_a_wire_takes_its_own_entry_and_one_unknown_piece_takes_every_number_awa
             seen["calculated"] += bool(expected[0])
         spoiled = [cells.spoiled(cell) if at in ((turn % 3,), (0, 1), (0, 2), (1, 2))[turn % 4] else cell for at, cell in enumerate((height, force, cells.known(True)[0]))]
         for wire in (cells.random.choice(WIRES), *OUTSIDE, NOBODY):
-            resolution = resolve_terminal((replace(ROW, crimp_height=spoiled[0], pull_force_min=spoiled[1], pull_force_max=spoiled[2]), LENDER), "T-1", (wire,))
+            asked = lambda cells: resolve_terminal((replace(ROW, crimp_height=cells[0], pull_force_min=cells[1], pull_force_max=cells[2]), LENDER), "T-1", (wire,))  # noqa: E731, B023
+            resolution, own = asked(spoiled), [_of_one_wire(cell) for cell in spoiled]
+            if any(cell.strip() and not left.strip() or cell.count(":") != left.count(":") for cell, left in zip(spoiled, own)) and all(left.strip() for left in own):
+                # an entry for several wires among the others: this wire has what it would have without it — its own number or a reason, whatever the words
+                without = asked(own)
+                assert (_left(resolution), any(_reasons(resolution))) == (_left(without), any(_reasons(without))), (spoiled, wire)
+                seen["beside an entry for several"] += bool(_left(resolution))
+                if not any(_reasons(resolution)):
+                    continue
             [reason] = _reasons(resolution)
             assert reason and _left(resolution) == [], (spoiled, wire, resolution)
             reasons[reason] += 1
-        for cell_height, cell_force, cell_upper in ((height, force, upper), spoiled):
-            for wire in WIRES:
-                [item] = resolve_terminal((replace(ROW, crimp_height=cell_height, pull_force_min=cell_force, pull_force_max=cell_upper), LENDER), "T-1", (wire, wire), together=True).by_section
-                assert (item.crimp_height, item.pull_force, item.found, item.gap) == (*_on_main(cell_height, cell_force, wire.awg, cell_upper), ""), (cell_height, cell_force, cell_upper, wire)
     # neither a refusal of everything nor one reason for all
     assert seen["a norm"] > 1500 and seen["as on main"] > 400 and seen["with an upper force"] > 100 and seen["calculated"] > 200 and min(reasons[reason] for reason in (FOR_SEVERAL, UNKNOWN_WORDS, UNREAD)) > 100, (seen, reasons)
 

@@ -14,6 +14,8 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from dataclasses import replace as _replace
 
+from app.shared.crimp_norm import CALCULATED_MARK, SUMMED_MARK, height_sentence, heights_text, notes_text
+
 from .domain.pf_split import generator_split, same_split, validate_coax_finishing
 from .domain.route import (
     Block, Route, RouteError, RouteOp, chain_route, derive_route, parse_route, route_json, route_levels, route_totals,
@@ -3486,16 +3488,13 @@ CALCULATED_NOTE_KEYS = ("crimpHeightNote", "pullForceNote")
 # the frontend in `frontend/src/terminalNormWarnings.json` (contract test `test_terminal_norm_warning_contract.py`).
 MISSING_TERMINAL_NORM = "нет нормы терминала"
 CALCULATED_TERMINAL_NORM = "норма терминала"
-CALCULATED_TERMINAL_MARK = "расчётная"
+CALCULATED_TERMINAL_MARK = CALCULATED_MARK
+SUMMED_TERMINAL_MARK = SUMMED_MARK  # several wires in one contact, the height is for their copper together (`techcard_build._enrich_side`)
 
 
 def _calculated_notes(fields: Mapping[str, Any], key: str) -> str:
-    """The notes `key` of the crimp entries: one note as is; several entries — each with its section («20 AWG — …»)."""
-    entries = [item for item in fields.get("crimpEnds") or [] if isinstance(item, Mapping)]
-    noted = [item for item in entries if item.get(key)]
-    if len({str(item[key]) for item in noted}) == 1 and len(entries) == len(noted):
-        return str(noted[0][key])
-    return "; ".join(dict.fromkeys(f"{item.get('section') or item.get('art')} — {item[key]}" for item in noted))
+    """The notes `key` of the crimp entries (`shared.crimp_norm.notes_text`)."""
+    return notes_text(fields.get("crimpEnds"), key)
 
 
 def _wire_group(labels: Sequence[str]) -> str:
@@ -3517,7 +3516,7 @@ def _crimp_ends(
 ) -> list[dict[str, Any]]:
     """Crimp spec of every contact the operation crimps, per end and wire section — for the contact's line in
     «Комплектующие» and the per-end header chips: ends A/B (one entry for both when the contact and its norms match),
-    wires and section, applicator, crimp height, pull force, strip. An empty value is not in БД.ТЕР («не задано»); `gap` —
+    wires and section, applicator, crimp height, pull force, strip. Several wires in one contact are one entry («2×20 AWG»). An empty value is not in БД.ТЕР («не задано»); `gap` —
     why the base's cells give this wire nothing: who reads the entries must not take a neighbour's number for it."""
     operation_type = str(op.get("type") or "")
     if operation_type not in CRIMP_TYPES:
@@ -3865,18 +3864,15 @@ def _resolve_card(
         if step.kind == "Контроль" and tolerance in {"", "-", "—"}:
             lowered = text.casefold()
             if fields.get("crimpHeight") is not None and re.search(r"datasheet|высота обжима|геометр", lowered):
-                tolerance = f"{fields.get('crimpHeight')} мм".strip()
-                if note := _calculated_notes(fields, "crimpHeightNote"):
-                    tolerance = f"{tolerance} ({note})"
-                    height_named = True
+                tolerance = heights_text(fields.get("crimpHeight"), fields.get("crimpEnds")) or "мм"
+                height_named = height_named or bool(_calculated_notes(fields, "crimpHeightNote"))
             elif fields.get("pullForce") is not None and re.search(r"pull[\s-]?test|разрыв|усилие обрыва", lowered):
                 tolerance = f"{fields.get('pullForce')} Н".strip()
                 if note := _calculated_notes(fields, "pullForceNote"):
                     tolerance = f"{tolerance} ({note})"
         if not height_named and step.kind == "Контроль" and re.search(r"высота обжима", text.casefold()):
             text = f"{text.rstrip()} " + " ".join(
-                f"{item.get('section') or item.get('art')}: {item['crimpHeight']} мм — {item['crimpHeightNote']}."
-                for item in calculated_heights)
+                height_sentence(item.get("section") or item.get("art"), item["crimpHeight"], item["crimpHeightNote"]) for item in calculated_heights)
             height_named = True
         if re.search(r"тестовый\s*рез", text.casefold()) and tolerance.strip() in {"", "-", "—"}:
             tolerance = str(fields.get("cutTolerance") or "")
@@ -3991,10 +3987,12 @@ def _card_missing_mark() -> str:
 
 def _terminal_warnings(op: Mapping[str, Any], position: int, code: str) -> list[str]:
     """«нет нормы терминала …» (both ends in one warning, as before) and, apart, one warning per terminal and reason the base's
-    cells give one wire nothing for (`gap`, `references.technology.cell_gap`), and per terminal whose norm is calculated outside the maker's table."""
+    cells give the wires nothing for (`gap`: `references.technology.cell_gap`, `_shared_norm`), per terminal whose norm is calculated outside the maker's table, and per contact with
+    several wires whose height is that of their copper together."""
     messages: list[str] = []
     gap_messages: list[str] = []
     calculated_messages: list[str] = []
+    summed_messages: list[str] = []
     for norm_key, side_op in (("terminalNorm", op), ("terminalNormB", _side_b_op(op))):
         terminal_norm = op.get(norm_key)
         if not isinstance(terminal_norm, Mapping) or (norm_key == "terminalNormB" and not _endpoint_b(op)):
@@ -4007,6 +4005,10 @@ def _terminal_warnings(op: Mapping[str, Any], position: int, code: str) -> list[
         for item in rows:
             if item.get("gap"):
                 gaps.setdefault(str(item["gap"]), []).append(str(item.get("section") or ""))
+        for item in terminal_norm.get("bySection") or []:
+            if isinstance(item, Mapping) and item.get("crimpHeightSum"):
+                message = f"Операция {position} ({code}): {CALCULATED_TERMINAL_NORM} {terminal} для {item.get('section')} {item['crimpHeightNote']}"
+                summed_messages += [message] if message not in summed_messages else []
         for gap, sections in gaps.items():
             message = f"Операция {position} ({code}): {MISSING_TERMINAL_NORM} {terminal} для {', '.join(sections)}: {gap}"
             gap_messages += [message] if message not in gap_messages else []
@@ -4016,7 +4018,7 @@ def _terminal_warnings(op: Mapping[str, Any], position: int, code: str) -> list[
                             + (f": в базе несколько строк с этим артикулом — {rivals}" if rivals else ""))
         if calculated and not any(f"{CALCULATED_TERMINAL_NORM} {terminal} для" in message for message in calculated_messages):
             calculated_messages.append(_calculated_norm_warning(position, code, terminal, calculated))
-    return ([("; ".join(messages))] if messages else []) + gap_messages + calculated_messages
+    return ([("; ".join(messages))] if messages else []) + gap_messages + calculated_messages + summed_messages
 
 
 NO_PINOUT_WARNING = "нет распиновки"

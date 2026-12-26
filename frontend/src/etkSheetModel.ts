@@ -2,6 +2,7 @@
 // название операции, короткие шаги с числами этого изделия, проверки «что · чем · норма», допуск отдельно от ссылки на
 // норму и «Сдать: … → ПФ k». Чистая логика без React: всё считается при показе из документа ЭТК, выданные ЭТК
 // перевыпускать не нужно. Чего в документе нет — того здесь нет: ни числа «по умолчанию», ни инструмента «обычно».
+import { heightText, marksByLine, withMark } from "./crimpContact";
 import { etkConfigOp } from "./etkPfArt";
 import { crimpText, etkBraidContacts, etkCrimpEnds, etkCutEnds, etkCutLengths, etkIsCoaxBraidCut, etkLengthKdText, etkTolerance, ETK_CHECK_HEIGHT, ETK_CHECK_PULL, ETK_NOT_SET, etkMeasuresText, etkTubePieces, type EtkCrimpEnd } from "./etkDraw";
 import { etkPfPinRows, etkTitle, type EtkDocOperation } from "./etkDocOps";
@@ -82,7 +83,7 @@ const QUANTITY = /\d/;
  *  её нет — вся часть ссылка. Числа нормализованы, как в etkToleranceLines («0,5 - 1,5» → «0,5–1,5»). */
 export function etkSplitTolerance(text: unknown): EtkToleranceSplit {
   const tolerance: string[] = [], reference: string[] = [];
-  str(text).replace(/^\s*допуск\s*:\s*/i, "").split(/\n|;\s+/).map((part) => part.trim()).filter((part) => part && part !== "-")
+  marksByLine(str(text).replace(/^\s*допуск\s*:\s*/i, "")).split(/\n|;\s+/).map((part) => part.trim()).filter((part) => part && part !== "-")
     .forEach((part) => {
       const found: string[] = [];
       let rest = part;
@@ -191,7 +192,7 @@ function crimpEntries(operation: Row, ends: string[]): EtkCrimpEnd[] {
   if (own.length) return own;
   if (!ends.length || !(known(fields.applicator) || known(fields.crimpHeight))) return [];
   const terminal = list(operation.components).filter((row) => /^шт/i.test(str(row.unit))).map((row) => str(row.art || row.name)).find(Boolean) || "";
-  return [{ ends, art: terminal, applicator: str(fields.applicator), crimpHeight: str(fields.crimpHeight), pullForce: str(fields.pullForce) }];
+  return [{ ends, art: terminal, applicator: str(fields.applicator), crimpHeight: str(fields.crimpHeight), crimpHeightNote: str(fields.crimpHeightNote), pullForce: str(fields.pullForce) }];
 }
 
 function endsWord(ends: string[], source: unknown): string {
@@ -211,8 +212,6 @@ const stripValue = (value: unknown) => {
   // Ноль («0», «0,0 мм») — зачистки нет, а не «на 0 мм».
   return /\d/.test(text) && !/^0+(?:[.,]0+)?(?:\s*мм)?$/.test(text) ? text : "";
 };
-/** Расчётная норма — со своей пометкой рядом со значением (владелец 10.12.2026), как в шапке ЭТК. */
-const withNote = (value: string, note?: string) => (note?.trim() ? `${value} (${note.trim()})` : value);
 
 /** Подписи записей обжима: сечение, без него — провод; одинаковые подписи у разных концов — с концом. */
 function entryLabels(entries: EtkCrimpEnd[], source: unknown): string[] {
@@ -231,7 +230,7 @@ function entryNorm(entries: EtkCrimpEnd[], pick: (entry: EtkCrimpEnd) => { value
   const labels = entryLabels(entries, source);
   const rows = entries.map((entry, index) => ({ label: labels[index], ...pick(entry) })).filter((row) => row.value);
   if (!rows.length) return { text: "", note: "" };
-  const shown = rows.map((row) => withNote(row.value, row.note));
+  const shown = rows.map((row) => withMark(row.value, row.note));
   if (new Set(shown).size === 1) return { text: shown[0], note: rows[0].note };
   return {
     text: rows.map((row, index) => `${row.label}: ${shown[index]}`).join("; "),
@@ -307,7 +306,7 @@ function crimpDrafts(operation: Row, ends: string[]): Draft[] {
     // Сечение, без него — провод: две записи одного конца без подписи на станке не различить.
     const label = entry.section?.trim() || entry.wire?.trim() || "";
     const section = label ? ` (${label})` : "";
-    const parts = [applicator ? `аппликатор ${applicator}` : "", height ? `высота обжима ${withNote(`${height} мм`, note)}` : ""].filter(Boolean);
+    const parts = [applicator ? `аппликатор ${applicator}` : "", height ? `высота обжима ${heightText(height, note)}` : ""].filter(Boolean);
     const contact = entry.art ? ` контактом ${entry.art}${section}` : section;
     return {
       text: `Обжать ${endsWord(entry.ends.filter((end) => ends.includes(end)), operation)}${contact}${parts.length ? `: ${parts.join(", ")}` : ""}`,
@@ -671,7 +670,7 @@ function crimpHeightNorm(operation: Row): EtkNorm {
   if (entries.length) {
     return entryNorm(entries, (entry) => ({ value: known(entry.crimpHeight) ? `${known(entry.crimpHeight)} мм` : "", note: entry.crimpHeightNote?.trim() ?? "" }), operation);
   }
-  return plain(known(fields.crimpHeight) ? `${known(fields.crimpHeight)} мм` : "");
+  return plain(known(fields.crimpHeight) ? heightText(known(fields.crimpHeight), str(fields.crimpHeightNote)) : "");
 }
 
 function pullNorm(operation: Row): EtkNorm {

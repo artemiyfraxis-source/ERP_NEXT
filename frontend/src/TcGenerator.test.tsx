@@ -229,19 +229,25 @@ it("says beside «нет нормы» why the base gives the wire nothing", asyn
   await shown({ ...nothing, by_section: [section] }, "Подбор по сечению: 0,12 мм² → нет нормы");
 });
 
-it("asks for a contact with two wires as for two, not for one", async () => {
-  const asked: Array<Record<string, unknown>> = [];
+it("asks for a contact with two wires as for two — wire by wire, as the card will have it — and shows their height with its mark", async () => {
+  const note = "по сумме сечений 0,24 мм² — подтвердить на пробных образцах", asked: Array<Record<string, unknown>> = [];
   mockApi((path, init) => {
-    if (path === "/api/references/technology/resolve-terminal") asked.push(JSON.parse(String(init?.body)));
-    return undefined;
+    if (path !== "/api/references/technology/resolve-terminal") return undefined;
+    const body = JSON.parse(String(init?.body));
+    asked.push(body);
+    return body.per ? json({ applicator: "S12", crimp_height: "0,9", pull_force: "11", by_section: [{ section: "2×0,12 мм² (26 AWG)", crimp_height: "0,9", pull_force: "11", applicator: "S12", range_only: false, found: true, note }] }) : undefined;
   });
   render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kitOf("Жгут XHP 150мм", XH)} />);
   await screen.findAllByText(/Подбор по сечению/);
-  expect(asked.filter((body) => "together" in body)).toEqual([]);
+  // Провод в контакте один — запрос тот же, что был: ни слова о контактах.
+  const one = { article: "SXH-001T-P0.6", wires: ["МГТФ 0,12"], folded: false };
+  expect(asked).toEqual([one, one]);
   asked.length = 0;
   fireEvent.click(screen.getAllByRole("checkbox", { name: /Двойной обжим/ })[0]);
   await waitFor(() => expect(asked).toHaveLength(2));
-  expect(asked.map((body) => body.together)).toEqual([true, undefined]);
+  expect(asked).toEqual([{ ...one, contacts: [{ count: 2, contacts: [] }], per: 2, doubled: [] }, one]);
+  expect(await screen.findByText(`Подбор по сечению: 2×0,12 мм² (26 AWG) → S12, h=0,9 (${note}), F=11`)).toBeInTheDocument();
+  expect(screen.getByText("Подбор по сечению: 0,12 мм² → S12, h=0,8")).toBeInTheDocument();
 });
 
 it("shows the kit error instead of a hand-made composition", async () => {

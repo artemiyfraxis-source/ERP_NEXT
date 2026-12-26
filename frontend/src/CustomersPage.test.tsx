@@ -454,7 +454,7 @@ describe("карточка", () => {
     fireEvent.change(within(form).getByLabelText("Название"), { target: { value: "ООО «Лютик»" } });
     fireEvent.click(within(form).getByRole("button", { name: "Сохранить" }));
     expect(await screen.findByText(note)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Понятно" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Понятно" }));  // карточка видна, когда окно правки закроется
     expect(screen.queryByText(note)).toBeNull();
   });
 
@@ -611,6 +611,13 @@ describe("история", () => {
       .toEqual(["отмечен проверенным", "условия доставки по умолчанию: — → Самовывоз"]);
     expect(historyLines(event("shipping.customer_value_returned", { kind: "address", value: "Самовывоз", decision: "hidden" }), DAISY))
       .toEqual(["адрес: Самовывоз", "было решено: убрано"]);
+  });
+
+  it("название с проектов и отвязанный проект читаются словами", () => {
+    const unlinked = event("shipping.customer_project_unlinked", { customer: "ООО «Ромашка»", project: "901К.1", source: "ООО «Клевер»" });
+    expect([historyTitle(unlinked), historyLines(unlinked, DAISY)]).toEqual(["Проект отвязан от заказчика: на нём другое название", ["проект: 901К.1", "как на проекте: ООО «Клевер»"]]);
+    const added = event("shipping.customer_name_added", { customer: "ООО «Ромашка»", source: "Ромашка завод", projects: 2 });
+    expect([historyTitle(added), historyLines(added, DAISY)]).toEqual(["Название с проектов записано за заказчиком", ["как на проекте: Ромашка завод", "привязано проектов: 2"]]);
   });
 
   it("незнакомое поле — «прочее» и только словами: ни ключа, ни хеша, ни «true»", () => {

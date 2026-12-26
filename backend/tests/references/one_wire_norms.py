@@ -57,15 +57,15 @@ def other_sign(article: str) -> str:
     return turned if turned != article else ""
 
 
-def one_wire_norms(**asked: bool) -> dict[tuple[str, str], Norm]:
-    """(article asked, size of a wire of БД.ПРОВ) → its norm. `together=True` — of two wires of the size in one contact."""
+def one_wire_norms() -> dict[tuple[str, str], Norm]:
+    """(article asked, size of a wire of БД.ПРОВ) → its norm."""
     rows, sizes, norms = terminals(), wires(), {}
     # A crimp of one wire asks so (`techcard_build._enrich_side`); the code of main does not know the word.
-    asked = asked or ({"any_sign": True} if "any_sign" in signature(technology.resolve_terminal).parameters else {})
+    any_sign = {"any_sign": True} if "any_sign" in signature(technology.resolve_terminal).parameters else {}
     stored = list(dict.fromkeys(row.article for row in rows if row.article))
     for article in [*stored, *filter(None, map(other_sign, stored))]:
         for name, section in sizes.items():
-            result = technology.resolve_terminal(rows, article, (section,), **asked)
+            result = technology.resolve_terminal(rows, article, (section,), **any_sign)
             [wire] = result.by_section or [None]
             said = [getattr(wire, field, "") for field in OF_THE_WIRE] + [getattr(result, field) for field in PRINTED]
             norms[article, name] = tuple(value if isinstance(value, str) else str(int(value)) if value else "" for value in said)

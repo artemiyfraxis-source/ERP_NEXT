@@ -1,6 +1,6 @@
 """A crimp whose contact has a cell that is not for one wire (`technology.cell_gap`): from the base to the card — the common fields, the rows by size, the lines of
 the contacts, the steps — there is the reason and not one number, with BOTH cells filled (coordinator 23.12.2026). And what a card shows of a cell of every shape the base
-has, for a wire of an entry, between two of them, thinner and thicker than all; and of two wires in one contact — what main shows (coordinator 25.12.2026).
+has, for a wire of an entry, between two of them, thinner and thicker than all. Several wires in one contact — `test_techcard_build_shared_contacts.py`.
 
 `frontend/src/__fixtures__/crimpGapOperations.json` is what the builder makes of two of these cards: the screen's test draws the sheet from it
 (`etkDrawCrimpGap.test.ts`). Written so: PYTHONPATH=. python -m tests.workflows.test_techcard_build_crimp_gaps"""
@@ -175,8 +175,9 @@ SHAPES = {
         "UL1007 22 AWG": ("1,14 - 1,24", "111", "норма"), "UL1007 28 AWG": ("1,14 - 1,24", "111", "нет нормы"), "UL1007 16 AWG": ("1,14 - 1,24", "111", "нет нормы")}),
     "склеен пробелами": (("24 AWG: 0,76 - 0,81 22 AWG: 0,84 18 AWG: 0,90", "24 AWG: 29,3 22 AWG: 44,1 18 AWG: 90", "24", "18", "", ""), {
         "UL1007 24 AWG": ("0,76 - 0,81", "29,3", "норма"), "UL1007 20 AWG": NOTHING, "НВ4 0,14": ("0,68–0,73", "29,3", "расчётная"), "UL1007 16 AWG": ("0,99", "", "расчётная")}),
-    "рядом два провода": (("17 AWG: 1,45 ± 0,05\n16 AWG: 1,52 ± 0,05\nсдвоенный провод 0,5+0,5 мм²: 1,45 ± 0,05", "17 AWG: 100; 16 AWG: 120", "17", "16", "1", "1,5"), dict.fromkeys(
-        ("UL1007 16 AWG", "НВ4 1,25", "UL1007 18 AWG", "НВ4 0,5", "UL1007 14 AWG"), ("", "", FOR_SEVERAL))),
+    "рядом два провода": (("17 AWG: 1,45 ± 0,05\n16 AWG: 1,52 ± 0,05\nсдвоенный провод 0,5+0,5 мм²: 1,45 ± 0,05", "17 AWG: 100; 16 AWG: 120", "17", "16", "1", "1,5"), {
+        "UL1007 16 AWG": ("1,52 ± 0,05", "120", "норма"), "НВ4 1,25": ("1,52 ± 0,05", "120", "норма"), "UL1007 18 AWG": NOTHING, "НВ4 0,5": NOTHING, "UL1007 14 AWG": ("1,67 ± 0,05", "", "расчётная")}),
+    "одни пары": (("22+22 AWG: 1,00 - 1,10; 22+20 AWG: 1,05 - 1,15", "22+22 AWG: 44,1", "22", "20", "0,3", "0,5"), dict.fromkeys(("UL1007 22 AWG", "НВ4 0,5", "UL1007 18 AWG"), ("", "", FOR_SEVERAL))),
 }
 
 
@@ -185,64 +186,6 @@ def test_a_card_shows_of_every_shape_of_the_cell_what_is_of_its_wire(shape):
     (height, force, awg_from, awg_to, mm2_from, mm2_to), answers = SHAPES[shape]
     row = TerminalRecord(article="T-1", maker="JST", applicator="A7", awg_from=awg_from, awg_to=awg_to, mm2_from=mm2_from, mm2_to=mm2_to, crimp_height=height, pull_force_min=force)
     assert {wire: _answer([row, OTHER], wire) for wire in answers} == answers
-
-
-# What main (c0b58ed95) makes of two wires in one contact, word for word: the maker's list for pairs whole, or the height of one of the two wires. Their own rule is the next PR.
-SLF = TerminalRecord(article="SLF-42T-P1.3E", maker="JST", applicator="APLMK SLF/M42-13E", strip="3,0 - 3,5", awg_from="22", awg_to="20", mm2_from="0,3", mm2_to="0,5",
-                     crimp_height="22+22 AWG: 1,00–1,10; 22+20 AWG: 1,05–1,15; 20+20 AWG: 1,10–1,20", pull_force_min="22+22 AWG: 44,1; 20+20 AWG: 63,7")
-SUPERSEAL = TerminalRecord(article="284263-1", maker="TE", applicator="A7", strip="3,0 - 3,5", awg_from="17", awg_to="16", mm2_from="1", mm2_to="1,5",
-                           crimp_height="17 AWG: 1,45 ± 0,05\n16 AWG: 1,52 ± 0,05\nсдвоенный провод 0,5+0,5 мм²: 1,45 ± 0,05\nсдвоенный провод 1,0+0,5 мм²: 1,52 ± 0,05")
-_PAIRS = {"crimpHeight": SLF.crimp_height, "pullForce": SLF.pull_force_min, "applicator": "APLMK SLF/M42-13E"}
-OF_TWO = {
-    "SLF 22+22": (("SLF-42T-P1.3E", "UL1007 22 AWG", "UL1007 22 AWG"), {**_PAIRS, "bySection": [
-        {"section": "22 AWG", **_PAIRS, "rangeOnly": True, "found": True, "wires": ["UL1007 22 AWG"], "strip": "3,0 - 3,5"}]}, []),
-    "SLF 22+20": (("SLF-42T-P1.3E", "UL1007 22 AWG", "UL1007 20 AWG"), {**_PAIRS, "bySection": [
-        {"section": f"{size} AWG", **_PAIRS, "rangeOnly": True, "found": True, "wires": [f"UL1007 {size} AWG"], "strip": "3,0 - 3,5"} for size in (22, 20)]}, []),
-    "284263-1 16+16": (("284263-1", "UL1007 16 AWG", "UL1007 16 AWG"), {"applicator": "A7", "crimpHeight": "1,52 ± 0,05", "pullForce": "", "bySection": [
-        {"section": "16 AWG", "crimpHeight": "1,52 ± 0,05", "pullForce": "", "applicator": "A7", "rangeOnly": False, "found": True, "wires": ["UL1007 16 AWG"], "strip": "3,0 - 3,5"}]}, []),
-    "284263-1 0,5+0,5": (("284263-1", "НВ4 0,5", "НВ4 0,5"), {"applicator": "A7", "crimpHeight": "", "pullForce": "", "bySection": [
-        {"section": "0,5 мм² (20 AWG)", "crimpHeight": "", "pullForce": "", "applicator": "", "rangeOnly": False, "found": False, "wires": ["НВ4 0,5"], "strip": ""}]},
-        ["Операция 1 (PRS_TERMINAL_auto): нет нормы терминала 284263-1 для 0,5 мм² (20 AWG)"]),
-}
-
-
-@pytest.mark.parametrize("pair", OF_TWO)
-def test_two_wires_in_one_contact_get_what_main_gives(pair):
-    (article, *wires), norm, warnings = OF_TWO[pair]
-    operation = _operation("prsTerm", *wires, article=article)
-    operation["ep"] |= {"double": True, "perTerm": 2}
-    [enriched] = enrich_terminal_norms({"ops": [deepcopy(operation)]}, [SLF, SUPERSEAL], {"0.5": 20})["ops"]
-    assert enriched["terminalNorm"] == norm
-    document = _document([SLF, SUPERSEAL], operation)
-    assert [text for text in document["warnings"] if "терминала" in text] == warnings and "gap" not in _shown(document) and "для одного провода" not in json.dumps(document, ensure_ascii=False)
-    assert [(end["crimpHeight"], end["pullForce"]) for end in document["operations"][0]["fields"]["crimpEnds"]] == [(item["crimpHeight"], item["pullForce"]) for item in norm["bySection"]]
-
-
-@pytest.mark.parametrize(("marks", "ends", "together"), [
-    ({}, {}, False), ({}, {"perTerm": 2}, False), ({}, {"double": True}, True), ({}, {"doublePins": [1]}, True), ({}, {"doublePins": []}, False),
-    ({"pins": ["1", "1"]}, {}, True), ({"pins": ["1", "2"]}, {}, False), ({"pins": ["1-2", "2"]}, {}, True), ({"pins": ["1-2", "3–4"]}, {}, False), ({"pins": ["A1", "B1"]}, {}, False),
-    ({"pins": ["1, 2", "2, 3"]}, {}, True),
-    ({"epIds": ["E1", "E2"], "groupEnds": [{"epId": "E1", "wire": "x", "pin": "1"}, {"epId": "E2", "wire": "x", "pin": "1"}]}, {}, False),
-    ({"epIds": ["E1"], "groupEnds": [{"epId": "E1", "wire": "x", "pin": "1"}, {"epId": "E1", "wire": "y", "pin": "1"}]}, {}, True)])
-def test_the_reasons_of_one_wire_are_not_for_a_card_that_has_two_in_a_contact(marks, ends, together):
-    """The marks of the generator: a doubled contact of a simple card, the same contact twice on a topology or at one end of the table of equal ends."""
-    operation = _operation("prsTerm", "UL1007 22 AWG", "UL1007 22 AWG", article="SLF-42T-P1.3E", **marks)
-    operation["ep"] |= ends
-    document = _document([SLF], operation)
-    fields, said = document["operations"][0]["fields"], [text for text in document["warnings"] if "терминала" in text]
-    if together:
-        assert (fields["crimpHeight"], said) == (SLF.crimp_height, [])
-    else:
-        assert fields["crimpHeight"] == "" and [text.rpartition(": ")[2] for text in said] == [FOR_SEVERAL]
-
-
-def test_the_contacts_of_one_end_say_nothing_of_the_other():
-    """A cut that crimps both ends could name the contacts of side A alone: a contact named twice there makes no pair of side B."""
-    operation = _operation("cutWireCrimp", "UL1007 22 AWG", "UL1007 22 AWG", article="SLF-42T-P1.3E", code="CUT_WIRE+2crimp", pins=["1", "1"], bothSides=True)
-    operation["epB"] = dict(operation["ep"])
-    [enriched] = enrich_terminal_norms({"ops": [operation]}, [SLF], {})["ops"]
-    assert (enriched["terminalNorm"]["crimpHeight"], "gap" in enriched["terminalNorm"]["bySection"][0]) == (SLF.crimp_height, False)
-    assert (enriched["terminalNormB"]["crimpHeight"], enriched["terminalNormB"]["bySection"][0]["gap"]) == ("", FOR_SEVERAL)
 
 
 def _fixture() -> dict:
