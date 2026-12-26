@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>ВАЦ — рабочий экран стенда, рендеры 21.12.2026</title>
+<style>
+:root {
+  --background: #f7fafa; --foreground: #001a18; --card: #fff; --primary: #00b09b; --primary-ink: #0b7a6c; --accent: #f0f1f5;
+  --muted-foreground: #5f6b85; --border: #e2e4ea; --tone-ok: #15803d; --tone-warn: #a16207; --tone-danger: #b91c1c;
+  --tone-info: #0b7a6c;
+  --warn-soft: #fff7e6; --warn-border: #f0b44c; --seg-bg: #e9eeee; --seg-fg: #4b5a58; --panel-soft: #f4f7f7;
+  --ok-soft: #ecfdf3; --ok-line: #b7e4c7; --danger-soft: #fdecea; --danger-line: #f5b5ae; --teal-soft: #e8f6f4; --teal-line: #b6e3dc;
+  --port: #33413f;
+  font-family: "Open Sans", -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: var(--foreground);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: #a7b0ae; font-size: 14px; overflow: hidden; }
+button { font: inherit; cursor: pointer; }
+.num, td.n { font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted-foreground); }
+.ok { color: var(--tone-ok); } .warn { color: var(--tone-warn); } .bad { color: var(--tone-danger); } .info { color: var(--tone-info); }
+
+/* Переключатель макета (не часть экрана) */
+.demo { position: fixed; left: 0; right: 0; top: 0; height: 36px; background: #1f2a28; color: #dfe7e5; display: flex; align-items: center; white-space: nowrap;
+  gap: 6px; padding: 0 16px; font-size: 13px; z-index: 50; }
+.demo b { color: #fff; font-weight: 600; margin-right: 4px; }
+.demo button { white-space: nowrap; background: transparent; color: #cfd9d7; border: 1px solid #3c4a48; border-radius: 6px; padding: 3px 10px; font-size: 12.5px; }
+.demo button.on { background: #00b09b; color: #fff; border-color: #00b09b; }
+.demo .sep { width: 1px; height: 20px; background: #3c4a48; margin: 0 8px; }
+.demo .cap { margin-left: auto; color: #9fb0ad; }
+
+/* Окно */
+.win { position: fixed; top: 48px; left: 16px; right: 16px; bottom: 12px; background: var(--card); border-radius: 12px;
+  box-shadow: 0 20px 60px rgba(0,0,0,.25); display: flex; flex-direction: column; overflow: hidden; }
+.head { display: flex; align-items: center; gap: 12px; padding: 10px 20px; border-bottom: 1px solid var(--border); }
+.head h2 { font-size: 17px; margin: 0; font-weight: 700; white-space: nowrap; }
+.head .sub { color: var(--muted-foreground); font-size: 13px; white-space: nowrap; }
+.head .sp { flex: 1; }
+.primary, .secondary { border: 1px solid transparent; border-radius: 8px; padding: 6px 14px; font-weight: 600; line-height: 20px; font-size: 14px; white-space: nowrap; }
+.primary { color: #fff; background: var(--primary); }
+.primary:disabled { background: #c9d6d4; color: #fff; cursor: not-allowed; }
+.secondary { border-color: var(--border); background: var(--card); color: var(--foreground); }
+.link { color: var(--primary-ink); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; font-weight: 600; background: none; border: 0; padding: 0; font-size: inherit; }
+.chip { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 2px 10px; font-size: 12.5px; font-weight: 600; white-space: nowrap; border: 1px solid var(--border); background: #fff; }
+.chip.warn { background: var(--warn-soft); color: var(--tone-warn); border-color: var(--warn-border); }
+.chip.ok { background: var(--ok-soft); color: var(--tone-ok); border-color: var(--ok-line); }
+.chip.bad { background: var(--danger-soft); color: var(--tone-danger); border-color: var(--danger-line); }
+.chip.teal { background: var(--teal-soft); color: var(--primary-ink); border-color: var(--teal-line); }
+
+/* Строка состояния стенда — одна, сверху */
+.status { display: flex; align-items: center; gap: 16px; padding: 8px 20px; background: var(--panel-soft); border-bottom: 1px solid var(--border); font-size: 13px; white-space: nowrap; }
+.status .state { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; }
+.status .dot { width: 10px; height: 10px; border-radius: 50%; background: #64748b; flex: none; }
+.status .state.warn .dot { background: #d79a1c; } .status .state.warn { color: var(--tone-warn); }
+.status .state.bad .dot { background: var(--tone-danger); } .status .state.bad { color: var(--tone-danger); }
+.status .state.info .dot { background: var(--primary); } .status .state.info { color: var(--primary-ink); }
+.status .state.ok .dot { background: var(--tone-ok); }
+.status .facts { display: flex; gap: 14px; color: var(--muted-foreground); }
+.status .facts b { color: var(--foreground); font-weight: 600; }
+.status .facts .bad b, .status .facts .bad { color: var(--tone-danger); }
+.status .sp { flex: 1; }
+.calbar { display: inline-block; width: 64px; height: 6px; background: #dfe9e7; border-radius: 4px; overflow: hidden; vertical-align: middle; margin-left: 6px; }
+.calbar i { display: block; height: 100%; background: var(--primary); }
+.scanner { display: flex; align-items: center; gap: 8px; border: 1px dashed #9fb7b3; border-radius: 8px; padding: 3px 10px; background: #fff; }
+.scanner .ic { font-weight: 800; color: var(--primary-ink); letter-spacing: -1px; }
+.scanner.hit { border-style: solid; border-color: var(--primary); background: var(--teal-soft); }
+
+.body { flex: 1; min-height: 0; padding: 12px 20px 14px; display: flex; flex-direction: column; gap: 12px; }
+.panel { border: 1px solid var(--border); border-radius: 10px; background: #fff; }
+.ptitle { display: flex; align-items: baseline; gap: 10px; font-size: 14px; font-weight: 700; }
+.ptitle .muted { font-weight: 400; font-size: 13px; }
+.ptitle .sp { flex: 1; }
+.no { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; background: var(--port); color: #fff; font-size: 12px; align-items: center; justify-content: center; flex: none; }
+
+/* Звено цепочки */
+.slot { position: relative; background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.slot .lbl { font-size: 11.5px; color: var(--muted-foreground); font-weight: 600; white-space: nowrap; }
+.slot .nb { font-weight: 700; font-size: 14px; white-space: nowrap; }
+.slot .nm { font-size: 12.5px; color: var(--muted-foreground); line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.slot .ln { font-size: 12px; font-variant-numeric: tabular-nums; line-height: 1.35; }
+.slot.cal { background: #f3f6f6; }
+.slot.empty { border: 1.5px dashed #9fb7b3; background: #fbfdfd; }
+.slot.empty .nb { color: var(--tone-warn); }
+.slot.bad { border: 1.5px solid var(--tone-danger); background: var(--danger-soft); }
+.slot.warnb { border: 1.5px solid var(--warn-border); background: var(--warn-soft); }
+.slot.hit { box-shadow: 0 0 0 3px rgba(0,176,155,.35); border-color: var(--primary); }
+.slot .acts { display: flex; gap: 10px; margin-top: 3px; font-size: 12.5px; }
+.slot .landed { position: absolute; top: -11px; right: 8px; background: var(--primary); color: #fff; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 10px; white-space: nowrap; }
+.port { background: var(--port); color: #fff; border-radius: 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 6px 8px; min-width: 64px; }
+.port b { font-size: 14px; } .port span { font-size: 11px; opacity: .8; }
+.port.cab { align-items: flex-start; justify-content: center; min-width: 128px; max-width: 150px; padding: 6px 10px; gap: 1px; flex: none; }
+.port.cab span { opacity: .92; font-size: 11.5px; white-space: nowrap; }
+.port.cab em { font-style: normal; font-size: 11px; color: #9be3d8; font-weight: 600; margin-top: 2px; }
+.scanbadge { position: absolute; top: -10px; right: 8px; background: var(--primary); color: #fff; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 10px; white-space: nowrap; }
+.arr { display: flex; align-items: center; color: #8a9896; font-size: 16px; padding: 0 3px; flex: none; }
+.plane { flex: none; width: 2px; margin: 0 6px; background: repeating-linear-gradient(to bottom, var(--primary) 0 5px, transparent 5px 9px); position: relative; }
+.plane span { position: absolute; top: -16px; left: 50%; transform: translateX(-50%); font-size: 10.5px; color: var(--primary-ink); white-space: nowrap; font-weight: 600; }
+
+/* Действие */
+.big { height: 56px; font-size: 19px; font-weight: 700; border-radius: 10px; padding: 0 22px; }
+.ready-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; font-size: 13px; }
+.ready-list li { display: flex; gap: 8px; white-space: nowrap; }
+.ready-list .i { width: 14px; font-weight: 800; flex: none; text-align: center; }
+.why { font-size: 13px; color: var(--muted-foreground); }
+.why b { color: var(--foreground); }
+.seg { display: inline-flex; background: var(--seg-bg); border-radius: 9px; padding: 3px; gap: 2px; }
+.seg button { border: 0; background: transparent; color: var(--seg-fg); padding: 5px 12px; border-radius: 7px; font-weight: 600; font-size: 13px; white-space: nowrap; }
+.seg button.on { background: #fff; color: var(--primary-ink); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.vcap { font-size: 11.5px; color: var(--muted-foreground); font-weight: 600; }
+
+/* Итог */
+.verdict { border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; background: var(--panel-soft); min-height: 0; }
+.verdict .w { font-size: 38px; font-weight: 800; letter-spacing: .5px; line-height: 1; }
+.verdict .nums { font-size: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.verdict .nums .v { font-size: 20px; font-weight: 700; }
+.verdict.pass { background: var(--ok-soft); border: 1px solid var(--ok-line); } .verdict.pass .w { color: var(--tone-ok); }
+.verdict.fail { background: var(--danger-soft); border: 1px solid var(--danger-line); } .verdict.fail .w { color: var(--tone-danger); }
+.verdict.run .w { color: var(--primary-ink); font-size: 26px; }
+.verdict.idle .w { color: var(--muted-foreground); font-size: 20px; }
+.verdict ol { margin: 0; padding-left: 18px; font-size: 13px; display: grid; gap: 2px; }
+.verdict .rec { font-size: 13px; }
+.progress { height: 6px; background: #dfe9e7; border-radius: 4px; overflow: hidden; }
+.progress i { display: block; height: 100%; background: var(--primary); }
+
+/* Таблицы-списки */
+table.t { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+table.t th, table.t td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+table.t th { color: var(--muted-foreground); font-weight: 600; font-size: 12px; background: #f3f6f6; position: sticky; top: 0; }
+table.t td.n, table.t th.n { text-align: right; }
+table.t tr.grp td { background: #f7f9f9; font-weight: 700; font-size: 12.5px; }
+table.t tr.sel td { background: var(--teal-soft); }
+table.t tr.sel td:first-child { box-shadow: inset 3px 0 0 var(--primary); }
+table.t tr.row:hover td { background: #f0f5f4; cursor: pointer; }
+table.t td.k { font-weight: 700; }
+.chart { border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px 4px; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.chart .ttl { display: flex; gap: 14px; font-size: 13px; align-items: baseline; white-space: nowrap; }
+.chart .ttl b { font-size: 14px; }
+.chart .plot { flex: 1; min-height: 0; position: relative; } .chart svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.hintline { font-size: 13px; color: var(--muted-foreground); }
+.hintline b { color: var(--foreground); }
+
+/* ===== A: схема стенда ===== */
+.a-bench { background: var(--panel-soft); border-radius: 10px; padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 12px; }
+.a-chain { display: flex; align-items: stretch; }
+.a-chain .slot { flex: 1 1 0; }
+.a-chain .slot.dut { flex: 1.6 1 0; border: 2px solid var(--primary); background: #f2fbf9; }
+.a-chain .slot.dut.empty { border: 2px dashed var(--primary); background: #fbfefd; }
+.a-chain .slot.dut .nb { font-size: 15px; color: var(--foreground); }
+.a-act { display: flex; align-items: center; gap: 20px; }
+.a-act .big { min-width: 300px; }
+.a-act .mid { flex: 1; min-width: 0; }
+.a-low { flex: 1; min-height: 0; display: grid; grid-template-columns: 430px 1fr; gap: 16px; }
+.a-low > * { min-height: 0; }
+
+/* ===== B: три колонки ===== */
+.b-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1.05fr 1.15fr; gap: 12px; }
+.b-col { min-width: 0; border: 1px solid var(--border); border-radius: 10px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.b-col > .ptitle { padding: 9px 12px; border-bottom: 1px solid var(--border); background: #fbfcfc; }
+.b-col .in { padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; min-height: 0; flex: 1; }
+.b-chosen { border: 2px solid var(--primary); background: #f2fbf9; border-radius: 8px; padding: 8px 12px; }
+.b-chosen.empty { border-style: dashed; background: #fbfefd; }
+.b-chosen .nb { font-weight: 700; font-size: 15px; }
+.b-port { display: grid; grid-template-columns: 64px 1fr; gap: 8px; }
+.b-port .port { min-width: 0; }
+.b-vchain { display: flex; flex-direction: column; gap: 4px; }
+.b-vchain .plane-h { height: 0; border-top: 2px dashed var(--primary); margin: 6px 0 4px; position: relative; }
+.b-vchain .plane-h span { position: absolute; right: 0; top: -9px; background: #fff; padding: 0 6px; font-size: 10.5px; color: var(--primary-ink); font-weight: 600; }
+.b-vchain .slot { flex-direction: row; align-items: center; gap: 10px; padding: 5px 10px; }
+.b-vchain .slot .lbl { width: 76px; flex: none; }
+.b-vchain .slot .nb { width: 58px; flex: none; }
+.b-vchain .slot .nm { flex: 1; -webkit-line-clamp: 1; }
+.b-vchain .slot .ln { flex: none; white-space: nowrap; }
+.b-port { display: flex; flex-direction: column; gap: 0; }
+.port.strip { flex-direction: row; justify-content: flex-start; gap: 12px; padding: 6px 12px; }
+.port.strip span { font-size: 12px; } .port.strip em { font-style: normal; font-size: 11.5px; color: #9be3d8; font-weight: 600; margin-left: auto; }
+.chart .ttl { overflow: hidden; } .chart .ttl .muted { overflow: hidden; text-overflow: ellipsis; }
+.b-vchain .slot .landed { top: -9px; }
+.b-to { font-size: 12px; color: var(--primary-ink); font-weight: 600; padding-left: 4px; }
+.b-checks { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; font-size: 13px; }
+.b-checks li { display: grid; grid-template-columns: 16px 1fr; gap: 6px; }
+.b-checks .i { font-weight: 800; text-align: center; }
+
+/* ===== C: очередь и карточка ===== */
+.c-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 440px 1fr; gap: 14px; }
+.c-queue { border: 1px solid var(--border); border-radius: 10px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.c-queue .qhead { padding: 8px 10px; border-bottom: 1px solid var(--border); display: flex; gap: 8px; align-items: center; }
+.c-queue .qbody { overflow: auto; flex: 1; min-height: 0; }
+.c-card { min-width: 0; border: 1px solid var(--border); border-radius: 10px; display: flex; flex-direction: column; min-height: 0; padding: 12px 14px; gap: 12px; }
+.c-title { display: flex; align-items: baseline; gap: 12px; }
+.c-title .nb { font-size: 18px; font-weight: 700; white-space: nowrap; }
+.c-setup { background: var(--panel-soft); border-radius: 10px; padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 20px; }
+.c-chain { display: flex; align-items: stretch; }
+.c-chain .slot { flex: 1 1 0; padding: 6px 8px; }
+.c-chain .slot.dut { flex: 1.25 1 0; border: 2px solid var(--primary); background: #f2fbf9; }
+.c-chain .slot .cf { font-size: 12px; font-weight: 600; white-space: nowrap; }
+.c-act { display: flex; align-items: center; gap: 16px; }
+.c-low { flex: 1; min-height: 0; display: grid; grid-template-columns: 400px 1fr; gap: 14px; }
+.tabs { display: inline-flex; gap: 2px; background: var(--seg-bg); border-radius: 9px; padding: 3px; }
+.tabs button { border: 0; background: transparent; color: var(--seg-fg); padding: 4px 10px; border-radius: 7px; font-weight: 600; font-size: 12.5px; white-space: nowrap; }
+.tabs button.on { background: #fff; color: var(--primary-ink); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.st { font-size: 12px; font-weight: 600; }
+
+@media (max-width: 1700px) {
+  .a-low { grid-template-columns: 390px 1fr; }
+  .a-act .big { min-width: 260px; }
+  .c-grid { grid-template-columns: 400px 1fr; }
+  .c-low { grid-template-columns: 360px 1fr; }
+  .status .facts .wide { display: none; }
+  .verdict .w { font-size: 32px; }
+}
+</style>
+</head>
+<body>
+<div class="demo" id="demo"></div>
+<div class="win" id="win"></div>
+<script>
+/* ---------- данные стенда (выдуманные, по форме настоящих) ---------- */
+const NB = "\u00a0";
+const fmt = (n, d = 0) => { const s = n.toFixed(d).split("."); s[0] = s[0].replace(/\B(?=(\d{3})+(?!\d))/g, NB); return s.join(","); };
+
+const CONCEPTS = [
+  { id: "A", title: "A · Схема стенда" },
+  { id: "B", title: "B · Три шага на одном экране" },
+  { id: "C", title: "C · Очередь и карточка замера" },
+];
+const STATES = [
+  { id: "open", title: "1 Открыт" }, { id: "incomplete", title: "2 Не всё стоит" }, { id: "ready", title: "3 Готов" },
+  { id: "measuring", title: "4 Замер" }, { id: "pass", title: "5 Годен" }, { id: "fail", title: "6 Не годен" },
+  { id: "block", title: "7 Нельзя мерить" }, { id: "si", title: "8 Замер СИ" },
+];
+
+const KB = { kind: "КБ", nb: "FRX.831К.КБ2.3", name: "Сборка SMA вилка – SMA вилка, RG316, 300 мм", task: "ПЗ-0412", pos: "изделие 3 из 6",
+  norm: 1.35, band: 6000, normText: "КСВН ≤ 1,35 до 6 ГГц", normSrc: "по разъёмам: 1,15 и 1,15, кабель 0,3 м",
+  sideA: "SMA вилка", sideB: "SMA вилка" };
+const SI = { kind: "СИ", nb: "СИ.035", name: "Переход SMA вилка – SMA розетка", task: "контроль: 12 мес. или 100 сочленений — срок 22.12", pos: "",
+  norm: 1.15, band: 12000, normText: "КСВН ≤ 1,15 до 12 ГГц", normSrc: "норма изготовителя",
+  sideA: "SMA розетка", sideB: "SMA вилка" };
+
+const CABLE1 = { lbl: "Кабель порта 1", nb: "СИ.100", nm: "C50SMNM.2 · N вилка – SMA вилка, 0,6 м", ln: "+ СИ.006 ADP1A 35M-35F — в калибровке", cls: "cal" };
+const CABLE2 = { lbl: "Кабель порта 2", nb: "СИ.101", nm: "C50SMNM.2 · N вилка – SMA вилка, 0,6 м", ln: "+ СИ.007 ADP1A 35M-35F — в калибровке", cls: "cal" };
+const AD = {
+  "СИ.008": { nb: "СИ.008", nm: "ADP1A 35F-35F · 3,5 розетка – розетка", f: "до 20 ГГц", res: "контроль: ещё 63 сочл.", ok: true },
+  "СИ.009": { nb: "СИ.009", nm: "ADP1A 35F-35F · 3,5 розетка – розетка", f: "до 20 ГГц", res: "контроль: ещё 71 сочл.", ok: true },
+  "СИ.041": { nb: "СИ.041", nm: "SMA вилка – SMA розетка · сменный", f: "до 12 ГГц", res: "ресурс: 288 из 500", ok: true },
+  "СИ.042": { nb: "СИ.042", nm: "SMA вилка – SMA розетка · сменный", f: "до 12 ГГц", res: "ресурс: 301 из 500", ok: true },
+  "СИ.044": { nb: "СИ.044", nm: "SMA вилка – SMA розетка · сменный", f: "до 12 ГГц", res: "ресурс: 12 из 500", ok: true },
+  "СИ.027": { nb: "СИ.027", nm: "SMA вилка – SMA розетка · сменный", f: "до 4 ГГц", res: "ресурс: 140 из 500", ok: false },
+};
+
+const QUEUE = [
+  { grp: "ПЗ-0412 · FRX.831К.КБ2 · SMA вилка – SMA вилка, RG316, 300 мм", norm: "≤ 1,35 до 6 ГГц", items: [
+    ["FRX.831К.КБ2.1", "годен 1,23", "ok", "13:58"], ["FRX.831К.КБ2.2", "годен 1,19", "ok", "14:12"], ["FRX.831К.КБ2.3", "ждёт", "", ""],
+    ["FRX.831К.КБ2.4", "ждёт", "", ""], ["FRX.831К.КБ2.5", "ждёт", "", ""], ["FRX.831К.КБ2.6", "ждёт", "", ""]] },
+  { grp: "ПЗ-0415 · FRX.744К.КБ1 · N вилка – SMA вилка, RG223, 1 000 мм", norm: "≤ 1,40 до 3 ГГц", items: [
+    ["FRX.744К.КБ1.1", "ждёт", "", ""], ["FRX.744К.КБ1.2", "ждёт", "", ""], ["… ещё 6", "ждут", "", ""]] },
+  { grp: "ПЗ-0420 · FRX.902К.КБ3 · BNC вилка – BNC вилка, RG58, 500 мм", norm: "≤ 1,30 до 2 ГГц", items: [
+    ["FRX.902К.КБ3.1", "ждёт", "", ""], ["FRX.902К.КБ3.2", "ждёт", "", ""]] },
+];
+const RECENT = [
+  ["14:12", "FRX.831К.КБ2.2", "1,19", "4 820", "Годен", "ok"],
+  ["13:58", "FRX.831К.КБ2.1", "1,23", "5 110", "Годен", "ok"],
+  ["13:55", "СИ.041 · переход SMA", "1,07", "11 400", "Годен", "ok"],
+  ["13:50", "Калибровка АКМ", "—", "—", "Выполнена", ""],
+];
+
+/* ---------- состояние экрана по концепции и шагу ---------- */
+function model(concept, state) {
+  const m = {
+    item: null, ports: [[], []], statusWord: "Готов — выберите, что меряем", tone: "", calOk: true, now: "14:31",
+    scan: null, landed: null, checks: [], primary: { label: "Измерить", disabled: true, why: "сначала — что меряем: сканируйте изделие или СИ" },
+    secondary: null, verdict: null, trace: null, progress: 0, problem: null,
+  };
+  const setupKB = (p2second = "СИ.042") => {
+    m.ports = [[{ ...AD["СИ.008"] }, { ...AD["СИ.041"] }], [{ ...AD["СИ.009"] }, p2second ? { ...AD[p2second] } : null]];
+  };
+  if (state === "open") {
+    setupKB(); m.ports.forEach((p) => p.forEach((a) => a && (a.kept = true)));
+    m.statusWord = "Готов к замеру — выберите, что меряем"; m.tone = "";
+  }
+  if (state !== "open" && state !== "si") m.item = KB;
+  if (state === "incomplete") {
+    setupKB(null); m.statusWord = "Не хватает перехода на порту 2"; m.tone = "warn";
+    m.scan = "FRX.831К.КБ2.3 → что меряем"; m.landed = "item";
+    m.primary = { label: "Измерить", disabled: true, why: "на порту 2 нет перехода к стороне Б — сканируйте его этикетку" };
+    m.checks = [["ok", "Калибровка АКМ до 17:50 покрывает 1–6 000 МГц"], ["ok", "Порт 1: СИ.008 + СИ.041, годны до 12 ГГц"],
+      ["bad", "Порт 2: нужен переход SMA вилка – SMA розетка после СИ.009"], ["ok", "Норма КСВН ≤ 1,35 до 6 ГГц — по разъёмам"]];
+    if (concept === "C") {
+      setupKB(); m.statusWord = "Подтвердите переход на порту 2"; m.scan = "FRX.831К.КБ2.3 → карточка замера";
+      m.primary = { label: "Измерить", disabled: true, why: "подтвердите, что на порту 2 стоит СИ.042 — сканом или «стоит так»" };
+      m.checks[2] = ["bad", "Порт 2: СИ.042 предложен — подтвердите, что стоит он"];
+    }
+  }
+  if (["ready", "measuring", "pass", "fail"].includes(state)) {
+    setupKB(); m.checks = [["ok", "Калибровка АКМ до 17:50 покрывает 1–6 000 МГц"], ["ok", "Порт 1: СИ.008 + СИ.041, годны до 12 ГГц"],
+      ["ok", "Порт 2: СИ.009 + СИ.042, годны до 12 ГГц"], ["ok", "Норма КСВН ≤ 1,35 до 6 ГГц — по разъёмам"]];
+  }
+  if (state === "ready") {
+    m.statusWord = "Готов к замеру"; m.scan = "СИ.042 → порт 2, к стороне Б"; m.landed = "p2-1";
+    m.primary = { label: "Измерить", disabled: false, why: "" };
+  }
+  if (state === "measuring") {
+    m.statusWord = "Идёт замер — 62 %"; m.tone = "info"; m.progress = 62; m.now = "14:33";
+    m.primary = { label: "Измеряю… 62 %", disabled: true, why: "" }; m.secondary = "Прервать";
+    m.verdict = { cls: "run", w: "Замер…", lines: ["Не трогайте изделие и кабели до конца развёртки.", "S11 и S22, 2 001 точка, 1–6 000 МГц"] };
+    m.trace = { kind: "pass", upto: 0.62 };
+  }
+  if (state === "pass") {
+    m.statusWord = "Записано: FRX.831К.КБ2.3 годен"; m.tone = ""; m.now = "14:34";
+    m.primary = { label: "Измерить следующее: FRX.831К.КБ2.4", disabled: false, why: "" }; m.secondary = "Перемерить";
+    m.verdict = { cls: "pass", w: "ГОДЕН", v: "1,21", at: "4 870", rec: "Записано в FRX.831К.КБ2.3 · 14:34 · паспорт готов", links: ["Паспорт", "Перемерить"] };
+    m.trace = { kind: "pass", upto: 1 };
+  }
+  if (state === "fail") {
+    m.statusWord = "Записано: FRX.831К.КБ2.3 не годен"; m.tone = "bad"; m.now = "14:34";
+    m.primary = { label: "Перемерить", disabled: false, why: "" }; m.secondary = "Следующее: FRX.831К.КБ2.4";
+    m.verdict = { cls: "fail", w: "НЕ ГОДЕН", v: "1,52", at: "4 870", rec: "Записано в FRX.831К.КБ2.3 · 14:34 · в ОТК: не годен по КСВН",
+      todo: ["Осмотрите и почистите разъёмы изделия, затяните ключом 0,9 Н·м.", "«Перемерить» — с причиной; поверните разъём на 120°.",
+        "Снова не годен — изделие остаётся браком в карточке ОТК, берите следующее."] };
+    m.trace = { kind: "fail", upto: 1 };
+  }
+  if (state === "block") {
+    if (concept === "A") {
+      m.ports = [[{ ...AD["СИ.008"] }, { ...AD["СИ.027"], bad: "годен до 4 ГГц, а норма до 6 ГГц" }], [{ ...AD["СИ.009"] }, { ...AD["СИ.042"] }]];
+      m.statusWord = "Замер невозможен: переход СИ.027 годен только до 4 ГГц"; m.tone = "bad";
+      m.scan = "СИ.027 → порт 1, к стороне А"; m.landed = "p1-1";
+      m.problem = { slot: "p1-1", text: "СИ.027 применять до 4 ГГц, норма изделия — до 6 ГГц.", fix: "Поставьте СИ.041 или СИ.043 (до 12 ГГц) и сканируйте его" };
+      m.primary = { label: "Измерить", disabled: true, why: "переход на порту 1 не годится до 6 ГГц — замените его" };
+      m.checks = [["ok", "Калибровка АКМ до 17:50 покрывает 1–6 000 МГц"], ["bad", "Порт 1: СИ.027 годен до 4 ГГц — нужен до 6 ГГц"],
+        ["ok", "Порт 2: СИ.009 + СИ.042, годны до 12 ГГц"], ["ok", "Норма КСВН ≤ 1,35 до 6 ГГц — по разъёмам"]];
+    }
+    if (concept === "B") {
+      setupKB(); m.calOk = false; m.now = "17:56";
+      m.statusWord = "Замер невозможен: калибровка истекла"; m.tone = "bad";
+      m.problem = { text: "Калибровка недействительна: прошло 4 ч (13:50 → 17:50).", fix: "Наверните АКМ на концы обоих кабелей и откалибруйте — около 30 секунд; выбранное изделие и переходы останутся" };
+      m.primary = { label: "Откалибровать АКМ", disabled: false, why: "" };
+      m.checks = [["bad", "Калибровка истекла в 17:50 — откалибруйте АКМ"], ["ok", "Порт 1: СИ.008 + СИ.041, годны до 12 ГГц"],
+        ["ok", "Порт 2: СИ.009 + СИ.042, годны до 12 ГГц"], ["ok", "Норма КСВН ≤ 1,35 до 6 ГГц — по разъёмам"]];
+    }
+    if (concept === "C") {
+      m.ports = [[{ ...AD["СИ.008"] }, { ...AD["СИ.041"] }], [{ ...AD["СИ.009"] }, { ...AD["СИ.042"], res: "контроль просрочен", bad: "100 сочленений с замера 16.11 — норма 100" }]];
+      m.statusWord = "Замер невозможен: переход СИ.042 просрочен по контролю"; m.tone = "bad";
+      m.problem = { slot: "p2-1", text: "СИ.042: контроль просрочен — 100 сочленений с замера 16.11.2026 (норма 100).", fix: "Поставьте СИ.044 (свободен, до 12 ГГц) — или сначала померьте СИ.042" };
+      m.primary = { label: "Измерить", disabled: true, why: "переход на порту 2 просрочен по контролю — замените или померьте его" };
+      m.checks = [["ok", "Калибровка АКМ до 17:50 покрывает 1–6 000 МГц"], ["ok", "Порт 1: СИ.008 + СИ.041, годны до 12 ГГц"],
+        ["bad", "Порт 2: СИ.042 просрочен по контролю"], ["ok", "Норма КСВН ≤ 1,35 до 6 ГГц — по разъёмам"]];
+    }
+  }
+  if (state === "si") {
+    m.item = SI; m.now = "14:41";
+    m.ports = [[], [{ ...AD["СИ.009"] }]];
+    m.statusWord = "Записано: СИ.035 годен до 12 ГГц"; m.tone = "";
+    m.scan = "СИ.035 → что меряем (замер СИ)"; m.landed = "item";
+    m.primary = { label: "Следующее СИ — сканируйте", disabled: false, why: "" }; m.secondary = "Перемерить";
+    m.verdict = { cls: "pass", w: "ГОДЕН", v: "1,08", at: "11 200", si: true,
+      rec: "Записано в карточку СИ.035 · 14:41 · этикетка напечатана · следующий контроль до 21.12.2027 или 100 сочл." };
+    m.checks = [["ok", "Калибровка АКМ до 17:50 покрывает 1–12 000 МГц"], ["ok", "Порт 1: напрямую — розетка СИ.035 на кабель"],
+      ["ok", "Порт 2: СИ.009 — поправка учтётся"], ["ok", "Норма КСВН ≤ 1,15 до 12 ГГц — изготовителя"]];
+    m.trace = { kind: "si", upto: 1 };
+  }
+  return m;
+}
+
+/* ---------- общие части ---------- */
+function header(m) {
+  return `<div class="head">
+    <div><h2>ВАЦ СИ.002 · Planar S50180</h2><div class="sub">рабочее место ОТК · сеанс Петров И. С., с 13:49</div></div>
+    <span class="chip warn">⚠ Пора проверить ВАЦ — <button class="link" style="color:inherit">проверить</button></span>
+    <span class="sp"></span>
+    <button class="secondary">Журнал замеров</button><button class="secondary" aria-label="Ещё">···</button><button class="secondary">Закрыть</button>
+  </div>`;
+}
+function statusBar(m) {
+  const cal = m.calOk
+    ? `<span>Калибровка АКМ <b>13:50 → до 17:50</b><span class="calbar"><i style="width:${m.now === "14:31" ? 82 : 78}%"></i></span></span>`
+    : `<span class="bad">Калибровка <b>истекла в 17:50</b></span>`;
+  const scan = m.scan ? `<span class="scanner hit"><span class="ic">|||</span> Скан: <b>${m.scan}</b></span>`
+    : `<span class="scanner"><span class="ic">|||</span> Сканер ждёт: изделие, СИ, переход или кабель</span>`;
+  return `<div class="status">
+    <span class="state ${m.tone}"><span class="dot"></span>${m.statusWord}</span>
+    <span class="sp"></span>
+    <span class="facts"><span>ВАЦ <b>на связи</b></span><span class="wide">прогрев <b>${m.calOk ? "2 ч 42 мин" : "6 ч 07 мин"}</b></span><span class="wide">ВАЦ <b>24,1 °C</b></span>${cal}<span class="wide">сетка <b>1–18 000 МГц, 2 001 точка</b></span></span>
+    ${scan}
+  </div>`;
+}
+function slotHtml(s, opts = {}) {
+  const cls = ["slot", s.cls || "", opts.cls || ""].join(" ");
+  const landed = opts.landed ? `<span class="landed">← скан</span>` : "";
+  return `<div class="${cls}">${landed}<span class="lbl">${s.lbl}</span><span class="nb">${s.nb}</span><span class="nm">${s.nm}</span>${s.ln ? `<span class="ln">${s.ln}</span>` : ""}${opts.extra || ""}</div>`;
+}
+function adapterSlot(a, port, idx, m, extraCls = "") {
+  const key = `p${port}-${idx}`;
+  const label = idx === 0 ? "Переход" : "Переход к изделию";
+  if (!a) {
+    return slotHtml({ lbl: label, nb: "пусто", nm: `нужен: SMA вилка – SMA розетка`, ln: `<span class="warn">сканируйте этикетку перехода</span>` },
+      { cls: "empty " + extraCls, extra: `<span class="acts"><button class="link">выбрать из годных (3)</button></span>` });
+  }
+  const bad = a.bad || !a.ok && m.item === KB;
+  const state = bad ? `<span class="bad">✕ ${a.bad || "не годен до 6 ГГц"}</span>`
+    : a.kept ? `<span class="muted">стоит с 14:12, как у КБ2.2</span>` : `<span class="ok">✓ ${a.f} · поправка учтётся</span>`;
+  const acts = m.problem && m.problem.slot === key
+    ? `<span class="acts"><button class="link">${m.problem.fix.startsWith("Поставьте СИ.044") ? "заменить на СИ.044" : "заменить"}</button>${m.problem.fix.includes("померьте") ? `<button class="link">померить СИ.042</button>` : ""}</span>` : "";
+  return slotHtml({ lbl: label, nb: a.nb, nm: a.nm, ln: `${a.f} · ${a.res}` },
+    { cls: (bad ? "bad " : "") + extraCls, landed: m.landed === key, extra: `<span class="ln">${state}</span>${acts}` });
+}
+function dutSlot(m, extraCls = "") {
+  if (!m.item) {
+    return `<div class="slot dut empty ${extraCls}"><span class="lbl">Что меряем</span><span class="nb">Сканируйте изделие или СИ</span>
+      <span class="nm">или выберите: <button class="link">из очереди ОТК (14)</button> · <button class="link">своя сборка</button> · <button class="link">СИ</button></span>
+      <span class="ln muted">сторона А → порт 1, сторона Б → порт 2</span></div>`;
+  }
+  const it = m.item;
+  const landed = m.landed === "item" ? `<span class="landed">← скан</span>` : "";
+  return `<div class="slot dut ${extraCls}">${landed}<span class="lbl">${it.kind === "КБ" ? `Изделие · ${it.task}, ${it.pos}` : "СИ · замер перехода"}</span>
+    <span class="nb">${it.nb}</span><span class="nm" title="${it.name}">${it.name}</span>
+    <span class="ln"><b>${it.normText}</b> <span class="muted">· ${it.normSrc}</span></span>
+    <span class="ln muted">А: ${it.sideA} ↔ Б: ${it.sideB}</span></div>`;
+}
+const portBlock = (port) => `<div class="port cab"><b>Порт ${port}</b><span>кабель ${port === 1 ? "СИ.100" : "СИ.101"}</span><span>+ ${port === 1 ? "СИ.006" : "СИ.007"} ADP1A</span><em>в калибровке</em></div>`;
+const arrow = (d) => `<span class="arr">${d}</span>`;
+const plane = () => `<span class="plane"><span>плоскость калибровки</span></span>`;
+
+function readyList(m) {
+  const icon = { ok: "✓", bad: "✕", warn: "○" };
+  return `<ul class="ready-list">${m.checks.map(([t, x]) => `<li><span class="i ${t}">${icon[t]}</span><span class="${t === "bad" ? "bad" : ""}">${x}</span></li>`).join("")}</ul>`;
+}
+function viewSeg() {
+  return `<div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end"><span class="vcap">Вид на ВАЦ</span>
+    <div class="seg"><button class="on">ОТК</button><button>Один порт</button><button>Инженер</button></div></div>`;
+}
+function primaryBtn(m, style = "") {
+  return `<button class="primary big" style="${style}" ${m.primary.disabled ? "disabled" : ""}>${m.primary.label}</button>`;
+}
+
+const SPARE = [["СИ.041", "SMA вилка – SMA розетка", "до 12 ГГц", "288 из 500"], ["СИ.043", "SMA вилка – SMA розетка", "до 12 ГГц", "164 из 500"], ["СИ.044", "SMA вилка – SMA розетка", "до 12 ГГц", "12 из 500"]];
+function spareTable(title, rows, note, wide = false) {
+  const act = (r) => r[4] === "—" ? `<span class="muted">не годен</span>` : `<button class="link">${r[4] || "поставить"}</button>`;
+  return `<div class="rec"><b>${title}</b></div><table class="t"><thead><tr><th>Переход</th>${wide ? "<th>Разъёмы</th>" : ""}<th>Годен</th><th class="n">Ресурс</th><th></th></tr></thead><tbody>
+    ${rows.map((r) => `<tr><td class="k">${r[0]}</td>${wide ? `<td>${r[1]}</td>` : ""}<td>${r[2]}</td><td class="n">${r[3]}</td><td>${act(r)}</td></tr>`).join("")}</tbody></table>${note ? `<span class="rec muted">${note}</span>` : ""}`;
+}
+function kbToday(cur, curV = "—", cls = "muted", time = "") {
+  return `<div class="rec"><b>Это КБ сегодня</b></div><table class="t"><thead><tr><th>Изделие</th><th class="n">КСВН</th><th>Итог</th><th class="n">Время</th></tr></thead><tbody>
+       <tr><td class="k">FRX.831К.КБ2.1</td><td class="n">1,23</td><td class="ok">Годен</td><td class="n">13:58</td></tr>
+       <tr><td class="k">FRX.831К.КБ2.2</td><td class="n">1,19</td><td class="ok">Годен</td><td class="n">14:12</td></tr>
+       <tr><td class="k">FRX.831К.КБ2.3</td><td class="n">${curV}</td><td class="${cls}">${cur}</td><td class="n">${time}</td></tr>
+       <tr><td class="k">FRX.831К.КБ2.4–6</td><td class="n">—</td><td class="muted">ждут</td><td class="n"></td></tr></tbody></table>`;
+}
+function vnaCard() {
+  const r = (a, b, c = "") => `<tr><td class="muted">${a}</td><td class="${c}">${b}</td></tr>`;
+  return `<div class="verdict idle" style="gap:6px"><span class="w">ВАЦ готов</span><table class="t"><tbody>
+    ${r("Прибор", "на связи, S2VNA готов")}${r("Прогрев", "2 ч 42 мин (нужно 40 мин)")}${r("Температура", "ВАЦ 24,1 °C · АКМ 23,8 °C")}
+    ${r("Калибровка", "АКМ 13:50, действует до 17:50")}${r("Сетка", "1–18 000 МГц, 2 001 точка, −5 дБм")}
+    ${r("Недельная проверка", "сегодня — <button class='link'>проверить</button>", "warn")}${r("Месячная проверка", "до 05.01")}</tbody></table></div>`;
+}
+function verdictCard(m, it) {
+  const v = m.verdict;
+  if (!v) {
+    if (m.problem) {
+      const rows = m.problem.slot === "p1-1" ? SPARE.filter((r) => r[0] !== "СИ.044") : [SPARE[2], SPARE[1], ["СИ.042", "", "контроль ~2 мин", "", "померить"]];
+      return `<div class="verdict fail"><span class="w" style="font-size:22px">Мерить нельзя</span>
+        <span class="rec"><b>${m.problem.text}</b></span><span class="rec">${m.problem.fix}.</span>
+        <div style="background:#fff;border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:6px">${spareTable("Чем заменить — годны до 6 ГГц и дальше", rows, "Скан этикетки нового перехода сам встанет на место старого.")}</div></div>`;
+    }
+    return `<div class="verdict idle"><span class="w">Ждёт замера</span><span class="rec muted">Итог, запись в карточку и паспорт — сами после замера.</span>
+      ${kbToday("сейчас")}</div>`;
+  }
+  if (v.cls === "run") {
+    return `<div class="verdict run"><span class="w">${v.w}</span><div class="progress"><i style="width:${m.progress}%"></i></div>
+      ${v.lines.map((x, i) => `<span class="rec ${i ? "muted" : ""}">${i ? x : `<b>${x}</b>`}</span>`).join("")}${kbToday("замер…", "—", "info")}</div>`;
+  }
+  const norm = it.norm;
+  const nums = `<span class="nums">КСВН <span class="v">${v.v}</span> на ${v.at} МГц · норма ≤ ${fmt(norm, 2)} · U 0,02</span>`;
+  const todo = v.todo ? `<span class="rec"><b>Что делать</b></span><ol>${v.todo.map((x) => `<li>${x}</li>`).join("")}</ol>` : "";
+  const applic = v.si ? `<span class="rec"><b>Применять до 12 ГГц</b> — во всей полосе нормы</span>` : "";
+  const hist = v.cls !== "pass" || cur.c === "B" ? "" : v.si
+    ? `<div class="rec"><b>Прошлые замеры СИ.035</b></div><table class="t"><thead><tr><th>Дата</th><th class="n">КСВН</th><th class="n">на, МГц</th><th>Итог</th></tr></thead><tbody>
+       <tr><td>21.12.2026 · сейчас</td><td class="n">1,08</td><td class="n">11 200</td><td class="ok">Годен</td></tr>
+       <tr><td>22.12.2025</td><td class="n">1,09</td><td class="n">11 050</td><td class="ok">Годен</td></tr>
+       <tr><td>14.11.2025 · первичный</td><td class="n">1,07</td><td class="n">10 900</td><td class="ok">Годен</td></tr></tbody></table>`
+    : kbToday("Годен", "1,21", "ok", "14:34");
+  return `<div class="verdict ${v.cls}"><span class="w">${v.w}</span>${nums}${applic}<span class="rec">${v.rec}</span>${todo}${hist}</div>`;
+}
+
+/* ---------- график КСВН (SVG) ---------- */
+function traceVal(kind, f) {
+  const x = f / 1000;
+  if (kind === "si") return 1.02 + 0.004 * x + 0.012 * Math.sin(x * 1.9) ** 2 + 0.045 * Math.exp(-((x - 11.2) ** 2) / 0.5);
+  const base = 1.04 + 0.018 * x + 0.03 * Math.sin(x * 2.7) ** 2;
+  const peak = kind === "fail" ? 0.36 : 0.075;
+  return base + peak * Math.exp(-((x - 4.87) ** 2) / 0.18) + (kind === "fail" ? 0.06 * Math.exp(-((x - 2.4) ** 2) / 0.3) : 0);
+}
+const CHARTS = [];
+function chart(m, it) {
+  CHARTS.push({ m, it });
+  return `<div class="chart"><div class="ttl"><b>КСВН, 1–${fmt(it.band)} МГц</b><span class="muted">max(S11, S22) по частоте, МГц · потери S21 — на экране ВАЦ</span></div>
+    <div class="plot" data-k="${CHARTS.length - 1}"></div></div>`;
+}
+function drawChart(el) {
+  const { m, it } = CHARTS[+el.dataset.k];
+  const target = m.verdict && m.verdict.v ? parseFloat(m.verdict.v.replace(",", ".")) : m.trace && m.trace.kind === "fail" ? 1.52 : m.trace && m.trace.kind === "si" ? 1.08 : 1.21;
+  const pf0 = m.trace && m.trace.kind === "si" ? 11200 : 4870;
+  const raw = (f) => m.trace ? traceVal(m.trace.kind, f) : 1;
+  const k = m.trace ? (target - 1) / (raw(pf0) - 1) : 1;
+  const tv = (f) => 1 + (raw(f) - 1) * k;
+  const W = el.clientWidth, H = el.clientHeight, L = 40, R = 8, T = 8, B = 22;
+  const fmax = it.band, ymax = it.norm > 1.3 ? 1.6 : 1.25, ymin = 1.0;
+  const X = (f) => L + (W - L - R) * f / fmax, Y = (v) => T + (H - T - B) * (1 - (v - ymin) / (ymax - ymin));
+  let g = "";
+  const step = it.norm > 1.3 ? 0.1 : 0.05;
+  for (let v = ymin; v <= ymax + 1e-9; v += step) g += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="#eef1f1"/><text x="${L - 6}" y="${Y(v) + 4}" font-size="11" text-anchor="end" fill="#5f6b85">${fmt(v, 2)}</text>`;
+  const xs = fmax === 6000 ? [0, 1000, 2000, 3000, 4000, 5000, 6000] : [0, 2000, 4000, 6000, 8000, 10000, 12000];
+  xs.forEach((f, i) => g += `<line y1="${T}" y2="${H - B}" x1="${X(f)}" x2="${X(f)}" stroke="#f3f5f5"/><text x="${X(f)}" y="${H - 6}" font-size="11" text-anchor="${i === xs.length - 1 ? "end" : i ? "middle" : "start"}" fill="#5f6b85">${fmt(f)}</text>`);
+  g += `<rect x="${L}" y="${T}" width="${W - L - R}" height="${Y(it.norm) - T}" fill="#fdecea" opacity=".45"/>`;
+  g += `<line x1="${L}" x2="${W - R}" y1="${Y(it.norm)}" y2="${Y(it.norm)}" stroke="#b91c1c" stroke-dasharray="6 4" stroke-width="1.5"/>
+        <text x="${L + 6}" y="${Y(it.norm) - 6}" font-size="12" font-weight="700" text-anchor="start" fill="#b91c1c">норма ${fmt(it.norm, 2)}</text>`;
+  if (m.trace) {
+    const n = 300, upto = m.trace.upto; let d = "";
+    for (let i = 0; i <= n * upto; i++) { const f = 1 + (fmax - 1) * i / n; d += `${i ? "L" : "M"}${X(f).toFixed(1)},${Y(tv(f)).toFixed(1)}`; }
+    const col = m.trace.kind === "fail" ? "#b91c1c" : "#0b7a6c";
+    g += `<path d="${d}" fill="none" stroke="${col}" stroke-width="2"/>`;
+    if (upto < 1) g += `<line x1="${X(fmax * upto)}" x2="${X(fmax * upto)}" y1="${T}" y2="${H - B}" stroke="#00b09b" stroke-width="1.5"/>`;
+    else {
+      const pf = pf0, pv = tv(pf);
+      g += `<circle cx="${X(pf)}" cy="${Y(pv)}" r="4.5" fill="${col}"/><text x="${X(pf) + (pf / fmax > 0.6 ? -8 : 8)}" y="${Y(pv) - 8}" text-anchor="${pf / fmax > 0.6 ? "end" : "start"}" font-size="12" font-weight="700" fill="${col}">${fmt(pv, 2)} на ${fmt(pf)} МГц</text>`;
+    }
+  } else {
+    g += `<text x="${(L + W) / 2}" y="${H / 2}" font-size="13" text-anchor="middle" fill="#8a9896">График появится после замера</text>`;
+  }
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${g}</svg>`;
+}
+
+function recentTable(title = "Последние замеры сеанса") {
+  return `<div class="panel" style="padding:8px 12px;display:flex;flex-direction:column;gap:6px;min-height:0;overflow:hidden"><div class="ptitle">${title}<span class="sp"></span><button class="link" style="font-size:13px">весь журнал</button></div>
+  <table class="t"><thead><tr><th>Время</th><th>Что</th><th class="n">КСВН</th><th class="n">на, МГц</th><th>Итог</th></tr></thead><tbody>
+  ${RECENT.map((r) => `<tr><td>${r[0]}</td><td class="k">${r[1]}</td><td class="n">${r[2]}</td><td class="n">${r[3]}</td><td class="${r[5]}">${r[4]}</td></tr>`).join("")}
+  </tbody></table></div>`;
+}
+function queueMini() {
+  return `<div class="verdict idle" style="gap:6px"><span class="w">Ждут ВАЦ — 14 изделий</span>
+    <table class="t"><thead><tr><th>КБ</th><th class="n">ждут</th><th>норма</th></tr></thead><tbody>
+    <tr class="row"><td class="k">FRX.831К.КБ2 · SMA–SMA, RG316</td><td class="n">4 из 6</td><td>≤ 1,35 до 6 ГГц</td></tr>
+    <tr class="row"><td class="k">FRX.744К.КБ1 · N–SMA, RG223</td><td class="n">8 из 8</td><td>≤ 1,40 до 3 ГГц</td></tr>
+    <tr class="row"><td class="k">FRX.902К.КБ3 · BNC–BNC, RG58</td><td class="n">2 из 2</td><td>≤ 1,30 до 2 ГГц</td></tr>
+    </tbody></table>
+    <span class="rec muted">Нажмите КБ — возьмётся первое неизмеренное изделие. Скан этикетки — то же самое.</span></div>`;
+}
+
+/* ===== A ===== */
+function conceptA(m) {
+  const p1 = m.ports[0], p2 = m.ports[1];
+  const leftSide = (p1.length ? p1.map((a, i) => arrow("→") + adapterSlot(a, 1, i, m)).join("") : arrow("→") + slotHtml({ lbl: "Переход", nb: "напрямую", nm: "без перехода", ln: "" }));
+  const rightSide = (p2.length ? p2.slice().reverse().map((a, i) => adapterSlot(a, 2, p2.length - 1 - i, m) + arrow("←")).join("") : "");
+  const chainHtml = `<div class="a-chain">
+    ${portBlock(1)}${plane()}${leftSide.replace(/^<span class="arr">→<\/span>/, "")}
+    ${arrow("→")}${dutSlot(m)}${arrow("←")}${rightSide.replace(/<span class="arr">←<\/span>$/, "")}${plane()}${portBlock(2)}</div>`;
+  const it = m.item || KB;
+  const hint = !m.item ? `<span class="hintline">Стенд показан так, как он стоит сейчас. <b>Сканируйте изделие или СИ</b> — оно встанет в середину схемы; переход или кабель — на свой порт.</span>`
+    : m.item.kind === "СИ" ? `<span class="hintline">Розетка СИ.035 → порт 1 напрямую, вилка → порт 2 через СИ.009 · затяжка ключом 0,9 Н·м · <button class="link">поменять порты местами</button></span>`
+    : `<span class="hintline">Сторона А → порт 1, сторона Б → порт 2 · затяжка SMA ключом 0,9 Н·м · <button class="link">как в прошлый раз (КБ2.2)</button> · <button class="link">поменять порты местами</button></span>`;
+  const final = m.verdict && m.verdict.cls !== "run";
+  const nextHint = !final ? "" : m.item.kind === "СИ" ? `<div class="why">Снимите СИ.035 и сканируйте следующее СИ — переходы порта 2 останутся.</div>`
+    : m.verdict.cls === "pass" ? `<div class="why">Снимите КБ2.3 и подключите <b>КБ2.4</b> — переходы те же, перекладывать ничего не нужно.</div>`
+    : `<div class="why"><b>Перемерить</b> — после осмотра и чистки разъёмов; причина запишется в замер.</div>`;
+  const mid = final ? nextHint : m.checks.length ? readyList(m) : "";
+  const why = m.primary.disabled && m.primary.why && m.verdict?.cls !== "run" ? `<div class="why" style="margin-top:4px">Измерить — <b>${m.primary.why}</b></div>` : "";
+  const sec = m.secondary ? `<button class="secondary" style="height:44px">${m.secondary}</button>` : "";
+  const low = !m.item ? `${queueMini()}${recentTable()}` : `${verdictCard(m, it)}${chart(m, it)}`;
+  return `${header(m)}${statusBar(m)}<div class="body">
+    <div class="a-bench"><div class="ptitle"><span>Стенд</span><span class="muted">что стоит на портах и что меряем — каждое звено заполняется сканом или нажатием</span><span class="sp"></span>${!m.item ? "" : `<span class="muted">${it.nb}: ${it.normText}</span>`}</div>
+      ${chainHtml}${hint}</div>
+    <div class="a-act">${m.item ? primaryBtn(m) + sec : ""}<div class="mid">${m.item ? mid + why : `<div class="why" style="font-size:14px">Кнопка «Измерить» появится здесь, когда в середине схемы будет изделие или СИ, а все звенья — годны.</div>`}</div>${viewSeg()}</div>
+    <div class="a-low">${low}</div>
+  </div>`;
+}
+
+/* ===== B ===== */
+function vchain(m, port) {
+  const list = m.ports[port - 1];
+  const cable = port === 1 ? CABLE1 : CABLE2;
+  let h = `<div class="b-port"><div class="port strip"><b>Порт ${port}</b><span>кабель ${port === 1 ? "СИ.100" : "СИ.101"} + ${port === 1 ? "СИ.006" : "СИ.007"} ADP1A</span><em>в калибровке</em></div><div class="b-vchain">`;
+  h += `<div class="plane-h" style="margin-top:8px"><span>плоскость калибровки — конец кабеля</span></div>`;
+  if (!list.length) h += slotHtml({ lbl: "Переход", nb: "—", nm: "напрямую, без перехода", ln: "" });
+  list.forEach((a, i) => {
+    const key = `p${port}-${i}`;
+    if (!a) { h += slotHtml({ lbl: "К изделию", nb: "пусто", nm: "нужен SMA вилка – SMA розетка", ln: `<button class="link">выбрать (3)</button>` }, { cls: "empty" }); return; }
+    const bad = a.bad;
+    h += slotHtml({ lbl: i === list.length - 1 ? "К изделию" : "Переход", nb: a.nb, nm: a.nm.replace(" · сменный", "").replace("ADP1A 35F-35F · ", "ADP1A "),
+      ln: bad ? `<span class="bad">✕ ${a.f}</span>` : a.kept ? `<span class="muted">${a.f}</span>` : `<span class="ok">✓ ${a.f}</span>` },
+      { cls: bad ? "bad" : "", landed: m.landed === key });
+  });
+  h += `<div class="b-to">→ сторона ${port === 1 ? "А" : "Б"} ${m.item ? `(${port === 1 ? m.item.sideA : m.item.sideB})` : "изделия"}</div>`;
+  return h + `</div></div>`;
+}
+function conceptB(m) {
+  const it = m.item;
+  const chosen = it ? `<div class="b-chosen" style="position:relative">${m.landed === "item" ? `<span class="scanbadge">← скан</span>` : ""}
+      <div class="muted" style="font-size:12px;font-weight:600">${it.kind === "КБ" ? `Из ОТК · ${it.task}, ${it.pos}` : "СИ · замер перехода"}</div>
+      <div class="nb">${it.nb}</div><div class="muted" style="font-size:13px">${it.name}</div></div>`
+    : `<div class="b-chosen empty"><div class="nb">Сканируйте изделие или СИ</div><div class="muted" style="font-size:13px">или выберите строку ниже — она станет объектом замера</div></div>`;
+  const rows = [];
+  QUEUE.forEach((q, qi) => {
+    rows.push(`<tr class="grp"><td colspan="3">${q.grp.split(" · ").slice(1, 2).join("")} <span class="muted" style="font-weight:400">· ${q.norm}</span></td></tr>`);
+    q.items.slice(0, qi === 0 ? 6 : 2).forEach((r) => {
+      const st = it && r[0] === it.nb ? qStatus(m, r) : [r[1], r[2], r[3]];
+      rows.push(`<tr class="row ${it && r[0] === it.nb ? "sel" : ""}"><td class="k">${r[0]}</td><td class="${st[1]}">${st[0]}</td><td class="n">${st[2]}</td></tr>`);
+    });
+  });
+  const tabs = `<div class="seg"><button class="${!it || it.kind === "КБ" ? "on" : ""}">Из ОТК · 14</button><button>Своя сборка</button><button class="${it && it.kind === "СИ" ? "on" : ""}">СИ · 2 на контроль</button></div>`;
+  const listHtml = it && it.kind === "СИ"
+    ? `<table class="t"><thead><tr><th>СИ</th><th>Контроль</th><th class="n">Прошлый</th></tr></thead><tbody>
+       <tr class="row sel"><td class="k">СИ.035 · SMA вилка – розетка</td><td class="warn">срок 22.12</td><td class="n">1,09</td></tr>
+       <tr class="row"><td class="k">СИ.042 · SMA вилка – розетка</td><td class="bad">100 сочл. — просрочен</td><td class="n">1,08</td></tr></tbody></table>`
+    : `<div style="overflow:auto;min-height:0;flex:1"><table class="t"><thead><tr><th>Изделие</th><th>Состояние</th><th class="n">Время</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
+  const col1 = `<div class="b-col"><div class="ptitle"><span class="no">1</span>Что меряем<span class="sp"></span><span class="muted">скан работает везде</span></div>
+    <div class="in">${tabs}${chosen}${listHtml}</div></div>`;
+  const col2 = `<div class="b-col"><div class="ptitle"><span class="no">2</span>Что стоит<span class="sp"></span><button class="link" style="font-size:13px">как в прошлый раз</button><button class="link" style="font-size:13px">⇄ порты</button></div>
+    <div class="in">${vchain(m, 1)}${vchain(m, 2)}
+    <div class="hintline">${m.item ? "Переходы подобраны по разъёмам изделия; скан этикетки перехода ставит его на свой порт." : "Так стенд стоит после прошлого замера (14:12, FRX.831К.КБ2.2)."}</div>
+    <div style="display:flex;flex-direction:column;gap:6px">${spareTable("Под рукой — подходят к SMA", [SPARE[1], SPARE[2], ["СИ.027", "SMA вилка – SMA розетка", "до 4 ГГц", "140 из 500", "—"]])}</div></div></div>`;
+  const normLine = it ? `<div><div class="muted" style="font-size:12px;font-weight:600">Норма</div><div style="font-size:17px;font-weight:700">${it.normText}</div><div class="muted" style="font-size:12.5px">${it.normSrc} · U 0,02</div></div>` : "";
+  const checks = it ? `<ul class="b-checks">${m.checks.map(([t, x]) => `<li><span class="i ${t}">${t === "ok" ? "✓" : "✕"}</span><span class="${t === "bad" ? "bad" : ""}">${x}</span></li>`).join("")}</ul>` : "";
+  const calFix = m.problem && !m.problem.slot ? `<div class="verdict fail" style="padding:10px 12px;gap:6px"><b class="bad">${m.problem.text}</b><span class="rec">${m.problem.fix}.</span>
+      <label style="font-size:13px"><input type="checkbox" checked> Разъёмы осмотрены и почищены</label><span class="rec ok">✓ АКМ подключён</span></div>` : "";
+  const why = m.primary.disabled && m.primary.why && m.verdict?.cls !== "run" ? `<div class="why">Измерить — <b>${m.primary.why}</b></div>` : "";
+  const sec = "";
+  const why2 = m.secondary ? `<div class="why"><button class="link">${m.secondary}</button></div>` : "";
+  const result = it && (m.verdict || m.trace) ? verdictCard(m, it) : "";
+  const ch = it ? `<div style="flex:1;min-height:0;display:flex">${chart(m, it)}</div>` : "";
+  const open = !it ? `${vnaCard()}${recentTable()}` : "";
+  const col3 = `<div class="b-col"><div class="ptitle"><span class="no">3</span>Замер<span class="sp"></span>${it ? viewSeg().replace('<span class="vcap">Вид на ВАЦ</span>', "") : ""}</div>
+    <div class="in">${open}${normLine}${calFix}${!result ? checks : ""}${it ? `<div style="display:flex;gap:10px;align-items:center">${primaryBtn(m, "flex:1")}${sec}</div>${why}${why2}` : ""}${result}${ch}</div></div>`;
+  return `${header(m)}${statusBar(m)}<div class="body"><div class="b-grid">${col1}${col2}${col3}</div></div>`;
+}
+
+function qStatus(m, r) {
+  if (m.verdict && m.verdict.cls === "run") return ["замер…", "info", ""];
+  if (m.verdict) return [m.verdict.cls === "pass" ? `годен ${m.verdict.v}` : `не годен ${m.verdict.v}`, m.verdict.cls === "pass" ? "ok" : "bad", "14:34"];
+  return ["выбрано", "info", ""];
+}
+/* ===== C ===== */
+function conceptC(m, state) {
+  const it = m.item;
+  const sel = it ? it.nb : "FRX.831К.КБ2.3";
+  const rows = [];
+  QUEUE.forEach((q) => {
+    rows.push(`<tr class="grp"><td colspan="3">${q.grp.split(" · ").slice(1, 2)} <span class="muted" style="font-weight:400">· ${q.norm}</span></td></tr>`);
+    q.items.forEach((r) => {
+      const st = r[0] === sel && m.verdict && m.verdict.cls !== "run" ? [m.verdict.cls === "pass" ? `годен ${m.verdict.v}` : `не годен ${m.verdict.v}`, m.verdict.cls === "pass" ? "ok" : "bad", "14:34"]
+        : r[0] === sel && m.verdict?.cls === "run" ? ["замер…", "info", ""] : [r[1], r[2], r[3]];
+      rows.push(`<tr class="row ${r[0] === sel ? "sel" : ""}"><td class="k">${r[0]}</td><td class="st ${st[1]}">${st[0]}</td><td class="n">${st[2]}</td></tr>`);
+    });
+  });
+  const siRows = `<tr class="grp"><td colspan="3">СИ на контроль</td></tr>
+    <tr class="row ${sel === "СИ.035" ? "sel" : ""}"><td class="k">СИ.035 · переход SMA</td><td class="st ${sel === "СИ.035" ? "ok" : "warn"}">${sel === "СИ.035" ? "годен 1,08" : "срок 22.12"}</td><td class="n">${sel === "СИ.035" ? "14:41" : ""}</td></tr>
+    <tr class="row"><td class="k">СИ.042 · переход SMA</td><td class="st bad">100 сочл. — просрочен</td><td class="n"></td></tr>`;
+  const queue = `<div class="c-queue"><div class="qhead"><div class="tabs"><button class="on">Ждут ВАЦ · 16</button><button>Сегодня · 4</button></div><span class="sp" style="flex:1"></span><button class="secondary" style="padding:3px 10px;font-size:13px">+ Своя сборка</button></div>
+    <div class="qbody"><table class="t"><thead><tr><th>Изделие / СИ</th><th>Состояние</th><th class="n">Время</th></tr></thead><tbody>${siRows}${rows.join("")}</tbody></table></div></div>`;
+  if (!it) {
+    const card = `<div class="c-card"><div class="c-title"><span class="nb">Первое в очереди: FRX.831К.КБ2.3</span><span class="muted">ПЗ-0412 · SMA вилка – SMA вилка, RG316, 300 мм · КСВН ≤ 1,35 до 6 ГГц</span></div>
+      <div class="c-setup"><div class="ptitle">Подключение для него<span class="muted">по ЭТК и разъёмам — совпадает с тем, что стоит сейчас (с 14:12)</span></div>
+      <div class="c-chain">${cChain(m, true)}</div></div>
+      <div class="c-act"><button class="primary big" style="min-width:320px">Взять FRX.831К.КБ2.3</button><div class="why">или сканируйте этикетку любого изделия или СИ — карточка откроется на нём. <br>Скан перехода или кабеля — меняет звено подключения.</div></div>
+      <div class="c-low">${vnaCard()}${recentTable()}</div></div>`;
+    return `${header(m)}${statusBar(m)}<div class="body"><div class="c-grid">${queue}${card}</div></div>`;
+  }
+  const confirmAll = state === "incomplete";
+  const setupTitle = confirmAll ? `<span class="warn">Подтвердите подключение: 3 из 4 звеньев подтверждены</span>`
+    : m.problem ? `<span class="bad">Есть звено, которым мерить нельзя</span>` : `<span class="ok">Подключение подтверждено</span>`;
+  const why = m.primary.disabled && m.primary.why && m.verdict?.cls !== "run" ? `<div class="why">Измерить — <b>${m.primary.why}</b></div>` : "";
+  const sec = m.secondary ? `<button class="secondary" style="height:44px">${m.secondary}</button>` : "";
+  const mid = `<div style="flex:1">${why}${m.verdict || m.problem || state === "incomplete" ? "" : `<div class="why">Сторона А → порт 1, сторона Б → порт 2 · калибровка до <b>17:50</b> покрывает 1–6 000 МГц</div>`}</div>`;
+  const card = `<div class="c-card">
+    <div class="c-title"><span class="nb">${it.nb}</span><span class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${it.kind === "КБ" ? `${it.task}, ${it.pos} · ` : "замер СИ · "}${it.name}</span><span style="flex:1"></span><b style="white-space:nowrap">${it.normText}</b></div>
+    <div class="c-setup"><div class="ptitle">Подключение — предложено по ${it.kind === "КБ" ? "ЭТК и разъёмам" : "разъёмам СИ"}<span class="sp"></span>${setupTitle}${confirmAll ? `<button class="secondary" style="padding:3px 12px;font-size:13px">Всё стоит так</button>` : ""}</div>
+      <div class="c-chain">${cChain(m, false, state)}</div></div>
+    <div class="c-act">${primaryBtn(m, "min-width:300px")}${sec}${mid}${viewSeg()}</div>
+    <div class="c-low">${verdictCard(m, it)}${chart(m, it)}</div></div>`;
+  return `${header(m)}${statusBar(m)}<div class="body"><div class="c-grid">${queue}${card}</div></div>`;
+}
+function cChain(m, preview, state) {
+  const conf = (a, i, port) => {
+    const key = `p${port}-${i}`;
+    if (m.problem && m.problem.slot === key) return `<span class="cf bad">✕ просрочен</span><span class="acts"><button class="link">заменить</button></span>`;
+    if (state === "incomplete" && key === "p2-1") return `<span class="cf warn">○ подтвердите</span><span class="acts"><button class="link">стоит</button><button class="link">заменить</button></span>`;
+    if (preview) return `<span class="cf muted">${a.f} · стоит</span>`;
+    return `<span class="cf ok">✓ ${state === "ready" && key === "p2-1" ? "подтверждён сканом" : "стоит"}</span><span class="ln muted">${a.f}</span>`;
+  };
+  const sl = (a, i, port) => {
+    const key = `p${port}-${i}`;
+    const cls = m.problem && m.problem.slot === key ? "bad" : state === "incomplete" && key === "p2-1" ? "warnb" : "";
+    return slotHtml({ lbl: i ? "К изделию" : "Переход", nb: a.nb, nm: a.nm.replace(" · сменный", "").replace("ADP1A 35F-35F · ", "ADP1A "), ln: "" },
+      { cls, landed: (state === "ready" && key === "p2-1"), extra: conf(a, i, port) });
+  };
+  const p1 = m.ports[0], p2 = m.ports[1];
+  const pb = (n) => `<div class="port" style="flex:none;min-width:76px"><b>Порт ${n}</b><span>кабель + ${n === 1 ? "СИ.006" : "СИ.007"}</span><span style="color:#9be3d8;opacity:1;font-weight:600">в калибровке</span></div>`;
+  const c1 = pb(1) + plane(), c2 = plane() + pb(2);
+  const left = p1.length ? p1.map((a, i) => arrow("→") + sl(a, i, 1)).join("") : arrow("→") + slotHtml({ lbl: "Порт 1", nb: "напрямую", nm: "без перехода", ln: `<span class="cf ok">✓ розетка СИ на кабель</span>` });
+  const right = p2.slice().reverse().map((a, i) => sl(a, p2.length - 1 - i, 2) + arrow("←")).join("");
+  const it = m.item || KB;
+  const dut = `<div class="slot dut"><span class="lbl">${it.kind === "КБ" ? "Изделие" : "СИ"}</span><span class="nb">${it.nb}</span><span class="nm">А: ${it.sideA} · Б: ${it.sideB}</span></div>`;
+  return `${c1}${left.replace(/^<span class="arr">→<\/span>/, "")}${arrow("→")}${dut}${arrow("←")}${right.replace(/<span class="arr">←<\/span>$/, "")}${c2}`;
+}
+
+/* ---------- переключатели ---------- */
+let cur = { c: "A", s: "open" };
+const params = new URLSearchParams(location.search);
+if (params.get("c")) cur.c = params.get("c");
+if (params.get("s")) cur.s = params.get("s");
+function render() {
+  const m = model(cur.c, cur.s);
+  CHARTS.length = 0;
+  document.getElementById("win").innerHTML = cur.c === "A" ? conceptA(m) : cur.c === "B" ? conceptB(m) : conceptC(m, cur.s);
+  document.getElementById("demo").innerHTML = `<b>Концепция</b>${CONCEPTS.map((c) => `<button data-c="${c.id}" class="${c.id === cur.c ? "on" : ""}">${c.title}</button>`).join("")}
+    <span class="sep"></span><b>Состояние</b>${STATES.map((s) => `<button data-s="${s.id}" class="${s.id === cur.s ? "on" : ""}">${s.title}</button>`).join("")}
+    <span class="cap">макет, данные выдуманные</span>`;
+  document.querySelectorAll(".plot").forEach(drawChart);
+}
+document.getElementById("demo").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.c) cur.c = b.dataset.c; if (b.dataset.s) cur.s = b.dataset.s; render();
+});
+render();
+</script>
+</body>
+</html>
