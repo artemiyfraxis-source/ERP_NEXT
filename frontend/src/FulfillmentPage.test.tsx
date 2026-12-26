@@ -281,6 +281,7 @@ it("records good return and both defect quantities for every issued line", async
     return_location: "Стеллаж возврата",
     lines: [{
       ...request.lines[0],
+      unit: "м", // полметра брака; штуки возвращают только целыми
       issued: "4",
       consumed: "4",
       lot: boundLine.lot,
