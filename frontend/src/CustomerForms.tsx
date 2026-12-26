@@ -3,6 +3,7 @@ import { failureText } from "./api";
 import { CARRIERS } from "./carriers";
 import { valueText, type Customer, type CustomerAddress, type CustomerContact, type CustomerValue, type Fields } from "./customersApi";
 import { changedValues, useUnsavedGuard } from "./EditSection";
+import { matchesSearch } from "./searchText";
 import { countLabel } from "./format";
 import { PageWindow } from "./PageWindow";
 import { useHandTyped } from "./vnaScan";
@@ -143,18 +144,20 @@ type Rest = Pick<FormProps, "title" | "action" | "save" | "close" | "replace" | 
 export const nullable = (changed: Values, ...keys: string[]): Fields =>
   Object.fromEntries(Object.entries(changed).map(([key, value]) => [key, keys.includes(key) ? value || null : value]));
 
-export function RequisitesForm({ customer, ...rest }: { customer?: Customer } & Rest) {
+export function RequisitesForm({ customer, source, ...rest }: { customer?: Customer;
+  /** Название с проекта: из него — название и ИНН; ИНН из текста сервер за заказчиком и оставит, другой указать нельзя. */
+  source?: { name: string; inn: string } } & Rest) {
   // ТК не из списка (накопилась раньше) остаётся в выборе как есть.
   const names = [...new Set([...CARRIERS, ...(customer?.default_carrier ? [customer.default_carrier] : [])])];
   const carriers: Array<[string, string]> = [["", "не задана"], ...names.map((name): [string, string] => [name, name])];
   return <CustomerForm {...rest} size="m"
-    values={{ name: customer?.name ?? "", inn: customer?.inn ?? "", kpp: customer?.kpp ?? "", default_terms: customer?.default_terms ?? "",
+    values={{ name: customer?.name ?? source?.name ?? "", inn: customer?.inn ?? source?.inn ?? "", kpp: customer?.kpp ?? "", default_terms: customer?.default_terms ?? "",
       default_carrier: customer?.default_carrier ?? "", comment: customer?.comment ?? "" }}
     adjust={(values, key) => key === "default_terms" && values.default_terms === "САМОВЫВОЗ" ? { ...values, default_carrier: "" } : values}
     fields={(values) => [
       { key: "name", label: "Название", wide: true, max: 512, required: "Укажите название заказчика", refusal: /назван|в своём поле|как заказчика/i },
       { key: "inn", label: "ИНН", keyboard: "numeric", max: 40, clean: (value) => value.replace(/\D/g, ""),
-        check: (value) => /^(\d{10}|\d{12})$/.test(value) ? undefined : "ИНН — 10 цифр у организации или 12 у предпринимателя", hint: "10 цифр у организации, 12 у предпринимателя", refusal: /^ИНН|наш собственный/ },
+        check: (value) => /^(\d{10}|\d{12})$/.test(value) ? undefined : "ИНН — 10 цифр у организации или 12 у предпринимателя", disabled: Boolean(source?.inn), hint: source?.inn ? "Из названия на проекте" : "10 цифр у организации, 12 у предпринимателя", refusal: /^ИНН|наш собственный/ },
       { key: "kpp", label: "КПП", max: 40, clean: (value) => value.toUpperCase().replace(/[^0-9A-Z]/g, ""),
         check: (value) => /^\d{4}[0-9A-Z]{2}\d{3}$/.test(value) ? undefined : "КПП — 9 знаков, например 770101001", refusal: /^КПП/ },
       { key: "default_terms", label: "Способ доставки по умолчанию", options: [["", "не задан"], ["САМОВЫВОЗ", "Самовывоз"], ["ДОСТАВКА ТК", "Доставка ТК"]], refusal: /^Способ доставки/ },
@@ -211,4 +214,49 @@ export function SameWindow({ value, records, save, close }: {
       <button type="button" className="secondary" onClick={close}>Отмена</button>
       <button type="submit" className="primary" disabled={busy} aria-busy={busy || undefined}>{busy ? "Сохраняем…" : "Отнести к записи"}</button></div>
   </form></PageWindow>;
+}
+
+/** «Это тот же, что…»: чьё это название с проектов. Похожие — первыми, остальных находят поиском. */
+export function PickCustomerWindow({ source, candidates, customers, save, close }: {
+  source: string; candidates: ReadonlySet<string>; customers: Customer[]; save: (customer: Customer) => Promise<void>; close: () => void;
+}) {
+  const [state, setState] = useState({ query: "", picked: "" });
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const running = useRef(false);
+  const live = useRef(true);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  const typed = useHandTyped(JSON.stringify(state), (before) => setState(JSON.parse(before) as typeof state));
+  const change = (patch: Partial<typeof state>) => { typed.answered(); setState((now) => ({ ...now, ...patch })); setError(""); };
+  const found = customers.filter((row) => matchesSearch([row.inn, row.name, ...row.names, ...row.projects], state.query));
+  const picked = found.find((row) => row.id === state.picked);  // выбранного поиск спрятал — выбирают заново
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (running.current) return;
+    typed.answered();
+    if (!picked) { setError("Выберите заказчика"); return; }
+    running.current = true; setBusy(true); setError("");
+    try { await save(picked); } catch (reason) { if (live.current) setError(failureText(reason, "Не сохранено")); } finally { running.current = false; if (live.current) setBusy(false); }
+  }
+  const group = (title: string, rows: Customer[]) => rows.length > 0 && <>
+    <h3>{title}</h3>
+    <div className="cust-pick">{rows.map((row) => <label key={row.id}>
+      <input type="radio" name="customer" checked={state.picked === row.id} onChange={() => change({ picked: row.id })} />
+      <span>{row.name}<small>{[row.inn ? `ИНН ${row.inn}` : "без ИНН", countLabel(row.projects.length, ["проект", "проекта", "проектов"])].join(" · ")}</small></span></label>)}</div>
+  </>;
+  return <PageWindow label="Это тот же, что…" size="s" close={close} initialFocus="input" scanRefusal={SCAN_REFUSED}>
+    <form className="panel cust-form" onKeyDown={(event) => { typed.fromScanner(event); }} onSubmit={(event) => void submit(event)}>
+      <header><h2>Это тот же, что…</h2><button type="button" className="cust-x td-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
+      <p>Название на проекте «{source}» — это заказчик:</p>
+      <input type="search" name="customer_search" autoComplete="off" spellCheck={false} aria-label="Найти заказчика" placeholder="Название, ИНН или № проекта" value={state.query} onChange={(event) => change({ query: event.target.value })} />
+      <div className="cust-pick-list" role="radiogroup" aria-label="Заказчик">
+        {group("Похожие", found.filter((row) => candidates.has(row.id)))}
+        {group(found.some((row) => candidates.has(row.id)) ? "Остальные" : "Заказчики", found.filter((row) => !candidates.has(row.id)))}
+        {!found.length && <p className="cust-none">Не найдено: измените поиск или заведите заказчика</p>}
+      </div>
+      <div className="form-actions"><Said error={error} alert={Boolean(error)} scan={typed.refused} />
+        <button type="button" className="secondary" onClick={close}>Отмена</button>
+        <button type="submit" className="primary" disabled={busy} aria-busy={busy || undefined}>{busy ? "Сохраняем…" : "Отнести к заказчику"}</button></div>
+    </form>
+  </PageWindow>;
 }

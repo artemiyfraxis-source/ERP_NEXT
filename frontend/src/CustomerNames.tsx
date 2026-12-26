@@ -1,0 +1,60 @@
+import type { ReactNode } from "react";
+import { dayOf, PlaceLink } from "./CustomerCard";
+import { innInName, isPickupText, type Customer, type LooseName } from "./customersApi";
+import { DataTable, type DataColumn } from "./DataTable";
+import { HandKey } from "./VnaHandKey";
+
+/* «Названия без заказчика» (владелец 25.12.2026: справочник — голова): так написано на проектах и отправках, а действующего
+   заказчика за этим нет. Менеджер решает каждое одним шагом; действий, которым сервер заведомо откажет, в строке нет. */
+
+export interface NameWays { create: boolean; same: boolean; restore: string | null }
+
+/** Без ИНН в тексте «подходит нескольким» не решить ничем: различает организации только он. */
+const needsInn = (item: LooseName) => item.reason === "ambiguous" && !innInName(item.name);
+
+/** Чем решается название. Заведомо отказных кнопок нет; остальное решает сервер своими словами. */
+export function waysOf(item: LooseName): NameWays {
+  if (isPickupText(item.name) || needsInn(item)) return { create: false, same: false, restore: null };
+  // В архиве — вернуть, а не заводить второго; архивных несколько — каждый возвращается из своей карточки («Похожие»).
+  if (item.reason === "archived") return { create: false, same: true, restore: item.candidates.length === 1 ? item.candidates[0].id : null };
+  return { create: true, same: true, restore: null };
+}
+
+const REASONS: Record<string, string> = { archived: "заказчик в архиве", "другой ИНН": "у такого же в справочнике другой ИНН" };
+/** Почему за названием никого нет; «подходит нескольким» — только когда их и правда несколько. Незнакомая причина — «нет в справочнике». */
+export function reasonText(item: LooseName): string {
+  if (isPickupText(item.name)) return "это способ доставки: исправьте заказчика на проекте";
+  if (needsInn(item)) return "подходит нескольким: впишите ИНН в название на проекте";
+  if (item.reason === "ambiguous") return item.candidates.length > 1 ? "подходит нескольким" : "есть похожий";
+  return REASONS[item.reason] ?? "нет в справочнике";
+}
+
+export function CustomerNames({ names, customers, canEdit, canOpenProjects, busy, chips, primary, onOpen, onCreate, onSame, onRestore }: {
+  names: LooseName[]; customers: Customer[]; canEdit: boolean; canOpenProjects: boolean; busy: boolean; chips: ReactNode; primary: ReactNode;
+  onOpen: (customer: string) => void; onCreate: (item: LooseName) => void; onSame: (item: LooseName) => void; onRestore: (item: LooseName, customer: string) => void;
+}) {
+  const alike = (item: LooseName) => item.candidates.map((candidate) => {
+    const inn = customers.find((row) => row.id === candidate.id)?.inn;
+    return { ...candidate, text: inn ? `${candidate.name}, ИНН ${inn}` : candidate.name };
+  });
+  const columns: Array<DataColumn<LooseName> | false> = [
+    { key: "name", title: "Название на проекте", value: (row) => row.name, wrap: true, grow: true, minWidth: 170 },
+    { key: "reason", title: "Почему", value: reasonText, wrap: true, width: 130, maxWidth: 230 },
+    { key: "alike", title: "Похожие в справочнике", value: (row) => alike(row).map((item) => item.text).join("; "), wrap: true, width: 130, maxWidth: 260,
+      render: (row) => row.candidates.length ? <span className="cust-stack">{alike(row).map((item) => <button type="button" key={item.id} className="link-button cust-inline" onClick={() => onOpen(item.id)}>{item.text}</button>)}</span> : null },
+    { key: "projects", title: "Проекты", value: (row) => row.projects.join(", "), wrap: true, width: 80, maxWidth: 220,
+      render: (row) => row.projects.length ? <span className="cust-links">{row.projects.map((project) => canOpenProjects ? <PlaceLink key={project} section="projects" params={{ project }}>{project}</PlaceLink> : <span key={project}>{project}</span>)}</span> : null },
+    { key: "shipments", title: "Отправок", value: (row) => row.shipments, numeric: true },
+    { key: "last", title: "Последний раз", value: (row) => row.last_used_at?.slice(0, 10), exportValue: (row) => dayOf(row.last_used_at), render: (row) => dayOf(row.last_used_at) || null },
+    canEdit && { key: "acts", title: "Действия", export: false, value: () => "", render: (row) => {
+      const ways = waysOf(row);
+      return !ways.create && !ways.same ? null : <span className="cust-acts">
+        {ways.restore && <HandKey className="secondary small" disabled={busy} onPress={() => onRestore(row, ways.restore!)}>Вернуть из архива</HandKey>}
+        {ways.create && <button type="button" className="secondary small" disabled={busy} onClick={() => onCreate(row)}>Завести заказчика</button>}
+        {ways.same && <button type="button" className="link-button" disabled={busy} onClick={() => onSame(row)}>Это тот же, что…</button>}</span>;
+    } },
+  ];
+  return <DataTable frame label="Названия без заказчика" storageKey="shipping-customer-names:v1" rows={names} columns={columns.filter((column): column is DataColumn<LooseName> => Boolean(column))}
+    rowKey={(row) => row.name} exportName="Названия без заказчика" renderAll searchPlaceholder="Название или № проекта" chips={chips} primary={primary}
+    emptyText="За каждым названием на проектах и отправках есть заказчик." sortHint="чаще встречается — выше" />;
+}

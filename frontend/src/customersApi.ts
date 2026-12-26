@@ -1,4 +1,5 @@
-import { api } from "./api";
+import { api, ApiError } from "./api";
+import { innValid } from "./purchasingDirectoryApi";
 
 /* Справочник заказчиков (0279): запись ведёт человек, накопленное из карточек и отправок — сырьё для разбора (`unsorted`).
    Каждая команда отвечает заказчиком целиком и замечанием сервера (`notice`); версия записи — в каждой правке. */
@@ -30,6 +31,12 @@ export interface Customer {
 export interface CustomerAnswer { customer: Customer; notice: string | null }
 export interface CustomerEvent { id: string; event_type: string; actor: string; occurred_at: string; details: Record<string, unknown> }
 export interface CustomerHistory { events: CustomerEvent[]; more: boolean }
+/** Название на проектах и отправках, за которым нет действующего заказчика. `name` уходит в команды ровно таким, как пришло. */
+export interface LooseName {
+  name: string; projects: string[]; shipments: number; last_used_at: string | null;
+  /** unknown, ambiguous, archived, «другой ИНН»; незнакомая причина читается как «нет в справочнике». */
+  reason: string; candidates: Array<{ id: string; name: string }>;
+}
 export type Fields = Record<string, string | boolean | null>;
 
 const EMPTY = {
@@ -56,6 +63,17 @@ export const customersApi = {
     const answer = await api<Partial<CustomerHistory>>(`${at(id)}/history`);
     return { events: answer.events ?? [], more: Boolean(answer.more) };
   },
+  /** Сервер без этого списка (прежний) отвечает 404 или 422 — тогда и показывать нечего. */
+  names: async (): Promise<LooseName[]> => {
+    try {
+      return ((await api<{ names?: LooseName[] }>(`${URL}/names-without-customer`)).names ?? []).map((item) => ({ ...item, projects: item.projects ?? [], candidates: item.candidates ?? [] }));
+    } catch (reason) {
+      if (reason instanceof ApiError && (reason.status === 404 || reason.status === 422)) return [];
+      throw reason;
+    }
+  },
+  fromName: (source: string, fields: Fields) => command(`${URL}/from-name`, { source, ...fields }),
+  claimName: (customer: string, source: string) => command(`${at(customer)}/names`, { source }),
   create: (fields: Fields) => command(URL, fields),
   edit: (customer: Customer, fields: Fields) => command(at(customer.id), { version: customer.version, ...fields }, "PUT"),
   archive: (customer: Customer, archived: boolean) => command(`${at(customer.id)}/${archived ? "archive" : "restore"}`, { version: customer.version }),
@@ -78,6 +96,12 @@ export const customersApi = {
 /** «Самовывоз» и как его ещё пишут — способ доставки: ни адресом, ни получателем, ни ТК сервер его не запишет (`_PICKUP`). */
 const PICKUP = /(?<![\p{L}\d_])(?:само\s?вывоз|сами\s+(?:приедут|заберут|заедут|забирают)|(?:приедут|заберут|заедут)\s+сами|заберём\s+сами)/iu;
 export const isPickupText = (text: string) => PICKUP.test(text);
+
+/** ИНН, вписанный в название на проекте (с неверными контрольными цифрами — всё равно что нет), и само название без него — как их
+ *  читает сервер (`extract_inn`, `clean_name`). */
+const INN_TEXT = /[,;(]?\s*(?<![\p{L}\d_])инн[\s:№#.=]*(\d{10}(?:\d{2})?)(?!\d)\)?/iu;
+export const innInName = (name: string) => { const inn = INN_TEXT.exec(name)?.[1] ?? ""; return innValid(inn) ? inn : ""; };
+export const nameWithoutInn = (name: string) => name.replace(INN_TEXT, "").replace(/\s+/g, " ").replace(/^[\s,;]+|[\s,;]+$/g, "");
 
 export const contactText = (contact: { person: string; phone: string }) => [contact.person, contact.phone].filter(Boolean).join(", ");
 export const valueText = (value: CustomerValue) => [value.value, value.extra].filter(Boolean).join(", ");

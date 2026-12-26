@@ -1108,6 +1108,9 @@ CUSTOMER_CARDS = [
     ("ООО «Ромашка»", "901К.1", {"shipping_point": "г. Тула, ул. Мира, д. 1", "contact": "Иванов Иван", "phone": "+7 900 555-20-07", "carrier": "СДЭК"}),
     ("ООО «Ромашка»", "901К.2", {"shipping_point": "г. Калуга, ул. Садовая, д. 24", "contact": "Петрова Анна Сергеевна", "phone": "+7 900 555-20-08", "carrier": "СДЭК"}),
 ]
+# Названия, за которыми в справочнике никого нет: (проект, как написано). Тёзок «Ирис» двое, «Астра Приборы» — в архиве.
+LOOSE_NAMES = [("926К.1", "Клевер завод"), ("926К.2", "Клевер завод"), ("927К.1", "ООО «Ирис»"), ("928К.1", "ООО «Астра Приборы»"),
+               ("929К.1", "ИП Ландышев П. П., ИНН 500000000100")]
 # Как писали до проверок при вводе: теперь такое через экран не сохранить, а в накопленном оно осталось.
 OLD_VALUES = [("address", "Самовывоз", "", 3), ("address", "тула примерная 5", "", 1), ("contact", "Берёзкин Олег Иванович", "уточнить", 1), ("carrier", "самовывоз", "", 1)]
 
@@ -1143,8 +1146,12 @@ def _customer_shipment(wh, project: str, name: str, card: dict, day: int) -> Non
 
 @step("9c. Заказчики")
 def customers():
-    """Справочник заказчиков, как на проде: у большинства ничего не разобрано, есть пустые, архивный и два тёзки с разными ИНН."""
+    """Справочник заказчиков, как на проде: у большинства ничего не разобрано, есть пустые, архивный и два тёзки с разными ИНН —
+    и названия на проектах, за которыми в справочнике никого нет."""
     wh = S["adm"]
+    # Сам заказчик не заводится: карточки пишут накопленное только тем, кто уже есть в справочнике.
+    for name in dict.fromkeys(name for name, _, _ in CUSTOMER_CARDS):
+        wh.ok("POST", CUSTOMERS_URL, "customers", json={"name": name})
     for name, project, card in CUSTOMER_CARDS:
         wh.ok("POST", "/api/shipping/project-queue", "queue", json={"project": project, "customer": name, "assemblies": [
             {"item_index": "КБ1", "name": "Жгут питания прибора", "run": "10", "article": f"ЖП-{project[:3]}-{project[-1]}"}]})
@@ -1183,6 +1190,11 @@ def customers():
     new("ООО «Лютик»")
     gone = new("ООО «Астра Приборы»", inn="7700000030", comment="Договор закрыт")
     send(gone, "POST", "/archive", version=gone["version"])
+    for project, name in LOOSE_NAMES:
+        wh.ok("POST", "/api/shipping/project-queue", "queue", json={"project": project, "customer": name, "assemblies": [
+            {"item_index": "КБ1", "name": "Жгут питания прибора", "run": "10", "article": f"ЖП-{project[:3]}-{project[-1]}"}]})
+    wh.ok("PUT", "/api/shipping/project-addressee", "customer_cards", json={
+        "project": "926К.1", "version": 0, "receiver": "Клевер завод", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО"})
 
 
 # ── 10. Notifications ───────────────────────────────────────────────────────────────────────────────
