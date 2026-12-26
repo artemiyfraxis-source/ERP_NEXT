@@ -938,7 +938,7 @@ it("a label scanned over the checks presses nothing: no connection is taken that
   for (const focused of [key(), within(dialog).getByRole("button", { name: "Закрыть" })]) {
     focused.focus();
     for (const letter of "FRX.831K.KB2.3") fireEvent.keyDown(focused, { key: letter });
-    expect(fireEvent.keyDown(focused, { key: "Enter" })).toBe(false);   // Enter сканера не нажал ни «Измерить», ни «Закрыть»
+    expect(fireEvent.keyDown(focused, { key: "Enter" })).toBe(false);   // Enter сканера не нажал ни «Измерить», ни «×»
     expect(within(dialog).getByText("Скан не принят: закройте окно проверок и отсканируйте ещё раз.")).toBeInTheDocument();
     fireEvent.pointerDown(focused);
   }
@@ -1299,7 +1299,9 @@ it("the word is only of a hand: a label scanned while the key has the focus give
   const dialog = within(await screen.findByRole("dialog", { name: "Проверки ВАЦ" }));
   fireEvent.click(dialog.getByRole("button", { name: "Измерить" }));
   await waitFor(() => expect(next).toHaveBeenCalled());
-  fireEvent.click(await dialog.findByRole("button", { name: "Закрыть" }));
+  const cross = await dialog.findByRole("button", { name: "Закрыть" });
+  expect(cross).toHaveTextContent(/^×$/);   // закрывают крестик и Esc, слова «Закрыть» в окне нет
+  fireEvent.click(cross);
   const key = await screen.findByRole("button", { name: "Снято — к изделиям" });
   expect(document.activeElement).not.toBe(key);   // окно проверок возвращает фокус туда, откуда его открыли, — этой клавиши там не было
   key.focus();

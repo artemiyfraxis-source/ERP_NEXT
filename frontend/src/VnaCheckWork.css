@@ -8,6 +8,7 @@
 .vna-bench.vna-checks-window :is(.machine-muted, .muted-text, .status-chip) { font-size: var(--c-note); }
 .vna-bench.vna-checks-window .status-chip { height: 1.7em; }
 .vna-checks-window .vna-window-head h2 { font-size: calc(var(--c-text) + 2px); }
+.vna-checks-window .vna-window-head button { min-width: 44px; min-height: 44px; font-size: 20px; }   /* «×» — как у окон схемы стенда */
 .vna-checks-window button.small { min-height: 44px; font-size: var(--c-note); }
 .vna-checks-window .error-banner { scroll-margin: 16px; }
 .vna-checks-window, .vna-checks-window .vna-bench-checks { display: grid; grid-template-columns: minmax(0, 1fr); }
