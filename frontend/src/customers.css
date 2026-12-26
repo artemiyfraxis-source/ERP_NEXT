@@ -1,0 +1,106 @@
+/* «Заказчики»: реестр (CustomersPage), карточка (CustomerCard) и окна правки (CustomerForms). Классы cust-* — только их. */
+.customers-page .dt-frame-bar .calendar-chip { white-space: nowrap; }
+.customers-page .sort-head { text-align: inherit; }
+/* Широкий экран: лишняя ширина — названию, адресу и получателю, а не пустой полосе справа; числа и даты — по содержимому. */
+@media (min-width: 1600px) {
+  .customers-page table.grid.wide .dt-fill { display: none; }
+  .customers-page table.grid.wide > thead > tr > th.grow:not(.dt-w) { width: auto !important; }
+}
+.cust-todo.small { padding: 1px 8px; white-space: nowrap; }
+.cust-acts .small { padding: 1px 8px; }
+.cust-chip { background: var(--chip-success-bg); color: var(--chip-success-fg); display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 18px; white-space: nowrap; }
+
+.page-window > .panel.cust-card { display: flex; flex-direction: column; max-height: var(--pw-max-h); padding: 0; }
+.cust-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 14px 20px 12px; border-bottom: 1px solid var(--border); }
+.cust-title { flex: 1 1 auto; min-width: 0; }
+.cust-title h2 { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.cust-title p { margin: 2px 0 0; color: var(--muted-foreground); font-size: 12px; }
+.cust-x { flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted-foreground); font-size: 20px; line-height: 1; }
+.cust-x:hover { background: var(--accent); color: var(--foreground); }
+.cust-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px 20px 20px; display: grid; align-content: start; gap: 16px; }
+.cust-body > * { min-width: 0; margin: 0; }
+.cust-strip { display: flex; align-items: stretch; border: 1px solid var(--border); border-radius: 8px; }
+.cust-facts { flex: 1 1 auto; display: grid; grid-template-columns: repeat(7, minmax(0, auto)); margin: 0; }
+.cust-facts > div { min-width: 0; padding: 8px 12px; border-left: 1px solid var(--border); }
+.cust-facts > div:first-child { border-left: 0; }
+.cust-facts dt { color: var(--muted-foreground); font-size: 12px; }
+.cust-facts dd { margin: 2px 0 0; font-size: 14px; font-weight: 500; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.cust-facts dd.dim { color: var(--muted-foreground); font-weight: 400; }
+.cust-next { flex: none; display: flex; align-items: center; padding: 8px 12px; border-left: 1px solid var(--border); }
+.cust-notes { display: grid; gap: 4px; font-size: 13px; }
+.cust-notes p { margin: 0; overflow-wrap: anywhere; }
+.cust-body > .seg-tabs { justify-self: start; margin: 0; }
+.cust-block { display: grid; gap: 8px; }
+.cust-block-head { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.cust-block-head h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.cust-block-head .secondary { margin-left: auto; }
+.cust-acts { display: flex; justify-content: flex-end; align-items: center; gap: 4px 12px; white-space: nowrap; }
+.link-button.cust-inline, .cust-acts .link-button { padding: 0; font-size: 13px; }
+.cust-why { color: var(--muted-foreground); font-weight: 400; }
+.cust-banner { display: flex; align-items: center; gap: 12px; }
+.cust-banner > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.cust-banner > button { flex: none; }
+.cust-acts .quiet { color: var(--muted-foreground); }
+.cust-acts .quiet:hover { color: var(--foreground); }
+.cust-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 16px 24px; align-items: start; }
+.cust-links { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; padding: 0; list-style: none; font-size: 13px; font-variant-numeric: tabular-nums; }
+.cust-card :is(.cust-links, td) a { color: var(--primary); font-weight: 600; text-decoration: none; }
+.cust-more > summary { padding: 4px 0; color: var(--muted-foreground); font-size: 13px; cursor: pointer; }
+.cust-more[open] > summary { margin-bottom: 4px; }
+.cust-foot { flex: none; display: flex; align-items: center; gap: 12px; min-height: 57px; padding: 10px 20px; border-top: 1px solid var(--border); font-size: 13px; }
+.cust-foot .cust-say { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.cust-foot button { flex: none; }
+/* «Скан не принят» — поверх нижней строки: карточка бывает во всю высоту, и полоса сверху сдвигала бы кнопки между нажатием и отпусканием. */
+.page-window:has(> .cust-card) { position: relative; }
+.page-window:has(> .cust-card):has(> .scan-refused) { margin-bottom: 0; }
+.page-window:has(> .cust-card) > .scan-refused { position: absolute; right: 0; bottom: 0; left: 0; z-index: 3; height: auto; min-height: 57px; margin: 0; padding: 10px 20px; border-radius: 0 0 12px 12px; }
+.cust-none { margin: 0; padding: 10px 12px; border: 1px dashed var(--border); border-radius: 8px; color: var(--muted-foreground); font-size: 13px; }
+.cust-tail { margin: 0; font-size: 12px; }
+.page-window > .panel.cust-form { display: grid; gap: 14px; }
+.cust-form > p { margin: 0; overflow-wrap: anywhere; }
+.cust-behind { margin: 0; }
+.cust-behind ul { margin: 4px 0; padding-left: 18px; }
+.cust-form > header { display: flex; align-items: center; gap: 12px; }
+.cust-form h2 { flex: 1; margin: 0; padding: 0; font-size: 16px; }
+.cust-fields { display: grid; gap: 12px 16px; }
+.cust-fields.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.cust-fields .wide { grid-column: 1 / -1; }
+.cust-field { display: grid; align-content: start; gap: 4px; min-width: 0; }
+.cust-field > label { color: var(--muted-foreground); font-size: 12px; }
+.cust-field > :is(input, select, textarea) { width: 100%; min-width: 0; }
+.cust-field.invalid > :is(input, select, textarea) { border-color: var(--tone-danger); }
+.cust-field > small { font-size: 12px; color: var(--tone-danger); }
+.cust-field > small.hint { color: var(--muted-foreground); }
+.cust-form .form-actions { margin: 2px 0 0; align-items: center; }
+.cust-form .form-actions > .cust-say { margin-right: auto; font-size: 13px; }
+.cust-pick { display: grid; gap: 0; border: 1px solid var(--border); border-radius: 8px; }
+.cust-pick label { display: flex; align-items: flex-start; justify-content: flex-start; gap: 10px; color: var(--foreground); font-weight: 400; padding: 8px 12px; border-top: 1px solid var(--border); font-size: 13px; cursor: pointer; }
+.cust-pick label:first-child { border-top: 0; }
+.cust-pick input { flex: none; width: 16px; min-width: 0; height: 16px; margin: 1px 0 0; }
+@media (max-width: 1100px) {
+  .cust-strip { flex-wrap: wrap; }
+  .cust-facts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .cust-facts > div:nth-child(4n + 1) { border-left: 0; }
+  .cust-facts > div:nth-child(n + 5) { border-top: 1px solid var(--border); }
+  .cust-facts > div:last-child:nth-child(4n + 3) { grid-column: span 2; }
+  .cust-next { flex: 1 1 100%; justify-content: flex-end; border-left: 0; border-top: 1px solid var(--border); }
+}
+@media (max-width: 640px) {
+  .cust-head, .cust-foot { padding-left: 12px; padding-right: 12px; }
+  .cust-body { padding: 12px; }
+  .cust-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cust-facts > div:nth-child(odd) { border-left: 0; }
+  .cust-next .primary { width: 100%; }
+  .cust-facts > div:nth-child(n + 3) { border-top: 1px solid var(--border); }
+  .cust-pair, .cust-fields.two { grid-template-columns: minmax(0, 1fr); }
+  .cust-foot { flex-wrap: wrap; }
+  .cust-foot .cust-say { flex-basis: 100%; order: -1; }
+  .cust-foot .cust-say:empty { display: none; }
+}
+@media (pointer: coarse) {
+  .cust-x { width: 44px; height: 44px; }
+  .cust-todo.small, .cust-acts :is(.small, .link-button), .link-button.cust-inline { min-height: 40px; }
+  .cust-facts .link-button.cust-inline { margin: -10px 0; }
+}
+/* Карточки строк на телефоне: ширина «по тексту» у таблицы с шириной колонок увела бы длинное название за экран. */
+@media (max-width: 720px) { :is(.customers-page, .cust-card) .data-table.dt-cards table.sized td.text > .cell-wrap { width: auto; } }
