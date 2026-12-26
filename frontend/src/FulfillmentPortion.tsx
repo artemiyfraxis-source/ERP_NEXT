@@ -39,10 +39,10 @@ export function typedQuantity(text: string, whole: boolean): { value: number; er
   const refused = (error: string) => ({ value: 0, error });
   if (!text.trim()) return { value: 0, error: "" };
   const value = parseDecimal(text);
-  if (value === null) return refused(whole ? "введите целое число, например 5" : "введите число, например 5 или 5,5");
-  if (value < 0) return refused("не может быть меньше нуля");
-  if (whole && /[.,]/.test(text)) return refused("штуки — целым числом, без запятой");
-  if (new RegExp(`[.,]\\d{${DECIMALS + 1}}`).test(text)) return refused(`не больше ${DECIMALS} знаков после запятой`);
+  if (value === null) return refused(whole ? "Введите целое число, например 5" : "Введите число, например 5 или 5,5");
+  if (value < 0) return refused("Не может быть меньше нуля");
+  if (whole && /[.,]/.test(text)) return refused("Штуки — целым числом, без запятой");
+  if (new RegExp(`[.,]\\d{${DECIMALS + 1}}`).test(text)) return refused(`Не больше ${DECIMALS} знаков после запятой`);
   return { value, error: "" };
 }
 
@@ -187,13 +187,13 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
         <span>Получил: <b>{result.receiver}</b></span><span>Осталось выдать: <b>{result.left} шт</b></span>
       </div>
       <h3>Списано со склада</h3>
-      <div className="table-wrap"><table className="grid wide" aria-label="Списано со склада"><thead><tr>
+      <div className="table-wrap"><table className="grid wide fb-cards" aria-label="Списано со склада"><thead><tr>
         <th>Позиция</th><th className="num">Количество</th><th>Ед.</th><th>ГРН / партия</th></tr></thead>
       <tbody>
         {result.lines.map((item) => <tr key={item.line_id}>
-          <td>{item.name || item.article}{item.article && item.name ? <span className="muted"> · {item.article}</span> : null}</td>
-          <td className="num"><b>{number(item.quantity)}</b></td><td>{item.unit}</td>
-          <td>{lotText(item.grn, item.package, item.off_book)}{item.off_book && <span className="muted"> · без списания</span>}</td>
+          <td className="text">{item.name || item.article}{item.article && item.name ? <span className="muted"> · {item.article}</span> : null}</td>
+          <td className="num" data-label="Количество"><b>{number(item.quantity)}</b></td><td data-label="Ед.">{item.unit}</td>
+          <td data-label="ГРН / партия">{lotText(item.grn, item.package, item.off_book)}{item.off_book && <span className="muted"> · без списания</span>}</td>
         </tr>)}
       </tbody></table></div>
       <div className="fulfillment-actions">
@@ -216,7 +216,7 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
           <button type="button" className={`fb-preset${pieces === max ? " on" : ""}`} aria-pressed={pieces === max} onClick={() => setText(String(max))}>все {max}</button>
         </div>
         <span className="fb-portion-left">{valid ? <>После выдачи в цехе <b>{issued + pieces}</b> из {total} шт, осталось выдать <b>{total - issued - pieces}</b></> : max < 1 ? "Выдавать нечего: всё набранное уже в цехе" : null}</span>
-        {!valid && max >= 1 && <span id="fb-portion-error" className="fb-field-error" role="alert">{typed.error ? `${typed.error[0].toUpperCase()}${typed.error.slice(1)}. Нужно число от 1 до ${max}` : `${pieces > max ? `Набрано только на ${max} шт — введите` : "Введите"} число от 1 до ${max}`}</span>}
+        {!valid && max >= 1 && <span id="fb-portion-error" className="fb-field-error" role="alert">{typed.error ? `${typed.error}. Нужно число от 1 до ${max}` : `${pieces > max ? `Набрано только на ${max} шт — введите` : "Введите"} число от 1 до ${max}`}</span>}
       </div>
       <ReceiverSelect choice={receiver} />
       <h3>Спишется со склада <span className="muted">— норма × изделия, по партиям</span></h3>

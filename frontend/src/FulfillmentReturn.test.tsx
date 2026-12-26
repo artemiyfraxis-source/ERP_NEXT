@@ -126,7 +126,7 @@ it("«Комплект вернулся»: непонятное число не 
   render(<ReturnWindow requests={[kit({ status: "КБ Возвращена", return_location: "Р-1", lines: [wire({ issued: "10" })] })]} close={noop} done={noop} stale={noop} />);
   const field = screen.getByLabelText("Годное Провод");
   type(field, "abc");
-  expect(within(field.closest("td")!).getByRole("alert")).toHaveTextContent("введите число");
+  expect(within(field.closest("td")!).getByRole("alert")).toHaveTextContent("Введите число");
   expect(screen.getByRole("button", { name: "Провести" })).toBeDisabled();
   type(field, "5,5");
   expect(screen.getByRole("button", { name: "Провести: списать 1 поз., вернуть 1" })).toBeEnabled();
