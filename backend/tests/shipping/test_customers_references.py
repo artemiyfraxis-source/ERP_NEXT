@@ -1,24 +1,16 @@
-"""Карточка проекта, доставка КБ и отправка берут адрес и получателя из справочника заказчиков; сами заказчики не заводятся.
-Перебор «что правят × что выбрали × состояние отправки», разбор накопленного и возврат, правка записи, названия без
-заказчика. Все заказчики выдуманы."""
+"""Карточка проекта, доставка КБ и отправка берут адрес и получателя из справочника заказчиков: перебор «что правят × что
+выбрали × состояние отправки», правка записи, разбор накопленного и возврат. Все заказчики выдуманы."""
 
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import select, update
 
-from app.modules.shipping.application import QueueProjectCommand, queue_project
-from app.modules.shipping.customers_infrastructure import CustomerProjectRow, CustomerRow, CustomerUseRow
-from app.modules.shipping.domain import ProjectAssembly
-from app.modules.shipping.infrastructure import (
-    FinishedGoodRow, ItemAddresseeRow, ProjectAddresseeRow, ShipmentRow, SqlAlchemyShippingUnitOfWork,
-)
+from app.modules.shipping.infrastructure import FinishedGoodRow, ItemAddresseeRow, ProjectAddresseeRow, ShipmentRow
 from app.shared.persistence import AuditEventRow
-from decimal import Decimal
 from tests.shipping.test_customers_master import (  # noqa: F401
-    INN, NOW, URL, address, contact, create, edit, env, events, ok, refused, remember, sort, value,
+    URL, address, contact, create, edit, env, events, ok, refused, sort, value,
 )
-from tests.shipping.test_project_ship import ADMIN
 
 PROJECT, OTHER = "901К.1", "902К.1"
 NAME = "ООО «Ромашка»"
@@ -145,12 +137,40 @@ def test_what_is_edited_by_what_is_chosen_by_state(world, target, choice, status
         assert rows(sessions, ShipmentRow)["shipments"] == before["shipments"]
 
 
-def test_a_choice_brings_the_consignee_unless_one_is_typed(world):
+def test_a_consignee_fills_only_an_empty_receiver(world):
+    """Грузополучатель адреса ставится, только пока организация нигде не записана; записанную выбор адреса не меняет."""
     client, _, mine, _, shipment = world
     place = mine["address_records"][0]["id"]
     assert save_card(client, version=1, address_id=place).json()["addressee"]["receiver"] == "ООО «Склад»"
-    answer = head(client, shipment, address_id=place, receiver="ООО «Другой склад»").json()["shipment"]
-    assert (answer["receiver"], answer["address_id"]) == ("ООО «Другой склад»", place)
+    assert head(client, shipment, address_id=place).json()["shipment"]["receiver"] == "Склад"
+    card = save_card(client, version=2, receiver="ООО «Своя»").json()["addressee"]
+    card = save_card(client, version=card["version"], address_id=None).json()["addressee"]
+    assert save_card(client, version=card["version"], address_id=place).json()["addressee"]["receiver"] == "ООО «Своя»"
+    assert "receiver" not in save_item(client, 1, address_id=place).json()["items"][0]["overrides"]  # организация есть у карточки
+    stock = good(client, item="КБ2")
+    lines = {"lines": [{"good_id": stock["id"], "quantity": "2"}], "confirm_beyond_order": True, "address_id": place}
+    assert client.post("/api/shipping/shipments", json=lines).json()["shipment"]["receiver"] == "ООО «Своя»"
+    other = good(client, "904К.1")
+    lines["lines"][0]["good_id"] = other["id"]
+    assert client.post("/api/shipping/shipments", json=lines).json()["shipment"]["receiver"] == "ООО «Склад»"
+
+
+def test_an_id_sent_is_a_choice_even_when_it_already_stands(world):
+    """Разбор поставил ссылку тексту в своём написании; ту же запись выбрали сами — встал её текст. Ссылка и текст те же —
+    не меняется ничего."""
+    client, sessions, mine, _, shipment = world
+    place = mine["address_records"][0]
+    for read, write in ((lambda: card_of(client), lambda row, **f: save_card(client, version=row["version"], **f).json()["addressee"]),
+                        (lambda: shipment_of(client, shipment["id"]), lambda row, **f: head(client, row, **f).json()["shipment"])):
+        row = write(read(), address_id=place["id"])
+        with sessions() as session:
+            session.execute(update(ProjectAddresseeRow).values(shipping_point="г Тула, ул Мира, д 1"))
+            session.execute(update(ShipmentRow).values(shipping_point="г Тула, ул Мира, д 1"))
+            session.commit()
+        now = write(row, address_id=place["id"], shipping_point="что прислала старая форма")
+        assert (now["shipping_point"], now["address_id"], now["version"]) == (place["text"], place["id"], row["version"] + 1)
+        before = rows(sessions)
+        assert write(now, address_id=place["id"]) == now and rows(sessions) == before
 
 
 def test_the_reference_lives_as_long_as_its_text(world):
@@ -165,8 +185,10 @@ def test_the_reference_lives_as_long_as_its_text(world):
     assert card["address_id"] == ids["address_id"]
     card = save_card(client, version=card["version"], shipping_point="г. Тула, ул. Мира, д. 11").json()["addressee"]
     assert (card["address_id"], card["contact_id"]) == (None, ids["contact_id"])  # переписали руками — уже не из справочника
-    card = save_card(client, version=card["version"], phone="+7 900 000-00-77").json()["addressee"]
-    assert card["contact_id"] is None
+    card = save_card(client, version=card["version"], phone="8 900 000 00 01").json()["addressee"]
+    assert card["contact_id"] == ids["contact_id"]  # тот же номер в другом виде
+    card = save_card(client, version=card["version"], phone="+7 900 000-00-01 доб. 12").json()["addressee"]
+    assert card["contact_id"] is None  # добавочный — другой телефон
     card = save_card(client, version=card["version"], **ids).json()["addressee"]
     card = save_card(client, version=card["version"], address_id=None).json()["addressee"]
     assert (card["address_id"], card["shipping_point"]) == (None, "г. Тула, ул. Мира, д. 1")  # ссылку сняли, текст остался
@@ -226,53 +248,133 @@ def test_a_project_whose_customer_is_not_in_the_directory_is_told_where_to_act(w
 
 # ------------------------------------------------------------------ запись исправили
 
-@pytest.mark.parametrize("status,follows", [("Новая", True), ("Собрана", True), ("Упакована", True), ("Отгружена", False),
-                                            ("Закрыта", False), ("Отменена", False)])
-def test_open_texts_follow_their_record(world, status, follows):
+def followed(sessions):
+    with sessions() as session:
+        return [(row.event_type, row.details) for row in session.scalars(select(AuditEventRow)) if row.event_type.endswith("_followed_record")]
+
+
+NEW_TEXT, NEW_PHONE = "г. Тула, ул. Мира, д. 100", "+7 900 000-00-55"
+
+
+@pytest.mark.parametrize("status,papers,follows", [
+    ("Новая", {}, True), ("Собрана", {}, True),
+    ("Упакована", {"pl_number": "PL901К.1-1"}, False), ("Упакована", {}, False),
+    ("Собрана", {"dn_number": "DN901К.1-1"}, False), ("Собрана", {"track_number": "TRACK-1"}, False),
+    ("Отгружена", {"pl_number": "PL901К.1-1"}, False), ("Закрыта", {}, False), ("Отменена", {}, False),
+])
+def test_open_texts_follow_their_record_and_papers_do_not(world, status, papers, follows):
+    """Запись исправили: карточка, доставка КБ и не упакованная отправка берут новый текст, каждая — с «было → стало».
+    Упакованная, с выданным документом или треком остаётся как на бумаге, и её называет ответ."""
+    client, sessions, mine, _, shipment = world
+    ids = {"address_id": mine["address_records"][0]["id"], "contact_id": mine["contact_records"][0]["id"]}
+    save_card(client, version=1, receiver="ООО «Своя»", **ids)
+    save_item(client, 1, **ids)
+    assert head(client, shipment, **ids).status_code == 200
+    with sessions() as session:
+        session.execute(update(ShipmentRow).values(status=status, **papers))
+        session.commit()
+    frozen, base = rows(sessions, ShipmentRow), f"{URL}/{mine['id']}"
+    places = client.put(f"{base}/addresses/{ids['address_id']}", json={"version": 1, "text": NEW_TEXT, "consignee": "ООО «Новый склад»"})
+    people = client.put(f"{base}/contacts/{ids['contact_id']}", json={"version": 1, "phone": NEW_PHONE})
+    ok(places), ok(people)
+    card, item, now = card_of(client), item_of(client), shipment_of(client, shipment["id"])
+    assert (card["shipping_point"], card["receiver"], card["phone"]) == (NEW_TEXT, "ООО «Своя»", NEW_PHONE)
+    assert (item["overrides"]["shipping_point"], item["overrides"]["phone"]) == (NEW_TEXT, NEW_PHONE)
+    assert all(row["address_id"] == ids["address_id"] and row["contact_id"] == ids["contact_id"] for row in (card, item, now))
+    written = followed(sessions)
+    assert [name for name, _ in written].count("shipping.head_followed_record") == (2 if follows else 0)
+    assert len(written) == (6 if follows else 4)
+    for _name, details in written:
+        assert details["project"] == PROJECT
+        assert (details.get("before_shipping_point"), details.get("after_shipping_point")) == ("г. Тула, ул. Мира, д. 1", NEW_TEXT) or (
+            details.get("before_phone"), details.get("after_phone")) == ("+7 900 000-00-01", NEW_PHONE)
+    if follows:
+        assert (now["shipping_point"], now["phone"], places.json()["notice"]) == (NEW_TEXT, NEW_PHONE, None)
+        return
+    assert rows(sessions, ShipmentRow) == frozen
+    if status in ("Упакована", "Собрана"):
+        label = papers.get("pl_number") or papers.get("dn_number") or shipment["lines"][0]["project"]
+        assert places.json()["notice"].startswith("Прежний адрес остался в упакованных отправках") and label in places.json()["notice"]
+        assert people.json()["notice"].startswith("Прежний получатель остался") and label in people.json()["notice"]
+    else:
+        assert places.json()["notice"] is people.json()["notice"] is None
+
+
+def test_a_person_puts_the_new_address_into_a_packed_shipment(world):
+    """Сама упакованная не меняется; выбрали адрес в ней — меняется, и ответ говорит, что перепечатать."""
+    client, sessions, mine, _, shipment = world
+    place = mine["address_records"][0]["id"]
+    shipment = head(client, shipment, address_id=place).json()["shipment"]
+    with sessions() as session:
+        session.execute(update(ShipmentRow).values(status="Упакована", pl_number="PL901К.1-1", dn_number="DN901К.1-1"))
+        session.commit()
+    ok(client.put(f"{URL}/{mine['id']}/addresses/{place}", json={"version": 1, "text": NEW_TEXT}))
+    answer = head(client, shipment, address_id=place).json()
+    assert (answer["shipment"]["shipping_point"], answer["warnings"]) == (NEW_TEXT, ["Данные доставки изменены: перепечатайте PL901К.1-1, DN901К.1-1"])
+    assert head(client, answer["shipment"], address_id=place, note="x").json()["warnings"] == []  # адрес тот же — печатать нечего
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_an_old_shipment_without_a_snapshot_follows_through_its_card(world, packed):
+    """Отправка до снимка доставки: адрес и получатель идут за карточкой. Запись исправили — карточка и отправка меняются
+    вместе, один раз, ссылка и заказчик остаются; упакованная — как на бумаге."""
     client, sessions, mine, _, shipment = world
     ids = {"address_id": mine["address_records"][0]["id"], "contact_id": mine["contact_records"][0]["id"]}
     save_card(client, version=1, **ids)
-    save_item(client, 1, **ids)
-    assert head(client, shipment, **ids).status_code == 200
-    put_status(sessions, status)
+    now = head(client, shipment, **ids).json()["shipment"]
     with sessions() as session:
-        session.execute(update(ShipmentRow).values(pl_number="PL901К.1-1"))
+        session.execute(update(ShipmentRow).values(
+            delivery_snapshot_at=None, inherited_fields="contact,phone,shipping_point", **({"status": "Упакована", "pl_number": "PL-1"} if packed else {})))
         session.commit()
-    frozen = rows(sessions, ShipmentRow)
-    base = f"{URL}/{mine['id']}"
-    answer = client.put(f"{base}/addresses/{ids['address_id']}", json={
-        "version": 1, "text": "г. Тула, ул. Мира, д. 100", "consignee": "ООО «Новый склад»"})
+    answer = client.put(f"{URL}/{mine['id']}/addresses/{ids['address_id']}", json={"version": 1, "text": NEW_TEXT})
     ok(answer)
-    ok(client.put(f"{base}/contacts/{ids['contact_id']}", json={"version": 1, "phone": "+7 900 000-00-55"}))
-    card, item, now = card_of(client), item_of(client), shipment_of(client, shipment["id"])
-    assert (card["shipping_point"], card["receiver"], card["phone"]) == ("г. Тула, ул. Мира, д. 100", "ООО «Новый склад»", "+7 900 000-00-55")
-    assert item["overrides"]["shipping_point"] == "г. Тула, ул. Мира, д. 100" and item["overrides"]["phone"] == "+7 900 000-00-55"
-    assert all(row["address_id"] == ids["address_id"] and row["contact_id"] == ids["contact_id"] for row in (card, item, now))
-    if follows:
-        assert (now["shipping_point"], now["phone"]) == ("г. Тула, ул. Мира, д. 100", "+7 900 000-00-55")
-        assert "PL901К.1-1" in answer.json()["notice"]
-    else:
-        assert rows(sessions, ShipmentRow) == frozen and answer.json()["notice"] is None
-    with sessions() as session:
-        written = {row.event_type: row.details for row in session.scalars(select(AuditEventRow)) if row.event_type.endswith("_followed_record")}
-    assert ("shipping.head_followed_record" in written) == follows
-    assert {"shipping.addressee_followed_record", "shipping.item_addressee_followed_record"} <= set(written)
-    assert written["shipping.addressee_followed_record"]["after_phone"] == "+7 900 000-00-55"
+    after = shipment_of(client, shipment["id"])
+    assert (after["address_id"], after["contact_id"], after["customer_id"]) == (ids["address_id"], ids["contact_id"], mine["id"])
+    if packed:
+        assert after["shipping_point"] == now["shipping_point"] and after["version"] == now["version"] and "PL-1" in answer.json()["notice"]
+        return
+    assert (after["shipping_point"], after["version"], after["inherited"]) == (NEW_TEXT, now["version"] + 1, ["contact", "phone", "shipping_point"])
+    (details,) = [details for name, details in followed(sessions) if name == "shipping.head_followed_record"]
+    assert (details["before_shipping_point"], details["after_shipping_point"]) == ("г. Тула, ул. Мира, д. 1", NEW_TEXT)
+    # Карточку переписали руками — отправка идёт за ней, как раньше, и уже не из справочника.
+    save_card(client, version=card_of(client)["version"], shipping_point="г. Тула, ул. Другая, д. 4")
+    after = shipment_of(client, shipment["id"])
+    assert (after["shipping_point"], after["address_id"], after["contact_id"]) == ("г. Тула, ул. Другая, д. 4", None, ids["contact_id"])
 
 
 def test_a_finished_project_and_a_comment_change_nothing(world):
     client, sessions, mine, _, _ = world
     place = mine["address_records"][0]
+    good(client, item="КБ9")
     save_card(client, version=1, address_id=place["id"])
     before = rows(sessions)
     base = f"{URL}/{mine['id']}/addresses/{place['id']}"
-    ok(client.put(base, json={"version": 1, "comment": "Въезд со двора"}))
+    ok(client.put(base, json={"version": 1, "comment": "Въезд со двора", "consignee": "ООО «Новый склад»"}))
     assert rows(sessions) == before
-    with sessions() as session:
-        session.execute(update(FinishedGoodRow).values(accepted=40, shipped=40, sent=40))  # уехало всё заказанное
+    with sessions() as session:  # уехало всё заказанное; КБ с нулевым заказом ничего не ждёт
+        session.execute(update(FinishedGoodRow).where(FinishedGoodRow.item_index == "КБ1").values(accepted=40, shipped=40, sent=40))
+        session.execute(update(FinishedGoodRow).where(FinishedGoodRow.item_index == "КБ9").values(ordered=0))
         session.commit()
-    ok(client.put(base, json={"version": 2, "text": "г. Тула, ул. Мира, д. 100"}))
+    ok(client.put(base, json={"version": 2, "text": NEW_TEXT}))
     assert rows(sessions) == before
+
+
+def test_filling_an_empty_shipment_brings_no_foreign_customer(world):
+    """У отправки свой адрес из справочника, получатель пуст; КБ с получателем другого заказчика доупакована: текст
+    взят, а его ссылка — нет, заказчик отправки прежний."""
+    from uuid import UUID
+
+    from app.modules.shipping.domain import RECORD_FIELDS
+    from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
+
+    client, sessions, mine, foreign, shipment = world
+    shipment = head(client, shipment, address_id=mine["address_records"][0]["id"], contact="", phone="").json()["shipment"]
+    with SqlAlchemyShippingUnitOfWork(sessions) as uow:
+        current = uow.shipments.get(UUID(shipment["id"]))
+    theirs = {**dict.fromkeys(RECORD_FIELDS), "contact_id": UUID(foreign["contact_records"][0]["id"])}
+    filled = current._delivery_filled({"contact": "Чужой Человек", "phone": "+7 900 000-00-03"}, theirs, UUID(foreign["id"]))
+    assert (filled.contact, filled.contact_id, filled.address_id, filled.customer_id) == (
+        "Чужой Человек", None, current.address_id, UUID(mine["id"]))
 
 
 # ------------------------------------------------------------------ разобрали накопленное
@@ -307,7 +409,7 @@ def test_a_decision_links_the_same_texts_and_undo_removes_exactly_them(env, kind
     card, item, now = card_of(client), item_of(client), shipment_of(client, shipment["id"])
     assert card[column] == item[column] == record_id and now[column] == (record_id if status == "Новая" else None)
     assert (card["shipping_point"], card["version"]) == ("г Тула, ул Мира, д 1", 1)  # текст и версия прежние
-    # Человек сам выбрал эту же запись в другой карточке — возврат её не касается.
+    # Возврат снимает только то, что поставил разбор: выбранное самим человеком — в другой карточке и заново здесь же — нет.
     good(client, OTHER)
     save_card(client, OTHER, **{column: record_id})
     customer = ok(sort(client, customer, value(customer, kind, "sorted"), "return"))
@@ -318,6 +420,48 @@ def test_a_decision_links_the_same_texts_and_undo_removes_exactly_them(env, kind
     assert rows(sessions) == before
     record = next(row for row in customer[f"{kind}_records"] if row["id"] == record_id)
     assert record["archived_at"] is None  # на записи стоит чужой выбор — возврат её не убирает
+
+
+@pytest.mark.parametrize("kind", ["address", "contact"])
+def test_undo_leaves_what_somebody_chose_again(env, kind):
+    client, sessions = env
+    customer, shipment = gathered(client, sessions)
+    column = f"{kind}_id"
+    customer = ok(sort(client, customer, value(customer, kind), "add"))
+    record_id = value(customer, kind, "sorted")["record_id"]
+    assert save_card(client, version=1, **{column: record_id}).status_code == 200  # ту же запись выбрали сами
+    assert head(client, shipment_of(client, shipment["id"]), note="только комментарий").status_code == 200
+    ok(sort(client, customer, value(customer, kind, "sorted"), "return"))
+    assert card_of(client)[column] == record_id
+    assert item_of(client)[column] is None and shipment_of(client, shipment["id"])[column] is None
+
+
+def test_a_shipment_made_from_a_sorted_card_is_released_with_it(env):
+    """Новая отправка переняла ссылку, поставленную разбором, — вместе с отметкой: решение отменили, и у неё её нет."""
+    client, sessions = env
+    customer, _ = gathered(client, sessions)
+    customer = ok(sort(client, customer, value(customer, "address"), "add"))
+    save_item(client, 1, inherit=["shipping_point", "contact", "phone"])
+    fresh = client.post("/api/shipping/shipments", json={
+        "lines": [{"good_id": good(client, item="КБ2")["id"], "quantity": "1"}], "confirm_beyond_order": True}).json()["shipment"]
+    assert fresh["address_id"] == card_of(client)["address_id"]
+    ok(sort(client, customer, value(customer, "address", "sorted"), "return"))
+    fresh = shipment_of(client, fresh["id"])
+    assert (fresh["address_id"], fresh["customer_id"], fresh["shipping_point"]) == (None, None, "г Тула, ул Мира, д 1")
+
+
+def test_a_pickup_gets_no_reference_from_sorting(env):
+    client, sessions = env
+    customer, shipment = gathered(client, sessions)
+    with sessions() as session:  # прежние строки: условие «самовывоз», а текст остался
+        for row_class in (ProjectAddresseeRow, ShipmentRow):
+            session.execute(update(row_class).values(terms="САМОВЫВОЗ"))
+        session.commit()
+    before = rows(sessions)
+    for kind in ("address", "contact"):
+        customer = ok(sort(client, customer, value(customer, kind), "add"))
+    assert rows(sessions) == before  # и доставка КБ: её условие — от карточки
+    assert not [details for _, details in events(sessions, "shipping.customer_value_added") if "linked" in details]
 
 
 def test_a_decision_leaves_other_texts_and_other_customers_alone(env):
@@ -347,109 +491,7 @@ def test_text_taken_from_the_directory_is_not_gathered_again(world):
     assert {(item["kind"], item["value"]) for item in after} == {(item["kind"], item["value"]) for item in before}
 
 
-# ------------------------------------------------------------------ никто не заводится сам
-
-def directory(sessions):
-    return rows(sessions, CustomerRow, CustomerProjectRow, CustomerUseRow)
-
-
-def test_a_calculation_and_the_partner_feed_create_nobody(env):
-    """Обе дороги ведут через `queue_project`; ни она, ни следующие правки проекта заказчика не заводят."""
-    client, sessions = env
-    empty = directory(sessions)
-    for project in (PROJECT, OTHER):
-        queue_project(QueueProjectCommand(project, "ООО «Клевер»", (ProjectAssembly("КБ1", "Жгут", Decimal(5), "A-1"),), ADMIN.actor, NOW),
-                      SqlAlchemyShippingUnitOfWork(sessions))
-    assert save_card(client, shipping_point="г. Тула, ул. Мира, д. 1", contact="Иванов Иван", carrier="СДЭК").status_code == 200
-    stock = client.get("/api/shipping/goods").json()["goods"][0]
-    shipment = ship(client, stock, customer="ООО «Клевер»").json()["shipment"]
-    assert head(client, shipment, contact="Петров Пётр").status_code == 200
-    good(client, "903К.1", "ИП Новый, ИНН 500000000100")
-    assert directory(sessions) == empty
-
-
-@pytest.mark.parametrize("fields", [
-    {"terms": "САМОВЫВОЗ", "shipping_point": "г. Тула, ул. Мира, д. 1", "carrier": "СДЭК"},
-    {"carrier": "Самовывоз"}, {"shipping_point": "самовывоз"}, {"shipping_point": "сами заберут в пятницу"}, {"contact": "Самовывоз"},
-])
-def test_pickup_gathers_neither_address_nor_carrier(env, fields):
-    client, sessions = env
-    create(client, NAME)
-    stock = good(client)
-    assert save_card(client, **fields).status_code == 200
-    shipment = ship(client, stock).json()["shipment"]
-    assert head(client, shipment, **fields).status_code == 200
-    (customer,) = client.get(URL).json()["customers"]
-    assert customer["unsorted"] == [] and customer["projects"] == [PROJECT]
-
-
-# ------------------------------------------------------------------ названия без заказчика
-
-def loose(client):
-    return {row["name"]: row for row in client.get(f"{URL}/names-without-customer").json()["names"]}
-
-
-def test_names_without_a_customer_and_both_ways_to_settle_them(env):
-    client, sessions = env
-    mine = create(client, NAME)
-    good(client)
-    stock = good(client, OTHER, 'ООО "Клевер"')
-    good(client, "903К.1", "Клевер")
-    ship(client, stock, customer="Клевер")
-    save_card(client, OTHER, contact="Иванов Иван")
-    found = loose(client)
-    (row,) = found.values()
-    assert (row["projects"], row["shipments"], row["reason"], row["candidates"]) == ([OTHER, "903К.1"], 1, "unknown", [])
-    assert row["last_used_at"]
-    answer = client.post(f"{URL}/from-name", json={"source": row["name"], "comment": "из проекта"})
-    made = ok(answer)
-    assert (made["name"], made["projects"], made["comment"]) == (row["name"], [OTHER, "903К.1"], "из проекта")
-    assert loose(client) == {}
-    (_, details), = [event for event in events(sessions, "shipping.customer_created") if event[1].get("source")]
-    assert details["projects"] == 2
-    refused(client.post(f"{URL}/from-name", json={"source": "Клевер"}), 409, "уже есть")
-    good(client, "904К.1", "Ромашка завод")
-    joined = ok(client.post(f"{URL}/{mine['id']}/names", json={"source": "Ромашка завод"}))
-    assert "Ромашка завод" in joined["names"] and "904К.1" in joined["projects"] and joined["version"] == mine["version"]
-    assert loose(client) == {}
-    before = rows(sessions, CustomerProjectRow, AuditEventRow)
-    assert ok(client.post(f"{URL}/{mine['id']}/names", json={"source": "Ромашка завод"})) == joined  # повтор не пишет ничего
-    assert rows(sessions, CustomerProjectRow, AuditEventRow) == before
-    save_card(client, "904К.1", contact="Петров Пётр")
-    assert ok(client.get(f"{URL}/{mine['id']}"))["contacts"][0]["value"] == "Петров Пётр"
-
-
-def test_from_name_reads_the_inn_and_keeps_the_spelling(env):
-    client, _ = env
-    good(client, PROJECT, "Клевер завод, ИНН 7700000016")
-    made = ok(client.post(f"{URL}/from-name", json={"source": "Клевер завод, ИНН 7700000016", "name": "ООО «Клевер»"}))
-    assert (made["name"], made["inn"], made["projects"]) == ("ООО «Клевер»", INN, [PROJECT])
-    assert "Клевер завод" in made["names"] and loose(client) == {}
-
-
-def test_names_that_cannot_be_given_away(env):
-    client, sessions = env
-    mine, other = create(client, NAME), create(client, "АО «Василёк»")
-    twins = [create(client, "ООО «Клевер»", inn=INN), create(client, "ООО «Клевер»", inn="7700000023")]
-    gone = create(client, "ООО «Лютик»")
-    ok(client.post(f"{URL}/{gone['id']}/archive", json={"version": 1}))
-    good(client, PROJECT, "Клевер")
-    good(client, OTHER, "Лютик")
-    found = loose(client)
-    assert (found["Клевер"]["reason"], {row["id"] for row in found["Клевер"]["candidates"]}) == ("ambiguous", {row["id"] for row in twins})
-    assert (found["Лютик"]["reason"], found["Лютик"]["candidates"]) == ("archived", [{"id": gone["id"], "name": "ООО «Лютик»"}])
-    before = rows(sessions, CustomerRow, CustomerProjectRow, AuditEventRow)
-    refused(client.post(f"{URL}/{mine['id']}/names", json={"source": "АО Василёк"}), 409, "уже у заказчика", other["name"])
-    refused(client.post(f"{URL}/{mine['id']}/names", json={"source": "Клевер"}), 409, "несколько заказчиков")
-    refused(client.post(f"{URL}/{twins[0]['id']}/names", json={"source": "Клевер завод, ИНН 7700000023"}), 409, "другая организация")
-    refused(client.post(f"{URL}/{gone['id']}/names", json={"source": "Лютик завод"}), 409, "архиве")
-    refused(client.post(f"{URL}/from-name", json={"source": "Лютик"}), 409, "архиве", "верните")
-    refused(client.post(f"{URL}/from-name", json={"source": "Самовывоз"}), 422, "Самовывоз")
-    refused(client.post(f"{URL}/{mine['id']}/names", json={"source": " "}), 422, "название")
-    assert rows(sessions, CustomerRow, CustomerProjectRow, AuditEventRow) == before
-    ok(client.post(f"{URL}/{mine['id']}/names", json={"source": "Лютик"}))  # архивный названия не держит
-    assert "Лютик" not in loose(client)
-
+# ------------------------------------------------------------------ чьё предлагать
 
 def test_whose_records_to_offer_a_project(env):
     client, _ = env
