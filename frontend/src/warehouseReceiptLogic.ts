@@ -60,7 +60,9 @@ export type ReceiptLine = Record<LineKey, string> & GrnInput & {
   learning?: WarehouseReceiptLearningChoice;
   rule?: WarehouseReceiptRule | null;
   ruleApplied?: boolean;
-  beforeRule?: Pick<ReceiptLine, "article" | "manufacturer" | "unit" | "quantity">;
+  /** what the rule makes of a doubtful quantity the storekeeper typed otherwise: offered beside, his number stays */
+  ruleOffer?: { quantity: string; unit: string };
+  beforeRule?: Pick<ReceiptLine, "article" | "manufacturer" | "unit" | "quantity" | "read_quantity">;
   /** the «Принять» check that set `error`: its cells are marked instead of the whole row (none — a header field) */
   problem?: LineProblem;
   /** cells filled by the article lookup and not touched since — shown muted */
@@ -75,6 +77,9 @@ export type ReceiptLine = Record<LineKey, string> & GrnInput & {
   supplier_article: string;
   /** where the lookup took them from (the row's title) */
   source: string;
+  /** the quantity the УПД was read with, when it is doubtful ("" — not read): the cell stays empty until it is typed or
+   *  confirmed */
+  read_quantity?: string;
   /** how a scanned УПД line came: «3 рул. × 100 м · скан УПД» (the row's title too) */
   scan: string;
   /** places the article already lies on */
@@ -196,7 +201,8 @@ export function listedType(value: string, choices: string[]): string | null {
 }
 
 export type ProblemCell = LineKey | "labels";
-export type LineProblem = { text: string; cells: ProblemCell[] };
+export type LineProblem = { text: string; cells: ProblemCell[]; check?: boolean };
+export const CHECK_QUANTITY = "Проверьте количество по документу";
 
 const MISSING_WORDS = { item_type: "тип", name: "наименование", unit: "единицу", place: "место" } as const;
 const join = (words: string[]) => (words.length > 1 ? `${words.slice(0, -1).join(", ")} и ${words[words.length - 1]}` : words[0]);
@@ -205,6 +211,7 @@ const join = (words: string[]) => (words.length > 1 ? `${words.slice(0, -1).join
  *  article, a quantity above zero (whole for «шт»), «Тип» from the list (when the list is loaded), «Наименование»,
  *  «Ед.» (no silent «шт», walk 09.12), «Место» and 1..50 labels. Null — the row is complete. */
 export function lineProblem(line: ReceiptLine, choices: string[], layout: WarehouseRackLayout | null = null): LineProblem | null {
+  if (line.read_quantity !== undefined && !line.quantity.trim()) return { text: CHECK_QUANTITY, cells: ["quantity"], check: true };
   if (!line.article.trim()) return { text: "Укажите артикул", cells: ["article"] };
   const missing = (["item_type", "name", "unit", "place"] as const).filter((key) => !line[key].trim());
   if (missing.length) return { text: `Укажите ${join(missing.map((key) => MISSING_WORDS[key]))}`, cells: [...missing] };
@@ -530,7 +537,8 @@ export function applyScan(header: ReceiptHeader, lines: ReceiptLine[], scan: War
     // The printed УПД line is kept apart; our name / type / maker from the scan stay replaceable by the catalog.
     const marked = splitArticleCell({
       ...line, scan: hint || line.scan, upd_name: text(scanned.upd_name) || text(scanned.name),
-      model: MODEL_KEYS.filter((key) => line[key].trim()),
+      // a maker printed after «@» is the document's: a known lot or the reference DB never replaces it
+      model: MODEL_KEYS.filter((key) => line[key].trim() && !(key === "manufacturer" && scanned.maker_printed)),
     });
     // The article read off the УПД is the maker's (split from an «@maker» like the cell), the «Код товара» the seller's.
     let result: ReceiptLine = { ...marked, maker_article: text(scanned.article) ? marked.article : "", supplier_article: text(scanned.supplier_code) };
@@ -542,9 +550,40 @@ export function applyScan(header: ReceiptHeader, lines: ReceiptLine[], scan: War
       };
       if (scanned.learning?.supplier_key === `inn:${nextHeader.supplier_inn}`) result = applyLearning(result, scanned.learning);
     }
-    return result;
+    // a doubtful quantity (also one a supplier rule made of it) waits beside the empty cell
+    return text(scanned.check) ? inDoubt(result) : result;
   });
   return { header: nextHeader, lines: split, added: result.filled };
+}
+
+/** The row with its quantity in doubt: the cell is empty, the number read waits beside. */
+function inDoubt(line: ReceiptLine): ReceiptLine {
+  return { ...line, read_quantity: line.quantity, quantity: "",
+    ...(line.beforeRule ? { beforeRule: { ...line.beforeRule, read_quantity: line.beforeRule.quantity, quantity: "" } } : {}) };
+}
+
+/** The number that was read is good after all: it goes into the cell as an ordinary row's. */
+function outOfDoubt(line: ReceiptLine): ReceiptLine {
+  return { ...line, quantity: line.read_quantity ?? "", read_quantity: undefined,
+    ...(line.beforeRule ? { beforeRule: { ...line.beforeRule, quantity: line.beforeRule.read_quantity ?? "", read_quantity: undefined } } : {}) };
+}
+
+/** «+ Страница»: the whole document is read again, and a row of an earlier sheet may turn out doubtful (its price is judged
+ *  by the rows of all the sheets) or no longer so. A row still holding the number that was read asks for it now; one that
+ *  still waits takes its number back when this reading (not the registry, which knows no marks) finds nothing wrong; a
+ *  number the storekeeper typed is his. `earlier` — the merged answer's rows of the sheets already in the table. */
+export function refreshDoubts(lines: ReceiptLine[], earlier: WarehouseReceiptScan["lines"]): ReceiptLine[] {
+  const name = (value: string) => value.trim().replace(/\s+/g, " ").toLocaleLowerCase("ru");
+  const waiting = earlier.map((row) => ({ name: name(text(row.upd_name) || text(row.name)), check: Boolean(text(row.check)), read: Boolean(text(row.source)) }));
+  return lines.map((line) => {
+    const at = line.upd_name ? waiting.findIndex((row) => row.name === name(line.upd_name)) : -1;
+    if (at < 0) return line;
+    const [row] = waiting.splice(at, 1); // two rows of one name are two rows
+    if (line.accepted || line.unknown || line.stuck) return line;
+    if (!row.check && row.read && line.read_quantity && awaitsWord(line)) return outOfDoubt(line);
+    const asRead = line.ruleApplied ? !learningPairEdited(line) : line.quantity === cellValue("quantity", text(line.original?.quantity));
+    return row.check && line.read_quantity === undefined && line.quantity.trim() && asRead ? inDoubt(line) : line;
+  });
 }
 
 /** A server suggestion always uses invoice evidence, never the quantity already shown in the grid. */
@@ -552,24 +591,47 @@ export function applyLearning(line: ReceiptLine, rule: WarehouseReceiptRule | nu
   if (!line.learning || line.accepted) return line;
   const keepPair = learningPairEdited(line);
   line = restoreLearning(line);
-  const next: ReceiptLine = { ...line, rule, ruleApplied: false, learning: {
+  const next: ReceiptLine = { ...line, rule, ruleApplied: false, ruleOffer: undefined, learning: {
     ...line.learning!, action: "none", rule_id: rule?.rule_id, rule_version: rule?.rule_version,
     pack_size: rule?.pack_size ?? "", quantity_basis: rule?.quantity_basis ?? "base",
     convert_quantity: rule?.convert_quantity ?? Boolean(rule?.pack_size),
   } };
   if (!rule?.active || rule.warning) return next;
-  return { ...next, beforeRule: { article: line.article, manufacturer: line.manufacturer, unit: line.unit, quantity: line.quantity },
-    article: rule.article, manufacturer: rule.manufacturer, unit: keepPair ? line.unit : rule.stock_unit,
-    quantity: keepPair ? line.quantity : (rule.quantity ?? line.quantity), ruleApplied: true,
+  // a doubtful quantity the storekeeper has not typed stays empty; what the rule makes of it waits beside
+  const doubt = awaitsWord(line);
+  const answered = line.read_quantity !== undefined && !doubt;
+  // the rule counts from the number read: one the storekeeper typed otherwise is not replaced by it, only offered
+  const own = answered && parseDecimal(line.quantity) !== parseDecimal(line.read_quantity);
+  if (own && !keepPair) {
+    const offer = rule.quantity && (parseDecimal(rule.quantity) !== parseDecimal(line.quantity) || line.unit !== rule.stock_unit) ? { quantity: rule.quantity, unit: rule.stock_unit } : undefined;
+    return { ...ruled(next, line, rule), ruleOffer: offer };
+  }
+  return { ...ruled(next, line, rule), ...(doubt || (answered && !keepPair) ? { read_quantity: rule.quantity ?? line.read_quantity } : {}),
+    unit: keepPair ? line.unit : rule.stock_unit, quantity: keepPair || doubt ? line.quantity : (rule.quantity ?? line.quantity),
+  };
+}
+
+/** The rule on the row; the quantity and its unit are left as they are. */
+function ruled(next: ReceiptLine, line: ReceiptLine, rule: WarehouseReceiptRule): ReceiptLine {
+  return { ...next, beforeRule: { article: line.article, manufacturer: line.manufacturer, unit: line.unit, quantity: line.quantity, read_quantity: line.read_quantity },
+    article: rule.article, manufacturer: rule.manufacturer, ruleApplied: true,
     model: line.model.filter((key) => key !== "manufacturer"),
     auto: line.auto.filter((key) => !["article", "manufacturer", "unit", "quantity"].includes(key)),
   };
 }
 
+/** A doubtful quantity the storekeeper has not typed yet: the empty cell is no edit of his. */
+const awaitsWord = (line: ReceiptLine) => line.read_quantity !== undefined && !line.quantity.trim();
+
 /** Once either half is edited, the quantity and its unit belong to the storekeeper together. */
 function learningPairEdited(line: ReceiptLine): boolean {
   return Boolean(line.ruleApplied && line.rule && line.beforeRule
-    && (line.unit !== line.rule.stock_unit || line.quantity !== (line.rule.quantity ?? line.beforeRule.quantity)));
+    && (line.unit !== line.rule.stock_unit || (!awaitsWord(line) && line.quantity !== (line.rule.quantity ?? line.beforeRule.quantity))));
+}
+
+/** «Верно» on what the rule makes of the number read: it replaces the storekeeper's own, with the rule's unit. */
+export function takeOffer(line: ReceiptLine): ReceiptLine {
+  return line.ruleOffer ? { ...line, ...line.ruleOffer, read_quantity: line.ruleOffer.quantity, ruleOffer: undefined, error: "" } : line;
 }
 
 /** Clear only values the prior suggestion supplied; preserve later storekeeper edits. */
@@ -582,8 +644,9 @@ function restoreLearning(line: ReceiptLine): ReceiptLine {
   if (!learningPairEdited(line)) {
     values.unit = line.beforeRule.unit;
     values.quantity = line.beforeRule.quantity;
+    if (line.read_quantity !== undefined) values.read_quantity = line.beforeRule.read_quantity;
   }
-  return { ...line, ...values, ruleApplied: false, beforeRule: undefined };
+  return { ...line, ...values, ruleApplied: false, ruleOffer: undefined, beforeRule: undefined };
 }
 
 export function deactivateLearning(line: ReceiptLine): ReceiptLine {
@@ -639,6 +702,8 @@ export function buildAccept(line: ReceiptLine, header: ReceiptHeader, place: str
     acceptance_id: line.acceptance_id,
     grn_category: line.grn_category, grn_context: line.grn_context ?? {}, expiry_required: line.expiry_required ?? false,
     ...(line.learning ? { learning: line.learning } : {}),
+    // the cell of a doubtful quantity starts empty: what stands in it now was typed or confirmed
+    ...(line.read_quantity !== undefined ? { read_quantity: line.read_quantity } : {}), // for the journal
     article: line.article.trim(),
     quantity: String(parseDecimal(line.quantity) ?? line.quantity.trim().replace(",", ".")),
     // one spelling of a known unit; no «шт» for an empty one (#1297): the server refuses the row by name
@@ -758,12 +823,39 @@ export function splitArticleMaker(text: string | null | undefined): ArticleSplit
   return { article: value, maker, packQty, note };
 }
 
+const SIZE_ONLY = /^[\d,./*xх×X²]+$/u;
+const UNIT_SUFFIX = /(\d)(?:мм|см|м|шт|кг|г|mm|cm|m)/gu;
+const COLOUR = /^(?:бел|ч[её]рн|красн|син|зел[её]н|ж[её]лт|прозрачн|сер|оранжев|коричнев|фиолетов|голуб|розов)(?:ый|ий|ой|ая|яя|ое|ее|ые|ие)?$/iu;
+const MAKER_NUMBER = /^(?:\d{5,}(?:-\d{1,4})?|\d-\d{5,}-\d)$/u; // «89709», «174047-2»: a code with no letter
+
+const isSize = (token: string) => SIZE_ONLY.test(token.replace(UNIT_SUFFIX, "$1"));
+
+function isCode(token: string): boolean {
+  if (/^\d+$/.test(token)) return token.length >= 6;
+  if (token.length < 2 || isSize(token)) return false;
+  if (/\d/.test(token) && LETTER.test(token)) return true;
+  const dash = token.indexOf("-");
+  const capital = /[A-ZА-ЯЁ]/u;
+  return dash >= 0 && capital.test(token.slice(0, dash)) && capital.test(token.slice(dash + 1));
+}
+
+/** What the server asks of a split besides `splitArticleMaker` (backend `article_maker.split_article_cell`; both run the cases of
+ *  `article-maker-cell.json`): the word before «@» is a code, and after «@» stands a maker and nothing else. */
+function makerOnly(cell: string, article: string): boolean {
+  const code = article.split(PY_SPACE).filter(Boolean).pop() ?? ""; // the word at «@»
+  if (!isCode(code) && !MAKER_NUMBER.test(code)) return false;
+  const words = cell.slice(cell.lastIndexOf("@") + 1).split(PY_SPACE).map((word) => trimChars(word, ".;:")).filter(Boolean);
+  const numbered = words.length > 1 && words.some((word) => /\d/.test(word));
+  return !numbered && !words.some((word) => isSize(word) || COLOUR.test(word));
+}
+
 /** «XHP-4@JST» in Артикул → «XHP-4», and «JST» into an EMPTY Производитель. A text with a pack size or a note after the
- *  maker is left as typed: the grid has no «Описание», the server splits it on «Принять» and keeps them there. */
+ *  maker is left as typed: the grid has no «Описание», the server splits it on «Принять» and keeps them there. So is one
+ *  the server would keep whole (`makerOnly`) — a row it sent is never split further here. */
 export function splitArticleCell(line: ReceiptLine): ReceiptLine {
   if (line.accepted) return line;
   const split = splitArticleMaker(line.article);
-  if (!split.maker || split.packQty || split.note) return line;
+  if (!split.maker || split.packQty || split.note || !makerOnly(line.article, split.article)) return line;
   const manufacturer = line.manufacturer.trim() ? line.manufacturer : split.maker;
   return {
     ...line, article: split.article, manufacturer,
@@ -773,7 +865,7 @@ export function splitArticleCell(line: ReceiptLine): ReceiptLine {
 
 /** An editing of a cell: it is the user's own text now. */
 export function editCell(line: ReceiptLine, key: LineKey, value: string): ReceiptLine {
-  return { ...line, [key]: value, auto: line.auto.filter((item) => item !== key), model: line.model.filter((item) => item !== key), error: "" };
+  return { ...line, ...(line.ruleOffer && (key === "quantity" || key === "unit") ? { ruleOffer: undefined } : {}), [key]: value, auto: line.auto.filter((item) => item !== key), model: line.model.filter((item) => item !== key), error: "" };
 }
 
 /** A lot already accepted with this supply, shown as a read-only row («Продолжить поставку»). */

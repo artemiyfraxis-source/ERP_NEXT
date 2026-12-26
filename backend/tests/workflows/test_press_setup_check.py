@@ -40,6 +40,18 @@ def test_the_etk_says_what_is_required_and_its_own_tolerance_decides():
     assert press.required(doc, 3).crimp_height == ""
 
 
+def test_the_height_of_one_wire_is_not_asked_when_the_other_has_none():
+    """A wire of the step whose cell in the base is for several wires has no norm (`gap`): main asked the height of its neighbour for both."""
+    doc = etk("2,50 ± 0,05")
+    ends = doc["operations"][0]["fields"]["crimpEnds"]
+    ends.append({"ends": ["A"], "art": "39-00-0039", "wire": "МГТФ", "section": "0,35", "applicator": "A-0039", "crimpHeight": "", "gap": "запись о нескольких проводах"})
+    need = press.required(doc, 3)
+    assert need == press.Required(terminals=("39-00-0039",), applicator="A-0039")
+    assert press.check(need, {"crimp_height_mm": "1,00", "applicator": "A-0039"}, "39-00-0039").needs_as_is == []
+    del ends[1]["gap"]  # a card written before the reason: as it was
+    assert press.required(doc, 3).crimp_height == "2,50 ± 0,05"
+
+
 CALCULATED = "расчётная: вне диапазона производителя, от 22 AWG +10 % — подтвердить на пробных образцах"
 
 

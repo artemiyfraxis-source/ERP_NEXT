@@ -136,6 +136,7 @@ it("«Повторить» belongs to the chosen object only when it is the lost
   // Потеряна проверка, а выбрано изделие — это уже не она; у калибровки и у старого ответа сверять нечего.
   expect([retriesChosen({ ...failure, check_id: "k" }, chosen(si)), retrySaid({ ...failure, check_id: "k" }, chosen(si))]).toEqual([false, { target: si }]);
   expect([retriesChosen({ ...failure, check_id: "k" }, chosen()), retrySaid({ ...failure, check_id: "k" }, chosen())]).toEqual([true, { check_id: "k" }]);
+  expect(retriesChosen({ ...failure, check_id: "k", mode: "reference" }, chosen())).toBe(false);   // подключение новой кривой повторяют в новом окне
   expect([retriesChosen({ text: "", detail: null }, chosen()), retrySaid({ text: "", detail: null }, chosen(si))]).toEqual([true, {}]);
 });
 
@@ -180,6 +181,34 @@ it("«Повторить» measures the lost object through its own adapters: th
   for (const none of [{ text: "", detail: null }, { text: "", detail: null, name: null }]) {
     expect([retriesChosen(none, chosen({ target: si })), retrySaid(none, chosen({ target: si }))]).toEqual([true, {}]);
   }
+});
+
+it("while a new reference curve waits for a connection, the main key says where it is taken; a weekly check waits as before", () => {
+  const action = (mode: "compare" | "reference", status: "pending" | "running" | "refused", command: NonNullable<VnaBenchState["session"]>["command"] = null) => {
+    const value = state();
+    value.session = { ...value.session!, command, checks: [{ id: "c", version: 1, kind: "weekly", mode, status, phases: [], result_text: null, refusal: null, started_at: "", finished_at: null }] };
+    return benchMainAction(value, target, plan);
+  };
+  expect(action("reference", "pending")).toEqual({ kind: "wait", label: "Измерить", reason: "Кривую снимают в новом окне — закончите её там" });
+  expect(action("reference", "running", { label: "развёртка", state: "running", since: "" }).label).toBe("Выполняется…");
+  expect(action("compare", "pending").label).toBe("Выполняется…");
+  expect(action("reference", "refused")).toEqual({ kind: "measure", label: "Измерить" });   // её прервали: стенд свободен
+  // Держит стенд или нет — говорит сервер: шаг прерван, а мера или контрольный переход на кабелях.
+  const held = (mode: "compare" | "reference", holds: string) => { const value = state();
+    value.session = { ...value.session!, checks: [{ id: "c", version: 1, kind: "weekly", mode, status: "refused", phases: [], result_text: null, refusal: null, holds, started_at: "", finished_at: null }] };
+    return benchMainAction(value, target, plan); };
+  expect(held("reference", "Идёт съёмка эталонной кривой: сначала закончите её")).toEqual({ kind: "wait", label: "Измерить", reason: "Кривую снимают в новом окне — закончите её там" });
+  expect(held("compare", "Идёт еженедельная проверка ВАЦ: сначала закончите её")).toEqual({ kind: "wait", label: "Измерить", reason: "Идёт еженедельная проверка ВАЦ: сначала закончите её" });
+});
+
+it("what a check has left on the cables comes off first here too, once no check waits and none has stopped the measurements", () => {
+  const at = (check: object, extra: object = {}, chosen: VnaBenchTarget | null = target) => { const value = { ...state(), ...extra };
+    value.session = { ...value.session!, checks: [{ id: "c", version: 1, kind: "weekly", mode: "compare", status: "passed", phases: [], result_text: null, refusal: null, on_cables: { text: "Снимите ВО.004 с кабелей", press: "p1" }, started_at: "", finished_at: "x", ...check }] };
+    return benchMainAction(value as VnaBenchState, chosen, plan); };
+  expect([at({}), at({}, {}, null), at({ on_cables: null }), at({ status: "pending", finished_at: null })].map((one) => one.kind)).toEqual(["removed", "removed", "measure", "wait"]);
+  // Не пройдена: изделий не измерит никто, дальше снова проверка.
+  expect(at({ status: "failed" }, { due: [{ kind: "weekly", due_at: null, last_at: "x", status: "failed" }] })).toEqual(
+    { kind: "wait", label: "Измерить", reason: "Сначала пройдите проверку ВАЦ: «···», «Проверки ВАЦ»" });
 });
 
 it("the check the screen is in: the last one that has not finished, a lost sweep of its phase included", () => {

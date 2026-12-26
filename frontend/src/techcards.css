@@ -48,3 +48,6 @@
 .data-table .tc-row-del { min-height: 24px; padding: 0 10px; border: 1px solid var(--tone-danger); border-radius: var(--control-radius); background: transparent; color: var(--tone-danger); font-size: 12px; cursor: pointer; }
 .data-table .tc-row-del:hover, .data-table .tc-row-del:focus-visible { background: var(--tone-danger); color: var(--card); }
 @media (pointer: coarse) { .data-table .tc-row-del { min-height: 40px; } }
+
+/* «держит: …» в строке списка: переносится (когда таблице не хватает ширины) и никогда не режется. */
+.data-table td .tc-hold { display: block; white-space: normal; overflow-wrap: break-word; }

@@ -1,16 +1,25 @@
 from dataclasses import replace
 from decimal import Decimal
 
+import pytest
+
+from app.shared.article_key import BOUNDARY_MARK, COMMA_MARK, DOT_MARK
 from app.modules.references.technology import (
     TerminalRecord,
     OperationWorkload,
+    UNKNOWN_WORDS,
     WireWorkload,
     calculate_operation_time,
     WireSection,
-    crimp_entry,
+    entry_for,
     fold_wire_section,
+    SeveralTerminals,
+    _article_key,
+    _decimal_article,
+    find_terminal_records,
+    matching_terminal_records,
     operation_minutes,
-    parse_crimp_profiles,
+    read_crimp_cell,
     resolve_terminal,
     scaled_crimp_height,
     terminal_record_for_section,
@@ -32,14 +41,13 @@ def test_folded_wire_uses_doubled_cross_section_for_crimp_selection():
 
 
 def test_crimp_profile_prefers_exact_awg_over_range_and_keeps_pull_force():
-    text = "28–22 AWG: 0,65 - 0,85 (4,9 Н); 24 AWG: 0,76 - 0,81 (29,3 Н)"
-    profiles = parse_crimp_profiles(text)
-    selected = crimp_entry(text, 24)
+    cell = read_crimp_cell("28–22 AWG: 0,65 - 0,85 (4,9 Н); 24 AWG: 0,76 - 0,81 (29,3 Н)")
+    selected = entry_for(cell, WireSection(24, Decimal("0.2")))
 
-    assert len(profiles) == 2
-    assert selected.height == "0,76 - 0,81"
+    assert len(cell.entries) == 2
+    assert selected.value == "0,76 - 0,81"
     assert selected.pull_force == "29,3"
-    assert selected.range is False
+    assert selected.ranged is False
 
 
 def test_terminal_row_prefers_exact_section_over_compatible_range():
@@ -296,11 +304,13 @@ def test_thinner_wire_pull_is_the_smaller_of_pick_and_own_value():
     item = resolve_terminal((MOLEX, *low), "39000079", (wire_section("1,0 мм²"),)).by_section[0]
     assert (item.pull_force, item.pull_own_awg, item.pull_maker) == ("50", 0, "Molex")
     assert item.pull_note == "по сечению, как у других контактов Molex"
-    # Non-numeric own value: ignored, the pick stays; non-numeric and no pick: nothing.
-    text = replace(MOLEX, pull_force_min="по аппликатору")
-    pick = (_contact_18("M-1", "Molex", "108"),)
-    assert resolve_terminal((text, *pick), "39000079", (wire_section("1,0 мм²"),)).by_section[0].pull_force == "108"
-    assert resolve_terminal((text,), "39000079", (wire_section("1,0 мм²"),)).by_section[0].pull_force == ""
+    # Words instead of the own value: the cell is not for one wire, so no pick and no calculated height stand beside its reason (coordinator 23.12.2026;
+    # before it the pick was printed). No own value: the pick.
+    pick, text = (_contact_18("M-1", "Molex", "108"),), replace(MOLEX, pull_force_min="по аппликатору")
+    for records in ((text, *pick), (text,)):
+        held = resolve_terminal(records, "39000079", (wire_section("1,0 мм²"),)).by_section[0]
+        assert (held.crimp_height, held.pull_force, held.gap) == ("", "", UNKNOWN_WORDS)
+    assert resolve_terminal((replace(MOLEX, pull_force_min=""), *pick), "39000079", (wire_section("1,0 мм²"),)).by_section[0].pull_force == "108"
     # A thicker wire keeps the pick as before, the own value is not consulted.
     thick = resolve_terminal((replace(MOLEX, awg_from="18", awg_to="18", crimp_height="18 AWG: 1,10 - 1,20", pull_force_min="18 AWG: 30"),
                               replace(_contact_18("M-1", "Molex", "40"), pull_force_min="16 AWG: 40")), "39000079", (WireSection(16, Decimal("1.31")),)).by_section[0]
@@ -342,3 +352,124 @@ def test_scaled_height_down_forms_and_missing_value():
     tolerance = replace(MOLEX, crimp_height="16 AWG: 1,10 ± 0,05")
     item = resolve_terminal((tolerance,), "39000079", (wire_section("1,0 мм²"),)).by_section[0]
     assert (item.crimp_height, item.calculated) == ("0,99 ± 0,05", True)
+
+
+# ── An article by any decimal sign (#1622, coordinator 23.12.2026) ──
+
+LUG = TerminalRecord(article="НВИ 2.5-4", maker="КВТ", kind="обжимная клемма", applicator="M32", awg_from="16", awg_to="14", mm2_from="1,5", mm2_to="2,5",
+                     pull_force_min="16 AWG: 135; 14 AWG: 200")
+
+
+@pytest.mark.parametrize(("stored", "asked"), [
+    ("НВИ 2.5-4", "НВИ 2,5-4"), ("НВИ 2,5-4", "НВИ 2.5-4"), ("НВИ 2.5-4", "нви 2,5 - 4"),
+    ("РПИ-М(н) 1,5-(6,3)", "РПИ-М(н) 1.5-(6,3)"),  # one of its two signs written the other way
+    ("НВИ 2.5-4", "КВТ НВИ 2,5-4"),  # after the maker's name
+    ("SYM-001T-P0.6", "SYM-001T-P0,6(N)"), ("SYM-001T-P0.6", "JST SYM-001T-P0,6(N)"),  # JST's reel mark
+    ("45.7373.8006", "45,7373,8006"), ("СЦНК.685169.002", "СЦНК.685169,002"), ("СЦНК.757474,052-01", "СЦНК.757474.052-01"),  # a sign that only divides groups of digits
+])
+def test_an_article_finds_its_row_whichever_decimal_sign_it_is_written_with(stored, asked):
+    other = replace(LUG, article="НВИ 1.5-4")
+    for row in (replace(LUG, article=stored), replace(LUG, article="REEL-1", article_bag=stored)):
+        assert matching_terminal_records((other, row), asked, any_sign=True) == (row,)
+        assert resolve_terminal((other, row), asked, (wire_section("НВ4 1,5"),), any_sign=True).pull_force == "135"
+        assert matching_terminal_records((other, row), asked) == ()  # a caller that does not ask for it — as before
+        assert resolve_terminal((other, row), asked, (wire_section("НВ4 1,5"),)).pull_force == ""
+
+
+@pytest.mark.parametrize(("stored", "asked"), [
+    ("ABC 1005", "ABC 100,5"), ("ABC 100,5", "ABC 1005"), ("СЦНК.685169.002-02", "СЦНК.685169,00202"),  # a sign with three digits before it is no fraction, but no hyphen either
+    ("НШВ 10-12", "НШВ 1,0-12"), ("НВИ 25-4", "НВИ 2,5-4"), ("НШВ 1,0-12", "НШВ 10-12"),  # ten times the copper
+    ("НКИ 12.5", "НКИ 1-2,5"), ("НВИ 2.54", "НВИ 2,5-4"), ("X 1-25.4", "X 12,5.4"),  # where one number ends and the next begins
+    ("X1.2", "X1, 2"), ("X1.2", "X1 ,2"), ("X1,2", "X1. 2 3"),  # a list, not a decimal sign
+])
+def test_another_number_is_another_terminal(stored, asked):
+    assert matching_terminal_records((replace(LUG, article=stored),), asked, any_sign=True) == ()
+
+
+@pytest.mark.parametrize(("stored", "asked"), [
+    ("НВИ 25-4", "НВИ 2.5-4"), ("НВИ 2.5-4", "НВИ 25-4"), ("НШВ 10-12", "НШВ 1.0-12"), ("SYM-001T-P06", "SYM-001T-P0.6"),  # the dot was dropped: ten times the copper
+    ("НВИ 2,54", "НВИ 2,5-4"), ("НВИ 2.54", "НВИ 2.5-4"), ("НВИ 2.5-4", "НВИ 2.54"), ("РПИ-М 1.5-(6.3)", "РПИ-М 1.5-(63)"),  # where the fraction ends
+    ("НВИ 25-4", "КВТ НВИ 2.5-4"), ("SYM-001T-P06", "SYM-001T-P0.6(N)"), ("SYM-001T-P06", "JST SYM-001T-P0.6(N)"),
+    ("НВИ 25-4", "НВИ 2.5.4"), ("НВИ 2.5-4", "НВИ 2.5.4"), ("НВИ 2-5-4", "НВИ 2.5-4"), ("НВИ 2-5-4", "НВИ 2. 5-4"), ("НВИ 5-4", "НВИ .5-4"), ("НВИ 5-4", "НВИ-.5-4"), ("НВИ 5-4", "НВИ . 5-4"), ("НВИ 5-4", "НВИ ,5-4"),
+])
+def test_a_fraction_is_another_number_for_every_crimp(stored, asked):
+    """Main dropped the dot between two digits: the card of a 2,5 mm² lug got the row of a 25 mm² one, its height and force (review of #1645)."""
+    for row in (replace(LUG, article=stored), replace(LUG, article="REEL-1", article_bag=stored)):
+        for any_sign in (False, True):
+            assert matching_terminal_records((row,), asked, any_sign=any_sign) == ()
+            assert resolve_terminal((row,), asked, (wire_section("НВ4 1,5"),), any_sign=any_sign).pull_force == ""
+
+
+@pytest.mark.parametrize(("stored", "asked"), [
+    ("430300001", "43030-0001"), ("43030-0001", "430300001"), ("430300001", "Molex 43030-0001"), ("16020086", "Molex 16-02-0086"), ("500798000", "Molex 500798000"),  # Molex: without a fraction a hyphen says nothing
+    ("SYM-001T-P0.6", "SYM-001T-P0.6(N)"), ("SYM-001T-P0.6", "JST SYM-001T-P0.6(N)"), ("SYM-001T-P0.6", "sym 001t p0.6"), ("НВИ 2.5-4", "нви2.5 - 4"), ("НВИ 2.5-4", "НВИ_2.5/4"),
+    ("НВИ 2.5-4", "НВИ 2. 5-4"), ("НВИ 2,5-4", "НВИ 2 ,5-4"), ("НВИ 2.5-4", "КВТ НВИ 2.5-4"), ("РПИ-М 1.5-(6.3)", "РПИ-М 1.5-6.3"), ("X-1", "x1"),
+    # dots that divide groups of digits: every such article of the base (18.12.2026), without them or with another divider
+    ("45.7373.8006", "45-7373-8006"), ("45.7373.8006", "4573738006"), ("СЦНК.685169.002", "СЦНК 685169 002"), ("СЦНК.685169.002-02", "сцнк685169002-02"),
+    ("СЦНК.757474.052", "СЦНК-757474-052"), ("СЦНК.757474.052-01", "СЦНК 757474.052 01"), ("СЦНК.685169.002", "СЦНК 685169 .002"), ("СЦНК.685169.002", "СЦНК.685169. 002"), ("X-12.10.2026", "x 12.10-2026"), ("FDFD1.25-187(8)", "fdfd 1.25 187 8"),
+])
+def test_another_spelling_of_the_same_numbers_finds_its_row_as_before(stored, asked):
+    other = replace(LUG, article="НВИ 1.5-4")
+    for row in (replace(LUG, article=stored), replace(LUG, article="REEL-1", article_bag=stored)):
+        assert matching_terminal_records((other, row), asked) == matching_terminal_records((other, row), asked, any_sign=True) == (() if stored == "X-1" else (row,))
+
+
+def test_a_sign_is_of_a_fraction_with_one_or_two_digits_before_it_and_at_most_three_after():
+    """The rule of the key itself (review of #1673). Shown here with «·» for the mark of a dot, «,» of a comma and «|» of a boundary beside a fraction; by the second look a comma is a dot."""
+    shown = lambda key: key.replace(DOT_MARK, "·").replace(COMMA_MARK, ",").replace(BOUNDARY_MARK, "|")  # noqa: E731
+    fractions = {"НВИ 2.5-4": "нви2·5|4", "SYM-001T-P0.6": "sym001tp0·6", "FDFD1.25-187(8)": "fdfd1·25|1878", "1.5.2": "1·5·2", "v1.2": "v1·2", "12.10.2026": "12·10|2026", "НВИ 2.5.4": "нви2·5·4",
+                 "НВИ .5-4": "нвиж·5|4", "НВИ 2. 5-4": "нви2·5|4", "НВИ 2 . 5-4": "нви2·5|4", "НВИ 2.125-4": "нви2·125|4", "РПИ-М 1.5-(6.3)": "рпим1·5|6·3", "ПМ 10-6-2.5": "пм106|2·5"}
+    assert {article: shown(_article_key(article)) for article in fractions} == fractions == {article: shown(_decimal_article(article)) for article in fractions if "2026" not in article} | {"12.10.2026": "12·10|2026"}
+    commas = {article.replace(".", ","): key.replace("·", ",") for article, key in fractions.items() if ". " not in article and " ." not in article and "2026" not in article}
+    assert {article: shown(_article_key(article)) for article in commas} == commas
+    assert {article: shown(_decimal_article(article)) for article in commas} == {article: key.replace(",", "·") for article, key in commas.items()}
+    dividers = {"685169.002": "685169002", "45.7373.8006": "4573738006", "СЦНК.685169.002": "сцнк685169002", "СЦНК.757474.052-01": "сцнк75747405201", "43030.0001": "430300001", "123.4": "1234", "НВИ.5-4": "нви54", "43030-0001": "430300001"}
+    assert {article: _article_key(article) for article in dividers} == dividers
+    # By the second look a sign that only divides digits stays, comma and dot alike: dropped, it would make «X 100,5» «X 1005».
+    kept = {"685169.002": "685169·002", "45,7373.8006": "45·7373·8006", "СЦНК.757474,052-01": "сцнк757474·052|01", "123,4": "123·4", "12.10.2026": "12·10·2026", "X 45.7373-12": "x45·7373|12", "НВИ.5-4": "нви54", "43030-0001": "430300001"}
+    assert {article: shown(_decimal_article(article)) for article in kept} == kept
+
+
+def test_a_bag_article_of_two_contacts_is_nobodys_by_its_key():
+    """One BAG article in two rows of different REEL ones: letter for letter it is both, as on main (`test_article_spellings.py`); any other spelling is nobody's."""
+    one, two = replace(LUG, article="REEL-1", article_bag="BAG-7"), replace(LUG, article="REEL-2", article_bag="BAG-7")
+    for asked in ("bag 7", "TE BAG-7"):
+        assert matching_terminal_records((one, two), asked, any_sign=True) == ()
+        with pytest.raises(SeveralTerminals) as several:
+            find_terminal_records((one, two), asked)
+        assert several.value.articles == ("REEL-1", "REEL-2") and str(several.value) == "«REEL-1», «REEL-2»"
+    assert find_terminal_records((one, replace(one, awg_from="14")), "BAG-7") == (one, replace(one, awg_from="14"))  # a row per section of one contact
+    assert find_terminal_records((one, two), "BAG-8") == ()
+
+
+def test_an_article_of_several_rows_by_its_key_is_nobodys():
+    """«43030-0001» and «430300001» are two rows of the base: a card that writes neither gets neither — nor does the second look decide. One that writes a row's
+    own article has that row."""
+    hyphen, plain = replace(LUG, article="43030-0001"), replace(LUG, article="430300001", pull_force_min="16 AWG: 140")
+    for rows in ((hyphen, plain), (plain, hyphen)):
+        for any_sign in (False, True):
+            assert [matching_terminal_records(rows, asked, any_sign=any_sign) for asked in ("43030 0001", "Molex 430300001", "43030-0001(N)")] == [(), (), ()]
+            assert (matching_terminal_records(rows, "43030-0001", any_sign=any_sign), matching_terminal_records(rows, "430300001", any_sign=any_sign)) == ((hyphen,), (plain,))
+            asked = resolve_terminal(rows, "43030 0001", (wire_section("НВ4 1,5"),), any_sign=any_sign)
+            assert (asked.applicator, asked.pull_force, asked.by_section[0].found, asked.rivals) == ("⚠ НЕТ ДАННЫХ", "", False, ("43030-0001", "430300001"))
+            assert resolve_terminal(rows, "43030-0001", (wire_section("НВ4 1,5"),), any_sign=any_sign).rivals == ()
+
+
+def test_an_article_of_several_rows_by_its_sign_is_nobodys():
+    """«НВИ 2.5-4» and «НВИ 2.5/4» are two articles of the base: whose norm «НВИ 2,5-4» asks for the order of the rows must not decide."""
+    dot, slash = LUG, replace(LUG, article="НВИ 2.5/4", pull_force_min="16 AWG: 140")
+    for rows in ((dot, slash), (slash, dot)):
+        assert matching_terminal_records(rows, "НВИ 2,5-4", any_sign=True) == ()
+        assert matching_terminal_records((*rows, replace(LUG, article="НВИ 2.54")), "НВИ 2,5-4", any_sign=True) == ()
+    # A row per section of one article is one terminal; so is the row beside another number.
+    thin, thick = replace(LUG, awg_to="16"), replace(LUG, article="нви 2.5-4", awg_from="14")
+    assert matching_terminal_records((thin, thick, replace(LUG, article="НВИ 2.54")), "НВИ 2,5-4", any_sign=True) == (thin, thick)
+
+
+def test_an_article_that_is_found_is_found_as_before():
+    """Both spellings in the base: each card has the row it writes, letter by letter — nobody's row changes."""
+    dot, comma = LUG, replace(LUG, article="НВИ 2,5-4", pull_force_min="16 AWG: 140")
+    for rows in ((dot, comma), (comma, dot)):
+        for any_sign in (False, True):
+            assert matching_terminal_records(rows, "НВИ 2.5-4", any_sign=any_sign) == matching_terminal_records(rows, "нви 2.5 4", any_sign=any_sign) == (dot,)
+            assert matching_terminal_records(rows, "НВИ 2,5-4", any_sign=any_sign) == matching_terminal_records(rows, "нви 2,5 4", any_sign=any_sign) == (comma,)

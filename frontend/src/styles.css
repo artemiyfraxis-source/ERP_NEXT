@@ -213,6 +213,8 @@
   --kb-part-bg: color-mix(in srgb, #eab308 30%, var(--card));
   --kb-ready-bg: color-mix(in srgb, var(--kb-ready) 18%, var(--card));
   --kb-issued-bg: color-mix(in srgb, var(--kb-issued) 22%, var(--card));
+  --kb-ready-head: color-mix(in srgb, var(--kb-ready) 30%, var(--card));
+  --kb-issued-head: color-mix(in srgb, var(--kb-issued) 34%, var(--card));
   /* Элементы управления одной высоты: поля, списки и кнопки — 32 px, под палец — 40 px. */
   --control-h: 32px;
   --control-h-cell: 28px;
@@ -429,6 +431,8 @@
   --kb-part-bg: color-mix(in srgb, var(--kb-part) 32%, var(--card));
   --kb-ready-bg: color-mix(in srgb, var(--kb-ready) 30%, var(--card));
   --kb-issued-bg: color-mix(in srgb, var(--kb-issued) 28%, var(--card));
+  --kb-ready-head: color-mix(in srgb, var(--kb-ready) 42%, var(--card));
+  --kb-issued-head: color-mix(in srgb, var(--kb-issued) 40%, var(--card));
   /* Цвета проектов на Ганте в тёмной теме: приглушённый фон, светлый текст; красных и розовых тонов нет — они только у «затянулось». */
   --rb-p1: #123a35; --rb-p1b: #2f8f80; --rb-p1t: #a6e6da;
   --rb-p2: #1b2c52; --rb-p2b: #4a6fc0; --rb-p2t: #b5c9fb;
@@ -661,6 +665,8 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
 .page-window > .confirm-panel { font-size: 14px; }
 .page-window > .confirm-panel > h2 { margin: 0 0 8px; padding: 0; font-size: 16px; }
 .page-window > .confirm-panel > :is(p, div:not(.form-actions)) { margin: 0; line-height: 1.45; }
+.confirm-panel > .confirm-reason { margin-top: 12px; }
+.confirm-panel > .confirm-reason > .field-error { color: var(--tone-danger); font-size: 12px; font-weight: 400; }
 /* Шапка окна с «Закрыть» остаётся видна при прокрутке длинного списка (Компетенции). */
 .page-window .manual-stock-head:first-child { position: sticky; top: -18px; z-index: 2; margin: -18px -18px 0; padding: 18px 18px 10px; background: var(--card); border-bottom: 1px solid var(--border); }
 .move-dialog { display: grid; gap: 12px; width: min(640px, 100%); max-height: calc(100vh - 32px); overflow: auto; padding: 18px 20px; box-shadow: 0 12px 40px rgba(0, 0, 0, .25); }
@@ -895,9 +901,31 @@ fieldset.form-grid { padding: 16px 18px 18px; }
 .instrument-mating-history > summary { cursor: pointer; color: var(--muted-foreground); font-size: 13px; padding: 4px 0; }
 .instrument-mating-adjustment .form-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
 @media (pointer: coarse) { .instrument-matings button, .instrument-mating-adjustment button { min-height: 40px; } }
-.instrument-vna-due { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 4px 32px; margin-bottom: 8px; }
+.instrument-vna-due { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 4px 32px; margin-bottom: 8px; }
 .instrument-vna-due-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 6px 0; border-top: 1px solid var(--border); font-variant-numeric: tabular-nums; }
 .instrument-vna-due-item span { font-size: 13px; }
+/* «Аннулировать…» в строке журнала; кому нельзя — рядом, кого просить. */
+.instrument-vna-annul { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.instrument-vna-facts > p { margin: 0 0 6px; }
+.instrument-vna-facts > .muted-text { font-size: 13px; }
+:is(.instrument-vna-checks, .instrument-vna-facts, .instrument-vna-control, .instrument-vna-candidates) .muted-text { color: var(--muted-foreground); }
+/* «Контрольный переход»: кривая, которую ждут утвердить, — с полосой слева, решение — под её числами. */
+.instrument-vna-control > p { margin: 0; font-size: 13px; }
+.instrument-vna-control dd a { color: var(--primary); }
+.instrument-vna-waiting { display: grid; gap: 8px; margin-bottom: 14px; padding: 2px 0 2px 14px; border-left: 3px solid var(--tone-warn); font-size: 13px; }
+.instrument-vna-waiting > p { margin: 0; }
+.instrument-vna-waiting > .instrument-bands-wrap { max-width: 900px; }
+.instrument-vna-waiting .instrument-bands :is(th:first-child, th:last-child, td:last-child) { text-align: left; }
+.instrument-vna-decide { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.instrument-vna-control > .instrument-history { margin-top: 12px; }
+@media (pointer: coarse) { :is(.instrument-vna-annul, .instrument-vna-decide) button { min-height: 40px; } }
+/* Телефон: строка — карточка; подписи без значения в ней не показываются, «Аннулировать…» — справа, как значения. */
+@media (max-width: 720px) {
+  :is(.instrument-vna-checks, .instrument-vna-candidates) .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n) > td:is(:empty, :has(> .cell-wrap:empty)) { display: none; }
+  .instrument-vna-annul { justify-content: flex-end; }
+  .instrument-vna-waiting .instrument-bands { font-size: 12px; }
+  .instrument-vna-waiting .instrument-bands :is(th, td) { padding: 6px 4px; white-space: normal; }
+}
 .instrument-window .instrument-file span { color: var(--muted-foreground); font-size: 12px; }
 /* Карточка СИ — просмотр (владелец 04.12.2026): сведения сеткой, разъёмы, применение, замеры; справа этикетка и документы. */
 .instrument-card { padding: 0; }
@@ -1845,7 +1873,7 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .data-table.dt-blocks table:not(.selectable) td.key { position: static; box-shadow: none; border-right: 1px solid var(--border); }
 .data-table.dt-blocks table:not(.selectable) thead th:first-child { left: auto; box-shadow: none; border-right: 1px solid var(--border); }
 .data-table.dt-blocks > .table-wrap > table > tbody > tr:not(.detail) > td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.data-table.dt-blocks > .table-wrap > table > tbody > tr:not(.detail) > td :where(*) { white-space: nowrap; }
+.data-table.dt-blocks > .table-wrap > table > tbody > tr:not(.detail) > td :where(*:not(.proj-status-menu, .proj-status-menu *)) { white-space: nowrap; }
 .data-table.dt-blocks > .table-wrap > table > tbody > tr:not(.detail) > td.dt-editing { overflow: visible; }
 .data-table.dt-blocks > .table-wrap .cell-wrap { min-width: 0; max-width: none; overflow: hidden; text-overflow: ellipsis; }
 .data-table.dt-blocks table.dt-fixed > tbody > tr > td > :is(div, span, strong):only-child { overflow: hidden; text-overflow: ellipsis; }
@@ -1881,7 +1909,8 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
    колонке справа (`dt-fill`), а не поровну всем. Колонка с переносом идёт одной строкой до --dt-wrap-max. */
 .data-table table.grid.wide .fit { width: 1px; }
 .data-table table.grid.wide th.fit .sort-head { white-space: nowrap; }
-.data-table table.grid.wide td.fit:not(.text) :where(*) { flex-wrap: nowrap; white-space: nowrap; }
+/* Выпадающее окно этапа живёт в ячейке, но это окно, а не её содержимое: в нём строки кнопок переносятся. */
+.data-table table.grid.wide td.fit:not(.text) :where(*:not(.proj-status-menu, .proj-status-menu *)) { flex-wrap: nowrap; white-space: nowrap; }
 .data-table table.grid.wide:has(> thead th.grow) { width: 100%; }
 .data-table table.grid.wide .dt-fill { width: auto; min-width: 0; padding: 0; }
 .data-table .cell-empty { color: var(--muted-foreground); }
@@ -3237,7 +3266,7 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .psm-item[data-tone="warning"] { color: var(--chip-warning-fg); }
 .psm-item[data-tone="danger"] { color: var(--chip-danger-fg); }
 .psm-item[data-tone="neutral"] { color: var(--chip-neutral-fg); }
-.proj-status-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; width: min(420px, 86vw); display: grid; gap: 6px; padding: 10px 12px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--card, var(--card)); box-shadow: 0 10px 30px rgba(0,0,0,.14); cursor: default; }
+.proj-status-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; width: min(420px, 86vw); display: grid; white-space: normal; text-align: left; gap: 6px; padding: 10px 12px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--card, var(--card)); box-shadow: 0 10px 30px rgba(0,0,0,.14); cursor: default; }
 .psm-head { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted-foreground); margin-top: 2px; }
 .psm-row { display: flex; flex-wrap: wrap; gap: 5px; }
 .psm-item { border: 1px solid var(--border); border-radius: 999px; background: var(--card); padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }
@@ -4610,10 +4639,10 @@ tr.wt-off td { background: color-mix(in srgb, var(--muted-foreground) 7%, var(--
 /* Обжим по сечениям (вкладка «Терминалы», карточка серии): сечение написано один раз, значения — столбиками. */
 /* Owner 16.10: столбцы фиксированной ширины — AWG │ по жиле │ по изоляции │ отрыв, длинное не вылезает в соседние колонки. */
 .crimp { display: grid; gap: 1px; max-width: 100%; overflow: hidden; }
-.crimp-row { display: grid; grid-template-columns: 10ch 11ch 13ch 10ch; gap: 0 12px; font-size: 13px; line-height: 18px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.crimp-row.crimp-one { grid-template-columns: 10ch 11ch; }
+.crimp-row { display: grid; grid-template-columns: 11ch 10ch 13ch 10ch; gap: 0 12px; font-size: 13px; line-height: 18px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.crimp-row.crimp-one { grid-template-columns: 11ch 10ch; }
 .crimp-row > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.crimp-awg { color: var(--muted-foreground); font-weight: 600; border-right: 1px solid var(--border); padding-right: 8px; }
+.crimp-awg { color: var(--muted-foreground); font-weight: 600; border-right: 1px solid var(--border); padding-right: 4px; } /* «1,0+0,5 мм²» и «28–24 AWG» целиком; рядом — «0,465–0,505» */
 .crimp-val { text-align: right; }
 .crimp-none { color: var(--muted-foreground); }
 .crimp-unit { font-style: normal; color: var(--muted-foreground); }

@@ -58,6 +58,7 @@
 .vb-keys .vna-confirm { display: grid; gap: calc(var(--gap) * .5); } .vb-keys .vna-confirm label { font-size: var(--fs-cap); } .vb-keys .vna-confirm input { font-size: var(--fs-body); }
 .vb-read > .vb-before-keys { margin-top: auto; }
 .vb-big { font-size: calc(var(--fs-item) * 1.55); font-weight: 600; line-height: 1.15; }
+.vna-bench .vb-read > .vb-do { margin-top: auto; font-size: var(--fs-item); font-weight: 600; line-height: 1.25; text-wrap: balance; }   /* что сделать руками — прямо над клавишей, которая это подтверждает */
 .vb .vna-bench-result { display: grid; gap: 6px; } .vb-read > :is(.vna-bench-result, .vna-outcome-numbers) + .vna-bench-result:not(:has(> :not(.vna-bench-recorded))) { margin-top: calc(var(--pad) * -.5); }
 .vb .vna-bench-result .vna-label-failed { flex-wrap: wrap; } .vb .vna-bench-recorded, .vb .vna-bench-result .vna-label-failed, .vb .vna-bench-result .vna-bench-recorded > button, .vb .vna-bench-result .vna-label-failed > button { font-size: var(--fs-body); }
 /* Записанный замер КБ: время — в лампе, строка остаётся чтецу экрана. */
@@ -176,11 +177,21 @@
 .vb-scheme .taken-off { opacity: .45; }
 .vb .vb-scheme .choice button:disabled { opacity: 1; color: var(--disabled-fg); } .vb .vb-scheme .choice button.on:disabled { color: var(--foreground); }
 .vb .vb-scheme .choice button { min-height: 44px; padding: 0 calc(var(--gap) * 1.1); font-size: var(--fs-row); white-space: nowrap; }
-.vb-scheme .choice-note { z-index: 2; align-self: center; padding: 0 12px; text-align: center; font-size: var(--fs-row); }
+.vb-scheme .choice-note { z-index: 2; align-self: center; display: grid; gap: 4px; justify-items: center; padding: 4px 12px; text-align: center; font-size: var(--fs-row); }
+.vb-scheme .choice-acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.vb .vb-scheme .choice-note button { min-height: 44px; padding: 4px 16px; }
+.vb-cables { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; } .vb-cables-serial { white-space: nowrap; }
+.vb-cables .vna-window-head button { min-width: 44px; min-height: 44px; font-size: 20px; }
+.vb-cables p { margin: 0; }
+.vb-cables fieldset { display: grid; margin: 0; padding: 0; border: 0; } .vb-cables legend { padding: 0; font-weight: 600; }
+.vb-cables fieldset label { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: inherit; color: inherit; } .vb-cables input[type="radio"] { width: 20px; height: 20px; }
+.vb-cables table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; } .vb-cables th { color: var(--muted-foreground); font-weight: 400; }
+.vb-cables :is(th, td) { padding: 8px 8px 8px 0; border-bottom: 1px solid var(--sheet-line, var(--border)); text-align: left; white-space: normal; } .vb-cables :is(th, td):last-child { padding-right: 0; }
+.vb-cables-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; } .vb-cables-acts button { min-height: 48px; padding: 4px 20px; white-space: normal; }
 .vb-lines { display: grid; gap: 2px; padding: 6px var(--pad); border-top: 1px solid var(--warn-border); background: var(--warn-soft); font-size: var(--fs-row); }
 .vna-bench.vb .vb-lines p { margin: 0; }
 .vna-bench.vb .vb-stand > .error-banner { margin: 0; padding: calc(var(--pad) * .5) var(--pad); border-radius: 0; font-size: var(--fs-body); }
-.vb-locked { padding: 4px var(--pad); color: var(--muted-foreground); font-size: var(--fs-row); }
+.vb-locked { padding: 4px var(--pad); color: var(--muted-foreground); font-size: var(--fs-row); } .vb-locked.tone-warn { color: var(--tone-warn); }
 
 /* рисунок: латунь — SMA, сталь — 3,5 мм и N; серия неизвестна — без металла */
 .vb .drawing .axis { stroke: var(--chip-box); stroke-dasharray: 12 3 2 3; }
@@ -290,9 +301,9 @@
 .vb-ahead dl { display: grid; }
 .vb-ahead dl > div { display: grid; grid-template-columns: minmax(8.5em, 12em) minmax(0, 1fr); align-items: baseline; gap: 4px var(--pad); padding: calc(var(--gap) * .8) var(--pad); border-bottom: 1px solid var(--sheet-line); font-size: var(--fs-body); }
 .vb-ahead dt { color: var(--muted-foreground); }
-.vb-ahead dd { overflow-wrap: anywhere; }
+.vb-ahead dd { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--pad); overflow-wrap: anywhere; }
 .vb-ahead [data-tone="warn"] dd { color: var(--tone-warn); } .vb-ahead [data-tone="danger"] dd { color: var(--tone-danger); }
 .vb-ahead .need { font-size: var(--fs-row); line-height: 1.25; font-weight: 600; color: var(--tone-warn); } .vb-ahead .need:last-child { margin-left: auto; text-align: right; }
-.vb .vb-ahead-line button { min-height: max(44px, var(--btn)); padding: 4px 16px; font-size: var(--fs-body); }
+.vb .vb-ahead dd button, .vb .vb-ahead-line button { min-height: max(44px, var(--btn)); padding: 4px 16px; font-size: var(--fs-body); }
 .vb-ahead-line { padding: var(--gap) var(--pad); font-size: var(--fs-body); }
 @media (max-width: 700px) { .vb-ahead dl > div { grid-template-columns: 1fr; } }

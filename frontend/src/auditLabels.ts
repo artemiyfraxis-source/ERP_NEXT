@@ -1,4 +1,4 @@
-import { formatDay } from "./format";
+import { formatDateTime, formatDay } from "./format";
 import { viewerDay } from "./serverTime";
 import { fieldTitle } from "./referenceLabels";
 import { REFERENCE_TAB_GROUPS } from "./referenceTabs";
@@ -275,6 +275,7 @@ const EVENT_NAMES: Record<string, string> = {
   "fulfillment.off_book_marked": "Отмечено выданным вне учёта",
   "fulfillment.over_report_confirmed": "Приёмка сверх сданного подтверждена",
   "fulfillment.remainder_closed": "Остаток комплекта закрыт",
+  "fulfillment.positions_renamed": "Позиции заявки переименованы по составу",
   "fulfillment.resized_to_run": "Комплект подогнан под тираж",
   "fulfillment.returned_to_kitting": "Возвращено в комплектацию",
   "fulfillment.returned_to_stock": "Возвращено на склад",
@@ -343,6 +344,13 @@ const EVENT_NAMES: Record<string, string> = {
   "production.vna_bench_remeasure": "Повторное измерение на стенде КСВН",
   "production.vna_bench_restored_locally": "Стенд КСВН восстановлен на месте",
   "production.vna_check_recorded": "Проверка КСВН записана",
+  "production.vna_check_annulled": "Непройденная проверка ВАЦ аннулирована",
+  "production.vna_check_repeat_asked": "Повтор меры в проверке ВАЦ",
+  "production.vna_check_abandoned": "Начатая проверка ВАЦ прервана",
+  "production.vna_check_piece_removed": "Кабели ВАЦ освобождены после проверки",
+  "production.vna_port_cables_stated": "Указано, какие кабели и переходы стоят на портах ВАЦ",
+  "production.vna_control_adapter_appointed": "Назначен контрольный переход ВАЦ",
+  "production.vna_reference_curve_approved": "Утверждена эталонная кривая ВАЦ",
   "production.vna_screen_shown": "Экран КСВН показан",
   "production.vswr_border_decided": "Решение по границе КСВН",
   "production.vswr_pass_confirmed": "КСВН подтверждён",
@@ -404,6 +412,26 @@ const EVENT_NAMES: Record<string, string> = {
   "shipping.shipment_item_correction_undone": "Отправка: исправление позиции отменено",
   "shipping.ship_rolled_back": "Отгрузка отменена",
   "shipping.stock_lot_received": "Партия без заказа принята",
+  "shipping.customer_created": "Заказчик заведён",
+  "shipping.customer_edited": "Заказчик исправлен",
+  "shipping.customer_archived": "Заказчик убран в архив",
+  "shipping.customer_restored": "Заказчик возвращён из архива",
+  "shipping.customer_address_added": "Адрес заказчика добавлен",
+  "shipping.customer_address_edited": "Адрес заказчика исправлен",
+  "shipping.customer_address_main_set": "Адрес заказчика сделан основным",
+  "shipping.customer_address_main_cleared": "Адрес заказчика больше не основной",
+  "shipping.customer_address_archived": "Адрес заказчика убран в архив",
+  "shipping.customer_address_restored": "Адрес заказчика возвращён из архива",
+  "shipping.customer_contact_added": "Получатель заказчика добавлен",
+  "shipping.customer_contact_edited": "Получатель заказчика исправлен",
+  "shipping.customer_contact_main_set": "Получатель заказчика сделан основным",
+  "shipping.customer_contact_main_cleared": "Получатель заказчика больше не основной",
+  "shipping.customer_contact_archived": "Получатель заказчика убран в архив",
+  "shipping.customer_contact_restored": "Получатель заказчика возвращён из архива",
+  "shipping.customer_value_added": "Накопленное у заказчика: добавлено в справочник",
+  "shipping.customer_value_same": "Накопленное у заказчика: отнесено к записи справочника",
+  "shipping.customer_value_hidden": "Накопленное у заказчика: убрано",
+  "shipping.customer_value_returned": "Накопленное у заказчика: снова не разобрано",
   "techcards.assembly_draft_created": "Черновик сборки создан",
   "techcards.assembly_draft_finalised": "Черновик сборки оформлен",
   "techcards.assembly_draft_lesson": "Урок по черновику сборки записан",
@@ -612,7 +640,7 @@ const DETAIL_LABELS: Record<string, string> = {
   events: "записей", task_number: "задание", performer: "исполнитель", pressed_by: "нажал",
   level: "уровень", access_level: "уровень доступа", shop_worker: "монтажник", site_master: "мастер площадки",
   login: "логин", role: "прежняя роль", changes: "изменения", exceptions: "исключения", levels: "уровни", people: "люди",
-  note: "примечание", viewed: "сотрудник",
+  note: "примечание", notes: "не сохранено", viewed: "сотрудник",
   act_quantity: "кол-во по акту", location: "место",
   source: "источник", target: "куда", users: "сотрудников", head: "руководитель", previous: "был",
   scopes: "области", expires_at: "до", tls: "сертификат", topic: "задание", attempts: "попыток", error: "ошибка", released: "снято",
@@ -632,7 +660,8 @@ const DETAIL_LABELS: Record<string, string> = {
   aliases: "синонимов", aliases_added: "синонимов добавлено", aliases_removed: "синонимов убрано", refused: "отказано",
   cables_changed: "кабелей изменено", full_names_changed: "полных имён изменено", rows: "строк", left: "осталось",
   schema_version: "версия схемы", records: "записей", skipped_edited_in_erp: "пропущено (исправлено в ERP)",
-  skipped_deleted_in_erp: "пропущено (удалено в ERP)", tab: "вкладка", before: "было", after: "стало", shipment: "отправка",
+  skipped_deleted_in_erp: "пропущено (удалено в ERP)", terminals_unrefreshed: "терминалы остались прежними, строка листа пропущена",
+  terminals_not_added: "терминалы не добавлены", tab: "вкладка", before: "было", after: "стало", shipment: "отправка",
   assemblies: "сборок", templates: "шаблонов", ops: "операций", mode: "режим", auto_route: "маршрут автомата",
   final_route: "итоговый маршрут", pack_raised: "упаковка поднята", legacy_unit_id: "ID", category: "категория",
   warehouse_grn: "ГРН склада", purpose: "назначение", designation: "обозначение", assigned: "присвоено",
@@ -645,8 +674,33 @@ const DETAIL_LABELS: Record<string, string> = {
   job_title: "должность", qualification: "квалификация", personnel_number: "таб. №", manager: "руководитель", active: "активен",
 };
 
+/* Детали событий «Заказчик …» (`shipping.customer_*`): те же ключи в других событиях значат другое, поэтому отдельно.
+   `before_x` / `after_x` — «x было» / «x стало». */
+const CUSTOMER_EVENT = "shipping.customer_";
+const CUSTOMER_LABELS: Record<string, string> = {
+  customer: "заказчик", name: "название", inn: "ИНН", kpp: "КПП", comment: "комментарий", default_terms: "условия доставки по умолчанию",
+  default_carrier: "ТК по умолчанию", verified_by: "проверил", text: "адрес", consignee: "грузополучатель", person: "получатель",
+  phone: "телефон", kind: "вид", value: "значение", record: "запись справочника", decision: "было решено", main: "основной",
+  was_main: "был основным", record_restored: "запись возвращена из архива", record_archived: "запись убрана в архив",
+  carrier_cleared: "ТК по умолчанию снята",
+};
+const CUSTOMER_WORDS: Record<string, string> = {
+  address: "адрес", contact: "получатель", carrier: "ТК", added: "добавлено в справочник", same: "отнесено к записи", hidden: "убрано",
+};
+function customerDetails(details: Record<string, unknown>): string[] {
+  return Object.entries(details).flatMap(([key, value]) => {
+    const [, when, base] = /^(?:(before|after)_)?(.+)$/.exec(key) ?? ["", undefined, key];
+    // Когда проверил — время самого события; адрес получателя записан ссылкой.
+    if (base === "verified_at" || base === "address_id") return [];
+    const text = key === "kind" || key === "decision" ? CUSTOMER_WORDS[String(value)] ?? String(value) : String(value ?? "");
+    const label = CUSTOMER_LABELS[base] ?? "прочее";
+    if (!when) return text ? [`${label}: ${text}`] : [];
+    return [`${label} ${when === "before" ? "было" : "стало"}: ${text || "—"}`];
+  });
+}
+
 /* Служебное: ключи клиента и отпечатки входа — для расследований, не для чтения. */
-const NOISE_KEYS = new Set(["client_key", "identifier_hash", "undo_data"]);
+const NOISE_KEYS = new Set(["client_key", "identifier_hash", "undo_data", "attempts_before"]);   // последнее сказано словами в `message`
 /* Пароль, PIN, токен, секрет, хеш, cookie: значение не показывается никогда (по имени ключа, в любом месте имени) —
    только «изменён» / «задан»; ключ без подписи с таким именем не показывается вовсе. */
 const SECRET_KEY = /(^|_)(pin|password|passwd|token|secret|hash|cookie|cookies|authorization|credential|credentials|apikey)(_|$)/;
@@ -777,6 +831,19 @@ function trimNumber(value: string): string {
   return /^-?\d+\.\d+$/.test(value) ? value.replace(/\.?0+$/, "").replace(".", ",") : value;
 }
 
+/** Ответ кладовщика в окне приёмки о сомнительном количестве УПД: «прочитано 250, подтверждено», «прочитано 250, принято 205»;
+ *  принято не то, что он ввёл по документу (факт меньше), — названы оба числа. */
+function quantityAnswer(value: unknown): string {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return "";
+  const { read, answer, accepted } = value as Record<string, unknown>;
+  const [was, said, took] = [read, answer, accepted].map((item) => typeof item === "string" ? item.trim() : "");
+  if (!was || !said) return "";
+  const shownRead = /^\d/.test(was) ? `прочитано ${trimNumber(was)}` : was;
+  const expected = said === "подтверждено" ? was : said.replace(/^введено /, "");
+  const taken = took && took !== expected ? `, принято ${trimNumber(took)}` : "";
+  return said === "подтверждено" ? `${shownRead}, подтверждено${taken}` : taken ? `${shownRead}, ${said}${taken}` : `${shownRead}, принято ${trimNumber(expected)}`;
+}
+
 /** «changes» — JSON-строка (или объект) вида {поле: [было, стало]}: «площадка: ЦАР → ЖУК»; пустое — ничего. */
 function changeText(value: unknown, modeWords: Record<string, string> = MODE_WORDS): string {
   let data = value;
@@ -846,12 +913,30 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
       `причина: ${shown(details.reason) || "—"}`, brought.length ? `обновлено из действующей строки: ${[...new Set(brought.map(fieldTitle))].join(", ")}` : ""]
       .filter(Boolean);
   }
+  if (eventType === "production.vna_check_repeat_asked" || eventType === "production.vna_check_abandoned") {
+    const out = Array.isArray(details.out) ? details.out.map(shown).filter(Boolean).join("; ") : "";
+    const last = typeof details.last_at === "string" ? `, последнее ${formatDateTime(details.last_at)}` : "";
+    // Съёмку эталонной кривой сравнивают не с допуском, а подключения между собой: `seen` — что она успела показать.
+    const seen = Array.isArray(details.seen) ? details.seen.map(shown).filter(Boolean).join("; ") : "";
+    const what = details.kind === "reference" ? "съёмка эталонной кривой" : details.kind === "weekly" ? "еженедельная" : "ежемесячная";
+    return eventType === "production.vna_check_abandoned" ? [what, `снято подключений: ${shown(details.made)}${last}`,
+      details.kind ? seen : out ? `вне допуска: ${out}` : Number(details.made) > 0 ? "всё снятое в допуске" : "", details.operator ? `проводил: ${shown(details.operator)}` : "",
+      details.because === "calibration" ? "калибровка закончилась: проверка пойдёт с первого подключения"
+        : details.new_session_id && details.new_session_id !== details.session_id ? "новая начата в другом сеансе" : "начата новая"].filter(Boolean)
+      : [`мера: ${shown(details.piece)}`, out && `вне допуска: ${out}`, `причина: ${shown(details.reason)}`].filter(Boolean);
+  }
+  if (eventType === "production.vna_check_piece_removed") return [`снято: ${shown(details.piece)}`];
   if (eventType === "warehouse.agent_bench_key_recovered") {
     const state = String(details.key_state ?? "");
     const why = state === "ending" ? `кончался (осталось дней: ${shown(details.days_left)})` : BENCH_KEY_STATES[state] ?? shown(state);
     return [`ПК: ${shown(details.pc)}`, "выдан ключ прежнего вида, без права стенда", `прежний ключ: ${why}`];
   }
+  if (eventType === "fulfillment.positions_renamed") {
+    const positions = Array.isArray(details.positions) ? details.positions.map(String).join("; ") : "";
+    return [shown(details.number), positions, details.reason && `причина: ${shown(details.reason)}`].filter(Boolean) as string[];
+  }
   if (eventType === "identity.api_token_revoked") return [`токен: ${shown(details.name)}`];
+  if (eventType.startsWith(CUSTOMER_EVENT)) return customerDetails(details);
   if (ITEM_CORRECTION_EVENTS.has(eventType)) return itemCorrection(details, eventType.endsWith("_undone"));
   if (eventType === "production.qc_auto_accept_skipped") return ["годный замер есть — примите изделие вручную, когда ЭТК задания прочитается"];
   return undefined;
@@ -889,6 +974,7 @@ export function auditDetails(details: Record<string, unknown>, eventType = ""): 
   const parts: string[] = [];
   for (const [key, value] of entries) {
     if (HIDDEN_KEY.test(key) || NOISE_KEYS.has(key) || UUID.test(key) || (replay && key === "key")) continue;
+    if (key === "reading") { const text = quantityAnswer(value); if (text) { parts.push(text); continue; } }
     if (key === "beyond_tasks") { const text = beyondTasks(value); if (text) parts.push(text); continue; }
     const label = labelOf(key);
     const text = key === "changes" ? changeText(value, eventType === "identity.user_access_saved" ? PERSON_MODE_WORDS : MODE_WORDS)
@@ -900,6 +986,11 @@ export function auditDetails(details: Record<string, unknown>, eventType = ""): 
     if (!text) continue;
     if (label !== undefined) parts.push(`${label}: ${text}`);
     else if (!SECRET_KEY.test(key)) rest.push(text);
+  }
+  if (Array.isArray(details.lines)) for (const line of details.lines as unknown[]) {
+    const item = line && typeof line === "object" ? line as Record<string, unknown> : {};
+    const text = quantityAnswer(item.reading);
+    if (text) parts.push([shown(item.legacy_id), text].filter(Boolean).join(": "));
   }
   if (rest.length) parts.push(`прочее: ${rest.join(", ")}`);
   if (keyed) parts.push(`строк: ${keyed}`);

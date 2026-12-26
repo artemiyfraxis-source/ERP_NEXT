@@ -17,9 +17,10 @@ from app.modules.production import instrument_norms
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.rf_interfaces import RfDetails
 from app.modules.production.vna_bench_protocol import ApplyScreenArgs, screen_hash
-from app.modules.production.vna_checks import (KitStandard, KitTolerance, confidence,
+from app.modules.production.vna_checks import (KitStandard, KitTolerance, against, confidence,
                                                confidence_from_receipt, control_standard, flex, journal_number,
-                                               kit_response, kit_standard, load_vswr, table_tx_u, table_vswr_u)
+                                               kit_response, kit_standard, load_vswr, mean_curve, table_tx_u,
+                                               table_vswr_u)
 from app.modules.production.vna_dsp import (TRACES, TwoPort, VnaDataError, from_t, invert, multiply, read_touchstone,
                                             remove_fixtures, select_band, summary, to_t, write_touchstone)
 from app.modules.production.vna_screens import (SCREENS, ItemLimits, Line, item_limits, norm_top_pdiv, number_text,
@@ -129,6 +130,20 @@ def test_confidence_flex_and_control_standard_match_tool():
             assert close(getattr(result, field), num(expected[key])), field
 
 
+def test_the_reference_curve_is_the_mean_of_two_connections_as_complex_values():
+    """14.3.2. Two connections with opposite phase have a КСВН of their own each and none in the mean: averaging the КСВН instead
+    would give a curve no adapter has."""
+    grid = (1e9, 2e9)
+
+    def sweep(reflection):
+        return TwoPort.from_traces(grid, {"S11": [reflection] * 2, "S22": [reflection * 1j] * 2, "S21": [0.98 + 0j] * 2, "S12": [0.96 + 0j] * 2})
+    mean = mean_curve(sweep(0.02 + 0j), sweep(-0.02 + 0.01j))
+    assert [mean.trace(name)[0] for name in TRACES] == pytest.approx([{"S11": 0.005j, "S22": -0.005, "S21": 0.98, "S12": 0.96}[name] for name in TRACES])
+    other = TwoPort.from_traces((1e9, 3e9), {name: [0j, 0j] for name in TRACES})
+    with pytest.raises(ProductionValidationError, match="Эталонная кривая"):
+        mean_curve(sweep(0.02 + 0j), other)
+
+
 def test_kit_models_and_comparison_match_tool():
     for case in GOLDEN["checks"]["kit_response"]:
         standard = kit_from(case["standard"])
@@ -136,7 +151,7 @@ def test_kit_models_and_comparison_match_tool():
             assert abs(kit_response(standard, float(hz)) - cplx(value)) < TOL
     assert len(GOLDEN["checks"]["kit_compare"]) == 28
     for case in GOLDEN["checks"]["kit_compare"]:
-        tolerance = KitTolerance(**{k: float(v) for k, v in case["tolerance"].items()})
+        tolerance = KitTolerance(**{k: float(v) for k, v in case["tolerance"].items()}, thru_loss_db=0.0)   # the program knows of none
         result = kit_standard(kit_from(case["standard"]), case["port"], [twoport(s) for s in case["sweeps"]], tolerance,
                               tool_vswr_u, tool_tx_u)
         expected = case["result"]
@@ -297,12 +312,17 @@ def test_confidence_pester_cases():
     memory = check_data(0.5, 0.5)
     assert confidence(check_data(0.5, 0.5 * factor(0.09)), memory).passed
     far = confidence(check_data(0.5, 0.5 * factor(0.11)), memory)
-    assert not far.passed and round(far.tx_dev_db, 2) == 0.11
+    assert not far.passed and round(far.tx_dev_db, 2) == 0.11 and far.rx_passed
     low = confidence(check_data(0.03, 0.5), check_data(0.01, 0.5))
     assert low.passed and low.rx_dev_db is None
-    assert not confidence(check_data(0.5 * factor(0.45), 0.5), memory).passed
+    over = confidence(check_data(0.5 * factor(0.45), 0.5), memory)   # above 0,4 дБ below 10 GHz; above 10 GHz the limit is 0,5
+    assert not over.passed and not over.rx_passed and over.tx_dev_db == 0
     with pytest.raises(ProductionValidationError, match="сетка"):
         confidence(check_data(points=4), check_data())
+
+
+def test_the_sign_between_a_number_and_its_limit():
+    assert [against(value, 1.06) for value in (1.0, 1.06, 1.06 + 1e-14, 1.0601, float("inf"))] == ["≤", "≤", "≤", ">", ">"]
 
 
 def test_flex_control_standard_and_kit_pester_cases_with_erp_uncertainty():
@@ -330,11 +350,10 @@ def test_flex_control_standard_and_kit_pester_cases_with_erp_uncertainty():
     assert round(abs(kit_response(std("THRU", delay=1e-10), 5e9)), 6) == 1
     assert round(kit_response(std("OPEN", delay=5e-11), 5e9).real, 6) == -1   # half-wave round trip: 2·ω·τ = π
     load = std("LOAD")
-    # СТО ред. 2: U(1,0) = 0,015 → |Γ| error 0,0075; δ of the LOAD description ±0,005 (РЭ ч. 1 табл. 13, below 10 GHz).
-    # Before: δ = 0,05 (the LOAD's |Γ| limit) let a LOAD at |Γ| 0,03 pass.
+    # СТО ред. 2: U(1,0) = 0,015 → |Γ| error 0,0075 to 10 GHz; the load itself may reflect 0,0282. The worst connection decides.
     good = kit_standard(load, 1, [check_data(0.002), check_data(0.004), check_data(0.006)])
     assert good.ratio < 1 and round(good.deviation, 3) == 0.006
-    assert math.isclose(good.limit, math.hypot(0.015 / 2, 0.005), rel_tol=1e-12)
+    assert math.isclose(good.limit, math.hypot(0.015 / 2, 0.0282), rel_tol=1e-12)
     assert kit_standard(load, 1, [check_data(0.01), check_data(0.02), check_data(0.03)]).ratio > 1
     assert kit_standard(load, 2, [check_data(0.01), check_data(0.06)]).ratio > 1
     with pytest.raises(ProductionValidationError):
@@ -471,22 +490,52 @@ def test_screens_pester_cases_and_v2_contract():
     assert number_text(1.0525) == "1,053" and number_text(18, 2) == "18" and number_text(-0.0) == "0"
 
 
-# ---- СТО ФРАК-002-2026 ред. 2: LOAD description error, stand adapters of a КБ ------------------------------------
+# ---- the limits of the monthly check, by the makers' documents (25.12.2026) ----------------------------------------------
 
-def test_load_description_error_is_the_banded_table_13_value():
-    """14 / МП п. 10.6.61: δ of the 6650F27 LOAD is the description error of РЭ ч. 1 табл. 13 — ±0,005 to 10 GHz and
-    ±0,008 above (the 0,05 there is the LOAD's own |Γ| limit, used as δ before)."""
-    tolerance = KitTolerance()
-    assert (tolerance.load_at(5e9), tolerance.load_at(10e9), tolerance.load_at(12e9)) == (0.005, 0.005, 0.008)
-    assert KitTolerance(load_gamma=0.05).load_at(12e9) == 0.05   # one value for the whole band (parity cases)
-    with pytest.raises(ProductionValidationError):
-        KitTolerance(load_gamma=((10e9, -0.005),))
-    load = KitStandard("LOAD")
-    sweep = lambda gamma: TwoPort.from_traces([5e9, 12e9], {"S11": [gamma] * 2, "S21": [0j] * 2, "S12": [0j] * 2,  # noqa: E731
-                                                            "S22": [gamma] * 2})
-    # |Γ| 0,012: within √((U/2)² + δ²) to 10 GHz? U(1)/2 = 0,0075, δ 0,005 → 0,0090 — no; the 0,05 of before passed it.
-    assert kit_standard(load, 1, [sweep(complex(0.012))]).ratio > 1
-    assert kit_standard(load, 1, [sweep(complex(0.012))], KitTolerance(load_gamma=0.05)).ratio < 1
+BELOW, ABOVE = 9.9e9, 17e9   # the U of the VNA changes at 10 GHz
+
+
+def at(hz, *, reflection=0j, transmission=0j):
+    """One and the same at both ports and both ways, at this frequency."""
+    return TwoPort.from_traces([0.99 * hz, hz], {"S11": [reflection] * 2, "S22": [reflection] * 2, "S21": [transmission] * 2, "S12": [transmission] * 2})
+
+
+@pytest.mark.parametrize(("hz", "u", "share"), [(BELOW, 0.0075, 0.39), (ABOVE, 0.010, 0.38)])
+def test_a_load_may_reflect_what_the_passport_of_the_kit_allows(hz, u, share):
+    """Паспорт 6650F27, табл. 1: «≤ −31 дБ», |Γ| 0,0282. The two loads measured on 16.11.2026 were good and did not pass at 0,0090."""
+    load, limit = KitStandard("LOAD"), math.hypot(u, 0.0282)
+    first, second = (kit_standard(load, port, [at(hz, reflection=complex((swr - 1) / (swr + 1)))]) for port, swr in ((1, 1.023), (2, 1.021)))
+    assert round(first.ratio, 2) == share and second.ratio < first.ratio
+    assert math.isclose(first.limit, limit, rel_tol=1e-9)
+    within, beyond = (kit_standard(load, 1, [at(hz, reflection=complex(limit * part))]).ratio for part in (0.9999, 1.0001))
+    assert within <= 1 < beyond
+    assert kit_standard(load, 2, [at(hz), at(hz, reflection=complex(0, -limit * 1.0001))]).ratio > 1   # one connection of three is enough
+
+
+@pytest.mark.parametrize("hz", [BELOW, ABOVE])
+def test_the_jumper_may_lose_what_its_like_do_and_never_adds(hz):
+    """S2VNA holds it as an ideal one. РЭ ADP1A, табл. 2.6 allows an adapter of its kind 0,2 dB, and two of these were measured at 0,143 and
+    0,145: with the U of the VNA it is from −0,3 to +0,1 dB."""
+    jumper = KitStandard("THRU")
+
+    def judged(*decibels):
+        return kit_standard(jumper, 0, [at(hz, transmission=complex(factor(one))) for one in decibels])
+    assert [round(judged(one).ratio, 2) for one in (-0.143, -0.145, 0.05)] == [0.48, 0.48, 0.5]
+    assert judged(-0.2999).ratio <= 1 < judged(-0.3001).ratio and judged(0.0999).ratio <= 1 < judged(0.1001).ratio
+    lost, added = judged(-0.145), judged(0.12)
+    assert (round(lost.deviation, 3), round(lost.limit, 3), round(added.deviation, 3), round(added.limit, 3)) == (0.145, 0.3, 0.12, 0.1)
+    assert judged(-0.25, 0.09, 0.0).limit == pytest.approx(0.1)   # the worst is the nearest to its own limit, not the largest
+    assert kit_standard(jumper, 0, [at(hz)]).ratio > 1   # nothing comes through at all
+
+
+def test_what_a_standard_may_take_is_never_negative():
+    for name in ("reflection_db", "load_gamma", "thru_db", "thru_loss_db"):
+        for value in (-0.001, math.inf, math.nan):
+            with pytest.raises(ProductionValidationError):
+                KitTolerance(**{name: value})
+
+
+# ---- СТО ФРАК-002-2026 ред. 2: stand adapters of a КБ ------------------------------------------------------------------
 
 
 def _two_port(frequencies, s11, s21, s12, s22):

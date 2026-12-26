@@ -34,7 +34,9 @@ import { ReturnPanel, ReturnToStockWindow, ReturnWindow } from "./FulfillmentRet
 import { basePurpose, CLOSED_STATUSES, columnOf, COLUMNS, customerMatches, customerOptions, dueTone, extraPositions, kbName, kbRow, kitTitle, openExtraFor, portionable, portionMax, progressOf, purposeTitle, returnable, stateWord, type ColumnId } from "./fulfillmentBoardModel";
 import { positionStats, RENEWED_TEXT } from "./fulfillmentShared";
 import { useFound, useRequestFound } from "./FulfillmentPick";
-import { KB_STATE_WORDS, KbLegend, kbColumnLabel, kbGrid, KitFoot, KitTable, kitRows, type KitStep } from "./FulfillmentKitTable";
+import { KB_STATE_WORDS, KbLegend, kbColumnLabel, kbPickedFull, kbGrid, KitFoot, KitTable, kitRows, type KitStep } from "./FulfillmentKitTable";
+import { LotPrintKey, printOneLabel, useCanPrintLot } from "./FulfillmentLotPrint";
+import { focusScan } from "./scanHandoff";
 import { searchSeed, OffBookQtyPopover, absentMark, bulkApi, isOffBook, matchLabelText } from "./FulfillmentBulkLots";
 
 /** One position of a project card: article + name, the same key for the groups and for the candidates (a line's unit is not part of it here). */
@@ -747,7 +749,7 @@ function ProjectPanel({ project, requests, gone, onClose, busyId, onDirty, initi
         const { waiting: waitingPositions, absent } = positionStats(request.lines ?? []);
         const waiting = waitingPositions + absent;
         const state = chipStates.get(request.id) ?? "none";
-        const text = `${kbColumnLabel(request)}${CLOSED_STATUSES.includes(request.status) ? " · закрыто" : waiting ? ` · ждут ${waiting}` : " ✓"}${absent ? ` (нет ${absent})` : ""}`;
+        const text = `${kbColumnLabel(request)}${CLOSED_STATUSES.includes(request.status) ? " · закрыто" : kbPickedFull(request) ? " ✓" : ` · ждут ${waiting}`}${absent ? ` (нет ${absent})` : ""}`;
         // Имя КБ — как в шапке её столбца; слово состояния — в имени вкладки для чтения с экрана (цвет — не единственный сигнал).
         return <button type="button" role="tab" key={request.id} aria-selected={tab === request.id} className={`calendar-chip kb-chip${tab === request.id ? " active" : ""}`}
           data-kb={state} title={`${kbOf(request)}: ${KB_STATE_WORDS[state]}`} aria-label={`${text} — ${KB_STATE_WORDS[state]}`} onClick={() => setTab(request.id)}>
@@ -1186,6 +1188,7 @@ function FulfillmentLineRow({ request, line, lots, canEdit, busy, mutate, found:
   const here = !line.lot && !off && !absent && found?.group === "found" ? found.lots[0] : undefined;
   const lookalike = !line.lot && !off && !absent && found?.group === "similar" ? found : undefined;
   const open = !line.lot && !off;
+  const canPrintLot = useCanPrintLot();
   // «Взять»: та же команда, что «Взять отмеченные» в окне проекта — сервер берёт точные партии или пишет, почему нет.
   const take = () => void mutate(request.id, () => fulfillmentApi.takeLines([{ request_id: request.id, line_id: line.id }], { [request.id]: request.version }));
   const markAbsent = () => void mutate(request.id, () => bulkApi.absent(request.id, line.id, request.version, true));
@@ -1194,6 +1197,9 @@ function FulfillmentLineRow({ request, line, lots, canEdit, busy, mutate, found:
   const doubt = lookalike ? `${lookalike.note || "похожий артикул"}${/проверьте$/.test(lookalike.note ?? "") ? "" : " — проверьте"}` : "";
   /* Одно главное действие строки — по тому, что нашёл склад (критика 22.12, K6): лежит — «Взять ГРН», похоже — «Выбрать…»,
      не найдено — «Нет на складе» (снабжение узнает). Остальное — в «⋯», как в таблице «Весь заказ». */
+  // Этикетка — бумага: пункт есть и у выданной позиции.
+  const printItem: RowAction[] = line.lot && canPrintLot ? [{ label: `Печать ГРН ${line.lot.grn}${line.lot.package ? ` · ${line.lot.package}` : ""}`,
+    run: () => { focusScan(document.activeElement); void mutate(request.id, () => printOneLabel(line.lot!.id, line.lot!.grn)); } }] : [];
   const rare: RowAction[] = [
     ...(open && !absent ? [
       ...(lookalike || !found ? [] : [{ label: here ? "Другой ГРН…" : "Выбрать ГРН…", run: () => setPicking(true) }]),
@@ -1201,6 +1207,7 @@ function FulfillmentLineRow({ request, line, lots, canEdit, busy, mutate, found:
       ...(here || lookalike || !found ? [{ label: "Нет на складе", run: markAbsent }] : []),
     ] : []),
     ...(canCorrectUnit(line) ? [{ label: "Исправить единицу позиции…", run: () => setFixing(true) }] : []),
+    ...printItem,
   ];
   return <>
     <tr>
@@ -1215,7 +1222,8 @@ function FulfillmentLineRow({ request, line, lots, canEdit, busy, mutate, found:
                 : request.status === "Отменена" ? <span className="muted">отменена</span>
                   // «Ждём поставки» было бы неправдой: никто ещё не сказал, что детали нет, и не заказал её (критика 22.12, K5).
                   : found ? "не найдено на складе" : searching ? "—" : "ждёт ГРН"}</td>
-      {canEdit && <td className="fb-act">{Number(line.issued) <= 0 && <span className="line-take" ref={actions}>
+      {canEdit && <td className="fb-act">{Number(line.issued) > 0 && printItem.length > 0 && <span className="line-take"><RowActionMenu label={`Ещё действия: ${line.name}`} items={printItem} disabled={busy} buttonClass="secondary small board-menu-btn" /></span>}
+        {Number(line.issued) <= 0 && <span className="line-take" ref={actions}>
         {line.lot
           ? <button className="link-button table-link" disabled={busy} onClick={() => void mutate(request.id, () => fulfillmentApi.unbind(request.id, line.id, request.version))}>Снять резерв</button>
           : off
@@ -1276,7 +1284,7 @@ export function LotPicker({ line, lots, busy, onPick, suggested = [], reason = "
           <td className="fb-loc">{lot.grn}{lot.package ? ` · пакет ${lot.package}` : ""}</td>
           <td className="num lot-avail">{formatQty(lot.available, lot.unit)}{other ? <small>другая единица</small> : low && <small>меньше нужного</small>}</td>
           <td className="cand-tag">{hint ? matchLabelText(hint.match) || "похоже" : "—"}</td>
-          <td><button className="secondary small" disabled={busy || other} title={other ? `Партия в ${lot.unit}, потребность в ${line.unit}` : undefined} aria-label={`Выбрать ${lot.grn}`} onClick={() => onPick(lot.id)}>Выбрать</button></td>
+          <td className="lot-act"><button className="secondary small" disabled={busy || other} title={other ? `Партия в ${lot.unit}, потребность в ${line.unit}` : undefined} aria-label={`Выбрать ${lot.grn}`} onClick={() => onPick(lot.id)}>Выбрать</button><LotPrintKey lotId={lot.id} grn={lot.grn} /></td>
         </tr>;
       })}
     </tbody></table>}

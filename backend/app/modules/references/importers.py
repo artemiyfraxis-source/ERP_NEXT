@@ -79,14 +79,15 @@ from .wire_makers import STANDARD_FIELD
 from .core_colors import CORE_COLORS_FIELD, core_colors_problem
 from .domain import (
     BASE_COLUMNS, CABLE_COLUMNS, CABLE_DROPPED, CABLE_KIND_BY_TAB, CABLE_KIND_VALUES, CABLE_NEW_ROW_EXTRA, CABLE_TABS,
-    CABLE_WRITABLE, COUNTRY_BY_MANUFACTURER, SUPPLIER_BY_LINK, TERMINAL_TABS, ReferenceEntry, cable_list_own, cable_tab,
-    ReferenceKind, ReferenceValidationError, TechOperationRecord, StaleRecordError, TechOperationTab, WIRE_COLOR_FIELD, WIRE_ROW_OWN,
+    CABLE_WRITABLE, COUNTRY_BY_MANUFACTURER, SUPPLIER_BY_LINK, TERMINAL_TABS, VALUE_CHECKS, ReferenceEntry, cable_list_own, cable_tab,
+    ReferenceKind, ReferenceValidationError, TechOperationRecord, StaleRecordError, TechOperationTab, TerminalTwin, TerminalTwinError, WIRE_COLOR_FIELD,
+    WIRE_ROW_OWN,
     cable_key, checked_values, color_key,
     normalized_manufacturer_key, normalized_section_key, normalized_supplier_key, split_colors, validate_entries,
     wire_color_rows,
 )
 from .technology import (
-    AWG, NUMBER_EXPECTED, _TECH_SCHEMA, _normalized_article, _range_indexes, _resolve_schema, awg_text, checked_numbers,
+    AWG, NUMBER_EXPECTED, PullForceUnread, _TECH_SCHEMA, _article_key, _range_indexes, _resolve_schema, awg_text, checked_numbers,
     contact_gender,
     is_coax_cable_column, normalize_material,
     pull_force_newtons, schema_display_text, schema_keys, sync_schema_fields, terminal_card_fields,
@@ -810,6 +811,9 @@ def technologist_field(name: str) -> bool:
     return name in _TECHNOLOGIST_KEYS or bool(_TECHNOLOGIST_COLUMN.search(_folded(name)))
 
 
+_PULL_FORCE = next(check for check in VALUE_CHECKS if "terPullForceMin" in check.keys)
+
+
 def _ter_cell(name: str, value: Any) -> Any:
     text = _cell(name, value)
     if text is None:
@@ -817,8 +821,13 @@ def _ter_cell(name: str, value: Any) -> Any:
     if technologist_field(name):
         raise RowRefused(f"{name}: {TECHNOLOGIST_REASON}")
     folded = _folded(name)
-    if name in ("terPullForceMin", "terPullForceMax") or folded.startswith("усилие обрыва"):
-        return pull_force_newtons(text)
+    if _PULL_FORCE.fields((name,)):  # its schema keys and every sheet column that fills them («Pull force min»)
+        try:
+            return pull_force_newtons(text)
+        except PullForceUnread as found:
+            mixed = " (в слове буквы двух алфавитов)" if re.search(r"[а-яё][a-z]|[a-z][а-яё]", str(found), re.IGNORECASE) else ""
+            raise RowRefused(f"{name}: в «{text}» непонятно, что значит «{found}»{mixed}. Усилие — в ньютонах, кгс (kgf) или фунтах (lbf): единица у каждого своя, "
+                             "диапазон — без пробелов (2–3 кгс), каждое сечение — с новой строки, пояснение — в скобках или перед числом") from None
     if name in ("awgFrom", "awgTo") or (folded.startswith(("от", "до")) and folded.endswith("awg")):
         awg = awg_text(text)  # the same rule as a record saved on screen (REFA-05)
         if awg is None:
@@ -961,10 +970,11 @@ class _TechTable:
 
 
 def _ter_forms(values: tuple[str, ...]) -> tuple[tuple[str, object], ...]:
-    # The generator's terminal lookup (technology.matching_terminal_records): exact, then without spaces . / ( ) _ -;
-    # a stored row is found by its REEL article or by its BAG one (`_TechTarget` indexes both).
+    # An article of a load: exact, then by the key of a card (`technology._article_key`): without spaces . / ( ) _ -, but a fraction stays one — «НВИ 2.5-4»
+    # writes nothing into «НВИ 25-4». A stored row is found by its REEL article or by its BAG one (`_TechTarget` indexes both). «2,5» does not write into
+    # «2.5» — and adds no second row beside it (`_twin_reason`).
     article = values[0]
-    normalized = _normalized_article(article)
+    normalized = _article_key(article)
     return (("exact", article.casefold().strip()),) + ((("normalized", normalized),) if len(normalized) >= 3 else ())
 
 
@@ -1067,6 +1077,22 @@ def _schema_values(tab: str, fields: Mapping[str, str]) -> dict[str, str]:
     resolved = _resolve_schema(schema_fields, columns)
     return {item.key: str((fields[columns[resolved[item.key]]] if resolved[item.key] >= 0 else fields.get(item.key)) or "")
             .strip() for item in schema_fields}
+
+
+def _twin_reason(twin: TerminalTwin, table: _TechTable) -> str:
+    """Why a row of a load is not written: a part of it has a row already (`terminal_article_keys`). The file finds its row by the REEL article alone: only that
+    one is worth writing another way — and only where another spelling would find the row (`table` — the bases the load reads)."""
+    if not twin.row:  # another writer has added it this very moment
+        return f"артикул BAG «{twin.article}» только что записали другой строкой — повторите загрузку" if twin.bag else APPEARED_REASON
+    if twin.bag:
+        return f"артикул BAG «{twin.article}» уже есть в базе — {twin.place}: " + (
+            "у детали одна действующая строка" if twin.archived is None else "запись в архиве, верните её из архива в «Базе данных»")
+    if twin.archived is not None:
+        return ARCHIVED_REASON
+    found = twin.row_bag or twin.row
+    if twin.table and not table.family or _article_key(twin.article) == _article_key(found):
+        return f"в базе есть {twin.place} — вторую строку не создаю"
+    return f"в базе есть «{found}»" + (f" (артикул BAG строки «{twin.row}»)" if twin.row_bag else "") + " — напишите артикул так же"
 
 
 class _TechTarget(_Target):
@@ -1345,6 +1371,8 @@ class _TechTarget(_Target):
             self.uow.tech_operations.save(record)
             _join_group(record, self.uow)
             _archived_follow_load(None, record, self.shelved, self.now, self.uow)
+        except TerminalTwinError as refused:  # the part is there under another sign, in the other table, or as the BAG article of a row
+            raise RowRefused(_twin_reason(refused.twin, self.table)) from refused
         except ReferenceValidationError as error:
             raise RowRefused(str(error)) from error
         self.created |= forms
@@ -1395,6 +1423,8 @@ class _TechTarget(_Target):
                     raise RowRefused(str(error)) from error
         try:
             self.uow.tech_operations.save(updated)
+        except TerminalTwinError as refused:  # the BAG article of the file is another row's part
+            raise RowRefused(_twin_reason(refused.twin, self.table)) from refused
         except ReferenceValidationError as error:
             raise RowRefused(str(error)) from error
         if wire is not None:

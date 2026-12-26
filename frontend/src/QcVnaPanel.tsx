@@ -4,13 +4,14 @@ import { formatMoment, formatNumber } from "./format";
 import { connectionPrompt } from "./VnaBench";
 import { CalibrationProgress, VerdictBoard } from "./VnaWizard";
 import { qualityApi, type QcVnaSessionInfo } from "./qualityApi";
-import { REFUSAL_FALLBACK, chainChanged, refusalText, standRefused, vnaBenchApi, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
+import { REFUSAL_FALLBACK, chainChanged, refusalText, seenCables, standRefused, vnaBenchApi, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
 import { useConfirm } from "./useConfirm";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
-import { benchItem, benchMainAction, benchTargetKey } from "./vnaBenchWorkflow";
+import { benchItem, benchMainAction, benchTargetKey, onCables } from "./vnaBenchWorkflow";
 
 const POLL_MS = 2000;
-const CHECK_NAMES: Record<string, string> = { weekly: "еженедельная проверка ВАЦ", monthly: "ежемесячная проверка ВАЦ", flex: "проверка шевелением кабелей" };
+const CHECK_NAMES: Record<string, string> = { weekly: "еженедельная проверка ВАЦ", monthly: "ежемесячная проверка ВАЦ", flex: "проверка шевелением кабелей",
+  reference: "съёмка эталонной кривой ВАЦ" };
 
 const vswr = (value: number | null | undefined) => (value == null ? "—" : formatNumber(value, { digits: 2 }));
 
@@ -130,7 +131,7 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
     if (session && session.owned !== false && !await confirmClose(session, "Закрыть открытый сеанс ВАЦ и настроить прибор под это задание?")) return;
     void act("open", async () => {
       if (session && session.owned !== false) await vnaBenchApi.close(session.id, versionOf(session));
-      const next = await vnaBenchApi.startSession({ assembly: { task_id: taskId } });
+      const next = await vnaBenchApi.startSession({ assembly: { task_id: taskId }, ...(session ? {} : seenCables(state)) });
       if (next.session) openedHere.current = next.session.id;
       return next;
     });
@@ -175,6 +176,7 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
     </section>;
   }
   const action = benchMainAction(state, benchTarget, plan);
+  const removed = action.kind === "removed", checkWaits = action.kind === "check" || removed;   // её шаги и слово о кабелях — только в окне стенда
   const deviceText = [device?.instrument_number, device?.model, device?.bound_pc ?? device?.pc_name ? `ПК ${device?.bound_pc ?? device?.pc_name}` : ""]
     .filter(Boolean).join(" · ");
   const calibration = state.calibration;
@@ -238,13 +240,16 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
     {plan && ours && <p className="qc-vna-plan">{plan.screen_name} · {formatNumber(plan.band_mhz[0], { digits: 0 })}–{formatNumber(plan.band_mhz[1], { digits: 0 })} МГц
       · {plan.points} точек{plan.norm_vswr != null ? ` · норма ≤ ${vswr(plan.norm_vswr)}` : ""}{plan.connection_hint ? ` · ${plan.connection_hint}` : ""}</p>}
     {plan?.refusal && ours && <p className="warning-inline" role="alert">{refusalText(plan.refusal)}</p>}
+    {session && ours && checkWaits && <p className="warning-inline" role="status">{removed ? `${onCables(session)?.text} и подтвердите это в окне стенда: «${action.label}».`
+      : action.failed ? `Проверка ВАЦ не пройдена — замеры остановлены. Что делать — в окне стенда: «${action.label}».`
+      : "Проверка ВАЦ не закончена. Закончите её в окне стенда: «Продолжить проверку ВАЦ»."}</p>}
     {canEdit && !foreign && <div className="qc-vna-actions">
       {(!session || !ours || action.kind === "open") && <button type="button" className="primary qc-vna-prepare" disabled={Boolean(busy) || notReady || commandBusy} onClick={prepare}>
         {busy === "open" ? "Настраиваем…" : ours && action.kind === "open" ? "Перенастроить ВАЦ под задание и откалибровать заново" : "Настроить ВАЦ под задание"}</button>}
-      {session && ours && remeasureAsked && benchTarget && <RemeasureReasonForm reason={remeasureReason} onReason={setRemeasureReason}
+      {session && ours && remeasureAsked && benchTarget && !checkWaits && <RemeasureReasonForm reason={remeasureReason} onReason={setRemeasureReason}
         busy={Boolean(busy)} disabled={notReady || commandBusy || !plan} onSubmit={remeasure}
         onCancel={() => { setRemeasureAsked(false); setRemeasureReason(""); }} />}
-      {session && ours && action.kind !== "open" && !remeasureAsked && <button type="button" className="primary small"
+      {session && ours && action.kind !== "open" && !checkWaits && !remeasureAsked && <button type="button" className="primary small"
         disabled={Boolean(busy) || commandBusy || action.kind === "wait" || ((action.kind === "measure" || action.kind === "connection") && (!benchTarget || !plan)) || notReady}
         title={action.reason} onClick={run}>{busy && busy !== "close" ? "Выполняется…" : actionLabel}</button>}
       {session && session.owned !== false && <button type="button" className="secondary small" disabled={Boolean(busy) || commandBusy}

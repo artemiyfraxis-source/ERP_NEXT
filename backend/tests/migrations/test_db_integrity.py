@@ -55,6 +55,26 @@ def seeded_previous(tmp_path_factory) -> Path:
     return path
 
 
+def test_a_base_seeded_at_the_head_is_clean_too(tmp_path, monkeypatch):
+    """What the NEXT migration is tried over: tables the last migration added are seeded the way the application keeps
+    them. 25.12.2026: `terminal_article_keys` (0276) got generic rows, and every branch with a later migration started
+    with `terminal_keys_mismatch` in its «before» snapshot."""
+    monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
+    path = tmp_path / "head.db"
+    command.upgrade(_config(path), "head")
+    engine = create_engine(_url(path))
+    try:
+        inserted = seed(engine)
+        snapshot = take_snapshot(engine)
+    finally:
+        engine.dispose()
+
+    assert snapshot["revision"] == HEAD
+    assert {key: value for key, value in snapshot["counts"].items() if value} == {}
+    assert inserted.get("terminal_article_keys"), "the keys of the seeded terminals and lugs are there"
+    assert snapshot["counts"]["terminal_keys_mismatch"] == 0
+
+
 @pytest.fixture
 def database(seeded_previous, tmp_path, monkeypatch) -> Path:
     monkeypatch.delenv("ERP_DATABASE_URL", raising=False)

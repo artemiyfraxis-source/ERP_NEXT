@@ -78,6 +78,12 @@ it("reads what the ETK operation requires: terminal, wire, applicator and crimp 
     { ends: ["A"], art: "SYM-001T-P0.6", wire: "НВ4 0,5", section: "0,5", applicator: "A7", crimpHeight: "0,99–1,10", crimpHeightNote: note }] } }] }, 1))
     .toMatchObject({ crimpHeight: "0,12: 0,80–0,90; 0,5: 0,99–1,10", crimpNote: `0,5 — ${note}` });
   expect(etkPressRequired(ETK.card.document, 3)).not.toHaveProperty("crimpNote");
+  // One wire of the step has no norm, and the ETK says why (`gap`): the height of the other is written with its section, never as the one of the step.
+  const two = (gap: Record<string, string>) => ({ operations: [{ position: 1, fields: { crimpEnds: [
+    { ends: ["A"], art: "T1", wire: "W1", section: "0,35", applicator: "A-1", crimpHeight: "", ...gap },
+    { ends: ["A"], art: "T1", wire: "W2", section: "0,5", applicator: "A-1", crimpHeight: "0,90" }] } }] });
+  expect(etkPressRequired(two({ gap: "запись о нескольких проводах" }), 1)).toMatchObject({ applicator: "A-1", crimpHeight: "0,35: —; 0,5: 0,90" });
+  expect(etkPressRequired(two({}), 1)).toMatchObject({ crimpHeight: "0,90" }); // a card written before
   expect(heightFits("1,10–1,20", 1.15)).toBe(true);
   expect(heightFits("1,10–1,20", 1.25)).toBe(false);
   expect(heightFits("1,15 ± 0,05", 1.2)).toBe(true);

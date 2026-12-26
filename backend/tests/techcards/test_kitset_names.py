@@ -300,6 +300,30 @@ def test_broken_queue_value_is_cleared(sessions):
         assert SqlAlchemyJobMarks(session).get("tc_name_queue") is None
 
 
+def test_a_card_edited_at_the_same_moment_stays_in_the_queue_for_the_next_tick(sessions, monkeypatch, caplog):
+    from app.modules.techcards.kitset_infrastructure import SqlAlchemyKitsetRepository
+    from app.modules.techcards.kitsets import KitsetVersionConflict
+
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        uow.kitsets.save(_kitset(KitComponent("НВ-4 0,5", "Провод", link="https://s.ru/1")))
+        uow.commit()
+    queue = KitsetNameQueue(sessions)
+    queue.enqueue("708К.4", NOW)
+    save = SqlAlchemyKitsetRepository.save
+
+    def edited_meanwhile(self, kitset, *, expected_version=None):
+        assert expected_version == 1
+        raise KitsetVersionConflict("правили")
+
+    monkeypatch.setattr(SqlAlchemyKitsetRepository, "save", edited_meanwhile)
+    sites = FakeSites({"https://s.ru/1": "Провод НВ-4 0,5 красный"})
+    assert kitset_names_tick(NOW, sessions, sites) == 0
+    assert queue.items() == ["708К.4"] and caplog.records == []
+
+    monkeypatch.setattr(SqlAlchemyKitsetRepository, "save", save)
+    assert kitset_names_tick(NOW, sessions, sites) == 1
+
+
 def test_load_from_calculation_enqueues_the_project(sessions):
     from app.modules.techcards.kitsets import CalcKitset
     from tests.factories import Actor

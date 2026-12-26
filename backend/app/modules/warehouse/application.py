@@ -12,7 +12,7 @@ from decimal import Decimal, DecimalException
 from typing import Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
-from app.shared.article_maker import split_article_maker, split_extras, with_extras
+from app.shared.article_maker import split_article_cell, split_extras, with_extras
 from app.shared.clock import SHOP_TZ, as_utc, shop_day, shop_moment
 from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.identity import Actor
@@ -280,7 +280,7 @@ def _lot_from_payload(payload: dict) -> StockLot:
     """The `warehouse.received` payload → the incoming lot. «XHP-4@JST» in the article is split: the lot keeps
     «XHP-4», the maker fills an empty «Производитель» (owner 23.10.2026); events before the split had no
     `manufacturer` key and stay valid."""
-    split = split_article_maker(payload.get("article"))
+    split = split_article_cell(payload.get("article"))
     try:
         lot = StockLot.create(
             warehouse=str(payload["warehouse"]),
@@ -536,7 +536,7 @@ def manual_lot(item: ManualStockItem, receipt: WarehouseReceipt | None = None) -
     («Приход на склад») points at its receipt and carries it as its source. «XHP-4@JST» typed as the article is
     split: the lot keeps «XHP-4», «JST» fills an empty «Производитель», «##6000» / a note go to «Описание»
     (owner 23.10.2026)."""
-    split = split_article_maker(item.article)
+    split = split_article_cell(item.article)
     article, name = split.article, item.name.strip()
     if not article and not name:
         raise WarehouseValidationError("пустой артикул")

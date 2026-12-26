@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { failureText, referencesApi, type BroughtCell, type RecordReissue, type RecordUsage, type TechOperationRecord, type TechOperationTab } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { PageWindow } from "./PageWindow";
@@ -47,11 +47,13 @@ export function EditWindow({ label, title, size = "m", close, children }: {
   </>;
 }
 
-/** Запись для окна «В архив» / «Вернуть из архива»: `archived` — она уже в архиве (тогда окно возвращает её). */
-export type ArchiveTarget = { id: string; name: string; archived?: { reason?: string; by?: string; at?: string } };
+/** Запись для окна «В архив» / «Вернуть из архива»: `archived` — она уже в архиве (тогда окно возвращает её); `mayRefuse` — терминал или
+    наконечник: пока та же деталь есть у другой строки, сервер откажет при любой причине, поэтому окно сначала спрашивает его. */
+export type ArchiveTarget = { id: string; name: string; mayRefuse?: boolean; archived?: { reason?: string; by?: string; at?: string } };
 
 export const archiveTargetOf = (record: TechOperationRecord, name = recordName(record)): ArchiveTarget => ({
   id: record.id, name: name.replace(/^[\s/|]+|[\s/|]+$/g, "") || "запись",
+  ...(record.tab === "ter" || record.tab === "lug" ? { mayRefuse: true } : {}),
   ...(record.archived ? { archived: { reason: record.archive_reason, by: record.archive_by, at: record.archive_at } } : {}),
 });
 
@@ -119,19 +121,29 @@ export function RecordArchiveWindow({ target, onDone, close }: {
   const [reissueFailed, setReissueFailed] = useState(false);
   const [brought, setBrought] = useState<BroughtCell[] | null>(null);
   const [broughtFailed, setBroughtFailed] = useState("");
+  const [refused, setRefused] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => { // «Вернуть»: the cells it rewrites — their own quick answer, shown before the button opens
-    if (!back) return undefined;
+  const mayRefuse = Boolean(target.mayRefuse);
+  useEffect(() => { // a quick answer of its own: the cells «Вернуть» rewrites, shown before the button opens, and why the server would refuse either command
+    if (!back && !mayRefuse) return undefined;
     let live = true;
     setBroughtFailed("");
-    referencesApi.recordReturnPlan(target.id).then((found) => { if (live) setBrought(found.brought); },
+    referencesApi.recordReturnPlan(target.id).then((found) => { if (live) { setRefused(found.refused ?? ""); setBrought(found.brought); } },
       (reason_) => { if (live) setBroughtFailed(failureText(reason_, "Не удалось прочитать запись")); });
     return () => { live = false; };
-  }, [back, target.id, attempt]);
+  }, [back, mayRefuse, target.id, attempt]);
+  // «В архив» without the answer (no connection, an older server) goes on: the server refuses by itself. «Вернуть» waits — it sends the cells it has shown.
+  const asked = !mayRefuse || brought !== null || (!back && Boolean(broughtFailed));
+  const goes = asked && !refused;
+  const reasonField = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => { // the field comes after the answer: the window has taken the focus without it (PageWindow, `initialFocus`)
+    if (mayRefuse && goes && typeof window.matchMedia === "function" && window.matchMedia("(pointer: fine)").matches) reasonField.current?.focus();
+  }, [mayRefuse, goes]);
   useEffect(() => {
+    if (!goes) return undefined;
     let live = true;
     if (!back) referencesApi.recordUsage(target.id).then((found) => {
       if (!live) return;
@@ -142,7 +154,7 @@ export function RecordArchiveWindow({ target, onDone, close }: {
     referencesApi.recordReissue(target.id).then((found) => { if (live) setReissue(found); },
       () => { if (live) setReissueFailed(true); });
     return () => { live = false; };
-  }, [back, target.id]);
+  }, [back, target.id, goes]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -172,23 +184,27 @@ export function RecordArchiveWindow({ target, onDone, close }: {
           <div><dt>Кто перенёс</dt><dd>{facts?.by || "—"}</dd></div>
           <div className="ra-wide"><dt>Причина</dt><dd>{facts?.reason || "—"}</dd></div>
         </dl>
-        : <UsageBlock usage={usage} failed={usageFailed} />}
-      {back && (broughtFailed
+        : goes && <UsageBlock usage={usage} failed={usageFailed} />}
+      {refused && <div className="error-banner ra-refused" role="alert">{refused.split("\n").map((line) => <p key={line}>{line}</p>)}</div>}
+      {back && !refused && (broughtFailed
         ? <div className="error-banner" role="alert">{broughtFailed} <button type="button" className="secondary small" onClick={() => setAttempt((value) => value + 1)}>Повторить</button></div>
         : brought === null ? <p className="empty" role="status">Читаю запись…</p> : <BroughtBlock brought={brought} />)}
-      {!quiet && <ReissueBlock reissue={reissue} failed={reissueFailed} back={back} name={target.name} />}
-      <p className="muted">{back
-        ? "Запись вернётся в списки и в выбор: генератор, склад, привязки."
-        : quiet
-          ? "Запись останется в базе со всеми данными и пропадёт из списков и выбора. ЭТК, склад и наборы КБ, которые её уже называют, находят её как раньше. Вернуть — «Архив» над таблицей."
-          : "Запись останется в базе со всеми данными и пропадёт из списков и выбора. Вернуть — «Архив» над таблицей."}</p>
-      <label className="oa-reason">Причина<textarea aria-label="Причина" required maxLength={500} value={reason}
-        placeholder={back ? "Почему запись снова нужна" : "Например: дубль 43030-0001, ошибка в артикуле"}
-        onChange={(event) => setReason(event.target.value)} /></label>
+      {!back && !asked && <p className="empty" role="status">Читаю запись…</p>}
+      {goes && <>
+        {!quiet && <ReissueBlock reissue={reissue} failed={reissueFailed} back={back} name={target.name} />}
+        <p className="muted">{back
+          ? "Запись вернётся в списки и в выбор: генератор, склад, привязки."
+          : quiet
+            ? "Запись останется в базе со всеми данными и пропадёт из списков и выбора. ЭТК, склад и наборы КБ, которые её уже называют, находят её как раньше. Вернуть — «Архив» над таблицей."
+            : "Запись останется в базе со всеми данными и пропадёт из списков и выбора. Вернуть — «Архив» над таблицей."}</p>
+        <label className="oa-reason">Причина<textarea ref={reasonField} aria-label="Причина" required maxLength={500} value={reason}
+          placeholder={back ? "Почему запись снова нужна" : "Например: дубль 43030-0001, ошибка в артикуле"}
+          onChange={(event) => setReason(event.target.value)} /></label>
+      </>}
       {error && <div className="error-banner" role="alert">{error}</div>}
       <div className="oa-actions">
         <button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button>
-        <button type="submit" className="primary" disabled={busy || waiting || !reason.trim()}>{busy ? "Записываю…" : title}</button>
+        {!refused && <button type="submit" className="primary" disabled={busy || waiting || !goes || !reason.trim()}>{busy ? "Записываю…" : title}</button>}
       </div>
     </form>
   </PageWindow>;

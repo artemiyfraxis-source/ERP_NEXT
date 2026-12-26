@@ -71,6 +71,8 @@ def seed(engine: Engine, rows: int = ROWS) -> dict[str, int]:
                 continue
             if inventory_era and table.name in _INVENTORY_ERA_TABLES:
                 continue
+            if table.name == _TERMINAL_KEYS:
+                continue  # derived from the terminals and lugs: `_seed_terminal_keys`, once those have rows
             if table.name in catalogs:
                 if table.name == "equipment_units" and cutover:
                     _seed_catalog_units(connection, metadata, rows, inserted)
@@ -98,9 +100,49 @@ def seed(engine: Engine, rows: int = ROWS) -> dict[str, int]:
                 for index, value in enumerate(values):
                     value.update(tab="ob", equipment_model_id=parents["equipment_model_id"][index % len(parents["equipment_model_id"] )],
                                  fields={"Тип": "Оборудование", "Наименование": "Тестовый станок", "Инв. номер": f"ОБ.{index + 1:03}"})
+            if table.name == "production_vna_port_cables" and not _different_cards(values, parents["vna_id"]):
+                continue
             connection.execute(table.insert(), values)
             inserted[table.name] = len(values)
+        _seed_terminal_keys(connection, metadata, inserted)
     return inserted
+
+
+def _different_cards(values, cards) -> bool:
+    """0278: the VNA, its two cables and its two permanent adapters are five different cards (`ck_vna_port_cables_…`), the generic
+    fill gives one card to all of them. Fewer than five cards — no adapters; fewer than three — no row (False)."""
+    for index, value in enumerate(values):
+        own = [cards[(index + step) % len(cards)] for step in range(5)]
+        value.update(zip(("vna_id", "cable1_id", "cable2_id", "adapter1_id", "adapter2_id"), own if len(cards) >= 5 else own[:3] + [None, None]))
+    return len(cards) >= 3
+
+
+_TERMINAL_KEYS = "terminal_article_keys"
+
+
+def _seed_terminal_keys(connection, metadata, inserted) -> None:
+    """0276+: the keys of «Терминалы» and «Наконечники» are derived data, kept by the application alone. A generic fill gives
+    keys that no row has, and every integrity snapshot counts them (`terminal_keys_mismatch`) — a base seeded for the NEXT
+    migration would start red. So each seeded terminal and lug gets an article of its own and exactly the keys the
+    application writes for it (`technology.terminal_parts`); nothing is archived, every key is live."""
+    keys = metadata.tables.get(_TERMINAL_KEYS)
+    if keys is None or _has_rows(connection, keys):
+        return
+    from app.modules.references.technology import terminal_parts
+
+    values, number = [], 0
+    for name in ("terminal_records", "lug_records"):
+        table = metadata.tables.get(name)
+        if table is None or "fields" not in table.c:
+            continue
+        for row in connection.execute(select(table.c.id, table.c.fields)).all():
+            number += 1
+            fields = {**(row.fields if isinstance(row.fields, dict) else {}), "terArticle": f"SEED-{number:04}", "terArticleBag": ""}
+            connection.execute(table.update().where(table.c.id == row.id).values(fields=fields))
+            values.extend({"record_id": row.id, "key": key, "live": True} for key in terminal_parts(fields))
+    if values:
+        connection.execute(keys.insert(), values)
+        inserted[_TERMINAL_KEYS] = len(values)
 
 
 def _registered_base(table: Table) -> bool:
@@ -211,10 +253,14 @@ def _cyclic_key(parent: str, referred: str) -> bool:
     """Keys the seeder leaves empty because their parent can only be made after the child: 0217 ties a measuring unit
     and its instrument binding both ways (deferred FKs); 0220 points a kit standard at its current measured revision
     (nullable `(id, current_revision_id)` → the revision that itself needs the standard); 0263 points a «сдано после
-    доработки» output at its defect record, which itself names the output it came from."""
+    доработки» output at its defect record, which itself names the output it came from; 0274 points a weekly VNA check at
+    its reference curve, which itself rests on a monthly check and a calibration of that journal, and an appointment of a
+    control adapter at the last row of the history of its use."""
     return ((parent == "equipment_measuring_units" and referred == "equipment_instrument_bindings")
             or (parent == "production_rf_kit_standards" and referred == "production_rf_standard_characterizations")
-            or (parent == "production_outputs" and referred == "production_defects"))
+            or (parent == "production_outputs" and referred == "production_defects")
+            or (parent == "production_vna_checks" and referred == "production_vna_reference_curves")
+            or (parent == "production_vna_control_standards" and referred == "production_vna_control_uses"))
 
 
 def _fill_order(metadata: MetaData) -> list[Table]:
@@ -378,6 +424,14 @@ _COUPLED_VALUES: dict[tuple[str, str], Any] = {
 # the one value that needs them: a seeded tech record is `tab = 'ter'` (the first literal of the БД.ТЕР card CHECKs,
 # 0115), and a БД.ТЕР row is always in a list (0155_ter_lug_kind).
 _OVER_CHECK: dict[tuple[str, str], Any] = {
+    # 0279: a seeded customer value is not sorted out — no record, no who/when; a seeded main record is not archived.
+    **{("shipping_customer_uses", name): None for name in ("address_id", "contact_id", "decided_at")},
+    ("shipping_customer_uses", "decided_by"): "",
+    ("shipping_customer_uses", "sets_carrier"): False,
+    # Two composite keys share `customer_id` (the address's and the recipient's): a seeded shipment names neither.
+    **{("shipments", name): None for name in ("address_id", "contact_id")},
+    ("shipping_customer_addresses", "archived_at"): None,
+    ("shipping_customer_contacts", "archived_at"): None,
     # 0190: the generic sample job is TSPL; marking evidence belongs only to gdi_png jobs.
     ("warehouse_label_jobs", "format"): "tspl",
     **{("warehouse_label_jobs", name): None for name in (
@@ -578,6 +632,10 @@ _ROW_CAPS = {"warehouse_label_templates": len(_LABEL_TEMPLATE_KINDS) * len(_LABE
               "production_instrument_matings": 0, "production_mating_batches": 0,
               # Each verdict is tied to its numbers by kind-specific CHECKs (0195_vna_check_journal).
               "production_vna_checks": 0,
+              # An appointment needs two different cards (one VNA, one adapter) and its row of history, a curve a passed
+              # monthly check and an annulment a failed one of the journal above (0274_vna_control_standard); empty is valid.
+              "production_vna_control_standards": 0, "production_vna_control_uses": 0, "production_vna_reference_curves": 0,
+              "production_vna_check_annulments": 0,
               # A command's times follow its status and a machine command needs its command (0196 / 0197): the generic
               # filler sets every time and no command; empty is a valid queue.
               "production_machine_writes": 0,

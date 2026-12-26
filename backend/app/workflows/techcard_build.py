@@ -22,7 +22,7 @@ The reference tables are read once per batch: `load_refs` → immutable `Refs`, 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace as dc_replace
 from decimal import Decimal
@@ -60,7 +60,7 @@ from app.modules.references.domain import (
 from app.modules.references.wire_dia import outer_by_series
 from app.modules.references.shrink_temperature import ShrinkTemperature, read_stored as read_shrink_temperature
 from app.modules.references.technology import (
-    TECH_SNAPSHOT_SCHEMA_VERSION, TerminalRecord, WireSection, fold_wire_section, matching_terminal_records,
+    TECH_SNAPSHOT_SCHEMA_VERSION, TerminalRecord, WireSection, fold_wire_section, lookup_keys, matching_terminal_records,
     resolve_terminal, row_wire_section, terminal_record_for_section, wire_section,
 )
 from app.modules.references import technology as technology_rules, wire_marks as wire_marks_rules
@@ -68,6 +68,7 @@ from app.modules.references.wire_marks import WireMarks, finish_mismatch
 from app.modules.techcards import etk_derive
 from app.modules.techcards.etk_builder import CRIMP_TYPES, ROTARY_CUTS, WIRE_REFERENCE_KEY, WIRE_SIMILAR_KEY, vswr_control
 from app.modules.techcards.etk_derive import ACCEPTED_NORMS_KEY, NORM_UPDATES_KEY
+from app.shared import article_key as article_key_rules
 from app.shared.persistence import AuditEventRow
 from app.modules.techcards.operation_cards import resolve_template_id
 from app.modules.techcards.etk_heat_shrink import (
@@ -103,6 +104,9 @@ class Refs:
     equipment_models: tuple[Mapping[str, Any], ...] = ()
     template_tools: tuple[Mapping[str, Any], ...] = ()
     heat_shrink_rows: tuple[Mapping[str, Any], ...] = ()
+    # Places in `terminal_rows` of the archived terminals that a row of another article stands beside under one key (`_archived_rivals`): only
+    # there the archive decides which row a card takes. Part of the stamp only when there are such.
+    archived_terminals: tuple[int, ...] = ()
     # The time norms of БД.ОП by code for `enrich_operation_norms` (walkthrough 21.12, TC-03): {key, code, name, tOp, tPrep,
     # tMachine, record_id}; the archived codes (their cards keep the stored times). Who changed a norm and when is read
     # from the journal only when a norm differs (`norm_edits`), never part of the stamp.
@@ -126,7 +130,7 @@ class Refs:
 
     @cached_property
     def terminal_records(self) -> tuple[TerminalRecord, ...]:
-        return tuple(TerminalRecord.from_fields(fields) for fields in self.terminal_rows)
+        return tuple(TerminalRecord.from_fields(fields, archived=place in self.archived_terminals) for place, fields in enumerate(self.terminal_rows))
 
     @cached_property
     def stamp(self) -> str:
@@ -140,6 +144,8 @@ class Refs:
             "equipment_models": self.equipment_models, "template_tools": self.template_tools,
             "heat_shrink": self.heat_shrink_rows,
         }
+        if self.archived_terminals:
+            parts["archived_terminals"] = self.archived_terminals
         if self.norms:
             parts.update(operation_norms=self.operation_norms, archived_operations=self.archived_operations)
         for name, part in parts.items():
@@ -155,6 +161,19 @@ def _card_stamp(card: CoaxCard) -> dict[str, Any]:
         "max_ghz": str(card.max_operating_ghz or ""),
         "loss": sorted((str(point.freq_mhz), point.kind, point.source, str(point.loss_db_m)) for point in card.attenuation),
     }
+
+
+def _archived_rivals(records: Sequence[Any], shelved: Container[Any]) -> tuple[int, ...]:
+    """Places of the archived terminals that share a key of the lookup with a row of another article."""
+    places = [place for place, record in enumerate(records) if record.id in shelved]
+    if not places:
+        return ()
+    terminals = [TerminalRecord.from_fields(record.fields) for record in records]
+    named: dict[str, set[str]] = {}
+    for terminal in terminals:
+        for key in lookup_keys(terminal):
+            named.setdefault(key, set()).add(terminal.article.casefold().strip())
+    return tuple(place for place in places if any(len(named[key]) > 1 for key in lookup_keys(terminals[place])))
 
 
 def load_refs(references_factory: Callable[[], ReferencesUnitOfWork], *, coax: bool = True, norms: bool = False,
@@ -182,7 +201,8 @@ def load_refs(references_factory: Callable[[], ReferencesUnitOfWork], *, coax: b
             # The wire Ø come from the cable bases, not from the snapshot: the ETK gets them even without it.
             return Refs(None, gauges=gauges, hookups=hookups, wire_rows=wire_rows,
                         equipment_models=equipment_models, template_tools=template_tools, heat_shrink_rows=heat_shrink_rows)
-        terminal = _rows(resolvable_records(as_if(uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=10_000)), shelved))
+        terminal_records = resolvable_records(as_if(uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=10_000)), shelved)
+        terminal, archived_terminals = _rows(terminal_records), _archived_rivals(terminal_records, shelved)
         # ГОСТ section → AWG from «Сечения AWG ↔ мм²» of the база монтажных проводов (the old СПР.КАБ AWG table is
         # retired, owner 12.10.2026); the stored map only when the sizes table is empty.
         gost_awg = gauge_gost_awg(gauges) or gost_awg_map(uow.references.list())
@@ -203,7 +223,7 @@ def load_refs(references_factory: Callable[[], ReferencesUnitOfWork], *, coax: b
             "source_updated_at": metadata["source_updated_at"].isoformat() if metadata["source_updated_at"] else None,
             "imported_at": metadata["imported_at"].isoformat(),
         }),
-        terminal_rows=terminal, gost_awg=MappingProxyType(dict(gost_awg)), equipment=equipment, operations=operations,
+        terminal_rows=terminal, archived_terminals=archived_terminals, gost_awg=MappingProxyType(dict(gost_awg)), equipment=equipment, operations=operations,
         gauges=gauges, hookups=hookups, wire_rows=wire_rows, coax_rows=coax_rows, dia_rows=dia_rows,
         coax_cards=coax_cards, equipment_models=equipment_models, template_tools=template_tools, heat_shrink_rows=heat_shrink_rows,
         operation_norms=operation_norms, archived_operations=archived, norms=norms,
@@ -840,7 +860,7 @@ def manual_times(config: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return times if isinstance(times, Mapping) else None
 
 
-def _typed_by_hand(op: Mapping[str, Any], own: Mapping[str, Any], op_keys: set[str]) -> bool:
+def typed_by_hand(op: Mapping[str, Any], own: Mapping[str, Any], op_keys: set[str]) -> bool:
     """The form's rule (`opRow`): the operation's own entry under the same card is the technologist's time (with or
     without the PR #1511 fingerprint). An operation that borrows the card of another key (`tmplFrom`, not an operation
     of its own) uses that key's entry: an entry of a key no operation has, under the same card, with exactly the stored
@@ -869,7 +889,7 @@ def _same_operation(op: Mapping[str, Any], item: Mapping[str, Any], index: int, 
 
 def apply_accepted_norms(config: Mapping[str, Any]) -> Mapping[str, Any]:
     """The config whose operations hold the norms a norm pass issued (`ACCEPTED_NORMS_KEY`); no such key — as given. A
-    time the technologist typed in the form (`_typed_by_hand`) wins over an issued norm."""
+    time the technologist typed in the form (`typed_by_hand`) wins over an issued norm."""
     accepted = config.get(ACCEPTED_NORMS_KEY) if isinstance(config, Mapping) else None
     if not accepted:
         return config
@@ -879,7 +899,7 @@ def apply_accepted_norms(config: Mapping[str, Any]) -> Mapping[str, Any]:
     op_keys = {str(op.get("opKey")) for op in ops if op.get("opKey")}
     twins = Counter((str(op.get("opNum") or "").strip(), str(op.get("type") or "")) for op in ops if not op.get("opKey"))
     for index, op in enumerate(result.get("ops") or []):
-        if not isinstance(op, dict) or _typed_by_hand(op, own, op_keys):
+        if not isinstance(op, dict) or typed_by_hand(op, own, op_keys):
             continue
         for item in accepted:
             if isinstance(item, Mapping) and item.get("field") in NORM_FIELDS and _same_operation(op, item, index, twins):
@@ -934,7 +954,7 @@ def enrich_operation_norms(config: Mapping[str, Any], refs: Refs) -> dict[str, A
             continue
         code = str(op.get("opNum") or "").strip()
         row = rows.get(code) if code else None
-        if row is None or archive_key(code) in archived or _typed_by_hand(op, own, op_keys):
+        if row is None or archive_key(code) in archived or typed_by_hand(op, own, op_keys):
             continue
         # «Погонная» operation: the time per piece and the machine time come from the nodes (`linearTiming`, refreshed by
         # `enrich_linear_timing` anyway) — its tOp / tMachine are not brought, never listed without an effect.
@@ -1214,13 +1234,63 @@ def enrich_terminal_norms(
         # A cut that crimps both ends («Обе стороны») carries side В as `epB`: its norm goes to `terminalNormB`.
         sides = (("ep", "terminalNorm"), ("epB", "terminalNormB")) if operation.get("type") == "cutWireCrimp" else (("ep", "terminalNorm"),)
         for endpoint_key, norm_key in sides:
-            _enrich_side(operation, operation.get(endpoint_key), norm_key, terminal_records, gost_awg, find_row)
+            _enrich_side(operation, operation.get(endpoint_key), norm_key, terminal_records, gost_awg, find_row,
+                         topology=enriched.get("topologyVersion") is not None)
     return enriched
+
+
+def _pieces(value: object) -> int:
+    """A quantity of a card, «2» or 2.0; none given — 1; one that does not read — 0."""
+    text = str("" if value is None else value).strip().replace(",", ".")
+    return int(float(text)) if re.fullmatch(r"\d+(?:\.0+)?", text) else 0 if text else 1
+
+
+def _contacts(value: object) -> list[str]:
+    """«1, 2, 3», «1-4» → every contact by itself."""
+    found: list[str] = []
+    for item in str(value or "").split(","):
+        ends = re.fullmatch(r"\s*(\d{1,4})\s*[-–]\s*(\d{1,4})\s*", item)
+        found += [str(number) for number in range(int(ends[1]), int(ends[2]) + 1)] if ends else [item.strip()] if item.strip() else []
+    return found
+
+
+def _two_wires_in_a_contact(operation: Mapping[str, Any], endpoint: Mapping[str, Any], *, own_pins: bool) -> bool:
+    """The card says so: `double` / `doublePins`, or (a topology) one contact named twice — in `pins`, or at one end of the table of equal ends. Their norm is not that of one
+    wire: the reasons a cell has for one wire are not for them either (coordinator 25.12.2026)."""
+    if endpoint.get("double") or endpoint.get("doublePins"):
+        return True
+    rows, pins = [row for row in operation.get("groupEnds") or () if isinstance(row, Mapping)], operation.get("pins") if own_pins else None
+    named = [(str(row.get("epId") or "").strip(), contact) for row in rows for contact in _contacts(row.get("pin"))] if rows else \
+        [("", contact) for item in (pins if isinstance(pins, list) else ()) for contact in _contacts(item)]
+    return len(named) != len(set(named))
+
+
+def _one_wire_per_contact(operation: Mapping[str, Any], endpoint: Mapping[str, Any], wires: Sequence[Mapping[str, Any]], *, own_pins: bool, topology: bool) -> bool:
+    """The card proves that every terminal of this end holds one wire. Two wires in one contact are marked by `double` / `doublePins` only
+    on a simple card; on a topology («Сложная сборка») the generator writes nothing but the same contact twice in `pins`, and nothing at
+    all where an operation does not carry them. So this asks for a proof and is no list of what a shared contact looks like (coordinator
+    23.12.2026): every wire has its contact and no contact is named twice; in «× N» every end has one wire; without contacts — only a
+    card that marks a shared terminal itself."""
+    if endpoint.get("double") or endpoint.get("doublePins"):
+        return False
+    conductors = [_pieces(wire.get("qty")) * _pieces(wire.get("cores")) for wire in wires]
+    if not conductors or not all(conductors):
+        return False
+    rows, pins = operation.get("groupEnds"), operation.get("pins")
+    if rows or operation.get("epIds"):
+        ends = [str(row.get("epId") or "").strip() if isinstance(row, Mapping) else "" for row in rows or ()]
+        return all(ends) and len(ends) == len(set(ends)) == sum(conductors)
+    if not pins:
+        return not topology
+    contacts = [str(item or "").split(",") for item in pins] if own_pins and isinstance(pins, list) else []
+    named = [contact.strip() for item in contacts for contact in item]
+    return ([len(item) for item in contacts] == conductors and all(contact.isdecimal() for contact in named)
+            and len(named) == len({int(contact) for contact in named}))
 
 
 def _enrich_side(
     operation: dict[str, Any], endpoint: object, norm_key: str, terminal_records: tuple[TerminalRecord, ...],
-    gost_awg: Mapping[str, int] | None, find_row: Callable[[object], Mapping[str, Any] | None] = lambda _label: None,
+    gost_awg: Mapping[str, int] | None, find_row: Callable[[object], Mapping[str, Any] | None] = lambda _label: None, *, topology: bool = False,
 ) -> None:
     if not isinstance(endpoint, Mapping):
         return
@@ -1241,9 +1311,14 @@ def _enrich_side(
     if endpoint.get("fold"):
         # A core folded under the contact is crimped as a doubled cross-section.
         sections = tuple(fold_wire_section(section, gost_awg) for section in sections)
-    resolution = resolve_terminal(terminal_records, article, sections)
+    # Several wires in one terminal: their norm is not that of one of them (two 1,5 мм² in «НВИ 2,5-4» are 3 мм², over its range), and
+    # the lookup knows only one wire. Such an end keeps the answer it had: a row found by the decimal sign alone would put the 135 Н of
+    # one wire in place of «нет нормы» (coordinator 23.12.2026).
+    any_sign = _one_wire_per_contact(operation, endpoint, wires, own_pins=norm_key == "terminalNorm", topology=topology)
+    resolution = resolve_terminal(terminal_records, article, sections, any_sign=any_sign,
+                                  together=_two_wires_in_a_contact(operation, endpoint, own_pins=norm_key == "terminalNorm"))
     # The ETK names each contact's norms per end: which wires a section row crimps and the contact's strip length.
-    candidates = matching_terminal_records(terminal_records, article)
+    candidates = matching_terminal_records(terminal_records, article, any_sign=any_sign)
     by_label = {section.label: section for section in sections if section.label}
 
     def section_strip(label: str) -> str:
@@ -1269,12 +1344,17 @@ def _enrich_side(
                 **({"crimpHeightFrom": item.height_from, "crimpHeightNote": item.height_note} if item.calculated else {}),
                 **({"crimpHeightThinner": True} if item.calculated and item.height_thinner else {}),
                 **({"pullForceNote": item.pull_note} if item.pull_note else {}),
+                # Why the base's cells give this wire nothing (`technology.cell_gap`): said by the warning — only then the key.
+                **({"gap": item.gap} if item.gap else {}),
             }
             for item in resolution.by_section
         ],
+        **({"gap": resolution.gap} if resolution.gap else {}),
+        # Rows of several articles stand under this one: the warning names them — only then the key.
+        **({"rivals": list(resolution.rivals)} if resolution.rivals else {}),
     }
 
 
 # What this module and the reference rules it uses decide reaches the ETK document: a change in them alone must still
 # trigger the refresh check of the stored cards (review #1452).
-etk_derive.register_builder_modules(sys.modules[__name__], wire_marks_rules, technology_rules)
+etk_derive.register_builder_modules(sys.modules[__name__], wire_marks_rules, technology_rules, article_key_rules)

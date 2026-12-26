@@ -500,6 +500,8 @@ export interface WarehouseReceipt extends WarehouseReceiptRef, Omit<WarehouseRec
 }
 
 export interface WarehouseReceiptAccept extends GrnInput {
+  /** the doubtful quantity as the УПД was read, answered in the window — for the journal */
+  read_quantity?: string;
   acceptance_id?: string;
   learning?: WarehouseReceiptLearningChoice;
   article: string;
@@ -635,12 +637,22 @@ export interface WarehouseReceiptScan {
     packs?: string | null; pack?: string | null; pack_kind?: string | null; supplier_code?: string | null; source?: string | null;
     /** as invoiced, before the pack («3» «рул») — «Принять по УПД» compares an order written in that unit */
     invoice_quantity?: string | null; invoice_unit?: string | null;
+    /** «проверьте количество по документу»: the quantity read is doubtful and never fills the cell by itself */
+    check?: string | null;
+    /** the quantities the row's sum fits as well («960…1043» of a cheap piece) */
+    fits?: number[] | null;
+    /** the maker stood after «@» in the document («XHP-4@JST»); absent otherwise */
+    maker_printed?: boolean;
     file_id?: string;
     source_line_key?: string;
     original?: WarehouseReceiptOriginal;
     learning?: WarehouseReceiptRule | null;
   }>;
   note: string;
+  /** «В документе 12 строк / 1 234,00 ₽, прочитано 11 / 1 100,00 ₽ — …»; "" — nothing is missing */
+  missing?: string;
+  /** «В файле есть знаки без расшифровки (стр. 1, 3) — сверьте количества и цены с документом»; absent — none */
+  remark?: string;
 }
 
 /** МАССА 1 ШТ as typed: the weight of 1, 10 or 100 pieces, grams; any one is enough. */
@@ -2087,6 +2099,8 @@ export interface VnaCheckDue {
   due_at: string | null;
   status: VnaDueStatus;
   status_label: string;
+  /** Самая последняя проверка вида аннулирована: `last_at` — у той, что действует. Прежний сервер поля не присылает. */
+  annulled?: boolean;
 }
 export interface VnaCheckRecord {
   id: string;
@@ -2116,6 +2130,11 @@ export interface VnaCheckRecord {
   s21_limit_db: number | null;
   kit_ratio: number | null;
   note: string;
+  /** Кто, когда и почему аннулировал непройденную проверку; пройденной она не становится. */
+  annulment?: { by: string; at: string; reason: string } | null;
+  /** Проверка держит замеры ВАЦ, и этому человеку есть что с ней сделать или у кого просить. `lifts` — после аннулирования замеры
+   *  пойдут; нет — за ней стоит ещё одна непройденная. */
+  annul?: { allowed: boolean; refusal: string; lifts: boolean } | null;
 }
 export interface VnaChecksSnapshot {
   instrument_id: string;
@@ -2125,6 +2144,9 @@ export interface VnaChecksSnapshot {
 }
 export const vnaChecksApi = {
   get: (id: string) => api<VnaChecksSnapshot>(`/api/production/instruments/${encodeURIComponent(id)}/vna-checks`),
+  annul: (id: string, checkId: string, reason: string) => api<VnaChecksSnapshot>(
+    `/api/production/instruments/${encodeURIComponent(id)}/vna-checks/${encodeURIComponent(checkId)}/annulment`,
+    { method: "POST", body: JSON.stringify({ reason }) }),
 };
 /** «Допущен с отклонением» (0227): the measured range, the owner's concession and the worst points inside fmax. */
 export type InstrumentConcessionState = {
@@ -3069,6 +3091,8 @@ export interface ConnectorTerminal {
   pull_force: string;
   /** Высота обжима по изоляции, тем же текстом по AWG, что crimp_height. */
   ins_crimp_height?: string;
+  /** Почему из ячеек высоты и усилия ничего не берёт один провод («2 провода», незнакомое слово); поля нет — ячейки для одного провода. */
+  crimp_gap?: string;
 }
 
 export interface ConnectorSeries {
@@ -4396,6 +4420,10 @@ export interface DeliveryLinePayload extends GrnInput {
   deviation_quantity?: string;
   expiry_date?: string;
 }
+/** A line of «Принять по УПД»; `read_quantity` — the doubtful quantity as it was read, answered in the window: for the journal. */
+export interface UpdDeliveryLinePayload extends DeliveryLinePayload {
+  read_quantity?: string;
+}
 
 export interface DeliveryPayload {
   lines: DeliveryLinePayload[];
@@ -4416,6 +4444,9 @@ export interface UpdProposalLine {
   document_quantity: string;
   confidence: UpdConfidence;
   by_invoice: boolean;
+  /** the quantity read is doubtful: `document_quantity` is empty, `read_quantity` is what was read — to confirm or retype */
+  check?: boolean;
+  read_quantity?: string;
   /** the УПД rows (indexes into `rows`) this line takes, with their share */
   rows: { index: number; quantity: string }[];
   warnings: string[];
@@ -4430,6 +4461,7 @@ export interface UpdProposalRow {
   unit: string;
   invoice_quantity: string;
   invoice_unit: string;
+  check?: boolean;
   /** receiving line ids the row went to */
   lines: string[];
   confidence: UpdConfidence;
@@ -4495,7 +4527,7 @@ export const receivingApi = {
         lines: scan.lines.map((item) => ({
           article: item.article ?? "", name: item.name ?? "", upd_name: item.upd_name ?? "", quantity: item.quantity ?? "",
           unit: item.unit ?? "", invoice_quantity: item.invoice_quantity ?? "", invoice_unit: item.invoice_unit ?? "",
-          supplier_code: item.supplier_code ?? "",
+          supplier_code: item.supplier_code ?? "", check: item.check ?? "", ...(item.fits ? { fits: item.fits } : {}),
         })),
         ...(options.warehouse ? { warehouse: options.warehouse } : {}),
         ...(options.supplier ? { supplier: options.supplier } : {}),
@@ -5617,8 +5649,9 @@ export const referencesApi = {
     method: "POST", body: JSON.stringify({ reason, brought }) }),
   /** «Где используется» перед «В архив» — сведения, не запрет: первые места, сколько всего, успела ли проверка. */
   recordUsage: (id: string) => api<RecordUsage>(`/api/references/tech-operations/${id}/usage`),
-  /** Ячейки, которые возврат перепишет по действующей строке той же марки / артикула, — быстрый ответ, без проверки ЭТК. */
-  recordReturnPlan: (id: string) => api<{ brought: BroughtCell[] }>(`/api/references/tech-operations/${id}/return-plan`),
+  /** Ячейки, которые возврат перепишет по действующей строке той же марки / артикула, — быстрый ответ, без проверки ЭТК. `refused` — сервер
+   *  откажет в «В архив» / «Вернуть» при любой причине: почему и что сделать. */
+  recordReturnPlan: (id: string) => api<{ brought: BroughtCell[]; refused?: string }>(`/api/references/tech-operations/${id}/return-plan`),
   /** Что архив / возврат изменит в выданных ЭТК — отдельно от «Где используется», чтобы список мест не ждал проверки ЭТК. */
   recordReissue: (id: string) => api<RecordReissue>(`/api/references/tech-operations/${id}/reissue`),
   equipmentNumber: (type: string) =>
@@ -5649,7 +5682,7 @@ export const referencesApi = {
     api<{ targets: CrimpTarget[] }>(`/api/references/tech-operations/${toolId}/crimps/targets${add ? "" : "/remove"}`, {
       method: "POST", body: JSON.stringify(target),
     }),
-  resolveTerminal: (payload: { article: string; wires: string[]; folded?: boolean; gost_awg?: Record<string, number> }) =>
+  resolveTerminal: (payload: { article: string; wires: string[]; folded?: boolean; together?: boolean; gost_awg?: Record<string, number> }) =>
     api<TerminalResolution>("/api/references/technology/resolve-terminal", { method: "POST", body: JSON.stringify(payload) }),
 };
 
@@ -5667,7 +5700,9 @@ export interface TerminalResolution {
   applicator: string;
   crimp_height: string;
   pull_force: string;
-  by_section: Array<{ section: string; crimp_height: string; pull_force: string; applicator: string; range_only: boolean; found: boolean }>;
+  by_section: Array<{ section: string; crimp_height: string; pull_force: string; applicator: string; range_only: boolean; found: boolean; gap?: string }>;
+  /** Почему ячейки базы не дают нормы одному проводу; у провода с известным сечением — в его строке. Поля нет — причины нет (или ответ прежней версии). */
+  gap?: string;
 }
 
 export const techcardsApi = {
@@ -6448,6 +6483,8 @@ export interface KitsetLoadResult {
   requests_error?: string;
   /** Не пусто — резерв ГРН пересчитался не полностью. */
   reserve_error?: string;
+  /** Что «Обновить из расчёта» не сохранило: строки артикула, число которых изменилось, снятый ГРН. */
+  notes?: string[];
 }
 
 export interface KdPullResult {

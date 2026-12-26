@@ -988,15 +988,16 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const term = gen.getCompById(ep.termId);
     const routed = new Set(gen.routedWireIdxs_(ep));
     const wires = gen.activeWires_().filter((w) => routed.has(w.idx)).map((w) => { const c = gen.getCompById(w.compId); return c ? c.art || c.name : ""; }).filter(Boolean);
-    return [ep.id, term ? term.art || term.name : "", wires, !!ep.fold && S.tab === "complex"];
+    return [ep.id, term ? term.art || term.name : "", wires, !!ep.fold && S.tab === "complex", !!ep.double || gen.epDoublePins_(ep).length > 0];
   }));
   const gostAwg = D.wireDia?.gostAwg;
   useEffect(() => {
-    const items = JSON.parse(normKey) as Array<[string, string, string[], boolean]>;
+    const items = JSON.parse(normKey) as Array<[string, string, string[], boolean, boolean]>;
     let alive = true;
-    void Promise.all(items.map(async ([id, article, wires, folded]) => {
+    void Promise.all(items.map(async ([id, article, wires, folded, together]) => {
       if (!article || !wires.length) return [id, null] as const;
-      const result = await referencesApi.resolveTerminal({ article, wires, folded, ...(gostAwg ? { gost_awg: gostAwg } : {}) }).catch(() => null);
+      // Два провода в контакте: причины ячейки «не для одного провода» к ним не относятся.
+      const result = await referencesApi.resolveTerminal({ article, wires, folded, ...(together ? { together } : {}), ...(gostAwg ? { gost_awg: gostAwg } : {}) }).catch(() => null);
       return [id, result] as const;
     })).then((pairs) => { if (alive) setTerNorms(Object.fromEntries(pairs)); });
     return () => { alive = false; };
@@ -1573,8 +1574,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           <button type="button" className="btn-link" onClick={() => setTer("lMinus", lMinusHint.value)}>Подставить</button>
         </>}
       </div>}
-      {crimp && norm && norm.by_section.length > 0 && <div className="ep-norm">
-        <span>Подбор по сечению: {norm.by_section.map((item) => `${item.section || "сечение?"} → ${item.found ? `${item.applicator || "аппл. —"}, h=${item.crimp_height || "—"}${item.pull_force ? `, F=${item.pull_force}` : ""}${item.range_only ? " (по вилке)" : ""}` : "нет нормы"}`).join("; ")}</span>
+      {crimp && norm && (norm.by_section.length > 0 || norm.gap) && <div className="ep-norm">
+        <span>Подбор по сечению: {norm.by_section.length === 0 ? `сечение? → нет нормы: ${norm.gap}` : norm.by_section.map((item) => `${item.section || "сечение?"} → ${item.found ? `${item.applicator || "аппл. —"}, h=${item.crimp_height || "—"}${item.pull_force ? `, F=${item.pull_force}` : ""}${item.range_only ? " (по вилке)" : ""}` : `нет нормы${item.gap ? `: ${item.gap}` : ""}`}`).join("; ")}</span>
         {pickApplicator && pickApplicator !== terValues.applicator && <button type="button" className="btn-link" title={`Аппликатор ${pickApplicator} — в поле «Аппликатор»`} onClick={() => setTer("applicator", pickApplicator)}>Применить</button>}
       </div>}
       {crimp ? <div className="chip-row ep-opts">

@@ -94,26 +94,32 @@ function Resource({ row, wide }: { row: StandRow; wide: boolean }) {
 /** Открытое окно: переход на порту (`row`) или место для нового. */
 interface Pick { port: 1 | 2; index: number; row: StandRow | null; replacing: boolean }
 
-export function VnaStand({ chain, editable = false, locked = "", declare, find, acm = "", notice = "", adapters = null, onAdapter, pairOpen = false, onPairOpen, onPair, adding = null, onAdding }: {
+export function VnaStand({ chain, editable = false, locked = "", declare, find, acm = "", notice = "", note = "", adapters = null, onAdapter, pairOpen = false, onPairOpen, onPair, adding = null, onAdding, onClosed, cables = null }: {
   chain: StandChain;
   /** Управляет ли этот человек стендом: без права кнопок нет. */
   editable?: boolean;
   /** Почему стенд сейчас не меняется («идёт замер»); "" — меняется. */
   locked?: string;
   /** Одна запись порта; null — принято, иначе отказ сервера. */
-  declare?: (port: 1 | 2, links: VnaStandLinkInput[]) => Promise<StandRefusal | null>;
+  declare?: (port: 1 | 2, links: VnaStandLinkInput[], open: () => boolean) => Promise<StandRefusal | null>;
   /** Переход по номеру или скану (поиск ведёт сервер); строка — почему не найден. */
   find?: (query: string) => Promise<{ id: string } | string>;
   /** Модель подключённого АКМ. */
   acm?: string;
   /** Замер не начат: сервер назвал, что в цепочке изменилось. */
   notice?: string;
+  /** Выбранное до сеанса сброшено: что и почему. */
+  note?: string;
   /** Калибровать с переходом на кабеле или без него; null — сервер выбора не даёт. */
   adapters?: StandPortChoice | null; onAdapter?: (port: 1 | 2, off: boolean) => void;
   /** Окно выбора парного перехода открывают с места на схеме и с пульта; `onPair(null)` — без пары. */
   pairOpen?: boolean; onPairOpen?: (open: boolean) => void; onPair?: (id: string | null) => void;
   /** Пульт просит поставить переход на этот порт: открывается то же окно, что с кнопки «+» на схеме. */
   adding?: 1 | 2 | null; onAdding?: (port: null) => void;
+  /** Окно выбора закрылось. До сеанса фокус уходит в поле скана: на клавише Enter следующего скана открыл бы окно снова. */
+  onClosed?: () => void;
+  /** Кабели на портах можно поменять местами — до сеанса: откуда расстановка и окно, где её меняют. */
+  cables?: { source: string; notice: string; open: (() => void) | null; confirm: () => void } | null;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, row: 13, nut: 22, draw: 46 });
@@ -131,6 +137,8 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
   const [parts, setParts] = useState(false);
   const { views } = chain;
   useEffect(() => { if (!adding) return; if (views) setPick({ port: adding, index: views[adding - 1].links.length, row: null, replacing: false }); onAdding?.(null); }, [adding]);
+  const windowUp = Boolean(pick) || pairOpen, wasUp = useRef(false);
+  useEffect(() => { if (wasUp.current && !windowUp) onClosed?.(); wasUp.current = windowUp; }, [windowUp]);   // после того как окно вернуло фокус на клавишу
   const calibrated = chain.stage === "calibrated";
   const one = calibrated ? chain.drawn[1] : [], two = calibrated ? chain.drawn[2] : [];
   const pair = calibrated ? chain.pair : null;
@@ -208,8 +216,8 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
         onClick={() => setPick({ port: row.port, index: 0, row, replacing: true })}>Другой</button></div>];
   };
   const add = (port: 1 | 2) => { const view = chain.views?.[port - 1];
-    if (ahead && chain.wanted.includes(port)) return <span className="need">{rest > 14.2 * size.row ? `нужен переход на порт ${port}` : "нужен переход"}</span>;
-    return can && view && !(chain.onePort && port === 2) && view.links.length < 3 && !view.rows.some((row) => row.index === null) ? <button type="button" className="add" data-wanted={chain.wanted.includes(port) || undefined} disabled={Boolean(locked)} aria-label={`Поставить переход на порт ${port}`}
+    if (ahead && !can && chain.wanted.includes(port)) return <span className="need">{rest > 14.2 * size.row ? `нужен переход на порт ${port}` : "нужен переход"}</span>;
+    return can && view && !(ahead && !chain.wanted.includes(port)) && !(chain.onePort && port === 2) && view.links.length < 3 && (ahead || !view.rows.some((row) => row.index === null)) ? <button type="button" className="add" data-wanted={chain.wanted.includes(port) || undefined} disabled={Boolean(locked)} aria-label={`Поставить переход на порт ${port}`}
       onClick={() => setPick({ port, index: view.links.length, row: null, replacing: false })}>{rest > (named ? 14.2 : 12.1) * size.row ? named ? `+ На порт ${port}` : "+ Переход" : "+"}</button> : <span />; };
 
   const lines = [...chain.warnings, ...(chain.views ?? []).flatMap((view) => [
@@ -267,16 +275,19 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
         cells("mate", [pair.partner.article || "—", pair.partner.serial_number || "—", <Grn key="g" value={pair.partner.grn} />, ...(ahead ? [] : mateFacts(pair.partner))]),
         <div key="mw" className={`c mate-word${pair.fault || pair.open ? " bad" : ""}`} style={at("mate", ahead ? 7 : 9)} title={pair.fault || pair.open || undefined}>{pair.fault ? "не годится" : pair.open ? "не стыкуется" : "в паре"}</div>]
         : [<div key="mf" className="frame" data-state={pair.gap ? "wanted" : "spare"} style={at("mate", 1, last)} />,
-          <MateText key={`mw-${pair.refused}-${pair.choices.length}-${Math.round(columns.link)}-${size.row}`} pair={pair} ahead={ahead} style={at("mate", 3, ahead ? 6 : 7)} />])}
+          <MateText key={`mw-${pair.refused}-${pair.choices.length}-${Math.round(columns.link)}-${size.row}`} pair={pair} ahead={ahead && !editable} style={at("mate", 3, !ahead ? 7 : editable ? 5 : 6)} />])}
       {pair && editable && onPair && (pair.partner || pair.choices.length > 0) && <div className="act" style={at("mate", last)}><button type="button" disabled={Boolean(locked)} aria-label={pair.partner ? `Изменить пару ${pair.partner.number}` : "Выбрать парный переход на схеме"} onClick={() => onPairOpen?.(true)}>{pair.partner ? "Изменить" : "Выбрать"}</button></div>}
       {calibrated && <div className="adds" style={at("item", last)}>{add(1)}{add(2)}</div>}
       {choice && ([1, 2] as const).map((port) => { const one = choice.options[port], { from, wide: columns } = zoneOf(port);
         return one && <div key={`ch${port}`} className="seg-tabs choice" data-port={port} role="group" aria-label={`Калибровка порта ${port}: переход${one.number ? ` ${one.number}` : ""}`} style={at(from, last, 1, columns)}>
           {([["на кабеле", false, one.with], ["снят", true, one.without]] as const).map(([text, value, option]) => <button key={text} type="button" className={choice.off[port] === value ? "on" : ""} aria-pressed={choice.off[port] === value}
             disabled={choice.locked || !editable || Boolean(locked) || !option.ok} title={option.reason ?? undefined} onClick={() => { if (choice.off[port] !== value) onAdapter?.(port, value); }}>{text}</button>)}</div>; })}
-      {choice?.note && <p className="choice-note" style={at("item", last)}>{choice.note}</p>}
+      {(choice?.note || cables && !calibrated) && <div className="choice-note" style={at("item", last)}>{choice?.note && <p>{choice.note}</p>}
+        {cables && !calibrated && <><p className={cables.notice ? "tone-warn" : "cap"}>{cables.notice || cables.source}</p>{cables.open && <div className="choice-acts"><button type="button" className="secondary" disabled={Boolean(locked)} onClick={cables.open}>Поменять кабели местами…</button>
+          {cables.notice && <button type="button" className="secondary" disabled={Boolean(locked)} onClick={cables.confirm}>Всё верно</button>}</div>}</>}</div>}
       {fold > 0 && ([1, 2] as const).map((port) => <div key={`more${port}`} className="act" data-side={port} style={at(zoneOf(port).from, last, 1, zoneOf(port).wide)}><button type="button" aria-label={`Данные кабеля и постоянного перехода порта ${port}`} onClick={() => setParts(true)}>Данные</button></div>)}
     </div></div>
+    {note && <p className="vb-locked tone-warn" role="status">{note}</p>}
     {lines.length > 0 && <div className="vb-lines">{lines.map((text) => <p key={text}>{text}</p>)}</div>}
     {/* «Идёт замер» уже сказано на лампе: вторая строка только сдвигала бы график. */}
     {locked && locked !== "Идёт замер" && can && <p className="vb-locked" role="status">{locked}</p>}
@@ -292,12 +303,13 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
  *  порта; отказ сервера стоит здесь же, окно закрывает только принятая запись. */
 function LinkWindow({ chain, pick, view, locked, declare, find, close }: {
   chain: StandChain; pick: Pick; view: StandPortView; locked: string; close: () => void;
-  declare?: (port: 1 | 2, links: VnaStandLinkInput[]) => Promise<StandRefusal | null>; find?: (query: string) => Promise<{ id: string } | string>;
+  declare?: (port: 1 | 2, links: VnaStandLinkInput[], open: () => boolean) => Promise<StandRefusal | null>; find?: (query: string) => Promise<{ id: string } | string>;
 }) {
   const [query, setQuery] = useState("");
   const [refusal, setRefusal] = useState("");
   const [working, setWorking] = useState(false);
-  const pending = useRef(false);
+  const pending = useRef(false), open = useRef(true);
+  useEffect(() => { open.current = true; return () => { open.current = false; }; }, []);
   const { port, index, row, replacing } = pick;
   // Стенд за это время изменился — окно говорит о переходе, которого на этом месте уже нет: действий у него нет.
   const gone = Boolean(row && row.index !== null && view.links[index]?.instrument_id !== row.id);
@@ -311,7 +323,7 @@ function LinkWindow({ chain, pick, view, locked, declare, find, close }: {
       setRefusal(refused.problems.length ? [...new Set(refused.problems.map((one) => one.text))].join("; ") : refused.text);
     } finally { pending.current = false; setWorking(false); }
   }
-  const send = (links: VnaStandLinkInput[]) => void run(async () => await declare?.(port, links) ?? null);
+  const send = (links: VnaStandLinkInput[]) => void run(async () => await declare?.(port, links, () => open.current) ?? null);
   const placed = (link: VnaStandLinkInput): VnaStandLinkInput[] => replacing ? [link] : row ? view.links.map((one, at) => at === index ? link : one) : [...view.links, link];
   const byNumber = (event: FormEvent) => {
     event.preventDefault();
@@ -319,7 +331,7 @@ function LinkWindow({ chain, pick, view, locked, declare, find, close }: {
     if (!text || off || !find) return;
     void run(async () => {
       const found = await find(text);
-      return typeof found === "string" ? { text: found, problems: [], stale: false } : await declare?.(port, placed({ instrument_id: found.id, source: "scan" })) ?? null;
+      return typeof found === "string" ? { text: found, problems: [], stale: false } : await declare?.(port, placed({ instrument_id: found.id, source: "scan" }), () => open.current) ?? null;
     });
   };
   const list = chain.candidates(port, index, replacing);

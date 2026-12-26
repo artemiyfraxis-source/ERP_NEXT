@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   countLabel, displayCell, formatDate, formatDateTime, formatDay, formatDayMonth, formatMoment, formatNumber, formatQty,
-  kbLabel, plural, toNumber, unitConflict, unitKey, unitLabel,
+  kbLabel, plural, toleranceShare, toNumber, unitConflict, unitKey, unitLabel,
 } from "./format";
 
 describe("formatDate", () => {
@@ -81,6 +81,11 @@ describe("formatNumber", () => {
     expect(toNumber(Number.POSITIVE_INFINITY)).toBeNull();
     expect(toNumber(undefined)).toBeNull();
   });
+});
+
+it("a share of the tolerance next to the limit is told from it: what is out never reads as the limit", () => {
+  expect([0.4, 0.99, 0.997, 0.9999, 1, 1.004, 1.0004, 1.000001, 1.01, 1.31, 1000].map(toleranceShare)).toEqual(
+    ["0,40", "0,99", "0,997", "0,9999", "1,00", "1,004", "1,0004", "1,000001", "1,01", "1,31", "1\u202f000,00"]);
 });
 
 describe("formatQty and unitLabel", () => {

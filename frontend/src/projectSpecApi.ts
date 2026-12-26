@@ -10,12 +10,30 @@ export interface StaleKitRequest {
   resizable: boolean;
 }
 
+/** Что стало с заявкой на комплектацию после правки «Наименования»: пустая `reason` — позиции переименованы вместе с
+ *  составом, иначе заявка осталась с прежним наименованием и почему. */
+export interface KitRequestNames {
+  index: string;
+  no: string;
+  status: string;
+  /** «extra» — довыдача; нет поля — основная заявка. */
+  kind?: string;
+  positions: string[];
+  reason: string;
+  /** Открытая заявка: у артикула несколько строк или другое имя — какая позиция переименована, сервер не решает. */
+  unclear?: boolean;
+  /** ГРН, под которыми стоят переименованные позиции: партию брали под прежним именем. */
+  lots?: string[];
+}
+
 export interface SpecLinesSaved {
   project: string;
   updated: number;
   version: number;
   /** КБ, чья открытая заявка не пересчитана правкой: пересчёт — тот же тираж ещё раз (`PUT …/run`). */
   kits: StaleKitRequest[];
+  /** Нет поля — ответ прежней версии сервера. */
+  names?: KitRequestNames[];
 }
 
 /** Правка строки: только изменённые ячейки; `base` — что экран в них видел (чужую правку той же ячейки сервер не

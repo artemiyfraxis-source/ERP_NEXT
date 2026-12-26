@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import {
   applyHints, applyLearning, articleLooksLikeName, deactivateLearning, lineProblem, listedType, withTrailingBlank, applyReceiptPaste, applyScan, buildAccept, canAccept, editCell, emptyHeader, emptyLine, fillEmpty,
   headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot, lineSummary, lineTitle, mergeHeader, normalizeMaker, receiptLine,
-  splitArticleCell, splitArticleMaker, type ReceiptLine, copyPlaceDown, deliveryProblem, duplicateOf, joinHeader, placeCode, labelCount, ruleWords, placeProblem, refusalCells, rowState, withGrn, oldProblem,
+  splitArticleCell, splitArticleMaker, refreshDoubts, takeOffer, type ReceiptLine, copyPlaceDown, deliveryProblem, duplicateOf, joinHeader, placeCode, labelCount, ruleWords, placeProblem, refusalCells, rowState, withGrn, oldProblem,
 } from "./warehouseReceiptLogic";
 import type { WarehouseReceipt, WarehouseReceiptScan, WarehouseReceiptRule } from "./api";
 
@@ -269,6 +269,34 @@ it("Артикул «XHP-4@JST» becomes «XHP-4» and fills an empty Произ
   expect(splitArticleCell(accepted)).toBe(accepted);
 });
 
+it("the cell splits by the server's rule, on the same table of cases", () => {
+  const cells = JSON.parse(readFileSync(`${process.cwd()}/../backend/tests/warehouse/fixtures/article-maker-cell.json`, "utf8") as string) as
+    { split: Array<[string, string, string]>; whole: string[]; on_accept: Array<[string, string, string]> };
+  for (const [cell, article, manufacturer] of cells.split) {
+    expect(splitArticleCell(filled({ article: cell })), cell).toMatchObject({ article, manufacturer });
+  }
+  for (const cell of [...cells.whole, ...cells.on_accept.map(([typed]) => typed)]) {
+    const line = filled({ article: cell });
+    expect(splitArticleCell(line), cell).toBe(line);
+  }
+});
+
+it("a maker the server read after «@» is not replaced by the reference DB; an old answer behaves as before", () => {
+  const scan = (line: Record<string, unknown>) => applyScan(emptyHeader(), [emptyLine()], {
+    scan_file: "s.pdf", note: "",
+    recognised: { supplier: "", inn: "", upd_number: "", upd_date: "", invoice_number: "", invoice_date: "" },
+    lines: [{ article: "XHP-4", name: "Колодка", quantity: "4", unit: "шт", manufacturer: "CONNFLY", ...line }],
+  }).lines[0];
+  const printed = scan({ maker_printed: true });
+  expect(printed.model).not.toContain("manufacturer");
+  expect(fillEmpty(printed, { manufacturer: "JST" }, "склад").manufacturer).toBe("CONNFLY");
+  const guessed = scan({});
+  expect(guessed.model).toContain("manufacturer");
+  expect(fillEmpty(guessed, { manufacturer: "JST" }, "склад").manufacturer).toBe("JST");
+  // an answer made before the server split: the screen still does, and the maker it takes is not replaceable
+  expect(scan({ article: "XHP-4@CONNFLY", manufacturer: "" })).toMatchObject({ article: "XHP-4", manufacturer: "CONNFLY", model: ["name"] });
+});
+
 it("pasted and scanned articles are split", () => {
   const cells = applyReceiptPaste([emptyLine()], 0, "article", "XHP-4@JST\t5\nPHR-2@JST\t3");
   if ("error" in cells) throw new Error(cells.error);
@@ -464,4 +492,61 @@ it("the datasheet column is «Техническое описание»; a paste
     if ("error" in result) throw new Error(result.error);
     expect(result.lines[0].datasheet).toBe("https://example.org/a.pdf");
   }
+});
+
+it("a supplier rule does not fill a doubtful quantity: what it makes of the УПД's number waits beside", () => {
+  const rule = { rule_id: "r", rule_version: 1, supplier_key: "inn:7707083893", active: true, article: "A-1", manufacturer: "", stock_unit: "шт",
+    pack_size: "100", quantity_basis: "packs", quantity: "200", warning: "" } as unknown as WarehouseReceiptRule;
+  const original = { article: "RAW", name: "Контакт", quantity: "2", unit: "упак", invoice_quantity: "2", invoice_unit: "упак" };
+  const scanned = { article: "RAW", name: "Контакт", quantity: "2", unit: "упак", file_id: "f", source_line_key: "line:1", original, check: "проверьте количество по документу" };
+  const scan = (learning: WarehouseReceiptRule | null) => applyScan(emptyHeader(), [emptyLine()], {
+    scan_file: "f", note: "", recognised: { supplier: "П", inn: "7707083893" }, lines: [{ ...scanned, learning }],
+  } as unknown as WarehouseReceiptScan).lines[0];
+
+  const withRule = scan(rule);
+  expect([withRule.quantity, withRule.read_quantity]).toEqual(["", "200"]);
+  const asked = applyLearning(scan(null), rule); // «Проверить правило» pressed on the row later
+  expect([asked.quantity, asked.read_quantity]).toEqual(["", "200"]);
+  const confirmed = applyLearning({ ...scan(null), quantity: "2" }, rule); // «Верно: 2»: the rule counts from it
+  expect([confirmed.quantity, confirmed.unit, confirmed.read_quantity, confirmed.ruleOffer]).toEqual(["200", "шт", "200", undefined]);
+  // he typed 3: the rule still counts from the 2 that was read — his number stays, the rule's is only offered
+  const his = applyLearning({ ...scan(null), quantity: "3" }, rule);
+  expect([his.quantity, his.unit, his.read_quantity, his.ruleOffer]).toEqual(["3", "упак", "2", { quantity: "200", unit: "шт" }]);
+  expect(buildAccept(his, emptyHeader(), "", 1, false)).toMatchObject({ quantity: "3", read_quantity: "2" });
+  const taken = takeOffer(his);
+  expect([taken.quantity, taken.unit, taken.read_quantity, taken.ruleOffer]).toEqual(["200", "шт", "200", undefined]);
+  const back = deactivateLearning(taken);
+  expect([back.quantity, back.unit, back.read_quantity]).toEqual(["3", "упак", "2"]);
+  expect(editCell(his, "quantity", "4").ruleOffer).toBeUndefined();
+  expect(deactivateLearning(his)).toMatchObject({ quantity: "3", unit: "упак", ruleOffer: undefined });
+});
+
+it("an empty doubtful cell is no edit: a rule switched off gives back the number that was read", () => {
+  const rule = { rule_id: "r", rule_version: 1, supplier_key: "inn:7707083893", active: true, article: "A-1", manufacturer: "", stock_unit: "м",
+    pack_size: "100", quantity_basis: "packs", quantity: "300", warning: "" } as unknown as WarehouseReceiptRule;
+  const original = { article: "RAW", name: "Провод", quantity: "3", unit: "рул", invoice_quantity: "3", invoice_unit: "рул" };
+  const scanned = { article: "RAW", name: "Провод", quantity: "3", unit: "рул", file_id: "f", source_line_key: "line:1", original, check: "проверьте количество по документу" };
+  const scan = (learning: WarehouseReceiptRule | null) => applyScan(emptyHeader(), [emptyLine()], {
+    scan_file: "f", note: "", recognised: { supplier: "П", inn: "7707083893" }, lines: [{ ...scanned, learning }],
+  } as unknown as WarehouseReceiptScan).lines[0];
+  const shown = (line: ReceiptLine) => [line.quantity, line.unit, line.read_quantity];
+  for (const withRule of [scan(rule), applyLearning(scan(null), rule)]) {
+    expect(shown(withRule)).toEqual(["", "м", "300"]);
+    expect(shown(deactivateLearning(withRule))).toEqual(["", "рул", "3"]);
+    expect(shown(applyLearning(withRule, null))).toEqual(["", "рул", "3"]); // another supplier
+    expect(shown(applyLearning(withRule, rule))).toEqual(["", "м", "300"]);
+    expect(shown(deactivateLearning({ ...withRule, quantity: "250" }))).toEqual(["250", "м", "300"]); // typed: his
+  }
+});
+
+it("«+ Страница» clears a mark the whole document clears — not one the registry's rows know nothing of, nor a typed number", () => {
+  const row = (extra: Record<string, unknown>) => ({ article: "A", name: "Разъём", upd_name: "Разъём", quantity: "20", unit: "шт", ...extra });
+  const [marked] = applyScan(emptyHeader(), [emptyLine()], {
+    scan_file: "f", note: "", recognised: { supplier: "П" }, lines: [row({ source: "скан УПД", check: "проверьте количество по документу" })],
+  } as unknown as WarehouseReceiptScan).lines;
+  const after = (line: ReceiptLine, extra: Record<string, unknown>) => refreshDoubts([line], [row(extra)] as unknown as WarehouseReceiptScan["lines"])[0];
+  expect(after(marked, { source: "скан УПД" })).toMatchObject({ quantity: "20", read_quantity: undefined });
+  expect(after(marked, {})).toBe(marked); // served from the registry
+  const typed = { ...marked, quantity: "7" };
+  expect(after(typed, { source: "скан УПД" })).toBe(typed);
 });

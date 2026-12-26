@@ -3517,7 +3517,8 @@ def _crimp_ends(
 ) -> list[dict[str, Any]]:
     """Crimp spec of every contact the operation crimps, per end and wire section — for the contact's line in
     «Комплектующие» and the per-end header chips: ends A/B (one entry for both when the contact and its norms match),
-    wires and section, applicator, crimp height, pull force, strip. An empty value is not in БД.ТЕР («не задано»)."""
+    wires and section, applicator, crimp height, pull force, strip. An empty value is not in БД.ТЕР («не задано»); `gap` —
+    why the base's cells give this wire nothing: who reads the entries must not take a neighbour's number for it."""
     operation_type = str(op.get("type") or "")
     if operation_type not in CRIMP_TYPES:
         return []
@@ -3554,6 +3555,7 @@ def _crimp_ends(
                 "strip": machine_strip or str(row.get("strip") or ""),
                 # Calculated outside the maker's table (owner 10.12.2026) — the card says so beside the value.
                 **{key: str(row[key]) for key in CALCULATED_NOTE_KEYS if row.get(key)},
+                **({"gap": str((row if item else norm)["gap"])} if (row if item else norm).get("gap") else {}),
             })
     merged: list[dict[str, Any]] = []
     for entry in entries:
@@ -3988,23 +3990,33 @@ def _card_missing_mark() -> str:
 
 
 def _terminal_warnings(op: Mapping[str, Any], position: int, code: str) -> list[str]:
-    """«нет нормы терминала …» (both ends in one warning, as before) and, apart, one warning per terminal whose norm is
-    calculated outside the maker's table."""
+    """«нет нормы терминала …» (both ends in one warning, as before) and, apart, one warning per terminal and reason the base's
+    cells give one wire nothing for (`gap`, `references.technology.cell_gap`), and per terminal whose norm is calculated outside the maker's table."""
     messages: list[str] = []
+    gap_messages: list[str] = []
     calculated_messages: list[str] = []
     for norm_key, side_op in (("terminalNorm", op), ("terminalNormB", _side_b_op(op))):
         terminal_norm = op.get(norm_key)
         if not isinstance(terminal_norm, Mapping) or (norm_key == "terminalNormB" and not _endpoint_b(op)):
             continue
         rows = [item for item in terminal_norm.get("bySection") or [] if isinstance(item, Mapping) and not item.get("found")]
-        missing_sections = [str(item.get("section") or "сечение не определено") for item in rows if not item.get("crimpHeightFrom")]
+        missing_sections = [str(item.get("section") or "сечение не определено") for item in rows if not item.get("crimpHeightFrom") and not item.get("gap")]
         calculated = [item for item in rows if item.get("crimpHeightFrom")]
         terminal = _terminal(side_op)
-        if missing_sections and not any(terminal in message for message in messages):
-            messages.append(f"Операция {position} ({code}): {MISSING_TERMINAL_NORM} {terminal} для {', '.join(missing_sections)}")
+        gaps: dict[str, list[str]] = {str(terminal_norm["gap"]): ["провода неизвестного сечения"]} if terminal_norm.get("gap") else {}
+        for item in rows:
+            if item.get("gap"):
+                gaps.setdefault(str(item["gap"]), []).append(str(item.get("section") or ""))
+        for gap, sections in gaps.items():
+            message = f"Операция {position} ({code}): {MISSING_TERMINAL_NORM} {terminal} для {', '.join(sections)}: {gap}"
+            gap_messages += [message] if message not in gap_messages else []
+        if missing_sections and not any(f"{MISSING_TERMINAL_NORM} {terminal} для" in message for message in messages):
+            rivals = ", ".join(f"«{article}»" for article in terminal_norm.get("rivals") or [])
+            messages.append(f"Операция {position} ({code}): {MISSING_TERMINAL_NORM} {terminal} для {', '.join(missing_sections)}"
+                            + (f": в базе несколько строк с этим артикулом — {rivals}" if rivals else ""))
         if calculated and not any(f"{CALCULATED_TERMINAL_NORM} {terminal} для" in message for message in calculated_messages):
             calculated_messages.append(_calculated_norm_warning(position, code, terminal, calculated))
-    return ([("; ".join(messages))] if messages else []) + calculated_messages
+    return ([("; ".join(messages))] if messages else []) + gap_messages + calculated_messages
 
 
 NO_PINOUT_WARNING = "нет распиновки"
