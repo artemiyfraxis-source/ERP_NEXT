@@ -83,7 +83,8 @@ export function PackWindow({ project, rows, shipments, rights, reload, close, on
   const [nothing, setNothing] = useState(false);
   // Отправка заведена, а шаги не закончены: форма с «Повторить» остаётся, даже если упаковывать больше нечего.
   const [started, setStarted] = useState(false);
-  // Слова сервера, сказанные до сбоя: на экране, пока шаг не повторён, и после «Не повторять» (форма может уже закрыться).
+  // Слова сервера об упаковке («перепечатайте PL, DN…»): просьба что-то сделать, поэтому отдельно от зелёного «Упаковано…».
+  // Стоят до следующей упаковки — и при сбое шага, и после «Не повторять» (форма может уже закрыться).
   const [said, setSaid] = useState<string[]>([]);
 
   return <PageWindow label={`Упаковка ${project}`} close={close} size="table" dirty={dirty}>
@@ -92,7 +93,7 @@ export function PackWindow({ project, rows, shipments, rights, reload, close, on
         {!nothing && <p className="muted pw-sub">Отметьте КБ → разложите по коробам → проверьте данные отправки → «Упаковать». PL, DN и этикетки коробов сформируются сами.</p>}</div>
         <button type="button" className="win-x" data-window-close="" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
       <Banners error={error} notice={notice === dismissed ? "" : notice} />
-      {said.length > 0 && <p className="warning-inline" role="status">{said.join(". ")}</p>}
+      {said.length > 0 && <div className="warning-inline" role="status">{said.map((text) => <div key={text}>{text}</div>)}</div>}
       {dataShipment && <ShipmentDataWindow key={dataShipment.id} shipment={dataShipment} canEdit={rights.canManage || rights.canWarehouse} close={() => setDataFor(null)} onSaved={reload} />}
       {candidates.length > 0 || started
         ? <PackForm project={project} candidates={candidates} shipments={shipments} rights={rights} busy={busy} mutate={mutate} reload={reload} onPrintLabel={onPrintLabel} onAttempt={() => setDismissed(notice)} onDirty={setDirty} onNothing={setNothing} onStarted={setStarted} onSaid={setSaid} />
@@ -130,7 +131,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
   const packKey = useRef(crypto.randomUUID());
   const packSignature = useRef("");
   const [pending, setPending] = useState<{ shipment: Shipment; step: PackStep; boxBody: unknown[]; docs: boolean; data: Collected } | null>(null);
-  // Слова сервера обо всех шагах упаковки («перепечатайте PL…», «прежняя доставка осталась в…») — в сообщении об успехе, и после повтора шага.
+  // Слова сервера обо всех шагах упаковки («перепечатайте PL…», «прежняя доставка осталась в…»), и до сбоя, и после повтора.
   const headWarnings = useRef<string[]>([]);
   const say = (said: string[]) => { headWarnings.current = [...new Set([...headWarnings.current, ...said])]; };
   // Доставка КБ обновляется сама при открытии окна (кнопки «Обновить доставку КБ» больше нет).
@@ -236,7 +237,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
       throw new Error(`Шаг «${step}» не выполнен: ${failureText(cause, "ошибка")}. Отправка ${shipmentTitle(shipment)} уже создана — нажмите «Повторить: ${step}» или продолжите в блоке «Упаковано, ждёт отгрузки».`);
     }
     packKey.current = crypto.randomUUID(); packSignature.current = "";
-    setPending(null); onStarted(false); onSaid([]);
+    setPending(null); onStarted(false); onSaid(headWarnings.current);
     setMarked({}); setQty({}); setBoxesDraft(null); setEdits({}); directory.reset();
     return shipment;
   };
@@ -251,10 +252,9 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
     const latest = shipments.find((item) => item.id === pending.shipment.id);
     const base = latest && latest.version > pending.shipment.version ? latest as Shipment : pending.shipment;
     void mutate(`pack:${project}`, async () => ({ shipment: await finish(base, pending.step, pending.boxBody, typedData(), records, pending.docs) }),
-      (outcome) => `Упаковано: ${[project, (outcome as { shipment: Shipment }).shipment.pl_number].filter(Boolean).join(" · ")}${headSaid()}`);
+      (outcome) => `Упаковано: ${[project, (outcome as { shipment: Shipment }).shipment.pl_number].filter(Boolean).join(" · ")}`);
   };
 
-  const headSaid = () => (headWarnings.current.length ? `. ${headWarnings.current.join(". ")}` : "");
   const [beyond, setBeyond] = useState<BeyondOrder | null>(null);
   const pack = (confirmBeyond = false) => {
     setProblem(""); onAttempt();
@@ -313,8 +313,8 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
     }, (outcome) => {
       if ((outcome as { beyond?: BeyondOrder }).beyond) return { warning: "" };
       const { shipment, into: added } = outcome as { shipment: Shipment; into?: boolean };
-      if (!added) return `Упаковано: ${[project, shipment.pl_number].filter(Boolean).join(" · ")}${headSaid()}`;
-      return `Добавлено в ${shipment.pl_number || shipmentTitle(shipment)}: ${totals.map((item) => item.index).join(", ")} · ${formatNumber(total)} шт${headSaid()}`;
+      if (!added) return `Упаковано: ${[project, shipment.pl_number].filter(Boolean).join(" · ")}`;
+      return `Добавлено в ${shipment.pl_number || shipmentTitle(shipment)}: ${totals.map((item) => item.index).join(", ")} · ${formatNumber(total)} шт`;
     });
   };
 

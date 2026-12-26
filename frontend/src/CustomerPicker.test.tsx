@@ -208,7 +208,7 @@ describe.each(NAMES)("отправку оставили с прежним тек
 
 describe("слова сервера не теряются", () => {
   const kept = "Прежняя доставка осталась в упакованных отправках: PL901К.2-1";
-  it("упаковка в новую отправку: `warning` ответа — в сообщении об успехе, и если шаг пришлось повторить", async () => {
+  it("упаковка в новую отправку: `warning` ответа — под сообщением об успехе, и если шаг пришлось повторить", async () => {
     let broken = true;
     answer = (call) => call.url.includes("project-ship") ? json({ shipment: { ...shipment(BLANK), version: 1 }, warning: kept })
       : call.url.endsWith("/head") && broken ? json({ detail: "нет связи" }, 503) : undefined;
@@ -220,7 +220,8 @@ describe("слова сервера не теряются", () => {
     await screen.findByRole("button", { name: /^Повторить/ });
     broken = false;
     press(/^Повторить/);
-    expect(await screen.findByText(new RegExp(`Упаковано.*${kept}`))).toBeInTheDocument();
+    expect(await screen.findByText(/^Упаковано: 901К\.2 · PL-1$/)).toHaveClass("success-banner");
+    expect(screen.getByText(kept).closest(".warning-inline")).toBeInTheDocument();
   });
 
   it.each([["слова сервера", { warnings: ["Перепечатайте PL-1", "Трек X записан по прежним данным: проверьте его"] }, "Доставка обновлена. Перепечатайте PL-1. Трек X записан по прежним данным: проверьте его"], ["прежний сервер", {}, "Доставка обновлена. Перепечатайте этикетки и документы."]])("«Взять данные КБ»: %s", async (_name, more, text) => {
@@ -268,7 +269,8 @@ describe("упаковка: «Повторить» шлёт то, что соб�
     press("Повторить: Данные отправки");
     await waitFor(() => expect(heads()).toHaveLength(2));
     expect(headOf(heads()[1])).toEqual(headOf(heads()[0]));
-    expect(await screen.findByText(/^Упаковано: .*Прежняя доставка осталась/)).toBeInTheDocument();
+    expect(await screen.findByText(/^Упаковано: 901К\.2 · PL-1$/)).toHaveClass("success-banner");
+    expect(screen.getByText(/^Прежняя доставка осталась/).closest(".warning-inline")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Повторить/ })).toBeNull();
   });
 
