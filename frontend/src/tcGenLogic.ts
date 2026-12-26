@@ -2076,6 +2076,22 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   const shieldPinsAt_ = (ep: Endpoint, w: WireEntry) => shieldBundle_(ep) ? [] : topologyOn_()
     ? physicalPinsAt_(ep, w).filter((p) => isShieldPos_(w, p.end.unit)).map((p) => p.pin)
     : corePinsOf_(ep, w.idx).flatMap((p, k) => (p != null && isShieldPos_(w, k) ? [p] : []));
+  /** Контакты жил провода у разъёма, без экранов. */
+  const wirePinsAt_ = (ep: Endpoint, w: WireEntry) => topologyOn_() ? physicalPinsAt_(ep, w).filter((p) => !isShieldPos_(w, p.end.unit)).map((p) => p.pin)
+    : corePinsOf_(ep, w.idx).filter((p, k): p is number => p != null && !isShieldPos_(w, k));
+  /** Кто с кем в одном контакте обжимного разъёма — по проводам, теми же строками, что уйдут в карту (routedDetail_): сколько жил провода здесь и их контакты, экран на контакте — своей строкой;
+   *  `per` — проводов в каждом контакте («двойной обжим»), `doubled` — контакты, отмеченные двойными. Каждый провод в своём контакте — null. */
+  function sharedContacts_(ep: Endpoint): { wires: string[]; contacts: Array<{ count: number; contacts: string[] }>; per: number; doubled: string[] } | null {
+    const routed = new Set(routedWireIdxs_(ep)), here = activeWires_().filter((w) => routed.has(w.idx));
+    const nameOf = (w: WireEntry) => { const c = getCompById(w.compId); return c?.art || c?.name || ""; };
+    const rows = [
+      ...here.map((w) => ({ name: nameOf(w), count: endUnits_(ep, w), pins: wirePinsAt_(ep, w) })),
+      ...here.map((w) => ({ name: `Экран ${nameOf(w) || "кабеля"}`, pins: shieldPinsAt_(ep, w) })).filter((row) => row.pins.length).map((row) => ({ ...row, count: row.pins.length })),
+    ];
+    const doubled = ep.double ? [] : epDoublePins_(ep), named = rows.flatMap((row) => row.pins);
+    if (!ep.double && !doubled.length && new Set(named).size === named.length) return null;
+    return { wires: rows.map((row) => row.name), contacts: rows.map((row) => ({ count: row.count, contacts: row.pins.map(String) })), per: ep.double ? epPer_(ep) : 1, doubled: doubled.map(String) };
+  }
   /** Концы кабелей в оболочке на стороне: разъёмы стороны, куда идут жилы кабеля (по порядку), экранирован ли он,
    *  незадействованные на этой стороне жилы (номера с 0) — когда распиновка задана на всех его разъёмах стороны — и
    *  экраны, заведённые на контакт (разъём и контакт). */
@@ -6251,8 +6267,6 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
         if (wireCores_(w) <= 1) return { ...rest, qty: here };
         return here % qty === 0 ? { ...rest, cores: here / qty } : { ...rest, qty: 1, cores: here };
       };
-      const corePins = (w: WireEntry) => topologyOn_() ? physicalPinsAt_(ep, w).filter((p) => !isShieldPos_(w, p.end.unit)).map((p) => p.pin).join(", ")
-        : corePinsOf_(ep, w.idx).filter((p, k): p is number => p != null && !isShieldPos_(w, k)).join(", ");
       // Экран на контакте разъёма — отдельной строкой «Экран <кабель>»: ему тоже нужен терминал (или пайка) и место в ЭТК.
       const shields = entries.flatMap((x) => {
         const pins = shieldPinsAt_(ep, x.w);
@@ -6264,7 +6278,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
       return {
         wires: [...entries.map((x) => own(x.w, wires[x.pos])), ...shields.map((s) => s.wire)],
         sources: [...entries.map((x) => sourceBranch_(ep, x.w.idx)), ...shields.map((s) => s.source)],
-        pins: [...entries.map((x) => corePins(x.w)), ...shields.map((s) => s.pins)],
+        pins: [...entries.map((x) => wirePinsAt_(ep, x.w).join(", ")), ...shields.map((s) => s.pins)],
       };
     };
     const epSnap = (ep: Endpoint | null) => {
@@ -6902,7 +6916,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   }
 
   return {
-    physicalAt_, physicalPinsAt_, physicalConnections_, topologyProblems_,
+    physicalAt_, physicalPinsAt_, physicalConnections_, topologyProblems_, sharedContacts_,
     getCompById, bomLists, wireComps_, wireCores_, isJacketedCable_, activeWires_, routedWireIdxs_, connections_, shieldCaseLinks_, cableCardWarnings_, pinoutWarnings_, endpointsOnSide_,
     cableRecOf_, cableSimilarOf_, usbEnd_, usbCores_, solderStripText_, isUlMulticore_, wireScreened_, isCoaxWire_, shieldBundle_, shieldMethodOpen_, crimpCutEpBlock_, unitCount_, coreColors_, refCoreColors_, coreColorWarnings_, corePinsOf_, endUnits_, cableEnds_, shieldCount_, isShieldPos_, shieldPinsAt_,
     endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, findTerRecord_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,

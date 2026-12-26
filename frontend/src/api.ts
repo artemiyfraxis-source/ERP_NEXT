@@ -5680,7 +5680,7 @@ export const referencesApi = {
     api<{ targets: CrimpTarget[] }>(`/api/references/tech-operations/${toolId}/crimps/targets${add ? "" : "/remove"}`, {
       method: "POST", body: JSON.stringify(target),
     }),
-  resolveTerminal: (payload: { article: string; wires: string[]; folded?: boolean; together?: boolean; gost_awg?: Record<string, number> }) =>
+  resolveTerminal: (payload: { article: string; wires: string[]; folded?: boolean; gost_awg?: Record<string, number> } & SharedContacts) =>
     api<TerminalResolution>("/api/references/technology/resolve-terminal", { method: "POST", body: JSON.stringify(payload) }),
 };
 
@@ -5694,11 +5694,16 @@ export interface CrimpCodes { owners: Record<string, string>; missing: Array<{ c
 export interface CrimpSeries { series: string; maker: string; articles: string[]; doubtful: boolean }
 export interface CrimpTargets { by_code: Record<string, CrimpSeries[]> }
 
+/** Кто с кем в контакте: строка на провод из `wires` — сколько жил и их контакты; `per` — «двойной обжим», проводов в каждом контакте; `doubled` — контакты, отмеченные двойными. Нет ничего —
+ *  каждый провод в своём контакте. */
+export interface SharedContacts { contacts?: Array<{ count: number; contacts: string[] }>; per?: number; doubled?: string[] }
+
 export interface TerminalResolution {
   applicator: string;
   crimp_height: string;
   pull_force: string;
-  by_section: Array<{ section: string; crimp_height: string; pull_force: string; applicator: string; range_only: boolean; found: boolean; gap?: string }>;
+  by_section: Array<{ section: string; crimp_height: string; pull_force: string; applicator: string; range_only: boolean; found: boolean; gap?: string;
+    /** Высота нескольких проводов в контакте по сумме их сечений — чем она не из таблицы производителя; стоит у числа. */ note?: string }>;
   /** Почему ячейки базы не дают нормы одному проводу; у провода с известным сечением — в его строке. Поля нет — причины нет (или ответ прежней версии). */
   gap?: string;
 }

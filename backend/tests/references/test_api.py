@@ -1,4 +1,7 @@
+from copy import deepcopy
 from datetime import datetime
+import json
+from pathlib import Path
 from uuid import UUID
 
 import pytest
@@ -8,8 +11,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
-from app.modules.references.technology import FOR_SEVERAL, UNKNOWN_COPPER, UNSAID
+from app.modules.references.technology import FOR_SEVERAL, UNKNOWN_COPPER, UNSAID, TerminalRecord
 from app.workflows.instrument_catalog import SqlAlchemyInstrumentReferencesUnitOfWork
+from app.workflows.techcard_build import enrich_terminal_norms
 from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
@@ -247,6 +251,25 @@ def test_the_form_says_who_shares_a_contact_and_gets_the_norm_of_the_card(refere
     assert ask(a20, "UL1007 22 AWG", contacts=[{"count": 2}, {"count": 2}], per=2)["by_section"][0]["gap"] == UNSAID
     assert ask(a20, "Экран UL2464 22 AWG", contacts=[{"contacts": ["1"]}] * 2)["by_section"][0]["gap"] == UNKNOWN_COPPER
     assert references_api.post("/api/references/technology/resolve-terminal", json={"article": "T-1", "wires": [a20], "contacts": [{"count": 501}]}).status_code == 422
+
+
+FORM_AND_CARD = json.loads((Path(__file__).resolve().parents[3] / "frontend" / "src" / "__fixtures__" / "sharedContactEnds.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", FORM_AND_CARD)
+def test_the_form_and_the_card_of_one_end_get_one_norm(references_api, case):
+    """What the generator's form asks for an end and the crimp operation it writes into the card (`tcGenSharedContacts.test.ts` keeps the pairs): the line under the connector is the norm the ETK
+    will have, with its mark or its reason."""
+    fields = {"terArticle": "T-1", "terApplicator": "A7", "terCrimpHeight": "22 AWG: 0,90; 20 AWG: 1,00; 17 AWG: 1,30; 15 AWG: 1,60", "terPullForceMin": "22 AWG: 44; 20 AWG: 60",
+              "awgFrom": "24", "awgTo": "14", "mm2From": "0,2", "mm2To": "2"}
+    references_api.put("/api/references/tech-operations/snapshot", json={"schema_version": 14, "records": [{"tab": "ter", "display_text": "T-1", "source_sheet": "БД.ТЕР", "fields": fields}]})
+    form, card = FORM_AND_CARD[case]["form"], FORM_AND_CARD[case]["card"]
+    told = references_api.post("/api/references/technology/resolve-terminal", json={"article": card["ep"]["termArt"], "gost_awg": {}, **form}).json()["by_section"]
+    [operation] = enrich_terminal_norms({"ops": [deepcopy(card)]}, [TerminalRecord.from_fields(fields)], {})["ops"]
+    lines = lambda rows, height, force, note: [(row["section"], row[height], row[force], row.get("gap", ""), row.get(note, "")) for row in rows]  # noqa: E731
+    printed = lines(operation["terminalNorm"]["bySection"], "crimpHeight", "pullForce", "crimpHeightNote")
+    assert lines(told, "crimp_height", "pull_force", "note") == printed
+    assert any("×" in section or " + " in section or section.endswith(" вместе") for section, *_rest in printed)  # the case is about a shared contact
 
 
 def test_rejects_outdated_technology_snapshot_schema(references_api):
