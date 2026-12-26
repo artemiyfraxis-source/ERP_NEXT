@@ -105,7 +105,7 @@ function mergeTerminalColumns(columns: DataColumn<TechOperationRecord>[], fields
   };
   const merged: Record<string, DataColumn<TechOperationRecord>> = {};
   if (crimpFields.length > 0) merged[crimpFields[0]] = {
-    // the four columns of the crimp table (`.crimp-row`: 10ch 11ch 13ch 10ch and the gaps): its width is set, not
+    // the four columns of the crimp table (`.crimp-row`: 11ch 10ch 13ch 10ch and the gaps): its width is set, not
     // measured from the text (the list in blocks measures texts, this cell draws a table)
     key: "__crimp", title: CRIMP_COLUMN_TITLE, width: 384, value: (record) => crimpText(crimpValues(record)),
     render: (record) => <CrimpCell values={crimpValues(record)} />,

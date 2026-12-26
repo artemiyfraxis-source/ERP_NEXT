@@ -11,7 +11,7 @@ from app.modules.references.technology import (
     WireWorkload,
     calculate_operation_time,
     WireSection,
-    crimp_entry,
+    entry_for,
     fold_wire_section,
     SeveralTerminals,
     _article_key,
@@ -19,7 +19,7 @@ from app.modules.references.technology import (
     find_terminal_records,
     matching_terminal_records,
     operation_minutes,
-    parse_crimp_profiles,
+    read_crimp_cell,
     resolve_terminal,
     scaled_crimp_height,
     terminal_record_for_section,
@@ -41,14 +41,13 @@ def test_folded_wire_uses_doubled_cross_section_for_crimp_selection():
 
 
 def test_crimp_profile_prefers_exact_awg_over_range_and_keeps_pull_force():
-    text = "28–22 AWG: 0,65 - 0,85 (4,9 Н); 24 AWG: 0,76 - 0,81 (29,3 Н)"
-    profiles = parse_crimp_profiles(text)
-    selected = crimp_entry(text, 24)
+    cell = read_crimp_cell("28–22 AWG: 0,65 - 0,85 (4,9 Н); 24 AWG: 0,76 - 0,81 (29,3 Н)")
+    selected = entry_for(cell, WireSection(24, Decimal("0.2")))
 
-    assert len(profiles) == 2
-    assert selected.height == "0,76 - 0,81"
+    assert len(cell.entries) == 2
+    assert selected.value == "0,76 - 0,81"
     assert selected.pull_force == "29,3"
-    assert selected.range is False
+    assert selected.ranged is False
 
 
 def test_terminal_row_prefers_exact_section_over_compatible_range():

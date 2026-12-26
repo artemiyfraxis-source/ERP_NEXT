@@ -239,6 +239,16 @@ def test_terminal_payload_carries_crimp_height_and_pull_force():
     assert [t["ins_crimp_height"] for t in (a, b, c, d)] == ["", "", "", ""]
 
 
+def test_every_size_of_a_cell_stands_on_the_series_card_once_with_its_from_and_to():
+    """The sizes are those of the one reader (`technology.read_crimp_cell`): a section beside a gauge, sections alone, a gauge in front; a size without a value keeps its «—»."""
+    cells = [("", "24 AWG: —\n22 AWG: 44,1", ""), ("", "24 AWG: —\n22 AWG: 44,1", "24 AWG: 35; 20 AWG: —"), ("", "18 AWG (0,75 мм²): 60; 18 AWG (0,85 мм²): 70", "18 AWG (0,85 мм²): 90"),
+             ("", "0,35 - 0,5 мм2: 40; 0,75 мм2: 60", "0,75 мм²: 80"), ("22 AWG: 1,10 (49 Н); 20 AWG: —; AWG 18: 1,30 (90 Н)", "", "")]
+    cards = terminals_for(("GHR",), [{"terSeries": "GHR", "terArticle": f"P-{number}", "terCrimpHeight": height, "terPullForceMin": low, "terPullForceMax": high} for number, (height, low, high) in enumerate(cells)])
+    assert [(card["crimp_height"], card["pull_force"]) for card in cards] == [
+        ("", "24 AWG: —; 22 AWG: 44,1"), ("", "24 AWG: 35; 22 AWG: 44,1; 20 AWG: —"), ("", "18 AWG (0,75 мм²): 60; 18 AWG (0,85 мм²): 70–90"), ("", "0,35–0,5 мм²: 40; 0,75 мм²: 60–80"),
+        ("22 AWG: 1,10; 20 AWG: —; 18 AWG: 1,30", "22 AWG: 49; 18 AWG: 90")]
+
+
 def test_a_contact_whose_cells_are_not_for_one_wire_is_not_split_by_sizes():
     """The view of the base shows each cell as it is written, with its own words, and says why no wire takes a norm from it: a value of two wires must not
     stand in the row of one size (the screen makes such a row out of «22 AWG: 1,10 (2 провода)»)."""
