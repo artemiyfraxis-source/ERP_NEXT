@@ -16,7 +16,7 @@
 | …и его карточка | [2560](names-inn-card-2560.png) | [1920](names-inn-card-1920.png) | [1366](names-inn-card-1366.png) | [1024](names-inn-card-1024.png) | [390](names-inn-card-390.png) |
 | Отказ сервера | [2560](names-refusal-2560.png) | [1920](names-refusal-1920.png) | [1366](names-refusal-1366.png) | [1024](names-refusal-1024.png) | [390](names-refusal-390.png) |
 
-Только 1366: [после решения](names-said-1366.png).
+Только 1366: [после решения](names-said-1366.png), [в архиве без ИНН и названия с ИНН](names-archived-inn-1366.png), [карточка архивного с напоминанием](names-archived-card-1366.png).
 
 ## Разбор снимков (design-critique)
 
