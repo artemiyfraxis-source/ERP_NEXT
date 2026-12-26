@@ -139,6 +139,7 @@ class Lab:
         return self.versions[self.folders[folder]]["knows"]
 
     def exchange(self, one, two):
+        assert self.folders[one] and self.folders[two], f"{one} and {two} trade places, and one is not there"
         if not self.works("rename"):
             raise OSError("rename")
         self.folders[one], self.folders[two] = self.folders[two], self.folders[one]

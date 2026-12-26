@@ -108,6 +108,13 @@ orphan() {  # command script — $script of the version waits; python alone is k
   start bash "$home/recover/recover.sh" --accept   # after --accept there is nothing left to decide, and it says so
   check "$1: afterwards the command goes in" bash -c "! grep -q 'ничего не изменено, повторить позже' '$home/out.log'"
 }
+case_name="two folders trade places, and one is not there"
+for missing in app app.prev; do
+  server "without-$missing"; rm -rf "${home:?}/$missing"; before=$(everything); start python3 "$repo/deploy/serverstate.py" exchange app app.prev; rc=$?
+  check "$missing: refused, by name" bash -c "[ $rc = 1 ] && grep -q 'нет папки .*/$missing — папки не переставлены' '$home/out.log'"
+  check "$missing: the other one stays where it is" [ "$(everything)" = "$before" ]
+done
+
 if command -v cygpath >/dev/null 2>&1; then
   echo "locks.test.sh: the child of a dead parent is SKIPPED — a Windows Python does not hand fd 9 on (the server and CI are Linux)"
 else

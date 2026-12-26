@@ -412,6 +412,9 @@ class Server:
         """The two folders trade names in one step: there is always an app/ — every script is started from it. (Three steps only where the
         system or its file system cannot: Windows, where the tests run; ext4, xfs and btrfs can.)"""
         first, second = self.home / one, self.home / two
+        for folder in (first, second):  # before anything is moved
+            if not folder.is_dir():
+                raise NotDone(f"нет папки {folder.as_posix()} — папки не переставлены")
         libc = ctypes.CDLL(None) if sys.platform == "linux" else None
         if not libc or not hasattr(libc, "renameat2") or libc.renameat2(-100, os.fsencode(first), -100, os.fsencode(second), 2) != 0:
             aside = self.home / f"{one}.swap"
