@@ -641,6 +641,8 @@ export interface WarehouseReceiptScan {
     check?: string | null;
     /** the quantities the row's sum fits as well («960…1043» of a cheap piece) */
     fits?: number[] | null;
+    /** the maker stood after «@» in the document («XHP-4@JST»); absent otherwise */
+    maker_printed?: boolean;
     file_id?: string;
     source_line_key?: string;
     original?: WarehouseReceiptOriginal;
