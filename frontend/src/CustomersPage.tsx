@@ -134,6 +134,12 @@ export function CustomersPage({ principal }: { principal: Principal }) {
     } finally { setBusy(false); }
   }
   const linked = (customer: Customer, item: LooseName) => item.projects.length ? `${customer.name} — ${countLabel(item.projects.length, ["проект", "проекта", "проектов"])}` : customer.name;
+  /** ИНН из названия вписывают в карточке: она открывается с напоминанием какой; вписали — название находит заказчика само. */
+  function toWriteInn(item: LooseName, id: string) {
+    decide(null);
+    const archived = rows?.find((row) => row.id === id)?.archived_at;
+    open(id, `На проекте написано: ${item.name}. Если это он — ${archived ? "верните из архива, затем " : ""}«Изменить…» и ИНН ${innInName(item.name)}`);
+  }
   /** Заказчик в архиве: вернуть и тут же отнести к нему проекты с этим названием — иначе они ждали бы следующего сохранения. */
   function restore(item: LooseName, id: string) {
     const customer = rows?.find((row) => row.id === id);
@@ -170,7 +176,7 @@ export function CustomersPage({ principal }: { principal: Principal }) {
     {rows === null ? !error && <div className="empty">Загрузка…</div>
       : filter === NAMES ? names === null ? !namesError && <div className="empty">Загрузка…</div>
         : <CustomerNames names={names} customers={rows} canEdit={canEdit} canOpenProjects={canSee(principal, "projects")} busy={busy} chips={chips} primary={primary}
-            onOpen={open} onCreate={(item) => decide({ item, way: "create" })} onSame={(item) => decide({ item, way: "same" })} onInn={(item) => decide({ item, way: "inn" })} onRestore={restore} />
+            onOpen={open} onCreate={(item) => decide({ item, way: "create" })} onSame={(item) => decide({ item, way: "same" })} onInn={(item) => decide({ item, way: "inn" })} onCard={toWriteInn} onRestore={restore} />
       : <DataTable frame label="Заказчики" storageKey="shipping-customers:v2" rows={shown} columns={columns} rowKey={(row) => row.id} exportName="Заказчики" renderAll
           searchPlaceholder="Название или ИНН" searchText={(row) => [...row.names, ...row.projects, ...row.contact_records.map(contactText)]} emptyText={EMPTY_TEXT[filter]}
           onRowClick={(row) => open(row.id)} rowTitle={(row) => `Открыть: ${row.name}`}
@@ -183,7 +189,7 @@ export function CustomersPage({ principal }: { principal: Principal }) {
     {deciding?.way === "same" && rows && <PickCustomerWindow key={deciding.item.name} source={deciding.item.name} customers={rows.filter((row) => !row.archived_at)} close={() => decide(null)}
       save={(customer) => settleName(deciding.item, () => customersApi.claimName(customer.id, deciding.item.name), (now) => `Отнесено: ${linked(now, deciding.item)}`)} />}
     {deciding?.way === "inn" && rows && <PickCustomerWindow key={deciding.item.name} source={deciding.item.name} inn={innInName(deciding.item.name)} customers={rows.filter((row) => !row.archived_at)}
-      close={() => decide(null)} save={(customer) => { decide(null); open(customer.id, `На проекте написано: ${deciding.item.name}. Если это он — «Изменить…» и ИНН ${innInName(deciding.item.name)}`); }} />}
+      close={() => decide(null)} save={(customer) => toWriteInn(deciding.item, customer.id)} />}
     {creating && <RequisitesForm title="Новый заказчик" action="Завести заказчика" creating close={() => startCreating(false)} save={async (fields) => {
       const own = creation.current;
       const answer = await customersApi.create(filled(fields))

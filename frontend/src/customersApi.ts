@@ -1,5 +1,6 @@
 import { api, ApiError } from "./api";
 import { innValid } from "./purchasingDirectoryApi";
+import { OUR_INN } from "./purchasingUpdApi";
 
 /* Справочник заказчиков (0279): запись ведёт человек, накопленное из карточек и отправок — сырьё для разбора (`unsorted`).
    Каждая команда отвечает заказчиком целиком и замечанием сервера (`notice`); версия записи — в каждой правке. */
@@ -97,10 +98,10 @@ export const customersApi = {
 const PICKUP = /(?<![\p{L}\d_])(?:само\s?вывоз|сами\s+(?:приедут|заберут|заедут|забирают)|(?:приедут|заберут|заедут)\s+сами|заберём\s+сами)/iu;
 export const isPickupText = (text: string) => PICKUP.test(text);
 
-/** ИНН, вписанный в название на проекте (с неверными контрольными цифрами — всё равно что нет), и само название без него — как их
- *  читает сервер (`extract_inn`, `clean_name`). */
+/** ИНН, вписанный в название на проекте (с неверными контрольными цифрами и наш собственный — всё равно что нет), и само
+ *  название без него — как их читает сервер (`matching_inn`, `clean_name`). */
 const INN_TEXT = /[,;(]?\s*(?<![\p{L}\d_])инн[\s:№#.=]*(\d{10}(?:\d{2})?)(?!\d)\)?/iu;
-export const innInName = (name: string) => { const inn = INN_TEXT.exec(name)?.[1] ?? ""; return innValid(inn) ? inn : ""; };
+export const innInName = (name: string) => { const inn = INN_TEXT.exec(name)?.[1] ?? ""; return innValid(inn) && inn !== OUR_INN ? inn : ""; };
 export const nameWithoutInn = (name: string) => name.replace(INN_TEXT, "").replace(/\s+/g, " ").replace(/^[\s,;]+|[\s,;]+$/g, "");
 
 export const contactText = (contact: { person: string; phone: string }) => [contact.person, contact.phone].filter(Boolean).join(", ");

@@ -1,9 +1,12 @@
+// @ts-ignore — типы node в проекте не подключены (как в routeRules.test.ts): исходник сервера читается напрямую
+import { readFileSync } from "node:fs";
 import { cleanup, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Principal } from "./api";
 import { reasonText, waysOf } from "./CustomerNames";
-import { innInName, nameWithoutInn, type LooseName } from "./customersApi";
+import { innInName, nameWithoutInn, type Customer, type LooseName } from "./customersApi";
 import { CustomersPage } from "./CustomersPage";
+import { OUR_INN } from "./purchasingUpdApi";
 
 /* «Названия без заказчика»: что написано на проектах, а в справочнике за этим никого. Организации, ИНН и люди выдуманы. */
 
@@ -90,10 +93,10 @@ it("действия — только те, что сервер может пр�
   expect(buttons("Клевер завод")).toEqual(["Завести заказчика", "Это тот же, что…"]);
   expect(buttons("Ирис")).toEqual(["ООО «Ирис», ИНН 7700000087", "ООО «Ирис», ИНН 7700000094"]);  // решать нечем: только посмотреть похожих
   expect(buttons("Астра Приборы")).toEqual(["ООО «Астра Приборы»", "Вернуть из архива", "Это тот же, что…"]);
-  const ways = (item: LooseName) => Object.entries(waysOf(item)).filter(([, value]) => value).map(([key]) => key);
+  const ways = (item: LooseName) => Object.entries(waysOf(item, list as Customer[])).filter(([, value]) => value).map(([key]) => key);
   expect(ways(loose("Ирис, ИНН 500000000100", "other_inn"))).toEqual(["create", "inn"]);
-  expect(ways({ ...ASTRA, name: "Астра Приборы, ИНН 500000000100" })).toEqual(["inn", "restore"]);
   expect(ways(loose("Лютик, ИНН 7700000017"))).toEqual(["create", "same"]);  // контрольные цифры неверны — всё равно что без ИНН
+  expect(ways(loose("Лютик, ИНН 5040191181"))).toEqual(["create", "same"]);  // и наш собственный — тоже
   expect(buttons(IP.name)).toEqual(["Завести заказчика", "Вписать ИНН заказчику…"]);
   expect(ways({ ...ASTRA, candidates: [...ASTRA.candidates, { id: "g2", name: "ООО «Астра Приборы»" }] })).toEqual(["same"]);
   expect(ways(loose("Самовывоз"))).toEqual([]);
@@ -106,7 +109,7 @@ it("незнакомая причина читается по-русски и с
   expect(buttons("Лютик")).toEqual(["Завести заказчика", "Это тот же, что…"]);
   expect(within(rowOf("Пион, ИНН 500000000100")).getByText("у заказчика с таким названием не записан этот ИНН — впишите ИНН в его карточке")).toBeInTheDocument();
   expect(screen.queryByText(/brand_new_reason/)).toBeNull();
-  expect(reasonText(loose("Самовывоз"))).toBe("это способ доставки: исправьте заказчика на проекте");
+  expect(reasonText(loose("Самовывоз"), [])).toBe("это способ доставки: исправьте заказчика на проекте");
 });
 
 describe("«Завести заказчика»", () => {
@@ -143,6 +146,26 @@ describe("«Завести заказчика»", () => {
     expect(within(form).getByLabelText("Название")).toHaveValue("Лютик");
     expect(within(form).getByLabelText("ИНН")).toHaveValue("");
     expect(writes()).toEqual([]);
+  });
+
+  it("безличное «ИП …» с другим ИНН: название правят, отказ сервера — под ним", async () => {
+    names = [loose("ИП Иванов, ИНН 500000000100", "other_inn")];
+    await page();
+    fireEvent.click(within(rowOf("ИП Иванов, ИНН 500000000100")).getByRole("button", { name: "Завести заказчика" }));
+    const form = await screen.findByRole("dialog", { name: "Завести заказчика" });
+    const name = within(form).getByLabelText("Название");
+    expect(name).toBeEnabled();
+    const taken = "Заказчик с таким названием уже есть: «ИП Иванов». Другая организация — укажите ИНН у обеих";
+    answer = (call) => call.method === "POST" && call.body.name === "ИП Иванов" ? json({ detail: taken }, 409) : undefined;
+    fireEvent.click(within(form).getByRole("button", { name: "Завести заказчика" }));
+    await waitFor(() => expect(name).toBeInvalid());
+    expect(name).toHaveAccessibleDescription(taken);
+    const made = customer("n", "ИП Иванов И. И.", { inn: "500000000100" });
+    answer = (call) => call.method === "POST" ? accept("ИП Иванов, ИНН 500000000100", made) : undefined;
+    fireEvent.change(name, { target: { value: "ИП Иванов И. И." } });
+    fireEvent.click(within(form).getByRole("button", { name: "Завести заказчика" }));
+    expect(await screen.findByText(/^Заведён: ИП Иванов И\. И\./)).toBeInTheDocument();
+    expect(writes()[1].body).toEqual({ source: "ИП Иванов, ИНН 500000000100", name: "ИП Иванов И. И.", inn: "500000000100" });
   });
 
   it("второй менеджер: слова сервера, список и реестр перечитаны, окно закрыто", async () => {
@@ -243,6 +266,21 @@ describe("«Это тот же, что…»", () => {
     expect(screen.queryByText(/Не сохранено/)).toBeNull();  // удавшееся решение снимает прежний отказ
   });
 
+  it("Enter в поиске и на выбранной строке ничего не отправляет: решение не отменить — только кнопка", async () => {
+    await page();
+    const pick = await openPick("Клевер завод");
+    const enter = (target: HTMLElement) => { if (fireEvent.keyDown(target, { key: "Enter" })) { if (target instanceof HTMLButtonElement) fireEvent.click(target); else fireEvent.submit(target.closest("form")!); } };
+    fireEvent.click(within(pick).getByRole("radio", { name: /Ромашка/ }));
+    enter(within(pick).getByLabelText("Найти заказчика"));
+    enter(within(pick).getByRole("radio", { name: /Ромашка/ }));
+    expect(writes()).toEqual([]);
+    expect(within(pick).queryByRole("alert")).toBeNull();
+    answer = (call) => call.method === "POST" ? accept("Клевер завод", DAISY) : undefined;
+    enter(within(pick).getByRole("button", { name: "Отнести к заказчику" }));
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    await screen.findByText(/^Отнесено/);
+  });
+
   it("скан ничего не выбирает и не относит", async () => {
     await page();
     const pick = await openPick("Клевер завод");
@@ -266,6 +304,39 @@ describe("«Это тот же, что…»", () => {
     expect(within(pick).getByRole("radio", { name: /Ромашка/ })).toBeChecked();
     expect(within(pick).getAllByRole("alert")[0]).toHaveTextContent("Скан не принят");
     expect(writes()).toEqual([]);
+  });
+});
+
+describe("заказчик в архиве, а в названии ИНН", () => {
+  const SOURCE = "Астра Приборы, ИНН 7700000030";
+  const item = loose(SOURCE, "archived", { candidates: ASTRA.candidates });
+
+  it("ИНН у архивного тот же — «Вернуть из архива» возвращает и относит", async () => {
+    list = [{ ...GONE, inn: "7700000030" }, DAISY]; names = [item];
+    await page();
+    expect(buttons(SOURCE)).toEqual(["ООО «Астра Приборы», ИНН 7700000030", "Вернуть из архива", "Вписать ИНН заказчику…"]);
+    expect(within(rowOf(SOURCE)).getByText("заказчик в архиве")).toBeInTheDocument();
+    const back = { ...GONE, inn: "7700000030", archived_at: null, version: 4 };
+    answer = (call) => call.url.endsWith("/restore") ? json({ customer: back }) : call.url.endsWith("/names") ? accept(SOURCE, { ...back, projects: item.projects }) : undefined;
+    fireEvent.click(within(rowOf(SOURCE)).getByRole("button", { name: "Вернуть из архива" }));
+    expect(await screen.findByText("Возвращён из архива: ООО «Астра Приборы» — 1 проект")).toBeInTheDocument();
+  });
+
+  it("ИНН у архивного не записан — вместо обречённого возврата открывается его карточка с напоминанием", async () => {
+    names = [item];
+    await page();
+    expect(buttons(SOURCE)).toEqual(["ООО «Астра Приборы»", "Открыть карточку", "Вписать ИНН заказчику…"]);
+    expect(within(rowOf(SOURCE)).getByText("в архиве; ИНН не записан — верните и впишите ИНН в карточке")).toBeInTheDocument();
+    answer = (call) => call.url === `${URL_}/g` ? json({ customer: GONE }) : undefined;
+    fireEvent.click(within(rowOf(SOURCE)).getByRole("button", { name: "Открыть карточку" }));
+    const card = await screen.findByRole("dialog", { name: "Заказчик ООО «Астра Приборы»" });
+    expect(await within(card).findByText(/верните из архива, затем «Изменить…» и ИНН 7700000030/)).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Вернуть из архива" })).toBeInTheDocument();
+    expect(writes()).toEqual([]);
+  });
+
+  it("заказчика нет среди загруженных — возврат не обещаем", () => {
+    expect(waysOf(item, [])).toMatchObject({ restore: null, card: "g" });
   });
 });
 
@@ -362,4 +433,12 @@ it("ИНН и название читаются из текста так же, �
   expect(["Клевер завод, ИНН 7700000016", "ООО Клевер ИНН: 7700000016", "ИП К. (ИНН 500000000100)", "ИНН 7700000016", "Клевер, ИНН 7700000017", "Винни 7700000016", "Клевер ИНН 77000000161"].map(innInName))
     .toEqual(["7700000016", "7700000016", "500000000100", "7700000016", "", "", ""]);
   expect(["Клевер завод, ИНН 7700000016", "ИП К. (ИНН 500000000100)", "ИНН 7700000016", "ООО «Клевер»"].map(nameWithoutInn)).toEqual(["Клевер завод", "ИП К.", "", "ООО «Клевер»"]);
+});
+
+it("наш собственный ИНН — тот же, что у сервера (`OWN_INNS`)", () => {
+  const { cwd } = (globalThis as unknown as { process: { cwd(): string } }).process;
+  const source: string = readFileSync(`${cwd()}/../backend/app/shared/inn.py`, "utf-8");
+  const own = /^OWN_INNS[^=]*=\s*frozenset\(\{([^}]*)\}\)/m.exec(source)![1].match(/\d+/g);
+  expect(own).toEqual([OUR_INN]);
+  expect(innInName(`ООО «Клевер», ИНН ${OUR_INN}`)).toBe("");
 });

@@ -251,7 +251,9 @@ export function PickCustomerWindow({ source, inn = "", customers, save, close }:
       <span>{row.name}<small>{[row.inn ? `ИНН ${row.inn}` : "без ИНН", countLabel(row.projects.length, ["проект", "проекта", "проектов"])].join(" · ")}</small></span></label>)}</div>
   </>;
   return <PageWindow label={title} size="s" close={close} initialFocus="input" scanRefusal={SCAN_REFUSED}>
-    <form className="panel cust-form" onKeyDown={(event) => { typed.fromScanner(event); }} onSubmit={(event) => void submit(event)}>
+    {/* Решение не отменить, поэтому Enter в поиске и на выбранной строке ничего не отправляет — только кнопка. */}
+    <form className="panel cust-form" onSubmit={(event) => void submit(event)}
+      onKeyDown={(event) => { if (!typed.fromScanner(event) && event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) event.preventDefault(); }}>
       <header><h2>{title}</h2><button type="button" className="cust-x td-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
       <p>На проекте написано: <b>{source}</b>. {inn ? "Если это имеющийся заказчик, впишите ИНН в его карточку:" : "Это заказчик:"}</p>
       <input type="search" name="customer_search" autoComplete="off" spellCheck={false} aria-label="Найти заказчика" placeholder="Название, ИНН или № проекта" value={state.query} onChange={(event) => change({ query: event.target.value })} />
