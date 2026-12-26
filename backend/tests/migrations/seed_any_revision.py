@@ -71,6 +71,8 @@ def seed(engine: Engine, rows: int = ROWS) -> dict[str, int]:
                 continue
             if inventory_era and table.name in _INVENTORY_ERA_TABLES:
                 continue
+            if table.name == _TERMINAL_KEYS:
+                continue  # derived from the terminals and lugs: `_seed_terminal_keys`, once those have rows
             if table.name in catalogs:
                 if table.name == "equipment_units" and cutover:
                     _seed_catalog_units(connection, metadata, rows, inserted)
@@ -100,7 +102,36 @@ def seed(engine: Engine, rows: int = ROWS) -> dict[str, int]:
                                  fields={"Тип": "Оборудование", "Наименование": "Тестовый станок", "Инв. номер": f"ОБ.{index + 1:03}"})
             connection.execute(table.insert(), values)
             inserted[table.name] = len(values)
+        _seed_terminal_keys(connection, metadata, inserted)
     return inserted
+
+
+_TERMINAL_KEYS = "terminal_article_keys"
+
+
+def _seed_terminal_keys(connection, metadata, inserted) -> None:
+    """0276+: the keys of «Терминалы» and «Наконечники» are derived data, kept by the application alone. A generic fill gives
+    keys that no row has, and every integrity snapshot counts them (`terminal_keys_mismatch`) — a base seeded for the NEXT
+    migration would start red. So each seeded terminal and lug gets an article of its own and exactly the keys the
+    application writes for it (`technology.terminal_parts`); nothing is archived, every key is live."""
+    keys = metadata.tables.get(_TERMINAL_KEYS)
+    if keys is None or _has_rows(connection, keys):
+        return
+    from app.modules.references.technology import terminal_parts
+
+    values, number = [], 0
+    for name in ("terminal_records", "lug_records"):
+        table = metadata.tables.get(name)
+        if table is None or "fields" not in table.c:
+            continue
+        for row in connection.execute(select(table.c.id, table.c.fields)).all():
+            number += 1
+            fields = {**(row.fields if isinstance(row.fields, dict) else {}), "terArticle": f"SEED-{number:04}", "terArticleBag": ""}
+            connection.execute(table.update().where(table.c.id == row.id).values(fields=fields))
+            values.extend({"record_id": row.id, "key": key, "live": True} for key in terminal_parts(fields))
+    if values:
+        connection.execute(keys.insert(), values)
+        inserted[_TERMINAL_KEYS] = len(values)
 
 
 def _registered_base(table: Table) -> bool:
