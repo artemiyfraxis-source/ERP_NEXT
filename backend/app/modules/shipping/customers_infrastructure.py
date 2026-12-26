@@ -485,6 +485,16 @@ class SqlAlchemyCustomerDirectory:
         return self.session.scalar(select(row_class).where(row_class.id == record_id, row_class.customer_id == customer_id)
                                    .execution_options(populate_existing=True))
 
+    def value(self, customer_id: UUID, value_id: UUID) -> CustomerUseRow | None:
+        """Накопленное значение без замка — чтобы узнать, что запереть; решают по `locked_value`."""
+        return self.session.scalar(select(CustomerUseRow).where(CustomerUseRow.id == value_id, CustomerUseRow.customer_id == customer_id))
+
+    def record_by_id(self, kind: str, record_id: UUID):
+        return self.session.get(RECORDS[kind], record_id)
+
+    def customer(self, customer_id: UUID) -> CustomerRow | None:
+        return self.session.get(CustomerRow, customer_id)
+
     def records(self, kind: str, customer_id: UUID) -> list:
         row_class = RECORDS[kind]
         return list(self.session.scalars(select(row_class).where(row_class.customer_id == customer_id)

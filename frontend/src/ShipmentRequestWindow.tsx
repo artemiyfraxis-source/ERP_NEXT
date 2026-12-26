@@ -1,13 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { failureText, shippingApi, type FinishedGood, type StockLot } from "./api";
-import { CarrierSelect, termsFor, termsText } from "./carriers";
+import { useDirectory, withRecords, type RecordIds } from "./CustomerPicker";
+import { DELIVERY_ORDER, DeliveryFields, deliveryProblems, problemSummary, type DeliveryDraft } from "./deliveryFields";
 import { parseDecimal } from "./decimalInput";
 import { formatDayMonth, unitKey } from "./format";
 import { PageWindow } from "./PageWindow";
 import { BeyondOrderWindow, beyondOrder, type BeyondOrder } from "./BeyondOrderWindow";
 import { Banners, useMutate } from "./ShipmentCard";
 import { checkQuantity, isQuantityError } from "./shipQuantity";
-import { UPD_TYPES, updLabel } from "./ShipmentData";
+import { updLabel } from "./ShipmentData";
 
 /* «+ Заявка на отгрузку» (владелец 03.12.2026): один проект на заявку, КБ этого проекта, а то, чего не хватает на складе, —
    из запаса без заказа (тот же артикул). Штуки запаса входят в количество строки: строка = со склада КБ + из партий. */
@@ -54,6 +55,8 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
   const [cardError, setCardError] = useState("");
   const [tried, setTried] = useState(false);
   const [edited, setEdited] = useState(false);
+  // Карточка проекта: её записи справочника и телефон, каким он пришёл; null — ещё не ответила.
+  const [card, setCard] = useState<RecordIds & { phone: string } | null>(null);
   const attempt = useRef<{ body: string; key: string } | null>(null);
   const { busy, error, notice, mutate, setError } = useMutate(reload);
 
@@ -78,21 +81,28 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
   // Сменился проект — прежний ввод сбрасывается. До отрисовки (layout-эффект): обычный эффект шёл уже после появления строк
   // и стирал набранное в них в первый же миг, и Esc после этого закрывал окно без вопроса.
   useLayoutEffect(() => {
-    setQuantities({}); setPicks({}); setLotsByGood({}); setLotsFailed(false); setCardError(""); setTried(false);
+    setQuantities({}); setPicks({}); setLotsByGood({}); setLotsFailed(false); setCardError(""); setTried(false); setCard(null); setPlain(false);
     dirty.current = new Set();
     setDraft((current) => ({ ...blank, deadline: current.deadline }));
   }, [chosen]);
+
+  // Способ и ТК заказчика подставляются, только если своей доставки нет и у КБ: вписанное в заявке её бы перекрыло.
+  const [plain, setPlain] = useState(false);
+  const directory = useDirectory({ project: chosen, name: customer, stored: card, prefill: card !== null && plain });
 
   // Выбрали проект — реквизиты доставки из его карточки (только поля, которые руками ещё не правили) и запас без заказа по артикулам КБ.
   useEffect(() => {
     if (!chosen) return;
     let live = true;
     shippingApi.addressees([chosen]).then((result) => {
-      const card = result.addressees?.find((item) => item.project === chosen) ?? result.addressees?.[0];
-      if (!live || !card) return;
+      if (!live) return;
+      const found = result.addressees?.find((item) => item.project === chosen) ?? result.addressees?.[0];
+      const typed = (...keys: string[]) => keys.some((key) => dirty.current.has(key));
+      setCard({ phone: found?.phone ?? "", address_id: typed("shipping_point") ? null : found?.address_id ?? null, contact_id: typed("contact", "phone") ? null : found?.contact_id ?? null });
+      if (!found) return;
       const fromCard: Record<string, string> = {
-        receiver: card.receiver ?? "", contact: card.contact ?? "", phone: card.phone ?? "", shipping_point: card.shipping_point ?? "",
-        terms: card.terms ?? "", carrier: card.carrier ?? "", upd_type: card.upd_type === "ЭДО" || card.upd_type === "БУМАГА" ? card.upd_type : "",
+        receiver: found.receiver ?? "", contact: found.contact ?? "", phone: found.phone ?? "", shipping_point: found.shipping_point ?? "",
+        terms: found.terms ?? "", carrier: found.carrier ?? "", upd_type: found.upd_type === "ЭДО" || found.upd_type === "БУМАГА" ? found.upd_type : "",
       };
       setDraft((current) => {
         const next: Record<string, string> = { ...current };
@@ -100,6 +110,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
         return next as typeof blank;
       });
     }).catch((reason) => { if (live) setCardError(failureText(reason, "Не удалось загрузить карточку доставки проекта")); });
+    shippingApi.itemAddressees(chosen).then((result) => { if (live) setPlain((result.items ?? []).every((item) => !Object.keys(item.overrides ?? {}).length)); }).catch(() => undefined);  // не узнали — не подставляем
     const articles = [...new Set(rows.map(lotArticle))];
     void Promise.all(articles.map((article) => shippingApi.stockLots(article, true).then((lots) => [article, lots, true] as const, () => [article, [] as StockLot[], false] as const))).then((found) => {
       if (!live) return;
@@ -146,8 +157,11 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
   };
   const counted = selected.filter((plan) => !rowProblem(plan.good)).length;
   const invalid = rows.some((good) => rowProblem(good) !== "") || selected.some((plan) => plan.lots.some((item) => item.over) || plan.taken > plan.qty);
+  const pickup = draft.terms === "САМОВЫВОЗ";
+  // Заявка — новый документ: записи, которые она показывает, уходят ссылками, и пришедшие из карточки проекта тоже.
+  const records = directory.shown(pickup);
   const body = () => {
-    const out: Record<string, unknown> = { ...draft, customer, no_docs: noDocs,
+    const out: Record<string, unknown> = { ...withRecords(draft, records), ...(pickup ? { carrier: "", shipping_point: "" } : {}), customer, no_docs: noDocs,
       lines: selected.map((plan) => ({ good_id: plan.good.id, quantity: show(plan.qty).replace(",", ".") })),
       stock_lots: selected.flatMap((plan) => plan.lots.filter((item) => item.qty > 0).map((item) => ({ lot_id: item.lot.id, good_id: plan.good.id, quantity: String(item.qty) }))) };
     for (const key of ["terms", "upd_type", "deadline"]) if (!out[key]) out[key] = null;
@@ -157,6 +171,8 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
   const [beyond, setBeyond] = useState<BeyondOrder | null>(null);
   const submit = (confirmBeyond = false) => {
     if (needCarrier) { setTried(true); return; }
+    const summary = records.contact_id ? "" : problemSummary(deliveryProblems({ phone: draft.phone }, { phone: card?.phone }));
+    if (summary) { setError(summary); return; }
     const payload = { ...body(), ...(confirmBeyond ? { confirm_beyond_order: true } : {}) };
     const text = JSON.stringify(payload);
     // Ключ один на тело: повтор после обрыва — тот же ключ; правка или успех — новый.
@@ -165,7 +181,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
     // Сверх остатка заказа — не ошибка: окно спрашивает, «Отгрузить больше заказа» повторяет заявку с подтверждением.
     void mutate("shipment:new", async () => {
       try { return await shippingApi.create(payload, key); }
-      catch (reason) { const info = beyondOrder(reason); if (info) { setBeyond(info); return { beyond: info }; } throw reason; }
+      catch (reason) { const info = beyondOrder(reason); if (info) { setBeyond(info); return { beyond: info }; } directory.refused(reason); throw reason; }
     }, (result) => (result as { beyond?: BeyondOrder }).beyond ? { warning: "" } : "Заявка на отгрузку создана").then((saved) => {
       if (saved) { attempt.current = null; close(); }
     });
@@ -196,9 +212,12 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
     if (plan.shortage > 0) return <span className="pill warn">нет нигде</span>;
     return plan.remaining > 0 ? <span className="pill ok">{stockPill}</span> : <span className="pill wait">в работе в цехе</span>;
   };
-  const edit = (patch: Partial<typeof blank>) => { for (const key of Object.keys(patch)) dirty.current.add(key); setEdited(true); setDraft({ ...draft, ...patch }); };
-  const field = (key: keyof typeof blank, label: string, placeholder: string, className?: string) => <label className={className}>{label}
-    <input placeholder={placeholder} value={draft[key]} onChange={(event) => edit({ [key]: event.target.value })} /></label>;
+  const edit = (patch: Partial<DeliveryDraft>, prefilled = false) => {
+    for (const key of Object.keys(patch)) dirty.current.add(key);
+    // Способ и ТК заказчика форма подставляет сама — это не ввод: закрыть её можно без вопроса.
+    if (!prefilled) setEdited(true);
+    setDraft((current) => ({ ...current, ...patch }));
+  };
   const withLots = plans.filter((plan) => plan.shortage > 0 && plan.lots.length > 0);
 
   // Что-то введено (другой проект, строки, ручная правка полей; выбранный при открытии проект и поля из его карточки — не ввод) — закрытие спрашивает, как «Календарь цеха» (#1296).
@@ -216,17 +235,9 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
           <datalist id="ship-request-projects">{projects.map(([name, who]) => <option key={name} value={name}>{who}</option>)}</datalist>
         </label>
         <label>Срок отгрузки<input type="date" value={draft.deadline} onChange={(event) => setDraft({ ...draft, deadline: event.target.value })} /></label>
-        <label>Способ доставки<select value={draft.terms} onChange={(event) => edit({ terms: event.target.value, ...(event.target.value === "САМОВЫВОЗ" ? { carrier: "" } : {}) })}>
-          <option value="">из карточки проекта</option>{["САМОВЫВОЗ", "ДОСТАВКА ТК"].map((value) => <option key={value} value={value}>{termsText(value)}</option>)}</select></label>
-        <label>ТК<CarrierSelect label="ТК заявки" empty="из карточки проекта" value={draft.carrier} onChange={(carrier) => edit({ carrier, terms: carrier ? termsFor(carrier) ?? draft.terms : draft.terms })} />{tried && needCarrier && <small className="ship-req-hint" role="alert">выберите ТК</small>}</label>
-        {field("shipping_point", "Адрес доставки", "из карточки проекта", "ship-span2")}
-        {draft.terms === "САМОВЫВОЗ" && (draft.carrier.trim() || draft.shipping_point.trim()) && <p className="warning-inline ship-span2" role="status">Самовывоз: перевозчик и адрес не сохраняются</p>}
-        {field("receiver", "Организация", "как в документах")}
-        {field("contact", "Получатель", "ФИО, кому передать груз")}
-        {field("phone", "Телефон", "из карточки проекта")}
-        <label>Тип УПД<select aria-label="Тип УПД" value={draft.upd_type} onChange={(event) => edit({ upd_type: event.target.value })}>
-          <option value="">из карточки проекта</option>{UPD_TYPES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
       </div>
+      <DeliveryFields key={chosen} className="wide-grid" values={Object.fromEntries(DELIVERY_ORDER.map((key) => [key, draft[key]])) as DeliveryDraft} stored={{ phone: card?.phone }} directory={directory}
+        unset="из карточки проекта" placeholders={{ phone: "из карточки проекта", shipping_point: "из карточки проекта" }} errors={tried && needCarrier ? { carrier: "выберите ТК" } : undefined} onChange={edit} />
       <h3 className="ship-req-title">Позиции заказа</h3>
       {!goods ? <div className="empty">Загрузка…</div> : !chosen ? <div className="empty">Выберите проект — покажем его КБ.</div> : <div className="table-scroll"><table className="ship-lines">
         <thead><tr><th>КБ</th><th>Наименование</th><th className="num">В заказе</th><th className="num">Уже отгружено</th><th className="num">В отправках</th><th className="num">На складе</th><th className="num">Отгрузить</th><th>Что будет</th></tr></thead>

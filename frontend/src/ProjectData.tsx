@@ -4,6 +4,7 @@ import { Fragment, type ReactNode } from "react";
 import { PageWindow, type PageWindowSize } from "./PageWindow";
 import { ProjectWindow } from "./ProjectWindow";
 import { PICKUP_CARRIER, isPickup } from "./carriers";
+import { commonRecords, inheritedRecords, useDirectory, withRecords } from "./CustomerPicker";
 import { DELIVERY_FIELD_LABELS, DeliveryFields, deliveryProblems, problemSummary, type DeliveryDraft, type DeliveryKey } from "./deliveryFields";
 
 /* Данные отправки проекта — карточка, которую наследуют новые отправки (владелец 14.10 и 28.10). Те же поля и тот же вид,
@@ -38,29 +39,43 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
   const [warning, setWarning] = useState("");  // ответ сервера: самовывоз не хранит перевозчика и адрес — окно остаётся и говорит об этом
   const pickup = delivery === "САМОВЫВОЗ";
   const carrierTrip = delivery === "ДОСТАВКА ТК";
+  // Окно остаётся открытым, когда сервер что-то сказал: дальше правят то, что он сохранил, а не набранное раньше.
+  // Карточка — какой её открыли: изменил её за это время другой — сервер откажет (409), а не примет старый текст поверх.
+  const [card, setCard] = useState(stored);
+  const directory = useDirectory({ project, stored: card });
+  const adopt = (next: ProjectAddressee) => {
+    setCard(next); directory.reset();
+    setDelivery(next.terms ?? (isPickup(next.carrier ?? "") ? "САМОВЫВОЗ" : "")); setCarrier(isPickup(next.carrier ?? "") ? "" : next.carrier ?? ""); setPoint(next.shipping_point ?? "");
+    setReceiver(next.receiver ?? ""); setContact(next.contact ?? ""); setPhone(next.phone ?? ""); setUpdType(next.upd_type ?? "");
+    setRequisites(Object.fromEntries(REQUISITES.map(([key]) => [key, String(next[key] ?? "")]))); setPlan({ plan_date: next.plan_date ?? "", note: next.note ?? "" });
+  };
 
   const save = async () => {
-    const summary = problemSummary(deliveryProblems({ phone }, { phone: stored?.phone ?? "" }));
+    const records = directory.changes(pickup);
+    const summary = records.contact_id ? "" : problemSummary(deliveryProblems({ phone }, { phone: card?.phone ?? "" }));
     if (summary) { setError(summary); return; }
     setSaving(true); setError(""); setWarning("");
     try {
-      const changed: Record<string, unknown> = {};
-      const was = (key: keyof ProjectAddressee) => String(stored?.[key] ?? "").trim();
+      const fields: Record<string, unknown> = {};
+      const was = (key: keyof ProjectAddressee) => String(card?.[key] ?? "").trim();
       const text: Array<[keyof ProjectAddressee, string]> = [["receiver", receiver], ["phone", phone], ["contact", contact]];
-      for (const [key, value] of text) if (value.trim() !== was(key)) changed[key] = value.trim();
-      if (!pickup && point.trim() !== was("shipping_point")) changed.shipping_point = point.trim();
-      if (delivery !== (stored?.terms ?? "")) changed.terms = delivery || null;
+      for (const [key, value] of text) if (value.trim() !== was(key)) fields[key] = value.trim();
+      if (!pickup && point.trim() !== was("shipping_point")) fields.shipping_point = point.trim();
+      if (delivery !== (card?.terms ?? "")) fields.terms = delivery || null;
       const wantedCarrier = pickup ? PICKUP_CARRIER : carrier.trim();
-      if (delivery && (delivery !== (stored?.terms ?? "") || (carrierTrip && wantedCarrier !== was("carrier")))) changed.carrier = wantedCarrier;
-      if (updType !== (stored?.upd_type ?? "")) changed.upd_type = updType || null;
-      if (canManage) for (const [key] of REQUISITES) if (requisites[key].trim() !== was(key)) changed[key] = requisites[key].trim();
-      if (plan.plan_date !== (stored?.plan_date ?? "")) changed.plan_date = plan.plan_date || null;
-      if (plan.note.trim() !== (stored?.note ?? "").trim()) changed.note = plan.note.trim();
-      const answer = Object.keys(changed).length ? await shippingApi.saveAddressee({ project, version: stored?.version ?? 0, ...changed }) : null;
+      if (delivery && (delivery !== (card?.terms ?? "") || (carrierTrip && wantedCarrier !== was("carrier")))) fields.carrier = wantedCarrier;
+      if (updType !== (card?.upd_type ?? "")) fields.upd_type = updType || null;
+      if (canManage) for (const [key] of REQUISITES) if (requisites[key].trim() !== was(key)) fields[key] = requisites[key].trim();
+      if (plan.plan_date !== (card?.plan_date ?? "")) fields.plan_date = plan.plan_date || null;
+      if (plan.note.trim() !== (card?.note ?? "").trim()) fields.note = plan.note.trim();
+      const changed = withRecords(fields, records);
+      const answer = Object.keys(changed).length ? await shippingApi.saveAddressee({ project, version: card?.version ?? 0, ...changed }) : null;
+      if (answer) adopt(answer.addressee);
       await onSaved();
       if (answer?.warnings?.length) { setWarning(answer.warnings.join(" ")); return; }
       close();
     } catch (reason) {
+      directory.refused(reason);
       setError(failureText(reason, "Не удалось сохранить данные отправки"));
     } finally { setSaving(false); }
   };
@@ -71,7 +86,7 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
       <p className="ship-data-sub">{customer || "Заказчик не указан"} · доставка по умолчанию для КБ проекта</p>
       <div>
         <DeliveryFields className="delivery-wide" values={{ receiver, contact, phone, shipping_point: point, terms: delivery, carrier, upd_type: updType }}
-          stored={{ phone: stored?.phone ?? "" }}
+          stored={{ phone: card?.phone ?? "" }} directory={directory}
           onChange={(patch) => {
             if (patch.receiver !== undefined) setReceiver(patch.receiver);
             if (patch.contact !== undefined) setContact(patch.contact);
@@ -114,22 +129,26 @@ export function ItemDeliveryWindow({ project, items: initial, close, onSaved, em
   const [conflict, setConflict] = useState(false);
   const [refreshed, setRefreshed] = useState(false);
   const single = items.length === 1;
+  const directory = useDirectory({ project, stored: commonRecords(items), prefill: false, inherited: inheritedRecords(items) });
+  const records = directory.changes(draft.terms === "САМОВЫВОЗ");
+  const picked = Object.keys(records).length > 0;
   const changed = DELIVERY_FIELDS.filter((key) => edited[key] && items.some((item) =>
     (draft[key] || "").trim() !== (item.effective[key] ?? "").trim()));
   const save = async () => {
-    if (saving || conflict || !changed.length) return;
+    if (saving || conflict || (!changed.length && !picked)) return;
     const summary = problemSummary(deliveryProblems(draft, { phone: items[0].effective.phone ?? "" }));
-    if (summary && changed.includes("phone")) { setError(summary); return; }
+    if (summary && changed.includes("phone") && !records.contact_id) { setError(summary); return; }
     setSaving(true); setError("");
-    const fields = Object.fromEntries(changed.map((key) => [
+    const fields = withRecords(Object.fromEntries(changed.map((key) => [
       key, key === "terms" || key === "upd_type" ? draft[key] || null : draft[key].trim(),
-    ])) as Partial<DeliveryValues>;
+    ])) as Partial<DeliveryValues>, records);
     const changes = items.map((item) => ({ item_index: item.item_index, version: item.version, fields }));
     try {
       if (single) await shippingApi.saveItemAddressee(project, changes[0]);
       else await shippingApi.saveItemAddressees(project, changes);
       await onSaved(); close();
     } catch (reason) {
+      directory.refused(reason);
       setError(failureText(reason, "Доставка КБ не сохранена"));
       setConflict(reason instanceof ApiError && reason.status === 409);
     } finally { setSaving(false); }
@@ -151,7 +170,7 @@ export function ItemDeliveryWindow({ project, items: initial, close, onSaved, em
   };
   const body = <>
     <p className="ship-data-sub">{items.map((item) => item.item_index).join(", ")}</p>
-    <DeliveryFields values={draft as DeliveryDraft} stored={{ phone: items[0].effective.phone ?? "" }} disabled={saving}
+    <DeliveryFields values={draft as DeliveryDraft} stored={{ phone: items[0].effective.phone ?? "" }} disabled={saving} directory={directory}
       mixed={Object.fromEntries(DELIVERY_FIELDS.filter((key) => !edited[key] && items.some((item) => item.effective[key] !== items[0].effective[key])).map((key) => [key, true]))}
       onChange={(patch) => {
         const moved = (Object.keys(patch) as DeliveryKey[]).filter((key) => patch[key] !== draft[key]);
@@ -163,8 +182,8 @@ export function ItemDeliveryWindow({ project, items: initial, close, onSaved, em
   </>;
   const title = `Доставка · ${project} · ${single ? items[0].item_index : `${items.length} КБ`}`;
   if (!embedded) {
-    return <ProjectWindow title={title} label={`Доставка КБ · ${project}`} size="m" busy={saving} close={close} dirty={changed.length > 0} onSubmit={() => void save()}
-      primary={{ label: saving ? "Сохраняю…" : "Сохранить доставку", disabled: conflict || !changed.length, hint: conflict ? "данные изменились" : undefined }}>
+    return <ProjectWindow title={title} label={`Доставка КБ · ${project}`} size="m" busy={saving} close={close} dirty={changed.length > 0 || picked} onSubmit={() => void save()}
+      primary={{ label: saving ? "Сохраняю…" : "Сохранить доставку", disabled: conflict || (!changed.length && !picked), hint: conflict ? "данные изменились" : undefined }}>
       {body}
       {conflict && <div><button type="button" className="secondary" disabled={saving} onClick={() => void refresh()}>Обновить данные</button></div>}
     </ProjectWindow>;
@@ -175,7 +194,7 @@ export function ItemDeliveryWindow({ project, items: initial, close, onSaved, em
     <div className="ship-actions">
       {conflict && <button type="button" className="secondary" disabled={saving} onClick={() => void refresh()}>Обновить данные</button>}
       <span className="ship-actions-end"><button type="button" className="secondary" onClick={close}>Отмена</button>
-        <button className="primary" disabled={saving || conflict || !changed.length}>{saving ? "Сохраняем…" : "Сохранить"}</button></span>
+        <button className="primary" disabled={saving || conflict || (!changed.length && !picked)}>{saving ? "Сохраняем…" : "Сохранить"}</button></span>
     </div>
   </form>;
 }

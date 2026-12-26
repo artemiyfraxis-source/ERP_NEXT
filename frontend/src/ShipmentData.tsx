@@ -12,6 +12,7 @@ import { ScanDeviceLine } from "./ScanAgent";
 import { useCanPrint, useCanScan } from "./rights";
 import { openShippingForms } from "./shippingPrint";
 import { formatDate } from "./format";
+import { useDirectory, withRecords } from "./CustomerPicker";
 import { DeliveryFields, deliveryProblems, problemSummary } from "./deliveryFields";
 import { normalizePhone } from "./phone";
 import { shipmentDispatchStage, type DispatchStage } from "./dispatchStage";
@@ -24,7 +25,7 @@ import { shopNow } from "./serverTime";
    Кладовщик может внести их сам теми же полями. Чего не хватает — решает сервер (`missing_data`, `missing_ship`):
    экран только показывает его слова. */
 
-/** В выпадашках только ЭДО и бумажный (владелец 02.12.2026); «Без УПД» ставится кнопкой «—» у типа УПД. */
+/** В выпадашках только ЭДО и бумажный (владелец 02.12.2026); «Без УПД» ставится ссылкой «без УПД» (в таблице — «—») у типа УПД. */
 export const UPD_TYPES: Array<[UpdType, string]> = [["ЭДО", "ЭДО"], ["БУМАГА", "Бумажный"]];
 export const updLabel = (value: string | null | undefined) => (value === "БЕЗ УПД" ? "Без УПД" : UPD_TYPES.find(([key]) => key === value)?.[1] ?? "");
 
@@ -120,11 +121,13 @@ const readDataUrl = (file: File) => new Promise<{ name: string; type: string; ba
 });
 
 /** Кнопка «—»: «данных нет, отправляем без них». */
-export function DashButton({ onClick, label, on = false, title = "Данных нет — отправляем без них", disabled = false }: {
+export function DashButton({ onClick, label, on = false, title = "Данных нет — отправляем без них", disabled = false, text = "" }: {
   onClick: () => void; label: string; on?: boolean; title?: string; disabled?: boolean;
+  /** Словами вместо «—»: там, где рядом нет легенды таблицы. */
+  text?: string;
 }) {
-  return <button type="button" className={on ? "dashbtn on" : "dashbtn"} title={title} aria-label={`Нет данных: ${label}`} disabled={disabled}
-    onMouseDown={(event) => event.preventDefault()} onClick={onClick}>—</button>;
+  return <button type="button" className={text ? "link-button" : on ? "dashbtn on" : "dashbtn"} title={title} aria-label={`Нет данных: ${label}`} disabled={disabled}
+    onMouseDown={(event) => event.preventDefault()} onClick={onClick}>{text || "—"}</button>;
 }
 
 /** «Ждёт данных: адрес доставки, № УПД» или «Готова к отгрузке»; `ship` — со списком для «Отгрузить» (с треком ТК). */
@@ -226,6 +229,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
   const carrierTrip = delivery === "ДОСТАВКА ТК";
   const noUpd = updType === "БЕЗ УПД";
   const edoType = updType === "ЭДО";
+  const directory = useDirectory({ project: shipment.lines[0]?.project ?? "", name: shipment.customer, stored: shipment, enabled: canEditHead && !shipped });
   // Распознавание идёт долго, а его ответ приходит из замыкания кнопки: свежее состояние — через ref.
   const latest = useRef({ shipment, updNumber, edoType });
   latest.current = { shipment, updNumber, edoType };
@@ -266,14 +270,20 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
   const coarse = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
   const reading = scan.scanning || applying;
 
+  /** Окно правит то, что сохранил сервер: запись справочника могла измениться, самовывоз — стереть ТК и адрес. */
+  const adopt = (next: Shipment) => {
+    directory.reset(); setShipment(next); setReceiver(next.receiver ?? ""); setContact(next.contact ?? ""); setPhone(next.phone ?? ""); setPoint(next.shipping_point ?? "");
+    setDelivery(next.terms ?? (isPickup(next.carrier) ? "САМОВЫВОЗ" : "")); setCarrier(isPickup(next.carrier) ? "" : next.carrier ?? "");
+  };
   const save = async () => {
     if (!canEdit) return;
-    const summary = canEditHead ? problemSummary(deliveryProblems({ phone }, { phone: shipment.phone })) : "";
+    const records = canEditHead && !shipped ? directory.changes(pickup) : {};
+    const summary = canEditHead && !records.contact_id ? problemSummary(deliveryProblems({ phone }, { phone: shipment.phone })) : "";
     if (summary) { setError(summary); return; }
     setSaving(true); setError(""); setWarning("");
     try {
       let current = shipment;
-      const head: Record<string, unknown> = {};
+      let head: Record<string, unknown> = {};
       const wantedCarrier = pickup ? PICKUP_CARRIER : (carrier ?? "").trim();
       if (canEditHead) {
         if (receiver.trim() !== (shipment.receiver ?? "").trim()) head.receiver = receiver.trim();
@@ -283,9 +293,10 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
         if (delivery && delivery !== shipment.terms) head.terms = delivery;
         if (delivery && wantedCarrier !== (shipment.carrier ?? "").trim()) head.carrier = wantedCarrier;
         if (!shipped && !pickup && (point ?? "").trim() !== (shipment.shipping_point ?? "").trim()) head.shipping_point = point.trim();
+        head = withRecords(head, records);
       }
       let warnings: string[] = [];
-      if (Object.keys(head).length) { const answer = await shippingApi.head(shipment.id, { version: current.version, ...head }); current = answer.shipment; warnings = answer.warnings ?? []; }
+      if (Object.keys(head).length) { const answer = await shippingApi.head(shipment.id, { version: current.version, ...head }); current = answer.shipment; warnings = answer.warnings ?? []; adopt(current); setWarehouseNote(current.note); }
       const number = noUpd ? "" : updNumber.trim();
       const day = noUpd ? "" : updDate;
       const url = removedUrl && current.upd_url === removedUrl ? "" : current.upd_url;
@@ -295,11 +306,13 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
           version: current.version, upd_type: updType || null, upd_number: number, upd_date: day || null,
           upd_url: url, track_number: current.track_number,
         })).shipment;
+        setShipment(current); setUpdType(current.upd_type ?? ""); setUpdNumber(current.upd_number); setUpdDate(current.upd_date ?? ""); setRemovedUrl("");
       }
       await onSaved();
       if (warnings.length) { setWarning(warnings.join(" ")); return; }  // самовывоз не хранит ТК и адрес: окно остаётся и говорит об этом
       close();
     } catch (reason) {
+      directory.refused(reason);
       setError(failureText(reason, "Не удалось сохранить данные отправки"));
       // Часть полей могла сохраниться: список и версия обновятся, окно остаётся открытым.
       try { await onSaved(); } catch { /* ошибку сохранения уже видно */ }
@@ -321,7 +334,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
         {[...new Set(shipment.lines.map((line) => line.project))].map((name) => <PackDecision key={name} project={name} editable={canEdit} />)}</div>}
       <div className="ship-block"><h3>{shipped ? "Доставка и УПД" : "Адрес и доставка"}</h3>
         <DeliveryFields values={{ receiver, contact, phone, shipping_point: point, terms: delivery, carrier, upd_type: updType }}
-          stored={{ phone: shipment.phone }} readOnly={!canEditHead} updLocked={!canEdit} showDash={canEditHead} noUpd={noUpd}
+          stored={{ phone: shipment.phone }} directory={directory} readOnly={!canEditHead} updLocked={!canEdit} showDash={canEditHead} noUpd={noUpd}
           hide={shipped ? ["receiver", "contact", "phone", "shipping_point"] : []}
           required={{ terms: packed && !delivery, carrier: packed && carrierTrip && !carrier, upd_type: packed && !updType }}
           onChange={(patch) => {
@@ -383,8 +396,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
           setSaving(true); setError(""); setDeliveryNotice("");
           try {
             const { shipment: refreshed } = await shippingApi.head(shipment.id, { version: shipment.version, refresh_delivery: true });
-            setShipment(refreshed); setReceiver(refreshed.receiver ?? ""); setContact(refreshed.contact ?? ""); setPhone(refreshed.phone ?? ""); setPoint(refreshed.shipping_point ?? "");
-            setDelivery(refreshed.terms ?? ""); setCarrier(isPickup(refreshed.carrier) ? "" : refreshed.carrier ?? ""); setUpdType(refreshed.upd_type ?? "");
+            adopt(refreshed); setUpdType(refreshed.upd_type ?? "");
             setDeliveryNotice("Доставка обновлена. Перепечатайте этикетки и документы.");
             await onSaved();
           } catch (reason) { setError(failureText(reason, "Не удалось обновить доставку КБ")); }

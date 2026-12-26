@@ -25,8 +25,9 @@ from app.shared.notifications import (
     publish_notification,
 )
 
+from .customers_references import chosen_records, project_customer_name, shipment_records
 from .domain import (
-    ADDRESSEE_CARD_FIELDS, ItemAddressee, item_delivery,
+    ADDRESSEE_CARD_FIELDS, ID_FIELDS, ItemAddressee, delivery_records, item_delivery, kept_records,
     HISTORY_CORRECTION_LIMITS, AcceptanceAct, normalize_phone_input, ActStock, DeliveryTerms, GoodLots, FinishedGood, GoodMove, GoodsState, MoveContext, MoveKind, PackPermission, ProjectAddressee, ProjectAssembly, Shipment, ShipmentLine,
     ShipmentStatus, ShippingValidationError, StockLot, LotOrigin, LotTransfer, kb_lot_article, StoredFile, UpdType, balance_moves, check_boxes, effective_address, packed_by_index,
     no_upd_offered, shipping_gaps, plan_project_queue, whole_order_accepted, require_whole, BeyondOrder, boxes_with_added, upd_identity, upd_text,
@@ -309,6 +310,9 @@ class CreateShipmentCommand:
     idempotency_key: str = ""
     # Количество больше остатка заказа допущено явно (см. `check_beyond_order`).
     confirm_beyond_order: bool = False
+    # Записи справочника заказчиков: их текст встаёт в отправку вместо присланного.
+    address_id: UUID | None = None
+    contact_id: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -687,6 +691,10 @@ class ItemAddresseeChange:
     inherit: tuple[str, ...] = ()
 
 
+def item_addressee_id(project: str, item_index: str) -> UUID:
+    return uuid5(NAMESPACE_URL, f"shipping-item-addressee:{project}:{item_index}")
+
+
 def set_item_addressees(project: str, changes: Sequence[ItemAddresseeChange], actor: Actor, now: datetime,
                         uow: UnitOfWork, catalog: Callable) -> Sequence[ItemAddressee]:
     project = normalize_project_number(project)
@@ -695,6 +703,7 @@ def set_item_addressees(project: str, changes: Sequence[ItemAddresseeChange], ac
     with uow:
         uow.lock_projects([project])
         known = catalog(uow, project)
+        name, card = project_customer_name(uow, project), uow.addressees.get(project)
         pending = []
         for change in changes:
             if change.item_index not in known:
@@ -703,7 +712,9 @@ def set_item_addressees(project: str, changes: Sequence[ItemAddresseeChange], ac
             if change.version != current.version:
                 raise ConcurrentShippingUpdate(f"Доставка {change.item_index} изменилась после загрузки формы")
             try:
-                edited = current.edit(change.fields, change.inherit)
+                fields, chosen, _ = chosen_records(
+                    uow, change.fields, current, project, name, current.receiver or (card.receiver if card is not None else ""))
+                edited = current.edit(fields, change.inherit, chosen)
             except ValueError as error:
                 raise ShippingValidationError(str(error)) from error
             pending.append((current, edited))
@@ -712,7 +723,7 @@ def set_item_addressees(project: str, changes: Sequence[ItemAddresseeChange], ac
             if edited != current:
                 edited = replace(edited, version=current.version + 1, updated_by=actor.name, updated_at=now)
                 uow.item_addressees.add(edited)
-                _audit(uuid5(NAMESPACE_URL, f"shipping-item-addressee:{project}:{edited.item_index}"),
+                _audit(item_addressee_id(project, edited.item_index),
                        "shipping.item_addressee_set", actor, now,
                        {"project": project, "item_index": edited.item_index, "version": edited.version,
                         "overridden": sorted(edited.overridden)}, uow)
@@ -724,7 +735,13 @@ def set_item_addressees(project: str, changes: Sequence[ItemAddresseeChange], ac
 def _resolve_destinations(lines, uow: UnitOfWork, own: dict | None = None, customer: str = "",
                           cards: dict | None = None, receiver_fallback: str = "") -> dict:
     """Resolve every requested KB before reserving numbers, permissions, or stock."""
-    resolved = []
+    return _resolve_delivery(lines, uow, own, customer, cards, receiver_fallback)[0]
+
+
+def _resolve_delivery(lines, uow: UnitOfWork, own: dict | None = None, customer: str = "",
+                      cards: dict | None = None, receiver_fallback: str = "") -> tuple[dict, dict]:
+    """(текст доставки, ссылки на справочник, откуда он) — одни на все КБ; ссылка у всех та же или никакой."""
+    resolved, records = [], []
     sources = dict(cards or {})
     items = {}
     for line in lines:
@@ -734,15 +751,26 @@ def _resolve_destinations(lines, uow: UnitOfWork, own: dict | None = None, custo
         if key not in items:
             items[key] = {item.item_index: item for item in uow.item_addressees.for_project(line.project)}
         good = uow.goods.get(line.finished_good_id)
-        address, _ = item_delivery(sources[key], items[key].get(line.item_index),
-                                   customer or (good.customer if good else "") or receiver_fallback, own)
+        item = items[key].get(line.item_index)
+        address, provenance = item_delivery(sources[key], item, customer or (good.customer if good else "") or receiver_fallback, own)
         resolved.append(address)
+        records.append(delivery_records(sources[key], item, provenance))
     if not resolved:
         raise ShippingValidationError("Не выбрано ни одной позиции с количеством")
     if any(address != resolved[0] for address in resolved[1:]):
         names = ", ".join(dict.fromkeys(f"{line.project} / {line.item_index}" for line in lines))
         raise ShippingValidationError(f"Разные данные доставки у КБ: {names}. Создайте отдельные отправки или задайте общий адрес отправки.")
-    return resolved[0]
+    return resolved[0], {key: value if all(other[key] == value for other in records) else None for key, value in records[0].items()}
+
+
+def _stored_receiver(lines, uow: UnitOfWork) -> str:
+    """Организация, которую отправка взяла бы у доставки КБ или карточек проектов."""
+    for line in lines:
+        item, card = uow.item_addressees.get(line.project, line.item_index), uow.addressees.get(line.project)
+        for source in (item, card):
+            if source is not None and source.receiver.strip():
+                return source.receiver
+    return ""
 
 
 # Заявка с ключом повтора получает id из ключа: первичный ключ сам не даст завести её дважды.
@@ -767,6 +795,8 @@ def create_shipment_fingerprint(command: CreateShipmentCommand) -> str:
         "no_docs": command.no_docs, "grant_pack": command.grant_pack,
         "lines": [[str(line.good_id), _plain(line.quantity), line.grn.strip()] for line in command.lines],
         "stock_lots": [[str(item.lot_id), str(item.good_id), _plain(item.quantity)] for item in command.stock_lots],
+        # Записи справочника — только когда выбраны: отпечатки прежних запросов не меняются.
+        **{key: str(getattr(command, key)) for key in ID_FIELDS if getattr(command, key) is not None},
     }
     return sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -819,9 +849,13 @@ def _create_shipment(
         lines.append(ShipmentLine.create(good, requested.quantity))
     if not lines:
         raise ShippingValidationError("Не выбрано ни одной позиции с количеством")
-    values = _resolve_destinations(lines, uow,
-        {key: getattr(command, key) for key in ADDRESSEE_CARD_FIELDS}, command.customer,
-        receiver_fallback=command.receiver_fallback)
+    name = command.customer.strip() or project_customer_name(uow, lines[0].project)
+    own, chosen, _ = chosen_records(uow, {
+        **{key: getattr(command, key) for key in ADDRESSEE_CARD_FIELDS},
+        **{key: getattr(command, key) for key in ID_FIELDS if getattr(command, key) is not None},
+    }, None, lines[0].project, name, _stored_receiver(lines, uow))
+    values, records = _resolve_delivery(lines, uow, own, command.customer, receiver_fallback=command.receiver_fallback)
+    records, customer_id = shipment_records(uow, {**records, **chosen}, lines[0].project, name)
     card = uow.addressees.get(lines[0].project)
     # Document defaults must also agree across projects; never attach the first project's UPD silently.
     documents = []
@@ -847,6 +881,7 @@ def _create_shipment(
         manager=command.actor.name, note=str(command.note or "").strip() or (card.note if card is not None else ""),
         lines=tuple(lines),
         manager_id=command.actor.id, inherited=frozenset(), id=shipment_id, delivery_snapshot_at=command.now,
+        records=records, customer_id=customer_id,
     )
     uow.shipments.add(shipment)
     transferred = _transfer_stock_lots(shipment, command.stock_lots, command.actor, command.now, uow)
@@ -1331,27 +1366,27 @@ def _before_after(before, after, fields) -> dict:
     return details
 
 
-def project_customer_name(uow: UnitOfWork, project: str) -> str:
-    """Чей проект: заказчик первой КБ готовой продукции, у которой он написан, — одно правило для карточки, прихода,
-    связи со справочником и списка названий без заказчика."""
-    return next((good.customer for good in uow.goods.for_project(project) if str(good.customer or "").strip()), "")
-
-
-def _remember_delivery(uow: UnitOfWork, project: str, actor: Actor, now: datetime, *, customer: str = "", **values) -> None:
+def _remember_delivery(uow: UnitOfWork, project: str, actor: Actor, now: datetime, *, customer: str = "", source=None) -> None:
     """Справочник заказчиков (01.12.2026): каждая запись данных доставки пополняет накопленное у заказчика — если он в
     справочнике есть. Название, которого там нет, остаётся текстом проекта: заказчика заводит человек. Проект привязан к
-    тому, чей он (`project_customer_name`), а пока ГП нет — остаётся у прежнего; `customer` — заказчик самой отправки."""
+    тому, чей он (`project_customer_name`), а пока ГП нет — остаётся у прежнего; `customer` — заказчик самой отправки.
+    `source` — карточка или отправка: текст, взятый из самого справочника, не копится."""
     own = project_customer_name(uow, project)
     name = customer.strip() or own
     if not name:
         known = uow.customers.for_project(project)
         name = known.name if known is not None else ""
+    if not name:
+        return
 
     def unlinked(former) -> None:
         _audit(former.id, "shipping.customer_project_unlinked", actor, now, {"customer": former.name, "project": project, "source": own or name}, uow)
 
-    if name:
-        uow.customers.remember(project=project, customer=name, now=now, project_name=own or name, unlinked=unlinked, **values)
+    values = {} if source is None else {
+        "address": "" if source.address_id else source.shipping_point, "contact": "" if source.contact_id else source.contact,
+        "phone": "" if source.contact_id else source.phone, "carrier": source.carrier,
+        "upd_type": source.upd_type.value if source.upd_type else None}
+    uow.customers.remember(project=project, customer=name, now=now, project_name=own or name, unlinked=unlinked, **values)
 
 
 def _addressee_id(project: str) -> UUID:
@@ -1373,8 +1408,9 @@ def _set_project_addressee(command: SetProjectAddresseeCommand, uow: UnitOfWork)
     current = uow.addressees.get(project) or ProjectAddressee.empty(project)
     if command.expected_version is not None and command.expected_version != current.version:
         raise ConcurrentShippingUpdate("Адресат проекта изменился после загрузки формы")
+    fields, chosen, _ = chosen_records(uow, command.fields, current, project, project_customer_name(uow, project), current.receiver)
     try:
-        edited = current.edit(command.fields)
+        edited = current.edit(fields, chosen)
     except ValueError as error:
         if isinstance(error, ShippingValidationError):
             raise
@@ -1384,14 +1420,11 @@ def _set_project_addressee(command: SetProjectAddresseeCommand, uow: UnitOfWork)
     updated = replace(edited, version=current.version + 1, updated_by=command.actor.name, updated_at=command.now)
     uow.addressees.add(updated)
     _audit(_addressee_id(project), "shipping.addressee_set", command.actor, command.now, {
-        "project": project, "fields": sorted(command.fields),
-        **_before_after(current, updated, command.fields),
+        "project": project, "fields": sorted({**command.fields, **fields}),
+        **_before_after(current, updated, {**command.fields, **fields}),
     }, uow)
     if command.track_directory:
-        _remember_delivery(
-            uow, project, command.actor, command.now, address=updated.shipping_point, contact=updated.contact, phone=updated.phone,
-            carrier=updated.carrier, upd_type=updated.upd_type.value if updated.upd_type else None,
-        )
+        _remember_delivery(uow, project, command.actor, command.now, source=updated)
     if updated.note != current.note:
         publish_notification(uow.outbox, notification_requested(
             key=f"shipping:warehouse-comment:{project}:v{updated.version}", now=command.now,
@@ -1400,16 +1433,25 @@ def _set_project_addressee(command: SetProjectAddresseeCommand, uow: UnitOfWork)
                   + (updated.note or "Комментарий для склада очищен")),
             kind="ship", reference=project, audiences=(STOREKEEPER_AUDIENCE,), link=place("intake", q=project),
         ))
+    follow_card(project, updated, command.actor, command.now, uow)
+    return current, updated
+
+
+def follow_card(project: str, card: ProjectAddressee, actor: Actor, now: datetime, uow: UnitOfWork) -> None:
+    """Прежние отправки без снимка доставки идут за карточкой проекта, пока не уехали."""
     for shipment in uow.shipments.open_for_project(project):
-        followed = shipment.follow(updated)
+        followed = shipment.follow(card)
         if followed is not shipment:
             uow.shipments.add(followed)
-            _audit(shipment.id, "shipping.head_followed_project", command.actor, command.now, {"project": project}, uow)
-    return current, updated
+            _audit(shipment.id, "shipping.head_followed_project", actor, now, {"project": project}, uow)
 
 
 def _card(shipment: Shipment, uow: UnitOfWork) -> ProjectAddressee | None:
     return uow.addressees.get(shipment.lines[0].project) if shipment.lines else None
+
+
+def _customer_name(shipment: Shipment, uow: UnitOfWork) -> str:
+    return shipment.customer.strip() or (project_customer_name(uow, shipment.lines[0].project) if shipment.lines else "")
 
 
 def edit_shipment_head(command: EditHeadCommand, uow: UnitOfWork) -> Shipment:
@@ -1419,24 +1461,28 @@ def edit_shipment_head(command: EditHeadCommand, uow: UnitOfWork) -> Shipment:
         if command.refresh_delivery:
             if fields:
                 raise ShippingValidationError("Обновление доставки КБ выполняется отдельно от правки полей")
-            fields = _resolve_destinations(shipment.lines, uow, customer=shipment.customer)
+            fields, records = _resolve_delivery(shipment.lines, uow, customer=shipment.customer)
             if shipment.status in {ShipmentStatus.SHIPPED, ShipmentStatus.CLOSED, ShipmentStatus.CANCELLED}:
                 raise ShippingValidationError("Обновить доставку можно только до отгрузки")
             updated = replace(shipment, **fields, inherited=frozenset(), delivery_snapshot_at=command.now,
                               version=shipment.version + 1)
+            records, customer_id = shipment_records(uow, records, shipment.lines[0].project, _customer_name(shipment, uow))
+            updated = updated.with_records(kept_records(shipment, updated, records), customer_id)
             if not updated.receiver:
                 raise ShippingValidationError("Организация не может быть пустой")
         else:
-            updated = shipment.edit_head(fields, _card(shipment, uow))
+            if shipment.status not in ACTIVE_SHIPMENT_STATUSES:
+                shipment.edit_head({}, None)  # уехавшая отправка — отказ раньше, чем разбор выбранной записи
+            fields, chosen, customer_id = chosen_records(
+                uow, fields, shipment, shipment.lines[0].project if shipment.lines else "", _customer_name(shipment, uow),
+                shipment.receiver)
+            updated = shipment.edit_head(fields, _card(shipment, uow), chosen, customer_id)
+            fields = {**command.fields, **fields}
         if updated is shipment:
             return shipment
         uow.shipments.add(updated)
         if updated.lines and command.track_directory:
-            _remember_delivery(
-                uow, updated.lines[0].project, command.actor, command.now, customer=updated.customer, address=updated.shipping_point,
-                contact=updated.contact, phone=updated.phone, carrier=updated.carrier,
-                upd_type=updated.upd_type.value if updated.upd_type else None,
-            )
+            _remember_delivery(uow, updated.lines[0].project, command.actor, command.now, customer=updated.customer, source=updated)
         _audit(shipment.id, "shipping.head_edited", command.actor, command.now,
                {"fields": sorted(fields), "refresh_delivery": command.refresh_delivery,
                 **_before_after(shipment, updated, fields)}, uow)
@@ -2073,7 +2119,8 @@ def ship_project(command: ProjectShipCommand, uow: UnitOfWork) -> ProjectShipRes
             raise ConcurrentShippingUpdate("Адресат проекта изменился после загрузки формы")
 
         if command.addressee_fields:
-            proposed = current.edit(command.addressee_fields)
+            proposed = current.edit(*chosen_records(
+                uow, command.addressee_fields, current, project, project_customer_name(uow, project), current.receiver)[:2])
             _resolve_destinations(
                 [ShipmentLine.create(uow.goods.get(line.good_id), line.quantity) for line in requested], uow,
                 cards={normalize_project_number(project): proposed},
@@ -2146,9 +2193,9 @@ def _pack_into(
         if good is None:
             raise KeyError(f"Finished good not found: {item.good_id}")
         goods.append((good, Decimal(item.quantity)))
-    delivery = _resolve_destinations([ShipmentLine.create(good, quantity) for good, quantity in goods], uow, {},
-                                     customer, receiver_fallback=project)
-    grown = target.add_pieces(goods, delivery)
+    delivery, records = _resolve_delivery([ShipmentLine.create(good, quantity) for good, quantity in goods], uow, {},
+                                          customer, receiver_fallback=project)
+    grown = target.add_pieces(goods, delivery, *shipment_records(uow, records, project, customer))
     uow.shipments.add(grown)
     raised = _raise_for_request(grown, command.actor, command.now, uow)
     picked, taken = _pick(grown, command.actor, command.now, uow, {item.good_id: item.grn for item in requested},

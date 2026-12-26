@@ -9,6 +9,8 @@ export interface SectionMode {
   editing: boolean;
   draft: Record<string, string>;
   set: (name: string, value: string) => void;
+  /** Открыть правку блока изнутри: карандаш или «внести» у поля, которое правится только вместе с блоком. */
+  start: () => void;
 }
 export const SectionContext = createContext<SectionMode | null>(null);
 export const useSection = () => useContext(SectionContext);
@@ -72,7 +74,7 @@ export function changedValues(draft: Record<string, string>, values: Record<stri
   return Object.fromEntries(Object.entries(draft).filter(([name, value]) => value.trim() !== (values[name] ?? "").trim()));
 }
 
-export function EditSection({ title, editable, values, onSave, children, extra, className = "intake-panel", scope = "" }: {
+export function EditSection({ title, editable, values, onSave, children, extra, className = "intake-panel", scope = "", pending = false, onEditing }: {
   title: string;
   /** Есть хоть одно поле, которое можно править: без него кнопки «Редактировать» нет. */
   editable: boolean;
@@ -86,27 +88,32 @@ export function EditSection({ title, editable, values, onSave, children, extra, 
   className?: string;
   /** Область для вопроса «закрыть без сохранения?» (id отправки). */
   scope?: string;
+  /** Несохранённое, которого нет среди полей (выбранная запись справочника). */
+  pending?: boolean;
+  /** Правка блока открылась или закрылась (сохранена, отменена). */
+  onEditing?: (editing: boolean) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const changed = changedValues(draft, values);
-  const dirty = editing && Object.keys(changed).length > 0;
+  const unchanged = !Object.keys(changed).length && !pending;
+  const dirty = editing && !unchanged;
 
   useUnsavedGuard(dirty, title, scope);
 
-  const start = () => { setDraft({}); setError(""); setEditing(true); };
-  const cancel = () => { setDraft({}); setError(""); setEditing(false); };
+  const start = () => { setDraft({}); setError(""); setEditing(true); onEditing?.(true); };
+  const cancel = () => { setDraft({}); setError(""); setEditing(false); onEditing?.(false); };
   const save = async () => {
     if (saving) return;
-    if (!Object.keys(changed).length) { cancel(); return; }
+    if (unchanged) { cancel(); return; }
     setSaving(true); setError("");
-    try { await onSave(changed); setDraft({}); setEditing(false); }
+    try { await onSave(changed); cancel(); }
     catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setSaving(false); }
   };
-  const mode: SectionMode = { editing, draft, set: (name, value) => setDraft((current) => ({ ...current, [name]: value })) };
+  const mode: SectionMode = { editing, draft, start, set: (name, value) => setDraft((current) => ({ ...current, [name]: value })) };
 
   return <section className={`${className} edit-section${editing ? " editing" : ""}`} aria-label={title}>
     <header className="edit-section-head">

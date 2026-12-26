@@ -30,6 +30,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+const writes = () => calls.filter((call) => call.method !== "GET");
 const show = (shipment: DispatchShipment, onShipment = vi.fn(), canHistory = false, onConflict = vi.fn()) => render(<IntakeShipmentInfo shipment={shipment} gaps={shipment.missing_ship}
   rights={{ canEdit: true, canHistory }} pl="PL1" dn="DN1" onShipment={onShipment} onHistory={vi.fn()} onConflict={onConflict} />);
 
@@ -89,9 +90,10 @@ describe("IntakeShipmentInfo", () => {
     const recipient = within(screen.getByRole("region", { name: "Получатель" }));
     fireEvent.click(recipient.getByRole("button", { name: "Изменить: Получатель" }));
     fireEvent.change(recipient.getByRole("textbox", { name: "Получатель" }), { target: { value: "Петров" } });
-    fireEvent.keyDown(recipient.getByRole("textbox", { name: "Получатель" }), { key: "Enter" });
-    await waitFor(() => expect(calls).toHaveLength(2));
-    expect(calls[1]).toMatchObject({ url: "/api/shipping/shipments/s1/head", body: { version: 3, contact: "Петров" } });
+    fireEvent.submit(recipient.getByRole("textbox", { name: "Получатель" }));  // Enter в поле
+    await waitFor(() => expect(writes()).toHaveLength(2));
+    expect(writes()[1].url).toBe("/api/shipping/shipments/s1/head");
+    expect(writes()[1].body).toEqual({ version: 3, contact: "Петров" });
   });
 
   it("carrier comment is saved by its own request; copy buttons for track, phone and address", async () => {
@@ -124,7 +126,7 @@ describe("IntakeShipmentInfo", () => {
     show(base, onShipment, false, onConflict);
     fireEvent.click(screen.getByRole("button", { name: "Изменить: Получатель" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Получатель" }), { target: { value: "Петров" } });
-    fireEvent.keyDown(screen.getByRole("textbox", { name: "Получатель" }), { key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Отгрузка изменилась — данные обновлены, повторите");
     expect(onConflict).toHaveBeenCalledTimes(1);
     expect(onShipment).not.toHaveBeenCalled();
@@ -140,19 +142,22 @@ describe("IntakeShipmentInfo", () => {
     expect(screen.getByRole("region", { name: "Доставка" }).querySelector('[data-label="ТК"]')).toHaveTextContent("—");
   });
 
-  it("an empty required field is a warm «внести»: it opens right there, «—» stores the dash, and «Ждём» is gone", async () => {
+  it("an empty required field is a warm «внести»: it opens the block, «—» stores the dash, and «Ждём» is gone", async () => {
     const onShipment = vi.fn();
     show({ ...base, phone: "", shipping_point: "", missing_ship: ["телефон получателя", "адрес доставки"] } as DispatchShipment, onShipment);
     expect(screen.queryByText("Ждём")).not.toBeInTheDocument();
     const recipient = within(screen.getByRole("region", { name: "Получатель" }));
     fireEvent.click(recipient.getByRole("button", { name: "внести: Телефон" }));
-    fireEvent.click(recipient.getByRole("button", { name: "Нет данных: Телефон" }));
+    await waitFor(() => expect(recipient.getByRole("textbox", { name: "Телефон" })).toHaveFocus());
+    fireEvent.click(recipient.getByRole("button", { name: "Нет данных: телефон" }));
+    fireEvent.click(recipient.getByRole("button", { name: "Сохранить" }));
     await waitFor(() => expect(onShipment).toHaveBeenCalledWith(expect.objectContaining({ phone: "—" })));
-    expect(calls[0]).toMatchObject({ url: "/api/shipping/shipments/s1/head", method: "PUT", body: { version: 3, phone: "—" } });
+    expect(writes()[0]).toMatchObject({ url: "/api/shipping/shipments/s1/head", method: "PUT", body: { version: 3, phone: "—" } });
+    await waitFor(() => expect(recipient.getByRole("button", { name: "внести: Телефон" })).toHaveFocus());
     fireEvent.click(recipient.getByRole("button", { name: "внести: Адрес" }));
-    fireEvent.change(recipient.getByRole("textbox", { name: "Адрес" }), { target: { value: "Тула, ул. Мира 1" } });
-    fireEvent.keyDown(recipient.getByRole("textbox", { name: "Адрес" }), { key: "Enter" });
-    await waitFor(() => expect(calls.at(-1)?.body).toMatchObject({ shipping_point: "Тула, ул. Мира 1" }));
+    fireEvent.change(recipient.getByRole("textbox", { name: "Адрес доставки" }), { target: { value: "Тула, ул. Мира 1" } });
+    fireEvent.click(recipient.getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(writes().at(-1)?.body).toEqual({ version: 3, shipping_point: "Тула, ул. Мира 1" }));
   });
 
   it("the УПД type select offers only ЭДО and Бумажный; «—» sets «Без УПД»", async () => {

@@ -739,12 +739,19 @@ def test_directory_commands_never_touch_a_shipment_or_a_card(env):
         assert session.query(ShipmentRow).count() == 1
         shipment = session.scalar(select(ShipmentRow))
         assert (shipment.customer_id, shipment.address_id, shipment.contact_id) == (None, None, None)
-    before = dump(sessions)["shipments"], client.get("/api/shipping/project-addressees").json()
+
+    def texts():
+        """Всё, кроме ссылок на справочник: их разбор ставит, текст и версию — нет."""
+        card = client.get("/api/shipping/project-addressees").json()["addressees"][0]
+        (sent,) = client.get("/api/shipping/shipments").json()["shipments"]
+        return [{key: item for key, item in row.items() if key not in ("customer_id", "address_id", "contact_id")} for row in (card, sent)]
+
+    before = texts()
     (customer,) = client.get(URL).json()["customers"]
     customer = ok(sort(client, customer, value(customer, "address"), "add"))
     customer = ok(edit(client, customer, name="ООО «Лютик»", inn=INN))
     ok(client.post(f"{URL}/{customer['id']}/archive", json={"version": customer["version"]}))
-    assert (dump(sessions)["shipments"], client.get("/api/shipping/project-addressees").json()) == before
+    assert texts() == before
 
 
 # ------------------------------------------------------------------ отправки и история заказчика

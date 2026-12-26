@@ -1,7 +1,9 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, failureText, shippingApi, shippingFailureText } from "./api";
 import { CARRIERS, isPickupShipment, needsTrack, termsText } from "./carriers";
-import { EditSection } from "./EditSection";
+import { useDirectory, type Directory, type RecordIds } from "./CustomerPicker";
+import { DELIVERY_FIELD_LABELS, DeliveryFields, type DeliveryDraft, type DeliveryKey } from "./deliveryFields";
+import { EditSection, useSection } from "./EditSection";
 import { formatDay, formatNumber } from "./format";
 import { daysUntil } from "./productionGraph";
 import { overdue } from "./ShipmentCard";
@@ -14,8 +16,9 @@ import { shipmentTitle } from "./shipmentTitle";
 import { editableKeys, PartialSaveError, saveShipment, storedValue, type DraftKey, type ShipmentDraft } from "./shipmentSaves";
 
 /* Данные одной отправки на экране «Приёмка с производства» (владелец 26.11, v2): блоки «Документы», «Доставка»,
-   «Получатель» и полоса «Ждём · Срок · комментарии · Организация». Каждое поле с правкой сервера правится на месте
-   (карандаш) или всем блоком («Редактировать»); вычисляемое («Ждём», PL/DN, даты отгрузки) — только чтение.
+   «Получатель» и полоса «Срок · комментарии». Каждое поле с правкой сервера правится на месте (карандаш) или всем блоком
+   («Редактировать»); вычисляемое (PL/DN, даты отгрузки) — только чтение. «Получатель» правится целиком: адрес и получатель
+   выбираются из справочника заказчика, а организация и телефон идут вместе с ними.
    После отгрузки шапка — только «Исправить историю…» (руководитель), документы — дополнить. */
 
 const dash = <span className="muted">—</span>;
@@ -53,7 +56,7 @@ export interface ShipmentInfoRights {
 export const CONFLICT_TEXT = "Отгрузка изменилась — данные обновлены, повторите";
 const conflicted = (reason: unknown) => reason instanceof ApiError && reason.status === 409;
 
-export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, onShipment, onHistory, onConflict }: {
+interface ShipmentInfoProps {
   shipment: DispatchShipment;
   rights: ShipmentInfoRights;
   /** Прежнее «Ждём» убрано (02.12.2026): пустое поле само светится «внести». Параметр оставлен, чтобы экраны не менялись. */
@@ -67,7 +70,12 @@ export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, o
   onHistory: () => void;
   /** 409 «Отгрузка изменилась»: перечитать отправку (данные экрана). */
   onConflict: () => Promise<void> | void;
-}) {
+}
+
+/** Другая отправка — другой блок: ни набранное, ни «перепечатайте PL…» прежней к ней не переходят. */
+export function IntakeShipmentInfo(props: ShipmentInfoProps) { return <ShipmentInfo key={props.shipment.id} {...props} />; }
+
+function ShipmentInfo({ shipment, rights, pl, dn, deliveryButton, onShipment, onHistory, onConflict }: ShipmentInfoProps) {
   const name = shipmentTitle(shipment);
   const editable = editableKeys(shipment, rights.canEdit);
   const can = (key: DraftKey) => editable.has(key);
@@ -79,24 +87,26 @@ export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, o
   const pickup = isPickupShipment(shipment);
   const noUpd = shipment.upd_type === "БЕЗ УПД";
 
+  const [warning, setWarning] = useState("");
   /** Одна правка: шапка → документы → «Для перевозчика»; что успело сохраниться — в экран, отказ — словами сервера. */
-  const save = async (draft: ShipmentDraft) => {
-    try { onShipment(await saveShipment(shipment, draft)); }
+  const save = async (draft: ShipmentDraft, records?: RecordIds) => {
+    setWarning("");
+    try { onShipment(await saveShipment(shipment, draft, records, (said) => setWarning(said.join(" ")))); }
     catch (reason) {
       const cause = reason instanceof PartialSaveError ? reason.cause : reason;
-      if (conflicted(cause)) { await onConflict(); throw new Error(CONFLICT_TEXT); }
+      if (conflicted(cause)) { await onConflict(); throw new Error(CONFLICT_TEXT, { cause }); }
       if (reason instanceof PartialSaveError) {
         if (reason.saved) onShipment(reason.shipment);
-        throw new Error(shippingFailureText(reason.cause, "Не удалось сохранить отправку") + (reason.saved ? " Часть полей сохранена." : ""));
+        throw new Error(shippingFailureText(reason.cause, "Не удалось сохранить отправку") + (reason.saved ? " Часть полей сохранена." : ""), { cause });
       }
-      throw new Error(shippingFailureText(reason, "Не удалось сохранить отправку"));
+      throw new Error(shippingFailureText(reason, "Не удалось сохранить отправку"), { cause });
     }
   };
   const one = (key: DraftKey) => (value: string) => save({ [key]: value });
   const values = (keys: DraftKey[]) => Object.fromEntries(keys.map((key) => [key, storedValue(shipment, key)]));
   const codes = gapCodes(shipment);
   /** Пустое обязательное поле: тёплая «внести» открывает поле прямо здесь, «—» — «данных нет». */
-  const GAP_CODE: Partial<Record<DraftKey, string>> = { receiver: "receiver", phone: "phone", shipping_point: "shipping_point", terms: "terms", carrier: "carrier",
+  const GAP_CODE: Partial<Record<DraftKey, string>> = { terms: "terms", carrier: "carrier",
     upd_type: "upd_type", upd_number: "upd_number", track_number: "track_number" };
   const field = (key: DraftKey, label: string, extra: Partial<Parameters<typeof InlineField>[0]> = {}) => {
     const code = GAP_CODE[key];
@@ -163,11 +173,11 @@ export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, o
 
   const docKeys: DraftKey[] = ["upd_type", "upd_number", "upd_date"];
   const deliveryKeys: DraftKey[] = ["terms", "carrier", "track_number"];
-  const recipientKeys: DraftKey[] = ["contact", "phone", "shipping_point"];
-  const stripKeys: DraftKey[] = ["deadline", "note", "tk_note", "receiver"];
+  const stripKeys: DraftKey[] = ["deadline", "note", "tk_note"];
   const any = (keys: DraftKey[]) => keys.some(can);
 
   return <div className="intake-info">
+    {warning && <p className="warning-inline" role="status">Сохранено. {warning}</p>}
     <div className="intake-panels">
       <EditSection scope={shipment.id} title="Документы" editable={any(docKeys)} values={values(docKeys)} onSave={save}>
         <div className="intake-fields">
@@ -192,14 +202,7 @@ export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, o
           {places > 0 && readOnly("Вес брутто, кг", (shipment.weight ?? "").trim() || dash)}
         </div>
       </EditSection>
-      <EditSection scope={shipment.id} title="Получатель" editable={any(recipientKeys)} values={values(recipientKeys)} onSave={save} extra={historyButton}>
-        <div className="intake-fields">
-          {field("contact", "Получатель", { maxLength: 255 })}
-          {field("phone", "Телефон", { kind: "tel", maxLength: 128, after: (shipment.phone ?? "").trim() ? <CopyButton text={shipment.phone.trim()} label="телефон" /> : null })}
-          {field("shipping_point", "Адрес", { wide: true, maxLength: 1000, display: pickup ? <span className="muted">самовывоз</span> : undefined,
-            after: !pickup && (shipment.shipping_point ?? "").trim() ? <CopyButton text={shipment.shipping_point.trim()} label="адрес" /> : null })}
-        </div>
-      </EditSection>
+      <RecipientSection shipment={shipment} editable={any([...RECIPIENT_KEYS])} gaps={codes} onSave={save} extra={historyButton} />
     <EditSection scope={shipment.id} title="Срок и комментарии" className="intake-panel intake-strip-section" editable={any(stripKeys)} values={values(stripKeys)} onSave={save}>
       <div className="intake-strip">
         {field("deadline", "Срок", { kind: "date", display: shipment.deadline ? <DeadlineText shipment={shipment} /> : undefined })}
@@ -208,9 +211,66 @@ export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, o
           {shipment.shipped_at ? formatDay(shipment.shipped_at) : dash}</span></div>}
         {field("note", "Комментарий для склада", { kind: "textarea", maxLength: 5000, dataLabel: "Комментарий для склада" })}
         {field("tk_note", "Для перевозчика", { kind: "textarea", maxLength: 5000 })}
-        {field("receiver", "Организация", { maxLength: 512 })}
       </div>
     </EditSection>
     </div>
+  </div>;
+}
+
+const RECIPIENT_KEYS = ["receiver", "contact", "phone", "shipping_point"] as const;
+type RecipientKey = typeof RECIPIENT_KEYS[number];
+
+/** Блок «Получатель»: «Редактировать», карандаш и «внести» открывают весь блок — те же поля, что в остальных окнах доставки. */
+function RecipientSection({ shipment, editable, gaps, onSave, extra }: {
+  shipment: DispatchShipment; editable: boolean; gaps: string[]; onSave: (draft: ShipmentDraft, records: RecordIds) => Promise<void>; extra: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const pickup = isPickupShipment(shipment);
+  const directory = useDirectory({ project: shipment.lines[0]?.project ?? "", name: shipment.customer, stored: shipment, enabled: open, prefill: false });
+  const records = directory.changes(pickup);
+  const stored = Object.fromEntries(RECIPIENT_KEYS.map((key) => [key, storedValue(shipment, key)])) as Record<RecipientKey, string>;
+  return <EditSection scope={shipment.id} title="Получатель" editable={editable} values={stored} extra={extra} pending={Object.keys(records).length > 0}
+    onEditing={(editing) => { setOpen(editing); directory.reset(); }} onSave={(draft) => onSave(draft, records).catch((reason: unknown) => { directory.refused(reason); throw reason; })}>
+    <RecipientFields shipment={shipment} stored={stored} editable={editable} gaps={gaps} pickup={pickup} directory={directory} />
+  </EditSection>;
+}
+
+function RecipientFields({ shipment, stored, editable, gaps, pickup, directory }: {
+  shipment: DispatchShipment; stored: Record<RecipientKey, string>; editable: boolean; gaps: string[]; pickup: boolean; directory: Directory;
+}) {
+  const section = useSection()!;
+  const box = useRef<HTMLDivElement>(null);
+  const wanted = useRef<RecipientKey | null>(null);
+  const idle = () => !document.activeElement || document.activeElement === document.body;
+  // Открыли с одного поля — курсор в нём (когда справочник ответил и вид полей ясен); закрыли — обратно на его карандаш.
+  useEffect(() => {
+    const key = wanted.current;
+    if (!key || !(section.editing ? directory.ready : true) || !idle()) return;
+    if (section.editing) (box.current?.querySelector<HTMLElement>(`:is(input, button)[aria-label="${DELIVERY_FIELD_LABELS[key]}"], [aria-label="${DELIVERY_FIELD_LABELS[key]}"] button`))?.focus();
+    else { box.current?.querySelector<HTMLElement>(`[data-key="${key}"] :is(.gap-cell-btn, .inline-field-pencil:not([hidden]))`)?.focus(); wanted.current = null; }
+  }, [section.editing, directory.ready]);
+  if (section.editing) return <div ref={box}><DeliveryFields className="delivery-panel" directory={directory} stored={{ phone: stored.phone }} showDash
+    values={{ ...stored, terms: shipment.terms ?? (pickup ? "САМОВЫВОЗ" : ""), carrier: "", upd_type: "", ...section.draft } as DeliveryDraft} hide={["terms", "carrier", "upd_type"]}
+    onChange={(patch) => { for (const key of RECIPIENT_KEYS) if (patch[key as DeliveryKey] !== undefined) section.set(key, patch[key as DeliveryKey]!); }} /></div>;
+  const begin = (key: RecipientKey) => { wanted.current = key; section.start(); };
+  const show = (key: RecipientKey, label: string, { wide = false, copy = "", linked = false } = {}) => {
+    const text = stored[key].trim();
+    const gap = editable && gaps.includes(key);
+    return <div data-key={key} className={`intake-field ${gap ? "gap-field" : "inline-field"}${wide ? " wide" : ""}`}>
+      <span className="intake-field-label">{label}{linked && text && <> <span className="delivery-mark">из справочника</span></>}</span>
+      <span className="intake-field-value" data-label={label}>
+        {/* Скрытая «ручка» — как у `GapCell hook`: главная кнопка карточки открывает первое пустое поле через неё. */}
+        {gap ? <><button type="button" className="gap-cell-btn" aria-label={`внести: ${label}`} onClick={() => begin(key)}>внести</button>
+          <button type="button" className="inline-field-pencil" hidden aria-hidden="true" tabIndex={-1} onClick={() => begin(key)} /></> : <>
+          {key === "shipping_point" && pickup ? <span className="muted">самовывоз</span> : text || dash}
+          {copy && text && !(key === "shipping_point" && pickup) && <CopyButton text={text} label={copy} />}
+          {editable && <button type="button" className="inline-field-pencil" aria-label={`Изменить: ${label}`} title={`Изменить: ${label}`} onClick={() => begin(key)} />}</>}
+      </span></div>;
+  };
+  return <div ref={box} className="intake-fields">
+    {show("receiver", "Организация")}
+    {show("contact", "Получатель", { linked: Boolean(shipment.contact_id) })}
+    {show("phone", "Телефон", { copy: "телефон" })}
+    {show("shipping_point", "Адрес", { wide: true, copy: "адрес", linked: Boolean(shipment.address_id) && !pickup })}
   </div>;
 }

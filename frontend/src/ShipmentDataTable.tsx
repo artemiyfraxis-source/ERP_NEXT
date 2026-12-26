@@ -100,7 +100,7 @@ export function GapCell({ label, kind = "text", options = [], value, dash, fileL
         {options.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
         {draft && !options.some(([key]) => key === draft) && <option value={draft}>{draft}</option>}</select>
       : <input {...common} type={kind === "date" ? "date" : kind} onChange={(event) => { setDraft(event.target.value); setError(""); }} />}
-    {dash !== undefined && <DashButton label={label} title={dash === DASH ? undefined : "УПД нет — отправляем без него"} onClick={() => void send(dash)} />}
+    {dash !== undefined && <DashButton label={label} text={hook ? (dash === DASH ? "нет данных" : "без УПД") : ""} title={dash === DASH ? undefined : "УПД нет — отправляем без него"} onClick={() => void send(dash)} />}
     {!error && kind !== "select" && warn?.(draft) && <span className="inline-field-warning tone-warn" role="status">{warn(draft)}</span>}
     {error && <span className="inline-field-error" role="alert">{error}</span>}
   </span>;

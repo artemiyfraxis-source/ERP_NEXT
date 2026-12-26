@@ -38,6 +38,8 @@ export interface LooseName {
   /** unknown, ambiguous, archived, other_inn; незнакомая причина читается как «нет в справочнике». */
   reason: string; candidates: Array<{ id: string; name: string }>;
 }
+/** Заказчик справочника для карточки проекта или отправки; его нет — название с проекта и почему. */
+export interface ProjectCustomer { customer: Customer | null; name: string; reason: string | null }
 export type Fields = Record<string, string | boolean | null>;
 
 const EMPTY = {
@@ -63,6 +65,16 @@ export const customersApi = {
   history: async (id: string): Promise<CustomerHistory> => {
     const answer = await api<Partial<CustomerHistory>>(`${at(id)}/history`);
     return { events: answer.events ?? [], more: Boolean(answer.more) };
+  },
+  /** Чьи адреса и получателей предлагать; прежний сервер этого не знает — null. */
+  ofProject: async (project: string, name = ""): Promise<ProjectCustomer | null> => {
+    try {
+      const answer = await api<Partial<ProjectCustomer>>(`${URL}/of-project?${new URLSearchParams({ project, ...(name ? { name } : {}) })}`);
+      return { customer: answer.customer ? read(answer.customer) : null, name: answer.name ?? "", reason: answer.reason ?? null };
+    } catch (reason) {
+      if (reason instanceof ApiError && (reason.status === 404 || reason.status === 422)) return null;
+      throw reason;
+    }
   },
   /** Сервер без этого списка (прежний) отвечает 404 или 422 — тогда и показывать нечего. */
   names: async (): Promise<LooseName[]> => {
