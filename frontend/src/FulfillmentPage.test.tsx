@@ -357,14 +357,14 @@ it("creates a manual request from warehouse lots picked FIFO, as IssueForm", asy
   expect(screen.getByRole("alert")).toHaveTextContent("Не сохранено: исправьте 1 поле");
   expect(posts).toHaveLength(0);
 
-  fireEvent.change(screen.getByLabelText("Дедлайн"), { target: { value: "2026-10-05" } });
+  fireEvent.change(screen.getByLabelText("Дедлайн"), { target: { value: "2099-10-05" } });
   fireEvent.click(screen.getByRole("button", { name: "Оформить заявку (1 поз.)" }));
 
   await waitFor(() => expect(posts).toHaveLength(1));
   // FIFO: the 2025 lot first, then 2026 by number; the ЖУК lot is another warehouse.
   expect(posts[0].body).toEqual({
     purpose: "48К.13",
-    deadline: "2026-10-05",
+    deadline: "2099-10-05",
     lines: [
       { article: "", name: "Разъём", unit: "шт", requirement: "3", lot_id: "l1" },
       { article: "", name: "Разъём", unit: "шт", requirement: "2", lot_id: "l2" },
@@ -754,21 +754,23 @@ it("creates a request from a calculation link: preview by warehouse, picks and �
   expect(await screen.findByText("Позиций: 3 · полностью: 1 · с недобором: 1 · нет на складе: 1")).toBeInTheDocument();
   expect(posts[0]).toEqual({ path: "/api/issues/calc-preview", body: { url: "https://docs.google.com/spreadsheets/d/X/edit", warehouse: "ЖУК" } });
   expect(screen.getByLabelText("Назначение по расчёту")).toHaveValue("591К.3");
-  expect(screen.getByText("OLD.25.0000009: 10")).toBeInTheDocument();
-  expect(screen.getByText("FRX.26.0000005: 5 (резерв под заявку 3)")).toBeInTheDocument();
-  expect(screen.getByText("недобор 2.5")).toBeInTheDocument();
-  fireEvent.change(screen.getByLabelText("Дедлайн по расчёту"), { target: { value: "2026-10-05" } });
-  fireEvent.click(screen.getByRole("button", { name: "Оформить заявку" }));
+  expect(screen.getByText("OLD.25.0000009: 10 м")).toBeInTheDocument();
+  expect(screen.getByText("FRX.26.0000005: 5 шт (резерв под заявку 3)")).toBeInTheDocument();
+  expect(screen.getByText("недобор 2,5 м")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Дедлайн по расчёту"), { target: { value: "2099-10-05" } });
+  fireEvent.click(screen.getByRole("button", { name: "Оформить заявку (3 поз.)" }));
 
   await waitFor(() => expect(posts).toHaveLength(2));
   expect(posts[1]).toEqual({ path: "/api/issues", body: {
     purpose: "591К.3",
-    deadline: "2026-10-05",
+    deadline: "2099-10-05",
     lines: [
       { article: "", name: "МГТФ 0,35", unit: "м", requirement: "10", lot_id: "l1" },
+      { article: "", name: "МГТФ 0,35", unit: "м", requirement: "2.5" },
       { article: "", name: "Разъём Molex", unit: "шт", requirement: "5", lot_id: "l2" },
+      { article: "", name: "DB-9M", unit: "шт", requirement: "4" },
     ],
-    short_note: ["DB-9M: нет на складе (−4)"],
+    short_note: ["МГТФ 0,35: не хватает 2,5 м", "DB-9M: нет на складе — 4 шт"],
   } });
 });
 
@@ -1340,10 +1342,10 @@ it("issues the ticked КБ of the whole order in one call; a КБ not picked is 
   expect(within(chooser).getByLabelText("Выдать КБ4")).toBeDisabled();
   expect(within(chooser).getByText(/^выдана 05\.10\.2026/)).toBeInTheDocument();
   expect(within(chooser).getByText("сейчас · Зона выдачи")).toBeInTheDocument();
-  expect(within(chooser).getByText(/^Спишется со склада: 1 поз\. по 2 КБ/)).toBeInTheDocument();
+  expect(within(chooser).getByText(/^Спишется со склада: 1 позиция по 2 КБ/)).toBeInTheDocument();
 
   fireEvent.click(within(chooser).getByLabelText("Выдать КБ2"));
-  expect(within(chooser).getByText(/^Спишется со склада: 1 поз\. по 1 КБ/)).toBeInTheDocument();
+  expect(within(chooser).getByText(/^Спишется со склада: 1 позиция по 1 КБ/)).toBeInTheDocument();
   expect(within(chooser).getByRole("button", { name: "Выдать выбранные (1)" })).toBeDisabled();
   fireEvent.change(await within(chooser).findByLabelText("Получил"), { target: { value: "staff-1" } });
   fireEvent.click(within(chooser).getByRole("button", { name: "Выдать выбранные (1)" }));
