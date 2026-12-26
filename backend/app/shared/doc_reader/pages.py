@@ -48,6 +48,10 @@ class OcrUnavailable(RuntimeError):
     """tesseract (or pdftoppm for a PDF) is not installed on this server."""
 
 
+class TurnUnknown(OSError):
+    """The time was over before it became clear how a page lies: a model would make up what stands on a sideways one."""
+
+
 class PictureTooLarge(OSError):
     """A picture of more than PIXELS_MAX pixels (the reason in Russian). An OSError like Pillow's «cannot open»."""
 
@@ -211,11 +215,14 @@ def _osd_turn(tesseract: str, image: Path) -> int | None:
 def page_turn(image: Path) -> int:
     """How far to turn the page (Pillow degrees, counter-clockwise) for it to stand upright: a model reading an
     upside-down УПД makes its lines up (26.10). Tesseract's orientation detection first; when it is not sure, the
-    turn (of 0 / 90 / 270 / 180) that reads the most Russian words. No tesseract — 0 (sent as it lies)."""
+    turn (of 0 / 90 / 270 / 180) that reads the most Russian words. No tesseract — 0 (sent as it lies). TurnUnknown — the
+    time of `until` ended first."""
     try:
         tesseract = _program("tesseract")
     except OcrUnavailable:
         return 0
+    if time_left() <= 0:
+        raise TurnUnknown(image.name)
     detected = _osd_turn(tesseract, image)
     if detected is not None:
         return detected
@@ -236,6 +243,8 @@ def page_turn(image: Path) -> int:
             best, best_words = angle, words
             if words >= UPRIGHT_WORDS:
                 break
+    if best_words < UPRIGHT_WORDS and time_left() <= 0:
+        raise TurnUnknown(image.name)
     return best
 
 

@@ -146,7 +146,9 @@ def reason(cause: Cause) -> str:
             return f"не прочитаны стр. {left[2].replace('.', ', ')} из {left[3]}"
         if left[1] == "text":
             return f"прочитано начало текста: {int(left[2]) * 100 // int(left[3])} % длинного документа"
-        return f"прочитана первая страница из {left[3]}" if left[2] == "1" else f"прочитаны первые {left[2]} страниц из {left[3]}"
+        if left[2] == "1":
+            return f"прочитана первая страница из {left[3]}"
+        return f"прочитаны первые {left[2]} {'страницы' if left[2] in ('2', '3', '4') else 'страниц'} из {left[3]}"
     return REASONS.get(cause.code, REASONS["crashed"])
 
 
@@ -272,18 +274,12 @@ def _spare_text(content: bytes, causes: Sequence[Cause], read: Callable[[], tupl
     if not spare.lines:
         with receipt_ocr.watch() as problems:
             text, left = read()
+        causes = (*causes, *left)
         if rows := tuple(parse_upd_lines(text)):
-            causes = (*causes, *left)
             spare = replace(spare, lines=rows, engine=f"{TEXT_ENGINE} · tesseract", checks=_checks(rows), missing=_missing(rows))
         else:
-            causes = (*causes, Cause("no_rows", TEXT), *_told(problems))
+            causes = tuple(dict.fromkeys((*causes, Cause("no_rows", TEXT), *(cause for cause in _told(problems) if cause.code != NO_TIME or not left))))
     return replace(spare, warning=_warning(causes, bool(spare.lines)), causes=tuple(causes))
-
-
-def _page_number(image: Path) -> int:
-    """«page-07.png» → 7: a page in the middle may not have been drawn."""
-    digits = re.search(r"(\d+)$", image.stem)
-    return int(digits[1]) if digits else 1
 
 
 def _pages_left(content: bytes, read: Sequence[int]) -> tuple[Cause, ...]:
@@ -304,15 +300,8 @@ def _pages_left(content: bytes, read: Sequence[int]) -> tuple[Cause, ...]:
     return (Cause(f"without_{'.'.join(map(str, missing[:20]))}_of_{count}", PICTURES),)
 
 
-def _ocr_pages(images: Sequence[Path]) -> tuple[list[tuple[int, str]], list[int]]:
-    """(page number and tesseract's text of every page there was time for, the numbers of the others)."""
-    texts: list[tuple[int, str]] = []
-    for image in images:
-        text = receipt_ocr.page_text(image) if receipt_ocr.time_left() > 0 else ""
-        if not text and receipt_ocr.time_left() <= 0:
-            break  # not started, or cut off in the middle
-        texts.append((_page_number(image), text))
-    return texts, [_page_number(image) for image in images[len(texts):]]
+def _late(numbers: Sequence[int]) -> tuple[Cause, ...]:
+    return tuple(Cause(NO_TIME, TESSERACT, number) for number in numbers)
 
 
 def _told(problems: Sequence[tuple[str, str]]) -> tuple[Cause, ...]:
@@ -373,17 +362,17 @@ def _model_reading(content: bytes, kind: str, config: receipt_llm.LlmConfig,
                 early.append(Cause("picture_too_large", PICTURES))
                 return []
             for image in drawn:
-                try:  # the pages of an electronic document stand upright
+                try:  # the pages of an electronic document stand upright; one nobody had time to turn is not read
                     jpegs.append(receipt_llm.page_jpeg(image, 0 if text else receipt_ocr.page_turn(image)))
                 except (OSError, SyntaxError):  # a broken picture, or a page cut off by the time; SyntaxError — Pillow's PNG
                     continue
                 images.append(image)
             if drawn and not images:
-                early.append(Cause("picture_damaged", PICTURES))
+                early.append(Cause(NO_TIME if receipt_ocr.time_left() <= 0 else "picture_damaged", PICTURES))
             return jpegs
 
         reading = doc_reader.read_closing(config, text=text, pictures=pictures, types=types, plan=PLAN, clock=time.monotonic)
-        numbers = [_page_number(image) for image in images]
+        numbers = [receipt_ocr.page_number(image) for image in images]
         causes = (*early, *(replace(cause, page=numbers[cause.page - 1]) if cause.page and images else cause
                             for cause in reading.causes))
         if not reading.pages:
@@ -393,17 +382,18 @@ def _model_reading(content: bytes, kind: str, config: receipt_llm.LlmConfig,
         drawn_left = _pages_left(content, numbers) if images else ()
         if text and not reading.read:  # not one page either: the header stands in the text, only the rows are looked for
             def rows() -> tuple[str, tuple[Cause, ...]]:
-                texts, late = _ocr_pages(images)
-                return "\n".join(text for _, text in texts), _pages_left(content, [number for number, _ in texts]) if late else drawn_left
+                texts, late = receipt_ocr.page_texts(images)
+                left = _pages_left(content, [number for number, _ in texts]) if late else drawn_left
+                return "\n".join(text for _, text in texts), (*_late(late), *left)
 
             if (spare := _spare_text(content, causes, rows)) is not None:
                 return spare, causes
         pages = _with_ocr_inns(reading.pages, images) if reading.source == "pages" else reading.pages
         reading = replace(reading, pages=pages)
-        texts, late = _ocr_pages([images[number - 1] for number in reading.failed])
+        texts, late = receipt_ocr.page_texts([images[number - 1] for number in reading.failed])
         fallback = [ScanReading(parse_upd_text(page_text), tuple(parse_upd_lines(page_text)), engine="tesseract")
                     for _, page_text in texts]
-    causes += tuple(Cause(NO_TIME, TESSERACT, number) for number in late)
+    causes += _late(late)
     seen = [number for number in numbers if number not in late]
     causes += _pages_left(content, seen) if late else drawn_left
     if not reading.read:
@@ -462,7 +452,7 @@ def _read_scan(content: bytes, kind: str | None, config: receipt_llm.LlmConfig |
 
 def _tesseract_reading(content: bytes, kind: str, causes: tuple[Cause, ...]) -> ScanReading:
     """Header and rows by the rules off tesseract's text; `causes` — why no model read the file."""
-    with receipt_ocr.watch() as problems:
+    with receipt_ocr.watch() as problems, receipt_ocr.pages_read() as pages:
         try:
             found, note, text = recognise_upd_text(content, kind)
         except (OSError, SyntaxError) as error:
@@ -470,25 +460,31 @@ def _tesseract_reading(content: bytes, kind: str, causes: tuple[Cause, ...]) -> 
             causes = causes or (Cause("picture_too_large" if isinstance(error, PictureTooLarge) else "picture_damaged", PICTURES),)
     lines = tuple(parse_upd_lines(text))
     known = bool(causes)
-    if lines or not found.empty:
-        late = tuple(cause for cause in _told(problems) if cause.code == NO_TIME)
-        causes += _pages_left(content, range(1, PAGES + 1)) or late[:1]
+    causes += _unseen(content, pages) if lines or not found.empty else _late(pages.late)
     if found.empty and lines:
         note = NO_HEADER
     elif found.empty:
         heavy = (Cause("text_too_heavy", TEXT),) if note == TOO_HEAVY else ()
-        causes = tuple(dict.fromkeys((*causes, *heavy, *_told(problems)))) or (Cause("ocr_empty", TESSERACT),)
+        told = (cause for cause in _told(problems) if cause.code != NO_TIME or not pages.late)
+        causes = tuple(dict.fromkeys((*causes, *heavy, *told))) or (Cause("ocr_empty", TESSERACT),)
     # «Распознавание недоступно на сервере» and «Файл слишком тяжёлый» say it themselves.
     warning = "" if note in (OCR_MISSING, TOO_HEAVY) and not known else _warning(causes, bool(lines) or not found.empty)
     return ScanReading(found, lines, note, warning, "tesseract", checks=_checks(lines), missing=_missing(lines), causes=causes)
 
 
+def _unseen(content: bytes, pages: receipt_ocr.PagesRead) -> tuple[Cause, ...]:
+    """What of a file `ocr_text` left out: the pages it had no time for, then those that were not even drawn."""
+    return (*_late(pages.late), *_pages_left(content, pages.read if pages.asked else range(1, PAGES + 1)))
+
+
 def _drawn_text(content: bytes, kind: str | None) -> tuple[str, tuple[Cause, ...]]:
     """Tesseract's text of a PDF whose pages were not drawn yet, and what of it was left out."""
-    try:
-        return receipt_ocr.ocr_text(content, kind), _pages_left(content, range(1, PAGES + 1))
-    except (receipt_ocr.OcrUnavailable, OSError, SyntaxError):
-        return "", ()
+    with receipt_ocr.pages_read() as pages:
+        try:
+            text = receipt_ocr.ocr_text(content, kind)
+        except (receipt_ocr.OcrUnavailable, OSError, SyntaxError):
+            return "", ()
+    return text, _unseen(content, pages)
 
 
 def _line_key(line: UpdLine) -> tuple[str, str, str]:

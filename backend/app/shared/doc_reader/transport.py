@@ -113,10 +113,12 @@ class LlmError(RuntimeError):
 
 
 class Calls:
-    """How many times one document may still ask the service; the pages of it ask at once."""
+    """How many times one document may still ask the service — its pages ask at once — and what the service refused of the
+    parameters: found out once, not on every page."""
 
     def __init__(self, limit: int):
         self._left, self._lock = limit, threading.Lock()
+        self.refused: set[str] = set()
 
     def take(self) -> bool:
         with self._lock:
@@ -128,13 +130,12 @@ class Calls:
 class Plan:
     """The time and the calls of one document somebody waits for, in seconds from its start.
 
-    `total` — when the models stop. A document with a text of its own: the text is asked until `text`, and when no model
-    answered it — its pages until `total`. In each of these the main model leaves the fallback one `fallback` seconds,
-    but no more than `share` of what there is, and is not asked again after a timeout: the same question would take as
-    long. `calls` — requests to the service for the whole document, repeats included."""
+    `total` — when the models stop. The first call of the main model, for a text or a page, waits as long as without a
+    plan: a good answer may take two minutes. After a timeout it is not asked again — the same question would take as long
+    —, the rest is the fallback model's; a repeat after a quick failure leaves that one `fallback` seconds, but no more
+    than `share` of what there is. `calls` — requests to the service for the whole document, repeats included."""
 
     total: float = 200.0
-    text: float = 120.0
     fallback: float = 60.0
     share: float = 0.4
     calls: int = 30
@@ -181,13 +182,20 @@ def _post(config: LlmConfig, payload: dict, timeout: float) -> dict:
 
 
 def complete(config: LlmConfig, model: str, messages: list, options: Mapping[str, object], timeout: float,
-             calls: Calls | None = None) -> dict:
-    """One chat completion; a 400 that names an optional parameter drops it and asks again. `calls` — every request is
-    taken from them, none left — LlmError."""
+             calls: Calls | None = None, clock: Callable[[], float] = time.monotonic) -> dict:
+    """One chat completion; a 400 that names an optional parameter drops it and asks again. With `calls` every request is
+    taken from them, a parameter once refused is not sent again, and what is asked again has only what is left of
+    `timeout`."""
     options = dict(options)
+    ends = clock() + timeout
     while True:
-        if calls is not None and not calls.take():
-            raise LlmError("запросов на документ больше нет", code=NO_CALLS)
+        if calls is not None:
+            options = {name: value for name, value in options.items() if name not in calls.refused}
+            timeout = ends - clock()
+            if timeout <= 0:
+                raise LlmError("время на запрос вышло", code=TIMEOUT, retry=True)
+            if not calls.take():
+                raise LlmError("запросов на документ больше нет", code=NO_CALLS)
         try:
             return _post(config, {"model": model, "messages": messages, **options}, timeout)
         except LlmError as error:
@@ -195,6 +203,8 @@ def complete(config: LlmConfig, model: str, messages: list, options: Mapping[str
             if named is None:
                 raise
             options.pop(named)
+            if calls is not None:
+                calls.refused.add(named)
 
 
 def message_text(answer: dict) -> str:
@@ -245,17 +255,17 @@ def ask(config: LlmConfig, messages: list, options: Mapping[str, object], *, dea
         clock: Callable[[], float] = time.monotonic, call_timeout: float = CALL_TIMEOUT, plan: Plan | None = None,
         calls: Calls | None = None) -> Answer:
     """The main model (one retry on 5xx / 429 / timeout), then the fallback model once — each call within what is left
-    of `deadline`. `label` names the call in the log («стр. 2», «текст PDF»). With a `plan` the fallback model has its own
-    part of that time and the requests are taken from `calls`."""
+    of `deadline`. `label` names the call in the log («стр. 2», «текст PDF»). With a `plan` the main model is
+    not asked again after a timeout, its repeat leaves the fallback one time, and the requests are taken from `calls`."""
     errors: list[str] = []
     causes: list[Cause] = []
     last: LlmError | None = None
     models = config.models()
-    counted = {"calls": calls} if calls is not None else {}
+    counted = {"calls": calls, "clock": clock} if calls is not None else {}
     for by, model, tries in zip((MAIN, FALLBACK), models, (2, 1)):
         kept = min(plan.fallback, (deadline - clock()) * plan.share) if plan and by == MAIN and len(models) > 1 else 0.0
         for attempt in range(tries):
-            remaining = deadline - kept - clock()
+            remaining = deadline - (kept if attempt else 0.0) - clock()
             if remaining < MIN_LEFT:
                 if attempt and kept:
                     break  # the rest is the fallback model's
@@ -272,7 +282,7 @@ def ask(config: LlmConfig, messages: list, options: Mapping[str, object], *, dea
                 errors.append(f"{model}: {error}")
                 causes.append(Cause(error.code, by))
                 last = error
-                if error.retry and not (kept and error.code == TIMEOUT):
+                if error.retry and not (plan and error.code == TIMEOUT):
                     continue
                 break
             usage = answer.get("usage") if isinstance(answer.get("usage"), dict) else {}

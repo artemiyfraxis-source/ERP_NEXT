@@ -10,9 +10,9 @@
 * A seller's or buyer's ИНН failing its check digits gets the valid ИНН of the document's own text beside it
   (`with_text_inns`: the text layer here, tesseract's page in the warehouse) — `closing` puts the misread one right
   by them (27.10.2026: the model read «5256004951» off «5256084961»).
-* With a `Plan` (the warehouse, where a person waits) a text no model answered in time or in form is read page by page,
-  as a scan (`pages_after_text`): 5- and 7-page electronic УПД got no answer as one text (07–08.12.2026). Never after a
-  refusal — a key, the money, too many requests: more calls only make it worse.
+* With a `Plan` (the warehouse, where a person waits) a text no model answered is read page by page, as a scan, while
+  there is time (`pages_after_text`): 5- and 7-page electronic УПД got no answer as one text (07–08.12.2026). Never after
+  a refusal — a key, the money, too many requests: more calls only make it worse.
 * A page neither model read stays None: the warehouse reads it by tesseract, the registry names it in the remarks.
 
 The whole document has `budget` seconds (the warehouse screen waits four minutes; the registry reads in the
@@ -50,6 +50,7 @@ from .transport import (
 
 MIN_TEXT_LETTERS = 200  # fewer Cyrillic letters — a scan without a real text layer
 PARALLEL = 4
+PAGES_LEAST = 15.0  # seconds: with less left the pages of an unanswered text are not drawn any more
 DOCUMENT_BUDGET = 200.0  # seconds for a whole document by default (the warehouse screen's wait)
 
 log = logging.getLogger(__name__)
@@ -210,11 +211,11 @@ def read_closing(config: LlmConfig, *, text: str, pictures: Callable[[], list[by
     calls = Calls(plan.calls) if plan else None
     failed = ClosingReading()
     if text:
-        answer = read_text(config, closing.prompt(tag, text, types=types), clock=clock, budget=plan.text if plan else budget,
+        answer = read_text(config, closing.prompt(tag, text, types=types), clock=clock, budget=plan.total if plan else budget,
                            call_timeout=call_timeout, plan=plan, calls=calls)
         failed = ClosingReading((with_text_inns(answer.data, text),), "text", (answer.model,),
                                 (answer.error,) if answer.error else (), answer.causes)
-        if failed.read or not plan or not pages_after_text(answer.causes):
+        if failed.read or not plan or not pages_after_text(answer.causes) or started + plan.total - clock() < PAGES_LEAST:
             return failed
     jpegs = pictures()
     if not jpegs:
