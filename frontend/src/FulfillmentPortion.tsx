@@ -220,7 +220,7 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
       </div>
       <ReceiverSelect choice={receiver} />
       <h3>Спишется со склада <span className="muted">— норма × изделия, по партиям</span></h3>
-      <div className="table-wrap"><table className="grid wide" aria-label="Спишется со склада"><thead><tr>
+      <div className="table-wrap"><table className="grid wide fb-cards" aria-label="Спишется со склада"><thead><tr>
         <th>Позиция</th><th className="num">Норма на 1 шт</th><th className="num">К выдаче</th><th>Ед.</th><th>ГРН / партия</th></tr></thead>
       <tbody>
         {!valid && <tr><td colSpan={5} className="muted">Введите, на сколько штук выдать.</td></tr>}
@@ -229,10 +229,10 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
           const source = lines.get(item.line_id);
           const norm = source && total ? (need.get(positionKey(source)) ?? 0) / total : null;
           return <tr key={item.line_id}>
-            <td>{item.name || item.article}{item.article && item.name ? <span className="muted"> · {item.article}</span> : null}</td>
-            <td className="num">{norm === null ? "—" : number(norm)}</td>
-            <td className="num"><b>{number(item.quantity)}</b></td><td>{item.unit}</td>
-            <td>{lotText(item.grn, item.package, item.off_book)}{item.off_book && <span className="muted"> · без списания</span>}</td>
+            <td className="text">{item.name || item.article}{item.article && item.name ? <span className="muted"> · {item.article}</span> : null}</td>
+            <td className="num" data-label="Норма на 1 шт">{norm === null ? "—" : number(norm)}</td>
+            <td className="num" data-label="К выдаче"><b>{number(item.quantity)}</b></td><td data-label="Ед.">{item.unit}</td>
+            <td data-label="ГРН / партия">{lotText(item.grn, item.package, item.off_book)}{item.off_book && <span className="muted"> · без списания</span>}</td>
           </tr>;
         })}
       </tbody></table></div>

@@ -64,10 +64,14 @@ function positionsOf(request: FulfillmentRequest): Position[] {
   return issued.length ? issued : all;
 }
 
+/** Строки партий — первыми: годное на склад возвращается только в партию, строка «есть, не заведено» берёт лишь остаток
+ *  (если он годный, сервер откажет и назовёт причину). */
+const lotsFirst = (lines: FulfillmentLine[]) => [...lines].sort((a, b) => Number(!a.lot) - Number(!b.lot));
+
 /** Сумма по позиции раскладывается по её строкам: каждая берёт не больше своего выданного (годное, затем брак). */
 function spread(position: Position, entry: Entry, place: string) {
   let { good, dr: defectReturned, dm: defectMissing } = readEntry(entry, wholeOf(position));
-  return position.lines.map((line) => {
+  return lotsFirst(position.lines).map((line) => {
     let room = Number(line.issued);
     const take = (want: number) => { const part = Math.min(want, room); room = round(room - part); return part; };
     const g = take(good); good = round(good - g);
@@ -201,7 +205,7 @@ function stockPositionsOf(request: FulfillmentRequest): StockPosition[] {
 /** Сумма по позиции раскладывается по строкам: каждая берёт не больше своего остатка (выдано минус уже возвращённое). */
 function spreadNow(position: StockPosition, entry: Entry, place: string) {
   let { good, dr: defectReturned, dm: defectMissing } = readEntry(entry, wholeOf(position));
-  return position.lines.map((line) => {
+  return lotsFirst(position.lines).map((line) => {
     let room = Math.max(0, round(Number(line.issued) - returnedOf(line)));
     const take = (want: number) => { const part = Math.min(want, room); room = round(room - part); return part; };
     const g = take(good); good = round(good - g);

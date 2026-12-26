@@ -141,11 +141,47 @@ it("в возврате только партии, из которых выда�
   expect(screen.queryByText(/PPM\.26\.000015|2 партии/)).not.toBeInTheDocument();
 });
 
+/* Одна позиция: сначала строка «есть, не заведено» (без партии — годное на склад с неё сервер не принимает), потом партия. */
+const mixed = () => [wire({ id: "off", issued: "4", lot: null, off_book: true } as Partial<FulfillmentLine>), wire({ id: "lot", issued: "6" })];
+const sentLines = () => Object.fromEntries(posts.at(-1)!.body.lines.map((item: any) => [item.line_id, [item.returned_good, item.defective_returned, item.defective_missing]]));
+
+it.each([
+  ["3", "", { lot: ["3", "0", "0"] }],
+  ["3", "7", { lot: ["3", "3", "0"], off: ["0", "4", "0"] }],
+  // Больше, чем выдано из партий: остаток уходит строке без партии, и отказывает сервер, — число не подрезается.
+  ["8", "", { lot: ["6", "0", "0"], off: ["2", "0", "0"] }],
+])("«Вернуть на склад»: годное %s и брак «%s» — сначала в строки партий", async (good, defect, expected) => {
+  serve();
+  stockWindow(kit({ lines: mixed() }));
+  type(goodField(), good);
+  type(screen.getByLabelText("Брак возвращён Провод"), defect);
+  fireEvent.click(submitStock());
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(sentLines()).toEqual(expected);
+});
+
+it("«Комплект вернулся»: годное сначала в строки партий", async () => {
+  serve();
+  render(<ReturnWindow requests={[kit({ status: "КБ Возвращена", return_location: "Р-1", lines: mixed() })]} close={noop} done={noop} stale={noop} />);
+  type(screen.getByLabelText("Годное Провод"), "3");
+  fireEvent.click(screen.getByRole("button", { name: /^Провести/ }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(sentLines()).toEqual({ lot: ["3", "0", "0"], off: ["0", "0", "0"] });
+});
+
 it("таблица возврата на телефоне — карточки: у каждого значения подпись", () => {
   serve();
   stockWindow(kit());
   expect(screen.getByRole("table", { name: "Что возвращается на склад" })).toHaveClass("fb-cards");
   expect(goodField().closest("td")).toHaveAttribute("data-label", "Вернуть годное");
+});
+
+it("«Спишется со склада» на телефоне — карточки с подписями", async () => {
+  serve();
+  render(<PortionIssueWindow requests={[kit({ status: "Укомплектован", kb_quantity: 20, pieces_issued: 0, pieces_covered: 20 })]} close={noop} done={noop} stale={noop} />);
+  const table = screen.getByRole("table", { name: "Спишется со склада" });
+  expect(table).toHaveClass("fb-cards");
+  expect((await within(table).findByText("FRX.26.0000001")).closest("td")).toHaveAttribute("data-label", "ГРН / партия");
 });
 
 const portionKit = (extra: Partial<FulfillmentRequest> = {}) => kit({ status: "Укомплектован", kb_quantity: 20, pieces_issued: 0, pieces_covered: 20, ...extra });
