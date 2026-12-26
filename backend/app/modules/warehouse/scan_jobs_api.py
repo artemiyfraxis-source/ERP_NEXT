@@ -33,7 +33,7 @@ from .application import UnitOfWork
 from .domain import RECEIPT_SCAN_PATH
 from .receipts_api import _checked, multipart_file
 from .plain_scans import store_plain_scan
-from .receipts_application import SCAN_FILE_LIMIT, merge_scans, store_edo_file, store_job_scan, store_scan
+from .receipts_application import SCAN_FILE_LIMIT, merge_scans, scan_file_id, store_edo_file, store_job_scan, store_scan
 from .scan_jobs import (
     DONE,
     FAILED,
@@ -52,12 +52,15 @@ from .scan_jobs import (
     vna_control_allowed,
 )
 from .scan_recognition import (
+    NO_FILE as NO_STORED_FILE,
     ScanSources,
     edo_answer,
     edo_names,
     job_view,
+    pick_up_lost,
     readings_kept,
     recognise_job,
+    reread,
     scan_sources,
 )
 
@@ -261,6 +264,29 @@ async def merge_receipt_scans(
     return await run_in_threadpool(_merge, request, background, payload.files, principal, now, uow_factory)
 
 
+class ScanRereadInput(BaseModel):
+    file: str = Field(max_length=255)  # the scan's link, as every answer carries it («scan_file»)
+
+
+@router.post("/receipts/scan-reread")
+def reread_scan(
+    payload: ScanRereadInput,
+    request: Request,
+    background: BackgroundTasks,
+    principal: Annotated[Principal, Depends(warehouse_edit_principal)],  # as the upload of the file
+    now: Annotated[datetime, Depends(shop_now)],
+    uow_factory: UowFactory,
+) -> dict:
+    """«Прочитать заново»: the stored scan is read once more; answers the job view to poll, like the upload. While one
+    such job waits for its answer the same one comes back."""
+    file_id = scan_file_id(payload.file)
+    if file_id is None:
+        raise HTTPException(status_code=404, detail=NO_STORED_FILE)
+    job = _checked(lambda: reread(uow_factory(), file_id, principal.actor, now))
+    _recognise_later(background, uow_factory, scan_sources(request, uow_factory), job)
+    return job_view(job)
+
+
 class AgentClaimInput(BaseModel):
     host: str = Field(default="", max_length=128)
     machine_id: str = Field(default="", max_length=scan_agents.MACHINE_ID_MAX)
@@ -441,6 +467,7 @@ AgentHeartbeatInput.model_rebuild()
 @router.post("/scan/agent/claim", response_class=AgentJSON)
 def scan_agent_claim(
     request: Request,
+    background: BackgroundTasks,
     _agent: Annotated[Principal, Depends(scan_agent_principal)],
     now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
@@ -452,6 +479,8 @@ def scan_agent_claim(
     machine_id = _queue(lambda: agent_machine(uow_factory(), _agent.actor.id, who.machine_id))
     machine_id = scan_agents.touch(uow_factory(), machine_id=machine_id, host=who.host, ip_seen=_client_ip(request),
                                    now=now)
+    # The agents ask all day long: the clock of a scan left without an answer by a restart.
+    background.add_task(pick_up_lost, uow_factory, scan_sources(request, uow_factory), now)
     if "vna_control" in kinds and vna_control_allowed(uow_factory(), _agent.actor.id, _agent.scopes):
         from app.workflows.vna_measurement_api import claim_session_command
 

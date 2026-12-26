@@ -136,6 +136,36 @@ class ScanReading:
         return bool(self.causes) and (bool(_left(self.causes)) or not (self.complete and (self.lines or not self.found.empty)))
 
 
+def _unread(reading: ScanReading) -> frozenset[int]:
+    """The pages of the file its reading left out (0 — the end of a long text). A sheet's own pages of a merge are not
+    counted: then the merged reading passes for one that saw them."""
+    pages: set[int] = set()
+    for cause in reading.causes:
+        if cause.page == 0 and (left := _LEFT_OUT.fullmatch(cause.code)):
+            if left[1] == "first":
+                pages.update(range(int(left[2]) + 1, int(left[3]) + 1))
+            else:
+                pages.update(map(int, left[2].split(".")) if left[1] == "without" else (0,))
+    return frozenset(pages)
+
+
+def why_old_stays(old: ScanReading, new: ScanReading) -> str:
+    """The same file read twice: «» — the new reading takes the place of the old one, else why it does not. An old record
+    says itself how whole it is (`complete`, its rows) — one without causes may be anything. A reading that saw fewer
+    pages never takes the place of rows that may stand on them (sheets of a merge beyond the drawn ten)."""
+    said = why(new.causes) or "прочитано меньше, чем было"
+    lost_header = new.found.empty and not old.found.empty
+    if not old.lines:
+        return said if lost_header and not new.lines else ""
+    if lost_header or not new.lines or _unread(new) - _unread(old):
+        return said
+    whole = lambda reading: reading.complete and not _left(reading.causes)  # noqa: E731
+    fewer = len(new.lines) < len(old.lines)
+    if whole(new):
+        return f"строк стало меньше: {len(new.lines)}, было {len(old.lines)}" if fewer and whole(old) else ""
+    return said if whole(old) or fewer else ""
+
+
 def reason(cause: Cause) -> str:
     """The cause in Russian, short, without a dot."""
     if cause.code.startswith("http_") and cause.code[5:].isdigit():
