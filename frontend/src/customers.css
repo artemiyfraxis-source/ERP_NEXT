@@ -7,7 +7,7 @@
   .customers-page table.grid.wide > thead > tr > th.grow:not(.dt-w) { width: auto !important; }
 }
 .calendar-chip.cust-loose:not(.active) { background: var(--chip-warning-bg); color: var(--chip-warning-fg); font-weight: 600; }
-.cust-status { min-height: 32px; margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; font-size: 13px; overflow-wrap: anywhere; }
+.cust-status { min-height: 32px; margin: 0 0 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; font-size: 13px; overflow-wrap: anywhere; }
 .cust-stack { display: grid; justify-items: start; gap: 2px; }
 .cust-stack .link-button { text-align: left; white-space: normal; }
 td .cust-acts { justify-content: flex-start; }

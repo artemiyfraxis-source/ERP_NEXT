@@ -247,7 +247,7 @@ export function PickCustomerWindow({ source, candidates, customers, save, close 
   return <PageWindow label="Это тот же, что…" size="s" close={close} initialFocus="input" scanRefusal={SCAN_REFUSED}>
     <form className="panel cust-form" onKeyDown={(event) => { typed.fromScanner(event); }} onSubmit={(event) => void submit(event)}>
       <header><h2>Это тот же, что…</h2><button type="button" className="cust-x td-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
-      <p>Название на проекте «{source}» — это заказчик:</p>
+      <p>На проекте написано: <b>{source}</b>. Это заказчик:</p>
       <input type="search" name="customer_search" autoComplete="off" spellCheck={false} aria-label="Найти заказчика" placeholder="Название, ИНН или № проекта" value={state.query} onChange={(event) => change({ query: event.target.value })} />
       <div className="cust-pick-list" role="radiogroup" aria-label="Заказчик">
         {group("Похожие", found.filter((row) => candidates.has(row.id)))}
