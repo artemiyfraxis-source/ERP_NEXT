@@ -373,7 +373,17 @@ it("names the customers directory events and their details in Russian", () => {
 it("has a label for every detail key the customers directory writes", () => {
   const keys = ["name", "inn", "kpp", "comment", "default_terms", "default_carrier", "verified_by", "text", "consignee", "person", "phone"];
   const written = Object.fromEntries([...keys.flatMap((key) => [[`before_${key}`, "а"], [`after_${key}`, "б"]]),
-    ...[...keys, "customer", "kind", "value", "record", "decision", "main", "was_main", "record_restored", "record_archived", "carrier_cleared"]
+    ...[...keys, "customer", "kind", "value", "record", "decision", "main", "was_main", "record_restored", "record_archived", "carrier_cleared",
+    "source", "projects", "linked", "released", "followed"]
       .map((key) => [key, "в"])]);
   expect(auditDetails(written, "shipping.customer_edited")).not.toMatch(/прочее|[a-z]_/);
+});
+
+it("shows how many cards and shipments a decision of the directory touched, not where", () => {
+  expect(auditDetails({ customer: "ООО «Ромашка»", kind: "address", value: "г. Тула", record: "г. Тула", value_id: "15a1ac70-e92c-4a5f-ad12-4a14d7ee5138",
+    linked: "2", linked_to: [["card", "901К.1", ""], ["shipment", "15a1ac70-e92c-4a5f-ad12-4a14d7ee5138", ""]] }, "shipping.customer_value_added")).toBe(
+    "заказчик: ООО «Ромашка» · вид: адрес · значение: г. Тула · запись справочника: г. Тула · поставлено в карточках и отправках: 2");
+  expect(auditEventName("shipping.head_followed_record")).toBe("Отправка изменена вслед за справочником");
+  expect(auditDetails({ project: "901К.1", before_phone: "+7 900 000-00-01", after_phone: "+7 900 000-00-02" }, "shipping.head_followed_record")).toBe(
+    "проект: 901К.1 · телефон было: +7 900 000-00-01 · телефон стало: +7 900 000-00-02");
 });

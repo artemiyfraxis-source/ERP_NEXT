@@ -691,6 +691,10 @@ class ItemAddresseeChange:
     inherit: tuple[str, ...] = ()
 
 
+def item_addressee_id(project: str, item_index: str) -> UUID:
+    return uuid5(NAMESPACE_URL, f"shipping-item-addressee:{project}:{item_index}")
+
+
 def set_item_addressees(project: str, changes: Sequence[ItemAddresseeChange], actor: Actor, now: datetime,
                         uow: UnitOfWork, catalog: Callable) -> Sequence[ItemAddressee]:
     project = normalize_project_number(project)
@@ -718,7 +722,7 @@ def set_item_addressees(project: str, changes: Sequence[ItemAddresseeChange], ac
             if edited != current:
                 edited = replace(edited, version=current.version + 1, updated_by=actor.name, updated_at=now)
                 uow.item_addressees.add(edited)
-                _audit(uuid5(NAMESPACE_URL, f"shipping-item-addressee:{project}:{edited.item_index}"),
+                _audit(item_addressee_id(project, edited.item_index),
                        "shipping.item_addressee_set", actor, now,
                        {"project": project, "item_index": edited.item_index, "version": edited.version,
                         "overridden": sorted(edited.overridden)}, uow)
@@ -1452,6 +1456,8 @@ def edit_shipment_head(command: EditHeadCommand, uow: UnitOfWork) -> Shipment:
             if not updated.receiver:
                 raise ShippingValidationError("Организация не может быть пустой")
         else:
+            if shipment.status not in ACTIVE_SHIPMENT_STATUSES:
+                shipment.edit_head({}, None)  # уехавшая отправка — отказ раньше, чем разбор выбранной записи
             fields, chosen, customer_id = chosen_records(
                 uow, fields, shipment, shipment.lines[0].project if shipment.lines else "", _customer_name(shipment, uow))
             updated = shipment.edit_head(fields, _card(shipment, uow), chosen, customer_id)

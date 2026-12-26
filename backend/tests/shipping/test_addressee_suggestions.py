@@ -14,6 +14,9 @@ from tests.shipping.test_project_ship import env  # noqa: F401
 
 
 def good(client, project, customer, index="КБ1"):
+    with app.state.shipping_uow_factory() as uow:  # заказчика заводит человек: приход и карточка его не заводят
+        uow.customers.ensure(customer, datetime(2026, 11, 1, 9, 0))
+        uow.commit()
     response = client.post("/api/shipping/goods", json={
         "project": project, "item_index": index, "customer": customer, "name": "Жгут", "ordered": "5", "unit": "шт",
     })

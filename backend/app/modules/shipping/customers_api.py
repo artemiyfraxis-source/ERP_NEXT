@@ -17,8 +17,9 @@ from app.shared.http_auth import Principal, shipping_view_principal
 
 from .customers import CustomerSummary, OldValue, Usage
 from .customers_application import (
-    ADDED, ADDRESS, CONTACT, HIDDEN, SAME, By, add_record, archive_customer, archive_record, create_customer, edit_customer, edit_record,
-    return_value, set_main_record, sort_value,
+    ADDED, ADDRESS, CONTACT, HIDDEN, SAME, By, LooseName, add_record, archive_customer, archive_record, claim_customer_name,
+    create_customer, create_from_name, customer_of_project, edit_customer, edit_record, names_without_customer, return_value,
+    set_main_record, sort_value,
 )
 from .domain import DeliveryTerms
 
@@ -57,6 +58,16 @@ class NewAddress(AddressFields):
 
 class NewContact(ContactFields):
     main: bool = False
+
+
+class NamePayload(_Payload):
+    """Название, как оно стоит на проекте или отправке."""
+
+    source: str = Field(min_length=1, max_length=1000)
+
+
+class FromNamePayload(CustomerFields, NamePayload):
+    pass
 
 
 class Version(_Payload):
@@ -108,6 +119,11 @@ def _value_result(item: OldValue) -> dict:
             "decided_at": _moment(item.decided_at), "decided_by": item.decided_by, "version": item.version}
 
 
+def _loose_result(item: LooseName) -> dict:
+    return {"name": item.name, "projects": list(item.projects), "shipments": item.shipments, "last_used_at": _moment(item.last_used_at),
+            "reason": item.reason, "candidates": [{"id": identifier, "name": name} for identifier, name in item.candidates]}
+
+
 def customer_result(row: CustomerSummary) -> dict:
     return {
         # Прежние поля окна «Заказчики»: накопленные значения с числом применений.
@@ -150,6 +166,34 @@ def add_customer_routes(router: APIRouter, *, editor: Callable, uow_factory: Cal
         """Справочник заказчиков: реквизиты, адреса, получатели и накопленные значения с числом применений."""
         with uow() as opened: rows = run(lambda: opened.customers.summaries())
         return {"customers": [customer_result(row) for row in rows if archived or row.archived_at is None]}
+
+    # Раньше «/customers/{customer_id}»: иначе «names-without-customer» читалось бы как номер заказчика.
+    @router.get("/customers/names-without-customer")
+    def loose_names(_principal: Reader, uow: Uow) -> dict:
+        """Названия на проектах и отправках, за которыми нет действующего заказчика справочника."""
+        with uow() as opened: found = run(lambda: names_without_customer(opened))
+        return {"names": [_loose_result(item) for item in found]}
+
+    @router.get("/customers/of-project")
+    def project_owner(
+        _principal: Reader, uow: Uow, project: Annotated[str, Query(max_length=255)] = "",
+        name: Annotated[str, Query(max_length=512)] = "",
+    ) -> dict:
+        """Заказчик справочника для карточки проекта или отправки — чьи адреса и получателей предлагать. Нет его — `name`,
+        как написано на проекте, и `reason` (`unknown` / `ambiguous` / `archived`)."""
+        with uow() as opened: row, shown, reason = run(lambda: customer_of_project(opened, project, name))
+        return {"customer": customer_result(row) if row is not None else None, "name": shown, "reason": reason or None}
+
+    @router.post("/customers/from-name")
+    def from_name(payload: FromNamePayload, principal: Editor, now: Now, uow: Uow) -> dict:
+        """«Завести заказчика из названия» — со справочника, карточки проекта или отправки; проекты привязаны."""
+        fields = {key: value for key, value in _sent(payload).items() if key != "source"}
+        return answer(lambda: create_from_name(payload.source, fields, By(principal.actor, now), uow()))
+
+    @router.post("/customers/{customer_id}/names")
+    def add_name(customer_id: UUID, payload: NamePayload, principal: Editor, now: Now, uow: Uow) -> dict:
+        """«Это тот же, что …»: название с проектов записано за имеющимся заказчиком."""
+        return answer(lambda: claim_customer_name(customer_id, payload.source, By(principal.actor, now), uow()))
 
     @router.get("/customers/{customer_id}")
     def customer_card(customer_id: UUID, _principal: Reader, uow: Uow) -> dict:

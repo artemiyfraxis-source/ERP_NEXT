@@ -24,12 +24,16 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 import app.main  # noqa: F401 — вся схема
 from app.modules.shipping.api import _run
 from app.modules.shipping.customers_application import (
-    ADDRESS, CONTACT, By, add_record, archive_customer, create_customer, edit_customer, set_main_record, sort_value,
+    ADDRESS, CONTACT, By, add_record, archive_customer, create_customer, edit_customer, edit_record, set_main_record, sort_value,
 )
 from app.modules.shipping.customers_infrastructure import (
     CustomerAddressRow, CustomerContactRow, CustomerNameRow, CustomerProjectRow, CustomerRow, CustomerUseRow, SqlAlchemyCustomerDirectory,
 )
-from app.modules.shipping.infrastructure import ItemAddresseeRow, ProjectAddresseeRow, ShipmentRow, SqlAlchemyShippingUnitOfWork
+from app.modules.shipping.application import SetProjectAddresseeCommand, set_project_addressee
+from app.modules.shipping.infrastructure import (
+    FinishedGoodRow, ItemAddresseeRow, ProjectAddresseeRow, ShipmentBoxRow, ShipmentLineLotRow, ShipmentLineRow, ShipmentRow,
+    SqlAlchemyShippingUnitOfWork,
+)
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, Base
 
@@ -45,10 +49,16 @@ _DEFER = """
 
 
 def _create_tables(engine) -> None:
-    """Только таблицы справочника и те, что на него ссылаются: вся схема на каждый тест — минуты."""
-    Base.metadata.create_all(engine, tables=[row_class.__table__ for row_class in (
-        CustomerRow, CustomerNameRow, CustomerAddressRow, CustomerContactRow, CustomerUseRow, CustomerProjectRow,
-        ShipmentRow, ProjectAddresseeRow, ItemAddresseeRow, AuditEventRow)])
+    """Только таблицы справочника, те, что на него ссылаются, и их родители: вся схема на каждый тест — минуты."""
+    needed, queue = set(), [row_class.__table__ for row_class in (
+        CustomerRow, CustomerNameRow, CustomerAddressRow, CustomerContactRow, CustomerUseRow, CustomerProjectRow, FinishedGoodRow,
+        ShipmentRow, ShipmentLineRow, ShipmentLineLotRow, ShipmentBoxRow, ProjectAddresseeRow, ItemAddresseeRow, AuditEventRow)]
+    while queue:
+        table = queue.pop()
+        if table not in needed:
+            needed.add(table)
+            queue += [key.column.table for key in table.foreign_keys]
+    Base.metadata.create_all(engine, tables=list(needed))
 
 
 @pytest.fixture(params=["sqlite", "postgresql"])
@@ -359,20 +369,52 @@ def _needs_row_locks(sessions):
 
 
 def _remember(uow):
+    """Сохранение карточки заказчика, которого уже завели."""
     with uow:
+        uow.customers.ensure("Ромашка", NOW)
         uow.customers.remember(project="901К.1", customer="Ромашка", now=NOW, address="г. Тула, ул. Мира, д. 1", contact="Иванов Иван")
         uow.commit()
 
 
-def test_a_shipment_saved_while_the_customer_is_created_loses_nothing(sessions):
-    """Накопление из карточки проиграло гонку за название — со второго раза оно пишет тому же заказчику."""
+def test_a_card_saved_while_its_customer_is_created_is_not_refused(sessions):
+    """Заказчика ещё не видно — карточка сохраняется без него; заказчик один, следующее сохранение пишет ему."""
     _needs_row_locks(sessions)
-    race(sessions, lambda uow: create_customer({"name": "ООО «Ромашка»"}, BY, uow), _remember)
+
+    def save(uow):
+        with uow:
+            assert uow.customers.remember(project="901К.1", customer="Ромашка", now=NOW, contact="Иванов Иван") is None
+            uow.commit()
+
+    results = race(sessions, lambda uow: create_customer({"name": "ООО «Ромашка»"}, BY, uow), save)
+    assert not any(isinstance(result, HTTPException) for result in results), results
     with sessions() as session:
-        owner = session.scalar(select(CustomerRow))
         assert session.scalar(select(func.count()).select_from(CustomerRow)) == 1
-        assert session.get(CustomerProjectRow, "901К.1").customer_id == owner.id
-        assert {row.kind for row in session.scalars(select(CustomerUseRow))} == {"address", "contact"}
+        assert session.scalar(select(func.count()).select_from(CustomerUseRow)) == 0
+
+
+@pytest.mark.parametrize("card_first", [True, False])
+def test_a_record_edited_while_a_card_takes_it(sessions, card_first):
+    """Карточка берёт запись, пока её правят: ссылка и текст всегда из одного и того же — кто бы ни был первым."""
+    made = create_customer({"name": "ООО «Ромашка»"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    owner = UUID(made.id)
+    made = add_record(ADDRESS, owner, {"text": "г. Тула, ул. Мира, д. 1"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    place = UUID(made.address_records[0].id)
+    with sessions() as session:
+        session.add(CustomerProjectRow(project_key="901К.1", customer_id=owner, project="901К.1", linked_at=NOW))
+        session.commit()
+
+    def take(uow):
+        return set_project_addressee(SetProjectAddresseeCommand("901К.1", {"address_id": place}, 0, BY.actor, NOW), uow)
+
+    def change(uow):
+        return edit_record(ADDRESS, owner, place, 1, {"text": "г. Тула, ул. Мира, д. 2"}, BY, uow)
+
+    results = race(sessions, *((take, change) if card_first else (change, take)))
+    assert not isinstance(results[0], HTTPException)
+    with sessions() as session:
+        card, record = session.get(ProjectAddresseeRow, "901К.1"), session.get(CustomerAddressRow, place)
+        if card is not None:  # вторая, проиграв, отказывает целиком («повторите»), а не оставляет старый текст с новой записью
+            assert (card.address_id, card.shipping_point) == (place, record.text)
 
 
 def test_a_shipment_saved_while_its_value_is_sorted_keeps_both(sessions):
@@ -459,7 +501,7 @@ def test_a_deadlock_is_retried_once_and_other_failures_refuse_nobody(sessions, m
     monkeypatch.setattr(SqlAlchemyCustomerDirectory, "_remember", once_stopped)
     _remember(SqlAlchemyShippingUnitOfWork(sessions))  # сохранение проходит в любом случае
     with sessions() as session:
-        assert (len(calls), session.scalar(select(func.count()).select_from(CustomerRow)) == 1) == (tries, kept)
+        assert (len(calls), session.scalar(select(func.count()).select_from(CustomerUseRow)) > 0) == (tries, kept)
 
 
 def test_a_lost_race_with_a_stale_customer_still_accumulates(sessions, monkeypatch):

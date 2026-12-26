@@ -41,7 +41,7 @@ from .item_correction import CorrectionNote
 from .suggestions import addressee_suggestions
 from .documents import build_box_labels, build_delivery_note, build_packing_lists, storekeeper_signature
 from .domain import (
-    ADDRESSEE_CARD_FIELDS, ItemAddressee, item_delivery,
+    ADDRESSEE_CARD_FIELDS, RECORD_FIELDS, ItemAddressee, delivery_records, item_delivery,
     ADDRESSEE_REQUISITE_FIELDS, DeliveryTerms, FinishedGood, PackPermission, ProjectAddressee, ProjectAssembly, Shipment,
     ShippingValidationError, UpdType, no_upd_offered, shipping_gap_codes, shipping_gaps, total_gross,
 )
@@ -133,6 +133,9 @@ class ShipmentPayload(BaseModel):
     lines: list[ShipmentLinePayload] = Field(min_length=1, max_length=500)
     # Запас без заказа в КБ заявки (0233): только один проект на заявку и только с заголовком Idempotency-Key.
     stock_lots: list[StockLotTakePayload] = Field(default_factory=list, max_length=500)
+    # Записи справочника заказчиков: их текст встаёт в поля; null снимает ссылку, текст остаётся.
+    address_id: UUID | None = None
+    contact_id: UUID | None = None
 
 
 class AddresseePayload(BaseModel):
@@ -162,6 +165,9 @@ class AddresseePayload(BaseModel):
     # № и дата УПД проекта (0162): новая отправка без своего № берёт их; пустое / null стирает.
     upd_number: str | None = Field(default=None, max_length=255)
     upd_date: date | None = None
+    # Записи справочника заказчиков: их текст встаёт в поля; null снимает ссылку, текст остаётся.
+    address_id: UUID | None = None
+    contact_id: UUID | None = None
 
 
 DeliveryField = Literal["receiver", "shipping_point", "contact", "phone", "terms", "carrier", "upd_type"]
@@ -176,6 +182,9 @@ class ItemDeliveryFields(BaseModel):
     terms: DeliveryTerms | None = None
     carrier: str | None = Field(default=None, max_length=255)
     upd_type: UpdType | None = None
+    # Записи справочника заказчиков: их текст встаёт в поля; null снимает ссылку, текст остаётся.
+    address_id: UUID | None = None
+    contact_id: UUID | None = None
 
 
 class ItemAddresseeLinePayload(BaseModel):
@@ -243,6 +252,9 @@ class HeadPayload(VersionPayload):
     deadline: date | None = None
     note: str | None = Field(default=None, max_length=5000)
     refresh_delivery: bool = False
+    # Записи справочника заказчиков: их текст встаёт в поля; null снимает ссылку, текст остаётся.
+    address_id: UUID | None = None
+    contact_id: UUID | None = None
 
 
 class TkNotePayload(VersionPayload):
@@ -321,6 +333,9 @@ class ProjectShipAddresseePayload(BaseModel):
     terms: DeliveryTerms | None = None
     carrier: str | None = Field(default=None, max_length=255)
     upd_type: UpdType | None = None
+    # Записи справочника заказчиков: их текст встаёт в поля; null снимает ссылку, текст остаётся.
+    address_id: UUID | None = None
+    contact_id: UUID | None = None
 
 
 class ProjectShipDocumentsPayload(BaseModel):
@@ -384,6 +399,11 @@ def _good_result(good: FinishedGood) -> dict:
     }
 
 
+def _record_ids(item) -> dict:
+    """Из каких записей справочника заказчиков взяты адрес и получатель; null — текст вписан сам."""
+    return {key: str(getattr(item, key)) if getattr(item, key) else None for key in RECORD_FIELDS}
+
+
 def _addressee_result(addressee: ProjectAddressee) -> dict:
     return {
         "project": addressee.project, "version": addressee.version, "receiver": addressee.receiver,
@@ -404,6 +424,7 @@ def _addressee_result(addressee: ProjectAddressee) -> dict:
         # Чего не хватает в данных отправки — те же правила, что у отправки: слова и коды (`GAP_*` в domain.py).
         "dispatch_gaps": list(addressee.dispatch_gaps()),
         "dispatch_gap_codes": list(addressee.dispatch_gap_codes()),
+        **_record_ids(addressee),
     }
 
 
@@ -448,6 +469,7 @@ def _shipment_result(shipment: Shipment) -> dict:
         "manager": shipment.manager, "note": shipment.note, "tk_note": shipment.tk_note,
         "places": len(shipment.boxes), "weight": total_gross(shipment.boxes),
         "inherited": sorted(shipment.inherited),
+        "customer_id": str(shipment.customer_id) if shipment.customer_id else None, **_record_ids(shipment),
         # Чего не хватает: `missing_data` — что вносит менеджер (с этим печатается DN), `missing_ship` — ещё и трек ТК
         # для «Отгрузить». Один список на сервере (`shipping_gaps`), экраны его только показывают.
         "missing_data": list(shipping_gaps(shipment, with_track=False)),
@@ -664,6 +686,9 @@ def _item_addressees_result(project: str, uow_factory) -> dict:
                 "project": project, "item_index": index, "name": details["name"], "version": item.version,
                 "overrides": {key: getattr(item, key) for key in ADDRESSEE_CARD_FIELDS if key in item.overridden},
                 "effective": values, "provenance": provenance,
+                # Ссылки самой КБ и те, что действуют с учётом карточки проекта.
+                **_record_ids(item),
+                "effective_records": {key: str(value) if value else None for key, value in delivery_records(card, item, provenance).items()},
                 "updated_by": item.updated_by, "updated_at": item.updated_at.isoformat() if item.updated_at else None,
             })
         return {"project": project, "items": rows}
