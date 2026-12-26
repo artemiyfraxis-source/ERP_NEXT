@@ -1,4 +1,4 @@
-import type { FulfillmentRequest } from "./api";
+import type { FulfillmentLine, FulfillmentRequest } from "./api";
 import { basePurpose, extraReason, kbName, stateWord } from "./fulfillmentBoardModel";
 import { positionKey, positionStats } from "./fulfillmentShared";
 import { countLabel, EMPTY, formatDateTime, formatMoment, formatQty } from "./format";
@@ -7,7 +7,18 @@ import { parseServerTime, serverDay } from "./serverTime";
 
 /* «История» карточки КБ (обход 26.12.2026, KIT-13; рендер walk-1226/kitting/nabor): кто выдал, кто получил, сколько и
    когда, что вернули и что в браке, довыдачи, закрытый остаток, отмена. Всё — из заявки, которую экран уже прочитал.
-   Возврат и брак заявка хранит итогом по строке, без даты и имени: так они и показаны, а не под чужой датой. */
+   Возвраты с датой и именем — из `returns`; прежний сервер его не присылает, а строка заявки помнит только итог: такой итог
+   и показан без даты и имени, а не под чужой датой. */
+
+/** Возврат: когда, кто, что и куда — на склад, в брак или брак, который не сдали. Несёт только список заявок нового сервера;
+ *  у прежнего «Возврат принят» позиций нет. */
+export interface FulfillmentReturnEvent {
+  at: string | null;
+  by: string | null;
+  lines: Array<{ line_id: string; name: string; qty: string | number; unit: string; to: "stock" | "scrap" | "scrap_missing" }>;
+}
+const RETURNED_TO: Record<string, string> = { stock: "Вернули на склад", scrap: "Брак возвращён", scrap_missing: "Брак не возвращён" };
+type WithReturns = FulfillmentRequest & { returns?: FulfillmentReturnEvent[] | null };
 
 export interface HistoryRow {
   key: string;
@@ -69,16 +80,32 @@ export function requestHistory(request: FulfillmentRequest, all: FulfillmentRequ
     note: "кто выдал и кто получил, не записано",
   });
   const back = new Map<string, HistoryRow & { sum: number; unit: string }>();
-  for (const line of request.lines ?? []) {
-    for (const [what, value] of [["Вернули на склад", line.returned_good], ["Брак возвращён", line.defective_returned], ["Брак не возвращён", line.defective_missing]] as const) {
-      const amount = Number(value ?? 0);
-      if (!(amount > 0)) continue;
-      const key = `${what}|${positionKey(line)}|${line.lot?.id ?? ""}`;
-      const row = back.get(key) ?? { key, at: request.at_returned ?? "", what, quantity: "", who: "", receiver: "", sum: 0, unit: line.unit,
-        note: [line.name || line.article, line.lot?.grn].filter(Boolean).join(" · ") };
-      row.sum += amount;
-      row.quantity = formatQty(row.sum, row.unit);
-      back.set(key, row);
+  const add = (event: string, at: string, who: string, what: string, amount: number, line: Pick<FulfillmentLine, "article" | "name" | "unit"> & { lot?: FulfillmentLine["lot"] }) => {
+    if (!(amount > 0.0000005)) return;
+    const key = `${event}|${what}|${positionKey(line)}|${line.lot?.id ?? ""}`;
+    const row = back.get(key) ?? { key, at, what, quantity: "", who, receiver: "", sum: 0, unit: line.unit,
+      note: [line.name || line.article, line.lot?.grn].filter(Boolean).join(" · ") };
+    row.sum += amount;
+    row.quantity = formatQty(row.sum, row.unit);
+    back.set(key, row);
+  };
+  const lines = new Map((request.lines ?? []).map((line) => [line.id, line]));
+  const dated = new Map<string, number>();
+  for (const [index, event] of ((request as WithReturns).returns ?? []).entries()) {
+    if (!event.lines?.length) rows.push({ key: `return:${index}`, at: event.at ?? "", what: "Возврат принят", quantity: "", who: event.by ?? "", receiver: "", note: "" });
+    for (const item of event.lines ?? []) {
+      const amount = Number(item.qty) || 0;
+      dated.set(`${item.to}|${item.line_id}`, (dated.get(`${item.to}|${item.line_id}`) ?? 0) + amount);
+      const line = lines.get(item.line_id);
+      add(`return:${index}`, event.at ?? "", event.by ?? "", RETURNED_TO[item.to] ?? "Возврат", amount,
+        { article: line?.article ?? "", name: item.name || line?.name || "", unit: item.unit || line?.unit || "", lot: line?.lot ?? null });
+    }
+  }
+  // Чего нет среди датированных возвратов — итогом строки (прежний сервер, старые возвраты).
+  for (const line of lines.values()) {
+    const old = request.at_returned ?? "";
+    for (const [to, amount] of [["stock", line.returned_good], ["scrap", line.defective_returned], ["scrap_missing", line.defective_missing]] as const) {
+      add("total", old, "", RETURNED_TO[to], Number(amount ?? 0) - (dated.get(`${to}|${line.id}`) ?? 0), line);
     }
   }
   rows.push(...back.values());

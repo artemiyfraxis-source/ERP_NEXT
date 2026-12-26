@@ -364,6 +364,7 @@ it("creates a manual request from warehouse lots picked FIFO, as IssueForm", asy
   // FIFO: the 2025 lot first, then 2026 by number; the ЖУК lot is another warehouse.
   expect(posts[0].body).toEqual({
     purpose: "48К.13",
+    picked_by_hand: true,
     deadline: "2099-10-05",
     lines: [
       { article: "", name: "Разъём", unit: "шт", requirement: "3", lot_id: "l1" },

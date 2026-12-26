@@ -1,16 +1,20 @@
 /* «Комплектация и выдача»: карточка КБ с «Историей», архив, «Заявка по расчёту», «Довыдать» (обход 26.12.2026). Общее для
    доски и окна набора — в fulfillmentBoard.css. */
-.fb-status-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.fb-status-chips { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .fb-toast .link-button { padding: 0 4px; color: #7fe0c4; text-decoration: underline; }
-.fb-card-tabs { margin: 10px 0 0; }
+.seg-tabs.fb-card-tabs { margin: 10px 0 0; }
 .fb-history { margin-top: 10px; }
 .fb-history .fb-when { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .fb-history td.num { white-space: nowrap; }
 .fb-history-note { margin: 8px 0 0; font-size: 13px; }
-.extra-issue .fb-field-error { white-space: normal; }
+.fb-field-warn { display: block; color: var(--chip-warning-fg); font-size: 13px; font-weight: 600; }
+.extra-issue .fb-field-error, .fb-create-stock .fb-field-warn { white-space: normal; }
 .extra-issue input[aria-invalid="true"] { border-color: var(--tone-danger); }
 /* Телефон: «Довыдать», расчёт и список партий — карточками: поле количества и «Выбрать» видны без прокрутки вбок. */
 @media (max-width: 640px) {
+  .dialog-overlay:has(> .page-window > :is(.issue-picked, .fulfillment-card)) { padding: 0; }
+  .page-window:has(> :is(.issue-picked, .fulfillment-card)) { width: 100vw; max-width: none; height: 100vh; height: 100dvh; max-height: none; border-radius: 0; display: flex; flex-direction: column; }
+  .page-window > :is(.issue-picked, .fulfillment-card) { flex: 1 0 auto; border-radius: 0; }
   .lot-picker > .lot-grid.fb-cards { width: 100%; }
   .page-window .lot-picker > .lot-grid.fb-cards > tbody > tr > td { padding: 0; }
   .extra-issue .fb-cards td.fb-qty { flex: 1 0 100%; }

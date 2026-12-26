@@ -371,11 +371,11 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
     }
   };
 
-  /** Заявка создана: её номер, сколько в ней позиций и ждёт ГРН, и «открыть». */
-  async function showCreated(request: FulfillmentRequest) {
+  /** Заявка создана: номер, сколько позиций и ждёт ГРН, где она стоит, предупреждения сервера и «открыть». */
+  async function showCreated({ request, warnings }: CreatedRequest) {
     await reload();
     const { total, done } = positionStats(request.lines ?? []);
-    const text = `Заявка ${request.number} создана: ${countLabel(total, ["позиция", "позиции", "позиций"])}${done < total ? `, ждут ГРН: ${total - done}` : ""}`;
+    const text = `Заявка ${request.number} создана: ${countLabel(total, ["позиция", "позиции", "позиций"])}${done < total ? `, ждут ГРН: ${total - done}` : ""} — «${stateWord(request)}»${(warnings ?? []).filter((item) => typeof item === "string" && item).map((item) => `. ${item}`).join("")}`;
     setCreated({ text, id: request.id });
     setNotice(text);
   }
@@ -434,7 +434,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
         ? <button type="button" className="link-button table-link" onClick={(event) => { event.stopPropagation(); openProject(projectOf(request)); }}>{projectOf(request)}</button>
         : "—",
     }]),
-    { key: "purpose", title: "Назначение", value: purposeShort, exportValue: (request) => purposeText(request.purpose), wrap: true, grow: true, minWidth: 180 },
+    { key: "purpose", title: "Назначение", value: purposeShort, exportValue: (request) => purposeText(request.purpose), wrap: true, grow: true, minWidth: 140 },
     { key: "status", title: "Статус", value: (request) => mode === "all" && !archive ? columnTitle(request) : stateWord(request, nowDay), filter: true,
       render: (request) => mode === "all" && !archive
         // Одно слово — один цвет: «К выдаче» у собранного, отправленного и выданного частично.
@@ -453,7 +453,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
     ...(archive ? [
       { key: "closed", title: "Закрыта", value: (request: FulfillmentRequest) => request.at_closed ?? "", exportValue: (request: FulfillmentRequest) => stamp(request.at_closed),
         render: (request: FulfillmentRequest) => request.at_closed ? <span title={stamp(request.at_closed)}>{shortDay(serverDay(request.at_closed), nowDay)}</span> : "—" },
-      { key: "receiver", title: "Получил", value: (request: FulfillmentRequest) => receiversOf(request), render: (request: FulfillmentRequest) => receiversOf(request) || "—" },
+      { key: "receiver", title: "Получил", wrap: true, minWidth: 120, value: (request: FulfillmentRequest) => receiversOf(request), render: (request: FulfillmentRequest) => receiversOf(request) || "—" },
     ] : []),
     // Закрытая и отменённая заявка ничего не ждёт: «—», а не остаток строк, которые уже не придут.
     { key: "waiting", title: "Ждут ГРН", numeric: true, hidden: archive, export: true, value: (request) => { const row = kbRow(request); return row.waiting + row.absent; },
@@ -597,8 +597,8 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
         {failed && <> <button type="button" className="secondary small" onClick={() => void reload()}>Повторить</button></>}</div>}
       {!projectWindow && notice && <div className="fb-toast" role="status"><span aria-hidden="true">✓</span> {notice}
         {created?.text === notice && requests.some((request) => request.id === created.id) && <> <button type="button" className="link-button" onClick={() => { setNotice(""); openRequest(requests.find((request) => request.id === created.id)!); }}>открыть</button></>}</div>}
-      {fromCalc && <CalcRequestForm onClose={() => setFromCalc(false)} onCreated={async (request) => { setFromCalc(false); await showCreated(request); }} />}
-      {creating && <CreateRequestForm lots={lots} onClose={() => setCreating(false)} onCreated={async (request) => { setCreating(false); await showCreated(request); }} />}
+      {fromCalc && <CalcRequestForm onClose={() => setFromCalc(false)} onCreated={async (answer) => { setFromCalc(false); await showCreated(answer); }} />}
+      {creating && <CreateRequestForm lots={lots} onClose={() => setCreating(false)} onCreated={async (answer) => { setCreating(false); await showCreated(answer); }} />}
       {boardOn && mode && (loaded || !failed) && <FulfillmentBoard key={`board-${visit}`} requests={visible} customers={customerList} customer={customer} onCustomer={setCustomer} loaded={loaded} busy={Boolean(busy)} canEdit={canEdit} canHandout={canHandout}
         initialQuery={query} reload={reload} {...boardActions} />}
       {!boardOn && (loaded || !failed) && <DataTable
@@ -1070,9 +1070,14 @@ function ExtraIssueForm({ request, busy, error, mutate, onClose }: {
   // То же правило, что у «Сколько есть?»: число больше нуля, штуки — целые; вписанное с ошибкой молча не пропадает.
   const problem = (line: FulfillmentLine) => { const text = String(quantities[line.id] ?? "").replace(/\s/g, ""); return text ? offBookQtyError(text, Number.MAX_SAFE_INTEGER, line.unit) : ""; };
   const wrong = positions.filter(problem).length;
+  // Отказ сервера по одной позиции — под её полем, пока в нём то же число; остальные отказы — строкой сверху.
+  const [sent, setSent] = useState<Record<string, string>>({});
+  const named = error ? chosen.filter(({ line }) => (line.name || line.article) && error.includes(line.name || line.article)) : [];
+  const refused = named.length === 1 && quantities[named[0].line.id] === sent[named[0].line.id] ? named[0].line.id : "";
   const ready = Boolean(reason.trim()) && chosen.length > 0 && !wrong;
   function submit() {
     if (!ready) return;
+    setSent(quantities);
     void mutate(request.id, async () => {
       const result = await fulfillmentApi.extra(request.id, {
         reason: reason.trim(),
@@ -1086,13 +1091,13 @@ function ExtraIssueForm({ request, busy, error, mutate, onClose }: {
   const dirty = Boolean(reason.trim()) || Object.values(quantities).some((value) => value.trim());
   return <PageWindow label={`Довыдать · ${kitTitle(request)}`} size="m" replace close={onClose} dirty={dirty}><div className="panel issue-picked extra-issue" role="group" aria-label={`Довыдать по ${request.number}`}>
     <WindowHead title={`Довыдать · ${kitTitle(request)}`} close={onClose}><span className="fb-portion-sub">{request.number}</span></WindowHead>
-    {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
+    {error && !refused && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
     <div className="table-wrap"><table className="grid wide fb-cards"><thead><tr><th>Позиция</th><th>Артикул КД</th><th className="num">По комплекту</th><th className="num">Довыдать</th></tr></thead><tbody>
       {positions.map((line) => <tr key={line.id}>
         <td className="text">{line.name || line.article}</td><td data-label="Артикул КД">{line.article || "—"}</td>
         <td className="num" data-label="По комплекту">{formatQty(needs.get(linePositionKey(line)), line.unit)}</td>
-        <td className="num fb-qty" data-label="Довыдать"><input aria-label={`Довыдать ${line.name || line.article}`} inputMode="decimal" autoComplete="off" aria-invalid={Boolean(problem(line))} aria-describedby={problem(line) ? `extra-${line.id}` : undefined} value={quantities[line.id] ?? ""} onChange={(event) => setQuantities((current) => ({ ...current, [line.id]: event.target.value }))} /> <span className="fb-unit">{line.unit}</span>
-          <FieldError id={`extra-${line.id}`} text={problem(line)} /></td>
+        <td className="num fb-qty" data-label="Довыдать"><input aria-label={`Довыдать ${line.name || line.article}`} inputMode="decimal" autoComplete="off" aria-invalid={Boolean(problem(line)) || refused === line.id} aria-describedby={problem(line) || refused === line.id ? `extra-${line.id}` : undefined} value={quantities[line.id] ?? ""} onChange={(event) => setQuantities((current) => ({ ...current, [line.id]: event.target.value }))} /> <span className="fb-unit">{line.unit}</span>
+          <FieldError id={`extra-${line.id}`} text={problem(line) || (refused === line.id ? error : "")} /></td>
       </tr>)}
     </tbody></table></div>
     <label className="fb-reason">Причина *<AutoTextarea aria-label="Причина довыдачи" maxLength={200} value={reason} placeholder="брак при опрессовке, не хватило провода…" onChange={setReason} /></label>
@@ -1271,7 +1276,12 @@ function FulfillmentLineRow({ request, line, lots, canEdit, busy, mutate, found:
   const broken = Number(line.defective_returned ?? 0) + Number(line.defective_missing ?? 0);
   const absent = absentMark(line);
   const here = !line.lot && !off && !absent && found?.group === "found" ? found.lots[0] : undefined;
-  const lookalike = !line.lot && !off && !absent && found?.group === "similar" ? found : undefined;
+  // Партия есть, но взять из неё нечего (занята, вся уже в этом заказе): показываем почему, а действие — как у ненайденной.
+  // Новый сервер говорит это сам (`nothing_to_take`), у прежнего видно по нулевому свободному остатку.
+  const spent = found && ((found as FulfillmentFoundPosition & { nothing_to_take?: boolean }).nothing_to_take
+    ?? (found.group === "similar" && (found.lots.length ? found.lots.every((lot) => Number(lot.free) <= 0) : /занята/.test(found.note ?? ""))));
+  const taken = !line.lot && !off && !absent && spent ? found!.note || "взять нечего: партия занята" : "";
+  const lookalike = !line.lot && !off && !absent && !taken && found?.group === "similar" ? found : undefined;
   const open = !line.lot && !off;
   // Партия в другой единице не берётся: главное действие — исправить единицу позиции, а не список с недоступной кнопкой.
   const otherUnit = Boolean(lookalike) && canCorrectUnit(line) && (lookalike!.note === "другая единица"
@@ -1312,7 +1322,7 @@ function FulfillmentLineRow({ request, line, lots, canEdit, busy, mutate, found:
               : lookalike ? <span className="stock-lookalike"><b><span aria-hidden="true">⚠ </span>{doubt}</b>{lookalike.lots[0] ? `: ${lookalike.lots[0].grn}${more(lookalike.lots.length)}` : ""}</span>
                 : request.status === "Отменена" ? <span className="muted">отменена</span>
                   // «Ждём поставки» было бы неправдой: никто ещё не сказал, что детали нет, и не заказал её (критика 22.12, K5).
-                  : found ? "не найдено на складе" : searching ? "—" : "ждёт ГРН"}</td>
+                  : taken ? <span className="muted">{taken}</span> : found ? "не найдено на складе" : searching ? "—" : "ждёт ГРН"}</td>
       {canEdit && <td className="fb-act">{Number(line.issued) > 0 && printItem.length > 0 && <span className="line-take"><RowActionMenu label={`Ещё действия: ${line.name}`} items={printItem} disabled={busy} buttonClass="secondary small board-menu-btn" /></span>}
         {Number(line.issued) <= 0 && <span className="line-take" ref={actions}>
         {line.lot
@@ -1425,11 +1435,18 @@ const decimalOf = (text: string) => (text.trim() ? Number(text.replace(/\s/g, ""
 function FieldError({ id, text }: { id: string; text: string }) {
   return text ? <small id={id} className="fb-field-error">{text}</small> : null;
 }
-const NEED = { purpose: "Укажите назначение", deadline: "Укажите дедлайн", past: "Дедлайн уже прошёл — укажите сегодня или позже" };
-/** Дедлайн раньше сегодняшнего дня цеха. */
-const pastDeadline = (deadline: string) => Boolean(deadline) && deadline < shopToday();
+const NEED = { purpose: "Укажите назначение", deadline: "Укажите дедлайн" };
 const headErrors = (tried: boolean, purpose: string, deadline: string) =>
-  ({ purpose: tried && !purpose.trim() ? NEED.purpose : "", deadline: !tried ? "" : !deadline ? NEED.deadline : pastDeadline(deadline) ? NEED.past : "" });
+  ({ purpose: tried && !purpose.trim() ? NEED.purpose : "", deadline: tried && !deadline ? NEED.deadline : "" });
+/** Срок раньше сегодняшнего дня цеха — не отказ, а предупреждение под полем. Год набирают по цифре: «0002» — ещё не срок. */
+function PastDeadline({ id, deadline }: { id: string; deadline: string }) {
+  return deadline >= "2000" && deadline < shopToday() ? <small id={id} role="status" className="fb-field-warn">Срок уже прошёл — заявка встанет в «Просрочено»</small> : null;
+}
+/** Дробное число штук в заявке — предупреждение у строки, не отказ: расчёт бывает дробным, заявку он не держит. */
+const fractionOfPiece = (amount: number, unit: string) => amount > 0 && offBookQtyError(String(amount), Number.MAX_SAFE_INTEGER, unit) !== "";
+const FRACTION_NOTE = "штуки дробные — проверьте";
+/** Ответ на создание заявки: новый сервер добавляет предупреждения, прежний — нет. */
+type CreatedRequest = { request: FulfillmentRequest; warnings?: string[] };
 /** Чего-то не хватает — фокус в первое пустое поле. */
 const focusMissing = (form: HTMLElement | null, purpose: string) =>
   form?.querySelector<HTMLElement>(purpose.trim() ? 'input[name="deadline"]' : 'input[name="purpose"]')?.focus();
@@ -1438,7 +1455,7 @@ const notSaved = (errors: Record<string, string>) => {
   return count ? `Не сохранено: исправьте ${count === 1 ? "1 поле" : `${count} поля`}` : "";
 };
 
-function CreateRequestForm({ lots, onClose, onCreated }: { lots: FulfillmentLot[]; onClose: () => void; onCreated: (request: FulfillmentRequest) => Promise<void> }) {
+function CreateRequestForm({ lots, onClose, onCreated }: { lots: FulfillmentLot[]; onClose: () => void; onCreated: (answer: CreatedRequest) => Promise<void> }) {
   const key = useRef(crypto.randomUUID());
   const form = useRef<HTMLDivElement>(null);
   // WAREHOUSE_STOCK_SHEETS order: ЦАР, ЖУК; any other warehouse after them.
@@ -1510,14 +1527,16 @@ function CreateRequestForm({ lots, onClose, onCreated }: { lots: FulfillmentLot[
   async function submit(without = false) {
     setError("");
     setTried(true);
-    if (!purpose.trim() || !deadline || pastDeadline(deadline)) { focusMissing(form.current, purpose); return; }
+    if (!purpose.trim() || !deadline) { focusMissing(form.current, purpose); return; }
     if (!added.length && !shorts.length) return;
     if (typed.length && !without) { setAskTyped(true); return; }
     setSaving(true);
     try {
-      const { request } = await fulfillmentApi.create({
+      const payload = {
         purpose: purpose.trim(),
         deadline,
+        // Партии выбрал человек: новый сервер ставит собранную целиком заявку в «К выдаче». Расчёт этого не шлёт.
+        picked_by_hand: true,
         lines: [
           ...added.map((pick) => ({
             article: pick.lot.article ?? "", name: pick.lot.name || pick.lot.article || "—", unit: pick.lot.unit || "шт",
@@ -1527,9 +1546,10 @@ function CreateRequestForm({ lots, onClose, onCreated }: { lots: FulfillmentLot[
         ],
         // Строка в журнале заявки — обычными пробелами (неразрывные нужны только на экране).
         short_note: shorts.map((item) => `${item.name}: не хватает ${formatQty(item.qty, item.unit)}`.replace(/\s/g, " ")),
-      }, key.current);
+      };
+      const answer: CreatedRequest = await fulfillmentApi.create(payload, key.current);
       key.current = crypto.randomUUID();
-      await onCreated(request);
+      await onCreated(answer);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Заявка не создана");
     } finally {
@@ -1546,8 +1566,8 @@ function CreateRequestForm({ lots, onClose, onCreated }: { lots: FulfillmentLot[
     <div className="fb-create-head">
       <label>Назначение *<input name="purpose" autoComplete="off" aria-label="Назначение" placeholder="напр. 48К.13" value={purpose} aria-invalid={Boolean(errors.purpose)} aria-describedby={errors.purpose ? "fb-create-purpose" : undefined} onChange={(event) => setPurpose(event.target.value)} />
         <FieldError id="fb-create-purpose" text={errors.purpose} /></label>
-      <label>Дедлайн *<input name="deadline" aria-label="Дедлайн" type="date" min={shopToday()} value={deadline} aria-invalid={Boolean(errors.deadline)} aria-describedby={errors.deadline ? "fb-create-deadline" : undefined} onChange={(event) => setDeadline(event.target.value)} />
-        <FieldError id="fb-create-deadline" text={errors.deadline} /></label>
+      <label>Дедлайн *<input name="deadline" aria-label="Дедлайн" type="date" value={deadline} aria-invalid={Boolean(errors.deadline)} aria-describedby={errors.deadline ? "fb-create-deadline" : "fb-create-past"} onChange={(event) => setDeadline(event.target.value)} />
+        <FieldError id="fb-create-deadline" text={errors.deadline} /><PastDeadline id="fb-create-past" deadline={deadline} /></label>
       <label>Склад<select aria-label="Склад" value={warehouse} onChange={(event) => setWarehouse(event.target.value)}>{warehouses.map((value) => <option key={value}>{value}</option>)}</select></label>
       <label className="fb-create-search">Поиск по складу<input name="stock-search" autoComplete="off" aria-label="Поиск по складу" type="search" placeholder="артикул, наименование или ГРН" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
     </div>
@@ -1566,6 +1586,7 @@ function CreateRequestForm({ lots, onClose, onCreated }: { lots: FulfillmentLot[
           <td className="num fb-qty" data-label="Сколько"><input aria-label={`Сколько: ${item.name}`} inputMode="decimal" autoComplete="off" value={quantities[field] ?? ""}
             onChange={(event) => setQuantities((current) => ({ ...current, [field]: event.target.value }))}
             onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); add([field]); } }} /> <span className="fb-unit">{item.unit}</span>
+            {fractionOfPiece(amount, item.unit) && <small className="fb-field-warn">{FRACTION_NOTE}</small>}
             {lack > 0 && <small className="fb-lack-note">на складе меньше: {formatQty(lack, item.unit)} останется недостающим</small>}</td>
           <td className="fb-act"><button type="button" className="secondary small" disabled={!(amount > 0)} aria-label={`Добавить: ${item.name}`} onClick={() => add([field])}>+ Добавить</button></td>
         </tr>; })}
@@ -1640,7 +1661,7 @@ function calcNotes(lines: FulfillmentCalcLine[]) {
 /* «Заявка по расчёту» (SUPPLYMAP IssueCalc.html → issueCalcPreview → queueIssueRequest): ссылка на расчёт (Google
    Таблица с листом ЗКП) и склад → позиции расчёта, подобранные по складу FIFO: подобрано / недобор / нет на складе.
    «Оформить» шлёт подобранные партии и строками без партии — недостающее; оно же записано в НЕДОБОР заявки. */
-function CalcRequestForm({ onClose, onCreated }: { onClose: () => void; onCreated: (request: FulfillmentRequest) => Promise<void> }) {
+function CalcRequestForm({ onClose, onCreated }: { onClose: () => void; onCreated: (answer: CreatedRequest) => Promise<void> }) {
   const key = useRef(crypto.randomUUID());
   const form = useRef<HTMLDivElement>(null);
   const [url, setUrl] = useState("");
@@ -1692,17 +1713,17 @@ function CalcRequestForm({ onClose, onCreated }: { onClose: () => void; onCreate
     setError("");
     if (!lines) return;
     setTried(true);
-    if (!purpose.trim() || !deadline || pastDeadline(deadline)) { focusMissing(form.current, purpose); return; }
+    if (!purpose.trim() || !deadline) { focusMissing(form.current, purpose); return; }
     if (!draft.length) return;
     setBusy(true);
     try {
-      const { request } = await fulfillmentApi.create({
+      const answer: CreatedRequest = await fulfillmentApi.create({
         purpose: purpose.trim(), deadline, lines: draft,
         // Строка в журнале заявки — обычными пробелами (неразрывные нужны только на экране).
         short_note: calcNotes(lines).map((text) => text.replace(/\s/g, " ")),
       }, key.current);
       key.current = crypto.randomUUID();
-      await onCreated(request);
+      await onCreated(answer);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Заявка не создана");
     } finally {
@@ -1729,8 +1750,8 @@ function CalcRequestForm({ onClose, onCreated }: { onClose: () => void; onCreate
       <button type="button" className="secondary" disabled={busy} onClick={() => void pick()}>Подобрать</button>
       <label>Назначение *<input name="purpose" autoComplete="off" aria-label="Назначение по расчёту" value={purpose} aria-invalid={Boolean(errors.purpose)} aria-describedby={errors.purpose ? "fb-calc-purpose" : undefined} onChange={(event) => setPurpose(event.target.value)} />
         <FieldError id="fb-calc-purpose" text={errors.purpose} /></label>
-      <label>Дедлайн *<input name="deadline" aria-label="Дедлайн по расчёту" type="date" min={shopToday()} value={deadline} aria-invalid={Boolean(errors.deadline)} aria-describedby={errors.deadline ? "fb-calc-deadline" : undefined} onChange={(event) => setDeadline(event.target.value)} />
-        <FieldError id="fb-calc-deadline" text={errors.deadline} /></label>
+      <label>Дедлайн *<input name="deadline" aria-label="Дедлайн по расчёту" type="date" value={deadline} aria-invalid={Boolean(errors.deadline)} aria-describedby={errors.deadline ? "fb-calc-deadline" : "fb-calc-past"} onChange={(event) => setDeadline(event.target.value)} />
+        <FieldError id="fb-calc-deadline" text={errors.deadline} /><PastDeadline id="fb-calc-past" deadline={deadline} /></label>
     </div>
     {message && <p className="fulfillment-progress" role="status">{message}</p>}
     {lines && <>
@@ -1740,7 +1761,7 @@ function CalcRequestForm({ onClose, onCreated }: { onClose: () => void; onCreate
         {lines.map((line, index) => <tr key={`${line.name}:${index}`}>
           <td className="text">{line.name}</td><td className="num" data-label="Нужно">{formatQty(line.qty, line.unit)}</td>
           <td data-label="Подобрано (FIFO)">{line.picks.map((item) => `${item.grn}${item.package ? `·п${item.package}` : ""}: ${formatQty(item.qty, item.unit || line.unit)}${unitConflict(item.unit, line.unit) ? " — другая единица, не берётся" : item.reserved ? ` (резерв под заявку ${formatNumber(item.reserved)})` : ""}`).join(", ") || "—"}</td>
-          <td data-label="Статус">{!(Number(line.qty) > 0) ? "в расчёте нет количества" : !line.found ? "нет на складе" : Number(calcDraft(line).find((item) => !item.lot_id)?.requirement ?? 0) > 0 ? `недобор ${formatQty(calcDraft(line).find((item) => !item.lot_id)!.requirement, line.unit)}` : "✓"}</td>
+          <td data-label="Статус">{!(Number(line.qty) > 0) ? "в расчёте нет количества" : !line.found ? "нет на складе" : Number(calcDraft(line).find((item) => !item.lot_id)?.requirement ?? 0) > 0 ? `недобор ${formatQty(calcDraft(line).find((item) => !item.lot_id)!.requirement, line.unit)}` : "✓"}{fractionOfPiece(Number(line.qty), line.unit) && <small className="fb-field-warn">{FRACTION_NOTE}</small>}</td>
         </tr>)}
       </tbody></table></div>
       {waits.length > 0 && <p className="fulfillment-progress">Не хватает на складе: {waits.map((item) => `${item.name} — ${formatQty(item.requirement, item.unit)}`).join("; ")}. Заявка оформится, недостающее останется в ней без ГРН.</p>}

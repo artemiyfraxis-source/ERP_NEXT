@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { calcDraft, cancelHint, FulfillmentPage } from "./FulfillmentPage";
 import { extrasOf, issuedText, receiversOf, requestHistory } from "./FulfillmentHistory";
-import type { FulfillmentCalcLine, FulfillmentHandout, FulfillmentLine, FulfillmentRequest, Principal } from "./api";
+import { ApiError, type FulfillmentCalcLine, type FulfillmentHandout, type FulfillmentLine, type FulfillmentRequest, type Principal } from "./api";
 import { STAFF_PATH, staffResponse } from "./fulfillmentTestStaff";
 
 /* Обход 26.12.2026, полоса F07: заявка по расчёту не теряет недостающее, карточка КБ с «Историей», архив, кнопки без
@@ -107,11 +107,19 @@ it("need 250 m, 80 in stock: the request waits for 170 and the message leads to 
   expect(lines.map((item: any) => [item.name, item.requirement, item.lot_id ?? ""])).toEqual([["Кабель РК50-2-21", "80", "l1"], ["Кабель РК50-2-21", "170", ""], ["DT06-2S", "5", ""]]);
   expect(note).toEqual(["Кабель РК50-2-21: не хватает 170 м", "DT06-2S: нет на складе — 5 шт"]);
   const toast = await screen.findByRole("status");
-  expect(text(toast)).toContain("Заявка REQ.26.0000009 создана: 2 позиции, ждут ГРН: 2");
+  expect(text(toast)).toContain("Заявка REQ.26.0000009 создана: 2 позиции, ждут ГРН: 2 — «Набирается»");
   fireEvent.click(within(toast).getByRole("button", { name: "открыть" }));
   const dialog = await screen.findByRole("dialog");
   expect(text(dialog)).toContain("Набрано 0 из 2 поз.");
   expect(within(dialog).queryByRole("button", { name: "Передать к выдаче" })).not.toBeInTheDocument();
+});
+
+it("a calculation with a fraction of a piece is warned in its row and still goes", async () => {
+  await askCalc([calc({ name: "DT06-2S", qty: "12.5", unit: "шт", found: false, short: "12.5", picks: [] }), calc({ qty: "0.5", found: false, short: "0.5", picks: [] })]);
+  expect(screen.getByText("DT06-2S").closest("tr")).toHaveTextContent("штуки дробные — проверьте");
+  expect(screen.getAllByText("штуки дробные — проверьте")).toHaveLength(1);  // 0,5 м — обычное число
+  fireEvent.click(screen.getByRole("button", { name: "Оформить заявку (2 поз.)" }));
+  await waitFor(() => expect(posts.at(-1)?.body.lines[0].requirement).toBe("12.5"));
 });
 
 it("nothing found: the request is still possible, every position waits", async () => {
@@ -136,15 +144,37 @@ it("a late answer for the former warehouse is not shown under the new one", asyn
   expect(screen.getByRole("button", { name: "Подобрать" })).toBeEnabled();
 });
 
-it("a past deadline is refused under the field, today passes", async () => {
+it("a past deadline is a warning under the field, the request is still created", async () => {
   await askCalc([calc({})]);
+  expect(screen.queryByText(/^Срок уже прошёл/)).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Дедлайн по расчёту"), { target: { value: "0002-12-25" } });
+  expect(screen.queryByText(/^Срок уже прошёл/)).not.toBeInTheDocument();  // год ещё набирают
   fireEvent.change(screen.getByLabelText("Дедлайн по расчёту"), { target: { value: "2026-12-25" } });
+  expect(screen.getByText("Срок уже прошёл — заявка встанет в «Просрочено»")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /^Оформить заявку/ }));
-  expect(await screen.findByText("Дедлайн уже прошёл — укажите сегодня или позже")).toBeInTheDocument();
-  expect(posts.map((post) => post.path)).toEqual(["/api/issues/calc-preview"]);
-  fireEvent.change(screen.getByLabelText("Дедлайн по расчёту"), { target: { value: "2026-12-26" } });
-  fireEvent.click(screen.getByRole("button", { name: /^Оформить заявку/ }));
-  await waitFor(() => expect(posts.at(-1)?.path).toBe("/api/issues"));
+  await waitFor(() => expect(posts.at(-1)?.body.deadline).toBe("2026-12-25"));
+});
+
+const stock = [{ id: "l1", warehouse: "ЦАР", grn: "PPM.26.000023", package: "", article: "A-x", name: "Деталь x", unit: "шт", storage_location: "4B1", available: "20" }];
+it.each([
+  ["прежний ответ", { status: "Новая" }, undefined, "Заявка REQ.26.0000005 создана: 1 позиция — «Набирается»"],
+  ["новый ответ", { status: "Укомплектован", project_cancelled: false }, ["Срок уже прошёл"], "Заявка REQ.26.0000005 создана: 1 позиция — «К выдаче». Срок уже прошёл"],
+])("«+ Заявка», %s: the message names the number and the state; a fraction of a piece is a warning in its row", async (_name, extra, warnings, message) => {
+  const made = { ...kit("5", "Стенд 5", "Новая", [bound("x")]), ...extra } as FulfillmentRequest;
+  serve([made], { lots: stock, more: (path, init) => path === "/api/issues" && init?.method === "POST" ? { request: made, ...(warnings ? { warnings } : {}) } : undefined });
+  open("/?section=kitting");
+  fireEvent.click(await screen.findByRole("button", { name: "+ Заявка" }));
+  fireEvent.change(screen.getByLabelText("Назначение"), { target: { value: "Стенд 5" } });
+  fireEvent.change(screen.getByLabelText("Дедлайн"), { target: { value: "2027-01-20" } });
+  const field = await screen.findByLabelText("Сколько: Деталь x");
+  fireEvent.change(field, { target: { value: "1,5" } });
+  expect(field.closest("td")).toHaveTextContent("штуки дробные — проверьте");
+  expect(screen.getByRole("button", { name: "Добавить: Деталь x" })).toBeEnabled();
+  fireEvent.change(field, { target: { value: "4" } });
+  fireEvent.click(screen.getByRole("button", { name: "Добавить: Деталь x" }));
+  fireEvent.click(screen.getByRole("button", { name: "Оформить заявку (1 поз.)" }));
+  expect(text(await screen.findByText(/^Заявка REQ|создана/))).toContain(message);
+  expect(posts.at(-1)!.body.picked_by_hand).toBe(true);  // расчёт этого не шлёт — см. точное тело запроса в FulfillmentPage.test
 });
 
 // ---- отмена и удаление (KIT-08) --------------------------------------------------------------------------------------------
@@ -272,6 +302,27 @@ it("«История»: two handouts to different people, returns, defects, an e
   expect(within(dialog).getByText(/^Возврат и брак показаны итогом/)).toBeInTheDocument();
 });
 
+it("«История» with `returns`: when, who, what and where; what the list does not cover stays a total without a date", async () => {
+  const main = { ...twice(), returns: [
+    { at: "2026-12-26T11:25:00+01:00", by: "Сидорова Мария", lines: [{ line_id: "wire", name: "Провод НВ4", qty: "1.5", unit: "м", to: "stock" }, { line_id: "pin", name: "Клемма", qty: "2", unit: "шт", to: "scrap_missing" }] },
+    { at: "2026-12-26T11:40:00+01:00", by: "Орлов Пётр", lines: [] }] };
+  const rows = requestHistory(main).filter((row) => /Верн|Брак|Возврат/.test(row.what)).map((row) => [row.at.slice(0, 16), row.what, text({ textContent: row.quantity } as Element), row.who, row.note]);
+  expect(rows).toEqual([
+    ["2026-12-26T11:25", "Вернули на склад", "1,5 м", "Сидорова Мария", "Провод НВ4 · FRX.26.0000001"],
+    ["2026-12-26T11:25", "Брак не возвращён", "2 шт", "Сидорова Мария", "Клемма"],
+    ["2026-12-26T11:40", "Возврат принят", "", "Орлов Пётр", ""],
+    ["", "Вернули на склад", "0,25 м", "", "Провод НВ4 · FRX.26.0000001"],
+    ["", "Брак не возвращён", "1 шт", "", "Клемма"]]);
+  // Всё с датой — строки «показаны итогом» нет; пустой список и null читаются как прежний ответ.
+  const full = kit("1", "713К.4 · КБ1", "Готово", [issued("wire", { unit: "м", returned_good: "1.5" })], { returns: [main.returns[0]] } as never);
+  serve([full]);
+  open("/?section=kitting&request=1");
+  fireEvent.click(await screen.findByRole("tab", { name: "История" }));
+  expect(screen.getByRole("table", { name: "История" })).toHaveTextContent("26.12 11:25");
+  expect(screen.queryByText(/^Возврат и брак показаны итогом/)).not.toBeInTheDocument();
+  for (const returns of [[], null]) expect(requestHistory({ ...twice(), returns } as never)).toEqual(requestHistory(twice()));
+});
+
 it("«История» of an old request without `handouts` keeps the date it has and invents nobody", () => {
   const old = kit("1", "713К.4 · КБ1", "Готово", [issued("a")], { at_issued: "2026-10-05T15:20:00+02:00" });
   expect(requestHistory(old).map((row) => [row.what, row.quantity, row.who, row.receiver, row.note])).toEqual([
@@ -308,6 +359,33 @@ it("a line whose lot is in another unit leads to «Исправить едини
   expect((await screen.findAllByRole("menuitem")).map((entry) => entry.textContent)).toEqual(["Выбрать ГРН…", "Есть, не заведено…", "Нет на складе"]);
   fireEvent.click(main);
   expect(await screen.findByRole("dialog", { name: /^Исправить единицу позиции/ })).toBeInTheDocument();
+});
+
+it.each([
+  ["прежний ответ", "similar", "по наименованию есть PPM.26.000015, но занята: в резерве у других заявок", "0", {}],
+  ["новый ответ", "similar", "на складе PPM.26.000015: вся партия уже взята в этот заказ", "", { nothing_to_take: true }],
+])("%s: a lot with nothing left to take gives its reason and the not-found action, no empty list", async (_name, group, note, free, more) => {
+  serve([kit("1", "713К.4 · КБ1", "Новая", [line("a")])], { found: { positions: [{ line_id: "a", request_id: "1", kb: "КБ1", article: "", name: "", unit: "шт", need: "4", group, note, ...more,
+    lots: free ? [{ lot_id: "l", grn: "PPM.26.000015", package: "", free, place: "1A3" }] : [] }] } });
+  open("/?section=kitting&request=1");
+  const row = (await screen.findByText(note)).closest("tr")!;
+  expect(text(row)).not.toContain("не найдено на складе");
+  expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Есть, не заведено…", "⋯"]);
+});
+
+it("«Довыдать»: a refusal of the server that names one position stands under its field", async () => {
+  serve([kit("1", "713К.4 · КБ1", "Готово", [issued("a", { unit: "pcs" }), issued("b")])], { more: (path) => { if (path.endsWith("/extra")) throw new ApiError("«Деталь a»: штуки — целым числом", 422); return undefined; } });
+  open("/?section=kitting&request=1");
+  fireEvent.click(await screen.findByRole("button", { name: "Довыдать…" }));
+  const dialog = await screen.findByRole("dialog", { name: /^Довыдать/ });
+  fireEvent.change(screen.getByLabelText("Причина довыдачи"), { target: { value: "брак" } });
+  fireEvent.change(screen.getByLabelText("Довыдать Деталь a"), { target: { value: "1,5" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Создать довыдачу (1 поз.)" }));
+  const refusal = await within(dialog).findByText("«Деталь a»: штуки — целым числом");
+  expect(refusal.closest("td")).toContainElement(screen.getByLabelText("Довыдать Деталь a"));
+  expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Довыдать Деталь a"), { target: { value: "2" } });
+  expect(refusal.closest("small")).not.toBeInTheDocument();
 });
 
 it("«Довыдать»: pieces are whole, a wrong number is named under its field; «По комплекту» is the whole КБ", async () => {
