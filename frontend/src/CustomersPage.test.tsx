@@ -1,7 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Principal } from "./api";
-import { historyLines, historyTitle } from "./CustomerCard";
+import { ApiError, type Principal } from "./api";
+import { historyLines, historyTitle, lateRefusal } from "./CustomerCard";
 import { isPickupText, type Customer } from "./customersApi";
 import { CustomersPage } from "./CustomersPage";
 
@@ -73,6 +73,81 @@ const openCard = async (name: string, principal = EDITOR) => {
   await within(card).findByText("ИНН");
   return card;
 };
+
+/** Клавиша через `gap` мс после прежней (время — её собственное) и то, что сделал бы браузер, если её не отменили: знак встаёт в поле,
+ *  Enter нажимает кнопку или отправляет форму, пробел выбирает и нажимает. */
+let clock = 1_000_000;
+function press(target: Element, key: string, gap: number) {
+  clock += gap;
+  const event = createEvent.keyDown(target, { key });
+  Object.defineProperty(event, "timeStamp", { value: clock });
+  if (!fireEvent(target, event)) return;
+  const field = target instanceof HTMLTextAreaElement || (target instanceof HTMLInputElement && target.type !== "radio") ? target : null;
+  if (field && key.length === 1) fireEvent.change(field, { target: { value: field.value + key } });
+  else if (target instanceof HTMLButtonElement && (key === "Enter" || key === " ")) fireEvent.click(target);
+  else if (key === "Enter" && !(target instanceof HTMLTextAreaElement)) { const form = target.closest("form"); if (form) fireEvent.submit(form); }
+}
+/** Скан этикетки: код очередью и конец — Enter, как у наших сканеров; бывает и Tab с Enter следом. */
+const scanInto = (target: Element, tail = ["Enter"]) => { clock += 5000; for (const key of [..."FRX.831.KB2.3", ...tail]) press(target, key, 8); };
+const typeInto = (target: Element, text: string) => { clock += 5000; for (const key of text) press(target, key, 120); };
+
+describe("скан сканером", () => {
+  const REFUSED = "Скан не принят: здесь заполняют руками";
+  it.each([["Enter", ["Enter"]], ["Tab и Enter", ["Tab", "Enter"]]])("в окне правки (конец — %s): название прежнее, не записано; набранное руками цело и сохраняется", async (_name, tail) => {
+    const card = await openCard("ООО «Ромашка»");
+    fireEvent.click(within(card).getByRole("button", { name: "Изменить…" }));
+    const form = await screen.findByRole("dialog", { name: "Реквизиты заказчика" });
+    const name = within(form).getByLabelText("Название");
+    typeInto(name, " 2");
+    scanInto(name, tail);
+    expect(name).toHaveValue("ООО «Ромашка» 2");
+    expect(within(form).getByRole("alert")).toHaveTextContent(REFUSED);
+    scanInto(within(form).getByLabelText("Комментарий"), tail);
+    expect(within(form).getByLabelText("Комментарий")).toHaveValue("До 17:00");
+    scanInto(within(form).getByLabelText("Способ доставки по умолчанию"), tail);
+    scanInto(within(form).getByRole("button", { name: "Сохранить" }), tail);
+    expect(writes()).toEqual([]);
+    clock += 5000; press(name, "Enter", 0);  // рукой Enter сохраняет как всегда
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0].body).toEqual({ version: 3, name: "ООО «Ромашка» 2" });
+  });
+
+  it("в окне нового заказчика и на его кнопке — никого не заводит", async () => {
+    await page();
+    fireEvent.click(screen.getByRole("button", { name: "+ Заказчик" }));
+    const form = screen.getByRole("dialog", { name: "Новый заказчик" });
+    for (const target of [within(form).getByLabelText("Название"), within(form).getByLabelText("ИНН"), within(form).getByRole("button", { name: "Завести заказчика" })]) scanInto(target);
+    expect(within(form).getByLabelText("Название")).toHaveValue("");
+    expect(within(form).getByLabelText("ИНН")).toHaveValue("");
+    expect(writes()).toEqual([]);
+    expect(screen.getByRole("dialog", { name: "Новый заказчик" })).toBeInTheDocument();
+  });
+
+  it("в окне «Это то же, что…» с единственной выбранной записью — ничего не относит", async () => {
+    cards.b = { ...BIRCH, address_records: [address("a9", "г. Тула, ул. Примерная, д. 5", { main: true })] } as unknown as Customer;
+    const card = await openCard("ООО «Берёзка»");
+    fireEvent.click(within(within(card).getAllByText("г. Тула, ул. Примерная, д. 5")[0].closest("tr")!).getByRole("button", { name: "Это то же, что…" }));
+    const pick = screen.getByRole("dialog", { name: "Это то же, что…" });
+    expect(within(pick).getByRole("radio")).toBeChecked();
+    for (const target of [within(pick).getByRole("radio"), within(pick).getByRole("button", { name: "Отнести к записи" })]) scanInto(target);
+    expect(within(pick).getAllByRole("alert")[0]).toHaveTextContent(REFUSED);
+    expect(writes()).toEqual([]);
+    clock += 5000; press(within(pick).getByRole("radio"), "Enter", 0);
+    await waitFor(() => expect(writes()).toHaveLength(1));
+  });
+
+  it("на вопросе об архиве и на кнопках карточки — ничего не нажимает", async () => {
+    const card = await openCard("ООО «Берёзка»");
+    for (const name of ["Убрать: Самовывоз", "Изменить…", "В архив…", "Закрыть"]) scanInto(within(card).getByRole("button", { name }));
+    expect(within(card).getByRole("alert")).toHaveTextContent("Скан не принят: в карточке заказчика ничего не сканируют.");
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    fireEvent.click(within(card).getByRole("button", { name: "В архив…" }));
+    const question = await screen.findByRole("dialog", { name: "Убрать в архив: ООО «Берёзка»?" });
+    for (const name of ["Отмена", "Убрать в архив"]) scanInto(within(question).getByRole("button", { name }));
+    expect(question).toBeInTheDocument();
+    expect(writes()).toEqual([]);
+  });
+});
 
 describe("реестр", () => {
   it("показывает реквизиты и счётчики по одному значению в ячейке, без накопленного текста", async () => {
@@ -186,6 +261,52 @@ describe("карточка", () => {
     fireEvent.click(within(form).getByRole("button", { name: "Добавить" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Новый получатель" })).toBeNull());
     expect(writes()[1].body).toEqual({ version: 1, contact: { main: true, person: "Берёзкин Олег", phone: "+7 900 000-00-05", address_id: null } });
+  });
+
+  it("исправление накопленного идёт со свежей версией: значение успели убрать и вернуть — отказ, затем «Добавить» проходит", async () => {
+    const card = await openCard("ООО «Берёзка»");
+    let version = 1;
+    const refusal = "Телефон: укажите номер или оставьте пустым";
+    answer = (call) => !call.url.endsWith("/v2/add") ? undefined : call.body.version !== version ? json({ detail: "Значение уже разобрал кто-то другой: обновите данные" }, 409)
+      : (call.body.contact as Record<string, unknown>).phone ? undefined : json({ detail: refusal }, 422);
+    fireEvent.click(within(within(card).getByText("Берёзкин Олег").closest("tr")!).getByRole("button", { name: "Добавить в справочник" }));
+    const form = await screen.findByRole("dialog", { name: "Новый получатель" });
+    version = 3;  // убрали и вернули
+    cards.b = { ...BIRCH, unsorted: BIRCH.unsorted.map((item) => item.id === "v2" ? { ...item, version } : item) };
+    fireEvent.change(within(form).getByLabelText("Телефон"), { target: { value: "+7 900 000-00-05" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Добавить" }));
+    expect(await within(form).findByText("Значение уже разобрал кто-то другой. Показаны свежие данные")).toBeInTheDocument();
+    expect(within(form).getByLabelText("Телефон")).toHaveValue("+7 900 000-00-05");
+    fireEvent.click(within(form).getByRole("button", { name: "Добавить" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Новый получатель" })).toBeNull());
+    expect(writes().map((call) => call.body.version)).toEqual([1, 1, 3]);
+  });
+
+  it("исправляемого значения больше нет — окно закрывается со словами сервера", async () => {
+    const card = await openCard("ООО «Берёзка»");
+    answer = (call) => call.url.endsWith("/v2/add") ? json({ detail: "Телефон: укажите номер" }, 422) : undefined;
+    fireEvent.click(within(within(card).getByText("Берёзкин Олег").closest("tr")!).getByRole("button", { name: "Добавить в справочник" }));
+    const form = await screen.findByRole("dialog", { name: "Новый получатель" });
+    cards.b = { ...BIRCH, unsorted: BIRCH.unsorted.filter((item) => item.id !== "v2") };
+    answer = (call) => call.url.endsWith("/v2/add") ? json({ detail: "Значение уже разобрал кто-то другой: обновите данные" }, 409) : undefined;
+    fireEvent.click(within(form).getByRole("button", { name: "Добавить" }));
+    expect(await within(card).findByText("Значение уже разобрал кто-то другой. Показаны свежие данные")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Новый получатель" })).toBeNull();
+  });
+
+  it("отказ после закрытия карточки виден на реестре", async () => {
+    const card = await openCard("ООО «Берёзка»");
+    let release: (response: Response) => void = () => undefined;
+    answer = (call) => call.url.endsWith("/hide") ? new Promise<Response>((resolve) => { release = resolve; }) : undefined;
+    fireEvent.click(within(card).getByRole("button", { name: "Убрать: Самовывоз" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Закрыть" }));
+    release(json({ detail: "Заказчик в архиве: сначала верните его" }, 409));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Не сохранено. ООО «Берёзка»: Заказчик в архиве: сначала верните его");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Понятно" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(lateRefusal("ООО «Берёзка»", new TypeError("fetch"))).toMatch(/проверьте, записалось ли$/);  // связь оборвалась: «не сохранено» было бы догадкой
+    expect(lateRefusal("ООО «Берёзка»", new ApiError("Сбой", 500))).not.toContain("Не сохранено");
   });
 
   it("«Это то же, что…» — выбор записи; без записей такой кнопки нет", async () => {
@@ -364,6 +485,39 @@ describe("карточка", () => {
 });
 
 describe("новый заказчик", () => {
+  it("ИНН и КПП — только свои знаки и длина; отказ под полем без запроса", async () => {
+    await page();
+    fireEvent.click(screen.getByRole("button", { name: "+ Заказчик" }));
+    const form = screen.getByRole("dialog", { name: "Новый заказчик" });
+    const [inn, kpp] = [within(form).getByLabelText("ИНН"), within(form).getByLabelText("КПП")];
+    fireEvent.change(within(form).getByLabelText("Название"), { target: { value: "ООО «Лютик»" } });
+    fireEvent.change(inn, { target: { value: "ИНН 7700 00001" } });
+    fireEvent.change(kpp, { target: { value: "7700-01" } });
+    expect(inn).toHaveValue("770000001"); expect(kpp).toHaveValue("770001");
+    fireEvent.click(within(form).getByRole("button", { name: "Завести заказчика" }));
+    expect(within(form).getAllByRole("alert").map((item) => item.textContent)).toEqual(["ИНН — 10 цифр у организации или 12 у предпринимателя", "КПП — 9 знаков, например 770101001"]);
+    expect(writes()).toEqual([]);
+    fireEvent.change(inn, { target: { value: "7700000016" } });
+    fireEvent.change(kpp, { target: { value: "7700ab001" } });  // буквы на 5–6 месте бывают
+    fireEvent.click(within(form).getByRole("button", { name: "Завести заказчика" }));
+    await waitFor(() => expect(writes()[0]?.body).toEqual({ name: "ООО «Лютик»", inn: "7700000016", kpp: "7700AB001" }));
+  });
+
+  it("окно закрыли раньше ответа — карточка сама не открывается, заказчик в списке", async () => {
+    await page();
+    fireEvent.click(screen.getByRole("button", { name: "+ Заказчик" }));
+    const form = screen.getByRole("dialog", { name: "Новый заказчик" });
+    fireEvent.change(within(form).getByLabelText("Название"), { target: { value: "ООО «Лютик»" } });
+    let release: (response: Response) => void = () => undefined;
+    answer = (call) => call.method === "POST" ? new Promise<Response>((resolve) => { release = resolve; }) : undefined;
+    fireEvent.click(within(form).getByRole("button", { name: "Завести заказчика" }));
+    fireEvent.click(within(form).getByRole("button", { name: "Отмена" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Закрыть без сохранения" }));
+    release(json({ customer: customer("n", "ООО «Лютик»"), notice: null }));
+    expect(await screen.findByText("ООО «Лютик»")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("отказ — под полем; после заведения открывается карточка", async () => {
     await page();
     fireEvent.click(screen.getByRole("button", { name: "+ Заказчик" }));
@@ -396,6 +550,13 @@ describe("история", () => {
       .toEqual(["отмечен проверенным", "условия доставки по умолчанию: — → Самовывоз"]);
     expect(historyLines(event("shipping.customer_value_returned", { kind: "address", value: "Самовывоз", decision: "hidden" }), DAISY))
       .toEqual(["адрес: Самовывоз", "было решено: убрано"]);
+  });
+
+  it("незнакомое поле — «прочее» и только словами: ни ключа, ни хеша, ни «true»", () => {
+    const lines = (details: Record<string, unknown>) => historyLines(event("shipping.customer_edited", details), DAISY);
+    expect(lines({ mystery_id: "0f8fad5b-d9cb-469f-a165-70867728950e", digest: "856872c13cf5a1", flag: true, flag2: "false", at: "2026-12-24T15:18:00", nested: { a: 1 } })).toEqual([]);
+    expect(lines({ before_owner: "0f8fad5b-d9cb-469f-a165-70867728950e", after_owner: "7c9e6679-7425-40de-944b-e07fc1f90ae7" })).toEqual([]);
+    expect(lines({ note: "Со слов менеджера", before_area: "Юг", after_area: "Север" })).toEqual(["прочее: Со слов менеджера", "прочее: Юг → Север"]);
   });
 
   it("накопленное — одной строкой; запись названа, только если она другая", () => {

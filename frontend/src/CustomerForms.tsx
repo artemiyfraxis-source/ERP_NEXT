@@ -5,16 +5,21 @@ import { valueText, type Customer, type CustomerAddress, type CustomerContact, t
 import { changedValues, useUnsavedGuard } from "./EditSection";
 import { countLabel } from "./format";
 import { PageWindow } from "./PageWindow";
+import { useHandTyped } from "./vnaScan";
 
 /* Окна правки справочника заказчиков: только поля и «Сохранить». Отказ сервера встаёт под своё поле. Запись поменяли, пока шла
    правка, — окно берёт новое в нетронутые поля, оставляет введённое и говорит, что изменилось. */
 
 type Values = Record<string, string>;
+/** Код этикетки — ни название, ни выбор: сканом здесь ничего не заполняют и не нажимают. */
+const SCAN_REFUSED = "Скан не принят: здесь заполняют руками";
 interface Field {
   key: string; label: string; wide?: boolean; hint?: string; max?: number; area?: boolean; required?: string;
   /** Выбор вместо ввода: значение → слово. */
   options?: Array<[string, string]>;
   disabled?: boolean; keyboard?: "numeric" | "tel";
+  /** Что из введённого остаётся (ИНН — одни цифры) и чего не хватает; проверяется только изменённое, прежнее значение не мешает сохранить другое. */
+  clean?: (value: string) => string; check?: (value: string) => string | undefined;
   /** По каким словам отказа сервера узнать это поле; проверяется по порядку полей. */
   refusal: RegExp;
 }
@@ -63,7 +68,11 @@ export function CustomerForm({ title, action, size, fields: fieldsOf, values: cu
   const dirty = Object.keys(changed).length > 0;
   useUnsavedGuard(dirty && !busy, title);
 
-  function set(key: string, value: string) {
+  // Скан возвращает всю форму к тому, что было до него: в списке его буквы успевают выбрать строку, а та — сбросить ТК.
+  const typed = useHandTyped(JSON.stringify(values), (before) => setValues(JSON.parse(before) as Values));
+
+  function set(key: string, raw: string) {
+    const value = fields.find((field) => field.key === key)?.clean?.(raw) ?? raw;
     setValues((now) => { const next = { ...now, [key]: value }; return adjust ? adjust(next, key) : next; });
     setErrors((now) => { const { [key]: _gone, "": _general, ...rest } = now; return rest; });
   }
@@ -71,8 +80,12 @@ export function CustomerForm({ title, action, size, fields: fieldsOf, values: cu
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (running.current) return;
-    const missing = Object.fromEntries(fields.filter((field) => field.required && !(values[field.key] ?? "").trim()).map((field) => [field.key, field.required!]));
-    if (Object.keys(missing).length) { setErrors(missing); return; }
+    const wrong = Object.fromEntries(fields.flatMap((field) => {
+      const value = (values[field.key] ?? "").trim();
+      const problem = field.required && !value ? field.required : value && field.key in changed ? field.check?.(value) : undefined;
+      return problem ? [[field.key, problem]] : [];
+    }));
+    if (Object.keys(wrong).length) { setErrors(wrong); return; }
     if (!dirty && !creating) { close(); return; }
     running.current = true;
     setBusy(true); setErrors({}); setBehind([]);
@@ -87,8 +100,8 @@ export function CustomerForm({ title, action, size, fields: fieldsOf, values: cu
   }
 
   const wrong = fields.filter((field) => errors[field.key]).length;
-  return <PageWindow label={title} size={size} close={close} replace={replace} dirty={dirty} initialFocus="[data-first]">
-    <form className="panel cust-form" onSubmit={(event) => void submit(event)} noValidate>
+  return <PageWindow label={title} size={size} close={close} replace={replace} dirty={dirty} initialFocus="[data-first]" scanRefusal={SCAN_REFUSED}>
+    <form className="panel cust-form" onKeyDown={(event) => { typed.fromScanner(event); }} onSubmit={(event) => void submit(event)} noValidate>
       <header><h2>{title}</h2><button type="button" className="cust-x td-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
       {behind.length > 0 && <div className="warning-inline cust-behind" role="status"><b>Пока вы правили, запись изменили:</b>
         <ul>{behind.map((line) => <li key={line}>{line}</li>)}</ul>Проверьте и сохраните ещё раз.</div>}
@@ -110,7 +123,7 @@ export function CustomerForm({ title, action, size, fields: fieldsOf, values: cu
         </div>;
       })}</div>
       <div className="form-actions">
-        <span className="cust-say tone-danger" role={errors[""] ? "alert" : undefined}>{errors[""] || (wrong ? `Не сохранено: исправьте ${countLabel(wrong, ["поле", "поля", "полей"])}` : "")}</span>
+        <span className="cust-say tone-danger" role={errors[""] || typed.refused ? "alert" : undefined}>{typed.refused ? SCAN_REFUSED : errors[""] || (wrong ? `Не сохранено: исправьте ${countLabel(wrong, ["поле", "поля", "полей"])}` : "")}</span>
         <button type="button" className="secondary" data-window-close="" onClick={close}>Отмена</button>
         <button type="submit" className="primary" disabled={busy} aria-busy={busy || undefined}>{busy ? "Сохраняем…" : action}</button>
       </div>
@@ -134,8 +147,10 @@ export function RequisitesForm({ customer, ...rest }: { customer?: Customer } & 
     adjust={(values, key) => key === "default_terms" && values.default_terms === "САМОВЫВОЗ" ? { ...values, default_carrier: "" } : values}
     fields={(values) => [
       { key: "name", label: "Название", wide: true, max: 512, required: "Укажите название заказчика", refusal: /назван|в своём поле|как заказчика/i },
-      { key: "inn", label: "ИНН", keyboard: "numeric", max: 20, hint: "10 цифр у организации, 12 у предпринимателя", refusal: /^ИНН|наш собственный/ },
-      { key: "kpp", label: "КПП", max: 20, refusal: /^КПП/ },
+      { key: "inn", label: "ИНН", keyboard: "numeric", max: 40, clean: (value) => value.replace(/\D/g, ""),
+        check: (value) => /^(\d{10}|\d{12})$/.test(value) ? undefined : "ИНН — 10 цифр у организации или 12 у предпринимателя", hint: "10 цифр у организации, 12 у предпринимателя", refusal: /^ИНН|наш собственный/ },
+      { key: "kpp", label: "КПП", max: 40, clean: (value) => value.toUpperCase().replace(/[^0-9A-Z]/g, ""),
+        check: (value) => /^\d{4}[0-9A-Z]{2}\d{3}$/.test(value) ? undefined : "КПП — 9 знаков, например 770101001", refusal: /^КПП/ },
       { key: "default_terms", label: "Способ доставки по умолчанию", options: [["", "не задан"], ["САМОВЫВОЗ", "Самовывоз"], ["ДОСТАВКА ТК", "Доставка ТК"]], refusal: /^Способ доставки/ },
       { key: "default_carrier", label: "ТК по умолчанию", options: carriers, disabled: values.default_terms === "САМОВЫВОЗ",
         hint: values.default_terms === "САМОВЫВОЗ" ? "При самовывозе ТК не указывают" : undefined, refusal: /ТК/ },
@@ -170,19 +185,22 @@ export function SameWindow({ value, records, save, close }: {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
+  const live = useRef(true);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  const typed = useHandTyped(picked, setPicked);
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (running.current) return;
     if (!picked) { setError("Выберите запись"); return; }
     running.current = true; setBusy(true); setError("");
-    try { await save(picked); } catch (reason) { setError(failureText(reason, "Не сохранено")); } finally { running.current = false; setBusy(false); }
+    try { await save(picked); } catch (reason) { if (live.current) setError(failureText(reason, "Не сохранено")); } finally { running.current = false; if (live.current) setBusy(false); }
   }
-  return <PageWindow label="Это то же, что…" size="s" close={close} replace initialFocus="input"><form className="panel cust-form" onSubmit={(event) => void submit(event)}>
+  return <PageWindow label="Это то же, что…" size="s" close={close} replace initialFocus="input" scanRefusal={SCAN_REFUSED}><form className="panel cust-form" onKeyDown={(event) => { typed.fromScanner(event); }} onSubmit={(event) => void submit(event)}>
     <header><h2>Это то же, что…</h2><button type="button" className="cust-x td-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
     <p>{KIND_WORDS[value.kind]} «{valueText(value)}» относится к записи:</p>
     <div className="cust-pick" role="radiogroup" aria-label="Запись справочника">{records.map((record) => <label key={record.id}>
       <input type="radio" name="customer_record" checked={picked === record.id} onChange={() => { setPicked(record.id); setError(""); }} /><span>{record.text}</span></label>)}</div>
-    <div className="form-actions"><span className="cust-say tone-danger" role={error ? "alert" : undefined}>{error}</span>
+    <div className="form-actions"><span className="cust-say tone-danger" role={error || typed.refused ? "alert" : undefined}>{typed.refused ? SCAN_REFUSED : error}</span>
       <button type="button" className="secondary" onClick={close}>Отмена</button>
       <button type="submit" className="primary" disabled={busy} aria-busy={busy || undefined}>{busy ? "Сохраняем…" : "Отнести к записи"}</button></div>
   </form></PageWindow>;

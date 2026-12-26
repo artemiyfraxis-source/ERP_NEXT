@@ -30,6 +30,9 @@ const VALUE_WORDS = { address: "Адрес", contact: "Получатель", ca
 const KIND_ORDER = { address: 0, contact: 1, carrier: 2 };
 const dash = <span className="muted">—</span>;
 export const dayOf = (moment: string | null) => (moment ? formatDay(viewerDay(moment)) : "");
+/** Отказ, пришедший после закрытия окна. Сервер отказал — не сохранено; связь оборвалась — записалось ли, неизвестно. */
+export const lateRefusal = (name: string, reason: unknown) => reason instanceof ApiError && reason.status < 500
+  ? `Не сохранено. ${name}: ${reason.message}` : `${name}: ${failureText(reason, "сбой ERP")}. Откройте карточку и проверьте, записалось ли`;
 export const verifiedText = (customer: Customer) => (customer.verified_at ? [customer.verified_by, dayOf(customer.verified_at)].filter(Boolean).join(", ") : "");
 
 /** Ссылка на соседний раздел: обычная для Ctrl+щелчка, без перезагрузки — для простого. */
@@ -53,10 +56,12 @@ function Block({ title, count, add, onAdd, disabled, id, children }: {
 const Rows = <T extends { id: string }>({ label, rows, columns }: { label: string; rows: T[]; columns: Array<DataColumn<T> | false> }) =>
   <DataTable label={label} rows={rows} columns={columns.filter((column): column is DataColumn<T> => Boolean(column))} rowKey={(row) => row.id} compactBelow={Infinity} renderAll />;
 
-export function CustomerCard({ id, title, canEdit, canOpenProjects, notice: given = null, close, onChanged }: {
+export function CustomerCard({ id, title, canEdit, canOpenProjects, notice: given = null, close, onChanged, onLateRefusal }: {
   id: string; title: string; canEdit: boolean; canOpenProjects: boolean;
   /** Замечание сервера о только что заведённом заказчике. */
   notice?: string | null; close: () => void; onChanged: (customer: Customer) => void;
+  /** Карточку закрыли раньше ответа, а сервер отказал: показать на реестре — человек считает, что записалось. */
+  onLateRefusal: (text: string) => void;
 }) {
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -67,6 +72,7 @@ export function CustomerCard({ id, title, canEdit, canOpenProjects, notice: give
   const [say, setSay] = useState<Say | null>(null);
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
+  const latest = useRef<Customer | null>(null);
   const live = useRef(true);
   const [confirm, confirmWindow] = useConfirm();
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
@@ -92,15 +98,19 @@ export function CustomerCard({ id, title, canEdit, canOpenProjects, notice: give
       if (answer.notice) setNotice(answer.notice);
       return answer.customer;
     } catch (reason) {
-      if (live.current && (!(reason instanceof ApiError) || reason.status === 409 || reason.status === 404)) {
+      const late = () => { onLateRefusal(lateRefusal(customer?.name ?? title, reason)); return null; };
+      if (!live.current) return late();
+      if (!(reason instanceof ApiError) || reason.status === 409 || reason.status === 404) {
         const fresh = await customersApi.get(id).catch(() => null);
         if (fresh) {
           onChanged(fresh);
-          if (live.current) setCustomer(fresh);
+          if (!live.current) return late();
+          setCustomer(fresh); latest.current = fresh;
           // Обновлять человеку уже нечего: свежая карточка перед ним.
           if (reason instanceof ApiError) throw new ApiError(reason.message.replace(/: обновите данные$/, ". Показаны свежие данные"), reason.status, reason.detail);
         }
       }
+      if (!live.current) return late();
       throw reason;
     } finally {
       running.current = false;
@@ -119,8 +129,16 @@ export function CustomerCard({ id, title, canEdit, canOpenProjects, notice: give
   }
   /** То же из окна правки: отказ остаётся в окне, у своего поля. */
   async function submit(operation: () => Promise<CustomerAnswer>, done: string, undo?: string) {
-    const now = await run(operation);
-    if (now) { setForm(null); setSay({ tone: "ok", text: done, undo }); }
+    latest.current = null;
+    try {
+      const now = await run(operation);
+      if (now) { setForm(null); setSay({ tone: "ok", text: done, undo }); }
+    } catch (reason) {
+      // Накопленного значения больше нет: разбирать в окне нечего — оно закрывается со словами сервера.
+      const value = form && "value" in form ? form.value : undefined;
+      if (!value || !latest.current || (latest.current as Customer).unsorted.some((item) => item.id === value.id)) throw reason;
+      setForm(null); setSay({ tone: "danger", text: failureText(reason, "Не сохранено") });
+    }
   }
 
   const mayEdit = canEdit && customer !== null && !customer.archived_at;
@@ -370,7 +388,7 @@ export function historyLines(event: CustomerEvent, customer: Customer): string[]
     const word = /default_terms$/.test(key) ? termsText(String(value ?? "")) : value;
     const line = auditDetails({ [key]: word }, event.event_type);
     const cut = line.indexOf(": ");
-    return [line.slice(0, cut), line.slice(cut + 2)];
+    return cut < 0 ? ["", ""] : [line.slice(0, cut), line.slice(cut + 2)];
   };
   const lines: string[] = [];
   const { kind, value: gathered, record, ...rest } = event.details;
@@ -388,8 +406,9 @@ export function historyLines(event: CustomerEvent, customer: Customer): string[]
     const after = event.details[`after_${base}`];
     if (base === "address_id") { if (when) lines.push(`адрес: ${recordText(customer, String(value ?? "")) || "—"} → ${recordText(customer, String(after ?? "")) || "—"}`); continue; }
     const [label, was] = shown(key, value);
-    if (!label) continue;
-    lines.push(when ? `${label.replace(/ было$/, "")}: ${was} → ${shown(`after_${base}`, after)[1]}` : `${label}: ${was}`);
+    const [afterLabel, now] = when ? shown(`after_${base}`, after) : ["", ""];
+    if (!label && !afterLabel) continue;  // служебное: ключ записи, хеш, «true»
+    lines.push(when ? `${(label || afterLabel).replace(/ (?:было|стало)$/, "")}: ${was || "—"} → ${now || "—"}` : `${label}: ${was}`);
   }
   return lines;
 }
@@ -420,6 +439,9 @@ function History({ customer }: { customer: Customer }) {
   </div>;
 }
 
+/** Значение из перечитанной карточки: у открытого окна — снимок, а его версию сервер мог уже сменить. */
+const unsortedNow = (customer: Customer, value: CustomerValue) => customer.unsorted.find((item) => item.id === value.id) ?? value;
+
 function Forms({ customer, form, close, submit }: {
   customer: Customer; form: OpenForm; close: () => void; submit: (operation: () => Promise<CustomerAnswer>, done: string, undo?: string) => Promise<void>;
 }) {
@@ -429,9 +451,10 @@ function Forms({ customer, form, close, submit }: {
     const records = (form.value.kind === "address" ? customer.address_records : customer.contact_records).filter((item) => !item.archived_at)
       .map((item) => ({ id: item.id, text: recordText(customer, item.id) }));
     return <SameWindow value={form.value} records={records} close={close}
-      save={(record) => submit(() => customersApi.sameValue(customer, customer.unsorted.find((item) => item.id === form.value.id) ?? form.value, record), `Отнесено к записи: ${valueText(form.value)}`, form.value.id)} />;
+      save={(record) => submit(() => customersApi.sameValue(customer, unsortedNow(customer, form.value), record), `Отнесено к записи: ${valueText(form.value)}`, form.value.id)} />;
   }
-  const { kind, value, error } = form;
+  const { kind, error } = form;
+  const value = form.value && unsortedNow(customer, form.value);
   const [one, added] = kind === "address" ? ["адрес", "Новый адрес"] : ["получатель", "Новый получатель"];
   const all: Array<CustomerAddress | CustomerContact> = kind === "address" ? customer.address_records : customer.contact_records;
   const record = form.record && (all.find((item) => item.id === form.record!.id) ?? form.record);

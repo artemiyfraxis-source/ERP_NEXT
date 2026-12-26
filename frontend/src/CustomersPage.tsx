@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { failureText } from "./api";
-import { CustomerCard, verifiedText } from "./CustomerCard";
+import { CustomerCard, lateRefusal, verifiedText } from "./CustomerCard";
 import { RequisitesForm, nullable } from "./CustomerForms";
 import { contactText, customersApi, type Customer } from "./customersApi";
 import { DataTable, type DataColumn } from "./DataTable";
@@ -56,10 +56,13 @@ export function CustomersPage({ principal }: { principal: Principal }) {
   const canEdit = canWrite(principal, "shipping") || canWrite(principal, "shipping_goods");
   const [rows, setRows] = useState<Customer[] | null>(null);
   const [error, setError] = useState("");
+  const [refused, setRefused] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [filter, setFilter] = useUrlChoice<Filter>("filter", FILTERS.map((item) => item.key), "all");
   const [opened, setOpened] = useState<{ id: string; notice?: string | null } | null>(() => (urlParam("customer") ? { id: urlParam("customer") } : null));
   const [creating, setCreating] = useState(false);
+  const creation = useRef(0);  // окно закрыли раньше ответа — ответ карточку не открывает
+  const startCreating = (on: boolean) => { creation.current += 1; setCreating(on); };
 
   // Карточка по ссылке открывается раньше списка: поздний список не возвращает строке то, что было до команды.
   const fresher = useRef(new Map<string, Customer>());
@@ -84,6 +87,7 @@ export function CustomersPage({ principal }: { principal: Principal }) {
   return <section className="page customers-page">
     <header className="page-head"><h1>Заказчики</h1></header>
     {error && <div className="error-banner" role="alert">{error} <button type="button" className="link-button cust-inline" onClick={() => setAttempt((count) => count + 1)}>Повторить</button></div>}
+    {refused && <div className="error-banner cust-banner" role="alert"><span>{refused}</span><button type="button" className="secondary small" onClick={() => setRefused("")}>Понятно</button></div>}
     {/* Не загрузилось — таблицы нет: пустая сказала бы «заказчиков нет». */}
     {rows === null ? !error && <div className="empty">Загрузка…</div>
       : <DataTable frame label="Заказчики" storageKey="shipping-customers:v2" rows={shown} columns={columns} rowKey={(row) => row.id} exportName="Заказчики" renderAll
@@ -91,12 +95,16 @@ export function CustomersPage({ principal }: { principal: Principal }) {
           onRowClick={(row) => open(row.id)} rowTitle={(row) => `Открыть: ${row.name}`}
           chips={FILTERS.map((item) => <button type="button" key={item.key} className={`calendar-chip${filter === item.key ? " active" : ""}`} aria-pressed={filter === item.key}
             onClick={() => setFilter(item.key)}>{item.label} · {rows.filter(item.test).length}</button>)}
-          primary={canEdit && <button type="button" className="primary small" onClick={() => setCreating(true)}>+ Заказчик</button>} />}
+          primary={canEdit && <button type="button" className="primary small" onClick={() => startCreating(true)}>+ Заказчик</button>} />}
     {opened && <CustomerCard key={opened.id} id={opened.id} title={rows?.find((row) => row.id === opened.id)?.name ?? "Заказчик"} notice={opened.notice}
-      canEdit={canEdit} canOpenProjects={canSee(principal, "projects")} close={close} onChanged={changed} />}
-    {creating && <RequisitesForm title="Новый заказчик" action="Завести заказчика" creating close={() => setCreating(false)} save={async (fields) => {
-      const answer = await customersApi.create(Object.fromEntries(Object.entries(nullable(fields, "inn", "kpp", "default_terms")).filter(([, value]) => value)));
-      changed(answer.customer); setCreating(false); open(answer.customer.id, answer.notice);
+      canEdit={canEdit} canOpenProjects={canSee(principal, "projects")} close={close} onChanged={changed} onLateRefusal={setRefused} />}
+    {creating && <RequisitesForm title="Новый заказчик" action="Завести заказчика" creating close={() => startCreating(false)} save={async (fields) => {
+      const own = creation.current;
+      const answer = await customersApi.create(Object.fromEntries(Object.entries(nullable(fields, "inn", "kpp", "default_terms")).filter(([, value]) => value)))
+        .catch((reason) => { if (own !== creation.current) setRefused(lateRefusal(fields.name, reason)); throw reason; });
+      changed(answer.customer);
+      if (own !== creation.current) return;
+      startCreating(false); open(answer.customer.id, answer.notice);
     }} />}
   </section>;
 }
