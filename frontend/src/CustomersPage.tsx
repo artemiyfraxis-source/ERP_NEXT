@@ -87,7 +87,7 @@ export function CustomersPage({ principal }: { principal: Principal }) {
     {/* Не загрузилось — таблицы нет: пустая сказала бы «заказчиков нет». */}
     {rows === null ? !error && <div className="empty">Загрузка…</div>
       : <DataTable frame label="Заказчики" storageKey="shipping-customers:v2" rows={shown} columns={columns} rowKey={(row) => row.id} exportName="Заказчики" renderAll
-          searchPlaceholder="Название или ИНН" searchText={(row) => [...row.names, ...row.contact_records.map(contactText)]} emptyText={EMPTY_TEXT[filter]}
+          searchPlaceholder="Название или ИНН" searchText={(row) => [...row.names, ...row.projects, ...row.contact_records.map(contactText)]} emptyText={EMPTY_TEXT[filter]}
           onRowClick={(row) => open(row.id)} rowTitle={(row) => `Открыть: ${row.name}`}
           chips={FILTERS.map((item) => <button type="button" key={item.key} className={`calendar-chip${filter === item.key ? " active" : ""}`} aria-pressed={filter === item.key}
             onClick={() => setFilter(item.key)}>{item.label} · {rows.filter(item.test).length}</button>)}

@@ -96,11 +96,14 @@ describe("реестр", () => {
     expect(window.location.search).toContain("filter=archive");
   });
 
-  it("ищет по названию и ИНН", async () => {
+  it("ищет по названию и ИНН, а также по № проекта", async () => {
     await page();
     fireEvent.change(screen.getByPlaceholderText("Название или ИНН"), { target: { value: "7700000016" } });
     expect(screen.getByText("ООО «Ромашка»")).toBeInTheDocument();
     expect(screen.queryByText("ООО «Берёзка»")).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText("Название или ИНН"), { target: { value: "921К.3" } });
+    expect(screen.getByText("ООО «Берёзка»")).toBeInTheDocument();
+    expect(screen.queryByText("ООО «Ромашка»")).toBeNull();
   });
 
   it("загрузка, пусто, отказ с «Повторить»", async () => {
