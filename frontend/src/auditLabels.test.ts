@@ -223,6 +223,39 @@ it("reads an item correction as a sentence: which КБ, how many, where and why"
   }
 });
 
+it("reads what was decided about a check of the VNA: the piece taken once more and why, what a new check left behind", () => {
+  expect(auditEventName("production.vna_check_repeat_asked")).toBe("Повтор меры в проверке ВАЦ");
+  const asked = { session_id: "15a1ac70-e92c-4a5f-ad12-4a14d7ee5138", check_id: "15e010b2-8450-4147-adc7-afc26e99b98b", piece: "КЗ розетка, 6650F27-DF, порт 1",
+    out: ["КЗ п.1 — Δ отражения 0,8 дБ при пределе 0,61 дБ"], reason: "не затянул ключом" };
+  expect(auditDetails(asked, "production.vna_check_repeat_asked"))
+    .toBe("мера: КЗ розетка, 6650F27-DF, порт 1 · вне допуска: КЗ п.1 — Δ отражения 0,8 дБ при пределе 0,61 дБ · причина: не затянул ключом");
+  const left = { session_id: "15a1ac70-e92c-4a5f-ad12-4a14d7ee5138", check_id: "15e010b2-8450-4147-adc7-afc26e99b98b", made: 7 };
+  expect(auditEventName("production.vna_check_abandoned")).toBe("Начатая проверка ВАЦ прервана");
+  const said = (details: object) => auditDetails({ ...left, ...details }, "production.vna_check_abandoned");
+  expect(said({ out: ["ХХ п.1 — Δ отражения 0,8 дБ при пределе 0,61 дБ", "СН п.1 — |Г| 0,5 при пределе 0,25"] }))
+    .toBe("ежемесячная · снято подключений: 7 · вне допуска: ХХ п.1 — Δ отражения 0,8 дБ при пределе 0,61 дБ; СН п.1 — |Г| 0,5 при пределе 0,25 · начата новая");
+  const last_at = new Date(2026, 11, 23, 14, 5).toISOString();   // проверку могли бросить задолго до новой, в закрытом сеансе
+  expect(said({ last_at, operator: "Петрова К.", out: [] }))
+    .toBe("ежемесячная · снято подключений: 7, последнее 23.12.2026 14:05 · всё снятое в допуске · проводил: Петрова К. · начата новая");
+  const other = "19c2a3f0-1b1e-4a37-9d2c-5a3c8f0b7e11";   // начата ли новая в том же сеансе; прежние события этого не говорят
+  expect(said({ out: [], new_session_id: left.session_id })).toBe("ежемесячная · снято подключений: 7 · всё снятое в допуске · начата новая");
+  expect(said({ out: [], new_session_id: other })).toBe("ежемесячная · снято подключений: 7 · всё снятое в допуске · новая начата в другом сеансе");
+  // Не новая проверка, а новая калибровка: сама проверка продолжится. Не снято ничего — и о допуске сказать нечего.
+  expect(said({ out: [], because: "calibration", calibration_id: other })).toBe("ежемесячная · снято подключений: 7 · всё снятое в допуске · калибровка закончилась: проверка пойдёт с первого подключения");
+  expect(said({ out: [], made: 0, because: "calibration" })).toBe("ежемесячная · снято подключений: 0 · калибровка закончилась: проверка пойдёт с первого подключения");
+  expect(said({ kind: "weekly", made: 0, new_session_id: left.session_id })).toBe("еженедельная · снято подключений: 0 · начата новая");
+  // Съёмку кривой с допуском не сравнивают: говорят, сколько снято и насколько второе подключение отличалось от первого.
+  const curve = { kind: "reference", made: 2, new_session_id: left.session_id, seen: ["подключение 2 — отличие от первого: КСВН 0,003 при U 0,016, S21 0,01 дБ при U 0,1 дБ"] };
+  expect(said(curve)).toBe("съёмка эталонной кривой · снято подключений: 2 · подключение 2 — отличие от первого: КСВН 0,003 при U 0,016, S21 0,01 дБ при U 0,1 дБ · начата новая");
+  expect(said({ ...curve, made: 1, seen: [] })).toBe("съёмка эталонной кривой · снято подключений: 1 · начата новая");
+});
+
+it("reads who has cleared the cables of the VNA after a check, and of what", () => {
+  expect(auditEventName("production.vna_check_piece_removed")).toBe("Кабели ВАЦ освобождены после проверки");
+  expect(auditDetails({ session_id: "15a1ac70-e92c-4a5f-ad12-4a14d7ee5138", check_id: "15e010b2-8450-4147-adc7-afc26e99b98b", piece: "мера КЗ розетка 6650F27-DF", calibration_id: "15e010b2-8450-4147-adc7-afc26e99b98b", steps: 27 },
+    "production.vna_check_piece_removed")).toBe("снято: мера КЗ розетка 6650F27-DF");
+});
+
 it("reads the positions of a kit request renamed by the composition: было → стало", () => {
   expect(auditEventName("fulfillment.positions_renamed")).toBe("Позиции заявки переименованы по составу");
   expect(auditDetails({
@@ -287,6 +320,8 @@ it("«В архив» of a base record names the table in Russian, the record an
   expect(auditDetails({ record_id: "a1b2c3d4-0000-0000-0000-000000000001", tab: "prov", display_text: "ПВАМ 0,50 синий", reason: "дубль" },
     "references.record_archived")).toBe("таблица: Монтажные провода · запись: ПВАМ 0,50 синий · причина: дубль");
   // загрузка назвала архивные строки, которые записала вместе со своими
+  expect(auditDetails({ schema_version: 14, records: 2, terminals_unrefreshed: ["430300001"], terminals_not_added: ["НВИ 1.5-3", "НВИ 2.5-4"] }, "references.tech_snapshot_replaced"))
+    .toBe("версия схемы: 14 · записей: 2 · терминалы остались прежними, строка листа пропущена: 430300001 · терминалы не добавлены: НВИ 1.5-3, НВИ 2.5-4");
   expect(auditDetails({ archived_rows: ["S-111F · RG-8", "ПВАМ 0,50 · синий"] }, "references.table_imported"))
     .toBe("строки в архиве: S-111F · RG-8, ПВАМ 0,50 · синий");
   expect(auditDetails({ tab: "ter", display_text: "SXH-001T", reason: "нужна", brought_up_to_date: ["terStep"] }, "references.record_restored"))
@@ -316,4 +351,29 @@ it("the storekeeper's answer about a doubtful УПД quantity is a phrase in bot
   const plain = { id: "x", legacy_id: "SM-02", status: "Принято", accepted_quantity: "6" };
   expect(delivery(plain)).not.toContain("прочитано");
   expect(delivery({ ...plain, legacy_id: "SM-01", reading: typed }, plain)).toContain("строк: 2 · SM-01: прочитано 250, принято 205");
+});
+
+it("names the customers directory events and their details in Russian", () => {
+  expect(auditEventName("shipping.customer_created")).toBe("Заказчик заведён");
+  expect(auditEventName("shipping.customer_contact_main_cleared")).toBe("Получатель заказчика больше не основной");
+  expect(auditModule("shipping.customer_value_same")).toBe("Отгрузка");
+  expect(auditDetails({
+    customer: "ООО «Ромашка»", before_inn: "", after_inn: "7700000016", before_verified_at: "", after_verified_at: "2026-12-25T10:00:00",
+    before_verified_by: "", after_verified_by: "Иванов И.",
+  }, "shipping.customer_edited")).toBe(
+    "заказчик: ООО «Ромашка» · ИНН было: — · ИНН стало: 7700000016 · проверил было: — · проверил стало: Иванов И.");
+  expect(auditDetails({ customer: "ООО «Ромашка»", kind: "carrier", value: "сдек", decision: "added", carrier_cleared: "да" },
+    "shipping.customer_value_returned")).toBe(
+    "заказчик: ООО «Ромашка» · вид: ТК · значение: сдек · было решено: добавлено в справочник · ТК по умолчанию снята: да");
+  expect(auditDetails({ customer: "ООО «Ромашка»", value: "г. Тула, ул. Мира, д. 1", was_main: "г. Тула, ул. Садовая, д. 2" },
+    "shipping.customer_address_main_set")).toBe(
+    "заказчик: ООО «Ромашка» · значение: г. Тула, ул. Мира, д. 1 · был основным: г. Тула, ул. Садовая, д. 2");
+});
+
+it("has a label for every detail key the customers directory writes", () => {
+  const keys = ["name", "inn", "kpp", "comment", "default_terms", "default_carrier", "verified_by", "text", "consignee", "person", "phone"];
+  const written = Object.fromEntries([...keys.flatMap((key) => [[`before_${key}`, "а"], [`after_${key}`, "б"]]),
+    ...[...keys, "customer", "kind", "value", "record", "decision", "main", "was_main", "record_restored", "record_archived", "carrier_cleared"]
+      .map((key) => [key, "в"])]);
+  expect(auditDetails(written, "shipping.customer_edited")).not.toMatch(/прочее|[a-z]_/);
 });

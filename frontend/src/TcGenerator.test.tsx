@@ -212,6 +212,38 @@ it("works off the wire replaced in the calc and shows the КД article under it"
   expect(onBuild.mock.calls[0][0].wires[0]).toMatchObject({ name: "Силиконовый 30AWG черный", art: "Силиконовый 30AWG черный" });
 });
 
+it("says beside «нет нормы» why the base gives the wire nothing", async () => {
+  const gap = "в ячейке есть запись о нескольких проводах в контакте — для одного провода значение не взято";
+  const nothing = { applicator: "S12", crimp_height: "", pull_force: "" };
+  const section = { section: "0,12 мм²", ...nothing, range_only: false, found: false };
+  const shown = async (answer: unknown, line: string) => {
+    mockApi((path) => (path === "/api/references/technology/resolve-terminal" ? json(answer) : undefined));
+    const view = render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kitOf("Жгут XHP 150мм", XH)} />);
+    expect(await screen.findAllByText(line)).toHaveLength(2);
+    view.unmount();
+  };
+  await shown({ ...nothing, by_section: [{ ...section, gap }] }, `Подбор по сечению: 0,12 мм² → нет нормы: ${gap}`);
+  // Сечения нет в названии провода: строк по сечениям нет, причина — у всего ответа.
+  await shown({ ...nothing, by_section: [], gap }, `Подбор по сечению: сечение? → нет нормы: ${gap}`);
+  // Ответ прежней версии: причины нет — строка как была.
+  await shown({ ...nothing, by_section: [section] }, "Подбор по сечению: 0,12 мм² → нет нормы");
+});
+
+it("asks for a contact with two wires as for two, not for one", async () => {
+  const asked: Array<Record<string, unknown>> = [];
+  mockApi((path, init) => {
+    if (path === "/api/references/technology/resolve-terminal") asked.push(JSON.parse(String(init?.body)));
+    return undefined;
+  });
+  render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kitOf("Жгут XHP 150мм", XH)} />);
+  await screen.findAllByText(/Подбор по сечению/);
+  expect(asked.filter((body) => "together" in body)).toEqual([]);
+  asked.length = 0;
+  fireEvent.click(screen.getAllByRole("checkbox", { name: /Двойной обжим/ })[0]);
+  await waitFor(() => expect(asked).toHaveLength(2));
+  expect(asked.map((body) => body.together)).toEqual([true, undefined]);
+});
+
 it("shows the kit error instead of a hand-made composition", async () => {
   mockApi();
   render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kitError="Карточка набора «P-100» не найдена" />);

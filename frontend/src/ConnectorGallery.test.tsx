@@ -475,6 +475,21 @@ describe("terminals: one row per section (AWG)", () => {
       expect(rows[0]).toMatchObject({ plain: true, awg: "" });
     }
   });
+  it("a contact whose cell is not for one wire is ONE row with the reason: «22 AWG: 1,10 (2 провода)» is no height of one 22 AWG wire", async () => {
+    const reason = "в ячейке есть запись о нескольких проводах в контакте — для одного провода значение не взято";
+    const text = "22 AWG: 1,05 ± 0,05\n22 AWG: 1,10 (2 провода)", held = { ...GH.terminals[0], crimp_height: text, pull_force: "22 AWG: 49", ins_crimp_height: "", crimp_gap: reason };
+    expect(terminalRows([held, { ...held, crimp_gap: undefined, crimp_height: "22 AWG: 1,05" }]).map((row) => [row.awg, row.plain])).toEqual([["", true], ["22 AWG", false]]);
+    mockApi([{ ...GH, terminals: [held] }]);
+    render(<ConnectorGallery />);
+    fireEvent.click(await seriesRow("JST GH"));
+    const row = (await screen.findByText(reason)).closest("tr") as HTMLElement;
+    const cell = (header: string) => row.querySelectorAll("td")[screen.getAllByRole("columnheader").findIndex((head) => head.textContent === header)];
+    expect(cell("AWG")).toHaveTextContent(reason);
+    const entries = Array.from(cell("Обжим по жиле, мм").querySelectorAll(".conn-crimp-plain.is-whole > span")).map((entry) => entry.textContent!.replace(/\u00a0/g, " "));
+    expect(entries).toEqual(text.split("\n")); // whole, an entry a line: not cut before «(2 провода)»
+    expect(cell("Отрыв, Н")).toHaveTextContent("22 AWG: 49");
+    expect(screen.queryByText("не разобрано по сечениям")).toBeNull();
+  });
   it("splits only unambiguous texts", () => {
     expect([...strictSections("26 AWG: 0,62 (15 Н); 28 AWG: 0,70 (12 Н)")!.keys()]).toEqual(["26 AWG", "28 AWG"]);
     expect([...strictSections("32 AWG: 0,38–0,42\n30 AWG: 0,40–0,44")!.keys()]).toEqual(["32 AWG", "30 AWG"]);

@@ -269,8 +269,9 @@ def reading_json(reading: ScanReading) -> str:
 
 
 def _line_json(line: UpdLine) -> dict:
-    values = {key: _plain(value) for key, value in asdict(line).items() if key not in ("check", "fits", "unpriced")}
-    return values | check_answer(line.check, line.fits) | ({"unpriced": True} if line.unpriced else {})
+    values = {key: _plain(value) for key, value in asdict(line).items() if key not in ("check", "fits", "unpriced", "maker_printed")}
+    marks = {key: True for key in ("unpriced", "maker_printed") if getattr(line, key)}
+    return values | check_answer(line.check, line.fits) | marks
 
 
 def _decimal(value) -> Decimal | None:

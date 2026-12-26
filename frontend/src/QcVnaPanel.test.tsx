@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
 import { qualityApi } from "./qualityApi";
-import { QcVnaPanel } from "./QcVnaPanel";
+import { QcVnaPanel, sessionLosses } from "./QcVnaPanel";
 import { vnaBenchApi, type VnaBenchItem, type VnaBenchPlan, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
 
 // 0258, СТО ФРАК-002 п. 12.4.1 (ревью #1273): панель ВАЦ в окне изделия ОТК — «Измерить заново» только с причиной, та же
@@ -91,4 +91,44 @@ it.each([["chain_changed", "Состав переходов изменился �
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
   await waitFor(() => expect(measure).toHaveBeenLastCalledWith("bench-1", 2, target, expect.objectContaining({ chain_token: "new" })));
+});
+
+it("a check of the VNA that waits is finished at the bench: the panel says so and measures nothing over it", async () => {
+  const waits = bench([]);
+  waits.session!.checks = [{ id: "c1", version: 3, kind: "monthly", status: "pending", phases: [{ key: "open_p1", label: "OPEN", status: "pending", connection_no: 1, connections_total: 3, result_text: null }],
+    result_text: null, refusal: null, started_at: "2026-12-08T10:05:00+01:00", finished_at: null }];
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(waits);
+  open();
+  expect(await screen.findByText("Проверка ВАЦ не закончена. Закончите её в окне стенда: «Продолжить проверку ВАЦ».")).toBeInTheDocument();
+  await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
+  expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Закрыть сеанс"]);
+});
+
+it("what a check has left on the cables is said off at the bench: the panel names it and measures nothing", async () => {
+  const left = bench([]);
+  left.session!.checks = [{ id: "c1", version: 3, kind: "weekly", status: "passed", phases: [], on_cables: { text: "Снимите ВО.004 с кабелей", press: "p1" }, result_text: null, refusal: null, started_at: "2026-12-08T10:05:00+01:00", finished_at: "2026-12-08T10:06:00+01:00" }];
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(left);
+  open();
+  expect(await screen.findByText("Снимите ВО.004 с кабелей и подтвердите это в окне стенда: «Снято — к изделиям».")).toBeInTheDocument();
+  await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
+  expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Закрыть сеанс"]);
+});
+
+it("a failed check with its piece still on the cables: the panel sends to the checks and measures nothing", async () => {
+  const failed = bench([]);
+  failed.due = [{ kind: "weekly", due_at: null, last_at: "2026-12-08T10:06:00+01:00", status: "failed" }];
+  failed.session!.checks = [{ id: "c1", version: 3, kind: "weekly", status: "failed", phases: [], on_cables: { text: "Снимите ВО.004 с кабелей", press: "p1" }, result_text: null, refusal: null, started_at: "2026-12-08T10:05:00+01:00",
+    finished_at: "2026-12-08T10:06:00+01:00" }];
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(failed);
+  open();
+  expect(await screen.findByText("Проверка ВАЦ не пройдена — замеры остановлены. Что делать — в окне стенда: «Проверить ВАЦ».")).toBeInTheDocument();
+  await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
+  expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Закрыть сеанс"]);
+});
+
+it("names what closing the session would lose: the calibration, each check, a reference curve that is being measured", () => {
+  const state = bench([]), check = (kind: "weekly" | "reference", id: string) => ({ id, version: 3, kind, status: "pending" as const, phases: [], result_text: null, refusal: null,
+    started_at: "2026-12-08T10:05:00+01:00", finished_at: null });
+  state.session!.checks = [check("weekly", "a"), check("reference", "b"), check("reference", "c")];
+  expect(sessionLosses(state, state.session!).slice(1)).toEqual(["еженедельная проверка ВАЦ", "съёмка эталонной кривой ВАЦ"]);
 });

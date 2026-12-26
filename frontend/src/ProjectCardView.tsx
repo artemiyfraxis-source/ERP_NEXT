@@ -268,7 +268,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     setRefreshing(true); setError(""); setWarning("");
     try {
       const { res } = await kitsetsApi.load({ url: card.calc_source, number: card.project });
-      if (res.reserve_error) setWarning(`Резерв ГРН пересчитан не полностью: ${res.reserve_error}`);
+      setWarning([...(res.notes ?? []), res.reserve_error && `Резерв ГРН пересчитан не полностью: ${res.reserve_error}`].filter(Boolean).join(" "));
       await load();
     } catch (reason) { setError(message(reason, "Расчёт не прочитан")); }
     finally { setRefreshing(false); }

@@ -416,6 +416,7 @@ REFUSAL_CODES = (
     ("АКМ заменён или не подключён", "acm_missing"),
     ("Статус коррекции не «Кор»", "correction_lost"),
     ("Профиль сессии изменён", "profile_changed"),
+    ("Замер не записан: на кабелях", "check_piece"),   # vna_bench_checks.OnCables.dropped
     ("ВАЦ ждёт восстановления настроек", "vna_unrestored"),   # vna_sessions.UNRESTORED_FENCE
 )
 
@@ -610,30 +611,3 @@ def _finite(value: float) -> float | None:
 def kit_standard(definition: dict) -> KitStandard:
     return KitStandard(definition["type"], definition["delay"], definition["loss"], definition["z0"],
                        tuple(definition["c"]), tuple(definition["l"]), definition.get("label", ""))
-
-
-def kit_choice(standards: list[dict], selection: dict[str, str]) -> list[tuple[str, int, dict]]:
-    """Which standard is connected where: OPEN, SHORT, LOAD on ports 1 and 2, then a thru. One candidate of a type is
-    taken as is; several (both genders, MA6666A/B/C) need the operator's choice by the gender of the cable ends."""
-    plan = []
-    for kind, port in KIT_ORDER:
-        candidates = [s for s in standards if s["type"] == kind]
-        if not candidates:
-            raise ProductionValidationError(f"В описании набора нет меры {kind}")
-        key = kind if kind == "THRU" else f"{kind}_{port}"
-        chosen = selection.get(key)
-        if chosen is not None:
-            candidates = [s for s in candidates if s.get("label") == chosen]
-            if len(candidates) != 1:
-                raise ProductionValidationError(f"Мера «{chosen}» для {key} не найдена в наборе (или не единственная)")
-        elif len(candidates) > 1:
-            labels = ", ".join(s.get("label") or "без названия" for s in candidates)
-            raise ProductionValidationError(f"Выберите меру {key} по полу разъёма на конце кабеля: {labels}")
-        plan.append((kind, port, candidates[0]))
-    return plan
-
-
-def kit_label(kind: str, port: int, standard: dict, number: int) -> str:
-    where = f"к порту {port}" if port else "между концами кабелей"
-    return (f"Подключите {standard.get('label') or kind} ({kind}) {where} — подключение {number} из {REPEATS}, "
-            "каждый раз с поворотом на 120°")

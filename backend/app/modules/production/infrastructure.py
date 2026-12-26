@@ -749,6 +749,7 @@ class ProductionInstrumentRow(Base):
         CheckConstraint(INSTRUMENT_CATEGORY_KIND_CHECK, name="ck_production_instruments_category_kind"),
         CheckConstraint("json_type(custom_fields) = 'object'", name="ck_production_instruments_custom_fields_object").ddl_if(dialect="sqlite"),
         CheckConstraint("json_typeof(custom_fields) = 'object'", name="ck_production_instruments_custom_fields_object").ddl_if(dialect="postgresql"),
+        Index("uq_production_instruments_vna_app", "id", "vna_app", unique=True),   # the key of a control adapter: its VNA (0274)
         Index("uq_production_instruments_serial_number", "serial_number", unique=True,
               sqlite_where=text("trim(serial_number) <> ''"),
               postgresql_where=text("trim(serial_number) <> ''")),
@@ -2756,6 +2757,13 @@ class SqlAlchemyInstrumentRepository:
         if row is None and (owner := instrument_number_history.alias_owner(self.session, number)) is not None:
             row = self.session.get(ProductionInstrumentRow, owner)
         return self._domain(row) if row is not None else None
+
+    def control_adapter_number(self, instrument_id: UUID) -> str | None:
+        """The adapter that checks this VNA now (0274): a key holds the VNA's card to its program as long as it does."""
+        from .vna_control_infrastructure import VnaControlRepository   # it imports this module
+        standard = VnaControlRepository(self.session).active(instrument_id)
+        card = self.session.get(ProductionInstrumentRow, standard.adapter_id) if standard is not None else None
+        return card.inventory_number if card is not None else None
 
     def retired_numbers(self) -> list[str]:
         return instrument_number_history.retired_numbers(self.session)

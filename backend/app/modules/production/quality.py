@@ -421,6 +421,8 @@ def update_instrument_in_transaction(command: UpdateInstrumentCommand, uow: Qual
             and item.verified_at is not None and item.verification_due is not None):
         item = replace(item, status=InstrumentStatus.ACTIVE)
     item = _validated_instrument(item, uow.instruments, stored_number=current.inventory_number)
+    if current.vna_app and item.vna_app != current.vna_app and (adapter := uow.instruments.control_adapter_number(item.id)):
+        raise ProductionValidationError(f"Этому ВАЦ назначен контрольный переход {adapter}: пока он назначен, «Программу ВАЦ» не меняют")
     uow.instruments.save(item)
     if instrument_number_key(item.inventory_number) != instrument_number_key(current.inventory_number):
         # Ручная смена номера (карточка, Excel «Инв. номер», переклассификация) — как скрипт перенумерации: прежний
@@ -512,9 +514,10 @@ def mark_reference_curve(instrument_id: UUID, file_id: UUID, actor: Actor, now: 
 
 
 def is_vna_journal_file(file_name: str) -> bool:
-    """Замер ВАЦ (.s2p) — запись журнала: на него ссылаются паспорта, этикетки, адаптеры и эталонная кривая (СТО ФРАК-002-2026, 15.4)."""
+    """Замер ВАЦ (.s2p) — запись журнала: на него ссылаются паспорта, этикетки и адаптеры (СТО ФРАК-002-2026, 15.4). И эталонная
+    кривая ВАЦ: с ней сравнивали еженедельные проверки, прежние кривые тоже хранят (изм. 3, 14.4.1)."""
     name = file_name.strip().lower()
-    return name.startswith("замер вац") and name.endswith(".s2p")
+    return name.startswith(("замер вац", "эталонная кривая вац")) and name.endswith(".s2p")
 
 
 def instrument_file_deletable(file_name: str, is_reference: bool) -> bool:

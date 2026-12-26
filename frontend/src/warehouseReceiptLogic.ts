@@ -537,7 +537,8 @@ export function applyScan(header: ReceiptHeader, lines: ReceiptLine[], scan: War
     // The printed УПД line is kept apart; our name / type / maker from the scan stay replaceable by the catalog.
     const marked = splitArticleCell({
       ...line, scan: hint || line.scan, upd_name: text(scanned.upd_name) || text(scanned.name),
-      model: MODEL_KEYS.filter((key) => line[key].trim()),
+      // a maker printed after «@» is the document's: a known lot or the reference DB never replaces it
+      model: MODEL_KEYS.filter((key) => line[key].trim() && !(key === "manufacturer" && scanned.maker_printed)),
     });
     // The article read off the УПД is the maker's (split from an «@maker» like the cell), the «Код товара» the seller's.
     let result: ReceiptLine = { ...marked, maker_article: text(scanned.article) ? marked.article : "", supplier_article: text(scanned.supplier_code) };
@@ -822,12 +823,39 @@ export function splitArticleMaker(text: string | null | undefined): ArticleSplit
   return { article: value, maker, packQty, note };
 }
 
+const SIZE_ONLY = /^[\d,./*xх×X²]+$/u;
+const UNIT_SUFFIX = /(\d)(?:мм|см|м|шт|кг|г|mm|cm|m)/gu;
+const COLOUR = /^(?:бел|ч[её]рн|красн|син|зел[её]н|ж[её]лт|прозрачн|сер|оранжев|коричнев|фиолетов|голуб|розов)(?:ый|ий|ой|ая|яя|ое|ее|ые|ие)?$/iu;
+const MAKER_NUMBER = /^(?:\d{5,}(?:-\d{1,4})?|\d-\d{5,}-\d)$/u; // «89709», «174047-2»: a code with no letter
+
+const isSize = (token: string) => SIZE_ONLY.test(token.replace(UNIT_SUFFIX, "$1"));
+
+function isCode(token: string): boolean {
+  if (/^\d+$/.test(token)) return token.length >= 6;
+  if (token.length < 2 || isSize(token)) return false;
+  if (/\d/.test(token) && LETTER.test(token)) return true;
+  const dash = token.indexOf("-");
+  const capital = /[A-ZА-ЯЁ]/u;
+  return dash >= 0 && capital.test(token.slice(0, dash)) && capital.test(token.slice(dash + 1));
+}
+
+/** What the server asks of a split besides `splitArticleMaker` (backend `article_maker.split_article_cell`; both run the cases of
+ *  `article-maker-cell.json`): the word before «@» is a code, and after «@» stands a maker and nothing else. */
+function makerOnly(cell: string, article: string): boolean {
+  const code = article.split(PY_SPACE).filter(Boolean).pop() ?? ""; // the word at «@»
+  if (!isCode(code) && !MAKER_NUMBER.test(code)) return false;
+  const words = cell.slice(cell.lastIndexOf("@") + 1).split(PY_SPACE).map((word) => trimChars(word, ".;:")).filter(Boolean);
+  const numbered = words.length > 1 && words.some((word) => /\d/.test(word));
+  return !numbered && !words.some((word) => isSize(word) || COLOUR.test(word));
+}
+
 /** «XHP-4@JST» in Артикул → «XHP-4», and «JST» into an EMPTY Производитель. A text with a pack size or a note after the
- *  maker is left as typed: the grid has no «Описание», the server splits it on «Принять» and keeps them there. */
+ *  maker is left as typed: the grid has no «Описание», the server splits it on «Принять» and keeps them there. So is one
+ *  the server would keep whole (`makerOnly`) — a row it sent is never split further here. */
 export function splitArticleCell(line: ReceiptLine): ReceiptLine {
   if (line.accepted) return line;
   const split = splitArticleMaker(line.article);
-  if (!split.maker || split.packQty || split.note) return line;
+  if (!split.maker || split.packQty || split.note || !makerOnly(line.article, split.article)) return line;
   const manufacturer = line.manufacturer.trim() ? line.manufacturer : split.maker;
   return {
     ...line, article: split.article, manufacturer,

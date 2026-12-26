@@ -7,6 +7,7 @@ second «В архив» of the same record."""
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime
 from decimal import Decimal
 from uuid import uuid4
@@ -30,10 +31,14 @@ from app.modules.warehouse.domain import StockLot
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.shared.persistence import create_schema
 from app.workflows.reference_usage import record_usage
-from tests.references.test_etk_pass_refdata_1222 import CONTACT, n1, outside_a_container, postgres, script, waits_for_lock  # noqa: F401
+from tests.references.test_etk_pass_refdata_1222 import CONTACT, WAIT, n1, outside_a_container, postgres, script, waits_for_lock  # noqa: F401
 
 NOW = datetime(2026, 12, 22, 10, 0)
 ADVISORY_HELD = text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()")
+# a connection of this test (`sessions` names them all alike) waits for a lock that another one holds
+ONE_WAITS_FOR_ANOTHER = text(
+    "SELECT count(*) FROM pg_stat_activity AS second JOIN pg_stat_activity AS first USING (application_name)"
+    " WHERE application_name = current_setting('application_name') AND first.pid = ANY (pg_blocking_pids(second.pid))")
 
 
 @pytest.fixture
@@ -48,10 +53,10 @@ def sessions():
     url = url.set(drivername="postgresql+psycopg")
     schema = f"erp_record_archive_{uuid4().hex}"
     options = {"connect_timeout": 5, "hostaddr": "::1" if url.host == "::1" else "127.0.0.1",
-               "options": "-cstatement_timeout=15000 -clock_timeout=10000 -cidle_in_transaction_session_timeout=30000"}
+               "options": f"-cstatement_timeout=15000 -clock_timeout=10000 -cidle_in_transaction_session_timeout={2 * WAIT}000"}
     admin = create_engine(url, poolclass=NullPool, connect_args=options)
     engine = create_engine(url, poolclass=NullPool, isolation_level="READ COMMITTED",
-                           connect_args={**options, "options": options["options"] + f" -csearch_path={schema}"})
+                           connect_args={**options, "options": options["options"] + f" -csearch_path={schema}", "application_name": schema})
     created = False
     try:
         with admin.begin() as connection:
@@ -154,7 +159,7 @@ class _Paused(SqlAlchemyReferencesUnitOfWork):
 
     def commit(self):
         self.reached.set()
-        assert self.release.wait(30)
+        assert self.release.wait(2 * WAIT)
         super().commit()
 
 
@@ -163,6 +168,22 @@ def _run(target, outcome):
     thread = threading.Thread(target=lambda: outcome.append(_attempt(target)))
     thread.start()
     return thread
+
+
+def _comes_to_the_lock(sessions, second, outcome, release):
+    """Until PostgreSQL shows the second writer waiting for a lock the first one holds. A pause instead of it proves nothing: on a busy runner the second one may not have read
+    its row yet when the pause is over; it then comes after the first instead of waiting behind it (CI, 26.12.2026)."""
+    deadline = time.monotonic() + WAIT
+    with sessions.kw["bind"].connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        while second.is_alive() and time.monotonic() < deadline:
+            if connection.scalar(ONE_WAITS_FOR_ANOTHER):
+                return
+            time.sleep(0.02)
+    late = second.is_alive()
+    release.set()  # the first one goes on: nobody is left holding locks behind a red test
+    second.join(WAIT)
+    pytest.fail(f"the second writer has not come to a lock of the first in {WAIT} s: {outcome}" if late
+                else f"the second writer did not wait for the first: {outcome}")
 
 
 @pytest.mark.parametrize("writer", ["правка", "перенос", "привязка склада", "строка загрузки"])
@@ -185,8 +206,7 @@ def test_a_writer_that_meets_an_archive_in_progress_waits_and_is_refused(session
     assert reached.wait(15)
     outcome: list[object] = []
     writing = _run(writers[writer], outcome)
-    writing.join(1.5)
-    assert writing.is_alive()  # the writer waits for the archive's row — it did not write the record before it
+    _comes_to_the_lock(sessions, writing, outcome, release)  # of the archive's row — it did not write the record before it
     release.set()
     archiving.join(15)
     writing.join(15)
@@ -215,8 +235,7 @@ def test_an_archive_that_meets_an_edit_in_progress_comes_after_it(sessions):
     outcome: list[object] = []
     command = RecordArchiveCommand(record_id=record.id, reason="дубль", actor=ACTOR, now=NOW, archive=True)
     archiving = _run(lambda: set_record_archived(command, SqlAlchemyReferencesUnitOfWork(sessions)), outcome)
-    archiving.join(1.5)
-    assert archiving.is_alive()
+    _comes_to_the_lock(sessions, archiving, outcome, release)
     release.set()
     editing.join(15)
     archiving.join(15)
@@ -272,8 +291,7 @@ def test_two_edits_at_once_keep_both_changes_and_never_deadlock(sessions, same_r
                                  _Paused(sessions, reached, release)), done)
         assert reached.wait(15)
         two = _run(lambda: _edit(sessions, second.id, "Стандарт", before["Стандарт"], before["Стандарт"] + "1"), done)
-        two.join(1.0)
-        assert two.is_alive()
+        _comes_to_the_lock(sessions, two, done, release)
         release.set()
         one.join(15)
         two.join(15)
@@ -302,8 +320,7 @@ def test_a_reload_that_meets_an_edit_in_progress_waits_and_keeps_the_edited_row(
     editing = _run(lambda: _edit(sessions, record.id, "terSeries", "Micro-Fit", "XH", _Paused(sessions, reached, release)), done)
     assert reached.wait(15)
     reloading = _run(reload, done)
-    reloading.join(1.5)
-    assert reloading.is_alive()
+    _comes_to_the_lock(sessions, reloading, done, release)
     release.set()
     editing.join(15)
     reloading.join(15)
@@ -365,14 +382,13 @@ def test_a_connector_load_and_a_writer_of_another_row_of_the_article_never_deadl
         begun.append(uow)
         if len(begun) == 3:  # two rows written, the first id — the last of the file — is next
             reached.set()
-            assert release.wait(30)
+            assert release.wait(2 * WAIT)
         return original(uow)
     monkeypatch.setattr(importers, "row_savepoint", between_rows)
     loading = _run(lambda: _load(sessions, records[::-1], "0,7"), loaded)
     assert reached.wait(20)
     writing = _run(run, written)
-    writing.join(1.0)
-    assert writing.is_alive()
+    _comes_to_the_lock(sessions, writing, written, release)
     release.set()
     loading.join(20)
     writing.join(20)
@@ -389,8 +405,7 @@ def test_a_connector_load_and_a_writer_of_another_row_of_the_article_never_deadl
         FieldEdit("Заглубление контакта, мм", now, "1,1"),)), _Paused(sessions, reached, release)), written)
     assert reached.wait(20)
     loading = _run(lambda: _load(sessions, records[::-1], "1,3"), loaded)
-    loading.join(1.0)
-    assert loading.is_alive()
+    _comes_to_the_lock(sessions, loading, loaded, release)
     release.set()
     writing.join(20)
     loading.join(20)
@@ -464,11 +479,7 @@ def _behind(sessions, first, second):
     ahead = _run(lambda: first(_Paused(sessions, reached, release)), one)
     assert reached.wait(20), one
     behind = _run(second, two)
-    behind.join(1.5)
-    if not behind.is_alive():  # it should wait for what the first one holds
-        release.set()
-        ahead.join(20)
-        pytest.fail(f"did not wait: {two}")
+    _comes_to_the_lock(sessions, behind, two, release)
     release.set()
     ahead.join(20)
     behind.join(20)
@@ -791,7 +802,7 @@ def test_a_script_that_locks_the_tables_first_meets_no_cycle(postgres, n1, monke
 
     def paused(*args, **kwargs):  # the tables are locked, nothing is written yet
         locked.set()
-        assert go.wait(20)
+        assert go.wait(2 * WAIT)
         return real(*args, **kwargs)
     run = _others(postgres.sessions, group)[other]
     monkeypatch.setattr(script, "apply_plan", paused)
@@ -867,7 +878,7 @@ def test_a_script_that_locks_two_tables_meets_no_command_half_way(postgres, monk
         result = real(self, *args)
         if ours and threading.get_ident() == ours[0] and not reached.is_set():
             reached.set()
-            assert release.wait(20)
+            assert release.wait(2 * WAIT)
         return result
     monkeypatch.setattr(SqlAlchemyTechOperationRepository, method, stops)
     done, wrote = [], []
@@ -931,15 +942,14 @@ def test_an_excel_file_and_another_load_of_the_same_keys_never_wait_for_each_oth
         begun.append(uow)
         if len(begun) == 2:
             reached.set()
-            assert release.wait(30)
+            assert release.wait(2 * WAIT)
         return original(uow)
     monkeypatch.setattr(roundtrip, "_savepoint", between_rows)
     first, second = [], []
     ahead = _run(lambda: load(content), first)
     assert reached.wait(20), first
     behind = _run(other, second)
-    behind.join(1.5)
-    assert behind.is_alive(), second
+    _comes_to_the_lock(sessions, behind, second, release)
     release.set()
     ahead.join(30)
     behind.join(30)
@@ -991,7 +1001,7 @@ def test_a_preview_of_a_file_never_stands_in_the_way_of_a_real_load(sessions, mo
         begun.append(uow)
         if len(begun) == 2:
             reached.set()
-            assert release.wait(30)
+            assert release.wait(2 * WAIT)
         return original(uow)
     monkeypatch.setattr(roundtrip, "_savepoint", between_rows)
     seen = []
@@ -1057,3 +1067,110 @@ def _attempt(run):
         return run()
     except Exception as error:  # noqa: BLE001 — the test reads what the writer got
         return error
+
+
+# --- 0276: «одна деталь — одна действующая строка», two writers at once ---
+
+FIRST, SECOND = "ГОНКА 2.5-4", "ГОНКА 2,5-4"  # one part by two signs
+EXISTING = {FIRST: "ДРУГАЯ-1", SECOND: "ДРУГАЯ-2"}  # the row a writer edits
+
+
+def _part_row(article: str, bag: str = ""):
+    from app.modules.references.domain import TechOperationRecord
+    from app.modules.references.technology import sync_schema_fields
+    return TechOperationRecord.create(tab=TechOperationTab.TERMINAL, display_text=article, search_text="", source_sheet="", sort_key=article,
+                                      fields=sync_schema_fields("ter", {ARTICLE: article, "Артикул контакта (BAG)": bag, SERIES: "XH"}), edited_in_erp=True)
+
+
+def _part_writer(sessions, how: str, article: str):
+    """One way to write the part, ready to run: the row it edits, the archived row it returns and the file it loads are made before the race. A command takes its locks
+    first (`_check_unique`, `lock_new_identities`), a data script — `save` alone — none."""
+    from dataclasses import replace
+    from app.modules.references.application import EditRecordCommand, FieldEdit, edit_record
+    from app.modules.references.importers import import_rows
+    from app.modules.references.technology import terminal_parts
+    from app.shared.bulk_import import ImportRowIn
+    from tests.references.legacy_rows import plant
+    beside = f"РЯДОМ-{EXISTING[article][-1]}"
+    unit = lambda uow: uow or SqlAlchemyReferencesUnitOfWork(sessions)  # noqa: E731
+    row = plant(sessions, _part_row(EXISTING[article])) if "правка" in how or "Excel" in how or "BAG" in how else \
+        plant(sessions, _part_row(article), archived="дубль") if how == "возврат" else None
+    if how.startswith("загрузка"):
+        part = {"terArticle": EXISTING[article], "terArticleBag": article} if "BAG" in how else {"terArticle": article}
+        rows = [ImportRowIn(fields=fields) for fields in (part, {"terArticle": beside})]
+        return lambda uow=None: import_rows("lug" if "наконечник" in how else "ter", unit(uow), rows, ACTOR, NOW, dry_run=False, limiter=None)
+    if how.startswith("Excel"):
+        def renamed(data):
+            next(line for line in data if line[data[0].index(ARTICLE)] == EXISTING[article])[data[0].index(ARTICLE)] = article
+        content = _file(sessions, "ter", renamed if "правка" in how else _added({ARTICLE: article, SERIES: "XH"}, {ARTICLE: beside, SERIES: "XH"}))
+        return lambda uow=None: _excel_load(sessions, content, uow)
+    if how == "запись":
+        return lambda uow=None: create_record(CreateRecordCommand(tab=TechOperationTab.LUG, fields={"terArticle": article, "terSeries": "XH"}, actor=ACTOR, now=NOW), unit(uow))
+    if how.startswith("правка"):
+        field = "terArticle" if "REEL" in how else "terArticleBag"
+        return lambda uow=None: edit_record(EditRecordCommand(record_id=row.id, edits=(FieldEdit(field, row.fields[field], article),), actor=ACTOR, now=NOW), unit(uow))
+    if how == "возврат":
+        return lambda uow=None: set_record_archived(RecordArchiveCommand(record_id=row.id, reason="нужна", actor=ACTOR, now=NOW, archive=False, brought=()), unit(uow))
+    written = _part_row(article) if row is None else replace(row, fields=_part_row(EXISTING[article], article).fields)
+    assert set(terminal_parts({"terArticle": article})) <= set(terminal_parts(written.fields))
+
+    def script(uow=None):
+        with unit(uow) as held:
+            held.tech_operations.save(written)
+            held.commit()
+    return script
+
+
+SEEN, SO, AT_THE_INDEX = "уже есть в базе — «ГОНКА 2.5-4»", "в базе есть «ГОНКА 2.5-4» — напишите артикул так же", f"Деталь «{SECOND}» только что записали другой строкой"
+ARCHIVE = "Вернуть нельзя: «ГОНКА 2,5-4» — та же деталь, что у действующей строки «ГОНКА 2.5-4»"
+
+
+@pytest.mark.parametrize(("first", "second", "said"), [
+    # the locks: the later one waits for the first and sees its row
+    ("запись", "запись", SEEN), ("загрузка", "запись", SEEN), ("правка BAG", "запись", "уже есть в базе — «ДРУГАЯ-1» (артикул BAG «ГОНКА 2.5-4»)"), ("запись", "правка REEL", SEEN),
+    ("запись", "правка BAG", "Артикул BAG «ГОНКА 2,5-4» уже есть в базе — «ГОНКА 2.5-4» в таблице «Наконечники»"),
+    ("загрузка", "загрузка", SO), ("загрузка", "загрузка наконечников", "в базе есть «ГОНКА 2.5-4» в таблице «Терминалы» — вторую строку не создаю"),
+    ("загрузка наконечников", "загрузка", SO), ("Excel", "Excel", SEEN), ("Excel", "загрузка", SO), ("загрузка", "Excel", SEEN), ("Excel", "запись", SEEN), ("запись", "Excel", SEEN),
+    ("Excel, правка", "запись", SEEN), ("запись", "Excel, правка", SEEN), ("Excel, правка", "Excel, правка", SEEN),
+    ("возврат", "возврат", ARCHIVE), ("возврат", "правка BAG", "Артикул BAG «ГОНКА 2,5-4» уже есть в базе — «ГОНКА 2.5-4»"),
+    # no locks: the index
+    ("скрипт", "запись", AT_THE_INDEX), ("запись", "скрипт", AT_THE_INDEX), ("скрипт", "загрузка", "появилась, пока загрузка ждала"), ("скрипт", "Excel", AT_THE_INDEX),
+    ("скрипт, правка BAG", "возврат", AT_THE_INDEX),
+    ("загрузка BAG", "загрузка BAG", "артикул BAG «ГОНКА 2,5-4» только что записали другой строкой — повторите загрузку")])
+def test_two_writers_of_one_part_by_two_signs_one_wins_and_the_other_is_told(sessions, first, second, said):
+    """The later one waits — for the locks, or for the index where one of the two is a script — and is refused in words (422), not with an error of the server. Of a file only
+    the row of the part is refused, the one beside it is written."""
+    from fastapi import HTTPException
+    from app.modules.references.api import _run_edit
+    from app.modules.references.infrastructure import terminal_key_drift
+    from app.modules.references.technology import terminal_parts
+    ahead, behind = _part_writer(sessions, first, FIRST), _part_writer(sessions, second, SECOND)
+    result = _behind(sessions, ahead, lambda: _run_edit(behind))
+    if second.startswith("загрузка"):
+        assert result.created == ["РЯДОМ-2"] and [item.key for item in result.refused] == [EXISTING[SECOND] if "BAG" in second else SECOND], result
+        reason = result.refused[0].reason
+    elif second.startswith("Excel"):
+        added = [cell["value"] for item in result.created for cell in item["fields"] if cell["value"] != "XH"]
+        assert added == ([] if "правка" in second else ["РЯДОМ-2"]) and not result.updated and len(result.errors) == 1, result.as_dict()
+        reason = result.errors[0]["reason"]
+    else:
+        assert isinstance(result, HTTPException) and result.status_code == 422, result
+        reason = result.detail
+    assert said in reason
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        archived = archived_record_reasons(uow)
+        rows = [record for record in uow.tech_operations.list(tab=(TechOperationTab.TERMINAL, TechOperationTab.LUG), query="", limit=1000) if record.id not in archived]
+        part = set(terminal_parts({"terArticle": FIRST}))
+        assert sum(bool(part & set(terminal_parts(record.fields))) for record in rows) == 1 and terminal_key_drift(uow.session) == []
+
+
+def test_a_row_that_has_just_taken_an_archived_part_does_not_go_to_the_archive(sessions):
+    """«В архив» waits for the edit of its own row and is asked over the cells the edit has left: with the article of an archived row in them it is refused."""
+    from app.modules.references.domain import ReferenceValidationError
+    from tests.references.legacy_rows import plant
+    plant(sessions, _part_row(SECOND), archived="дубль")
+    edit = _part_writer(sessions, "правка BAG", FIRST)
+    [live] = _named(sessions, EXISTING[FIRST])
+    result = _behind(sessions, edit, lambda: _attempt(lambda: set_record_archived(
+        RecordArchiveCommand(record_id=live.id, reason="не нужна", actor=ACTOR, now=NOW, archive=True), SqlAlchemyReferencesUnitOfWork(sessions))))
+    assert isinstance(result, ReferenceValidationError) and "В архив нельзя: у строки в архиве «ГОНКА 2,5-4» тот же артикул «ГОНКА 2.5-4»" in str(result), result

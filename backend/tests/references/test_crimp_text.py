@@ -4,8 +4,8 @@ from app.modules.references.load_mirror import BUNDLED_MIRROR
 from app.modules.references.technology import (
     normalize_crimp_text as norm,
     normalize_terminal_fields,
-    parse_crimp_profiles,
     parse_mirror_rows,
+    read_crimp_cell,
 )
 
 
@@ -37,9 +37,9 @@ def test_every_mirror_value_keeps_its_profiles():
             raw = row[i] if i < len(row) else ""
             text = norm(raw)
             assert norm(text) == text  # idempotent
-            before, after = parse_crimp_profiles(raw), parse_crimp_profiles(text)
-            # the same AWG ranges in the same order; the values differ only in how their ranges are written
-            assert [(p.awg_high, p.awg_low, norm(p.height), p.pull_force) for p in before] == \
-                [(p.awg_high, p.awg_low, p.height, p.pull_force) for p in after], raw
-            seen += len(before)
-    assert seen > 100
+            before, after = (read_crimp_cell(cell, "усилие" in rows[0][i].lower()) for cell in (raw, text))
+            # the same sizes in the same order, or the same reason; the values differ only in how their ranges are written
+            assert ([(entry.awg, entry.mm2, norm(entry.value), entry.pull_force) for entry in before.entries], before.gap) == \
+                ([(entry.awg, entry.mm2, entry.value, entry.pull_force) for entry in after.entries], after.gap), raw
+            seen += len(before.entries)
+    assert seen > 1300

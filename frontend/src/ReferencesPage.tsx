@@ -105,7 +105,7 @@ function mergeTerminalColumns(columns: DataColumn<TechOperationRecord>[], fields
   };
   const merged: Record<string, DataColumn<TechOperationRecord>> = {};
   if (crimpFields.length > 0) merged[crimpFields[0]] = {
-    // the four columns of the crimp table (`.crimp-row`: 10ch 11ch 13ch 10ch and the gaps): its width is set, not
+    // the four columns of the crimp table (`.crimp-row`: 11ch 10ch 13ch 10ch and the gaps): its width is set, not
     // measured from the text (the list in blocks measures texts, this cell draws a table)
     key: "__crimp", title: CRIMP_COLUMN_TITLE, width: 384, value: (record) => crimpText(crimpValues(record)),
     render: (record) => <CrimpCell values={crimpValues(record)} />,
@@ -802,7 +802,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
           pendingLabel={editing.moveTo && editing.moveTo !== techTab ? `Перенести в «${MOVE_LABELS[editing.moveTo] ?? editing.moveTo}»` : undefined}
           onSave={saveRecord}
           onStale={() => loadTech(techTab)}
-          danger={editing.id !== null && canRemove && ARCHIVE_TABS.has(techTab) ? { label: "В архив…", run: () => setArchiving({ id: editing.id!, name: name || "запись" }) } : undefined}
+          danger={editing.id !== null && canRemove && ARCHIVE_TABS.has(techTab) ? { label: "В архив…", run: () => setArchiving({ id: editing.id!, name: name || "запись", ...(terLike ? { mayRefuse: true } : {}) }) } : undefined}
           onCopy={(copied) => setEditing({ id: null, copy: (editing.copy ?? 0) + 1,
             values: Object.fromEntries(Object.entries(copied).map(([field, value]) => [field, clearedInCopy(techTab, field, fieldTitle(field)) ? "" : value])) })}
           options={(field) => headerKey(fieldTitle(field)) === "тип контакта" ? CONTACT_TYPES : terLike && YES_NO_FIELDS.has(headerKey(fieldTitle(field))) ? yesNoChoices(values[field] ?? "") : undefined}

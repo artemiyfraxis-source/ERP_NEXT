@@ -72,6 +72,8 @@ export interface VnaBenchDue {
   due_at: string | null;
   last_at: string | null;
   status: "ok" | "due" | "overdue" | "failed";
+  /** Самая последняя проверка вида аннулирована (23.12.2026); прежний сервер поля не присылает. */
+  annulled?: boolean;
 }
 
 export interface VnaBenchStep {
@@ -343,26 +345,73 @@ export interface VnaSameNumber {
   task_number?: string; position?: number;
 }
 
-export interface VnaBenchCheckPhase {
-  /** flex: load_p1/load_p2/thru_memory/thru_flex; weekly: si009; monthly: open_p1…load_p2 и thru, по 3 подключения. */
+export interface VnaBenchCheckPhase extends Partial<VnaWeeklyValues> {
+  /** flex: load_p1/load_p2/thru_memory/thru_flex; weekly: si009, новая кривая — 3 подключения; monthly: open_p1…load_p2 и thru, по 3. */
   key: string;
   label: string;
   status: VnaBenchStatus;
   connection_no: number | null;
   connections_total: number | null;
   result_text: string | null;
+  /** Ежемесячная: мера, как на её этикетке («ХХ розетка»), обозначение изготовителя, момент ключа; `again` — повтор меры. Прежний
+   *  сервер этих полей не присылает. */
+  piece?: string;
+  mark?: string;
+  torque?: string;
+  again?: boolean;
+  /** Доля допуска этого подключения (1 — предел) и худшее из снятых у этой меры; null — ещё не снято или снято до 23.12.2026. */
+  share?: number | null;
+  worst?: { share: number; text: string } | null;
+  /** Еженедельная: больше предела, а с переставленными концами — в пределах: переход, похоже, поставили другой стороной. */
+  reversed?: boolean;
 }
+
+/** Наибольшее отличие КСВН и S21 по полосе и предел в той же точке; null — сравнивать не с чем. */
+export interface VnaWeeklyValues { vswr_dev: number | null; vswr_limit: number | null; s21_dev_db: number | null; s21_limit_db: number | null }
+
+/** Мера ежемесячной проверки и места, где она вне допуска: «СН розетка, 6650F27-LF, порты 1 и 2». */
+export interface VnaBenchRepeat { measure: string; places: string[]; label: string }
+export type VnaBenchRepeated = VnaBenchRepeat & { reason: string; by: string; at: string };
+
+/** Что снять с кабелей — словами для строки — и нажатие «Измерить» в проверке, для которого это подключили: слово оператора — о нём и ни о чём
+ *  после него. */
+export interface VnaOnCables { text: string; press: string }
 
 export interface VnaBenchCheck {
   id: string;
   version: number;
-  kind: VnaBenchCheckKind;
+  /** `reference` — съёмка новой эталонной кривой: не проверка, и под своим именем — окно, которое её не знает, не примет её за
+   *  пройденную еженедельную. */
+  kind: VnaBenchCheckKind | "reference";
   status: VnaBenchStatus;
   phases: VnaBenchCheckPhase[];
   result_text: string | null;
   refusal: VnaBenchRefusal | null;
+  /** Проверка начата, и её продолжают: в ней нажимали «Измерить», к ней ведёт главная клавиша. Не больше одной в сеансе; решает сервер, окна
+   *  сами этого не считают. Прежний сервер поля не присылает. */
+  holds?: string | null;
+  /** «Снимите ВО.004 с кабелей»: мера этой проверки или контрольный переход, может быть, ещё на кабелях — и когда проверка закончена, начата
+   *  заново или брошена. Пока оператор не скажет, что снял (`pieceRemoved`), сервер не измерит и не запишет ни одного изделия. Не больше
+   *  одной в сеансе. */
+  on_cables?: VnaOnCables | null;
   started_at: string;
   finished_at: string | null;
+  /** Какую меру сейчас можно измерить ещё раз (СТО изм. 3, 14.8.2) и какую уже повторяют: кто решил и почему. */
+  can_repeat?: VnaBenchRepeat | null;
+  repeated?: VnaBenchRepeated | null;
+  /** Строка этой проверки уже в журнале — она не пройдена и открыта повтором: повтор не закончат — такой и останется. */
+  journaled?: boolean;
+  /** Повторы, которые сняла новая калибровка: `made` — сколько подключений в них сделали, в счёт они не идут. */
+  dropped?: (VnaBenchRepeated & { made: number })[];
+  /** Оговорка о пределах: «Пределы предварительные — до сверки на стенде»; нет её или прежний сервер — нет и поля. */
+  limits_note?: string;
+  /** Еженедельная: `compare` — сравнение контрольного перехода с его кривой, `reference` — съёмка новой кривой; прежний сервер поля не
+   *  присылает. `approved` — снятая кривая утверждена (false — ждёт; null — ждать нечего: не снята, сравнение или переход уже сменили),
+   *  `shared` — переход служит и переходом стенда (проект изм. 3, 14.7.2). */
+  mode?: "compare" | "reference";
+  number?: string;
+  approved?: boolean | null;
+  shared?: boolean;
 }
 
 export interface VnaBenchSession {
@@ -421,7 +470,14 @@ export interface VnaPortAdapterOption { ok: boolean; reason?: string | null }
 export interface VnaPortAdapterChoice extends VnaBenchIdent { instrument_id: string | null; number: string | null;
   /** Карточка перехода; ключей нет — сервер прислал только номер. */
   name?: string; text?: string; with: VnaPortAdapterOption; without: VnaPortAdapterOption; now?: "with" | "without" | null }
+export interface VnaPortCard extends VnaBenchIdent { instrument_id: string; number: string; name: string; text: string }
+/** Кто на каком порту стоит — до сеанса: порт 1, порт 2. `version` 0 — никто не указывал, порядок по номерам. `notice` — указан порядок других
+ *  карточек: порты снова взяты по номерам. `adapters` null — двух постоянных переходов на портах нет. */
+export interface VnaPortCables { version: number; stated_at: string | null; stated_by: string | null; notice: string | null; cables: VnaPortCard[]; adapters: VnaPortCard[] | null }
+export interface VnaPortCablesInput { version: number; cables: [string, string]; adapters: [string, string] | null }
 export interface VnaBenchStand { source: "card" | "session"; ports: VnaBenchStandPort[];
+  /** Старый сервер ключа не присылает; в сеансе его нет: кабели меняют между сеансами. */
+  port_cables?: VnaPortCables;
   /** Что стоит на портах (VNA-T4b) — только в открытом сеансе; старый сервер ключа не присылает. */
   links?: VnaStandPortLinks[];
   /** Почему сеанс не откроется, если ни на одном порту переход не снять (один переход на два порта); только до сеанса. */
@@ -507,8 +563,10 @@ export interface VnaBenchFailureView {
   text: string; detail: string | null; go_on?: boolean;
   name?: string | null; target?: VnaBenchTarget | null; through?: string | null; chain_token?: string | null;
   capture?: KitCaptureInput | null; check_id?: string | null;
+  /** Потеряно подключение новой эталонной кривой: «Повторить» его называет, иначе сервер откажет. */
+  mode?: "reference" | null;
 }
-export interface VnaRetrySaid { target?: VnaBenchTarget | null; chain_token?: string | null; capture?: KitCaptureInput | null; check_id?: string | null }
+export interface VnaRetrySaid { target?: VnaBenchTarget | null; chain_token?: string | null; capture?: KitCaptureInput | null; check_id?: string | null; mode?: "reference" }
 
 export interface KitCaptureInput { standard_id?: string; fixture_id?: string; fixtures?: { instrument_id: string; reversed?: boolean | null }[] }
 
@@ -543,7 +601,11 @@ export interface VnaBenchSessionInput {
   step_mhz?: number;
   /** Порты, на которых калибровка пойдёт без постоянного перехода; пусто — поля нет. */
   without_port_adapter?: (1 | 2)[];
+  /** Версия расстановки кабелей, которую показывал экран (`seenCables`): её успели изменить — сеанс не откроется. */
+  cables_version?: number;
 }
+/** Расстановка, которую видел оператор, — с открытием сеанса; старый сервер её не присылает, поля нет. */
+export const seenCables = (state: VnaBenchState | null): { cables_version?: number } => { const seen = state?.stand?.port_cables; return seen ? { cables_version: seen.version } : {}; };
 
 export interface VnaBenchProfile {
   kind: string; start_mhz: number; stop_mhz: number; points: number; power_dbm: number; ifbw_hz: number;
@@ -551,6 +613,8 @@ export interface VnaBenchProfile {
 
 export interface VnaBenchCheckInput {
   kind: VnaBenchCheckKind;
+  /** Еженедельная: `reference` — снять новую эталонную кривую вместо сравнения с действующей. */
+  mode?: "reference";
   instrument_id?: string;
   label?: string;
   /** Выбор меры, когда в наборе их несколько одного типа: {"THRU": "MA6666B"}. */
@@ -746,6 +810,8 @@ export const vnaBenchApi = {
   targets: () => api<{ targets: VnaBenchInstrumentTarget[] }>(`${BASE}/targets`),
   /** План замера объекта в этом сеансе: экран, полоса, точки, ПЧ, мощность, графики, шкалы, норма. */
   plan: (sessionId: string, target: VnaBenchTarget) => post<VnaBenchPlan>(`/sessions/${id(sessionId)}/plan`, { target }),
+  /** «Поменять кабели местами»: что стоит на портах. Прибору ничего не отправляется; при открытом сеансе сервер откажет. */
+  portCables: (input: VnaPortCablesInput) => post<VnaBenchState>("/port-cables", input),
   /** План до сеанса: тот же ответ, что дал бы сеанс, открытый с этими полями. Ничего не пишет и прибор не спрашивает. */
   planBefore: (opens: VnaBenchSessionInput, target: VnaBenchTarget) => post<VnaPlanBefore>("/plan", { ...opens, target }),
   /** Начать замер объекта (подключение 1). */
@@ -788,12 +854,19 @@ export const vnaBenchApi = {
   /** «Напечатать этикетку» / «Напечатать ещё раз»: этикетка записанного СИ снова в очередь; ответ — состояние сеанса. */
   printLabel: (sessionId: string, itemId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/label`, { version }),
-  /** Начать проверку: шевеление кабелей, еженедельная (СИ.009), ежемесячная (6650F27). */
+  /** Начать проверку: еженедельную контрольным переходом (или съёмку его новой кривой), ежемесячную мерами 6650F27. */
   startCheck: (sessionId: string, version: number, input: VnaBenchCheckInput) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/checks`, { version, ...input }),
-  /** Выполнить текущую фазу проверки (после того, как оператор подключил то, что сказано). */
-  checkNext: (sessionId: string, checkId: string, version: number) =>
-    post<VnaBenchState>(`/sessions/${id(sessionId)}/checks/${id(checkId)}/next`, { version }),
+  /** Выполнить текущую фазу проверки (после того, как оператор подключил то, что сказано). Съёмку кривой сервер продолжает, только если окно
+   *  само её назвало (`mode`): оно просит отключить и повернуть переход перед каждым подключением. */
+  checkNext: (sessionId: string, checkId: string, version: number, mode?: "reference") =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/checks/${id(checkId)}/next`, { version, ...(mode && { mode }) }),
+  /** Повтор одной меры ежемесячной проверки: по три подключения везде, где она вне допуска. Развёртки здесь нет — её снимет «Измерить». */
+  repeatMeasure: (sessionId: string, checkId: string, version: number, measure: string, reason: string) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/checks/${id(checkId)}/repeat`, { version, measure, reason }),
+  /** «Снято — к изделиям»: мера проверки или контрольный переход сняты с кабелей. Слово оператора — в журнале ВАЦ. */
+  pieceRemoved: (sessionId: string, version: number, press: string) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/check-piece/removed`, { version, press }),
   /** Прервать текущую команду и вернуть прибор оператору. */
   /** Прервать сеанс. `dropCalibration` — оператор подтвердил, что действующая калибровка будет стёрта: без этого сервер откажет. */
   abort: (sessionId: string, version: number, dropCalibration = false) =>
@@ -877,12 +950,12 @@ const REFUSALS: Record<string, string> = {
   other_calibration: "Этому объекту нужна другая калибровка (другая полоса или число точек) — откройте новый сеанс.",
   stale: "Состояние уже изменилось (другая вкладка или контролёр) — экран обновлён, повторите действие.",
   calibration_required: "Калибровка не подтверждена (доверительный тест или нагрузка не пройдены) — проверьте соединения и откалибруйте заново.",
-  control_failed: "Еженедельная или ежемесячная проверка не пройдена — замеры СИ и КБ остановлены до выяснения причины.",
+  control_failed: "Еженедельная или ежемесячная проверка не пройдена — замеры СИ и КБ остановлены: пройдите её заново или аннулируйте в карточке ВАЦ → «Журнал проверок ВАЦ» (суперадминистратор).",
   not_final: "Решение ещё не окончательное — выполните все подключения, затем записывайте.",
   stopped: "Прервано — начат следующий объект или проверка.",
   station_setup: "Рабочее место не собрано в реестре СИ: у карточки ВАЦ нужны АКМ и два тестовых кабеля.",
   no_fixture_file: "У оснастки нет своего файла .s2p — замер с ней не выполняют (СТО п. 12.2).",
-  no_reference: "У контрольной меры нет эталонной кривой — отметьте файл в её карточке СИ.",
+  no_reference: "У контрольного перехода нет эталонной кривой — снимите её в окне «Проверки ВАЦ».",
   kit_choice: "В наборе несколько мер одного типа — укажите, какую подключаете.",
   conflict: "Действие не выполнено: сеанс в другом состоянии. Экран обновлён.",
   invalid: "Данные не приняты сервером.",

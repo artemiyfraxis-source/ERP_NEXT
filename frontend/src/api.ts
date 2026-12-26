@@ -641,6 +641,8 @@ export interface WarehouseReceiptScan {
     check?: string | null;
     /** the quantities the row's sum fits as well («960…1043» of a cheap piece) */
     fits?: number[] | null;
+    /** the maker stood after «@» in the document («XHP-4@JST»); absent otherwise */
+    maker_printed?: boolean;
     file_id?: string;
     source_line_key?: string;
     original?: WarehouseReceiptOriginal;
@@ -2097,6 +2099,8 @@ export interface VnaCheckDue {
   due_at: string | null;
   status: VnaDueStatus;
   status_label: string;
+  /** Самая последняя проверка вида аннулирована: `last_at` — у той, что действует. Прежний сервер поля не присылает. */
+  annulled?: boolean;
 }
 export interface VnaCheckRecord {
   id: string;
@@ -2126,6 +2130,11 @@ export interface VnaCheckRecord {
   s21_limit_db: number | null;
   kit_ratio: number | null;
   note: string;
+  /** Кто, когда и почему аннулировал непройденную проверку; пройденной она не становится. */
+  annulment?: { by: string; at: string; reason: string } | null;
+  /** Проверка держит замеры ВАЦ, и этому человеку есть что с ней сделать или у кого просить. `lifts` — после аннулирования замеры
+   *  пойдут; нет — за ней стоит ещё одна непройденная. */
+  annul?: { allowed: boolean; refusal: string; lifts: boolean } | null;
 }
 export interface VnaChecksSnapshot {
   instrument_id: string;
@@ -2135,6 +2144,9 @@ export interface VnaChecksSnapshot {
 }
 export const vnaChecksApi = {
   get: (id: string) => api<VnaChecksSnapshot>(`/api/production/instruments/${encodeURIComponent(id)}/vna-checks`),
+  annul: (id: string, checkId: string, reason: string) => api<VnaChecksSnapshot>(
+    `/api/production/instruments/${encodeURIComponent(id)}/vna-checks/${encodeURIComponent(checkId)}/annulment`,
+    { method: "POST", body: JSON.stringify({ reason }) }),
 };
 /** «Допущен с отклонением» (0227): the measured range, the owner's concession and the worst points inside fmax. */
 export type InstrumentConcessionState = {
@@ -3079,6 +3091,8 @@ export interface ConnectorTerminal {
   pull_force: string;
   /** Высота обжима по изоляции, тем же текстом по AWG, что crimp_height. */
   ins_crimp_height?: string;
+  /** Почему из ячеек высоты и усилия ничего не берёт один провод («2 провода», незнакомое слово); поля нет — ячейки для одного провода. */
+  crimp_gap?: string;
 }
 
 export interface ConnectorSeries {
@@ -5635,8 +5649,9 @@ export const referencesApi = {
     method: "POST", body: JSON.stringify({ reason, brought }) }),
   /** «Где используется» перед «В архив» — сведения, не запрет: первые места, сколько всего, успела ли проверка. */
   recordUsage: (id: string) => api<RecordUsage>(`/api/references/tech-operations/${id}/usage`),
-  /** Ячейки, которые возврат перепишет по действующей строке той же марки / артикула, — быстрый ответ, без проверки ЭТК. */
-  recordReturnPlan: (id: string) => api<{ brought: BroughtCell[] }>(`/api/references/tech-operations/${id}/return-plan`),
+  /** Ячейки, которые возврат перепишет по действующей строке той же марки / артикула, — быстрый ответ, без проверки ЭТК. `refused` — сервер
+   *  откажет в «В архив» / «Вернуть» при любой причине: почему и что сделать. */
+  recordReturnPlan: (id: string) => api<{ brought: BroughtCell[]; refused?: string }>(`/api/references/tech-operations/${id}/return-plan`),
   /** Что архив / возврат изменит в выданных ЭТК — отдельно от «Где используется», чтобы список мест не ждал проверки ЭТК. */
   recordReissue: (id: string) => api<RecordReissue>(`/api/references/tech-operations/${id}/reissue`),
   equipmentNumber: (type: string) =>
@@ -5667,7 +5682,7 @@ export const referencesApi = {
     api<{ targets: CrimpTarget[] }>(`/api/references/tech-operations/${toolId}/crimps/targets${add ? "" : "/remove"}`, {
       method: "POST", body: JSON.stringify(target),
     }),
-  resolveTerminal: (payload: { article: string; wires: string[]; folded?: boolean; gost_awg?: Record<string, number> }) =>
+  resolveTerminal: (payload: { article: string; wires: string[]; folded?: boolean; together?: boolean; gost_awg?: Record<string, number> }) =>
     api<TerminalResolution>("/api/references/technology/resolve-terminal", { method: "POST", body: JSON.stringify(payload) }),
 };
 
@@ -5685,7 +5700,9 @@ export interface TerminalResolution {
   applicator: string;
   crimp_height: string;
   pull_force: string;
-  by_section: Array<{ section: string; crimp_height: string; pull_force: string; applicator: string; range_only: boolean; found: boolean }>;
+  by_section: Array<{ section: string; crimp_height: string; pull_force: string; applicator: string; range_only: boolean; found: boolean; gap?: string }>;
+  /** Почему ячейки базы не дают нормы одному проводу; у провода с известным сечением — в его строке. Поля нет — причины нет (или ответ прежней версии). */
+  gap?: string;
 }
 
 export const techcardsApi = {
@@ -6466,6 +6483,8 @@ export interface KitsetLoadResult {
   requests_error?: string;
   /** Не пусто — резерв ГРН пересчитался не полностью. */
   reserve_error?: string;
+  /** Что «Обновить из расчёта» не сохранило: строки артикула, число которых изменилось, снятый ГРН. */
+  notes?: string[];
 }
 
 export interface KdPullResult {

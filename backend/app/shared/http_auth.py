@@ -140,6 +140,26 @@ def require_full_access(detail: str = "Только администратору
     return dependency
 
 
+def is_superadministrator(principal: Principal) -> bool:
+    """The superadministrator («Режим админа» is not one), himself: no API token and no «смотреть как». How he signed in is not
+    looked at: PIN sign-in ends for these levels in #1594, which is released first."""
+    return principal.level == "superadmin" and not principal.service and principal.viewer is None
+
+
+def require_superadministrator(detail: str):
+    """`require_full_access` narrowed to `is_superadministrator`: a decision about the shop's measures no administrator takes.
+    `gate` — the outer one, for the contract test of the routes (`test_level_gates`)."""
+    gate = require_full_access(detail)
+
+    def narrowed(principal: Annotated[Principal, Depends(gate)]) -> Principal:
+        if not is_superadministrator(principal):
+            raise HTTPException(status_code=403, detail=detail)
+        return principal
+
+    narrowed.gate = gate  # type: ignore[attr-defined]
+    return narrowed
+
+
 # NAV-SECTIONS (SUPPLYMAP Portal.gs PORTAL_SECTIONS_, owner 27.08.2026): filing and one's own rows have sections of
 # their own, so «Заявки» (`requests`: every row) can be closed to a rank-and-file employee without taking them away.
 requests_view_principal = require_section("requests", "view")

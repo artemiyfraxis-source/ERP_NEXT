@@ -202,6 +202,19 @@ def test_a_crimp_step_row_carries_the_crimp_spec_and_plan_date_and_the_version_f
     assert queue_version([plain]) == queue_version([dict(plain)])
 
 
+def test_a_wire_without_a_norm_carries_the_reason_and_only_it(production_api):
+    client, _ = production_api
+    ids = seed_units()
+    doc = mixed()
+    end = {"ends": ["A"], "art": "T-1", "applicator": "A-1", "strip": "3"}
+    doc["operations"][3]["fields"]["crimpEnds"] = [{**end, "wire": "НВ4 0,2", "section": "0,2", "crimpHeight": "", "pullForce": "", "gap": "запись о нескольких проводах"},
+                                                   {**end, "wire": "НВ4 0,5", "section": "0,5", "crimpHeight": "0,9", "pullForce": "40"}]
+    batch(client, [issue("708К.", "КБ1", doc)])
+    held, other = {row["etk_position"]: row for row in queue(client, ids["ОБ.100.2"])["rows"]}[4]["crimp"]
+    assert (held["crimp_height"], held["pull_force"], held["gap"]) == (None, None, "запись о нескольких проводах")
+    assert (other["crimp_height"], other["pull_force"]) == ("0,9", "40") and "gap" not in other
+
+
 def test_a_crimp_step_naming_no_machine_is_listed_as_unnamed_not_dropped_silently(production_api, monkeypatch):
     from app.modules.production import machine_queue, ob099
     assert machine_queue.PRESSES == ob099.INVENTORIES
