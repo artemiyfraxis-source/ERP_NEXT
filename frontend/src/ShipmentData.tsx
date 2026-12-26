@@ -12,6 +12,7 @@ import { ScanDeviceLine } from "./ScanAgent";
 import { useCanPrint, useCanScan } from "./rights";
 import { openShippingForms } from "./shippingPrint";
 import { formatDate } from "./format";
+import { useDirectory, withRecords } from "./CustomerPicker";
 import { DeliveryFields, deliveryProblems, problemSummary } from "./deliveryFields";
 import { normalizePhone } from "./phone";
 import { shipmentDispatchStage, type DispatchStage } from "./dispatchStage";
@@ -226,6 +227,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
   const carrierTrip = delivery === "ДОСТАВКА ТК";
   const noUpd = updType === "БЕЗ УПД";
   const edoType = updType === "ЭДО";
+  const directory = useDirectory({ project: shipment.lines[0]?.project ?? "", name: shipment.customer, stored: shipment, enabled: canEditHead && !shipped });
   // Распознавание идёт долго, а его ответ приходит из замыкания кнопки: свежее состояние — через ref.
   const latest = useRef({ shipment, updNumber, edoType });
   latest.current = { shipment, updNumber, edoType };
@@ -268,12 +270,13 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
 
   const save = async () => {
     if (!canEdit) return;
-    const summary = canEditHead ? problemSummary(deliveryProblems({ phone }, { phone: shipment.phone })) : "";
+    const records = canEditHead && !shipped ? directory.changes(pickup) : {};
+    const summary = canEditHead && !records.contact_id ? problemSummary(deliveryProblems({ phone }, { phone: shipment.phone })) : "";
     if (summary) { setError(summary); return; }
     setSaving(true); setError(""); setWarning("");
     try {
       let current = shipment;
-      const head: Record<string, unknown> = {};
+      let head: Record<string, unknown> = {};
       const wantedCarrier = pickup ? PICKUP_CARRIER : (carrier ?? "").trim();
       if (canEditHead) {
         if (receiver.trim() !== (shipment.receiver ?? "").trim()) head.receiver = receiver.trim();
@@ -283,9 +286,10 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
         if (delivery && delivery !== shipment.terms) head.terms = delivery;
         if (delivery && wantedCarrier !== (shipment.carrier ?? "").trim()) head.carrier = wantedCarrier;
         if (!shipped && !pickup && (point ?? "").trim() !== (shipment.shipping_point ?? "").trim()) head.shipping_point = point.trim();
+        head = withRecords(head, records);
       }
       let warnings: string[] = [];
-      if (Object.keys(head).length) { const answer = await shippingApi.head(shipment.id, { version: current.version, ...head }); current = answer.shipment; warnings = answer.warnings ?? []; }
+      if (Object.keys(head).length) { const answer = await shippingApi.head(shipment.id, { version: current.version, ...head }); current = answer.shipment; warnings = answer.warnings ?? []; setShipment(current); directory.reset(); }
       const number = noUpd ? "" : updNumber.trim();
       const day = noUpd ? "" : updDate;
       const url = removedUrl && current.upd_url === removedUrl ? "" : current.upd_url;
@@ -321,7 +325,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
         {[...new Set(shipment.lines.map((line) => line.project))].map((name) => <PackDecision key={name} project={name} editable={canEdit} />)}</div>}
       <div className="ship-block"><h3>{shipped ? "Доставка и УПД" : "Адрес и доставка"}</h3>
         <DeliveryFields values={{ receiver, contact, phone, shipping_point: point, terms: delivery, carrier, upd_type: updType }}
-          stored={{ phone: shipment.phone }} readOnly={!canEditHead} updLocked={!canEdit} showDash={canEditHead} noUpd={noUpd}
+          stored={{ phone: shipment.phone }} directory={directory} readOnly={!canEditHead} updLocked={!canEdit} showDash={canEditHead} noUpd={noUpd}
           hide={shipped ? ["receiver", "contact", "phone", "shipping_point"] : []}
           required={{ terms: packed && !delivery, carrier: packed && carrierTrip && !carrier, upd_type: packed && !updType }}
           onChange={(patch) => {
@@ -383,7 +387,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
           setSaving(true); setError(""); setDeliveryNotice("");
           try {
             const { shipment: refreshed } = await shippingApi.head(shipment.id, { version: shipment.version, refresh_delivery: true });
-            setShipment(refreshed); setReceiver(refreshed.receiver ?? ""); setContact(refreshed.contact ?? ""); setPhone(refreshed.phone ?? ""); setPoint(refreshed.shipping_point ?? "");
+            directory.reset(); setShipment(refreshed); setReceiver(refreshed.receiver ?? ""); setContact(refreshed.contact ?? ""); setPhone(refreshed.phone ?? ""); setPoint(refreshed.shipping_point ?? "");
             setDelivery(refreshed.terms ?? ""); setCarrier(isPickup(refreshed.carrier) ? "" : refreshed.carrier ?? ""); setUpdType(refreshed.upd_type ?? "");
             setDeliveryNotice("Доставка обновлена. Перепечатайте этикетки и документы.");
             await onSaved();

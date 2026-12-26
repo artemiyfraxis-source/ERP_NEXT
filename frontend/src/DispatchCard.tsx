@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { ApiError, failureText, shippingApi, type ProjectAddressee } from "./api";
 import { AddresseeSuggestion } from "./AddresseeSuggestion";
+import { mainRecords, useDirectory, withRecords, type Directory } from "./CustomerPicker";
 import { PICKUP_CARRIER, termsFor } from "./carriers";
 import { DeliveryFields, deliveryProblems, problemSummary } from "./deliveryFields";
 import { PageWindow } from "./PageWindow";
@@ -47,7 +48,7 @@ export function readFile(file: File) {
 
 /** Получатель, адрес, телефон, тип, номер, дата и файл УПД. Файл прикладывается сразу (загрузка + правка
  *  карточки), поля сохраняет тот, кто встроил форму. `suffix` — к подписям для чтения с экрана, когда форм несколько. */
-export function DispatchFields({ project, draft, onChange, editable, card, onCardSaved, suffix = "", hideAddress = false, hideUpd = false }: {
+export function DispatchFields({ project, draft, onChange, editable, card, onCardSaved, suffix = "", hideAddress = false, hideUpd = false, directory }: {
   project: string; draft: DispatchDraft; onChange: (draft: DispatchDraft) => void; editable: boolean;
   card: Partial<ProjectAddressee> | Partial<DispatchData> | null | undefined;
   onCardSaved: (card: ProjectAddressee, message: string) => void; suffix?: string;
@@ -55,6 +56,7 @@ export function DispatchFields({ project, draft, onChange, editable, card, onCar
   hideAddress?: boolean;
   /** «В ожидании» / «В производстве» (29.10): менеджер вносит только адрес, получателя, телефон — УПД позже. */
   hideUpd?: boolean;
+  directory?: Directory;
 }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
@@ -86,7 +88,7 @@ export function DispatchFields({ project, draft, onChange, editable, card, onCar
     aria-label={`Приложить УПД${suffix}`} disabled={busy} onChange={pick} />;
 
   return <>
-    <DeliveryFields className="wide-grid" values={draft} stored={{ phone: card?.phone ?? "" }} disabled={!editable} suffix={suffix} noUpd
+    <DeliveryFields className="wide-grid" values={draft} stored={{ phone: card?.phone ?? "" }} disabled={!editable} suffix={suffix} noUpd directory={directory}
       hide={[...(hideAddress ? ["shipping_point" as const] : []), ...(hideUpd ? ["upd_type" as const] : [])]}
       onChange={(patch) => onChange({ ...draft, ...patch })} />
     {!hideUpd && draft.upd_type && draft.upd_type !== "БЕЗ УПД" && <div className="delivery-fields wide-grid dispatch-upd-fields">
@@ -121,7 +123,9 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
   const [loadFailed, setLoadFailed] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
+  const [warning, setWarning] = useState("");
   const [busy, setBusy] = useState(false);
+  const directory = useDirectory({ project, stored: data, enabled: loaded && !loadFailed && canEdit });
 
   useEffect(() => {
     let live = true;
@@ -134,11 +138,13 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
 
   async function save() {
     if (busy) return;
-    const summary = problemSummary(deliveryProblems(draft, { phone: data?.phone ?? "" }));
+    const records = directory.changes(draft.terms === "САМОВЫВОЗ");
+    const summary = records.contact_id ? "" : problemSummary(deliveryProblems(draft, { phone: data?.phone ?? "" }));
     if (summary) { setError(summary); return; }
-    setBusy(true); setError(""); setSaved("");
+    setBusy(true); setError(""); setSaved(""); setWarning("");
     try {
-      const result = await intakeApi.saveDispatch({ project, version: data?.version ?? 0, ...changedDispatch(draft, data) });
+      const result = await intakeApi.saveDispatch({ project, version: data?.version ?? 0, ...withRecords(changedDispatch(draft, data), records) });
+      directory.reset(); setWarning((result.warnings ?? []).join(" "));
       setData(result.addressee); setDraft(dispatchDraft(result.addressee)); setSaved("Данные отправки сохранены");
       onSaved?.();
     } catch (reason) {
@@ -147,7 +153,7 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
   }
 
   // Карточка пуста — предлагаем прошлые данные заказчика (01.12.2026); без клика ничего не меняется и не сохраняется.
-  const cardEmpty = loaded && !loadFailed && canEdit && !(["receiver", "contact", "shipping_point", "phone", "carrier"] as const)
+  const cardEmpty = loaded && !loadFailed && canEdit && !(["receiver", "contact", "shipping_point", "phone"] as const)
     .some((key) => draft[key].trim());
   const useSuggestion = (card: ProjectAddressee) => {
     const next = dispatchDraft(card);
@@ -155,6 +161,15 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
       ...current, receiver: next.receiver, contact: next.contact, shipping_point: next.shipping_point, phone: next.phone,
       carrier: next.carrier, ...(early ? {} : { upd_type: next.upd_type }),
     }));
+    setSaved("");
+  };
+
+  /** «Подставить» основные записи справочника — тот же выбор руками, что из списков. */
+  const main = mainRecords(directory);
+  const useMain = () => {
+    if (!main) return;
+    const taken = { ...(main.address ? directory.pick("address", main.address, draft) : {}), ...(main.contact ? directory.pick("contact", main.contact, draft) : {}) };
+    setDraft((current) => ({ ...current, ...taken }));
     setSaved("");
   };
 
@@ -171,10 +186,11 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
       <p className="muted">Доставка по умолчанию для КБ проекта</p>
       {error && <div className="error-banner" role="alert">{error}</div>}
       {saved && <div className="success-banner" role="status">{saved}</div>}
+      {warning && <p className="warning-inline" role="status">{warning}</p>}
       {!loaded ? <div className="empty">Загрузка…</div> : loadFailed ? <div className="empty">Закройте окно и откройте заново, чтобы загрузить данные.</div> : <>
-        <AddresseeSuggestion project={project} customer={customer} active={cardEmpty} apply={useSuggestion} />
+        <AddresseeSuggestion project={project} customer={customer} active={cardEmpty && draft.terms !== "САМОВЫВОЗ"} apply={useSuggestion} main={main} applyMain={useMain} />
         <DispatchFields project={project} draft={draft} onChange={(next) => { setDraft(next); setSaved(""); }} editable={canEdit}
-          card={data} onCardSaved={fileSaved} hideUpd={early} />
+          card={data} onCardSaved={fileSaved} hideUpd={early} directory={directory} />
         {deciding && <PackDecision project={project} editable={canEdit} onReload={async () => { await onSaved?.(); }} />}
         <div className="dispatch-actions">
           {canEdit

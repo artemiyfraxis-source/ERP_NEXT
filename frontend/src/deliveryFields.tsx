@@ -1,6 +1,8 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CARRIERS, PICKUP_CARRIER } from "./carriers";
+import { OwnerLine, RecordChoice, UnlinkButton, usualDelivery, type Directory } from "./CustomerPicker";
 import { phoneProblem, normalizePhone } from "./phone";
+import type { RecordKind } from "./customersApi";
 import { UPD_TYPES } from "./ShipmentData";
 import "./deliveryFields.css";
 
@@ -32,8 +34,10 @@ export const problemSummary = (problems: Partial<Record<DeliveryKey, string>>) =
   return count ? `Не сохранено: исправьте ${count === 1 ? "1 поле" : `${count} полей`}` : "";
 };
 
+const Mark = () => <span className="delivery-mark">из справочника</span>;
+
 /* Самовывоз: адрес доставки скрыт во всех формах, сохранённый адрес не стирается (вернётся при смене способа). */
-export function DeliveryFields({ values, stored, onChange, readOnly = false, disabled = false, mixed, required, showDash = false, noUpd = false, updLocked, suffix = "", hide = [], className, onFieldBlur, hints, placeholders }: {
+export function DeliveryFields({ values, stored, onChange, readOnly = false, disabled = false, mixed, required, showDash = false, noUpd = false, updLocked, suffix = "", hide = [], className, onFieldBlur, hints, placeholders, directory }: {
   values: DeliveryDraft;
   stored?: Partial<DeliveryDraft>;
   /** Одно или несколько полей сразу (смена способа доставки меняет и перевозчика). */
@@ -57,9 +61,12 @@ export function DeliveryFields({ values, stored, onChange, readOnly = false, dis
   /** Подсказка рядом с подписью («из карточки проекта»). */
   hints?: Partial<Record<DeliveryKey, ReactNode>>;
   placeholders?: Partial<Record<DeliveryKey, string>>;
+  /** Справочник заказчика (`useDirectory`): адрес и получатель выбираются из его записей. Без него — обычные поля. */
+  directory?: Directory;
   className?: string;
 }) {
-  const problems = deliveryProblems(values, stored);
+  // Телефон записи справочника не проверяем: его меняют там.
+  const problems = deliveryProblems(directory?.ids.contact ? { ...values, phone: stored?.phone ?? "" } : values, stored);
   const pickup = values.terms === "САМОВЫВОЗ";
   const carrierTrip = values.terms === "ДОСТАВКА ТК" || (!pickup && (Boolean(values.carrier.trim()) || Boolean(mixed?.terms || mixed?.carrier)));
   const inactive = disabled || readOnly;
@@ -67,31 +74,70 @@ export function DeliveryFields({ values, stored, onChange, readOnly = false, dis
   const dash = (key: DeliveryKey, label: string) => showDash && !readOnly && !disabled
     ? <button type="button" className={`dashbtn${values[key] === DASH ? " on" : ""}`} title="Данных нет — отправляем без них" aria-label={`Нет данных: ${label.toLowerCase()}`}
       onMouseDown={(event) => event.preventDefault()} onClick={() => set(key, DASH)}>—</button> : null;
-  const wrap = (key: DeliveryKey, control: ReactNode, wide = false) => <div key={key} className={`delivery-field${wide ? " wide" : ""}${required?.[key] ? " need" : ""}`}>
-    <label><span className="delivery-label">{DELIVERY_FIELD_LABELS[key]}{hints?.[key]}</span>{control}</label>
+  const wrap = (key: DeliveryKey, control: ReactNode, wide = false, mark = false) => <div key={key} className={`delivery-field${wide ? " wide" : ""}${required?.[key] ? " need" : ""}`}>
+    <label><span className="delivery-label">{DELIVERY_FIELD_LABELS[key]}{hints?.[key]}{mark && <> <Mark /></>}</span>{control}</label>
     {problems[key] && <span className="field-error" role="alert">{problems[key]}</span>}
   </div>;
-  const text = (key: "receiver" | "contact" | "phone" | "shipping_point", wide = false) => {
+  const plain = (key: "receiver" | "contact" | "phone" | "shipping_point", onFocus?: () => void) => {
     const label = DELIVERY_FIELD_LABELS[key];
-    return wrap(key, <span className="delivery-input">
+    return <span className="delivery-input">
       <input aria-label={`${label}${suffix}`} type={key === "phone" ? "tel" : "text"} autoComplete="off" value={values[key]} readOnly={readOnly} disabled={disabled}
         aria-invalid={problems[key] ? true : undefined} placeholder={mixed?.[key] && !values[key] ? "разные" : readOnly || disabled ? "" : placeholders?.[key] ?? PLACEHOLDERS[key]}
-        onChange={inactive ? undefined : (event) => set(key, event.target.value)}
+        onFocus={onFocus} onChange={inactive ? undefined : (event) => set(key, event.target.value)}
         onBlur={inactive ? undefined : (event) => { if (key === "phone") { const next = normalizePhone(event.target.value); if (next !== values.phone) set("phone", next); } onFieldBlur?.(key); }} />
-      {dash(key, label)}</span>, wide);
+      {dash(key, label)}</span>;
   };
+  const text = (key: "receiver" | "contact" | "phone" | "shipping_point", wide = false, mark = false) => wrap(key, plain(key), wide, mark);
   const visible = (key: DeliveryKey) => !hide.includes(key);
+  const active = Boolean(directory) && !inactive && !pickup;
+  // «Ввести другой…», «×» и курсор, поставленный в поле раньше ответа справочника, оставляют обычное поле.
+  const [typing, setTyping] = useState({ address: false, contact: false });
+  const box = useRef<HTMLDivElement>(null);
+  const toText = (kind: RecordKind) => {
+    setTyping((now) => ({ ...now, [kind]: true }));
+    requestAnimationFrame(() => box.current?.querySelector<HTMLInputElement>(`[data-kind="${kind}"] input`)?.focus());
+  };
+  const record = (key: "contact" | "shipping_point", kind: RecordKind, wide = false) => {
+    const label = DELIVERY_FIELD_LABELS[key];
+    const chosen = directory?.ids[kind];
+    if (!directory || !active) return text(key, wide, Boolean(chosen) && !pickup);
+    const options = directory.options(kind).length > 0;
+    const pick = (item: Parameters<Directory["pick"]>[1]) => { setTyping((now) => ({ ...now, [kind]: false })); onChange(directory.pick(kind, item, values)); };
+    const choice = (caption: ReactNode, className: string, name: string) => <RecordChoice kind={kind} directory={directory} caption={caption} className={className} label={`${name}${suffix}`} onPick={pick}
+      onOther={() => { if (chosen) directory.unlink(kind); toText(kind); }} />;
+    const shell = (control: ReactNode, mark: boolean, act?: ReactNode) => <div key={key} data-kind={kind} className={`delivery-field${wide ? " wide" : ""}${required?.[key] ? " need" : ""}`}>
+      <span className="delivery-head"><span className="delivery-label">{label}{hints?.[key]}</span>{mark && <Mark />}{act}</span>{control}</div>;
+    if (chosen) return shell(<span className="delivery-record" role="group" aria-label={`${label}${suffix}`}><span>{values[key]}</span>
+      {options && choice("▾", "delivery-more", `${label}: выбрать другую запись`)}
+      <UnlinkButton label={`${label}: отвязать от справочника${suffix}`} onUnlink={() => { directory.unlink(kind); toText(kind); }} /></span>, true);
+    if (options && !values[key].trim() && !typing[kind]) return shell(choice(mixed?.[key] ? "разные — выбрать из справочника" : "Выбрать из справочника", "delivery-pick", label), false);
+    return shell(plain(key, () => setTyping((now) => ({ ...now, [kind]: true }))), false, options && choice("Выбрать ▾", "link-button", `${label}: выбрать из справочника`));
+  };
+  // Способ доставки и ТК заказчика — только в пустую форму и один раз: стёртое руками само не возвращается.
+  const usual = active && directory?.prefill && directory.owner?.customer ? usualDelivery(directory.owner.customer) : null;
+  const filled = useRef(false);
+  const empty = !mixed && (["receiver", "contact", "phone", "shipping_point", "terms", "carrier"] as const).every((key) => !values[key].trim());
+  useEffect(() => {
+    if (!usual || filled.current) return;
+    filled.current = true;
+    if (empty) onChange(usual);
+  }, [Boolean(usual)]); // eslint-disable-line react-hooks/exhaustive-deps -- решает момент, когда справочник ответил
   const changeTerms = (terms: string) => onChange({
     terms, carrier: terms === "САМОВЫВОЗ" ? PICKUP_CARRIER : values.carrier === PICKUP_CARRIER ? "" : values.carrier,
   });
   const legacyCarrier = values.carrier && values.carrier !== PICKUP_CARRIER && !(CARRIER_CHOICES as readonly string[]).includes(values.carrier) ? values.carrier : "";
   const typeLabel = DELIVERY_FIELD_LABELS.upd_type;
 
-  return <div className={`delivery-fields${className ? ` ${className}` : ""}`}>
+  const phoneOfRecord = Boolean(directory?.ids.contact) && !pickup;
+  return <div ref={box} className={`delivery-fields${className ? ` ${className}` : ""}`}>
+    {active && directory && <OwnerLine directory={directory} />}
     {visible("receiver") && text("receiver")}
-    {visible("contact") && text("contact")}
-    {visible("phone") && text("phone")}
-    {visible("shipping_point") && !pickup && text("shipping_point", true)}
+    {visible("contact") && record("contact", "contact")}
+    {visible("phone") && (phoneOfRecord && active
+      ? <div key="phone" className="delivery-field"><span className="delivery-head"><span className="delivery-label">{DELIVERY_FIELD_LABELS.phone}</span><Mark /></span>
+        <span className="delivery-record" role="group" aria-label={`${DELIVERY_FIELD_LABELS.phone}${suffix}`}><span>{values.phone || "—"}</span></span></div>
+      : text("phone", false, phoneOfRecord))}
+    {visible("shipping_point") && !pickup && record("shipping_point", "address", true)}
     {visible("terms") && wrap("terms", <select aria-label={`${DELIVERY_FIELD_LABELS.terms}${suffix}`} value={values.terms} disabled={inactive} onChange={(event) => changeTerms(event.target.value)}>
       <option value="">{mixed?.terms && !values.terms ? "разные" : "не выбран"}</option>
       <option value="САМОВЫВОЗ">Самовывоз</option><option value="ДОСТАВКА ТК">Доставка ТК</option></select>)}

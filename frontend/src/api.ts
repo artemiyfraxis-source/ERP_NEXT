@@ -2407,6 +2407,10 @@ export interface Shipment {
   no_upd_approved_at?: string | null;
   /** «Исправить позицию» (0272): что исправляли в этой отправке. Есть только в списке отправок; старый сервер не присылает. */
   corrections?: ItemCorrectionNote[];
+  /** Из справочника заказчика: сам заказчик и записи, чей текст стоит в отправке. */
+  customer_id?: string | null;
+  address_id?: string | null;
+  contact_id?: string | null;
 }
 
 /** «исправлено: КБ7 → КБ5, 58 шт, причина» — у отправки и у актов приёмки. `quantity` — штук здесь, `total` — всего по
@@ -2459,6 +2463,9 @@ export interface ProjectAddressee {
   /** Плановая дата отгрузки проекта (ISO) и комментарий — новые отправки берут их, пока свои пусты. */
   plan_date?: string | null;
   note?: string;
+  /** Записи справочника заказчика, чей текст стоит в адресе и получателе; null — вписан сам. Прежний сервер не присылает. */
+  address_id?: string | null;
+  contact_id?: string | null;
   /** Бумажная УПД, приложенная к данным отправки заранее: ссылка и имя файла («УПД: имя»). */
   upd_url?: string;
   upd_file_name?: string;
@@ -2482,10 +2489,12 @@ export interface ItemAddressee {
   project: string; item_index: string; name: string; version: number;
   overrides: Partial<DeliveryValues>; effective: DeliveryValues;
   provenance: Record<DeliveryField, "item" | "project" | "customer" | "empty">;
+  /** Записи справочника, действующие у КБ с учётом карточки проекта. */
+  effective_records?: { address_id: string | null; contact_id: string | null };
   updated_by: string; updated_at: string | null;
 }
 export interface ItemAddresseeChange {
-  item_index: string; version: number; fields?: Partial<DeliveryValues>; inherit?: DeliveryField[];
+  item_index: string; version: number; fields?: Partial<DeliveryValues> & { address_id?: string | null; contact_id?: string | null }; inherit?: DeliveryField[];
 }
 export interface ItemAddresseesResult { project: string; items: ItemAddressee[] }
 

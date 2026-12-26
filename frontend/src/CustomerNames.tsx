@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { dayOf, PlaceLink } from "./CustomerCard";
 import { innInName, isPickupText, type Customer, type LooseName } from "./customersApi";
 import { DataTable, type DataColumn } from "./DataTable";
+import { urlParam } from "./navigation";
 import { HandKey } from "./VnaHandKey";
 
 /* «Названия без заказчика» (владелец 25.12.2026: справочник — голова): так написано на проектах и отправках, а действующего
@@ -65,6 +66,6 @@ export function CustomerNames({ names, customers, canEdit, canOpenProjects, busy
     } },
   ];
   return <DataTable frame label="Названия без заказчика" storageKey="shipping-customer-names:v1" rows={names} columns={columns.filter((column): column is DataColumn<LooseName> => Boolean(column))}
-    rowKey={(row) => row.name} exportName="Названия без заказчика" renderAll searchPlaceholder="Название или № проекта" chips={chips} primary={primary}
+    rowKey={(row) => row.name} exportName="Названия без заказчика" renderAll initialQuery={urlParam("q")} searchPlaceholder="Название или № проекта" chips={chips} primary={primary}
     emptyText="За каждым названием на проектах и отправках есть заказчик." sortHint="чаще встречается — выше" />;
 }

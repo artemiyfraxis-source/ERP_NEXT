@@ -131,7 +131,7 @@ export const intakeApi = {
         upd_number: shipment.upd_number, upd_date: shipment.upd_date, upd_url: shipment.upd_url, track_number: trackNumber.trim(),
       }),
     }),
-  saveDispatch: (payload: Record<string, unknown>) => api<{ addressee: DispatchData }>("/api/shipping/project-addressee", {
+  saveDispatch: (payload: Record<string, unknown>) => api<{ addressee: DispatchData; warnings?: string[] }>("/api/shipping/project-addressee", {
     method: "PUT", body: JSON.stringify(payload),
   }),
 };

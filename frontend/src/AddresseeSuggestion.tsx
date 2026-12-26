@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import type { mainRecords } from "./CustomerPicker";
+import { contactText } from "./customersApi";
 import { shippingApi, type AddresseeSuggestion as Suggestion } from "./api";
 import { formatDay } from "./format";
 
@@ -19,17 +21,23 @@ const lead = (item: Suggestion) => item.source === "directory"
   ? `Как у ${item.customer} (чаще всего${item.project ? `, последний проект ${item.project}` : ""})`
   : `Как в ${item.project} (${item.customer}${item.updated_at ? `, ${formatDay(item.updated_at.slice(0, 10))}` : ""})`;
 
-export function AddresseeSuggestion({ project, customer, active, apply }: {
+export function AddresseeSuggestion({ project, customer, active, apply, main = null, applyMain }: {
   project: string; customer?: string; /** Карточка пуста и её можно править. */ active: boolean; apply: (card: Suggestion["addressee"]) => void;
+  /** Основные записи справочника заказчика: есть они — предлагаются они, а не текст прошлых отправок. */
+  main?: ReturnType<typeof mainRecords>; applyMain?: () => void;
 }) {
   const [items, setItems] = useState<Suggestion[]>([]);
   const [more, setMore] = useState(false);
   useEffect(() => {
-    if (!active) { setItems([]); return; }
+    if (!active || main) { setItems([]); return; }
     let live = true;
     shippingApi.addresseeSuggestions(project, customer).then((found) => { if (live) setItems(found); }).catch(() => { if (live) setItems([]); });
     return () => { live = false; };
-  }, [project, customer, active]);
+  }, [project, customer, active, Boolean(main)]); // eslint-disable-line react-hooks/exhaustive-deps -- важно, есть ли записи, а не какие
+  if (active && main && applyMain) return <div className="dispatch-suggest" role="region" aria-label="Данные доставки того же заказчика">
+    <span className="dispatch-suggest-text"><strong>Основное в справочнике:</strong> {[main.address && `адрес ${main.address.text}`, main.contact && `получатель ${contactText(main.contact)}`].filter(Boolean).join(" · ")}</span>
+    <button type="button" className="secondary small" onClick={applyMain}>Подставить</button>
+  </div>;
   if (!active || !items.length) return null;
   const [first, ...rest] = items;
   return <div className="dispatch-suggest" role="region" aria-label="Данные доставки того же заказчика">
