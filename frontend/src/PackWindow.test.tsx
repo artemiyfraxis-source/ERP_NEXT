@@ -30,7 +30,7 @@ function stub(options: { items?: unknown[]; failAt?: string; packedBoxes?: boole
   return fetcher;
 }
 /** Строки жёлтой плашки со словами сервера (вверху окна). */
-const warnings = () => [...document.querySelectorAll(".intake-pack > .warning-inline > div")].map((line) => line.textContent);
+const warnings = () => [...document.querySelectorAll(".intake-pack > .server-said > .warning-inline > div")].map((line) => line.textContent);
 const show = (rows = [row], shipments: DispatchShipment[] = [], extra = {}) => render(<PackWindow project="П" rows={rows} shipments={shipments} rights={rights} reload={vi.fn()} close={vi.fn()} {...extra} />);
 const pick = async (value = "5") => {
   const qty = screen.getByLabelText("Сколько упаковать КБ1");

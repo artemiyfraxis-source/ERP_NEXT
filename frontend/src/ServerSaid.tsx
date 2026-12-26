@@ -13,6 +13,7 @@ export interface Result { done: string; said: string[] }
 export const NOTHING: Result = { done: "", said: [] };
 
 export function ServerSaid({ done = "", said = [] }: Partial<Result>) {
-  return <>{done && <div className="success-banner" role="status">{done}</div>}
-    {said.length > 0 && <div className="warning-inline" role="status">{said.map((text) => <div key={text}>{text}</div>)}</div>}</>;
+  if (!done && !said.length) return null;
+  return <div className="server-said">{done && <div className="success-banner" role="status">{done}</div>}
+    {said.length > 0 && <div className="warning-inline" role="status">{said.map((text) => <div key={text}>{text}</div>)}</div>}</div>;
 }
