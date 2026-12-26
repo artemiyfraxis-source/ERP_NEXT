@@ -34,7 +34,7 @@ export interface CustomerHistory { events: CustomerEvent[]; more: boolean }
 /** Название на проектах и отправках, за которым нет действующего заказчика. `name` уходит в команды ровно таким, как пришло. */
 export interface LooseName {
   name: string; projects: string[]; shipments: number; last_used_at: string | null;
-  /** unknown, ambiguous, archived, «другой ИНН»; незнакомая причина читается как «нет в справочнике». */
+  /** unknown, ambiguous, archived, other_inn; незнакомая причина читается как «нет в справочнике». */
   reason: string; candidates: Array<{ id: string; name: string }>;
 }
 export type Fields = Record<string, string | boolean | null>;

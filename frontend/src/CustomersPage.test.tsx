@@ -613,6 +613,13 @@ describe("история", () => {
       .toEqual(["адрес: Самовывоз", "было решено: убрано"]);
   });
 
+  it("название с проектов и отвязанный проект читаются словами", () => {
+    const unlinked = event("shipping.customer_project_unlinked", { customer: "ООО «Ромашка»", project: "901К.1", source: "ООО «Клевер»" });
+    expect([historyTitle(unlinked), historyLines(unlinked, DAISY)]).toEqual(["Проект отвязан от заказчика: на нём другое название", ["проект: 901К.1", "как на проекте: ООО «Клевер»"]]);
+    const added = event("shipping.customer_name_added", { customer: "ООО «Ромашка»", source: "Ромашка завод", projects: 2 });
+    expect([historyTitle(added), historyLines(added, DAISY)]).toEqual(["Название с проектов записано за заказчиком", ["как на проекте: Ромашка завод", "привязано проектов: 2"]]);
+  });
+
   it("незнакомое поле — «прочее» и только словами: ни ключа, ни хеша, ни «true»", () => {
     const lines = (details: Record<string, unknown>) => historyLines(event("shipping.customer_edited", details), DAISY);
     expect(lines({ mystery_id: "0f8fad5b-d9cb-469f-a165-70867728950e", digest: "856872c13cf5a1", flag: true, flag2: "false", at: "2026-12-24T15:18:00", nested: { a: 1 } })).toEqual([]);

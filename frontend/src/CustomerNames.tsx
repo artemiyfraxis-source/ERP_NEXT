@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { dayOf, PlaceLink } from "./CustomerCard";
-import { innInName, isPickupText, type Customer, type LooseName } from "./customersApi";
+import { isPickupText, type Customer, type LooseName } from "./customersApi";
 import { DataTable, type DataColumn } from "./DataTable";
 import { HandKey } from "./VnaHandKey";
 
@@ -9,23 +9,19 @@ import { HandKey } from "./VnaHandKey";
 
 export interface NameWays { create: boolean; same: boolean; restore: string | null }
 
-/** Без ИНН в тексте «подходит нескольким» не решить ничем: различает организации только он. */
-const needsInn = (item: LooseName) => item.reason === "ambiguous" && !innInName(item.name);
-
-/** Чем решается название. Заведомо отказных кнопок нет; остальное решает сервер своими словами. */
+/** Чем решается название. «Подходит нескольким» — ничем: тёзок различает только ИНН в тексте; остальное решает сервер своими словами. */
 export function waysOf(item: LooseName): NameWays {
-  if (isPickupText(item.name) || needsInn(item)) return { create: false, same: false, restore: null };
+  if (isPickupText(item.name) || item.reason === "ambiguous") return { create: false, same: false, restore: null };
   // В архиве — вернуть, а не заводить второго; архивных несколько — каждый возвращается из своей карточки («Похожие»).
   if (item.reason === "archived") return { create: false, same: true, restore: item.candidates.length === 1 ? item.candidates[0].id : null };
   return { create: true, same: true, restore: null };
 }
 
-const REASONS: Record<string, string> = { archived: "заказчик в архиве", "другой ИНН": "у такого же в справочнике другой ИНН" };
-/** Почему за названием никого нет; «подходит нескольким» — только когда их и правда несколько. Незнакомая причина — «нет в справочнике». */
+const REASONS: Record<string, string> = { archived: "заказчик в архиве", other_inn: "у заказчика с таким названием не записан этот ИНН — впишите ИНН в его карточке" };
+/** Почему за названием никого нет и что с этим делать. Незнакомая причина — «нет в справочнике». */
 export function reasonText(item: LooseName): string {
   if (isPickupText(item.name)) return "это способ доставки: исправьте заказчика на проекте";
-  if (needsInn(item)) return "подходит нескольким: впишите ИНН в название на проекте";
-  if (item.reason === "ambiguous") return item.candidates.length > 1 ? "подходит нескольким" : "есть похожий";
+  if (item.reason === "ambiguous") return "подходит нескольким: впишите ИНН в название на проекте";
   return REASONS[item.reason] ?? "нет в справочнике";
 }
 

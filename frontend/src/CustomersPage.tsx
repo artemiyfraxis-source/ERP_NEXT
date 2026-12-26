@@ -180,8 +180,8 @@ export function CustomersPage({ principal }: { principal: Principal }) {
     {deciding?.way === "create" && <RequisitesForm key={deciding.item.name} title="Завести заказчика" action="Завести заказчика" creating close={() => decide(null)}
       source={{ name: nameWithoutInn(deciding.item.name), inn: innInName(deciding.item.name) }}
       save={(fields) => settleName(deciding.item, () => customersApi.fromName(deciding.item.name, filled(fields)), (now) => `Заведён: ${linked(now, deciding.item)}`)} />}
-    {deciding?.way === "same" && rows && <PickCustomerWindow key={deciding.item.name} source={deciding.item.name} customers={rows.filter((row) => !row.archived_at)}
-      candidates={new Set(deciding.item.candidates.map((candidate) => candidate.id))} close={() => decide(null)}
+    {deciding?.way === "same" && rows && <PickCustomerWindow key={deciding.item.name} source={deciding.item.name} customers={rows.filter((row) => !row.archived_at)} close={() => decide(null)}
+      onOpen={(id) => { decide(null); open(id); }}
       save={(customer) => settleName(deciding.item, () => customersApi.claimName(customer.id, deciding.item.name), (now) => `Отнесено: ${linked(now, deciding.item)}`)} />}
     {creating && <RequisitesForm title="Новый заказчик" action="Завести заказчика" creating close={() => startCreating(false)} save={async (fields) => {
       const own = creation.current;

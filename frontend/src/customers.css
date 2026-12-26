@@ -13,6 +13,7 @@
 td .cust-acts { justify-content: flex-start; }
 .cust-pick-list { max-height: min(46vh, 420px); overflow: auto; overscroll-behavior: contain; display: grid; gap: 8px; align-content: start; }
 .cust-pick-list h3 { margin: 0; color: var(--muted-foreground); font-size: 12px; font-weight: 600; }
+.cust-open { justify-self: start; }
 .cust-pick small { display: block; margin-top: 1px; color: var(--muted-foreground); font-size: 12px; }
 .cust-todo.small { padding: 1px 8px; white-space: nowrap; }
 .cust-acts .small { padding: 1px 8px; }

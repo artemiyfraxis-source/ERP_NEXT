@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { failureText } from "./api";
 import { CARRIERS } from "./carriers";
-import { valueText, type Customer, type CustomerAddress, type CustomerContact, type CustomerValue, type Fields } from "./customersApi";
+import { nameWithoutInn, valueText, type Customer, type CustomerAddress, type CustomerContact, type CustomerValue, type Fields } from "./customersApi";
 import { changedValues, useUnsavedGuard } from "./EditSection";
-import { matchesSearch } from "./searchText";
+import { matchesSearch, searchKey } from "./searchText";
 import { countLabel } from "./format";
 import { PageWindow } from "./PageWindow";
 import { useHandTyped } from "./vnaScan";
@@ -40,7 +40,7 @@ export function CustomerForm({ title, action, size, fields: fieldsOf, values: cu
   const [values, setValues] = useState(current);
   const fields = fieldsOf(values);
   // Чужая правка — отказ всей записи, а не поля.
-  const place = (text: string) => /после загрузки/.test(text) ? "" : fields.find((field) => field.refusal.test(text))?.key ?? "";
+  const place = (text: string) => /после загрузки|повторите действие|уже отнесено/.test(text) ? "" : fields.find((field) => field.refusal.test(text))?.key ?? "";
   const refusalOf = (text: string): Record<string, string> => (text ? { [place(text)]: text } : {});
   const [errors, setErrors] = useState<Record<string, string>>(() => refusalOf(error));
   const [behind, setBehind] = useState<string[]>([]);
@@ -216,9 +216,12 @@ export function SameWindow({ value, records, save, close }: {
   </form></PageWindow>;
 }
 
-/** «Это тот же, что…»: чьё это название с проектов. Похожие — первыми, остальных находят поиском. */
-export function PickCustomerWindow({ source, candidates, customers, save, close }: {
-  source: string; candidates: ReadonlySet<string>; customers: Customer[]; save: (customer: Customer) => Promise<void>; close: () => void;
+const nameWords = (name: string) => name.split(/[^\p{L}\d]+/u).map(searchKey).filter((word) => word.length >= 4);
+
+/** «Это тот же, что…»: чьё это название с проектов. Похожие (общее слово в названии) — первыми, остальных находят поиском.
+ *  Отказ — словами сервера; нужен ли заказчику ИНН, правят в его карточке: она открывается отсюда же. */
+export function PickCustomerWindow({ source, customers, save, onOpen, close }: {
+  source: string; customers: Customer[]; onOpen: (customer: string) => void; save: (customer: Customer) => Promise<void>; close: () => void;
 }) {
   const [state, setState] = useState({ query: "", picked: "" });
   const [error, setError] = useState("");
@@ -229,6 +232,8 @@ export function PickCustomerWindow({ source, candidates, customers, save, close 
   const typed = useHandTyped(JSON.stringify(state), (before) => setState(JSON.parse(before) as typeof state));
   const change = (patch: Partial<typeof state>) => { typed.answered(); setState((now) => ({ ...now, ...patch })); setError(""); };
   const found = customers.filter((row) => matchesSearch([row.inn, row.name, ...row.names, ...row.projects], state.query));
+  const words = new Set(nameWords(nameWithoutInn(source)));
+  const alike = (row: Customer) => [row.name, ...row.names].some((name) => nameWords(name).some((word) => words.has(word)));
   const picked = found.find((row) => row.id === state.picked);  // выбранного поиск спрятал — выбирают заново
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -250,10 +255,11 @@ export function PickCustomerWindow({ source, candidates, customers, save, close 
       <p>На проекте написано: <b>{source}</b>. Это заказчик:</p>
       <input type="search" name="customer_search" autoComplete="off" spellCheck={false} aria-label="Найти заказчика" placeholder="Название, ИНН или № проекта" value={state.query} onChange={(event) => change({ query: event.target.value })} />
       <div className="cust-pick-list" role="radiogroup" aria-label="Заказчик">
-        {group("Похожие", found.filter((row) => candidates.has(row.id)))}
-        {group(found.some((row) => candidates.has(row.id)) ? "Остальные" : "Заказчики", found.filter((row) => !candidates.has(row.id)))}
+        {group("Похожие", found.filter(alike))}
+        {group(found.some(alike) ? "Остальные" : "Заказчики", found.filter((row) => !alike(row)))}
         {!found.length && <p className="cust-none">Не найдено: измените поиск или заведите заказчика</p>}
       </div>
+      {error && picked && <button type="button" className="link-button cust-inline cust-open" onClick={() => onOpen(picked.id)}>Открыть карточку: {picked.name}</button>}
       <div className="form-actions"><Said error={error} alert={Boolean(error)} scan={typed.refused} />
         <button type="button" className="secondary" onClick={close}>Отмена</button>
         <button type="submit" className="primary" disabled={busy} aria-busy={busy || undefined}>{busy ? "Сохраняем…" : "Отнести к заказчику"}</button></div>
