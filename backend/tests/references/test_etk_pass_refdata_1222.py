@@ -405,9 +405,13 @@ def contact(uow):
                 if r.fields["terArticle"] == CONTACT)
 
 
+WAIT = 30  # s for the second session to come to the lock of the first: on a busy runner it may begin late. The first holds it twice as long
+
+
 def waits_for_lock(base):
-    """Another session is waiting for a table of this test's schema (5 s at most)."""
-    for _ in range(100):
+    """Another session is waiting for a table of this test's schema (`WAIT` at most)."""
+    deadline = time.monotonic() + WAIT
+    while time.monotonic() < deadline:
         if base.count("select count(*) from pg_locks l join pg_class c on c.oid = l.relation where not l.granted"
                       " and c.relnamespace = current_schema()::regnamespace"):
             return True
@@ -451,7 +455,7 @@ def test_an_edit_begun_during_the_write_waits_and_sees_the_new_value(postgres, m
     def paused(*args, **kwargs):
         result = real(*args, **kwargs)
         written.set()
-        assert go.wait(20)
+        assert go.wait(2 * WAIT)
         return result
 
     monkeypatch.setattr(script, "apply_plan", paused)
