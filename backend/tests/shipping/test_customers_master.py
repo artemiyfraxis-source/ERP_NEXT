@@ -2,7 +2,7 @@
 перебор «команда × действующий / архивный заказчик / чужая запись». Все заказчики выдуманы."""
 
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from itertools import count
 from uuid import UUID, uuid4
 
@@ -18,7 +18,7 @@ from app.modules.shipping.customers import customer_key
 from app.modules.shipping.customers_infrastructure import (
     CustomerAddressRow, CustomerNameRow, CustomerProjectRow, CustomerRow, CustomerUseRow, SqlAlchemyCustomerDirectory,
 )
-from app.modules.shipping.infrastructure import ShipmentRow, SqlAlchemyShippingUnitOfWork
+from app.modules.shipping.infrastructure import FinishedGoodRow, ShipmentLineRow, ShipmentRow, SqlAlchemyShippingUnitOfWork
 from app.shared.clock import shop_now
 from app.shared.http_auth import authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
@@ -736,6 +736,113 @@ def test_directory_commands_never_touch_a_shipment_or_a_card(env):
     customer = ok(edit(client, customer, name="ООО «Лютик»", inn=INN))
     ok(client.post(f"{URL}/{customer['id']}/archive", json={"version": customer["version"]}))
     assert (dump(sessions)["shipments"], client.get("/api/shipping/project-addressees").json()) == before
+
+
+# ------------------------------------------------------------------ отправки и история заказчика
+
+def ship(sessions, number, *projects, customer_id=None, status="Отгружена", shipped_at=None, day=1):
+    """Отправка с позицией на каждый проект, записанная прямо в базу."""
+    with sessions() as session:
+        row = ShipmentRow(
+            id=uuid4(), number=number, version=1, created_at=NOW + timedelta(days=day), status=status, customer="Как записали", receiver="",
+            shipping_point="", contact="", phone="", carrier="", upd_number="", upd_url="", pl_number="", dn_number="", track_number="",
+            manager="", note="", shipped_at=shipped_at, customer_id=UUID(customer_id) if customer_id else None)
+        session.add(row)
+        session.flush()
+        for position, project in enumerate(projects):
+            good = session.scalar(select(FinishedGoodRow).where(FinishedGoodRow.project == project)) or FinishedGoodRow(
+                id=uuid4(), version=1, project=project, item_index="КБ1", customer="", article="", name="Жгут", ordered=1, unit="шт", accepted=0,
+                shipped=0, note="")
+            session.add(good)
+            session.flush()
+            session.add(ShipmentLineRow(id=uuid4(), shipment_id=row.id, finished_good_id=good.id, position=position, project=project,
+                                        item_index="КБ1", article="", name="Жгут", requested=1, picked=1, unit="шт"))
+        session.commit()
+
+
+def test_shipments_belong_to_the_written_customer_else_to_the_customer_of_the_project(env):
+    client, sessions = env
+    remember(sessions, "ООО «Ромашка»", project="901К.1", contact="Иванов Иван")
+    remember(sessions, "ООО «Ромашка»", project="902К.1", contact="Иванов Иван")
+    remember(sessions, "АО «Василёк»", project="903К.1", contact="Петров Пётр")
+    rows = {row["name"]: row for row in client.get(URL).json()["customers"]}
+    mine, other = rows["ООО «Ромашка»"], rows["АО «Василёк»"]
+    assert (mine["shipments_count"], mine["last_shipped_at"]) == (0, None)
+    assert "shipments" not in mine and ok(client.get(f"{URL}/{mine['id']}"))["shipments"] == []
+    ship(sessions, "ОТГ-1", "901К.1", "901к.1", "902К.1", shipped_at=date(2026, 12, 3), day=1)  # три позиции — одна отправка
+    ship(sessions, "ОТГ-2", "901К.1", customer_id=other["id"], shipped_at=date(2026, 12, 9), day=2)  # записан другой — его и есть
+    ship(sessions, "ОТГ-3", "901К.1", status="Отменена", shipped_at=date(2026, 12, 20), day=3)
+    ship(sessions, "ОТГ-4", "902К.1", status="Новая", day=4)
+    ship(sessions, "ОТГ-5", customer_id=mine["id"], status="Закрыта", shipped_at=date(2026, 12, 1), day=5)  # без позиций, заказчик записан
+    ship(sessions, "ОТГ-6", "999К.1", shipped_at=date(2026, 12, 24), day=6)  # проект ничей
+    rows = {row["name"]: row for row in client.get(URL).json()["customers"]}
+    assert [(row["shipments_count"], row["last_shipped_at"]) for row in (rows["ООО «Ромашка»"], rows["АО «Василёк»"])] == [
+        (3, "2026-12-03"), (1, "2026-12-09")]
+    card = ok(client.get(f"{URL}/{mine['id']}"))
+    assert [(item["number"], item["status"], item["shipped_at"]) for item in card["shipments"]] == [
+        ("ОТГ-5", "Закрыта", "2026-12-01"), ("ОТГ-4", "Новая", None), ("ОТГ-1", "Отгружена", "2026-12-03")]
+    assert set(card["shipments"][0]) == {"id", "number", "status", "shipped_at", "created_at"}
+    assert (card["shipments_count"], card["last_shipped_at"], card["projects"]) == (3, "2026-12-03", ["901К.1", "902К.1"])
+    assert [item["number"] for item in ok(client.get(f"{URL}/{other['id']}"))["shipments"]] == ["ОТГ-2"]
+    # Ответ команды несёт отправки так же, как карточка.
+    assert ok(edit(client, card, comment="x"))["shipments"] == card["shipments"]
+
+
+def test_the_list_costs_the_same_queries_for_any_number_of_customers(env):
+    client, sessions = env
+    asked = []
+    listener = lambda _c, _cur, statement, *_rest: asked.append(statement)  # noqa: E731
+
+    def queries(path):
+        asked.clear()
+        assert client.get(path).status_code == 200
+        return len(asked)
+
+    remember(sessions, "ООО «Ромашка»", project="901К.1", contact="Иванов Иван")
+    ship(sessions, "ОТГ-1", "901К.1", shipped_at=date(2026, 12, 3))
+    engine = sessions.kw["bind"]
+    event.listen(engine, "before_cursor_execute", listener)
+    try:
+        one = queries(URL)
+        for index in range(12):
+            remember(sessions, f"ООО «Заказчик номер {index}»", project=f"91{index}К.1", contact="Иванов Иван")
+            ship(sessions, f"ОТГ-1{index}", f"91{index}К.1")
+        assert queries(URL) == one == 7  # заказчики, накопленное, проекты, названия, адреса, получатели и отправки
+        assert queries(f"{URL}/{client.get(URL).json()['customers'][0]['id']}") == 7
+    finally:
+        event.remove(engine, "before_cursor_execute", listener)
+
+
+def test_history_is_this_customers_directory_events_newest_first(env, monkeypatch):
+    client, sessions = env
+    made, other = create(client), create(client, "АО «Василёк»")
+    made = ok(edit(client, made, comment="Звонить заранее"))
+    address(client, made)
+    ok(edit(client, other, comment="Чужое"))
+    with sessions() as session:  # событие другого раздела на тот же ключ — не история справочника
+        session.add(AuditEventRow(id=uuid4(), aggregate_id=UUID(made["id"]), event_type="shipping.shipment_created", actor_id=uuid4(),
+                                  actor_name="Склад", actor_department="", occurred_at=NOW + timedelta(days=1), details={}))
+        session.commit()
+    before = dump(sessions)
+    answer = client.get(f"{URL}/{made['id']}/history").json()
+    assert [item["event_type"] for item in answer["events"]] == [
+        "shipping.customer_address_added", "shipping.customer_edited", "shipping.customer_created"]
+    assert answer["more"] is False and set(answer["events"][0]) == {"id", "event_type", "actor", "occurred_at", "details"}
+    assert answer["events"][1]["actor"] == "Администратор" and answer["events"][1]["details"]["after_comment"] == "Звонить заранее"
+    monkeypatch.setattr("app.modules.shipping.customers_api.HISTORY_LIMIT", 2)
+    short = client.get(f"{URL}/{made['id']}/history").json()
+    assert short["events"] == answer["events"][:2] and short["more"] is True
+    refused(client.get(f"{URL}/{uuid4()}/history"), 404, "Заказчик не найден")
+    assert dump(sessions) == before
+
+
+def test_history_needs_the_view_right_of_shipping(env):
+    client, _ = env
+    path = f"{URL}/{create(client)['id']}/history"
+    for permissions, status in (({"shipping": "view"}, 200), ({"shipping_goods": "view"}, 200), ({"operations": "view"}, 403),
+                                ({"warehouse": "edit"}, 403), ({}, 403)):
+        _as(replace(MANAGER, permissions=permissions))
+        assert client.get(path).status_code == status, permissions
 
 
 # ------------------------------------------------------------------ команда × действующий / архивный / чужая запись
