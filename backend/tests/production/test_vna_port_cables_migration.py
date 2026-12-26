@@ -11,7 +11,7 @@ from sqlalchemy import create_engine, func, inspect, select, table
 from app.modules.production.vna_port_cables import PORT_CHECKS, VnaPortCablesRow
 from tests.migrations.seed_any_revision import seed
 
-PARENT, REVISION = "0274_vna_control_standard", "0278_vna_port_cables"
+PARENT, REVISION = "0279_customers_directory", "0278_vna_port_cables"
 MIGRATION = import_module(f"migrations.versions.{REVISION}")
 
 
