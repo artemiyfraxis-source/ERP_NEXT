@@ -46,7 +46,8 @@ the report) — never on: live data, SUPPLYMAP, the main checkout, `vitya/*`, st
   «Redesign» brief: PNG mockups first (`docs/design/<topic>/`, real-shaped invented data), `design-critique` on them,
   build, after-shots next to the mockups with the differences listed. Shots: `ERP_API_PORT=<your API port> bash
   scripts/demo/run-demo.sh` (Windows: `run-demo.ps1 -ApiPort <p> -WebPort <p>`, then `npx vite build` — the API serves
-  the build), then `ERP_URL=http://127.0.0.1:<your API port> node scripts/demo/shoot.mjs …` — never 8021/5176 (owner's
+  the build; never shots from the Vite dev server: the minified build changes selector specificity), then
+  `ERP_URL=http://127.0.0.1:<your API port> node scripts/demo/shoot.mjs …` — never 8021/5176 (owner's
   preview) or 8041–8046; stop your servers by PID. No production screenshots or customer data in the repo (public).
 - Tests for the rule and its edge cases next to the existing ones. Run ONLY the affected files: from `<wt>/backend`
   `.venv/Scripts/python` (Linux `.venv/bin/python`) `-m pytest tests/<files> -q -n 4` (`-n 0` for one or two files);
@@ -73,8 +74,16 @@ the report) — never on: live data, SUPPLYMAP, the main checkout, `vitya/*`, st
 ## Before you report — the misses that cost a review round or a red CI (21.12.2026, eleven lanes)
 Go through each line; a line that does not apply → «n/a» in the report, never skip silently.
 - Importers: run the tests of every file that imports or renders what you changed (`git grep -l <Name>` → their
-  `*.test.tsx` / `test_*.py`), plus the source-scanning tests: audit event names, notification kinds, Russian labels,
-  stylesheet classes, architecture, single Alembic head.
+  `*.test.tsx` / `test_*.py`) — also through TEST HELPERS: a helper under `backend/tests/` that imports your module
+  (`tests/pdf_readings.py` feeds the PDF font matrix) → every test file importing that helper. Plus, on every backend
+  push, the source-scanning tests: `tests/test_audit_event_names.py`, notification kinds, Russian labels, stylesheet
+  classes, architecture, single Alembic head (26.12: four red CI runs in one afternoon came from these two misses).
+- A new journal event: its name is a plain string literal the names test resolves (no f-string family; a filter
+  prefix is not written as a bare literal that reads as an event) and its Russian label lands in
+  `frontend/src/auditLabels.ts` in the SAME PR — never «labels later».
+- A migration PR: the WHOLE `backend/tests/migrations` folder on SQLite and on PostgreSQL before the push; a new table
+  derived from other rows gets its own seeder in `tests/migrations/seed_any_revision.py` (the generic fill breaks
+  `db_integrity`).
 - Old shapes: a screen tolerates an answer without your new fields (old API, cached answer during a release); a
   reader tolerates rows and JSON written before you. Test with the old shape.
 - Off means identical: with your flag off, key absent or nothing to do, stored data and outputs are byte-identical to

@@ -135,7 +135,10 @@ them by absolute path.
    write are exclusive. A rehearsal script takes no
    stdin (one that reads credentials hangs silently) and gets branch and SHAs as arguments; start it DETACHED on the
    server (`nohup … &`, then poll with short ssh calls) — the laptop's link drops, and a killed run leaves a
-   half-restored copy that fails the next one. A look counts only when its log shows the target state was reached.
+   half-restored copy that fails the next one. A look counts only when its log shows the target state was reached;
+   never start a second look while one runs. `watch-release.sh` itself refuses the button while a rehearsal, an update
+   or a bench session is live. A release whose `image` build must match the released tree (deploy changes): freeze
+   `main` at the tested commit until it is out — every merge in between voids the run.
 4. Production DATA fixes — you approve one when it runs through the application's own journaled commands and passed
    the live-data protocol of RULES.md: a fresh backup named, a dry run, apply AND revert rehearsed on a prod copy with
    before/after counts, a fresh dry run right before the apply. The session reports «ready to apply» with the numbers;
