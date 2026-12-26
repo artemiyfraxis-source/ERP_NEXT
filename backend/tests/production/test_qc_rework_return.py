@@ -1518,3 +1518,21 @@ def test_box_r_on_the_board_says_what_was_wrong_with_its_pieces(production_api):
     assert box["rework_of"] == [row["defect_number"]]
     assert box["rework_defects"] == [{"number": row["defect_number"], "character": row["defect_character"],
                                       "description": row["defect_description"]}]
+
+
+def test_scan_of_a_box_back_from_rework_waits_even_when_its_kb_is_shipped(production_api, monkeypatch):  # noqa: F811
+    """На доске коробка R отгруженного КБ ждёт приёмки — скан говорит то же, а не «КБ уже отгружен»."""
+    client, _ = production_api
+    _as(QUALITY)
+    task = _task(client, "760К.9", "КБ1", quantity=2, vswr="none")
+    inspection = _reject(client, task, 1, 1)
+    assert _decide(client, inspection, "Доработка").status_code == 200
+    handed = _hand_in(client, inspection, [_pieces(client, inspection)["pieces"][0]["number"]])
+    assert handed.status_code in (200, 201), handed.text
+    box = handed.json()["box"]
+    monkeypatch.setattr("app.workflows.qc_items_api.shipped_task_ids", lambda uow, tasks, *_: {item.id for item in tasks})
+
+    assert [group["box"]["id"] for group in _board(client)["groups"] if group["kind"] == "batch"] == [box["id"]]
+    for text in (box["number"], box["code"]):
+        [found] = client.get("/api/production/qc/scan", params={"q": text}).json()["boxes"]
+        assert (found["box_id"], found["state"]) == (box["id"], "waiting")
