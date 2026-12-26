@@ -17,8 +17,9 @@ from app.shared.http_auth import Principal, shipping_view_principal
 
 from .customers import CustomerSummary, OldValue, Usage
 from .customers_application import (
-    ADDED, ADDRESS, CONTACT, HIDDEN, RECORD_EVENTS, SAME, VALUE_EVENTS, By, add_record, archive_customer, archive_record, create_customer, edit_customer, edit_record,
-    return_value, set_main_record, sort_value,
+    ADDED, ADDRESS, CONTACT, HIDDEN, RECORD_EVENTS, SAME, VALUE_EVENTS, By, LooseName, add_record, archive_customer, archive_record,
+    claim_customer_name, create_customer, create_from_name, edit_customer, edit_record, names_without_customer, return_value,
+    set_main_record, sort_value,
 )
 from .domain import DeliveryTerms
 
@@ -26,7 +27,7 @@ HISTORY_LIMIT = 200
 # Все события, которые пишет справочник (`customers_application`): чужое событие на тот же ключ в историю не попадает.
 HISTORY_EVENTS = (
     "shipping.customer_created", "shipping.customer_edited", "shipping.customer_archived", "shipping.customer_restored",
-    "shipping.customer_value_returned", *VALUE_EVENTS.values(), *(name for events in RECORD_EVENTS.values() for name in events.values()),
+    "shipping.customer_name_added", "shipping.customer_project_unlinked", "shipping.customer_value_returned", *VALUE_EVENTS.values(), *(name for events in RECORD_EVENTS.values() for name in events.values()),
 )
 
 
@@ -64,6 +65,16 @@ class NewAddress(AddressFields):
 
 class NewContact(ContactFields):
     main: bool = False
+
+
+class NamePayload(_Payload):
+    """Название ровно как в списке «без заказчика» — как оно стоит на проекте или отправке, с «ИНН …»."""
+
+    source: str = Field(min_length=1, max_length=1000)
+
+
+class FromNamePayload(CustomerFields, NamePayload):
+    pass
 
 
 class Version(_Payload):
@@ -115,6 +126,11 @@ def _value_result(item: OldValue) -> dict:
             "decided_at": _moment(item.decided_at), "decided_by": item.decided_by, "version": item.version}
 
 
+def _loose_result(item: LooseName) -> dict:
+    return {"name": item.name, "projects": list(item.projects), "shipments": item.shipments, "last_used_at": _moment(item.last_used_at),
+            "reason": item.reason, "candidates": [{"id": identifier, "name": name} for identifier, name in item.candidates]}
+
+
 def customer_result(row: CustomerSummary) -> dict:
     return {
         # Прежние поля окна «Заказчики»: накопленные значения с числом применений.
@@ -162,6 +178,24 @@ def add_customer_routes(router: APIRouter, *, editor: Callable, uow_factory: Cal
         """Справочник заказчиков: реквизиты, адреса, получатели, накопленные значения с числом применений, число отправок."""
         with uow() as opened: rows = run(lambda: opened.customers.summaries())
         return {"customers": [customer_result(row) for row in rows if archived or row.archived_at is None]}
+
+    # Раньше «/customers/{customer_id}»: иначе «names-without-customer» читалось бы как номер заказчика.
+    @router.get("/customers/names-without-customer")
+    def loose_names(_principal: Reader, uow: Uow) -> dict:
+        """Названия на проектах и отправках, за которыми нет действующего заказчика справочника; `name` — для `source`."""
+        with uow() as opened: found = run(lambda: names_without_customer(opened))
+        return {"names": [_loose_result(item) for item in found]}
+
+    @router.post("/customers/from-name")
+    def from_name(payload: FromNamePayload, principal: Editor, now: Now, uow: Uow) -> dict:
+        """«Завести заказчика из названия»: проекты с ним привязаны к новому."""
+        fields = {key: value for key, value in _sent(payload).items() if key != "source"}
+        return answer(lambda: create_from_name(payload.source, fields, By(principal.actor, now), uow()))
+
+    @router.post("/customers/{customer_id}/names")
+    def add_name(customer_id: UUID, payload: NamePayload, principal: Editor, now: Now, uow: Uow) -> dict:
+        """«Это тот же, что …»: название с проектов записано за имеющимся заказчиком."""
+        return answer(lambda: claim_customer_name(customer_id, payload.source, By(principal.actor, now), uow()))
 
     @router.get("/customers/{customer_id}")
     def customer_card(customer_id: UUID, _principal: Reader, uow: Uow) -> dict:
