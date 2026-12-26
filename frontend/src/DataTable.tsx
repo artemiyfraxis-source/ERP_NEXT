@@ -126,6 +126,8 @@ export interface DataTableProps<T> {
   /** Счётчики чипов — по строкам, прошедшим поиск и фильтры колонок (без самого чипа), как issFilterRender_ в
       SUPPLYMAP. По умолчанию — по всем строкам. */
   presetCountsFollowSearch?: boolean;
+  /** Что считают чипы: по умолчанию — строки; с ключом — разные его значения («Не уехали · 9» — отправок, а не строк КБ). */
+  presetCountBy?: (row: T) => string;
   /** Сортировка по убыванию тоже держит пустые ячейки внизу (как сортировка внутри групп). По умолчанию выключено:
       без группировки убывание переворачивает и пустые наверх, как было. */
   emptiesLast?: boolean;
@@ -278,6 +280,8 @@ const MIN_WIDTH = 40;
 const EDIT_HINT = "Щелчок по ячейке и ввод — правка · Enter — записать · Esc — отмена · Tab — дальше · Ctrl+V — вставить столбец · Ctrl+D — заполнить вниз";
 const MAX_WIDTH = 900;
 const WIDTH_STEP = 16;
+/** A finger moved this far (px) shows where it goes: sideways — the table, up or down — the page. */
+const SWIPE_START = 8;
 /** Blocks: rows this far above and below the screen are in the page (the rest is empty space of their height). */
 const WINDOW_MARGIN = "1000px 0px";
 /** Blocks: rows put in the page before the window knows where the list is (about two screens). */
@@ -565,6 +569,7 @@ export function DataTable<T>({
   presets = [],
   defaultPreset = "",
   presetCountsFollowSearch = false,
+  presetCountBy,
   emptiesLast = false,
   groupBy,
   groupLabel,
@@ -761,6 +766,7 @@ export function DataTable<T>({
       const style = window.getComputedStyle(root);
       const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
       root.style.setProperty("--detail-width", `${root.clientWidth - padding}px`);
+      root.style.setProperty("--dt-view", `${Math.max(root.clientWidth - padding, 0)}`);
     };
     sync();
     const observer = new ResizeObserver(sync);
@@ -838,7 +844,9 @@ export function DataTable<T>({
   searchedQuery !== undefined && query.trim() === searchedQuery.trim() ? "" : query), [rows, columns, filters, query, searchText, searchedQuery]);
   const counted = presetCountsFollowSearch ? searched : rows;
   // the chips' counts: once per rows and chips, not on every render (a list in blocks renders as the window moves)
-  const presetCounts = useMemo(() => presets.map((item) => counted.filter(item.test).length), [counted, presets]);
+  const countOf = (list: T[]) => presetCountBy ? new Set(list.map(presetCountBy)).size : list.length;
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `countOf` is `presetCountBy`
+  const presetCounts = useMemo(() => presets.map((item) => countOf(counted.filter(item.test))), [counted, presets, presetCountBy]);
 
   const filtered = useMemo(() => {
     const result = searched.filter((row) => !activePreset || activePreset.test(row));
@@ -1735,6 +1743,33 @@ export function DataTable<T>({
       if (bar !== event.currentTarget && bar.scrollLeft !== x) bar.scrollLeft = x;
     }
   }
+  /** A finger drawn sideways over a wide block moves its bar. The block leaves only the vertical move to the browser
+      (`touch-action`, styles.css) — then this pointer is cancelled and the page scrolls; a field and a cell's own
+      scroll box keep their gesture. */
+  const swipe = useRef<{ pointer: number; x: number; y: number; left: number; bar: HTMLElement; moving: boolean } | null>(null);
+  function swipeStart(event: ReactPointerEvent<HTMLDivElement>) {
+    swipe.current = null;
+    const bar = event.currentTarget.querySelector<HTMLElement>(":scope > .dt-hscroll");
+    if (event.pointerType !== "touch" || !event.isPrimary || !bar) return;
+    for (let node = event.target as HTMLElement | null; node && node !== event.currentTarget; node = node.parentElement) {
+      if (node === bar || node.matches("input, select, textarea, .dt-resize")) return;
+      if (node.scrollWidth > node.clientWidth + 1 && /auto|scroll/.test(window.getComputedStyle(node).overflowX)) return;
+    }
+    swipe.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, left: bar.scrollLeft, bar, moving: false };
+  }
+  function swipeMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const from = swipe.current;
+    if (!from || from.pointer !== event.pointerId) return;
+    const dx = event.clientX - from.x;
+    const dy = event.clientY - from.y;
+    if (!from.moving) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < SWIPE_START) return;
+      if (Math.abs(dy) >= Math.abs(dx)) { swipe.current = null; return; }
+      from.moving = true;
+    }
+    from.bar.scrollLeft = from.left - dx;
+  }
+  const swipeEnd = () => { swipe.current = null; };
   /** A sideways wheel or a trackpad swipe over a wide block moves its bar. */
   function sideWheel(event: ReactWheelEvent<HTMLDivElement>) {
     const bar = event.currentTarget.querySelector<HTMLElement>(":scope > .dt-hscroll");
@@ -1868,7 +1903,7 @@ export function DataTable<T>({
   // A filter is on when a value is chosen; "" means «все».
   const activeFilters = filterColumns.filter((column) => (filters[column.key] ?? "") !== "");
   const presetChips = presets.length > 0 || chips ? <div className="calendar-chips" role="group" aria-label="Быстрый отбор">
-    {presets.length > 0 && <button type="button" className={`calendar-chip${preset ? "" : " active"}`} aria-pressed={!preset} onClick={() => setPreset("")}>Все · {counted.length}</button>}
+    {presets.length > 0 && <button type="button" className={`calendar-chip${preset ? "" : " active"}`} aria-pressed={!preset} onClick={() => setPreset("")}>Все · {countOf(counted)}</button>}
     {presets.map((item, index) => (
       <button type="button" key={item.label} className={`calendar-chip${preset === item.label ? " active" : ""}`} aria-pressed={preset === item.label} onClick={() => setPreset(preset === item.label ? "" : item.label)}>
         {item.label} · {presetCounts[index]}
@@ -1919,6 +1954,24 @@ export function DataTable<T>({
     ...(sortHint ? [`порядок: ${sortHint}`] : []),
     ...(onRowClick ? ["щелчок по строке открывает запись"] : []),
   ];
+  // Rows there are, but none is left on the screen: the words name what hid them, and one press takes it off. The chip is
+  // named only when the search and the filters alone would leave rows. A list that has only a part of the server's rows
+  // (`countText`) or searches the server by its button (`onSearch`) says so.
+  const asked = Boolean(query.trim()) && !(searchedQuery !== undefined && query.trim() === searchedQuery.trim());
+  const nothingLeft = !loading && rows.length > 0 && filtered.length === 0;
+  const nothingText = searched.length > 0 ? `В отборе «${activePreset?.label}» ничего нет`
+    : `${onSearch || countText ? "Среди показанных ничего не найдено" : "Ничего не найдено"} — ${onSearch && asked ? `нажмите «${searchButton}» или измените поиск`
+      : activeFilters.length === 0 ? "измените поиск" : asked ? "измените поиск или фильтры" : "измените фильтры"}`;
+  function showAgain() {
+    setPreset("");
+    if (searched.length === 0) { setQuery(""); setFilters({}); }
+    setLimit(pageSize);
+    // the button goes away with the message: the keyboard stays in the search (on a tablet that would open its keyboard)
+    if (window.matchMedia?.("(pointer: fine)").matches) searchInput.current?.focus();
+  }
+  const emptyState: ReactNode = loading ? "Загрузка…" : nothingLeft ? <div className="dt-nothing">
+    <span>{nothingText}</span> <button type="button" className="secondary small" onClick={showAgain}>{searched.length > 0 ? "Показать все" : "Сбросить"}</button>
+  </div> : emptyText;
   const columnsButton = <button type="button" className="secondary small" aria-expanded={choosingColumns} onClick={() => setChoosingColumns((current) => !current)}>Колонки</button>;
   // `frame`: one «Excel ▾» — the list as it is shown, then what the screen adds (a file for editing, its upload, a journal).
   const exportMenu = exportName ? <RowActionMenu label={`Excel: ${label}`} caption="Excel ▾" buttonClass="secondary small dt-excel-menu"
@@ -2081,16 +2134,17 @@ export function DataTable<T>({
               <button type="button" className="dt-block-fold" aria-expanded={!folded} aria-controls={blockBodyId(name)} onClick={() => toggleCollapsed(name)}><span aria-hidden="true">{folded ? "▸" : "▾"}</span> {caption}</button>
             </Heading>
             <div id={blockBodyId(name)} hidden={hidden} className={asGap ? "dt-window-gap" : wide ? "table-wrap dt-scroll-x" : "table-wrap"} onWheel={wide ? sideWheel : undefined}
+              onPointerDown={wide ? swipeStart : undefined} onPointerMove={wide ? swipeMove : undefined} onPointerUp={wide ? swipeEnd : undefined} onPointerCancel={wide ? swipeEnd : undefined}
               aria-hidden={asGap ? true : undefined} style={asGap ? { height: headHeight.current + pieces.reduce((sum, part) => sum + heightOf(part), 0) } : undefined}
               data-window={windowed && !hidden ? name : undefined}>
               {!hidden && !asGap && <>
               {/* A wide block moves sideways by its bar on top of its header: it sticks with the header and never covers
                   a row (owner 26.10.2026; it used to be pinned to the screen bottom, over the last row). */}
-              {wide && <div className="dt-hscroll" aria-hidden="true" onScroll={sideScroll} ref={placeBar}>
+              {wide && <div className="dt-hscroll" aria-hidden="true" onScroll={sideScroll} ref={placeBar} style={{ "--dt-wide": wide } as CSSProperties}>
                 <div style={{ width: wide }} />
               </div>}
               <table ref={index === 0 ? tableRef : undefined} className={levelled ? `${tableClass} dt-fixed` : tableClass} aria-label={label}
-                style={levelled ? { width: wide ? `${wide}px` : "100%" } : undefined}>
+                style={levelled && wide ? { "--dt-table-width": `${wide}px` } as CSSProperties : undefined}>
                 {levelled && colsOf(heads)}
                 {headOf({ title: label, rows: groupRows }, heads)}
                 {pieces.map((part, at) => live[at]
@@ -2108,7 +2162,7 @@ export function DataTable<T>({
         {!shown.length && <div className="table-wrap">
           <table ref={tableRef} className={tableClass}>
             {headOf(null)}
-            <tbody><tr><td colSpan={span} className="empty">{loading ? "Загрузка…" : emptyText}</td></tr></tbody>
+            <tbody><tr><td colSpan={span} className="empty">{emptyState}</td></tr></tbody>
           </table>
         </div>}
         {filtered.length > shown.length && <LoadMore token={shown.length} onMore={() => setLimit((current) => current + pageSize)} />}
@@ -2117,7 +2171,7 @@ export function DataTable<T>({
           <div className="dt-card-group-title">{groupLabel ? groupLabel(name, groupRows, filtered) : name} <span className="page-count">{groupRows.length}</span></div>
           <div className="dt-card-grid">{groupRows.map((row) => <Fragment key={rowKey(row)}>{cards(row)}</Fragment>)}</div>
         </div>) : <div className="dt-card-grid">{shown.map((row) => <Fragment key={rowKey(row)}>{cards(row)}</Fragment>)}</div>
-          : <div className="empty">{loading ? "Загрузка…" : emptyText}</div>}
+          : <div className="empty">{emptyState}</div>}
         {filtered.length > shown.length && <LoadMore token={shown.length} onMore={() => setLimit((current) => current + pageSize)} />}
       </> : <div className="table-wrap">
         <table ref={tableRef} className={tableClass}>
@@ -2169,7 +2223,7 @@ export function DataTable<T>({
                 {block?.foot && !isFolded(name) && <tr className="group-row dt-group-foot"><td colSpan={span}>{block.foot}</td></tr>}
               </Fragment>;
             })}
-            {!shown.length && <tr><td colSpan={span} className="empty">{loading ? "Загрузка…" : emptyText}</td></tr>}
+            {!shown.length && <tr><td colSpan={span} className="empty">{emptyState}</td></tr>}
           </tbody>
         </table>
         {filtered.length > shown.length && <LoadMore token={shown.length} onMore={() => setLimit((current) => current + pageSize)} />}

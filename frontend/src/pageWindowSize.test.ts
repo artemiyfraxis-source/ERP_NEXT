@@ -59,4 +59,11 @@ describe("размер окон PageWindow", () => {
     for (const kind of ["confirm", "s", "m", "l", "table"]) expect(css).toContain(`.page-window[data-size="${kind}"]`);
     expect(css).toContain(`.page-window[data-size="table"] { width: fit-content; min-width: min(96vw, max(72rem, 66vw)); }`);
   });
+
+  it("на телефоне любое окно — во весь экран, без полей (§3a)", () => {
+    const css = readFileSync(`${dir}/styles.css`, "utf8") as string;
+    const phone = css.split("@media (max-width: 640px) {").find((part) => part.includes("--pw-max-h: 100dvh"))!;
+    expect(phone).toContain("html .dialog-overlay[data-page-window] { padding: 0; }");
+    expect(phone).toMatch(/\.dialog-overlay\[data-page-window\] > \.page-window\[data-size\] \{ width: 100%; [^}]*height: 100dvh; max-height: 100dvh;/);
+  });
 });
