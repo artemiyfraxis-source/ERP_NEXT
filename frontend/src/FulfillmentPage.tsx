@@ -453,7 +453,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
     ...(archive ? [
       { key: "closed", title: "Закрыта", value: (request: FulfillmentRequest) => request.at_closed ?? "", exportValue: (request: FulfillmentRequest) => stamp(request.at_closed),
         render: (request: FulfillmentRequest) => request.at_closed ? <span title={stamp(request.at_closed)}>{shortDay(serverDay(request.at_closed), nowDay)}</span> : "—" },
-      { key: "receiver", title: "Получил", wrap: true, minWidth: 120, value: (request: FulfillmentRequest) => receiversOf(request), render: (request: FulfillmentRequest) => receiversOf(request) || "—" },
+      { key: "receiver", title: "Получил", wrap: true, minWidth: 120, maxWidth: 160, value: (request: FulfillmentRequest) => receiversOf(request), render: (request: FulfillmentRequest) => receiversOf(request) || "—" },
     ] : []),
     // Закрытая и отменённая заявка ничего не ждёт: «—», а не остаток строк, которые уже не придут.
     { key: "waiting", title: "Ждут ГРН", numeric: true, hidden: archive, export: true, value: (request) => { const row = kbRow(request); return row.waiting + row.absent; },
