@@ -22,6 +22,10 @@ export interface Directory {
   unlink: (kind: RecordKind) => void;
   /** Что отправить: только выбранное или снятое здесь. При самовывозе адреса нет, а получатель — просто текст. */
   changes: (pickup: boolean) => RecordIds;
+  /** Для нового документа: показанные записи — и выбранные, и пришедшие из карточки проекта, пока они действуют. */
+  shown: (pickup: boolean) => RecordIds;
+  /** Справочник ответил (или не ответит): вид полей больше не сменится. */
+  ready: boolean;
   /** Форма сохранена или перечитана: выбор уже на сервере. */
   reset: () => void;
   /** Способ доставки и ТК заказчика ставить в пустую форму. */
@@ -37,19 +41,22 @@ export function useDirectory({ project, name = "", stored, enabled = true, prefi
   const [owner, setOwner] = useState<ProjectCustomer | null>(null);
   const [touched, setTouched] = useState<RecordIds>({});
   const [attempt, setAttempt] = useState(0);
-  useEffect(() => { setOwner(null); setTouched({}); }, [project, name]);
+  const [ready, setReady] = useState(false);
+  useEffect(() => { setOwner(null); setTouched({}); setReady(false); }, [project, name]);
   useEffect(() => {
     if (!enabled || (!project && !name)) return;
     let current = true;
-    customersApi.ofProject(project, name).then((found) => { if (current) setOwner(found); }).catch(() => undefined);  // не ответили — поля как без справочника
+    customersApi.ofProject(project, name).then((found) => { if (current) setOwner(found); }).catch(() => undefined)  // не ответили — поля как без справочника
+      .finally(() => { if (current) setReady(true); });
     return () => { current = false; };
   }, [project, name, enabled, attempt]);
   const was = { address: stored?.address_id ?? null, contact: stored?.contact_id ?? null };
   const now = (kind: RecordKind) => { const value = touched[ID_KEYS[kind]]; return value === undefined ? was[kind] : value; };
   const ids = { address: now("address"), contact: now("contact") };
   const customer = owner?.customer ?? null;
+  const offered = (kind: RecordKind) => Boolean(customer) && live<Option>(kind === "address" ? customer!.address_records : customer!.contact_records).some((item) => item.id === ids[kind]);
   return {
-    owner, ids, prefill,
+    owner, ids, prefill, ready,
     options: (kind) => {
       if (!customer) return [];
       if (kind === "address") return live(customer.address_records);
@@ -64,6 +71,7 @@ export function useDirectory({ project, name = "", stored, enabled = true, prefi
     },
     unlink: (kind) => setTouched((before) => ({ ...before, [ID_KEYS[kind]]: null })),
     changes: (pickup) => pickup ? {} : Object.fromEntries((["address", "contact"] as const).filter((kind) => ids[kind] !== was[kind]).map((kind) => [ID_KEYS[kind], ids[kind]])),
+    shown: (pickup) => pickup ? {} : Object.fromEntries((["address", "contact"] as const).filter(offered).map((kind) => [ID_KEYS[kind], ids[kind]])),
     reset: () => setTouched({}),
     reload: () => setAttempt((count) => count + 1),
   };
@@ -142,7 +150,8 @@ export function RecordChoice({ kind, directory, label, caption, className, onPic
         else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setOpen(false); }
         else if (event.key === "Tab") setOpen(false);
       }}>{caption}</button>
-    {open && <ul className="delivery-options" role="listbox" id={id} aria-label={NOUNS[kind].list}>
+    {/* Нажатие мышью не уводит фокус с кнопки: иначе список закрывается раньше, чем щелчок дойдёт до строки. */}
+    {open && <ul className="delivery-options" role="listbox" id={id} aria-label={NOUNS[kind].list} onMouseDown={(event) => event.preventDefault()}>
       {options.map((item, index) => { const note = small(kind, item, directory.ids.address); return <li key={item.id} id={`${id}-${index}`} role="option" aria-selected={index === active}
         onPointerMove={() => setActive(index)} onClick={() => choose(index)}>{kind === "address" ? (item as CustomerAddress).text : (item as CustomerContact).person}{note && <small>{note}</small>}</li>; })}
       <li id={`${id}-${options.length}`} role="option" className="other" aria-selected={active === options.length} onPointerMove={() => setActive(options.length)} onClick={() => choose(options.length)}>{NOUNS[kind].other}</li>

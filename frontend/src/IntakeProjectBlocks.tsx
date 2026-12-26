@@ -37,7 +37,6 @@ export function IntakeProjectBlocks({ groups, projectCard, projectDeadline, canE
   onEditPlan: () => void;
 }) {
   const several = groups.length > 1;
-  const organizations = [...new Set(groups.map((group) => group.delivery.receiver?.trim()).filter(Boolean))];
   const edit = (items: string[]) => (canEdit ? () => onEditDelivery(items) : undefined);
   const rows = groups.map((group) => {
     const d = group.delivery;
@@ -50,7 +49,6 @@ export function IntakeProjectBlocks({ groups, projectCard, projectDeadline, canE
         : projectDeadline ? <span title={`Срок проекта ${formatDay(projectDeadline)}; свой срок отправки не задан`}>{formatDayMonth(projectDeadline)} (проект)</span> : dash}</Field>
       <Field label="Комментарий для склада">{projectCard?.note?.trim() || dash}</Field>
       <Field label="Для перевозчика"><span className="muted">после упаковки</span></Field>
-      <Field label="Организация">{organizations.length ? organizations.join("; ") : dash}</Field>
     </div>
   </Panel>;
   const three = (item: typeof rows[number]) => <>
@@ -74,6 +72,8 @@ export function IntakeProjectBlocks({ groups, projectCard, projectDeadline, canE
         <Field label="Телефон">{item.d.phone?.trim() || dash}</Field>
         <div className="intake-field wide"><span className="intake-field-label">Адрес</span>
           <span className="intake-field-value" data-label="Адрес">{item.pickup ? <span className="muted">самовывоз</span> : item.d.shipping_point?.trim() || dash}</span></div>
+        <div className="intake-field wide"><span className="intake-field-label">Организация</span>
+          <span className="intake-field-value" data-label="Организация">{item.d.receiver?.trim() || dash}</span></div>
       </div>
     </Panel>
   </>;

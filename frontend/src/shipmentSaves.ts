@@ -2,7 +2,7 @@ import { api, shippingApi, type Shipment } from "./api";
 import { PICKUP_CARRIER, termsFor } from "./carriers";
 import { filledText } from "./ShipmentData";
 import { canonicalPhone, canonicalTrack, PHONE_PROBLEM, TRACK_PROBLEM } from "./phone";
-import type { RecordIds } from "./CustomerPicker";
+import { withRecords, type RecordIds } from "./CustomerPicker";
 import type { DispatchShipment } from "./productionIntakeApi";
 
 /* Сохранение полей отправки с экрана «Приёмка с производства» (владелец 26.11, v2): только существующие правки сервера.
@@ -109,7 +109,7 @@ export async function saveShipment(shipment: DispatchShipment, draft: ShipmentDr
   let current = shipment;
   let saved = false;
   try {
-    const head = { ...headPatch(current, draft), ...records };
+    const head = { ...headPatch(current, withRecords(draft, records)), ...records };
     if (Object.keys(head).length) {
       const answer = await shippingApi.head(current.id, { version: current.version, ...head });
       current = answer.shipment as DispatchShipment; saved = true;

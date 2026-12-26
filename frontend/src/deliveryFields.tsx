@@ -37,11 +37,11 @@ export const problemSummary = (problems: Partial<Record<DeliveryKey, string>>) =
 const Mark = () => <span className="delivery-mark">из справочника</span>;
 
 /* Самовывоз: адрес доставки скрыт во всех формах, сохранённый адрес не стирается (вернётся при смене способа). */
-export function DeliveryFields({ values, stored, onChange, readOnly = false, disabled = false, mixed, required, showDash = false, noUpd = false, updLocked, suffix = "", hide = [], className, onFieldBlur, hints, placeholders, directory }: {
+export function DeliveryFields({ values, stored, onChange, readOnly = false, disabled = false, mixed, required, showDash = false, noUpd = false, updLocked, suffix = "", hide = [], className, onFieldBlur, hints, placeholders, unset = "не выбран", errors, directory }: {
   values: DeliveryDraft;
   stored?: Partial<DeliveryDraft>;
-  /** Одно или несколько полей сразу (смена способа доставки меняет и перевозчика). */
-  onChange: (patch: Partial<DeliveryDraft>) => void;
+  /** Одно или несколько полей сразу (смена способа доставки меняет и перевозчика). `prefilled` — подставила сама форма. */
+  onChange: (patch: Partial<DeliveryDraft>, prefilled?: boolean) => void;
   readOnly?: boolean;
   disabled?: boolean;
   /** Значения разные у выбранных КБ: вместо пустоты — «разные». */
@@ -61,12 +61,16 @@ export function DeliveryFields({ values, stored, onChange, readOnly = false, dis
   /** Подсказка рядом с подписью («из карточки проекта»). */
   hints?: Partial<Record<DeliveryKey, ReactNode>>;
   placeholders?: Partial<Record<DeliveryKey, string>>;
+  /** Слово пустого выбора вместо «не выбран» («из карточки проекта»). */
+  unset?: string;
+  /** Отказ под полем, который знает окно («выберите ТК»). */
+  errors?: Partial<Record<DeliveryKey, string>>;
   /** Справочник заказчика (`useDirectory`): адрес и получатель выбираются из его записей. Без него — обычные поля. */
   directory?: Directory;
   className?: string;
 }) {
   // Телефон записи справочника не проверяем: его меняют там.
-  const problems = deliveryProblems(directory?.ids.contact ? { ...values, phone: stored?.phone ?? "" } : values, stored);
+  const problems = { ...deliveryProblems(directory?.ids.contact ? { ...values, phone: stored?.phone ?? "" } : values, stored), ...errors };
   const pickup = values.terms === "САМОВЫВОЗ";
   const carrierTrip = values.terms === "ДОСТАВКА ТК" || (!pickup && (Boolean(values.carrier.trim()) || Boolean(mixed?.terms || mixed?.carrier)));
   const inactive = disabled || readOnly;
@@ -120,7 +124,7 @@ export function DeliveryFields({ values, stored, onChange, readOnly = false, dis
   useEffect(() => {
     if (!usual || filled.current) return;
     filled.current = true;
-    if (empty) onChange(usual);
+    if (empty) onChange(usual, true);
   }, [Boolean(usual)]); // eslint-disable-line react-hooks/exhaustive-deps -- решает момент, когда справочник ответил
   const changeTerms = (terms: string) => onChange({
     terms, carrier: terms === "САМОВЫВОЗ" ? PICKUP_CARRIER : values.carrier === PICKUP_CARRIER ? "" : values.carrier,
@@ -139,15 +143,15 @@ export function DeliveryFields({ values, stored, onChange, readOnly = false, dis
       : text("phone", false, phoneOfRecord))}
     {visible("shipping_point") && !pickup && record("shipping_point", "address", true)}
     {visible("terms") && wrap("terms", <select aria-label={`${DELIVERY_FIELD_LABELS.terms}${suffix}`} value={values.terms} disabled={inactive} onChange={(event) => changeTerms(event.target.value)}>
-      <option value="">{mixed?.terms && !values.terms ? "разные" : "не выбран"}</option>
+      <option value="">{mixed?.terms && !values.terms ? "разные" : unset}</option>
       <option value="САМОВЫВОЗ">Самовывоз</option><option value="ДОСТАВКА ТК">Доставка ТК</option></select>)}
     {visible("carrier") && carrierTrip && wrap("carrier", <select aria-label={`${DELIVERY_FIELD_LABELS.carrier}${suffix}`} value={values.carrier} disabled={inactive} onChange={(event) => set("carrier", event.target.value)}>
-      <option value="">{mixed?.carrier && !values.carrier ? "разные" : "не выбран"}</option>
+      <option value="">{mixed?.carrier && !values.carrier ? "разные" : unset}</option>
       {CARRIER_CHOICES.map((name) => <option key={name} value={name}>{name}</option>)}
       {legacyCarrier && <option value={legacyCarrier}>{legacyCarrier} (прежнее)</option>}</select>)}
     {visible("upd_type") && wrap("upd_type", <span className="delivery-input">
       <select aria-label={`${typeLabel}${suffix}`} value={values.upd_type} disabled={updLocked ?? inactive} onChange={(event) => set("upd_type", event.target.value)}>
-        <option value="">{mixed?.upd_type && !values.upd_type ? "разные" : "не выбран"}</option>
+        <option value="">{mixed?.upd_type && !values.upd_type ? "разные" : unset}</option>
         {UPD_TYPES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         {noUpd && <option value="БЕЗ УПД">Без УПД</option>}</select>
       {showDash && !(updLocked ?? inactive) && <button type="button" className={`dashbtn${noUpd ? " on" : ""}`} title="УПД нет — отправляем без него" aria-label="Нет данных: тип УПД"

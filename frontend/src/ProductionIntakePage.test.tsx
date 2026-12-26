@@ -275,7 +275,7 @@ describe("доска по стадиям", () => {
     expect(within(dialog).getByText("Жгут для ТМЛР")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Изменить: Получатель" }));
     fireEvent.change(within(dialog).getByRole("textbox", { name: "Получатель" }), { target: { value: "Петров" } });
-    fireEvent.keyDown(within(dialog).getByRole("textbox", { name: "Получатель" }), { key: "Enter" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Сохранить" }));
     await waitFor(() => expect(writes()).toEqual([expect.objectContaining({ url: "/api/shipping/shipments/s1/head", method: "PUT", body: { version: 3, contact: "Петров" } })]));
     await waitFor(() => expect(within(dialog).getByText("Петров")).toBeInTheDocument());
   });
@@ -390,7 +390,7 @@ describe("доска по стадиям", () => {
     await load(manager);
     fireEvent.click(within(cardsIn("Упаковано")[0]).getByRole("button", { name: "Внести данные…" }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByRole("textbox", { name: "Адрес" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("textbox", { name: "Адрес доставки" })).toBeInTheDocument();
     expect(within(dialog).queryByText("после PL")).toBeNull();
   });
 

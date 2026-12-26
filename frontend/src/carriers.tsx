@@ -28,16 +28,3 @@ export const isPickupShipment = (shipment: { terms?: string | null; carrier?: st
 /** ТК отправки для показа и Excel: у самовывоза и без выбора — «—»; единственное правило для таблицы, карточки, «Все позиции» и журнала. */
 export const shipmentCarrierText = (shipment: { terms?: string | null; carrier?: string | null }): string =>
   isPickupShipment(shipment) ? "—" : (shipment.carrier ?? "").trim() || "—";
-
-/** Выпадашка ТК. Значение вне списка (старый свободный текст) — отдельная строка «… (прежнее)», выбранная как есть. */
-export function CarrierSelect({ value, onChange, disabled, label, empty = "не выбрано" }: {
-  value: string; onChange: (value: string) => void; disabled?: boolean; label: string; empty?: string;
-}) {
-  const current = value.trim();
-  const legacy = current && !(CARRIERS as readonly string[]).includes(current) ? current : "";
-  return <select aria-label={label} value={current} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
-    <option value="">{empty}</option>
-    {CARRIERS.map((name) => <option key={name} value={name}>{name}</option>)}
-    {legacy && <option value={legacy}>{legacy} (прежнее)</option>}
-  </select>;
-}

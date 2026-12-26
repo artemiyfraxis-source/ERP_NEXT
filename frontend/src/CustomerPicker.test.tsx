@@ -2,10 +2,12 @@ import { cleanup, createEvent, fireEvent, render, screen, waitFor, within } from
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ItemAddressee, ProjectAddressee, Shipment } from "./api";
 import { DispatchCard } from "./DispatchCard";
+import { IntakeShipmentInfo } from "./IntakeShipmentInfo";
 import { PackWindow } from "./PackWindow";
 import { ItemDeliveryWindow, ProjectDataWindow } from "./ProjectData";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
 import { ShipmentDataWindow } from "./ShipmentData";
+import { ShipmentRequestWindow } from "./ShipmentRequestWindow";
 
 /* Адрес и получатель доставки — из справочника заказчика, одним полем во всех окнах. Организации, адреса и люди выдуманы. */
 
@@ -41,6 +43,8 @@ const shipment = (values: Values) => ({ id: "s1", number: "ОТГ-1", version: 4
   lines: [{ id: "l1", good_id: "g1", project: PROJECT, item_index: "КБ1", article: "", name: "Жгут", requested: "5", picked: "5", shortage: "0", unit: "шт", grn: null }], ...values }) as unknown as Shipment;
 const row = { project: PROJECT, item_index: "КБ1", name: "Жгут", needed: "20", unit: "шт", accepted: "20", packed: "0", good_id: "g1", good_version: 2, pack_permission_remaining: "6", pack_decided: true } as IntakeRow;
 
+const good = { id: "g1", version: 2, project: PROJECT, item_index: "КБ1", customer: "ООО «Ромашка»", article: "", name: "Жгут", ordered: "20", unit: "шт", accepted: "20", shipped: "0", remaining: "20", sent: "0", before_erp: "0", received_at: null, grn: null, note: "" };
+
 let values: Values;
 beforeEach(() => {
   calls = []; values = { ...BLANK }; owner = { customer: DAISY, name: "ООО «Ромашка»", reason: null }; ownerAnswer = () => json(owner); answer = () => undefined;
@@ -51,6 +55,8 @@ beforeEach(() => {
     if (own) return own;
     if (call.url.includes("/customers/of-project")) return ownerAnswer();
     if (call.url.includes("item-addressee")) return json({ project: PROJECT, items: [item(values)] });
+    if (call.url.includes("project-addressees")) return json({ addressees: [card(values)] });
+    if (call.url.endsWith("/api/shipping/goods")) return json({ goods: [good] });
     if (call.url.includes("project-addressee")) return json({ addressee: call.method === "PUT" ? { ...card(values), version: 4 } : card(values) });
     if (call.url.includes("project-ship")) return json({ shipment: { ...shipment(BLANK), version: 1 } });
     if (call.url.includes("/shipments/")) return json({ shipment: { ...shipment(values), version: 9, status: "Упакована", pl_number: "PL-1", dn_number: "DN-1" } });
@@ -60,14 +66,19 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 const writes = () => calls.filter((call) => call.method !== "GET");
-/** Окно: как открыть, какой кнопкой сохранить и где в запросе лежат поля доставки. */
-interface Form { open: () => void; save: () => void; sent: () => Record<string, any> | undefined }
+/** Окно: как открыть, какой кнопкой сохранить и где в запросе лежат поля доставки. `created` — заводится новый документ: он
+ *  перенимает записи карточки проекта ссылками. `noTerms` — способа доставки в этой форме нет. */
+interface Form { open: () => unknown; save: () => void; sent: () => Record<string, any> | undefined; created?: boolean; noTerms?: boolean }
 const press = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
 const FORMS: Record<string, Form> = {
   "Данные отправки (приёмка)": { open: () => render(<DispatchCard project={PROJECT} canEdit close={vi.fn()} />), save: () => press("Сохранить"), sent: () => writes()[0]?.body },
   "Данные отправки проекта": { open: () => render(<ProjectDataWindow project={PROJECT} customer="ООО «Ромашка»" stored={card(values)} canManage close={vi.fn()} onSaved={vi.fn()} />), save: () => press("Сохранить"), sent: () => writes()[0]?.body },
   "Доставка КБ": { open: () => render(<ItemDeliveryWindow project={PROJECT} items={[item(values)]} close={vi.fn()} onSaved={vi.fn()} />), save: () => press("Сохранить доставку"), sent: () => writes()[0]?.body.fields },
   "Данные отправки": { open: () => render(<ShipmentDataWindow shipment={shipment(values)} close={vi.fn()} onSaved={vi.fn()} />), save: () => press("Сохранить"), sent: () => writes().find((call) => call.url.endsWith("/head"))?.body },
+  "Карточка отправки на доске": { open: () => { render(<IntakeShipmentInfo shipment={shipment(values) as DispatchShipment} rights={{ canEdit: true, canHistory: false }} pl="" dn="" onShipment={vi.fn()} onHistory={vi.fn()} onConflict={vi.fn()} />); press("Редактировать: Получатель"); },
+    save: () => press("Сохранить"), sent: () => writes().find((call) => call.url.endsWith("/head"))?.body, noTerms: true },
+  "Заявка на отгрузку": { open: async () => { render(<ShipmentRequestWindow initialProject={PROJECT} close={vi.fn()} reload={vi.fn()} />);
+    fireEvent.change(await screen.findByLabelText("Отгрузить КБ1"), { target: { value: "5" } }); }, save: () => press(/^Создать заявку/), sent: () => writes().find((call) => call.url.endsWith("/shipments"))?.body, created: true },
   "Упаковка": { open: () => { render(<PackWindow project={PROJECT} rows={[row]} shipments={[] as DispatchShipment[]} rights={{ canEdit: true, canManage: false, canWarehouse: true, canUnship: false }} reload={vi.fn()} close={vi.fn()} />);
     fireEvent.change(screen.getByLabelText("Сколько упаковать КБ1"), { target: { value: "5" } }); }, save: () => press(/^Упаковать 5 шт/), sent: () => writes().find((call) => call.url.endsWith("/head"))?.body },
 };
@@ -79,7 +90,7 @@ describe.each(NAMES)("%s", (name) => {
   const form = FORMS[name];
 
   it("выбранные записи уходят ссылками без текста; организация — грузополучатель адреса", async () => {
-    form.open();
+    await form.open();
     await choose("Адрес доставки", /Калуга/);
     await choose("Получатель", /Петрова/);
     expect(screen.getByRole("group", { name: "Адрес доставки" })).toHaveTextContent(KALUGA.text);
@@ -93,21 +104,21 @@ describe.each(NAMES)("%s", (name) => {
     for (const key of ["shipping_point", "contact", "phone"]) expect(sent).not.toHaveProperty(key);
   });
 
-  it("запись стоит, а человек её не трогал: ключей в запросе нет", async () => {
+  it(form.created ? "записи карточки проекта переходят в новый документ ссылками" : "запись стоит, а человек её не трогал: ключей в запросе нет", async () => {
     values = { ...FULL, shipping_point: TULA.text, contact: IVANOV.person, address_id: "a1", contact_id: "c1" };
-    form.open();
+    await form.open();
     await settled();
     expect(await screen.findByRole("group", { name: "Адрес доставки" })).toHaveTextContent(TULA.text);
     fireEvent.change(screen.getByLabelText("Организация"), { target: { value: "ООО «Другая»" } });
     form.save();
     await waitFor(() => expect(form.sent()).toBeDefined());
     expect(form.sent()).toMatchObject({ receiver: "ООО «Другая»" });
-    expect(Object.keys(form.sent()!).filter((key) => /_id$|shipping_point|contact|phone/.test(key))).toEqual([]);
+    expect(Object.fromEntries(Object.entries(form.sent()!).filter(([key]) => /^(address_id|contact_id|shipping_point|contact|phone)$/.test(key)))).toEqual(form.created ? { address_id: "a1", contact_id: "c1" } : {});
   });
 
   it("«×» снимает ссылку (null) и оставляет текст; вписанное поверх уходит текстом", async () => {
     values = { ...FULL, shipping_point: TULA.text, contact: IVANOV.person, address_id: "a1", contact_id: "c1" };
-    form.open();
+    await form.open();
     await settled();
     fireEvent.click(await screen.findByRole("button", { name: "Адрес доставки: отвязать от справочника" }));
     const field = screen.getByLabelText("Адрес доставки");
@@ -115,13 +126,13 @@ describe.each(NAMES)("%s", (name) => {
     fireEvent.change(field, { target: { value: "г. Тула, ул. Мира, д. 1, склад 2" } });
     form.save();
     await waitFor(() => expect(form.sent()).toBeDefined());
-    expect(form.sent()).toMatchObject({ address_id: null, shipping_point: "г. Тула, ул. Мира, д. 1, склад 2" });
-    expect(form.sent()).not.toHaveProperty("contact_id");
+    expect(form.sent()).toMatchObject({ shipping_point: "г. Тула, ул. Мира, д. 1, склад 2" });
+    expect([form.sent()!.address_id, form.sent()!.contact_id]).toEqual(form.created ? [undefined, "c1"] : [null, undefined]);
   });
 
   it("заказчика нет в справочнике: поля как раньше и ссылка «завести»; текст уходит без ключей", async () => {
     owner = { customer: null, name: "ООО «Стойка-Про»", reason: "unknown" };
-    form.open();
+    await form.open();
     const line = await screen.findByText(/Заказчика нет в справочнике: ООО «Стойка-Про»/);
     expect(within(line).getByRole("link", { name: "завести" })).toHaveAttribute("href", `?${new URLSearchParams({ section: "customers", filter: "names", q: "ООО «Стойка-Про»" })}`);
     expect(screen.queryByRole("combobox", { name: "Адрес доставки" })).toBeNull();
@@ -132,8 +143,8 @@ describe.each(NAMES)("%s", (name) => {
     expect(Object.keys(form.sent()!).filter((key) => key.endsWith("_id"))).toEqual([]);
   });
 
-  it("самовывоз прячет выбор; ссылки не уходят", async () => {
-    form.open();
+  it.skipIf(form.noTerms)("самовывоз прячет выбор; ссылки не уходят", async () => {
+    await form.open();
     await choose("Получатель", /Иванов/);
     fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "САМОВЫВОЗ" } });
     expect(screen.queryByRole("combobox", { name: /Адрес|Получатель/ })).toBeNull();
@@ -147,7 +158,7 @@ describe.each(NAMES)("%s", (name) => {
 
   it("отказ сервера — его словами, выбор на месте", async () => {
     const said = "Адрес в архиве: верните его в карточке заказчика «ООО «Ромашка»» или выберите другой";
-    form.open();
+    await form.open();
     await choose("Адрес доставки", /Калуга/);
     answer = (call) => call.method !== "GET" && JSON.stringify(call.body).includes("address_id") ? json({ detail: said }, 422) : undefined;
     form.save();
@@ -233,7 +244,7 @@ describe("подставляется и показывается", () => {
   it("способ и ТК заказчика — только в пустую форму, стёртое не возвращается", async () => {
     FORMS["Данные отправки проекта"].open();
     await settled();
-    expect(screen.getByLabelText("Перевозчик")).toHaveValue("СДЭК");
+    await waitFor(() => expect(screen.getByLabelText("Перевозчик")).toHaveValue("СДЭК"));
     fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "" } });
     expect(screen.getByLabelText("Способ доставки")).toHaveValue("");
     cleanup();
@@ -314,7 +325,7 @@ describe("подставляется и показывается", () => {
   });
 
   const reprint = "Данные доставки изменены: перепечатайте PL901К.2-1, DN901К.2-1";
-  it.each(["Данные отправки", "Данные отправки (приёмка)", "Данные отправки проекта", "Упаковка"])("слова сервера о бумагах видны: %s", async (name) => {
+  it.each(["Данные отправки", "Данные отправки (приёмка)", "Данные отправки проекта", "Упаковка", "Карточка отправки на доске"])("слова сервера о бумагах видны: %s", async (name) => {
     FORMS[name].open();
     await choose("Адрес доставки", /Калуга/);
     answer = (call) => call.method === "PUT" && "address_id" in call.body ? json({ shipment: { ...shipment(BLANK), version: 9, status: "Упакована", pl_number: "PL901К.2-1", dn_number: "DN901К.2-1" }, addressee: card(BLANK), warnings: [reprint] }) : undefined;
@@ -326,8 +337,116 @@ describe("подставляется и показывается", () => {
     const close = vi.fn();
     render(<PackWindow project={PROJECT} rows={[row]} shipments={[]} rights={{ canEdit: true, canManage: false, canWarehouse: true, canUnship: false }} reload={vi.fn()} close={close} />);
     await settled();
-    expect(screen.getByLabelText("Перевозчик")).toHaveValue("СДЭК");
+    await waitFor(() => expect(screen.getByLabelText("Перевозчик")).toHaveValue("СДЭК"));
     fireEvent.click(screen.getByRole("button", { name: /Закрыть/ }));
+    expect(close).toHaveBeenCalled();
+  });
+
+  it("нажатие мышью по строке списка не уводит фокус: список не закрывается раньше щелчка", async () => {
+    FORMS["Данные отправки проекта"].open();
+    fireEvent.click(await screen.findByRole("combobox", { name: "Адрес доставки" }));
+    expect(fireEvent.mouseDown(screen.getByRole("option", { name: /Калуга/ }))).toBe(false);
+    fireEvent.click(screen.getByRole("option", { name: /Калуга/ }));
+    expect(screen.getByRole("group", { name: "Адрес доставки" })).toHaveTextContent(KALUGA.text);
+  });
+});
+
+describe("карточка отправки на доске", () => {
+  const board = (more: Partial<Values> = {}, onShipment = vi.fn()) => {
+    values = { ...FULL, ...more };
+    return { onShipment, ...render(<IntakeShipmentInfo shipment={shipment(values) as DispatchShipment} rights={{ canEdit: true, canHistory: false }} pl="" dn="" onShipment={onShipment} onHistory={vi.fn()} onConflict={vi.fn()} />) };
+  };
+
+  it("вне правки: отметка у выбранного, справочник не спрашивается; карандаш адреса открывает блок с выбором", async () => {
+    board({ address_id: "a1", shipping_point: TULA.text });
+    expect(screen.getAllByText("из справочника")).toHaveLength(1);
+    expect(calls).toEqual([]);
+    press("Изменить: Адрес");
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Адрес доставки: выбрать другую запись" })).toHaveFocus());
+  });
+
+  it("выбор той же записи поверх набранного текста — тоже правка: уходит одна ссылка", async () => {
+    board({ shipping_point: TULA.text });
+    press("Редактировать: Получатель");
+    await choose("Адрес доставки: выбрать из справочника", /Тула/);
+    expect(screen.getByText("● не сохранено")).toBeInTheDocument();
+    press("Сохранить");
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0].body).toEqual({ version: 4, address_id: "a1" });
+  });
+
+  it("«Отмена» забывает выбор: следующая правка его не отправит", async () => {
+    board({ shipping_point: TULA.text });
+    press("Редактировать: Получатель");
+    await choose("Адрес доставки: выбрать из справочника", /Калуга/);
+    press("Отмена");
+    expect(screen.getByText(TULA.text)).toBeInTheDocument();
+    press("Редактировать: Получатель");
+    fireEvent.change(screen.getByLabelText("Организация"), { target: { value: "ООО «Другая»" } });
+    press("Сохранить");
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0].body).toEqual({ version: 4, receiver: "ООО «Другая»" });
+  });
+
+  it("открыли другую отправку — выбор и правка прежней к ней не относятся", async () => {
+    const { rerender } = board({ shipping_point: "" });
+    press("Редактировать: Получатель");
+    await choose("Адрес доставки", /Калуга/);
+    rerender(<IntakeShipmentInfo shipment={{ ...shipment(values), id: "s2" } as DispatchShipment} rights={{ canEdit: true, canHistory: false }} pl="" dn="" onShipment={vi.fn()} onHistory={vi.fn()} onConflict={vi.fn()} />);
+    expect(screen.queryByRole("group", { name: "Адрес доставки" })).toBeNull();
+    press("Редактировать: Получатель");
+    press("Сохранить");
+    expect(writes()).toEqual([]);
+  });
+
+  it("самовывоз: адреса и выбора нет, получатель — текст", async () => {
+    board({ terms: "САМОВЫВОЗ", carrier: "", contact_id: "c1" });
+    press("Редактировать: Получатель");
+    expect(screen.queryByLabelText("Адрес доставки")).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Получатель" })).toHaveValue("Иванов И.");
+    expect(screen.queryByText(/Заказчик в справочнике/)).toBeNull();
+  });
+});
+
+describe("заявка на отгрузку", () => {
+  const form = FORMS["Заявка на отгрузку"];
+
+  it("запись карточки уже в архиве: заявка уходит текстом, справочник её не останавливает", async () => {
+    values = { ...FULL, shipping_point: "г. Клин, ул. Старая, д. 3", address_id: "a3" };
+    await form.open();
+    await settled();
+    form.save();
+    await waitFor(() => expect(form.sent()).toBeDefined());
+    expect(form.sent()).toMatchObject({ shipping_point: "г. Клин, ул. Старая, д. 3" });
+    expect(form.sent()).not.toHaveProperty("address_id");
+  });
+
+  it("адрес набран раньше, чем пришла карточка: её запись к набранному не приписывается", async () => {
+    let release: () => void = () => undefined;
+    const base = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("project-addressees")) await new Promise<void>((resolve) => { release = resolve; });
+      return base(input, init);
+    }));
+    values = { ...FULL, shipping_point: TULA.text, contact: IVANOV.person, address_id: "a1", contact_id: "c1" };
+    await form.open();
+    await settled();
+    fireEvent.click(screen.getByRole("combobox", { name: "Адрес доставки" }));
+    fireEvent.click(screen.getByRole("option", { name: "Ввести другой адрес…" }));
+    fireEvent.change(screen.getByLabelText("Адрес доставки"), { target: { value: "г. Омск" } });
+    release();
+    await waitFor(() => expect(screen.getByLabelText("Тип УПД")).toHaveValue("ЭДО"));
+    form.save();
+    await waitFor(() => expect(form.sent()).toBeDefined());
+    expect(form.sent()).toMatchObject({ shipping_point: "г. Омск", contact_id: "c1" });
+    expect(form.sent()).not.toHaveProperty("address_id");
+  });
+
+  it("подставленные способ и ТК — не ввод: заявка закрывается без вопроса", async () => {
+    const close = vi.fn();
+    render(<ShipmentRequestWindow initialProject={PROJECT} close={close} reload={vi.fn()} />);
+    await waitFor(() => expect(screen.getByLabelText("Перевозчик")).toHaveValue("СДЭК"));
+    press("Закрыть окно");
     expect(close).toHaveBeenCalled();
   });
 });
