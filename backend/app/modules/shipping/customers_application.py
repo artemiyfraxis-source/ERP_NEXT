@@ -32,6 +32,21 @@ CHANGED = {ADDRESS: "Адрес изменился после загрузки �
 FIELDS = {ADDRESS: {"text", "consignee", "comment", "main"}, CONTACT: {"person", "phone", "address_id", "main"}, CARRIER: set()}
 IN_ARCHIVE = {ADDRESS: "Адрес в архиве: сначала верните его", CONTACT: "Получатель в архиве: сначала верните его"}
 
+# Типы событий — литералами: по ним тест `test_audit_event_names` требует русское название у каждого.
+RECORD_EVENTS = {
+    ADDRESS: {
+        "added": "shipping.customer_address_added", "edited": "shipping.customer_address_edited",
+        "main_set": "shipping.customer_address_main_set", "main_cleared": "shipping.customer_address_main_cleared",
+        "archived": "shipping.customer_address_archived", "restored": "shipping.customer_address_restored",
+    },
+    CONTACT: {
+        "added": "shipping.customer_contact_added", "edited": "shipping.customer_contact_edited",
+        "main_set": "shipping.customer_contact_main_set", "main_cleared": "shipping.customer_contact_main_cleared",
+        "archived": "shipping.customer_contact_archived", "restored": "shipping.customer_contact_restored",
+    },
+}
+VALUE_EVENTS = {ADDED: "shipping.customer_value_added", SAME: "shipping.customer_value_same", HIDDEN: "shipping.customer_value_hidden"}
+
 
 class CustomerNotFound(KeyError):
     def __str__(self) -> str:  # KeyError показывает repr — человеку нужен сам текст
@@ -44,8 +59,8 @@ class By:
     now: datetime
 
 
-def _audit(uow: UnitOfWork, customer_id: UUID, event: str, by: By, details: dict) -> None:
-    uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=customer_id, event_type=f"shipping.customer_{event}", actor=by.actor,
+def _audit(uow: UnitOfWork, customer_id: UUID, event_type: str, by: By, details: dict) -> None:
+    uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=customer_id, event_type=event_type, actor=by.actor,
                              occurred_at=by.now, details=details))
 
 
@@ -148,7 +163,7 @@ def create_customer(fields: Mapping[str, Any], by: By, uow: UnitOfWork) -> Custo
         notice = _former_notice(uow, values["name_key"])
         row = uow.customers.new_customer(by.now, **values)
         uow.customers.claim_name(row, by.now)
-        _audit(uow, row.id, "created", by, {
+        _audit(uow, row.id, "shipping.customer_created", by, {
             key: _plain(value) for key, value in values.items() if key != "name_key" and value not in (None, "")})
         return replace(_done(uow, row.id), notice=notice)
 
@@ -170,7 +185,7 @@ def edit_customer(customer_id: UUID, version: int, fields: Mapping[str, Any], by
         if source is not None and "after_default_carrier" in details:
             source.sets_carrier = False  # ТК теперь выбрал человек: возврат накопленного её не снимет
         notice = _former_notice(uow, row.name_key, row.id) if renamed else ""
-        _audit(uow, row.id, "edited", by, {"customer": row.name, **details})
+        _audit(uow, row.id, "shipping.customer_edited", by, {"customer": row.name, **details})
         return replace(_done(uow, row.id), notice=notice)
 
 
@@ -184,7 +199,7 @@ def archive_customer(customer_id: UUID, version: int, archived: bool, by: By, uo
             _refuse_taken(uow, key=row.name_key, inn=row.inn, own_id=row.id)
         row.archived_at = by.now if archived else None
         row.version += 1
-        _audit(uow, row.id, "archived" if archived else "restored", by, {"customer": row.name})
+        _audit(uow, row.id, "shipping.customer_archived" if archived else "shipping.customer_restored", by, {"customer": row.name})
         return _done(uow, row.id)
 
 
@@ -248,7 +263,7 @@ def add_record(kind: str, customer_id: UUID, fields: Mapping[str, Any], by: By, 
     with uow:
         customer = _customer(uow, customer_id)
         row, details = _new_record(uow, kind, customer_id, fields, by)
-        _audit(uow, customer_id, f"{kind}_added", by, {"customer": customer.name, "value": _label(kind, row), **details})
+        _audit(uow, customer_id, RECORD_EVENTS[kind]["added"], by, {"customer": customer.name, "value": _label(kind, row), **details})
         return _done(uow, customer_id)
 
 
@@ -281,7 +296,7 @@ def edit_record(kind: str, customer_id: UUID, record_id: UUID, version: int, fie
         if not details:
             return uow.customers.summary(customer_id)
         row.version += 1
-        _audit(uow, customer_id, f"{kind}_edited", by, {"customer": customer.name, "value": _label(kind, row), **details})
+        _audit(uow, customer_id, RECORD_EVENTS[kind]["edited"], by, {"customer": customer.name, "value": _label(kind, row), **details})
         return _done(uow, customer_id)
 
 
@@ -295,7 +310,7 @@ def set_main_record(kind: str, customer_id: UUID, record_id: UUID, version: int,
             return uow.customers.summary(customer_id)
         details = _make_main(uow, kind, row, main)
         row.version += 1
-        _audit(uow, customer_id, f"{kind}_main_set" if main else f"{kind}_main_cleared", by,
+        _audit(uow, customer_id, RECORD_EVENTS[kind]["main_set" if main else "main_cleared"], by,
                {"customer": customer.name, "value": _label(kind, row), **details})
         return _done(uow, customer_id)
 
@@ -321,7 +336,7 @@ def archive_record(kind: str, customer_id: UUID, record_id: UUID, version: int, 
             if kind == CONTACT and row.address_id is not None and _record(uow, ADDRESS, customer_id, row.address_id).archived_at is not None:
                 raise ShippingConflict("Адрес этого получателя в архиве: сначала верните адрес")
         _set_archived(row, archived, by)
-        _audit(uow, customer_id, f"{kind}_archived" if archived else f"{kind}_restored", by,
+        _audit(uow, customer_id, RECORD_EVENTS[kind]["archived" if archived else "restored"], by,
                {"customer": customer.name, "value": _label(kind, row)})
         return _done(uow, customer_id)
 
@@ -417,7 +432,7 @@ def sort_value(customer_id: UUID, value_id: UUID, version: int, decision: str, b
             raise ShippingValidationError("Неизвестное решение о значении")
         row.decision, row.decided_at, row.decided_by = decision, by.now, by.actor.name
         row.version += 1
-        _audit(uow, customer_id, f"value_{decision}", by,
+        _audit(uow, customer_id, VALUE_EVENTS[decision], by,
                {"customer": customer.name, "kind": row.kind, "value": _value_text(row), **details})
         return _done(uow, customer_id)
 
@@ -451,6 +466,6 @@ def return_value(customer_id: UUID, value_id: UUID, version: int, by: By, uow: U
                 details["record_archived"] = _label(row.kind, record)
         row.decision = row.address_id = row.contact_id = row.record_version = row.decided_at = None
         row.decided_by, row.version = "", row.version + 1
-        _audit(uow, customer_id, "value_returned", by,
+        _audit(uow, customer_id, "shipping.customer_value_returned", by,
                {"customer": customer.name, "kind": row.kind, "value": _value_text(row), **details})
         return _done(uow, customer_id)
