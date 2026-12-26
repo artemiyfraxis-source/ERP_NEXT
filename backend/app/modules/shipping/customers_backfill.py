@@ -1,10 +1,12 @@
 """Разовое (и повторяемое) накопление в справочник заказчиков значений из карточек проектов и отправок.
 
 Реквизиты, адреса, получателей, архив и решения о накопленном (0279) ведёт человек — команда их не читает и не меняет;
-заказчика ищет по написаниям названий (`shipping_customer_names`), заводит нового, только когда такого не знает никто.
+заказчика ищет по написаниям названий (`shipping_customer_names`). Нового заводит только с `--create` и только когда
+такого названия не знает никто: обычно заказчика заводит человек в справочнике («Названия без заказчика»).
 
   python -m app.modules.shipping.customers_backfill --dry-run   # печатает сводку, ничего не пишет
   python -m app.modules.shipping.customers_backfill --apply     # записывает
+  python -m app.modules.shipping.customers_backfill --apply --create   # и заводит заказчиков, которых в справочнике нет
 
 Идемпотентно: счётчики применений пересчитываются из данных и ЗАДАЮТСЯ (не прибавляются), поэтому повторный запуск
 даёт то же самое. Заказчик проекта — из его ГП (`finished_goods.customer`), у отправки — её `customer`. Строки без
@@ -63,7 +65,7 @@ def _naive(value: datetime | None) -> datetime:
     return value.replace(tzinfo=None) if value is not None and value.tzinfo else (value or EPOCH)
 
 
-def backfill(session: Session, now: datetime | None = None) -> Summary:
+def backfill(session: Session, now: datetime | None = None, *, create: bool = False) -> Summary:
     """Пересчитывает справочник из данных в `session`; фиксацию (или откат) решает вызывающий."""
     now = now or shop_now()
     directory = SqlAlchemyCustomerDirectory(session)
@@ -72,7 +74,7 @@ def backfill(session: Session, now: datetime | None = None) -> Summary:
     spellings: dict = {}
 
     def ensure(name):
-        row = directory.ensure(name, now)
+        row = directory.ensure(name, now) if create else directory.known(name)
         if row is not None:
             spellings.setdefault(row.id, {})[" ".join(str(name).split())] = None
         return row
@@ -187,6 +189,7 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true", help="сводка без записи")
     mode.add_argument("--apply", action="store_true", help="записать справочник")
+    parser.add_argument("--create", action="store_true", help="заводить заказчиков, которых в справочнике нет")
     parser.add_argument("--database-url", default=os.environ.get("ERP_DATABASE_URL", ""))
     args = parser.parse_args(argv)
     if not args.database_url:
@@ -196,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
     engine = build_engine(args.database_url)
     sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     with sessions() as session:
-        summary = backfill(session)
+        summary = backfill(session, create=args.create)
         if args.apply:
             session.commit()
         else:

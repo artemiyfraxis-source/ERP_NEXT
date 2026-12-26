@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from datetime import date, datetime
 from decimal import Decimal
@@ -27,7 +27,7 @@ from app.shared.advisory_lock import lock_key, lock_project_run
 from .customers_infrastructure import SqlAlchemyCustomerDirectory
 from .domain import (
     ADDRESSEE_CARD_FIELDS, ADDRESSEE_PLAN_FIELDS, ADDRESSEE_REQUISITE_FIELDS, AcceptanceAct, BoxItem, DeliveryTerms, FinishedGood, GoodMove, GoodsState, MOVE_ROUTES, MoveContext, ItemAddressee,
-    LineLot, LotOrigin, LotTransfer, MoveKind, PackPermission, ProjectAddressee, Shipment, ShipmentBox, ShipmentLine, ShipmentStatus, ShippingValidationError,
+    LineLot, LotOrigin, LotTransfer, MoveKind, RECORD_FIELDS, PackPermission, ProjectAddressee, Shipment, ShipmentBox, ShipmentLine, ShipmentStatus, ShippingValidationError,
     StockLot, StoredFile, UpdType, acceptance_act, balance_moves, journal_balance, roll_back_acts,
 )
 from .item_correction import CorrectionNote
@@ -1073,6 +1073,7 @@ class SqlAlchemyShipmentRepository:
             no_upd_approved_by=row.no_upd_approved_by or "", no_upd_approved_at=row.no_upd_approved_at,
             inherited=frozenset(filter(None, (row.inherited_fields or "").split(","))),
             delivery_snapshot_at=row.delivery_snapshot_at,
+            customer_id=row.customer_id, address_id=row.address_id, contact_id=row.contact_id,
             boxes=tuple(ShipmentBox(
                 place=box.place, kind=box.kind, dims=box.dims, net=box.net, gross=box.gross, seal=box.seal,
                 items=tuple(BoxItem(item["item_index"], Decimal(item["quantity"])) for item in json.loads(box.composition or "[]")),
@@ -1176,6 +1177,7 @@ class SqlAlchemyShipmentRepository:
             "contact", "phone", "carrier", "deadline", "upd_number", "upd_date", "upd_url",
             "pl_number", "dn_number", "track_number", "packed_at", "shipped_at", "manager", "note",
             "manager_id", "tk_note", "no_upd_approved_by", "no_upd_approved_at", "delivery_snapshot_at",
+            "customer_id", *RECORD_FIELDS,
         ):
             setattr(row, key, getattr(shipment, key))
         row.status = shipment.status.value; row.terms = shipment.terms.value if shipment.terms else None
@@ -1587,7 +1589,7 @@ class SqlAlchemyItemAddresseeRepository:
             **{key: getattr(row, key) for key in ADDRESSEE_CARD_FIELDS if key not in {"terms", "upd_type"}},
             terms=DeliveryTerms(row.terms) if row.terms else None, upd_type=UpdType(row.upd_type) if row.upd_type else None,
             overridden=frozenset(filter(None, row.override_fields.split(","))),
-            updated_by=row.updated_by, updated_at=row.updated_at,
+            updated_by=row.updated_by, updated_at=row.updated_at, address_id=row.address_id, contact_id=row.contact_id,
         )
 
     def get(self, project: str, item_index: str) -> ItemAddressee | None:
@@ -1605,7 +1607,7 @@ class SqlAlchemyItemAddresseeRepository:
         if row is None:
             row = ItemAddresseeRow(project_key=key[0], item_index=key[1])
             self.session.add(row)
-        for field in (*ADDRESSEE_CARD_FIELDS, "version", "updated_by", "updated_at"):
+        for field in (*ADDRESSEE_CARD_FIELDS, *RECORD_FIELDS, "version", "updated_by", "updated_at"):
             value = getattr(item, field)
             setattr(row, field, value.value if isinstance(value, (DeliveryTerms, UpdType)) else value)
         row.override_fields = ",".join(sorted(item.overridden))
@@ -1624,6 +1626,7 @@ class SqlAlchemyProjectAddresseeRepository:
             plan_date=row.plan_date, note=row.note or "", upd_url=row.upd_url or "",
             upd_number=row.upd_number or "", upd_date=row.upd_date,
             pack_decided_by=row.pack_decided_by or "", pack_decided_at=row.pack_decided_at,
+            address_id=row.address_id, contact_id=row.contact_id,
         )
     def get(self, project: str) -> ProjectAddressee | None:
         project_key = normalize_project_number(project)
@@ -1651,12 +1654,120 @@ class SqlAlchemyProjectAddresseeRepository:
             row = ProjectAddresseeRow(project=addressee.project); self.session.add(row)
         for key in (
             "version", "receiver", "shipping_point", "contact", "phone", "carrier", "updated_by", "updated_at",
-            *ADDRESSEE_REQUISITE_FIELDS, *ADDRESSEE_PLAN_FIELDS, "pack_decided_by", "pack_decided_at",
+            *ADDRESSEE_REQUISITE_FIELDS, *ADDRESSEE_PLAN_FIELDS, *RECORD_FIELDS, "pack_decided_by", "pack_decided_at",
         ):
             setattr(row, key, getattr(addressee, key))
         row.pack_decided = addressee.pack_decided
         row.terms = addressee.terms.value if addressee.terms else None
         row.upd_type = addressee.upd_type.value if addressee.upd_type else None
+
+
+OPEN_SHIPMENTS = (ShipmentStatus.NEW.value, ShipmentStatus.ASSEMBLED.value, ShipmentStatus.PACKED.value)
+
+
+@dataclass(frozen=True)
+class DeliveryText:
+    """Текст доставки, который ещё в работе: карточка проекта, своя доставка КБ или неотгруженная отправка."""
+
+    place: str  # card | item | shipment
+    project: str  # проект карточки, ключ проекта у КБ, проект первой строки отправки
+    projects: tuple[str, ...]  # что запирать перед записью
+    customer: str  # название заказчика отправки; пусто — взять у проекта
+    item_index: str
+    shipment_id: UUID | None
+    shipping_point: str
+    contact: str
+    phone: str
+    address_id: UUID | None
+    contact_id: UUID | None
+
+    @property
+    def where(self) -> list[str]:
+        return [self.place, str(self.shipment_id) if self.shipment_id else self.project, self.item_index]
+
+
+class SqlAlchemyDirectoryReferences:
+    """Где в карточках, доставке КБ и отправках стоит текст и записи справочника заказчиков."""
+
+    def __init__(self, session: Session): self.session = session
+
+    def _finished(self) -> set[str]:
+        """Проекты, у которых уехало всё заказанное: их карточка больше не в работе."""
+        left: dict[str, bool] = {}
+        for project, ordered, sent in self.session.execute(select(FinishedGoodRow.project, FinishedGoodRow.ordered, FinishedGoodRow.sent)):
+            key = normalize_project_number(project)
+            left[key] = left.get(key, False) or not (ordered > 0 and sent >= ordered)
+        return {key for key, open_ in left.items() if not open_}
+
+    def in_work(self) -> list[DeliveryText]:
+        finished, found = self._finished(), []
+        for row in self.session.scalars(select(ProjectAddresseeRow).order_by(ProjectAddresseeRow.project)):
+            if normalize_project_number(row.project) not in finished:
+                found.append(self._text("card", row, row.project, (row.project,)))
+        for row in self.session.scalars(select(ItemAddresseeRow).order_by(ItemAddresseeRow.project_key, ItemAddresseeRow.item_index)):
+            if row.project_key not in finished:
+                found.append(self._text("item", row, row.project_key, (row.project_key,), item_index=row.item_index))
+        projects: dict[UUID, list[str]] = {}
+        for shipment_id, project in self.session.execute(select(ShipmentLineRow.shipment_id, ShipmentLineRow.project).join(
+                ShipmentRow, ShipmentRow.id == ShipmentLineRow.shipment_id).where(ShipmentRow.status.in_(OPEN_SHIPMENTS))
+                .order_by(ShipmentLineRow.position)):
+            projects.setdefault(shipment_id, []).append(project)
+        for row in self.session.scalars(select(ShipmentRow).where(ShipmentRow.status.in_(OPEN_SHIPMENTS)).order_by(ShipmentRow.created_at, ShipmentRow.id)):
+            mine = tuple(dict.fromkeys(projects.get(row.id, ())))
+            if mine:
+                found.append(self._text("shipment", row, mine[0], mine, customer=row.customer, shipment_id=row.id))
+        return found
+
+    @staticmethod
+    def _text(place: str, row, project: str, projects: tuple[str, ...], *, customer: str = "", item_index: str = "",
+              shipment_id: UUID | None = None) -> DeliveryText:
+        return DeliveryText(place=place, project=project, projects=projects, customer=customer, item_index=item_index,
+                            shipment_id=shipment_id, shipping_point=row.shipping_point or "", contact=row.contact or "",
+                            phone=row.phone or "", address_id=row.address_id, contact_id=row.contact_id)
+
+    def _row(self, where: Sequence[str]):
+        place, key, item_index = where
+        if place == "card":
+            return self.session.get(ProjectAddresseeRow, key)
+        if place == "item":
+            return self.session.get(ItemAddresseeRow, (key, item_index))
+        return self.session.get(ShipmentRow, UUID(key))
+
+    def refer(self, where: Sequence[str], column: str, record_id: UUID, customer_id: UUID) -> bool:
+        """Ссылка к тексту, который уже стоит. Текст не меняется — и версия тоже: открытая у кого-то форма сохранится."""
+        row = self._row(where)
+        if where[0] == "shipment":
+            if row.customer_id not in (None, customer_id):
+                return False
+            row.customer_id = customer_id
+        setattr(row, column, record_id)
+        self.session.flush()
+        return True
+
+    def release(self, where: Sequence[str], column: str, record_id: UUID) -> bool:
+        """Снять ровно эту ссылку; уехавшую отправку и ту, где с тех пор выбрали другую запись, — не трогать."""
+        row = self._row(where)
+        if row is None or getattr(row, column) != record_id or (where[0] == "shipment" and row.status not in OPEN_SHIPMENTS):
+            return False
+        setattr(row, column, None)
+        if where[0] == "shipment" and row.address_id is None and row.contact_id is None:
+            row.customer_id = None
+        self.session.flush()
+        return True
+
+    def used(self, column: str, record_id: UUID) -> bool:
+        return any(self.session.scalar(select(func.count()).select_from(row_class).where(getattr(row_class, column) == record_id))
+                   for row_class in (ProjectAddresseeRow, ItemAddresseeRow, ShipmentRow))
+
+    def customer_names(self) -> list[tuple[str, str, UUID | None, datetime | None]]:
+        """(название, проект, отправка, когда) — всё, как заказчиков зовут в готовой продукции проектов и в отправках."""
+        cards = {normalize_project_number(project): at for project, at in self.session.execute(
+            select(ProjectAddresseeRow.project, ProjectAddresseeRow.updated_at))}
+        found = [(name, project, None, cards.get(normalize_project_number(project))) for name, project in self.session.execute(
+            select(FinishedGoodRow.customer, FinishedGoodRow.project).distinct().order_by(FinishedGoodRow.project))]
+        found += [(name, "", shipment_id, at) for name, shipment_id, at in self.session.execute(
+            select(ShipmentRow.customer, ShipmentRow.id, ShipmentRow.created_at).order_by(ShipmentRow.created_at))]
+        return [item for item in found if str(item[0] or "").strip()]
 
 
 class ShippingFileRow(Base):
@@ -1718,6 +1829,7 @@ class SqlAlchemyShippingUnitOfWork:
         self.corrections = SqlAlchemyItemCorrectionRepository(self.session)
         self.files = SqlAlchemyUpdFileRepository(self.session)
         self.customers = SqlAlchemyCustomerDirectory(self.session)
+        self.references = SqlAlchemyDirectoryReferences(self.session)
         self.audit = SqlAlchemyAuditRepository(self.session)
         self.outbox = SqlAlchemyOutboxRepository(self.session)
         return self

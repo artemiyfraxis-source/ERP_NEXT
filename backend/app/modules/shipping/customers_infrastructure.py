@@ -21,7 +21,7 @@ from app.shared.persistence import Base, lost_race
 from app.shared.project_number import normalize_project_number
 
 from .customers import (
-    AddressRecord, ContactRecord, CustomerSummary, OldValue, Usage, address_key, bounded_key, clean_name, contact_key, customer_key, extract_inn, is_generic_name, valid_inn,
+    AddressRecord, ContactRecord, CustomerSummary, OldValue, Usage, address_key, bounded_key, clean_name, contact_key, customer_key, extract_inn, is_generic_name, is_pickup, valid_inn,
 )
 from .normalize_rules import normalize_address
 
@@ -292,29 +292,35 @@ class SqlAlchemyCustomerDirectory:
         return list(self.session.scalars(select(CustomerProjectRow.project_key).where(CustomerProjectRow.customer_id == customer_id)))
 
     # ----- запись
-    def claim_name(self, customer: CustomerRow, now: datetime) -> None:
-        """Нынешнее название — в список написаний заказчика; прежние там остаются."""
+    def claim_name(self, customer: CustomerRow, now: datetime, name: str | None = None) -> None:
+        """Написание — в список написаний заказчика: нынешнее название или `name`; прежние там остаются."""
         self.session.flush()
-        if self.session.get(CustomerNameRow, (customer.id, customer.name_key)) is None:
-            self.session.add(CustomerNameRow(customer_id=customer.id, name_key=customer.name_key, name=customer.name, created_at=now))
+        key, shown = (customer_key(name), clean_name(name)) if name is not None else (customer.name_key, customer.name)
+        if self.session.get(CustomerNameRow, (customer.id, key)) is None:
+            self.session.add(CustomerNameRow(customer_id=customer.id, name_key=key, name=shown[:512], created_at=now))
             self.session.flush()
 
+    def known(self, name: object, inn: object = None) -> CustomerRow | None:
+        """Заказчик, которого в справочнике уже завели; ИНН из текста дописывается тому, у кого его не было."""
+        number = valid_inn(inn) or extract_inn(name)
+        row = self.find(name, number)
+        if row is not None and number and row.inn is None and not self.by_inn(number):  # чужой (архивный) ИНН не приписываем
+            row.inn, row.version = number, row.version + 1
+        return row
+
     def ensure(self, name: object, now: datetime, inn: object = None) -> CustomerRow | None:
-        display = clean_name(name)[:512]
-        key = customer_key(name)
+        """`known`, а когда такого названия не знает никто — новый заказчик. Только для команды, которую запустил человек
+        (`customers_backfill --create`): сохранение карточек и отправок, расчёты и лента партнёра заказчиков не заводят."""
+        display, key = clean_name(name)[:512], customer_key(name)
         if not display or not key:
             return None
         number = valid_inn(inn) or extract_inn(name)
-        row = self.find(name, number)
-        if row is None and self.held_back(name, number):
-            return None  # не выбираем «первого попавшегося» и не заводим нового: ни связи, ни применений
-        if row is None:
+        row = self.known(name, number)
+        if row is None and not self.held_back(name, number):
             row = CustomerRow(id=uuid4(), inn=number, name_key=key, name=display, created_at=now, updated_at=now, last_project="",
                               version=1)
             self.session.add(row)
             self.claim_name(row, now)
-        elif number and row.inn is None and not self.by_inn(number):  # чужой (архивный) ИНН другому не приписываем
-            row.inn, row.version = number, row.version + 1  # название уже было известно, ИНН узнали позже
         return row
 
     def link_project(self, project: str, customer: CustomerRow, now: datetime) -> None:
@@ -349,6 +355,7 @@ class SqlAlchemyCustomerDirectory:
         phone: str = "", carrier: str = "", upd_type: str | None = None, uses: int = 1,
     ) -> CustomerRow | None:
         """Одна запись данных доставки проекта/отправки заказчика: ссылка на проект и применения адреса, получателя, ТК.
+        Заказчика нет в справочнике — ни ссылки, ни накопления: название остаётся текстом. Самовывоз — не адрес, не ТК.
         Накопление вторично: любая ошибка его записи откатывает только его savepoint и не роняет сохранение. Проиграло
         гонку с правкой справочника (ключ, версия, взаимная блокировка) — один повтор по заново прочитанным строкам."""
         for last in (False, True):
@@ -373,9 +380,10 @@ class SqlAlchemyCustomerDirectory:
         self, *, project: str, customer: str, now: datetime, inn: object, address: str, contact: str,
         phone: str, carrier: str, upd_type: str | None, uses: int,
     ) -> CustomerRow | None:
-        row = self.ensure(customer, now, inn)
+        row = self.known(customer, inn)
         if row is None:
             return None
+        address, contact, carrier = ("" if is_pickup(value) else value for value in (address, contact, carrier))
         if project:
             self.link_project(project, row, now)
         address = normalize_address(address).text if address.strip() else ""
@@ -428,6 +436,12 @@ class SqlAlchemyCustomerDirectory:
         row_class = RECORDS[kind]
         return self.session.scalar(select(row_class).where(row_class.id == record_id, row_class.customer_id == customer_id)
                                    .execution_options(populate_existing=True))
+
+    def record_by_id(self, kind: str, record_id: UUID):
+        return self.session.get(RECORDS[kind], record_id)
+
+    def customer(self, customer_id: UUID) -> CustomerRow | None:
+        return self.session.get(CustomerRow, customer_id)
 
     def records(self, kind: str, customer_id: UUID) -> list:
         row_class = RECORDS[kind]
