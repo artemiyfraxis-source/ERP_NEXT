@@ -173,6 +173,39 @@ def test_a_norm_is_not_calculated_when_another_row_of_the_contact_is_no_list_by_
     assert [ask(other).crimp_height for other in ("", "20 AWG: 1,00", "1,20", "0,5 мм2: 1,20")] == ["0,99", "1,10", "", ""]
 
 
+UPPER = "24 AWG: 35; 22 AWG: 40"
+
+
+@pytest.mark.parametrize(("low", "high", "wire", "force"), [
+    ("", UPPER, "UL1007 22AWG", "40"), ("29", UPPER, "UL1007 22AWG", "29–40"), ("29", UPPER, "UL1007 24AWG", "29–35"), ("24 AWG: 29,3; 22 AWG: 34", UPPER, "UL1007 24AWG", "29,3–35"),
+    ("24 AWG: 29,3; 22 AWG: 34", "60", "UL1007 22AWG", "34–60"), ("40", UPPER, "UL1007 22AWG", "40"), ("24 AWG: 29,3", UPPER, "UL1007 22AWG", "40"),
+    ("", UPPER, "UL1007 20AWG", ""), ("29", UPPER, "UL1007 20AWG", "29"),  # in the row, but no entry of «до» is for it
+    ("50", "70", "UL1007 22AWG", "50 - 70"), ("", "70", "UL1007 22AWG", "70"), ("24 AWG: 29,3; 22 AWG: 34", "", "UL1007 22AWG", "34")])  # as on main
+def test_the_upper_force_is_read_as_the_lower_one(low, high, wire, force):
+    """«Усилие до» gives one wire its entry, as «от» does: main printed the whole list of it for every wire (second review of #1691)."""
+    row = replace(ROW, crimp_height="24 AWG: 0,80; 22 AWG: 0,90; 20 AWG: 1,00", pull_force_min=low, pull_force_max=high)
+    resolution = resolve_terminal((row, LENDER), "T-1", (wire_section(wire),))
+    assert (resolution.by_section[0].pull_force, resolution.pull_force, resolution.by_section[0].gap) == (force, force, "")
+
+
+@pytest.mark.parametrize(("low", "shown"), [("", ""), ("29", "29")])
+def test_a_wire_outside_the_row_is_not_shown_the_list_of_the_upper_force(low, shown):
+    """Beside «нет нормы» main printed it whole; what the row gives every wire alike is still there. Two wires in one contact have what main gives."""
+    row = replace(ROW, awg_from="24", awg_to="22", mm2_from="", mm2_to="", crimp_height="1,10", pull_force_min=low, pull_force_max=UPPER)
+    for wire in OUTSIDE:
+        resolution = resolve_terminal((row, LENDER), "T-1", (wire,))
+        assert (resolution.by_section[0].found, resolution.by_section[0].pull_force, resolution.pull_force, resolution.crimp_height) == (False, "", shown, "1,10")
+        assert resolve_terminal((row, LENDER), "T-1", (wire, wire), together=True).pull_force == (f"{low} - {UPPER}" if low else UPPER)
+
+
+@pytest.mark.parametrize(("high", "reason"), [("24 AWG: 35; 22 AWG: 40 (2 провода)", FOR_SEVERAL), ("24 AWG: 35; 22 AWG медный: 40", UNKNOWN_WORDS), ("24 AWG: 35; 24 AWG: 40", TWICE), ("24 AWG: 35 40", UNREAD)])
+def test_an_upper_force_that_is_not_for_one_wire_closes_the_norm_with_its_reason(high, reason):
+    for low in ("", "29", "24 AWG: 29,3; 22 AWG: 34"):
+        for wire in (*WIRES[:2], *OUTSIDE):
+            resolution = resolve_terminal((replace(ROW, crimp_height="24 AWG: 0,80; 22 AWG: 0,90", pull_force_min=low, pull_force_max=high), LENDER), "T-1", (wire,))
+            assert _left(resolution) == [] and _reasons(resolution) == {reason}, (low, wire)
+
+
 @pytest.mark.parametrize("place", ["crimp_height", "pull_force_min", "pull_force_max"])
 def test_with_a_reason_a_wire_has_no_number_from_either_cell(place):
     """Both cells filled: the force is not printed beside the reason of the height, nor the height beside that of the force."""
@@ -296,7 +329,7 @@ class Cells:
         return f"{cell[:at]} {piece}{self.random.choice((' ', ' ', ': ', '; ', chr(10)))}{cell[at:]}"
 
 
-def _on_main(height: str, force: str, awg: int) -> tuple[str, str, bool]:
+def _on_main(height: str, force: str, awg: int, upper: str = "") -> tuple[str, str, bool]:
     """(height, force, found) origin/main (6b0104674) gives a wire within the range of its row: `parse_crimp_profiles`, `crimp_entry` and `resolve_terminal` of that commit."""
     def entry(cell: str) -> tuple[str, str, bool]:
         profiles = []
@@ -310,7 +343,7 @@ def _on_main(height: str, force: str, awg: int) -> tuple[str, str, bool]:
         chosen = next((profile for profile in of if profile[0] == profile[1]), of[0] if of else None)
         return ("", "", True) if chosen is None else ("" if chosen[2] == "—" else chosen[2], chosen[3], True)
     own, pull = entry(height), entry(force)
-    return own[0], own[1] or (pull[0] if pull[2] else force), not own[2] or bool(own[0])
+    return own[0], own[1] or (pull[0] if pull[2] else " - ".join(dict.fromkeys(cell for cell in (force, upper) if cell))), not own[2] or bool(own[0])
 
 
 def _taken(entries: list[Entry], wire: WireSection) -> Entry | None:
@@ -373,14 +406,18 @@ def test_a_wire_takes_its_own_entry_and_one_unknown_piece_takes_every_number_awa
     cells, seen, reasons = Cells(1223 + seed), Counter(), Counter()
     for turn in range(900):
         (height, heights, plain), (force, forces, plain_force) = cells.known(False), cells.known(True)
-        clean = replace(ROW, crimp_height=height, pull_force_min=force)
+        upper, uppers, _plain_upper = cells.known(True) if turn % 3 == 0 else ("", [], True)
+        listed = any(entry.awg or entry.mm2 for entry in (*forces, *uppers))
+        clean = replace(ROW, crimp_height=height, pull_force_min=force, pull_force_max=upper)
         for wire in WIRES:
             [item] = resolve_terminal((clean, LENDER), "T-1", (wire,)).by_section
-            own, pull = _taken(heights, wire), _taken(forces, wire)
-            expected = (own.value if own else "", own.force if own and own.force else pull.value if pull else "", bool(own and own.value))
-            assert (item.crimp_height, item.pull_force, item.found, item.gap) == (*expected, ""), (height, force, wire)
-            if plain and plain_force:
-                assert expected == _on_main(height, force, wire.awg), (height, force, wire)
+            own, *pulls = _taken(heights, wire), _taken(forces, wire), _taken(uppers, wire) if uppers else None
+            pull = ("–" if listed else " - ").join(dict.fromkeys(entry.value for entry in pulls if entry and entry.value))
+            expected = (own.value if own else "", own.force if own and own.force else pull, bool(own and own.value))
+            assert (item.crimp_height, item.pull_force, item.found, item.gap) == (*expected, ""), (height, force, upper, wire)
+            seen["with an upper force"] += bool(upper and "–" in item.pull_force)
+            if plain and plain_force and not (upper and listed):
+                assert expected == _on_main(height, force, wire.awg, upper), (height, force, upper, wire)
                 seen["as on main"] += 1
             seen["a norm"] += bool(item.crimp_height)
         for wire in OUTSIDE:
@@ -396,12 +433,12 @@ def test_a_wire_takes_its_own_entry_and_one_unknown_piece_takes_every_number_awa
             [reason] = _reasons(resolution)
             assert reason and _left(resolution) == [], (spoiled, wire, resolution)
             reasons[reason] += 1
-        for cell_height, cell_force in ((height, force), spoiled[:2]):
+        for cell_height, cell_force, cell_upper in ((height, force, upper), spoiled):
             for wire in WIRES:
-                [item] = resolve_terminal((replace(ROW, crimp_height=cell_height, pull_force_min=cell_force), LENDER), "T-1", (wire, wire), together=True).by_section
-                assert (item.crimp_height, item.pull_force, item.found, item.gap) == (*_on_main(cell_height, cell_force, wire.awg), ""), (cell_height, cell_force, wire)
+                [item] = resolve_terminal((replace(ROW, crimp_height=cell_height, pull_force_min=cell_force, pull_force_max=cell_upper), LENDER), "T-1", (wire, wire), together=True).by_section
+                assert (item.crimp_height, item.pull_force, item.found, item.gap) == (*_on_main(cell_height, cell_force, wire.awg, cell_upper), ""), (cell_height, cell_force, cell_upper, wire)
     # neither a refusal of everything nor one reason for all
-    assert seen["a norm"] > 1500 and seen["as on main"] > 400 and seen["calculated"] > 200 and min(reasons[reason] for reason in (FOR_SEVERAL, UNKNOWN_WORDS, UNREAD)) > 100, (seen, reasons)
+    assert seen["a norm"] > 1500 and seen["as on main"] > 400 and seen["with an upper force"] > 100 and seen["calculated"] > 200 and min(reasons[reason] for reason in (FOR_SEVERAL, UNKNOWN_WORDS, UNREAD)) > 100, (seen, reasons)
 
 
 def test_a_cell_of_any_length_is_read_at_once():

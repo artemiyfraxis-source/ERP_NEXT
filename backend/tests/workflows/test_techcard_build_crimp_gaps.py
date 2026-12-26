@@ -88,6 +88,15 @@ def test_the_card_says_the_reason_and_shows_no_number_of_either_cell(place, cell
         assert [text for text in document["warnings"] if "терминала" in text] == [f"Операция 1 (PRS_TERMINAL_auto): нет нормы терминала T-1 для {section}: {reason}"]
 
 
+@pytest.mark.parametrize(("low", "wire", "force"), [("", "UL1007 22 AWG", "72,9"), ("61,5", "UL1007 22 AWG", "61,5–72,9"), ("", "UL1007 16 AWG", ""), ("61,5", "UL1007 16 AWG", "61,5")])
+def test_the_upper_force_of_a_card_is_that_of_its_wire(low, wire, force):
+    """«Усилие до» by sizes: the sheet and its steps had the whole list, for a wire outside the row as well (second review of #1691)."""
+    document = _document([replace(CLEAN, pull_force_min=low, pull_force_max="24 AWG: 71,3; 22 AWG: 72,9"), OTHER], _operation("prsTerm", wire))
+    fields = document["operations"][0]["fields"]
+    assert (fields["pullForce"], _checks(document)[1], "71,3" in _shown(document)) == (force, f"{force} Н".strip(), False)
+    assert [end["pullForce"] for end in fields["crimpEnds"]] == [force if wire == "UL1007 22 AWG" else ""]
+
+
 def test_a_wire_of_unknown_section_gets_the_reason_instead_of_the_text_of_the_cell():
     """Main printed the whole cell of the first row for it, and no warning told of it."""
     records = [TerminalRecord(article="T-1", applicator="A7", awg_from="28", awg_to="22", crimp_height="сдвоенный провод: 7,456", pull_force_min="72,9"), OTHER]

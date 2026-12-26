@@ -858,20 +858,13 @@ def resolve_terminal(
     resolved = []
     for section in unique_sections:
         record = terminal_record_for_section(candidates, section)
-        heights, forces = (read(record.crimp_height, False), read(record.pull_force_min, True)) if record else (CrimpCell(), CrimpCell())
-        height, pull = entry_of(heights, section), entry_of(forces, section)
+        heights = read(record.crimp_height, False) if record else CrimpCell()
+        height = entry_of(heights, section)
         awg_from, awg_to = (_decimal(record.awg_from), _decimal(record.awg_to)) if record else (Decimal(0), Decimal(0))
-        pull_force = ""
-        if height and height.pull_force:
-            pull_force = height.pull_force
-        elif forces.listed:
-            pull_force = pull.value if pull else ""
-        elif record:
-            pull_force = _plain_pull(record)
         item = TerminalSectionResolution(
             section=section.label,
             crimp_height=height.value if height else "",
-            pull_force=pull_force,
+            pull_force=height.pull_force if height and height.pull_force else _pull_of_row(record, section, together) if record else "",
             applicator=record.applicator if record else "",
             range_only=bool(record and (height and height.ranged if heights.listed else awg_from and awg_from != awg_to)),
             found=bool(record and (height and height.value or not heights.listed)),
@@ -892,7 +885,9 @@ def resolve_terminal(
         candidates[0] if candidates else None
     )
     plain_height = record.crimp_height if record and not read(record.crimp_height, False).listed else ""
-    plain_pull = _plain_pull(record) if record and not read(record.pull_force_min, True).listed else ""
+    plain_pull = ""
+    if record and not read(record.pull_force_min, True).listed:  # one wire that no entry of «до» is for does not get its list either
+        plain_pull = _plain_pull(record) if together or not read(record.pull_force_max, True).listed else record.pull_force_min
     return TerminalResolution(
         applicator=record.applicator if record and record.applicator else NO_DATA_MARK,
         crimp_height=(
@@ -911,6 +906,16 @@ def resolve_terminal(
 
 def _plain_pull(record: TerminalRecord) -> str:
     return " - ".join(dict.fromkeys(value for value in (record.pull_force_min, record.pull_force_max) if value))
+
+
+def _pull_of_row(record: TerminalRecord, section: WireSection, together: bool) -> str:
+    """The pull-off force the row gives a wire of this section: «от» and «до» are read alike, each gives its entry — «29–40»; two values for every wire of the row stand as they
+    are written. Two wires in one contact, as before: a list in «от» is read alone, else both cells stand whole."""
+    read, entry_of = (_crimp_cell_of_two, _entry_of_two) if together else (read_crimp_cell, entry_for)
+    low, high = read(record.pull_force_min, True), read(record.pull_force_max, True)
+    if not low.listed and (together or not high.listed):
+        return _plain_pull(record)
+    return "–".join(dict.fromkeys(entry.value for cell in ((low,) if together else (low, high)) if (entry := entry_of(cell, section)) and entry.value))
 
 
 def operation_minutes(
