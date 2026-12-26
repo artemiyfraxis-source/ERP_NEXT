@@ -151,7 +151,7 @@ function HeadChips({ groups }: { groups: HeadChipGroup[] }) {
       {group.end && <span className="etk-st-chip-end" aria-hidden="true">{group.end}</span>}
       {group.chips.map((chip, index) => <span key={`${chip.label}:${index}`} className={chip.gap ? "etk-st-chip etk-st-chip-gap" : chip.calc ? "etk-st-chip etk-st-chip-calc" : "etk-st-chip"} title={chip.title || undefined}>
         <span>{chip.label}</span>
-        <b>{chip.value}{chip.typical && <span className="etk-st-typical">типовое</span>}{chip.calc && <span className="etk-st-typical">расчётная</span>}</b>
+        <b>{chip.value}{chip.typical && <span className="etk-st-typical">типовое</span>}{chip.calc && <span className="etk-st-typical">{chip.mark || "расчётная"}</span>}</b>
       </span>)}
     </div>)}
   </div>;
