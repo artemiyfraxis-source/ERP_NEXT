@@ -139,11 +139,12 @@ def test_the_reason_is_required_and_a_stale_window_gets_409(references_api):  # 
     assert client.post(f"{URL}/{uuid4()}/archive", json={"reason": "x"}).status_code == 404
 
 
-def test_heat_shrink_and_coverings_keep_their_delete_and_have_no_archive(references_api):  # noqa: F811
+def test_heat_shrink_and_coverings_keep_their_delete_beside_the_archive(references_api):  # noqa: F811
+    """The archive joined 27.12.2026 (REF-W15, test_refs_server_1227.py); the delete of an active row stays for the screen
+    that has no «В архив» yet."""
     client = references_api
     tube = _create(client, "heat_shrink", {"Наименование": "ТУТ 4/2 черная"})
-    assert _archive(client, tube).status_code == 422
-    assert client.delete(f"{URL}/{tube['id']}").status_code == 200  # as on main
+    assert client.delete(f"{URL}/{tube['id']}").status_code == 200
     terminal = _create(client, "ter", {"terArticle": "ARC-TEST-003", "Производитель": "Тест", "terSeries": "XH"})
     assert client.delete(f"{URL}/{terminal['id']}").status_code == 422  # never a hard delete here
     operation = _create(client, "op", {"opName": "Резка", "opNum": "CUT_ARC"})
@@ -728,7 +729,8 @@ def test_the_generators_form_takes_the_active_of_two_spellings(references_api): 
     assert ask("Molex 97030-0001") == "1,10"
     # the window asks before it asks for a reason: the same words, both ways; a record nothing stands against has no such key
     plan = lambda record_id: client.get(f"{URL}/{record_id}/return-plan").json()  # noqa: E731
-    assert plan(active["id"]) == {"brought": [], "refused": refused.json()["detail"]}
+    assert plan(active["id"]) == {"brought": [], "refused": refused.json()["detail"], "existing": {
+        "id": str(shelved.id), "tab": "ter", "article": "97030-0001", "archived": True}}
     assert plan(shelved.id)["refused"] == _archive(client, {"id": str(shelved.id)}, back=True).json()["detail"]
     alone = _create(client, "ter", {"terArticle": "ALONE-1", "terSeries": "XH"})
     assert plan(alone["id"]) == {"brought": []} == (_archive(client, alone), plan(alone["id"]))[1]

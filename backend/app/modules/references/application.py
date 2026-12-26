@@ -933,10 +933,10 @@ def _check_mark_kept(before: TechOperationRecord, updated: TechOperationRecord, 
         articles = list(dict.fromkeys(item[1] for item in named))
         listed = ", ".join(f"«{article}»" for article in articles[:_CONNECTORS_NAMED])
         more = f" и ещё {len(articles) - _CONNECTORS_NAMED}" if len(articles) > _CONNECTORS_NAMED else ""
-        by = [*([f"его карточка «{lost_card}»"] if lost_card else []), *([f"разъёмы под него: {listed}{more}"] if named else [])]
+        by = [*([f"карточка кабеля «{lost_card}»"] if lost_card else []), *([f"разъёмы {listed}{more}"] if named else [])]
         raise CableMarkInUseError(
-            f"Марка: «{old}» не меняется на «{new}» — по ней кабель находят {', '.join(by)}. После смены марки диаметры "
-            "D1–D3 и данные кабеля разошлись бы с ними и с ЭТК. Нужен другой кабель — добавьте его новой записью", named)
+            f"Марка: «{old}» не меняется на «{new}» — эту марку называют {' и '.join(by)}: после замены они и ЭТК "
+            "с ними не нашли бы кабель и его диаметры D1–D3. Нужен другой кабель — добавьте его новой записью", named)
     if own is None:
         return
     if there is not None:

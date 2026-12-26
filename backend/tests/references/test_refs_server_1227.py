@@ -256,10 +256,10 @@ def test_without_diameters_the_mark_changes_and_the_answer_lists_the_connectors(
 def test_the_makers_card_is_not_left_behind(references_api):  # noqa: F811
     cable = _coax(references_api, "RG-900")
     with _sessions()() as session:
-        session.add(CoaxCableRow(id=uuid4(), name="RG-900", name_key="rg900"))
+        session.add(CoaxCableRow(id=uuid4(), name="RG-900", name_key="rg900", imported_at=NOW))
         session.commit()
     refused = _edit(references_api, cable, "Марка", "RG-901")
-    assert refused.status_code == 422 and "карточка «RG-900»" in refused.json()["detail"]
+    assert refused.status_code == 422 and "карточка кабеля «RG-900»" in refused.json()["detail"]
 
 
 @pytest.mark.parametrize(("there", "code"), [("0.5", 200), ("0,7", 422)])
@@ -463,6 +463,19 @@ def test_a_tube_and_a_covering_go_to_the_archive_with_a_reason_and_come_back(ref
     [row] = client.get("/api/references/coverings", params={"tab": tab}).json()["rows"]
     assert row["id"] == record["id"] and "archived" not in row
     assert client.delete(f"{URL}/{record['id']}").status_code == 200  # today's screen still deletes
+
+
+def test_a_reload_neither_deletes_an_archived_tube_nor_brings_a_second_one(references_api):  # noqa: F811
+    client = references_api
+    body = {"schema_version": 14, "source_updated_at": None, "records": [
+        {"tab": "mat", "display_text": name, "source_sheet": "БД.МАТ", "sort_key": name, "fields": {"Наименование": name}}
+        for name in ("ТУТ 4/2 черная", "ТУТ 6/3 черная")]}
+    assert client.put(f"{URL}/snapshot", json=body).status_code == 200
+    tube = next(row for row in _records(client, "heat_shrink") if "4/2" in row["display_text"])
+    assert client.post(f"{URL}/{tube['id']}/archive", json={"reason": "ошибка"}).status_code == 200
+    assert client.put(f"{URL}/snapshot", json=body).status_code == 200
+    rows = client.get(URL, params={"tab": "heat_shrink", "include_archived": "true"}).json()["records"]
+    assert [(row["id"] == tube["id"], row.get("archived", False)) for row in rows] == [(False, False), (True, True)]
 
 
 # --- REF-W20: one grouping of «Терминалы» for everybody ---
