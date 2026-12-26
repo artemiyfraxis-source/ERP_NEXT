@@ -44,40 +44,45 @@ HAND = "текст карточки переписали руками: отпр�
 NEW = "отправка только заводится: бумаги ещё нет"
 PLAIN = "доставки не касается"
 STORE = "хранилище: пишет, что ему дали"
+# Ключ — путь от `app/` и имя: одноимённые функции разных модулей — разные писатели.
 WRITERS = {
-    "application.py:_set_project_addressee": DIRECTORY,  # выбор в карточке и «Отгрузить»; без выбора — HAND
-    "customers_application.py:_follow_record": DIRECTORY,
-    "customers_application.py:sort_value": DIRECTORY,
-    "customers_application.py:return_value": DIRECTORY,
-    "application.py:rollback_shipped": DIRECTORY,  # откат отгрузки снимает устаревшую ссылку
-    "application.py:freeze_papers": RULE,
-    "application.py:follow_card": HAND,
-    "application.py:update_documents": HAND + "; тип УПД и трек печати доставки не меняют",
-    "application.py:edit_shipment_head": PERSON,  # правка шапки и `refresh_delivery`
-    "application.py:correct_shipment_history": PERSON,
-    "application.py:normalize_shipment_history": PERSON,
-    "application.py:_pack_into": PERSON,
-    "application.py:merge_shipments": PERSON,
-    "application.py:_create_shipment": NEW,
-    "application.py:set_item_addressees": "доставка КБ: печать отправки её не читает",
-    **{f"application.py:{name}": PLAIN for name in (
+    "modules/shipping/application.py:_set_project_addressee": DIRECTORY,  # выбор в карточке и «Отгрузить»; без выбора — HAND
+    "modules/shipping/customers_application.py:_follow_record": DIRECTORY,
+    "modules/shipping/customers_application.py:sort_value": DIRECTORY,
+    "modules/shipping/customers_application.py:return_value": DIRECTORY,
+    "modules/shipping/application.py:rollback_shipped": DIRECTORY,  # откат отгрузки снимает устаревшую ссылку
+    "modules/shipping/application.py:freeze_papers": RULE,
+    "modules/shipping/application.py:follow_card": HAND,
+    "modules/shipping/application.py:update_documents": HAND + "; тип УПД и трек печати доставки не меняют",
+    "modules/shipping/application.py:edit_shipment_head": PERSON,  # правка шапки и `refresh_delivery`
+    "modules/shipping/application.py:correct_shipment_history": PERSON,
+    "modules/shipping/application.py:normalize_shipment_history": PERSON,
+    "modules/shipping/application.py:_pack_into": PERSON,
+    "modules/shipping/application.py:merge_shipments": PERSON,
+    "modules/shipping/application.py:_create_shipment": NEW,
+    "modules/shipping/application.py:set_item_addressees": "доставка КБ: печать отправки её не читает",
+    **{f"modules/shipping/application.py:{name}": PLAIN for name in (
         "_pick", "_pack", "issue_document", "set_tk_note", "unpick_line", "_attach_upd", "_close_if_complete", "_mark_shipped", "set_requested",
         "lay_out_shipment", "close_shipment", "cancel_shipment", "approve_no_upd")},
-    "goods_item_correction.py:_correct": PLAIN, "goods_item_correction.py:_undo": PLAIN,
+    "workflows/goods_item_correction.py:_correct": PLAIN, "workflows/goods_item_correction.py:_undo": PLAIN,
     # Прямые записи в строки таблиц.
-    **{f"infrastructure.py:{name}": STORE for name in ("SqlAlchemyShipmentRepository.add", "SqlAlchemyProjectAddresseeRepository.add",
+    **{f"modules/shipping/infrastructure.py:{name}": STORE for name in ("SqlAlchemyShipmentRepository.add", "SqlAlchemyProjectAddresseeRepository.add",
                                                        "SqlAlchemyItemAddresseeRepository.add", "SqlAlchemyDirectoryReferences.refer",
                                                        "SqlAlchemyDirectoryReferences.release")},
 }
 
 
+# `replace(…, **выражение)`, где поля известны и доставки среди них нет, — само выражение, а не вся функция.
+KNOWN_STARS = {"{name: getattr(new_act, name) for name in GRN_FIELDS}"}  # строка ГП получает ГРН нового акта
+
+
 def _functions(tree):
     for node in tree.body:
-        if isinstance(node, ast.FunctionDef):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             yield node.name, node
         elif isinstance(node, ast.ClassDef):
             for item in node.body:
-                if isinstance(item, ast.FunctionDef):
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     yield f"{node.name}.{item.name}", item
 
 
@@ -106,12 +111,22 @@ def _writes_rows(function, in_references: bool) -> bool:
     return False
 
 
+def _changes_delivery(function) -> set[str]:
+    """Чем функция меняет доставку: методы домена и `replace(…)` с полем доставки — или с `**`, где поля не видно."""
+    used = {getattr(call, "attr", getattr(call, "id", "")) for call in _calls(function)} & CHANGERS
+    for node in ast.walk(function):
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", "")) == "replace":
+            used |= {f"replace({keyword.arg or '**'}…)" for keyword in node.keywords
+                     if (ast.unparse(keyword.value) not in KNOWN_STARS if keyword.arg is None else keyword.arg in FIELDS)}
+    return used
+
+
 def _found() -> dict[str, ast.FunctionDef]:
     found = {}
     for path in sorted(APP.rglob("*.py")):
         for name, function in _functions(ast.parse(path.read_text(encoding="utf-8"))):
             if _stores(function) or _writes_rows(function, name.startswith("SqlAlchemyDirectoryReferences.")):
-                found[f"{path.name}:{name}"] = function
+                found[f"{path.relative_to(APP).as_posix()}:{name}"] = function
     return found
 
 
@@ -121,9 +136,16 @@ def test_every_writer_of_a_delivery_has_its_row():
     assert set(found) == set(WRITERS)
     for name, reason in WRITERS.items():
         if reason == PLAIN:
-            used = {getattr(call, "attr", getattr(call, "id", "")) for call in _calls(found[name])} & CHANGERS
+            used = _changes_delivery(found[name])
             assert not used, f"{name} помечен «{PLAIN}», а вызывает {used}"
     assert {name.split(":")[1] for name, reason in WRITERS.items() if reason == DIRECTORY} == {name for names in DIRECTORY_WRITERS for name in names[1:]}
+
+
+@pytest.mark.parametrize("line,caught", [
+    ('replace(shipment, contact="x")', True), ('dataclasses.replace(shipment, address_id=None)', True), ("replace(shipment, **values)", True),
+    ("shipment.edit_head(fields, card)", True), ("replace(shipment, tk_note=text)", False), ('name.replace("а", "б")', False)])
+def test_the_scan_sees_a_delivery_changed_in_place(line, caught):
+    assert bool(_changes_delivery(ast.parse(f"def write(shipment):\n    return {line}"))) is caught
 
 
 # ------------------------------------------------------------------ (б) все клетки
