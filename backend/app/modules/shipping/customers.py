@@ -31,6 +31,15 @@ def extract_inn(*texts: object) -> str | None:
     return None
 
 
+def matching_inn(name: object, inn: object = None) -> str | None:
+    """ИНН, по которому узнают заказчика: переданный или вписанный в название. Не проходящий проверку контрольных цифр (и наш
+    собственный) — как будто его нет: по опечатке заказчика не ищут и ни к кому её не приписывают."""
+    for number in (valid_inn(inn), extract_inn(name)):
+        if number and inn_valid(number) and number not in OWN_INNS:
+            return number
+    return None
+
+
 def clean_name(text: object) -> str:
     """Отображаемое название: без «ИНН …», кавычки приведены к «ёлочкам»; несбалансированные остаются как были."""
     value = re.sub(r"\s+", " ", _INN_FRAGMENT.sub("", str(text or ""))).strip(" ,;")
@@ -43,8 +52,10 @@ _LEGAL_OOO = re.compile(r"^(?:ооо|общество с ограниченно�
 
 def _fold_name(name: object) -> str:
     """Название без ИНН, регистра, кавычек, знаков препинания и лишних пробелов (ё = е)."""
-    raw = _INN_FRAGMENT.sub("", str(name or "")).casefold().replace("ё", "е")
-    return re.sub(r"\s+", " ", re.sub(r"[\W_]+", " ", raw)).strip()
+    def fold(text: str) -> str:
+        return re.sub(r"\s+", " ", re.sub(r"[\W_]+", " ", text.casefold().replace("ё", "е"))).strip()
+    # Вместо названия написан один ИНН — он и есть написание.
+    return fold(_INN_FRAGMENT.sub("", str(name or ""))) or fold(str(name or ""))
 
 
 def customer_key(name: object) -> str:

@@ -641,6 +641,8 @@ export interface WarehouseReceiptScan {
     check?: string | null;
     /** the quantities the row's sum fits as well («960…1043» of a cheap piece) */
     fits?: number[] | null;
+    /** the maker stood after «@» in the document («XHP-4@JST»); absent otherwise */
+    maker_printed?: boolean;
     file_id?: string;
     source_line_key?: string;
     original?: WarehouseReceiptOriginal;
@@ -2471,11 +2473,6 @@ export interface ProjectAddressee {
 /** Подсказка «как у этого заказчика раньше» (01.12.2026): сводка справочника заказчиков или карточка другого проекта. */
 export interface AddresseeSuggestion {
   source: "directory" | "project"; project: string; customer: string; updated_at: string | null; addressee: ProjectAddressee;
-}
-export interface CustomerUsage { value: string; extra: string; uses: number; last_project: string; last_used_at: string | null }
-export interface ShippingCustomer {
-  id: string; name: string; inn: string | null; last_project: string; upd_type: string | null; updated_at: string | null;
-  projects: string[]; addresses: CustomerUsage[]; contacts: CustomerUsage[]; carriers: CustomerUsage[];
 }
 
 export const DELIVERY_FIELDS = ["receiver", "contact", "phone", "shipping_point", "terms", "carrier", "upd_type"] as const;
@@ -5414,7 +5411,6 @@ export const shippingApi = {
   addresseeSuggestions: async (project: string, customer?: string) => (await api<{ suggestions?: AddresseeSuggestion[] }>(
     `/api/shipping/projects/${encodeURIComponent(project)}/addressee-suggestions${customer ? `?customer=${encodeURIComponent(customer)}` : ""}`,
   )).suggestions ?? [],
-  customers: async () => (await api<{ customers?: ShippingCustomer[] }>("/api/shipping/customers")).customers ?? [],
   goods: () => api<{ goods: FinishedGood[] }>("/api/shipping/goods"),
   shipments: () => api<{ shipments: Shipment[] }>("/api/shipping/shipments"),
   /** Прогноз готовности проектов из «Загрузки» цеха (открыт по праву на отправки): проект → дата, статус, запас дней. */
@@ -5680,7 +5676,7 @@ export const referencesApi = {
     api<{ targets: CrimpTarget[] }>(`/api/references/tech-operations/${toolId}/crimps/targets${add ? "" : "/remove"}`, {
       method: "POST", body: JSON.stringify(target),
     }),
-  resolveTerminal: (payload: { article: string; wires: string[]; folded?: boolean; together?: boolean; gost_awg?: Record<string, number> }) =>
+  resolveTerminal: (payload: { article: string; wires: string[]; folded?: boolean; gost_awg?: Record<string, number> } & SharedContacts) =>
     api<TerminalResolution>("/api/references/technology/resolve-terminal", { method: "POST", body: JSON.stringify(payload) }),
 };
 
@@ -5694,11 +5690,16 @@ export interface CrimpCodes { owners: Record<string, string>; missing: Array<{ c
 export interface CrimpSeries { series: string; maker: string; articles: string[]; doubtful: boolean }
 export interface CrimpTargets { by_code: Record<string, CrimpSeries[]> }
 
+/** Кто с кем в контакте: строка на провод из `wires` — сколько жил и их контакты; `per` — «двойной обжим», проводов в каждом контакте; `doubled` — контакты, отмеченные двойными. Нет ничего —
+ *  каждый провод в своём контакте. */
+export interface SharedContacts { contacts?: Array<{ count: number; contacts: string[] }>; per?: number; doubled?: string[] }
+
 export interface TerminalResolution {
   applicator: string;
   crimp_height: string;
   pull_force: string;
-  by_section: Array<{ section: string; crimp_height: string; pull_force: string; applicator: string; range_only: boolean; found: boolean; gap?: string }>;
+  by_section: Array<{ section: string; crimp_height: string; pull_force: string; applicator: string; range_only: boolean; found: boolean; gap?: string;
+    /** Высота нескольких проводов в контакте по сумме их сечений — чем она не из таблицы производителя; стоит у числа. */ note?: string }>;
   /** Почему ячейки базы не дают нормы одному проводу; у провода с известным сечением — в его строке. Поля нет — причины нет (или ответ прежней версии). */
   gap?: string;
 }

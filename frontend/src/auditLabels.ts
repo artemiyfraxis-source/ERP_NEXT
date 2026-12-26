@@ -436,6 +436,7 @@ const EVENT_NAMES: Record<string, string> = {
   "shipping.addressee_followed_record": "Адрес отгрузки изменён вслед за справочником",
   "shipping.item_addressee_followed_record": "Адрес позиции изменён вслед за справочником",
   "shipping.head_followed_record": "Отправка изменена вслед за справочником",
+  "shipping.customer_project_unlinked": "Проект отвязан от заказчика: на нём другое название",
   "techcards.assembly_draft_created": "Черновик сборки создан",
   "techcards.assembly_draft_finalised": "Черновик сборки оформлен",
   "techcards.assembly_draft_lesson": "Урок по черновику сборки записан",
@@ -686,18 +687,22 @@ const CUSTOMER_LABELS: Record<string, string> = {
   default_carrier: "ТК по умолчанию", verified_by: "проверил", text: "адрес", consignee: "грузополучатель", person: "получатель",
   phone: "телефон", kind: "вид", value: "значение", record: "запись справочника", decision: "было решено", main: "основной",
   was_main: "был основным", record_restored: "запись возвращена из архива", record_archived: "запись убрана в архив",
-  carrier_cleared: "ТК по умолчанию снята", source: "как на проекте", projects: "привязано проектов",
+  carrier_cleared: "ТК по умолчанию снята", source: "как на проекте", projects: "привязано проектов", project: "проект",
   linked: "поставлено в карточках и отправках", released: "снято в карточках и отправках", followed: "изменено карточек и отправок",
 };
 const CUSTOMER_WORDS: Record<string, string> = {
   address: "адрес", contact: "получатель", carrier: "ТК", added: "добавлено в справочник", same: "отнесено к записи", hidden: "убрано",
 };
+/** Значение без подписи показывается, только если это слова: не ключ записи, не хеш, не «true» и не время машины. */
+const humanText = (value: unknown) => typeof value === "number" || (typeof value === "string" && !UUID.test(value) && !HASHLIKE.test(value)
+  && !/^(?:true|false|null)$/i.test(value) && !/^\d{4}-\d\d-\d\dT/.test(value));
 function customerDetails(details: Record<string, unknown>): string[] {
   return Object.entries(details).flatMap(([key, value]) => {
     const [, when, base] = /^(?:(before|after)_)?(.+)$/.exec(key) ?? ["", undefined, key];
     // Когда проверил — время самого события; ссылки — не для чтения.
     if (base === "verified_at" || base.endsWith("_id")) return [];
     const text = key === "kind" || key === "decision" ? CUSTOMER_WORDS[String(value)] ?? String(value) : String(value ?? "");
+    if (!(base in CUSTOMER_LABELS) && (!text || !humanText(value))) return [];
     const label = CUSTOMER_LABELS[base] ?? "прочее";
     if (!when) return text ? [`${label}: ${text}`] : [];
     return [`${label} ${when === "before" ? "было" : "стало"}: ${text || "—"}`];

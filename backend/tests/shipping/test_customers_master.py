@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
-from app.modules.shipping import customers_application, customers_backfill
+from app.modules.shipping import application, customers_application, customers_backfill
 from app.modules.shipping.customers import customer_key
 from app.modules.shipping.customers_api import HISTORY_EVENTS
 from app.modules.shipping.customers_infrastructure import (
@@ -400,11 +400,12 @@ def test_an_unchanged_save_writes_nothing(env):
 
 
 def test_junk_gathered_before_does_not_block_the_other_fields(env):
-    """ИНН с ошибкой пришёл из текста карточки: комментарий править можно, а новый ИНН проверяется."""
+    """ИНН с ошибкой записан раньше: комментарий править можно, а новый ИНН проверяется."""
     client, sessions = env
-    remember(sessions, "ООО Ромашка, ИНН 7700000017", contact="Иванов Иван")
+    with sessions() as session:
+        session.add(CustomerRow(id=uuid4(), inn="7700000017", name_key="ромашка", name="Ромашка", created_at=NOW, updated_at=NOW))
+        session.commit()
     (customer,) = client.get(URL).json()["customers"]
-    assert customer["inn"] == "7700000017"
     customer = ok(edit(client, customer, name=customer["name"], inn=customer["inn"], comment="Проверить ИНН"))
     refused(edit(client, customer, inn="7700000018"), 422, "контрольные")
     assert ok(edit(client, customer, inn=INN))["inn"] == INN
@@ -796,6 +797,16 @@ def test_shipments_belong_to_the_written_customer_else_to_the_customer_of_the_pr
     assert ok(edit(client, card, comment="x"))["shipments"] == card["shipments"]
 
 
+def test_a_shipment_of_two_customers_projects_is_seen_at_both(env):
+    client, sessions = env
+    remember(sessions, "ООО «Ромашка»", project="901К.1", contact="Иванов Иван")
+    remember(sessions, "АО «Василёк»", project="903К.1", contact="Петров Пётр")
+    ship(sessions, "ОТГ-1", "901К.1", "903К.1", shipped_at=date(2026, 12, 3))  # заказчик не записан
+    rows = client.get(URL).json()["customers"]
+    assert [(row["shipments_count"], row["last_shipped_at"]) for row in rows] == [(1, "2026-12-03")] * 2
+    assert [[item["number"] for item in ok(client.get(f"{URL}/{row['id']}"))["shipments"]] for row in rows] == [["ОТГ-1"]] * 2
+
+
 def test_the_list_costs_the_same_queries_for_any_number_of_customers(env):
     client, sessions = env
     asked = []
@@ -846,7 +857,7 @@ def test_history_is_this_customers_directory_events_newest_first(env, monkeypatc
 
 def test_history_reads_every_event_the_directory_writes():
     """Новое событие справочника попадает в историю: перечень сверяется с литералами команд."""
-    source = Path(customers_application.__file__).read_text(encoding="utf-8")
+    source = "".join(Path(module.__file__).read_text(encoding="utf-8") for module in (customers_application, application))
     assert set(re.findall(r'"(shipping\.customer_\w+)"', source)) == set(HISTORY_EVENTS)
 
 

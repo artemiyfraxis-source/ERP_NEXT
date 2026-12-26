@@ -1,6 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CustomersPage } from "./CustomersPage";
 import { DispatchCard } from "./DispatchCard";
 
 /* Подсказка «как у этого заказчика раньше» (01.12.2026): показывается только у пустой карточки, подставляет по клику
@@ -28,12 +27,6 @@ beforeEach(() => {
     calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     if (url.includes("/addressee-suggestions")) return json({ suggestions });
     if (url.startsWith("/api/shipping/project-addressee?")) return json({ addressee: card });
-    if (url === "/api/shipping/customers") return json({ customers: [{
-      id: "c1", name: "ООО «МЕГАТРОН»", inn: "7701234567", last_project: "533К.12", upd_type: "ЭДО", updated_at: null, projects: ["533К.12"],
-      addresses: [{ value: "г. Москва, ул. Ленина д. 5", extra: "", uses: 4, last_project: "533К.12", last_used_at: null }],
-      contacts: [{ value: "Иван", extra: "+7 903 111-22-33", uses: 2, last_project: "533К.12", last_used_at: null }],
-      carriers: [{ value: "СДЭК", extra: "", uses: 5, last_project: "533К.12", last_used_at: null }],
-    }] });
     return json({ addressee: card });
   }));
 });
@@ -90,28 +83,5 @@ describe("подсказка данных доставки заказчика", 
     await open();
     await waitFor(() => expect(calls.some((call) => call.url.includes("/addressee-suggestions"))).toBe(true));
     expect(screen.queryByRole("region", { name: "Данные доставки того же заказчика" })).toBeNull();
-  });
-});
-
-describe("страница «Заказчики»", () => {
-  it("отказ или обрыв связи — ошибка и «Повторить», а не «Справочник пуст»", async () => {
-    const answer = vi.mocked(fetch).getMockImplementation()!;
-    vi.mocked(fetch).mockImplementationOnce(async () => new Response(JSON.stringify({ detail: "Нет доступа" }), { status: 403 }));
-    render(<CustomersPage />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("Нет доступа");
-    expect(screen.queryByText(/Справочник пуст/)).toBeNull();
-    expect(screen.queryByRole("table")).toBeNull();
-    vi.mocked(fetch).mockImplementation(answer);
-    fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
-    expect(await screen.findByText("ООО «МЕГАТРОН»")).toBeInTheDocument();
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
-
-  it("показывает заказчика, ИНН, адреса, получателей, ТК и последний проект", async () => {
-    render(<CustomersPage />);
-    expect(await screen.findByText("ООО «МЕГАТРОН»")).toBeInTheDocument();
-    for (const text of ["7701234567", "г. Москва, ул. Ленина д. 5 ×4", "Иван, +7 903 111-22-33 ×2", "СДЭК ×5", "533К.12"]) {
-      expect(screen.getByText(text)).toBeInTheDocument();
-    }
   });
 });

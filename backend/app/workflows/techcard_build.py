@@ -60,8 +60,8 @@ from app.modules.references.domain import (
 from app.modules.references.wire_dia import outer_by_series
 from app.modules.references.shrink_temperature import ShrinkTemperature, read_stored as read_shrink_temperature
 from app.modules.references.technology import (
-    TECH_SNAPSHOT_SCHEMA_VERSION, TerminalRecord, WireSection, fold_wire_section, lookup_keys, matching_terminal_records,
-    resolve_terminal, row_wire_section, terminal_record_for_section, wire_section,
+    TECH_SNAPSHOT_SCHEMA_VERSION, CrimpedWire, SharedContact, TerminalRecord, WireSection, fold_wire_section, lookup_keys, matching_terminal_records,
+    resolve_terminal, row_wire_section, shared_row, terminal_record_for_section, wire_section, wires_by_contact,
 )
 from app.modules.references import technology as technology_rules, wire_marks as wire_marks_rules
 from app.modules.references.wire_marks import WireMarks, finish_mismatch
@@ -1245,24 +1245,45 @@ def _pieces(value: object) -> int:
     return int(float(text)) if re.fullmatch(r"\d+(?:\.0+)?", text) else 0 if text else 1
 
 
+_CONTACT = re.compile(r"[^\W\d_]{0,2}\d{1,4}[^\W\d_]{0,2}|[^\W\d_]{1,2}")  # «12», «A1», «B»; «—» and words name none
+
+
 def _contacts(value: object) -> list[str]:
     """«1, 2, 3», «1-4» → every contact by itself."""
     found: list[str] = []
-    for item in str(value or "").split(","):
-        ends = re.fullmatch(r"\s*(\d{1,4})\s*[-–]\s*(\d{1,4})\s*", item)
-        found += [str(number) for number in range(int(ends[1]), int(ends[2]) + 1)] if ends else [item.strip()] if item.strip() else []
+    for item in map(str.strip, str(value or "").split(",")):
+        ends = re.fullmatch(r"(\d{1,4})\s*[-–]\s*(\d{1,4})", item)
+        found += [str(number) for number in range(int(ends[1]), int(ends[2]) + 1)] if ends else [item] if _CONTACT.fullmatch(item) else []
     return found
 
 
-def _two_wires_in_a_contact(operation: Mapping[str, Any], endpoint: Mapping[str, Any], *, own_pins: bool) -> bool:
-    """The card says so: `double` / `doublePins`, or (a topology) one contact named twice — in `pins`, or at one end of the table of equal ends. Their norm is not that of one
-    wire: the reasons a cell has for one wire are not for them either (coordinator 25.12.2026)."""
-    if endpoint.get("double") or endpoint.get("doublePins"):
-        return True
-    rows, pins = [row for row in operation.get("groupEnds") or () if isinstance(row, Mapping)], operation.get("pins") if own_pins else None
-    named = [(str(row.get("epId") or "").strip(), contact) for row in rows for contact in _contacts(row.get("pin"))] if rows else \
-        [("", contact) for item in (pins if isinstance(pins, list) else ()) for contact in _contacts(item)]
-    return len(named) != len(set(named))
+def _crimped(
+    operation: Mapping[str, Any], endpoint: Mapping[str, Any], wires: Sequence[Mapping[str, Any]], labels: Sequence[str], sections: Sequence[WireSection], *, own_pins: bool,
+) -> list[tuple[WireSection | SharedContact, tuple[str, ...]]]:
+    """What every contact of the end holds, with the names of its wires (`technology.wires_by_contact`): decided wire by wire (coordinator 26.12.2026). The card marks a shared contact
+    by `double` (the whole end, `perTerm` in each), by `doublePins` and, on a topology, by nothing but the same contact named twice — in `pins`, or at one end of the table of equal
+    ends (`groupEnds`). `pins` are those of the operation's own end. No shared contact — the wires as the operation lists them."""
+    rule = {"per": max(2, _pieces(endpoint.get("perTerm") or 2)) if endpoint.get("double") else 1, "doubled": tuple(str(pin) for pin in endpoint.get("doublePins") or ())}
+    none_here = [any(re.fullmatch(r"0+(?:[.,]0+)?", str(wire.get(key)).strip()) for key in ("qty", "cores")) for wire in wires]  # of the cable only the screen comes here
+    counts = [0 if none else max(1, _pieces(wire.get("qty")) * _pieces(wire.get("cores"))) for wire, none in zip(wires, none_here)]
+    table = [(str(row.get("epId") or "").strip(), str(row.get("wire") or "").strip(), tuple(_contacts(row.get("pin")))) for row in operation.get("groupEnds") or () if isinstance(row, Mapping)]
+    pins = operation.get("pins") if own_pins and isinstance(operation.get("pins"), list) else []
+    ends: dict[str, list[tuple[str, CrimpedWire]]] = {}
+    if table:
+        known = dict(zip(reversed([label.strip() for label in labels]), reversed(sections)))
+        silent = Counter(name for _end, name, contacts in table if not contacts)  # a row that names no contact: the wires of the name that are left, evenly
+        left = Counter()
+        for label, count in zip(labels, counts):
+            left[label.strip()] += count
+        for _end, name, contacts in table:
+            left[name] -= len(contacts)
+        for end, name, contacts in table:
+            ends.setdefault(end, []).append((name, CrimpedWire.named(name, known.get(name, WireSection()), len(contacts) or max(1, left[name] // silent[name]), contacts)))
+    else:
+        ends[""] = [(label, CrimpedWire.named(label, section, count, _contacts(pins[place]) if place < len(pins) else ()))
+                    for place, (label, section, count) in enumerate(zip(labels, sections, counts))]
+    held = [(contact, tuple(own[place][0] for place in places)) for own in ends.values() for contact, places in wires_by_contact([wire for _name, wire in own], **rule)]
+    return held if any(isinstance(contact, SharedContact) for contact, _names in held) else [(section, (label,)) for section, label in zip(sections, labels)]
 
 
 def _one_wire_per_contact(operation: Mapping[str, Any], endpoint: Mapping[str, Any], wires: Sequence[Mapping[str, Any]], *, own_pins: bool, topology: bool) -> bool:
@@ -1311,18 +1332,18 @@ def _enrich_side(
     if endpoint.get("fold"):
         # A core folded under the contact is crimped as a doubled cross-section.
         sections = tuple(fold_wire_section(section, gost_awg) for section in sections)
-    # Several wires in one terminal: their norm is not that of one of them (two 1,5 мм² in «НВИ 2,5-4» are 3 мм², over its range), and
-    # the lookup knows only one wire. Such an end keeps the answer it had: a row found by the decimal sign alone would put the 135 Н of
-    # one wire in place of «нет нормы» (coordinator 23.12.2026).
+    # Several wires in one contact are judged together (`_crimped`). By another decimal sign the terminal is found only where every contact is proven to hold one wire: it would bring
+    # an applicator and a strip length into issued cards that have none (coordinator 23. and 26.12.2026).
     any_sign = _one_wire_per_contact(operation, endpoint, wires, own_pins=norm_key == "terminalNorm", topology=topology)
-    resolution = resolve_terminal(terminal_records, article, sections, any_sign=any_sign,
-                                  together=_two_wires_in_a_contact(operation, endpoint, own_pins=norm_key == "terminalNorm"))
+    crimped = _crimped(operation, endpoint, wires, labels, sections, own_pins=norm_key == "terminalNorm")
+    resolution = resolve_terminal(terminal_records, article, tuple(held for held, _names in crimped), any_sign=any_sign)
     # The ETK names each contact's norms per end: which wires a section row crimps and the contact's strip length.
     candidates = matching_terminal_records(terminal_records, article, any_sign=any_sign)
-    by_label = {section.label: section for section in sections if section.label}
+    by_label = {held.label: held for held, _names in crimped if held.label}
 
     def section_strip(label: str) -> str:
-        record = terminal_record_for_section(candidates, by_label[label]) if label in by_label else None
+        held = by_label.get(label)
+        record = shared_row(candidates, held) if isinstance(held, SharedContact) else terminal_record_for_section(candidates, held) if held else None
         return record.strip.strip() if record else ""
     operation[norm_key] = {
         "applicator": resolution.applicator,
@@ -1336,12 +1357,12 @@ def _enrich_side(
                 "applicator": item.applicator,
                 "rangeOnly": item.range_only,
                 "found": item.found,
-                "wires": list(dict.fromkeys(
-                    label for label, section in zip(labels, sections) if label and section.label == item.section
-                )),
+                "wires": list(dict.fromkeys(name for held, names in crimped if held.label == item.section for name in names if name)),
                 "strip": section_strip(item.section),
                 # Outside the maker's table (owner 10.12.2026): what is calculated and from what — only then the keys.
                 **({"crimpHeightFrom": item.height_from, "crimpHeightNote": item.height_note} if item.calculated else {}),
+                # Several wires in one contact, none of the base's entries names them: the height for their copper together (coordinator 26.12.2026).
+                **({"crimpHeightSum": item.summed, "crimpHeightNote": item.height_note} if item.summed else {}),
                 **({"crimpHeightThinner": True} if item.calculated and item.height_thinner else {}),
                 **({"pullForceNote": item.pull_note} if item.pull_note else {}),
                 # Why the base's cells give this wire nothing (`technology.cell_gap`): said by the warning — only then the key.

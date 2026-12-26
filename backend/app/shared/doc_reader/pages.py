@@ -9,7 +9,9 @@ pdftoppm is missing, OcrUnavailable; without tesseract a page goes as it lies. A
 timeout gives nothing. Tesseract's own text (the fallback reading of a page) stays with the warehouse.
 
 A page is measured before it is drawn: one that would take more than PIXELS_MAX at 300 dpi (`pdfinfo`, of the same
-poppler-utils) is drawn at a lower resolution, the others as usual; a picture over PIXELS_MAX is PictureTooLarge."""
+poppler-utils) is drawn at a lower resolution, the others as usual; a picture over PIXELS_MAX is PictureTooLarge.
+
+What went wrong with a program is heard by `watch`: the callers get «nothing», the one who asks why gets the reason."""
 
 from __future__ import annotations
 
@@ -18,6 +20,10 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from io import BytesIO
 from pathlib import Path
 
@@ -40,6 +46,10 @@ _WORD = re.compile(r"[А-Яа-яЁё]{4,}")
 
 class OcrUnavailable(RuntimeError):
     """tesseract (or pdftoppm for a PDF) is not installed on this server."""
+
+
+class TurnUnknown(OSError):
+    """The time was over before it became clear how a page lies: a model would make up what stands on a sideways one."""
 
 
 class PictureTooLarge(OSError):
@@ -65,18 +75,70 @@ def check_picture(content: bytes, limit: int = PIXELS_MAX) -> None:
                               "и загрузите снова")
 
 
+PROGRAM_MISSING, PROGRAM_FAILED, PROGRAM_TIMEOUT = "program_missing", "program_failed", "program_timeout"
+OUT_OF_TIME = "no_time"
+_ends: ContextVar[float | None] = ContextVar("doc_reader_programs_end", default=None)
+_heard: ContextVar[list[tuple[str, str]] | None] = ContextVar("doc_reader_programs", default=None)
+
+
+@contextmanager
+def watch() -> Iterator[list[tuple[str, str]]]:
+    """(program, code) of every program that was missing, failed or ran past TIMEOUT inside the block, in this thread."""
+    problems: list[tuple[str, str]] = []
+    token = _heard.set(problems)
+    try:
+        yield problems
+    finally:
+        _heard.reset(token)
+
+
+@contextmanager
+def until(moment: float) -> Iterator[None]:
+    """The programs started inside the block, in this thread, are cut at `moment` (time.monotonic), later ones not started.
+    A block inside another ends no later than it."""
+    outer = _ends.get()
+    token = _ends.set(moment if outer is None else min(outer, moment))
+    try:
+        yield
+    finally:
+        _ends.reset(token)
+
+
+def time_left() -> float:
+    """Seconds a program may still take: TIMEOUT, less near the end of `until`."""
+    ends = _ends.get()
+    return TIMEOUT if ends is None else min(TIMEOUT, ends - time.monotonic())
+
+
+def _tell(program: str, code: str) -> None:
+    problems = _heard.get()
+    if problems is not None:
+        problems.append((Path(program).stem, code))
+
+
 def _program(name: str) -> str:
     found = shutil.which(name)
     if not found:
+        _tell(name, PROGRAM_MISSING)
         raise OcrUnavailable(name)
     return found
 
 
-def _run(arguments: list[str]) -> bytes | None:
-    try:
-        done = subprocess.run(arguments, capture_output=True, timeout=TIMEOUT, check=False)
-    except (subprocess.TimeoutExpired, OSError):
+def _run(arguments: list[str], *, tell: bool = True) -> bytes | None:
+    left = time_left()
+    if left <= 0:
+        _tell(arguments[0], OUT_OF_TIME)
         return None
+    try:
+        done = subprocess.run(arguments, capture_output=True, timeout=left, check=False)
+    except subprocess.TimeoutExpired:
+        _tell(arguments[0], PROGRAM_TIMEOUT if left >= TIMEOUT else OUT_OF_TIME)
+        return None
+    except OSError:
+        _tell(arguments[0], PROGRAM_FAILED)
+        return None
+    if done.returncode != 0 and tell:
+        _tell(arguments[0], PROGRAM_FAILED)
     return done.stdout if done.returncode == 0 else None
 
 
@@ -142,7 +204,7 @@ TURNS = (90, 270, 180)  # Pillow's counter-clockwise turns tried when the orient
 
 
 def _osd_turn(tesseract: str, image: Path) -> int | None:
-    out = _run([tesseract, str(image), "stdout", "--psm", "0"])
+    out = _run([tesseract, str(image), "stdout", "--psm", "0"], tell=False)  # «too few characters» is no failure
     text = out.decode("utf-8", "replace") if out else ""
     rotate, confidence = _ROTATE.search(text), _CONFIDENCE.search(text)
     if rotate is None or confidence is None or float(confidence[1]) < OSD_CONFIDENCE:
@@ -153,11 +215,14 @@ def _osd_turn(tesseract: str, image: Path) -> int | None:
 def page_turn(image: Path) -> int:
     """How far to turn the page (Pillow degrees, counter-clockwise) for it to stand upright: a model reading an
     upside-down УПД makes its lines up (26.10). Tesseract's orientation detection first; when it is not sure, the
-    turn (of 0 / 90 / 270 / 180) that reads the most Russian words. No tesseract — 0 (sent as it lies)."""
+    turn (of 0 / 90 / 270 / 180) that reads the most Russian words. No tesseract — 0 (sent as it lies). TurnUnknown — the
+    time of `until` ended first."""
     try:
         tesseract = _program("tesseract")
     except OcrUnavailable:
         return 0
+    if time_left() <= 0:
+        raise TurnUnknown(image.name)
     detected = _osd_turn(tesseract, image)
     if detected is not None:
         return detected
@@ -178,6 +243,8 @@ def page_turn(image: Path) -> int:
             best, best_words = angle, words
             if words >= UPRIGHT_WORDS:
                 break
+    if best_words < UPRIGHT_WORDS and time_left() <= 0:
+        raise TurnUnknown(image.name)
     return best
 
 

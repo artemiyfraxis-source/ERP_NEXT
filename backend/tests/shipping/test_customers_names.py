@@ -46,8 +46,8 @@ def head(client, shipment, **fields):
     return response.json()["shipment"]
 
 
-def rename_customer(sessions, project, customer):
-    """«Обновить из расчёта»: у проекта другой заказчик."""
+def write_customer(sessions, project, customer):
+    """Другой заказчик в готовой продукции проекта — прямо в базе: команды, которая его меняет, в отгрузке нет."""
     with sessions() as session:
         for row in session.scalars(select(FinishedGoodRow).where(FinishedGoodRow.project == project)):
             row.customer = customer
@@ -109,17 +109,20 @@ def suggested(client, project):
             for row in client.get(f"/api/shipping/projects/{project}/addressee-suggestions").json()["suggestions"]]
 
 
-def test_a_project_given_to_somebody_unknown_leaves_the_old_customer(env):
+def test_a_project_whose_text_names_somebody_unknown_leaves_the_old_customer(env):
     client, sessions = env
     mine = create(client, NAME)
     for project in (PROJECT, OTHER):
         good(client, project)
         save_card(client, project, contact=f"Иванов {project}", shipping_point="г. Тула, ул. Мира, д. 1")
     assert {project for _, project, _ in suggested(client, PROJECT)} == {OTHER}
-    rename_customer(sessions, PROJECT, "ООО «Клевер»")
+    write_customer(sessions, PROJECT, "ООО «Клевер»")
     before = rows(sessions, CustomerUseRow)
     save_card(client, note="правка")
     assert links(sessions) == {OTHER: mine["id"]} and rows(sessions, CustomerUseRow) == before
+    history = client.get(f"{URL}/{mine['id']}/history").json()["events"]
+    assert (history[0]["event_type"], history[0]["actor"], history[0]["details"]) == (
+        "shipping.customer_project_unlinked", "Администратор", {"customer": NAME, "project": PROJECT, "source": "ООО «Клевер»"})
     assert suggested(client, PROJECT) == []  # проекту «Клевера» — ни карточек, ни сводки «Ромашки»
     assert ok(client.get(f"{URL}/{mine['id']}"))["projects"] == [OTHER]
     made = ok(from_name(client, "ООО «Клевер»"))
@@ -133,7 +136,7 @@ def test_the_customers_own_name_keeps_the_link_whatever_its_state(env, own_name)
     mine = ok(edit(client, create(client, "Ромашка старая", inn=INN), name=NAME))
     good(client)
     assert links(sessions) == {PROJECT: mine["id"]}
-    rename_customer(sessions, PROJECT, own_name)
+    write_customer(sessions, PROJECT, own_name)
     ok(client.post(f"{URL}/{mine['id']}/archive", json={"version": mine["version"]}))
     save_card(client, note="правка")
     assert links(sessions) == {PROJECT: mine["id"]}
@@ -167,38 +170,145 @@ def test_names_without_a_customer_and_both_ways_to_settle_them(env):
 
 
 @pytest.mark.parametrize("source,inn", [
-    ("Клевер завод, ИНН 7700000016", INN), ("ИП Клеверов К.К., ИНН 500000000100", INN_IP), ("ООО Клевер ИНН: 7700000016", INN)])
+    ("Клевер завод, ИНН 7700000016", INN), ("ИП Клеверов К.К., ИНН 500000000100", INN_IP), ("ООО Клевер ИНН: 7700000016", INN),
+    ("ИНН 7700000016", INN)])
 @pytest.mark.parametrize("way", ["create", "same"])
 def test_the_list_gives_the_text_and_the_command_takes_it_back(env, source, inn, way):
-    """Название с ИНН: в списке — как написано, проект найден по нему, ИНН остаётся за заказчиком, из списка оно уходит;
-    повтор ничего не пишет, и следующая карточка копит у него."""
+    """Название с ИНН (или один ИНН): в списке — как написано, проект найден по нему, из списка оно уходит, следующая
+    карточка копит у заказчика. «Это тот же» — у заказчика, которому человек этот ИНН уже вписал."""
     client, sessions = env
-    mine = create(client, "ИП Клеверов К.К." if source.startswith("ИП") else NAME)
     good(client, PROJECT, source)
     (row,) = loose(client).values()
-    assert row["name"] == source
-    made = ok(from_name(client, row["name"], name="ООО «Большой Клевер»") if way == "create" else same_as(client, mine, row["name"]))
-    assert (made["inn"], made["projects"]) == (inn, [PROJECT]) and loose(client) == {}
-    before = rows(sessions, CustomerRow, CustomerProjectRow, AuditEventRow)
-    if way == "same":
-        assert ok(same_as(client, mine, row["name"])) == made
-    else:
+    assert (row["name"], row["reason"]) == (source, "unknown")
+    if way == "create":
+        made = ok(from_name(client, row["name"], name="ООО «Большой Клевер»"))
+        before = rows(sessions, CustomerRow, CustomerProjectRow, AuditEventRow)
         refused(from_name(client, row["name"]), 409, "Название уже отнесено к заказчику «ООО «Большой Клевер»»")
+    else:
+        mine = create(client, NAME, inn=inn)
+        assert loose(client) == {}  # узнаётся по ИНН уже теперь
+        made = ok(same_as(client, mine, row["name"]))
+        before = rows(sessions, CustomerRow, CustomerProjectRow, AuditEventRow)
+        assert ok(same_as(client, mine, row["name"])) == made
     assert rows(sessions, CustomerRow, CustomerProjectRow, AuditEventRow) == before
+    assert (made["inn"], made["projects"]) == (inn, [PROJECT]) and loose(client) == {}
     save_card(client, contact="Иванов Иван")
     assert ok(client.get(f"{URL}/{made['id']}"))["contacts"][0]["value"] == "Иванов Иван"
+
+
+def test_a_name_that_is_only_an_inn_needs_a_name(env):
+    client, _ = env
+    good(client, PROJECT, "ИНН 7700000016")
+    refused(from_name(client, "ИНН 7700000016"), 422, "вместо названия стоит ИНН")
+    assert ok(from_name(client, "ИНН 7700000016", name="ООО «Клевер»"))["projects"] == [PROJECT]
+
+
+def test_a_click_never_writes_an_inn(env):
+    """ИНН из текста не приписывается ни щелчком, ни карточкой: его пишет человек в карточке заказчика."""
+    client, sessions = env
+    bare = create(client, NAME, verified=True)
+    other = create(client, "АО «Василёк»", inn=INN_2)
+    good(client, PROJECT, "Клевер, ИНН 7700000016")
+    good(client, OTHER, "ООО Ромашка, ИНН 7700000016")  # то же название, ИНН у заказчика не записан
+    save_card(client, OTHER, contact="Иванов Иван")
+    before = rows(sessions, CustomerRow, CustomerProjectRow, AuditEventRow)
+    detail = refused(same_as(client, bare, "Клевер, ИНН 7700000016"), 409)
+    assert detail == f"В названии стоит ИНН {INN}, у заказчика «{NAME}» он не записан — впишите ИНН в карточке заказчика, если это он"
+    detail = refused(same_as(client, other, "Клевер, ИНН 7700000016"), 409)
+    assert detail == f"В названии стоит ИНН {INN}, у заказчика «АО «Василёк»» записан другой — впишите ИНН в карточке заказчика, если это он"
+    refused(same_as(client, bare, "ООО Ромашка, ИНН 7700000016"), 409, "он не записан")
+    assert rows(sessions, CustomerRow, CustomerProjectRow, AuditEventRow) == before
+    now = ok(client.get(f"{URL}/{bare['id']}"))
+    assert (now["inn"], now["version"], now["verified_by"]) == (None, bare["version"], bare["verified_by"]) and now["projects"] == [OTHER]
+    ok(edit(client, now, inn=INN))  # вписал человек — название узнаётся само
+    assert loose(client) == {} and ok(same_as(client, bare, "Клевер, ИНН 7700000016"))["projects"] == [PROJECT, OTHER]
+
+
+def test_an_archived_customers_inn_is_copied_to_nobody(env):
+    client, sessions = env
+    gone, mine = create(client, "ООО «Лютик»", inn=INN), create(client, NAME)
+    ok(client.post(f"{URL}/{gone['id']}/archive", json={"version": 1}))
+    good(client, PROJECT, "ООО Ромашка, ИНН 7700000016")
+    save_card(client, contact="Иванов Иван")
+    refused(same_as(client, mine, "ООО Ромашка, ИНН 7700000016"), 409, "он не записан")
+    assert ok(client.get(f"{URL}/{mine['id']}"))["inn"] is None
+    ok(client.post(f"{URL}/{gone['id']}/restore", json={"version": 2}))
 
 
 def test_the_inn_of_the_text_is_not_replaced(env):
     client, sessions = env
     good(client, PROJECT, "Клевер, ИНН 7700000016")
-    good(client, OTHER, "Лютик, ИНН 7700000017")
     before = rows(sessions)
     refused(from_name(client, "Клевер, ИНН 7700000016", inn=INN_2), 422, INN)
     refused(from_name(client, "Клевер, ИНН 7700000016", inn=""), 422, INN)
-    refused(from_name(client, "Лютик, ИНН 7700000017"), 422, "контрольные цифры", "Исправьте название на проекте")
     assert rows(sessions) == before
     assert ok(from_name(client, "Клевер, ИНН 7700000016", inn=INN))["inn"] == INN
+
+
+@pytest.mark.parametrize("source", ["Лютик, ИНН 7700000017", "Лютик, ИНН 5040191181", "ИНН 7700000017"])  # с ошибкой; наш собственный
+@pytest.mark.parametrize("way", ["create", "same"])
+def test_a_bad_inn_in_the_text_is_no_dead_end(env, source, way):
+    """Исправить текст расчёта здесь некому: ИНН с ошибкой не в счёт, название целиком отдаётся обеими командами."""
+    client, _ = env
+    mine = create(client, NAME)
+    good(client, PROJECT, source)
+    assert set(loose(client)) == {source}
+    answer = from_name(client, source, name="ООО «Лютик»") if way == "create" else same_as(client, mine, source)
+    made = ok(answer)
+    assert (made["inn"], made["projects"]) == (None, [PROJECT]) and loose(client) == {}
+    assert answer.json()["notice"] == "ИНН в названии не проходит проверку — не записан"
+    save_card(client, contact="Иванов Иван")
+    assert ok(client.get(f"{URL}/{made['id']}"))["contacts"][0]["value"] == "Иванов Иван"
+
+
+# ------------------------------------------------------------------ чей проект — одно правило
+
+SEVERAL = {"item": ("КБ1", "КБ2"), "names": ("Ромашка", "Клевер")}
+
+
+@pytest.mark.parametrize("known", ["nobody", "first", "second", "both"])
+@pytest.mark.parametrize("command", ["list", "from_name_first", "from_name_second", "names_first", "names_second", "card", "goods"])
+def test_a_project_with_two_customer_texts_belongs_to_the_first(env, known, command):
+    """КБ1 — «Ромашка», КБ2 — «Клевер»: проект Ромашкин везде — в списке, в обеих командах, при сохранении и приходе."""
+    client, sessions = env
+    made = {}
+    if known in ("first", "both"):
+        made["first"] = create(client, "Ромашка")["id"]
+    if known in ("second", "both"):
+        made["second"] = create(client, "Клевер")["id"]
+    third = create(client, "АО «Василёк»")
+    good(client, PROJECT, "Ромашка", "КБ1")
+    good(client, PROJECT, "Клевер", "КБ2")
+    linked = {PROJECT: made["first"]} if "first" in made else {}
+    assert links(sessions) == linked
+    assert set(loose(client)) == (set() if "first" in made else {"Ромашка"})
+    if command == "list":
+        return
+    if command == "card":
+        save_card(client, contact="Иванов Иван")
+    elif command == "goods":
+        good(client, PROJECT, "Клевер", "КБ3")
+    else:
+        which = command.rsplit("_", 1)[1]
+        source = "Ромашка" if which == "first" else "Клевер"
+        answer = from_name(client, source) if command.startswith("from_name") else same_as(client, third, source)
+        if which in made:
+            refused(answer, 409, "Название уже отнесено")
+        elif which == "first":
+            linked = {PROJECT: ok(answer)["id"]}
+        else:
+            assert ok(answer)["projects"] == []  # «завести Клевер» чужого проекта не берёт
+    assert links(sessions) == linked
+
+
+def test_a_shipment_to_somebody_else_does_not_move_the_project(env):
+    """В отправке вписан другой заказчик: копится у него, а проект остаётся за своим."""
+    client, sessions = env
+    mine, other = create(client, "Ромашка"), create(client, "Клевер")
+    stock = good(client, PROJECT, "Ромашка")
+    head(client, ship(client, stock, customer="Клевер"), contact="Петров Пётр")
+    assert links(sessions) == {PROJECT: mine["id"]}
+    assert ok(client.get(f"{URL}/{other['id']}"))["contacts"][0]["value"] == "Петров Пётр"
 
 
 def test_a_name_that_is_somebodys_is_refused_naming_whose(env):
@@ -227,8 +337,10 @@ def test_names_that_cannot_be_given_away(env):
     assert (found["Клевер"]["reason"], {row["id"] for row in found["Клевер"]["candidates"]}) == ("ambiguous", {row["id"] for row in twins})
     assert (found["Лютик"]["reason"], found["Лютик"]["candidates"]) == ("archived", [{"id": gone["id"], "name": "ООО «Лютик»"}])
     before = rows(sessions, CustomerRow, CustomerProjectRow, AuditEventRow)
-    refused(same_as(client, mine, "Клевер"), 409, "несколько заказчиков")
-    refused(same_as(client, twins[0], "Клевер завод, ИНН 500000000100"), 409, "другая организация")
+    ambiguous = "Так называются несколько заказчиков: их различает только ИНН"
+    assert refused(same_as(client, mine, "Клевер"), 409) == ambiguous
+    assert refused(from_name(client, "Клевер"), 409) == ambiguous
+    assert refused(from_name(client, "Клевер", name="Клевер Сервис"), 409) == ambiguous  # третий тёзка проектов не уводит
     refused(same_as(client, gone, "Лютик завод"), 409, "архиве")
     refused(from_name(client, "Лютик"), 409, "архиве", "верните")
     refused(from_name(client, "Самовывоз"), 422, "Самовывоз")
@@ -236,6 +348,23 @@ def test_names_that_cannot_be_given_away(env):
     assert rows(sessions, CustomerRow, CustomerProjectRow, AuditEventRow) == before
     ok(same_as(client, mine, "Лютик"))  # архивный названия не держит
     assert "Лютик" not in loose(client)
+
+
+@pytest.mark.parametrize("source,theirs", [("Клевер, ИНН 7700000023", INN), ("ИП Клеверов, ИНН 500000000100", None)])
+def test_a_namesake_without_the_inn_of_the_text_is_another_reason(env, source, theirs):
+    """Тёзка есть, но ИНН из текста у него не записан: предлагать его незачем — «это тот же» ответил бы отказом."""
+    client, _ = env
+    namesake = create(client, source.split(",")[0], **({"inn": theirs} if theirs else {}))
+    good(client, PROJECT, source)
+    (row,) = loose(client).values()
+    assert (row["reason"], row["candidates"]) == ("other_inn", [])
+    refused(same_as(client, namesake, source), 409, "впишите ИНН в карточке заказчика")
+    if theirs:
+        assert ok(from_name(client, source))["inn"] == INN_2  # другая организация с тем же названием
+    else:
+        refused(from_name(client, source), 409, "укажите ИНН у обеих")
+        ok(edit(client, namesake, inn=INN_IP))
+    assert loose(client) == {}
 
 
 def test_the_list_asks_the_database_the_same_number_of_times(env):

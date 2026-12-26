@@ -3,6 +3,7 @@
 // текста в список (рисунки «Норма | Брак» — etkDefectArt.ts). Считается при показе и печати, поэтому выданные ТК перевыпускать не нужно.
 
 import { opTypeName } from "./tcGenLogic";
+import { marksByLine } from "./crimpContact";
 import { countLabel, formatNumber } from "./format";
 import { markLabelList, type MarkSerialRange } from "./markSerial";
 
@@ -318,7 +319,7 @@ export type ToleranceLine = { label: string; value: string };
 export function etkToleranceLines(raw: unknown): ToleranceLine[] {
   const text = str(raw).trim();
   if (!text || text === "-") return [];
-  return text.replace(/^допуск\s*:\s*/i, "").split(/\n|;\s+/).map((part) => part.trim()).filter((part) => part && part !== "-")
+  return marksByLine(text.replace(/^допуск\s*:\s*/i, "")).split(/\n|;\s+/).map((part) => part.trim()).filter((part) => part && part !== "-")
     .map((part) => (etkToleranceIsReference(part) ? part : part
       .replace(/\(\s*\+\s*\/\s*-\s*\)|\+\s*\/\s*-/g, "±")
       .replace(/(\d)\s*-\s*(?=\d)/g, "$1–")

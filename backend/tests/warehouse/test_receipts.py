@@ -662,7 +662,7 @@ def test_scan_of_a_pdf_with_text_is_stored_and_recognised(stand):
         "invoice_number": "СЧ-45", "invoice_date": "2026-10-01",
         "prd_number": "916, 917", "prd_date": "2026-10-19",  # the payment document, not the invoice
     }
-    assert body["lines"] == [] and body["note"] == ""
+    assert body["lines"] == [] and body["note"] == "В тексте PDF не нашлось строк таблицы"
     assert body["scan_file"].startswith("/api/stock/receipts/files/")
     served = client.get(body["scan_file"])
     assert served.status_code == 200 and served.headers["content-type"] == "application/pdf"
@@ -673,7 +673,7 @@ def test_scan_of_a_picture_is_stored_and_asks_to_type_the_header(stand, monkeypa
     client, _ = stand
     monkeypatch.setattr(receipt_ocr, "ocr_text", lambda content, kind: "")  # OCR read nothing on the picture
     body = _scan(client, "photo.png", PNG, "image/png")
-    assert body["note"] == NO_TEXT == "Текст не распознан — заполните вручную"
+    assert NO_TEXT == "Текст не распознан — заполните вручную" and body["note"] == NO_TEXT + ". На картинке не нашлось текста УПД"
     assert body["recognised"]["upd_number"] == "" and body["recognised"]["upd_date"] is None
 
 
@@ -812,7 +812,7 @@ def test_scan_merge_glues_stored_sheets_into_one_pdf(stand, monkeypatch):
     job = response.json()
     assert (job["status"], job["recognising"]) == ("done", False), "the sheets' readings combined at once"
     body = job["result"]
-    assert set(body) == {"scan_file", "recognised", "source_supplier", "lines", "note"} and body["scan_file"] == job["scan_file"]
+    assert set(body) == {"scan_file", "recognised", "source_supplier", "lines", "note", "failure"} and body["scan_file"] == job["scan_file"]
     assert body["scan_file"] not in (first["scan_file"], second["scan_file"])
     served = client.get(body["scan_file"])
     assert served.headers["content-type"] == "application/pdf"

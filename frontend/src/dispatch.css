@@ -31,7 +31,4 @@
 .dispatch-suggest .dispatch-suggest-text { flex: 1 1 320px; overflow-wrap: anywhere; }
 .dispatch-suggest-more { flex-basis: 100%; margin: 2px 0 0; padding: 0; list-style: none; }
 .dispatch-suggest-more li { display: flex; gap: 10px; align-items: baseline; padding: 2px 0; }
-.customer-lines { display: grid; gap: 2px; }
-.customer-lines span { overflow-wrap: anywhere; }
-.customer-lines .muted { white-space: nowrap; }
 @media (pointer: coarse) { .dispatch-suggest button { min-height: 40px; } }

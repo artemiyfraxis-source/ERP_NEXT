@@ -15,8 +15,9 @@ WORDS = {"address": "Адрес", "contact": "Получатель"}
 WHERE = "«Справочники → Заказчики»"
 
 
-def project_name(uow: Any, project: str) -> str:
-    """Название заказчика в готовой продукции проекта — как его написали в расчёте или в приходе."""
+def project_customer_name(uow: Any, project: str) -> str:
+    """Чей проект: заказчик первой КБ готовой продукции, у которой он написан, — одно правило для карточки, прихода, связи
+    со справочником и списка названий без заказчика."""
     return next((good.customer for good in uow.goods.for_project(project) if str(good.customer or "").strip()), "")
 
 

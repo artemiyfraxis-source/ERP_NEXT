@@ -1,9 +1,11 @@
+import { sharedContact, withMark } from "./crimpContact";
 import { parseDecimal } from "./decimalInput";
 import { etkDocOperations } from "./etkDocOps";
 import { formatNumber } from "./format";
 import { lineNeeds, type LineEtk, type Need, type QueueLine } from "./machineWorkModel";
-import { etkPressRequired } from "./Ob099Setup";
+import { etkPressRequired, togetherOf, type PressRequired } from "./Ob099Setup";
 import { applicatorCodes, applicatorKey, nameCodes, plainKey } from "./Ob099Queue";
+import { etalonsOf, etalonsTogether, recordedTogether, sameWires, type Etalon } from "./pressEtalons";
 import { boundsText, inBounds, parseNorm } from "./setupTolerance";
 
 /** Наладка станка без связи одним окном (RD7, 10.12.2026; макет technology/03): у каждого параметра — что нужно
@@ -17,7 +19,7 @@ export { boundsText, parseNorm } from "./setupTolerance";
 export type { Need } from "./machineWorkModel";
 
 /** Что требует ЭТК операции `position` сама по себе (задание наладки без строки очереди): длина реза с допуском,
- *  у пресса — высота обжима, клемма и аппликатор из записей обжима. Только однозначное. */
+ *  у пресса — высота обжима, клемма и аппликатор из записей обжима, провода одного контакта. Только однозначное. */
 export function needsFromEtk(document: Record<string, unknown> | null | undefined, position: number | null): Record<string, Need> {
   const result: Record<string, Need> = {};
   if (position === null) return result;
@@ -32,10 +34,11 @@ export function needsFromEtk(document: Record<string, unknown> | null | undefine
   if (press) {
     if (press.crimpHeight && !press.crimpHeight.includes(":")) {
       const norm = parseNorm(press.crimpHeight);
-      if (norm) result.crimp_height_mm = { kind: "number", norm };
+      if (norm) result.crimp_height_mm = { kind: "number", norm, ...(press.crimpNote ? { note: press.crimpNote } : {}) };
     }
     if (press.applicator && !press.applicator.includes(":")) result.applicator = { kind: "name", text: press.applicator, applicator: true };
     if (press.terminal && !press.terminal.includes(",")) result.contact = { kind: "name", text: press.terminal, applicator: false };
+    if (press.together?.wire) result.wire = { kind: "name", text: press.together.wire, applicator: false, together: true };
   }
   return result;
 }
@@ -43,6 +46,30 @@ export function needsFromEtk(document: Record<string, unknown> | null | undefine
 /** «Нужно» выбранной работы: от строки очереди (с допуском из ЭТК), чего строка не задаёт — из ЭТК операции. */
 export function sourceNeeds(line: QueueLine | null, keys: ReadonlySet<string>, etk: LineEtk | null): Record<string, Need> {
   return { ...needsFromEtk(etk?.document, etk?.position ?? null), ...lineNeeds(line, keys, etk).needs };
+}
+
+/** Работа обжимает несколько проводов в одном контакте: записи обжима строки очереди (нет строки или записей в ней — ЭТК операции) и высота каждой словами. null — таких контактов у неё нет. */
+export function sourceTogether(line: QueueLine | null, etk: LineEtk | null): PressRequired["together"] | null {
+  const crimps = line?.kind === "step" ? line.row.crimp ?? [] : [];
+  if (!crimps.length) return etkPressRequired(etk?.document, etk?.position ?? -1)?.together ?? null;
+  return !crimps.some((crimp) => sharedContact(crimp.section ?? "")) ? null
+    : togetherOf(crimps.map((crimp) => ({ wire: crimp.wire, section: crimp.section, height: crimp.crimp_height, note: crimp.crimp_height_note, gap: crimp.gap })));
+}
+
+/** Имена проводов работы — у строки очереди, без неё — в ЭТК: по ним кабель узнаёт свой эталон, даже если в имени есть «х» и «+». */
+export function sourceWires(line: QueueLine | null, etk: LineEtk | null): string[] {
+  if (line?.kind === "cut") return [line.row.wire_name ?? "", line.row.wire ?? ""];
+  const crimps = line?.row.crimp ?? [];
+  return crimps.length ? crimps.map((crimp) => `${crimp.wire ?? ""} ${crimp.section ?? ""}`) : [etkPressRequired(etk?.document, etk?.position ?? -1)?.wire ?? ""];
+}
+
+/** Эталон, чьё число окно показывает там, где у работы своей нормы нет. Один провод в контакте — последний эталон станка, как раньше, но не записанный для нескольких вместе; у нескольких — только
+ *  записанный ровно для них: за всю операцию (`etalon`) — когда она обжимает только их, иначе (`partly`) — строкой со своими проводами; `missing` — чего нет, строкой окна (клемма ещё не
+ *  известна — ничего). */
+export function sourceEtalon<T extends Etalon>(references: T[], together: PressRequired["together"] | null, contact: string, applicator: string, wires: string[] = []): { etalon: T | null; partly: T | null; missing: string } {
+  if (!together) return { etalon: [...references].sort((a, b) => b.created_at.localeCompare(a.created_at)).find((item) => !recordedTogether(item, wires)) ?? null, partly: null, missing: "" };
+  const own = etalonsTogether(etalonsOf(references, contact, applicator), together.crimps), last = own?.offered[0] ?? null;
+  return { etalon: own?.whole ? last : null, partly: own?.whole ? null : last, missing: (contact && own?.missing) || "" };
 }
 
 export type Verdict = "в допуске" | "вне допуска" | "совпадает" | "не совпадает" | "не записано" | "";
@@ -60,7 +87,7 @@ export function judge(need: Need | null, typed: string, key = ""): Verdict {
   if (need.kind === "name" && (!need.text || need.text.includes(":"))) return "";
   if (!text) return need.kind === "number" && need.norm.min === null && need.norm.max === null && !REQUIRED_NOMINAL.has(key) ? "" : "не записано";
   if (need.kind === "name") {
-    const fits = need.applicator ? applicatorCodes(need.text).has(applicatorKey(text)) : nameCodes(need.text).has(plainKey(text));
+    const fits = need.applicator ? applicatorCodes(need.text).has(applicatorKey(text)) : need.together ? sameWires(need.text, text) : nameCodes(need.text).has(plainKey(text));
     return fits ? "совпадает" : "не совпадает";
   }
   const value = parseDecimal(text);
@@ -77,7 +104,7 @@ export interface Deviation { parameter: string; required: string; on_machine: st
 export function needText(need: Need): string {
   if (need.kind === "name") return need.text;
   const bounds = boundsText(need.norm);
-  return bounds && need.norm.nominal !== null ? `${need.norm.text}, ${bounds}` : need.norm.text || bounds;
+  return withMark(bounds && need.norm.nominal !== null ? `${need.norm.text}, ${bounds}` : need.norm.text || bounds, need.note);
 }
 
 /** Нужно по ЭТК в ячейке: номинал числом («4 855 мм») или как в ЭТК («2,45–2,55 мм»), имя — как есть. */
