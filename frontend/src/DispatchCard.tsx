@@ -56,7 +56,7 @@ export function DispatchFields({ project, draft, onChange, editable, card, onCar
   hideAddress?: boolean;
   /** «В ожидании» / «В производстве» (29.10): менеджер вносит только адрес, получателя, телефон — УПД позже. */
   hideUpd?: boolean;
-  directory?: Directory;
+  directory: Directory;
 }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
@@ -148,6 +148,7 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
       setData(result.addressee); setDraft(dispatchDraft(result.addressee)); setSaved("Данные отправки сохранены");
       onSaved?.();
     } catch (reason) {
+      directory.refused(reason);
       setError(reason instanceof ApiError && reason.status === 409 ? CONFLICT : failureText(reason, "Данные отправки не сохранены"));
     } finally { setBusy(false); }
   }

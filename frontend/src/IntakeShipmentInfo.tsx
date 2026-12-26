@@ -56,7 +56,7 @@ export interface ShipmentInfoRights {
 export const CONFLICT_TEXT = "Отгрузка изменилась — данные обновлены, повторите";
 const conflicted = (reason: unknown) => reason instanceof ApiError && reason.status === 409;
 
-export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, onShipment, onHistory, onConflict }: {
+interface ShipmentInfoProps {
   shipment: DispatchShipment;
   rights: ShipmentInfoRights;
   /** Прежнее «Ждём» убрано (02.12.2026): пустое поле само светится «внести». Параметр оставлен, чтобы экраны не менялись. */
@@ -70,7 +70,12 @@ export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, o
   onHistory: () => void;
   /** 409 «Отгрузка изменилась»: перечитать отправку (данные экрана). */
   onConflict: () => Promise<void> | void;
-}) {
+}
+
+/** Другая отправка — другой блок: ни набранное, ни «перепечатайте PL…» прежней к ней не переходят. */
+export function IntakeShipmentInfo(props: ShipmentInfoProps) { return <ShipmentInfo key={props.shipment.id} {...props} />; }
+
+function ShipmentInfo({ shipment, rights, pl, dn, deliveryButton, onShipment, onHistory, onConflict }: ShipmentInfoProps) {
   const name = shipmentTitle(shipment);
   const editable = editableKeys(shipment, rights.canEdit);
   const can = (key: DraftKey) => editable.has(key);
@@ -89,12 +94,12 @@ export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, o
     try { onShipment(await saveShipment(shipment, draft, records, (said) => setWarning(said.join(" ")))); }
     catch (reason) {
       const cause = reason instanceof PartialSaveError ? reason.cause : reason;
-      if (conflicted(cause)) { await onConflict(); throw new Error(CONFLICT_TEXT); }
+      if (conflicted(cause)) { await onConflict(); throw new Error(CONFLICT_TEXT, { cause }); }
       if (reason instanceof PartialSaveError) {
         if (reason.saved) onShipment(reason.shipment);
-        throw new Error(shippingFailureText(reason.cause, "Не удалось сохранить отправку") + (reason.saved ? " Часть полей сохранена." : ""));
+        throw new Error(shippingFailureText(reason.cause, "Не удалось сохранить отправку") + (reason.saved ? " Часть полей сохранена." : ""), { cause });
       }
-      throw new Error(shippingFailureText(reason, "Не удалось сохранить отправку"));
+      throw new Error(shippingFailureText(reason, "Не удалось сохранить отправку"), { cause });
     }
   };
   const one = (key: DraftKey) => (value: string) => save({ [key]: value });
@@ -197,7 +202,7 @@ export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, o
           {places > 0 && readOnly("Вес брутто, кг", (shipment.weight ?? "").trim() || dash)}
         </div>
       </EditSection>
-      <RecipientSection key={shipment.id} shipment={shipment} editable={any([...RECIPIENT_KEYS])} gaps={codes} onSave={save} extra={historyButton} />
+      <RecipientSection shipment={shipment} editable={any([...RECIPIENT_KEYS])} gaps={codes} onSave={save} extra={historyButton} />
     <EditSection scope={shipment.id} title="Срок и комментарии" className="intake-panel intake-strip-section" editable={any(stripKeys)} values={values(stripKeys)} onSave={save}>
       <div className="intake-strip">
         {field("deadline", "Срок", { kind: "date", display: shipment.deadline ? <DeadlineText shipment={shipment} /> : undefined })}
@@ -225,7 +230,7 @@ function RecipientSection({ shipment, editable, gaps, onSave, extra }: {
   const records = directory.changes(pickup);
   const stored = Object.fromEntries(RECIPIENT_KEYS.map((key) => [key, storedValue(shipment, key)])) as Record<RecipientKey, string>;
   return <EditSection scope={shipment.id} title="Получатель" editable={editable} values={stored} extra={extra} pending={Object.keys(records).length > 0}
-    onEditing={(editing) => { setOpen(editing); directory.reset(); }} onSave={(draft) => onSave(draft, records)}>
+    onEditing={(editing) => { setOpen(editing); directory.reset(); }} onSave={(draft) => onSave(draft, records).catch((reason: unknown) => { directory.refused(reason); throw reason; })}>
     <RecipientFields shipment={shipment} stored={stored} editable={editable} gaps={gaps} pickup={pickup} directory={directory} />
   </EditSection>;
 }

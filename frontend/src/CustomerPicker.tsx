@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { customersApi, type Customer, type CustomerAddress, type CustomerContact, type ProjectCustomer, type RecordKind } from "./customersApi";
-import type { ItemAddressee } from "./api";
+import { ApiError, type ItemAddressee } from "./api";
 import type { DeliveryDraft } from "./deliveryFields";
 import { SCAN_PAUSE_MS, ScanReader } from "./scanKeys";
 
@@ -30,13 +30,18 @@ export interface Directory {
   reset: () => void;
   /** Способ доставки и ТК заказчика ставить в пустую форму. */
   prefill: boolean;
+  /** Запись стоит не у самой КБ, а у карточки проекта: снять её здесь нельзя, можно выбрать или вписать своё. */
+  inherited: (kind: RecordKind) => boolean;
   reload: () => void;
+  /** Сервер отказал в сохранении: отказ 422 мог быть про запись — список перечитывается, ушедшая из него запись больше не выбрана. */
+  refused: (reason: unknown) => void;
 }
 
+const NONE = { address: false, contact: false };
 const live = <T extends Option>(rows: T[]) => rows.filter((item) => !item.archived_at).sort((a, b) => Number(b.main) - Number(a.main));
 
-export function useDirectory({ project, name = "", stored, enabled = true, prefill = true }: {
-  project: string; name?: string; stored?: RecordIds | null; enabled?: boolean; prefill?: boolean;
+export function useDirectory({ project, name = "", stored, enabled = true, prefill = true, inherited = NONE }: {
+  project: string; name?: string; stored?: RecordIds | null; enabled?: boolean; prefill?: boolean; inherited?: { address: boolean; contact: boolean };
 }): Directory {
   const [owner, setOwner] = useState<ProjectCustomer | null>(null);
   const [touched, setTouched] = useState<RecordIds>({});
@@ -46,7 +51,12 @@ export function useDirectory({ project, name = "", stored, enabled = true, prefi
   useEffect(() => {
     if (!enabled || (!project && !name)) return;
     let current = true;
-    customersApi.ofProject(project, name).then((found) => { if (current) setOwner(found); }).catch(() => undefined)  // не ответили — поля как без справочника
+    customersApi.ofProject(project, name).then((found) => {
+      if (!current) return;
+      setOwner(found);
+      if (found) setTouched((before) => Object.fromEntries(Object.entries(before).map(([key, id]) => [key,
+        id && !live<Option>((key === ID_KEYS.address ? found.customer?.address_records : found.customer?.contact_records) ?? []).some((item) => item.id === id) ? null : id])));
+    }).catch(() => undefined)  // не ответили — поля как без справочника
       .finally(() => { if (current) setReady(true); });
     return () => { current = false; };
   }, [project, name, enabled, attempt]);
@@ -70,10 +80,17 @@ export function useDirectory({ project, name = "", stored, enabled = true, prefi
       return { shipping_point: text, ...(consignee && !values.receiver.trim() ? { receiver: consignee } : {}) };
     },
     unlink: (kind) => setTouched((before) => ({ ...before, [ID_KEYS[kind]]: null })),
-    changes: (pickup) => pickup ? {} : Object.fromEntries((["address", "contact"] as const).filter((kind) => ids[kind] !== was[kind]).map((kind) => [ID_KEYS[kind], ids[kind]])),
+    inherited: (kind) => inherited[kind] && ids[kind] === was[kind],
+    // Чужую ссылку null не снимет — КБ перекрывает её своим текстом.
+    changes: (pickup) => pickup ? {} : Object.fromEntries((["address", "contact"] as const).filter((kind) => ids[kind] !== was[kind] && (ids[kind] || !inherited[kind])).map((kind) => [ID_KEYS[kind], ids[kind]])),
     shown: (pickup) => pickup ? {} : Object.fromEntries((["address", "contact"] as const).filter(offered).map((kind) => [ID_KEYS[kind], ids[kind]])),
     reset: () => setTouched({}),
     reload: () => setAttempt((count) => count + 1),
+    refused: (reason) => {
+      let cause = reason;
+      while (cause instanceof Error && !(cause instanceof ApiError) && cause.cause) cause = cause.cause;
+      if (cause instanceof ApiError && cause.status === 422) setAttempt((count) => count + 1);
+    },
   };
 }
 
@@ -92,6 +109,12 @@ export function commonRecords(items: ItemAddressee[]): RecordIds {
     return items.every((item) => (item.effective_records?.[key] ?? null) === first) ? first : null;
   };
   return { address_id: one("address_id"), contact_id: one("contact_id") };
+}
+
+/** Чьи это записи: хоть у одной КБ — карточки проекта, значит, снять их здесь нельзя. */
+export function inheritedRecords(items: ItemAddressee[]) {
+  const from = (field: "shipping_point" | "contact") => items.some((item) => item.provenance?.[field] === "project");
+  return { address: from("shipping_point"), contact: from("contact") };
 }
 
 /** Основные адрес и получатель заказчика — одной подстановкой в пустую форму. */

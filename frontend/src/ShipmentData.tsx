@@ -270,6 +270,11 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
   const coarse = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
   const reading = scan.scanning || applying;
 
+  /** Окно правит то, что сохранил сервер: запись справочника могла измениться, самовывоз — стереть ТК и адрес. */
+  const adopt = (next: Shipment) => {
+    directory.reset(); setShipment(next); setReceiver(next.receiver ?? ""); setContact(next.contact ?? ""); setPhone(next.phone ?? ""); setPoint(next.shipping_point ?? "");
+    setDelivery(next.terms ?? (isPickup(next.carrier) ? "САМОВЫВОЗ" : "")); setCarrier(isPickup(next.carrier) ? "" : next.carrier ?? "");
+  };
   const save = async () => {
     if (!canEdit) return;
     const records = canEditHead && !shipped ? directory.changes(pickup) : {};
@@ -291,7 +296,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
         head = withRecords(head, records);
       }
       let warnings: string[] = [];
-      if (Object.keys(head).length) { const answer = await shippingApi.head(shipment.id, { version: current.version, ...head }); current = answer.shipment; warnings = answer.warnings ?? []; setShipment(current); directory.reset(); }
+      if (Object.keys(head).length) { const answer = await shippingApi.head(shipment.id, { version: current.version, ...head }); current = answer.shipment; warnings = answer.warnings ?? []; adopt(current); setWarehouseNote(current.note); }
       const number = noUpd ? "" : updNumber.trim();
       const day = noUpd ? "" : updDate;
       const url = removedUrl && current.upd_url === removedUrl ? "" : current.upd_url;
@@ -301,11 +306,13 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
           version: current.version, upd_type: updType || null, upd_number: number, upd_date: day || null,
           upd_url: url, track_number: current.track_number,
         })).shipment;
+        setShipment(current); setUpdType(current.upd_type ?? ""); setUpdNumber(current.upd_number); setUpdDate(current.upd_date ?? ""); setRemovedUrl("");
       }
       await onSaved();
       if (warnings.length) { setWarning(warnings.join(" ")); return; }  // самовывоз не хранит ТК и адрес: окно остаётся и говорит об этом
       close();
     } catch (reason) {
+      directory.refused(reason);
       setError(failureText(reason, "Не удалось сохранить данные отправки"));
       // Часть полей могла сохраниться: список и версия обновятся, окно остаётся открытым.
       try { await onSaved(); } catch { /* ошибку сохранения уже видно */ }
@@ -389,8 +396,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
           setSaving(true); setError(""); setDeliveryNotice("");
           try {
             const { shipment: refreshed } = await shippingApi.head(shipment.id, { version: shipment.version, refresh_delivery: true });
-            directory.reset(); setShipment(refreshed); setReceiver(refreshed.receiver ?? ""); setContact(refreshed.contact ?? ""); setPhone(refreshed.phone ?? ""); setPoint(refreshed.shipping_point ?? "");
-            setDelivery(refreshed.terms ?? ""); setCarrier(isPickup(refreshed.carrier) ? "" : refreshed.carrier ?? ""); setUpdType(refreshed.upd_type ?? "");
+            adopt(refreshed); setUpdType(refreshed.upd_type ?? "");
             setDeliveryNotice("Доставка обновлена. Перепечатайте этикетки и документы.");
             await onSaved();
           } catch (reason) { setError(failureText(reason, "Не удалось обновить доставку КБ")); }

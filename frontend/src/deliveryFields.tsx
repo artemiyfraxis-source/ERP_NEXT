@@ -34,7 +34,7 @@ export const problemSummary = (problems: Partial<Record<DeliveryKey, string>>) =
   return count ? `Не сохранено: исправьте ${count === 1 ? "1 поле" : `${count} полей`}` : "";
 };
 
-const Mark = () => <span className="delivery-mark">из справочника</span>;
+const Mark = ({ inherited = false }: { inherited?: boolean }) => <span className="delivery-mark">{inherited ? "как у проекта" : "из справочника"}</span>;
 
 /* Самовывоз: адрес доставки скрыт во всех формах, сохранённый адрес не стирается (вернётся при смене способа). */
 export function DeliveryFields({ values, stored, onChange, readOnly = false, disabled = false, mixed, required, showDash = false, noUpd = false, updLocked, suffix = "", hide = [], className, onFieldBlur, hints, placeholders, unset = "не выбран", errors, directory }: {
@@ -107,14 +107,15 @@ export function DeliveryFields({ values, stored, onChange, readOnly = false, dis
     const chosen = directory?.ids[kind];
     if (!directory || !active) return text(key, wide, Boolean(chosen) && !pickup);
     const options = directory.options(kind).length > 0;
+    const inherited = directory.inherited(kind);
     const pick = (item: Parameters<Directory["pick"]>[1]) => { setTyping((now) => ({ ...now, [kind]: false })); onChange(directory.pick(kind, item, values)); };
     const choice = (caption: ReactNode, className: string, name: string) => <RecordChoice kind={kind} directory={directory} caption={caption} className={className} label={`${name}${suffix}`} onPick={pick}
       onOther={() => { if (chosen) directory.unlink(kind); toText(kind); }} />;
     const shell = (control: ReactNode, mark: boolean, act?: ReactNode) => <div key={key} data-kind={kind} className={`delivery-field${wide ? " wide" : ""}${required?.[key] ? " need" : ""}`}>
-      <span className="delivery-head"><span className="delivery-label">{label}{hints?.[key]}</span>{mark && <Mark />}{act}</span>{control}</div>;
+      <span className="delivery-head"><span className="delivery-label">{label}{hints?.[key]}</span>{mark && <Mark inherited={inherited} />}{act}</span>{control}</div>;
     if (chosen) return shell(<span className="delivery-record" role="group" aria-label={`${label}${suffix}`}><span>{values[key]}</span>
       {options && choice("▾", "delivery-more", `${label}: выбрать другую запись`)}
-      <UnlinkButton label={`${label}: отвязать от справочника${suffix}`} onUnlink={() => { directory.unlink(kind); toText(kind); }} /></span>, true);
+      {!inherited && <UnlinkButton label={`${label}: отвязать от справочника${suffix}`} onUnlink={() => { directory.unlink(kind); toText(kind); }} />}</span>, true);
     if (options && !values[key].trim() && !typing[kind]) return shell(choice(mixed?.[key] ? "разные — выбрать из справочника" : "Выбрать из справочника", "delivery-pick", label), false, dash(key));
     return shell(plain(key, () => setTyping((now) => ({ ...now, [kind]: true }))), false, <>{dash(key)}{options && choice("Выбрать ▾", "link-button", `${label}: выбрать из справочника`)}</>);
   };
@@ -139,7 +140,7 @@ export function DeliveryFields({ values, stored, onChange, readOnly = false, dis
     {visible("receiver") && text("receiver")}
     {visible("contact") && record("contact", "contact")}
     {visible("phone") && (phoneOfRecord && active
-      ? <div key="phone" className="delivery-field"><span className="delivery-head"><span className="delivery-label">{DELIVERY_FIELD_LABELS.phone}</span><Mark /></span>
+      ? <div key="phone" className="delivery-field"><span className="delivery-head"><span className="delivery-label">{DELIVERY_FIELD_LABELS.phone}</span><Mark inherited={directory!.inherited("contact")} /></span>
         <span className="delivery-record" role="group" aria-label={`${DELIVERY_FIELD_LABELS.phone}${suffix}`}><span>{values.phone || "—"}</span></span></div>
       : text("phone", false, phoneOfRecord))}
     {visible("shipping_point") && !pickup && record("shipping_point", "address", true)}

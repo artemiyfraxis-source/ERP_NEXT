@@ -181,7 +181,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
     // Сверх остатка заказа — не ошибка: окно спрашивает, «Отгрузить больше заказа» повторяет заявку с подтверждением.
     void mutate("shipment:new", async () => {
       try { return await shippingApi.create(payload, key); }
-      catch (reason) { const info = beyondOrder(reason); if (info) { setBeyond(info); return { beyond: info }; } throw reason; }
+      catch (reason) { const info = beyondOrder(reason); if (info) { setBeyond(info); return { beyond: info }; } directory.refused(reason); throw reason; }
     }, (result) => (result as { beyond?: BeyondOrder }).beyond ? { warning: "" } : "Заявка на отгрузку создана").then((saved) => {
       if (saved) { attempt.current = null; close(); }
     });

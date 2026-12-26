@@ -121,7 +121,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
   // Ключ повтора живёт до успеха: повтор после обрыва связи вернёт уже заведённую отправку, а не заведёт вторую.
   const packKey = useRef(crypto.randomUUID());
   const packSignature = useRef("");
-  const [pending, setPending] = useState<{ shipment: Shipment; step: PackStep; boxBody: unknown[]; draft: Record<string, string | undefined>; records: RecordIds; docs: boolean } | null>(null);
+  const [pending, setPending] = useState<{ shipment: Shipment; step: PackStep; boxBody: unknown[]; docs: boolean } | null>(null);
   const headWarnings = useRef<string[]>([]);  // слова сервера о данных отправки: «перепечатайте PL…, DN…»
   // Доставка КБ обновляется сама при открытии окна (кнопки «Обновить доставку КБ» больше нет).
   useEffect(() => {
@@ -218,7 +218,8 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
     } catch (reason) {
       const cause = (reason as { cause?: unknown }).cause ?? reason;
       await Promise.resolve(reload()).catch(() => undefined);
-      setPending({ shipment, step, boxBody, draft, records: chosenRecords, docs });
+      directory.refused(cause);
+      setPending({ shipment, step, boxBody, docs });
       throw new Error(`Шаг «${step}» не выполнен: ${failureText(cause, "ошибка")}. Отправка ${shipmentTitle(shipment)} уже создана — нажмите «Повторить: ${step}» или продолжите в блоке «Упаковано, ждёт отгрузки».`);
     }
     packKey.current = crypto.randomUUID(); packSignature.current = "";
@@ -226,11 +227,16 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
     setMarked({}); setQty({}); setBoxesDraft(null); setEdits({}); directory.reset();
     return shipment;
   };
+  /** Набранное и выбранное сейчас: повтор шага шлёт то, что видно в форме, а не отвергнутое в прошлый раз. */
+  const typedData = () => {
+    const { address_id: _address, contact_id: _contact, ...draft } = withRecords(Object.fromEntries(Object.entries({ ...usual, ...edits }).filter(([, text]) => text !== undefined)), records);
+    return draft as Record<string, string | undefined>;
+  };
   const retry = () => {
     if (!pending) return;
     const latest = shipments.find((item) => item.id === pending.shipment.id);
     const base = latest && latest.version > pending.shipment.version ? latest as Shipment : pending.shipment;
-    void mutate(`pack:${project}`, async () => ({ shipment: await finish(base, pending.step, pending.boxBody, pending.draft, pending.records, pending.docs) }),
+    void mutate(`pack:${project}`, async () => ({ shipment: await finish(base, pending.step, pending.boxBody, typedData(), records, pending.docs) }),
       (outcome) => `Упаковано: ${[project, (outcome as { shipment: Shipment }).shipment.pl_number].filter(Boolean).join(" · ")}${headSaid()}`);
   };
 
@@ -256,7 +262,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
     const boxBody = boxes.map((box) => ({ kind: box.kind, dims: box.dims.trim(), net: box.net.trim(), gross: box.gross.trim(), seal: box.seal.trim(),
       items: totals.map((item) => ({ item_index: item.index, quantity: String(num(box.q[item.index])) })).filter((item) => num(item.quantity) > 0) }));
     headWarnings.current = [];
-    const { address_id: _address, contact_id: _contact, ...draft } = withRecords(Object.fromEntries(Object.entries({ ...usual, ...edits }).filter(([, text]) => text !== undefined)), records);
+    const draft = typedData();
     // Ключ повтора привязан к телу запроса: тот же набор КБ и количеств — тот же ключ (повтор), иной — новый (иначе 409).
     const signature = JSON.stringify([project, addresseeVersion ?? 0, lines, target?.id ?? "", target?.version ?? 0, confirmBeyond]);
     if (packSignature.current !== signature) { packKey.current = crypto.randomUUID(); packSignature.current = signature; }
