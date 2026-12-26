@@ -6,7 +6,7 @@ import {
   type VnaBenchCablePart, type VnaBenchFixture, type VnaBenchFixtureChoice, type VnaBenchIdent, type VnaBenchItem, type VnaBenchPlan,
   type VnaBenchSession, type VnaBenchState, type VnaBenchTarget,
 } from "./vnaBenchApi";
-import type { BenchAction } from "./vnaBenchWorkflow";
+import { lostSweep, type BenchAction } from "./vnaBenchWorkflow";
 import { parseServerTime } from "../serverTime";
 
 /* Модель окна «Стенд» (VNA-T1): что нарисовано на схеме и что пишет строка состояния. Только данные, без вёрстки —
@@ -253,7 +253,8 @@ export function deriveStandStatus(input: StatusInput): StandStatus {
   if (device.refusal) return { tone: "danger", text: refusalText(device.refusal) };
   if (!device.agent_online) return { tone: "danger", text: "Нет связи с ПК ВАЦ — агент не отвечает" };
   if (device.vna_online === false) return { tone: "danger", text: "ВАЦ не подключён к ПК" };
-  if (session?.state === "recovery_required") return session.can_retry
+  // Потерян замер изделия, а на кабелях, может быть, мера проверки: повторить нечего, пока её не сняли.
+  if (session?.state === "recovery_required" && !(action.kind === "removed" && lostSweep(session))) return session.can_retry
     ? { tone: "warn", text: "Последний шаг не выполнен" } : { tone: "danger", text: "Сеанс остановлен — его нужно прервать" };
   // Идёт замер изделия: строка называет, что меряют (команда агента — та же развёртка).
   if (running && target) return { tone: "neutral", text: `Идёт замер ${input.targetTitle ?? ""}`.trim() };
@@ -262,6 +263,7 @@ export function deriveStandStatus(input: StatusInput): StandStatus {
   if (gate && (!session || action.kind === "wait")) return { tone: "warn", text: gate };
   if (!session) return { tone: "neutral", text: "Сеанс не открыт — откройте сеанс, затем калибровка АКМ" };
   if (action.kind === "wait") return { tone: "neutral", text: action.reason ?? action.label };
+  if (action.kind === "removed") return { tone: "warn", text: "Кабели заняты" };   // чем — строкой над клавишей
   if (action.kind === "step") {
     const base = action.label.startsWith("Откалибровать заново") ? "Калибровка недействительна — откалибруйте АКМ заново" : "Нужна калибровка АКМ";
     return { tone: "warn", text: gate ? `${base} — ${gate.charAt(0).toLowerCase()}${gate.slice(1)}` : base };

@@ -236,6 +236,7 @@ jobs:
             tests/migrations/test_0268_request_checks.py tests/migrations/test_0269_qc_rejected_pieces.py \
             tests/migrations/test_migration_0271.py tests/production/test_qc_rework_return_postgres.py \
             tests/migrations/test_0273_evidence_rows_immutable.py \
+            tests/production/test_vna_control_migration.py tests/production/test_vna_control_infrastructure.py \
             tests/workflows/test_goods_item_correction_postgres.py \
             tests/workflows/test_kit_marks_cleanup_postgres.py \
             tests/workflows/test_arbiter_close.py tests/workflows/test_etk_norm_edits_postgres.py \

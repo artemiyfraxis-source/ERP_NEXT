@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { benchMainAction, benchTargetKey, openCheck, otherLinks, retriesChosen, retrySaid, saidLinks, withLinks, type BenchChosen } from "./vnaBenchWorkflow";
+import { benchMainAction, benchTargetKey, checkStep, openCheck, otherLinks, retriesChosen, retrySaid, saidLinks, withLinks, type BenchChosen } from "./vnaBenchWorkflow";
 import type { VnaBenchItem, VnaBenchPlan, VnaBenchState, VnaBenchStep, VnaBenchStepKey, VnaBenchTarget } from "./vnaBenchApi";
 
 const target: VnaBenchTarget = { kind: "instrument", instrument_id: "si35", number: "СИ.035", name: "Переход", serial_number: null };
@@ -48,6 +48,85 @@ describe("the single workplace action", () => {
     value.session = state().session!;
     value.session.items = [item({ connections: [{ no: 1, status: "running", max_vswr: null, max_mhz: null, measured_at: null }] })];
     expect(benchMainAction(value, target, plan).kind).toBe("wait");
+  });
+
+  it("the check that holds the stand leads the main key back to it, whatever its steps look like; the window counts nothing itself", () => {
+    const value = state(), phase = (status: "passed" | "pending") => ({ key: "x", label: "Мера", status, connection_no: 1, connections_total: 3, result_text: null });
+    const check = (id: string, kind: "monthly" | "reference" | "weekly", extra: object = {}) => ({ id, version: 1, kind, status: "pending" as const, phases: [phase("pending"), phase("pending")],
+      result_text: null, refusal: null, started_at: "", finished_at: null, ...extra });
+    const kind = (...checks: ReturnType<typeof check>[]) => { value.session!.checks = checks; return benchMainAction(value, target, plan).kind; };
+    const holds = "Идёт ежемесячная проверка ВАЦ: сначала закончите её", stopped = { status: "refused", refusal: { code: "stopped", message: "" } };
+    // Съёмку кривой открыли, но «Измерить» в ней не нажимали: выбранное изделие меряют; ничего не выбрано — больше на стенде делать нечего.
+    expect(kind(check("c", "reference"))).toBe("measure");
+    expect(benchMainAction(value, null, null)).toEqual({ kind: "check", label: "Продолжить проверку ВАЦ" });
+    expect([kind(check("w", "weekly")), kind(check("m", "monthly"))]).toEqual(["check", "check"]);   // сервер до 24.12.2026 о нажатом не говорит
+    // Держит — и когда последний шаг прервали, и когда шагов нет: карточку стенда изменили посреди проверки (`kit_choice`).
+    for (const extra of [{}, stopped, { ...stopped, phases: [] }]) for (const one of ["weekly", "monthly", "reference"] as const) expect(kind(check("a", one, { holds, ...extra }))).toBe("check");
+    // Поверх неё открыли съёмку или еженедельную: держит всё та же.
+    expect(kind(check("m", "monthly", { holds, ...stopped }), check("c", "reference"))).toBe("check");
+    expect(kind(check("m", "monthly", { holds, ...stopped }), check("w", "weekly", { status: "passed", finished_at: "x" }))).toBe("check");
+    // Сервер не сказал — снятое в прерванной проверке окно само не считает: замеру он и не откажет.
+    expect(kind(check("m", "monthly", { ...stopped, phases: [phase("passed"), phase("pending")] }))).toBe("measure");
+    value.calibration.valid = false;
+    expect(kind(check("m", "monthly"))).toBe("step");
+  });
+
+  it.each([["weekly", 1], ["monthly", 21], ["reference", 3]] as const)("a %s check nobody has pressed in leaves the main key to the chosen item; with one step done it does not", (kind, steps) => {
+    const value = state(), go = { kind: "check", label: "Продолжить проверку ВАЦ" }, waits = Array.from({ length: steps }, () => ({ status: "pending" })), left = { text: "Снимите ВО.004 с кабелей", press: "p1" };
+    /** Главная клавиша с выбранным изделием и без него. */
+    const keys = (extra: object) => {
+      value.session!.checks = [{ id: "c", version: 1, kind, status: "pending", phases: waits, result_text: null, refusal: null, holds: null, on_cables: null, started_at: "", finished_at: null, ...extra } as never];
+      return [benchMainAction(value, target, plan), benchMainAction(value, null, null)];
+    };
+    expect(keys({})).toEqual([{ kind: "measure", label: "Измерить" }, go]);   // открыта по ошибке; ничего не выбрано — на стенде больше делать нечего
+    // Один шаг сделан. У еженедельной он единственный: она кончилась, и сначала снимают переход; к остальным возвращаются.
+    const one = kind === "weekly" ? { status: "passed", phases: [{ status: "passed" }], finished_at: "x" } : { phases: [{ status: "passed" }, ...waits.slice(1)], holds: "Идёт проверка ВАЦ: сначала закончите её" };
+    expect(keys({ ...one, on_cables: left })).toEqual(Array(2).fill(kind === "weekly" ? { kind: "removed", label: "Снято — к изделиям" } : go));
+    // «Измерить» нажали, а развёртка не удалась: мера на кабелях та же.
+    expect(keys({ status: "refused", refusal: { code: "refused", message: "" }, holds: "Идёт проверка ВАЦ: сначала закончите её", on_cables: left })).toEqual([go, go]);
+  });
+
+  it("what a check has left on the cables comes off before any item, whatever became of the check; the word of the server alone decides", () => {
+    const value = state(), LEFT = { text: "Снимите ВО.004 с кабелей", press: "p1" };
+    const check = (id: string, kind: "monthly" | "reference" | "weekly", extra: object = {}) => ({ id, version: 1, kind, status: "pending" as const, phases: [], result_text: null, refusal: null, started_at: "", finished_at: null, ...extra });
+    const at = (...checks: ReturnType<typeof check>[]) => { value.session!.checks = checks; return [benchMainAction(value, target, plan).kind, benchMainAction(value, null, null).kind]; };
+    const over = { status: "passed", finished_at: "x", on_cables: LEFT }, given = { status: "refused", refusal: { code: "stopped", message: "" }, on_cables: LEFT };
+    at(check("w", "weekly", over));
+    expect(benchMainAction(value, target, plan)).toEqual({ kind: "removed", label: "Снято — к изделиям" });
+    for (const kind of ["weekly", "monthly", "reference"] as const) expect(at(check("a", kind, over))).toEqual(["removed", "removed"]);
+    // Начали заново или другую поверх, «Измерить» в ней ещё не нажимали: открыть её могли случайно, и выбранное изделие важнее — но сначала снять.
+    for (const kind of ["weekly", "monthly", "reference"] as const) expect(at(check("a", kind, given), check("b", kind, { holds: null }))).toEqual(["removed", "check"]);
+    expect(at(check("a", "monthly", given), check("b", "monthly"))).toEqual(["check", "check"]);   // прежний сервер о нажатом не говорит
+    expect(at(check("a", "monthly", { holds: "Идёт ежемесячная проверка ВАЦ: сначала закончите её", on_cables: LEFT }))).toEqual(["check", "check"]);
+    // Сказали «снято», откалибровали заново или сервер об этом не говорит — изделия.
+    expect(at(check("w", "weekly", { ...over, on_cables: null }))).toEqual(["measure", "measure"]);
+    // Не пройдена: изделий не измерит никто, дальше снова проверка. Калибровки нет: сначала она — АКМ встанет на место меры.
+    value.due = [{ kind: "weekly", due_at: null, last_at: "x", status: "failed" }];
+    expect(at(check("w", "weekly", { ...over, status: "failed" }))).toEqual(["check", "check"]);
+    expect(benchMainAction(value, target, plan)).toEqual({ kind: "check", label: "Проверить ВАЦ", failed: true });
+    value.due = []; value.calibration.valid = false;
+    expect(at(check("w", "weekly", over))).toEqual(["step", "step"]);
+  });
+
+  it("says where a check is now", () => {
+    const at = (kind: "monthly" | "reference" | "weekly", made: number, all: number) => checkStep({ kind, phases: Array.from({ length: all }, (_, no) => ({ status: no < made ? "passed" : "pending" })) } as never);
+    expect([at("monthly", 0, 21), at("monthly", 4, 21), at("reference", 1, 3), at("weekly", 0, 1), at("monthly", 0, 0), at("reference", 3, 3)])
+      .toEqual(["шаг 1\u00a0из\u00a021", "шаг 5\u00a0из\u00a021", "подключение 2\u00a0из\u00a03", "подключение 1\u00a0из\u00a01", "", ""]);
+  });
+
+  it("leads to a check that waits for a piece — nothing is running; while it sweeps, waits; without a calibration, calibrates", () => {
+    const value = state();
+    const waiting = { id: "c1", version: 1, kind: "monthly" as const, status: "pending" as const, phases: [], result_text: null, refusal: null, started_at: "", finished_at: null };
+    value.session!.checks = [waiting];
+    expect(benchMainAction(value, target, plan)).toEqual({ kind: "check", label: "Продолжить проверку ВАЦ" });
+    value.session!.checks = [{ ...waiting, status: "running" }];
+    expect(benchMainAction(value, target, plan).kind).toBe("wait");
+    value.session!.checks = [waiting]; value.session!.command = { label: "развёртка", state: "running", since: "" };
+    expect(benchMainAction(value, target, plan).kind).toBe("wait");
+    value.session!.command = null; value.calibration.valid = false;
+    expect(benchMainAction(value, target, plan)).toMatchObject({ kind: "step", label: "Откалибровать заново" });
+    value.calibration.valid = true; value.session!.checks = [{ ...waiting, status: "failed", finished_at: "x" }];
+    expect(benchMainAction(value, target, plan).kind).toBe("measure");
   });
 
   it("recalibrates after a failed or expired calibration and retries other refusals", () => {
@@ -137,6 +216,9 @@ it("«Повторить» belongs to the chosen object only when it is the lost
   // Потеряна проверка, а выбрано изделие — это уже не она; у калибровки и у старого ответа сверять нечего.
   expect([retriesChosen({ ...failure, check_id: "k" }, chosen(si)), retrySaid({ ...failure, check_id: "k" }, chosen(si))]).toEqual([false, { target: si }]);
   expect([retriesChosen({ ...failure, check_id: "k" }, chosen()), retrySaid({ ...failure, check_id: "k" }, chosen())]).toEqual([true, { check_id: "k" }]);
+  const curve = { ...failure, check_id: "k", mode: "reference" as const };   // съёмку кривой окно называет: без этого сервер откажет
+  expect([retriesChosen(curve, chosen()), retrySaid(curve, chosen()), retrySaid(curve, chosen(si))]).toEqual([true, { check_id: "k", mode: "reference" }, { target: si }]);
+  expect(retrySaid({ ...failure, check_id: "k", mode: null }, chosen())).toEqual({ check_id: "k" });
   expect([retriesChosen({ text: "", detail: null }, chosen()), retrySaid({ text: "", detail: null }, chosen(si))]).toEqual([true, {}]);
 });
 
@@ -183,11 +265,12 @@ it("«Повторить» measures the lost object through its own adapters: th
   }
 });
 
-it("the check the screen is in: the last one that has not finished, a lost sweep of its phase included", () => {
-  const check = (id: string, status: "refused" | "pending" | "passed", finished_at: string | null) =>
-    ({ id, version: 1, kind: "weekly" as const, status, phases: [], result_text: null, refusal: null, started_at: "", finished_at });
+it("the check the screen is in: the one that holds the stand, else the last one that has not finished, a lost sweep of its phase included", () => {
+  const check = (id: string, status: "refused" | "pending" | "passed", finished_at: string | null, holds: string | null = null) =>
+    ({ id, version: 1, kind: "weekly" as const, status, phases: [], result_text: null, refusal: null, holds, started_at: "", finished_at });
   const at = (...checks: ReturnType<typeof check>[]) => openCheck({ checks } as unknown as Parameters<typeof openCheck>[0])?.id ?? null;
   expect([at(), at(check("a", "passed", "x")), at(check("a", "passed", "x"), check("b", "refused", null)), at(check("b", "pending", null))]).toEqual([null, null, "b", "b"]);
+  expect(at(check("m", "refused", null, "Идёт…"), check("c", "pending", null))).toBe("m");   // потерян её шаг: «Повторить» — о ней, а не об открытой позже
   expect(openCheck(null)).toBeNull();
 });
 

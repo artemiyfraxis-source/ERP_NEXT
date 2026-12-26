@@ -115,11 +115,15 @@ def test_session_machine_is_a_nonempty_workflow_reference_not_a_cross_module_fk(
 
 def test_production_session_subset_has_no_warehouse_dependencies():
     from app.modules.identity.infrastructure import IdentityUserRow
-    from app.modules.production.infrastructure import ProductionInstrumentRow, ProductionOperationRow, ProductionTaskRow
+    from app.modules.production.infrastructure import (ProductionInstrumentFileRow, ProductionInstrumentRow,
+                                                       ProductionOperationRow, ProductionTaskRow)
     from app.modules.production.vna_check_infrastructure import VnaCheckRow  # bench calibration's journal row (0205)
+    from app.modules.production.vna_control_infrastructure import (  # a weekly row's curve and its appointment (0274)
+        VnaControlStandardRow, VnaControlUseRow, VnaReferenceCurveRow)
 
     rows = (IdentityUserRow, ProductionInstrumentRow, ProductionTaskRow, ProductionOperationRow, VnaCheckRow,
-            VnaSessionRow, VnaCommandRow, VnaArtifactRow)
+            VnaSessionRow, VnaCommandRow, VnaArtifactRow, ProductionInstrumentFileRow, VnaControlStandardRow,
+            VnaControlUseRow, VnaReferenceCurveRow)
     metadata = MetaData()
     for row in rows:
         row.__table__.to_metadata(metadata)

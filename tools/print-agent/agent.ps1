@@ -49,6 +49,8 @@
  на прибор не отправлялась, — ERP отдаст её снова.
  S2VNA, занятая своим окном, спрашивается ещё дважды (экран, чтение прибора, профиль, подготовка, возврат настроек). Квитанция
  остановки сообщает, осталась ли калибровка на приборе, — раньше всегда «стёрта».
+ ВАЦ, тип меры «КЗ» (2.16.1, 22.12.2026): по РЭ S2VNA принимает SHORt, а отвечает SHOR — агент понимает оба слова. Раньше read_kit
+ молча пропускал меры КЗ, и ежемесячная проверка остановилась бы на них.
 #>
 [CmdletBinding()]
 param(
@@ -73,7 +75,7 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 
 $script:LogMaxBytes = 1MB
 # Версия агента: сервер читает эту строку из файла и сравнивает с тем, что агент сообщил (поднять число при каждом изменении).
-$script:AgentVersion = '2.16.0'
+$script:AgentVersion = '2.16.1'
 $script:VnaIdnNextProbe = [datetime]::MinValue
 $script:TaskName = 'Fraxis — печать этикеток'
 $script:HeartbeatEverySec = 120
@@ -3328,6 +3330,7 @@ function Get-S2ManualDefinition {
         foreach ($property in $required) {
             if ($null -eq $standard.properties.$property) { throw 'ВАЦ: неполное определение меры SOLT' }
             $value = Invoke-S2Io $Scpi "$prefix.STAN($($standard.index)).$property"
+            if ($property -ceq 'TYPE' -and $value -ceq 'SHOR') { $value = 'SHORT' }   # as in Get-S2KitStandardType
             Assert-VnaEqual $value $standard.properties.$property ('мера SOLT ' + $property)
             $values[$property] = $value
         }
@@ -4256,8 +4259,11 @@ function ConvertTo-VnaKitNumber {
 function Get-S2KitStandardType {
     param($Scpi, [int]$Index)
     # $null: S2VNA rejected the index (no such standard) or has no type for it.
+    # TYPE is set by the SCPI word and answered by its short form, {OPEN|SHOR|LOAD|THRU|UTHR|SLID|DATA|NONE} (РЭ ч. 2, вер. 26.1,
+    # с. 1804-1805). Of the four types ERP knows only SHORt has a short form of its own; both spellings are the short.
     try { $type = ([string](Invoke-S2Io $Scpi "SENSe(1).CORRection.COLLect.CKIT.STAN($Index).TYPE")).Trim().ToUpperInvariant() } catch { return $null }
     if (-not $type) { return $null }
+    if ($type -ceq 'SHOR') { return 'SHORT' }
     return $type
 }
 function Read-S2KitStandards {

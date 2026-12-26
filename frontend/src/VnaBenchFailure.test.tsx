@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { VnaBench } from "./VnaBench";
 import { productionApi } from "./api";
@@ -194,12 +194,74 @@ it("a lost phase of a check: «Повторить» is the main key only while n
   expect(retry).not.toHaveBeenCalled();
 });
 
+it("a lost step of a check: one key repeats it and one sentence says what else can be done; an item chosen meanwhile is taken off first", async () => {
+  const phases = [1, 2, 3].map((no) => ({ key: "si009", label: "Контрольный переход ВО.004", status: no === 1 ? "passed" as const : "pending" as const, connection_no: no, connections_total: 3, result_text: null }));
+  const check = { id: "k1", version: 41, kind: "reference" as const, mode: "reference" as const, status: "refused" as const, phases, result_text: null, refusal: null, holds: "Идёт съёмка эталонной кривой: сначала закончите её", on_cables: { text: "Снимите ВО.004 с кабелей", press: "p1" }, started_at: FROM, finished_at: null };
+  vi.spyOn(vnaBenchApi, "plan").mockRejectedValue(new Error("план здесь не важен"));
+  show({ ...state({ checks: [check], failure: { ...UNSENT, name: "контрольный переход ВО.004", target: null, through: null, chain_token: null, capture: null, check_id: "k1", mode: "reference" } }),
+    due: [{ kind: "weekly", due_at: null, last_at: null, status: "due" }] });
+  const repeat = () => screen.getByRole("button", { name: "Повторить: контрольный переход ВО.004" }), main = () => [...document.querySelectorAll<HTMLButtonElement>(".vna-bench button.primary")].map((key) => key.textContent);
+  const strip = (await screen.findByRole("button", { name: "Повторить: контрольный переход ВО.004" })).closest("[role=alert]")!;
+  expect(strip.querySelector(".machine-muted")).toHaveTextContent(/^Не помогает — «···» → «Прервать сеанс»\.$/);
+  expect(main()).toEqual(["Повторить: контрольный переход ВО.004"]);
+  expect([document.querySelector(".vb-notice"), document.querySelectorAll(".vb-keys button").length]).toEqual([null, 0]);   // ни «Продолжить проверку», ни строки о сроках
+  expect(document.querySelector(".vb-read")).toHaveTextContent(/^Проверка ВАЦ: эталонная кривая, подключение 2 из 3\.$/);
+  await choose(si("СИ.035"));
+  await waitFor(() => expect(strip).toHaveTextContent("«Повторить» снимет фазу проверки: контрольный переход ВО.004. Уберите изделие со схемы."));
+  expect([main(), (repeat() as HTMLButtonElement).disabled]).toEqual([["Убрать изделие"], true]);
+  fireEvent.click(within(strip as HTMLElement).getByRole("button", { name: "Убрать изделие" }));
+  await waitFor(() => expect(main()).toEqual(["Повторить: контрольный переход ВО.004"]));
+});
+
+it("a lost sweep of an item, and the control adapter may be on the cables: it comes off first, «Повторить» is second and waits — and leads again after the word", async () => {
+  const check = { id: "k1", version: 41, kind: "weekly" as const, status: "passed" as const, phases: [], result_text: null, refusal: null, on_cables: { text: "Снимите ВО.004 с кабелей", press: "p7" }, started_at: FROM, finished_at: "x" };
+  vi.spyOn(vnaBenchApi, "plan").mockRejectedValue(new Error("план здесь не важен"));
+  const before = lost(si("СИ.035"), "СИ.035", "через СИ.061 (порт 1)"), after = lost(si("СИ.035"), "СИ.035", "через СИ.061 (порт 1)");
+  before.session!.checks = [check]; after.session!.checks = [{ ...check, on_cables: null }];
+  const said = vi.spyOn(vnaBenchApi, "pieceRemoved").mockImplementation(async () => { vi.spyOn(vnaBenchApi, "state").mockResolvedValue(after); return after; }), retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(after);
+  show(before);
+  const main = () => [...document.querySelectorAll<HTMLButtonElement>(".vna-bench button.primary")].map((key) => key.textContent), repeat = () => screen.getByRole("button", { name: "Повторить: СИ.035" });
+  await waitFor(() => expect(main()).toEqual(["Снято — к изделиям"]));
+  await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
+  for (let turn = 0; turn < 3; turn += 1) await act(async () => {});   // план ответил: дальше клавишу держит только слово о кабелях
+  expect([repeat().className, (repeat() as HTMLButtonElement).disabled]).toEqual(["secondary", true]);
+  expect(repeat().closest("[role=alert]")!.querySelector(".vna-failure-text")!.textContent).toBe(
+    "Команда не дошла до ВАЦ — ПК не получил ответ ERP. Снимите ВО.004 с кабелей и подтвердите, потом подключите СИ.035 через СИ.061 (порт 1) и нажмите «Повторить».Не помогает — «···» → «Прервать сеанс».ПодробностиThe operation has timed out.");
+  expect([document.querySelector(".vb-lamp strong")!.textContent, document.querySelector(".vb-read")!.textContent]).toEqual(["Кабели заняты", "Снимите ВО.004 с кабелей"]);
+  await choose(si("СИ.009"));   // выбрано другое: первым всё равно снимают меру
+  await waitFor(() => expect(repeat().closest("[role=alert]")).toHaveTextContent("Снимите ВО.004 с кабелей и подтвердите. Потерян замер СИ.035 через СИ.061 (порт 1)."));
+  expect(main()).toEqual(["Снято — к изделиям"]);
+  await choose(si("СИ.035"));
+  fireEvent.click(await screen.findByRole("button", { name: "Снято — к изделиям" }));
+  await waitFor(() => expect(said).toHaveBeenCalledExactlyOnceWith("s1", 41, "p7"));
+  await waitFor(() => expect(main()).toEqual(["Повторить: СИ.035"]));   // потерянный шаг на месте
+  await waitFor(() => expect(repeat()).toBeEnabled());
+  fireEvent.click(repeat());
+  await waitFor(() => expect(retry).toHaveBeenCalledOnce());
+});
+
+it("a screen lost while a check holds the stand: the check may be gone on with, no item is advised", async () => {
+  const check = { id: "k1", version: 41, kind: "monthly" as const, status: "refused" as const, phases: [], result_text: null, refusal: null, holds: "Идёт ежемесячная проверка ВАЦ: сначала закончите её", on_cables: { text: "Снимите меру КЗ розетка 6650F27-DF с кабелей", press: "p1" }, started_at: FROM, finished_at: null };
+  show(state({ checks: [check], failure: { ...UNSENT, name: null, target: null, through: null, chain_token: null, capture: null, check_id: null } }));
+  const strip = (await screen.findByRole("button", { name: "Повторить" })).closest("[role=alert]")!;
+  expect(strip).not.toHaveTextContent("выбрать другое изделие");
+  expect(document.querySelector(".vb-keys")).toHaveTextContent("Продолжить проверку ВАЦ");
+});
+
 it("the phase of a check is repeated with the check the screen is in", async () => {
   const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state({ state: "ready", failure: null, error: null, can_retry: false }));
   const check = { id: "k1", version: 41, kind: "weekly" as const, status: "refused" as const, phases: [], result_text: null, refusal: null, started_at: FROM, finished_at: null };
   show(state({ checks: [check], failure: { ...UNSENT, name: "контрольная мера СИ.009", target: null, through: null, chain_token: null, capture: null, check_id: "k1" } }));
   fireEvent.click(await screen.findByRole("button", { name: "Повторить: контрольная мера СИ.009" }));
   await waitFor(() => expect(retry).toHaveBeenCalledExactlyOnceWith("s1", 41, { check_id: "k1" }, null));
+});
+
+it("a lost connection of a new reference curve is repeated by its name: without it the server takes the page for one that knows no curves", async () => {
+  const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state({ state: "ready", failure: null, error: null, can_retry: false }));
+  const check = { id: "k1", version: 41, kind: "reference" as const, mode: "reference" as const, status: "refused" as const, phases: [], result_text: null, refusal: null, started_at: FROM, finished_at: null };
+  show(state({ checks: [check], failure: { ...UNSENT, name: "контрольный переход ВО.004", target: null, through: null, chain_token: null, capture: null, check_id: "k1", mode: "reference" } }));
+  fireEvent.click(await screen.findByRole("button", { name: "Повторить: контрольный переход ВО.004" }));
+  await waitFor(() => expect(retry).toHaveBeenCalledExactlyOnceWith("s1", 41, { check_id: "k1", mode: "reference" }, null));
 });
 
 it("stopping a calibrated session names the calibration that will be erased; «Не прерывать» sends nothing", async () => {

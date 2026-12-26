@@ -382,6 +382,40 @@ Describe 'Instrument state verdicts' {
     }
 }
 
+Describe 'Weekly and monthly checks belong to the ERP bench' {
+    $refusal = 'Еженедельную и ежемесячную проверки выполняйте на рабочем месте ВАЦ в ERP'
+    It 'refuses both outside the training mode' {
+        { Assert-VnaPeriodicCheckAllowed } | Should Throw $refusal
+        { Assert-VnaPeriodicCheckAllowed -Offline:$false } | Should Throw $refusal
+        { Assert-VnaPeriodicCheckAllowed -Offline } | Should Not Throw
+    }
+    It 'asks it first in items 12 and 13, before the calibration, the login and any sweep' {
+        $errors = $null; $tokens = $null
+        $tree = [Management.Automation.Language.Parser]::ParseFile((Join-Path $here '..\vna-measure.ps1'), [ref]$tokens, [ref]$errors)
+        @($errors).Count | Should Be 0
+        $clauses = @($tree.FindAll({ param($node) $node -is [Management.Automation.Language.SwitchStatementAst] }, $true) | ForEach-Object { $_.Clauses })
+        foreach ($item in '12', '13') {
+            $body = @($clauses | Where-Object { $_.Item1.Value -eq $item })
+            $body.Count | Should Be 1
+            $body[0].Item2.Statements[0].Extent.Text | Should Be 'Assert-VnaPeriodicCheckAllowed -Offline:$Offline'
+        }
+    }
+    It 'marks both lines of the menu and still teaches them in the training mode' {
+        $script:answers = New-Object 'System.Collections.Generic.Queue[string]'
+        foreach ($answer in @('12','13','0')) { $script:answers.Enqueue($answer) }
+        Mock Read-Host { if ($script:answers.Count -eq 0) { throw 'Unexpected extra prompt' }; $script:answers.Dequeue() }
+        $script:menuOutput = New-Object 'System.Collections.Generic.List[string]'
+        Mock Write-Host { param($Object); $script:menuOutput.Add([string]$Object) }
+        Start-VnaMeasure -Offline -DataDirectory (Join-Path $TestDrive 'periodic-menu')
+        $output = $script:menuOutput -join "`n"
+        $output | Should Match '12 Еженедельно: контрольная мера \(выполняется в ERP; здесь — учебный режим\)'
+        $output | Should Match '13 Ежемесячно: меры 6650F27 \(выполняется в ERP; здесь — учебный режим\)'
+        @($script:menuOutput | Where-Object { $_ -match 'Сначала выполните калибровку АКМ' }).Count | Should Be 2
+        $output | Should Not Match $refusal
+        $script:answers.Count | Should Be 0
+    }
+}
+
 Describe 'Offline chart menu and lost correction' {
     It 'applies the menu six screen and restores the initial display without recalibrating' {
         $script:answers = New-Object 'System.Collections.Generic.Queue[string]'
