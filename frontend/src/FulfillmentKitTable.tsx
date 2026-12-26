@@ -488,6 +488,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
   const queue = useRef<Array<{ code: string; typed: boolean }>>([]);
   /** Код, который сейчас у сервера, — первым в «Ставлю в резерв…». */
   const current = useRef<string[]>([]);
+  const [undoing, setUndoing] = useState(false);
   const showQueue = () => { if (alive.current) setSending([...current.current, ...queue.current.map((item) => item.code)]); };
   // Очередь живёт дольше одной отрисовки: занято ли окно и какие строки сейчас — по последней.
   const now = useRef({ busy, rows });
@@ -575,16 +576,19 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
     if (working.current || now.current.busy) return;
     const win = root.current?.closest("[data-page-window]");
     working.current = true;
-    // Таблицу сняли с экрана — ответ, который ещё в пути, следующих кодов не отправляет.
-    while (alive.current && !now.current.busy && queue.current.length) {
-      const next = queue.current.shift()!;
-      current.current = [next.code];
+    try {
+      // Таблицу сняли с экрана — ответ, который ещё в пути, следующих кодов не отправляет.
+      while (alive.current && !now.current.busy && queue.current.length) {
+        const next = queue.current.shift()!;
+        current.current = [next.code];
+        showQueue();
+        await serverScan(next.code, next.typed, win);
+      }
+    } finally {
+      working.current = false;
+      current.current = [];
       showQueue();
-      await serverScan(next.code, next.typed, win);
     }
-    working.current = false;
-    current.current = [];
-    showQueue();
   }
   useEffect(() => { if (!busy) void pump(); }, [busy]);  // eslint-disable-line react-hooks/exhaustive-deps
   async function serverScan(code: string, typed: boolean, win: Element | null | undefined) {
@@ -641,6 +645,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
     const scan = note.scan;
     if (!scan?.scan_id) return;
     const win = root.current?.closest("[data-page-window]");
+    setUndoing(true);
     try {
       await fulfillmentApi.undoScan(scan.project || project, scan.scan_id, scan.versions);
       if (alive.current) dropNote(note.id);
@@ -650,7 +655,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
       if (alive.current) dropNote(note.id);
       tell(win, scanNote("err", failureText(reason, "Не удалось отменить"), note.code));
       if (!(reason instanceof ApiError) || reason.status === 409) await reload?.();
-    }
+    } finally { if (alive.current) setUndoing(false); }
   });
 
   /** Позиция для «Несколько ГРН» и «Есть, не заведено»: что ещё ждёт каждая КБ. */
@@ -720,13 +725,15 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
   const lookalikes = rows.filter((row) => row.action === "pick").length;
   const otherUnits = rows.filter((row) => row.action === "unit").length;
   const waitingRows = rows.filter((row) => row.item.group !== "picked").length;
+  // «Не найдено» — только когда так у всех: у взятой частично или занятой партия есть, просто её больше не хватает.
+  const noneFound = rows.every((row) => row.item.group === "picked" || (row.item.group === "absent" && !row.reason && num(row.item.taken) === 0));
   return <div ref={root} className={`kit-table${narrow ? " is-narrow" : ""}${nothingPicked ? " is-unpicked" : ""}`}>
     <div className="kit-scan-row"><form className="kit-scan" onSubmit={submit}>
       <input data-kit-scan="" type="search" value={query} autoFocus autoComplete="off" aria-label="Скан ГРН или поиск по набору"
         placeholder="Скан ГРН — коробка встанет в резерв; слова — поиск" title="Скан ловится во всём окне — в поле щёлкать не нужно. Слова ищут по позиции, артикулу, месту и ГРН"
         onChange={(event) => setQuery(event.target.value)} />
     </form><KbLegend /></div>
-    {pending && <div className="kit-note-line is-wait" role="status">Ставлю в резерв: {sending[0]}{sending.length > 1 ? ` · в очереди ещё ${sending.length - 1}` : ""}</div>}
+    {pending && <div className="kit-note-line is-wait" role="status">{undoing ? "Отменяю" : "Ставлю в резерв"}: {sending[0]}{sending.length > 1 ? ` · в очереди ещё ${sending.length - 1}` : ""}</div>}
     {notes.slice(0, NOTES_SHOWN).map((note) => <div key={note.id} className={`kit-note-line is-${note.tone}`} role={note.tone === "ok" ? "status" : "alert"}>
       <span>{note.text}{note.tone === "ask" && ". Поставить в резерв заказу, который её ждёт?"}</span>
       {note.tone === "ask" && <button type="button" className="secondary small" disabled={locked} onClick={() => void giveElsewhere(note)}>Поставить другому заказу</button>}
@@ -838,7 +845,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
       take={canEdit && takeable.length > 0 ? { id: "take", label: `Взять отмеченные (${marked.length})`, run: take, disabled: !marked.length } : undefined}
       note={<>{canEdit && takeable.length > 0 && <span>Отмечено <b>{marked.length}</b> из {waitingRows}{marked.length > 0 && <> · в резерв: <b>{takeTotals(marked)}</b></>}</span>}
         {canEdit && !takeable.length && waitingRows > 0 && <span>{[lookalikes ? `Проверьте похожие партии: ${lookalikes} поз.` : "", otherUnits ? `Исправьте единицу: ${otherUnits} поз.` : ""].filter(Boolean).join(" · ")
-          || `Со склада больше взять нечего: ждут ${waitingRows} поз.`}</span>}
+          || (noneFound ? `Со склада взять нечего: не найдено ${waitingRows} поз.` : `Со склада больше взять нечего: ждут ${waitingRows} поз.`)}</span>}
         {why}</>} />
     {fixing && <CorrectUnitWindow request={fixing.pair.request} line={fixing.pair.line} project={projectOf(fixing.pair.request)} lotUnit={fixing.unit} close={() => setFixing(null)}
       done={(message) => run(async () => ({ message }))} />}

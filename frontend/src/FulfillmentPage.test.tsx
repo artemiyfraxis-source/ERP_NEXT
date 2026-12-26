@@ -966,7 +966,7 @@ it("counts a line «нет на складе» as waiting on its КБ chip and n
   expect(within(tabs).getByRole("tab", { name: "КБ2 · ждут 1 (нет 1) — нет" })).toHaveAttribute("data-kb", "none");
   // Брать со склада нечего — главной кнопки «Взять отмеченные (0)» нет, вместо неё сказано почему.
   expect(screen.queryByRole("button", { name: /^Взять отмеченные/ })).not.toBeInTheDocument();
-  expect(screen.getByText("Со склада взять нечего: не найдено 1 поз.")).toBeInTheDocument();
+  expect(screen.getByText("Со склада больше взять нечего: ждут 1 поз.")).toBeInTheDocument();
 });
 
 it("picks several lots for every КБ at once, previews the FIFO split and reports what was assigned", async () => {
