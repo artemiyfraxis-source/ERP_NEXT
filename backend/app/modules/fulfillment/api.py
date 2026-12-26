@@ -31,6 +31,7 @@ from app.workflows.fulfillment_links import links_for_requests
 from app.workflows.kit_pick_scan import pick_scan, pick_scan_any
 from app.workflows.kitset_reserve import spec_wants
 from app.workflows.kit_pieces import delivered_pieces_for, over_reported
+from app.workflows.kit_project_state import cancelled_projects_for_requests
 from app.workflows.kit_arrival import KitArrival, arrivals_for_requests
 from app.workflows.kit_start import KitStart, customers_for_requests, starts_for_requests
 from app.shared.warehouse_location import SHELF_LETTERS, configured_rack_layout, place_code
@@ -62,7 +63,6 @@ from .application import (
     bind_project_lots,
     set_absent,
     set_off_book,
-    build_issue_print_sheet,
     build_issue_return_sheet,
     cancel_fulfillment,
     close_issued,
@@ -87,14 +87,16 @@ from .application import (
     issue_picked,
     mark_ready,
     mark_returned,
+    position_count,
     return_to_kitting,
     return_to_stock,
     unbind_lot,
 )
 from .domain import (
     PORTION_FROM, DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError,
-    Receiver, kit_title, plural, project_of,
+    Receiver, kit_title, plural, project_of, shown_quantity,
 )
+from .issue_sheet import build_issue_print_sheet
 from .pick_found import (
     FOUND,
     BindFoundCommand,
@@ -375,7 +377,7 @@ def _results(http_request: Request, requests) -> list[dict]:
 def _conflict_detail(error: Exception) -> str:
     """409 text of a write the database refused: the live-kit UNIQUE (two presses at once) gets its own words."""
     if "uq_fulfillment_requests_live_kit" in str(error) or "fulfillment_requests.project_key" in str(error):
-        return "Заявка на эту КБ проекта уже есть (создана только что) — обнови экран"
+        return "Заявка на эту КБ проекта уже есть (создана только что) — обновите экран"
     return "Конкурентное изменение: обновите данные"
 
 
@@ -447,11 +449,17 @@ def requests(
     customers = (
         customers_for_requests(page, getattr(http_request.app.state, "production_read_uow_factory", None)) if starts else None
     )
+    # «Проект отменён» (обход 26.12): отмена проекта заявку и её резерв не снимает — доска и окно говорят об этом сами.
+    cancelled = (
+        cancelled_projects_for_requests(page, getattr(http_request.app.state, "production_read_uow_factory", None)) if starts else None
+    )
     results = []
     for request in page:
         result = _result(request, kit_starts.get(request.id)) if kit_starts is not None else _result(request)
         if customers is not None:
             result["customer"] = customers.get(request.id, "")
+        if cancelled is not None:
+            result["project_cancelled"] = cancelled[request.id]
         for line in result["lines"]:
             line["links"] = links.get(UUID(line["id"]), [])
             if arrivals is not None:
@@ -668,13 +676,13 @@ def print_issue(
 
 
 def _issue_sheet(request: FulfillmentRequest, now: datetime, uow: UnitOfWork) -> PrintSheet:
-    """Лист выдачи с «Набрано»: артикул каждой взятой партии — как его помнит склад."""
-    articles: dict[UUID, str] = {}
-    for line in request.lines:
-        if line.lot is not None and line.lot.lot_id not in articles:
-            lot = uow.warehouse.get(line.lot.lot_id)
-            articles[line.lot.lot_id] = lot.article if lot is not None else ""
-    return build_issue_print_sheet(request, now, lot_articles=articles)
+    """Лист выдачи: взятые партии — как их помнит склад сейчас, ждущие строки — с партиями, которые предлагает набор."""
+    offers = ({position.line_id: position for position in found_for_request(uow, request.id, now.date())}
+              if any(line.waiting for line in request.lines) else {})
+    wanted = {line.lot.lot_id for line in request.lines if line.lot is not None}
+    wanted |= {lot.lot_id for offer in offers.values() for lot in offer.lots}
+    stock = {lot_id: lot for lot_id in wanted if (lot := uow.warehouse.get(lot_id)) is not None}
+    return build_issue_print_sheet(request, now, stock, offers)
 
 
 @router.get("/{request_id}/return-sheet")
@@ -710,6 +718,7 @@ def create(
             short_note=tuple(payload.short_note),
             actor=principal.actor,
             now=now,
+            typed_deadline=True,
         ),
         uow_factory(),
     ))
@@ -891,14 +900,14 @@ def bind_lots_for_project(
     label = payload.name or payload.article
     if payload.off_book:
         marked = sum((item.quantity for item in result.bound), Decimal("0"))
-        message = f"«{label}»: есть, но не заведено — {_number(marked)} {result.unit}".rstrip() + f" в {kbs} КБ"
+        message = f"«{label}»: есть, но не заведено — {shown_quantity(marked)} {result.unit}".rstrip() + f" в {kbs} КБ"
         if result.short > 0:
-            message += f"; не хватает {_number(result.short)} {result.unit}".rstrip() + " — эти позиции ждут поставки"
+            message += f"; не хватает {shown_quantity(result.short)} {result.unit}".rstrip() + " — эти позиции ждут поставки"
         message += "."
     else:
         message = f"«{label}»: партии привязаны — строк {len(result.bound)} в {kbs} КБ."
         if result.short > 0:
-            message += f" Не хватает {_number(result.short)} {result.unit}".rstrip() + " — эти позиции ждут поставки."
+            message += f" Не хватает {shown_quantity(result.short)} {result.unit}".rstrip() + " — эти позиции ждут поставки."
     return {
         "bound": [{
             "request_id": str(item.request_id),
@@ -930,7 +939,7 @@ def _guarded(operation):
     except ConcurrentFulfillmentUpdate as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except KeyError as error:
-        raise HTTPException(status_code=404, detail="Партия или заявка не найдена — обнови экран") from error
+        raise HTTPException(status_code=404, detail="Партия или заявка не найдена — обновите экран") from error
     except (IntegrityError, StaleDataError) as error:
         raise HTTPException(status_code=409, detail=_conflict_detail(error)) from error
     except OperationalError as error:
@@ -1063,8 +1072,9 @@ def project_found(
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """Окно проекта: каждая позиция открытых заявок проекта (КБ по порядку) — «найдено» (точные выдаваемые партии
-    покрывают строку тем, что ей даст резерв), «похоже» (короткая партия, другая единица, нечёткое совпадение), «нет»,
-    «набрано». Только чтение."""
+    покрывают строку тем, что ей даст резерв), «похоже» (короткая партия, другая единица, нечёткое совпадение), «нет»
+    (`note` — кто держит партию, если она есть), «набрано». `items` — позиции по всем КБ заказа, включая полку выдачи и
+    выданные (`kbs[].closed`, `issued`); `positions` и `counts` — только то, что ещё набирают. Только чтение."""
     project = project.strip()
     with uow_factory() as uow:
         positions, items = found_with_items(uow, project, now.date())
@@ -1080,10 +1090,11 @@ def _item(item: FoundItem) -> dict:
     return {
         "key": item.key, "article": item.article, "name": item.name, "unit": item.unit,
         "need": _number(item.need), "taken": _number(item.taken), "waiting": _number(item.waiting),
-        "take": _number(item.take), "group": item.group, "note": item.note, "match": item.match,
+        "take": _number(item.take), "issued": _number(item.issued), "group": item.group, "note": item.note,
+        "match": item.match,
         "kbs": [{
             "request_id": str(kb.request_id), "kb": kb.kb, "need": _number(kb.need), "taken": _number(kb.taken),
-            "waiting": _number(kb.waiting), "take": _number(kb.take),
+            "waiting": _number(kb.waiting), "take": _number(kb.take), "issued": _number(kb.issued), "closed": kb.closed,
         } for kb in item.kbs],
         "lots": [{
             "lot_id": str(lot.lot_id), "grn": lot.grn, "package": lot.package, "free": _number(lot.free),
@@ -1211,8 +1222,8 @@ def take_lines_route(
     message = f"Взято {len(taken)} из {len(result.outcomes)} поз."
     if partly:
         message += " Частично: " + "; ".join(
-            f"{outcome.name}{f' ({outcome.kb})' if outcome.kb else ''} — {_number(outcome.taken)} из "
-            f"{_number(outcome.taken + outcome.short)} {outcome.unit}".rstrip() for outcome in partly[:5]
+            f"{outcome.name}{f' ({outcome.kb})' if outcome.kb else ''} — {shown_quantity(outcome.taken)} из "
+            f"{shown_quantity(outcome.taken + outcome.short)} {outcome.unit}".rstrip() for outcome in partly[:5]
         ) + (f"; и ещё {len(partly) - 5}" if len(partly) > 5 else "") + "."
     if refused:
         message += " Не взято: " + "; ".join(
@@ -1344,7 +1355,7 @@ def _handout_location(payload: ReadyPayload) -> str:
         return code
     location = str(payload.handout_location or "").strip()
     if not location:
-        raise HTTPException(status_code=422, detail="Укажи место выдачи — без него комплект на полке не найти.")
+        raise HTTPException(status_code=422, detail="Укажите место выдачи — без него комплект на полке не найти.")
     return location
 
 
@@ -1409,8 +1420,15 @@ def delete(
         raise HTTPException(status_code=404, detail="Заявка на выдачу не найдена") from error
     except (IntegrityError, StaleDataError) as error:
         raise HTTPException(status_code=409, detail="Конкурентное изменение: обновите данные") from error
-    return {"message": f"Заявка удалена: позиций {result.lines}"
-            + (f", снят резерв с {result.freed} партий" if result.freed else "") + "."}
+    return {"message": f"Заявка удалена: {_positions(result.positions)}" + (
+        f", резерв снят с {plural(result.freed_lots, 'партии', 'партий', 'партий')}" if result.freed_lots else "") + "."}
+
+
+def _positions(count: int, lots: int | None = None) -> str:
+    """«3 позиции», «3 позиции, 4 партии» — a position counts once however many lots it took; the lots are named only
+    when their number differs (as the window counts, `FulfillmentPortion.positionsWithLots`)."""
+    text = plural(count, "позиция", "позиции", "позиций")
+    return text if lots is None or lots == count else f"{text}, {plural(lots, 'партия', 'партии', 'партий')}"
 
 
 def _version_command(request_id: UUID, payload: VersionPayload, principal: Principal, now: datetime):
@@ -1450,12 +1468,12 @@ def issue_picked_route(
 
     body = _run(operation)
     result = holder["result"]
-    issued_lines = sum(1 for line in result.issued.lines if line.issued > 0)
+    issued = position_count(line for line in result.issued.lines if line.issued > 0)
     body["extra"] = _result(result.extra)
     # The КБ as the board names it, no request numbers (walkthrough 12.12): the «Довыдача» card is right there.
     body["message"] = (
-        f"Выдано {kit_title(result.issued.purpose, result.issued.number)}: {issued_lines} поз. "
-        f"Остальное ({len(result.extra.lines)} поз.) — в довыдаче."
+        f"Выдано {kit_title(result.issued.purpose, result.issued.number)}: {_positions(issued)}. "
+        f"Остальное ({_positions(position_count(result.extra.lines))}) — в довыдаче."
     )
     return body
 
@@ -1590,9 +1608,7 @@ def _released_text(cut) -> str:
     if not cut.released:
         return ""
     positions = len({(item.line.name.strip().casefold(), item.line.unit.strip().casefold()) for item in cut.released})
-    lots = len({item.line.lot.lot_id for item in cut.released})
-    detail = f", {plural(lots, 'партия', 'партии', 'партий')}" if lots != positions else ""
-    return f" Резерв вернулся на склад: {plural(positions, 'позиция', 'позиции', 'позиций')}{detail}."
+    return f" Резерв вернулся на склад: {_positions(positions, len({item.line.lot.lot_id for item in cut.released}))}."
 
 
 @router.post("/{request_id}/close-remainder")
@@ -1659,12 +1675,14 @@ def issue_selected(
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error.args[0] if error.args else error)) from error
     except (IntegrityError, StaleDataError) as error:
-        raise HTTPException(status_code=409, detail="Конкурентное изменение: обнови экран, ничего не выдано") from error
-    lines = sum(1 for request in issued for line in request.lines if not line.off_book and line.issued > 0)
+        raise HTTPException(status_code=409, detail="Конкурентное изменение: обновите экран, ничего не выдано") from error
+    written_off = [[line for line in request.lines if not line.off_book and line.issued > 0] for request in issued]
+    positions = sum(position_count(lines) for lines in written_off)  # каждая КБ — свои позиции, как в окне выдачи
+    lots = len({line.lot.lot_id for lines in written_off for line in lines if line.lot is not None})
     return {
         "requests": [_result(request) for request in issued],
         "message": f"Выдано: {', '.join(kit_title(request.purpose, request.number) for request in issued)}. "
-                   f"Списано со склада позиций: {lines}.",
+                   f"Списано со склада: {_positions(positions, lots)}.",
     }
 
 

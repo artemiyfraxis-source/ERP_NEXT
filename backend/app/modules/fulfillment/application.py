@@ -59,7 +59,10 @@ from .domain import (
     item_line_key,
     kb_number,
     kb_of,
+    portion_group_key,
     project_of,
+    require_whole_pieces,
+    shown_quantity,
 )
 
 
@@ -179,6 +182,9 @@ class CreateFulfillmentCommand:
     # How many pieces the КБ is (the kitset run, `kb_quantity_of`): a main kit from a kitset is issued in portions by
     # it; None — a manual request, a «Довыдача»: issued whole only.
     kb_quantity: int | None = None
+    # A person types the date («+ Заявка», «Заявка по расчёту»): one that has passed is refused. A project's kits are
+    # sent with the project's own deadline, overdue or not — never refused for it.
+    typed_deadline: bool = False
 
 
 @dataclass(frozen=True)
@@ -892,6 +898,10 @@ def create_fulfillment(
                     "Idempotency key уже использован для другой заявки"
                 )
             return existing
+        if command.typed_deadline and command.deadline is not None and command.deadline < command.now.date():
+            raise FulfillmentValidationError(
+                f"Дедлайн {command.deadline.strftime('%d.%m.%Y')} уже прошёл — укажите сегодняшний день или позже"
+            )
         kit = kit_key(command.purpose) if command.kind is FulfillmentKind.MAIN else None
         live = uow.fulfillment.live_kit_request(*kit) if kit is not None else None
         if live is not None:
@@ -913,7 +923,8 @@ def create_fulfillment(
         )
         # issueCreateTasks_: a line with a picked lot reserves min(need, БАЛАНС − РЕЗЕРВ) right away; what the lot
         # does not cover becomes a row without a lot (waits for a delivery, shows in НЕДОБОР); a lot that is gone or
-        # empty leaves the whole line waiting. The request stays «Новая».
+        # empty leaves the whole line waiting. Every line covered → «Укомплектован», as after «Взять отмеченные»
+        # (walkthrough 26.12: a fully reserved request stayed «Новая» and waited for one more press); otherwise «Новая».
         reserved = 0
         shortfall = [str(note).strip() for note in command.short_note if str(note).strip()]
         for line, lot_id in zip(command.lines, _picked_lots(command)):
@@ -945,11 +956,15 @@ def create_fulfillment(
             uow.warehouse.add(reserved_lot)
             reserved += 1
         written = bool(command.lot_ids or command.short_note)
+        created = request
+        if request.fully_reserved:
+            request = request.mark_complete().stamped(command.now)
         request = replace(request, version=1, shortfall_note="; ".join(shortfall) if written else None)
         uow.fulfillment.add(request)
         _audit(request, "fulfillment.created", command.actor, command.now, {
             "number": request.number, "reserved": reserved, "shortfall": request.shortfall,
         }, uow)
+        _audit_auto_complete(created, request, command.actor, command.now, uow)
         uow.commit()
         return request
 
@@ -982,9 +997,9 @@ def create_extra_issue(command: CreateExtraIssueCommand, uow: UnitOfWork) -> Ful
     request-per-КБ rule; a КБ may get several. Positions are those of the kit (article + name + unit)."""
     reason = re.sub(r"\s+", " ", str(command.reason or "")).strip()
     if not reason:
-        raise FulfillmentValidationError("Укажи причину довыдачи")
+        raise FulfillmentValidationError("Укажите причину довыдачи")
     if not command.lines:
-        raise FulfillmentValidationError("Выбери позиции и количество для довыдачи")
+        raise FulfillmentValidationError("Выберите позиции и количество для довыдачи")
     with uow:
         main = uow.fulfillment.get(command.request_id)
         if main is None:
@@ -1001,6 +1016,7 @@ def create_extra_issue(command: CreateExtraIssueCommand, uow: UnitOfWork) -> Ful
         line = known.get(_item_key(item.article, item.name) + (str(item.unit or "").strip().casefold(),))
         if line is None:
             raise FulfillmentValidationError(f"«{item.name or item.article}» нет в комплекте {main.number}")
+        require_whole_pieces(item.quantity, line.unit, f"«{line.name or line.article}»")
         lines.append(FulfillmentLine.create(
             article=line.article, name=line.name, unit=line.unit, requirement=item.quantity,
         ))
@@ -1117,6 +1133,8 @@ def set_off_book(command: OffBookCommand, uow: UnitOfWork) -> FulfillmentRequest
         details = _off_book_details(line)
         if command.off_book:
             updated = request.mark_off_book(line.id, command.quantity).stamped(command.now)
+            if command.quantity is not None and command.quantity != line.requirement:
+                require_whole_pieces(command.quantity, line.unit, "Сколько есть")
             event = "fulfillment.off_book_marked"
             if command.quantity is not None:
                 details["quantity"] = _display_number(Decimal(command.quantity))
@@ -1285,19 +1303,19 @@ def bind_project_lots(command: BindProjectLotsCommand, uow: UnitOfWork) -> Proje
         if command.off_book and lot_ids:
             raise FulfillmentValidationError("Либо партии, либо «есть, но не заведено» — не вместе")
         if not command.off_book and not lot_ids:
-            raise FulfillmentValidationError("Выбери хотя бы одну партию")
+            raise FulfillmentValidationError("Выберите хотя бы одну партию")
         have = command.off_book_quantity
         if have is not None:
             have = Decimal(have)
             if not command.off_book:
                 raise FulfillmentValidationError("Количество указывают только для «есть, но не заведено»")
             if not have.is_finite() or have <= 0:
-                raise FulfillmentValidationError("Сколько есть — укажи число больше нуля")
+                raise FulfillmentValidationError("Сколько есть — укажите число больше нуля")
 
         for request_id, version in command.versions.items():
             current = uow.fulfillment.get(request_id)
             if current is None or current.version != version:
-                raise ConcurrentFulfillmentUpdate("Заявки проекта изменились после загрузки — обнови экран")
+                raise ConcurrentFulfillmentUpdate("Заявки проекта изменились после загрузки — обновите экран")
 
         def waiting(line: FulfillmentLine) -> bool:
             return (
@@ -1323,7 +1341,7 @@ def bind_project_lots(command: BindProjectLotsCommand, uow: UnitOfWork) -> Proje
         unseen = [request.number for request in requests if request.id not in command.versions]
         if unseen:
             raise ConcurrentFulfillmentUpdate(
-                f"В проекте появились заявки, которых нет на экране ({', '.join(unseen)}) — обнови экран"
+                f"В проекте появились заявки, которых нет на экране ({', '.join(unseen)}) — обновите экран"
             )
         if have is not None:
             waiting_lines = [line for request in requests for line in request.lines if waiting(line)]
@@ -1331,9 +1349,11 @@ def bind_project_lots(command: BindProjectLotsCommand, uow: UnitOfWork) -> Proje
             if have > total:
                 unit_text = f" {waiting_lines[0].unit}" if waiting_lines else ""
                 raise FulfillmentValidationError(
-                    f"Есть {_display_number(have)}{unit_text}, а ждут только {_display_number(total)}{unit_text} — "
-                    "укажи не больше"
+                    f"Есть {shown_quantity(have)}{unit_text}, а ждут только {shown_quantity(total)}{unit_text} — "
+                    "укажите не больше"
                 )
+            if have != total:  # the whole wait is marked as it is, whatever the composition asked for
+                require_whole_pieces(have, waiting_lines[0].unit, "Сколько есть")
 
         lots: list[StockLot] = []
         for lot_id in lot_ids:
@@ -1452,7 +1472,7 @@ class UndoBindingsCommand:
 
 
 def _changed_since_scan(what: str) -> ConcurrentFulfillmentUpdate:
-    return ConcurrentFulfillmentUpdate(f"{what} изменилось после скана — обнови экран и сними резерв вручную")
+    return ConcurrentFulfillmentUpdate(f"{what} изменилось после скана — обновите экран и снимите резерв вручную")
 
 
 def _cover_takes_back(
@@ -1561,9 +1581,9 @@ def undo_project_bindings(command: UndoBindingsCommand, uow: UnitOfWork) -> tupl
         events = uow.audit.for_aggregate(command.scan_id, (SCAN_BOUND, SCAN_UNDONE))
         record = next((event for event in events if event.event_type == SCAN_BOUND), None)
         if record is None or project_key(record.details.get("project", "")) != key:
-            raise FulfillmentValidationError("Скан не найден — отмени привязку вручную")
+            raise FulfillmentValidationError("Скан не найден — отмените привязку вручную")
         if any(event.event_type == SCAN_UNDONE for event in events):
-            raise ConcurrentFulfillmentUpdate("Скан уже отменён — обнови экран")
+            raise ConcurrentFulfillmentUpdate("Скан уже отменён — обновите экран")
         bindings = list(_scan_bindings(record.details))
         if not bindings:
             raise FulfillmentValidationError("Скан ничего не зарезервировал — отменять нечего")
@@ -1573,7 +1593,7 @@ def undo_project_bindings(command: UndoBindingsCommand, uow: UnitOfWork) -> tupl
                 continue
             request = uow.fulfillment.get(binding.request_id)
             if request is None:
-                raise ConcurrentFulfillmentUpdate("Заявка скана не найдена — обнови экран")
+                raise ConcurrentFulfillmentUpdate("Заявка скана не найдена — обновите экран")
             if project_key(project_of(request.purpose)) != key:
                 raise FulfillmentValidationError(f"Заявка {request.number} не из проекта {command.project}")
             if command.versions.get(request.id) != request.version:
@@ -1591,7 +1611,7 @@ def undo_project_bindings(command: UndoBindingsCommand, uow: UnitOfWork) -> tupl
                 raise _changed_since_scan("Позиция")
             lot = lots.get(binding.lot_id) or uow.warehouse.get(binding.lot_id)
             if lot is None:
-                raise ConcurrentFulfillmentUpdate("Партия пропала со склада — обнови экран")
+                raise ConcurrentFulfillmentUpdate("Партия пропала со склада — обновите экран")
             returned = _give_back_taken(
                 binding, request, lot, command.actor, command.now, uow, command.spec_wants,
             )
@@ -1966,10 +1986,10 @@ def issue_batch(command: IssueBatchCommand, uow: UnitOfWork) -> tuple[Fulfillmen
         for request_id, version in command.versions:
             request = uow.fulfillment.get(request_id)
             if request is None:
-                raise KeyError("Заявка на выдачу не найдена — обнови экран")
+                raise KeyError("Заявка на выдачу не найдена — обновите экран")
             if request.version != version:
                 raise ConcurrentFulfillmentUpdate(
-                    f"{kit_label(request)}: заявка изменилась после загрузки — обнови экран. Ничего не выдано."
+                    f"{kit_label(request)}: заявка изменилась после загрузки — обновите экран. Ничего не выдано."
                 )
             if request.status not in ISSUABLE or not request.fully_reserved:
                 reason = _refuse_status(request) if request.status not in ISSUABLE else "комплект собран не целиком"
@@ -2613,7 +2633,9 @@ class DeleteFulfillmentCommand:
 class DeletedFulfillment:
     number: str
     lines: int
-    freed: int
+    freed: int  # lines whose reserve went back (the journal's number)
+    positions: int = 0  # positions a person sees: a position split between lots counts once
+    freed_lots: int = 0
 
 
 def delete_fulfillment(command: DeleteFulfillmentCommand, uow: UnitOfWork) -> DeletedFulfillment:
@@ -2623,13 +2645,14 @@ def delete_fulfillment(command: DeleteFulfillmentCommand, uow: UnitOfWork) -> De
         request = uow.fulfillment.get(command.request_id)
         if request is None:
             raise KeyError(f"Fulfillment request not found: {command.request_id}")
-        issued = [line for line in request.lines if line.issued > 0]
+        issued = position_count(line for line in request.lines if line.issued > 0)
         if issued:
             raise FulfillmentValidationError(
-                f"Заявка {request.number} уже выдавалась (позиций с выдачей: {len(issued)}). "
-                "Удалять её нельзя — это документ проведённого списания. Оформи возврат."
+                f"Заявка {request.number} уже выдавалась (позиций с выдачей: {issued}). "
+                "Удалять её нельзя — это документ проведённого списания. Оформите возврат."
             )
         freed = 0
+        freed_lots: set[UUID] = set()
         for line in request.lines:
             if line.lot is None or line.reserved <= 0:
                 continue
@@ -2638,12 +2661,20 @@ def delete_fulfillment(command: DeleteFulfillmentCommand, uow: UnitOfWork) -> De
                 raise KeyError(f"Warehouse lot not found: {line.lot.lot_id}")
             uow.warehouse.add(lot.release_reserve(line.reserved))
             freed += 1
+            freed_lots.add(line.lot.lot_id)
         uow.fulfillment.delete(request.id)
         _audit(request, "fulfillment.deleted", command.actor, command.now, {
             "number": request.number, "lines": len(request.lines), "freed": freed,
         }, uow)
         uow.commit()
-        return DeletedFulfillment(number=request.number, lines=len(request.lines), freed=freed)
+        return DeletedFulfillment(number=request.number, lines=len(request.lines), freed=freed,
+                                  positions=position_count(request.lines), freed_lots=len(freed_lots))
+
+
+def position_count(lines: Iterable[FulfillmentLine]) -> int:
+    """How many positions the lines are, as the windows count them: article + name + unit; the lots, marks and issued
+    parts of one position are one."""
+    return len({portion_group_key(line) for line in lines})
 
 
 def _display_number(value: Decimal) -> str:
@@ -2651,7 +2682,7 @@ def _display_number(value: Decimal) -> str:
 
 
 # Печатные бланки (браузерная печать — см. app.shared.print_sheet). Портированы из SUPPLYMAP
-# Issue.gs: buildIssueDoc_ (295-308) и buildIssueReturnDoc (572-587). Чтение, без транзакции.
+# Issue.gs: buildIssueDoc_ (295-308) — `issue_sheet.py` — и buildIssueReturnDoc (572-587). Чтение, без транзакции.
 
 def picked_differs(kd_article: str, lot_article: str) -> bool:
     """«Замена» (владелец 17.12.2026): взята партия другой детали — другой размер, сечение, число контактов или цвет,
@@ -2665,54 +2696,6 @@ def picked_text(kd_article: str, lot_article: str) -> str:
     """«Набрано» на печатном листе: артикул партии из базы, у замены — «(замена)»."""
     lot_article = str(lot_article or "").strip()
     return f"{lot_article} (замена)" if picked_differs(kd_article, lot_article) else lot_article
-
-
-def build_issue_print_sheet(request: FulfillmentRequest, now: datetime,
-                            lot_articles: Mapping[UUID, str] | None = None) -> PrintSheet:
-    """«Заявка на выдачу №…»: строка на позицию, «Нужно» (requirement) отдельно от «Набрать»
-    (issued, пока не выдано — reserved); позиция без партии ждёт поставки и уходит в «недобор».
-    «Набрано» — артикул взятой партии из базы (`lot_articles`: партия → её артикул), рядом с артикулом КД."""
-    columns = (
-        "№", "Артикул КД", "Набрано", "Наименование", "ГРН", "Пакет", "Нужно", "Набрать", "Ед.",
-        "Место хранения", "✓",
-    )
-    articles = lot_articles or {}
-    rows: list[tuple[str, ...]] = []
-    waiting_names: list[str] = []
-    for index, line in enumerate(request.lines, start=1):
-        if line.off_book:
-            grn = "есть, не заведено"
-        elif line.absent:
-            grn = "— нет на складе —"
-        else:
-            grn = line.lot.grn if line.lot else "— ждём поставки —"
-        package = line.lot.package if line.lot else ""
-        place = line.lot.storage_location if line.lot else ""
-        if line.issued > 0:
-            picked = line.issued
-        else:
-            picked = line.requirement if line.off_book else line.reserved
-        lot_article = articles.get(line.lot.lot_id, "") if line.lot else ""
-        rows.append((
-            str(index), line.article or "", picked_text(line.article, lot_article), line.name, grn, package,
-            _display_number(line.requirement), _display_number(picked), line.unit, place, "",
-        ))
-        if line.lot is None and not line.off_book:
-            waiting_names.append(line.name)
-    note = f"НЕДОБОР (на складе не хватило): {', '.join(waiting_names)}" if waiting_names else ""
-    subtitle = (
-        f"Дата: {now.strftime('%d.%m.%Y %H:%M')} · Заявитель: {request.requester or '—'} · "
-        f"Назначение: {request.purpose or '—'} · "
-        f"Дедлайн: {request.deadline.strftime('%d.%m.%Y') if request.deadline else '—'}"
-    )
-    return PrintSheet(
-        title=f"ЗАЯВКА НА ВЫДАЧУ {request.number}",
-        subtitle=subtitle,
-        columns=columns,
-        rows=tuple(rows),
-        note=note,
-        sign="Набрал: ______________    Выдал: ______________    Получил: ______________    Дата: ________",
-    )
 
 
 def build_issue_return_sheet(request: FulfillmentRequest, now: datetime) -> PrintSheet:
@@ -2734,7 +2717,7 @@ def build_issue_return_sheet(request: FulfillmentRequest, now: datetime) -> Prin
         package = line.lot.package if line.lot else ""
         place = line.lot.storage_location if line.lot else ""
         rows.append((
-            str(index), line.name, grn, package, _display_number(line.issued),
+            str(index), line.name, grn, package, shown_quantity(line.issued),
             "", "", "", place, "",
         ))
     return PrintSheet(

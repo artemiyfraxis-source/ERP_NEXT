@@ -316,6 +316,19 @@ def _positive(value: Decimal, label: str) -> Decimal:
     return normalized
 
 
+def require_whole_pieces(quantity: Decimal, unit: str | None, label: str) -> None:
+    """One rule for every quantity a person types («Исправить единицу», «Довыдать», «Есть, не заведено…»): pieces are
+    counted, not measured (walkthrough 26.12: 0,5 шт and 1,5 шт passed). Needs a composition brings are not typed and
+    are not checked."""
+    if _unit_key(unit) in _PIECE_UNITS and Decimal(quantity) != Decimal(quantity).to_integral_value():
+        raise FulfillmentValidationError(f"{label}: штуки — целым числом, а указано {shown_quantity(quantity)}")
+
+
+def shown_quantity(value: Decimal) -> str:
+    """A quantity as a person reads it: no trailing zeros, a decimal comma («7,25»)."""
+    return format(Decimal(value).normalize(), "f").replace(".", ",")
+
+
 def _nonnegative(value: Decimal, label: str) -> Decimal:
     normalized = Decimal(value)
     if not normalized.is_finite() or normalized < 0:
@@ -409,7 +422,7 @@ class FulfillmentLine:
             raise FulfillmentValidationError("Выданную позицию нельзя перепривязать")
         if self.off_book:
             raise FulfillmentValidationError(
-                "Позиция отмечена «есть, но не заведено» — сначала сними отметку"
+                "Позиция отмечена «есть, но не заведено» — сначала снимите отметку"
             )
         if self.lot is not None or self.reserved > 0:
             raise FulfillmentValidationError("Сначала снимите прежнюю привязку партии")
@@ -447,7 +460,7 @@ class FulfillmentLine:
         if self.off_book:
             raise FulfillmentValidationError("Позиция уже отмечена «есть, но не заведено»")
         if self.lot is not None or self.reserved > 0:
-            raise FulfillmentValidationError("У позиции выбрана партия — сначала сними её")
+            raise FulfillmentValidationError("У позиции выбрана партия — сначала снимите её")
         return replace(self, off_book=True, absent_at=None, absent_by="")  # the part is there after all
 
     def mark_off_book_part(self, quantity: Decimal) -> tuple[FulfillmentLine, FulfillmentLine | None]:
@@ -476,7 +489,7 @@ class FulfillmentLine:
         if self.absent:
             raise FulfillmentValidationError("Позиция уже отмечена «нет на складе»")
         if self.lot is not None or self.reserved > 0:
-            raise FulfillmentValidationError("У позиции выбрана партия — сначала сними её")
+            raise FulfillmentValidationError("У позиции выбрана партия — сначала снимите её")
         who = str(by or "").strip()
         if not who:
             raise FulfillmentValidationError("Не указано, кто отметил «нет на складе»")
@@ -525,7 +538,7 @@ class FulfillmentLine:
         if self.off_book and Decimal(returned_good) > 0:
             raise FulfillmentValidationError(
                 f"«{self.name}» выдана как «есть, не заведено» — без партии годное на склад не вернуть; "
-                "заведи приход отдельно"
+                "заведите приход отдельно"
             )
         good = _nonnegative(returned_good, "Возвращённое количество")
         defect_back = _nonnegative(defective_returned, "Возвращённый брак")
@@ -558,7 +571,7 @@ class FulfillmentLine:
         if self.off_book and good > 0:
             raise FulfillmentValidationError(
                 f"«{self.name}» выдана как «есть, не заведено» — без партии годное на склад не вернуть; "
-                "заведи приход отдельно"
+                "заведите приход отдельно"
             )
         if good + defect_back + defect_missing == 0:
             return self
@@ -633,7 +646,7 @@ class Receiver:
     def of(cls, name: str | None, staff_id: UUID | None = None) -> Receiver:
         cleaned = re.sub(r"\s+", " ", str(name or "")).strip()
         if not cleaned:
-            raise FulfillmentValidationError("Укажи, кто получил комплект")
+            raise FulfillmentValidationError("Укажите, кто получил комплект")
         if len(cleaned) > RECEIVER_NAME_MAX:
             raise FulfillmentValidationError(f"Имя получателя — не длиннее {RECEIVER_NAME_MAX} символов")
         return cls(name=cleaned, staff_id=staff_id)
@@ -659,7 +672,7 @@ class Handout:
         if portion != (self.pieces is not None) or (portion and self.pieces < 1):
             raise FulfillmentValidationError("Количество штук указывают только у выдачи частью, и оно от 1")
         if not str(self.receiver.name).strip():
-            raise FulfillmentValidationError("Укажи, кто получил комплект")
+            raise FulfillmentValidationError("Укажите, кто получил комплект")
 
 
 @dataclass(frozen=True)
@@ -773,7 +786,7 @@ class FulfillmentRequest:
     ) -> FulfillmentRequest:
         # FF-1: Issue.gs:121, 919 — a request without a deadline is refused.
         if deadline is None or not str(deadline).strip():
-            raise FulfillmentValidationError("Укажи дедлайн.")
+            raise FulfillmentValidationError("Укажите дедлайн.")
         if not lines:
             raise FulfillmentValidationError("Для сборки без состава заявка не создаётся")
         if len({line.id for line in lines}) != len(lines):
@@ -850,6 +863,7 @@ class FulfillmentRequest:
         amount = _positive(quantity, "Количество")
         if _unit_key(new_unit) == _unit_key(line.unit):
             raise FulfillmentValidationError(f"Позиция уже в «{line.unit}» — исправлять нечего")
+        require_whole_pieces(amount, new_unit, "Количество")
         # Every other part of the position must already be in the new unit: a position never mixes units. A part in the
         # old unit is named with the step that folds it into this one (unbind / clear a mark merge free parts, FF-6).
         other = next((item for item in self.lines if item.requirement_id == line.requirement_id and item.id != line.id
@@ -915,7 +929,7 @@ class FulfillmentRequest:
         to hand a kit out): the pick that closes the last open line makes the kit «Укомплектован» by itself; while a
         line still waits, the first pick moves «Новая» → «Недоукомплектован» (issueHeadSync_). touch=False — the
         reserve made while the request is created — leaves «Новая» as it is (issueCreateTasks_), even when every line
-        got its lot there: that kit is completed by hand (`mark_complete`)."""
+        got its lot there: the caller completes that kit (`mark_complete`)."""
         if not touch:
             return self.status
         if self.status in {FulfillmentStatus.NEW, FulfillmentStatus.UNDERFILLED} and lines and all(
@@ -965,7 +979,7 @@ class FulfillmentRequest:
     def mark_complete(self) -> FulfillmentRequest:
         """«Укомплектован» by hand (ISS_MODES_.pick.next: from «Новая» and «Недоукомплектован»). Picking the last open
         line completes the kit by itself (`_picked_status`); the button stays for a kit that is whole without a pick:
-        every line got its lot when the request was created (it stays «Новая»), or a request left
+        every line got its lot when the request was created (`create_fulfillment` presses it), or a request left
         «Недоукомплектован» with every line closed before the automatic step existed. The gate is issueStatusSweep_'s:
         while a line is not closed by a lot the status would roll back — refuse instead. A kit the last pick already
         completed is left as it is (a screen or a script that still presses the button changes nothing)."""
@@ -975,9 +989,10 @@ class FulfillmentRequest:
             raise FulfillmentValidationError(f"Заявку «{self.state_word}» к выдаче не переводят")
         waiting = self.open_lines()
         if waiting:
-            names = ", ".join(line.name for line in waiting[:3])
+            open_names = {portion_group_key(line): line.name for line in waiting}
+            names = ", ".join(list(open_names.values())[:3])
             raise FulfillmentValidationError(
-                f"Комплект не собран: не закрыто позиций — {len(waiting)} ({names})"
+                f"Комплект не собран: не закрыто позиций — {len(open_names)} ({names})"
             )
         return replace(self, status=FulfillmentStatus.COMPLETE, version=self.version + 1)
 
@@ -1185,7 +1200,7 @@ class FulfillmentRequest:
         rest = tuple(line for line in self.lines if not line.covered)
         if not covered:
             raise FulfillmentValidationError(
-                "Нечего выдавать: ни одна позиция не набрана — привяжи партию или отметь «есть, но не заведено»"
+                "Нечего выдавать: ни одна позиция не набрана — привяжите партию или отметьте «есть, но не заведено»"
             )
         if not rest:
             raise FulfillmentValidationError(
@@ -1294,7 +1309,7 @@ class FulfillmentRequest:
                 f"Вернуть на склад можно только выданное, а заявка {self.number} — «{self.state_word}»"
             )
         if not dispositions:
-            raise FulfillmentValidationError("Укажи, что возвращается на склад")
+            raise FulfillmentValidationError("Укажите, что возвращается на склад")
         known = {line.id for line in self.lines}
         if any(line_id not in known for line_id in dispositions):
             raise FulfillmentValidationError("Позиция заявки не найдена")
@@ -1302,7 +1317,7 @@ class FulfillmentRequest:
             line.add_return(*dispositions[line.id]) if line.id in dispositions else line for line in self.lines
         )
         if lines == self.lines:
-            raise FulfillmentValidationError("Укажи количество возврата хотя бы по одной позиции")
+            raise FulfillmentValidationError("Укажите количество возврата хотя бы по одной позиции")
         return replace(self, lines=lines, version=self.version + 1)
 
     def cancel(self) -> FulfillmentRequest:
@@ -1621,7 +1636,7 @@ class FulfillmentRequest:
             raise FulfillmentValidationError(f"{action} — только для основной заявки КБ; довыдачу выдают целиком")
         if self.kb_quantity is None:
             raise FulfillmentValidationError(
-                f"У заявки {self.number} не указано количество КБ — по штукам не выдают; выдай комплект целиком"
+                f"У заявки {self.number} не указано количество КБ — по штукам не выдают; выдайте комплект целиком"
             )
         return self.kb_quantity
 
@@ -1636,7 +1651,7 @@ class FulfillmentRequest:
                 f"Заявку {self.number} «{self.state_word}» по штукам не выдают"
             )
         if isinstance(pieces, bool) or not isinstance(pieces, int) or pieces < 1:
-            raise FulfillmentValidationError("Укажи, на сколько штук выдать — целое число от 1")
+            raise FulfillmentValidationError("Укажите, на сколько штук выдать — целое число от 1")
         left = kb - self.pieces_issued
         if pieces > left:
             raise FulfillmentValidationError(
@@ -1715,7 +1730,7 @@ class FulfillmentRequest:
                 f"Заявка {self.number} — «{self.state_word}»: сокращать в ней нечего"
             )
         if isinstance(pieces, bool) or not isinstance(pieces, int) or pieces < 1:
-            raise FulfillmentValidationError("Укажи, сколько штук подтвердить — целое число от 1")
+            raise FulfillmentValidationError("Укажите, сколько штук подтвердить — целое число от 1")
         over = self.over_reported(delivered)
         if over == 0:
             raise FulfillmentValidationError(

@@ -235,14 +235,29 @@ def settle(kd_name: object, found: Iterable[tuple[Match, object]]) -> list[tuple
     article («BL2018P-04 / SMP-04V-BC» — two part numbers in the name, lots BL2018P-04 and SMP-04V-BC), the КД article
     does not decide which part it is (owner 13.10: by the name) — the lot goes back to its fuzzy name match and both stay
     «похоже». `found` — every match of the position (lots with a balance, free or not). Articles compare by `compact`
-    (letters and digits only): «XHP-4», «XHP4» and «XHP 4» on stock are one part, not another article."""
+    (letters and digits only): «XHP-4», «XHP4» and «XHP 4» on stock are one part, not another article.
+
+    A lot whose article AND name are both the position's own is the position and is never doubted (warehouse walk
+    26.12: «НВ4 0,5» / «Провод НВ4 0,5 мм²» read «похоже» because the wire НВ-4 0.5 lay next to it): it keeps «name_kd»,
+    and a lot the КД article alone found becomes «name_kd» when the name found only lookalikes."""
     found = list(found)
+    lookalikes = any(match.basis == "name" for match, _lot in found) and not any(
+        match.rule == "name_article" for match, _lot in found)
+    if lookalikes:
+        found = [(_RULE_MATCH["name_kd"] if match.rule == "" and _same_name(kd_name, lot) else match, lot)
+                 for match, lot in found]
     chosen = {compact(lot.article) for match, lot in found if match.rule == "name_kd"}
     if not chosen or not any(match.basis == "name" and match.kind == FUZZY and compact(lot.article) not in chosen
                              for match, lot in found):
         return found
-    return [((_by_name(kd_name, lot.article, lot.name) or match) if match.rule == "name_kd" else match, lot)
+    return [((_by_name(kd_name, lot.article, lot.name) or match)
+             if match.rule == "name_kd" and not _same_name(kd_name, lot) else match, lot)
             for match, lot in found]
+
+
+def _same_name(kd_name: object, lot) -> bool:
+    """The lot carries the position's own name (case, spaces, Cyrillic twins and the decimal comma aside)."""
+    return bool(fold(kd_name)) and fold(kd_name) == fold(lot.name)
 
 
 def candidates(kd_article: object, kd_name: object, lots: Iterable) -> list[tuple[Match, object]]:

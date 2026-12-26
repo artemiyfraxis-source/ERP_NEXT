@@ -18,7 +18,6 @@ from app.modules.fulfillment.application import (
     handout_place,
     set_off_book,
     unbind_lot,
-    build_issue_print_sheet,
     picked_differs,
     build_issue_return_sheet,
     cancel_fulfillment,
@@ -38,6 +37,7 @@ from app.modules.fulfillment.domain import (
     FulfillmentValidationError,
     Receiver,
 )
+from app.modules.fulfillment.issue_sheet import build_issue_print_sheet
 from app.modules.warehouse.domain import StockLot
 from tests.factories import Actor
 
@@ -380,7 +380,7 @@ def test_print_sheet_marks_shortage_and_return_sheet_lists_only_issued_lines():
     before_binding = build_issue_print_sheet(created, now)
     assert before_binding.title == f"ЗАЯВКА НА ВЫДАЧУ {created.number}"
     assert before_binding.columns[:4] == ("№", "Артикул КД", "Набрано", "Наименование")
-    assert before_binding.rows[0] == ("1", "КД-9", "", "Разъём", "— ждём поставки —", "", "6", "0", "шт", "", "")
+    assert before_binding.rows[0] == ("1", "КД-9", "", "Разъём", "— ждём поставки —", "", "6", "—", "—", "шт", "", "")
     assert "Разъём" in before_binding.note and "Кабель без партии" in before_binding.note
 
     bound = bind_lot(
@@ -397,10 +397,10 @@ def test_print_sheet_marks_shortage_and_return_sheet_lists_only_issued_lines():
     after_binding = build_issue_print_sheet(bound, now)
     bound_row = next(row for row in after_binding.rows if row[1] == "КД-9")
     assert bound_row[4] == lot.grn
-    assert bound_row[7] == "6"  # «Набрать» = резерв, ещё не выдано
+    assert bound_row[6:9] == ("6", "—", "6")  # «Набрать» = резерв, ещё не выдано
     # «Набрано» — артикул партии из базы; другой, чем в КД, — «(замена)»; тот же (регистр, дефисы) — без пометки.
-    assert build_issue_print_sheet(bound, now, lot_articles={lot.id: "PLUG-4MM"}).rows[0][2] == "PLUG-4MM (замена)"
-    assert build_issue_print_sheet(bound, now, lot_articles={lot.id: "кд 9"}).rows[0][2] == "кд 9"
+    assert build_issue_print_sheet(bound, now, stock={lot.id: replace(lot, article="PLUG-4MM")}).rows[0][2] == "PLUG-4MM (замена)"
+    assert build_issue_print_sheet(bound, now, stock={lot.id: replace(lot, article="кд 9")}).rows[0][2] == "кд 9"
     assert "Разъём" not in after_binding.note
     assert "Кабель без партии" in after_binding.note
 

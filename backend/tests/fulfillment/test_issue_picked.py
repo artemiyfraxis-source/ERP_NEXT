@@ -282,7 +282,7 @@ def test_the_picked_lines_are_issued_and_the_rest_moves_to_an_extra_request(shop
     # The moved lines keep their ids and the «нет на складе» mark.
     assert [line["id"] for line in extra["lines"]] == open_ids
     assert extra["lines"][1]["absent_by"] == "Кладовщик" and extra["lines"][1]["absent_at"]
-    assert body["message"] == f"Выдано {PROJECT} · КБ7: 3 поз. Остальное (3 поз.) — в довыдаче."
+    assert body["message"] == f"Выдано {PROJECT} · КБ7: 3 позиции. Остальное (3 позиции) — в довыдаче."
     # Stock: only the issued lines are written off — reserve → списано, one СПИСАНИЕ row per lot line.
     stock, writeoffs = _stock(factory, lots)
     assert stock == {"Разъём": (Decimal("0"), Decimal("2")), "Провод": (Decimal("0"), Decimal("6"))}
@@ -517,7 +517,7 @@ def test_the_extra_of_a_manual_request_has_no_project_and_the_message_names_the_
     assert body["request"]["project"] == "" and kit["project"] == ""
     assert body["extra"]["purpose"] == f"708К.2 / КБ1 · Довыдача: недобор {kit['number']}"
     assert body["extra"]["project"] == ""  # was «708К.2 / КБ1» → GET /projects/708К.2%20%2F%20КБ1/found 404
-    assert body["message"] == "Выдано 708К.2 · КБ1: 1 поз. Остальное (1 поз.) — в довыдаче."
+    assert body["message"] == "Выдано 708К.2 · КБ1: 1 позиция. Остальное (1 позиция) — в довыдаче."
     window = client.get(f"/api/issues/{body['extra']['id']}/found")
     assert window.status_code == 200 and [item["name"] for item in window.json()["positions"]] == ["Гильза"]
 

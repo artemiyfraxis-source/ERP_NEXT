@@ -8,12 +8,12 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, update
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
-from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
+from app.modules.fulfillment.infrastructure import FulfillmentRequestRow, SqlAlchemyFulfillmentUnitOfWork
 from app.modules.warehouse.domain import StockLot
 from app.modules.warehouse.infrastructure import WriteOffEntryRow
 from app.shared.clock import shop_now
@@ -125,8 +125,10 @@ def test_the_whole_order_is_issued_at_once_including_kits_not_sent_to_the_handou
     # КБ in natural order, whatever order the screen sent them in.
     assert [request["purpose"].split(" · ")[1] for request in body["requests"]] == ["КБ1", "КБ2", "КБ3"]
     assert {request["status"] for request in body["requests"]} == {"Готово"}
-    assert body["message"] == "Выдано: 33МФ.2 · КБ1, 33МФ.2 · КБ2, 33МФ.2 · КБ3. Списано со склада позиций: 4."
-    assert "Списано со склада позиций: 4." in body["message"]
+    # Позиция — у каждой КБ своя (как в окне выдачи), партий на все КБ две.
+    assert body["message"] == (
+        "Выдано: 33МФ.2 · КБ1, 33МФ.2 · КБ2, 33МФ.2 · КБ3. Списано со склада: 4 позиции, 2 партии."
+    )
     by_kb = {request["purpose"].split(" · ")[1]: request for request in body["requests"]}
     # The kit that skipped «Отправить на выдачу» still gets its «Отправлена на выдачу» stamp and the offered place.
     assert by_kb["КБ1"]["at_picked"] == "2026-10-06T09:57:00"
@@ -233,13 +235,20 @@ def test_a_single_complete_kit_is_issued_in_one_click(shop):
     assert places == ["Зона выдачи"]  # no place used at the site yet: the default, as «Отправить на выдачу» offers
 
 
-def test_a_new_kit_with_every_lot_is_not_issued_before_it_is_marked_complete(shop):
-    client, lots, _ = shop
+def test_a_kit_created_with_every_lot_is_complete_at_once_and_one_stored_as_new_is_not_issued(shop):
+    """Обход 26.12 (KIT-22): заявка с полным резервом ждала ещё одного нажатия, а после «Взять» — нет. Заявки, созданные
+    раньше и оставшиеся «Новая», — как были: их передаёт к выдаче человек."""
+    client, lots, factory = shop
     created = client.post("/api/issues", headers={"Idempotency-Key": "manual-with-lot"}, json={
         "purpose": f"{PROJECT} · КБ5 · Жгут", "deadline": "2026-10-09",
         "lines": [{"name": "Разъём", "unit": "шт", "requirement": "1", "lot_id": str(lots["Разъём"].id)}],
     }).json()["request"]
-    assert created["status"] == "Новая"
+    assert (created["status"], created["version"], created["at_work"]) == ("Укомплектован", 1, "2026-10-06T09:57:00")
+    with factory() as uow:
+        events = uow.session.scalars(select(AuditEventRow.event_type).where(AuditEventRow.aggregate_id == UUID(created["id"])))
+        assert sorted(events) == ["fulfillment.completed", "fulfillment.created"]
+        uow.session.execute(update(FulfillmentRequestRow).values(status="Новая", at_work=None))
+        uow.commit()
 
     refused = _batch(client, created)
 

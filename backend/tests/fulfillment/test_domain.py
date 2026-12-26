@@ -143,7 +143,7 @@ def test_return_records_good_defects_and_consumed_without_exceeding_issued():
 
 
 def test_deadline_is_required():
-    with pytest.raises(FulfillmentValidationError, match="Укажи дедлайн"):
+    with pytest.raises(FulfillmentValidationError, match="Укажите дедлайн"):
         FulfillmentRequest.create(
             number="REQ-26-000002", source_idempotency_key="k", source_fingerprint="f",
             requester="Технолог", purpose="591К.3", deadline=None, lines=(line(),),

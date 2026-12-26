@@ -148,7 +148,7 @@ def test_take_fills_kb_in_number_order_and_each_kb_gets_its_own_line(env):
         kb1["number"]: kb1["version"] + 1, kb2["number"]: kb2["version"] + 1, kb3["number"]: kb3["version"] + 1}
 
     after = items_of(client)[NVI[1]]
-    assert (after["need"], after["taken"], after["waiting"], after["take"], after["group"]) == ("1300", "800", "500", "0", "similar")
+    assert (after["need"], after["taken"], after["waiting"], after["take"], after["group"]) == ("1300", "800", "500", "0", "absent")
     # Партию держат КБ этого же заказа — строка говорит, кому и сколько не хватает, а не «занята».
     assert after["note"] == "не хватает: КБ3 — 500 шт"
 

@@ -639,7 +639,7 @@ def test_bind_found_with_a_stale_version_is_409_and_reserves_nothing(env):
     response = client.post(f"/api/issues/projects/{PROJECT}/bind-found", json={"versions": versions})
 
     assert response.status_code == 409
-    assert "обнови экран" in response.json()["detail"]
+    assert "обновите экран" in response.json()["detail"]
     assert (reserved_on(factory, contact.id), reserved_on(factory, pin.id)) == (Decimal("0"), Decimal("0"))
     assert lines_of(factory, first["id"])[0].reserved == 0 and lines_of(factory, second["id"])[0].reserved == 0
 
