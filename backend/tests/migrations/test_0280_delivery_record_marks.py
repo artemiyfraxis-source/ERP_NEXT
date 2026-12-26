@@ -80,7 +80,7 @@ def test_a_mark_stands_only_beside_its_reference_and_blocks_the_downgrade(databa
 
 def test_the_models_and_the_migration_say_the_same(database):
     config, engine = database
-    command.upgrade(config, HEAD)
+    command.upgrade(config, "head")  # модели — на сегодня: следующие миграции их дополняют
     schema = inspect(engine)
     for table in (row_class.__table__ for row_class in TABLES):
         assert {column["name"]: column["nullable"] for column in schema.get_columns(table.name)} == {
