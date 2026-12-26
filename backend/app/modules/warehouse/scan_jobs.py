@@ -18,6 +18,7 @@ finished jobs older than 30 days are purged on claim (their files stay: the deli
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
@@ -44,6 +45,52 @@ CANCELLED = "Отменено"
 NO_REASON = "Агент сканирования не прислал скан и не сказал почему"
 VNA_NO_ANSWER = "ВАЦ не ответил — проверьте агент на выбранном ПК"
 VNA_FILE_LIMIT = 2 * 1024 * 1024
+
+# What a failed scan says to the person at «Поставка» (26.12.2026). The agent sends the Windows / WIA / eSCL text as it
+# is and the column keeps it — that is the journal; `scan_failure_text` turns it into a reason and what to do when the
+# job is read. A HRESULT code is matched too: it is the same in any Windows language.
+SCAN_FAILURES: tuple[tuple[str, str], ...] = (
+    (r"unknown error has occurred with the WIA|неизвестн\w+ ошибк\w+[^.]*WIA|0x80210001",
+     "Сканер сообщил о неизвестной ошибке. Выключите и включите сканер, подождите минуту и нажмите «Сканировать» ещё раз"),
+    (r"WIA device is busy|device is busy|устройство WIA занято|0x80210006",
+     "Сканер занят. Дождитесь окончания печати или копирования и нажмите «Сканировать» ещё раз"),
+    (r"warming up|0x80210007",
+     "Сканер прогревается. Подождите минуту и нажмите «Сканировать» ещё раз"),
+    (r"paper(?: is)? jam|jammed|0x80210002",
+     "Замялась бумага. Достаньте лист из сканера и нажмите «Сканировать» ещё раз"),
+    (r"no documents|out of paper|paper is empty|feeder is empty|0x80210003",
+     "В податчике нет бумаги. Положите документ и нажмите «Сканировать» ещё раз"),
+    (r"problem with the (?:scanner's )?paper|paper problem|0x80210004",
+     "Сканер не смог взять бумагу. Поправьте лист и нажмите «Сканировать» ещё раз"),
+    (r"cover(?:s)?(?: is| are)? open|0x80210016",
+     "Открыта крышка сканера. Закройте крышку и нажмите «Сканировать» ещё раз"),
+    (r"device is offline|device (?:was |is )?not found|no scanner|cannot communicate|unable to communicate"
+     r"|нет связи со сканером|0x8021(?:0005|0009|000A|0015)",
+     "Сканер не найден или выключен. Проверьте, что он включён и на связи (USB или сеть), и нажмите «Сканировать» ещё раз"),
+    # A bare .NET «timed out» / «Unable to connect» is not here: an older agent reports a failed upload with those words.
+    (r"сканер не отдал страницу: .*timed out|0x80070079",
+     "Сканер не ответил вовремя. Выключите и включите сканер и нажмите «Сканировать» ещё раз"),
+)
+# Agent 2.16.2: the paper was scanned and the file did not reach ERP — not the scanner's fault.
+NOT_SENT = "Скан сделан, но не отправлен в ERP"
+NOT_RECEIVED = "Скан сделан, но ERP его не получила — повторите сканирование"
+UNKNOWN_PREFIX = "Сканер не ответил: "
+FIRST_ATTEMPT = " (первая попытка:"
+
+
+def scan_failure_text(raw: str, unknown_prefix: str = UNKNOWN_PREFIX) -> str:
+    """The stored reason of a failed scan as a person reads it, judged by the latest attempt only (the agent puts the
+    first one after it, in brackets). A known failure — the table's words; ERP's and the agent's own Russian sentences
+    stay; any other text is kept whole after `unknown_prefix` (empty where the screen has its own)."""
+    last = raw.split(FIRST_ATTEMPT, 1)[0]
+    if last.startswith(NOT_SENT):
+        return NOT_RECEIVED
+    for pattern, words in SCAN_FAILURES:
+        if re.search(pattern, last, re.IGNORECASE):
+            return words
+    if not last or re.search("[а-яё]", last, re.IGNORECASE):
+        return last
+    return f"{unknown_prefix}{last}"
 
 
 class AgentTokenRow(Base):
@@ -314,7 +361,10 @@ def _session(uow) -> Session:
 
 
 def _job(row: ScanJobRow) -> ScanJob:
-    return ScanJob(id=row.id, status=row.status, error=row.error or "", file_id=row.file_id, result=row.result or "",
+    error = row.error or ""
+    if row.kind == "scan":  # a VNA capture has its own reasons
+        error = scan_failure_text(error)
+    return ScanJob(id=row.id, status=row.status, error=error, file_id=row.file_id, result=row.result or "",
                    requested_by=row.requested_by, requester_id=row.requester_id, kind=row.kind, vna_name=row.vna_name,
                    target_machine_id=row.target_machine_id, source=row.source, capture_file_name=row.capture_file_name,
                    instrument_id=row.instrument_id, capture_settings=row.capture_settings, purpose=row.purpose)
