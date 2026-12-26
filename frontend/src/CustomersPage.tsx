@@ -1,48 +1,96 @@
-import { useEffect, useMemo, useState } from "react";
-import { failureText, shippingApi, type CustomerUsage, type ShippingCustomer } from "./api";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { failureText } from "./api";
+import { CustomerCard, verifiedText } from "./CustomerCard";
+import { RequisitesForm, nullable } from "./CustomerForms";
+import { contactText, customersApi, type Customer } from "./customersApi";
 import { DataTable, type DataColumn } from "./DataTable";
+import { formatDay } from "./format";
+import { canSee, canWrite, setUrlParam, urlParam, useUrlChoice } from "./navigation";
+import type { Principal } from "./api";
+import "./customers.css";
 
-/* «Заказчики» (владелец 01.12.2026): справочник, который ERP ведёт сам по карточкам и отправкам — адреса, получатели и ТК
-   каждого заказчика с числом применений. Раздел «Справочники → Заказчики» (23.12.2026, был кнопкой в шапке «Приёмки с производства»); права
-   прежние — «Отгрузка» или «Отгрузка — склад». Только чтение: подсказка в «Данных отправки» берёт отсюда самое частое. */
+/* «Справочники → Заказчики» (владелец 25.12.2026: «этот справочник должен быть головой, а по итогу это наоборот свалка»):
+   реестр — реквизиты, счётчики и сколько осталось разобрать; накопленный текст, адреса и получатели — в карточке. */
 
-const TOP = 3;
-const lines = (items: CustomerUsage[], text: (item: CustomerUsage) => string) => items.slice(0, TOP).map((item) => `${text(item)} ×${item.uses}`)
-  .concat(items.length > TOP ? [`ещё ${items.length - TOP}`] : []);
-const cell = (values: string[]) => <span className="customer-lines">{values.map((value, index) => <span key={index}>{value}</span>)}</span>;
+const FILTERS = [
+  { key: "all", label: "Все", test: (row: Customer) => !row.archived_at },
+  { key: "unverified", label: "Не проверены", test: (row: Customer) => !row.archived_at && !row.verified_at },
+  { key: "noinn", label: "Без ИНН", test: (row: Customer) => !row.archived_at && !row.inn },
+  { key: "unsorted", label: "Не разобрано", test: (row: Customer) => !row.archived_at && row.unsorted.length > 0 },
+  { key: "archive", label: "В архиве", test: (row: Customer) => Boolean(row.archived_at) },
+] as const;
+type Filter = (typeof FILTERS)[number]["key"];
+const EMPTY_TEXT: Record<Filter, string> = {
+  all: "Заказчиков ещё нет: появятся сами с карточками проектов и отправками.", unverified: "Все заказчики проверены.", noinn: "ИНН есть у всех заказчиков.",
+  unsorted: "Всё накопленное разобрано.", archive: "В архиве никого нет.",
+};
 
-const COLUMNS: DataColumn<ShippingCustomer>[] = [
-  { key: "name", title: "Заказчик", value: (row) => row.name, width: 240 },
-  { key: "inn", title: "ИНН", value: (row) => row.inn ?? "", width: 110 },
-  { key: "addresses", title: "Адреса", value: (row) => row.addresses.map((item) => item.value).join("; "), wrap: true, grow: true,
-    render: (row) => cell(lines(row.addresses, (item) => item.value)) },
-  { key: "contacts", title: "Получатели", value: (row) => row.contacts.map((item) => `${item.value} ${item.extra}`).join("; "), wrap: true, width: 240,
-    render: (row) => cell(lines(row.contacts, (item) => `${item.value}${item.extra ? `, ${item.extra}` : ""}`)) },
-  { key: "carriers", title: "ТК", value: (row) => row.carriers.map((item) => item.value).join("; "), width: 160,
-    render: (row) => cell(lines(row.carriers, (item) => item.value)) },
-  { key: "last_project", title: "Последний проект", value: (row) => row.last_project, width: 140 },
-];
+const muted = (text: string) => <span className="muted">{text}</span>;
+const mainAddress = (row: Customer) => row.address_records.find((item) => item.main && !item.archived_at)?.text ?? "";
+const mainContact = (row: Customer) => row.contact_records.find((item) => item.main && !item.archived_at)?.person ?? "";
 
-export function CustomersPage() {
-  const [rows, setRows] = useState<ShippingCustomer[] | null>(null);
+function columnsOf(open: (row: Customer) => void, canEdit: boolean, width: number): DataColumn<Customer>[] {
+  return [
+    { key: "name", title: "Заказчик", value: (row) => row.name, wrap: true, width: 190, maxWidth: 360 },
+    { key: "inn", title: "ИНН", value: (row) => row.inn ?? "без ИНН", exportValue: (row) => row.inn ?? "", render: (row) => row.inn ?? muted("без ИНН") },
+    { key: "projects", title: "Проектов", value: (row) => row.projects.length, numeric: true },
+    { key: "shipments", title: "Отправок", value: (row) => row.shipments_count, numeric: true, render: (row) => row.shipments_count ?? muted("—") },
+    { key: "last_shipped", title: "Последняя отправка", value: (row) => row.last_shipped_at, exportValue: (row) => formatDay(row.last_shipped_at), render: (row) => formatDay(row.last_shipped_at) || muted("—") },
+    { key: "unsorted", title: "Не разобрано", hint: "Накопленные адреса, получатели и ТК, по которым ещё нет решения", value: (row) => row.unsorted.length || "—",
+      sortValue: (row) => row.unsorted.length, exportValue: (row) => row.unsorted.length,
+      render: (row) => !row.unsorted.length ? muted("—") : !canEdit || row.archived_at ? row.unsorted.length
+        : <button type="button" className="secondary small cust-todo" aria-label={`Разобрать накопленное: ${row.name}, ${row.unsorted.length}`} onClick={(event) => { event.stopPropagation(); open(row); }}>Разобрать {row.unsorted.length}</button> },
+    { key: "verified", title: "Проверен", value: (row) => verifiedText(row) || "не проверен", render: (row) => verifiedText(row) || muted("не\u00a0проверен"), wrap: true, width: 100, maxWidth: 240 },
+    { key: "address", title: "Основной адрес", value: (row) => mainAddress(row) || "не указан", exportValue: mainAddress, render: (row) => mainAddress(row) || muted("—"),
+      wrap: true, grow: true, minWidth: 160, hidden: width < 1100 },
+    { key: "contact", title: "Основной получатель", value: (row) => mainContact(row) || "не указан", exportValue: mainContact, render: (row) => mainContact(row) || muted("—"),
+      wrap: true, width: 140, hidden: width < 1500 },
+    { key: "carrier", title: "ТК по умолчанию", value: (row) => row.default_carrier || "не задана", exportValue: (row) => row.default_carrier, render: (row) => row.default_carrier || muted("—") },
+  ];
+}
+
+export function CustomersPage({ principal }: { principal: Principal }) {
+  const canEdit = canWrite(principal, "shipping") || canWrite(principal, "shipping_goods");
+  const [rows, setRows] = useState<Customer[] | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const [filter, setFilter] = useUrlChoice<Filter>("filter", FILTERS.map((item) => item.key), "all");
+  const [opened, setOpened] = useState<{ id: string; notice?: string | null } | null>(() => (urlParam("customer") ? { id: urlParam("customer") } : null));
+  const [creating, setCreating] = useState(false);
+
   useEffect(() => {
     let live = true;
     setError("");
-    shippingApi.customers().then((found) => { if (live) setRows(found); }).catch((reason) => { if (live) setError(failureText(reason, "Не удалось загрузить заказчиков")); });
+    customersApi.list().then((found) => { if (live) setRows(found); }).catch((reason) => { if (live) setError(failureText(reason, "Не удалось загрузить заказчиков")); });
     return () => { live = false; };
   }, [attempt]);
-  const columns = useMemo(() => COLUMNS, []);
+
+  const open = useCallback((id: string, notice: string | null = null) => { setOpened({ id, notice }); setUrlParam("customer", id); }, []);
+  const close = () => { setOpened(null); setUrlParam("customer", null); };
+  /** Ответ карточки или команды встаёт в строку реестра; нового заказчика в списке ещё нет. */
+  const changed = useCallback((customer: Customer) => setRows((now) => now && (now.some((row) => row.id === customer.id)
+    ? now.map((row) => (row.id === customer.id ? customer : row))
+    : [...now, customer].sort((a, b) => a.name.localeCompare(b.name, "ru")))), []);
+  const [width] = useState(() => window.innerWidth);
+  const columns = useMemo(() => columnsOf((row) => open(row.id), canEdit, width), [open, canEdit, width]);
+  const shown = useMemo(() => (rows ?? []).filter(FILTERS.find((item) => item.key === filter)!.test), [rows, filter]);
+
   return <section className="page customers-page">
-      <header className="page-head"><h1>Заказчики</h1></header>
-      <p className="page-sub">Ведётся сам по карточкам проектов и отправкам. Число после «×» — сколько раз значение применялось.</p>
-      {error && <div className="error-banner" role="alert">{error} <button type="button" className="link-button" onClick={() => setAttempt((count) => count + 1)}>Повторить</button></div>}
-      {/* Не загрузилось — таблицы нет: пустая сказала бы «заказчиков нет». */}
-      {rows === null ? !error && <div className="empty">Загрузка…</div>
-        : <DataTable label="Заказчики" storageKey="shipping-customers:v1" rows={rows} columns={columns} rowKey={(row) => row.id}
-            exportName="Заказчики" searchPlaceholder="Заказчик, ИНН, адрес, получатель, ТК или проект…"
-            searchText={(row) => [row.name, row.inn, row.projects.join(" "), ...row.addresses.map((i) => i.value), ...row.contacts.map((i) => `${i.value} ${i.extra}`), ...row.carriers.map((i) => i.value)]}
-            emptyText="Справочник пуст: он заполнится сам, когда появятся карточки и отправки с заказчиком." />}
+    <header className="page-head"><h1>Заказчики</h1></header>
+    {error && <div className="error-banner" role="alert">{error} <button type="button" className="link-button cust-inline" onClick={() => setAttempt((count) => count + 1)}>Повторить</button></div>}
+    {/* Не загрузилось — таблицы нет: пустая сказала бы «заказчиков нет». */}
+    {rows === null ? !error && <div className="empty">Загрузка…</div>
+      : <DataTable frame label="Заказчики" storageKey="shipping-customers:v2" rows={shown} columns={columns} rowKey={(row) => row.id} exportName="Заказчики" renderAll
+          searchPlaceholder="Название или ИНН" searchText={(row) => [...row.names, ...row.contact_records.map(contactText)]} emptyText={EMPTY_TEXT[filter]}
+          onRowClick={(row) => open(row.id)} rowTitle={(row) => `Открыть: ${row.name}`}
+          chips={FILTERS.map((item) => <button type="button" key={item.key} className={`calendar-chip${filter === item.key ? " active" : ""}`} aria-pressed={filter === item.key}
+            onClick={() => setFilter(item.key)}>{item.label} · {rows.filter(item.test).length}</button>)}
+          primary={canEdit && <button type="button" className="primary small" onClick={() => setCreating(true)}>+ Заказчик</button>} />}
+    {opened && <CustomerCard key={opened.id} id={opened.id} title={rows?.find((row) => row.id === opened.id)?.name ?? "Заказчик"} notice={opened.notice}
+      canEdit={canEdit} canOpenProjects={canSee(principal, "projects")} close={close} onChanged={changed} />}
+    {creating && <RequisitesForm title="Новый заказчик" action="Завести заказчика" creating close={() => setCreating(false)} save={async (fields) => {
+      const answer = await customersApi.create(Object.fromEntries(Object.entries(nullable(fields, "inn", "kpp", "default_terms")).filter(([, value]) => value)));
+      changed(answer.customer); setCreating(false); open(answer.customer.id, answer.notice);
+    }} />}
   </section>;
 }
