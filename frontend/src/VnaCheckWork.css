@@ -1,0 +1,81 @@
+/* Окно «Проверки ВАЦ» (VnaCheckWork.tsx): что подключить и кнопка — слева и сверху, ход проверки — справа.
+   Спокойно по умолчанию: цвет только у меры вне допуска и у того, что останавливает. */
+/* Размеры — теми же тремя ступенями, что у окна стенда (VnaStand.css): ноутбук, 1920, 27". Мельче 13 px и ниже 44 px ничего нет. */
+.vna-checks-window { --c-text: 14px; --c-note: 13px; --c-head: 22px; --c-key: 18px; --c-key-2: 16px; --c-key-h: 56px; --c-key-2-h: 48px; --c-now: 380px; --c-row: 6px; }
+@media (min-width: 1600px) { .vna-checks-window { --c-text: 15px; --c-note: 14px; --c-head: 26px; --c-key: 19px; --c-key-2: 17px; --c-key-h: 64px; --c-key-2-h: 52px; --c-now: 440px; --c-row: 8px; } }
+@media (min-width: 2200px) { .vna-checks-window { --c-text: 18px; --c-note: 16px; --c-head: 34px; --c-key: 25px; --c-key-2: 21px; --c-key-h: 88px; --c-key-2-h: 64px; --c-now: 560px; --c-row: 10px; } }
+.vna-bench.vna-checks-window { min-width: min(calc(96vw - 40px), 1400px); }   /* одна ширина во всех состояниях проверки */
+.vna-bench.vna-checks-window :is(.machine-muted, .muted-text, .status-chip) { font-size: var(--c-note); }
+.vna-bench.vna-checks-window .status-chip { height: 1.7em; }
+.vna-checks-window .vna-window-head h2 { font-size: calc(var(--c-text) + 2px); }
+.vna-checks-window .vna-window-head button { min-width: 44px; min-height: 44px; font-size: 20px; }   /* «×» — как у окон схемы стенда */
+.vna-checks-window button.small { min-height: 44px; font-size: var(--c-note); }
+.vna-checks-window .error-banner { scroll-margin: 16px; }
+.vna-checks-window, .vna-checks-window .vna-bench-checks { display: grid; grid-template-columns: minmax(0, 1fr); }
+.vna-checks-window .vna-bench-checks { gap: 20px; }
+.vna-checks-window table.vna-bench-check-list { width: 100%; margin: 0; font-size: var(--c-note); }
+.vna-checks-window :is(.vna-bench-check-list, .vna-check-pieces) thead th { font-size: var(--c-note); }
+.vna-checks-window .vna-bench-check-list td { white-space: normal; }
+.vna-checks-window .vna-bench-check-list td.wrap { min-width: 0; }
+.vna-checks-window .vna-bench-check-list td:last-child { white-space: nowrap; }
+.vna-check-problem { display: block; margin-top: 2px; }   /* почему не начать — в своей строке таблицы, не в подсказке */
+.vna-check-work { display: grid; grid-template-columns: minmax(300px, var(--c-now)) minmax(0, 1fr); gap: 16px 24px; align-items: start; }
+.vna-check-now { display: grid; gap: 8px; min-width: 0; padding: 12px 16px; border-left: 3px solid var(--primary); border-radius: 4px; background: var(--accent); font-size: var(--c-text); line-height: 1.45; }
+.vna-check-now[data-tone="danger"] { border-left-color: var(--tone-danger); }
+.vna-bench .vna-check-now :is(h3, p) { margin: 0; overflow-wrap: anywhere; }
+.vna-bench .vna-check-now h3 { font-size: var(--c-head); font-weight: 600; line-height: 1.25; text-wrap: balance; }
+.vna-check-now > [role="status"] { display: grid; gap: 4px; }
+.vna-check-now .error-banner { margin: 0; }
+.vna-check-now a { color: inherit; font-weight: 600; text-underline-offset: 3px; }
+.vna-bench .vna-check-now button.vna-big { width: 100%; min-width: 0; min-height: var(--c-key-h); padding: 4px 16px; font-size: var(--c-key); line-height: 1.2; }
+.vna-bench .vna-check-now button.vna-big.secondary { min-height: var(--c-key-2-h); font-size: var(--c-key-2); }
+.vna-check-now .vna-remeasure :is(.vna-remeasure-chip, input, .vna-remeasure-go, .vna-remeasure-cancel) { min-height: max(44px, calc(var(--c-key-2-h) * .92)); font-size: max(15px, var(--c-text)); }
+.vna-check-now .vna-remeasure-chip { border-radius: 999px; }
+.vna-check-now .vna-remeasure-row label { flex-basis: 100%; font-size: var(--c-note); }   /* поле — своей строкой, обе кнопки под ним */
+.vna-check-out { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.vna-check-table { min-width: 0; overflow-x: auto; }
+.vna-bench .vna-check-table > p { margin: 0 0 4px; }
+.vna-bench table.vna-check-pieces { width: 100%; font-size: var(--c-text); }
+.vna-bench .vna-check-pieces :is(th, td) { padding: var(--c-row) 12px var(--c-row) 0; vertical-align: baseline; }
+.vna-bench .vna-check-pieces thead th { vertical-align: bottom; }
+.vna-bench .vna-check-pieces tbody th { color: var(--foreground); font-size: inherit; font-weight: 400; white-space: normal; }
+.vna-check-pieces tbody th strong { font-weight: 600; }
+.vna-bench .vna-check-pieces tr.current th { background: color-mix(in srgb, var(--primary) 8%, var(--card)); }
+.vna-check-pieces .place { display: none; }
+.vna-check-pieces td.num { min-width: 48px; }
+.vna-bench .vna-check-pieces .worst { padding-left: 12px; text-align: left; white-space: nowrap; }
+/* Отличие и предел: числа рядом со своей строкой, а не у правого края, и колонки на местах, пока чисел ещё нет. */
+.vna-bench .vna-check-deviations { table-layout: fixed; max-width: calc(var(--c-text) * 64); }
+.vna-bench .vna-check-deviations :is(th, td):first-child { width: 40%; }
+/* Сильнее общего «1 %» чисел в окне с таблицей — и в сборке: рядом с `:is(th, td)` она ставит `:-webkit-any(th, td)`, а тот весит как класс. */
+.page-window[data-size="table"] .vna-bench .vna-check-deviations .num { width: 20%; white-space: nowrap; }
+.vna-bench .vna-check-deviations :is(th, td):last-child { padding-left: 24px; }
+.vna-check-pieces td[data-step="later"] { color: var(--muted-foreground); font-size: var(--c-note); }
+.vna-bench .vna-check-pieces td[data-step="now"] { background: var(--primary); color: var(--primary-foreground); font-weight: 600; }
+.vna-bench .vna-check-pieces td:last-child, .vna-bench .vna-check-pieces th:last-child { padding-right: 0; white-space: nowrap; }
+@media (max-width: 1100px) {
+  .vna-check-work { grid-template-columns: minmax(0, 1fr); }
+  .vna-bench .vna-check-now button.vna-big { max-width: 440px; }
+}
+@media (max-width: 720px) {
+  .vna-bench.vna-checks-window { min-width: 0; }
+  /* Телефон: место — под именем меры, числа с пределом не показываются (доля и итог остаются). */
+  .vna-check-pieces .place { display: inline; white-space: nowrap; }
+  .vna-bench .vna-check-pieces :is(.where, .worst) { display: none; }
+  .vna-check-pieces tbody th strong { display: block; }
+  .vna-bench .vna-check-pieces :is(th, td) { padding-right: 8px; }
+  .vna-check-pieces td.num { min-width: 40px; }
+  .vna-bench .vna-check-deviations { table-layout: auto; }
+  .page-window[data-size="table"] .vna-bench .vna-check-deviations :is(.num, td:last-child) { width: auto; white-space: normal; }
+  .vna-bench .vna-check-deviations :is(th, td):last-child { padding-left: 0; }
+  .vna-bench .vna-check-pieces td:has(> .replaced) { white-space: normal; }
+  .vna-bench .vna-check-now button.vna-big { max-width: none; }
+  /* Две проверки — карточками: подпись колонки перед значением, пустое не показывается. */
+  .vna-checks-window .vna-bench-check-list :is(tbody, tr) { display: grid; gap: 4px; }
+  .vna-checks-window .vna-bench-check-list tbody { gap: 12px; }
+  .vna-checks-window .vna-bench-check-list thead { display: none; }
+  .vna-checks-window .vna-bench-check-list tr { padding-top: 8px; border-top: 1px solid var(--border); }
+  .vna-checks-window .vna-bench-check-list td { display: block; padding: 0; border: 0; }
+  .vna-checks-window .vna-bench-check-list td[data-label]::before { content: attr(data-label) ": "; color: var(--muted-foreground); }
+  .vna-checks-window .vna-bench-check-list td[data-empty] { display: none; }
+}

@@ -1,4 +1,4 @@
-import { formatDay } from "./format";
+import { formatDateTime, formatDay } from "./format";
 import { viewerDay } from "./serverTime";
 import { fieldTitle } from "./referenceLabels";
 import { REFERENCE_TAB_GROUPS } from "./referenceTabs";
@@ -344,6 +344,12 @@ const EVENT_NAMES: Record<string, string> = {
   "production.vna_bench_remeasure": "Повторное измерение на стенде КСВН",
   "production.vna_bench_restored_locally": "Стенд КСВН восстановлен на месте",
   "production.vna_check_recorded": "Проверка КСВН записана",
+  "production.vna_check_annulled": "Непройденная проверка ВАЦ аннулирована",
+  "production.vna_check_repeat_asked": "Повтор меры в проверке ВАЦ",
+  "production.vna_check_abandoned": "Начатая проверка ВАЦ прервана",
+  "production.vna_check_piece_removed": "Кабели ВАЦ освобождены после проверки",
+  "production.vna_control_adapter_appointed": "Назначен контрольный переход ВАЦ",
+  "production.vna_reference_curve_approved": "Утверждена эталонная кривая ВАЦ",
   "production.vna_screen_shown": "Экран КСВН показан",
   "production.vswr_border_decided": "Решение по границе КСВН",
   "production.vswr_pass_confirmed": "КСВН подтверждён",
@@ -648,7 +654,7 @@ const DETAIL_LABELS: Record<string, string> = {
 };
 
 /* Служебное: ключи клиента и отпечатки входа — для расследований, не для чтения. */
-const NOISE_KEYS = new Set(["client_key", "identifier_hash", "undo_data"]);
+const NOISE_KEYS = new Set(["client_key", "identifier_hash", "undo_data", "attempts_before"]);   // последнее сказано словами в `message`
 /* Пароль, PIN, токен, секрет, хеш, cookie: значение не показывается никогда (по имени ключа, в любом месте имени) —
    только «изменён» / «задан»; ключ без подписи с таким именем не показывается вовсе. */
 const SECRET_KEY = /(^|_)(pin|password|passwd|token|secret|hash|cookie|cookies|authorization|credential|credentials|apikey)(_|$)/;
@@ -861,6 +867,19 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
       `причина: ${shown(details.reason) || "—"}`, brought.length ? `обновлено из действующей строки: ${[...new Set(brought.map(fieldTitle))].join(", ")}` : ""]
       .filter(Boolean);
   }
+  if (eventType === "production.vna_check_repeat_asked" || eventType === "production.vna_check_abandoned") {
+    const out = Array.isArray(details.out) ? details.out.map(shown).filter(Boolean).join("; ") : "";
+    const last = typeof details.last_at === "string" ? `, последнее ${formatDateTime(details.last_at)}` : "";
+    // Съёмку эталонной кривой сравнивают не с допуском, а подключения между собой: `seen` — что она успела показать.
+    const seen = Array.isArray(details.seen) ? details.seen.map(shown).filter(Boolean).join("; ") : "";
+    const what = details.kind === "reference" ? "съёмка эталонной кривой" : details.kind === "weekly" ? "еженедельная" : "ежемесячная";
+    return eventType === "production.vna_check_abandoned" ? [what, `снято подключений: ${shown(details.made)}${last}`,
+      details.kind ? seen : out ? `вне допуска: ${out}` : Number(details.made) > 0 ? "всё снятое в допуске" : "", details.operator ? `проводил: ${shown(details.operator)}` : "",
+      details.because === "calibration" ? "калибровка закончилась: проверка пойдёт с первого подключения"
+        : details.new_session_id && details.new_session_id !== details.session_id ? "новая начата в другом сеансе" : "начата новая"].filter(Boolean)
+      : [`мера: ${shown(details.piece)}`, out && `вне допуска: ${out}`, `причина: ${shown(details.reason)}`].filter(Boolean);
+  }
+  if (eventType === "production.vna_check_piece_removed") return [`снято: ${shown(details.piece)}`];
   if (eventType === "warehouse.agent_bench_key_recovered") {
     const state = String(details.key_state ?? "");
     const why = state === "ending" ? `кончался (осталось дней: ${shown(details.days_left)})` : BENCH_KEY_STATES[state] ?? shown(state);

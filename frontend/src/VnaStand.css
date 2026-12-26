@@ -58,6 +58,7 @@
 .vb-keys .vna-confirm { display: grid; gap: calc(var(--gap) * .5); } .vb-keys .vna-confirm label { font-size: var(--fs-cap); } .vb-keys .vna-confirm input { font-size: var(--fs-body); }
 .vb-read > .vb-before-keys { margin-top: auto; }
 .vb-big { font-size: calc(var(--fs-item) * 1.55); font-weight: 600; line-height: 1.15; }
+.vna-bench .vb-read > .vb-do { margin-top: auto; font-size: var(--fs-item); font-weight: 600; line-height: 1.25; text-wrap: balance; }   /* что сделать руками — прямо над клавишей, которая это подтверждает */
 .vb .vna-bench-result { display: grid; gap: 6px; } .vb-read > :is(.vna-bench-result, .vna-outcome-numbers) + .vna-bench-result:not(:has(> :not(.vna-bench-recorded))) { margin-top: calc(var(--pad) * -.5); }
 .vb .vna-bench-result .vna-label-failed { flex-wrap: wrap; } .vb .vna-bench-recorded, .vb .vna-bench-result .vna-label-failed, .vb .vna-bench-result .vna-bench-recorded > button, .vb .vna-bench-result .vna-label-failed > button { font-size: var(--fs-body); }
 /* Записанный замер КБ: время — в лампе, строка остаётся чтецу экрана. */

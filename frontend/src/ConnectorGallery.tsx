@@ -174,7 +174,8 @@ export function terminalRows(terminals: ConnectorTerminal[]): TerminalRow[] {
   return terminals.flatMap((t): TerminalRow[] => {
     const source = crimpSource(t);
     const maps = [strictSections(source.conductor), strictSections(source.insulation), strictSections(source.pull)];
-    if (maps.some((map) => map === null)) return [{ t, awg: "", first: true, key: `${t.article}|`, plain: true }];
+    // «22 AWG: 1,10 (2 провода)» — не высота одного провода 22 AWG: по таким ячейкам строк по сечениям нет.
+    if (t.crimp_gap || maps.some((map) => map === null)) return [{ t, awg: "", first: true, key: `${t.article}|`, plain: true }];
     const keys: string[] = [];
     for (const map of maps) for (const key of map!.keys()) if (key && !keys.includes(key)) keys.push(key);
     return (keys.length ? keys : [""]).map((awg, index) => ({ t, awg, first: index === 0, key: `${t.article}|${awg}`, plain: false }));
@@ -239,6 +240,8 @@ function terminalColumns(rows: TerminalRow[], save?: (t: ConnectorTerminal, edit
     key, title, value: (r) => crimpOf(r, part), ...(rows.some((r) => r.plain) ? { wrap: true, maxWidth: 120 } : { numeric: true }),
     render: (r) => {
       const text = crimpOf(r, part);
+      // Рядом названа причина — ячейка целиком, запись на строку (и на телефоне): слова, о которых причина, не обрезаются.
+      if (text && r.t.crimp_gap) return <span className="conn-crimp-plain is-whole">{text.split("\n").map((line, place) => <span key={place}>{line.replace(/ ± /g, "\u00a0±\u00a0")}</span>)}</span>;
       if (r.plain) return text ? <span className="conn-crimp-plain" title={text}>{text}</span> : blank;
       const shown = text ? cleanCrimpValue(text) : "";
       return shown ? <span title={text}>{shown}</span> : blank;
@@ -261,8 +264,8 @@ function terminalColumns(rows: TerminalRow[], save?: (t: ConnectorTerminal, edit
       edit: cell((_r, text) => { const [from, to] = splitRange(text); return [{ field: "mm2From", value: from }, { field: "mm2To", value: to }]; },
         (r) => range(raw(r.t, "mm2From", r.t.mm2_from), raw(r.t, "mm2To", r.t.mm2_to))) },
     { key: "strip", title: "Зачистка, мм", value: (r) => r.t.strip, numeric: true, render: once((r) => r.t.strip), edit: cell((_r, text) => [{ field: "terStrip", value: text }], (r) => raw(r.t, "terStrip", r.t.strip)) },
-    { key: "awg", title: "AWG", ...(rows.some((r) => r.plain) ? { wrap: true, maxWidth: 80 } : {}), value: (r) => r.plain ? "не разобрано по сечениям" : r.awg.replace(/\s*AWG$/, ""),
-      render: (r) => r.plain ? <small className="muted" title="Текст обжима нельзя однозначно разделить по сечениям — показан как записан">не разобрано по сечениям</small>
+    { key: "awg", title: "AWG", ...(rows.some((r) => r.plain) ? { wrap: true, maxWidth: rows.some((r) => r.t.crimp_gap) ? 170 : 80 } : {}), value: (r) => r.plain ? r.t.crimp_gap ?? "не разобрано по сечениям" : r.awg.replace(/\s*AWG$/, ""),
+      render: (r) => r.plain ? <small className="muted" title={r.t.crimp_gap ? undefined : "Текст обжима нельзя однозначно разделить по сечениям — показан как записан"}>{r.t.crimp_gap ?? "не разобрано по сечениям"}</small>
         : r.awg ? r.awg.replace(/\s*AWG$/, "") : blank },
     crimp("conductor", "Обжим по жиле, мм", "conductor"),
     crimp("insulation", "Обжим по изоляции, мм", "insulation"),

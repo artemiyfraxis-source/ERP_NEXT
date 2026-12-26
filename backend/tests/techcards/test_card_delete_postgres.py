@@ -37,7 +37,8 @@ from app.shared.persistence import AuditEventRow, create_schema
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.baseline_infrastructure import ProductionPlanBaselineRow
 from app.modules.production.domain import ProductionOperation, ProductionTask
-from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+from app.modules.production.infrastructure import ProductionInstrumentRow, SqlAlchemyProductionUnitOfWork
+from app.modules.production.vna_check_infrastructure import VnaCheckRow
 from app.modules.techcards.project_cards import TechcardValidationError
 from app.workflows.project_kitset import KitsetHeld, delete_kitset
 from decimal import Decimal
@@ -387,6 +388,24 @@ def test_a_server_where_people_have_worked_is_not_replaced(pg_sessions, replace_
                                        "перенос возможен только в новую пустую базу")
     assert _marks(pg_sessions) == [] and _count(pg_sessions, AuditEventRow) == journal > 0
     assert _count(pg_sessions, KitsetRow) == _count(pg_sessions, ProjectTechcardRow) == 1
+
+
+def test_a_server_whose_vna_was_checked_is_not_replaced(pg_sessions, replace_server):
+    """The journal of the checks is evidence too (0274): even alone, without a line in the audit journal, it holds the server.
+    The replacement used to empty it with the rest."""
+    vna = uuid4()
+    with pg_sessions() as session:
+        session.add(ProductionInstrumentRow(id=vna, version=1, inventory_number="СИ.002", name="ВАЦ", instrument_type="ВАЦ",
+                                            kind="Средство измерений", status="Поверка не подтверждена", serial_number="10000001"))
+        session.flush()
+        session.add(VnaCheckRow(id=uuid4(), instrument_id=vna, kind="session", passed=True, performed_at=NOW, recorded_at=NOW,
+                                source="проверка", payload_hash="0" * 64, operator="", actor="Контролёр", calibration_id="",
+                                acm_serial="", profile="", reference="", note=""))
+        session.commit()
+    for mode in ("--check", "--yes"):
+        _refused(replace_server, mode, "На сервере уже есть журнал действий и записи под паспортами: production_vna_checks 1. "
+                                       "Их база не отдаёт: перенос возможен только в новую пустую базу")
+    assert _count(pg_sessions, VnaCheckRow) == _count(pg_sessions, ProductionInstrumentRow) == 1 and _marks(pg_sessions) == []
 
 
 def test_nobody_writes_to_the_server_between_the_count_and_the_commit(pg_sessions, replace_server, monkeypatch):

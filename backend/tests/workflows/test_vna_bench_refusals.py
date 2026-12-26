@@ -35,9 +35,11 @@ from app.workflows import coax_vswr_api, vna_plan_api, vna_stand_api
 from app.workflows import vna_bench_api as api
 from tests.identity.test_api_tokens import tokens_api  # noqa: F401 — fixtures `env` depends on
 from tests.production.test_api import production_api  # noqa: F401
+from tests.production.test_vna_control_infrastructure import stored_curve
 from tests.production.test_vna_planner import (band_items, fixture as plan_fixture, one_port_fixture, plan, port as plan_port,
                                                port_fixture, sma_mf, unconfirmed)
 from tests.warehouse.test_vna_jobs import S2_INSTRUMENT, capture  # noqa: F401
+from tests.workflows import test_vna_bench_checks as monthly_check, test_vna_control_api as weekly_check
 from tests.workflows.test_kit_characterization_bench import (act, calibrate as calibrate_band, env as kit_env,  # noqa: F401
                                                              open_kit_session)
 from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and fixtures shared with the bench tests
@@ -50,17 +52,22 @@ from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and f
     env,
     env as bench_env,
     grid,
+    measure,
     port,
     post,
     session_path,
     state,
     straight,
+    taken_off,
     touchstone,
 )
 from tests.workflows.test_vna_bench_api_more import (_adapter_assembly, _kb_session, _port_adapters, _second_adapter,
                                                      _si_grid_session, _stand_card)
+from tests.workflows.test_vna_bench_checks import measuring  # noqa: F401 — a stand that can begin a monthly check
+from tests.workflows.test_vna_bench_failures import HUNG, fail
 from tests.workflows.test_vna_bench_manual_chain import TARGET, bench, face  # noqa: F401 — the «своя сборка» stand
 from tests.workflows.test_vna_bench_stand import _sma_stand
+from tests.workflows.test_vna_control_api import weekly  # noqa: F401 — a stand that can take a reference curve
 from tests.workflows.test_vna_fixture_chain import card, network, profile_points
 from tests.workflows.test_vna_pair_bench import pair_bench, pair_card
 from tests.workflows.test_vna_plan_api import _plan_setup
@@ -280,8 +287,8 @@ EXPECTED = {
     "gate.busy": ("device_busy", "Прибор выполняет команду — дождитесь её окончания"),
     "gate.check": ("calibration_expired", "Проверка калибровки не пройдена — откалибруйте заново"),
     "gate.control": ("control_failed",
-        "Последняя проверка «Контрольная мера (еженедельно)» не пройдена — замеры остановлены до выяснения причины "
-        "(СТО ФРАК-002-2026, разд. 14)"),
+        "Последняя проверка «Контрольный переход (еженедельно)» не пройдена — замеры остановлены: пройдите проверку заново или аннулируйте "
+        "её в карточке ВАЦ → «Журнал проверок ВАЦ» (суперадминистратор)"),
     "gate.kb_controller": ("awaiting_controller",
         "Перемер изделия тоже на границе допуска — ожидается решение контролёра («Принять» или «Брак»)"),
     "gate.kb_remeasure": ("remeasure_reason",
@@ -290,6 +297,11 @@ EXPECTED = {
     "gate.no_calibration": ("calibration_expired", "Нет действующей калибровки — выполните калибровку АКМ"),
     "gate.old_calibration": ("calibration_expired",
         "Калибровка старше 4 часов или часы изменены — откалибруйте заново (СТО ФРАК-002-2026 п. 11.5)"),
+    "gate.piece_adapter": ("check_piece", "На кабелях может стоять ВО.004 (проверка ВАЦ). Снимите его и подтвердите"),
+    "gate.piece_jumper": ("check_piece", "На кабелях может стоять перемычка вилка – розетка MA6666C-11 (проверка ВАЦ). Снимите её и подтвердите"),
+    "gate.piece_measure": ("check_piece", "На кабелях может стоять мера ХХ вилка 6650F27-KM (проверка ВАЦ). Снимите её и подтвердите"),
+    "gate.piece_none": ("stale", "На кабелях уже ничего нет — экран обновлён"),
+    "gate.piece_other": ("stale", "В проверке ВАЦ с тех пор нажали «Измерить» — экран обновлён. Снимите ВО.004 с кабелей и подтвердите"),
     "gate.profile": ("profile_changed", "Профиль сессии изменён после калибровки — откалибруйте заново"),
     "gate.remeasure": ("remeasure_reason",
         "Повторное измерение — только с причиной (СТО ФРАК-002 п. 12.4.1): укажите, что было не так с подключением — "
@@ -314,6 +326,7 @@ EXPECTED = {
         "Повторить этот шаг нельзя — нажмите «Прервать сеанс и вернуть прибор в состояние до сеанса»"),
     "retry.nothing": ("stale",
         "Повторить этот шаг нельзя — нажмите «Прервать сеанс и вернуть прибор в состояние до сеанса»"),
+    "retry.piece": ("check_piece", "На кабелях может стоять ВО.004 (проверка ВАЦ). Снимите его и подтвердите"),
     # the session's adapters of the old pickers — `set_ports`
     "ports.both": ("invalid", "Один переход не может стоять на обоих портах — выберите для одного из них другой"),
     "ports.busy": ("device_busy", "Дождитесь окончания команды"),
@@ -450,8 +463,8 @@ EXPECTED = {
 # A press that is refused: the ends of the cables (port 1, port 2) it has worn, by the codes of `api.OFF_THE_CABLES`. How each is
 # reached — the test that says the name; every other press of the list wears nothing.
 WEAR = {
-    "gate.check": (1, 1), "gate.control": (1, 1), "gate.kb_controller": (1, 1), "gate.no_calibration": (1, 1),
-    "gate.old_calibration": (1, 1), "gate.profile": (1, 1),
+    "gate.check": (1, 1), "gate.control": (1, 1), "gate.kb_controller": (1, 1), "gate.no_calibration": (1, 1), "gate.old_calibration": (1, 1),
+    "gate.piece_adapter": (1, 1), "gate.piece_jumper": (1, 1), "gate.piece_measure": (1, 1), "gate.profile": (1, 1),
     "kb.file_replaced": (1, 1), "kb.norm_changed": (1, 1), "kb.unbounded": (1, 1),
     "measures.band": (1, 0), "measures.fixture_first": (1, 0), "measures.not_ff": (1, 1), "measures.profile": (1, 1),
     "press.adapter": (1, 1), "press.chain": (1, 1), "press.mates": (1, 1), "press.no_band": (1, 1), "press.pair": (1, 1),
@@ -923,9 +936,11 @@ def test_opening_the_station(env):  # noqa: F811
 # ---- before a sweep and before its repeat ----------------------------------------------------------------------------
 
 def control(env, passed):  # noqa: F811
-    """A weekly control in the journal."""
+    """A weekly control in the journal, with the reference curve it names (0274)."""
     check_id = uuid4()
-    edit(env, lambda session, _row: session.add(VnaCheckRow(
+    edit(env, lambda session, row: session.add(VnaCheckRow(
+        reference_id=stored_curve(session, row, env["ids"]["standard"], (env["ids"]["cable1"], env["ids"]["cable2"]),
+                                  env["clock"].now),
         id=check_id, instrument_id=UUID(S2_INSTRUMENT), kind="control_standard", passed=passed, performed_at=env["clock"].now,
         recorded_at=env["clock"].now, source=f"weekly-{check_id}", payload_hash="b" * 64, operator="", actor="",
         calibration_id="", acm_serial="", profile="", standard_inventory="СИ.009", reference="",
@@ -983,6 +998,34 @@ def test_the_gate_of_a_failed_control_and_of_an_old_calibration(env):  # noqa: F
     says("gate.control", pressed(env, dut))
     env["clock"].now += timedelta(hours=4, minutes=1)
     says("gate.old_calibration", pressed(env, dut))
+
+
+def test_the_gate_of_the_control_adapter_on_the_cables(weekly):  # noqa: F811
+    dut = dict(kind="instrument", instrument_id=str(weekly["ids"]["dut"]))
+    says("gate.piece_none", sent(weekly, "/check-piece/removed", {"press": "-"}))
+    weekly_check.appoint(weekly)
+    weekly_check.kit_passed(weekly)
+    weekly_check.take(weekly, 1.020)
+    says("gate.piece_adapter", pressed(weekly, dut))
+    says("gate.piece_other", sent(weekly, "/check-piece/removed", {"press": "-"}))
+    weekly_check.connect(weekly, 1.022, 1.021)   # the curve is measured and approved: the adapter is where it was
+    weekly_check.approve(weekly)
+    says("gate.piece_adapter", pressed(weekly, dut))
+    taken_off(weekly)
+    fail(weekly, "capture", HUNG, times=1)
+    measure(weekly, state(weekly), dict(kind="instrument", instrument_id=str(weekly_check.adapter(weekly, "ВО.012"))))
+    weekly["stub"].drive()
+    sent(weekly, f"/checks/{state(weekly)['session']['checks'][-1]['id']}/next", {"mode": "reference"})   # it is over: refused, and ВО.004 is there
+    says("retry.piece", sent(weekly, "/retry"))
+
+
+def test_the_gate_of_a_piece_of_the_kit_on_the_cables(measuring):  # noqa: F811
+    dut = dict(kind="instrument", instrument_id=str(measuring["ids"]["dut"]))
+    monthly_check.begin(measuring)
+    monthly_check.press(measuring, times=1)
+    says("gate.piece_measure", pressed(measuring, dut))
+    monthly_check.press(measuring)   # to the end of the check
+    says("gate.piece_jumper", pressed(measuring, dut))
 
 
 def test_the_repeats_of_an_instrument_and_of_an_own_assembly(bench):  # noqa: F811

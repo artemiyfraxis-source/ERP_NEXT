@@ -932,6 +932,25 @@ Describe 'ВАЦ v2: рабочее место' {
         $script:ioValues['SENSe(1).CORRection.COLLect.CKIT.SELect'] | Should Be 3
         @($script:ioLog | Where-Object { $_ -like 'get *STAN(*' -and $_ -notlike 'get *STAN(*).TYPE' -and $_ -like '*STAN(5).*' }).Count | Should Be 0
     }
+    It 'read_kit: S2VNA отвечает на тип меры краткой формой SCPI (РЭ ч. 2, с. 1805) — меры те же, КЗ с коэффициентами' {
+        # Every answer the manual lists. Only SHOR differs from the word ERP knows; the four last are not SOLT standards.
+        Initialize-BenchCalibrated
+        $script:kitSlots = New-BenchKitTable; $script:kitSlots[27].standards = @(
+            @{ TYPE = 'OPEN'; LABel = 'OPEN -M-'; DELay = 2.9e-11; LOSS = 2.2e9; Z0 = 50; C0 = 49.433; C1 = -310.13; C2 = 23.168; C3 = -0.16 }
+            @{ TYPE = 'SHOR'; LABel = 'SHORT -M-'; DELay = 3.2e-11; LOSS = 2.36e9; Z0 = 50; L0 = 2.0765; L1 = -108.54; L2 = 2.1705; L3 = -0.01 }
+            @{ TYPE = 'SHOR'; LABel = 'SHORT -F-'; DELay = 3.2e-11; LOSS = 2.36e9; Z0 = 50; L0 = 2.0765; L1 = -108.54; L2 = 2.1705; L3 = -0.01 }
+            @{ TYPE = 'LOAD'; LABel = 'BROADBAND LOAD'; DELay = 0; LOSS = 0; Z0 = 50 }
+            @{ TYPE = 'THRU'; LABel = 'THRU'; DELay = 0; LOSS = 0; Z0 = 50 }
+            @{ TYPE = 'UTHR'; LABel = 'UNK THRU' }
+            @{ TYPE = 'SLID'; LABel = 'SLIDING LOAD' }
+            @{ TYPE = 'DATA'; LABel = 'TABLE' }
+            @{ TYPE = 'NONE'; LABel = '' })
+        $result = Invoke-BenchOp read_kit @{ label = '6650F27' }
+        (@($result.standards | ForEach-Object { $_.type }) -join ',') | Should Be 'OPEN,SHORT,SHORT,LOAD,THRU'
+        (@($result.standards | ForEach-Object { $_.label }) -join ',') | Should Be 'OPEN -M-,SHORT -M-,SHORT -F-,BROADBAND LOAD,THRU'
+        (@($result.standards[1].l) -join ',') | Should Be '2.0765,-108.54,2.1705,-0.01'
+        (@($result.standards[1].c) -join ',') | Should Be '0,0,0,0'
+    }
     It 'read_kit: набора нет или он не единственный — отказ, выбранный набор возвращён' {
         Initialize-BenchCalibrated
         $script:kitSlots = New-BenchKitTable; $script:ioValues['SENSe(1).CORRection.COLLect.CKIT.SELect'] = 5

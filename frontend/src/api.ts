@@ -2097,6 +2097,8 @@ export interface VnaCheckDue {
   due_at: string | null;
   status: VnaDueStatus;
   status_label: string;
+  /** Самая последняя проверка вида аннулирована: `last_at` — у той, что действует. Прежний сервер поля не присылает. */
+  annulled?: boolean;
 }
 export interface VnaCheckRecord {
   id: string;
@@ -2126,6 +2128,11 @@ export interface VnaCheckRecord {
   s21_limit_db: number | null;
   kit_ratio: number | null;
   note: string;
+  /** Кто, когда и почему аннулировал непройденную проверку; пройденной она не становится. */
+  annulment?: { by: string; at: string; reason: string } | null;
+  /** Проверка держит замеры ВАЦ, и этому человеку есть что с ней сделать или у кого просить. `lifts` — после аннулирования замеры
+   *  пойдут; нет — за ней стоит ещё одна непройденная. */
+  annul?: { allowed: boolean; refusal: string; lifts: boolean } | null;
 }
 export interface VnaChecksSnapshot {
   instrument_id: string;
@@ -2135,6 +2142,9 @@ export interface VnaChecksSnapshot {
 }
 export const vnaChecksApi = {
   get: (id: string) => api<VnaChecksSnapshot>(`/api/production/instruments/${encodeURIComponent(id)}/vna-checks`),
+  annul: (id: string, checkId: string, reason: string) => api<VnaChecksSnapshot>(
+    `/api/production/instruments/${encodeURIComponent(id)}/vna-checks/${encodeURIComponent(checkId)}/annulment`,
+    { method: "POST", body: JSON.stringify({ reason }) }),
 };
 /** «Допущен с отклонением» (0227): the measured range, the owner's concession and the worst points inside fmax. */
 export type InstrumentConcessionState = {
@@ -3079,6 +3089,8 @@ export interface ConnectorTerminal {
   pull_force: string;
   /** Высота обжима по изоляции, тем же текстом по AWG, что crimp_height. */
   ins_crimp_height?: string;
+  /** Почему из ячеек высоты и усилия ничего не берёт один провод («2 провода», незнакомое слово); поля нет — ячейки для одного провода. */
+  crimp_gap?: string;
 }
 
 export interface ConnectorSeries {
@@ -5668,7 +5680,7 @@ export const referencesApi = {
     api<{ targets: CrimpTarget[] }>(`/api/references/tech-operations/${toolId}/crimps/targets${add ? "" : "/remove"}`, {
       method: "POST", body: JSON.stringify(target),
     }),
-  resolveTerminal: (payload: { article: string; wires: string[]; folded?: boolean; gost_awg?: Record<string, number> }) =>
+  resolveTerminal: (payload: { article: string; wires: string[]; folded?: boolean; together?: boolean; gost_awg?: Record<string, number> }) =>
     api<TerminalResolution>("/api/references/technology/resolve-terminal", { method: "POST", body: JSON.stringify(payload) }),
 };
 
@@ -5686,7 +5698,9 @@ export interface TerminalResolution {
   applicator: string;
   crimp_height: string;
   pull_force: string;
-  by_section: Array<{ section: string; crimp_height: string; pull_force: string; applicator: string; range_only: boolean; found: boolean }>;
+  by_section: Array<{ section: string; crimp_height: string; pull_force: string; applicator: string; range_only: boolean; found: boolean; gap?: string }>;
+  /** Почему ячейки базы не дают нормы одному проводу; у провода с известным сечением — в его строке. Поля нет — причины нет (или ответ прежней версии). */
+  gap?: string;
 }
 
 export const techcardsApi = {

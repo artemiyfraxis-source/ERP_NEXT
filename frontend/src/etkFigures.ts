@@ -136,7 +136,9 @@ function crimpView(operation: Row): CrimpView {
   const fields = obj(operation.fields), entries = etkCrimpEnds(fields), first = entries[0];
   const wires = list(fields.wires), wire = wireName(wires[0] ?? {}) || (first?.wire ?? "").trim();
   const strip = obj(fields.strip), stripOwn = str(strip.lenA || strip.lenB).trim();
-  const height = (first?.crimpHeight || str(fields.crimpHeight)).trim(), pull = (first?.pullForce || str(fields.pullForce)).trim();
+  // Ячейка базы не для одного провода: чисел у записи нет, и числа другого сечения из общего поля — не её.
+  const own = (value: string | undefined, common: unknown) => (first?.gap ? "" : value || str(common)).trim();
+  const height = own(first?.crimpHeight, fields.crimpHeight), pull = own(first?.pullForce, fields.pullForce);
   const art = (first?.art || str(list(operation.components).find((row) => /^шт/i.test(str(row.unit)))?.art)).trim();
   return {
     wire, section: ((first?.section ?? "").trim() || wireSection(wire)), art, applicator: crimpText(first?.applicator || fields.applicator),

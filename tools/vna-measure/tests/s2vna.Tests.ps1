@@ -126,6 +126,30 @@ Describe 'S2VNA information and strict profile checks' {
         foreach ($value in @($true, 1, '1', 'ON')) { Test-VnaSettingOn $value | Should Be $true }
         foreach ($value in @($false, 0, '0', 'OFF', 'false')) { Test-VnaSettingOn $value | Should Be $false }
     }
+    It 'reads the shorts of the kit whichever way S2VNA spells their type and gives the operator his kit back' {
+        # РЭ ч. 2, с. 1805: {OPEN|SHOR|LOAD|THRU|UTHR|…}; dropped, the monthly check would find no short in the kit.
+        $script:kitSelect = 3
+        $script:kitTypes = @('OPEN','SHOR','SHORT','LOAD','THRU','UTHR')
+        Mock Invoke-VnaComIo {
+            param($Connection,$Path,$Mode,$Value)
+            if ($Path -like '*CKIT.SELect') { if ($Mode -eq 'set') { $script:kitSelect = $Value; return }; return $script:kitSelect }
+            if ($Path -like '*CKIT.LABel') { return '6650F27' }
+            if ($Path -match 'STAN\((\d+)\)\.(\w+)$') {
+                $index = [int]$Matches[1]; $name = $Matches[2]
+                if ($index -gt $script:kitTypes.Count) { throw 'нет такой меры' }
+                if ($name -eq 'TYPE') { return $script:kitTypes[$index - 1] }
+                if ($name -eq 'LABel') { return "№$index" }
+                return $index
+            }
+            throw "Unexpected IO: $Path"
+        }
+        $kit = @(Get-VnaKitStandards (New-TestS2Connection))
+        (@($kit | ForEach-Object { $_.Type }) -join ',') | Should Be 'OPEN,SHORT,SHORT,LOAD,THRU'
+        (@($kit | ForEach-Object { $_.Label }) -join ',') | Should Be '№1,№2,№3,№4,№5'
+        $kit[1].L0 | Should Be 2
+        $kit[1].C0 | Should Be 0
+        $script:kitSelect | Should Be 3
+    }
     It 'refuses duplicate and missing traces' {
         Mock Invoke-VnaComIo {
             param($Connection,$Path)
