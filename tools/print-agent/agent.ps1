@@ -2625,6 +2625,7 @@ function Invoke-WiaScan {
     if (-not $info) { throw 'Выбранный сканер WIA не найден — проверьте подключение и выберите сканер в ERP' }
     $scanner = $info.Connect()
     $feeder = $false
+    $maybeFeeder = $false
     $originalSource = $null
     try {
         $originalSource = [int]$scanner.Properties.Item('3088').Value
@@ -2632,7 +2633,10 @@ function Invoke-WiaScan {
             $scanner.Properties.Item('3088').Value = 1
         }
         $feeder = (([int]$scanner.Properties.Item('3088').Value -band 1) -ne 0)
-    } catch { Write-Log "Скан: источник WIA по умолчанию: $($_.Exception.Message)" }
+    } catch {
+        Write-Log "Скан: источник WIA по умолчанию: $($_.Exception.Message)"
+        $maybeFeeder = $null -ne $originalSource -and ($originalSource -band 1) -ne 0
+    }
     try {
         $item = $scanner.Items.Item(1)
         # 6146 — тип изображения (1 цвет, 2 оттенки серого), 6147/6148 — разрешение; драйвер может их не принять.
@@ -2647,7 +2651,7 @@ function Invoke-WiaScan {
         try { $dpiX = [double]$item.Properties.Item('6147').Value; $dpiY = [double]$item.Properties.Item('6148').Value } catch {}
         $pages = New-Object 'Collections.Generic.List[object]'
         do {
-            if ($feeder) { $script:WiaSheetMayHaveMoved = $true }
+            if ($feeder -or $maybeFeeder) { $script:WiaSheetMayHaveMoved = $true }
             try { $img = $item.Transfer('{B96B3CAE-0728-11D3-9D7B-0000F81EF32E}') }
             catch {
                 $cause = $_.Exception
@@ -2838,7 +2842,13 @@ function Invoke-ScanPollOnce {
         } elseif ($claim.job.settings) { Invoke-ScannerScan -Address $ScannerAddress -Device $device -Settings $claim.job.settings }
         else { Invoke-ScannerScan -Address $ScannerAddress -Device $device }
         $fileName = if ($scan.FileName) { $scan.FileName } else { "capture.$($scan.Ext)" }
-        Send-ScanFile -Url $resultUrl -AuthToken $AuthToken -Bytes $scan.Bytes -FileName $fileName -ContentType $scan.Mime -MachineId $machineId -CaptureSettings $scan.CaptureSettings
+        try {
+            Send-ScanFile -Url $resultUrl -AuthToken $AuthToken -Bytes $scan.Bytes -FileName $fileName -ContentType $scan.Mime -MachineId $machineId -CaptureSettings $scan.CaptureSettings
+        } catch {
+            # 2.16.2: сбой отправки — не сбой сканера, ERP не должна советовать проверять сканер.
+            if ($claim.job.kind -eq 'vna') { throw }
+            throw "Скан сделан, но не отправлен в ERP: $($_.Exception.Message)"
+        }
         Write-Log "Скан отправлен: задание $id, $($scan.Bytes.Length) байт, $($scan.Mime)"
     } catch {
         $err = $_.Exception.Message

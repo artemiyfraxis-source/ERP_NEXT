@@ -304,3 +304,59 @@ Describe 'Повтор при временном сбое WIA' {
     }
 }
 
+Describe 'Повтор и лоток: настоящий Invoke-WiaScan с поддельным COM' {
+    function New-FailingWiaScanner {
+        param([int]$Source, [bool]$Ready, [switch]$NoStatus)
+        $script:transfers = 0
+        $props = @{ '3088' = @{ Value = $Source } }
+        if (-not $NoStatus) { $props['3087'] = @{ Value = [int]$Ready } }
+        $props | Add-Member ScriptMethod Item { param($key) if (-not $this.ContainsKey($key)) { throw "нет свойства $key" }; $this[$key] } -Force
+        $itemProps = @{ '6146' = @{ Value = 2 }; '6147' = @{ Value = 300 }; '6148' = @{ Value = 300 } }
+        $itemProps | Add-Member ScriptMethod Item { param($key) $this[$key] } -Force
+        $item = [pscustomobject]@{ Properties = $itemProps }
+        $item | Add-Member ScriptMethod Transfer {
+            param($format)
+            $script:transfers++
+            throw (New-Object Runtime.InteropServices.COMException('wia error', -2145320959))
+        }
+        $items = [pscustomobject]@{ ScanItem = $item }
+        $items | Add-Member ScriptMethod Item { param($index) $this.ScanItem }
+        $info = [pscustomobject]@{ Scanner = [pscustomobject]@{ Properties = $props; Items = $items } }
+        $info | Add-Member ScriptMethod Connect { $this.Scanner }
+        return $info
+    }
+    function Invoke-Failing {
+        Mock Start-Sleep {}
+        Mock Write-Log {}
+        Mock New-Object -ParameterFilter { $ComObject -eq 'WIA.DeviceManager' } { @{ DeviceInfos = @() } }
+        Mock Select-WiaDevice { $script:fakeInfo }
+        { Invoke-ScannerScan } | Should Throw
+    }
+    It 'лист в лотке: Transfer вызван ровно один раз' {
+        $script:fakeInfo = New-FailingWiaScanner -Source 0 -Ready $true
+        Invoke-Failing
+        $script:transfers | Should Be 1
+    }
+    It '3087 не читается, а источник по умолчанию - лоток: без повтора' {
+        $script:fakeInfo = New-FailingWiaScanner -Source 1 -NoStatus
+        Invoke-Failing
+        $script:transfers | Should Be 1
+    }
+    It 'стекло: повтор есть' {
+        $script:fakeInfo = New-FailingWiaScanner -Source 2 -Ready $false
+        Invoke-Failing
+        $script:transfers | Should Be 2
+    }
+}
+
+Describe 'Invoke-ScanPollOnce: не отправился файл' {
+    It 'сообщает, что скан сделан, но не отправлен' {
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/claim' } { [pscustomobject]@{ job = [pscustomobject]@{ id = 's9' } } }
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/result' } {}
+        Mock Invoke-ScannerScan { @{ Bytes = [byte[]](1); Ext = 'pdf'; Mime = 'application/pdf' } }
+        Mock Send-ScanFile { throw 'The operation has timed out.' }
+        Invoke-ScanPollOnce -Base 'http://x' -AuthToken 't' -ScannerAddress '' | Should Be 'error'
+        Assert-MockCalled Invoke-ErpApi -Times 1 -Exactly -Scope It -ParameterFilter { $Url -like '*/jobs/s9/result' -and $Body.error -eq 'Скан сделан, но не отправлен в ERP: The operation has timed out.' }
+    }
+}
+

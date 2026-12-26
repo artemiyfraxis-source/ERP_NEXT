@@ -26,7 +26,7 @@ from app.modules.warehouse.plain_scans import _view
 from app.modules.warehouse.receipt_scan import NO_TEXT, OCR_MISSING, PARTLY, parse_upd_text, recognise_upd
 from app.modules.warehouse.scan_agents import ScanAgentRow
 from app.modules.warehouse.scan_jobs import (
-    CANCELLED, CLAIMED_TIMEOUT, NO_ANSWER, NO_REASON, PENDING_TIMEOUT, ScanJobRow,
+    CANCELLED, CLAIMED_TIMEOUT, NO_ANSWER, NO_REASON, NOT_RECEIVED, PENDING_TIMEOUT, ScanJobRow,
     scan_failure_text,
 )
 from app.modules.warehouse.scan_jobs_api import SCAN_AGENT_ONLY
@@ -638,7 +638,6 @@ BUSY_WIA = "The WIA device is busy."
     ("Произошла неизвестная ошибка устройства WIA.", "Сканер сообщил о неизвестной ошибке"),
     (BUSY_WIA, "Сканер занят"),
     ("Exception from HRESULT: 0x80210006", "Сканер занят"),
-    ("Сканер: The remote server returned an error: (503) Server Unavailable.", "Сканер занят"),
     ("The WIA device is warming up.", "Сканер прогревается"),
     ("Paper is jammed in the scanner's document feeder.", "Замялась бумага"),
     ("Exception from HRESULT: 0x80210002", "Замялась бумага"),
@@ -650,8 +649,9 @@ BUSY_WIA = "The WIA device is busy."
     ("The WIA device is offline.", "Сканер не найден или выключен"),
     ("Exception from HRESULT: 0x80210005", "Сканер не найден или выключен"),
     ("Exception from HRESULT: 0x80210015", "Сканер не найден или выключен"),
-    ("Сканер: Unable to connect to the remote server", "Сканер не найден или выключен"),
-    ("Сканер: The operation has timed out.", "Сканер не ответил вовремя"),
+    ("Сканер: нет связи со сканером http://10.0.0.5 (Unable to connect to the remote server)", "Сканер не найден"),
+    ("Сканер: нет связи со сканером http://10.0.0.5 (The operation has timed out.)", "Сканер не найден"),
+    ("Сканер: сканер не отдал страницу: The operation has timed out.", "Сканер не ответил вовремя"),
     # the agent's two attempts: the latest, named first, decides
     (f"{BUSY_WIA} (первая попытка: {UNKNOWN_WIA})", "Сканер занят"),
     (f"{UNKNOWN_WIA} (первая попытка: {BUSY_WIA})", "Сканер сообщил о неизвестной ошибке"),
@@ -666,6 +666,41 @@ def test_an_unknown_failure_is_kept_whole_and_our_own_sentences_stay():
     for ours in (NO_ANSWER, NO_REASON, CANCELLED, "Скан УПД — файл PDF, JPG или PNG", "Сканер занят",
                  "Выбранный сканер WIA не найден — проверьте подключение и выберите сканер в ERP", ""):
         assert scan_failure_text(ours) == ours
+
+
+@pytest.mark.parametrize("raw", [
+    "The remote server returned an error: (503) Server Unavailable.",
+    "The operation has timed out.",
+    "Unable to connect to the remote server",
+])
+def test_a_network_text_of_an_older_agent_gets_no_scanner_advice(raw):
+    assert scan_failure_text(raw) == f"Сканер не ответил: {raw}"
+
+
+def test_the_network_scanner_advice_names_no_cable_alone_and_shows_no_address():
+    words = scan_failure_text("Сканер: нет связи со сканером http://10.0.0.5 (x)")
+    assert "(USB или сеть)" in words and "http" not in words
+
+
+def test_an_upload_that_failed_is_not_a_scanner_failure():
+    for raw in ("The operation has timed out.", "The WIA device is busy."):
+        assert scan_failure_text(f"Скан сделан, но не отправлен в ERP: {raw}") == NOT_RECEIVED
+
+
+def test_only_the_latest_attempt_names_the_reason():
+    assert scan_failure_text(f"Catastrophic failure (первая попытка: {BUSY_WIA})") == "Сканер не ответил: Catastrophic failure"
+    ours = "Выбранный сканер WIA не найден — проверьте подключение и выберите сканер в ERP"
+    assert scan_failure_text(f"{ours} (первая попытка: {UNKNOWN_WIA})") == ours
+
+
+def test_the_mfp_card_adds_no_second_prefix(queue):
+    admin, agent, _clock, sessions = queue
+    job_id = _new_job(admin)
+    _claim(agent)
+    assert TestClient(app).post(_result(job_id), json={"error": "Catastrophic failure"}, headers=agent).status_code == 200
+    assert _job(admin, job_id)["error"] == "Сканер не ответил: Catastrophic failure"
+    with sessions() as session:
+        assert _view(session.get(ScanJobRow, UUID(job_id)))["error"] == "Catastrophic failure"
 
 
 def test_both_readers_show_one_reason_and_the_column_keeps_the_raw_text(queue):

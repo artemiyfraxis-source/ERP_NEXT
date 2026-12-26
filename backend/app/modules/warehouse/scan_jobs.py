@@ -52,7 +52,7 @@ VNA_FILE_LIMIT = 2 * 1024 * 1024
 SCAN_FAILURES: tuple[tuple[str, str], ...] = (
     (r"unknown error has occurred with the WIA|неизвестн\w+ ошибк\w+[^.]*WIA|0x80210001",
      "Сканер сообщил о неизвестной ошибке. Выключите и включите сканер, подождите минуту и нажмите «Сканировать» ещё раз"),
-    (r"WIA device is busy|device is busy|устройство WIA занято|0x80210006|\(503\)",
+    (r"WIA device is busy|device is busy|устройство WIA занято|0x80210006",
      "Сканер занят. Дождитесь окончания печати или копирования и нажмите «Сканировать» ещё раз"),
     (r"warming up|0x80210007",
      "Сканер прогревается. Подождите минуту и нажмите «Сканировать» ещё раз"),
@@ -64,25 +64,33 @@ SCAN_FAILURES: tuple[tuple[str, str], ...] = (
      "Сканер не смог взять бумагу. Поправьте лист и нажмите «Сканировать» ещё раз"),
     (r"cover(?:s)?(?: is| are)? open|0x80210016",
      "Открыта крышка сканера. Закройте крышку и нажмите «Сканировать» ещё раз"),
-    (r"device is offline|device (?:was |is )?not found|no scanner|cannot communicate|unable to (?:communicate|connect)"
-     r"|remote name could not be resolved|0x8021(?:0005|0009|000A|0015)",
-     "Сканер не найден или выключен. Проверьте, что он включён и подключён по USB, и нажмите «Сканировать» ещё раз"),
-    (r"timed out|time-?out|0x80070079",
+    (r"device is offline|device (?:was |is )?not found|no scanner|cannot communicate|unable to communicate"
+     r"|нет связи со сканером|0x8021(?:0005|0009|000A|0015)",
+     "Сканер не найден или выключен. Проверьте, что он включён и на связи (USB или сеть), и нажмите «Сканировать» ещё раз"),
+    # A bare .NET «timed out» / «Unable to connect» is not here: an older agent reports a failed upload with those words.
+    (r"сканер не отдал страницу: .*timed out|0x80070079",
      "Сканер не ответил вовремя. Выключите и включите сканер и нажмите «Сканировать» ещё раз"),
 )
+# Agent 2.16.2: the paper was scanned and the file did not reach ERP — not the scanner's fault.
+NOT_SENT = "Скан сделан, но не отправлен в ERP"
+NOT_RECEIVED = "Скан сделан, но ERP его не получила — повторите сканирование"
+UNKNOWN_PREFIX = "Сканер не ответил: "
+FIRST_ATTEMPT = " (первая попытка:"
 
 
-def scan_failure_text(raw: str) -> str:
-    """The stored reason of a failed scan as a person reads it. A known failure — the table's words; with several (the
-    agent's two attempts) the one named first, which is the latest. ERP's and the agent's own Russian sentences stay;
-    any other text is kept whole after «Сканер не ответил:»."""
-    found = [(match.start(), words) for pattern, words in SCAN_FAILURES
-             if (match := re.search(pattern, raw, re.IGNORECASE))]
-    if found:
-        return min(found, key=lambda item: item[0])[1]
-    if not raw or re.search("[а-яё]", raw, re.IGNORECASE):
-        return raw
-    return f"Сканер не ответил: {raw}"
+def scan_failure_text(raw: str, unknown_prefix: str = UNKNOWN_PREFIX) -> str:
+    """The stored reason of a failed scan as a person reads it, judged by the latest attempt only (the agent puts the
+    first one after it, in brackets). A known failure — the table's words; ERP's and the agent's own Russian sentences
+    stay; any other text is kept whole after `unknown_prefix` (empty where the screen has its own)."""
+    last = raw.split(FIRST_ATTEMPT, 1)[0]
+    if last.startswith(NOT_SENT):
+        return NOT_RECEIVED
+    for pattern, words in SCAN_FAILURES:
+        if re.search(pattern, last, re.IGNORECASE):
+            return words
+    if not last or re.search("[а-яё]", last, re.IGNORECASE):
+        return last
+    return f"{unknown_prefix}{last}"
 
 
 class AgentTokenRow(Base):
