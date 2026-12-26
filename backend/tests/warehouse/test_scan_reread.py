@@ -30,6 +30,7 @@ from app.shared.clock import shop_ago, shop_day, shop_midnight
 from app.shared.doc_reader.transport import Cause
 from app.shared.identity import Actor
 from app.shared.persistence import Base
+from app.workflows.receipt_upd_registry import ReceiptFile, scan_document
 from tests.identity.test_api_tokens import NOW, _csrf, tokens_api  # noqa: F401  (fixture)
 from tests.test_api_workers import two_processes  # noqa: F401  (fixture: SQLite and PostgreSQL)
 from tests.warehouse.test_receipt_llm import KEY, PAGE_1, PAGE_2, SETTINGS, _png, _reply, api, stand  # noqa: F401  (fixtures)
@@ -290,13 +291,24 @@ def _lists(admin, receipt: dict) -> tuple:
     return rows[receipt["id"]], admin.get(f"/api/stock/receipts/{receipt['id']}/unaccepted").json()
 
 
-# Before → how the file comes to be read: every way ends in `keep_reading`.
-WAYS = ("first reading", "open window's poll", "reread of an answered job", "reread while the first job waits", "pickup")
+# What each way of reading does to the delivery in each state: SAVED — its reading is the new one; ALONE — nothing of it moves,
+# the answer stays with the job and says so; SKIPPED — not even read.
+SAVED, ALONE, SKIPPED = "saved", "left alone", "skipped"
+STATES = ("no receipt", "open", "with lots", "closed")
+OUTCOMES = {
+    "first in time": (SAVED, SAVED, SAVED, SAVED),
+    "first but late": (SAVED, SAVED, ALONE, ALONE),
+    "reread of an answered job": (SAVED, SAVED, ALONE, ALONE),
+    "reread while the first job waits, in time": (SAVED, SAVED, SAVED, SAVED),  # that job itself is answered
+    "reread while the first job waits, late": (SAVED, SAVED, ALONE, ALONE),
+    "pickup": (SAVED, SAVED, SKIPPED, SKIPPED),
+    "open window's poll, in time": (SAVED, SAVED, SAVED, SAVED),
+    "open window's poll, late": (SAVED, SAVED, ALONE, ALONE),
+}
 
 
-@pytest.mark.parametrize("way", WAYS)
-@pytest.mark.parametrize("state", ["no receipt", "open", "with lots", "closed"])
-def test_no_reading_moves_a_delivery_with_accepted_lots_or_a_closed_one(shop, api, no_process, look, state, way):  # noqa: F811
+@pytest.mark.parametrize(("way", "state", "outcome"), [(way, state, outcome) for way, row in OUTCOMES.items() for state, outcome in zip(STATES, row)])
+def test_what_a_reading_does_to_its_delivery(shop, api, no_process, look, way, state, outcome):  # noqa: F811
     admin, sessions = shop
     if way == "reread of an answered job":
         fake = api(500, 500, 500, _reply(PAGE_1))
@@ -305,6 +317,8 @@ def test_no_reading_moves_a_delivery_with_accepted_lots_or_a_closed_one(shop, ap
         fake = api(_reply(PAGE_1))
         with no_process():
             job = admin.post(SCAN, headers=_csrf(admin), files={"file": ("1.png", _png(), "image/png")}).json()
+    age = {"pickup": timedelta(hours=1)}.get(way, timedelta(minutes=11 if "late" in way else 9))
+    _change(sessions, ScanJobRow, ScanJobRow.id == UUID(job["id"]), finished_at=shop_ago(NOW, age))
     link, asked = job["scan_file"], len(fake.requests)
     kept = _file(sessions, link)
     receipt = None if state == "no receipt" else _delivery(admin, link)
@@ -314,30 +328,51 @@ def test_no_reading_moves_a_delivery_with_accepted_lots_or_a_closed_one(shop, ap
         _change(sessions, WarehouseReceiptRow, WarehouseReceiptRow.id == UUID(receipt["id"]), closed_at=NOW, closed_by="Кладовщик", closed_reason="не привезли")
     before = _lists(admin, receipt) if receipt else None
 
-    if way == "first reading":
+    if way.startswith("first"):
         factory = app.state.warehouse_uow_factory
-        assert scan_recognition.recognise_job(factory, scan_recognition.ScanSources(warehouse=factory), scan_jobs.get_job(factory(), UUID(job["id"]), now=NOW))
-    elif way == "open window's poll":
+        assert scan_recognition.recognise_job(factory, scan_recognition.ScanSources(warehouse=factory), scan_jobs.get_job(factory(), UUID(job["id"]), now=NOW), None, NOW)
+    elif way.startswith("open window's poll"):
         _poll(admin, job["id"])
     elif way == "pickup":
-        _change(sessions, ScanJobRow, ScanJobRow.id == UUID(job["id"]), finished_at=shop_ago(NOW, timedelta(hours=1)))
-        assert look(100.0) == (None if state in ("with lots", "closed") else job["id"])
+        assert look(100.0) == (None if outcome == SKIPPED else job["id"])
     else:
         again = _again(admin, link).json()
-        assert (again["id"] == job["id"]) == (way == "reread while the first job waits")
+        assert (again["id"] == job["id"]) == ("first job waits" in way)
         job = again
 
-    settled = state in ("with lots", "closed")
-    if settled:
-        assert _file(sessions, link) == kept and _lists(admin, receipt) == before
-    else:
+    if outcome == SAVED:
         assert len(json.loads(_file(sessions, link))["lines"]) == 2
-    if settled and way == "pickup":
+        assert receipt is None or _lists(admin, receipt)[1]["lines"] == 2
+    else:
+        assert _file(sessions, link) == kept and _lists(admin, receipt) == before
+    if outcome == SKIPPED:
         assert len(fake.requests) == asked, "nobody waits for it: not paid for"
         return
     result = _poll(admin, job["id"])["result"]
     assert len(result["lines"]) == 2 and len(fake.requests) == asked + 1, "the answer is there in any case"
-    assert result.get("settled", False) == settled == result["note"].startswith(scan_recognition.SETTLED)
+    assert result.get("settled", False) == (outcome == ALONE) == result["note"].startswith(scan_recognition.SETTLED)
+
+
+def test_an_ordinary_upload_is_kept_though_a_line_was_accepted_by_hand_meanwhile(shop, api, monkeypatch):  # noqa: F811
+    """As before 0281: the window waits for the reading, «Реестр УПД» takes its rows from it."""
+    admin, sessions = shop
+    api(_reply(PAGE_1))
+    real, made = scan_recognition.read_scan, []
+
+    def slow(*args):
+        with sessions() as session:
+            link = FILES + str(session.scalar(select(WarehouseReceiptFileRow.id)))
+        made.append(_delivery(admin, link))
+        _accept(admin, made[0])
+        return real(*args)
+
+    monkeypatch.setattr(scan_recognition, "read_scan", slow)
+    result = _upload(admin)["result"]
+    assert len(result["lines"]) == 2 and not {"settled", "reread"} & set(result) and result["note"].startswith("Строки прочитаны со скана")
+    assert _lists(admin, made[0])[1]["lines"] == 2
+    reading = reading_from_json(_file(sessions, result["scan_file"]))
+    registry = scan_document({"supplier": "ООО Бета", "upd_number": "А-17"}, ReceiptFile(uuid4(), "1.pdf", "application/pdf", ""), reading)
+    assert len(registry.lines) == 2
 
 
 def test_twelve_lines_accepted_by_hand_and_the_first_job_read_after_all(shop, api, no_process):  # noqa: F811
@@ -348,6 +383,7 @@ def test_twelve_lines_accepted_by_hand_and_the_first_job_read_after_all(shop, ap
     receipt = _delivery(admin, first["scan_file"])
     for number in range(12):
         _accept(admin, receipt, article=f"CON-{number:03d}")
+    _change(sessions, ScanJobRow, ScanJobRow.id == UUID(first["id"]), finished_at=shop_ago(NOW, timedelta(minutes=11)))
     before = _lists(admin, receipt)
     again = _again(admin, first["scan_file"]).json()
     assert again["id"] == first["id"] and len(_poll(admin, again["id"])["result"]["lines"]) == 2
@@ -355,7 +391,7 @@ def test_twelve_lines_accepted_by_hand_and_the_first_job_read_after_all(shop, ap
 
 
 @pytest.mark.parametrize("answered", [True, False])
-def test_a_line_accepted_while_the_file_is_being_read_counts(shop, api, monkeypatch, no_process, answered):  # noqa: F811
+def test_a_line_accepted_while_a_reread_or_a_late_job_reads_counts(shop, api, monkeypatch, no_process, answered):  # noqa: F811
     admin, sessions = shop
     more = {**PAGE_1, "lines": [*PAGE_1["lines"], *PAGE_2["lines"]]}
     if answered:
@@ -365,6 +401,7 @@ def test_a_line_accepted_while_the_file_is_being_read_counts(shop, api, monkeypa
         api(_reply(more))
         with no_process():
             job = admin.post(SCAN, headers=_csrf(admin), files={"file": ("1.png", _png(), "image/png")}).json()
+        _change(sessions, ScanJobRow, ScanJobRow.id == UUID(job["id"]), finished_at=shop_ago(NOW, timedelta(minutes=11)))
     link, kept = job["scan_file"], _file(sessions, job["scan_file"])
     receipt = _delivery(admin, link)
     real, lists = scan_recognition.read_scan, []
@@ -606,7 +643,7 @@ def readers(two_processes, monkeypatch):  # noqa: F811
             return scan_jobs.get_job(self.factories[1](), job_id, now=NOW)
 
         def recognise(self, process: int, job_id: UUID) -> bool:
-            return scan_recognition.recognise_job(self.factories[process], scan_recognition.ScanSources(), self.job(job_id))
+            return scan_recognition.recognise_job(self.factories[process], scan_recognition.ScanSources(), self.job(job_id), None, NOW)
 
         def pick_up(self, process: int, second: float) -> UUID | None:
             return scan_recognition.pick_up_lost(self.factories[process], scan_recognition.ScanSources(), NOW, lambda: second)
@@ -682,7 +719,7 @@ def test_a_merge_waits_for_its_sheet_and_does_not_pay_twice(readers):
     sheet, file_id = readers.lost(1)
     reading = readers.apart("sheet", lambda: readers.recognise(0, sheet))
     assert readers.started.wait(20)
-    merge = readers.apart("merge", lambda: scan_recognition.sheet_reading(readers.factories[1], file_id, lambda: None))
+    merge = readers.apart("merge", lambda: scan_recognition.sheet_reading(readers.factories[1], file_id, lambda: None, True))
     merge.join(0.5)
     assert merge.is_alive() and readers.calls == [file_id]
     readers.go.set()

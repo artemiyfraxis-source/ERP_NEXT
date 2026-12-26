@@ -362,6 +362,7 @@ class ScanJob:
     capture_settings: dict | None = None
     purpose: str = "upd"
     reread: bool = False
+    finished_at: datetime | None = None
 
 
 class ScanJobClosed(Exception):
@@ -384,7 +385,7 @@ def _job(row: ScanJobRow) -> ScanJob:
                    requested_by=row.requested_by, requester_id=row.requester_id, kind=row.kind, vna_name=row.vna_name,
                    target_machine_id=row.target_machine_id, source=row.source, capture_file_name=row.capture_file_name,
                    instrument_id=row.instrument_id, capture_settings=row.capture_settings, purpose=row.purpose,
-                   reread=row.reread)
+                   reread=row.reread, finished_at=row.finished_at)
 
 
 def _expire(session: Session, now: datetime) -> None:

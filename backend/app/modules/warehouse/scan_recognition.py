@@ -12,8 +12,10 @@ at a time (the lock is the file's), and every start is marked on the job first (
 answer end in «ошибка сервера».
 
 ONE writer of the kept reading, `keep_reading`, whoever read the file: the better of the two readings stays
-(`scan_reading.better_reading`), and the reading of a file whose delivery has accepted lots or is closed never changes — what
-is still to be accepted is counted from it; the answer stays with the job and says so (`settled`).
+(`scan_reading.better_reading`). A reading that is FIRST AND IN TIME — of a job no older than LOST_AFTER when it starts, no
+reread and no pickup — is kept even while lines of its delivery are being accepted: the storekeeper's window waits for it.
+Any other never changes the reading of a file whose delivery has accepted lots or is closed — what is still to be accepted
+is counted from it; the answer stays with the job and says so (`settled`).
 
 The answer — `{scan_file, recognised: {supplier, inn, upd_number, upd_date, invoice_number, invoice_date}, lines:
 [{article, name, upd_name, item_type, manufacturer, quantity, unit, packs, pack, pack_kind, supplier_code, source}],
@@ -36,7 +38,7 @@ from uuid import UUID
 from fastapi import Request
 from sqlalchemy import or_, select, update
 
-from app.shared.clock import shop_ago, shop_day, shop_midnight
+from app.shared.clock import elapsed, shop_ago, shop_day, shop_midnight, shop_now
 from app.shared.doc_reader.transport import Cause
 from app.shared.file_types import sniffed_type
 from app.shared.identity import Actor
@@ -275,9 +277,10 @@ def _settled(session, file_id: UUID) -> bool:
     ).limit(1)) is not None
 
 
-def keep_reading(uow: UnitOfWork, file_id: UUID, new: ScanReading) -> Kept:
+def keep_reading(uow: UnitOfWork, file_id: UUID, new: ScanReading, in_time: bool) -> Kept:
     """The only writer of a file's kept reading: compared with what is kept and written in one transaction. The deliveries
-    of the scan are locked first, by the statement every acceptance and closing of them starts with, then the file."""
+    of the scan are locked first, by the statement every acceptance and closing of them starts with, then the file.
+    `in_time` — a first reading somebody waits for: kept whatever its delivery has come to."""
     with uow:
         uow.session.execute(update(WarehouseReceiptRow).where(
             WarehouseReceiptRow.scan_file == f"{RECEIPT_SCAN_PATH}{file_id}",
@@ -288,7 +291,7 @@ def keep_reading(uow: UnitOfWork, file_id: UUID, new: ScanReading) -> Kept:
         rows = {"rows": len(new.lines), "rows_before": len(old.lines) if old else 0}
         if shown is old:
             return Kept(shown, remark, shown="old", **rows)
-        if _settled(uow.session, file_id):
+        if not in_time and _settled(uow.session, file_id):
             return Kept(shown, ". ".join(filter(None, (SETTLED, remark))), settled=True, **rows)
         uow.receipts.keep_recognition(file_id, reading_json(shown))
         uow.commit()
@@ -302,21 +305,23 @@ def _hold_file(session, file_id: UUID) -> bool:
                                 .execution_options(synchronize_session=False)).rowcount)
 
 
-def file_reading(uow_factory: Callable[[], UnitOfWork], file_id: UUID,
-                 config: Callable[[], receipt_llm.LlmConfig]) -> Kept:
+def file_reading(uow_factory: Callable[[], UnitOfWork], file_id: UUID, config: Callable[[], receipt_llm.LlmConfig],
+                 in_time: bool) -> Kept:
     """The kept reading of a stored scan, else read now (model / tesseract) and kept. Blocking: seconds to minutes."""
     kept = reading_from_json(scan_recognition(uow_factory(), file_id))
-    return Kept(kept) if kept is not None else keep_reading(uow_factory(), file_id, _read_file(uow_factory, file_id, config))
+    if kept is not None:
+        return Kept(kept)
+    return keep_reading(uow_factory(), file_id, _read_file(uow_factory, file_id, config), in_time)
 
 
-def sheet_reading(uow_factory: Callable[[], UnitOfWork], file_id: UUID,
-                  config: Callable[[], receipt_llm.LlmConfig]) -> ScanReading:
+def sheet_reading(uow_factory: Callable[[], UnitOfWork], file_id: UUID, config: Callable[[], receipt_llm.LlmConfig],
+                  in_time: bool) -> ScanReading:
     """The reading of one sheet of a merge; the sheet's own job may be at it right now — then waited for, not paid twice."""
     kept = reading_from_json(scan_recognition(uow_factory(), file_id))
     if kept is not None:
         return kept
     with recognition_lock(uow_factory(), file_id):
-        return file_reading(uow_factory, file_id, config).reading
+        return file_reading(uow_factory, file_id, config, in_time).reading
 
 
 def readings_kept(uow_factory: Callable[[], UnitOfWork], files: list[UUID]) -> bool:
@@ -370,7 +375,7 @@ def _read_again(uow_factory: Callable[[], UnitOfWork], file_id: UUID, config: Ca
             raise
         log.exception("Повторное чтение скана УПД %s не удалось", file_id)
         return Kept(old, KEPT_OLD.format(why=why((Cause("crashed", SERVER),))), shown="old", rows_before=len(old.lines))
-    return keep_reading(uow_factory(), file_id, new)
+    return keep_reading(uow_factory(), file_id, new, in_time=False)
 
 
 _last_look = [0.0]
@@ -399,17 +404,17 @@ def pick_up_lost(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, no
                 ).order_by(ScanJobRow.finished_at, ScanJobRow.id)).all()
             lost = [job.id for job in waiting if not _settled(uow.session, job.file_id)]
         for job_id in lost:  # one whose file is being read right now is passed over
-            if recognise_job(uow_factory, sources, get_job(uow_factory(), job_id, now=now), picked_up=now):
+            if recognise_job(uow_factory, sources, get_job(uow_factory(), job_id, now=now), None, now, picked_up=True):
                 log.info("Скан УПД: задание %s оставалось без ответа — прочитано", job_id)
                 return job_id
     return None
 
 
 def recognise_job(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, job: ScanJob,
-                  pages: list[UUID] | None = None, *, picked_up: datetime | None = None) -> bool:
+                  pages: list[UUID] | None = None, now: datetime | None = None, *, picked_up: bool = False) -> bool:
     """The background task: the done job's file read (or, for a merge, its sheets' kept readings combined), the
     answer stored once. Any failure stores an answer that asks to fill the delivery by hand — the poll never hangs.
-    `picked_up` — the pickup asks, at that moment. False — nothing to do here."""
+    `now` — when it was asked for; `picked_up` — by the pickup. False — nothing to do here."""
     # A plain scan of the МФУ card (0214) is never read: it is no УПД.
     if job.status != DONE or job.file_id is None or job.result or job.purpose != "upd":
         return False
@@ -420,7 +425,9 @@ def recognise_job(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, j
         if not got or stored_result(uow_factory(), job.id):
             return False
         paid = job.reread or not scan_recognition(uow_factory(), job.file_id)
-        started = start_attempt(uow_factory(), job.id, picked_up if paid else None)
+        now = now or shop_now()
+        started = start_attempt(uow_factory(), job.id, now if picked_up and paid else None)
+        in_time = not (job.reread or picked_up) and job.finished_at is not None and elapsed(job.finished_at, now) <= LOST_AFTER
         link = f"{RECEIPT_SCAN_PATH}{job.file_id}"
         settings: list[receipt_llm.LlmConfig] = []
 
@@ -435,10 +442,10 @@ def recognise_job(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, j
             elif not started:
                 raise RuntimeError(BROKEN_OFF)
             elif pages:
-                readings = [sheet_reading(uow_factory, page, config) for page in pages]
-                kept = keep_reading(uow_factory(), job.file_id, merge_readings(readings, item_types(uow_factory())))
+                readings = [sheet_reading(uow_factory, page, config, in_time) for page in pages]
+                kept = keep_reading(uow_factory(), job.file_id, merge_readings(readings, item_types(uow_factory())), in_time)
             else:
-                kept = file_reading(uow_factory, job.file_id, config)
+                kept = file_reading(uow_factory, job.file_id, config, in_time)
             answer = scan_answer(sources, link, kept.reading)
             answer = {**answer, "note": ". ".join(filter(None, (kept.remark, answer["note"]))),
                       **({"settled": True} if kept.settled else {}),
