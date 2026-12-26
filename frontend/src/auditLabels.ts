@@ -433,6 +433,10 @@ const EVENT_NAMES: Record<string, string> = {
   "shipping.customer_value_hidden": "Накопленное у заказчика: убрано",
   "shipping.customer_value_returned": "Накопленное у заказчика: снова не разобрано",
   "shipping.customer_name_added": "Название с проектов записано за заказчиком",
+  "shipping.addressee_followed_record": "Адрес отгрузки изменён вслед за справочником",
+  "shipping.item_addressee_followed_record": "Адрес позиции изменён вслед за справочником",
+  "shipping.head_followed_record": "Отправка изменена вслед за справочником",
+  "shipping.head_frozen": "Отправка: зафиксирована прежняя доставка",
   "shipping.customer_project_unlinked": "Проект отвязан от заказчика: на нём другое название",
   "techcards.assembly_draft_created": "Черновик сборки создан",
   "techcards.assembly_draft_finalised": "Черновик сборки оформлен",
@@ -673,6 +677,7 @@ const DETAIL_LABELS: Record<string, string> = {
   before_receiver: "получатель было", after_receiver: "получатель стало", before_shipping_point: "адрес отгрузки было",
   after_shipping_point: "адрес отгрузки стало", before_terms: "условия было", after_terms: "условия стало",
   before_upd_type: "тип УПД было", after_upd_type: "тип УПД стало", schema: "схема", total: "всего",
+  card_now: "в карточке или справочнике теперь",
   job_title: "должность", qualification: "квалификация", personnel_number: "таб. №", manager: "руководитель", active: "активен",
 };
 
@@ -685,6 +690,7 @@ const CUSTOMER_LABELS: Record<string, string> = {
   phone: "телефон", kind: "вид", value: "значение", record: "запись справочника", decision: "было решено", main: "основной",
   was_main: "был основным", record_restored: "запись возвращена из архива", record_archived: "запись убрана в архив",
   carrier_cleared: "ТК по умолчанию снята", source: "как на проекте", projects: "привязано проектов", project: "проект",
+  linked: "поставлено в карточках и отправках", released: "снято в карточках и отправках", followed: "изменено карточек и отправок",
 };
 const CUSTOMER_WORDS: Record<string, string> = {
   address: "адрес", contact: "получатель", carrier: "ТК", added: "добавлено в справочник", same: "отнесено к записи", hidden: "убрано",
@@ -695,8 +701,8 @@ const humanText = (value: unknown) => typeof value === "number" || (typeof value
 function customerDetails(details: Record<string, unknown>): string[] {
   return Object.entries(details).flatMap(([key, value]) => {
     const [, when, base] = /^(?:(before|after)_)?(.+)$/.exec(key) ?? ["", undefined, key];
-    // Когда проверил — время самого события; адрес получателя записан ссылкой.
-    if (base === "verified_at" || base === "address_id") return [];
+    // Когда проверил — время самого события; ссылки — не для чтения.
+    if (base === "verified_at" || base.endsWith("_id")) return [];
     const text = key === "kind" || key === "decision" ? CUSTOMER_WORDS[String(value)] ?? String(value) : String(value ?? "");
     if (!(base in CUSTOMER_LABELS) && (!text || !humanText(value))) return [];
     const label = CUSTOMER_LABELS[base] ?? "прочее";
@@ -763,6 +769,7 @@ const FIELD_LABELS: Record<string, string> = {
   carrier: "перевозчик", contact: "контакт", phone: "телефон", receiver: "получатель", shipping_point: "адрес отгрузки",
   terms: "условия", upd_type: "тип УПД", deadline: "срок", note: "примечание", address: "адрес", customer: "заказчик",
   supplier: "поставщик", site_name: "наименование (сайт)", manufacturer: "изготовитель", country: "страна",
+  address_id: "адрес из справочника", contact_id: "получатель из справочника",
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

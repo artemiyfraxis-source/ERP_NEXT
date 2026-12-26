@@ -2,12 +2,13 @@
 Все заказчики выдуманы."""
 
 from decimal import Decimal
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import event, select
 
 from app.modules.shipping.application import QueueProjectCommand, queue_project
-from app.modules.shipping.customers_infrastructure import CustomerProjectRow, CustomerRow, CustomerUseRow
+from app.modules.shipping.customers_infrastructure import CustomerProjectRow, CustomerRow, CustomerUseRow, SqlAlchemyCustomerDirectory
 from app.modules.shipping.domain import ProjectAssembly
 from app.modules.shipping.infrastructure import FinishedGoodRow, ProjectAddresseeRow, SqlAlchemyShippingUnitOfWork
 from app.shared.persistence import AuditEventRow
@@ -256,7 +257,8 @@ def test_a_bad_inn_in_the_text_is_no_dead_end(env, source, way):
     answer = from_name(client, source, name="ООО «Лютик»") if way == "create" else same_as(client, mine, source)
     made = ok(answer)
     assert (made["inn"], made["projects"]) == (None, [PROJECT]) and loose(client) == {}
-    assert answer.json()["notice"] == "ИНН в названии не проходит проверку — не записан"
+    assert answer.json()["notice"] == ("В названии наш собственный ИНН — не записан" if "5040191181" in source
+                                       else "ИНН в названии не проходит проверку — не записан")
     save_card(client, contact="Иванов Иван")
     assert ok(client.get(f"{URL}/{made['id']}"))["contacts"][0]["value"] == "Иванов Иван"
 
@@ -348,6 +350,51 @@ def test_names_that_cannot_be_given_away(env):
     assert rows(sessions, CustomerRow, CustomerProjectRow, AuditEventRow) == before
     ok(same_as(client, mine, "Лютик"))  # архивный названия не держит
     assert "Лютик" not in loose(client)
+
+
+def test_making_a_bare_name_nobodys_says_how_many_projects_it_touches(env):
+    """Второй «Клевер» с другим ИНН: проекты, где написано просто «Клевер», остаются без заказчика — об этом говорит ответ."""
+    client, sessions = env
+    for project, name in ((PROJECT, "Клевер"), (OTHER, 'ООО "Клевер"'), (THIRD, "Клевер, ИНН 7700000016")):
+        good(client, project, name)
+    first = create(client, "ООО «Клевер»", inn=INN)
+    told = "Название «Клевер» теперь носят несколько заказчиков: проектов, где оно написано без ИНН, — 2, заказчик у них больше не определяется"
+    answer = client.post(URL, json={"name": "Клевер", "inn": INN_2})
+    second = ok(answer)
+    assert answer.json()["notice"] == told and set(loose(client)) == {"Клевер"}
+    archived = client.post(f"{URL}/{second['id']}/archive", json={"version": 1})
+    assert ok(archived) and archived.json()["notice"] is None
+    restored = client.post(f"{URL}/{second['id']}/restore", json={"version": 2})
+    assert restored.json()["notice"] == told
+    ok(client.post(f"{URL}/{second['id']}/archive", json={"version": 3}))
+    third = create(client, "АО «Василёк»", inn=INN_IP)
+    renamed = edit(client, third, name="Клевер")
+    assert ok(renamed) and renamed.json()["notice"] == told
+    third = ok(edit(client, ok(renamed), name="АО «Василёк»"))
+    assert edit(client, third, comment="x").json()["notice"] is None
+    assert edit(client, first, comment="x").json()["notice"] is None  # название и так его
+    # Проекты уже привязаны к первому: у них заказчик остаётся, и ответ ничего не пугает.
+    for project in (PROJECT, OTHER):
+        save_card(client, project, note="правка")
+    assert set(links(sessions)) == {PROJECT, OTHER}
+    again = edit(client, ok(client.get(f"{URL}/{third['id']}")), name="Клевер")
+    assert ok(again) and again.json()["notice"] is None
+
+
+def test_giving_an_inn_can_leave_a_bare_name_to_nobody(env):
+    """«ИП Клеверов» без ИНН владел названием рядом с тёзкой, у которого ИНН есть; вписали и ему — название ничьё."""
+    client, sessions = env
+    with sessions() as session:
+        directory = SqlAlchemyCustomerDirectory(session)
+        directory.ensure("ИП Клеверов", NOW)
+        directory.ensure("ИП Клеверов, ИНН 500000000100", NOW)
+        session.add(FinishedGoodRow(id=uuid4(), version=1, project=PROJECT, item_index="КБ1", customer="ИП Клеверов", article="", name="Жгут",
+                                    ordered=5, unit="шт", accepted=0, shipped=0, note=""))
+        session.commit()
+    bare = next(row for row in client.get(URL).json()["customers"] if row["inn"] is None)
+    assert loose(client) == {}
+    answer = edit(client, bare, inn=INN)
+    assert ok(answer) and "без ИНН, — 1, заказчик у них больше не определяется" in answer.json()["notice"]
 
 
 @pytest.mark.parametrize("source,theirs", [("Клевер, ИНН 7700000023", INN), ("ИП Клеверов, ИНН 500000000100", None)])

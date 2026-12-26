@@ -130,7 +130,7 @@ def test_the_models_and_the_migration_say_the_same(database):
         assert mine.items() <= theirs.items()
     assert module.SHIPMENT_CHECK == SHIPMENT_CUSTOMER_CHECK
     config, engine = database
-    command.upgrade(config, HEAD)
+    command.upgrade(config, "head")  # модели — на сегодня: следующие миграции их дополняют
     schema = inspect(engine)
     for table in (*(row_class.__table__ for row_class in (
             models.CustomerRow, models.CustomerNameRow, models.CustomerAddressRow, models.CustomerContactRow, models.CustomerUseRow)),

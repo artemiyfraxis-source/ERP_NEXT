@@ -23,19 +23,23 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 import app.main  # noqa: F401 — вся схема
 from app.modules.shipping.api import _run
+from app.modules.shipping.application import (
+    SetProjectAddresseeCommand, SetTkNoteCommand, UpdateDocumentsCommand, set_project_addressee, set_tk_note, update_documents,
+)
 from app.modules.shipping.customers_api import HISTORY_EVENTS
 from app.modules.shipping.customers_application import (
     ADDRESS, CONTACT, By, add_record, archive_customer, claim_customer_name, create_customer, create_from_name, edit_customer,
-    set_main_record, sort_value,
+    edit_record, return_value, set_main_record, sort_value,
 )
 from app.modules.shipping.customers_infrastructure import (
     CustomerAddressRow, CustomerContactRow, CustomerNameRow, CustomerProjectRow, CustomerRow, CustomerUseRow, SqlAlchemyCustomerDirectory,
 )
 from app.modules.shipping.infrastructure import (
-    FinishedGoodRow, ItemAddresseeRow, ProjectAddresseeRow, ShipmentLineRow, ShipmentRow, SqlAlchemyShippingUnitOfWork,
+    FinishedGoodRow, ItemAddresseeRow, ProjectAddresseeRow, ShipmentBoxRow, ShipmentLineLotRow, ShipmentLineRow, ShipmentRow,
+    SqlAlchemyShippingUnitOfWork,
 )
 from app.shared.identity import Actor
-from app.shared.persistence import AuditEventRow, Base
+from app.shared.persistence import AuditEventRow, Base, OutboxMessageRow
 
 NOW = datetime(2026, 12, 25, 10, 0)
 BY = By(Actor(id=UUID(int=1), name="Менеджер", department="Продажи"), NOW)
@@ -52,7 +56,8 @@ def _create_tables(engine) -> None:
     """Только таблицы справочника, те, что с ним работают, и их родители: вся схема на каждый тест — минуты."""
     needed, queue = set(), [row_class.__table__ for row_class in (
         CustomerRow, CustomerNameRow, CustomerAddressRow, CustomerContactRow, CustomerUseRow, CustomerProjectRow, FinishedGoodRow,
-        ShipmentRow, ShipmentLineRow, ProjectAddresseeRow, ItemAddresseeRow, AuditEventRow)]
+        ShipmentRow, ShipmentLineRow, ShipmentLineLotRow, ShipmentBoxRow, ProjectAddresseeRow, ItemAddresseeRow, AuditEventRow,
+        OutboxMessageRow)]
     while queue:
         table = queue.pop()
         if table not in needed:
@@ -128,7 +133,7 @@ def world(engine):
             {**PLACE, "id": A_PLACE, "key": "мира", "is_main": True}, {**PLACE, "id": B_PLACE, "customer_id": B, "key": "мира", "is_main": True}])
         db.execute(insert(CustomerContactRow), [
             {**PERSON, "id": A_PERSON, "key": "иванов|", "is_main": True}, {**PERSON, "id": B_PERSON, "customer_id": B, "key": "иванов|"}])
-        db.execute(insert(CustomerUseRow), [{**USE, "id": uuid4(), "kind": "carrier", "key": "сдэк", "decision": "added", "sets_carrier": True, **DECIDED}])
+        db.execute(insert(CustomerUseRow), [{**USE, "id": VALUE, "kind": "carrier", "key": "сдэк", "decision": "added", "sets_carrier": True, **DECIDED}])
     return engine
 
 
@@ -151,6 +156,10 @@ def use(**values):
 def shipment(**values):
     return ShipmentRow, {**SHIPMENT, "number": "ОТГ-1", **values}
 
+
+VALUE = UUID(int=0xA3)  # накопленное значение первого заказчика
+OWN = {"address_id": A_PLACE, "contact_id": A_PERSON}
+MARKED = ((ProjectAddresseeRow, CARD), (ItemAddresseeRow, ITEM), (ShipmentRow, {**SHIPMENT, "number": "ОТГ-1", "customer_id": A}))
 
 BAD = {
     # заказчик
@@ -211,6 +220,11 @@ BAD = {
     "fk_shipping_project_addressees_contact": [(ProjectAddresseeRow, {**CARD, "contact_id": uuid4()})],
     "fk_shipping_item_addressees_address": [(ItemAddresseeRow, {**ITEM, "address_id": uuid4()})],
     "fk_shipping_item_addressees_contact": [(ItemAddresseeRow, {**ITEM, "contact_id": uuid4()})],
+    # кто поставил ссылку (0280): отметка — только рядом со ссылкой и только на имеющееся значение
+    **{f"ck_{table.__tablename__}_{mark}": [(table, {**row, f"{mark}_id": VALUE})]
+       for table, row in MARKED for mark in ("address_value", "contact_value")},
+    **{f"fk_{table.__tablename__}_{mark}": [(table, {**row, **OWN, f"{mark}_id": uuid4()})]
+       for table, row in MARKED for mark in ("address_value", "contact_value")},
 }
 GOOD = [
     customer(inn="7700000023", kpp="770001001"), customer(inn=INN, archived_at=NOW), customer(default_terms="САМОВЫВОЗ"),
@@ -223,6 +237,7 @@ GOOD = [
     use(kind="contact", decision="same", contact_id=A_PERSON, **DECIDED), use(kind="carrier", decision="added", **DECIDED),
     shipment(), shipment(customer_id=A, address_id=A_PLACE, contact_id=A_PERSON),
     (ProjectAddresseeRow, {**CARD, "address_id": A_PLACE, "contact_id": B_PERSON}), (ItemAddresseeRow, {**ITEM, "address_id": A_PLACE}),
+    *((table, {**row, **OWN, "address_value_id": VALUE, "contact_value_id": VALUE}) for table, row in MARKED),
 ]
 
 
@@ -445,6 +460,99 @@ def test_a_name_typed_by_hand_meets_the_same_name_from_a_project(sessions):
     assert results[1].status_code == 409 and "ООО «Клевер»" in results[1].detail
     with sessions() as session:
         assert session.scalar(select(func.count()).select_from(CustomerRow)) == 1
+
+
+def _owned_place(sessions):
+    """Заказчик с адресом и карточка его проекта, где тот же адрес вписан руками и накоплен."""
+    made = create_customer({"name": "ООО «Ромашка»"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    owner = UUID(made.id)
+    made = add_record(ADDRESS, owner, {"text": "г. Тула, ул. Мира, д. 1"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    _project(sessions, "Ромашка")
+    return owner, UUID(made.address_records[0].id)
+
+
+@pytest.mark.parametrize("card_first", [True, False])
+def test_a_record_edited_while_a_card_takes_it(sessions, card_first):
+    """Карточка берёт запись, пока её правят: ссылка и текст всегда из одного и того же — кто бы ни был первым."""
+    owner, place = _owned_place(sessions)
+
+    def take(uow):
+        return set_project_addressee(SetProjectAddresseeCommand("901К.1", {"address_id": place}, 0, BY.actor, NOW), uow)
+
+    def change(uow):
+        return edit_record(ADDRESS, owner, place, 1, {"text": "г. Тула, ул. Мира, д. 2"}, BY, uow)
+
+    results = race(sessions, *((take, change) if card_first else (change, take)))
+    assert not isinstance(results[0], HTTPException)
+    with sessions() as session:
+        card, record = session.get(ProjectAddresseeRow, "901К.1"), session.get(CustomerAddressRow, place)
+        if card is not None:  # проигравшая отказывает целиком («повторите»), а не оставляет старый текст с новой записью
+            assert (card.address_id, card.shipping_point) == (place, record.text)
+
+
+@pytest.mark.parametrize("card_first", [True, False])
+def test_a_card_retyped_while_its_value_is_sorted(sessions, card_first):
+    """Карточку переписывают, пока её прежний текст разбирают: ссылка бывает только у того же текста."""
+    owner, place = _owned_place(sessions)
+    set_project_addressee(SetProjectAddresseeCommand("901К.1", {"shipping_point": "г Тула ,ул Мира, д 1"}, 0, BY.actor, NOW),
+                          SqlAlchemyShippingUnitOfWork(sessions))
+    with sessions() as session:
+        value = session.scalar(select(CustomerUseRow))
+    assert value.customer_id == owner
+
+    def retype(uow):
+        return set_project_addressee(SetProjectAddresseeCommand("901К.1", {"shipping_point": "г. Тула, ул. Другая, д. 4"}, 1, BY.actor, NOW), uow)
+
+    def settle(uow):
+        return sort_value(owner, value.id, 1, "same", BY, uow, record_id=place)
+
+    race(sessions, *((retype, settle) if card_first else (settle, retype)))
+    with sessions() as session:
+        card = session.get(ProjectAddresseeRow, "901К.1")
+        assert card.shipping_point == "г. Тула, ул. Другая, д. 4" or isinstance(card.address_id, UUID)
+        if "Другая" in card.shipping_point:
+            assert (card.address_id, card.address_value_id) == (None, None)
+
+
+@pytest.mark.parametrize("back", [False, True])  # разбор ставит ссылку; возврат её снимает
+@pytest.mark.parametrize("sort_first", [True, False])
+@pytest.mark.parametrize("step", ["documents", "tk_note"])
+def test_a_shipment_worked_on_while_a_value_is_sorted_loses_no_reference(sessions, step, sort_first, back):
+    """Документы или комментарий ТК пишут вместе с разбором: чужая запись не стирает ссылку и не возвращает снятую."""
+    owner, place = _owned_place(sessions)
+    shipment_id = uuid4()
+    with sessions() as session:
+        good = session.scalar(select(FinishedGoodRow))
+        session.add(ShipmentRow(**{**SHIPMENT, "id": shipment_id, "number": "ОТГ-1", "customer": "Ромашка", "receiver": "Склад",
+                                   "shipping_point": "г Тула, ул Мира, д 1", "tk_note": "", "inherited_fields": "", "delivery_snapshot_at": NOW}))
+        session.flush()
+        session.add(ShipmentLineRow(id=uuid4(), shipment_id=shipment_id, finished_good_id=good.id, position=0, project="901К.1", item_index="КБ1",
+                                    article="A", name="Жгут", requested=1, picked=0, unit="шт"))
+        value = CustomerUseRow(id=uuid4(), customer_id=owner, kind="address", key="г тула ул мира д 1", value="г Тула, ул Мира, д 1",
+                               uses=1, last_used_at=NOW, version=1)
+        session.add(value)
+        session.commit()
+    if back:
+        sort_value(owner, value.id, 1, "same", BY, SqlAlchemyShippingUnitOfWork(sessions), record_id=place)
+
+    def settle(uow):
+        return return_value(owner, value.id, 2, BY, uow) if back else sort_value(owner, value.id, 1, "same", BY, uow, record_id=place)
+
+    def work(uow):
+        common = {"shipment_id": shipment_id, "expected_version": 1, "actor": BY.actor, "now": NOW}
+        if step == "tk_note":
+            return set_tk_note(SetTkNoteCommand(**common, tk_note="Позвонить"), uow)
+        return update_documents(UpdateDocumentsCommand(**common, upd_type=None, upd_number="77", upd_date=None, upd_url="", track_number=""), uow)
+
+    results = race(sessions, *((settle, work) if sort_first else (work, settle)))
+    done = [not isinstance(result, HTTPException) for result in results]
+    assert done[0], results
+    settled, worked = done if sort_first else reversed(done)
+    with sessions() as session:
+        row = session.get(ShipmentRow, shipment_id)
+        assert (row.upd_number, row.tk_note) == (("77", "") if step == "documents" else ("", "Позвонить")) or not worked
+        linked = settled is not back
+        assert (row.address_id, row.address_value_id, row.customer_id) == ((place, value.id, owner) if linked else (None, None, None))
 
 
 def test_a_shipment_saved_while_its_value_is_sorted_keeps_both(sessions):
