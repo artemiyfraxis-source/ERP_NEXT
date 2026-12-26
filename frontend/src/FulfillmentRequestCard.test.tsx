@@ -122,6 +122,14 @@ it("a calculation with a fraction of a piece is warned in its row and still goes
   await waitFor(() => expect(posts.at(-1)?.body.lines[0].requirement).toBe("12.5"));
 });
 
+it("a lot in another unit: the header counts the position as short, like its row, and «Недобор» says why", async () => {
+  await askCalc([calc({ short: "0", picks: [pick("250", { unit: "шт" })] }), calc({ name: "XHP-4", qty: "5", unit: "шт", short: "0", picks: [pick("5", { lot_id: "l2", unit: "шт", name: "Корпус XHP-4" })] })]);
+  expect(screen.getByText("Позиций: 2 · полностью: 1 · с недобором: 1 · нет на складе: 0")).toBeInTheDocument();
+  expect(text(screen.getByText("РК50-2-21").closest("tr"))).toContain("недобор 250 м");
+  fireEvent.click(screen.getByRole("button", { name: "Оформить заявку (2 поз.)" }));
+  await waitFor(() => expect(posts.at(-1)?.body.short_note).toEqual(["РК50-2-21: не хватает 250 м, на складе есть в другой единице (шт) — исправьте единицу партии"]));
+});
+
 it("nothing found: the request is still possible, every position waits", async () => {
   await askCalc([calc({ name: "DT06-2S", qty: "5", unit: "шт", found: false, short: "5", picks: [] })]);
   fireEvent.click(screen.getByRole("button", { name: "Оформить заявку (1 поз.)" }));
@@ -265,6 +273,26 @@ it.each([["Выдать на N шт…", "Выдать на N шт · КБ1"], [
     await waitFor(() => expect(document.activeElement).toBe(dialog));  // поля скана на вкладке КБ нет — Enter ничего не нажмёт
   }
   expect(posts).toEqual([]);
+});
+
+it("the state of a КБ is written once: in the window head for a single КБ, in the request line for several", async () => {
+  const count = (dialog: HTMLElement, word: string) => within(dialog).getAllByText(word).length;
+  for (const [status, lines, word] of [["Укомплектован", [bound("a")], "К выдаче"], ["Готово", [issued("a")], "Закрыто"]] as const) {
+    serve([kit("1", "713К.4 · КБ1", status, [...lines], { at_closed: "2026-12-26T09:00:00+01:00" })]);
+    open("/?section=kitting&request=1");
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByRole("tab", { name: "История" });
+    expect(count(dialog, word)).toBe(1);
+    expect(within(dialog).getByText(word).closest(".fb-window-head")).not.toBeNull();
+    // «не отправлен» стояло только в строке заявки — теперь в шапке вместе с состоянием.
+    expect(within(dialog).queryAllByText("не отправлен")).toHaveLength(status === "Укомплектован" ? 1 : 0);
+    cleanup();
+  }
+  serve([kit("1", "713К.4 · КБ1", "Готово", [issued("a")]), kit("2", "713К.4 · КБ2", "Новая", [line("b")])]);
+  open("/?section=kitting&request=1");
+  const dialog = await screen.findByRole("dialog");
+  await within(dialog).findByRole("tab", { name: "История" });
+  expect(count(dialog, "Закрыто")).toBe(1);
 });
 
 // ---- «История» (KIT-13) ----------------------------------------------------------------------------------------------------

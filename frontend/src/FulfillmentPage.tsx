@@ -634,7 +634,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
             <span className="muted">КБ: {winProject.length}{winGone.length ? ` · отменено: ${winGone.length}` : ""} · набрано <b>{winProgress.done}</b> из {winProgress.total} поз.{winProject.length > 1 ? " по всем КБ" : ""}</span></span>
             : <span className="fb-window-title"><strong>{kitTitle(winRequest!)}</strong><span className="muted">{[winRequest!.number, winRequest!.requester].filter((part) => part && part !== kitTitle(winRequest!)).join(" · ")}</span></span>}
           <span className="fb-window-side">
-            {win.project && winProject.length === 1 && winHead && <StatusChip status={winHead.status} title={stateWord(winHead)}>{stateWord(winHead)}</StatusChip>}
+            {win.project && winProject.length === 1 && winHead && <CardState request={winHead} />}
             {!win.project && <CardState request={winRequest!} />}
             <button type="button" className="fb-window-x" data-window-close="" aria-label="Закрыть" title="Закрыть (Esc)" onClick={() => setWin(null)}>×</button>
           </span>
@@ -817,7 +817,7 @@ function ProjectPanel({ project, requests, gone, onClose, busyId, onDirty, initi
     </div>
     </div>
     {current
-      ? <FulfillmentCard key={`${current.id}:${current.version}`} request={current} busy={busyId === current.id} {...cardProps}
+      ? <FulfillmentCard key={`${current.id}:${current.version}`} request={current} stateInHead={requests.length === 1} busy={busyId === current.id} {...cardProps}
         foundPositions={foundByLine} foundLoading={foundLoading} />
       : canBulk
         ? found ? <KitTable project={project} requests={requests} found={found} lots={cardProps.lots} busy={Boolean(busyId)} canEdit={canBulk} initialScan={initialScan}
@@ -910,10 +910,12 @@ function WindowHead({ title, close, children }: { title: ReactNode; close: () =>
     <button type="button" className="fb-window-x" data-window-close="" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>;
 }
 
-function FulfillmentCard({ request, bare = false, lots, places, canEdit, canHandout, isAdmin, error, busy, mutate, allRequests, giveBack, returnToStock, portion, closeRemainder, complete, foundPositions, foundLoading = false }: CardProps & {
+function FulfillmentCard({ request, bare = false, stateInHead = false, lots, places, canEdit, canHandout, isAdmin, error, busy, mutate, allRequests, giveBack, returnToStock, portion, closeRemainder, complete, foundPositions, foundLoading = false }: CardProps & {
   request: FulfillmentRequest;
   /** Своё окно заявки: название, номер и состояние уже в его шапке. */
   bare?: boolean;
+  /** Единственная КБ заказа: её состояние уже в шапке окна, второй раз не пишем. */
+  stateInHead?: boolean;
   busy: boolean;
   /** «Найдено» проекта по строкам (окно проекта уже прочитало его); без него карточка читает своё. */
   foundPositions?: Map<string, FulfillmentFoundPosition>;
@@ -997,7 +999,7 @@ function FulfillmentCard({ request, bare = false, lots, places, canEdit, canHand
   return (
     <article className="panel fulfillment-card">
       {!bare && <div className="fb-card-line"><span><strong>{request.number}</strong> <span className="muted">{purpose} · {request.requester}</span></span>
-        <span className="fb-window-side"><CardState request={request} /></span></div>}
+        {!stateInHead && <span className="fb-window-side"><CardState request={request} /></span>}</div>}
       {meta.length > 0 && <dl className="fulfillment-meta">{meta.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
       <p className="fulfillment-progress">Набрано {stats.done} из {stats.total} поз.{stats.waiting > 0 && !closed ? ` · ждут ГРН: ${stats.waiting}` : ""}{stats.absent > 0 && !closed ? ` · нет на складе: ${stats.absent}` : ""}</p>
       {request.shortfall && <details className="fulfillment-short"><summary>Недобор по составу</summary><div>{request.shortfall}</div></details>}
@@ -1654,7 +1656,9 @@ function calcNotes(lines: FulfillmentCalcLine[]) {
   return lines.flatMap((line) => {
     if (!(Number(line.qty) > 0)) return [`${line.name}: в расчёте нет количества`];
     const short = calcDraft(line).find((item) => !item.lot_id);
-    return short ? [`${short.name}: ${line.found ? "не хватает" : "нет на складе —"} ${formatQty(short.requirement, short.unit)}`] : [];
+    // Партия есть, но в другой единице: без причины «не хватает» послало бы закупать то, что лежит на складе.
+    const other = [...new Set(line.picks.filter((item) => unitConflict(item.unit, line.unit)).map((item) => item.unit))].join(", ");
+    return short ? [`${short.name}: ${line.found ? "не хватает" : "нет на складе —"} ${formatQty(short.requirement, short.unit)}${other ? `, на складе есть в другой единице (${other}) — исправьте единицу партии` : ""}`] : [];
   });
 }
 
@@ -1731,8 +1735,10 @@ function CalcRequestForm({ onClose, onCreated }: { onClose: () => void; onCreate
     }
   }
 
-  const full = lines?.filter((line) => line.found && !(Number(line.short) > 0)).length ?? 0;
-  const part = lines?.filter((line) => line.found && Number(line.short) > 0).length ?? 0;
+  // Счёт — по тем же строкам, что уйдут в заявку, а не по `short` сервера: партию в другой единице он считает подобранной.
+  const waitsIn = (line: FulfillmentCalcLine) => calcDraft(line).some((item) => !item.lot_id);
+  const full = lines?.filter((line) => line.found && Number(line.qty) > 0 && !waitsIn(line)).length ?? 0;
+  const part = lines?.filter((line) => line.found && waitsIn(line)).length ?? 0;
   const missing = lines?.filter((line) => !line.found).length ?? 0;
   const draft = lines ? lines.flatMap(calcDraft) : [];
   const waits = draft.filter((line) => !line.lot_id);
