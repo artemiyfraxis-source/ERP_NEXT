@@ -269,6 +269,34 @@ it("Артикул «XHP-4@JST» becomes «XHP-4» and fills an empty Произ
   expect(splitArticleCell(accepted)).toBe(accepted);
 });
 
+it("the cell splits by the server's rule, on the same table of cases", () => {
+  const cells = JSON.parse(readFileSync(`${process.cwd()}/../backend/tests/warehouse/fixtures/article-maker-cell.json`, "utf8") as string) as
+    { split: Array<[string, string, string]>; whole: string[] };
+  for (const [cell, article, manufacturer] of cells.split) {
+    expect(splitArticleCell(filled({ article: cell })), cell).toMatchObject({ article, manufacturer });
+  }
+  for (const cell of cells.whole) {
+    const line = filled({ article: cell });
+    expect(splitArticleCell(line), cell).toBe(line);
+  }
+});
+
+it("a maker the server read after «@» is not replaced by the reference DB; an old answer behaves as before", () => {
+  const scan = (line: Record<string, unknown>) => applyScan(emptyHeader(), [emptyLine()], {
+    scan_file: "s.pdf", note: "",
+    recognised: { supplier: "", inn: "", upd_number: "", upd_date: "", invoice_number: "", invoice_date: "" },
+    lines: [{ article: "XHP-4", name: "Колодка", quantity: "4", unit: "шт", manufacturer: "CONNFLY", ...line }],
+  }).lines[0];
+  const printed = scan({ maker_printed: true });
+  expect(printed.model).not.toContain("manufacturer");
+  expect(fillEmpty(printed, { manufacturer: "JST" }, "склад").manufacturer).toBe("CONNFLY");
+  const guessed = scan({});
+  expect(guessed.model).toContain("manufacturer");
+  expect(fillEmpty(guessed, { manufacturer: "JST" }, "склад").manufacturer).toBe("JST");
+  // an answer made before the server split: the screen still does, and the maker it takes is not replaceable
+  expect(scan({ article: "XHP-4@CONNFLY", manufacturer: "" })).toMatchObject({ article: "XHP-4", manufacturer: "CONNFLY", model: ["name"] });
+});
+
 it("pasted and scanned articles are split", () => {
   const cells = applyReceiptPaste([emptyLine()], 0, "article", "XHP-4@JST\t5\nPHR-2@JST\t3");
   if ("error" in cells) throw new Error(cells.error);

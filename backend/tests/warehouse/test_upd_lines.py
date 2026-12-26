@@ -580,28 +580,22 @@ def test_packs_of_a_name_that_counts_pieces_multiply_only_in_packs():
     assert (one.quantity, one.unit) == (Decimal(2), "упак")
 
 
-# --- «ARTICLE@MAKER», the seller's notation: the server splits it as the «Поставка» screen does (`splitArticleCell`) -----
+# --- «ARTICLE@MAKER», the seller's notation: split on the server by the rule of the «Поставка» cell ----------------------
+
+CELLS = json.loads((Path(__file__).parent / "fixtures" / "article-maker-cell.json").read_text(encoding="utf-8"))
+
 
 def _split(article: str, **model):
     line = item_line("Разъём", Decimal(1), "шт", article=article, **model)
     return line.article, line.manufacturer
 
 
-@pytest.mark.parametrize("typed, article, maker", [
-    ("XHP-4@JST", "XHP-4", "JST"),
-    ("PHR-2@JST", "PHR-2", "JST"),
-    ("0500588001 @MOLEX", "0500588001", "MOLEX"),
-    ("0430250400 @ TE Connectivity", "0430250400", "TE CONNECTIVITY"),
-    ("XHP-4@china", "XHP-4", "Китай"),
-])
+@pytest.mark.parametrize("typed, article, maker", CELLS["split"])
 def test_the_maker_tail_leaves_the_article(typed, article, maker):
     assert _split(typed) == (article, maker)
 
 
-@pytest.mark.parametrize("kept", [
-    "GHR-04V-S", "info@mail.ru", "XHP-4@J", "ABC@123", "XHP-4@100.00", "@JST", "A@B@JST", "XHP-4@.JST",
-    "51021-0300", "XHP-4@", "SXH-001T-P0.6##6000@JST", "SHF-001T-0.8BS упаковка 5 000 шт.", "SMA-LC174P@RUICHI, SMA-Male",
-])
+@pytest.mark.parametrize("kept", CELLS["whole"])
 def test_an_at_that_is_no_maker_tail_leaves_the_cell_as_it_is(kept):
     assert _split(kept) == (kept, "")
 
@@ -615,13 +609,24 @@ def test_the_cell_splits_as_the_screen_does_on_every_real_article():
 
 
 def test_a_maker_already_read_is_not_overwritten():
-    assert _split("0039012085@Molex", manufacturer="Molex Inc.") == ("0039012085", "Molex Inc.")
+    line = item_line("Разъём", Decimal(1), "шт", article="0039012085@Molex", manufacturer="Molex Inc.")
+    assert (line.article, line.manufacturer, line.maker_printed) == ("0039012085", "Molex Inc.", False)
+    assert "maker_printed" not in line_answer(line)
+
+
+def test_only_a_maker_that_stood_after_the_at_is_marked_printed():
+    for model in ({}, {"manufacturer": "JST"}):
+        assert line_answer(item_line("Разъём", Decimal(1), "шт", article="XHP-4@JST", **model))["maker_printed"] is True
+    assert "maker_printed" not in line_answer(item_line("Разъём", Decimal(1), "шт", article="XHP-4", manufacturer="JST"))
 
 
 def test_the_article_read_off_the_name_is_split_too_and_takes_no_size_of_a_series_code():
-    line = item_line("Колодка XHP-4@JST белая 2,5 мм", Decimal(5), "шт")
-    assert (line.article, line.manufacturer, line.colour) == ("XHP-4", "JST", "")
-    assert line.name == "Колодка XHP-4@JST белая 2,5 мм"  # the printed name stays as printed
+    line = item_line("Колодка XHP-4@JST", Decimal(5), "шт")
+    assert (line.article, line.manufacturer) == ("XHP-4", "JST")
+    assert line.name == "Колодка XHP-4@JST"  # the printed name stays as printed
+    # with a size after it the article read takes it, as before, and stays whole: the size is not lost
+    sized = item_line("Колодка XHP-4@JST белая 2,5 мм", Decimal(5), "шт")
+    assert (sized.article, sized.manufacturer) == ("XHP-4@JST 2,5", "")
     # a model that dropped the tail itself: the read article is the same one, with the maker it names
     model = item_line("Колодка XHP-4@JST", Decimal(5), "шт", article="XHP-4")
     assert (model.article, model.manufacturer) == ("XHP-4", "JST")
@@ -640,51 +645,47 @@ def test_the_sellers_code_of_an_edo_row_is_split_too():
     assert (line.article, line.manufacturer, line.supplier_code) == ("XHP-4", "JST", "XHP-4@JST")
 
 
-# --- «км» is metres × 1000 ----------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("unit", ["км", "Км.", "километр", "008"])
-def test_kilometres_of_a_model_row_are_metres_on_the_shelf(unit):
-    line = item_line("Провод МГТФ 0,12", Decimal("1.005"), unit_of(unit))
-    assert (line_answer(line)["quantity"], line.unit) == ("1005", "м")
-    assert (line_answer(line)["invoice_quantity"], line.invoice_unit) == ("1.005", "км")  # as invoiced
+@pytest.mark.parametrize("name", ["Наконечник НШВИ 1,5-8@КВТ", "МТ-2К@RUICHI 6,4/3,2 белая", "МТ-2К@RUICHI 6х2"])
+def test_an_article_read_off_the_name_stays_whole_under_the_same_rule(name):
+    line = item_line(name, Decimal(1), "шт")
+    assert "@" in line.article and line.manufacturer == ""
 
 
-@pytest.mark.parametrize("word, okei", [("км", "008"), ("", "008"), ("км", "")])
-def test_kilometres_of_an_edo_row(word, okei):
-    line = line_from_item("Провод", "", word, okei, Decimal("2.000"))
-    assert (line_answer(line)["quantity"], line.unit) == ("2000", "м")
+def test_a_ferrule_with_its_maker_does_not_snap_to_a_foreign_number():
+    line = item_line("Наконечник НШВИ 1,5-8@КВТ", Decimal(1), "шт")
+    assert snap_articles([line], [("58", "склада")])[0].article == line.article != "5-8"
 
 
-@pytest.mark.parametrize("row", [
-    "1 |Провод МГТФ 0,12 008 км 0,500 9 000,00 4 500,00",
-    "1 |Провод МГТФ 0,12 км 0,500",
-])
-def test_a_kilometre_row_of_plain_text(row):
-    line, = parse_upd_lines(row)
-    assert (line.name, line_answer(line)["quantity"], line.unit, line.invoice_unit) == ("Провод МГТФ 0,12", "500", "м", "км")
+def test_sizes_of_one_series_stay_two_articles():
+    articles = {item_line(f"Трубка МТ-2К@RUICHI {size} белая", Decimal(1), "м").article
+                for size in ("6,4/3,2", "4,8/2,4")}
+    assert len(articles) == 2 and all("@RUICHI" in article for article in articles)
 
 
-def test_a_pack_in_metres_is_counted_from_the_metres():
-    line = item_line("Кабель (в бухте 500 м)", Decimal(1), "км")
-    assert (line.quantity, line.unit, line.packs, line.pack) == (Decimal(1000), "м", Decimal(2), "500 м")
+def test_a_printed_maker_is_not_replaced_by_the_maker_of_the_known_article():
+    line, = snap_articles([item_line("Колодка XHP-4@CONNFLY", Decimal(1), "шт")], [("XHP-4", "склада JST")])
+    assert (line.article, line.manufacturer) == ("XHP-4", "CONNFLY")
 
 
-def test_an_unread_quantity_in_kilometres_stays_unread():
-    line = item_line("Провод", None, "км")
-    assert (line.quantity, line.unit, line.invoice_quantity, line.invoice_unit) == (None, "м", None, "км")
+AS_MAIN = json.loads((Path(__file__).parent / "fixtures" / "upd-lines-as-main.json").read_text(encoding="utf-8"))
 
 
-def test_other_units_are_not_touched():
-    assert [unit_of(word) for word in ("м", "кг", "к-т", "км2", "008а")] == ["м", "кг", "компл", "км2", "008а"]
+def _read_as(path: str, text: str) -> UpdLine:
+    if path == "model":
+        return item_line("Разъём", Decimal(3), "шт", article=text)
+    if path == "name":
+        return item_line(f"Колодка {text} белая 2,5 мм", Decimal(3), "шт")
+    if path == "edo":
+        return line_from_item("Колодка", text, "шт", "796", Decimal(3))
+    found = parse_upd_lines(f"1 |{text} 796 шт 5,000 1,00 5,00")
+    return found[0] if found else None
 
 
-def test_a_line_without_an_at_or_kilometres_comes_as_it_is_given():
-    """Every article of the mirror and the fixtures without «@», under the units of a delivery: nothing is split off,
-    renamed or converted."""
-    for text in _articles():
-        if "@" in text:
-            continue
-        for unit in ("шт", "м", "кг", "упак"):
-            line = item_line("Разъём", Decimal(3), unit, article=text)
-            assert (line.article, line.manufacturer, line.unit, line.invoice_unit, line.quantity) == (
-                " ".join(text.split())[:255], "", unit, unit, Decimal(3)), text
+@pytest.mark.parametrize("path", ["model", "name", "text", "edo"])
+def test_a_line_without_an_at_reads_as_it_did_on_main(path):
+    """The table was written by `upd_lines` of main before the split (611c7c929)."""
+    for text, expected in AS_MAIN[path]:
+        line = _read_as(path, text)
+        got = None if line is None else [line.article, line.manufacturer, line.name, str(line.quantity), line.unit]
+        assert got == expected, text
