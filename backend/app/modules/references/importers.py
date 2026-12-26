@@ -80,13 +80,14 @@ from .core_colors import CORE_COLORS_FIELD, core_colors_problem
 from .domain import (
     BASE_COLUMNS, CABLE_COLUMNS, CABLE_DROPPED, CABLE_KIND_BY_TAB, CABLE_KIND_VALUES, CABLE_NEW_ROW_EXTRA, CABLE_TABS,
     CABLE_WRITABLE, COUNTRY_BY_MANUFACTURER, SUPPLIER_BY_LINK, TERMINAL_TABS, VALUE_CHECKS, ReferenceEntry, cable_list_own, cable_tab,
-    ReferenceKind, ReferenceValidationError, TechOperationRecord, StaleRecordError, TechOperationTab, WIRE_COLOR_FIELD, WIRE_ROW_OWN,
+    ReferenceKind, ReferenceValidationError, TechOperationRecord, StaleRecordError, TechOperationTab, TerminalTwin, TerminalTwinError, WIRE_COLOR_FIELD,
+    WIRE_ROW_OWN,
     cable_key, checked_values, color_key,
     normalized_manufacturer_key, normalized_section_key, normalized_supplier_key, split_colors, validate_entries,
     wire_color_rows,
 )
 from .technology import (
-    AWG, NUMBER_EXPECTED, PullForceUnread, TerminalRecord, _TECH_SCHEMA, _article_key, _decimal_article, _range_indexes, _resolve_schema, awg_text, checked_numbers,
+    AWG, NUMBER_EXPECTED, PullForceUnread, _TECH_SCHEMA, _article_key, _range_indexes, _resolve_schema, awg_text, checked_numbers,
     contact_gender,
     is_coax_cable_column, normalize_material,
     pull_force_newtons, schema_display_text, schema_keys, sync_schema_fields, terminal_card_fields,
@@ -971,7 +972,7 @@ class _TechTable:
 def _ter_forms(values: tuple[str, ...]) -> tuple[tuple[str, object], ...]:
     # An article of a load: exact, then by the key of a card (`technology._article_key`): without spaces . / ( ) _ -, but a fraction stays one — «НВИ 2.5-4»
     # writes nothing into «НВИ 25-4». A stored row is found by its REEL article or by its BAG one (`_TechTarget` indexes both). «2,5» does not write into
-    # «2.5» — and adds no second row beside it (`_TechTarget._create`).
+    # «2.5» — and adds no second row beside it (`_twin_reason`).
     article = values[0]
     normalized = _article_key(article)
     return (("exact", article.casefold().strip()),) + ((("normalized", normalized),) if len(normalized) >= 3 else ())
@@ -1078,6 +1079,22 @@ def _schema_values(tab: str, fields: Mapping[str, str]) -> dict[str, str]:
             .strip() for item in schema_fields}
 
 
+def _twin_reason(twin: TerminalTwin, table: _TechTable) -> str:
+    """Why a row of a load is not written: a part of it has a row already (`terminal_article_keys`). The file finds its row by the REEL article alone: only that
+    one is worth writing another way — and only where another spelling would find the row (`table` — the bases the load reads)."""
+    if not twin.row:  # another writer has added it this very moment
+        return f"артикул BAG «{twin.article}» только что записали другой строкой — повторите загрузку" if twin.bag else APPEARED_REASON
+    if twin.bag:
+        return f"артикул BAG «{twin.article}» уже есть в базе — {twin.place}: " + (
+            "у детали одна действующая строка" if twin.archived is None else "запись в архиве, верните её из архива в «Базе данных»")
+    if twin.archived is not None:
+        return ARCHIVED_REASON
+    found = twin.row_bag or twin.row
+    if twin.table and not table.family or _article_key(twin.article) == _article_key(found):
+        return f"в базе есть {twin.place} — вторую строку не создаю"
+    return f"в базе есть «{found}»" + (f" (артикул BAG строки «{twin.row}»)" if twin.row_bag else "") + " — напишите артикул так же"
+
+
 class _TechTarget(_Target):
     def __init__(self, uow: UnitOfWork, source: str, table: _TechTable, records: Sequence[TechOperationRecord],
                  key_values: Mapping[str, tuple[str, ...]], now: datetime) -> None:
@@ -1093,7 +1110,6 @@ class _TechTarget(_Target):
         self.ambiguous: set[str] = set()
         self.duplicates: set[str] = set()
         self.created: set[tuple[str, object]] = set()
-        self.signed = self._signed(records)
         self._kind_of = None  # БД.ПРОВ: (fields, mark) → the list of a new row, read once on the first create
         self._list_columns: dict[CableKind, tuple[str, ...]] = {}  # БД.ПРОВ: the columns of each list, read once
 
@@ -1122,16 +1138,6 @@ class _TechTarget(_Target):
                     if all(item.id != record.id for item in rows):
                         rows.append(record)
         return index
-
-    def _signed(self, records: Iterable[TechOperationRecord]) -> dict[str, set[str]]:
-        """БД.ТЕР: an article by the numbers of its fractions, whichever sign they have (`_decimal_article`) → the active rows' articles."""
-        signed: dict[str, set[str]] = {}
-        for record in records if self.table.terminals else ():
-            if record.id not in self.shelved:
-                terminal = TerminalRecord.from_fields(record.fields)
-                for article in {terminal.article.strip(), terminal.article_bag.strip()} - {""}:
-                    signed.setdefault(_decimal_article(article), set()).add(article)
-        return signed
 
     def _match(self, key: str, index: Mapping[tuple[str, object], list[TechOperationRecord]],
                ) -> tuple[list[TechOperationRecord], bool]:
@@ -1198,7 +1204,6 @@ class _TechTarget(_Target):
         self.shelved = archived_record_reasons(self.uow)
         fresh = {record.id: record for record in self.uow.tech_operations.list(tab=self.table.tabs, query="", limit=100_000)}
         index = self._indexed(list(fresh.values()))
-        self.signed = self._signed(fresh.values())
         for key, names in changes.items():
             before, now = self.matched[key], fresh.get(self.matched[key].id)
             if now is None or any(before.fields.get(name) != now.fields.get(name) for name in names) \
@@ -1302,10 +1307,6 @@ class _TechTarget(_Target):
             raise RowRefused(DUPLICATE_REASON)
         if key in self.changed_meanwhile:
             raise RowRefused(APPEARED_REASON)
-        article = self.key_values[key][0].strip() if self.table.terminals else ""
-        signed = _decimal_article(article)
-        if len(signed) >= 3 and (same := self.signed.get(signed)):  # a card would find one of the two rows, by the sign it writes
-            raise RowRefused(f"в базе есть {', '.join(f'«{one}»' for one in sorted(same))} — напишите артикул так же")
         kind = None
         if self.table.cables:  # the row's base (its own, given, else the rule) and its columns
             fields = dict(fields)
@@ -1370,11 +1371,11 @@ class _TechTarget(_Target):
             self.uow.tech_operations.save(record)
             _join_group(record, self.uow)
             _archived_follow_load(None, record, self.shelved, self.now, self.uow)
+        except TerminalTwinError as refused:  # the part is there under another sign, in the other table, or as the BAG article of a row
+            raise RowRefused(_twin_reason(refused.twin, self.table)) from refused
         except ReferenceValidationError as error:
             raise RowRefused(str(error)) from error
         self.created |= forms
-        if article:
-            self.signed.setdefault(signed, set()).add(article)
 
     def _update(self, key, changes):
         record = self.matched[key]
@@ -1422,6 +1423,8 @@ class _TechTarget(_Target):
                     raise RowRefused(str(error)) from error
         try:
             self.uow.tech_operations.save(updated)
+        except TerminalTwinError as refused:  # the BAG article of the file is another row's part
+            raise RowRefused(_twin_reason(refused.twin, self.table)) from refused
         except ReferenceValidationError as error:
             raise RowRefused(str(error)) from error
         if wire is not None:

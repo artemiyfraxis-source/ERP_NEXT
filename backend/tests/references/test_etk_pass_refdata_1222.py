@@ -29,6 +29,7 @@ from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.techcards import infrastructure as _techcards  # noqa: F401  (таблица запросов обновления ЭТК)
 from app.shared.identity import Actor
 from app.shared.persistence import create_schema
+from tests.references.legacy_rows import plant
 from tests.references.test_load_mirror import sessions  # noqa: F401  (fixture)
 from tests.workflows.test_etk_refresh import CONFIG, T0, _derive, _revisions, _settle, _store, base as etk_base  # noqa: F401
 
@@ -269,9 +270,10 @@ def test_a_row_added_meanwhile_in_either_base_is_not_overwritten_nor_doubled(bas
 
 
 def test_two_rows_of_the_article_in_other_spellings_are_a_refusal_not_an_empty_place(base, n1, capsys):
-    """The lookup gives none of two articles under one key: that is no «нет строки», a third row must not be created."""
+    """The lookup gives none of two articles under one key: that is no «нет строки», a third row must not be created. Since 0276 only an older base has two — one
+    of them in the archive."""
     base.add(terminal(TechOperationTab.LUG, "НШВИ 0.34 - 8", terStrip="9"))
-    base.add(terminal(TechOperationTab.TERMINAL, "НШВИ 0.34/8", terStrip="10"))
+    plant(base.sessions, terminal(TechOperationTab.TERMINAL, "НШВИ 0.34/8", terStrip="10"), archived="дубль")
     before = base.rows()
     assert base.write("N1")[0] == 2
     out = capsys.readouterr().out

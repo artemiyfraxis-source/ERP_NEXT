@@ -18,7 +18,9 @@
   finished-goods stock lots (0233) whose «передано» differs from their transfers, KBs whose «передано из запаса»
   differs from their transfers or 'transfer' moves, transfers without their matching move, transfers over-taken by
   shipment line lots; KBs whose «упаковано» / «отгружено» differ from what their shipments picked, acceptance acts
-  over-taken by shipment line lots, item corrections (0272) that differ from their 'reassign' moves;
+  over-taken by shipment line lots, item corrections (0272) that differ from their 'reassign' moves; terminals and
+  lugs whose keys (0276, «одна деталь — одна действующая строка») are not those of their articles, and keys without a
+  row — `details` names them, and the archived rows that share a part with another row (no defect, never compared);
 - the revision after is not the head of the migrations directory.
 New tables and new rows are fine.
 
@@ -56,6 +58,7 @@ from uuid import UUID
 
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.orm import Session
 
 FORMAT = 1
 DEFAULT_MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "migrations" / "versions"
@@ -117,7 +120,12 @@ _COUNT_LABELS = {
         "партии переводов в ГП, чьё списание не «writeoff» или возврат не «return» в журнале СПИСАНИЯ",
     "misreceipt_undone_net_mismatch":
         "переводы в ГП, где отметка «отменён» не сходится с актом (отменён ⇔ штук акта на складе 0)",
+    "terminal_keys_mismatch":
+        "терминалы и наконечники, чьи ключи детали не равны ключам их артикулов, и ключи без строки",
 }
+
+# «Одна деталь — одна действующая строка» (0276): ключ считает приложение (`technology.part_keys`), SQL его не знает.
+TERMINAL_KEYS = "terminal_article_keys"
 
 # Перевод ошибочного прихода в ГП (0259): Σ партий = штукам перевода (= штукам акта по составному ключу); отменён ⇔ у
 # каждой партии есть возврат.
@@ -357,6 +365,16 @@ def _invariants(connection: Connection, schema: _Schema) -> tuple[dict[str, int]
             "SELECT count(*) FROM equipment_instrument_bindings b LEFT JOIN equipment_measuring_units u "
             "ON u.id = b.unit_id LEFT JOIN production_instruments i ON i.id = b.instrument_id "
             "WHERE u.id IS NULL OR i.id IS NULL"))
+
+    if schema.has(TERMINAL_KEYS, "record_id", "key", "live"):
+        from app.modules.references.infrastructure import archived_part_pairs, terminal_key_drift
+        with Session(connection) as session:
+            drift, pairs = terminal_key_drift(session), archived_part_pairs(session)
+        counts["terminal_keys_mismatch"] = len(drift)
+        if drift:
+            details["terminal_keys_mismatch"] = [{"article": article, "stored": stored, "expected": expected} for article, stored, expected in drift[:_NAMED]]
+        if pairs:
+            details["terminal_archived_pairs"] = [{"archived": article, "other": other, "other_is_live": live} for article, other, live in pairs[:_NAMED]]
 
     orphans = _foreign_key_orphans(connection, schema)
     counts.update(orphans)

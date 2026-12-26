@@ -28,10 +28,10 @@ from .application import (
     ColumnCommand, CreateRecordCommand, EditRecordCommand, FieldEdit, ReferencePair, ReplaceMapsCommand, ReplaceSnapshotCommand, TechRecordInput,
     SetCoaxDiametersCommand, SetCoveringGroupCommand, StaleRecordError, UnitOfWork, create_record, edit_record, list_cables,
     SaveColumnViewCommand, ViewColumn, column_views, save_column_view, material_columns, removed_columns,
-    replace_maps, replace_snapshot, add_column, custom_columns, remove_column, set_coax_diameters, set_covering_group, coverings_catalog,
+    SnapshotReplaceResult, replace_maps, replace_snapshot_report, add_column, custom_columns, remove_column, set_coax_diameters, set_covering_group, coverings_catalog,
 )
 from .application import MoveRecordCommand, NewDiameters, NewHookup, archived_operation_facts, family_member, move_record, operation_code
-from .application import RecordArchiveCommand, RecordArchiveConflict, archived_record_facts, set_record_archived
+from .application import RecordArchiveCommand, RecordArchiveConflict, archived_record_facts, part_switch_refusal, set_record_archived
 from .application import archived_record_reasons, bring_up_to_date_plan, open_tables, resolvable_records
 from .domain import ARCHIVABLE_TABS
 from .infrastructure import BUSY_REASON, lock_busy
@@ -379,16 +379,21 @@ def resolve_terminal_norm(
     }
 
 
+def _not_taken(result: SnapshotReplaceResult) -> dict[str, list[str]]:
+    """The terminals a reload left as they were or did not add, by their articles — only when there are any."""
+    return {name: list(articles) for name, articles in (("unrefreshed", result.unrefreshed), ("not_added", result.not_added)) if articles}
+
+
 @router.put("/tech-operations/snapshot")
 def save_snapshot(payload: SnapshotPayload, principal: Annotated[Principal, Depends(references_import_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)]) -> dict:
-    count = _run(lambda: replace_snapshot(ReplaceSnapshotCommand(
+    result = _run(lambda: replace_snapshot_report(ReplaceSnapshotCommand(
         schema_version=payload.schema_version, source_updated_at=payload.source_updated_at,
         records=tuple(TechRecordInput(
             tab=item.tab, display_text=item.display_text, search_text=item.search_text,
             source_sheet=item.source_sheet, sort_key=item.sort_key, fields=item.fields,
         ) for item in payload.records), actor=principal.actor, now=now,
     ), uow_factory()))
-    return {"records": count}
+    return {"records": result.record_count, **_not_taken(result)}
 
 
 @router.put("/tech-operations/supplymap-snapshot")
@@ -402,7 +407,7 @@ def import_supplymap_technology_snapshot(
         snapshot = import_supplymap_snapshot(payload.model_dump())
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    count = _run(lambda: replace_snapshot(ReplaceSnapshotCommand(
+    result = _run(lambda: replace_snapshot_report(ReplaceSnapshotCommand(
         schema_version=snapshot.schema_version,
         source_updated_at=snapshot.source_updated_at,
         declared_tabs=tuple(TechOperationTab(tab) for tab in snapshot.declared_tabs),
@@ -417,7 +422,7 @@ def import_supplymap_technology_snapshot(
         actor=principal.actor,
         now=now,
     ), uow_factory()))
-    return {"records": count, "schema_version": snapshot.schema_version}
+    return {"records": result.record_count, "schema_version": snapshot.schema_version, **_not_taken(result)}
 
 
 _BASE_LABELS = {
@@ -1283,7 +1288,8 @@ def record_return_plan(
 ) -> dict:
     """The cells «Вернуть из архива» brings up to date from an active row of the same mark / article (field, old, new):
     the window shows them and sends them back, `/unarchive` writes exactly these. Quick — it reads one base and never
-    waits for the check of the issued ETKs (`/reissue`). An active record brings nothing."""
+    waits for the check of the issued ETKs (`/reissue`). An active record brings nothing. `refused` — only when the server
+    would refuse the return, or «В архив» of an active record, whatever the reason typed: the window says it at once."""
     with uow_factory() as uow:
         open_tables(uow)
         record = uow.tech_operations.get(record_id)
@@ -1291,7 +1297,8 @@ def record_return_plan(
             raise HTTPException(status_code=404, detail="Запись справочника не найдена")
         archived = set(archived_record_reasons(uow))
         plan = bring_up_to_date_plan(record, uow, archived - {record_id}) if record_id in archived else ()
-    return {"brought": [{"field": edit.field, "old": edit.old, "new": edit.value} for edit in plan]}
+        refused = part_switch_refusal(record, record_id not in archived, uow)
+    return {"brought": [{"field": edit.field, "old": edit.old, "new": edit.value} for edit in plan], **({"refused": refused} if refused else {})}
 
 
 @router.get("/tech-operations/{record_id}/reissue")

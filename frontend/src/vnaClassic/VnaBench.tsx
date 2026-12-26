@@ -18,7 +18,8 @@ import { qualityApi, type PassportQueue } from "../qualityApi";
 import { latestVerdict, verdictBig } from "../vswrLegacyBorder";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
 import { useByHand, useTyped } from "../vnaTyped";
-import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, kitDefaultFixtures, kitMainAction, linksKey, linksNamed, openCheck, sameObject, withLinks, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
+import { HandKey } from "../VnaHandKey";
+import { CURVE_ELSEWHERE, benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, isCurveRun, kitDefaultFixtures, kitMainAction, linksKey, linksNamed, onCables, openCheck, sameObject, withLinks, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
 import {
   CALIBRATION_REFUSALS,
   arinstBenchApi,
@@ -1228,6 +1229,11 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
   /** Новый сеанс под объект: на частой сетке (шаг прил. А.2 выбранной КБ) или на полосе ЭТК КБ / сетке «ОТК — переход». */
   const reopenInput = (): VnaBenchSessionInput | undefined => plan?.grid_step_mhz ? { step_mhz: plan.grid_step_mhz } : sessionInput(target);
   async function execute() {
+    if (action.kind === "removed") {
+      const left = onCables(session);
+      if (session && left && canEdit && !busy) await act("check-piece", () => vnaBenchApi.pieceRemoved(session.id, session.version, left.press));
+      return;
+    }
     if (!canEdit || busy || actionReason) return;
     if (action.kind === "open") { await open(session ? reopenInput() : sessionInput(target)); return; }
     if (!session) return;
@@ -1363,6 +1369,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
         <span className="machine-muted">{gridText ? `Сетка ${gridText}. ` : ""}{STEP_HINTS.calibration}</span></>;
     }
     if (running) return <strong>{hint}</strong>;
+    if (action.kind === "removed") return <strong role="status">{onCables(session)?.text}</strong>;
     if (target && plan && !plan.refusal && !verdict?.final) {
       return <>{plan.connection_hint && <strong>{plan.connection_hint}</strong>}
         <span className="machine-muted">Калибровка {clock(state.calibration.calibrated_at)} покрывает {bandMhz(plan.band_mhz[0], plan.band_mhz[1])}
@@ -1388,7 +1395,8 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     // Повторный замер КБ, у изделия которой замер уже записан (СТО ФРАК-002 п. 12.4.1): сначала причина.
     // Повторный замер (СТО ФРАК-002 п. 12.4.1): КБ с записанным замером — сразу форма причины; после отказа сервера
     // `remeasure_reason` (объект уже измерен в сеансе, замер из другого сеанса) — тоже, с сохранённым текстом.
-    if (!finalShown && (remeasureAsked || kbOnRecord())) return remeasureForm();
+    if (action.kind === "removed") return stopOnly ? null : <HandKey key="removed" className="primary vnac-big" disabled={busy} onPress={() => void execute()}>{action.label}</HandKey>;
+    if (!finalShown && !onCables(session) && (remeasureAsked || kbOnRecord())) return remeasureForm();
     if (finalShown) return null;
     // Пока не выбрано, что меряем, кнопки «Измерить» нет: причина — строкой рядом (рендер владельца 21.12.2026).
     if (!target && action.kind === "measure") return null;
@@ -1624,7 +1632,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     checkId: kitMode || target ? null : openCheck(session)?.id ?? null, chainToken: target && plan?.chain_token || null,
     // Второе касание кнопки «Вернуть переходы…» не должно попасть по «Повторить», пока на схеме ещё прежние.
     planning: Boolean(sessionId && target && !kitMode && !plan && !error) };
-  return <>{header(<VnaStatusStrip status={standStatus} state={state} onChecks={openChecks} />, chosen, restoreLinks)}
+  return <>{header(<VnaStatusStrip status={standStatus} state={state} onChecks={action.kind === "removed" ? undefined : openChecks} />, chosen, restoreLinks)}
   <div className="vna-bench-body" hidden={!visible}>
     {configurator}
     {candidates && candidates.length === 0 && (missing
@@ -2050,10 +2058,13 @@ function ItemResult({ item, busy, retryLabel }: { item: VnaBenchItem; busy: bool
 function ChecksPanel({ state, session, canEdit, busy, act }: {
   state: VnaBenchState; session: VnaBenchSession | null; canEdit: boolean; busy: boolean; act: Act;
 }) {
-  const active = session?.checks.find((check) => check.status === "pending" || check.status === "running") ?? null;
-  const lastOf = (kind: VnaBenchCheckKind) => [...(session?.checks ?? [])].reverse().find((check) => check.kind === kind && check !== active);
+  const goesOn = (check: VnaBenchCheck) => check.status === "pending" || check.status === "running";
+  const active = session?.checks.find((check) => goesOn(check) && !isCurveRun(check)) ?? null;
+  // Держит стенд — тоже идёт, чем бы ни прервался последний шаг: её ещё ждёт новое окно.
+  const curve = session?.checks.some((check) => isCurveRun(check) && (goesOn(check) || Boolean(check.holds)));
+  const lastOf = (kind: VnaBenchCheckKind) => [...(session?.checks ?? [])].reverse().find((check) => check.kind === kind && check !== active && !isCurveRun(check));
   const stepsDone = session ? calibrationDone(session) : false;
-  const canStart = Boolean(session) && stepsDone && state.calibration.valid && !active;
+  const canStart = Boolean(session) && stepsDone && state.calibration.valid && !active && !curve;   // новая проверка бросила бы снятое
   return <div className="panel vna-bench-checks">
     <h2>Проверки</h2>
     {!session && <p className="muted-text">Проверки идут внутри сеанса для СИ и проверок — откройте сеанс.</p>}
@@ -2075,6 +2086,7 @@ function ChecksPanel({ state, session, canEdit, busy, act }: {
       })}</tbody>
     </table>
     {active && session && <ActiveCheck check={active} session={session} canEdit={canEdit} busy={busy} act={act} />}
+    {curve && <p className="tone-warn" role="status">Идёт съёмка эталонной кривой контрольного перехода. {CURVE_ELSEWHERE}: закройте «Проверки ВАЦ» и нажмите «Новое окно» вверху.</p>}
   </div>;
 }
 
@@ -2084,6 +2096,7 @@ function ActiveCheck({ check, session, canEdit, busy, act }: {
   const current = check.phases.find((phase) => phase.status === "pending" || phase.status === "running");
   return <div className="vna-bench-active-check">
     <h3>{CHECK_TITLES[check.kind]}</h3>
+    {check.shared && <p className="muted-text">Переход {check.number} служит и переходом стенда — применение совмещённое (СТО 14.7.2)</p>}
     {check.phases.length === 0 && <p className="muted-text">Агент читает описания мер из S2VNA…</p>}
     {check.phases.length > 0 && <table className="vna-bench-phases" aria-label="Ход проверки">
       <thead><tr><th scope="col">№</th><th scope="col">Что подключено</th><th scope="col">Подключение</th><th scope="col">Состояние</th><th scope="col">Итог</th></tr></thead>

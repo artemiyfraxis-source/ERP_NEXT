@@ -1,20 +1,12 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { latinKeys } from "./FulfillmentPick";
+import { SCAN_MAX_LENGTH, SCAN_MIN_LENGTH, SCAN_PAUSE_MS, ScanReader } from "./scanKeys";
 
-/* Сканер штрихкода «в клавиатуру» на экране стенда ВАЦ: работает везде на странице, без выбора поля.
+/* Сканер штрихкода «в клавиатуру» на экране стенда ВАЦ: работает везде на странице, без выбора поля. Как узнаётся скан — `scanKeys`.
 
-   Скан — быстрая очередь клавиш, оканчивающаяся Enter: каждая следующая клавиша приходит не позже SCAN_MAX_GAP_MS после
-   предыдущей, символов не меньше SCAN_MIN_LENGTH. Человек печатает медленнее (≥ 80–100 мс между клавишами), а одиночный
-   Enter — не скан. Хук слушает, только пока не стоит курсор в поле ввода (input, textarea, select, contenteditable) и
-   пока сверху нет другого окна, кроме окна стенда (`windowRef`): так он не крадёт клавиши у форм и `PageWindow`. Он
-   ничего не отменяет (`preventDefault` не вызывается): обычные клавиши работают как всегда. */
-
-/** Самый большой промежуток между клавишами одного скана, мс (сканеры шлют 5–30 мс; человек — от 80). */
-export const SCAN_MAX_GAP_MS = 50;
-/** Меньше символов — не скан (случайные клавиши, «Enter»). */
-export const SCAN_MIN_LENGTH = 4;
-/** Длиннее — не скан (залипшая клавиша, вставка). */
-export const SCAN_MAX_LENGTH = 128;
+   `useVnaScan` слушает, только пока не стоит курсор в поле ввода (input, textarea, select, contenteditable) и пока сверху нет другого
+   окна, кроме окна стенда (`windowRef`): так он не крадёт клавиши у форм и `PageWindow`. Он ничего не отменяет (`preventDefault` не
+   вызывается): обычные клавиши работают как всегда. */
 
 /* Этикетка, набранная сканером при русской раскладке, приходит русскими буквами по тем же клавишам: «FRX.831K.KB2.3» →
    «АКЧю831ЛюЛИ2ю3». Переводим обратно (та же таблица, что у скана склада), только если текст похож на такой набор:
@@ -28,9 +20,6 @@ export function scanText(raw: string): string {
   if (HAS_CYRILLIC.test(text) && !HAS_LATIN_OR_DOT.test(text)) return latinKeys(text);
   return text;
 }
-
-/** Сканер шлёт Shift перед заглавной буквой: это не конец и не разрыв скана. */
-const MODIFIERS = new Set(["Shift", "CapsLock", "AltGraph", "Control", "Alt", "Meta"]);
 
 function typing(target: EventTarget | null): boolean {
   const element = target instanceof HTMLElement ? target : null;
@@ -47,6 +36,32 @@ function covered(root: HTMLElement | null): boolean {
   return document.querySelector("[role=dialog]:not(.page-window), [role=menu], [role=listbox]") !== null;
 }
 
+/** Поле, которое заполняют словами (причина повтора): скан — не ответ. Код узнаётся по темпу; в поле возвращается то, что было до него, а
+ *  Enter, Tab и пробел в его конце ничего не нажимают и фокус не уводят. `fromScanner` ставят первым в onKeyDown поля или его формы: true —
+ *  клавиша сканера, больше с ней ничего не делают. `refused` — скан был, с тех пор руками ничего не ввели (`answered` — ввели не клавишами:
+ *  выбрали готовое). */
+export function useHandTyped(value: string, onValue: (text: string) => void) {
+  const [keys] = useState(() => new ScanReader());
+  const before = useRef("");
+  const [refused, setRefused] = useState(false);
+  const fromScanner = (event: ReactKeyboardEvent): boolean => {
+    const key = keys.read(event.nativeEvent);
+    if (!key) return false;
+    if (key.end && (key.scanned || key.sinceEnd <= SCAN_PAUSE_MS)) {
+      if (key.scanned) keys.take(event.nativeEvent);   // срок — от первого конца: повторные Enter его не продлевают
+      event.preventDefault();
+      return true;
+    }
+    if (!key.sign) return false;
+    if (key.code.length === 1) before.current = value;
+    if (key.code.length < SCAN_MIN_LENGTH) { setRefused(false); return false; }
+    if (key.code.length === SCAN_MIN_LENGTH) { setRefused(true); onValue(before.current); }
+    event.preventDefault();
+    return true;
+  };
+  return { fromScanner, refused, answered: () => setRefused(false) };
+}
+
 export interface VnaScanOptions {
   /** Принимает скан: `text` — исправленный на латинскую раскладку, `raw` — как набрал сканер. */
   onScan: (text: string, raw: string) => void;
@@ -60,23 +75,13 @@ export function useVnaScan({ onScan, enabled = true, windowRef }: VnaScanOptions
   handler.current = onScan;
   useEffect(() => {
     if (!enabled) return;
-    let buffer = "";
-    let last = 0;
+    const keys = new ScanReader();
     const onKey = (event: KeyboardEvent) => {
-      if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing || MODIFIERS.has(event.key)) return;
-      const now = Date.now();
-      if (now - last > SCAN_MAX_GAP_MS) buffer = "";
-      last = now;
-      if (event.key === "Enter") {
-        const raw = buffer;
-        buffer = "";
-        if (raw.length < SCAN_MIN_LENGTH || raw.length > SCAN_MAX_LENGTH || typing(event.target) || covered(windowRef?.current ?? null)) return;
-        const text = scanText(raw);
-        if (text) handler.current(text, raw.trim());
-        return;
-      }
-      if (event.key.length === 1) buffer += event.key;
-      else buffer = "";
+      const key = keys.read(event);
+      if (!key?.end || key.sign || !key.scanned || key.code.length > SCAN_MAX_LENGTH) return;   // пробел бывает и внутри кода
+      if (typing(event.target) || covered(windowRef?.current ?? null)) return;
+      const text = scanText(key.code);
+      if (text) handler.current(text, key.code.trim());
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

@@ -8,7 +8,7 @@ import {
   type VnaBenchCablePart, type VnaBenchFixtureChoice, type VnaBenchIdent, type VnaBenchItem, type VnaBenchPlan, type VnaPlanParts,
   type VnaBenchSession, type VnaBenchState, type VnaItemPort, type VnaPortAdapterChoice, type VnaBenchTarget, type VnaStandLink, type VnaStandLinkInput,
 } from "./vnaBenchApi";
-import type { BenchAction } from "./vnaBenchWorkflow";
+import { lostSweep, type BenchAction } from "./vnaBenchWorkflow";
 import { parseServerTime } from "./serverTime";
 
 /* Модель окна «Стенд» (VNA-T1): что нарисовано на схеме и что пишет строка состояния. Только данные, без вёрстки —
@@ -604,7 +604,8 @@ export function deriveStandStatus(input: StatusInput): StandStatus {
   if (device.refusal) return { tone: "danger", text: "ВАЦ не готов", detail: refusalText(device.refusal) };
   if (!device.agent_online) return { tone: "danger", text: "Нет связи с ВАЦ", detail: "Агент на ПК прибора не отвечает: проверьте, что ПК включён." };
   if (device.vna_online === false) return { tone: "danger", text: "Нет связи с ВАЦ", detail: "Прибор не подключён к ПК: включите ВАЦ, подключите USB и запустите S2VNA." };
-  if (session?.state === "recovery_required") return session.can_retry
+  // Потерян замер изделия, а на кабелях, может быть, мера проверки: повторить нечего, пока её не сняли, — об этом и лампа.
+  if (session?.state === "recovery_required" && !(action.kind === "removed" && lostSweep(session))) return session.can_retry
     ? { tone: "warn", text: input.lost ? `Потерян замер ${input.lost}` : "Последний шаг не выполнен" } : { tone: "danger", text: "Сеанс остановлен" };
   // Идёт замер изделия: строка называет, что меряют (команда агента — та же развёртка).
   if (running && target) return { tone: "neutral", text: "Идёт замер", detail: "Не трогайте изделие и кабели до конца развёртки." };
@@ -614,11 +615,15 @@ export function deriveStandStatus(input: StatusInput): StandStatus {
   if (!session && input.adapters?.problem) return { tone: "warn", text: "Не хватает перехода", detail: `${input.adapters.problem}. Снимите переход на одном из портов: сеанс откроется.` };
   if (!session) return { tone: "neutral", text: "Сеанс не открыт" };
   if (action.kind === "wait") return { tone: "neutral", text: "Прибор занят", detail: action.reason ?? action.label };
+  if (action.kind === "check" && !action.failed) return { tone: "warn", text: "Проверка ВАЦ ждёт", detail: "Проверка не закончена: что и куда подключить — в её окне." };
+  if (action.kind === "removed") return { tone: "warn", text: "Кабели заняты" };   // чем — строкой над клавишей
   if (action.kind === "step") {
     // Первая калибровка — обычный шаг, а не отклонение: цвета нет.
     return action.label.startsWith("Откалибровать заново") ? { tone: "warn", text: "Калибровка истекла" } : { tone: "neutral", text: "Нужна калибровка" };
   }
   if (gate && !item?.verdict?.final) return { tone: "warn", text: "Прибор не готов", detail: gate };
+  // Сервер откажет любому замеру: «Стенд готов» было бы неправдой. Итог уже сделанного замера остаётся на месте.
+  if (state.due?.some((due) => due.status === "failed") && !item?.verdict?.final) return { tone: "danger", text: "Замеры остановлены", detail: "Проверка ВАЦ не пройдена. Что делать — в окне проверок: «Проверить ВАЦ»." };
   if (action.kind === "open") return { tone: "warn", text: "Нужна другая калибровка" };
   if (!target && input.todo) return { tone: "warn", text: "Проверьте стенд" };
   if (!target) return { tone: "neutral", text: "Стенд готов" };

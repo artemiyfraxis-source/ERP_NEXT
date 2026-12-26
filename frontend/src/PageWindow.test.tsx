@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InlineField } from "./InlineField";
@@ -310,21 +310,34 @@ describe("PageWindow: ловушка Tab — лениво и по всем ви�
   });
 });
 
-/** Код и его конец (`tail`, обычно Enter) с этими паузами между клавишами, мс; `false` — действие конца по умолчанию (нажать
- *  кнопку, уйти на следующую) отменено. */
+/** Клавиша через `gap` мс после прежней: время — её собственное, как у браузера; без него — человек, спустя две секунды. `false` — действие
+ *  клавиши по умолчанию (нажать кнопку, уйти на следующую) отменено. */
+let clock = 1_000_000;
+function press(target: Element, key: string, gap = 2000) {
+  clock += gap;
+  const event = createEvent.keyDown(target, { key });
+  Object.defineProperty(event, "timeStamp", { value: clock });
+  return fireEvent(target, event);
+}
+/** Код и его конец (`tail`, обычно Enter) с этими паузами между клавишами, мс; `false` — действие конца отменено. */
 function scan(target: () => Element, code: string, gap: number, enterAfter = gap, tail = ["Enter"]) {
-  let now = 1_000_000;
-  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
-  for (const key of code) { now += gap; fireEvent.keyDown(target(), { key }); }
-  now += enterAfter;
-  let free = false;
-  for (const key of tail) { free = fireEvent.keyDown(target(), { key }) || free; now += gap; }
-  clock.mockRestore();
-  return free;
+  clock += 2000;
+  for (const key of code) press(target(), key, gap);
+  return tail.map((key, index) => press(target(), key, index ? gap : enterAfter)).some(Boolean);
 }
 const REFUSED = "Скан не принят — ответьте на вопрос и отсканируйте ещё раз.";
 
 describe("PageWindow confirm: скан — не ответ на вопрос", () => {
+  it("страница была занята между кодом и Enter: время — самой клавиши, и Enter сканера остаётся его концом", () => {
+    render(<PageWindow label="Удалить столбец" size="confirm" close={vi.fn()}><button type="button">Удалить</button></PageWindow>);
+    const key = screen.getByRole("button", { name: "Удалить" });
+    clock += 2000;
+    for (const letter of "PPM.26.000009") press(key, letter, 8);
+    const late = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5000);   // обработчик дошёл до Enter через пять секунд
+    expect(press(key, "Enter", 8)).toBe(false);
+    late.mockRestore();
+  });
+
   const question = (close: () => void, size: "confirm" | "s" = "confirm", field = false) => <PageWindow label="Удалить столбец" size={size} close={close} initialFocus="[data-cancel]">
     <button type="button" data-cancel="">Отмена</button><button type="button">Удалить</button>{field && <input aria-label="Причина" />}
   </PageWindow>;
@@ -343,11 +356,11 @@ describe("PageWindow confirm: скан — не ответ на вопрос", (
     const close = vi.fn();
     render(question(close));
     const cancel = button("Отмена");
-    for (const key of ["Enter", " ", "Tab"]) expect(fireEvent.keyDown(cancel(), { key })).toBe(true);
+    for (const key of ["Enter", " ", "Tab"]) expect(press(cancel(), key)).toBe(true);
     expect(scan(cancel, "а", 200, 1200)).toBe(true);
     expect(screen.queryByRole("alert")).toBeNull();
     scan(cancel, "PPM.26.000009", 8);
-    expect(fireEvent.keyDown(cancel(), { key: "Enter" })).toBe(true);  // и сразу после непринятого скана
+    expect(press(cancel(), "Enter", 150)).toBe(true);  // и сразу после непринятого скана
     fireEvent.keyDown(cancel(), { key: "Escape" });
     expect(close).toHaveBeenCalledTimes(1);
   });
@@ -357,7 +370,7 @@ describe("PageWindow confirm: скан — не ответ на вопрос", (
     const cancel = button("Отмена");
     expect(scan(cancel, "PPM.26.000009", 8, 8, tail)).toBe(false);
     expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual([REFUSED]);
-    for (const key of ["Enter", " ", "Tab"]) expect(fireEvent.keyDown(cancel(), { key })).toBe(true);
+    for (const key of ["Enter", " ", "Tab"]) expect(press(cancel(), key, 150)).toBe(true);
   });
 
   it.each([["Enter"], [" "], ["Tab"]])("случайная буква и «%s» в ту же секунду: отклонено один раз и со словами, второе нажатие отвечает", (key) => {
@@ -365,7 +378,7 @@ describe("PageWindow confirm: скан — не ответ на вопрос", (
     const cancel = button("Отмена");
     expect(scan(cancel, "а", 300, 300, [key])).toBe(false);
     expect(screen.getByRole("alert")).toHaveTextContent(REFUSED);
-    expect(fireEvent.keyDown(cancel(), { key })).toBe(true);
+    expect(press(cancel(), key, 150)).toBe(true);
   });
 
   it("скан не попадает в поле под вопросом, а его Enter — к слушателям страницы; палитра над вопросом печатает", () => {
@@ -400,6 +413,9 @@ describe("PageWindow confirm: скан — не ответ на вопрос", (
     const field = () => screen.getByLabelText("Причина");
     expect(fireEvent.keyDown(field(), { key: "б" })).toBe(true);
     expect(scan(field, "брак", 60)).toBe(true);
+    press(document.body, "а");
+    press(field(), "б", 100);
+    expect(press(button("Отмена")(), "Enter", 100)).toBe(true);   // набирали уже в поле: Enter на кнопке — ответ
     expect(screen.queryByRole("alert")).toBeNull();
     view.unmount();
     const plain = render(question(vi.fn(), "s"));
@@ -408,6 +424,38 @@ describe("PageWindow confirm: скан — не ответ на вопрос", (
     render(<>{question(vi.fn())}<PageWindow label="Верхнее" close={vi.fn()}><button type="button">Сканируйте</button></PageWindow></>);
     expect(scan(button("Сканируйте"), "PPM.26.000009", 8)).toBe(true);
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("PageWindow scanRefusal: рабочее окно, где клавиши нажимают только рукой", () => {
+  const SAID = "Скан не принят: закройте это окно и отсканируйте ещё раз.";
+  const work = (close: () => void) => <PageWindow label="Проверки ВАЦ" size="table" close={close} scanRefusal={SAID}>
+    <button type="button">Измерить</button><input aria-label="Причина" /></PageWindow>;
+  const key = () => screen.getByRole("button", { name: "Измерить" });
+
+  it("скан с фокусом на клавише её не нажимает, окно говорит своими словами; щелчок их снимает, следующий скан — снова", () => {
+    const close = vi.fn();
+    render(work(close));
+    expect(press(key(), "Enter")).toBe(true);  // человек
+    for (const tail of [["Enter"], [" ", "Enter"], ["Tab", "Enter"]]) {
+      expect(scan(key, "PPM.26.000009", 8, 8, tail)).toBe(false);
+      expect(screen.getByRole("alert")).toHaveTextContent(SAID);
+      fireEvent.pointerDown(key());
+      expect(screen.queryByRole("alert")).toBeNull();
+    }
+    expect(press(key(), "Enter")).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("поле окна печатает как всегда, Esc закрывает; без `scanRefusal` окно сканы не трогает", () => {
+    const close = vi.fn();
+    const view = render(work(close));
+    expect(scan(() => screen.getByLabelText("Причина"), "грязь", 90)).toBe(true);
+    fireEvent.keyDown(key(), { key: "Escape" });
+    expect(close).toHaveBeenCalledTimes(1);
+    view.unmount();
+    render(<PageWindow label="Обычное" size="table" close={vi.fn()}><button type="button">Измерить</button></PageWindow>);
+    expect(scan(key, "PPM.26.000009", 8)).toBe(true);
   });
 });
 

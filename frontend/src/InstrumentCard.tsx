@@ -9,6 +9,7 @@ import { InstrumentConcession } from "./InstrumentConcession";
 import { InstrumentLabelPrint } from "./InstrumentLabelPrint";
 import { matingTone } from "./InstrumentMatings";
 import { InstrumentVnaChecks } from "./InstrumentVnaChecks";
+import { InstrumentVnaControl } from "./InstrumentVnaControl";
 import {
   errorText, evidenceWords, fileBase64, instrumentCategory, instrumentCategoryTitles, InstrumentStockWindow, PreviousNumbers,
 } from "./InstrumentWindow";
@@ -25,7 +26,8 @@ type MeasurementRow = InstrumentFile & { measurement?: InstrumentMeasurement; re
 const verdictWords: Record<NonNullable<InstrumentMeasurement["verdict"]>, [string, string]> = {
   pass: ["Годен", "tone-ok"], fail: ["Не годен", "tone-danger"], border: ["Годен", "tone-ok"], not_judged: ["Не оценён", ""],
 };
-const isMeasurement = (file: InstrumentFile) => /\.s2p$/i.test(file.file_name);
+/** Замер этого СИ; эталонная кривая ВАЦ, снятая с перехода (`vna_control_api`), — документ: норме перехода её не судили. */
+const isMeasurement = (file: InstrumentFile) => /\.s2p$/i.test(file.file_name) && !/^Эталонная кривая ВАЦ/i.test(file.file_name);
 const limit = (value: number | null) => value === null ? ">2" : formatNumber(value, { digits: 2, minDigits: 2 });
 const ghz = (value: number | null | undefined) => value === null || value === undefined ? "" : formatNumber(value, { digits: 3 });
 
@@ -89,6 +91,7 @@ export function InstrumentCard({ record, onRecord, source, canEditIdentity, canE
   const [loading, setLoading] = useState(production);
   const [loadError, setLoadError] = useState("");
   const [reload, setReload] = useState(0);
+  const [journal, setJournal] = useState(0);   // перечитать только журнал проверок ВАЦ
   const [labels, setLabels] = useState(false);
   const [stock, setStock] = useState(false);
   const [concession, setConcession] = useState(false);
@@ -299,7 +302,7 @@ export function InstrumentCard({ record, onRecord, source, canEditIdentity, canE
 
           {production && measurementRows.length > 0 && <section aria-label="Замеры на ВАЦ">
             <div className="instrument-card-section-head"><h3>Замеры на ВАЦ</h3>
-              <span className="muted-text">{reference?.auto === false ? "эталон выбран вручную до следующего замера" : "эталон — последний годный замер, выбирается сам"}</span>
+              <span className="muted-text">{reference?.auto === false ? "эталон отмечен в карточке" : "эталон — последний годный замер, выбирается сам"}</span>
             </div>
             <div className="instrument-bands-wrap"><table className="instrument-measurements" aria-label="Замеры на ВАЦ">
               <thead><tr><th scope="col">Дата</th><th scope="col">Эталон</th><th scope="col">ВАЦ</th><th scope="col" className="num">КСВН наиб.</th>
@@ -329,7 +332,9 @@ export function InstrumentCard({ record, onRecord, source, canEditIdentity, canE
             </p>}
           </section>}
 
-          {production && <InstrumentVnaChecks instrumentId={record.id} refreshKey={revision + reload} />}
+          {production && record.vna_app === "S2VNA" && <InstrumentVnaControl instrumentId={record.id} refreshKey={revision + reload}
+            onApproved={() => setJournal((value) => value + 1)} />}
+          {production && <InstrumentVnaChecks instrumentId={record.id} refreshKey={revision + reload + journal} />}
 
           {referenceFields && <section className="instrument-history" aria-label="История изменений">
             <button type="button" className="instrument-history-toggle" aria-expanded={historyOpen} onClick={() => {
