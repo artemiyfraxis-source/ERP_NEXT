@@ -198,12 +198,12 @@ def test_backfill_is_idempotent_and_dry_run_writes_nothing(env):  # noqa: F811
             )
 
     with sessions() as session:
-        dry = customers_backfill.backfill(session, NOW)
+        dry = customers_backfill.backfill(session, NOW, create=True)
         session.rollback()
     assert state() == ([], [], []) and dry.customers_total == 1
     for _ in range(2):
         with sessions() as session:
-            customers_backfill.backfill(session, NOW)
+            customers_backfill.backfill(session, NOW, create=True)
             session.commit()
     names, uses, links = state()
     assert [n[0] for n in names] == ["Заказчик"] and links == [PROJECT]
@@ -400,7 +400,7 @@ def test_backfill_merges_spellings_and_reports_them(env):  # noqa: F811
                 session.delete(row)
         session.scalar(select(ShipmentRow)).customer = 'ООО «ЗАКАЗЧИК.»'
         session.commit()
-        summary = customers_backfill.backfill(session, NOW)
+        summary = customers_backfill.backfill(session, NOW, create=True)
         assert session.query(CustomerRow).count() == 1 and summary.customers_total == 1
         (name, spellings), = summary.merged.items()
         assert sorted(spellings) == ["Заказчик", "ООО «ЗАКАЗЧИК.»"]

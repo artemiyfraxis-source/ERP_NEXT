@@ -1121,6 +1121,10 @@ class SqlAlchemyShipmentRepository:
         ).order_by(ShipmentRow.created_at, ShipmentRow.id))
         return [shipment for shipment in map(self._domain, rows)
                 if shipment.lines and normalize_project_number(shipment.lines[0].project) == project_key]
+    def customer_texts(self) -> list[tuple[str, datetime]]:
+        """(заказчик, когда заведена) всех отправок, где заказчик написан."""
+        rows = self.session.execute(select(ShipmentRow.customer, ShipmentRow.created_at).order_by(ShipmentRow.created_at))
+        return [(customer, at) for customer, at in rows if str(customer or "").strip()]
     def created_details(self, shipment_id: UUID) -> dict | None:
         """Подробности события «shipping.created» отправки: в них ключ повтора и отпечаток тела «Отгрузить»."""
         details = self.session.scalar(select(AuditEventRow.details).where(
