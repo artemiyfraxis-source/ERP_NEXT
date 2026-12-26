@@ -7,6 +7,7 @@ second «В архив» of the same record."""
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime
 from decimal import Decimal
 from uuid import uuid4
@@ -30,10 +31,14 @@ from app.modules.warehouse.domain import StockLot
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.shared.persistence import create_schema
 from app.workflows.reference_usage import record_usage
-from tests.references.test_etk_pass_refdata_1222 import CONTACT, n1, outside_a_container, postgres, script, waits_for_lock  # noqa: F401
+from tests.references.test_etk_pass_refdata_1222 import CONTACT, WAIT, n1, outside_a_container, postgres, script, waits_for_lock  # noqa: F401
 
 NOW = datetime(2026, 12, 22, 10, 0)
 ADVISORY_HELD = text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()")
+# a connection of this test (`sessions` names them all alike) waits for a lock that another one holds
+ONE_WAITS_FOR_ANOTHER = text(
+    "SELECT count(*) FROM pg_stat_activity AS second JOIN pg_stat_activity AS first USING (application_name)"
+    " WHERE application_name = current_setting('application_name') AND first.pid = ANY (pg_blocking_pids(second.pid))")
 
 
 @pytest.fixture
@@ -48,10 +53,10 @@ def sessions():
     url = url.set(drivername="postgresql+psycopg")
     schema = f"erp_record_archive_{uuid4().hex}"
     options = {"connect_timeout": 5, "hostaddr": "::1" if url.host == "::1" else "127.0.0.1",
-               "options": "-cstatement_timeout=15000 -clock_timeout=10000 -cidle_in_transaction_session_timeout=30000"}
+               "options": f"-cstatement_timeout=15000 -clock_timeout=10000 -cidle_in_transaction_session_timeout={2 * WAIT}000"}
     admin = create_engine(url, poolclass=NullPool, connect_args=options)
     engine = create_engine(url, poolclass=NullPool, isolation_level="READ COMMITTED",
-                           connect_args={**options, "options": options["options"] + f" -csearch_path={schema}"})
+                           connect_args={**options, "options": options["options"] + f" -csearch_path={schema}", "application_name": schema})
     created = False
     try:
         with admin.begin() as connection:
@@ -154,7 +159,7 @@ class _Paused(SqlAlchemyReferencesUnitOfWork):
 
     def commit(self):
         self.reached.set()
-        assert self.release.wait(30)
+        assert self.release.wait(2 * WAIT)
         super().commit()
 
 
@@ -163,6 +168,22 @@ def _run(target, outcome):
     thread = threading.Thread(target=lambda: outcome.append(_attempt(target)))
     thread.start()
     return thread
+
+
+def _comes_to_the_lock(sessions, second, outcome, release):
+    """Until PostgreSQL shows the second writer waiting for a lock the first one holds. A pause instead of it proves nothing: on a busy runner the second one may not have read
+    its row yet when the pause is over; it then comes after the first instead of waiting behind it (CI, 26.12.2026)."""
+    deadline = time.monotonic() + WAIT
+    with sessions.kw["bind"].connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        while second.is_alive() and time.monotonic() < deadline:
+            if connection.scalar(ONE_WAITS_FOR_ANOTHER):
+                return
+            time.sleep(0.02)
+    late = second.is_alive()
+    release.set()  # the first one goes on: nobody is left holding locks behind a red test
+    second.join(WAIT)
+    pytest.fail(f"the second writer has not come to a lock of the first in {WAIT} s: {outcome}" if late
+                else f"the second writer did not wait for the first: {outcome}")
 
 
 @pytest.mark.parametrize("writer", ["правка", "перенос", "привязка склада", "строка загрузки"])
@@ -185,8 +206,7 @@ def test_a_writer_that_meets_an_archive_in_progress_waits_and_is_refused(session
     assert reached.wait(15)
     outcome: list[object] = []
     writing = _run(writers[writer], outcome)
-    writing.join(1.5)
-    assert writing.is_alive()  # the writer waits for the archive's row — it did not write the record before it
+    _comes_to_the_lock(sessions, writing, outcome, release)  # of the archive's row — it did not write the record before it
     release.set()
     archiving.join(15)
     writing.join(15)
@@ -215,8 +235,7 @@ def test_an_archive_that_meets_an_edit_in_progress_comes_after_it(sessions):
     outcome: list[object] = []
     command = RecordArchiveCommand(record_id=record.id, reason="дубль", actor=ACTOR, now=NOW, archive=True)
     archiving = _run(lambda: set_record_archived(command, SqlAlchemyReferencesUnitOfWork(sessions)), outcome)
-    archiving.join(1.5)
-    assert archiving.is_alive()
+    _comes_to_the_lock(sessions, archiving, outcome, release)
     release.set()
     editing.join(15)
     archiving.join(15)
@@ -272,8 +291,7 @@ def test_two_edits_at_once_keep_both_changes_and_never_deadlock(sessions, same_r
                                  _Paused(sessions, reached, release)), done)
         assert reached.wait(15)
         two = _run(lambda: _edit(sessions, second.id, "Стандарт", before["Стандарт"], before["Стандарт"] + "1"), done)
-        two.join(1.0)
-        assert two.is_alive()
+        _comes_to_the_lock(sessions, two, done, release)
         release.set()
         one.join(15)
         two.join(15)
@@ -302,8 +320,7 @@ def test_a_reload_that_meets_an_edit_in_progress_waits_and_keeps_the_edited_row(
     editing = _run(lambda: _edit(sessions, record.id, "terSeries", "Micro-Fit", "XH", _Paused(sessions, reached, release)), done)
     assert reached.wait(15)
     reloading = _run(reload, done)
-    reloading.join(1.5)
-    assert reloading.is_alive()
+    _comes_to_the_lock(sessions, reloading, done, release)
     release.set()
     editing.join(15)
     reloading.join(15)
@@ -365,14 +382,13 @@ def test_a_connector_load_and_a_writer_of_another_row_of_the_article_never_deadl
         begun.append(uow)
         if len(begun) == 3:  # two rows written, the first id — the last of the file — is next
             reached.set()
-            assert release.wait(30)
+            assert release.wait(2 * WAIT)
         return original(uow)
     monkeypatch.setattr(importers, "row_savepoint", between_rows)
     loading = _run(lambda: _load(sessions, records[::-1], "0,7"), loaded)
     assert reached.wait(20)
     writing = _run(run, written)
-    writing.join(1.0)
-    assert writing.is_alive()
+    _comes_to_the_lock(sessions, writing, written, release)
     release.set()
     loading.join(20)
     writing.join(20)
@@ -389,8 +405,7 @@ def test_a_connector_load_and_a_writer_of_another_row_of_the_article_never_deadl
         FieldEdit("Заглубление контакта, мм", now, "1,1"),)), _Paused(sessions, reached, release)), written)
     assert reached.wait(20)
     loading = _run(lambda: _load(sessions, records[::-1], "1,3"), loaded)
-    loading.join(1.0)
-    assert loading.is_alive()
+    _comes_to_the_lock(sessions, loading, loaded, release)
     release.set()
     writing.join(20)
     loading.join(20)
@@ -464,11 +479,7 @@ def _behind(sessions, first, second):
     ahead = _run(lambda: first(_Paused(sessions, reached, release)), one)
     assert reached.wait(20), one
     behind = _run(second, two)
-    behind.join(1.5)
-    if not behind.is_alive():  # it should wait for what the first one holds
-        release.set()
-        ahead.join(20)
-        pytest.fail(f"did not wait: {two}")
+    _comes_to_the_lock(sessions, behind, two, release)
     release.set()
     ahead.join(20)
     behind.join(20)
@@ -791,7 +802,7 @@ def test_a_script_that_locks_the_tables_first_meets_no_cycle(postgres, n1, monke
 
     def paused(*args, **kwargs):  # the tables are locked, nothing is written yet
         locked.set()
-        assert go.wait(20)
+        assert go.wait(2 * WAIT)
         return real(*args, **kwargs)
     run = _others(postgres.sessions, group)[other]
     monkeypatch.setattr(script, "apply_plan", paused)
@@ -867,7 +878,7 @@ def test_a_script_that_locks_two_tables_meets_no_command_half_way(postgres, monk
         result = real(self, *args)
         if ours and threading.get_ident() == ours[0] and not reached.is_set():
             reached.set()
-            assert release.wait(20)
+            assert release.wait(2 * WAIT)
         return result
     monkeypatch.setattr(SqlAlchemyTechOperationRepository, method, stops)
     done, wrote = [], []
@@ -931,15 +942,14 @@ def test_an_excel_file_and_another_load_of_the_same_keys_never_wait_for_each_oth
         begun.append(uow)
         if len(begun) == 2:
             reached.set()
-            assert release.wait(30)
+            assert release.wait(2 * WAIT)
         return original(uow)
     monkeypatch.setattr(roundtrip, "_savepoint", between_rows)
     first, second = [], []
     ahead = _run(lambda: load(content), first)
     assert reached.wait(20), first
     behind = _run(other, second)
-    behind.join(1.5)
-    assert behind.is_alive(), second
+    _comes_to_the_lock(sessions, behind, second, release)
     release.set()
     ahead.join(30)
     behind.join(30)
@@ -991,7 +1001,7 @@ def test_a_preview_of_a_file_never_stands_in_the_way_of_a_real_load(sessions, mo
         begun.append(uow)
         if len(begun) == 2:
             reached.set()
-            assert release.wait(30)
+            assert release.wait(2 * WAIT)
         return original(uow)
     monkeypatch.setattr(roundtrip, "_savepoint", between_rows)
     seen = []
