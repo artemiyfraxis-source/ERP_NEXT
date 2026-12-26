@@ -348,6 +348,7 @@ const EVENT_NAMES: Record<string, string> = {
   "production.vna_check_repeat_asked": "Повтор меры в проверке ВАЦ",
   "production.vna_check_abandoned": "Начатая проверка ВАЦ прервана",
   "production.vna_check_piece_removed": "Кабели ВАЦ освобождены после проверки",
+  "production.vna_port_cables_stated": "Указано, какие кабели и переходы стоят на портах ВАЦ",
   "production.vna_control_adapter_appointed": "Назначен контрольный переход ВАЦ",
   "production.vna_reference_curve_approved": "Утверждена эталонная кривая ВАЦ",
   "production.vna_screen_shown": "Экран КСВН показан",

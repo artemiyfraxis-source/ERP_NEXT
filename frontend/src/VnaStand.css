@@ -177,7 +177,17 @@
 .vb-scheme .taken-off { opacity: .45; }
 .vb .vb-scheme .choice button:disabled { opacity: 1; color: var(--disabled-fg); } .vb .vb-scheme .choice button.on:disabled { color: var(--foreground); }
 .vb .vb-scheme .choice button { min-height: 44px; padding: 0 calc(var(--gap) * 1.1); font-size: var(--fs-row); white-space: nowrap; }
-.vb-scheme .choice-note { z-index: 2; align-self: center; padding: 0 12px; text-align: center; font-size: var(--fs-row); }
+.vb-scheme .choice-note { z-index: 2; align-self: center; display: grid; gap: 4px; justify-items: center; padding: 4px 12px; text-align: center; font-size: var(--fs-row); }
+.vb-scheme .choice-acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.vb .vb-scheme .choice-note button { min-height: 44px; padding: 4px 16px; }
+.vb-cables { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; } .vb-cables-serial { white-space: nowrap; }
+.vb-cables .vna-window-head button { min-width: 44px; min-height: 44px; font-size: 20px; }
+.vb-cables p { margin: 0; }
+.vb-cables fieldset { display: grid; margin: 0; padding: 0; border: 0; } .vb-cables legend { padding: 0; font-weight: 600; }
+.vb-cables fieldset label { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: inherit; color: inherit; } .vb-cables input[type="radio"] { width: 20px; height: 20px; }
+.vb-cables table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; } .vb-cables th { color: var(--muted-foreground); font-weight: 400; }
+.vb-cables :is(th, td) { padding: 8px 8px 8px 0; border-bottom: 1px solid var(--sheet-line, var(--border)); text-align: left; white-space: normal; } .vb-cables :is(th, td):last-child { padding-right: 0; }
+.vb-cables-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; } .vb-cables-acts button { min-height: 48px; padding: 4px 20px; white-space: normal; }
 .vb-lines { display: grid; gap: 2px; padding: 6px var(--pad); border-top: 1px solid var(--warn-border); background: var(--warn-soft); font-size: var(--fs-row); }
 .vna-bench.vb .vb-lines p { margin: 0; }
 .vna-bench.vb .vb-stand > .error-banner { margin: 0; padding: calc(var(--pad) * .5) var(--pad); border-radius: 0; font-size: var(--fs-body); }

@@ -315,6 +315,7 @@ def create_schema(engine: Engine) -> None:
     from app.modules.production import marking_outside as _production_marking_outside  # noqa: F401
     from app.modules.production import vna_check_infrastructure as _production_vna_checks  # noqa: F401
     from app.modules.production import vna_session_infrastructure as _production_vna_sessions  # noqa: F401
+    from app.modules.production import vna_port_cables as _production_vna_port_cables  # noqa: F401
     from app.modules.production import instrument_concession_infrastructure as _production_concessions  # noqa: F401
     from app.modules.shipping import infrastructure as _shipping  # noqa: F401
     from app.modules.references import infrastructure as _references  # noqa: F401
