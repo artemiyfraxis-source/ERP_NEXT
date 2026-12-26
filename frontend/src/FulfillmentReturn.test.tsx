@@ -189,6 +189,32 @@ it("после выдачи — только итог; «Выдать ещё» �
   expect(posts).toHaveLength(1);
 });
 
+it("поздний ответ о выдаче не переносится на другую КБ: вкладки ждут, а пропавшая из списка КБ оставляет свой итог", async () => {
+  const fetch = serve();
+  const answer = fetch.getMockImplementation()!;
+  let release = () => {};
+  fetch.mockImplementation(async (input, init) => {
+    if (init?.method === "POST") await new Promise<void>((resolve) => { release = resolve; });
+    return answer(input, init);
+  });
+  const first = portionKit();
+  const second = portionKit({ id: "r-2", purpose: "614К.1 · КБ2 · Жгут" });
+  const view = render(windowOf([first, second]));
+  type(screen.getByLabelText("Выдать сейчас"), "5");
+  type(await receiverSelect(), "volkov");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Выдать на 5 шт" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Выдать на 5 шт" }));
+  expect(screen.getByRole("tab", { name: "КБ2" })).toBeDisabled();
+  view.rerender(windowOf([second])); // список перечитали, пока ответа нет, и КБ1 в нём уже нет
+  release();
+  await screen.findByRole("table", { name: "Списано со склада" });
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByRole("heading", { level: 2 })).toHaveTextContent("Выдано · 614К.1 · КБ1");
+  expect(within(dialog).queryByRole("textbox")).not.toBeInTheDocument();
+  expect(within(dialog).queryByRole("button", { name: /Выдать/ })).not.toBeInTheDocument();
+  expect(posts.map((post) => post.path)).toEqual(["/api/issues/r-1/issue-portion"]);
+});
+
 it("после последней части — итог без «Выдать ещё» и без «все 0»", async () => {
   const after = portionKit({ version: 4, status: "Готово", pieces_issued: 20 });
   serve(after);

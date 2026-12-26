@@ -179,7 +179,7 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
   }
 
   return <Shell label={`Выдать на N шт · ${kbName(request)}`} size="l" close={close} dirty={!result && (text.trim() !== String(max) || receiver.typed.trim() !== keptName.trim())}
-    title={result ? <>Выдано · {result.title}</> : <>{issued > 0 ? "Выдать ещё" : "Выдать в цех"} · {kitTitle(request)}</>} meta={<WinMeta request={request} />}>
+    title={result ? <>Выдано · {result.title}</> : <>{issued > 0 ? "Выдать ещё" : "Выдать в цех"} · {kitTitle(request)}</>} meta={result && result.id !== id ? undefined : <WinMeta request={request} />}>
     <KbTabs requests={requests} active={request.id} pick={pick} disabled={busy} />
     {result ? <>
       <ResultBanner text={result.message} />
