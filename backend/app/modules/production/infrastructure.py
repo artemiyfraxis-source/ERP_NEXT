@@ -3633,19 +3633,22 @@ class SqlAlchemyQcRepository:
         return self._pieces(and_(ProductionQcRejectedPieceRow.rework_box_id == box_id,
                                  ProductionQcRejectedPieceRow.outcome.is_(None)))
 
-    def rework_box_defects(self, box_ids: Sequence[UUID]) -> dict[UUID, list[str]]:
-        """Коробка R → номера браков, по которым в ней сдано после доработки (одним запросом; доска ОТК)."""
+    def rework_box_defects(self, box_ids: Sequence[UUID]) -> dict[UUID, list[dict[str, str]]]:
+        """Коробка R → браки, по которым в ней сдано после доработки: номер, характер и описание — контролёр видит, что
+        было не так (одним запросом; доска ОТК)."""
         ids = list(box_ids)
         if not ids:
             return {}
-        result: dict[UUID, list[str]] = {}
-        for box_id, number in self.session.execute(
-                select(ProductionQcRejectedPieceRow.rework_box_id, ProductionQcInspectionRow.defect_number).distinct()
+        result: dict[UUID, list[dict[str, str]]] = {}
+        for box_id, number, character, description in self.session.execute(
+                select(ProductionQcRejectedPieceRow.rework_box_id, ProductionQcInspectionRow.defect_number,
+                       ProductionQcInspectionRow.defect_character, ProductionQcInspectionRow.defect_description).distinct()
                 .join(ProductionQcInspectionRow,
                       ProductionQcInspectionRow.id == ProductionQcRejectedPieceRow.inspection_id)
                 .where(ProductionQcRejectedPieceRow.rework_box_id.in_(ids))
                 .order_by(ProductionQcInspectionRow.defect_number)):
-            result.setdefault(box_id, []).append(number or "")
+            result.setdefault(box_id, []).append(
+                {"number": number or "", "character": character or "", "description": description or ""})
         return result
 
     def _change_pieces(self, *conditions, **values) -> int:

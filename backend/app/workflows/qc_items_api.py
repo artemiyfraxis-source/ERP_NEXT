@@ -69,7 +69,8 @@ from app.modules.production.qc_pieces import (
     rework_boxes,
     scrap_box_rework_rest,
 )
-from app.modules.production.traceability import DefectDisposition, DefectStatus, SerialStatus, SerialUnit
+from app.modules.production.traceability import (BoxStatus, DefectDisposition, DefectStatus, SerialStatus, SerialUnit,
+                                                 validate_box_number)
 from app.modules.production.passport_documents import SqlAlchemyPassportDocumentRepository
 from app.modules.production.instrument_validity import day_text
 from app.modules.production.vna_profiles import stand_note_of
@@ -99,7 +100,7 @@ from .batch_passport import batch_summary, print_batch_when_complete
 from .otk_passport_print import auto_accept_notes, print_after_accept
 from .otk_sample import (ETK_UNREAD, ETK_UNREAD_REFUSAL, ETK_UNREAD_TEXT, UNREAD_REASON, OtkState, TaskEtk, accept_covered, context_vswr_rule, etk_unread, otk_state,
                          box_vswr_guard, contained, read_task_etk)
-from .qc_batch_accept import BatchDefectInput, ReadFactory, catalogue_by_code, catalogue_view, catalogued_defects, quick_codes
+from .qc_batch_accept import BatchDefectInput, ReadFactory, box_use_as_is_refusal, catalogue_by_code, catalogue_view, catalogued_defects, quick_codes
 from .qc_board_projects import BoardRules, board_projects
 from .qc_plan_api import _usable, build_plan, usable_controls
 from app.modules.production.rf_infrastructure import RfRepository
@@ -668,7 +669,8 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
             groups.append({**base, "key": f"box:{box.id}", "column": "waiting", "kind": "batch",
                            "handed_at": _iso(box.closed_at or box.created_at),
                            "box": {**_box_result(box), "qc_inspected": False, "kb_shipped": False,
-                                   "rework_of": rework_of.get(box.id, [])}, "items": []})
+                                   "rework_of": [reject["number"] for reject in rework_of.get(box.id, [])],
+                                   "rework_defects": rework_of.get(box.id, [])}, "items": []})
         if not by_items:
             continue
         task_boxes = [box for box in task_boxes if box.id not in rework_of]
@@ -710,6 +712,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
                                      "rejected": rejection.rejected, "character": rejection.defect_character,
                                      "inspector": inspectors.get(rejection.inspector_id, ""),
                                      "description": rejection.defect_description,
+                                     "use_as_is_refusal": box_use_as_is_refusal(rejection),
                                      "box": (box.code or box.number) if box else ""}})
     order = {"waiting": 0, "rework": 1, "rejected": 2, "accepted": 3}
     groups.sort(key=lambda group: (order[group["column"]], group["handed_at"] or "", group["key"]))
@@ -842,17 +845,47 @@ def qc_task_vna_session(task_id: UUID, principal: Annotated[Principal, Depends(q
     return {"sessions": result}
 
 
+def _scanned_boxes(uow, text: str) -> list[dict[str, Any]]:
+    """Коробки по номеру (000123-4) или коду с коробки (разделители любые, `box_code_key`). `state` — что с ней у ОТК:
+    `waiting` — ждёт, `inspected` — ОТК её принимал, `not_handed` — монтажник ещё не сдал, `other_operation` — не с
+    последней операции (в ОТК такую не сдают), `closed` — ушла дальше без приёмки коробкой."""
+    try:
+        numbered = uow.boxes.by_number(validate_box_number(text))
+        boxes = [numbered] if numbered is not None else []
+    except ProductionValidationError:
+        boxes = list(uow.boxes.by_code(text))
+    if not boxes:
+        return []
+    tasks = uow.production.get_many(list({box.task_id for box in boxes}))
+    inspected = {record.box_id for record in uow.qc.box_inspections(task_ids=list(tasks))}
+    result = []
+    for box in boxes:
+        task = tasks.get(box.task_id)
+        if task is None:
+            continue
+        state = ("inspected" if box.id in inspected else "other_operation" if box.operation_id != task.final_operation.id
+                 else "not_handed" if box.status in (BoxStatus.OPEN, BoxStatus.RETURNED)
+                 else "waiting" if box.status in (BoxStatus.OPERATOR_CLOSED, BoxStatus.CONFIRMED) else "closed")
+        result.append({"box_id": str(box.id), "code": box.code, "number": box.number, "task_id": str(task.id),
+                       "task_number": task.number, "project": task.project, "item": task.item, "state": state,
+                       "operation_position": box.operation_position})
+    return result
+
+
 @router.get("/qc/scan")
 def qc_scan(q: str, _principal: Annotated[Principal, Depends(qc_view_principal)], factory: Factory) -> dict:
-    """Скан QR или ввод номера: серийный ERP или заводской FRX… (тот же ключ, что у печати и стенда ВАЦ)."""
+    """Скан QR или ввод номера: серийный ERP или заводской FRX… (тот же ключ, что у печати и стенда ВАЦ); изделия с таким
+    номером нет — коробка по коду или номеру (`boxes`)."""
     with factory() as uow:
         serials = uow.qc_reviews.find_serials(q)
         tasks = uow.production.get_many(list({serial.task_id for serial in serials}))
+        boxes = [] if serials else _scanned_boxes(uow, q)
     return {"items": [{"serial_id": str(serial.id), "serial_number": serial.serial_number,
                        "factory_number": serial.factory_number, "task_id": str(serial.task_id),
                        "task_number": tasks[serial.task_id].number, "project": tasks[serial.task_id].project,
                        "item": tasks[serial.task_id].item, "short": short_number(serial, tasks[serial.task_id].project),
-                       "status": serial.status.value} for serial in serials if serial.task_id in tasks]}
+                       "status": serial.status.value} for serial in serials if serial.task_id in tasks],
+            "boxes": boxes}
 
 
 # --- Карточка изделия -------------------------------------------------------------------------------------------------
@@ -1261,7 +1294,6 @@ def qc_replace_box_decision(inspection_id: UUID, payload: ReplaceBoxDecisionInpu
     """«Исправить решение» по браку коробки (`qc_pieces.replace_box_decision`): право — как у решения (правка
     производства); «Использовать как есть» — через проверку класса дефекта и годного замера КСВН (409 с причиной).
     → {decision, pieces, box (коробка C допуска или null), version}."""
-    from .qc_batch_accept import box_use_as_is_refusal
 
     result = _execution(lambda: replace_box_decision(ReplaceBoxDecisionCommand(
         inspection_id=inspection_id, disposition=payload.disposition, act_reference=payload.act_reference,

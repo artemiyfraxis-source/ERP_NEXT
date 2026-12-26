@@ -39,10 +39,21 @@ export function useAsIsRefusal(group: QcBoardGroup, item?: QcBoardItem): string 
     if (!heavy.length) return "";
     return `Нельзя: ${heavy.slice(0, 3).map((defect) => `${defectLabel(defect)} — ${(defect.class || "класс не указан").toLocaleLowerCase("ru")}`).join("; ")}`;
   }
-  if (group.rejection && !STO_CODE.test(`${group.rejection.character} ${group.rejection.description}`)) {
-    return "Нельзя: нет кода дефекта СТО";
-  }
-  return "";
+  // Старый ответ без отказа сервера: без кода СТО нельзя всегда, класс дефекта с кодом решит сервер.
+  const rejection: (NonNullable<QcBoardGroup["rejection"]> & { use_as_is_refusal?: string }) | undefined = group.rejection;
+  return rejection ? boxUseAsIsRefusal(rejection.character, rejection.description, rejection.use_as_is_refusal ?? NO_CODE) : "";
+}
+
+const NO_CODE = "Нельзя: нет кода дефекта СТО";
+/** Отказ «как есть» брака коробки словами окна: `refusal` — ответ сервера, "" или ключа нет — вариант открыт. Одни слова в
+ *  «Решении по браку» и в «Исправить решение». */
+export function boxUseAsIsRefusal(character: string, description: string, refusal?: string): string {
+  if (!refusal) return "";
+  if (!STO_CODE.test(`${character} ${description}`)) return NO_CODE;
+  if (refusal === NO_CODE) return "";
+  // «… по Б-000001-8 нельзя: 5.8.1 … — критический. СТО ФРАК-001-2026, п. 5.3.7: …» — основание стоит ниже раскрытием.
+  const reason = /нельзя: (.+?)\. СТО ФРАК/.exec(refusal)?.[1];
+  return reason ? `Нельзя: ${reason}` : refusal;
 }
 
 type PlanDefectRow = { code: string; section: string; designation?: string };

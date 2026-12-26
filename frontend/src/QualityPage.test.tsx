@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { QualityPage, operationName } from "./QualityPage";
+import { QualityPage, boxAcceptedText, operationName } from "./QualityPage";
 import { type Principal, type ProductionInstrument, type ProductionOperation, type ProductionTask, type QcPlan } from "./api";
 import type { QcBoardGroup } from "./qualityApi";
 import { normalizeProjectNumber } from "./projectNumber";
@@ -602,7 +602,7 @@ it("gives the inspector no reject decisions and the master no item actions", asy
   fireEvent.click(screen.getByRole("tab", { name: /Брак — решение/ }));
   expect(screen.getByRole("row", { name: "Брак Б-000001-7" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Решение…" })).not.toBeInTheDocument();
-  expect(screen.getByLabelText("Скан или номер изделия")).toBeInTheDocument();
+  expect(screen.getByLabelText("Скан или номер изделия или коробки")).toBeInTheDocument();
 });
 
 it("opens the board for the old VSWR tab link with the not-yet-handed КСВН tasks switched on", async () => {
@@ -652,4 +652,34 @@ it("offers passports only where the server issues them: not on a measurement mad
   expect(within(dialog).getByText(/померено 0 из 2/)).toBeInTheDocument();
   for (const name of ["№ 1", "№ 2", "№ 3", "№ 5"]) expect(within(dialog).queryByRole("button", { name })).toBeNull();
   expect(requested.some((path) => path.includes("/qc/tasks/"))).toBe(false);   // хватает ответа плана
+});
+
+it("says that a linked project has nothing in ОТК and leads to the registry", async () => {
+  window.history.replaceState({}, "", `/?section=quality&project=${encodeURIComponent("614К.1")}`);
+  qualityFetch({ boxes: [box("000003-4", 3, assembly)] });
+  render(<QualityPage principal={qc} />);
+  expect(await screen.findByText(/614К\.1: в ОТК дел нет/)).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Реестр изделий" })).toHaveAttribute("href", `/?section=registry&project=${encodeURIComponent("614К.1")}`);
+  fireEvent.click(screen.getByRole("button", { name: "Убрать сообщение" }));
+  expect(screen.queryByText(/в ОТК дел нет/)).not.toBeInTheDocument();
+});
+
+it("opens the box back from rework with its defect, by the number alone from an old answer", async () => {
+  const back = { ...handed("000003-4", 3, assembly), rework_of: ["Б-0047"] };
+  qualityFetch({ boxes: [{ ...back, rework_defects: [{ number: "Б-0047", character: "4.2.3 Обрыв жилы", description: "у разъёма X2" }] }] });
+  const view = render(<QualityPage principal={qc} />);
+  expect(within(await openBox("000003-4")).getByRole("note")).toHaveTextContent("После доработкиБ-0047 4.2.3 Обрыв жилы — у разъёма X2");
+  view.unmount();
+  vi.restoreAllMocks();
+  qualityFetch({ boxes: [back] });
+  render(<QualityPage principal={qc} />);
+  expect(within(await openBox("000003-4")).getByRole("note")).toHaveTextContent(/^После доработкиБ-0047$/);
+});
+
+it("names a box with no good pieces as rejected, with the defect number", () => {
+  const named = { code: "614К.1·КБ2·26.12·С01·3", number: "000001-8" };
+  expect(boxAcceptedText(named, 0, 1, "Б-000002-7")).toBe("Коробка 614К.1·КБ2·26.12·С01·3 забракована: 1 шт, Б-000002-7");
+  expect(boxAcceptedText(named, 3, 1, "Б-000002-7")).toBe("Коробка 614К.1·КБ2·26.12·С01·3 принята: 3 шт, брак 1 шт, Б-000002-7");
+  expect(boxAcceptedText(named, 0, 1)).toBe("Коробка 614К.1·КБ2·26.12·С01·3 забракована: 1 шт");
+  expect(boxAcceptedText(named, 50, 0)).toBe("Коробка 614К.1·КБ2·26.12·С01·3 принята: 50 шт");
 });

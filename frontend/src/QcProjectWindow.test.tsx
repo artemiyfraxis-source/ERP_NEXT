@@ -637,3 +637,17 @@ it("shows loading, not the check form, for a shipped КБ until the task card ha
   await act(async () => { give(card(shippedRows)); });
   expect(screen.getByTestId("pane")).toHaveAttribute("data-shipped", "true");
 });
+
+it("selects the box scanned on the board: a waiting one or an inspected one; without the prop — the first waiting box", async () => {
+  const second = { ...waitingBox, key: "box:b9", box: { ...waitingBox.box!, id: "b9", code: "К-119" } };
+  const props = { project: project([kb({ batch: true, vswr_mode: "none" })]), board: board({ groups: [waitingBox, second], batch_history: boxHistory }),
+    highlightTask: boxHistory[0].task_id, boxPane: (group: QcBoard["groups"][number]) => <form aria-label={`Коробка ${group.box?.code}`}>решение</form> };
+  const { unmount } = render(<QcProjectWindow {...props} canQuality close={vi.fn()} onOpenTask={vi.fn()} onOpenBatch={vi.fn()} highlightBox={{ id: "b9", name: "К-119" }} />);
+  expect(await screen.findByRole("form", { name: "Коробка К-119" })).toBeInTheDocument();
+  unmount();
+  const past = render(<QcProjectWindow {...props} canQuality close={vi.fn()} onOpenTask={vi.fn()} onOpenBatch={vi.fn()} highlightBox={{ id: "gone", name: "К-109" }} />);
+  expect(await screen.findByRole("complementary", { name: "Выбранное" })).toHaveTextContent("Коробка К-109");
+  past.unmount();
+  render(<QcProjectWindow {...props} canQuality close={vi.fn()} onOpenTask={vi.fn()} onOpenBatch={vi.fn()} />);
+  expect(await screen.findByRole("form", { name: "Коробка К-118" })).toBeInTheDocument();
+});

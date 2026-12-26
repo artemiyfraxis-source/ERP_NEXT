@@ -17,7 +17,7 @@ import { boxTitle } from "./BoxLabel";
 import { PageWindow } from "./PageWindow";
 import { printCoaxPassport } from "./coaxPassportPrint";
 import { useCanPrint } from "./rights";
-import { QcBoardView } from "./QcBoard";
+import { NothingInQc, QcBoardView } from "./QcBoard";
 import { QcProjectWindow } from "./QcProjectWindow";
 import { QcItemWindow } from "./QcItemWindow";
 import { QcTaskWindow } from "./QcTaskWindow";
@@ -80,9 +80,9 @@ export function QualityPage({ principal }: { principal: Principal }) {
   const [initialShowVswr] = useState(urlShowVswr);
   // Карточка проекта (владелец 07.12.2026): `?project=<код>` открывает её сразу; скан — с выделенным изделием.
   // `snapshot` — проект вне списка доски (задание КСВН, ещё не сданное в ОТК): карточка собрана на экране доски.
-  const [openProject, setOpenProject] = useState<{ code: string; serial: string; task?: string; snapshot?: QcProject } | null>(() => {
+  const [openProject, setOpenProject] = useState<{ code: string; serial: string; task?: string; snapshot?: QcProject; box?: { id: string; name: string }; asked?: string } | null>(() => {
     const code = new URLSearchParams(window.location.search).get("project");
-    return code === null ? null : { code: normalizeProjectNumber(code), serial: "" };
+    return code === null ? null : { code: normalizeProjectNumber(code), serial: "", asked: code.trim() };
   });
   // Задание, в карточке которого что-то изменили: его КБ в карточке проекта перечитывается, остальные — только по своим данным.
   const [touched, setTouched] = useState<{ taskId: string; n: number } | null>(null);
@@ -174,7 +174,7 @@ export function QualityPage({ principal }: { principal: Principal }) {
         <button type="button" role="tab" aria-selected={tab === "methods"} className={tab === "methods" ? "on" : undefined} onClick={() => pickTab("methods")}>Методики</button>
         <button type="button" role="tab" aria-selected={tab === "passports"} className={tab === "passports" ? "on" : undefined} onClick={() => pickTab("passports")}>Паспорта</button>
       </div>
-      {tab === "board" && board && board.expired_instruments > 0 && <a className="qcb-si-alert" href="/?section=references&tab=ob_measuring">
+      {tab === "board" && board && board.expired_instruments > 0 && <a className="qcb-si-alert" href="/?section=references&tab=ob_measuring&quick=unverified">
         СИ не действуют: <b className="tabular">{board.expired_instruments}</b> — открыть реестр</a>}
     </header>
     {tab === "methods" && <QualityMethods />}
@@ -184,17 +184,20 @@ export function QualityPage({ principal }: { principal: Principal }) {
     {notice && <div className="success-banner" role="status">{notice}</div>}
     {!loaded && <div className="empty">Загрузка…</div>}
     {loaded && !canQuality && !canEdit && <div className="empty">ОТК открыт вам только на просмотр.</div>}
+    {/* Ссылка на проект, которого на доске нет (обход 26.12): молчащая доска читалась как «ссылка не сработала». */}
+    {board?.projects && openProject && !projectData && <p className="qcb-absent" role="status"><span><NothingInQc project={openProject.asked ?? openProject.code} /></span>
+      <button type="button" className="secondary small" aria-label="Убрать сообщение" onClick={() => setOpenProject(null)}>×</button></p>}
     {loaded && board && <QcBoardView board={board} canQuality={canQuality} canDecide={canEdit} canHandIn={canAct(principal, "myops")} onChanged={reload}
       initialShowVswr={initialShowVswr}
       flow={flow} onFlow={canQuality ? setFlow : undefined} itemOpen={Boolean(openItem || openTask)}
       onOpenTask={openSerialOrTask}
-      onOpenProject={(project, serial, task) => setOpenProject({ code: project.key, serial: serial ?? "", task, snapshot: project })}
+      onOpenProject={(project, serial, task, box) => setOpenProject({ code: project.key, serial: serial ?? "", task, box, snapshot: project })}
       onDecide={(group, item) => setDeciding({ group, item })} />}
     {/* Карточка задания, коробка, изделие или решение по браку, открытые из окна проекта, встают НА ЕГО МЕСТО (стандарт окон
         09.12.2026 §3): окно проекта спрятано, не закрыто — после них оно снова здесь, с тем же выбором и свежими данными. */}
     {board && projectData && <QcProjectWindow project={projectData} board={board} canQuality={canQuality} highlight={openProject?.serial ?? ""}
       hidden={Boolean(openTask || openItem || batch || deciding)}
-      highlightTask={openProject?.task ?? ""} refreshed={touched} notice={notice} instruments={instruments} instrumentsError={instrumentsError}
+      highlightTask={openProject?.task ?? ""} highlightBox={openProject?.box} refreshed={touched} notice={notice} instruments={instruments} instrumentsError={instrumentsError}
       close={() => setOpenProject(null)} onOpenTask={openSerialOrTask} onOpenBatch={(group) => { setNotice(""); setBatch(group); }} onChanged={reload}
       onPick={() => { setNotice(""); setError(""); }}
       boxPane={(group) => group.box && <QcWindow key={group.box.id} embedded box={group.box} task={group.task} instruments={instruments} busy={Boolean(busy)}
@@ -345,10 +348,15 @@ type QcDraft = { accepted: string; rejected: string; reason: string; character: 
 
 const emptyDraft = (): QcDraft => ({ accepted: "", rejected: "0", reason: "", character: "", description: "", instrumentIds: null });
 
-/** Строка итога после приёмки коробки — в окне проекта и на доске: «Коробка … принята: 50 шт». */
-export function boxAcceptedText(box: Pick<ProductionBox, "code" | "number">, accepted: number, rejected: number): string {
-  return `Коробка ${boxTitle(box)} принята: ${accepted} шт${rejected > 0 ? `, брак ${rejected} шт` : ""}`;
+/** Строка итога после решения по коробке — в окне проекта и на доске: «Коробка … принята: 50 шт»; годных нет —
+ *  «забракована: 1 шт, Б-000002-7». Номер брака называет ответ сервера. */
+export function boxAcceptedText(box: Pick<ProductionBox, "code" | "number">, accepted: number, rejected: number, defect = ""): string {
+  const number = rejected > 0 && defect ? `, ${defect}` : "";
+  if (!accepted && rejected > 0) return `Коробка ${boxTitle(box)} забракована: ${rejected} шт${number}`;
+  return `Коробка ${boxTitle(box)} принята: ${accepted} шт${rejected > 0 ? `, брак ${rejected} шт${number}` : ""}`;
 }
+/** Брак, по которому коробка вернулась с доработки (ключ доски `rework_defects`; старый сервер шлёт только номера). */
+type ReworkDefect = { number: string; character: string; description: string };
 
 export function QcWindow({ box, task, instruments, busy, error, mutate, draft, setDraft, close, done, embedded = false }: {
   box: NonNullable<QcBoardGroup["box"]>;
@@ -427,17 +435,23 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
   async function accept() {
     if (busy || problems.length) return;
     const ids = validIds(selected);
-    const success = await mutate(`qc:${box.id}`, () => productionApi.inspectBox(box.id, {
+    let defect = "";
+    const success = await mutate(`qc:${box.id}`, async () => {
+      const result = await productionApi.inspectBox(box.id, {
       version: box.version, accepted, rejected,
       defect_character: rejected > 0 ? draft.character.trim() : "", defect_description: rejected > 0 ? draft.description.trim() : "", instrument_ids: ids,
-    }));
+      });
+      defect = result.defect_number ?? "";
+      return result;
+    });
     if (success) {
       try { localStorage.setItem(lastInstrumentsKey, JSON.stringify(ids)); } catch { /* Selection remains usable without storage. */ }
-      done(boxAcceptedText(box, accepted, rejected));
+      done(boxAcceptedText(box, accepted, rejected, defect));
     }
   }
   // Коробка после доработки брака коробки (шаг T2): «вернуть» её нельзя — сдачу отменяют, изделия снова «На доработке».
   const reworkOf = box.rework_of ?? [];
+  const reworkDefects = (box as { rework_defects?: ReworkDefect[] }).rework_defects ?? reworkOf.map((number) => ({ number, character: "", description: "" }));
   const returnWord = reworkOf.length ? "Отменить сдачу после доработки" : "Вернуть монтажнику";
   async function sendBack() {
     const reason = returnReason.trim();
@@ -479,6 +493,8 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
         <span className="qcw-sub" title={sub}>{sub}</span>
         {!embedded && <button type="button" className="secondary qcw-x" aria-label="Закрыть" disabled={busy} onClick={close}>×</button>}
       </header>
+      {reworkDefects.length > 0 && <div className="qcw-back" role="note"><b>После доработки</b>
+        {reworkDefects.map((defect) => <span key={defect.number}><b className="tabular">{defect.number}</b>{defect.character && ` ${defect.character}`}{defect.description && ` — ${defect.description}`}</span>)}</div>}
       {returning ? <div className="qcw-body">
         <label className="qcw-return">{reworkOf.length ? "Почему сдача отменяется" : "Причина возврата монтажнику"}<textarea name="reason" aria-label={`Причина возврата ${box.number}`} disabled={busy} value={returnReason} onChange={(event) => setReturnReason(event.target.value)} /></label>
       </div> : <div className="qcw-body">

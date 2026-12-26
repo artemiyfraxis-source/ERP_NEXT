@@ -4,7 +4,9 @@ import { boxTitle } from "./BoxLabel";
 import { formatMoment } from "./format";
 import { shopNow, parseServerTime } from "./serverTime";
 import { PageWindow } from "./PageWindow";
-import { qualityApi, type QcBoxRework, type QcDisposition, type QcPieceState, type QcProject, type QcProjectKb, type QcRejectionPiece, type QcRejectionPieces, type QcRejectionRow } from "./qualityApi";
+import { defectLabel } from "./QcDefectPicker";
+import { USE_AS_IS_CLAUSE, boxUseAsIsRefusal } from "./QcRejectWindow";
+import { qualityApi, type QcBoardGroup, type QcBoardItem, type QcBoxRework, type QcDisposition, type QcPieceState, type QcProject, type QcProjectKb, type QcRejectionPiece, type QcRejectionPieces, type QcRejectionRow } from "./qualityApi";
 import "./qcDecision.css";
 
 /* «Доработка» доски ОТК (план «ОТК: возврат доработки по коробке», шаг T3, 22.12.2026): брак коробки после решения —
@@ -84,17 +86,57 @@ export function reworkRows(rejections: QcRejectionRow[], projects: QcProject[], 
     || (right.row.decision?.decided_at ?? "").localeCompare(left.row.decision?.decided_at ?? ""));
 }
 
-export interface ReplaceOption { disposition: QcDisposition; hint: string }
+/** Изделие на доработке — строкой таблицы изделий. `serialId` пуст — доска таких изделий поштучно не назвала (КБ уже
+ *  отгружена): строка со счётом ведёт в проект. */
+export interface ReworkItemRow {
+  key: string; serialId: string; number: string; pieces: number; project: string; kb: string; taskId: string;
+  defect: string; what: string; who: string; at: string | null;
+}
+
+const itemDefects = (item: QcBoardItem): string => item.defects?.length
+  ? item.defects.map((defect) => [defectLabel(defect), defect.location].filter(Boolean).join(" — ")).join("; ")
+  : [item.defect_character, item.defect_description].filter(Boolean).join(" — ") || item.reason;
+
+/** Изделия в состоянии «на доработке» с доски, свежие выше. Счётчик «На доработке» КБ больше, чем названо изделиями и
+ *  штуками брака коробок, — остаток строкой со счётом (обход 26.12: счётчик 7, вкладка пуста). */
+export function reworkItems(groups: QcBoardGroup[], projects: QcProject[], rejections: QcRejectionRow[] | null): ReworkItemRow[] {
+  const rows: ReworkItemRow[] = [];
+  const named = new Map<string, number>();
+  for (const group of groups) {
+    if (group.kind !== "items" || !group.task) continue;
+    for (const item of group.items.filter((entry) => entry.state === "rework")) {
+      rows.push({ key: item.serial_id, serialId: item.serial_id, number: item.factory_number || item.short, pieces: 1, project: group.task.project,
+        kb: kbOf(group.task.item), taskId: group.task.id, defect: item.defect_number ?? "", what: itemDefects(item),
+        who: item.disposed_by || item.inspector, at: item.disposed_at ?? item.decided_at });
+      named.set(group.task.id, (named.get(group.task.id) ?? 0) + 1);
+    }
+  }
+  rows.sort((left, right) => (right.at ?? "").localeCompare(left.at ?? ""));
+  // Старый ответ без `task_id`: чьи это штуки, не узнать — остаток не выдумываем.
+  if (!rejections || rejections.some((row) => !row.task_id)) return rows;
+  for (const row of rejections) named.set(row.task_id!, (named.get(row.task_id!) ?? 0) + pieceCounts(row).rework);
+  for (const project of projects) for (const kb of project.kbs) {
+    const rest = kb.counts.rework - (named.get(kb.task_id) ?? 0);
+    if (rest > 0) rows.push({ key: `rest:${kb.task_id}`, serialId: "", number: "", pieces: rest, project: project.project, kb: kb.kb, taskId: kb.task_id,
+      defect: "", what: "", who: "", at: null });
+  }
+  return rows;
+}
+
+/** `refused` — почему сервер этот вариант не примет: известно заранее (класс дефекта СТО). */
+export interface ReplaceOption { disposition: QcDisposition; hint: string; refused?: string }
 
 /** Куда можно «Исправить решение» — ровно команды таблицы T2 (`docs/architecture/production.md`, «решение × состояние
  *  штуки»): из «Доработки» в «Списание» — пока есть штуки на доработке; остальное — пока ВСЕ штуки в одном состоянии.
- *  Почему нельзя иначе, экран не сочиняет: отказ (класс дефекта, замер после доработки) говорит сервер. */
+ *  Почему нельзя, экран не сочиняет: класс дефекта сервер называет в строке брака (`use_as_is_refusal`; старый ответ без
+ *  него — вариант открыт, отказ придёт на запись), замер после доработки он проверяет при записи. */
 export function replaceOptions(entry: ReworkRow): ReplaceOption[] {
   const before = entry.row.decision?.disposition;
   if (!before || entry.row.by_items) return [];
   const counts = entry.counts;
   const all = total(counts);
-  const concede = (pieces: number): ReplaceOption => ({ disposition: "Использовать как есть",
+  const refused = boxUseAsIsRefusal(entry.row.defect_character, entry.row.defect_description, (entry.row as RowWithRefusal).use_as_is_refusal);
+  const concede = (pieces: number): ReplaceOption => ({ disposition: "Использовать как есть", ...(refused ? { refused } : {}),
     hint: `${pieces} шт принимаются новой коробкой; паспорта — после обычных проверок ОТК. Проверка не пройдёт — решение не изменится` });
   const rework = (pieces: number): ReplaceOption => ({ disposition: "Доработка",
     hint: `${pieces} шт вернутся монтажнику «На доработке»; КБ не готов, пока их не примут после доработки или не спишут` });
@@ -110,6 +152,9 @@ export function replaceOptions(entry: ReworkRow): ReplaceOption[] {
   }
   return options;
 }
+
+/** Ключ ответа `GET /qc/rejections` с 27.12: "" — «как есть» по классу дефекта можно; ключа нет — старый сервер. */
+type RowWithRefusal = QcRejectionRow & { use_as_is_refusal?: string };
 
 export interface ReworkRights { canHandIn: boolean; canDecide: boolean }
 
@@ -141,9 +186,12 @@ export type ReworkWindowKind = "handin" | "cancel" | "scrap" | "replace" | "piec
 type Opened = { kind: ReworkWindowKind; id: string };
 
 /** Вкладка «Доработка»: итог, таблица и окна действий. `onChanged` — перечитать доску (и брак коробок вместе с ней). */
-export function QcReworkTab({ rejections, projects, error, canHandIn, canDecide, onChanged }: {
+export function QcReworkTab({ rejections, projects, groups = [], error, canHandIn, canDecide, onChanged, onOpenProject }: {
   rejections: QcRejectionRow[] | null;
   projects: QcProject[];
+  /** Группы доски: из них — изделия «на доработке». */
+  groups?: QcBoardGroup[];
+  onOpenProject?: (project: QcProject, serialId?: string, taskId?: string) => void;
   error: string;
   canHandIn: boolean;
   canDecide: boolean;
@@ -152,6 +200,7 @@ export function QcReworkTab({ rejections, projects, error, canHandIn, canDecide,
   const [opened, setOpened] = useState<(Opened & { entry: ReworkRow }) | null>(null);
   const [done, setDone] = useState("");
   const rows = rejections ? reworkRows(rejections, projects) : [];
+  const items = reworkItems(groups, projects, rejections);
   const rights = { canHandIn, canDecide };
   const withControl = rows.some((entry) => entry.fullControl);   // колонка — только когда есть что сказать
   const width = withControl ? 12 : 11;
@@ -164,7 +213,9 @@ export function QcReworkTab({ rejections, projects, error, canHandIn, canDecide,
   return <>
     {error && <p className="error-banner" role="alert">{error}</p>}
     {done && <p className="success-banner" role="status">{done}</p>}
-    <div className="qcb-table qcb-rework"><table aria-label="Доработка брака коробок">
+    {items.length > 0 && <ReworkItems rows={items} projects={projects} onOpenProject={onOpenProject} />}
+    {items.length > 0 && rows.length > 0 && <h2 className="qcb-part">Штуки из брака коробок</h2>}
+    {(rows.length > 0 || !items.length || rejections === null) && <div className="qcb-table qcb-rework"><table aria-label="Доработка брака коробок">
       {/* Штуки — перед своим действием, действие — в колонке своего счёта; «Списать» — у «Списано», не рядом с «Сдать».
           «Решение» — последней: исправляют его редко, а счёт штук на телефоне должен быть виден первым. */}
       <thead><tr><th>Брак</th><th>Проект</th><th>КБ</th>{withControl && <th>Контроль</th>}<th className="num nw">Забраковано</th>
@@ -199,10 +250,31 @@ export function QcReworkTab({ rejections, projects, error, canHandIn, canDecide,
             <td className="decision"><span className="in"><span className="w">{row.decision?.disposition}</span>
               {can.replace && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={stop(() => open("replace", entry))}>Исправить…</button>}</span></td>
           </tr>;
-        }) : <tr className="qcb-empty"><td colSpan={width}><b>Доработки по браку коробок нет</b>
-          Здесь будут штуки, которые ОТК забраковал коробкой и отправил «На доработку», пока их не примут или не спишут.</td></tr>}</tbody>
-    </table></div>
+        }) : <tr className="qcb-empty"><td colSpan={width}><b>На доработке ничего нет</b>
+          Здесь будут изделия и штуки из брака коробок, отправленные «На доработку», пока их не примут или не спишут.</td></tr>}</tbody>
+    </table></div>}
     {opened && current && <ReworkWindow kind={opened.kind} entry={current} close={() => setOpened(null)} finish={finish} refreshed={onChanged} />}
+  </>;
+}
+
+/** «Изделия на доработке»: сдаёт их монтажник в «Моих заданиях», здесь — найти изделие и открыть его проект. */
+function ReworkItems({ rows, projects, onOpenProject }: { rows: ReworkItemRow[]; projects: QcProject[]; onOpenProject?: (project: QcProject, serialId?: string, taskId?: string) => void }) {
+  return <>
+    <h2 className="qcb-part">Изделия на доработке</h2>
+    <div className="qcb-table qcb-rework-items"><table aria-label="Изделия на доработке">
+      <thead><tr><th>Изделие</th><th>Проект</th><th>КБ</th><th>Брак</th><th>Что доработать</th><th>Отправил</th><th>Когда</th><th /></tr></thead>
+      <tbody>{rows.map((row) => {
+        const project = projects.find((entry) => entry.kbs.some((kb) => kb.task_id === row.taskId));
+        const open = project && onOpenProject ? () => onOpenProject(project, row.serialId || undefined, row.taskId) : undefined;
+        const name = row.number || `${row.pieces} шт`;
+        return <tr key={row.key} className={open ? undefined : "still"} aria-label={`На доработке ${name}`} tabIndex={open ? 0 : undefined} onClick={open}
+          onKeyDown={(event: KeyboardEvent<HTMLElement>) => { if (open && event.key === "Enter" && event.target === event.currentTarget) open(); }}>
+          <td className="key tabular">{name}</td><td>{row.project || "Без проекта"}</td><td>{row.kb}</td><td className="tabular">{row.defect || "—"}</td>
+          <td className="qcb-long wide" title={row.what}><span>{row.what || "—"}</span></td><td>{row.who || "—"}</td><td className="tabular">{formatMoment(row.at) || "—"}</td>
+          <td className="act">{open && <button type="button" className="secondary small" onClick={(event) => { event.stopPropagation(); open(); }}>Открыть</button>}</td>
+        </tr>;
+      })}</tbody>
+    </table></div>
   </>;
 }
 
@@ -433,7 +505,7 @@ function ReplaceWindow({ entry, busy, error, close, run }: WindowProps) {
   const decision = entry.row.decision;
   const counts = entry.counts;
   const parts = STATES.filter((state) => counts[state]).map((state) => `${PIECE_WORDS[state][0].toLocaleLowerCase("ru")}${PIECE_WORDS[state].slice(1)} ${counts[state]}`);
-  const ready = Boolean(choice && act.trim() && options.some((option) => option.disposition === choice));
+  const ready = Boolean(choice && act.trim() && options.some((option) => option.disposition === choice && !option.refused));
   const title = "Исправить решение";
   return <PageWindow label={`${title} ${label(entry)}`} size="m" close={close} replace>
     <form className="panel qc-reject qcr-window" onSubmit={(event) => {
@@ -454,8 +526,9 @@ function ReplaceWindow({ entry, busy, error, close, run }: WindowProps) {
         <legend>Новое решение</legend>
         {options.map((option) => <div key={option.disposition} className="qcd-option">
           <label className="qcd-choice"><input type="radio" name="replace-disposition" value={option.disposition} checked={choice === option.disposition}
-            disabled={busy} onChange={() => setChoice(option.disposition)} /><b>{option.disposition}</b></label>
-          <small className="muted qcd-hint">{option.hint}</small>
+            disabled={busy || Boolean(option.refused)} onChange={() => setChoice(option.disposition)} /><b>{option.disposition}</b></label>
+          <small className={option.refused ? "tone-danger qcd-hint" : "muted qcd-hint"}>{option.refused || option.hint}</small>
+          {option.refused && <details className="qcd-why"><summary>Основание</summary>{USE_AS_IS_CLAUSE}</details>}
         </div>)}
       </fieldset>
       <label>Акт / основание<input name="replace-act" autoComplete="off" aria-label={`Акт для ${label(entry)}`} value={act} disabled={busy} onChange={(event) => setAct(event.target.value)} /></label>

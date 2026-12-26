@@ -1480,3 +1480,41 @@ def test_the_member_wide_list_shows_what_the_caller_owes_on_his_tasks_only(file_
     assert {row["project"] for row in mine({"myops": "view"})["box_rework"]} == {f"773К.{number}" for number in (1, 4, 5, 6)}
     _as({"production": "edit"}, name="Мастер")
     assert client.get("/api/production/qc/rework").status_code == 403      # «Задания» не открыты
+
+
+def test_the_rejection_list_and_the_board_carry_the_use_as_is_refusal_the_server_will_give(production_api):  # noqa: F811
+    """Обход 26.12 quality-12: отказ «как есть» по классу дефекта известен заранее — он в ответе, и команда отвечает им же."""
+    client, _ = production_api
+    _as(QUALITY)
+    task = _task(client, "760К.7", "КБ1", quantity=3, vswr="none")
+    plain = _reject(client, task, 0, 1, character="Царапина")
+    minor = _reject(client, task, 0, 1, character="4.6.16 Трубка-маркер", minutes=5)
+
+    listed = {row["id"]: row["use_as_is_refusal"] for row in client.get("/api/production/qc/rejections").json()["rejections"]}
+    board = {group["rejection"]["id"]: group["rejection"]["use_as_is_refusal"]
+             for group in _board(client)["groups"] if group["kind"] == "box_reject"}
+
+    assert listed == board and listed[minor] == ""
+    assert "дефект записан без кода и класса СТО" in listed[plain]
+    refused = _decide(client, plain, "Использовать как есть")
+    assert (refused.status_code, refused.json()["detail"]) == (409, listed[plain])
+    assert _decide(client, plain, "Доработка").status_code == 200
+    replaced = _replace(client, plain, "Использовать как есть")
+    assert (replaced.status_code, replaced.json()["detail"]) == (409, listed[plain])
+
+
+def test_box_r_on_the_board_says_what_was_wrong_with_its_pieces(production_api):  # noqa: F811
+    """Обход 26.12 quality-11: форма коробки после доработки называет брак — номер, характер, описание."""
+    client, _ = production_api
+    _as(QUALITY)
+    task = _task(client, "760К.8", "КБ1", quantity=2, vswr="none")
+    inspection = _reject(client, task, 1, 1)
+    assert _decide(client, inspection, "Доработка").status_code == 200
+    number = _pieces(client, inspection)["pieces"][0]["number"]
+    assert _hand_in(client, inspection, [number]).status_code in (200, 201)
+
+    [box] = [group["box"] for group in _board(client)["groups"] if group["kind"] == "batch"]
+    [row] = client.get("/api/production/qc/rejections").json()["rejections"]
+    assert box["rework_of"] == [row["defect_number"]]
+    assert box["rework_defects"] == [{"number": row["defect_number"], "character": row["defect_character"],
+                                      "description": row["defect_description"]}]

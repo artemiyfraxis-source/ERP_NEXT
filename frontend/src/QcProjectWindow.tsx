@@ -178,7 +178,7 @@ function BatchTable({ kb, waiting, history, picked, onPick, allWaiting = false }
  *  этого окна и возвращают в него (стандарт окон 09.12.2026 §3); поверх — только подтверждение.
  *  Правила приёмки — на сервере: окно показывает его отказы словами. */
 export function QcProjectWindow({ project, board, canQuality, highlight = "", highlightTask = "", refreshed = null, notice = "", close, onOpenTask, onOpenBatch, onChanged,
-  instruments = [], instrumentsError = false, boxPane, onPick, hidden = false }: {
+  instruments = [], instrumentsError = false, boxPane, onPick, hidden = false, highlightBox = null }: {
   project: QcProject;
   board: QcBoard;
   canQuality: boolean;
@@ -205,6 +205,8 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   onPick?: () => void;
   /** На месте окна — окно, открытое страницей отсюда (карточка задания, коробка): окно спрятано, его выбор цел. */
   hidden?: boolean;
+  /** Коробка, найденная сканом на доске (её КБ — `highlightTask`): выбрана сразу — ждущая или строка уже принятой. */
+  highlightBox?: { id: string; name: string } | null;
 }) {
   const counts = project.counts;
   const perKb = new Map<string, number>();
@@ -250,6 +252,12 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
     if (highlightTask && project.kbs.some((entry) => entry.task_id === highlightTask)) enterKb(highlightTask);
     setPicked({ kind: "serial", id: highlight });
   }, [highlight, highlightTask]);
+  useEffect(() => {
+    if (!highlightBox) return;
+    const group = board.groups.find((entry) => entry.kind === "batch" && entry.box?.id === highlightBox.id);
+    const past = (board.batch_history ?? []).find((entry) => entry.task_id === highlightTask && entry.box === highlightBox.name);
+    if (group) setPicked({ kind: "box", key: group.key }); else if (past) setPicked({ kind: "history", key: historyKey(past) });
+  }, [highlightBox]);
 
   // Изделия КБ перечитываются, когда изменились её данные на доске, в её карточке задания или решение принято здесь.
   const signature = kb ? `${JSON.stringify(kb.counts)}|${kb.handed_at ?? ""}|${kb.last_accepted_at ?? ""}` : "";
