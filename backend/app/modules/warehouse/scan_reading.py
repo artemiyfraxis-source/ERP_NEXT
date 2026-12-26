@@ -49,6 +49,7 @@ from app.shared.doc_reader.transport import (
     NO_CONNECTION,
     NO_TIME,
     NOT_JSON,
+    READ,
     TIMEOUT,
     Cause,
     Plan,
@@ -89,7 +90,7 @@ REASONS = {
     "picture_too_large": "картинка слишком большая", "picture_damaged": "картинка не открывается",
     "unsupported_type": "файл не PDF, JPG или PNG", "ocr_empty": "на картинке не нашлось текста УПД",
     PROGRAM_MISSING: "на сервере нет программы чтения", PROGRAM_FAILED: "программа чтения не справилась с файлом",
-    PROGRAM_TIMEOUT: "программа чтения не уложилась в 60 с", "crashed": "ошибка сервера при чтении",
+    PROGRAM_TIMEOUT: "программа чтения не уложилась в 60 с", READ: "прочитала запасная модель", "crashed": "ошибка сервера при чтении",
 }
 # What of a file nobody read: only its first pages were drawn (PAGES at most) — «first_10_of_23»; some page was not —
 # «without_3.7_of_9»; only the start of a long text was sent — «text_60000_of_75000».
@@ -157,9 +158,16 @@ def _left(causes: Sequence[Cause]) -> tuple[Cause, ...]:
     return tuple(cause for cause in causes if _LEFT_OUT.fullmatch(cause.code))
 
 
+def _unanswered(causes: Sequence[Cause]) -> tuple[Cause, ...]:
+    """Without what the main model failed with where the fallback one answered: that part is read."""
+    answered = {cause.page for cause in causes if cause.code == READ}
+    return tuple(cause for cause in causes if cause.by not in (MAIN, FALLBACK) or cause.page not in answered)
+
+
 def why(causes: Sequence[Cause]) -> str:
     """What stopped the reading, in one phrase: the last word of the main model and of the fallback one; no model was
     asked — the first other cause; pages left out — last."""
+    causes = _unanswered(causes)
     left = _left(causes)
     stopped = _stopped([cause for cause in causes if cause not in left])
     return "; ".join(filter(None, (stopped, reason(left[0]) if left else "")))
@@ -182,6 +190,7 @@ def _sentence(text: str) -> str:
 def _warning(causes: Sequence[Cause], read: bool) -> str:
     """How the reading fell back and what it left out, for the storekeeper; «» — nothing. `read` — the spare way gave
     something. «Модель не ответила» is said only of a model that was asked."""
+    causes = _unanswered(causes)
     left = _left(causes)
     causes = [cause for cause in causes if cause not in left]
     said = []
@@ -200,7 +209,7 @@ def failure(reading: ScanReading) -> dict | None:
     if not reading.failed:
         return None
     return {"reason": why(reading.causes), "causes": [
-        {"code": cause.code, "by": cause.by, "page": cause.page, "reason": reason(cause)} for cause in reading.causes]}
+        {"code": cause.code, "by": cause.by, "page": cause.page, "reason": reason(cause)} for cause in _unanswered(reading.causes)]}
 
 
 def header_note(found: RecognisedUpd, lines: Sequence[UpdLine] = ()) -> str:
@@ -524,7 +533,7 @@ def merge_readings(readings: list[ScanReading], types: Sequence[str] = ITEM_TYPE
         note = readings[0].note  # «Распознавание недоступно…» says more than «не распознан»
     pages = tuple(page for reading in readings for page in reading.pages) if all(r.pages for r in readings) else ()
     causes = tuple(replace(cause, page=number) for number, reading in enumerate(readings, start=1) if reading.failed
-                   for cause in reading.causes)  # of a merge the page is the sheet
+                   for cause in _unanswered(reading.causes))  # of a merge the page is the sheet
     return ScanReading(found, tuple(lines), note, warning, engine, pages, _checks(lines), _missing(lines), undecoded, causes)
 
 
