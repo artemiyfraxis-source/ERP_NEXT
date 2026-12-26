@@ -336,7 +336,13 @@ def evaluate(
     else:
         note = None if (card.review_note or "").startswith(NOTE_PREFIX) else card.review_note
     changes = etk_derive.document_diff(without_identity(card.document), without_identity(document), norm_loss=norm_loss_db)
-    if _only_new_quiet_warnings(card.document, document, changes):
+    before, after, left = card.document, document, changes
+    if card.status is TechcardStatus.ISSUED:
+        # 26.12.2026 (coordinator): the words of a crimp that had no number and still has none never issue a revision by themselves — the issued card keeps its text and the acceptances
+        # of its warnings, a manual build shows the new one. What is left of the change without them decides. A draft is nobody's sheet yet: it is rebuilt with the new words.
+        before, after = (etk_derive.without_norm_words(without_identity(item)) for item in (card.document, document))
+        left = etk_derive.document_diff(before, after, norm_loss=norm_loss_db)
+    if not left or _only_new_quiet_warnings(before, after, left):
         # 12.12.2026 (coordinator): a new «нет распиновки» warning alone never issues a revision by itself — no bulk rewrite
         # of issued cards, no ТД set. It shows on the next manual build, «Пересобрать» or issue. The same for an unknown
         # wire name with a similar mark in the cable bases (13.12.2026) — `etk_builder.QUIET_WARNINGS`.

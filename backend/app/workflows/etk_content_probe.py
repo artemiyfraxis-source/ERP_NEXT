@@ -430,6 +430,8 @@ def _double_one_wire(_card, recipe, op):
         return False
     for end in crimp_ends(op):
         section, wire = _str(end.get("section")), _str(end.get("wire"))
+        if re.search(r"\d×|\s\+\s|\sвместе$", section):  # «2×20 AWG», «22 AWG + 20 AWG»: the wires of the contact together
+            continue
         mm2 = re.match(r"\s*([\d.,]+)\s*мм", section)
         awg = re.search(r"(\d+)\s*AWG", section)
         if mm2 and re.search(rf"(?<![\d,.]){re.escape(mm2.group(1))}(?![\d,.])", wire):

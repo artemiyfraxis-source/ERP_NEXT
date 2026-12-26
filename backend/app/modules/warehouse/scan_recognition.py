@@ -11,7 +11,8 @@ The answer — `{scan_file, recognised: {supplier, inn, upd_number, upd_date, in
 note}` (`name` — our short name when a model gave one, `upd_name` — as printed; `remark` beside them when the PDF has
 characters no reader knows, `app.shared.pdf_remark`): the УПД purchasing holds
 under the recognised number first (header and lines from it), else the rows read off the scan, their articles snapped
-to known ones (stock, purchasing, reference DB)."""
+to known ones (stock, purchasing, reference DB). A reading that is not whole adds `failure`: what stopped it, as codes
+and in Russian (`scan_reading.failure`)."""
 
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ from uuid import UUID
 
 from fastapi import Request
 
+from app.shared.doc_reader.transport import Cause
 from app.shared.file_types import sniffed_type
 from app.shared.inn import OWN_INNS, inn_valid
 from app.shared.pdf_remark import undecoded_text
@@ -42,7 +44,16 @@ from .receipts_application import (
     upd_llm_settings,
 )
 from .scan_jobs import DONE, ScanJob, recognition_try_lock, save_result, stored_result
-from .scan_reading import ScanReading, merge_readings, read_scan, reading_from_json, reading_json
+from .scan_reading import (
+    NO_HEADER,
+    SERVER,
+    ScanReading,
+    failure,
+    merge_readings,
+    read_scan,
+    reading_from_json,
+    reading_json,
+)
 from .upd_lines import line_answer, line_from_item, snap_articles, split_row
 
 OCR_LINES = "Строки прочитаны со скана ({count}) — сверьте артикулы и количество"
@@ -132,7 +143,7 @@ def scan_answer(sources: ScanSources, link: str, reading: ScanReading) -> dict:
                                                                   sources.references))
         lines = [{**line_answer(line), "original": line_answer(raw)} for line, raw in zip(read, reading.lines)]
         read_note = OCR_LINES.format(count=len(lines))
-        note = f"Шапка не распознана — заполните вручную. {read_note}" if note == NO_TEXT else note or read_note
+        note = f"{NO_HEADER}. {read_note}" if note in (NO_TEXT, NO_HEADER) else note or read_note
     if document is None:
         for remark in (reading.warning, inn.remark):
             if remark:
@@ -146,7 +157,8 @@ def scan_answer(sources: ScanSources, link: str, reading: ScanReading) -> dict:
     return _learning_answer(sources, {"scan_file": link, "recognised": recognised_dict(found), "lines": lines,
                                       "source_supplier": source_supplier, "note": note,
                                       **({"missing": reading.missing} if reading.missing and own else {}),
-                                      **({"remark": remark} if remark else {})})
+                                      **({"remark": remark} if remark else {}),
+                                      **({"failure": failed} if own and (failed := failure(reading)) else {})})
 
 
 def _learning_answer(sources: ScanSources, answer: dict) -> dict:
@@ -250,7 +262,8 @@ def recognise_job(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, j
             answer = scan_answer(sources, link, reading)
         except Exception:  # noqa: BLE001 — the storekeeper fills the delivery by hand rather than waits forever
             log.exception("Распознавание скана УПД по заданию %s не удалось", job.id)
-            answer = {"scan_file": link, "recognised": recognised_dict(RecognisedUpd()), "lines": [], "note": FAILED}
+            answer = {"scan_file": link, "recognised": recognised_dict(RecognisedUpd()), "lines": [], "note": FAILED,
+                      "failure": failure(ScanReading(RecognisedUpd(), causes=(Cause("crashed", SERVER),)))}
         save_result(uow_factory(), job.id, json.dumps(answer, ensure_ascii=False))
 
 

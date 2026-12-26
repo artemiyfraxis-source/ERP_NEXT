@@ -68,6 +68,38 @@ it("a wire of the step without a norm: the height of the other wire is not asked
   expect(needs({}).crimp_height_mm).toBeDefined(); // a queue answered without the reason: as before
 });
 
+it("two wires in one contact are a setup of their own: named together, their height with its mark; a setup for one of them does not fit", () => {
+  const keys = new Set(["applicator", "crimp_height_mm"]), note = "по сумме сечений 1,04 мм² — подтвердить на пробных образцах";
+  const pair = { ...crimp("T-1", "UL1007 20 AWG", "A7", "1,30"), section: "2×20 AWG", crimp_height_note: note };
+  const needs = lineNeeds(asStep(step("s", null, [pair])), keys);
+  expect(needs.needs).toMatchObject({ wire: { text: "2×UL1007 20 AWG" }, crimp_height_mm: { kind: "number", note } });
+  expect(setupVerdict(needs, held("2×UL1007 20 AWG", "T-1", { applicator: "A7", crimp_height_mm: "1.3" }), record())).toEqual({ kind: "fits" });
+  expect(verdictText(setupVerdict(needs, held("UL1007 20 AWG", "T-1", { applicator: "A7", crimp_height_mm: "1.0" }), record()))).toBe("нужна наладка: Провод 2×UL1007 20 AWG (стоит UL1007 20 AWG)");
+  expect(verdictText(setupVerdict(needs, held("2×UL1007 20 AWG", "T-1", { applicator: "A7", crimp_height_mm: "1.4" }), record()))).toBe(`провод тот же — проверьте высоту обжима: 1,30 мм (${note})`);
+  // The pair and a lone wire of the step need two heights: neither is asked of the machine.
+  expect(lineNeeds(asStep(step("s", null, [pair, { ...crimp("T-1", "UL1007 20 AWG", "A7", "1,00"), section: "20 AWG" }])), keys).needs).toEqual({
+    contact: { kind: "name", text: "T-1", applicator: false }, applicator: { kind: "name", text: "A7", applicator: true } });
+  // …so what stands on the machine — the lone wire's 1,00 of the job before — does not pass for the whole step.
+  const both = lineNeeds(asStep(step("s", null, [pair, { ...crimp("T-1", "UL1007 20 AWG", "A7", "1,00"), section: "20 AWG" }])), keys);
+  expect(verdictText(setupVerdict(both, held("UL1007 20 AWG", "T-1", { applicator: "A7", crimp_height_mm: "1.0" }), record()))).toBe("проверьте высоту обжима");
+  // How many wires there are, the section says, not the name: one core of a cable is compared as any lone wire.
+  const cable = lineNeeds(asStep(step("s", null, [{ ...crimp("T-1", "КГ 3х2,5+1х1,5", "A7", "1,95"), section: "2,5 мм² (14 AWG)" }])), keys).needs.wire;
+  expect(cable).toEqual({ kind: "name", text: "КГ 3х2,5+1х1,5", applicator: false });
+  // The card does not say which wires meet: no wire to compare, not even the lone one of the step.
+  for (const section of ["22 AWG, 20 AWG вместе", "20 AWG вместе"]) {
+    const unsaid = { ...crimp("T-1", "UL1007", "A7"), section, gap: "карта не говорит, какие провода вместе" };
+    for (const beside of [[], [{ ...crimp("T-1", "UL1007 18 AWG", "A7", "1,20"), section: "18 AWG" }]]) expect(lineNeeds(asStep(step("s", null, [unsaid, ...beside])), keys).needs).not.toHaveProperty("wire");
+  }
+  // A calculated height of one wire has its mark in the need as well; the wire itself is compared as before.
+  const one = lineNeeds(asStep(step("s", null, [{ ...crimp("T-1", "НВ4 0,5", "A7", "0,99–1,10"), crimp_height_note: "расчётная: вне диапазона" }])), keys).needs;
+  expect(one).toMatchObject({ crimp_height_mm: { note: "расчётная: вне диапазона" }, wire: { kind: "name", text: "НВ4 0,5", applicator: false } });
+  expect(one.wire).not.toHaveProperty("together");
+  // The same two wires however the setter wrote them, and never one of them.
+  for (const [text, kind] of [["2x UL1007 20 AWG", "fits"], ["2 х UL1007 20 AWG красный", "fits"], ["3×UL1007 20 AWG", "needed"], ["2×UL1007 22 AWG", "needed"]] as const) {
+    expect(setupVerdict(needs, held(text, "T-1", { applicator: "A7", crimp_height_mm: "1.3" }), record()).kind).toBe(kind);
+  }
+});
+
 it("nothing recorded on the machine — everything the row needs is a difference; a row that needs nothing is not judged", () => {
   expect(verdictText(setupVerdict(lineNeeds(asCut(cut("c", "RTK 031"))), null))).toBe("нужна наладка: Провод RTK 031");
   expect(setupVerdict(lineNeeds(asStep(step("s"))), held("ПВАМ 0,5"))).toEqual({ kind: "none" });

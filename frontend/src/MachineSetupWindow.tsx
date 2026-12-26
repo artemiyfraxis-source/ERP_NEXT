@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { failureText } from "./api";
+import { heightText, unbroken } from "./crimpContact";
 import { cuttingQueueApi, type CuttingQueueRow } from "./cuttingQueueApi";
 import { EMPTY, formatNumber } from "./format";
 import { machineQueueApi, type MachineQueueRow } from "./machineQueueApi";
-import { badText, boundsText, isBad, judge, needShown, needText, orderRows, sourceNeeds, type Deviation, type Need, type Verdict } from "./machineSetupModel";
+import { badText, boundsText, isBad, judge, needShown, needText, orderRows, sourceEtalon, sourceNeeds, sourceTogether, sourceWires, type Deviation, type Need, type Verdict } from "./machineSetupModel";
 import { etkFailure, machinesApi, type MachineRow, type UnitSetup } from "./machinesApi";
 import { lineNeeds, nextLine, NOT_CHECKED_MARK, queueLines, takeable, type LineEtk, type QueueLine } from "./machineWorkModel";
 import { PageWindow } from "./PageWindow";
+import { crimpNames } from "./pressEtalons";
 import { formatServerMoment } from "./serverTime";
 import "./machineSetup.css";
 
@@ -115,7 +117,10 @@ export function MachineSetupWindow({ row, canWrite, close, saved }: { row: Machi
   const configuration = setup?.configuration ?? null;
   // Когда записано — по журналу наладки (время верно и на SQLite стенда), иначе по самой записи.
   const setAt = [...(setup?.history ?? [])].map((item) => item.at).sort().pop() ?? configuration?.set_at ?? null;
-  const latest = useMemo(() => [...(setup?.references ?? [])].sort((a, b) => b.created_at.localeCompare(a.created_at))[0] ?? null, [setup]);
+  // Несколько проводов в контакте: чужой эталон станка — не их высота. Нет записанного для них — вместо числа причина, почему нормы нет, и строка, что делать.
+  const together = useMemo(() => sourceTogether(chosen?.line ?? null, etkNow?.etk ?? null), [chosen, etkNow]);
+  const { etalon, partly, missing: noEtalon } = useMemo(() => sourceEtalon(setup?.references ?? [], together, needs.contact?.kind === "name" ? needs.contact.text : "",
+    needs.applicator?.kind === "name" ? needs.applicator.text : "", sourceWires(chosen?.line ?? null, etkNow?.etk ?? null)), [setup, together, needs, chosen, etkNow]);
   const showContact = Boolean(needs.contact) || params.some((item) => item.key === "applicator") || Boolean(configuration?.contact);
   const rows: Row[] = [
     { key: "wire", label: "Провод", unit: "", identity: true, source: "" },
@@ -129,7 +134,8 @@ export function MachineSetupWindow({ row, canWrite, close, saved }: { row: Machi
   const initialOf = (item: Row): string => {
     const need = needs[item.key];
     const now = shown(nowOf(item));
-    if (need?.kind === "number") return "";
+    // Несколько проводов в контакте: провод и высота прежней наладки — не их; своих имён или нормы у работы нет — пусто, впишет наладчик.
+    if (need?.kind === "number" || (!need && together && ["wire", "crimp_height_mm"].includes(item.key))) return "";
     if (need?.kind === "name") return judge(need, now, item.key) === "совпадает" ? now : need.applicator ? "" : need.text;
     if (!item.identity && (etkError || etkLoading) && MEASURED.has(item.source)) return "";
     return now;
@@ -185,16 +191,18 @@ export function MachineSetupWindow({ row, canWrite, close, saved }: { row: Machi
     const need = needs[item.key] ?? null;
     const verdict = verdicts[item.key];
     const wrong = wrongNumber(item);
-    const fromReference = !need && latest?.values?.[item.key];
+    const fromReference = !need && etalon?.values?.[item.key];
+    const lines = need || !together ? [] : item.key === "wire" ? crimpNames(together.crimps).map((text) => ({ text, none: false })) : item.key === "crimp_height_mm" ? [...together.heights, ...(partly?.values.crimp_height_mm ? [{ text: `эталон ${partly.wire} — ${heightText(shown(partly.values.crimp_height_mm))}`, none: false }] : [])] : [];
     return <tr key={item.key} className={isBad(verdict) && verdict !== "не записано" ? "is-bad" : ""}>
       <th scope="row">{item.label}{item.unit && <span className="ms-unit">, {item.unit}</span>}</th>
-      <td className="ms-num">{need ? needShown(need)
-        : fromReference ? <span title="из последнего эталона станка">{shown(fromReference)} · эталон</span> : EMPTY}</td>
+      <td className="ms-num">{need ? <>{needShown(need)}{need.kind === "number" && need.note && <small className="ms-norm-note is-warn">{unbroken(need.note)}</small>}</>
+        : <>{fromReference ? <span title={together ? "из эталона этих проводов" : "из последнего эталона станка"}>{shown(fromReference)} · эталон</span> : lines.length ? null : EMPTY}
+          {lines.map(({ text, none }) => <small className={`ms-norm-note${none ? " is-warn" : ""}`} key={text}>{unbroken(text)}</small>)}</>}</td>
       <td className="ms-num">{need?.kind === "number" ? boundsText(need.norm) || "не задан" : need ? "то же" : EMPTY}</td>
       <td className="ms-num">{nowShown(item) || EMPTY}</td>
       <td><input name={`setup_${item.key}`} autoComplete="off" spellCheck={false} aria-label={`${item.label}, настроено`} inputMode={item.unit ? "decimal" : "text"}
         value={typedOf(item)} disabled={!canWrite || busy} aria-invalid={wrong || isBad(verdict) || undefined}
-        placeholder={need?.kind === "number" ? "с линейки" : ""}
+        placeholder={need?.kind === "number" || (together && item.key === "crimp_height_mm") ? "с линейки" : ""}
         onChange={(event) => { setValues({ ...values, [item.key]: event.target.value }); setAsIsOpen(false); setResult(null); }} />
         {wrong && <small className="ms-error">нужно число{item.unit ? `, ${item.unit}` : ""}</small>}</td>
       <td className={`ms-verdict${verdict === "не записано" ? " tone-warn" : isBad(verdict) ? " tone-danger" : verdict ? " tone-ok" : ""}`}>{verdict || EMPTY}</td>
@@ -228,6 +236,7 @@ export function MachineSetupWindow({ row, canWrite, close, saved }: { row: Machi
         {etkLoading && <p className="ms-sub" role="status">Читаю ЭТК работы…</p>}
         {etkError && <p className="warning-inline" role="alert">{etkError} — допуск не показан, наладка запишется с пометкой «не сверено с ЭТК».
           {etkError.endsWith("повторить") && <> <button type="button" className="secondary small" onClick={() => setEtkTry((value) => value + 1)}>Повторить</button></>}</p>}
+        {noEtalon && <p className="warning-inline" role="status">{noEtalon}</p>}
         {looseStrip && <p className="ms-note">Разделка работы: <b className="ms-num">{looseStrip}</b> — по слоям в ЭТК не задана, сверьте пробу с чертежом.</p>}
         {params.length === 0 && <p className="ms-sub">Параметры наладки для этого станка не заданы в БД.ОБ — запишите провод или клемму.</p>}
         {rows.length > 0 && <div className="table-wrap"><table className="grid ms-table">{head}<tbody>{mainRows.map(tableRow)}</tbody></table></div>}

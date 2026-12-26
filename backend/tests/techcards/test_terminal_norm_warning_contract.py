@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 
+from app.modules.references import technology
 from app.modules.techcards import etk_builder
 
 WORDS = json.loads((Path(__file__).resolve().parents[3] / "frontend" / "src" / "terminalNormWarnings.json")
@@ -26,8 +27,24 @@ def _op() -> dict:
 
 
 def test_builder_words_are_the_shared_ones():
-    assert (etk_builder.MISSING_TERMINAL_NORM, etk_builder.CALCULATED_TERMINAL_NORM, etk_builder.CALCULATED_TERMINAL_MARK) \
-        == (WORDS["missing"], WORDS["calculated"], WORDS["calculatedMark"])
+    assert (etk_builder.MISSING_TERMINAL_NORM, etk_builder.CALCULATED_TERMINAL_NORM, etk_builder.CALCULATED_TERMINAL_MARK, etk_builder.SUMMED_TERMINAL_MARK) \
+        == (WORDS["missing"], WORDS["calculated"], WORDS["calculatedMark"], WORDS["summedMark"])
+    assert technology.summed_height_note("1,04").startswith(f"{etk_builder.SUMMED_TERMINAL_MARK} 1,04 мм²")
+
+
+def test_a_height_for_the_copper_of_several_wires_is_told_once_per_contact_and_the_screen_knows_it():
+    """Several wires in one contact, no entry of the base names them (coordinator 26.12.2026): the number is there, to be confirmed on samples — a warning of its own, whatever stands beside."""
+    note = technology.summed_height_note("1,04")
+    rows = [{"section": "2×20 AWG", "found": True, "crimpHeight": "1,30", "crimpHeightSum": "1,04", "crimpHeightNote": note}, {"section": "20 AWG", "found": True, "crimpHeight": "1,00"},
+            {"section": "22 AWG", "found": False}]
+    end = {"termArt": "SYM-001T-P0.6"}
+    warnings = etk_builder._terminal_warnings({"type": "cutWireCrimp", "ep": end, "epB": end, "terminalNorm": {"bySection": rows}, "terminalNormB": {"bySection": rows}}, 2, "PRS")
+    assert warnings == ["Операция 2 (PRS): нет нормы терминала SYM-001T-P0.6 для 22 AWG",
+                        "Операция 2 (PRS): норма терминала SYM-001T-P0.6 для 2×20 AWG по сумме сечений 1,04 мм² — подтвердить на пробных образцах"]
+    summed = re.compile(rf"^{WORDS['calculated']}\s+.+\s{WORDS['summedMark']}")  # `SUMMED_NORM` of `tcGenCheck.ts`
+    calculated = re.compile(rf"^{WORDS['calculated']}\s+.+\s{WORDS['calculatedMark']}")
+    tail = warnings[1].split("): ", 1)[1]
+    assert summed.search(tail) and not calculated.search(tail) and re.search(rf"{WORDS['calculated']}\s+(.+?)\s+для\s", tail)[1] == "SYM-001T-P0.6"
 
 
 def test_both_warnings_of_one_terminal_in_order_and_each_recognised_by_its_own_screen_pattern():

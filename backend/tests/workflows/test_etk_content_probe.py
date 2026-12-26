@@ -426,7 +426,14 @@ def branch_cases() -> dict[str, tuple[str, Cards, Cards]]:
         ops.append(op(3, "coaxInsTut", "INS_TUT", steps=[step("Надеть до пайки и монтажа разъёма.")]))
         return [card(ops, route=blocks([1], [2], [3]))]
 
+    double = lambda section, name="UL1007 20 AWG": one(op(code="PRS_HKX", fields={"crimpEnds": [crimp(wire=name, section=section)]}), {"ep": {"double": True}})  # noqa: E731
+
     return {
+        # «2×20 AWG» is the size of the two wires together (26.12.2026), though the name of one of them has it
+        "two wires by their gauge": ("double-joint-one-wire", double("20 AWG"), double("2×20 AWG")),
+        "two unlike wires": ("double-joint-one-wire", double("20 AWG"), double("22 AWG + 20 AWG")),
+        "who meets whom is not said": ("double-joint-one-wire", double("20 AWG"), double("22 AWG, 20 AWG вместе")),
+        "two wires by their section": ("double-joint-one-wire", double("1,5 мм² (16 AWG)", "НВ4 1,5"), double("2×1,5 мм² (16 AWG)", "НВ4 1,5")),
         "own strip operation": ("stripped-end-on-automat", press(cores("stripCoresA1")), press(cores("stripCoresB1"))),
         "STRIP_WIRE just before": ("stripped-end-on-automat", press(strip_wire), press(strip_wire, between)),
         "input already soldered": ("before-solder-after-joint", put_on("Кабель с припаянным разъёмом"),

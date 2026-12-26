@@ -6,6 +6,8 @@ import pytest
 from sqlalchemy import select
 
 from app.modules.references.infrastructure import EquipmentUnitRow
+from app.modules.references.technology import summed_height_note
+from app.modules.techcards.etk_builder import SUMMED_TERMINAL_MARK
 from app.workflows import equipment_setup_model
 from app.workflows import press_setup_check as press
 from tests.identity.test_api_tokens import _csrf, _login, tokens_api  # noqa: F401
@@ -72,6 +74,24 @@ def test_a_calculated_height_is_still_checked_and_named_as_calculated():
     # a maker's norm keeps its words
     plain = press.check(press.required(etk("0,99–1,10"), 3), {"crimp_height_mm": "1,12", "applicator": "A-0039"}, "39-00-0039")
     assert press.refusal(plain.needs_as_is).startswith("Вне допуска ЭТК: Высота обжима жилы 1,12 — нужно 0,99–1,10 мм (из ЭТК)")
+
+
+def test_the_height_of_several_wires_goes_with_its_mark_into_the_journal_too():
+    """Two wires in one contact, the height by their copper together (coordinator 26.12.2026): an assumption, so its mark stands wherever the number does — a difference from a nominal
+    without a tolerance as well, where the one of a single wire is written as before."""
+    note = summed_height_note("1,04")
+    assert note.startswith(SUMMED_TERMINAL_MARK)
+    doc = etk("1,30")
+    doc["operations"][0]["fields"]["crimpEnds"][0] |= {"section": "2×20 AWG", "crimpHeightNote": note}
+    off = press.check(press.required(doc, 3), {"crimp_height_mm": "1,34", "applicator": "A-0039"}, "39-00-0039")
+    assert off.needs_as_is == [] and [item["required"] for item in off.nominal_only] == [f"1,30 мм (из ЭТК · допуск не задан, отличие +0,04 мм · {note})"]
+    doc["operations"][0]["fields"]["crimpEnds"][0]["crimpHeight"] = "1,30 ± 0,05"
+    outside = press.check(press.required(doc, 3), {"crimp_height_mm": "1,40", "applicator": "A-0039"}, "39-00-0039")
+    assert press.refusal(outside.needs_as_is).startswith(f"Вне допуска ЭТК: Высота обжима жилы 1,40 — нужно 1,30 ± 0,05 мм (из ЭТК · допуск 1,25–1,35 · {note})")
+    for own, mark in (({}, ""), ({"crimpHeightNote": CALCULATED}, f" · {CALCULATED}")):  # one wire: the maker's own as it was, a calculated one with its mark as well
+        plain = etk("1,30")
+        plain["operations"][0]["fields"]["crimpEnds"][0] |= own
+        assert press.check(press.required(plain, 3), {"crimp_height_mm": "1,34", "applicator": "A-0039"}, "39-00-0039").nominal_only[0]["required"] == f"1,30 мм (из ЭТК · допуск не задан, отличие +0,04 мм{mark})"
 
 
 @pytest.fixture

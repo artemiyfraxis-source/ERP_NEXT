@@ -16,6 +16,7 @@ const NO_NORM = new RegExp(TERMINAL_NORM.missing);
 const NO_NORM_ART = new RegExp(`${TERMINAL_NORM.missing}\\s+(.+?)\\s+для\\s`);
 const CALCULATED_NORM = new RegExp(`^${TERMINAL_NORM.calculated}\\s+.+\\s${TERMINAL_NORM.calculatedMark}`);
 const CALCULATED_ART = new RegExp(`${TERMINAL_NORM.calculated}\\s+(.+?)\\s+для\\s`);
+const SUMMED_NORM = new RegExp(`^${TERMINAL_NORM.calculated}\\s+.+\\s${TERMINAL_NORM.summedMark}`);
 
 export type CheckLevel = "block" | "warn";
 
@@ -152,10 +153,11 @@ function serverWarning(text: string, labels: string[]): CheckItem {
       where: "нормы — в «Базе данных» → «Терминалы»",
       ...(art ? { target: { kind: "terminal", art } as CheckTarget, fixLabel: "Открыть терминал…" } : {}) };
   }
-  if (op && CALCULATED_NORM.test(op[3])) {
-    // Провод толще таблицы производителя (владелец 10.12.2026): норма в ЭТК расчётная — сервер говорит, от чего; «не задано» нет.
+  const summed = !!op && SUMMED_NORM.test(op[3]);
+  if (op && (summed || CALCULATED_NORM.test(op[3]))) {
+    // Провод толще таблицы производителя (владелец 10.12.2026) или несколько проводов в контакте без своей записи: число в ЭТК есть — сервер говорит, откуда; «не задано» нет.
     const art = CALCULATED_ART.exec(text)?.[1]?.trim();
-    return { id: checkId(text), level: "warn", title: "Норма обжима расчётная", text: `Операция ${op[1]} «${op[2]}»: ${op[3]}.`,
+    return { id: checkId(text), level: "warn", title: summed ? "Норма обжима по сумме сечений" : "Норма обжима расчётная", text: `Операция ${op[1]} «${op[2]}»: ${op[3]}.`,
       where: "нормы — в «Базе данных» → «Терминалы»",
       ...(art ? { target: { kind: "terminal", art } as CheckTarget, fixLabel: "Открыть терминал…" } : {}) };
   }

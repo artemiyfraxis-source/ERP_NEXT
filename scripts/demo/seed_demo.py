@@ -1088,6 +1088,116 @@ def wrong_item():
     print("  отправка с чужой КБ ->", (done or {}).get("shipment", {}).get("status"))
 
 
+# ── 9c. Заказчики ─────────────────────────────────────────────────────────────
+
+CUSTOMERS_URL = "/api/shipping/customers"
+# (заказчик, проект, данные доставки) — накопленное собирается само из карточек; все организации, адреса и люди выдуманы.
+CUSTOMER_CARDS = [
+    ("ООО «Берёзка»", "920К.1", {"shipping_point": "г. Тула, ул. Примерная, д. 5", "contact": "Берёзкин Олег", "phone": "+7 900 555-20-01", "carrier": "СДЭК"}),
+    ("ООО «Берёзка»", "921К.1", {"shipping_point": "г. Тула, ул. Примерная, д. 5, склад 2, въезд со двора, звонить за час", "contact": "О. Берёзкин",
+                                "phone": "+7 900 555-20-01", "carrier": "Деловые линии"}),
+    ("ООО «Берёзка»", "921К.3", {"shipping_point": "г. Тула, ул. Примерная, д. 5", "contact": "Берёзкин Олег", "phone": "+7 900 555-20-01", "carrier": "СДЭК"}),
+    ("ООО «Гвоздика Связь»", "922К.1", {"shipping_point": "г. Клин, Опытный пр-д, д. 14", "contact": "Гвоздиков Пётр", "phone": "+7 900 555-20-02", "carrier": "СДЭК"}),
+    ("ООО «Гвоздика Связь»", "922К.2", {"shipping_point": "г. Клин, Опытный пр-д, д. 14", "contact": "Гвоздиков Пётр", "phone": "+7 900 555-20-03", "carrier": "СДЭК"}),
+    ("ООО «Клевер Системс»", "923К.1", {"shipping_point": "г. Рязань, ул. Учебная, д. 40", "contact": "Клеверова Мария Викторовна", "phone": "+7 900 555-20-04", "terms": "САМОВЫВОЗ"}),
+    ("ООО «Мимоза Инструментальные Измерительные Комплексы»", "924К.1", {"shipping_point": "г. Калуга, ул. Образцовая, д. 24, корп. 2, помещение 3",
+                                "contact": "Мимозина Вера", "phone": "+7 900 555-20-05 доб. 114", "carrier": "Деловые линии"}),
+    ("ООО «Мимоза Инструментальные Измерительные Комплексы»", "924К.2", {"shipping_point": "г. Калуга, ул. Образцовая, д. 24", "contact": "Мимозина В.",
+                                "phone": "+7 900 555-20-05", "carrier": "Деловые линии"}),
+    ("ООО «Фиалка»", "925К.1", {"shipping_point": "г. Тверь, наб. Показательная, д. 7", "contact": "Фиалкин Иван", "phone": "+7 900 555-20-06", "carrier": "Почта России"}),
+    ("ООО «Ромашка»", "901К.1", {"shipping_point": "г. Тула, ул. Мира, д. 1", "contact": "Иванов Иван", "phone": "+7 900 555-20-07", "carrier": "СДЭК"}),
+    ("ООО «Ромашка»", "901К.2", {"shipping_point": "г. Калуга, ул. Садовая, д. 24", "contact": "Петрова Анна Сергеевна", "phone": "+7 900 555-20-08", "carrier": "СДЭК"}),
+]
+# Названия, за которыми в справочнике никого нет: (проект, как написано). Тёзок «Ирис» двое, «Астра Приборы» — в архиве,
+# у «Ромашки» в справочнике другой ИНН.
+LOOSE_NAMES = [("926К.1", "Клевер завод"), ("926К.2", "Клевер завод"), ("927К.1", "ООО «Ирис»"), ("928К.1", "ООО «Астра Приборы»"),
+               ("929К.1", "ИП Ландышев П. П., ИНН 500000000100"), ("929К.2", "ООО «Ромашка», ИНН 7700000048")]
+# Как писали до проверок при вводе: теперь такое через экран не сохранить, а в накопленном оно осталось.
+OLD_VALUES = [("address", "Самовывоз", "", 3), ("address", "тула примерная 5", "", 1), ("contact", "Берёзкин Олег Иванович", "уточнить", 1), ("carrier", "самовывоз", "", 1)]
+
+
+def _old_values(customer_id: str) -> None:
+    """Неразобранные значения в прежних написаниях — прямо в SQLite демо-базы."""
+    import sqlite3
+    now = f"{TODAY - timedelta(days=60)} 10:00:00.000000"
+    with sqlite3.connect(_sqlite_path(), timeout=30) as db:
+        for kind, value, extra, uses in OLD_VALUES:
+            db.execute("INSERT INTO shipping_customer_uses (id, customer_id, kind, key, value, extra, uses, last_used_at, last_project, decided_by, version, sets_carrier) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, '920К.1', '', 1, 0)",
+                       (uuid.uuid4().hex, uuid.UUID(customer_id).hex, kind, f"{value.casefold()}|{extra}", value, extra, uses, now))
+    bump("customer_old_values", len(OLD_VALUES))
+
+
+def _customer_shipment(wh, project: str, name: str, card: dict, day: int) -> None:
+    """Принятая и отгруженная КБ проекта: у заказчика появляется отправка."""
+    if not wh.ok("POST", "/api/shipping/finished-goods/accept", "acceptances", json={"received_at": D(day), "lines": [
+            {"project": project, "item_index": "КБ1", "quantity": "10", "confirm_beyond_tasks": True}]}):
+        return
+    good = next(item for item in wh.ok("GET", "/api/shipping/goods")["goods"] if item["project"] == project)
+    made = wh.ok("POST", "/api/shipping/shipments", "shipments", json={
+        "customer": name, "receiver": name, "shipping_point": card["shipping_point"], "contact": card["contact"], "phone": card["phone"],
+        "terms": "САМОВЫВОЗ", "upd_type": "ЭДО", "lines": [{"good_id": good["id"], "quantity": "10"}]})
+    for method, path, body in (("PUT", "documents", {"upd_type": "ЭДО", "upd_number": f"УПД-{project[:3]}/{project[-1]}", "upd_date": D(-1)}), ("POST", "ship", {})):
+        if not made:
+            return
+        shipment = made["shipment"]
+        made = wh.ok(method, f"/api/shipping/shipments/{shipment['id']}/{path}", json={"version": shipment["version"], **body})
+    bump("customer_shipments")
+
+
+@step("9c. Заказчики")
+def customers():
+    """Справочник заказчиков, как на проде: у большинства ничего не разобрано, есть пустые, архивный и два тёзки с разными ИНН —
+    и названия на проектах, за которыми в справочнике никого нет."""
+    wh = S["adm"]
+    # Сам заказчик не заводится: карточки пишут накопленное только тем, кто уже есть в справочнике.
+    for name in dict.fromkeys(name for name, _, _ in CUSTOMER_CARDS):
+        wh.ok("POST", CUSTOMERS_URL, "customers", json={"name": name})
+    for name, project, card in CUSTOMER_CARDS:
+        wh.ok("POST", "/api/shipping/project-queue", "queue", json={"project": project, "customer": name, "assemblies": [
+            {"item_index": "КБ1", "name": "Жгут питания прибора", "run": "10", "article": f"ЖП-{project[:3]}-{project[-1]}"}]})
+        wh.ok("PUT", "/api/shipping/project-addressee", "customer_cards", json={
+            "project": project, "version": 0, "receiver": name, "terms": "ДОСТАВКА ТК", "upd_type": "ЭДО", **card})
+    for name, project, card in CUSTOMER_CARDS:
+        if project in ("921К.3", "924К.1", "901К.1", "901К.2"):
+            _customer_shipment(wh, project, name, card, -8)
+
+    def known(name: str) -> dict:
+        return next(row for row in wh.ok("GET", CUSTOMERS_URL)["customers"] if row["name"] == name)
+
+    def send(customer: dict, method: str, path: str, **body) -> dict:
+        answer = wh.ok(method, f"{CUSTOMERS_URL}/{customer['id']}{path}", "customer_commands", json=body)
+        return answer["customer"] if answer else customer
+
+    def new(name: str, **fields) -> dict:
+        return wh.ok("POST", CUSTOMERS_URL, "customers", json={"name": name, **fields})["customer"]
+
+    _old_values(known("ООО «Берёзка»")["id"])
+    # Разобран целиком: реквизиты, два адреса, получатели, проверен.
+    done = known("ООО «Ромашка»")
+    done = send(done, "PUT", "", version=done["version"], inn="7700000016", kpp="770001001", default_terms="ДОСТАВКА ТК",
+                comment="Работают до 17:00, документы — только через ЭДО")
+    for value in done["unsorted"]:
+        done = send(done, "POST", f"/values/{value['id']}/add", version=value["version"],
+                    **({} if value["kind"] == "carrier" else {value["kind"]: {"main": True}}))
+    main = done["address_records"][0]
+    done = send(done, "PUT", f"/addresses/{main['id']}", version=main["version"], comment="Въезд со двора, пропуск заказать за день")
+    person = done["contact_records"][0]
+    done = send(done, "PUT", f"/contacts/{person['id']}", version=person["version"], address_id=main["id"])
+    send(done, "PUT", "", version=done["version"], verified=True)
+    # Тёзки: одно название, разные ИНН.
+    for inn, place in (("7700000087", "г. Тверь, ул. Образцовая, д. 9"), ("7700000094", "г. Рязань, Опытный пер., д. 2")):
+        send(new("ООО «Ирис»", inn=inn, default_carrier="СДЭК"), "POST", "/addresses", text=place, main=True)
+    new("ООО «Лютик»")
+    gone = new("ООО «Астра Приборы»", inn="7700000030", comment="Договор закрыт")
+    send(gone, "POST", "/archive", version=gone["version"])
+    for project, name in LOOSE_NAMES:
+        wh.ok("POST", "/api/shipping/project-queue", "queue", json={"project": project, "customer": name, "assemblies": [
+            {"item_index": "КБ1", "name": "Жгут питания прибора", "run": "10", "article": f"ЖП-{project[:3]}-{project[-1]}"}]})
+    wh.ok("PUT", "/api/shipping/project-addressee", "customer_cards", json={
+        "project": "926К.1", "version": 0, "receiver": "Клевер завод", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО"})
+
+
 # ── 10. Notifications ───────────────────────────────────────────────────────────────────────────────
 
 
@@ -1239,7 +1349,7 @@ def main():
         print("Рабочая папка исполнителя: задайте DEMO_BASE=http://127.0.0.1:<порт из брифа> — порты по умолчанию 8021/5176 заняты просмотром владельца", file=sys.stderr)
         return 1
     S["adm"] = Client()
-    for fn in (staff, requests_, handoff, procurement, rfq, receiving, stock, techcards, production, marking_pult, fulfillment, shipping, wrong_item, notifications, quality_screen, instrument_catalog_link):
+    for fn in (staff, requests_, handoff, procurement, rfq, receiving, stock, techcards, production, marking_pult, fulfillment, shipping, wrong_item, customers, notifications, quality_screen, instrument_catalog_link):
         fn()
     print("\nCOUNTS:", json.dumps(COUNT, ensure_ascii=False))
     print(f"FAILURES ({len(FAILS)}):")
