@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { etalonsOf, etalonsTogether, NO_ETALON, sameWires, type Etalon } from "./pressEtalons";
+import { crimpNames, etalonsOf, etalonsTogether, NO_ETALON, recordedTogether, sameWires, setupWire, type Etalon } from "./pressEtalons";
 
 let day = 10;
 const etalon = (wire: string, over: Partial<Etalon> = {}): Etalon => ({ id: wire, wire, contact: "61117-4", version: 1, values: { crimp_height_mm: "0.90" }, created_by: "Иван", created_at: `2026-11-${day++}T10:00:00+01:00`, ...over });
@@ -30,7 +30,7 @@ describe("эталоны для нескольких проводов в кон�
     expect(etalonsTogether(all, [pair])).toMatchObject({ offered: [all[1]], whole: true, missing: "" });
     expect(etalonsTogether(all, [{ wire: "UL1007", section: "22 AWG + 20 AWG" }])).toMatchObject({ offered: [all[3]], whole: true, missing: "" });
     expect(etalonsTogether(all, [{ wire: "UL1007 20 AWG", section: "2×20 AWG" }])).toEqual({ offered: [], whole: true, missing: NO_ETALON });
-    expect(NO_ETALON).toBe("Эталона для этих проводов вместе нет — наладьте по пробным образцам и запишите");
+    expect(NO_ETALON).toBe("Эталона для этих проводов вместе нет — наладьте по пробным образцам");
   });
 
   it("22, 22 и 20: эталон одиночного провода не предлагается, эталон пары сам за всю операцию не берётся", () => {
@@ -39,12 +39,30 @@ describe("эталоны для нескольких проводов в кон�
   });
 
   it("пар две, а эталон есть у одной — названо, у какой нет", () => {
-    expect(etalonsTogether(all, [pair, { wire: "НВ4 0,5", section: "2×0,5 мм² (20 AWG)" }])).toMatchObject({ offered: [all[1]], whole: false, missing: "Эталона для 2×НВ4 0,5 нет — наладьте по пробным образцам и запишите" });
+    expect(etalonsTogether(all, [pair, { wire: "НВ4 0,5", section: "2×0,5 мм² (20 AWG)" }])).toMatchObject({ offered: [all[1]], whole: false, missing: "Эталона для 2×НВ4 0,5 нет — наладьте по пробным образцам" });
   });
 
   it("кто с кем, карта не говорит — эталона не выбрать; каждый провод в своём контакте — правила одного провода", () => {
     expect(etalonsTogether(all, [{ wire: "UL1007 22 AWG", section: "22 AWG вместе" }])).toEqual({ offered: [], whole: true, missing: NO_ETALON });
     expect([etalonsTogether(all, [lone]), etalonsTogether(all, []), etalonsTogether(all, [{ wire: "ПВВС 2х0,5", section: "0,5 мм² (20 AWG)" }])]).toEqual([null, null, null]);
+  });
+
+  it("сколько проводов в контакте, говорит сечение записи, а не имя: рядом с парой кабель «КГ 3х2,5+1х1,5» — один провод", () => {
+    const cable = { wire: "КГ 3х2,5+1х1,5", section: "2,5 мм² (14 AWG)" };
+    expect(etalonsTogether(all, [cable])).toBeNull();
+    expect(etalonsTogether([], [pair, cable])).toEqual({ offered: [], whole: false, missing: NO_ETALON });
+  });
+
+  it("эталон кабеля узнаётся по имени провода работы; без клеммы — эталон резки, там пар нет", () => {
+    const told = (wire: string, wires: string[], contact = "61117-4") => recordedTogether({ wire, contact }, wires);
+    expect([told("КГ 3х2,5+1х1,5", ["КГ 3х2,5+1х1,5 2,5 мм² (14 AWG)"]), told("КГ 3x2,5 + 1x1,5", ["2,5 мм² (14 AWG)", "КГ 3×2,5+1×1,5"]), told("2×КГ 3х2,5+1х1,5", ["КГ 3х2,5+1х1,5"]), told("КГ 3х2,5+1х1,5", ["ПуГВ 2,5"])]).toEqual([false, false, true, true]);
+    expect([told("2×НВ4 0,5", ["НВ4 0,5 0,5 мм² (20 AWG)"]), told("НВ4 0,5 + НВ4 0,5", ["НВ4 0,5"]), told("НВ4 0,5", []), told("2×НВ4 0,5", [], "")]).toEqual([true, true, false, false]);
+  });
+
+  it("имя провода для записи наладки: одни провода у всех обжимов — они, разные или не сказано, кто с кем, — пусто", () => {
+    const own = { wire: "НВ4 0,5", section: "2×0,5 мм² (20 AWG)" };
+    expect([setupWire([own]), setupWire([own, { ...own }]), setupWire([own, lone]), setupWire([{ wire: "UL1007", section: "22 AWG, 20 AWG вместе" }]), setupWire([lone]), setupWire([])]).toEqual(["2×НВ4 0,5", "2×НВ4 0,5", "", "", "UL1007 20 AWG", ""]);
+    expect(crimpNames([own, lone, { wire: "", section: "" }])).toEqual(["2×НВ4 0,5", "UL1007 20 AWG"]);
   });
 
   it("набранный провод читается так же: «2x НВ4 0,5» — двое", () => {

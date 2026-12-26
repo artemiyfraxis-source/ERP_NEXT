@@ -7,7 +7,7 @@ import { EMPTY, formatMoment, formatNumber } from "./format";
 import type { MachineQueue } from "./machineQueueApi";
 import { machinesApi, type MachineTaskContext, type Ob099Live, type UnitSetup } from "./machinesApi";
 import { applicatorCodes, applicatorKey, nameCodes, Ob099Queue, plainKey, pressOptions, rowKeyOf } from "./Ob099Queue";
-import { etalonsOf, etalonsTogether, type CrimpedWires } from "./pressEtalons";
+import { etalonsOf, etalonsTogether, recordedTogether, setupWire, type CrimpedWires } from "./pressEtalons";
 import { inBounds, MARGIN, toleranceBounds } from "./setupTolerance";
 import { formatServerClock, shopNow } from "./serverTime";
 
@@ -25,9 +25,9 @@ export interface PressRequired {
   terminal: string; wire: string; sections: string[]; applicator: string; crimpHeight: string;
   /** Высота вне таблицы производителя (владелец 10.12.2026): «расчётная: … — подтвердить на пробных образцах»; по сечениям — с сечением. */
   crimpNote?: string;
-  /** Несколько проводов в одном контакте: записи обжима — по ним выбирают эталон — и высота каждой словами: со своей пометкой или (`none`) причиной, почему её нет. Каждый провод в своём
-   *  контакте — нет. */
-  together?: { crimps: CrimpedWires[]; heights: Array<{ text: string; none: boolean }>; reason: boolean };
+  /** Несколько проводов в одном контакте: записи обжима — по ним выбирают эталон, — провод наладки (`setupWire`) и высота каждой записи словами: со своей пометкой или (`none`) причиной, почему её
+   *  нет. Каждый провод в своём контакте — нет. */
+  together?: { crimps: CrimpedWires[]; wire: string; heights: Array<{ text: string; none: boolean }>; reason: boolean };
 }
 
 const distinct = (values: (string | undefined)[]) => [...new Set(values.map((value) => (value ?? "").trim()).filter(Boolean))];
@@ -37,7 +37,7 @@ export interface CrimpLine extends CrimpedWires { height?: string | null; note?:
 export function togetherOf(crimps: CrimpLine[]): NonNullable<PressRequired["together"]> {
   const text = (crimp: CrimpLine) => (crimp.height ? heightText(crimp.height, crimp.note) : `нормы нет: ${crimp.gap || "в карте не задана"}`);
   const heights = new Map(crimps.map((crimp) => [crimps.length > 1 ? `${crimp.section || crimp.wire || EMPTY} — ${text(crimp)}` : text(crimp), !crimp.height]));
-  return { crimps: crimps.map(({ wire, section }) => ({ wire, section })), reason: crimps.some((crimp) => !crimp.height), heights: [...heights].map(([line, none]) => ({ text: line, none })) };
+  return { crimps: crimps.map(({ wire, section }) => ({ wire, section })), wire: setupWire(crimps), reason: crimps.some((crimp) => !crimp.height), heights: [...heights].map(([line, none]) => ({ text: line, none })) };
 }
 
 /** Операция `position` документа ЭТК → требуемое прессу; null — операции нет или в ней нет записей обжима. */
@@ -161,7 +161,7 @@ export function referenceCandidates(references: Reference[], contact: string, wi
   const wireFits = (wire: string) => sizes.size ? [...wireTokens(wire)].some((token) => sizes.has(token)) : wireKeys.includes(plainKey(wire));
   const wanted = plainKey(applicator);
   return references.filter((item) => plainKey(item.contact) === key)
-    .filter((item) => !wireKeys.length || (wireFits(item.wire) && !sharedContact(item.wire)))
+    .filter((item) => !wireKeys.length || (wireFits(item.wire) && !recordedTogether(item, wires)))
     .filter((item) => !wanted || !item.values.applicator || applicatorCodes(applicator).has(applicatorKey(item.values.applicator)))
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
@@ -290,9 +290,10 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
   const wiresNow = useMemo(() => values.wire ? [values.wire] : required ? [...required.sections, required.wire].filter(Boolean)
     : liveWire ? [liveWire] : [], [values.wire, required, liveWire]);
   const applicatorNow = values.applicator ?? (required?.applicator && !/[;:]/.test(required.applicator) ? required.applicator : liveApplicator);
-  // Несколько проводов в контакте — только эталон, записанный для них же вместе; за операцию, где рядом есть и другой провод, сам он не берётся.
+  // Несколько проводов в контакте — только эталон, записанный для них же вместе; за операцию, где рядом есть и другой провод, сам он не берётся. ЭТК прочитана — о них говорит только она; нет её —
+  // имя, которое набрали или показывает пресс.
   const together = useMemo(() => etalonsTogether(etalonsOf(setup?.references ?? [], contactNow, applicatorNow),
-    required?.together?.crimps ?? wiresNow.map((section) => ({ section }))), [setup, contactNow, wiresNow, applicatorNow, required]);
+    required ? required.together?.crimps ?? [] : wiresNow.map((section) => ({ section }))), [setup, contactNow, wiresNow, applicatorNow, required]);
   const candidates = useMemo(() => together?.offered ?? referenceCandidates(setup?.references ?? [], contactNow, wiresNow, applicatorNow),
     [together, setup, contactNow, wiresNow, applicatorNow]);
   // A single candidate is taken by itself only when the wire is known; with no wire any эталон of the terminal fits,
@@ -324,14 +325,14 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
       return stored ? { value: item.numeric ? stored.replace(".", ",") : stored, from: `записано ${hhmm(configuration?.set_at)}` } : { value: "", from: "" };
     }
     if (!fresh) return { value: "", from: "" };
+    // Провода одного контакта называет карта («2×НВ4 0,5»), а не пульт и не прежняя наладка: иначе их высота ушла бы в журнал под чужим именем. Обжимы с разными проводами — имя пишет наладчик.
+    if (item.id === "wire" && required?.together) return { value: required.together.wire, from: required.together.wire ? needSource("ЭТК") : "" };
     const press = pressValue(item.id);
     if (press?.fits === false) return { value: "", from: "" };
     if (press?.raw) return { value: press.raw, from: "с пресса" };
     const need = requiredOf(item.id);
-    // Провода одного контакта — одно имя, хотя в нём запятая («2×НВ4 0,5»); записанный раньше провод — другой наладки, вместо них он не встаёт.
-    const pair = item.id === "wire" ? required?.together?.crimps.length : undefined;
-    if (need.value && (item.numeric ? /^\d+(?:,\d+)?$/.test(need.value) : pair ? pair === 1 : !/[,;:]/.test(need.value))) return { value: need.value, from: [needSource(need.from).replace(/^из эталона.*/, "из эталона"), markWord(markOf(item))].filter(Boolean).join(" · ") };
-    const before = pair ? "" : recorded(item);
+    if (need.value && (item.numeric ? /^\d+(?:,\d+)?$/.test(need.value) : !/[,;:]/.test(need.value))) return { value: need.value, from: [needSource(need.from).replace(/^из эталона.*/, "из эталона"), markWord(markOf(item))].filter(Boolean).join(" · ") };
+    const before = recorded(item);
     return before ? { value: item.numeric ? before.replace(".", ",") : before, from: "как записано" } : { value: "", from: "" };
   };
 

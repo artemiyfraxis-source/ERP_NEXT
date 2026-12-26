@@ -1,4 +1,4 @@
-import { heightText, sharedContact, unsaidWires, withMark, wiresTogether } from "./crimpContact";
+import { heightText, sharedContact, withMark } from "./crimpContact";
 import type { CuttingQueueRow } from "./cuttingQueueApi";
 import { parseDecimal } from "./decimalInput";
 import { etkDocOperations } from "./etkDocOps";
@@ -6,7 +6,7 @@ import { formatNumber } from "./format";
 import type { MachineQueueRow } from "./machineQueueApi";
 import type { UnitSetup } from "./machinesApi";
 import { applicatorCodes, applicatorKey, plainKey } from "./Ob099Queue";
-import { sameWires } from "./pressEtalons";
+import { sameWires, setupWire } from "./pressEtalons";
 import { inBounds, MARGIN, parseNorm, type Norm } from "./setupTolerance";
 
 /** Карточка станка «счёт вручную» (RD7, 10.12.2026): одна очередь — шаги ЭТК станка и строки резки вместе — и ответ
@@ -125,13 +125,13 @@ export function lineNeeds(line: QueueLine | null, keys: ReadonlySet<string> | nu
   };
   if (line.kind === "step") {
     const crimp = line.row.crimp ?? [];
-    // Кто с кем в контакте, карта не говорит — и провод наладки не назвать.
-    const wire = crimp.some((item) => unsaidWires(item.section ?? "")) ? "" : one(distinct(crimp.map((item) => wiresTogether(item.wire ?? "", item.section ?? "") || item.wire)));
+    const wire = setupWire(crimp), pair = crimp.some((item) => sharedContact(item.section ?? ""));
     const contact = one(distinct(crimp.map((item) => item.terminal)));
     const applicator = one(distinct(crimp.map((item) => item.applicator)));
     // Один провод шага без нормы (`gap`) — высоты у шага нет: высота другого провода не его.
     const height = crimp.some((item) => item.gap) ? "" : one(distinct(crimp.map((item) => item.crimp_height)));
-    if (wire) result.needs.wire = { kind: "name", text: wire, applicator: false, ...(sharedContact(wire) ? { together: true as const } : {}) };
+    if (wire) result.needs.wire = { kind: "name", text: wire, applicator: false, ...(pair ? { together: true as const } : {}) };
+    else if (pair) loose("crimp");  // пара рядом с другим проводом: ни провода, ни высоты на всю операцию нет, и прежняя наладка её не подтверждает
     if (contact) result.needs.contact = { kind: "name", text: contact, applicator: false };
     if (applicator) {
       if (keys === null || has("applicator")) result.needs.applicator = { kind: "name", text: applicator, applicator: true };

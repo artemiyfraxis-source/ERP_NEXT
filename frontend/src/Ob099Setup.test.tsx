@@ -287,7 +287,7 @@ it("two wires in one contact without a norm: the reason stands where the height 
   expect(height()).toBe(`нормы нет: ${GAP}`);
   expect(insulation()).toBe("—");
   expect(screen.queryByText(/Эталон$|Несколько эталонов/)).toBeNull();
-  expect(screen.getByText("Эталона для этих проводов вместе нет — наладьте по пробным образцам и запишите")).toBeTruthy();
+  expect(screen.getByText("Эталона для этих проводов вместе нет — наладьте по пробным образцам")).toBeTruthy();
 });
 
 it("what is typed into «Настроено» does not change what the card asks for: no reference of a lone wire, the reason stays", async () => {
@@ -364,6 +364,37 @@ it("«Настроено» starts with the wires of the card together, never wit
   mount({ live: own }, { ...before, references: [] });
   await waitFor(() => expect(row("Провод").textContent).toContain("2×UL1007 22 AWG, UL1007 20 AWG"));
   expect(wire()).toBe("");
+});
+
+it("the wires of a pair come from the card even when the panel still names the lone wire of the job before", async () => {
+  serve(etkOf(pairOf({ wire: "НВ4 0,5", section: "2×0,5 мм² (20 AWG)" })));
+  mount({ live: { ...LIVE, job: { ...LIVE.job, wire: "НВ4 0,5" } } }, { ...SETUP, references: [] });
+  await waitFor(() => expect(row("Провод").textContent).toContain("2×НВ4 0,5"));
+  expect((within(row("Провод")).getByRole("textbox") as HTMLInputElement).value).toBe("2×НВ4 0,5");
+  expect(row("Провод").textContent).toContain("НВ4 0,5");  // what the panel shows stays in its own column
+});
+
+/** One core of a cable: its name has «х» and «+», but the card says one wire in the contact. */
+const CABLE = "КГ 3х2,5+1х1,5";
+it("the ETK says how many wires there are, not the name: «КГ 3х2,5+1х1,5» is one core and gets its own reference", async () => {
+  serve(etkOf(loneOf({ wire: CABLE, section: "2,5 мм² (14 AWG)", crimpHeight: "" })));
+  mount({}, { ...SETUP, references: [refOf(CABLE, "1.95"), refOf(`2×${CABLE}`, "2.60")] });
+  await waitFor(() => expect(height()).toContain("1,95"));
+  expect(insulation()).toContain("1,9");
+  expect(screen.queryByText(/^Эталона для/)).toBeNull();
+  expect(screen.queryByRole("combobox", { name: /эталон/i })).toBeNull();  // nothing to choose from: the pair's is not offered
+});
+
+it("without an ETK the name is all there is: a typed cable finds the reference of the same name, a typed pair — the pair's", async () => {
+  serve();
+  mount({ live: { ...LIVE, job: { ...LIVE.job, wire: "" } } }, { ...SETUP, open_tasks: [], references: [refOf(CABLE, "1.95"), refOf("НВ4 0,5", "0.96"), refOf("2×НВ4 0,5", "1.25")] });
+  const type = (value: string) => fireEvent.change(within(row("Провод")).getByRole("textbox"), { target: { value } });
+  type(CABLE);
+  await waitFor(() => expect(height()).toContain("1,95"));
+  type("2x НВ4 0,5");
+  await waitFor(() => expect(height()).toContain("1,25"));
+  type("НВ4 0,5");
+  await waitFor(() => expect(height()).toContain("0,96"));
 });
 
 it("«Выставьте …» names a height that is not the maker's own with its mark (1062-20-0222, two wires of 0,5 mm²)", async () => {

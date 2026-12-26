@@ -28,7 +28,9 @@ it("an applicator fits when it is any code of the ETK list (Cyrillic = Latin); a
 it("a setup task without a queue row learns from the ETK itself that two wires share a contact; a lone wire — as before", () => {
   const etk = (section: string, gap?: string) => ({ position: 2, document: { operations: [{ position: 2, code: "PRS", fields: { crimpEnds: [{ ends: ["A"], art: "T-1", wire: "НВ4 0,5", section, crimpHeight: "", ...(gap ? { gap } : {}) }] } }] } });
   const together = sourceTogether(null, etk("2×0,5 мм² (20 AWG)", "причина"));
-  expect(together).toEqual({ crimps: [{ wire: "НВ4 0,5", section: "2×0,5 мм² (20 AWG)" }], reason: true, heights: [{ text: "нормы нет: причина", none: true }] });
+  expect(together).toEqual({ crimps: [{ wire: "НВ4 0,5", section: "2×0,5 мм² (20 AWG)" }], wire: "2×НВ4 0,5", reason: true, heights: [{ text: "нормы нет: причина", none: true }] });
+  expect(needsFromEtk(etk("2×0,5 мм² (20 AWG)").document, 2).wire).toEqual({ kind: "name", text: "2×НВ4 0,5", applicator: false, together: true });
+  expect(needsFromEtk(etk("0,5 мм² (20 AWG)").document, 2)).not.toHaveProperty("wire");  // a lone wire — as before
   const etalon = (wire: string) => ({ id: wire, wire, contact: "T-1", version: 1, values: { crimp_height_mm: "1.24" }, created_by: "Иван", created_at: "2026-12-20T10:00:00+01:00" });
   expect(sourceEtalon([etalon("НВ4 0,5")], together, "T-1", "")).toMatchObject({ etalon: null, partly: null, missing: expect.stringMatching(/^Эталона для этих проводов вместе нет/) });
   expect(sourceEtalon([etalon("НВ4 0,5"), etalon("2×НВ4 0,5")], together, "T-1", "").etalon?.wire).toBe("2×НВ4 0,5");
