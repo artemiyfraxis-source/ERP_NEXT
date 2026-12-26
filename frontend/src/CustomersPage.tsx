@@ -33,7 +33,7 @@ const mainContact = (row: Customer) => row.contact_records.find((item) => item.m
 function columnsOf(open: (row: Customer) => void, canEdit: boolean, width: number): DataColumn<Customer>[] {
   const narrow = width < 1600;
   return [
-    { key: "name", title: "Заказчик", value: (row) => row.name, wrap: true, width: 170, maxWidth: narrow ? 190 : 360 },
+    { key: "name", title: "Заказчик", value: (row) => row.name, wrap: true, ...(narrow ? { width: 170, maxWidth: 190 } : { grow: true }) },
     { key: "inn", title: "ИНН", value: (row) => row.inn ?? "без ИНН", exportValue: (row) => row.inn ?? "", render: (row) => row.inn ?? muted("без ИНН") },
     { key: "projects", title: "Проектов", value: (row) => row.projects.length, numeric: true },
     { key: "shipments", title: "Отправок", value: (row) => row.shipments_count, numeric: true, render: (row) => row.shipments_count ?? muted("—") },
@@ -47,7 +47,7 @@ function columnsOf(open: (row: Customer) => void, canEdit: boolean, width: numbe
     { key: "address", title: "Основной адрес", value: (row) => mainAddress(row) || "не указан", exportValue: mainAddress, render: (row) => mainAddress(row) || muted("—"),
       wrap: true, grow: true, minWidth: 140, hidden: width < 1100 },
     { key: "contact", title: "Основной получатель", value: (row) => mainContact(row) || "не указан", exportValue: mainContact, render: (row) => mainContact(row) || muted("—"),
-      wrap: true, width: 140, hidden: narrow },
+      wrap: true, grow: true, minWidth: 140, hidden: narrow },
     { key: "carrier", title: "ТК по умолчанию", value: (row) => row.default_carrier || "не задана", exportValue: (row) => row.default_carrier, render: (row) => row.default_carrier || muted("—"), wrap: narrow, width: narrow ? 86 : undefined },
   ];
 }

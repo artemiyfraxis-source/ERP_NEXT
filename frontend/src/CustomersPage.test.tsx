@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Principal } from "./api";
-import { historyLines } from "./CustomerCard";
+import { historyLines, historyTitle } from "./CustomerCard";
 import { isPickupText, type Customer } from "./customersApi";
 import { CustomersPage } from "./CustomersPage";
 
@@ -393,15 +393,36 @@ describe("история", () => {
     expect(historyLines(event("shipping.customer_contact_edited", { customer: "ООО «Ромашка»", value: "Иванов Иван", before_address_id: "", after_address_id: "a1", before_phone: "", after_phone: "+7 900 000-00-01" }), DAISY))
       .toEqual(["Иванов Иван", "адрес: — → г. Тула, ул. Мира, д. 1", "телефон: — → +7 900 000-00-01"]);
     expect(historyLines(event("shipping.customer_edited", { before_default_terms: "", after_default_terms: "САМОВЫВОЗ", before_verified_at: "", after_verified_at: "2026-12-24T15:18:00", before_verified_by: "", after_verified_by: "Менеджер" }), DAISY))
-      .toEqual(["условия доставки по умолчанию: — → Самовывоз", "проверил: — → Менеджер"]);
+      .toEqual(["отмечен проверенным", "условия доставки по умолчанию: — → Самовывоз"]);
     expect(historyLines(event("shipping.customer_value_returned", { kind: "address", value: "Самовывоз", decision: "hidden" }), DAISY))
       .toEqual(["адрес: Самовывоз", "было решено: убрано"]);
   });
 
   it("накопленное — одной строкой; запись названа, только если она другая", () => {
     const added = (record: string) => historyLines(event("shipping.customer_value_added", { customer: "ООО «Ромашка»", kind: "contact", value: "Иванов Иван", record, main: "да" }), DAISY);
-    expect(added("Иванов Иван")).toEqual(["получатель: Иванов Иван", "основной: да"]);
-    expect(added("Иванов И. И.")).toEqual(["получатель: Иванов Иван", "запись справочника: Иванов И. И.", "основной: да"]);
+    expect(added("Иванов Иван")).toEqual(["получатель: Иванов Иван", "сделан основным"]);
+    expect(added("Иванов И. И.")).toEqual(["получатель: Иванов Иван", "запись справочника: Иванов И. И.", "сделан основным"]);
+  });
+
+  it("отметка о проверке, снятие и «основной» — своими словами, а не правкой поля", () => {
+    const edited = (details: Record<string, unknown>) => event("shipping.customer_edited", { customer: "ООО «Ромашка»", ...details });
+    const marked = edited({ before_verified_at: "", after_verified_at: "2026-12-24T15:18:00", before_verified_by: "", after_verified_by: "Менеджер" });
+    expect([historyTitle(marked), historyLines(marked, DAISY)]).toEqual(["Заказчик отмечен проверенным", []]);
+    const cleared = edited({ before_verified_at: "2026-12-24T15:18:00", after_verified_at: "", before_verified_by: "Менеджер", after_verified_by: "" });
+    expect([historyTitle(cleared), historyLines(cleared, DAISY)]).toEqual(["Отметка «проверен» снята", ["отмечал: Менеджер"]]);
+    expect(historyTitle(edited({ before_kpp: "", after_kpp: "770001001" }))).toBe("Заказчик исправлен");
+    const main = event("shipping.customer_address_main_set", { value: "г. Калуга", was_main: "г. Тула" });
+    expect([historyTitle(main), historyLines(main, DAISY)]).toEqual(["Адрес заказчика сделан основным", ["г. Калуга", "был основным: г. Тула"]]);
+    expect(historyTitle(event("shipping.customer_contact_main_cleared", { value: "Иванов Иван" }))).toBe("Получатель заказчика больше не основной");
+  });
+
+  it("другие написания того же человека получают «Это то же, что…», как только получатель есть в справочнике", async () => {
+    cards.b = { ...BIRCH, contact_records: [contact("c5", "Берёзкин Олег", { main: true })], unsorted: [value("v6", "contact", "О. Берёзкин"), value("v7", "contact", "Берёзкин Олег Иванович"), value("v1", "address", "тула примерная 5")] } as unknown as Customer;
+    const card = await openCard("ООО «Берёзка»");
+    const buttons = (text: string) => within(within(card).getByText(text).closest("tr")!).getAllByRole("button").map((item) => item.textContent);
+    expect(buttons("О. Берёзкин")).toEqual(["Добавить в справочник", "Это то же, что…", "Убрать"]);
+    expect(buttons("Берёзкин Олег Иванович")).toEqual(["Добавить в справочник", "Это то же, что…", "Убрать"]);
+    expect(buttons("тула примерная 5")).toEqual(["Добавить в справочник", "Убрать"]);  // адресов в справочнике нет
   });
 
   it("читается при открытии вкладки; пустая и отказ говорят словами", async () => {

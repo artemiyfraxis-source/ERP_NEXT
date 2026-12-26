@@ -1,6 +1,11 @@
 /* «Заказчики»: реестр (CustomersPage), карточка (CustomerCard) и окна правки (CustomerForms). Классы cust-* — только их. */
 .customers-page .dt-frame-bar .calendar-chip { white-space: nowrap; }
 .customers-page .sort-head { text-align: inherit; }
+/* Широкий экран: лишняя ширина — названию, адресу и получателю, а не пустой полосе справа; числа и даты — по содержимому. */
+@media (min-width: 1600px) {
+  .customers-page table.grid.wide .dt-fill { display: none; }
+  .customers-page table.grid.wide > thead > tr > th.grow:not(.dt-w) { width: auto !important; }
+}
 .cust-todo.small { padding: 1px 8px; white-space: nowrap; }
 .cust-acts .small { padding: 1px 8px; }
 .cust-chip { background: var(--chip-success-bg); color: var(--chip-success-fg); display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 18px; white-space: nowrap; }

@@ -354,6 +354,16 @@ function Places({ customer, canOpenProjects }: { customer: Customer; canOpenProj
   </div>;
 }
 
+const VERIFIED = (details: Record<string, unknown>) => details.after_verified_by !== undefined && (details.after_verified_by ? "mark" : "unmark");
+const VERIFIED_TITLES = { mark: "Заказчик отмечен проверенным", unmark: "Отметка «проверен» снята" };
+
+/** Что сделано. Отметка о проверке приходит той же правкой заказчика — своё название у неё, когда больше ничего не менялось. */
+export function historyTitle(event: CustomerEvent): string {
+  const mark = VERIFIED(event.details);
+  const alone = Object.keys(event.details).every((key) => key === "customer" || key.includes("verified"));
+  return mark && alone ? VERIFIED_TITLES[mark] : auditEventName(event.event_type);
+}
+
 /** Детали события словами: «было → стало» одной строкой, вместо кодов и ключей записей — слова и текст записи. */
 export function historyLines(event: CustomerEvent, customer: Customer): string[] {
   const shown = (key: string, value: unknown) => {
@@ -368,9 +378,13 @@ export function historyLines(event: CustomerEvent, customer: Customer): string[]
   if (kind) lines.push(`${shown("kind", kind)[1]}: ${String(gathered ?? "")}`);
   else if (gathered) lines.push(String(gathered));
   if (record && record !== gathered) lines.push(`запись справочника: ${String(record)}`);
+  const mark = VERIFIED(event.details);
+  if (mark === "unmark" && event.details.before_verified_by) lines.push(`отмечал: ${String(event.details.before_verified_by)}`);
+  else if (mark && historyTitle(event) !== VERIFIED_TITLES[mark]) lines.push("отмечен проверенным");
   for (const [key, value] of Object.entries(rest)) {
     const [, when, base] = /^(?:(before|after)_)?(.+)$/.exec(key) ?? [];
-    if (base === "customer" || base === "verified_at" || when === "after") continue;
+    if (base === "customer" || base.startsWith("verified_") || when === "after") continue;
+    if (base === "main") { lines.push("сделан основным"); continue; }
     const after = event.details[`after_${base}`];
     if (base === "address_id") { if (when) lines.push(`адрес: ${recordText(customer, String(value ?? "")) || "—"} → ${recordText(customer, String(after ?? "")) || "—"}`); continue; }
     const [label, was] = shown(key, value);
@@ -398,7 +412,7 @@ function History({ customer }: { customer: Customer }) {
     <Rows label="История" rows={history.events} columns={[
       { key: "when", title: "Когда", value: (row) => row.occurred_at, render: (row) => formatServerDateTime(row.occurred_at) },
       { key: "who", title: "Кто", value: (row) => auditActorName(row.actor) },
-      { key: "what", title: "Что сделано", value: (row) => auditEventName(row.event_type), wrap: true, width: 200 },
+      { key: "what", title: "Что сделано", value: historyTitle, wrap: true, width: 200 },
       { key: "change", title: "Было → стало", value: (row) => historyLines(row, customer).join("; "), wrap: true, grow: true, minWidth: 240,
         render: (row) => { const lines = historyLines(row, customer); return lines.length ? <>{lines.map((line, index) => <Fragment key={index}>{index > 0 && <br />}{line}</Fragment>)}</> : dash; } },
     ]} />
