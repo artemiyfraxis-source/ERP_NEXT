@@ -31,11 +31,25 @@ def read(content: bytes, reader: str) -> list:
         finally:
             receipt_ocr.ocr_text = kept
         layout = pdf_layout(content)
-        return [reading, scan_answer(ScanSources(), "/scan/1", reading), pdf_text(content), layout.text, layout.pages]
+        reading, answer = without_causes(reading, scan_answer(ScanSources(), "/scan/1", reading))
+        return [reading, answer, pdf_text(content), layout.text, layout.pages]
     if reader == "счёт":
         return [recognise_invoice_file(content), read_supplier_document("s.pdf", content, "invoice")]
     text = qi.text_layer(content)
     return [read_supplier_document("s.pdf", content, "kp"), text, qi.read_header(text, date(2026, 12, 24)), qi.read_rows(text)]
+
+
+def without_causes(reading: Any, answer: dict) -> tuple[Any, dict]:
+    """What was read, without why the rest was not (26.12.2026, `test_reading_causes.py` checks that): the codes, `failure` of
+    the answer and the sentence made of them — exactly it, wherever it stands in the note. A reading without causes, and
+    any reading of `main` before them, is left as it is."""
+    if not getattr(reading, "causes", ()):
+        return reading, answer
+    said, note = reading.warning, answer["note"]
+    parts = [said, f"{said}. ", f". {said}"]
+    stripped = next((note.replace(part, "", 1) for part in (parts[2], parts[1], parts[0]) if part in note), note) if said else note
+    return dataclasses.replace(reading, causes=(), warning=""), {
+        **{key: item for key, item in answer.items() if key != "failure"}, "note": stripped}
 
 
 def plain(value: Any) -> Any:
@@ -60,7 +74,7 @@ def remarks(value: Any) -> list[str]:
 def fields(value: Any) -> Any:
     """The answer without the remark, wherever it stands."""
     if isinstance(value, dict):
-        return {key: fields(item) for key, item in value.items() if key not in ("undecoded", "remark")}
+        return {key: fields(item) for key, item in value.items() if key not in ("undecoded", "remark", "causes")}
     if isinstance(value, list):
         return [fields(item) for item in value if not (isinstance(item, str) and item and not REMARK.sub("", item))]
     return REMARK.sub("", value) if isinstance(value, str) else value
