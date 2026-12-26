@@ -70,10 +70,10 @@ export function DispatchFields({ project, draft, onChange, editable, card, onCar
     try {
       let link = nextUrl;
       if (file) link = (await shippingApi.uploadCardUpd(project, await readFile(file))).file.url;
-      const { addressee } = await shippingApi.saveAddressee({
+      const { addressee, warnings } = await shippingApi.saveAddressee({
         project, version: card?.version ?? 0, upd_url: link, ...(link ? { upd_type: draft.upd_type } : {}),
       });
-      onCardSaved(addressee, message);
+      onCardSaved(addressee, [message, ...(warnings ?? [])].join(". "));
     } catch (reason) {
       setProblem(reason instanceof ApiError && reason.status === 409 ? CONFLICT : failureText(reason, "Файл УПД не сохранён"));
     } finally { setBusy(false); }

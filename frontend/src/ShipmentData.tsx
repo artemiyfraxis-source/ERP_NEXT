@@ -120,6 +120,9 @@ const readDataUrl = (file: File) => new Promise<{ name: string; type: string; ba
   reader.readAsDataURL(file);
 });
 
+/** «Взять данные КБ»: слова сервера о бумагах; прежний сервер молчит — общая просьба перепечатать. */
+export const refreshedText = (warnings?: string[]) => `Доставка обновлена. ${warnings?.length ? warnings.join(". ") : "Перепечатайте этикетки и документы."}`;
+
 /** Кнопка «—»: «данных нет, отправляем без них». */
 export function DashButton({ onClick, label, on = false, title = "Данных нет — отправляем без них", disabled = false, text = "" }: {
   onClick: () => void; label: string; on?: boolean; title?: string; disabled?: boolean;
@@ -395,9 +398,9 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
         {canEditHead && <button type="button" className="secondary" disabled={saving || reading} onClick={async () => {
           setSaving(true); setError(""); setDeliveryNotice("");
           try {
-            const { shipment: refreshed } = await shippingApi.head(shipment.id, { version: shipment.version, refresh_delivery: true });
+            const { shipment: refreshed, warnings } = await shippingApi.head(shipment.id, { version: shipment.version, refresh_delivery: true });
             adopt(refreshed); setUpdType(refreshed.upd_type ?? "");
-            setDeliveryNotice("Доставка обновлена. Перепечатайте этикетки и документы.");
+            setDeliveryNotice(refreshedText(warnings));
             await onSaved();
           } catch (reason) { setError(failureText(reason, "Не удалось обновить доставку КБ")); }
           finally { setSaving(false); }

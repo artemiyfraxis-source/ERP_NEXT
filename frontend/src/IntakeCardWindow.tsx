@@ -8,7 +8,7 @@ import "./intakeCardWindow.css";
 import { IntakeProjectBlocks, type DeliveryGroup } from "./IntakeProjectBlocks";
 import { IntakeShipmentInfo } from "./IntakeShipmentInfo";
 import { correctionsOfActs, ItemCorrections, ItemCorrectionWindow, UndoCorrectionWindow, type FixAct } from "./ItemCorrection";
-import { updLabel } from "./ShipmentData";
+import { refreshedText, updLabel } from "./ShipmentData";
 import "./deliveryFields.css";
 import type { ItemAddressee, ProjectAddressee } from "./api";
 import { ItemDeliveryWindow, ProjectDataWindow } from "./ProjectData";
@@ -163,7 +163,7 @@ function ShipmentMenu({ shipment, rights, title, open, mutate, pick, onPrintErro
     disabled: Boolean(pick.reason), run: () => void pickNow(shipment, title, mutate, pick) });
   // «Взять данные КБ» (прежняя кнопка в «Организация, получатель и адрес»): снимок доставки заново из КБ, без вопроса, как было.
   if (rights.canEdit && !rights.viewing && ACTIVE.includes(shipment.status) && shipment.delivery_snapshot_at) moves.push({ label: "Взять данные КБ", run: () => void mutate(
-    `head:${shipment.id}:refresh`, () => shippingApi.head(shipment.id, { version: shipment.version, refresh_delivery: true }), "Доставка обновлена. Перепечатайте этикетки и документы.") });
+    `head:${shipment.id}:refresh`, () => shippingApi.head(shipment.id, { version: shipment.version, refresh_delivery: true }), (result) => refreshedText((result as { warnings?: string[] }).warnings)) });
   if (rights.canWarehouse && onlyUpdBlocks(shipment)) moves.push({ label: "Разрешить отгрузку без УПД…", run: () => open("noupd") });
   if (rights.canRollback && got && SHIPPABLE.includes(shipment.status) && !readyToShip(shipment) && (shipment.missing_ship ?? []).length > 0) moves.push({ label: "Отметить отгруженной без данных…", run: () => open("bare") });
   if (rights.canManage && ACTIVE.includes(shipment.status)) undo.push({ label: "Отменить заявку…", run: async () => {

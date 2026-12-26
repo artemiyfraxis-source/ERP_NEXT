@@ -189,6 +189,48 @@ describe.each(NAMES)("запись убрали в архив, пока окно
   });
 });
 
+describe.each(NAMES)("отправку оставили с прежним текстом: %s", (name) => {
+  it.each([["ссылка снята (null)", { address_id: null, contact_id: null }], ["прежний ответ без ключей", {}]])("%s — текст стоит как вписанный, ничего не выбрано", async (_shape, ids) => {
+    values = { ...FULL, ...ids };
+    await FORMS[name].open();
+    await settled();
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Адрес доставки" })).toHaveValue(FULL.shipping_point));
+    expect(screen.getByRole("textbox", { name: "Получатель" })).toHaveValue(FULL.contact);
+    expect(screen.queryByRole("group", { name: "Адрес доставки" })).toBeNull();
+    expect(screen.queryByText(/^(из справочника|как у проекта)$/)).toBeNull();
+    fireEvent.change(screen.getByLabelText("Организация"), { target: { value: "ООО «Другая»" } });
+    FORMS[name].save();
+    await waitFor(() => expect(FORMS[name].sent()).toBeDefined());
+    expect(Object.keys(FORMS[name].sent()!).filter((key) => key.endsWith("_id"))).toEqual([]);
+  });
+});
+
+describe("слова сервера не теряются", () => {
+  const kept = "Прежняя доставка осталась в упакованных отправках: PL901К.2-1";
+  it("упаковка в новую отправку: `warning` ответа — в сообщении об успехе, и если шаг пришлось повторить", async () => {
+    let broken = true;
+    answer = (call) => call.url.includes("project-ship") ? json({ shipment: { ...shipment(BLANK), version: 1 }, warning: kept })
+      : call.url.endsWith("/head") && broken ? json({ detail: "нет связи" }, 503) : undefined;
+    values = { ...FULL };
+    FORMS["Упаковка"].open();
+    await settled();
+    fireEvent.change(screen.getByLabelText("Организация"), { target: { value: "ООО «Другая»" } });
+    FORMS["Упаковка"].save();
+    await screen.findByRole("button", { name: /^Повторить/ });
+    broken = false;
+    press(/^Повторить/);
+    expect(await screen.findByText(new RegExp(`Упаковано.*${kept}`))).toBeInTheDocument();
+  });
+
+  it.each([["слова сервера", { warnings: ["Перепечатайте PL-1", "Трек X записан по прежним данным: проверьте его"] }, "Доставка обновлена. Перепечатайте PL-1. Трек X записан по прежним данным: проверьте его"], ["прежний сервер", {}, "Доставка обновлена. Перепечатайте этикетки и документы."]])("«Взять данные КБ»: %s", async (_name, more, text) => {
+    values = { ...FULL };
+    answer = (call) => call.body.refresh_delivery ? json({ shipment: { ...shipment(values), version: 5 }, ...more }) : undefined;
+    FORMS["Данные отправки"].open();
+    press("Взять данные КБ");
+    expect(await screen.findByText(text)).toBeInTheDocument();
+  });
+});
+
 describe("сохранили, сервер сказал слово, окно осталось открытым", () => {
   const said = ["Данные доставки изменены: перепечатайте PL901К.2-1"];
   const moved = "г. Калуга, ул. Садовая, д. 24, корп. 2";

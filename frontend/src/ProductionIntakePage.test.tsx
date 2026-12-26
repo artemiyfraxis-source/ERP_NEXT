@@ -208,7 +208,7 @@ describe("доска по стадиям", () => {
       if (String(input) === "/api/shipping/project-ship") {
         const body = JSON.parse(String(init?.body)); calls.push({ url: String(input), method: "POST", body });
         attempts += 1;
-        return body.confirm_beyond_order ? json({ shipment: shipment(), shipped: false, closed: false, why: "", replayed: false })
+        return body.confirm_beyond_order ? json({ shipment: shipment(), shipped: false, closed: false, why: "", replayed: false, warning: "Прежняя доставка осталась в PL591К.3-1" })
           : json({ detail: "x", kind: "beyond_order", remainder: "4", requested: "6", rows: [{ good_id: "g1", project: "591К.3", item_index: "КБ1", ordered: "10", remainder: "4", requested: "6" }] }, 409);
       }
       return base(input, init);
@@ -223,7 +223,7 @@ describe("доска по стадиям", () => {
     const sent = calls.filter((call) => call.url === "/api/shipping/project-ship");
     expect((sent[0].body as Record<string, unknown>).confirm_beyond_order).toBeUndefined();
     expect((sent[1].body as Record<string, unknown>).confirm_beyond_order).toBe(true);
-    await screen.findByText(/Упаковано 2 КБ/);
+    await screen.findByText(/Упаковано 2 КБ.*Прежняя доставка осталась в PL591К\.3-1$/);
     expect(attempts).toBe(2);
   });
 

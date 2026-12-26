@@ -214,9 +214,9 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
     throw new Error(shippingFailureText(cause, "Не удалось сохранить отправку"));
   };
   const save = async (shipment: DispatchShipment, field: Field, value: string) => {
-    setError("");
+    setError(""); setNote("");
     try {
-      const saved = await saveShipment(fresh(shipment), { [field.draft]: value });
+      const saved = await saveShipment(fresh(shipment), { [field.draft]: value }, {}, (said) => setNote(`${shipmentTitle(shipment)}: ${said.join(". ")}`));
       setLocal((current) => ({ ...current, [saved.id]: saved })); setKept((current) => ({ ...current, [saved.id]: true }));
       await reload();
     } catch (reason) { await fail(reason); }

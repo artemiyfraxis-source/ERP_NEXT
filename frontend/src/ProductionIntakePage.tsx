@@ -249,7 +249,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       + (skipped ? ` Без разрешения пропущено: ${skipped} КБ.` : "");
     if (!window.confirm(question)) return;
     setBusy(`bulk-pack:${project}`); setError(""); setNotice("");
-    const failed: string[] = [];
+    const failed: string[] = []; const said = new Set<string>();
     let packedKb = 0; let packedPieces = 0;
     for (const entries of buckets.values()) {
       try {
@@ -260,20 +260,21 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
           ...(canManage ? { documents: { upd_number: "", upd_date: null, deadline: null } } : {}),
           ...(confirm ? { confirm_beyond_order: true } : {}),
         }, crypto.randomUUID());
-        try { await send(false); }
+        const pack = async (confirm: boolean) => { const { warning } = await send(confirm); if (warning) said.add(warning); };
+        try { await pack(false); }
         catch (reason) {
           // Сверх остатка заказа: окно спрашивает; «Вернуться» пропускает эту группу, «Отгрузить больше заказа» повторяет с подтверждением.
           const info = beyondOrder(reason);
           if (!info) throw reason;
           if (!(await askBeyond(info))) throw new Error("не упаковано — вы вернулись из окна «больше заказа»");
-          await send(true);
+          await pack(true);
         }
         packedKb += entries.length; packedPieces += entries.reduce((sum, entry) => sum + entry.quantity, 0);
       } catch (reason) {
         failed.push(`${entries.map((entry) => entry.kb.item_index).join(", ")}: ${failureText(reason, "не упаковано")}`);
       }
     }
-    if (packedKb) setNotice(`Упаковано ${packedKb} КБ · ${formatNumber(round2(packedPieces))} шт`);
+    if (packedKb) setNotice(`Упаковано ${packedKb} КБ · ${formatNumber(round2(packedPieces))} шт${[...said].map((text) => `. ${text}`).join("")}`);
     await reload();
     if (failed.length) setError(`Не упаковано ${list.length - packedKb} КБ — ${failed.join("; ")}`);
     setBusy("");

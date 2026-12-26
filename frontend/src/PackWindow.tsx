@@ -122,7 +122,9 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
   const packKey = useRef(crypto.randomUUID());
   const packSignature = useRef("");
   const [pending, setPending] = useState<{ shipment: Shipment; step: PackStep; boxBody: unknown[]; docs: boolean } | null>(null);
-  const headWarnings = useRef<string[]>([]);  // слова сервера о данных отправки: «перепечатайте PL…, DN…»
+  // Слова сервера обо всех шагах упаковки («перепечатайте PL…», «прежняя доставка осталась в…») — в сообщении об успехе, и после повтора шага.
+  const headWarnings = useRef<string[]>([]);
+  const say = (said: string[]) => { headWarnings.current = [...new Set([...headWarnings.current, ...said])]; };
   // Доставка КБ обновляется сама при открытии окна (кнопки «Обновить доставку КБ» больше нет).
   useEffect(() => {
     let live = true;
@@ -207,7 +209,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
         step = "Данные отправки";
       }
       if (step === "Данные отправки") {
-        if (Object.keys(draft).length || Object.keys(chosenRecords).length) shipment = await saveShipment(shipment as DispatchShipment, draft, chosenRecords, (said) => { headWarnings.current = said; }) as Shipment;
+        if (Object.keys(draft).length || Object.keys(chosenRecords).length) shipment = await saveShipment(shipment as DispatchShipment, draft, chosenRecords, say) as Shipment;
         step = "PL";
       }
       if (step === "PL" && docs) {
@@ -271,11 +273,10 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
     void mutate(`pack:${project}`, async () => {
       let shipment: Shipment;
       let reissued = false;
-      let warning = "";
       try {
         // The server resolves all selected KBs and freezes the destination for this consignment.
         const result = await shippingApi.projectShip({ project, addressee_version: addresseeVersion ?? 0, lines, ship: false, ...into, ...(confirmBeyond ? { confirm_beyond_order: true } : {}) }, packKey.current);
-        shipment = result.shipment; reissued = Boolean(result.reissued); warning = result.warning ?? "";
+        shipment = result.shipment; reissued = Boolean(result.reissued); if (result.warning) say([result.warning]);
       } catch (reason) {
         // Сверх остатка заказа — не отказ: окно спрашивает, подтверждение повторяет упаковку.
         const info = beyondOrder(reason);
@@ -296,13 +297,13 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
       if (!target) return { shipment: await finish(shipment, "Короба", boxBody, draft, records) };
       // В существующую: сервер положил добавленное новым местом в конец; своя раскладка — прежние места + набранные здесь.
       const placed = [...shipment.boxes.slice(0, -1).map(boxBodyOf), ...boxBody];
-      return { shipment: await finish(shipment, typedBoxes ? "Короба" : "Данные отправки", placed, draft, records, false), into: true, reissued, warning };
+      return { shipment: await finish(shipment, typedBoxes ? "Короба" : "Данные отправки", placed, draft, records, false), into: true, reissued };
     }, (outcome) => {
       if ((outcome as { beyond?: BeyondOrder }).beyond) return { warning: "" };
-      const { shipment, into: added, reissued, warning } = outcome as { shipment: Shipment; into?: boolean; reissued?: boolean; warning?: string };
+      const { shipment, into: added, reissued } = outcome as { shipment: Shipment; into?: boolean; reissued?: boolean };
       if (!added) return `Упаковано: ${[project, shipment.pl_number].filter(Boolean).join(" · ")}${headSaid()}`;
       return `Добавлено в ${shipment.pl_number || shipmentTitle(shipment)}: ${totals.map((item) => item.index).join(", ")} · ${formatNumber(total)} шт`
-        + (reissued ? ". Состав PL/DN изменился — перепечатайте PL, DN и этикетки коробов" : "") + (warning ? `. ${warning}` : "") + headSaid();
+        + (reissued ? ". Состав PL/DN изменился — перепечатайте PL, DN и этикетки коробов" : "") + headSaid();
     });
   };
 
