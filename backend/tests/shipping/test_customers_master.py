@@ -724,6 +724,25 @@ def test_editors_of_shipments_write_and_readers_only_read(env):
     assert client.get(URL).status_code == 403
 
 
+def test_directory_commands_never_touch_a_shipment_or_a_card(env):
+    client, sessions = env
+    create(client, "Заказчик")
+    good = _stock(client)
+    card = _card(client, receiver="Заказчик", shipping_point="г. Тула, ул. Мира, д. 1", contact="Иванов Иван")
+    version = _decide(client)["version"] or card["version"]
+    assert _ship(client, _body([(good, "2")], addressee_version=version)).status_code == 200
+    with sessions() as session:
+        assert session.query(ShipmentRow).count() == 1
+        shipment = session.scalar(select(ShipmentRow))
+        assert (shipment.customer_id, shipment.address_id, shipment.contact_id) == (None, None, None)
+    before = dump(sessions)["shipments"], client.get("/api/shipping/project-addressees").json()
+    (customer,) = client.get(URL).json()["customers"]
+    customer = ok(sort(client, customer, value(customer, "address"), "add"))
+    customer = ok(edit(client, customer, name="ООО «Лютик»", inn=INN))
+    ok(client.post(f"{URL}/{customer['id']}/archive", json={"version": customer["version"]}))
+    assert (dump(sessions)["shipments"], client.get("/api/shipping/project-addressees").json()) == before
+
+
 # ------------------------------------------------------------------ команда × действующий / архивный / чужая запись
 
 COMMANDS = {  # имя: (метод, путь, тело); {a} адрес, {b} адрес в архиве, {p} получатель, {q} получатель в архиве, {v}/{w} значения

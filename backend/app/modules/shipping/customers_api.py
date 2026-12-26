@@ -18,8 +18,7 @@ from app.shared.http_auth import Principal, shipping_view_principal
 from .customers import CustomerSummary, OldValue, Usage
 from .customers_application import (
     ADDED, ADDRESS, CONTACT, HIDDEN, SAME, By, LooseName, add_record, archive_customer, archive_record, claim_customer_name,
-    create_customer, create_from_name, customer_of_project, edit_customer, edit_record, names_without_customer, return_value,
-    set_main_record, sort_value,
+    create_customer, create_from_name, edit_customer, edit_record, names_without_customer, return_value, set_main_record, sort_value,
 )
 from .domain import DeliveryTerms
 
@@ -61,7 +60,7 @@ class NewContact(ContactFields):
 
 
 class NamePayload(_Payload):
-    """Название, как оно стоит на проекте или отправке."""
+    """Название ровно как в списке «без заказчика» — как оно стоит на проекте или отправке, с «ИНН …»."""
 
     source: str = Field(min_length=1, max_length=1000)
 
@@ -170,23 +169,13 @@ def add_customer_routes(router: APIRouter, *, editor: Callable, uow_factory: Cal
     # Раньше «/customers/{customer_id}»: иначе «names-without-customer» читалось бы как номер заказчика.
     @router.get("/customers/names-without-customer")
     def loose_names(_principal: Reader, uow: Uow) -> dict:
-        """Названия на проектах и отправках, за которыми нет действующего заказчика справочника."""
+        """Названия на проектах и отправках, за которыми нет действующего заказчика справочника; `name` — для `source`."""
         with uow() as opened: found = run(lambda: names_without_customer(opened))
         return {"names": [_loose_result(item) for item in found]}
 
-    @router.get("/customers/of-project")
-    def project_owner(
-        _principal: Reader, uow: Uow, project: Annotated[str, Query(max_length=255)] = "",
-        name: Annotated[str, Query(max_length=512)] = "",
-    ) -> dict:
-        """Заказчик справочника для карточки проекта или отправки — чьи адреса и получателей предлагать. Нет его — `name`,
-        как написано на проекте, и `reason` (`unknown` / `ambiguous` / `archived`)."""
-        with uow() as opened: row, shown, reason = run(lambda: customer_of_project(opened, project, name))
-        return {"customer": customer_result(row) if row is not None else None, "name": shown, "reason": reason or None}
-
     @router.post("/customers/from-name")
     def from_name(payload: FromNamePayload, principal: Editor, now: Now, uow: Uow) -> dict:
-        """«Завести заказчика из названия» — со справочника, карточки проекта или отправки; проекты привязаны."""
+        """«Завести заказчика из названия»: проекты с ним привязаны к новому."""
         fields = {key: value for key, value in _sent(payload).items() if key != "source"}
         return answer(lambda: create_from_name(payload.source, fields, By(principal.actor, now), uow()))
 

@@ -24,15 +24,14 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 import app.main  # noqa: F401 — вся схема
 from app.modules.shipping.api import _run
 from app.modules.shipping.customers_application import (
-    ADDRESS, CONTACT, By, add_record, archive_customer, create_customer, edit_customer, edit_record, set_main_record, sort_value,
+    ADDRESS, CONTACT, By, add_record, archive_customer, claim_customer_name, create_customer, create_from_name, edit_customer,
+    set_main_record, sort_value,
 )
 from app.modules.shipping.customers_infrastructure import (
     CustomerAddressRow, CustomerContactRow, CustomerNameRow, CustomerProjectRow, CustomerRow, CustomerUseRow, SqlAlchemyCustomerDirectory,
 )
-from app.modules.shipping.application import SetProjectAddresseeCommand, set_project_addressee
 from app.modules.shipping.infrastructure import (
-    FinishedGoodRow, ItemAddresseeRow, ProjectAddresseeRow, ShipmentBoxRow, ShipmentLineLotRow, ShipmentLineRow, ShipmentRow,
-    SqlAlchemyShippingUnitOfWork,
+    FinishedGoodRow, ItemAddresseeRow, ProjectAddresseeRow, ShipmentRow, SqlAlchemyShippingUnitOfWork,
 )
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, Base
@@ -49,10 +48,10 @@ _DEFER = """
 
 
 def _create_tables(engine) -> None:
-    """Только таблицы справочника, те, что на него ссылаются, и их родители: вся схема на каждый тест — минуты."""
+    """Только таблицы справочника, те, что с ним работают, и их родители: вся схема на каждый тест — минуты."""
     needed, queue = set(), [row_class.__table__ for row_class in (
         CustomerRow, CustomerNameRow, CustomerAddressRow, CustomerContactRow, CustomerUseRow, CustomerProjectRow, FinishedGoodRow,
-        ShipmentRow, ShipmentLineRow, ShipmentLineLotRow, ShipmentBoxRow, ProjectAddresseeRow, ItemAddresseeRow, AuditEventRow)]
+        ShipmentRow, ProjectAddresseeRow, ItemAddresseeRow, AuditEventRow)]
     while queue:
         table = queue.pop()
         if table not in needed:
@@ -322,7 +321,7 @@ def test_two_writers_of_one_name_leave_one_customer(sessions):
     first, second = race(sessions, lambda uow: create_customer({"name": "ООО «Ромашка»"}, BY, uow),
                          lambda uow: create_customer({"name": "Ромашка"}, BY, uow))
     assert first.name == "ООО «Ромашка»"
-    assert isinstance(second, HTTPException) and second.status_code == 409 and "обновите данные" in second.detail
+    assert isinstance(second, HTTPException) and second.status_code == 409 and "уже есть" in second.detail
     with sessions() as session:
         assert session.scalar(select(func.count()).select_from(CustomerRow)) == 1
         assert [str(row.customer_id) for row in session.scalars(select(CustomerNameRow))] == [first.id]
@@ -392,29 +391,46 @@ def test_a_card_saved_while_its_customer_is_created_is_not_refused(sessions):
         assert session.scalar(select(func.count()).select_from(CustomerUseRow)) == 0
 
 
-@pytest.mark.parametrize("card_first", [True, False])
-def test_a_record_edited_while_a_card_takes_it(sessions, card_first):
-    """Карточка берёт запись, пока её правят: ссылка и текст всегда из одного и того же — кто бы ни был первым."""
-    made = create_customer({"name": "ООО «Ромашка»"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
-    owner = UUID(made.id)
-    made = add_record(ADDRESS, owner, {"text": "г. Тула, ул. Мира, д. 1"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
-    place = UUID(made.address_records[0].id)
+def _project(sessions, name, project="901К.1"):
     with sessions() as session:
-        session.add(CustomerProjectRow(project_key="901К.1", customer_id=owner, project="901К.1", linked_at=NOW))
+        session.add(FinishedGoodRow(
+            id=uuid4(), version=1, project=project, item_index="КБ1", customer=name, article="A", name="Жгут", ordered=5, unit="шт",
+            accepted=0, shipped=0, note=""))
         session.commit()
 
-    def take(uow):
-        return set_project_addressee(SetProjectAddresseeCommand("901К.1", {"address_id": place}, 0, BY.actor, NOW), uow)
 
-    def change(uow):
-        return edit_record(ADDRESS, owner, place, 1, {"text": "г. Тула, ул. Мира, д. 2"}, BY, uow)
-
-    results = race(sessions, *((take, change) if card_first else (change, take)))
-    assert not isinstance(results[0], HTTPException)
+@pytest.mark.parametrize("on_a_project", [True, False])  # название только на отправке — запирать нечего, кроме него самого
+@pytest.mark.parametrize("source", ["ООО «Клевер»", "Клевер завод, ИНН 7700000016"])
+def test_two_managers_settle_one_name(sessions, source, on_a_project):
+    """Кто первый, тот и решил: второй получает 409 с именем заказчика — заводил он, относил к своему или правил название."""
+    if on_a_project:
+        _project(sessions, source)
+    mine = create_customer({"name": "ООО «Ромашка»"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    other = create_customer({"name": "АО «Василёк»"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    results = race(sessions, lambda uow: create_from_name(source, {}, BY, uow), lambda uow: create_from_name(source, {}, BY, uow))
+    assert results[1].status_code == 409 and results[1].detail == f"Название уже отнесено к заказчику «{results[0].name}»"
     with sessions() as session:
-        card, record = session.get(ProjectAddresseeRow, "901К.1"), session.get(CustomerAddressRow, place)
-        if card is not None:  # вторая, проиграв, отказывает целиком («повторите»), а не оставляет старый текст с новой записью
-            assert (card.address_id, card.shipping_point) == (place, record.text)
+        assert session.scalar(select(func.count()).select_from(CustomerRow)) == 3
+        for table in (CustomerProjectRow, CustomerNameRow):
+            session.execute(table.__table__.delete().where(table.customer_id == UUID(results[0].id)))
+        session.execute(CustomerRow.__table__.delete().where(CustomerRow.id == UUID(results[0].id)))
+        session.commit()
+    results = race(sessions, lambda uow: claim_customer_name(UUID(mine.id), source, BY, uow),
+                   lambda uow: claim_customer_name(UUID(other.id), source, BY, uow))
+    assert results[1].status_code == 409 and results[1].detail == "Название уже отнесено к заказчику «ООО «Ромашка»»"
+    with sessions() as session:
+        links = {str(row.customer_id) for row in session.scalars(select(CustomerProjectRow))}
+        assert links == ({mine.id} if on_a_project else set())
+
+
+def test_a_name_typed_by_hand_meets_the_same_name_from_a_project(sessions):
+    """Один заводит «Клевер» в справочнике с ИНН, другой — из названия без ИНН: двух действующих не бывает."""
+    _project(sessions, "Клевер")
+    results = race(sessions, lambda uow: create_customer({"name": "ООО «Клевер»", "inn": INN}, BY, uow),
+                   lambda uow: create_from_name("Клевер", {}, BY, uow))
+    assert results[1].status_code == 409 and "ООО «Клевер»" in results[1].detail
+    with sessions() as session:
+        assert session.scalar(select(func.count()).select_from(CustomerRow)) == 1
 
 
 def test_a_shipment_saved_while_its_value_is_sorted_keeps_both(sessions):

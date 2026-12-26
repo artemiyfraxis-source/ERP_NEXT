@@ -17,6 +17,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from app.shared.advisory_lock import lock_key
 from app.shared.persistence import Base, lost_race
 from app.shared.project_number import normalize_project_number
 
@@ -291,7 +292,19 @@ class SqlAlchemyCustomerDirectory:
     def project_keys(self, customer_id: UUID) -> list[str]:
         return list(self.session.scalars(select(CustomerProjectRow.project_key).where(CustomerProjectRow.customer_id == customer_id)))
 
+    def loaded(self) -> SqlAlchemyCustomerDirectory:
+        """Тот же справочник, прочитанный целиком: поиск по сотне названий — без запроса на каждое. Только для чтения."""
+        return _LoadedDirectory(self.session)
+
     # ----- запись
+    def lock_name(self, name: object) -> None:
+        """Чьё это написание, решает одна команда за раз: вторая ждёт и видит решение первой. Раньше замка заказчика."""
+        connection = self.session.connection()
+        if connection.dialect.name == "postgresql":
+            self.session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key("shipping-customer-name", customer_key(name))})
+        elif not connection.connection.driver_connection.in_transaction:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+
     def claim_name(self, customer: CustomerRow, now: datetime, name: str | None = None) -> None:
         """Написание — в список написаний заказчика: нынешнее название или `name`; прежние там остаются."""
         self.session.flush()
@@ -333,6 +346,17 @@ class SqlAlchemyCustomerDirectory:
         elif link.customer_id != customer.id:
             link.customer_id, link.project, link.linked_at = customer.id, project.strip(), now
         self.session.flush()
+
+    def unlink_project(self, project: str, name: object) -> None:
+        """Проект теперь у заказчика, которого в справочнике нет: связь с прежним снимается, иначе проект «Б» получал бы
+        подсказки «А». Название, которое носит или носил сам прежний (он в архиве, у него есть тёзка), связь не трогает."""
+        link = self.session.get(CustomerProjectRow, normalize_project_number(project))
+        if link is None:
+            return
+        holders = [*self.claimants(customer_key(name)), *self.by_inn(extract_inn(name) or "")]
+        if all(row.id != link.customer_id for row in holders):
+            self.session.delete(link)
+            self.session.flush()
 
     def _use(self, customer: CustomerRow, kind: str, key: str, value: str, extra: str, project: str, now: datetime, uses: int) -> None:
         if not key or not value:
@@ -382,6 +406,8 @@ class SqlAlchemyCustomerDirectory:
     ) -> CustomerRow | None:
         row = self.known(customer, inn)
         if row is None:
+            if project and customer.strip():
+                self.unlink_project(project, customer)
             return None
         address, contact, carrier = ("" if is_pickup(value) else value for value in (address, contact, carrier))
         if project:
@@ -436,16 +462,6 @@ class SqlAlchemyCustomerDirectory:
         row_class = RECORDS[kind]
         return self.session.scalar(select(row_class).where(row_class.id == record_id, row_class.customer_id == customer_id)
                                    .execution_options(populate_existing=True))
-
-    def value(self, customer_id: UUID, value_id: UUID) -> CustomerUseRow | None:
-        """Накопленное значение без замка — чтобы узнать, что запереть; решают по `locked_value`."""
-        return self.session.scalar(select(CustomerUseRow).where(CustomerUseRow.id == value_id, CustomerUseRow.customer_id == customer_id))
-
-    def record_by_id(self, kind: str, record_id: UUID):
-        return self.session.get(RECORDS[kind], record_id)
-
-    def customer(self, customer_id: UUID) -> CustomerRow | None:
-        return self.session.get(CustomerRow, customer_id)
 
     def records(self, kind: str, customer_id: UUID) -> list:
         row_class = RECORDS[kind]
@@ -522,3 +538,27 @@ class SqlAlchemyCustomerDirectory:
                     decided_at=use.decided_at, decided_by=use.decided_by, version=use.version) for use in mine),
             ))
         return result
+
+
+class _LoadedDirectory(SqlAlchemyCustomerDirectory):
+    """Все заказчики и их написания в памяти; правила поиска — те же."""
+
+    def __init__(self, session: Session):
+        super().__init__(session)
+        rows = {row.id: row for row in session.scalars(select(CustomerRow).order_by(CustomerRow.updated_at.desc()))}
+        self._by_inn: dict[str, list[CustomerRow]] = {}
+        called: dict[str, dict[UUID, CustomerRow]] = {}
+        for row in rows.values():
+            called.setdefault(row.name_key, {})[row.id] = row
+            if row.inn:
+                self._by_inn.setdefault(row.inn, []).append(row)
+        for claim in session.scalars(select(CustomerNameRow)):
+            if claim.customer_id in rows:
+                called.setdefault(claim.name_key, {})[claim.customer_id] = rows[claim.customer_id]
+        self._claimants = {key: list(holders.values()) for key, holders in called.items()}
+
+    def by_inn(self, inn: str) -> list[CustomerRow]:
+        return sorted(self._by_inn.get(inn, ()), key=lambda row: row.archived_at is not None)
+
+    def claimants(self, key: str) -> list[CustomerRow]:
+        return self._claimants.get(key, [])
