@@ -54,7 +54,7 @@ from .scan_reading import (
     reading_from_json,
     reading_json,
 )
-from .upd_lines import line_answer, line_from_item, snap_articles
+from .upd_lines import line_answer, line_from_item, snap_articles, split_row
 
 OCR_LINES = "Строки прочитаны со скана ({count}) — сверьте артикулы и количество"
 FAILED = "УПД не удалось распознать — заполните вручную"
@@ -130,7 +130,7 @@ def scan_answer(sources: ScanSources, link: str, reading: ScanReading) -> dict:
         for index, raw in enumerate(reading.lines, 1):
             raw_names.setdefault(receipt_learning.item_key(raw.name), []).append((index, line_answer(raw)))
         names = [receipt_learning.item_key(line.get("name", "")) for line in document["lines"]]
-        for index, line in enumerate(document["lines"], 1):
+        for index, line in enumerate(map(split_row, document["lines"]), 1):
             key = names[index - 1]
             matches = raw_names.get(key, [])
             matched = same_supplier and len(matches) == 1 and names.count(key) == 1

@@ -1,0 +1,2 @@
+(()=>{const st=document.querySelector('.vb-stand'); const d=document.createElement('div'); d.style.cssText='display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:6px var(--pad);border-top:1px solid var(--sheet-line);font-size:var(--fs-body)';
+d.innerHTML='<span style="color:var(--muted-foreground)">Кабели на портах</span><span>по номеру: <b>ВО.918</b> на порту 1, <b>ВО.919</b> на порту 2</span><button class="secondary" style="min-height:44px;padding:4px 16px">Поменять местами…</button>'; st.querySelector('.vb-scroll').after(d);})()

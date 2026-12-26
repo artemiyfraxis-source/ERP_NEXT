@@ -9,7 +9,7 @@ from typing import Any, Iterable, Mapping
 from app.modules.references.domain import TERMINAL_TABS, TechOperationRecord, TechOperationTab
 from app.modules.references.lugs import LUG, ter_kind_of
 from app.modules.techcards.connector_housings import housing_of, normalize_article
-from app.shared.article_maker import split_article_maker
+from app.shared.article_maker import split_article_cell
 
 
 # Stock05.gs STOCK05_COAX_FAM_RE_ (SUPPLYMAP 39a5a97): ISMA and the 2.92 / 3.5 mm precision families.
@@ -147,7 +147,7 @@ def _without_supplier(value: str) -> str:
     """The «@SUPPLIER …» tail (0039012025@MOLEX) is not part of the article: the shared split first («##6000»,
     «упаковка … шт» go too), then — for inference only — any «@…» tail it leaves as not a maker
     («0510210700@MOLEX SH12501-7Y china (на тесты)» is still read as 0510210700)."""
-    return _SUPPLIER_TAIL.sub("", split_article_maker(value).article, count=1)
+    return _SUPPLIER_TAIL.sub("", split_article_cell(value).article, count=1)
 
 
 def _sex(code: str) -> str:

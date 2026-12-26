@@ -4,7 +4,7 @@ import { formatMoment, formatNumber } from "./format";
 import { connectionPrompt } from "./VnaBench";
 import { CalibrationProgress, VerdictBoard } from "./VnaWizard";
 import { qualityApi, type QcVnaSessionInfo } from "./qualityApi";
-import { REFUSAL_FALLBACK, chainChanged, refusalText, standRefused, vnaBenchApi, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
+import { REFUSAL_FALLBACK, chainChanged, refusalText, seenCables, standRefused, vnaBenchApi, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
 import { useConfirm } from "./useConfirm";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
 import { benchItem, benchMainAction, benchTargetKey, onCables } from "./vnaBenchWorkflow";
@@ -131,7 +131,7 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
     if (session && session.owned !== false && !await confirmClose(session, "Закрыть открытый сеанс ВАЦ и настроить прибор под это задание?")) return;
     void act("open", async () => {
       if (session && session.owned !== false) await vnaBenchApi.close(session.id, versionOf(session));
-      const next = await vnaBenchApi.startSession({ assembly: { task_id: taskId } });
+      const next = await vnaBenchApi.startSession({ assembly: { task_id: taskId }, ...(session ? {} : seenCables(state)) });
       if (next.session) openedHere.current = next.session.id;
       return next;
     });

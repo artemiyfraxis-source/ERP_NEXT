@@ -1,36 +1,97 @@
-"""Хранимый справочник заказчиков отгрузки: одна строка на заказчика, его адреса, получатели и ТК с числом применений.
+"""Справочник заказчиков отгрузки: заказчик с реквизитами, его названия, адреса и получатели — их ведёт человек
+(0279, `customers_application`) — и накопленные значения `shipping_customer_uses`.
 
-Заполняется сам: при каждой записи данных доставки проекта или отправки (`SqlAlchemyCustomerDirectory.remember`) и
-разовым дозаполнением `customers_backfill`. Это производные данные — всё восстанавливается из карточек и отправок."""
+Накопленное пополняется само: при каждой записи данных доставки проекта или отправки (`SqlAlchemyCustomerDirectory.remember`)
+и дозаполнением `customers_backfill`; его значения и число применений восстанавливаются из карточек и отправок. Решения
+человека о них (`decision`), реквизиты, адреса и получатели — исходные данные: больше их взять неоткуда."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, Uuid, select, text
+from sqlalchemy import (
+    Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, UniqueConstraint, Uuid,
+    false, func, or_, select, text, union,
+)
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from app.shared.persistence import Base
+from app.shared.persistence import AuditEventRow, Base, lost_race
 from app.shared.project_number import normalize_project_number
 
 from .customers import (
-    CustomerSummary, Usage, address_key, bounded_key, clean_name, contact_key, customer_key, extract_inn, is_generic_name, valid_inn,
+    AddressRecord, ContactRecord, CustomerShipment, CustomerSummary, OldValue, Usage, address_key, bounded_key, clean_name, contact_key, customer_key, extract_inn, is_generic_name, valid_inn,
 )
+from .domain import ShipmentStatus
 from .normalize_rules import normalize_address
 
 USE_KINDS = ("address", "contact", "carrier")
 
 
+# Литералы — те же, что в миграции 0279. Выражения NULL-безопасны: CHECK с неизвестным результатом база пропускает.
+CUSTOMER_CHECKS = {
+    "ck_shipping_customers_inn": "inn IS NULL OR length(inn) IN (10, 12)",
+    "ck_shipping_customers_name": "name_key <> '' AND name <> ''",
+    "ck_shipping_customers_inn_digits": "inn IS NULL OR trim(inn, '0123456789') = ''",
+    "ck_shipping_customers_kpp": (
+        "kpp IS NULL OR (inn IS NOT NULL AND length(inn) = 10 AND length(kpp) = 9 "
+        "AND trim(kpp, '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ') = '')"),
+    "ck_shipping_customers_terms": "default_terms IS NULL OR default_terms IN ('САМОВЫВОЗ', 'ДОСТАВКА ТК')",
+    # Самовывоз — способ доставки: ТК при нём нет.
+    "ck_shipping_customers_carrier": "default_carrier = '' OR default_terms IS NULL OR default_terms <> 'САМОВЫВОЗ'",
+    "ck_shipping_customers_verified": (
+        "(verified_at IS NULL AND verified_by = '') OR (verified_at IS NOT NULL AND verified_by <> '')"),
+    "ck_shipping_customers_version": "version >= 1",
+}
+NAME_CHECKS = {"ck_shipping_customer_names_name": "name_key <> '' AND name <> ''"}
+ADDRESS_CHECKS = {
+    "ck_shipping_customer_addresses_text": "trim(text) <> '' AND key <> ''",
+    "ck_shipping_customer_addresses_main": "NOT (is_main AND archived_at IS NOT NULL)",
+    "ck_shipping_customer_addresses_version": "version >= 1",
+}
+CONTACT_CHECKS = {
+    "ck_shipping_customer_contacts_person": "trim(person) <> '' AND key <> ''",
+    "ck_shipping_customer_contacts_main": "NOT (is_main AND archived_at IS NOT NULL)",
+    "ck_shipping_customer_contacts_version": "version >= 1",
+}
+USE_CHECKS = {
+    "ck_shipping_customer_uses_kind": "kind IN ('address', 'contact', 'carrier')",
+    "ck_shipping_customer_uses_value": "uses >= 1 AND key <> '' AND value <> ''",
+    "ck_shipping_customer_uses_decision": "decision IS NULL OR decision IN ('added', 'same', 'hidden')",
+    "ck_shipping_customer_uses_decided": (
+        "(decision IS NULL AND decided_at IS NULL AND decided_by = '') OR "
+        "(decision IS NOT NULL AND decided_at IS NOT NULL AND decided_by <> '')"),
+    # Решение и запись справочника — вместе: адрес у адреса, получатель у получателя, у ТК и «убрать» записи нет.
+    "ck_shipping_customer_uses_record": (
+        "((decision IS NULL OR decision = 'hidden') AND address_id IS NULL AND contact_id IS NULL) OR "
+        "(decision IS NOT NULL AND decision IN ('added', 'same') AND ("
+        "(kind = 'address' AND address_id IS NOT NULL AND contact_id IS NULL) OR "
+        "(kind = 'contact' AND contact_id IS NOT NULL AND address_id IS NULL))) OR "
+        "(decision IS NOT NULL AND decision = 'added' AND kind = 'carrier' AND address_id IS NULL AND contact_id IS NULL)"),
+    "ck_shipping_customer_uses_record_version": (
+        "record_version IS NULL OR (decision IS NOT NULL AND decision = 'added' AND kind <> 'carrier')"),
+    "ck_shipping_customer_uses_sets_carrier": "NOT sets_carrier OR (decision IS NOT NULL AND decision = 'added' AND kind = 'carrier')",
+    "ck_shipping_customer_uses_version": "version >= 1",
+}
+
+
+def _checks(checks: dict[str, str]) -> tuple[CheckConstraint, ...]:
+    return tuple(CheckConstraint(sql, name=name) for name, sql in checks.items())
+
+
+def _partial(name: str, *columns: str, where: str) -> Index:
+    return Index(name, *columns, unique=True, sqlite_where=text(where), postgresql_where=text(where))
+
+
 class CustomerRow(Base):
+    """`version` растёт от правки записи; накопление (`remember`) её не двигает, кроме узнанного из текста ИНН."""
+
     __tablename__ = "shipping_customers"
     __table_args__ = (
-        UniqueConstraint("inn", name="ux_shipping_customers_inn"),
-        Index("ux_shipping_customers_name_key_no_inn", "name_key", unique=True,
-              sqlite_where=text("inn IS NULL"), postgresql_where=text("inn IS NULL")),
-        CheckConstraint("inn IS NULL OR length(inn) IN (10, 12)", name="ck_shipping_customers_inn"),
-        CheckConstraint("name_key <> '' AND name <> ''", name="ck_shipping_customers_name"),
+        _partial("ux_shipping_customers_live_inn", "inn", where="archived_at IS NULL"),
+        _partial("ux_shipping_customers_live_name_no_inn", "name_key", where="inn IS NULL AND archived_at IS NULL"),
+        *_checks(CUSTOMER_CHECKS),
     )
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     inn: Mapped[str | None] = mapped_column(String(12), nullable=True)
@@ -40,14 +101,96 @@ class CustomerRow(Base):
     upd_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    kpp: Mapped[str | None] = mapped_column(String(9), nullable=True)
+    comment: Mapped[str] = mapped_column(Text(), nullable=False, default="", server_default="")
+    default_terms: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    default_carrier: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    verified_by: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
+
+
+class CustomerNameRow(Base):
+    """Заказчика так называют или называли: по строке на каждое его написание, прежние остаются. Чьё написание сейчас —
+    не хранится, а выводится при чтении (`SqlAlchemyCustomerDirectory.owner`)."""
+
+    __tablename__ = "shipping_customer_names"
+    __table_args__ = _checks(NAME_CHECKS)
+    customer_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("shipping_customers.id", name="fk_shipping_customer_names_customer", ondelete="CASCADE"), primary_key=True)
+    name_key: Mapped[str] = mapped_column(String(512), primary_key=True, index=True)
+    name: Mapped[str] = mapped_column(String(512), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class CustomerAddressRow(Base):
+    __tablename__ = "shipping_customer_addresses"
+    __table_args__ = (
+        UniqueConstraint("id", "customer_id", name="uq_shipping_customer_addresses_owner"),  # цель составных ключей
+        _partial("ux_shipping_customer_addresses_live_key", "customer_id", "key", where="archived_at IS NULL"),
+        _partial("ux_shipping_customer_addresses_main", "customer_id", where="is_main"),
+        *_checks(ADDRESS_CHECKS),
+    )
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    customer_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("shipping_customers.id", name="fk_shipping_customer_addresses_customer", ondelete="RESTRICT"),
+        nullable=False, index=True)
+    text: Mapped[str] = mapped_column(Text(), nullable=False)
+    key: Mapped[str] = mapped_column(String(512), nullable=False)
+    consignee: Mapped[str] = mapped_column(String(512), nullable=False, default="", server_default="")
+    comment: Mapped[str] = mapped_column(Text(), nullable=False, default="", server_default="")
+    is_main: Mapped[bool] = mapped_column(Boolean(), nullable=False, default=False)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
+
+
+class CustomerContactRow(Base):
+    __tablename__ = "shipping_customer_contacts"
+    __table_args__ = (
+        UniqueConstraint("id", "customer_id", name="uq_shipping_customer_contacts_owner"),
+        ForeignKeyConstraint(["address_id", "customer_id"],
+                             ["shipping_customer_addresses.id", "shipping_customer_addresses.customer_id"],
+                             name="fk_shipping_customer_contacts_address", ondelete="RESTRICT"),
+        _partial("ux_shipping_customer_contacts_live_key", "customer_id", "key", where="archived_at IS NULL"),
+        _partial("ux_shipping_customer_contacts_main", "customer_id", where="is_main"),
+        *_checks(CONTACT_CHECKS),
+    )
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    customer_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("shipping_customers.id", name="fk_shipping_customer_contacts_customer", ondelete="RESTRICT"),
+        nullable=False, index=True)
+    person: Mapped[str] = mapped_column(String(255), nullable=False)
+    phone: Mapped[str] = mapped_column(String(128), nullable=False, default="", server_default="")
+    key: Mapped[str] = mapped_column(String(512), nullable=False)
+    address_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True, index=True)
+    is_main: Mapped[bool] = mapped_column(Boolean(), nullable=False, default=False)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
 
 
 class CustomerUseRow(Base):
+    """Накопленное значение заказчика и решение человека о нём: `added` — из него сделана запись справочника (у ТК —
+    ТК заказчика по умолчанию), `same` — это уже имеющаяся запись, `hidden` — убрано; NULL — не разобрано.
+    `record_version` — версия записи сразу после «добавить»: пока она та же, возврат убирает и запись.
+    `sets_carrier` — нынешнюю ТК заказчика поставило это значение; человек сменил ТК — отметка снята."""
+
     __tablename__ = "shipping_customer_uses"
     __table_args__ = (
         UniqueConstraint("customer_id", "kind", "key", name="ux_shipping_customer_uses_key"),
-        CheckConstraint("kind IN ('address', 'contact', 'carrier')", name="ck_shipping_customer_uses_kind"),
-        CheckConstraint("uses >= 1 AND key <> '' AND value <> ''", name="ck_shipping_customer_uses_value"),
+        ForeignKeyConstraint(["address_id", "customer_id"],
+                             ["shipping_customer_addresses.id", "shipping_customer_addresses.customer_id"],
+                             name="fk_shipping_customer_uses_address", ondelete="RESTRICT"),
+        ForeignKeyConstraint(["contact_id", "customer_id"],
+                             ["shipping_customer_contacts.id", "shipping_customer_contacts.customer_id"],
+                             name="fk_shipping_customer_uses_contact", ondelete="RESTRICT"),
+        _partial("ux_shipping_customer_uses_sets_carrier", "customer_id", where="sets_carrier"),
+        *_checks(USE_CHECKS),
     )
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     customer_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("shipping_customers.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -58,6 +201,15 @@ class CustomerUseRow(Base):
     uses: Mapped[int] = mapped_column(Integer, nullable=False)
     last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     last_project: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    decision: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    address_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True, index=True)
+    contact_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True, index=True)
+    record_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sets_carrier: Mapped[bool] = mapped_column(Boolean(), nullable=False, default=False, server_default=false())
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decided_by: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
 
 
 class CustomerProjectRow(Base):
@@ -69,8 +221,27 @@ class CustomerProjectRow(Base):
     linked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+RECORDS = {"address": CustomerAddressRow, "contact": CustomerContactRow}
+
+
 def _naive(value: datetime) -> datetime:
     return value.replace(tzinfo=None) if value.tzinfo else value
+
+
+def _shipment_owners():
+    """Чья отправка: записан заказчик (`shipments.customer_id`) — его и только его; не записан — тех, к кому привязан проект
+    любой её позиции. Отменённые ничьи. Пара (заказчик, отправка) — одна, сколько бы позиций и проектов ни подошло."""
+    from .infrastructure import ShipmentLineRow, ShipmentRow  # он сам берёт отсюда справочник
+
+    live = ShipmentRow.status != ShipmentStatus.CANCELLED.value
+    return union(
+        select(ShipmentRow.customer_id.label("customer_id"), ShipmentRow.id.label("shipment_id"))
+        .where(ShipmentRow.customer_id.is_not(None), live),
+        select(CustomerProjectRow.customer_id, ShipmentRow.id)
+        .join(ShipmentLineRow, ShipmentLineRow.project_key == CustomerProjectRow.project_key)
+        .join(ShipmentRow, ShipmentRow.id == ShipmentLineRow.shipment_id)
+        .where(ShipmentRow.customer_id.is_(None), live),
+    ).subquery()
 
 
 class SqlAlchemyCustomerDirectory:
@@ -79,30 +250,56 @@ class SqlAlchemyCustomerDirectory:
 
     # ----- поиск
     def find(self, name: object, inn: object = None) -> CustomerRow | None:
-        """По ИНН; без ИНН (или если по нему нет) — по названию: сперва заказчик без ИНН, затем свежий с ИНН."""
+        """Действующий заказчик: по ИНН; без ИНН — чьё это написание сейчас."""
         number = valid_inn(inn) or extract_inn(name)
         if number:
-            row = self.session.scalar(select(CustomerRow).where(CustomerRow.inn == number))
-            if row is not None:
+            row = next(iter(self.by_inn(number)), None)
+            if row is not None and row.archived_at is None:
                 return row
         key = customer_key(name)
         if not key:
             return None
-        rows = list(self.session.scalars(select(CustomerRow).where(CustomerRow.name_key == key).order_by(CustomerRow.updated_at.desc())))
-        without = next((row for row in rows if row.inn is None), None)
-        if number and is_generic_name(name):
-            return None  # «ИП Иванов» без ИНН — не конкретный заказчик: чужой ИНН к нему не приписываем
-        if number or without is not None:  # свой ИНН у записи — подходит лишь заказчик без известного ИНН; иначе он единственный без ИНН
-            return without
-        # Без ИНН среди нескольких одноимённых заказчиков с разными ИНН выбирать нельзя: не угадываем.
-        return rows[0] if len(rows) == 1 else None
+        row = self.owner(key)
+        # Свой ИНН у записи подходит лишь заказчику без известного ИНН; «ИП Иванов» без ИНН — не конкретный заказчик:
+        # чужой ИНН к нему не приписываем.
+        if number and (row is None or row.inn is not None or is_generic_name(name)):
+            return None
+        return row
 
-    def ambiguous(self, name: object, inn: object = None) -> bool:
-        """Название без ИНН подходит нескольким заказчикам с разными ИНН."""
-        if valid_inn(inn) or extract_inn(name):
+    def by_inn(self, inn: str) -> list[CustomerRow]:
+        rows = self.session.scalars(select(CustomerRow).where(CustomerRow.inn == inn).order_by(CustomerRow.updated_at.desc()))
+        return sorted(rows, key=lambda row: row.archived_at is not None)
+
+    def claimants(self, key: str) -> list[CustomerRow]:
+        """Все, кого так называют или называли, архивные тоже."""
+        return list(self.session.scalars(select(CustomerRow).where(or_(
+            CustomerRow.name_key == key, CustomerRow.id.in_(select(CustomerNameRow.customer_id).where(CustomerNameRow.name_key == key)),
+        )).order_by(CustomerRow.updated_at.desc())))
+
+    def _called(self, key: str) -> list[CustomerRow]:
+        """Действующие, между которыми решается написание: названный так сейчас без ИНН (он один — UNIQUE), иначе все
+        названные так сейчас, иначе те, кого так называли раньше."""
+        live = [row for row in self.claimants(key) if row.archived_at is None]
+        now = [row for row in live if row.name_key == key]
+        return [row for row in now if row.inn is None] or now or live
+
+    def owner(self, key: str) -> CustomerRow | None:
+        """Чьё одно лишь название — единственного из `_called`. Несколько — ничьё: не угадываем. Архивный не владеет ничем."""
+        called = self._called(key)
+        return called[0] if len(called) == 1 else None
+
+    def held_back(self, name: object, inn: object = None) -> bool:
+        """Заказчика не нашли, но и заводить нового накоплению нельзя: название подходит нескольким действующим или
+        известно только у архивных — архив не отменяется следующим сохранением карточки."""
+        if self.find(name, inn) is not None:
             return False
-        key = customer_key(name)
-        return bool(key) and self.session.query(CustomerRow).filter(CustomerRow.name_key == key).count() > 1             and self.find(name, inn) is None
+        number = valid_inn(inn) or extract_inn(name)
+        known = self.claimants(customer_key(name))
+        if not number:
+            return bool(known)
+        # С ИНН — тот же заказчик в архиве: по ИНН или по названию, у которого ИНН не был известен («ИП …» — не примета).
+        return bool(self.by_inn(number)) or (not is_generic_name(name) and any(
+            row.archived_at is not None and row.inn is None for row in known) and not any(row.archived_at is None for row in known))
 
     def for_project(self, project: str) -> CustomerRow | None:
         link = self.session.get(CustomerProjectRow, normalize_project_number(project))
@@ -112,6 +309,13 @@ class SqlAlchemyCustomerDirectory:
         return list(self.session.scalars(select(CustomerProjectRow.project_key).where(CustomerProjectRow.customer_id == customer_id)))
 
     # ----- запись
+    def claim_name(self, customer: CustomerRow, now: datetime) -> None:
+        """Нынешнее название — в список написаний заказчика; прежние там остаются."""
+        self.session.flush()
+        if self.session.get(CustomerNameRow, (customer.id, customer.name_key)) is None:
+            self.session.add(CustomerNameRow(customer_id=customer.id, name_key=customer.name_key, name=customer.name, created_at=now))
+            self.session.flush()
+
     def ensure(self, name: object, now: datetime, inn: object = None) -> CustomerRow | None:
         display = clean_name(name)[:512]
         key = customer_key(name)
@@ -119,14 +323,15 @@ class SqlAlchemyCustomerDirectory:
             return None
         number = valid_inn(inn) or extract_inn(name)
         row = self.find(name, number)
-        if row is None and self.ambiguous(name, number):
+        if row is None and self.held_back(name, number):
             return None  # не выбираем «первого попавшегося» и не заводим нового: ни связи, ни применений
         if row is None:
-            row = CustomerRow(id=uuid4(), inn=number, name_key=key, name=display, created_at=now, updated_at=now, last_project="")
+            row = CustomerRow(id=uuid4(), inn=number, name_key=key, name=display, created_at=now, updated_at=now, last_project="",
+                              version=1)
             self.session.add(row)
-            self.session.flush()
-        elif number and row.inn is None:
-            row.inn = number  # название уже было известно, ИНН узнали позже
+            self.claim_name(row, now)
+        elif number and row.inn is None and not self.by_inn(number):  # чужой (архивный) ИНН другому не приписываем
+            row.inn, row.version = number, row.version + 1  # название уже было известно, ИНН узнали позже
         return row
 
     def link_project(self, project: str, customer: CustomerRow, now: datetime) -> None:
@@ -147,7 +352,7 @@ class SqlAlchemyCustomerDirectory:
             CustomerUseRow.customer_id == customer.id, CustomerUseRow.kind == kind, CustomerUseRow.key == key))
         if row is None:
             self.session.add(CustomerUseRow(id=uuid4(), customer_id=customer.id, kind=kind, key=key, value=value, extra=extra,
-                                            uses=uses, last_used_at=now, last_project=project))
+                                            uses=uses, last_used_at=now, last_project=project, version=1))
         else:
             row.uses += uses
             if _naive(now) >= _naive(row.last_used_at):
@@ -161,14 +366,25 @@ class SqlAlchemyCustomerDirectory:
         phone: str = "", carrier: str = "", upd_type: str | None = None, uses: int = 1,
     ) -> CustomerRow | None:
         """Одна запись данных доставки проекта/отправки заказчика: ссылка на проект и применения адреса, получателя, ТК.
-        Справочник вторичен: любая ошибка записи справочника откатывает только его savepoint и не ронят сохранение."""
-        try:
-            with self.session.begin_nested():
-                return self._remember(
-                    project=project, customer=customer, now=now, inn=inn, address=address, contact=contact, phone=phone,
-                    carrier=carrier, upd_type=upd_type, uses=uses)
-        except SQLAlchemyError:
-            return None  # справочник вторичен: его сбой (длина, гонка, база) не блокирует сохранение данных доставки
+        Накопление вторично: любая ошибка его записи откатывает только его savepoint и не роняет сохранение. Проиграло
+        гонку с правкой справочника (ключ, версия, взаимная блокировка) — один повтор по заново прочитанным строкам."""
+        for last in (False, True):
+            try:
+                with self.session.begin_nested():
+                    return self._remember(
+                        project=project, customer=customer, now=now, inn=inn, address=address, contact=contact, phone=phone,
+                        carrier=carrier, upd_type=upd_type, uses=uses)
+            except SQLAlchemyError as error:
+                if last or not lost_race(error):
+                    return None  # сбой накопления не блокирует сохранение данных доставки
+                self._forget_read()
+        return None
+
+    def _forget_read(self) -> None:
+        """Строки справочника, прочитанные до чужой правки, перечитать: иначе повтор проиграл бы ей той же старой версией."""
+        for row in list(self.session.identity_map.values()):
+            if isinstance(row, (CustomerRow, CustomerNameRow, CustomerUseRow, CustomerProjectRow)):
+                self.session.expire(row)
 
     def _remember(
         self, *, project: str, customer: str, now: datetime, inn: object, address: str, contact: str,
@@ -196,25 +412,145 @@ class SqlAlchemyCustomerDirectory:
         self.session.flush()
         return row
 
-    # ----- чтение
-    def summaries(self) -> list[CustomerSummary]:
-        usages: dict[UUID, dict[str, list[Usage]]] = {}
-        for use in self.session.scalars(select(CustomerUseRow)):
-            usages.setdefault(use.customer_id, {}).setdefault(use.kind, []).append(
-                Usage(use.value, use.extra, use.uses, use.last_used_at, use.last_project))
-        projects: dict[UUID, list[str]] = {}
-        for link in self.session.scalars(select(CustomerProjectRow).order_by(CustomerProjectRow.project)):
-            projects.setdefault(link.customer_id, []).append(link.project)
+    # ----- записи, которые ведёт человек (`customers_application`)
+    def _locked(self, row_class, *where):
+        """Строка под замком до конца операции, прочитанная заново. NO KEY: вставкам строк, которые на неё ссылаются
+        (накопление, отправки), замок не мешает."""
+        return self.session.scalar(select(row_class).where(*where).with_for_update(key_share=True)
+                                   .execution_options(populate_existing=True))
 
-        def order(items: list[Usage]) -> tuple[Usage, ...]:
-            return tuple(sorted(items, key=lambda item: (-item.uses, -_naive(item.last_used_at).timestamp(), item.value)))
+    def locked_customer(self, customer_id: UUID) -> CustomerRow | None:
+        return self._locked(CustomerRow, CustomerRow.id == customer_id)
+
+    def locked_value(self, customer_id: UUID, value_id: UUID) -> CustomerUseRow | None:
+        """Накопленное значение под замком; ТК — вместе с остальными ТК заказчика: возврат одной передаёт «поставила ТК»
+        другой. Замки по порядку id и раньше заказчика — встречные операции не ждут друг друга по кругу."""
+        mine = CustomerUseRow.id == value_id, CustomerUseRow.customer_id == customer_id
+        if self.session.scalar(select(CustomerUseRow.kind).where(*mine)) == "carrier":
+            self.carriers(customer_id, lock=True)
+        return self._locked(CustomerUseRow, *mine)
+
+    def carriers(self, customer_id: UUID, *, lock: bool = False) -> list[CustomerUseRow]:
+        query = select(CustomerUseRow).where(CustomerUseRow.customer_id == customer_id, CustomerUseRow.kind == "carrier").order_by(CustomerUseRow.id)
+        if lock:
+            query = query.with_for_update(key_share=True).execution_options(populate_existing=True)
+        return list(self.session.scalars(query))
+
+    def locked_carrier_source(self, customer_id: UUID) -> CustomerUseRow | None:
+        """Накопленное значение, которое поставило нынешнюю ТК заказчика. Под замком — раньше заказчика, как у накопления."""
+        return self._locked(CustomerUseRow, CustomerUseRow.customer_id == customer_id, CustomerUseRow.sets_carrier)
+
+    def record(self, kind: str, customer_id: UUID, record_id: UUID):
+        """Адрес или получатель именно этого заказчика; чужой — как несуществующий. Читается под замком заказчика."""
+        row_class = RECORDS[kind]
+        return self.session.scalar(select(row_class).where(row_class.id == record_id, row_class.customer_id == customer_id)
+                                   .execution_options(populate_existing=True))
+
+    def records(self, kind: str, customer_id: UUID) -> list:
+        row_class = RECORDS[kind]
+        return list(self.session.scalars(select(row_class).where(row_class.customer_id == customer_id)
+                                         .order_by(row_class.created_at, row_class.id)))
+
+    def new_customer(self, now: datetime, **values) -> CustomerRow:
+        row = CustomerRow(id=uuid4(), created_at=now, updated_at=now, last_project="", version=1, **values)
+        self.session.add(row)
+        self.session.flush()
+        return row
+
+    def new_record(self, kind: str, customer_id: UUID, now: datetime, **values):
+        row = RECORDS[kind](id=uuid4(), customer_id=customer_id, created_at=now, version=1, **values)
+        self.session.add(row)
+        self.session.flush()
+        return row
+
+    def flush(self) -> None:
+        self.session.flush()
+
+    def values_of(self, record_id: UUID) -> list[CustomerUseRow]:
+        """Накопленные значения, отнесённые к записи справочника."""
+        return list(self.session.scalars(select(CustomerUseRow).where(
+            or_(CustomerUseRow.address_id == record_id, CustomerUseRow.contact_id == record_id))))
+
+    # ----- чтение
+    def _shipment_totals(self) -> dict[UUID, tuple[int, date | None]]:
+        """Число отправок и последний день отгрузки у всех заказчиков — одним запросом."""
+        from .infrastructure import ShipmentRow
+
+        owners = _shipment_owners()
+        return {customer_id: (count, last) for customer_id, count, last in self.session.execute(
+            select(owners.c.customer_id, func.count(), func.max(ShipmentRow.shipped_at))
+            .join(ShipmentRow, ShipmentRow.id == owners.c.shipment_id).group_by(owners.c.customer_id))}
+
+    def _shipments_of(self, customer_id: UUID) -> tuple[CustomerShipment, ...]:
+        from .infrastructure import ShipmentRow
+
+        owners = _shipment_owners()
+        return tuple(CustomerShipment(str(row.id), row.number, row.status, row.shipped_at, row.created_at) for row in self.session.execute(
+            select(ShipmentRow.id, ShipmentRow.number, ShipmentRow.status, ShipmentRow.shipped_at, ShipmentRow.created_at)
+            .join(owners, owners.c.shipment_id == ShipmentRow.id).where(owners.c.customer_id == customer_id)
+            .order_by(ShipmentRow.created_at.desc(), ShipmentRow.id.desc())))
+
+    def history(self, customer_id: UUID, events: tuple[str, ...], limit: int) -> tuple[list[AuditEventRow], bool] | None:
+        """События `events` об этом заказчике, новые первыми, не больше `limit`, и остались ли более ранние. Нет заказчика — None."""
+        if self.session.get(CustomerRow, customer_id) is None:
+            return None
+        rows = list(self.session.scalars(select(AuditEventRow).where(
+            AuditEventRow.aggregate_id == customer_id, AuditEventRow.event_type.in_(events),
+        ).order_by(AuditEventRow.occurred_at.desc(), AuditEventRow.id.desc()).limit(limit + 1)))
+        return rows[:limit], len(rows) > limit
+
+    def summary(self, customer_id: UUID) -> CustomerSummary | None:
+        return next(iter(self.summaries(customer_id)), None)
+
+    def summaries(self, customer_id: UUID | None = None) -> list[CustomerSummary]:
+        """Все заказчики, архивные тоже (`archived_at`). `addresses` / `contacts` / `carriers` — накопленное, самое частое
+        первым, без убранного человеком. Отправки: у списка — число и последняя, у одного заказчика — ещё и сами отправки."""
+        def grouped(row_class, *order) -> dict[UUID, list]:
+            query = select(row_class).order_by(*order)
+            found: dict[UUID, list] = {}
+            for row in self.session.scalars(query if customer_id is None else query.where(row_class.customer_id == customer_id)):
+                found.setdefault(row.customer_id, []).append(row)
+            return found
+
+        uses = grouped(CustomerUseRow, CustomerUseRow.id)
+        projects = grouped(CustomerProjectRow, CustomerProjectRow.project)
+        names = grouped(CustomerNameRow, CustomerNameRow.name)
+        addresses = grouped(CustomerAddressRow, CustomerAddressRow.created_at, CustomerAddressRow.id)
+        contacts = grouped(CustomerContactRow, CustomerContactRow.created_at, CustomerContactRow.id)
+
+        shipments = self._shipments_of(customer_id) if customer_id is not None else None
+        totals = self._shipment_totals() if shipments is None else {
+            customer_id: (len(shipments), max((item.shipped_at for item in shipments if item.shipped_at), default=None))}
+
+        def usage(row: CustomerUseRow) -> Usage:
+            return Usage(row.value, row.extra, row.uses, row.last_used_at, row.last_project)
+
+        def often(row: CustomerUseRow) -> tuple:
+            return -row.uses, -_naive(row.last_used_at).timestamp(), row.value
 
         result = []
-        for row in self.session.scalars(select(CustomerRow).order_by(CustomerRow.name)):
-            mine = usages.get(row.id, {})
+        query = select(CustomerRow).order_by(CustomerRow.name)
+        for row in self.session.scalars(query if customer_id is None else query.where(CustomerRow.id == customer_id)):
+            mine = sorted(uses.get(row.id, ()), key=often)
+            shipped, last_shipped = totals.get(row.id, (0, None))
+            shown = {kind: tuple(usage(use) for use in mine if use.kind == kind and use.decision != "hidden") for kind in USE_KINDS}
             result.append(CustomerSummary(
                 id=str(row.id), name=row.name, inn=row.inn, last_project=row.last_project, upd_type=row.upd_type,
-                updated_at=row.updated_at, projects=tuple(projects.get(row.id, ())), addresses=order(mine.get("address", [])),
-                contacts=order(mine.get("contact", [])), carriers=order(mine.get("carrier", [])),
+                updated_at=row.updated_at, projects=tuple(link.project for link in projects.get(row.id, ())),
+                addresses=shown["address"], contacts=shown["contact"], carriers=shown["carrier"],
+                kpp=row.kpp, comment=row.comment, default_terms=row.default_terms, default_carrier=row.default_carrier,
+                verified_at=row.verified_at, verified_by=row.verified_by, archived_at=row.archived_at, version=row.version,
+                names=tuple(name.name for name in names.get(row.id, ())),
+                address_records=tuple(AddressRecord(
+                    id=str(item.id), text=item.text, consignee=item.consignee, comment=item.comment, is_main=item.is_main,
+                    archived_at=item.archived_at, version=item.version) for item in addresses.get(row.id, ())),
+                contact_records=tuple(ContactRecord(
+                    id=str(item.id), person=item.person, phone=item.phone, address_id=str(item.address_id) if item.address_id else None,
+                    is_main=item.is_main, archived_at=item.archived_at, version=item.version) for item in contacts.get(row.id, ())),
+                values=tuple(OldValue(
+                    id=str(use.id), kind=use.kind, usage=usage(use), decision=use.decision,
+                    record_id=str(use.address_id or use.contact_id) if use.address_id or use.contact_id else None,
+                    decided_at=use.decided_at, decided_by=use.decided_by, version=use.version) for use in mine),
+                shipments_count=shipped, last_shipped_at=last_shipped, shipments=shipments,
             ))
         return result
