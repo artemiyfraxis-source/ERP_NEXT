@@ -357,6 +357,13 @@ class SqlAlchemyCustomerDirectory:
             link.customer_id, link.project, link.linked_at = customer.id, project.strip(), now
         self.session.flush()
 
+    def own_name(self, customer: CustomerRow, name: str) -> bool:
+        """Так этого заказчика зовут или звали — и ИНН другой организации в названии не вписан."""
+        number = matching_inn(name)
+        if number and customer.inn:
+            return number == customer.inn
+        return any(row.id == customer.id for row in self.claimants(customer_key(name)))
+
     def settle_project(self, project: str, name: str, now: datetime) -> CustomerRow | None:
         """Проект — у заказчика, которого так зовут; прежний, от которого проект ушёл к тому, кого в справочнике нет, — в
         ответ: иначе проект «Б» получал бы подсказки «А». Своё название прежнего (он в архиве, у него есть тёзка) связь не
@@ -368,11 +375,8 @@ class SqlAlchemyCustomerDirectory:
         link = self.session.get(CustomerProjectRow, normalize_project_number(project))
         if link is None:
             return None
-        former, number = self.session.get(CustomerRow, link.customer_id), matching_inn(name)
-        if former is not None and any(row.id == former.id for row in self.claimants(customer_key(name))) \
-                and not (number and former.inn and number != former.inn):
-            return None
-        if former is not None and number and former.inn == number:
+        former = self.session.get(CustomerRow, link.customer_id)
+        if former is not None and self.own_name(former, name):
             return None
         self.session.delete(link)
         self.session.flush()

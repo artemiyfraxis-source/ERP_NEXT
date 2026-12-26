@@ -5,10 +5,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
-from .domain import MARKS, DeliveryTerms, ShippingValidationError
+from .domain import MARKS, RECORD_FIELDS, DeliveryTerms, ShippingValidationError, same_address, same_contact
 
 KINDS = {"address_id": "address", "contact_id": "contact"}
 WORDS = {"address": "Адрес", "contact": "Получатель"}
@@ -22,10 +23,13 @@ def project_customer_name(uow: Any, project: str) -> str:
 
 
 def project_customer(uow: Any, project: str, name: str = ""):
-    """Действующий заказчик справочника: чьё это название, иначе тот, к кому проект уже привязан."""
-    owner = uow.customers.find(name) if str(name or "").strip() else None
+    """Действующий заказчик справочника: чьё это название; ничьё — тот, к кому проект привязан, если названия нет или так
+    зовут его самого. Связь с тем, кого на проекте уже не пишут, не в счёт — тем же правилом её снимает сохранение."""
+    text = str(name or "").strip()
+    owner = uow.customers.find(text) if text else None
     if owner is None:
-        owner = uow.customers.for_project(project)
+        linked = uow.customers.for_project(project)
+        owner = linked if linked is not None and (not text or uow.customers.own_name(linked, text)) else None
     return owner if owner is not None and owner.archived_at is None else None
 
 
@@ -87,11 +91,30 @@ def _text_of(record: Any) -> dict[str, str] | None:
     return {"shipping_point": record.text} if hasattr(record, "text") else {"contact": record.person, "phone": record.phone}
 
 
-def shipment_records(uow: Any, records: Mapping[str, UUID | None], project: str, name: str = "") -> tuple[dict, UUID | None]:
-    """Ссылки, которые отправка перенимает у карточки проекта и доставки КБ, и их заказчик. Не того заказчика, что у
-    отправки, или двух разных — не перенимаются: заведение отправки они не останавливают, текст остаётся."""
+def agrees(key: str, record: Any, holder: Any) -> bool:
+    """Текст карточки или отправки — тот же, что у записи (в любом написании): тогда ссылка о нём говорит правду."""
+    if key == "address_id":
+        return same_address(record.text, holder.shipping_point)
+    return same_contact((record.person, record.phone), (holder.contact, holder.phone))
+
+
+def without_stale_records(uow: Any, shipment: Any) -> Any:
+    """Отправка без ссылок, чей текст уже не её: запись с тех пор исправили. Текст остаётся — теперь он просто вписан."""
+    kept = {name: getattr(shipment, name) for name in RECORD_FIELDS}
+    for key in KINDS:
+        record = uow.customers.record_by_id(KINDS[key], kept[key]) if kept[key] is not None else None
+        if record is not None and not agrees(key, record, shipment):
+            kept[key] = kept[MARKS[key]] = None
+    return shipment.with_records(kept)
+
+
+def shipment_records(uow: Any, records: Mapping[str, UUID | None], text: Mapping[str, Any], project: str, name: str = "") -> tuple[dict, UUID | None]:
+    """Ссылки, которые отправка перенимает у карточки проекта и доставки КБ вместе с текстом `text`, и их заказчик. Запись,
+    чей текст другой, не того заказчика, что у отправки, или двух разных — не перенимается: заведение отправки это не
+    останавливает, текст остаётся."""
+    holder = SimpleNamespace(**{key: text.get(key) or "" for key in ("shipping_point", "contact", "phone")})
     rows = {key: uow.customers.record_by_id(KINDS[key], records[key]) for key in KINDS if records.get(key) is not None}
-    rows = {key: row for key, row in rows.items() if row is not None}
+    rows = {key: row for key, row in rows.items() if row is not None and agrees(key, row, holder)}
     if not rows:
         return dict.fromkeys(KINDS), None
     owner = project_customer(uow, project, name)

@@ -25,7 +25,7 @@ from app.shared.notifications import (
     publish_notification,
 )
 
-from .customers_references import chosen_records, project_customer_name, shipment_records
+from .customers_references import chosen_records, project_customer_name, shipment_records, without_stale_records
 from .domain import (
     ADDRESSEE_CARD_FIELDS, ID_FIELDS, ItemAddressee, delivery_records, item_delivery, kept_records,
     HISTORY_CORRECTION_LIMITS, AcceptanceAct, normalize_phone_input, ActStock, DeliveryTerms, GoodLots, FinishedGood, GoodMove, GoodsState, MoveContext, MoveKind, PackPermission, ProjectAddressee, ProjectAssembly, Shipment, ShipmentLine,
@@ -855,7 +855,9 @@ def _create_shipment(
         **{key: getattr(command, key) for key in ID_FIELDS if getattr(command, key) is not None},
     }, None, lines[0].project, name, _stored_receiver(lines, uow))
     values, records = _resolve_delivery(lines, uow, own, command.customer, receiver_fallback=command.receiver_fallback)
-    records, customer_id = shipment_records(uow, {**records, **chosen}, lines[0].project, name)
+    if chosen.get("contact_id"):
+        values["phone"] = own["phone"]  # у выбранного получателя телефона может не быть — телефон карточки не его
+    records, customer_id = shipment_records(uow, {**records, **chosen}, values, lines[0].project, name)
     card = uow.addressees.get(lines[0].project)
     # Document defaults must also agree across projects; never attach the first project's UPD silently.
     documents = []
@@ -1394,16 +1396,21 @@ def _addressee_id(project: str) -> UUID:
 
 
 def set_project_addressee(command: SetProjectAddresseeCommand, uow: UnitOfWork) -> ProjectAddressee:
+    return store_project_addressee(command, uow)[0]
+
+
+def store_project_addressee(command: SetProjectAddresseeCommand, uow: UnitOfWork) -> tuple[ProjectAddressee, tuple[str, ...]]:
+    """(карточка, упакованные отправки, в которых осталась прежняя доставка)."""
     with uow:
         uow.lock_projects([command.project])
-        current, updated = _set_project_addressee(command, uow)
+        current, updated, kept = _set_project_addressee(command, uow)
         if updated is not current:
             uow.commit()
-        return updated
+        return updated, kept
 
 
-def _set_project_addressee(command: SetProjectAddresseeCommand, uow: UnitOfWork) -> tuple[ProjectAddressee, ProjectAddressee]:
-    """Правка карточки без фиксации: (было, стало); без изменений — тот же объект."""
+def _set_project_addressee(command: SetProjectAddresseeCommand, uow: UnitOfWork) -> tuple[ProjectAddressee, ProjectAddressee, tuple[str, ...]]:
+    """Правка карточки без фиксации: (было, стало, оставленные как на бумаге отправки); без изменений — тот же объект."""
     project = str(command.project or "").strip()
     current = uow.addressees.get(project) or ProjectAddressee.empty(project)
     if command.expected_version is not None and command.expected_version != current.version:
@@ -1416,8 +1423,10 @@ def _set_project_addressee(command: SetProjectAddresseeCommand, uow: UnitOfWork)
             raise
         raise ShippingValidationError("Недопустимое значение поля адресата") from error
     if not edited.differs(current):
-        return current, current
+        return current, current, ()
     updated = replace(edited, version=current.version + 1, updated_by=command.actor.name, updated_at=command.now)
+    # Карточке пишет справочник (выбрали запись) — сначала снимок бумаге. Правка руками — как всегда: без него.
+    kept = freeze_papers(project, current, updated, command.actor, command.now, uow) if any(chosen.get(key) for key in ID_FIELDS) else ()
     uow.addressees.add(updated)
     _audit(_addressee_id(project), "shipping.addressee_set", command.actor, command.now, {
         "project": project, "fields": sorted({**command.fields, **fields}),
@@ -1434,7 +1443,53 @@ def _set_project_addressee(command: SetProjectAddresseeCommand, uow: UnitOfWork)
             kind="ship", reference=project, audiences=(STOREKEEPER_AUDIENCE,), link=place("intake", q=project),
         ))
     follow_card(project, updated, command.actor, command.now, uow)
-    return current, updated
+    return current, updated, kept
+
+
+def _delivery_line(text: Mapping[str, object], fields: Sequence[str]) -> str:
+    return "; ".join(str(getattr(text[key], "value", text[key]) or "—") for key in fields)
+
+
+def audit_frozen(before: Shipment, after: Shipment, now_text: Mapping[str, object], actor: Actor, now: datetime, uow: UnitOfWork) -> None:
+    """«Зафиксирована прежняя доставка»: что осталось в отправке — разошедшееся с карточкой или справочником и взятое печатью
+    из карточки — и что там теперь."""
+    kept = after.delivery()
+    moved = [key for key in ADDRESSEE_CARD_FIELDS if key in now_text and (now_text[key] or "") != (kept[key] or "")]
+    fields = moved or [key for key in ADDRESSEE_CARD_FIELDS if (kept[key] or "") != (getattr(before, key) or "")]
+    _audit(before.id, "shipping.head_frozen", actor, now, {
+        "project": before.lines[0].project if before.lines else "", **({"kept": _delivery_line(kept, fields)} if fields else {}),
+        **({"card_now": _delivery_line(now_text, moved)} if moved else {})}, uow)
+
+
+def freeze_papers(project: str, before: ProjectAddressee, after: ProjectAddressee, actor: Actor, now: datetime, uow: UnitOfWork) -> tuple[str, ...]:
+    """БУМАГА САМА НЕ МЕНЯЕТСЯ. Перед любой записью, которую справочник делает в карточку проекта (правка записи, выбор в
+    карточке, разбор накопленного и его возврат), каждая отправка проекта на бумаге (`Shipment.holds_text`: упакована,
+    уехала, закрыта, выдан PL/DN, записан трек) без снимка доставки получает снимок ровно того, что печатает
+    `documents._delivery_fields` сейчас: пустое печать брала из карточки — и взяла бы новое. Отменённые не печатают. Второй
+    раз делать нечего. Дальше отправку меняет только человек — в ней самой. Ответ — неотгруженные, у которых новая
+    доставка карточки разошлась с напечатанной: выбрать её в них может человек."""
+    kept = []
+    for shipment in uow.shipments.without_snapshot(project):
+        if not shipment.holds_text:
+            continue
+        active = shipment.status in ACTIVE_SHIPMENT_STATUSES
+        moved = shipment.follow(after).paper_text(after)
+        frozen = shipment.frozen(before, now)
+        if active:
+            frozen = without_stale_records(uow, frozen)
+        uow.shipments.add(frozen)
+        audit_frozen(shipment, frozen, moved, actor, now, uow)
+        if active and moved != frozen.delivery():
+            kept.append(paper_label(shipment))
+    return tuple(kept)
+
+
+def kept_notice(labels: Sequence[str], what: str = "Прежняя доставка осталась") -> str:
+    return f"{what} в упакованных отправках: {', '.join(dict.fromkeys(labels))}. Нужна новая — выберите её в самой отправке" if labels else ""
+
+
+def paper_label(shipment: Shipment) -> str:
+    return shipment.pl_number or shipment.dn_number or shipment.label
 
 
 def follow_card(project: str, card: ProjectAddressee, actor: Actor, now: datetime, uow: UnitOfWork) -> None:
@@ -1466,7 +1521,7 @@ def edit_shipment_head(command: EditHeadCommand, uow: UnitOfWork) -> Shipment:
                 raise ShippingValidationError("Обновить доставку можно только до отгрузки")
             updated = replace(shipment, **fields, inherited=frozenset(), delivery_snapshot_at=command.now,
                               version=shipment.version + 1)
-            records, customer_id = shipment_records(uow, records, shipment.lines[0].project, _customer_name(shipment, uow))
+            records, customer_id = shipment_records(uow, records, fields, shipment.lines[0].project, _customer_name(shipment, uow))
             updated = updated.with_records(kept_records(shipment, updated, records), customer_id)
             if not updated.receiver:
                 raise ShippingValidationError("Организация не может быть пустой")
@@ -1502,7 +1557,7 @@ def set_tk_note(command: SetTkNoteCommand, uow: UnitOfWork) -> Shipment:
     """«Для перевозчика» без коробов: та же проверка версии, тот же журнал правки шапки и то же уведомление складу,
     что у комментария для склада; короба, PL/DN и статус отправки не трогает."""
     with uow:
-        shipment = _shipment(command.shipment_id, command.expected_version, uow)
+        shipment = _packing_shipment(command.shipment_id, command.expected_version, uow)
         updated = shipment.set_tk_note(command.tk_note)
         if updated is shipment:
             return shipment
@@ -1650,7 +1705,7 @@ def attach_upd_file(command: AttachUpdCommand, uow: UnitOfWork) -> Shipment:
     """`shipUpdAttach_`: файл кладётся в хранилище, ссылка встаёт в отправку, кладовщикам — уведомление."""
     _check_upd_file(command.content)
     with uow:
-        shipment = _shipment(command.shipment_id, command.expected_version, uow)
+        shipment = _packing_shipment(command.shipment_id, command.expected_version, uow)
         updated = _attach_upd(shipment, command.file_name, command.content_type, command.content, command.actor, command.now, uow)
         uow.commit()
         return updated
@@ -1725,7 +1780,7 @@ def correct_shipment_history(command: HistoryCorrectionCommand, uow: UnitOfWork)
         if not isinstance(value, str) or not value.strip() or len(value) > 2000:
             raise ShippingValidationError(f"Укажите {label} исправления (от 1 до 2000 символов)")
     with uow:
-        shipment = _shipment(command.shipment_id, command.expected_version, uow)
+        shipment = _shipment(command.shipment_id, command.expected_version, uow)  # уехавшую не меняет ни справочник, ни упаковка
         updated = shipment.correct_history(command.fields)
         if updated == shipment:
             return shipment
@@ -1749,7 +1804,7 @@ def normalize_shipment_history(command: HistoryCorrectionCommand, uow: UnitOfWor
     if not command.allowed:
         raise ShippingPermissionError("Править историю отгрузки может только администратор")
     with uow:
-        shipment = _shipment(command.shipment_id, command.expected_version, uow)
+        shipment = _shipment(command.shipment_id, command.expected_version, uow)  # уехавшую не меняет ни справочник, ни упаковка
         updated = shipment.correct_history(command.fields)
         if updated == shipment:
             return shipment
@@ -1766,7 +1821,7 @@ def normalize_shipment_history(command: HistoryCorrectionCommand, uow: UnitOfWor
 
 def update_documents(command: UpdateDocumentsCommand, uow: UnitOfWork) -> Shipment:
     with uow:
-        shipment = _shipment(command.shipment_id, command.expected_version, uow)
+        shipment = _packing_shipment(command.shipment_id, command.expected_version, uow)
         track = command.track_number
         if track is None and shipment.status == ShipmentStatus.SHIPPED:
             track = shipment.track_number
@@ -1898,7 +1953,7 @@ def _mark_shipped(
 
 def set_requested(command: SetRequestedCommand, uow: UnitOfWork) -> Shipment:
     with uow:
-        shipment = _shipment(command.shipment_id, command.expected_version, uow)
+        shipment = _packing_shipment(command.shipment_id, command.expected_version, uow)
         updated = shipment.set_requested(command.line_id, command.quantity)
         uow.shipments.add(updated)
         _audit(shipment.id, "shipping.requested_changed", command.actor, command.now, {
@@ -2093,6 +2148,7 @@ def ship_project(command: ProjectShipCommand, uow: UnitOfWork) -> ProjectShipRes
             return replace(_replayed(target), added=True, reissued=bool(added.get("reissue")),
                            warning=str(added.get("warning") or ""))
 
+        kept: tuple[str, ...] = ()
         # Всё проверяется до первой записи: версия КБ, проект, остаток, версия карточки.
         if not command.lines:
             raise ShippingValidationError("Не выбрано ни одной позиции с количеством")
@@ -2125,15 +2181,18 @@ def ship_project(command: ProjectShipCommand, uow: UnitOfWork) -> ProjectShipRes
                 [ShipmentLine.create(uow.goods.get(line.good_id), line.quantity) for line in requested], uow,
                 cards={normalize_project_number(project): proposed},
             )
-            _set_project_addressee(SetProjectAddresseeCommand(
+            _, _, kept = _set_project_addressee(SetProjectAddresseeCommand(
                 project=project, fields=command.addressee_fields, expected_version=command.addressee_version,
                 actor=command.actor, now=command.now,
             ), uow)
+            if into is not None and found.version == command.shipment_version and any(command.addressee_fields.get(key) for key in ID_FIELDS):
+                # Отправку, в которую упаковывают, только что зафиксировали сами: сверка версии с экраном уже пройдена.
+                command = replace(command, shipment_version=uow.shipments.get(into).version)
         customer = next((good.customer for good in uow.goods.for_project(project) if good.customer), "")
         if into is not None:
             result = _pack_into(command, project, tuple(requested), customer, key, fingerprint, uow)
             uow.commit()
-            return result
+            return replace(result, warning=". ".join(filter(None, (result.warning, kept_notice(kept)))))
         # New consignments freeze the resolved KB/project destination at creation.
         shipment = _create_shipment(CreateShipmentCommand(
             customer=customer, receiver="", receiver_fallback=project,
@@ -2156,7 +2215,7 @@ def ship_project(command: ProjectShipCommand, uow: UnitOfWork) -> ProjectShipRes
             shipped = _mark_shipped(shipment, command.actor, command.now, uow)
             shipment, why = shipped.shipment, shipped.why
         uow.commit()
-        return ProjectShipResult(shipment=shipment, why=why)
+        return ProjectShipResult(shipment=shipment, why=why, warning=kept_notice(kept))
 
 
 PIECES_ADDED = "shipping.pieces_added"
@@ -2195,7 +2254,7 @@ def _pack_into(
         goods.append((good, Decimal(item.quantity)))
     delivery, records = _resolve_delivery([ShipmentLine.create(good, quantity) for good, quantity in goods], uow, {},
                                           customer, receiver_fallback=project)
-    grown = target.add_pieces(goods, delivery, *shipment_records(uow, records, project, customer))
+    grown = target.add_pieces(goods, delivery, *shipment_records(uow, records, delivery, project, customer))
     uow.shipments.add(grown)
     raised = _raise_for_request(grown, command.actor, command.now, uow)
     picked, taken = _pick(grown, command.actor, command.now, uow, {item.good_id: item.grn for item in requested},
@@ -2294,7 +2353,7 @@ def merge_shipments(command: MergeShipmentsCommand, uow: UnitOfWork) -> Shipment
 
 def close_shipment(command: ShipmentCommand, uow: UnitOfWork) -> Shipment:
     with uow:
-        shipment = _shipment(command.shipment_id, command.expected_version, uow)
+        shipment = _packing_shipment(command.shipment_id, command.expected_version, uow)
         updated = shipment.close()
         uow.shipments.add(updated)
         _audit(shipment.id, "shipping.closed", command.actor, command.now, {}, uow)
@@ -2328,14 +2387,14 @@ class ApproveNoUpdCommand(ShipmentCommand):
 def check_no_upd(command: ShipmentCommand, uow: UnitOfWork) -> Shipment:
     """Можно ли разрешать (версия формы, статус, ещё не разрешено) — до того, как тратить попытку PIN."""
     with uow:
-        shipment = _shipment(command.shipment_id, command.expected_version, uow)
+        shipment = _packing_shipment(command.shipment_id, command.expected_version, uow)
     shipment.approve_no_upd(command.actor.name or "проверка", command.now)
     return shipment
 
 
 def approve_no_upd(command: ApproveNoUpdCommand, uow: UnitOfWork) -> Shipment:
     with uow:
-        shipment = _shipment(command.shipment_id, command.expected_version, uow)
+        shipment = _packing_shipment(command.shipment_id, command.expected_version, uow)
         updated = shipment.approve_no_upd(command.approver_name, command.now)
         uow.shipments.add(updated)
         _audit(shipment.id, "shipping.no_upd_approved", command.actor, command.now, {
@@ -2349,6 +2408,25 @@ SHIP_WITHOUT_DATA_DENIED = "Отгрузить без данных может т
 ROLLBACK_SHIPPED_DENIED = "Откатить «Отгружено» может только руководитель (администратор)"
 
 
+def _back_to_work(shipment: Shipment, actor: Actor, now: datetime, uow: UnitOfWork) -> Shipment:
+    """Уехавшая отправка снова в работе, а запись справочника с тех пор исправили: ссылка снята, текст остаётся вписанным.
+    Без снимка её пустое печать берёт из карточки — сначала снимок."""
+    if without_stale_records(uow, shipment) == shipment:
+        return shipment
+    base = shipment if shipment.delivery_snapshot_at is not None else replace(shipment.frozen(_card(shipment, uow), now), version=shipment.version)
+    updated = without_stale_records(uow, base)
+    audit_frozen(shipment, updated, _record_text(shipment, uow), actor, now, uow)
+    return updated
+
+
+def _record_text(shipment: Shipment, uow: UnitOfWork) -> dict[str, object]:
+    """Что стоит сейчас в записях справочника, на которые ссылается отправка."""
+    address = uow.customers.record_by_id("address", shipment.address_id) if shipment.address_id else None
+    contact = uow.customers.record_by_id("contact", shipment.contact_id) if shipment.contact_id else None
+    return {**({"shipping_point": address.text} if address is not None else {}),
+            **({"contact": contact.person, "phone": contact.phone} if contact is not None else {})}
+
+
 def rollback_shipped(command: RollbackShippedCommand, uow: UnitOfWork) -> Shipment:
     """Откат «Отгружено» (ошибочно нажали «Отгрузить»): отправка снова «Упакована», её штуки по КБ — из «Отгружено» в
     «Упаковано» ходами отката с причиной. Только руководитель; возврат от заказчика — не это (вне регистра)."""
@@ -2358,8 +2436,8 @@ def rollback_shipped(command: RollbackShippedCommand, uow: UnitOfWork) -> Shipme
     if not reason:
         raise ShippingValidationError("Укажите причину отката")
     with uow:
-        shipment = _shipment(command.shipment_id, command.expected_version, uow)
-        updated = shipment.unship()
+        shipment = _packing_shipment(command.shipment_id, command.expected_version, uow)
+        updated = _back_to_work(shipment.unship(), command.actor, command.now, uow)
         back: dict[UUID, Decimal] = {}
         for line in shipment.lines:
             if line.picked > 0:

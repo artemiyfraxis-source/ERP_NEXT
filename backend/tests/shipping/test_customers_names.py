@@ -2,6 +2,7 @@
 Все заказчики выдуманы."""
 
 from decimal import Decimal
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import event, select
@@ -353,10 +354,10 @@ def test_names_that_cannot_be_given_away(env):
 
 def test_making_a_bare_name_nobodys_says_how_many_projects_it_touches(env):
     """Второй «Клевер» с другим ИНН: проекты, где написано просто «Клевер», остаются без заказчика — об этом говорит ответ."""
-    client, _ = env
-    first = create(client, "ООО «Клевер»", inn=INN)
+    client, sessions = env
     for project, name in ((PROJECT, "Клевер"), (OTHER, 'ООО "Клевер"'), (THIRD, "Клевер, ИНН 7700000016")):
         good(client, project, name)
+    first = create(client, "ООО «Клевер»", inn=INN)
     told = "Название «Клевер» теперь носят несколько заказчиков: проектов, где оно написано без ИНН, — 2, заказчик у них больше не определяется"
     answer = client.post(URL, json={"name": "Клевер", "inn": INN_2})
     second = ok(answer)
@@ -372,6 +373,12 @@ def test_making_a_bare_name_nobodys_says_how_many_projects_it_touches(env):
     third = ok(edit(client, ok(renamed), name="АО «Василёк»"))
     assert edit(client, third, comment="x").json()["notice"] is None
     assert edit(client, first, comment="x").json()["notice"] is None  # название и так его
+    # Проекты уже привязаны к первому: у них заказчик остаётся, и ответ ничего не пугает.
+    for project in (PROJECT, OTHER):
+        save_card(client, project, note="правка")
+    assert set(links(sessions)) == {PROJECT, OTHER}
+    again = edit(client, ok(client.get(f"{URL}/{third['id']}")), name="Клевер")
+    assert ok(again) and again.json()["notice"] is None
 
 
 def test_giving_an_inn_can_leave_a_bare_name_to_nobody(env):
@@ -381,8 +388,9 @@ def test_giving_an_inn_can_leave_a_bare_name_to_nobody(env):
         directory = SqlAlchemyCustomerDirectory(session)
         directory.ensure("ИП Клеверов", NOW)
         directory.ensure("ИП Клеверов, ИНН 500000000100", NOW)
+        session.add(FinishedGoodRow(id=uuid4(), version=1, project=PROJECT, item_index="КБ1", customer="ИП Клеверов", article="", name="Жгут",
+                                    ordered=5, unit="шт", accepted=0, shipped=0, note=""))
         session.commit()
-    good(client, PROJECT, "ИП Клеверов")
     bare = next(row for row in client.get(URL).json()["customers"] if row["inn"] is None)
     assert loose(client) == {}
     answer = edit(client, bare, inn=INN)

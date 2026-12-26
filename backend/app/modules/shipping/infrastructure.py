@@ -1134,6 +1134,16 @@ class SqlAlchemyShipmentRepository:
         ).order_by(ShipmentRow.created_at, ShipmentRow.id))
         return [shipment for shipment in map(self._domain, rows)
                 if shipment.lines and normalize_project_number(shipment.lines[0].project) == project_key]
+    def without_snapshot(self, project: str) -> list[Shipment]:
+        """Отправки проекта (по первой позиции — чью карточку и берёт печать) без снимка доставки, в любом статусе, кроме
+        отменённых: закрытые тоже перепечатывают."""
+        key = normalize_project_number(project)
+        ids = select(ShipmentLineRow.shipment_id).where(or_(ShipmentLineRow.project_key == key, ShipmentLineRow.project_key.is_(None)))
+        rows = self.session.scalars(select(ShipmentRow).where(
+            ShipmentRow.id.in_(ids), ShipmentRow.delivery_snapshot_at.is_(None), ShipmentRow.status != ShipmentStatus.CANCELLED.value,
+        ).order_by(ShipmentRow.created_at, ShipmentRow.id))
+        return [shipment for shipment in map(self._domain, rows)
+                if shipment.lines and normalize_project_number(shipment.lines[0].project) == key]
     def customer_texts(self) -> list[tuple[str, datetime]]:
         """(заказчик, когда заведена) всех отправок, где заказчик написан."""
         rows = self.session.execute(select(ShipmentRow.customer, ShipmentRow.created_at).order_by(ShipmentRow.created_at))
@@ -1700,6 +1710,7 @@ class DeliveryText:
     address_id: UUID | None
     contact_id: UUID | None
     pickup: bool
+    on_paper: bool = False  # отправка упакована, с выданным документом или треком: разбор её не трогает
 
 
 class SqlAlchemyDirectoryReferences:
@@ -1720,9 +1731,9 @@ class SqlAlchemyDirectoryReferences:
         finished = self._finished()
         return [text for text in self._texts() if text.place == "shipment" or normalize_project_number(text.project) not in finished]
 
-    def marked(self, mark: str, value_id: UUID) -> list[DeliveryText]:
-        """Все тексты, ссылку которым поставил разбор этого значения, — кроме уехавших отправок."""
-        return self._texts(lambda row_class: getattr(row_class, mark) == value_id)
+    def holding(self, column: str, value: UUID) -> list[DeliveryText]:
+        """Все тексты с этой ссылкой (или отметкой разбора), карточки завершённых проектов тоже, — кроме уехавших отправок."""
+        return self._texts(lambda row_class: getattr(row_class, column) == value)
 
     def _texts(self, where=None) -> list[DeliveryText]:
         def rows(row_class, *order, **_):
@@ -1751,7 +1762,9 @@ class SqlAlchemyDirectoryReferences:
         return DeliveryText(place=place, project=project, projects=projects, customer=customer, item_index=item_index,
                             shipment_id=shipment_id, shipping_point=row.shipping_point or "", contact=row.contact or "",
                             phone=row.phone or "", address_id=row.address_id, contact_id=row.contact_id,
-                            pickup=is_pickup(DeliveryTerms(terms) if terms else None, row.carrier or ""))
+                            pickup=is_pickup(DeliveryTerms(terms) if terms else None, row.carrier or ""),
+                            on_paper=place == "shipment" and (row.status == ShipmentStatus.PACKED.value or bool(
+                                row.pl_number or row.dn_number or (row.track_number or "").strip())))
 
     def _row(self, text: DeliveryText):
         if text.place == "card":
