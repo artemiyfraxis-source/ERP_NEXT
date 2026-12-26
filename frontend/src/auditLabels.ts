@@ -411,6 +411,26 @@ const EVENT_NAMES: Record<string, string> = {
   "shipping.shipment_item_correction_undone": "Отправка: исправление позиции отменено",
   "shipping.ship_rolled_back": "Отгрузка отменена",
   "shipping.stock_lot_received": "Партия без заказа принята",
+  "shipping.customer_created": "Заказчик заведён",
+  "shipping.customer_edited": "Заказчик исправлен",
+  "shipping.customer_archived": "Заказчик убран в архив",
+  "shipping.customer_restored": "Заказчик возвращён из архива",
+  "shipping.customer_address_added": "Адрес заказчика добавлен",
+  "shipping.customer_address_edited": "Адрес заказчика исправлен",
+  "shipping.customer_address_main_set": "Адрес заказчика сделан основным",
+  "shipping.customer_address_main_cleared": "Адрес заказчика больше не основной",
+  "shipping.customer_address_archived": "Адрес заказчика убран в архив",
+  "shipping.customer_address_restored": "Адрес заказчика возвращён из архива",
+  "shipping.customer_contact_added": "Получатель заказчика добавлен",
+  "shipping.customer_contact_edited": "Получатель заказчика исправлен",
+  "shipping.customer_contact_main_set": "Получатель заказчика сделан основным",
+  "shipping.customer_contact_main_cleared": "Получатель заказчика больше не основной",
+  "shipping.customer_contact_archived": "Получатель заказчика убран в архив",
+  "shipping.customer_contact_restored": "Получатель заказчика возвращён из архива",
+  "shipping.customer_value_added": "Накопленное у заказчика: добавлено в справочник",
+  "shipping.customer_value_same": "Накопленное у заказчика: отнесено к записи справочника",
+  "shipping.customer_value_hidden": "Накопленное у заказчика: убрано",
+  "shipping.customer_value_returned": "Накопленное у заказчика: снова не разобрано",
   "techcards.assembly_draft_created": "Черновик сборки создан",
   "techcards.assembly_draft_finalised": "Черновик сборки оформлен",
   "techcards.assembly_draft_lesson": "Урок по черновику сборки записан",
@@ -653,6 +673,31 @@ const DETAIL_LABELS: Record<string, string> = {
   job_title: "должность", qualification: "квалификация", personnel_number: "таб. №", manager: "руководитель", active: "активен",
 };
 
+/* Детали событий «Заказчик …» (`shipping.customer_*`): те же ключи в других событиях значат другое, поэтому отдельно.
+   `before_x` / `after_x` — «x было» / «x стало». */
+const CUSTOMER_EVENT = "shipping.customer_";
+const CUSTOMER_LABELS: Record<string, string> = {
+  customer: "заказчик", name: "название", inn: "ИНН", kpp: "КПП", comment: "комментарий", default_terms: "условия доставки по умолчанию",
+  default_carrier: "ТК по умолчанию", verified_by: "проверил", text: "адрес", consignee: "грузополучатель", person: "получатель",
+  phone: "телефон", kind: "вид", value: "значение", record: "запись справочника", decision: "было решено", main: "основной",
+  was_main: "был основным", record_restored: "запись возвращена из архива", record_archived: "запись убрана в архив",
+  carrier_cleared: "ТК по умолчанию снята",
+};
+const CUSTOMER_WORDS: Record<string, string> = {
+  address: "адрес", contact: "получатель", carrier: "ТК", added: "добавлено в справочник", same: "отнесено к записи", hidden: "убрано",
+};
+function customerDetails(details: Record<string, unknown>): string[] {
+  return Object.entries(details).flatMap(([key, value]) => {
+    const [, when, base] = /^(?:(before|after)_)?(.+)$/.exec(key) ?? ["", undefined, key];
+    // Когда проверил — время самого события; адрес получателя записан ссылкой.
+    if (base === "verified_at" || base === "address_id") return [];
+    const text = key === "kind" || key === "decision" ? CUSTOMER_WORDS[String(value)] ?? String(value) : String(value ?? "");
+    const label = CUSTOMER_LABELS[base] ?? "прочее";
+    if (!when) return text ? [`${label}: ${text}`] : [];
+    return [`${label} ${when === "before" ? "было" : "стало"}: ${text || "—"}`];
+  });
+}
+
 /* Служебное: ключи клиента и отпечатки входа — для расследований, не для чтения. */
 const NOISE_KEYS = new Set(["client_key", "identifier_hash", "undo_data", "attempts_before"]);   // последнее сказано словами в `message`
 /* Пароль, PIN, токен, секрет, хеш, cookie: значение не показывается никогда (по имени ключа, в любом месте имени) —
@@ -890,6 +935,7 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
     return [shown(details.number), positions, details.reason && `причина: ${shown(details.reason)}`].filter(Boolean) as string[];
   }
   if (eventType === "identity.api_token_revoked") return [`токен: ${shown(details.name)}`];
+  if (eventType.startsWith(CUSTOMER_EVENT)) return customerDetails(details);
   if (ITEM_CORRECTION_EVENTS.has(eventType)) return itemCorrection(details, eventType.endsWith("_undone"));
   if (eventType === "production.qc_auto_accept_skipped") return ["годный замер есть — примите изделие вручную, когда ЭТК задания прочитается"];
   return undefined;
