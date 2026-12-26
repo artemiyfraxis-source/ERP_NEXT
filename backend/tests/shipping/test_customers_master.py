@@ -1,9 +1,11 @@
 """Справочник заказчиков, который ведёт человек (0279): команды API, отказы по-русски, журнал, разбор накопленного,
 перебор «команда × действующий / архивный заказчик / чужая запись». Все заказчики выдуманы."""
 
+import re
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from itertools import count
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
@@ -13,8 +15,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
-from app.modules.shipping import customers_backfill
+from app.modules.shipping import customers_application, customers_backfill
 from app.modules.shipping.customers import customer_key
+from app.modules.shipping.customers_api import HISTORY_EVENTS
 from app.modules.shipping.customers_infrastructure import (
     CustomerAddressRow, CustomerNameRow, CustomerProjectRow, CustomerRow, CustomerUseRow, SqlAlchemyCustomerDirectory,
 )
@@ -844,6 +847,12 @@ def test_history_is_this_customers_directory_events_newest_first(env, monkeypatc
     assert short["events"] == answer["events"][:2] and short["more"] is True
     refused(client.get(f"{URL}/{uuid4()}/history"), 404, "Заказчик не найден")
     assert dump(sessions) == before
+
+
+def test_history_reads_every_event_the_directory_writes():
+    """Новое событие справочника попадает в историю: перечень сверяется с литералами команд."""
+    source = Path(customers_application.__file__).read_text(encoding="utf-8")
+    assert set(re.findall(r'"(shipping\.customer_\w+)"', source)) == set(HISTORY_EVENTS)
 
 
 def test_history_needs_the_view_right_of_shipping(env):

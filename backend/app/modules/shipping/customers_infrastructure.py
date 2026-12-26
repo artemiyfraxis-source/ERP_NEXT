@@ -490,12 +490,12 @@ class SqlAlchemyCustomerDirectory:
             .join(owners, owners.c.shipment_id == ShipmentRow.id).where(owners.c.customer_id == customer_id)
             .order_by(ShipmentRow.created_at.desc(), ShipmentRow.id.desc())))
 
-    def history(self, customer_id: UUID, limit: int) -> tuple[list[AuditEventRow], bool] | None:
-        """События справочника об этом заказчике, новые первыми, не больше `limit`, и остались ли более ранние. Нет заказчика — None."""
+    def history(self, customer_id: UUID, events: tuple[str, ...], limit: int) -> tuple[list[AuditEventRow], bool] | None:
+        """События `events` об этом заказчике, новые первыми, не больше `limit`, и остались ли более ранние. Нет заказчика — None."""
         if self.session.get(CustomerRow, customer_id) is None:
             return None
         rows = list(self.session.scalars(select(AuditEventRow).where(
-            AuditEventRow.aggregate_id == customer_id, AuditEventRow.event_type.startswith("shipping.customer_", autoescape=True),
+            AuditEventRow.aggregate_id == customer_id, AuditEventRow.event_type.in_(events),
         ).order_by(AuditEventRow.occurred_at.desc(), AuditEventRow.id.desc()).limit(limit + 1)))
         return rows[:limit], len(rows) > limit
 

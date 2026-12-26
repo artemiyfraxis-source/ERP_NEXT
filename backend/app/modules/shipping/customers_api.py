@@ -17,12 +17,17 @@ from app.shared.http_auth import Principal, shipping_view_principal
 
 from .customers import CustomerSummary, OldValue, Usage
 from .customers_application import (
-    ADDED, ADDRESS, CONTACT, HIDDEN, SAME, By, add_record, archive_customer, archive_record, create_customer, edit_customer, edit_record,
+    ADDED, ADDRESS, CONTACT, HIDDEN, RECORD_EVENTS, SAME, VALUE_EVENTS, By, add_record, archive_customer, archive_record, create_customer, edit_customer, edit_record,
     return_value, set_main_record, sort_value,
 )
 from .domain import DeliveryTerms
 
 HISTORY_LIMIT = 200
+# Все события, которые пишет справочник (`customers_application`): чужое событие на тот же ключ в историю не попадает.
+HISTORY_EVENTS = (
+    "shipping.customer_created", "shipping.customer_edited", "shipping.customer_archived", "shipping.customer_restored",
+    "shipping.customer_value_returned", *VALUE_EVENTS.values(), *(name for events in RECORD_EVENTS.values() for name in events.values()),
+)
 
 
 class _Payload(BaseModel):
@@ -170,7 +175,7 @@ def add_customer_routes(router: APIRouter, *, editor: Callable, uow_factory: Cal
         """«История» карточки: события справочника об этом заказчике, новые первыми, последние 200. `more` — были и раньше:
         весь журнал — в «Системном журнале»."""
         with uow() as opened:
-            found = run(lambda: opened.customers.history(customer_id, HISTORY_LIMIT))
+            found = run(lambda: opened.customers.history(customer_id, HISTORY_EVENTS, HISTORY_LIMIT))
             if found is None:
                 raise HTTPException(status_code=404, detail="Заказчик не найден")
             rows, more = found
