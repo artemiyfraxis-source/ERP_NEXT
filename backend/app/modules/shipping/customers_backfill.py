@@ -74,7 +74,7 @@ def backfill(session: Session, now: datetime | None = None, *, create: bool = Fa
     spellings: dict = {}
 
     def ensure(name):
-        row = directory.ensure(name, now) if create else directory.known(name)
+        row = directory.ensure(name, now) if create else directory.find(name)
         if row is not None:
             spellings.setdefault(row.id, {})[" ".join(str(name).split())] = None
         return row

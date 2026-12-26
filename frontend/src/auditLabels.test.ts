@@ -374,7 +374,7 @@ it("has a label for every detail key the customers directory writes", () => {
   const keys = ["name", "inn", "kpp", "comment", "default_terms", "default_carrier", "verified_by", "text", "consignee", "person", "phone"];
   const written = Object.fromEntries([...keys.flatMap((key) => [[`before_${key}`, "а"], [`after_${key}`, "б"]]),
     ...[...keys, "customer", "kind", "value", "record", "decision", "main", "was_main", "record_restored", "record_archived", "carrier_cleared",
-    "source", "projects"]
+    "source", "projects", "project"]
       .map((key) => [key, "в"])]);
   expect(auditDetails(written, "shipping.customer_edited")).not.toMatch(/прочее|[a-z]_/);
 });

@@ -27,7 +27,7 @@ HISTORY_LIMIT = 200
 # Все события, которые пишет справочник (`customers_application`): чужое событие на тот же ключ в историю не попадает.
 HISTORY_EVENTS = (
     "shipping.customer_created", "shipping.customer_edited", "shipping.customer_archived", "shipping.customer_restored",
-    "shipping.customer_name_added", "shipping.customer_value_returned", *VALUE_EVENTS.values(), *(name for events in RECORD_EVENTS.values() for name in events.values()),
+    "shipping.customer_name_added", "shipping.customer_project_unlinked", "shipping.customer_value_returned", *VALUE_EVENTS.values(), *(name for events in RECORD_EVENTS.values() for name in events.values()),
 )
 
 

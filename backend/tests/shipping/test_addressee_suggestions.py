@@ -105,12 +105,12 @@ def test_no_match_no_leakage_and_empty_cards_skipped(env):  # noqa: F811
 
 def test_inn_in_the_name_joins_one_customer_and_other_inn_does_not(env):  # noqa: F811
     client, sessions = env
-    good(client, "533К.12", "ООО Мегатрон, ИНН 7701234567")
+    good(client, "533К.12", "ООО Мегатрон, ИНН 7700000016")
     good(client, "534К.1", 'ООО "МЕГАТРОН"')  # то же название без ИНН — тот же заказчик
-    good(client, "535К.1", "ООО МЕГАТРОН ИНН 5001234567")  # другой ИНН при том же названии — другой заказчик
+    good(client, "535К.1", "ООО МЕГАТРОН ИНН 7700000023")  # другой ИНН при том же названии — другой заказчик
     with sessions() as session:
         names = {(row.name, row.inn) for row in session.scalars(select(CustomerRow))}
-        assert names == {("ООО Мегатрон", "7701234567"), ("ООО МЕГАТРОН", "5001234567")}
+        assert names == {("ООО Мегатрон", "7700000016"), ("ООО МЕГАТРОН", "7700000023")}
         links = {row.project: row.customer_id for row in session.scalars(select(CustomerProjectRow))}
         assert links["533К.12"] == links["534К.1"] != links["535К.1"]
 
@@ -142,8 +142,8 @@ def test_directory_counts_each_save_and_listing_is_readable(env):  # noqa: F811
 
 def test_same_name_customers_with_different_inn_are_never_guessed(env):  # noqa: F811
     client, sessions = env
-    good(client, "533К.12", "ООО Мегатрон ИНН 7701234567")
-    good(client, "534К.1", "ООО Мегатрон ИНН 5001234567")
+    good(client, "533К.12", "ООО Мегатрон ИНН 7700000016")
+    good(client, "534К.1", "ООО Мегатрон ИНН 7700000023")
     card(client, "533К.12", 3, receiver="А", shipping_point="Москва")
     card(client, "534К.1", 4, receiver="Б", shipping_point="Тула")
     good(client, "540К.1", "ООО Мегатрон")  # без ИНН: чей это Мегатрон — неизвестно
@@ -151,7 +151,7 @@ def test_same_name_customers_with_different_inn_are_never_guessed(env):  # noqa:
     with sessions() as session:
         assert session.query(CustomerRow).count() == 2  # новый заказчик не заведён
         assert session.get(CustomerProjectRow, "540К.1") is None  # связи нет
-    assert [p for _, p in projects(suggest(client, "540К.1", customer="ООО Мегатрон ИНН 5001234567"))] == ["534К.1", "534К.1"]
+    assert [p for _, p in projects(suggest(client, "540К.1", customer="ООО Мегатрон ИНН 7700000023"))] == ["534К.1", "534К.1"]
 
 
 def test_generic_names_give_no_cross_project_suggestions_without_inn(env):  # noqa: F811
@@ -161,9 +161,9 @@ def test_generic_names_give_no_cross_project_suggestions_without_inn(env):  # no
         card(client, f"700К.{number}", 3, receiver="Кто-то", shipping_point=f"Адрес {number}")
         good(client, f"710К.{number}", name)
         assert suggest(client, f"710К.{number}") == []
-    good(client, "720К.1", "ИП Иванов ИНН 7701234567")
+    good(client, "720К.1", "ИП Иванов ИНН 7700000016")
     card(client, "720К.1", 3, receiver="Иванов", shipping_point="Тула")
-    good(client, "720К.2", "ИП Иванов ИНН 7701234567")
+    good(client, "720К.2", "ИП Иванов ИНН 7700000016")
     assert [p for _, p in projects(suggest(client, "720К.2"))] == ["720К.1", "720К.1"]  # с ИНН — можно
 
 

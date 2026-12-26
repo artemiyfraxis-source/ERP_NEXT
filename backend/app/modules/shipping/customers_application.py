@@ -18,8 +18,8 @@ from app.shared.project_number import normalize_project_number
 
 from .application import ConcurrentShippingUpdate, ShippingConflict, UnitOfWork
 from .customers import (
-    CustomerSummary, address_fields, check_defaults, clean_name, comment_text, contact_fields, customer_key, extract_inn, is_pickup,
-    master_carrier, master_inn, master_kpp, master_name,
+    CustomerSummary, address_fields, check_defaults, clean_name, comment_text, contact_fields, customer_key, extract_inn, is_generic_name, is_pickup,
+    master_carrier, master_inn, master_kpp, master_name, matching_inn,
 )
 from .domain import DeliveryTerms, ShippingValidationError
 
@@ -201,6 +201,9 @@ def edit_customer(customer_id: UUID, version: int, fields: Mapping[str, Any], by
 def archive_customer(customer_id: UUID, version: int, archived: bool, by: By, uow: UnitOfWork) -> CustomerSummary:
     """В архив — заказчик скрыт из справочника, его проекты, отправки, адреса и получатели остаются как есть."""
     with uow:
+        known = uow.customers.summary(customer_id)
+        if known is not None:
+            uow.customers.lock_name(known.name)  # кто возвращается, тот снова держит название
         row = _customer(uow, customer_id, version, archived=True)
         if (row.archived_at is not None) == archived:
             raise ShippingConflict("Заказчик уже в архиве" if archived else "Заказчик не в архиве")
@@ -482,7 +485,7 @@ def return_value(customer_id: UUID, value_id: UUID, version: int, by: By, uow: U
 
 # ------------------------------------------------------------------ названия без заказчика
 
-UNKNOWN, AMBIGUOUS, ARCHIVED = "unknown", "ambiguous", "archived"
+UNKNOWN, AMBIGUOUS, ARCHIVED, OTHER_INN = "unknown", "ambiguous", "archived", "other_inn"
 
 
 @dataclass(frozen=True)
@@ -493,36 +496,52 @@ class LooseName:
     projects: tuple[str, ...]
     shipments: int
     last_used_at: datetime | None
-    reason: str  # unknown — такого не знает никто, ambiguous — называются несколько, archived — заказчик в архиве
-    candidates: tuple[tuple[str, str], ...]  # (id, название) — чьим оно могло бы быть
+    # unknown — такого не знает никто, ambiguous — называются несколько, archived — заказчик в архиве, other_inn — так
+    # называется действующий, но вписанный в текст ИНН у него не записан
+    reason: str
+    candidates: tuple[tuple[str, str], ...]  # (id, название) — кто мешает: тёзки или архивный
 
 
 def _spelling(name: object) -> tuple[str, str]:
-    """Одно и то же название: ключ и ИНН, вписанный в текст."""
-    return customer_key(name), extract_inn(name) or ""
+    """Одно и то же название: ключ и ИНН, вписанный в текст (с ошибкой — не в счёт)."""
+    return customer_key(name), matching_inn(name) or ""
 
 
 def _why_loose(directory: Any, name: str) -> tuple[str, list]:
     key, number = _spelling(name)
-    holders = (directory.by_inn(number) if number else []) or directory.claimants(key)
-    live = [row for row in holders if row.archived_at is None]
-    return (AMBIGUOUS, live) if live else (ARCHIVED, holders) if holders else (UNKNOWN, [])
+    named = directory.claimants(key)
+    live = [row for row in named if row.archived_at is None]
+    if number:
+        gone = directory.by_inn(number)
+        if live and not gone:
+            return OTHER_INN, []
+        gone = gone or [row for row in named if row.inn is None and not is_generic_name(name)]
+        return (ARCHIVED, gone) if gone else (UNKNOWN, [])
+    return (AMBIGUOUS, live) if live else (ARCHIVED, named) if named else (UNKNOWN, [])
+
+
+def _project_names(uow: UnitOfWork) -> dict[str, tuple[str, str]]:
+    """Ключ проекта → (проект, чей он) — правилом `application.project_customer_name`, одним запросом на все."""
+    found: dict[str, tuple[str, str]] = {}
+    for project, name in uow.goods.project_customers():
+        found.setdefault(normalize_project_number(project), (project, name))
+    return found
 
 
 def names_without_customer(uow: UnitOfWork) -> list[LooseName]:
     """Заказчики проектов (готовая продукция) и отправок, которых в справочнике нет: строка на название, частые первыми."""
     directory = uow.customers.loaded()
     saved = {normalize_project_number(card.project): card.updated_at for card in uow.addressees.list()}
-    groups: dict[tuple[str, str], tuple[list[str], dict[str, None], list]] = {}
+    groups: dict[tuple[str, str], tuple[list[str], list[str], list]] = {}
     shipments: dict[tuple[str, str], int] = {}
-    for project, name in uow.goods.project_customers():
-        names, projects, used = groups.setdefault(_spelling(name), ([], {}, []))
+    for key, (project, name) in _project_names(uow).items():
+        names, projects, used = groups.setdefault(_spelling(name), ([], [], []))
         names.append(name)
-        projects[project] = None
-        used.append(saved.get(normalize_project_number(project)))
+        projects.append(project)
+        used.append(saved.get(key))
     for name, at in uow.shipments.customer_texts():
         spelling = _spelling(name)
-        names, _projects, used = groups.setdefault(spelling, ([], {}, []))
+        names, _projects, used = groups.setdefault(spelling, ([], [], []))
         names.append(name)
         used.append(at)
         shipments[spelling] = shipments.get(spelling, 0) + 1
@@ -540,79 +559,88 @@ def names_without_customer(uow: UnitOfWork) -> list[LooseName]:
     return sorted(found, key=lambda item: (-len(item.projects) - item.shipments, item.name))
 
 
-def _source_under_lock(uow: UnitOfWork, name: str) -> tuple[str, str | None, list[str]]:
-    """(название с проектов, его ИНН, проекты с ним) — под замками проектов и написания."""
-    source = " ".join(str(name or "").split())
-    if not customer_key(source):
+@dataclass(frozen=True)
+class _Source:
+    text: str
+    inn: str | None
+    projects: tuple[str, ...]
+    notice: str
+
+
+def _source_under_lock(uow: UnitOfWork, name: str) -> _Source:
+    """Название с проектов, его ИНН и проекты, которые так зовутся, — под замками проектов и написания."""
+    text = " ".join(str(name or "").split())
+    if not customer_key(text):
         raise ShippingValidationError("Укажите название заказчика, как оно стоит на проекте")
-    if is_pickup(source):
+    if is_pickup(text):
         raise ShippingValidationError("Самовывоз — способ доставки, а не заказчик")
-    number = extract_inn(source)
-    if number:
-        try:
-            master_inn(number)
-        except ShippingValidationError as error:  # с таким ИНН в тексте заказчик не нашёлся бы никогда
-            raise ShippingValidationError(f"{error}. Исправьте название на проекте") from error
 
     def named() -> list[str]:
-        return list(dict.fromkeys(project for project, text in uow.goods.project_customers() if _spelling(text) == _spelling(source)))
+        return [project for project, spelling in _project_names(uow).values() if _spelling(spelling) == _spelling(text)]
 
     projects = named()
     uow.lock_projects(projects)
-    uow.customers.lock_name(source)
+    uow.customers.lock_name(text)
     if not set(named()) <= set(projects):
         raise ConcurrentShippingUpdate("Проектов с этим названием стало больше: повторите действие")
-    return source, number, projects
+    number = matching_inn(text)
+    notice = "ИНН в названии не проходит проверку — не записан" if extract_inn(text) and number is None else ""
+    return _Source(text, number, tuple(projects), notice)
 
 
-def _already_given(owner: Any) -> ShippingConflict:
-    return ShippingConflict(f"Название уже отнесено к заказчику «{owner.name}»")
+def _refuse_taken_name(uow: UnitOfWork, source: _Source, own_id: UUID | None = None) -> bool:
+    """Название уже чьё-то или ничьё между тёзками — отказ; True — оно уже за `own_id`."""
+    owner = uow.customers.find(source.text)
+    if owner is not None and owner.id != own_id:
+        raise ShippingConflict(f"Название уже отнесено к заказчику «{owner.name}»")
+    if owner is None and _why_loose(uow.customers, source.text)[0] == AMBIGUOUS:
+        raise ShippingConflict("Так называются несколько заказчиков: их различает только ИНН")
+    return owner is not None
+
+
+def _joined(*notices: str) -> str:
+    return ". ".join(filter(None, notices))
 
 
 def create_from_name(name: str, fields: Mapping[str, Any], by: By, uow: UnitOfWork) -> CustomerSummary:
     """«Завести заказчика из названия»: новый заказчик, а проекты с этим названием привязаны к нему. Название — из самого
-    текста, если не прислали своё; ИНН из текста остаётся за заказчиком всегда: по нему это название и узнают."""
+    текста, если не прислали своё; ИНН из текста остаётся за заказчиком: по нему это название и узнают."""
     with uow:
-        source, number, projects = _source_under_lock(uow, name)
-        owner = uow.customers.find(source)
-        if owner is not None:
-            raise _already_given(owner)
-        if number and "inn" in fields and master_inn(fields["inn"]) != number:
-            raise ShippingValidationError(f"В названии на проекте ИНН {number}: другой указать нельзя")
-        values = {"name": clean_name(source), **fields, **({"inn": number} if number else {})}
-        if customer_key(values["name"]) != customer_key(source):
+        source = _source_under_lock(uow, name)
+        _refuse_taken_name(uow, source)
+        if source.inn and "inn" in fields and master_inn(fields["inn"]) != source.inn:
+            raise ShippingValidationError(f"В названии на проекте ИНН {source.inn}: другой указать нельзя")
+        if not clean_name(source.text) and not str(fields.get("name") or "").strip():
+            raise ShippingValidationError("На проекте вместо названия стоит ИНН: укажите название заказчика")
+        values = {"name": clean_name(source.text), **fields, **({"inn": source.inn} if source.inn else {})}
+        if customer_key(values["name"]) != customer_key(source.text):
             uow.customers.lock_name(values["name"])
-        row, notice = _new_customer(uow, values, by, {"source": source, **({"projects": len(projects)} if projects else {})})
-        uow.customers.claim_name(row, by.now, source)
-        for project in projects:
+        row, notice = _new_customer(uow, values, by, {
+            "source": source.text, **({"projects": len(source.projects)} if source.projects else {})})
+        uow.customers.claim_name(row, by.now, source.text)
+        for project in source.projects:
             uow.customers.link_project(project, row, by.now)
-        return replace(_done(uow, row.id), notice=notice)
+        return replace(_done(uow, row.id), notice=_joined(notice, source.notice))
 
 
 def claim_customer_name(customer_id: UUID, name: str, by: By, uow: UnitOfWork) -> CustomerSummary:
-    """«Это тот же, что …»: написание — за имеющимся заказчиком, проекты с ним привязаны к нему. Был в тексте ИНН, а у
-    заказчика его не было, — он теперь известен. Повтор ничего не пишет."""
+    """«Это тот же, что …»: написание — за имеющимся заказчиком, проекты с ним привязаны к нему. ИНН эта команда не пишет:
+    в тексте он есть, а у заказчика не тот или никакого — сначала человек впишет его в карточке. Повтор ничего не пишет."""
     with uow:
-        source, number, projects = _source_under_lock(uow, name)
+        source = _source_under_lock(uow, name)
         customer = _customer(uow, customer_id)
-        if number and customer.inn and number != customer.inn:
-            raise ShippingConflict(f"В названии ИНН {number}, а у заказчика «{customer.name}» — {customer.inn}: это другая организация")
-        owner = uow.customers.find(source)
-        if owner is not None and owner.id != customer.id:
-            raise _already_given(owner)
-        details: dict[str, Any] = {}
-        if owner is None:
-            if _why_loose(uow.customers, source)[0] == AMBIGUOUS and not number:
-                raise ShippingConflict("Так называются несколько заказчиков: их различает только ИНН — укажите его в названии на проекте")
-            uow.customers.claim_name(customer, by.now, source)
-            if number and customer.inn is None:
-                details = _apply(customer, {"inn": number})
-                customer.version += 1
-        moved = [project for project in projects if (held := uow.customers.for_project(project)) is None or held.id != customer.id]
-        if owner is not None and not moved:
-            return uow.customers.summary(customer_id)
+        known = _refuse_taken_name(uow, source, customer.id)
+        if source.inn and customer.inn != source.inn:
+            raise ShippingConflict(
+                f"В названии стоит ИНН {source.inn}, у заказчика «{customer.name}» {'записан другой' if customer.inn else 'он не записан'}"
+                " — впишите ИНН в карточке заказчика, если это он")
+        moved = [project for project in source.projects if (held := uow.customers.for_project(project)) is None or held.id != customer.id]
+        if known and not moved:
+            return replace(uow.customers.summary(customer_id), notice=source.notice)
+        if not known:
+            uow.customers.claim_name(customer, by.now, source.text)
         for project in moved:
             uow.customers.link_project(project, customer, by.now)
         _audit(uow, customer.id, "shipping.customer_name_added", by, {
-            "customer": customer.name, "source": source, **details, **({"projects": len(moved)} if moved else {})})
-        return _done(uow, customer.id)
+            "customer": customer.name, "source": source.text, **({"projects": len(moved)} if moved else {})})
+        return replace(_done(uow, customer.id), notice=source.notice)

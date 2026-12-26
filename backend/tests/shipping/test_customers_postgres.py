@@ -416,12 +416,25 @@ def test_two_managers_settle_one_name(sessions, source, on_a_project):
             session.execute(table.__table__.delete().where(table.customer_id == UUID(results[0].id)))
         session.execute(CustomerRow.__table__.delete().where(CustomerRow.id == UUID(results[0].id)))
         session.commit()
+    if "ИНН" in source:  # «это тот же» — только у кого этот ИНН уже записан; второй менеджер его и заводит
+        mine = edit_customer(UUID(mine.id), 1, {"inn": INN}, BY, SqlAlchemyShippingUnitOfWork(sessions))
     results = race(sessions, lambda uow: claim_customer_name(UUID(mine.id), source, BY, uow),
                    lambda uow: claim_customer_name(UUID(other.id), source, BY, uow))
     assert results[1].status_code == 409 and results[1].detail == "Название уже отнесено к заказчику «ООО «Ромашка»»"
     with sessions() as session:
         links = {str(row.customer_id) for row in session.scalars(select(CustomerProjectRow))}
         assert links == ({mine.id} if on_a_project else set())
+
+
+def test_a_customer_returns_while_its_name_is_given_away(sessions):
+    """Архивного возвращают, пока из его названия заводят нового: действующий с этим названием остаётся один."""
+    gone = create_customer({"name": "ООО «Клевер»"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    archive_customer(UUID(gone.id), 1, True, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    mine = create_customer({"name": "ООО «Ромашка»"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    results = race(sessions, lambda uow: archive_customer(UUID(gone.id), 2, False, BY, uow),
+                   lambda uow: claim_customer_name(UUID(mine.id), "Клевер", BY, uow))
+    assert results[0].archived_at is None
+    assert results[1].status_code == 409 and results[1].detail == "Название уже отнесено к заказчику «ООО «Клевер»»"
 
 
 def test_a_name_typed_by_hand_meets_the_same_name_from_a_project(sessions):
