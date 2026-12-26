@@ -473,7 +473,7 @@ def register_good(command: RegisterGoodCommand, uow: UnitOfWork) -> FinishedGood
             unit=command.unit, note=command.note,
         )
         uow.goods.add(good)
-        _remember_delivery(uow, good.project, command.now, customer=good.customer)
+        _remember_delivery(uow, good.project, command.actor, command.now)
         _audit(good.id, "shipping.good_registered", command.actor, command.now, {"project": good.project, "item_index": good.item_index}, uow)
         uow.commit()
         return good
@@ -1331,16 +1331,27 @@ def _before_after(before, after, fields) -> dict:
     return details
 
 
-def _remember_delivery(uow: UnitOfWork, project: str, now: datetime, *, customer: str = "", **values) -> None:
+def project_customer_name(uow: UnitOfWork, project: str) -> str:
+    """Чей проект: заказчик первой КБ готовой продукции, у которой он написан, — одно правило для карточки, прихода,
+    связи со справочником и списка названий без заказчика."""
+    return next((good.customer for good in uow.goods.for_project(project) if str(good.customer or "").strip()), "")
+
+
+def _remember_delivery(uow: UnitOfWork, project: str, actor: Actor, now: datetime, *, customer: str = "", **values) -> None:
     """Справочник заказчиков (01.12.2026): каждая запись данных доставки пополняет накопленное у заказчика — если он в
-    справочнике есть. Название, которого там нет, остаётся текстом проекта: заказчика заводит человек. Заказчик проекта —
-    из его ГП, а пока ГП нет — тот, к кому проект уже привязан."""
-    name = customer.strip() or next((good.customer for good in uow.goods.for_project(project) if good.customer), "")
+    справочнике есть. Название, которого там нет, остаётся текстом проекта: заказчика заводит человек. Проект привязан к
+    тому, чей он (`project_customer_name`), а пока ГП нет — остаётся у прежнего; `customer` — заказчик самой отправки."""
+    own = project_customer_name(uow, project)
+    name = customer.strip() or own
     if not name:
         known = uow.customers.for_project(project)
         name = known.name if known is not None else ""
+
+    def unlinked(former) -> None:
+        _audit(former.id, "shipping.customer_project_unlinked", actor, now, {"customer": former.name, "project": project, "source": own or name}, uow)
+
     if name:
-        uow.customers.remember(project=project, customer=name, now=now, **values)
+        uow.customers.remember(project=project, customer=name, now=now, project_name=own or name, unlinked=unlinked, **values)
 
 
 def _addressee_id(project: str) -> UUID:
@@ -1378,7 +1389,7 @@ def _set_project_addressee(command: SetProjectAddresseeCommand, uow: UnitOfWork)
     }, uow)
     if command.track_directory:
         _remember_delivery(
-            uow, project, command.now, address=updated.shipping_point, contact=updated.contact, phone=updated.phone,
+            uow, project, command.actor, command.now, address=updated.shipping_point, contact=updated.contact, phone=updated.phone,
             carrier=updated.carrier, upd_type=updated.upd_type.value if updated.upd_type else None,
         )
     if updated.note != current.note:
@@ -1422,7 +1433,7 @@ def edit_shipment_head(command: EditHeadCommand, uow: UnitOfWork) -> Shipment:
         uow.shipments.add(updated)
         if updated.lines and command.track_directory:
             _remember_delivery(
-                uow, updated.lines[0].project, command.now, customer=updated.customer, address=updated.shipping_point,
+                uow, updated.lines[0].project, command.actor, command.now, customer=updated.customer, address=updated.shipping_point,
                 contact=updated.contact, phone=updated.phone, carrier=updated.carrier,
                 upd_type=updated.upd_type.value if updated.upd_type else None,
             )
