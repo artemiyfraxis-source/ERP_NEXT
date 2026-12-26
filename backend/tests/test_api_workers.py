@@ -28,7 +28,7 @@ from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork, 
 from app.modules.warehouse.scan_agents import ScanAgentRow
 from app.modules.warehouse.scan_jobs import DONE, ScanJob, ScanJobRow, stored_result
 from app.shared import device_logs
-from app.shared.advisory_lock import advisory_lock, lock_key
+from app.shared.advisory_lock import advisory_lock, advisory_lock_held, lock_key
 from app.shared.persistence import Base
 
 NOW = datetime(2026, 10, 26, 12, 0, tzinfo=timezone.utc)
@@ -89,6 +89,17 @@ def test_an_advisory_lock_held_by_one_process_is_held_for_the_other(two_processe
         assert other  # released on leaving the block
 
 
+def test_looking_at_a_lock_does_not_take_it(two_processes):
+    first, second = two_processes
+    keys = [lock_key("look", number) for number in range(20)]
+    for key in (min(keys), max(keys), 5, -5):  # both halves of a bigint, either sign
+        with sessionmaker(bind=second)() as session:
+            assert not advisory_lock_held(session, key)
+            with advisory_lock(first, key, wait=False) as got:
+                assert got and advisory_lock_held(session, key) and not advisory_lock_held(session, key + 1)
+            assert not advisory_lock_held(session, key)
+
+
 def test_a_waiting_process_gets_the_lock_once_the_holder_leaves(two_processes):
     first, second = two_processes
     key = lock_key("test", uuid4())
@@ -124,10 +135,10 @@ def test_a_scan_is_recognised_once_when_the_upload_and_the_poll_land_in_two_proc
             file_id=file_id, error="", result=""))
     calls: list[int] = []
 
-    def slow_reading(_uow_factory, _file_id, _config):
+    def slow_reading(_uow_factory, _file_id, _config, _in_time):
         calls.append(1)
         time.sleep(0.4)  # a model reads for seconds: the other process arrives meanwhile
-        return None
+        return scan_recognition.Kept(None)
 
     monkeypatch.setattr(scan_recognition, "file_reading", slow_reading)
     monkeypatch.setattr(scan_recognition, "scan_answer",

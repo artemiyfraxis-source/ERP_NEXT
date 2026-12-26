@@ -13,7 +13,9 @@ A pending job older than 120 s or a claimed one older than 180 s is failed «С�
 anyone looks at the queue (the screen's poll, the agent's claim): nobody waits for a scan the storekeeper gave up on.
 done and failed are final. A hand-uploaded or merged scan gets a job that is done from the start (`add_done_job`),
 the handle the screen polls while the file is read. `result` keeps the recognition answer of a done job once it is
-made in the background (a model takes 8–100 s);
+made in the background (a model takes 8–100 s). `attempts` — how many readings were started for it, written before each
+(ATTEMPTS_MAX, then the job is answered «ошибка сервера»); `reread` — a job made to read a stored file once more, one waiting
+job per file (0281);
 finished jobs older than 30 days are purged on claim (their files stay: the delivery may link them)."""
 
 from __future__ import annotations
@@ -25,11 +27,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, ForeignKey, Index, LargeBinary, String, Text, Uuid, and_, case, delete, false, or_, select, text, update
+from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, ForeignKey, Index, LargeBinary, SmallInteger, String, Text, Uuid, and_, case, delete, false, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from app.shared.advisory_lock import advisory_lock, lock_key
+from app.shared.advisory_lock import advisory_lock, advisory_lock_held, lock_key
 from app.shared.clock import shop_ago
 from app.shared.persistence import Base
 
@@ -38,6 +40,7 @@ from .scan_agents import BENCH_OLD_KIND, PC_KIND, ScanAgentInstallRow, ScanAgent
 PENDING_TIMEOUT = timedelta(seconds=120)
 CLAIMED_TIMEOUT = timedelta(seconds=180)
 KEEP_FINISHED = timedelta(days=30)
+ATTEMPTS_MAX = 2  # readings started for one job; frozen in its CHECK (0281)
 ERROR_MAX = 2000
 SCANNER_MAX = 300
 NO_ANSWER = "Сканер не ответил — проверьте агент на ПК склада"
@@ -294,7 +297,14 @@ class ScanJobRow(Base):
             "target_scanner IS NULL OR (target_scanner <> '' AND target_machine_id IS NOT NULL)",
             name="ck_warehouse_scan_jobs_target_scanner",
         ),
+        CheckConstraint("NOT reread OR (status = 'done' AND purpose = 'upd')", name="ck_warehouse_scan_jobs_reread"),
+        CheckConstraint("attempts BETWEEN 0 AND 2 AND (attempts = 0 OR (status = 'done' AND purpose = 'upd'))",
+                        name="ck_warehouse_scan_jobs_attempts"),
+        CheckConstraint("picked_up_at IS NULL OR attempts > 0", name="ck_warehouse_scan_jobs_picked_up"),
         Index("ix_warehouse_scan_jobs_status_created", "status", "created_at"),
+        # Two presses of «Прочитать заново», two people: one paid reading.
+        Index("uq_warehouse_scan_jobs_reread_waiting", "file_id", unique=True,
+              sqlite_where=text("reread AND result = ''"), postgresql_where=text("reread AND result = ''")),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
@@ -327,6 +337,11 @@ class ScanJobRow(Base):
     capture_settings: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     # 0214: 'upd' — «Отсканировать УПД» (read by the model), 'plain' — a plain scan of the МФУ card, 'vna' — kind 'vna'.
     purpose: Mapped[str] = mapped_column(String(8), nullable=False, default=_default_purpose, server_default="upd")
+    # 0281: made to read a stored file once more; and the readings started for the job, written before each.
+    reread: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    attempts: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default="0")
+    # 0281: the pickup of lost jobs started a paid reading then — its ceiling for a day is counted from here.
+    picked_up_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 @dataclass(frozen=True)
@@ -346,6 +361,8 @@ class ScanJob:
     instrument_id: UUID | None = None
     capture_settings: dict | None = None
     purpose: str = "upd"
+    reread: bool = False
+    finished_at: datetime | None = None
 
 
 class ScanJobClosed(Exception):
@@ -367,7 +384,8 @@ def _job(row: ScanJobRow) -> ScanJob:
     return ScanJob(id=row.id, status=row.status, error=error, file_id=row.file_id, result=row.result or "",
                    requested_by=row.requested_by, requester_id=row.requester_id, kind=row.kind, vna_name=row.vna_name,
                    target_machine_id=row.target_machine_id, source=row.source, capture_file_name=row.capture_file_name,
-                   instrument_id=row.instrument_id, capture_settings=row.capture_settings, purpose=row.purpose)
+                   instrument_id=row.instrument_id, capture_settings=row.capture_settings, purpose=row.purpose,
+                   reread=row.reread, finished_at=row.finished_at)
 
 
 def _expire(session: Session, now: datetime) -> None:
@@ -423,11 +441,12 @@ def create_job(uow, *, requested_by: str, now: datetime, target: str | None = No
     return _job(row)
 
 
-def add_done_job(session: Session, *, file_id: UUID, requested_by: str, now: datetime) -> ScanJob:
+def add_done_job(session: Session, *, file_id: UUID, requested_by: str, now: datetime, reread: bool = False) -> ScanJob:
     """Inside the transaction that stored a hand-uploaded (or merged) scan: a job that is done from the start — no
-    agent takes it; the screen polls it for the reading like a scanner job (26.10: a model reads for 8–100 s)."""
+    agent takes it; the screen polls it for the reading like a scanner job (26.10: a model reads for 8–100 s). `reread` —
+    the file is an old one, to be read once more."""
     row = ScanJobRow(id=uuid4(), status=DONE, requested_by=requested_by[:255] or "—", created_at=now, claimed_at=now,
-                     finished_at=now, file_id=file_id, error="", result="")
+                     finished_at=now, file_id=file_id, error="", result="", reread=reread)
     session.add(row)
     session.flush()
     return _job(row)
@@ -556,29 +575,64 @@ def fail_job(uow, job_id: UUID, *, error: str, now: datetime) -> None:
 
 
 @contextmanager
-def recognition_lock(uow, job_id: UUID) -> Iterator[None]:
-    """One recognition of the job at a time across every API process (ERP_API_WORKERS > 1): the upload's background
-    task and the screen's poll may land in different processes, and OCR takes seconds. The second one waits, then
-    finds the stored answer (`stored_result`)."""
+def recognition_lock(uow, file_id: UUID) -> Iterator[None]:
+    """One reading of the FILE at a time across every API process (ERP_API_WORKERS > 1), whichever of its jobs asked: the
+    upload's background task, the screen's poll, «Прочитать заново», the pickup and a merge that needs this sheet may land
+    in different processes, and a model call is paid. This one waits — the merge, for its sheet."""
     with uow:
         bind = _session(uow).get_bind()
-    with advisory_lock(bind, lock_key("warehouse-scan-recognition", job_id)):
+    with advisory_lock(bind, lock_key("warehouse-scan-recognition", file_id)):
         yield
 
 
 @contextmanager
-def recognition_try_lock(uow, job_id: UUID) -> Iterator[bool]:
-    """The same lock as `recognition_lock` without waiting: False — another process is reading this job now."""
+def recognition_try_lock(uow, file_id: UUID) -> Iterator[bool]:
+    """The same lock as `recognition_lock` without waiting: False — somebody is reading this file now."""
     with uow:
         bind = _session(uow).get_bind()
-    with advisory_lock(bind, lock_key("warehouse-scan-recognition", job_id), wait=False) as got:
+    with advisory_lock(bind, lock_key("warehouse-scan-recognition", file_id), wait=False) as got:
         yield got
+
+
+def being_read(session: Session, file_id: UUID) -> bool:
+    """Is one of the file's jobs at it now — asked inside the caller's transaction."""
+    return advisory_lock_held(session, lock_key("warehouse-scan-recognition", file_id))
+
+
+@contextmanager
+def pickup_try_lock(uow) -> Iterator[bool]:
+    """One pickup of lost jobs at a time in the whole ERP: False — another process is at it."""
+    with uow:
+        bind = _session(uow).get_bind()
+    with advisory_lock(bind, lock_key("warehouse-scan-pickup", "one"), wait=False) as got:
+        yield got
+
+
+def pickups_since(uow, moment: datetime) -> int:
+    """How many readings the pickup may have started since `moment`: every start of the jobs it took counts, an earlier
+    one of the same job too — the ceiling is never exceeded."""
+    with uow:
+        return _session(uow).scalar(select(func.coalesce(func.sum(ScanJobRow.attempts), 0)).where(
+            ScanJobRow.picked_up_at >= moment))
 
 
 def stored_result(uow, job_id: UUID) -> str:
     """The recognition answer stored for the job ('' — none yet)."""
     with uow:
         return _session(uow).scalar(select(ScanJobRow.result).where(ScanJobRow.id == job_id)) or ""
+
+
+def start_attempt(uow, job_id: UUID, picked_up: datetime | None = None) -> bool:
+    """Written before a reading starts: a file the process dies on is not read for ever. False — it was started
+    ATTEMPTS_MAX times and none of them came to an answer. `picked_up` — the pickup starts a paid one."""
+    with uow:
+        started = _session(uow).execute(
+            update(ScanJobRow).where(ScanJobRow.id == job_id, ScanJobRow.result == "", ScanJobRow.attempts < ATTEMPTS_MAX)
+            .values(attempts=ScanJobRow.attempts + 1, **({"picked_up_at": picked_up} if picked_up else {}))
+            .execution_options(synchronize_session=False)
+        )
+        uow.commit()
+    return started.rowcount == 1
 
 
 def save_result(uow, job_id: UUID, result: str) -> None:

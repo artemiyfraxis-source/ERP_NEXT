@@ -66,6 +66,8 @@ def _read_page(tesseract: str, image: Path) -> str:
         text = _tesseract(tesseract, turned)
         if _words(text) > _words(best):
             best = text
+    if _words(best) < UPRIGHT_WORDS and time_left() <= 0:
+        return ""  # its turns were cut off: noise of a page lying on its side is no reading of it
     return best
 
 
