@@ -60,7 +60,8 @@ def remarks(value: Any) -> list[str]:
 def fields(value: Any) -> Any:
     """The answer without the remark, wherever it stands."""
     if isinstance(value, dict):
-        return {key: fields(item) for key, item in value.items() if key not in ("undecoded", "remark")}
+        return {key: fields(item) for key, item in value.items()
+                if key not in ("undecoded", "remark") and not (key == "maker_printed" and item is False)}  # newer than main
     if isinstance(value, list):
         return [fields(item) for item in value if not (isinstance(item, str) and item and not REMARK.sub("", item))]
     return REMARK.sub("", value) if isinstance(value, str) else value

@@ -19,6 +19,8 @@ text layer too, and an item row of a УПД is recognisable by its own shape —
   «\\\\/», I as 1 when the digits after it spell the tape width, Cyrillic look-alikes in a Latin part, O / l between
   digits); a series code (fewer than 3 digits) takes the size and colour of the name: «МТ-2К 6,4/3,2 белая».
   `snap_articles` then replaces it with the known article it is (stock, purchasing, reference DB).
+* The seller's «XHP-4@JST» is article «XHP-4» of maker «JST» (`_split_maker`) on every path to «Поставка», the rows
+  taken from the purchasing registry too (`split_row`).
 
 Pure: no I/O."""
 
@@ -30,6 +32,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 
 from app.shared.article_key import mark_fractions
+from app.shared.article_maker import is_code as _is_code, is_size as _is_size, normalize_maker, split_article_cell
 from app.shared.doc_reader.quantities import RowCheck, RowMoney, check_rows
 
 from .word_search import article_key, fold
@@ -95,8 +98,6 @@ _PACKAGED = {"шт", "упак", "рул", "бух", "компл", "набор"}
 # W read as «\М/», «\\/», «\/\/», «VV» right after a letter or digit of a code.
 _W = re.compile(r"(?<=[0-9A-Za-zА-Яа-яЁё])(?:\\\\/|\\[МMNИ]/|\\/\\/|VV)")
 _TOKEN = re.compile(r"[^\s,;«»\"()]+")
-_UNIT_SUFFIX = re.compile(r"(?<=\d)(?:мм|см|м|шт|кг|г|mm|cm|m)")
-_SIZE_ONLY = re.compile(r"[\d,./*xх×X²]+")
 _TO_LATIN = str.maketrans("АВЕКМНОРСТХУаеорсху", "ABEKMHOPCTXYaeopcxy")
 _SIZE = re.compile(r"(?<![\d,.])(\d+(?:[,.]\d+)?(?:\s*[/xх×*]\s*\d+(?:[,.]\d+)?)+)\s*(?:мм|mm)?(?![а-яёa-z])", re.I)
 _ONE_SIZE = re.compile(r"(?<![\d,./])(\d+(?:[,.]\d+)?)\s*(?:мм|mm)(?![а-яёa-z])", re.I)
@@ -137,6 +138,9 @@ class UpdLine:
     fits: tuple[float, float] | None = None
     # Read off plain text without a price and a sum: nothing on the row says whether the quantity is right.
     unpriced: bool = False
+    # The maker stood after «@» in the document («XHP-4@JST»): it is the document's, the screen does not let a known
+    # lot or the reference DB replace it.
+    maker_printed: bool = False
 
 
 def with_check(line: UpdLine, check: RowCheck) -> UpdLine:
@@ -272,23 +276,6 @@ def _apply_pack(quantity: Decimal | None, unit: str, pack: _Pack | None) -> tupl
     return quantity, unit, None
 
 
-def _is_size(token: str) -> bool:
-    return bool(_SIZE_ONLY.fullmatch(_UNIT_SUFFIX.sub("", token)))
-
-
-def _is_code(token: str) -> bool:
-    if token.isdigit():
-        return len(token) >= 6  # Molex 0430250600
-    if len(token) < 2 or _is_size(token):
-        return False
-    digits = sum(char.isdigit() for char in token)
-    letters = _LETTER.findall(token)
-    if digits and letters:
-        return True
-    head, separator, tail = token.partition("-")
-    return bool(separator and any(c.isupper() for c in head) and any(c.isupper() for c in tail))
-
-
 def _score(token: str) -> int:
     return (2 * ("-" in token) + bool(_LETTER.match(token)) + any(c.isupper() for c in token)
             + (len(token) >= 4))
@@ -319,6 +306,29 @@ def _size_and_colour(name: str, after: int) -> tuple[str, str]:
             colour = _COLOUR.match(name[found.end():])
             return size, (colour[1].casefold() if colour else "")
     return "", ""
+
+
+def _split_maker(article: str) -> tuple[str, str]:
+    """(article, maker) of a row before it is accepted: with a pack size or a note beside the maker the cell stays as
+    it is — the grid has no «Описание», «Принять» splits it and keeps them there."""
+    split = split_article_cell(article)
+    if not split.maker or split.pack_qty or split.note:
+        return article, ""
+    return split.article, split.maker
+
+
+def split_row(row: dict) -> dict:
+    """A row the purchasing УПД registry holds, its article split like a read one; untouched when nothing splits."""
+    article, maker = _split_maker(row["article"])
+    return {**row, "article": article, "manufacturer": maker, "maker_printed": True} if maker else row
+
+
+def _with_maker(line: UpdLine, maker: str) -> UpdLine:
+    """The maker split off the article, on the line; one a model already read is not overwritten."""
+    if not maker:
+        return line
+    own = line.manufacturer
+    return replace(line, manufacturer=own or maker, maker_printed=not own or normalize_maker(own) == maker)
 
 
 def name_article(name: str) -> tuple[str, str, str]:
@@ -381,12 +391,13 @@ def item_line(name: str, quantity: Decimal | None, unit: str, *, supplier_code: 
     («НШВ 10» of «НШВ 1.0») is refused: no article — the storekeeper gives it —, not what little the rules read."""
     printed = " ".join(str(name or "").split())
     read, name, colour = name_article(printed)
-    article = " ".join(str(article or "").split())[:255]
+    read, read_maker = _split_maker(read)
+    article, maker = _split_maker(" ".join(str(article or "").split())[:255])
     if not article or (read and _loose(read)[0].startswith(_loose(article)[0])):
-        article = read
+        article, maker = read, read_maker
     else:
         if contradicted_by_fraction(article, printed):
-            article = ""
+            article, maker = "", ""
         colour = ""
     pack = find_pack(name)
     if pack is not None and not pack.explicit:
@@ -394,13 +405,14 @@ def item_line(name: str, quantity: Decimal | None, unit: str, *, supplier_code: 
     if pack is None and unit == "упак":
         pack = _pieces_in_pack(name)
     total, total_unit, packs = _apply_pack(quantity, unit, pack)
-    return UpdLine(
+    line = UpdLine(
         article=article, name=name, quantity=total, unit=total_unit, invoice_quantity=quantity, invoice_unit=unit,
         packs=packs, pack=f"{number_text(pack.size)} {pack.unit}" if pack else "", pack_kind=pack.kind if pack else "",
         supplier_code=str(supplier_code or "").strip()[:64], colour=colour, number=str(number or "").strip()[:16],
         short_name=" ".join(str(short_name or "").split())[:255], item_type=str(item_type or "").strip()[:255],
         manufacturer=str(manufacturer or "").strip()[:255],
     )
+    return _with_maker(line, maker)
 
 
 def line_from_item(name: str, code: str, unit_word: str, okei: str, quantity: Decimal, **model: str) -> UpdLine:
@@ -411,8 +423,10 @@ def line_from_item(name: str, code: str, unit_word: str, okei: str, quantity: De
     code = str(code or "").strip()
     line = item_line(name, quantity, _unit(unit_word, okei), supplier_code=code, **model)
     refused = not line.article and str(model.get("article") or "").strip()
-    article = line.article or (code[:64] if _is_code(code) and not refused else "")
-    return replace(line, article=article, source="файл ЭДО")
+    if not line.article and _is_code(code) and not refused:
+        article, maker = _split_maker(code)
+        line = _with_maker(replace(line, article=article[:64]), maker)
+    return replace(line, source="файл ЭДО")
 
 
 def expected_rows(numbers: Sequence[str]) -> int | None:
@@ -580,7 +594,7 @@ def line_answer(line: UpdLine) -> dict:
     `upd_name` — the name as printed, `item_type` / `manufacturer` — what the model said («» — nothing). The screen
     lets a known lot or the reference DB replace name, type and maker until the storekeeper edits them.
     `invoice_quantity` / `invoice_unit` — the figures as invoiced (before the pack): «Принять по УПД» compares them
-    with an order written in the invoice's unit."""
+    with an order written in the invoice's unit. `maker_printed` — only on a row whose maker stood after «@»."""
     return {
         "article": line.article, "name": line.short_name or line.name, "upd_name": line.name,
         "item_type": line.item_type, "manufacturer": line.manufacturer,
@@ -588,6 +602,7 @@ def line_answer(line: UpdLine) -> dict:
         "invoice_quantity": number_text(line.invoice_quantity), "invoice_unit": line.invoice_unit,
         "packs": number_text(line.packs), "pack": line.pack, "pack_kind": line.pack_kind,
         "supplier_code": line.supplier_code, "source": line.source, "number": line.number, **check_answer(line.check, line.fits),
+        **({"maker_printed": True} if line.maker_printed else {}),
     }
 
 
