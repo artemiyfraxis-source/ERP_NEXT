@@ -29,12 +29,12 @@ const CUT: CuttingQueueRow = { key: "c1", task_id: "t3", operation_id: "o3", tas
 const DOCUMENT = { operations: [{ position: 1, code: "CUT_COAX+2strip", fields: { lengthKd: "4855мм", cutTolerance: "0…+5 мм" } }] };
 
 type Post = { url: string; body: Record<string, unknown> };
-function mock(posts: Post[], setup: UnitSetup = SETUP, options: { cuts?: CuttingQueueRow[]; etk?: "ok" | "missing" | "pending" | "denied" | "network" } = {}) {
+function mock(posts: Post[], setup: UnitSetup = SETUP, options: { cuts?: CuttingQueueRow[]; steps?: unknown[]; etk?: "ok" | "missing" | "pending" | "denied" | "network" } = {}) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = decodeURIComponent(String(input));
     if (init?.method === "POST") { posts.push({ url, body: JSON.parse(String(init.body)) }); return json({ ok: true, version: 4, values: {} }); }
     if (url.includes("/setup-model/") && !url.includes("/etk")) return json(setup);
-    if (url.includes("/machine-queue")) return json({ equipment_id: "u94", inventory: "ОБ.094", version: "v", rows: [] });
+    if (url.includes("/machine-queue")) return json({ equipment_id: "u94", inventory: "ОБ.094", version: "v", rows: options.steps ?? [] });
     if (url.includes("/cutting-queue")) return json({ machine_id: null, version: "v", rows: options.cuts ?? [CUT] });
     if (url.includes("/etk")) {
       if (options.etk === "pending") return new Promise<Response>(() => undefined);
@@ -180,6 +180,24 @@ it("«Нужно» comes from the chosen row: wire and strips fill the column; t
   expect(within(wire).getByText("совпадает")).toBeTruthy();
   fireEvent.change(within(wire).getByRole("textbox"), { target: { value: "ПВАМ 0,5" } });
   expect(within(wire).getByText("не совпадает")).toBeTruthy();
+});
+
+it("a crimp height of two wires in one contact stands with its mark, and goes with it into the journal", async () => {
+  const posts: Post[] = [], sum = "по сумме сечений 1,04 мм² — подтвердить на пробных образцах";
+  const setup: UnitSetup = { ...SETUP, configuration: null, history: [], parameters: [{ key: "crimp_height_mm", label: "Высота обжима жилы", unit: "мм", source: "ЭТК", source_field: "", register: "" }] };
+  const crimp = { terminal: "T-1", wire: "UL1007 20 AWG", section: "2×20 AWG", applicator: null, crimp_height: "1,30", pull_force: "60", crimp_height_note: sum };
+  const step = { key: "s1", task_id: "t4", operation_id: "o4", task_number: "", project: "999К.1", item: "КБ1", pf: "", etk_position: 1, step: "Опрессовка", planned: "10", done: "0", left: "10", etk: [], warnings: [], job: null, crimp: [crimp], planned_start: null };
+  mock(posts, setup, { cuts: [], steps: [step] });
+  open();
+  const height = await screen.findByRole("row", { name: /Высота обжима жилы/ });
+  await waitFor(() => expect(within(height).getByText(sum)).toBeTruthy());
+  expect(within(height).getByText("1,3 мм")).toBeTruthy();
+  expect(within(screen.getByRole("row", { name: /Провод/ })).getByRole("textbox")).toHaveProperty("value", "2×UL1007 20 AWG");
+  fireEvent.click(screen.getByRole("button", { name: "Подтвердить, как есть…" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Почему принимаете" }), { target: { value: "высоту снимут на пробных" } });
+  fireEvent.click(screen.getByRole("button", { name: "Подтвердить, как есть" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body).toMatchObject({ wire: "2×UL1007 20 AWG", deviations: [{ parameter: "Высота обжима жилы", required: `1,3 мм (${sum})`, recorded: "" }] });
 });
 
 it("an empty value with a norm for this row is «не записано» and in the deviations; an empty nominal-only value is optional", async () => {

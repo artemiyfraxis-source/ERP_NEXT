@@ -68,6 +68,21 @@ it("a wire of the step without a norm: the height of the other wire is not asked
   expect(needs({}).crimp_height_mm).toBeDefined(); // a queue answered without the reason: as before
 });
 
+it("two wires in one contact are a setup of their own: named together, their height with its mark; a setup for one of them does not fit", () => {
+  const keys = new Set(["applicator", "crimp_height_mm"]), note = "по сумме сечений 1,04 мм² — подтвердить на пробных образцах";
+  const pair = { ...crimp("T-1", "UL1007 20 AWG", "A7", "1,30"), section: "2×20 AWG", crimp_height_note: note };
+  const needs = lineNeeds(asStep(step("s", null, [pair])), keys);
+  expect(needs.needs).toMatchObject({ wire: { text: "2×UL1007 20 AWG" }, crimp_height_mm: { kind: "number", note } });
+  expect(setupVerdict(needs, held("2×UL1007 20 AWG", "T-1", { applicator: "A7", crimp_height_mm: "1.3" }), record())).toEqual({ kind: "fits" });
+  expect(verdictText(setupVerdict(needs, held("UL1007 20 AWG", "T-1", { applicator: "A7", crimp_height_mm: "1.0" }), record()))).toBe("нужна наладка: Провод 2×UL1007 20 AWG (стоит UL1007 20 AWG)");
+  expect(verdictText(setupVerdict(needs, held("2×UL1007 20 AWG", "T-1", { applicator: "A7", crimp_height_mm: "1.4" }), record()))).toBe(`провод тот же — проверьте высоту обжима: 1,30 мм (${note})`);
+  // The pair and a lone wire of the step need two heights: neither is asked of the machine.
+  expect(lineNeeds(asStep(step("s", null, [pair, { ...crimp("T-1", "UL1007 20 AWG", "A7", "1,00"), section: "20 AWG" }])), keys).needs).toEqual({
+    contact: { kind: "name", text: "T-1", applicator: false }, applicator: { kind: "name", text: "A7", applicator: true } });
+  // A calculated height of one wire is as it was: its note is in the words, not in the need.
+  expect(lineNeeds(asStep(step("s", null, [{ ...crimp("T-1", "НВ4 0,5", "A7", "0,99–1,10"), crimp_height_note: "расчётная: вне диапазона" }])), keys).needs.crimp_height_mm).not.toHaveProperty("note");
+});
+
 it("nothing recorded on the machine — everything the row needs is a difference; a row that needs nothing is not judged", () => {
   expect(verdictText(setupVerdict(lineNeeds(asCut(cut("c", "RTK 031"))), null))).toBe("нужна наладка: Провод RTK 031");
   expect(setupVerdict(lineNeeds(asStep(step("s"))), held("ПВАМ 0,5"))).toEqual({ kind: "none" });

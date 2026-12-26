@@ -1,3 +1,4 @@
+import { normMark } from "./crimpContact";
 import { ETK_CHECK_HEIGHT, ETK_EMPTY_CAVITY, ETK_NOT_SET, crimpText, etkCardMeasures, etkCrimpEnds, etkEmptyCavities, etkParams, etkSolderEnd, etkSolderPinout, type EtkParam } from "./etkDraw";
 import { etkPfPinRows, type EtkDocOperation, type EtkPinRow } from "./etkDocOps";
 import { etkMarkRows, etkTimeRows, solderMode } from "./etkOperation";
@@ -63,7 +64,7 @@ function expand(param: EtkParam, end: EndKey, source: unknown): EndRow[] {
   const parts: Array<[string, string]> = rows?.length ? rows : [["", value]];
   return parts.map(([sub, line]) => {
     const own = numberValue(line);
-    return { what: label, where: placed(source, end, sub), ...own, calc: /\(расчётная/.test(own.value), end, sub };
+    return { what: label, where: placed(source, end, sub), ...own, calc: !!normMark(own.value).mark, end, sub };
   });
 }
 
@@ -531,8 +532,9 @@ export function etkOperationPf(document: Row | null | undefined, operation: Row,
 /* ── Числа операции в шапке «У станка» (ETK-MACHINE, 22.12.2026) ─────────────────────────────────────────────────── */
 
 /** Чип шапки: подпись мелко, значение крупно. `gap` — величины, без которой операцию не сделать, в карте нет (чип опасности);
- *  `typical` — значение ERP вместо карты; `calc` — расчётная норма (полный текст с пометкой — в `title` и в таблице). */
-export type HeadChip = { label: string; value: string; typical: boolean; calc: boolean; gap: boolean; title: string };
+ *  `typical` — значение ERP вместо карты; `calc` — норма не из таблицы производителя, `mark` — её слово: «расчётная», «по сумме
+ *  сечений» (полный текст с пометкой — в `title` и в таблице). */
+export type HeadChip = { label: string; value: string; typical: boolean; calc: boolean; mark?: string; gap: boolean; title: string };
 /** Чипы одного конца: `end` — подпись конца, как в таблице чисел («А», «В», «А и В»; с `endLetters` — «Б», «А и Б»); общие для
  *  операции — "". */
 export type HeadChipGroup = { end: string; chips: HeadChip[] };
@@ -609,8 +611,8 @@ export function etkHeadChips(operation: Row): HeadChipGroup[] {
     }
     // Зачистка конца берётся из первой записи обжима: у записей конца разные длины — не разделить, чипа нет.
     if (row.what === "Зачистка" && new Set(ofEnd(end).map((entry) => entry.strip?.trim()).filter(Boolean)).size > 1) return;
-    const value = row.value.replace(/\s*\(расчётная[^)]*\)\s*$/, "").trim();
-    add(end, { label: own ? `${label} ${own}` : label, value, typical: row.kind === "typical", calc: row.calc, gap: false, title: row.value });
+    const { value, mark } = normMark(row.value);
+    add(end, { label: own ? `${label} ${own}` : label, value, typical: row.kind === "typical", calc: row.calc, ...(mark ? { mark } : {}), gap: false, title: row.value });
   });
   const solder = etkSolderParts(operation);
   if (solder) {

@@ -1,3 +1,4 @@
+import { sumNotes, wiresTogether } from "./crimpContact";
 import type { CuttingQueueRow } from "./cuttingQueueApi";
 import { parseDecimal } from "./decimalInput";
 import { etkDocOperations } from "./etkDocOps";
@@ -42,8 +43,9 @@ const distinct = (values: (string | null | undefined)[]) => [...new Set(values.m
 const one = (values: string[]) => (values.length === 1 ? values[0] : "");
 const mm = (value: string | number) => `${formatNumber(value, { digits: 2 })} мм`;
 
-/** Что требуется от одного параметра: число с допуском (или только номинал) либо имя (провод, клемма, аппликатор). */
-export type Need = { kind: "number"; norm: Norm } | { kind: "name"; text: string; applicator: boolean };
+/** Что требуется от одного параметра: число с допуском (или только номинал) либо имя (провод, клемма, аппликатор). `note` — у высоты нескольких проводов в контакте:
+ *  она по сумме их сечений, и пометка стоит у числа везде. */
+export type Need = { kind: "number"; norm: Norm; note?: string } | { kind: "name"; text: string; applicator: boolean };
 /** Группа для слов карточки: «проверьте длину и разделку». */
 export type NeedGroup = "length" | "strip" | "diameters" | "crimp" | "applicator";
 const GROUP_WORDS: Record<NeedGroup, string> = { length: "длину", strip: "разделку", diameters: "диаметры слоёв", crimp: "высоту обжима", applicator: "аппликатор" };
@@ -115,14 +117,14 @@ export function lineNeeds(line: QueueLine | null, keys: ReadonlySet<string> | nu
   const has = (key: string) => Boolean(keys?.has(key));
   const loose = (group: NeedGroup) => { if (!result.loose.includes(group)) result.loose.push(group); };
   /** Число, которое строка задаёт: есть параметр в модели — сравнивается, нет — не подтвердить («проверьте»). */
-  const number = (key: string, group: NeedGroup, norm: Norm | null) => {
+  const number = (key: string, group: NeedGroup, norm: Norm | null, note = "") => {
     if (!norm || !has(key)) { loose(group); return; }
-    result.needs[key] = { kind: "number", norm };
+    result.needs[key] = { kind: "number", norm, ...(note ? { note } : {}) };
     result.groups[key] = group;
   };
   if (line.kind === "step") {
     const crimp = line.row.crimp ?? [];
-    const wire = one(distinct(crimp.map((item) => item.wire)));
+    const wire = one(distinct(crimp.map((item) => wiresTogether(item.wire ?? "", item.section ?? "") || item.wire)));
     const contact = one(distinct(crimp.map((item) => item.terminal)));
     const applicator = one(distinct(crimp.map((item) => item.applicator)));
     // Один провод шага без нормы (`gap`) — высоты у шага нет: высота другого провода не его.
@@ -135,9 +137,9 @@ export function lineNeeds(line: QueueLine | null, keys: ReadonlySet<string> | nu
     }
     if (height && !height.includes(":")) {
       // Норма вне таблицы производителя (владелец 10.12.2026) — с пометкой «расчётная … подтвердить на пробных образцах».
-      const note = one(distinct(crimp.filter((item) => item.crimp_height === height).map((item) => item.crimp_height_note)));
+      const note = distinct(crimp.filter((item) => item.crimp_height === height).map((item) => item.crimp_height_note)).join("; ");
       result.shown.crimp = `${height}${/\d$/.test(height) ? " мм" : ""}${note ? ` (${note})` : ""}`;
-      number("crimp_height_mm", "crimp", parseNorm(height));
+      number("crimp_height_mm", "crimp", parseNorm(height), sumNotes(note));
     }
     return result;
   }

@@ -34,6 +34,15 @@ it("takes the cut length and its tolerance from the ETK operation; the long dash
   expect(needsFromEtk(press, 3).crimp_height_mm).toMatchObject({ kind: "number", norm: { min: 1.1, max: 1.2 } });
 });
 
+it("the height of two wires in one contact brings its mark; a calculated height of one wire is as it was", () => {
+  const sum = "по сумме сечений 1,04 мм² — подтвердить на пробных образцах";
+  const press = (note: string) => ({ operations: [{ position: 3, fields: { crimpEnds: [{ ends: ["A"], art: "T-1", wire: "UL1007 20 AWG", section: "2×20 AWG", applicator: "A7", crimpHeight: "1,30 ± 0,05", crimpHeightNote: note }] } }] });
+  const need = needsFromEtk(press(sum), 3).crimp_height_mm;
+  expect(need).toMatchObject({ note: sum });
+  expect(needText(need)).toBe(`1,30 ± 0,05 мм, 1,25–1,35 мм (${sum})`);
+  expect(needsFromEtk(press("расчётная: вне диапазона производителя, от 22 AWG +10 % — подтвердить на пробных образцах"), 3).crimp_height_mm).not.toHaveProperty("note");
+});
+
 it("the chosen row's values win over the ETK's own: length from the row with the ETK tolerance, wire from the row", () => {
   const row = { key: "c", task_id: "t", operation_id: "o", task_number: "", project: "716К.1", item: "КБ1", group_number: null, wire: null, wire_name: "RTK 031",
     length_mm: "4900", planned: "1", done: "0", left: "1", strip_a: null, strip_a_mode: null, strip_b: null, strip_b_mode: null, laser_mark: null, marking_mode: null,

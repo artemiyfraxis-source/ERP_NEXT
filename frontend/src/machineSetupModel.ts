@@ -1,3 +1,4 @@
+import { sumNotes } from "./crimpContact";
 import { parseDecimal } from "./decimalInput";
 import { etkDocOperations } from "./etkDocOps";
 import { formatNumber } from "./format";
@@ -31,8 +32,8 @@ export function needsFromEtk(document: Record<string, unknown> | null | undefine
   const press = etkPressRequired(document, position);
   if (press) {
     if (press.crimpHeight && !press.crimpHeight.includes(":")) {
-      const norm = parseNorm(press.crimpHeight);
-      if (norm) result.crimp_height_mm = { kind: "number", norm };
+      const norm = parseNorm(press.crimpHeight), note = sumNotes(press.crimpNote ?? "");
+      if (norm) result.crimp_height_mm = { kind: "number", norm, ...(note ? { note } : {}) };
     }
     if (press.applicator && !press.applicator.includes(":")) result.applicator = { kind: "name", text: press.applicator, applicator: true };
     if (press.terminal && !press.terminal.includes(",")) result.contact = { kind: "name", text: press.terminal, applicator: false };
@@ -77,7 +78,7 @@ export interface Deviation { parameter: string; required: string; on_machine: st
 export function needText(need: Need): string {
   if (need.kind === "name") return need.text;
   const bounds = boundsText(need.norm);
-  return bounds && need.norm.nominal !== null ? `${need.norm.text}, ${bounds}` : need.norm.text || bounds;
+  return `${bounds && need.norm.nominal !== null ? `${need.norm.text}, ${bounds}` : need.norm.text || bounds}${need.note ? ` (${need.note})` : ""}`;
 }
 
 /** Нужно по ЭТК в ячейке: номинал числом («4 855 мм») или как в ЭТК («2,45–2,55 мм»), имя — как есть. */

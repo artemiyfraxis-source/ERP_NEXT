@@ -1,19 +1,24 @@
 """A crimp of several wires in one contact, from the card to the card (coordinator 26.12.2026): who shares a contact is decided wire by wire by what the generator writes (`double`,
 `doublePins`, one contact named twice in `pins` or at one end of `groupEnds`); the norm of the wires together, with its mark, stands in every place of the sheet that shows the number —
-or there is the reason, no number of one wire, and the single wires of the same operation keep their own norm. The rule itself — `tests/references/test_shared_contacts.py`."""
+or there is the reason, no number of one wire, and the single wires of the same operation keep their own norm. The rule itself — `tests/references/test_shared_contacts.py`.
+
+`frontend/src/__fixtures__/sharedContactOperations.json` is what the builder makes of some of these cards: the screens' test reads every place of the sheet from it
+(`sharedContact.test.tsx`). Written so: PYTHONPATH=. python -m tests.workflows.test_techcard_build_shared_contacts"""
 
 from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import replace
 import json
+from pathlib import Path
 
 import pytest
 
 from app.modules.references.technology import FOR_SEVERAL, UNREAD, UNSAID, TerminalRecord
 from app.workflows.techcard_build import enrich_terminal_norms
-from tests.workflows.test_techcard_build_crimp_gaps import CARDS, OTHER, _checks, _document, _operation, _shown  # noqa: F401
+from tests.workflows.test_techcard_build_crimp_gaps import OTHER, _checks, _document, _operation, _shown
 
+FIXTURE = Path(__file__).resolve().parents[3] / "frontend" / "src" / "__fixtures__" / "sharedContactOperations.json"
 PULL = "24 AWG: 29; 22 AWG: 44; 20 AWG: 60; 17 AWG: 108"
 ROW = TerminalRecord(article="T-1", maker="JST", applicator="A7", strip="2,5", awg_from="24", awg_to="16", mm2_from="0,2", mm2_to="1,5",
                      crimp_height="22 AWG: 0,90; 20 AWG: 1,00; 17 AWG: 1,30", pull_force_min=PULL)
@@ -154,3 +159,23 @@ def test_a_card_of_one_wire_in_every_contact_is_built_as_before_whatever_its_con
                   {"epIds": ["E2", "E1"], "groupEnds": [{"epId": "E1", "wire": A(22), "pin": "1"}, {"epId": "E2", "wire": A(20), "pin": "1"}, {"epId": "E1", "wire": A(20), "pin": "2"}]}):
         assert enrich_terminal_norms({"ops": [deepcopy(_operation("prsTerm", *wires, **marks))]}, [ROW, OTHER], {})["ops"][0]["terminalNorm"] == plain, marks
     assert [(row["section"], row["wires"]) for row in plain["bySection"]] == [("20 AWG", [A(20)]), ("22 AWG", [A(22)])]
+
+
+def _fixture() -> dict:
+    """Two wires by the sum of their copper; the same beside a lone wire of one size; the entry that names them; no norm for them beside a wire that has its own; a lug of two wires."""
+    def built(wires, row=ROW, end=None, **marks) -> dict:
+        operation = _operation("prsTerm", *wires, **marks)
+        operation["ep"] |= end or {}
+        return _document([row, OTHER], operation)["operations"][0]
+    named = replace(ROW, crimp_height=f"{ROW.crimp_height}; 22+20 AWG: 1,12", pull_force_min=f"{PULL}; 22+20 AWG: 47")
+    lug = replace(ROW, article="НВИ 1.5-4", applicator="", mm2_from="0,5", mm2_to="1,5", awg_from="20", awg_to="16", crimp_height="", pull_force_min="18 AWG: 90; 16 AWG: 135")
+    return {"summed": built((A(20), A(20)), end=DOUBLE), "beside": built((A(20), A(20), A(20)), pins=["1", "1", "2"]), "named": built((A(22), A(20)), named, DOUBLE),
+            "held": built((A(22), A(22), A(20)), pins=["1", "1", "2"]), "lug": built(("НВ4 0,75 красный", "НВ4 0,75 красный"), lug, {**DOUBLE, "termArt": "НВИ 1.5-4"})}
+
+
+def test_the_screens_read_what_the_builder_makes():
+    assert json.loads(FIXTURE.read_text(encoding="utf-8")) == json.loads(json.dumps(_fixture(), ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    FIXTURE.write_text(json.dumps(_fixture(), ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")

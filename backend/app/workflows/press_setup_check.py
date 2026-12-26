@@ -131,6 +131,7 @@ def _codes(text: str) -> set[str]:
 
 MISSING = "не записано"
 CALCULATED = "расчётная"
+SUMMED = "по сумме сечений"  # several wires in one contact, the height is for their copper together (coordinator 26.12.2026)
 
 
 def check(need: Required, values: Mapping[str, str], contact: str, labels: Mapping[str, str] | None = None,
@@ -175,9 +176,10 @@ def check(need: Required, values: Mapping[str, str], contact: str, labels: Mappi
             if not limits[0] - MARGIN <= height <= limits[1] + MARGIN:
                 result.needs_as_is.append(deviation(HEIGHT, f"{need.crimp_height} мм (из ЭТК{words})", height_text))
         elif abs(height - middle) >= MARGIN:
+            mark = f" · {need.crimp_height_note}" if SUMMED in need.crimp_height_note else ""  # an assumption: its mark goes wherever the number does
             result.nominal_only.append(deviation(
                 HEIGHT, f"{need.crimp_height} мм (из ЭТК · допуск не задан, отличие {'+' if height > middle else '−'}"
-                        f"{_comma(abs(height - middle))} мм)", height_text))
+                        f"{_comma(abs(height - middle))} мм{mark})", height_text))
     return result
 
 

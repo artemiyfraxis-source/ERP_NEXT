@@ -8,6 +8,7 @@ import { coaxEndNames, coaxEndTitle, coaxKindTitle } from "./coaxNames";
 import { etkConnectorShown, etkEndKeyName, etkEndLetter, etkEndLettersAB, etkEndSide } from "./etkEndLetter";
 import { connectorFace, connectorFaceUnits, connectorSummary, wireColor, type HousingBody, type Mate, type Roof } from "./connectorArt";
 import { connectorTopView } from "./connectorTopView";
+import { contactMm2, contactWires, figureMark } from "./crimpContact";
 import { etkSameWire, pinCoreColor, pinCoreName, pinCoreNet, pinCoreStripe, withCoreColors, type EtkRecordedContact } from "./etkCoreColors";
 import { wireEndArt } from "./etkDefectArt";
 import { solderMode } from "./etkOperation";
@@ -812,10 +813,10 @@ export function etkCardMeasures(operation: Row, pattern: RegExp): boolean {
 }
 const cardMeasures = etkCardMeasures;
 
-/** Норма в подписи рисунка обжима: значение (с «расч.» у расчётной) или предупреждение «нет нормы» с подсказкой технологу —
+/** Норма в подписи рисунка обжима: значение (с пометкой `mark`: «расч.» у расчётной, «по сумме» у проводов вместе) или предупреждение «нет нормы» с подсказкой технологу —
  *  только там, где величину меряют (`measured`); не меряют и нормы нет — подписи нет вовсе. */
-function crimpNorm(x: number, y: number, label: string, value: string, calculated: boolean, color: string, measured: boolean): string {
-  if (value) return `<text x="${x}" y="${y}" font-size="12" fill="${color}">${esc(label)}: ${esc(value)}${calculated ? " расч." : ""}</text>`;
+function crimpNorm(x: number, y: number, label: string, value: string, mark: string, color: string, measured: boolean): string {
+  if (value) return `<text x="${x}" y="${y}" font-size="12" fill="${color}">${esc(label)}: ${esc(value)}${mark ? ` ${mark}` : ""}</text>`;
   if (!measured) return "";
   return `<text x="${x}" y="${y}" font-size="12" fill="#b3261e">${esc(label)}: ⚠ нет нормы<title>Нет нормы обжима в справочнике терминалов для этого сечения</title></text>`;
 }
@@ -830,13 +831,11 @@ export function etkIsLugCrimp(operation: Row): boolean {
 }
 
 /** Цвет манжеты по сечению: 0,5–1,5 красная, 1,5–2,5 синяя, 4–6 жёлтая; сечений несколько с разными цветами, нет сечения
- *  или оно вне ряда — манжета серая (цвет не выдумывается). */
+ *  или оно вне ряда — манжета серая (цвет не выдумывается). Несколько проводов в наконечнике — по их сечению вместе: 2×0,75 мм² — это 1,5. */
 export function etkLugCuffColor(sections: string[]): { name: string; fill: string } | null {
   const colours = sections.map((text) => {
-    // Сечение — число перед «мм²» («1 мм² (18 AWG)», «2,5 мм²»), иначе первое число строки («0.75», «1,0»); «18 AWG» не сечение.
-    const found = /(\d+(?:[.,]\d+)?)\s*(?:мм|mm)/i.exec(text) ?? /^\s*(\d+(?:[.,]\d+)?)/.exec(text);
-    const value = found ? Number(found[1].replace(",", ".")) : 0;
-    if (!(value > 0)) return null;
+    const value = contactMm2(text);
+    if (value == null) return null;
     if (value >= 0.5 && value <= 1.5) return { name: "красная", fill: "#d9473f" };
     if (value > 1.5 && value <= 2.5) return { name: "синяя", fill: "#3a6fc4" };
     if (value >= 4 && value <= 6) return { name: "жёлтая", fill: "#e6c12e" };
@@ -868,7 +867,7 @@ function etkDrawLugCrimp(operation: Row): string {
     `<rect x="384" y="${cy - 12}" width="64" height="24" rx="3" fill="url(#etkLugTin)" stroke="${edge}" stroke-width=".9"/>` +
     `<circle cx="424" cy="${cy}" r="6" fill="#fff" stroke="${edge}" stroke-width=".8"/>` +
     call(72, 84, -9, "изоляция провода") + call(196, 200, -15, "манжета" + (cuff ? ` · ${cuff.name}` : "")) + call(292, 266, -17, "зона обжима") + call(416, 416, -12, "контактная часть") +
-    crimpNorm(24, cy + 44, "Отрыв", f.pullForce ? pullText(str(f.pullForce)) : "", calcPull, edge, showPull);
+    crimpNorm(24, cy + 44, "Отрыв", f.pullForce ? pullText(str(f.pullForce)) : "", calcPull ? "расч." : "", edge, showPull);
   return svg(560, cy + (showPull ? 54 : 30), body);
 }
 
@@ -878,13 +877,17 @@ export function etkDrawCrimp(operation: Row): string {
   if (!("crimpHeight" in f) || operation.type !== "prsTerm") return "";
   if (etkIsLugCrimp(operation)) return etkDrawLugCrimp(operation);
   const cy = 84, tin = "url(#etkTin)", edge = "#17272b";
-  // Расчётная норма (запись обжима с пометкой «расчётная: …») — рядом со значением короткая пометка «расч.».
+  // Норма не из таблицы производителя (запись обжима с пометкой «расчётная: …», «по сумме сечений …») — рядом со значением короткая пометка.
   const entries = etkCrimpEnds(f);
   // Пометка — только у того значения, которое показано: у записи с другой высотой (другое сечение) своя норма.
   const same = (shown: unknown, own: unknown) => str(shown).trim() !== "" && str(shown).trim() === str(own).trim();
   const showHeight = !!str(f.crimpHeight).trim() || cardMeasures(operation, ETK_CHECK_HEIGHT);
   const showPull = !!str(f.pullForce).trim() || cardMeasures(operation, ETK_CHECK_PULL);
-  const calcHeight = !!str(f.crimpHeightNote).trim() || entries.some((entry) => entry.crimpHeightNote && same(f.crimpHeight, entry.crimpHeight));
+  const heightNotes = [str(f.crimpHeightNote).trim(), ...entries.filter((entry) => same(f.crimpHeight, entry.crimpHeight)).map((entry) => entry.crimpHeightNote ?? "")].filter(Boolean);
+  // Высота проводов вместе — предположение: чем она подтверждается, стоит на рисунке целиком, своей строкой; высот несколько («2×20 AWG: 1,30; 20 AWG: 1,00») — с сечением.
+  const isSum = (note = "") => figureMark(note) === "по сумме", listed = `; ${str(f.crimpHeight)};`;
+  const sums = [...new Set([...heightNotes.filter(isSum).map((note) => `Высота ${note}`),
+    ...entries.filter((entry) => isSum(entry.crimpHeightNote) && listed.includes(`; ${entry.section}: ${entry.crimpHeight};`)).map((entry) => `${entry.section} — высота ${entry.crimpHeightNote}`)])];
   const calcPull = !!str(f.pullForceNote).trim() || entries.some((entry) => entry.pullForceNote && same(f.pullForce, entry.pullForce));
   const ln = (x1: number, y1: number, x2: number, y2: number, extra = "") =>
     `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${edge}" stroke-width=".8"${extra}/>`;
@@ -928,9 +931,10 @@ export function etkDrawCrimp(operation: Row): string {
     call(356, cy + 38, 350, cy + 3, "выход жил") +
     (showHeight ? `<line x1="326" y1="${cy - 20}" x2="326" y2="${cy + 20}" stroke="#55666b" stroke-width=".7" data-role="extension"/>` +
       `<line x1="326" y1="${cy - 9}" x2="326" y2="${cy + 12}" stroke="${edge}" marker-start="url(#etkA)" marker-end="url(#etkA)"/>` : "") +
-    crimpNorm(300, cy + 62, "Высота обжима по жиле", f.crimpHeight ? `${str(f.crimpHeight)} мм` : "", calcHeight, edge, showHeight) +
-    crimpNorm(24, cy + 62, "Отрыв", f.pullForce ? pullText(str(f.pullForce)) : "", calcPull, edge, showPull);
-  return svg(560, showHeight || showPull ? cy + 72 : cy + 50, body);
+    crimpNorm(300, cy + 62, "Высота обжима по жиле", f.crimpHeight ? `${str(f.crimpHeight)} мм` : "", figureMark(heightNotes.find(isSum) ?? heightNotes[0] ?? ""), edge, showHeight) +
+    crimpNorm(24, cy + 62, "Отрыв", f.pullForce ? pullText(str(f.pullForce)) : "", calcPull ? "расч." : "", edge, showPull) +
+    sums.map((line, at) => `<text x="536" y="${cy + 80 + at * 14}" text-anchor="end" font-size="11" fill="#5f7470" data-role="note">${esc(line)}</text>`).join("");
+  return svg(560, showHeight || showPull ? cy + (sums.length ? 76 + sums.length * 14 : 72) : cy + 50, body);
 }
 
 /** Корпус разъёма по раскладке семейства: вид со стороны проводов (etkHousing_ → рисунок серии). {w, h, body} от (x, y). */
@@ -1821,13 +1825,16 @@ export function etkParams(operation: Row): EtkParams {
   if (isWire) {
     const outer = firstText(wires, ["outerDiameter", "outerDiameterMm", "outer"]) || str(f.outerDiameter).trim();
     const core = firstText(wires, ["coreDiameter", "conductorDiameter", "conductorDiameterMm"]) || str(f.coreDiameter).trim();
-    const section = etkCrimpEnds(f).map((entry) => entry.section?.trim()).find(Boolean) || firstText(wires, ["section"]);
+    // Сечение — провода, а не контакта: у двух проводов вместе («2×20 AWG») — каждого из них.
+    const own = (text: string | undefined) => [...new Set(contactWires(text ?? ""))];
+    const section = own(etkCrimpEnds(f).map((entry) => entry.section?.trim()).find(Boolean)).join(", ") || firstText(wires, ["section"]);
     // Провода партии разного сечения: диаметры — строкой на марку провода (сечение — из нормы обжима той же марки).
     const marks = new Map<string, Row>();
     wires.forEach((wire) => {
       const art = str(wire.art || wire.name).trim();
       const entry = etkCrimpEnds(f).find((item) => item.wire && art.startsWith(item.wire));
-      const sub = entry?.section || entry?.wire || art;
+      const sizes = own(entry?.section);
+      const sub = sizes.length > 1 ? art : sizes[0] || entry?.wire || art;
       if (sub && !marks.has(sub)) marks.set(sub, wire);
     });
     const perMark = (keys: string[]) => [...marks].map(([sub, wire]): [string, string] => {

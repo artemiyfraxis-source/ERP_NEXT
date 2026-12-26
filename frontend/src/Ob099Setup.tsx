@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { failureText, productionApi } from "./api";
+import { contactWires, sectionWithUnit, wiresTogether } from "./crimpContact";
 import { etkDocOperations } from "./etkDocOps";
 import { crimpText, etkCrimpEnds } from "./etkDraw";
 import { EMPTY, formatMoment, formatNumber } from "./format";
@@ -45,8 +46,8 @@ export function etkPressRequired(document: Record<string, unknown> | null | unde
     ? `${entry.section || entry.wire || EMPTY} — ${entry.crimpHeightNote}` : entry.crimpHeightNote)).join("; ");
   return {
     terminal: distinct(entries.map((entry) => entry.art)).join(", "),
-    wire: distinct(entries.map((entry) => entry.section && !(entry.wire ?? "").includes(entry.section)
-      ? [entry.wire, `${entry.section} мм²`].filter(Boolean).join(" ") : entry.wire)).join(", "),
+    wire: distinct(entries.map((entry) => wiresTogether(entry.wire ?? "", entry.section ?? "") || (entry.section && !(entry.wire ?? "").includes(entry.section)
+      ? [entry.wire, sectionWithUnit(entry.section)].filter(Boolean).join(" ") : entry.wire))).join(", "),
     sections: distinct(entries.map((entry) => entry.section)),
     applicator: bySection((entry) => entry.applicator),
     crimpHeight: bySection((entry) => (entry.crimpHeight ? crimpText(entry.crimpHeight) : "")),
@@ -136,16 +137,26 @@ export function wireTokens(text: string): Set<string> {
 }
 
 /** Эталоны клеммы, подходящие по проводу (сечение из ЭТК, провод ЭТК или пресса) и аппликатору, когда они известны.
- *  Провод без размера (метка пресса «A») сравнивается целиком. */
+ *  Провод без размера (метка пресса «A») сравнивается целиком. Несколько проводов в контакте («2×UL1007 20 AWG») и один — разные
+ *  наладки: высота одного провода двум не годится, поэтому им — только эталон тех же проводов вместе, а одному — только одного. */
 export function referenceCandidates(references: Reference[], contact: string, wires: string[], applicator: string): Reference[] {
   const key = plainKey(contact);
   if (!key) return [];
-  const sizes = new Set(wires.flatMap((wire) => [...wireTokens(wire)]));
-  const wireKeys = wires.map(plainKey).filter(Boolean);
-  const wireFits = (wire: string) => sizes.size ? [...wireTokens(wire)].some((token) => sizes.has(token)) : wireKeys.includes(plainKey(wire));
+  const together = wires.map(contactWires).filter((held) => held.length > 1), alone = wires.filter((wire) => contactWires(wire).length < 2);
+  const sizes = new Set(alone.flatMap((wire) => [...wireTokens(wire)]));
+  const wireKeys = alone.map(plainKey).filter(Boolean);
+  const oneFits = (wire: string) => sizes.size ? [...wireTokens(wire)].some((token) => sizes.has(token)) : wireKeys.includes(plainKey(wire));
+  const same = (held: string[], own: string[]) => {
+    const rest = own.map(wireTokens);
+    return held.length === own.length && held.map(wireTokens).every((size) => {
+      const at = rest.findIndex((tokens) => [...tokens].some((token) => size.has(token)));
+      return at >= 0 && rest.splice(at, 1).length > 0;
+    });
+  };
+  const wireFits = (wire: string) => { const own = contactWires(wire); return own.length > 1 ? together.some((held) => same(held, own)) : wireKeys.length > 0 && oneFits(wire); };
   const wanted = plainKey(applicator);
   return references.filter((item) => plainKey(item.contact) === key)
-    .filter((item) => !wireKeys.length || wireFits(item.wire))
+    .filter((item) => !(wireKeys.length || together.length) || wireFits(item.wire))
     .filter((item) => !wanted || !item.values.applicator || applicatorCodes(applicator).has(applicatorKey(item.values.applicator)))
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
@@ -271,7 +282,7 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
   // подходящих — не выбираем молча: «Несколько эталонов — выберите».
   const contactNow = values.contact ?? (required?.terminal || (fresh ? live?.job.terminal : "") || configuration?.contact || "");
   const liveWire = fresh && !stubWire(live?.job.wire) ? live?.job.wire ?? "" : "", liveApplicator = fresh ? live?.job.applicator ?? "" : "";
-  const wiresNow = useMemo(() => values.wire ? [values.wire] : required ? [...required.sections, required.wire].filter(Boolean)
+  const wiresNow = useMemo(() => values.wire ? [values.wire] : required ? [...required.sections, ...(required.sections.some((section) => contactWires(section).length > 1) ? [] : [required.wire])].filter(Boolean)
     : liveWire ? [liveWire] : [], [values.wire, required, liveWire]);
   const applicatorNow = values.applicator ?? (required?.applicator && !/[;:]/.test(required.applicator) ? required.applicator : liveApplicator);
   const candidates = useMemo(() => referenceCandidates(setup?.references ?? [], contactNow, wiresNow, applicatorNow),

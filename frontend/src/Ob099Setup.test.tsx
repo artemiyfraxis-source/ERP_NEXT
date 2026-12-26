@@ -260,6 +260,30 @@ it("matches a wire size by whole tokens: a number by value, AWG by its own token
   expect(ids(["A"])).toEqual(["A"]);  // a press label without a size is compared whole
 });
 
+it("several wires in one contact take only a reference recorded for them together, a lone wire — only one of its own", () => {
+  const texts = ["UL1007 22 AWG", "2×UL1007 22 AWG", "3×UL1007 22 AWG", "UL1007 22 AWG + 20 AWG", "ПуГВ 2", "2×НВ4 0,75"];
+  const refs = texts.map((wire, index) => ({ ...REF, id: `w${index}`, wire, values: { crimp_height_mm: "1,05" } }));
+  const fits = (...sections: string[]) => referenceCandidates(refs, "61117-4", sections, "").map((item) => item.wire);
+  expect(fits("22 AWG", "UL1007 22 AWG")).toEqual(["UL1007 22 AWG"]);
+  expect(fits("2×22 AWG")).toEqual(["2×UL1007 22 AWG"]);  // neither the height of one wire, nor of a wire of 2 mm²
+  expect(fits("22 AWG + 20 AWG")).toEqual(["UL1007 22 AWG + 20 AWG"]);
+  expect(fits("2×0,75 мм² (18 AWG)")).toEqual(["2×НВ4 0,75"]);
+  expect(fits("2×20 AWG")).toEqual([]);
+  expect(fits("22 AWG, 20 AWG вместе")).toEqual(["UL1007 22 AWG + 20 AWG"]);
+  expect(fits("2×22 AWG", "22 AWG").sort()).toEqual(["2×UL1007 22 AWG", "UL1007 22 AWG"]);
+  expect(fits()).toHaveLength(texts.length);  // nothing is known of the wires: every reference of the terminal, as before
+});
+
+it.each([["2×22 AWG", "2×UL1007 22 AWG", false], ["22 AWG", "UL1007 22 AWG", true]])(
+  "no height in the ETK for %s: the height of one wire comes from a reference only for one wire", async (section, wire, taken) => {
+    const gap = "для суммы сечений 0,66 мм² в ячейке нет записи — нужна запись «22+22 AWG» в справочнике терминала";
+    const end = { ends: ["A"], art: "61117-4", wire: "UL1007 22 AWG", section, applicator: "A-12", crimpHeight: "", gap };
+    serve({ etk: () => json({ ...ETK, card: { document: { operations: [{ position: 3, fields: { crimpEnds: [end] } }] } } }) });
+    mount({}, { ...SETUP, references: [{ ...REF, wire: "UL1007 22 AWG", values: { crimp_height_mm: "0.90" } }] });
+    await waitFor(() => expect(row("Провод").textContent).toContain(wire));
+    expect(row("Высота обжима жилы").textContent!.includes("0,90")).toBe(taken);
+  });
+
 it("a name the press holds differently stays empty, and «как есть» records what is on the press", async () => {
   const calls = serve();
   mount({ live: { ...LIVE, job: { ...LIVE.job, terminal: "99999-1", applicator: "A-77" }, crimp: { ...LIVE.crimp, height_mm: 1.15 } } });
