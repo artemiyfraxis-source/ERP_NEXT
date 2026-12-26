@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Заказчики — макет 26.12.2026</title>
+<!-- Все заказчики, ИНН, адреса и люди выдуманы. Вид: по адресу #<состояние>, список — в shoot-mock.mjs. -->
+<link rel="stylesheet" href="../../../frontend/src/styles.css"><link rel="stylesheet" href="../../../frontend/src/responsive.css"><link rel="stylesheet" href="mockup.css">
+<style>
+/* Только оболочка макета: меню и карточки строк на телефоне вместо DataTable. */
+.mm{font-size:13px}.mm p{margin:0;padding:8px 9px;border-radius:6px}.mm .on{color:var(--primary);background:color-mix(in srgb,var(--primary) 12%,transparent);box-shadow:inset 2px 0 var(--primary)}
+.t td{height:32px;padding:4px 10px;vertical-align:middle}.t th{text-align:left;font-size:12px;padding-left:10px;padding-right:10px}.t .num{text-align:right;font-variant-numeric:tabular-nums}.t .key{font-weight:600}.t{width:100%;border-collapse:collapse;font-size:13px}
+.t .nw{white-space:nowrap}.t td:not(.nw):not(.c){white-space:normal}.t td.key>span,.t td.lap>span{display:inline-block;min-width:150px}.t .c{width:1px;white-space:nowrap}.reg tbody tr{cursor:pointer}
+.phone-menu{display:none}
+@media(max-width:1100px){.sidebar{display:none}.phone-menu{display:block;font-size:20px}.workspace{padding:16px}}
+@media(max-width:1500px){.t.reg .lap2{display:none}}@media(max-width:1100px){.t.reg .lap{display:none}}
+@media(max-width:640px){
+ .t thead{display:none}.t,.t tbody{display:block}.t tr{display:grid;grid-template-columns:104px minmax(0,1fr);gap:2px 8px;padding:8px 12px;border-bottom:1px solid var(--border)}
+ .t td{display:contents;height:auto}.t td:before{content:attr(data-l);color:var(--muted-foreground);font-size:12px;line-height:20px}.t td>*{min-width:0}.t td>span{display:block;overflow-wrap:anywhere}
+ .t td.e{display:none}.t td.act:before,.t td.key:before{display:none}.t td.act>*,.t td.key>*{grid-column:1/-1}.t .cust-acts{justify-content:flex-start;flex-wrap:wrap;margin-top:4px}
+ .t td.e{display:none!important}
+}
+</style></head><body><div id="app"></div>
+<script>
+const F = { // название, ИНН, проектов, отправок, последняя, адрес, получатель, ТК, не разобрано, проверен
+};
+const R = [
+ ["АО «Василёк»","7700000023",6,14,"18.12.2026","г. Тула, ул. Примерная, д. 12, стр. 3","Орлова Анна","СДЭК",0,"Менеджер, 22.12.2026"],
+ ["ИП Ландышев П. П.","500000000100",1,1,"02.11.2026","г. Клин, ул. Учебная, д. 4","","",2,""],
+ ["ООО «Астра Приборы»","",1,0,"","","","",0,""],
+ ["ООО «Берёзка»","",3,5,"11.12.2026","","","",10,""],
+ ["ООО «Гвоздика Связь»","",2,3,"04.12.2026","","","",4,""],
+ ["ООО «Ирис»","7700000087",2,2,"27.11.2026","г. Тверь, ул. Образцовая, д. 7","","Деловые линии",1,""],
+ ["ООО «Ирис»","7700000094",1,1,"15.10.2026","г. Рязань, Опытный пер., д. 2","Пример Ирина","",0,"Менеджер, 20.12.2026"],
+ ["ООО «Клевер Системс»","",1,2,"08.12.2026","","","",3,""],
+ ["ООО «Лютик»","",0,0,"","","","",0,""],
+ ["ООО «Мимоза Инструментальные Измерительные Комплексы»","",4,9,"21.12.2026","","","",7,""],
+ ["ООО «Ромашка»","7700000016",5,12,"24.12.2026","г. Тула, ул. Мира, д. 1","Иванов Иван","",0,"Менеджер, 24.12.2026"],
+ ["ООО «Фиалка»","",2,4,"19.12.2026","","","",5,""],
+];
+const e = (v) => v === "" || v === undefined;
+const cell = (l, v, c="") => `<td data-l="${l}" class="${c}${e(v)?" e":""}"><span>${e(v)?'<span class="cust-dim">—</span>':v}</span></td>`;
+const shell = (main, win="") => `<div class="app-shell"><aside class="sidebar mm"><div class="brand"><b class="wordmark">FRAXIS</b></div><p>Сегодня</p><div class="nav-group"><h4>Отгрузка</h4><p>Приёмка с производства</p></div><div class="nav-group"><h4>Справочники</h4><p>База данных</p><p>Справочники закупки</p><p class="on">Заказчики</p></div></aside><main class="workspace"><section class="page customers-page">${main}</section></main></div>${win}`;
+const head = `<header class="page-head"><span class="phone-menu">☰</span><h1>Заказчики</h1></header>`;
+const chip = (t, n, on) => `<button class="calendar-chip${on?" active":""}">${t} · ${n}</button>`;
+const bar = (o={}) => `<div class="filters table-toolbar dt-frame-bar"><form class="table-search"><input class="search" type="search" placeholder="Название или ИНН"></form>
+ <div class="calendar-chips">${chip("Все",12,!o.arch)}${chip("Не проверены",9)}${chip("Без ИНН",8)}${chip("Не разобрано",7)}${chip("В архиве",1,o.arch)}</div>
+ <div class="toolbar-end"><button class="secondary small">Колонки</button><button class="secondary small">Excel ▾</button>${o.reader?"":'<button class="primary small">+ Заказчик</button>'}</div></div>`;
+const reg = (rows, reader) => `<div class="data-table">${bar({reader})}<div class="table-wrap"><table class="grid t reg"><thead><tr><th>Заказчик</th><th>ИНН</th><th class="num">Проектов</th><th class="num">Отправок</th><th>Последняя отправка</th><th>Не разобрано</th><th>Проверен</th><th class="lap">Основной адрес</th><th class="lap2">Основной получатель</th><th>ТК по умолчанию</th></tr></thead><tbody>${rows.map(r=>`<tr>
+ <td class="key"><span>${r[0]}</span></td>${cell("ИНН",r[1]||'<span class="cust-dim">без ИНН</span>',"nw")}${cell("Проектов",r[2],"num")}${cell("Отправок",r[3],"num")}${cell("Последняя",r[4],"nw")}${cell("Не разобрано",r[8]?`<button class="secondary small cust-todo">${reader?`Не разобрано ${r[8]}`:`Разобрать ${r[8]}`}</button>`:"")}${cell("Проверен",r[9]||'<span class="cust-dim">не проверен</span>')}${cell("Адрес",r[5],"lap")}${cell("Получатель",r[6],"lap2")}${cell("ТК",r[7],"nw")}</tr>`).join("")}</tbody></table></div><div class="table-footer"><span>щелчок по строке открывает заказчика</span></div></div>`;
+const win = (body, size="table") => `<div class="dialog-overlay"><div class="page-window" data-size="${size}">${body}</div></div>`;
+const facts = (list, next) => `<div class="cust-strip"><dl class="cust-facts">${list.map(([k,v,d])=>`<div><dt>${k}</dt><dd class="${d?"cust-dim":""}">${v}</dd></div>`).join("")}</dl>${next?`<div class="cust-next">${next}</div>`:""}</div>`;
+const tabs = (h) => `<div class="seg-tabs"><button class="${h?"":"on"}">Карточка</button><button class="${h?"on":""}">История</button></div>`;
+const block = (title, n, btn, inner) => `<section class="cust-block"><div class="cust-block-head"><h3>${title}</h3>${n!==null?`<span class="page-count">${n}</span>`:""}${btn?`<button class="secondary small">${btn}</button>`:""}</div>${inner}</section>`;
+const tbl = (cols, rows) => `<div class="data-table"><div class="table-wrap"><table class="grid t"><thead><tr>${cols.map(c=>`<th class="${c[1]||""}">${c[0]}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div></div>`;
+const U = [
+ ["Адрес","г Тула ,ул Примерная д 5","",6,"921К.3",1,0],["Адрес","г. Тула, ул. Примерная, д. 5, склад 2, въезд со двора, звонить за час","",2,"921К.1",1,1],["Адрес","Самовывоз","",3,"920К.1",0,0,"способ доставки, не адрес"],["Адрес","тула примерная 5","",1,"920К.1",1,1],
+ ["Получатель","Берёзкин Олег","+7 900 000-20-01",5,"921К.3",1,0],["Получатель","О. Берёзкин","8 900 000 20 01",2,"921К.1",1,1],["Получатель","Берёзкин Олег Иванович","уточнить",1,"920К.1",1,1],
+ ["ТК","СДЭК","",5,"921К.3",1,0],["ТК","Деловые линии","",2,"920К.1",1,0],["ТК","самовывоз","",1,"920К.1",0,0,"способ доставки, не ТК"]];
+const unsorted = (rows, same, reader) => tbl([["Накопленное значение"],["Вид","c"],["Телефон","c"],["Раз","num c"],["Проект","c"],...(reader?[]:[["","c"]])], rows.map(u=>`<tr>${cell("Значение",u[1]+(u[7]?` <span class="cust-dim">— ${u[7]}</span>`:""),"key")}${cell("Вид",u[0],"c")}${cell("Телефон",u[2],"c")}${cell("Раз",u[3],"num c")}${cell("Проект",`<a>${u[4]}</a>`,"c")}${reader?"":`<td class="act c"><div class="cust-acts">${u[5]?`<button class="secondary small">${u[0]==="ТК"?"Сделать ТК по умолчанию":"Добавить в справочник"}</button>`:""}${u[0]!=="ТК"&&u[5]&&same?'<button class="link-button">Это то же, что…</button>':""}<button class="link-button quiet">Убрать</button></div></td>`}</tr>`));
+const main1 = '<span class="cust-chip ok">основной</span>', mk = '<button class="link-button cust-inline">Сделать основным</button>';
+const acts = '<div class="cust-acts"><button class="link-button">Изменить…</button><button class="link-button quiet">В архив…</button></div>';
+const adr = (rows, ro) => tbl([["Адрес"],["Грузополучатель"],["Комментарий"],["Основной","c"],...(ro?[]:[["","c"]])], rows.map((r,i)=>`<tr>${cell("Адрес",r[0],"key")}${cell("Грузополучатель",r[1])}${cell("Комментарий",r[2])}${cell("Основной",i?(ro?"":mk):main1,"c")}${ro?"":`<td class="act c">${acts}</td>`}</tr>`));
+const con = (rows, ro) => tbl([["Получатель"],["Телефон","c"],["Адрес"],["Основной","c"],...(ro?[]:[["","c"]])], rows.map((r,i)=>`<tr>${cell("Получатель",r[0],"key")}${cell("Телефон",r[1],"c")}${cell("Адрес",r[2])}${cell("Основной",i?(ro?"":mk):main1,"c")}${ro?"":`<td class="act c">${acts}</td>`}</tr>`));
+const none = (t) => `<div class="cust-nodata">${t}</div>`;
+const pair = (p, s) => `<div class="cust-pair">${block("Проекты",p.length,"",p.length?`<ul class="cust-links">${p.map(x=>`<li><a>${x}</a></li>`).join("")}</ul>`:none("Проектов нет: появятся с карточкой проекта"))}${block("Отправки",s.length,"",s.length?tbl([["№"],["Состояние"],["Отгружена"],["Заведена"]],s.map(x=>`<tr>${cell("№",`<a>${x[0]}</a>`,"key")}${cell("Состояние",x[1])}${cell("Отгружена",x[2])}${cell("Заведена",x[3])}</tr>`)):none("Отправок ещё не было"))}</div>`;
+const card = (o) => win(`<section class="panel cust-card"><header class="cust-head"><div class="cust-title"><h2>${o.name}</h2><p>Справочники · Заказчики</p></div>${o.ro||o.arch?"":'<button class="secondary">Изменить…</button>'}<button class="cust-x">×</button></header>
+ <div class="cust-body">${o.top||""}${facts(o.facts,o.next)}${o.notes?`<div class="cust-notes">${o.notes}</div>`:""}${tabs(o.hist)}${o.body}</div>
+ <footer class="cust-foot">${o.ro?`<span class="cust-say cust-dim">Только просмотр: правит тот, у кого есть правка «Отгрузки»</span>`:`${o.arch?"":'<button class="link-button danger-text" style="padding:0">В архив…</button>'}<span class="cust-say${o.arch?" cust-dim":""}">${o.say||(o.arch?"Правка закрыта: сначала верните заказчика из архива":"")}</span>`}</footer></section>`);
+const f = (inn,kpp,ver,terms,tk,n,last) => [["ИНН",inn||"без ИНН",!inn],["КПП",kpp||"—",!kpp],["Проверка",ver||"не проверен",!ver],["Способ доставки",terms||"не задан",!terms],["ТК по умолчанию",tk||"не задана",!tk],["Отправок",n],["Последняя отправка",last||"—",!last]];
+const berP=["920К.1","921К.1","921К.3"], berS=[["ОТГ-0412","Упакована","","24.12.2026"],["ОТГ-0398","Отгружена","11.12.2026","09.12.2026"],["ОТГ-0377","Закрыта","27.11.2026","25.11.2026"],["ОТГ-0341","Закрыта","30.10.2026","29.10.2026"],["ОТГ-0302","Закрыта","02.10.2026","01.10.2026"]];
+const big='<button class="primary">Разобрать накопленное · ';
+const ber = (o={}) => card({name:"ООО «Берёзка»",facts:f("","","","","",5,"11.12.2026"),next:o.ro?"":big+"10</button>",ro:o.ro,say:o.say,top:o.top,
+ body:block("Не разобрано",10,"",unsorted(U,o.same,o.ro))+block("Адреса",o.same?1:0,o.ro?"":"+ Адрес",o.same?adr([["г. Тула, ул. Примерная, д. 5","ООО «Берёзка»",""]],o.ro):none("Адресов нет: добавьте из накопленного выше или введите новый"))+block("Получатели",0,o.ro?"":"+ Получатель",none("Получателей нет: добавьте из накопленного выше или введите нового"))+pair(berP,berS)});
+const romA=[["г. Тула, ул. Мира, д. 1","ООО «Ромашка»","Въезд со двора, пропуск заказать за день"],["г. Калуга, ул. Садовая, д. 24, корп. 2, помещение 3","АО «Ромашка-Сервис»",""]], romC=[["Иванов Иван","+7 900 000-00-01","г. Тула, ул. Мира, д. 1"],["Петрова Анна Сергеевна","+7 900 000-00-02, доб. 114","г. Калуга, ул. Садовая, д. 24, корп. 2, помещение 3"],["Склад Калуга","",""]];
+const done = `<details class="cust-more"><summary>Разобрано · 4</summary></details>`;
+const rom = (o={}) => card({name:"ООО «Ромашка»",facts:f("7700000016","770001001",o.ver===false?"":"Менеджер, 24.12.2026","Доставка ТК","СДЭК",12,"24.12.2026"),next:o.ver===false?'<button class="primary">Отметить проверенным</button>':"",hist:o.hist,top:o.top,say:o.say,arch:o.arch,
+ notes:'<p>Комментарий: работают до 17:00, документы — только через ЭДО</p><p class="cust-dim">Раньше назывался: ООО «Ромашка Плюс»</p>',
+ body:o.hist?tbl([["Когда","c"],["Кто","c"],["Что сделано","c"],["Было → стало"]],[["24.12.2026 15:20","Менеджер","Заказчик исправлен","проверил: — → Менеджер"],["24.12.2026 15:18","Менеджер","Адрес заказчика исправлен","адрес: г. Тула, ул. Мира, д. 11 → г. Тула, ул. Мира, д. 1<br>комментарий: — → Въезд со двора, пропуск заказать за день"],["24.12.2026 15:11","Менеджер","Накопленное у заказчика: убрано","вид: адрес · значение: Самовывоз"],["24.12.2026 15:10","Менеджер","Накопленное у заказчика: добавлено в справочник","вид: получатель · значение: Иванов Иван, +7 900 000-00-01"],["22.12.2026 10:02","Кладовщик","Заказчик исправлен","ИНН: — → 7700000016<br>КПП: — → 770001001"]].map(r=>`<tr>${cell("Когда",r[0],"c")}${cell("Кто",r[1],"c")}${cell("Что",r[2],"c")}${cell("Было → стало",r[3])}</tr>`))
+ :`<div>${done}</div>`+block("Адреса",2,o.arch?"":"+ Адрес",adr(romA,o.arch))+block("Получатели",3,o.arch?"":"+ Получатель",con(romC,o.arch))+pair(["901К.1","901К.2","905К.1","914К.1","917К.2"],berS)});
+const field = (l, v, x={}) => `<div class="cust-field${x.w?" wide":""}${x.err?" invalid":""}"><label>${l}</label>${x.sel?`<select ${x.off?"disabled":""}><option>${v}</option></select>`:x.ta?`<textarea rows="${x.ta}">${v}</textarea>`:`<input value="${v}">`}${x.err?`<small>${x.err}</small>`:x.h?`<small class="hint">${x.h}</small>`:""}</div>`;
+const form = (t, inner, act, size="s", say="") => win(`<section class="panel cust-form"><header><h2>${t}</h2><button class="cust-x">×</button></header>${inner}<div class="form-actions"><span class="cust-say tone-danger">${say}</span><button class="secondary">Отмена</button><button class="primary">${act}</button></div></section>`,size);
+const S = {
+ "register": ()=>shell(head+reg(R)), "register-reader": ()=>shell(head+reg(R,1)),
+ "register-loading": ()=>shell(head+'<div class="empty">Загрузка…</div>'),
+ "register-empty": ()=>shell(head+`<div class="data-table">${bar().replace(/· \d+/g,"· 0")}<div class="table-wrap"><table class="grid t reg"><tbody><tr><td class="empty">Заказчиков ещё нет. Они появятся сами с карточками проектов и отправками — или заведите первого: «+ Заказчик».</td></tr></tbody></table></div></div>`),
+ "register-error": ()=>shell(head+'<div class="error-banner">Нет связи с ERP. Проверьте сеть. <button class="link-button" style="padding:0">Повторить</button></div>'),
+ "card-unsorted": ()=>shell(head+reg(R),ber({same:1,say:'<span class="tone-ok">Добавлено в справочник: г. Тула, ул. Примерная, д. 5</span> <button class="link-button cust-inline">Вернуть в «Не разобрано»</button>'})),
+ "card-reader": ()=>shell(head+reg(R,1),ber({ro:1})),
+ "card-sorted": ()=>shell(head+reg(R),rom({ver:false})), "card-verified": ()=>shell(head+reg(R),rom({})), "card-history": ()=>shell(head+reg(R),rom({hist:1})),
+ "card-empty": ()=>shell(head+reg(R),card({name:"ООО «Лютик»",facts:f("","","","","",0,""),next:'<button class="primary">Отметить проверенным</button>',body:block("Адреса",0,"+ Адрес",none("Адресов нет"))+block("Получатели",0,"+ Получатель",none("Получателей нет"))+pair([],[])})),
+ "card-archived": ()=>shell(head+reg(R),rom({arch:1,ver:true,top:'<div class="warning-inline" style="display:flex;align-items:center;gap:12px"><span style="flex:1">В архиве с 12.11.2026: в списке не показывается, правка закрыта</span><button class="primary small">Вернуть из архива</button></div>'})),
+ "card-stale": ()=>shell(head+reg(R),ber({same:1,say:'<span class="tone-danger">Значение уже разобрал кто-то другой: обновите данные. Карточка обновлена — проверьте и повторите.</span>'})),
+ "card-notice": ()=>shell(head+reg(R),rom({ver:false,top:'<div class="warning-inline" style="display:flex;align-items:center;gap:12px"><span style="flex:1">Так раньше назывался заказчик «ООО «Ромашка Плюс»»: проверьте, что это не он</span><button class="secondary small">Понятно</button></div>'})),
+ "form-customer": ()=>shell(head+reg(R),form("Реквизиты заказчика",`<div class="cust-fields two">${field("Название","ООО «Берёзка»",{w:1})}${field("ИНН","7700000017",{err:"ИНН 7700000017 с ошибкой: не сходятся контрольные цифры"})}${field("КПП","")}${field("Способ доставки по умолчанию","Самовывоз",{sel:1})}${field("ТК по умолчанию","не задана",{sel:1,off:1,h:"При самовывозе ТК не указывают"})}${field("Комментарий","Звонить за час до приезда",{w:1,ta:3})}</div>`,"Сохранить","m","Не сохранено: исправьте 1 поле")),
+ "form-address": ()=>shell(head+reg(R),form("Адрес",`<div class="cust-fields">${field("Адрес","г. Тула, ул. Примерная, д. 5",{ta:2})}${field("Грузополучатель","ООО «Берёзка»",{h:"Организация, если грузит или принимает не сам заказчик"})}${field("Комментарий","",{ta:2})}</div>`,"Сохранить")),
+ "form-contact": ()=>shell(head+reg(R),form("Новый получатель",`<div class="cust-fields">${field("Получатель","Берёзкин Олег Иванович")}${field("Телефон","уточнить",{err:"Телефон: укажите номер или оставьте поле пустым"})}${field("Адрес","г. Тула, ул. Примерная, д. 5",{sel:1})}</div>`,"Добавить","s","Не сохранено: исправьте 1 поле")),
+ "form-same": ()=>shell(head+reg(R),form("Это то же, что…",`<p style="margin:0">Накопленный адрес «тула примерная 5» относится к записи:</p><div class="cust-pick"><label><input type="radio" name="p" checked>г. Тула, ул. Примерная, д. 5</label><label><input type="radio" name="p">г. Калуга, ул. Садовая, д. 24, корп. 2, помещение 3</label></div>`,"Отнести к записи")),
+ "confirm-archive": ()=>shell(head+reg(R),rom({})+win('<div class="panel confirm-panel"><h2>Убрать «ООО «Ромашка»» в архив?</h2><div>Из списка заказчик уйдёт, проекты и отправки останутся как есть. Вернуть можно в «В архиве».</div><div class="form-actions"><button class="secondary">Отмена</button><button class="primary danger">Убрать в архив</button></div></div>',"confirm")),
+};
+document.getElementById("app").innerHTML = (S[location.hash.slice(1)] || S.register)();
+</script></body></html>

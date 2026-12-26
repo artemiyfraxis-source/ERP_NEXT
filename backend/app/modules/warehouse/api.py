@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.shared.article_maker import split_article_maker
+from app.shared.article_maker import split_article_cell
 from app.shared.article_match import compact
 from app.shared.clock import shop_now
 from app.shared.http_auth import (
@@ -717,7 +717,7 @@ def article_info(
     purchasing nomenclature, the procurement line of the delivery's invoice. `places` — where the article lies with a
     balance (in `warehouse`), newest first, at most 5; `expected` — the line «Приёмка» is still waiting for.
     «XHP-4@JST» is looked up as «XHP-4», and «JST» fills an empty «Производитель» (owner 23.10.2026)."""
-    split = split_article_maker(article)
+    split = split_article_cell(article)
     article = split.article or article
     records = []
     factory = _factory(request, "references_uow_factory")

@@ -1,0 +1,214 @@
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { failureText } from "./api";
+import { CARRIERS } from "./carriers";
+import { valueText, type Customer, type CustomerAddress, type CustomerContact, type CustomerValue, type Fields } from "./customersApi";
+import { changedValues, useUnsavedGuard } from "./EditSection";
+import { countLabel } from "./format";
+import { PageWindow } from "./PageWindow";
+import { useHandTyped } from "./vnaScan";
+
+/* Окна правки справочника заказчиков: только поля и «Сохранить». Отказ сервера встаёт под своё поле. Запись поменяли, пока шла
+   правка, — окно берёт новое в нетронутые поля, оставляет введённое и говорит, что изменилось. */
+
+type Values = Record<string, string>;
+/** Код этикетки — ни название, ни выбор: сканом здесь ничего не заполняют и не нажимают. */
+const SCAN_REFUSED = "Скан не принят: здесь заполняют руками";
+interface Field {
+  key: string; label: string; wide?: boolean; hint?: string; max?: number; area?: boolean; required?: string;
+  /** Выбор вместо ввода: значение → слово. */
+  options?: Array<[string, string]>;
+  disabled?: boolean; keyboard?: "numeric" | "tel";
+  /** Что из введённого остаётся (ИНН — одни цифры) и чего не хватает; проверяется только изменённое, прежнее значение не мешает сохранить другое. */
+  clean?: (value: string) => string; check?: (value: string) => string | undefined;
+  /** По каким словам отказа сервера узнать это поле; проверяется по порядку полей. */
+  refusal: RegExp;
+}
+
+/** Строка у кнопок: слова сервера всегда на месте, о непринятом скане — следом, а не вместо них. */
+const Said = ({ error, alert, scan }: { error: string; alert: boolean; scan: boolean }) =>
+  <span className="cust-say tone-danger" role={alert || scan ? "alert" : undefined}>{error}{error && scan && ". "}{scan && SCAN_REFUSED}</span>;
+
+interface FormProps { title: string; action: string; size: "s" | "m"; fields: (values: Values) => Field[]; values: Values; creating?: boolean; error?: string;
+  /** Поле тянет за собой другое: при самовывозе ТК снимается. */
+  adjust?: (values: Values, changed: string) => Values;
+  save: (changed: Values) => Promise<void>; close: () => void; replace?: boolean }
+
+export function CustomerForm({ title, action, size, fields: fieldsOf, values: current, creating = false, error = "", adjust, save, close, replace }: FormProps) {
+  const id = useId();
+  const [base, setBase] = useState(current);
+  const [values, setValues] = useState(current);
+  const fields = fieldsOf(values);
+  // Чужая правка — отказ всей записи, а не поля.
+  const place = (text: string) => /после загрузки/.test(text) ? "" : fields.find((field) => field.refusal.test(text))?.key ?? "";
+  const refusalOf = (text: string): Record<string, string> => (text ? { [place(text)]: text } : {});
+  const [errors, setErrors] = useState<Record<string, string>>(() => refusalOf(error));
+  const [behind, setBehind] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const running = useRef(false);
+  const live = useRef(true);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+
+  const signature = JSON.stringify(current);
+  useEffect(() => {
+    if (creating || signature === JSON.stringify(base)) return;
+    const next = { ...values };
+    const lines: string[] = [];
+    for (const field of fields) {
+      const [was, now] = [base[field.key], current[field.key]];
+      if (was === now) continue;
+      const mine = values[field.key] !== was && values[field.key] !== now;
+      if (!mine) next[field.key] = now;
+      const word = (value: string) => field.options?.find(([key]) => key === value)?.[1] ?? (value || "—");
+      lines.push(`${field.label}: ${word(was)} → ${word(now)}${mine ? " (вы тоже правили это поле: сохранится ваше)" : ""}`);
+    }
+    setValues(next); setBase(current); setBehind(lines);
+  }, [signature]); // eslint-disable-line react-hooks/exhaustive-deps -- сверяем только новую запись с сервера
+
+  // Поле с ошибкой получает фокус: отказ видно сразу и на телефоне.
+  const first = fields.find((field) => errors[field.key])?.key;
+  useEffect(() => { if (first) document.getElementById(`${id}-${first}`)?.focus(); }, [first, errors]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const changed = changedValues(values, base);
+  const dirty = Object.keys(changed).length > 0;
+  useUnsavedGuard(dirty && !busy, title);
+
+  // Скан возвращает всю форму к тому, что было до него: в списке его буквы успевают выбрать строку, а та — сбросить ТК.
+  const typed = useHandTyped(JSON.stringify(values), (before) => setValues(JSON.parse(before) as Values));
+
+  function set(key: string, raw: string) {
+    typed.answered();  // мышью или вставкой — тоже рука; буквы самого скана идут сюда раньше, чем он узнан
+    const value = fields.find((field) => field.key === key)?.clean?.(raw) ?? raw;
+    setValues((now) => { const next = { ...now, [key]: value }; return adjust ? adjust(next, key) : next; });
+    setErrors((now) => { const { [key]: _gone, "": _general, ...rest } = now; return rest; });
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (running.current) return;
+    typed.answered();
+    const wrong = Object.fromEntries(fields.flatMap((field) => {
+      const value = (values[field.key] ?? "").trim();
+      const problem = field.required && !value ? field.required : value && field.key in changed ? field.check?.(value) : undefined;
+      return problem ? [[field.key, problem]] : [];
+    }));
+    if (Object.keys(wrong).length) { setErrors(wrong); return; }
+    if (!dirty && !creating) { close(); return; }
+    running.current = true;
+    setBusy(true); setErrors({}); setBehind([]);
+    try {
+      await save(creating ? values : changed);
+    } catch (reason) {
+      if (live.current) setErrors(refusalOf(failureText(reason, "Не сохранено")));
+    } finally {
+      running.current = false;
+      if (live.current) setBusy(false);
+    }
+  }
+
+  const wrong = fields.filter((field) => errors[field.key]).length;
+  return <PageWindow label={title} size={size} close={close} replace={replace} dirty={dirty} initialFocus="[data-first]" scanRefusal={SCAN_REFUSED}>
+    <form className="panel cust-form" onKeyDown={(event) => { typed.fromScanner(event); }} onSubmit={(event) => void submit(event)} noValidate>
+      <header><h2>{title}</h2><button type="button" className="cust-x td-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
+      {behind.length > 0 && <div className="warning-inline cust-behind" role="status"><b>Пока вы правили, запись изменили:</b>
+        <ul>{behind.map((line) => <li key={line}>{line}</li>)}</ul>Проверьте и сохраните ещё раз.</div>}
+      <div className={size === "m" ? "cust-fields two" : "cust-fields"}>{fields.map((field, index) => {
+        const inputId = `${id}-${field.key}`;
+        const error = errors[field.key];
+        const note = error || field.hint;
+        const common = {
+          id: inputId, name: `customer_${field.key}`, value: values[field.key] ?? "", disabled: field.disabled, "aria-invalid": error ? true : undefined,
+          "aria-describedby": note ? `${inputId}-note` : undefined, "data-first": index === 0 ? "" : undefined, autoComplete: "off",
+        };
+        const change = (event: { target: { value: string } }) => set(field.key, event.target.value);
+        return <div key={field.key} className={`cust-field${field.wide ? " wide" : ""}${error ? " invalid" : ""}`}>
+          <label htmlFor={inputId}>{field.label}</label>
+          {field.options ? <select {...common} onChange={change}>{field.options.map(([value, word]) => <option key={value} value={value}>{word}</option>)}</select>
+              : field.area ? <textarea {...common} rows={2} maxLength={field.max} onChange={change} />
+                : <input {...common} maxLength={field.max} inputMode={field.keyboard} spellCheck={field.keyboard ? false : undefined} onChange={change} />}
+          {note && <small id={`${inputId}-note`} className={error ? undefined : "hint"} role={error ? "alert" : undefined}>{note}</small>}
+        </div>;
+      })}</div>
+      <div className="form-actions">
+        <Said error={errors[""] || (wrong ? `Не сохранено: исправьте ${countLabel(wrong, ["поле", "поля", "полей"])}` : "")} alert={Boolean(errors[""])} scan={typed.refused} />
+        <button type="button" className="secondary" data-window-close="" onClick={close}>Отмена</button>
+        <button type="submit" className="primary" disabled={busy} aria-busy={busy || undefined}>{busy ? "Сохраняем…" : action}</button>
+      </div>
+    </form>
+  </PageWindow>;
+}
+
+type Rest = Pick<FormProps, "title" | "action" | "save" | "close" | "replace" | "creating" | "error">;
+
+/** Пустое поле стирает значение: необязательные уходят null, а не пустой строкой. */
+export const nullable = (changed: Values, ...keys: string[]): Fields =>
+  Object.fromEntries(Object.entries(changed).map(([key, value]) => [key, keys.includes(key) ? value || null : value]));
+
+export function RequisitesForm({ customer, ...rest }: { customer?: Customer } & Rest) {
+  // ТК не из списка (накопилась раньше) остаётся в выборе как есть.
+  const names = [...new Set([...CARRIERS, ...(customer?.default_carrier ? [customer.default_carrier] : [])])];
+  const carriers: Array<[string, string]> = [["", "не задана"], ...names.map((name): [string, string] => [name, name])];
+  return <CustomerForm {...rest} size="m"
+    values={{ name: customer?.name ?? "", inn: customer?.inn ?? "", kpp: customer?.kpp ?? "", default_terms: customer?.default_terms ?? "",
+      default_carrier: customer?.default_carrier ?? "", comment: customer?.comment ?? "" }}
+    adjust={(values, key) => key === "default_terms" && values.default_terms === "САМОВЫВОЗ" ? { ...values, default_carrier: "" } : values}
+    fields={(values) => [
+      { key: "name", label: "Название", wide: true, max: 512, required: "Укажите название заказчика", refusal: /назван|в своём поле|как заказчика/i },
+      { key: "inn", label: "ИНН", keyboard: "numeric", max: 40, clean: (value) => value.replace(/\D/g, ""),
+        check: (value) => /^(\d{10}|\d{12})$/.test(value) ? undefined : "ИНН — 10 цифр у организации или 12 у предпринимателя", hint: "10 цифр у организации, 12 у предпринимателя", refusal: /^ИНН|наш собственный/ },
+      { key: "kpp", label: "КПП", max: 40, clean: (value) => value.toUpperCase().replace(/[^0-9A-Z]/g, ""),
+        check: (value) => /^\d{4}[0-9A-Z]{2}\d{3}$/.test(value) ? undefined : "КПП — 9 знаков, например 770101001", refusal: /^КПП/ },
+      { key: "default_terms", label: "Способ доставки по умолчанию", options: [["", "не задан"], ["САМОВЫВОЗ", "Самовывоз"], ["ДОСТАВКА ТК", "Доставка ТК"]], refusal: /^Способ доставки/ },
+      { key: "default_carrier", label: "ТК по умолчанию", options: carriers, disabled: values.default_terms === "САМОВЫВОЗ",
+        hint: values.default_terms === "САМОВЫВОЗ" ? "При самовывозе ТК не указывают" : undefined, refusal: /ТК/ },
+      { key: "comment", label: "Комментарий", wide: true, area: true, max: 5000, refusal: /^Комментарий/ },
+    ]} />;
+}
+
+export function AddressForm({ address, ...rest }: { address?: Pick<CustomerAddress, "text"> & Partial<CustomerAddress> } & Rest) {
+  return <CustomerForm {...rest} size="s" values={{ text: address?.text ?? "", consignee: address?.consignee ?? "", comment: address?.comment ?? "" }} fields={() => [
+    { key: "text", label: "Адрес", area: true, max: 5000, required: "Укажите адрес", refusal: /адрес/i },
+    { key: "consignee", label: "Грузополучатель", max: 512, hint: "Организация, если принимает не сам заказчик", refusal: /^Грузополучатель/ },
+    { key: "comment", label: "Комментарий", area: true, max: 5000, refusal: /^Комментарий/ },
+  ]} />;
+}
+
+export function ContactForm({ contact, addresses, ...rest }: { contact?: Pick<CustomerContact, "person" | "phone"> & Partial<CustomerContact>; addresses: CustomerAddress[] } & Rest) {
+  const options = addresses.filter((item) => !item.archived_at || item.id === contact?.address_id).map((item): [string, string] => [item.id, item.text]);
+  return <CustomerForm {...rest} size="s" values={{ person: contact?.person ?? "", phone: contact?.phone ?? "", address_id: contact?.address_id ?? "" }} fields={() => [
+    { key: "person", label: "Получатель", max: 255, required: "Укажите получателя — кого спросить при доставке", refusal: /^Укажите получателя|^Получатель|^Такой получатель|как получателя/ },
+    { key: "phone", label: "Телефон", keyboard: "tel", max: 128, refusal: /телефон/i },
+    { key: "address_id", label: "Адрес", options: [["", "не указан"], ...options], refusal: /^Адрес/ },
+  ]} />;
+}
+
+const KIND_WORDS = { address: "Накопленный адрес", contact: "Накопленный получатель", carrier: "Накопленная ТК" };
+
+/** «Это то же, что …»: к какой записи справочника относится накопленное значение. */
+export function SameWindow({ value, records, save, close }: {
+  value: CustomerValue; records: Array<{ id: string; text: ReactNode }>; save: (record: string) => Promise<void>; close: () => void;
+}) {
+  const [picked, setPicked] = useState(records.length === 1 ? records[0].id : "");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const running = useRef(false);
+  const live = useRef(true);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  const typed = useHandTyped(picked, setPicked);
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (running.current) return;
+    typed.answered();
+    if (!picked) { setError("Выберите запись"); return; }
+    running.current = true; setBusy(true); setError("");
+    try { await save(picked); } catch (reason) { if (live.current) setError(failureText(reason, "Не сохранено")); } finally { running.current = false; if (live.current) setBusy(false); }
+  }
+  return <PageWindow label="Это то же, что…" size="s" close={close} replace initialFocus="input" scanRefusal={SCAN_REFUSED}><form className="panel cust-form" onKeyDown={(event) => { typed.fromScanner(event); }} onSubmit={(event) => void submit(event)}>
+    <header><h2>Это то же, что…</h2><button type="button" className="cust-x td-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
+    <p>{KIND_WORDS[value.kind]} «{valueText(value)}» относится к записи:</p>
+    <div className="cust-pick" role="radiogroup" aria-label="Запись справочника">{records.map((record) => <label key={record.id}>
+      <input type="radio" name="customer_record" checked={picked === record.id} onChange={() => { typed.answered(); setPicked(record.id); setError(""); }} /><span>{record.text}</span></label>)}</div>
+    <div className="form-actions"><Said error={error} alert={Boolean(error)} scan={typed.refused} />
+      <button type="button" className="secondary" onClick={close}>Отмена</button>
+      <button type="submit" className="primary" disabled={busy} aria-busy={busy || undefined}>{busy ? "Сохраняем…" : "Отнести к записи"}</button></div>
+  </form></PageWindow>;
+}

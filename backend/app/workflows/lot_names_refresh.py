@@ -74,7 +74,7 @@ from app.modules.warehouse import receipt_llm
 from app.modules.warehouse.domain import UPD_NAME_LIMIT, StockLot
 from app.modules.warehouse.item_types import ITEM_TYPES_CANON, canonical_item_type, type_key
 from app.modules.warehouse.word_search import article_key
-from app.shared.article_maker import normalize_maker, split_article_maker
+from app.shared.article_maker import normalize_maker, split_article_cell
 from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
@@ -120,7 +120,7 @@ _LUG_WORD = re.compile(r"\bнаконечник", re.IGNORECASE)
 def is_lug(lot: StockLot) -> bool:
     """A lug or ferrule by its mark at the start of the article (or of the name), the word «наконечник» in the name, or
     an old «наконечник …» type."""
-    texts = (_plain(split_article_maker(lot.article).article), _plain(lot.name))
+    texts = (_plain(split_article_cell(lot.article).article), _plain(lot.name))
     if any(_LUG_MARK.match(text) for text in texts if text):
         return True
     return bool(_LUG_WORD.search(_plain(lot.name)) or type_key(lot.item_type).startswith("наконечник"))
@@ -158,13 +158,13 @@ def name_is_article(name: object, article: object, maker: object = "") -> bool:
     if not text:
         return True
     article = _plain(article)
-    forms = {form for form in (article, _plain(split_article_maker(article).article)) if form}
+    forms = {form for form in (article, _plain(split_article_cell(article).article)) if form}
     if not forms:
         return False
-    split = split_article_maker(text)
+    split = split_article_cell(text)
     if text in forms or _plain(split.article) in forms:
         return True
-    makers = {normalize_maker(value) for value in (maker, split.maker, split_article_maker(article).maker)} - {""}
+    makers = {normalize_maker(value) for value in (maker, split.maker, split_article_cell(article).maker)} - {""}
     if not makers:
         return False
     words = [_EDGE.sub("", word) for word in re.split(r"[\s,;]+", split.article)]
@@ -176,7 +176,7 @@ def embeds_article(name: object, article: object) -> bool:
     """«Соединитель I-DS1071-01-SCB02x10 (CONNFLY, BLD2)»: a name that carries the article inside is a supplier's
     line, not our name (`article_key`, so separators and case aside). Only a code counts — no Cyrillic, at least 5
     characters: «ПВАМ 0,35 красный» or «ТУТ 6/3 черный» is a description, and «Провод ПВАМ 0,35 мм² красный» our name."""
-    bare = split_article_maker(_plain(article)).article
+    bare = split_article_cell(_plain(article)).article
     key = article_key(bare)
     return len(key) >= 5 and not re.search(r"[А-Яа-яЁё]", bare) and key in article_key(name)
 
@@ -208,7 +208,7 @@ _PINS_IN_NAME = re.compile(r"(\d{1,3})\s*(?:pin|-?\s*конт)", re.IGNORECASE)
 
 
 def article_pins(article: object) -> int | None:
-    text = _plain(split_article_maker(_plain(article)).article)
+    text = _plain(split_article_cell(_plain(article)).article)
     found = _PINS_LEADING.match(text) or _PINS_TRAILING.match(text)
     return int(found[1]) if found and int(found[1]) > 0 else None
 
@@ -452,7 +452,7 @@ class Plan:
 
 
 def _group_key(lot: StockLot) -> str:
-    return article_key(split_article_maker(lot.article).article)
+    return article_key(split_article_cell(lot.article).article)
 
 
 def _newest_first(lots: Iterable[StockLot]) -> list[StockLot]:
@@ -485,7 +485,7 @@ def _written_maker(lots: Sequence[StockLot]) -> Found | None:
     """«XHP-4@JST» in the article or the name: the maker the old warehouse glued on."""
     for lot in _newest_first(lots):
         for text in (lot.article, lot.name):
-            maker = split_article_maker(text).maker
+            maker = split_article_cell(text).maker
             if maker:
                 return Found(maker, ARTICLE)
     return None
@@ -549,7 +549,7 @@ def plan_changes(
     for key, group in groups.items():
         if not key:
             continue
-        article = articles[key] = split_article_maker(_newest_first(group)[0].article).article
+        article = articles[key] = split_article_cell(_newest_first(group)[0].article).article
         identity = catalog.identity(article)
         olds[key] = identity.name if identity is not None else ""
         found = build_stock_name(_hints(group, article, _group_type(group, article, catalog), catalog), catalog.records)
