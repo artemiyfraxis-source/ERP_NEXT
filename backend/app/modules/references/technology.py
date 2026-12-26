@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict, dataclass, fields as dataclass_fields, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -11,7 +12,7 @@ from hashlib import sha256
 from math import log
 import re
 import unicodedata
-from typing import Callable, Iterable, Mapping, Sequence
+from typing import Callable, Collection, Iterable, Mapping, Sequence
 
 from app.shared.article_key import mark_fractions
 
@@ -65,6 +66,13 @@ def gost_awg_from_wire_table(rows: Iterable[Mapping[str, str]]) -> dict[str, int
     return result
 
 
+def _awg_copper(awg: int) -> Decimal:
+    """mm² of a gauge: the table; a gauge it lacks («17 AWG») — by the AWG formula; no gauge — 0."""
+    if awg <= 0:
+        return Decimal(0)
+    return WIRE_AWG_MM2.get(awg) or Decimal(str(round(0.012668 * 92 ** ((36 - awg) / 19.5), 4)))
+
+
 def _nearest_awg(mm2: Decimal) -> int:
     if mm2 <= 0:
         return 0
@@ -100,6 +108,121 @@ class WireSection:
         if self.awg:
             return f"{self.awg} AWG"
         return f"{mm2} мм²"
+
+    @property
+    def by_mm2(self) -> bool:
+        """The wire is named by its section («НВ4 0,35»), its gauge is only the workshop's for it."""
+        return bool(self.mm2) and self.mm2 != WIRE_AWG_MM2.get(self.awg)
+
+    @property
+    def copper(self) -> Decimal:
+        """mm²; 0 — the section is not known."""
+        return self.mm2 or _awg_copper(self.awg)
+
+
+NO_SECTION = "провод без сечения"
+
+
+@dataclass(frozen=True)
+class SharedContact:
+    """Several wires in one contact: their norm is one for all of them together (coordinator 26.12.2026). `wires` — their sections, the thinnest first (`shared_contact`);
+    `unsaid` — the card does not say which of these wires meet, so nobody can give the norm."""
+    wires: tuple[WireSection, ...]
+    unsaid: bool = False
+
+    @property
+    def copper(self) -> Decimal:
+        """mm² of all of them together; 0 — the section of one is not known."""
+        return sum((wire.copper for wire in self.wires), Decimal(0)) if all(wire.copper for wire in self.wires) else Decimal(0)
+
+    @property
+    def label(self) -> str:
+        """«2×20 AWG», «22 AWG + 20 AWG»; of wires that are not known to meet — «22 AWG, 20 AWG вместе»."""
+        names = Counter(wire.label or NO_SECTION for wire in self.wires)
+        return f"{', '.join(names)} вместе" if self.unsaid else " + ".join(f"{count}×{name}" if count > 1 else name for name, count in names.items())
+
+    @property
+    def entry(self) -> str:
+        """How the base names these wires: «22+20 AWG», «0,5+0,5 мм²», «22 AWG + 0,5 мм²»."""
+        sizes = [(_comma(wire.mm2.normalize()), "мм²") if wire.by_mm2 else (str(wire.awg), "AWG") for wire in self.wires]
+        if len({unit for _size, unit in sizes}) == 1:
+            return f"{'+'.join(size for size, _unit in sizes)} {sizes[0][1]}"
+        return " + ".join(f"{size} {unit}" for size, unit in sizes)
+
+
+def shared_contact(sections: Iterable[WireSection], *, unsaid: bool = False) -> SharedContact:
+    return SharedContact(tuple(sorted(sections, key=lambda wire: (wire.copper, wire.awg))), unsaid)
+
+
+@dataclass(frozen=True)
+class CrimpedWire:
+    """A wire of one end of a crimp operation, as the card has it: its section, how many conductors it is and the contacts named for them; fewer contacts — of the rest the card does not say."""
+    section: WireSection
+    count: int = 1
+    contacts: tuple[str, ...] = ()
+    screen: bool = False  # «Экран ПВВС 4x0,35»: a screen is named by its cable, so its own copper is not known when it shares a contact
+
+    @classmethod
+    def named(cls, name: str, section: WireSection, count: int = 1, contacts: Iterable[str] = ()) -> CrimpedWire:
+        return cls(section, count, tuple(contacts), screen=bool(re.match(r"\s*экран\b", name, re.IGNORECASE)))
+
+    @property
+    def beside(self) -> WireSection:
+        """The section it brings into a contact with others."""
+        return WireSection() if self.screen else self.section
+
+
+Contact = tuple["WireSection | SharedContact", tuple[int, ...]]  # what a contact holds, and the places of its wires in the list the card gives
+
+
+def wires_by_contact(wires: Sequence[CrimpedWire], *, per: int = 1, doubled: Collection[str] = ()) -> list[Contact]:
+    """Who shares a contact at one end, by the card alone (coordinator 26.12.2026), in the card's order: a contact named for several conductors holds them all, every other wire is
+    alone. `per` — «двойной обжим»: so many wires in every contact of the end. `doubled` — the contacts marked as holding two: when the card does not name both wires of one, the
+    wires without a contact may be there."""
+    conductors = [(place, contact) for place, wire in enumerate(wires) for contact in (*wire.contacts, *(None,) * (max(1, wire.count) - len(wire.contacts)))]
+    held: dict[str, list[int]] = {}
+    for place, contact in conductors:
+        if contact is not None:
+            held.setdefault(contact, []).append(place)
+
+    def contact_of(group: Sequence[int], *, unsaid: bool = False) -> Contact:
+        what = wires[group[0]].section if len(group) == 1 else shared_contact((wires[place].beside for place in group), unsaid=unsaid)
+        return what, tuple(dict.fromkeys(group))
+    if per > 1:
+        groups = _groups_of_end(wires, [place for place, _contact in conductors], held, per)
+        return [contact_of(group) for group in groups] if groups else [contact_of([place for place, _contact in conductors], unsaid=True)] if conductors else []
+    half_named = {contact for contact in doubled if len(held.get(contact, ())) < 2} if any(contact is None for _place, contact in conductors) else set()
+    unsure = [place for place, contact in conductors if contact is None or contact in half_named] if half_named else []
+    alike = len({wires[place].beside for place in unsure}) == 1
+    if len(unsure) == 2 * len(half_named) == 2 or alike and len(unsure) >= 2 * len(half_named):  # the only two there are, or alike — two in each marked contact, whichever they are
+        pairs, alone = [unsure[at:at + 2] for at in range(0, 2 * len(half_named), 2)], unsure[2 * len(half_named):]
+        said = [contact_of(held.pop(contact)) for contact in dict.fromkeys(contact for _place, contact in conductors if contact is not None and contact not in half_named)]
+        return [*said, *map(contact_of, pairs), *(contact_of([place]) for place in alone)]
+    found = []
+    for place, contact in conductors:
+        if contact is None and not unsure:
+            found.append(contact_of([place]))
+        elif contact is not None and contact not in half_named and (group := held.pop(contact, None)):
+            found.append(contact_of(group))
+    return [*found, contact_of(unsure, unsaid=True)] if unsure else found
+
+
+def _groups_of_end(wires: Sequence[CrimpedWire], places: Sequence[int], held: Mapping[str, Sequence[int]], per: int) -> list[list[int]]:
+    """The conductors of a «двойной обжим» end by contacts, `per` in each; [] — the card does not say, or says it in two ways. It is known when the wires are alike, whoever meets whom;
+    when they all fit one contact; when every row of the card is one conductor — the sheet lists them so, the next `per` rows are one terminal (`etk_builder._double_crimp_rows`);
+    and when a contact is named for several of them. What the contacts say must be what the sheet lists: the fitter reads the sheet."""
+    kinds = lambda groups: Counter(shared_contact(wires[place].beside for place in group) for group in groups)  # noqa: E731
+    in_turn = lambda items: [items[start:start + per] for start in range(0, len(items), per)]  # noqa: E731
+    listed = in_turn(list(places))
+    alike = len({wires[place].beside for place in places}) == 1
+    if not any(len(group) > 1 for group in held.values()):  # no contact is named for two: the contacts say nothing of who meets whom
+        return listed if alike or len(places) <= per or len(places) == len(wires) else []
+    told = [list(group) for group in held.values()]
+    if sum(map(len, told)) < len(places):
+        return listed if alike and max(map(len, told)) <= per else []
+    if alike or len(places) <= per or len(places) == len(wires):
+        return listed if kinds(told) == kinds(listed) else []
+    return told if set(kinds(told)) == set(kinds(in_turn(range(len(wires))))) else []
 
 
 SOURCE_ROW = "row"
@@ -179,11 +302,12 @@ class CrimpEntry:
     pull_force: str = ""  # the force in brackets after a height: «1,10 (15 Н)»
     awg: tuple[int, int] | None = None  # the gauges it names, the thinnest and the thickest: «28–24 AWG», «24-28 AWG» — (28, 24); «AWG 22» — (22, 22)
     mm2: tuple[Decimal, Decimal] | None = None  # the sections it names: «0,35 - 0,5 мм2»; of a gauge — the one beside it: «18 AWG (0,75 мм²)»
+    wires: tuple[WireSection, ...] = ()  # it is for these wires in one contact, the thinnest first: «22+20 AWG», «0,5+0,5 мм²», «2×22 AWG»
 
     @property
     def listed(self) -> bool:
         """It names a size; one that does not is the only value of its cell."""
-        return self.awg is not None or self.mm2 is not None
+        return self.awg is not None or self.mm2 is not None or bool(self.wires)
 
     @property
     def ranged(self) -> bool:
@@ -192,7 +316,9 @@ class CrimpEntry:
 
     def stands_against(self, other: CrimpEntry) -> bool:
         """One wire could take either of the two: both name one size, or ranges that meet — by their numbers, however they are written. A size inside a range does not: it
-        goes before the range (`entry_for`). Two sections beside one gauge are two sizes: «18 AWG (0,75 мм²)», «18 AWG (0,85 мм²)»."""
+        goes before the range (`entry_for`). Two sections beside one gauge are two sizes: «18 AWG (0,75 мм²)», «18 AWG (0,85 мм²)». Entries for several wires — when they are the same wires."""
+        if self.wires or other.wires:
+            return [wire.copper for wire in self.wires] == [wire.copper for wire in other.wires]
         if self.ranged != other.ranged:
             return False
         mine, its = (self.mm2, other.mm2) if self.mm2 and other.mm2 else (self.awg, other.awg)
@@ -224,6 +350,7 @@ def _cell_parts(value: object) -> list[str]:
 # wires in one contact, a new word, a number of nobody — and one wire takes nothing from it, but a reason (`cell_gap`): a list of forbidden words is
 # always outrun by the next one. The words the base has of one wire are these two lists; a new one is added here. What the grammar takes in is what everybody
 # reads (`read_crimp_cell`): the sizes are compared by their numbers, and no entry is passed over by the lookup that the grammar has let through.
+# An entry for several wires that is written as one of the labels below («22+20 AWG: …») is known too: it is not for one wire, and the entries beside it are (26.12.2026).
 _WIRE_MAKES = r"TXL|FLU|UL\s?\d{4,5}"  # «AWG 16 (TXL): …», «1,50 мм2 (FLU): …»
 _STANDARDS = r"текущий(?:\s+стандарт)?|SMBT(?:,\s*предпочт\.\s*с\s*2017)?"  # «1,61 - 1,71 (текущий стандарт) / 1,50 - 1,60 (SMBT, предпочт. с 2017)»
 _CELL_NUMBER, _TO, _CELL_MM2 = r"\d{1,4}(?:[.,]\d{1,3})?", r"\s*[–—-]\s*", r"[мm]{2}(?:2|\s*²)"
@@ -231,6 +358,10 @@ _ONE_SIZE = re.compile(
     rf"(?:(?:AWG\s*(?P<awg>\d{{1,2}})|(?P<thin>[1-4]\d){_TO}(?P<thick>[1-4]\d)\s*AWG|(?P<gauge>\d{{1,2}})\s*AWG)(?:\s*\(\s*(?P<beside>{_CELL_NUMBER})\s*{_CELL_MM2}\s*\))?"
     rf"|(?P<low>{_CELL_NUMBER})(?:{_TO}(?P<high>{_CELL_NUMBER}))?\s*{_CELL_MM2})"
     rf"(?:\s*\((?:{_WIRE_MAKES})\))?", re.IGNORECASE)  # «22 AWG», «28–24 AWG», «18 AWG (0,75 мм²)», «0,35 - 0,5 мм2»
+_A_SIZE = rf"(?:\d{{1,2}}\s*AWG|{_CELL_NUMBER}\s*{_CELL_MM2})"
+_SIZES_TOGETHER = re.compile(
+    rf"(?P<pair>сдвоенный\s+провод\s+)?(?:(?P<awg>\d{{1,2}}(?:\s*\+\s*\d{{1,2}})+)\s*AWG|(?P<mm2>{_CELL_NUMBER}(?:\s*\+\s*{_CELL_NUMBER})+)\s*{_CELL_MM2}|(?P<each>{_A_SIZE}(?:\s*\+\s*{_A_SIZE})+))"
+    rf"|(?P<times>[2-6])\s*[×xх*]\s*(?P<size>{_A_SIZE})", re.IGNORECASE)  # «22+20 AWG», «сдвоенный провод 0,5+0,5 мм²», «22 AWG + 0,5 мм²», «2×22 AWG»
 _VALUE_OF_ONE = rf"{_CELL_NUMBER}(?:\s*[–—±-]\s*{_CELL_NUMBER})?"  # «1,10», «1,05 - 1,15», «1,10 ± 0,05»
 _ONE_HEIGHT = re.compile(rf"[–—-]|{_VALUE_OF_ONE}(?:\s*мм)?(?:\s*\(\s*{_CELL_NUMBER}(?:{_TO}{_CELL_NUMBER})?\s*Н\s*\))?", re.IGNORECASE)  # the force in brackets: «1,10 (15 Н)»
 _ONE_FORCE = re.compile(rf"[–—-]|{_VALUE_OF_ONE}(?:\s*Н)?", re.IGNORECASE)
@@ -266,17 +397,22 @@ def _split_force(body: str) -> tuple[str, str]:
     return (body[:found.start()].strip(), re.sub(r"\s*Н\s*$", "", found[1], flags=re.IGNORECASE).strip()) if found else (body.strip(), "")
 
 
+def _known_value(value: str, force: bool, by_standard: bool) -> bool:
+    """Is it a height (a force) as the grammar has it; `by_standard` — two heights by standards may stand there too."""
+    if not (_ONE_FORCE.fullmatch(value) if force else _ONE_HEIGHT.fullmatch(value) or by_standard and _HEIGHTS_BY_STANDARD.fullmatch(value)):
+        return False
+    # A range goes up, and a height has no such ends as «0,5 - 5»; a tolerance is less than its value: «1,10 - 0,95» are two values.
+    return all(_decimal(high) < _decimal(low) if sign == "±" else _decimal(low) < _decimal(high) and (force or _decimal(high) <= 5 * _decimal(low))
+               for low, sign, high in _TWO_NUMBERS.findall(value))
+
+
 def _entry_of_one_wire(part: str, force: bool) -> CrimpEntry | None:
     """An entry the grammar knows; None — it does not."""
     size, _colon, value = (text.strip() for text in part.rpartition(":"))
     label = _ONE_SIZE.fullmatch(size) if size else None
     by_mm2 = label is not None and label["low"] is not None
     # What stands in brackets after the height of an AWG is read as its force: «22 AWG: 1,10 (SMBT)» is not known.
-    if size and not label or not (_ONE_FORCE.fullmatch(value) if force else _ONE_HEIGHT.fullmatch(value) or by_mm2 and _HEIGHTS_BY_STANDARD.fullmatch(value)):
-        return None
-    # A range goes up, and a height has no such ends as «0,5 - 5»; a tolerance is less than its value: «1,10 - 0,95» are two values.
-    if not all(_decimal(high) < _decimal(low) if sign == "±" else _decimal(low) < _decimal(high) and (force or _decimal(high) <= 5 * _decimal(low))
-               for low, sign, high in _TWO_NUMBERS.findall(value)):
+    if size and not label or not _known_value(value, force, by_mm2):
         return None
     awg = mm2 = None
     if by_mm2:
@@ -295,38 +431,59 @@ def _entry_of_one_wire(part: str, force: bool) -> CrimpEntry | None:
     return CrimpEntry("" if text in _NO_VALUE else text, pull_force, awg, mm2)
 
 
+def _entry_of_several(part: str, force: bool) -> CrimpEntry | None:
+    """An entry for several wires in one contact, its wires named one by one; None — it is not written so."""
+    size, _colon, value = (text.strip() for text in part.rpartition(":"))
+    label = _SIZES_TOGETHER.fullmatch(size)
+    if not label or not _known_value(value, force, False):
+        return None
+    if label["times"]:
+        sizes = [label["size"]] * int(label["times"])
+    else:
+        unit = " AWG" if label["awg"] else " мм²" if label["mm2"] else ""
+        sizes = [one + unit for one in (label["awg"] or label["mm2"] or label["each"]).split("+")]
+    if label["pair"] and len(sizes) != 2:
+        return None
+    text, pull_force = (value, "") if force else _split_force(value)
+    return CrimpEntry("" if text in _NO_VALUE else text, pull_force, wires=shared_contact(map(wire_section, sizes)).wires)
+
+
 _NO_VALUE = frozenset("–—-")
 
 
 @lru_cache(maxsize=16_384)  # `section_pull_force` asks every contact of the base
-def read_crimp_cell(value: str, force: bool = False) -> CrimpCell:
-    """A crimp height (`force` — a pull-off force) cell for ONE wire: a list by sizes, each named once, or one value for all; an empty cell has no entry. Anything else —
-    the reason: `FOR_SEVERAL`, `UNKNOWN_WORDS`, `TWICE`, `UNREAD`."""
-    entries = tuple(_entry_of_one_wire(part, force) for part in _cell_parts(value) if part.strip())
+def _cell_entries(value: str, force: bool) -> CrimpCell:
+    """Every entry of the cell, for one wire and for several; or, when it is not known to the last sign, why not: `TWICE`, `UNREAD`."""
+    entries = tuple(_entry_of_one_wire(part, force) or _entry_of_several(part, force) for part in _cell_parts(value) if part.strip())
     known = [entry for entry in entries if entry]
+    of_one = [entry for entry in known if not entry.wires]
     twice = any(one.stands_against(other) for one, other in combinations(known, 2))
     # one value beside another, or gauges beside sections: which of them is a wire's nobody can say
-    alike = len(known) == 1 or all(entry.awg for entry in known) or all(entry.mm2 for entry in known)
+    alike = len(known) == 1 or all(entry.awg for entry in of_one) or all(entry.mm2 for entry in of_one)
     if len(known) == len(entries) and alike and not twice:
         return CrimpCell(entries)
+    return CrimpCell(gap=TWICE if twice and len(known) == len(entries) else UNREAD)
+
+
+@lru_cache(maxsize=16_384)
+def read_crimp_cell(value: str, force: bool = False) -> CrimpCell:
+    """A crimp height (`force` — a pull-off force) cell for ONE wire: a list by sizes, each named once, or one value for all; an empty cell has no entry. The entries for several
+    wires in one contact are not its own. Anything else — the reason: `FOR_SEVERAL`, `UNKNOWN_WORDS`, `TWICE`, `UNREAD`."""
+    cell = _cell_entries(value, force)
+    of_one = tuple(entry for entry in cell.entries if not entry.wires)
+    if not cell.gap and (of_one or not cell.entries):
+        return CrimpCell(of_one)
     text = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", value))
     if any(_SEVERAL.search(read) for read in (text, *map(text.translate, _LOOKALIKES))):
         return CrimpCell(gap=FOR_SEVERAL)
     if re.search(r"[^\W\d_]", _KNOWN_WORDS.sub(" ", text)):
         return CrimpCell(gap=UNKNOWN_WORDS)
-    return CrimpCell(gap=TWICE if twice and len(known) == len(entries) else UNREAD)
+    return cell
 
 
-@lru_cache(maxsize=16_384)
-def _crimp_cell_of_two(value: str, force: bool = False) -> CrimpCell:
-    """The same cell for TWO wires in one contact, which have no rule of their own yet: read to the letter as before the grammar (main, c0b58ed95) — the lines that begin with a
-    gauge, without them the whole text. Never a reason: those are of one wire (coordinator 25.12.2026)."""
-    entries, value = [], str(value or "")
-    for part in re.split(r"\n|;", value):
-        if match := re.match(r"^\s*(\d+)(?:\s*[–—-]\s*(\d+))?\s*AWG\s*:\s*(.*)$", part, re.IGNORECASE):
-            ends, (text, pull_force) = (int(match[1]), int(match[2] or match[1])), _split_force(match[3])
-            entries.append(CrimpEntry("" if text == "—" else text, pull_force, (max(ends), min(ends))))
-    return CrimpCell(tuple(entries) or ((CrimpEntry(value.strip()),) if value.strip() else ()))
+def read_shared_cell(value: str, force: bool = False) -> CrimpCell:
+    """The same cell for SEVERAL wires in one contact: all its entries. Its reasons do not speak of one wire: `TWICE`, `UNREAD`."""
+    return _cell_entries(value, force)
 
 
 def cell_gap(value: str, force: bool = False) -> str:
@@ -340,22 +497,15 @@ def entry_for(cell: CrimpCell, section: WireSection) -> CrimpEntry | None:
     18 AWG only in the workshop's table and takes nothing from «18 AWG (0,75 мм²)». A size goes before a range that holds it."""
     if not cell.listed:
         return next(iter(cell.entries), None)
-    of_mm2 = bool(section.mm2) and section.mm2 != WIRE_AWG_MM2.get(section.awg)
     fits = []
     for entry in cell.entries:
         off = max(entry.mm2[0] / section.mm2, section.mm2 / entry.mm2[1], Decimal(1)) if entry.mm2 and section.mm2 else Decimal(1)
-        if entry.mm2 and (of_mm2 or not entry.awg):
+        if entry.mm2 and (section.by_mm2 or not entry.awg):
             if section.mm2 and entry.mm2[0] * Decimal("0.9") <= section.mm2 <= entry.mm2[1] * Decimal("1.1"):
                 fits.append((off, entry.ranged, off, entry))
         elif entry.awg and section.awg and entry.awg[1] <= section.awg <= entry.awg[0]:
             fits.append((Decimal(1), entry.ranged, off, entry))
     return min(fits, key=lambda fit: fit[:3])[-1] if fits else None
-
-
-def _entry_of_two(cell: CrimpCell, section: WireSection) -> CrimpEntry | None:
-    """The same for two wires in one contact, of `_crimp_cell_of_two`, to the letter as before: the first entry of the gauge, then the first range that holds it."""
-    fits = [entry for entry in cell.entries if not entry.awg or entry.awg[1] <= section.awg <= entry.awg[0]]
-    return next((entry for entry in fits if not entry.ranged), next(iter(fits), None))
 
 
 _AWG_LABEL = re.compile(r"^(\d+)\s*[–—-]\s*(\d+)(\s*AWG)", re.IGNORECASE)
@@ -392,7 +542,7 @@ def normalize_terminal_fields(fields: Mapping[str, str]) -> dict[str, str]:
     return out
 
 
-CellReader = Callable[[str, bool], CrimpCell]  # (the cell, is it a force) → its entries: `read_crimp_cell` for one wire, `_crimp_cell_of_two`
+CellReader = Callable[[str, bool], CrimpCell]  # (the cell, is it a force) → its entries: `read_crimp_cell` for one wire, `read_shared_cell` for several in one contact
 
 
 @dataclass(frozen=True)
@@ -653,6 +803,8 @@ class TerminalSectionResolution:
     # A thinner wire (coordinator 17.12.2026): the pull-off force is the smaller of the per-section pick and the
     # contact's OWN value at the table's thinnest section; when the own one is taken, its AWG (else 0).
     pull_own_awg: int = 0
+    # Several wires in one contact, and no entry of the base names them: the height is that of their copper together, mm² («1,04»).
+    summed: str = ""
     # Why the base's cells give this wire nothing (`cell_gap`). A reason and a number never leave together, whoever makes the object (`__post_init__`).
     gap: str = ""
 
@@ -669,7 +821,8 @@ class TerminalSectionResolution:
 
     @property
     def height_note(self) -> str:
-        return calculated_height_note(self.height_from, self.height_thinner) if self.height_from else ""
+        """What stands beside the height on every output; "" — it is the maker's own."""
+        return summed_height_note(self.summed) if self.summed else calculated_height_note(self.height_from, self.height_thinner) if self.height_from else ""
 
     @property
     def pull_note(self) -> str:
@@ -712,6 +865,10 @@ def height_rule_text(thinner: bool = False) -> str:
 
 def calculated_height_note(height_from: str, thinner: bool = False) -> str:
     return f"расчётная: вне диапазона производителя, от {height_from} {height_rule_text(thinner)} — подтвердить на пробных образцах"
+
+
+def summed_height_note(copper: str) -> str:
+    return f"по сумме сечений {copper} мм² — подтвердить на пробных образцах"
 
 
 def calculated_pull_note(maker: str) -> str:
@@ -838,18 +995,129 @@ def _calculated(
     )
 
 
+# Why a contact with several wires has no norm (coordinator 26.12.2026): what the card does not say or what the base lacks — said so that the technologist knows what to add.
+UNSAID = "карта не говорит, какие провода вместе в одном контакте — значение не взято"
+UNKNOWN_COPPER = "сечение одного из проводов в контакте неизвестно — сумму сечений не посчитать"
+
+
+def _within(copper: Decimal, low: Decimal, high: Decimal) -> bool:
+    """Within the 10 % a row of the base is asked with (`terminal_record_for_section`)."""
+    return low * Decimal("0.9") <= copper <= high * Decimal("1.1")
+
+
+def _row_span(record: TerminalRecord) -> tuple[Decimal, Decimal] | None:
+    """The contact's own range, mm²: its sections, else the copper of its gauges; None — it is not filled in."""
+    for ends in ((_decimal(record.mm2_from), _decimal(record.mm2_to)), (_awg_copper(int(_decimal(record.awg_from))), _awg_copper(int(_decimal(record.awg_to))))):
+        if all(end > 0 for end in ends):
+            return min(ends), max(ends)
+    return None
+
+
+def _entry_of_these(cell: CrimpCell, shared: SharedContact) -> CrimpEntry | None:
+    """The entry that names exactly these wires, each within 10 %, the nearest one; its value may be «—»."""
+    fits = [(max(max(own.copper / its.copper, its.copper / own.copper) for own, its in zip(shared.wires, entry.wires)), at)
+            for at, entry in enumerate(cell.entries) if len(entry.wires) == len(shared.wires) and all(_within(own.copper, its.copper, its.copper) for own, its in zip(shared.wires, entry.wires))]
+    return cell.entries[min(fits)[1]] if fits else None
+
+
+def _entries_of_copper(cell: CrimpCell, copper: Decimal, span: tuple[Decimal, Decimal]) -> list[CrimpEntry]:
+    """The entries of one wire that are for so much copper, of the nearest kind: a size within 10 %, the nearest; else a range that holds it; else the one value of the whole row.
+    Several — equally near."""
+    fits: dict[tuple[int, Decimal], list[CrimpEntry]] = {}
+    for entry in cell.entries:
+        low, high = entry.mm2 or (tuple(map(_awg_copper, entry.awg)) if entry.awg else span)
+        if entry.value and _within(copper, low, high):
+            fits.setdefault((0 if entry.listed and not entry.ranged else 1 if entry.listed else 2, max(low / copper, copper / high, Decimal(1))), []).append(entry)
+    return fits[min(fits)] if fits else []
+
+
+def _pull_of_shared(candidates: Sequence[TerminalRecord], record: TerminalRecord, shared: SharedContact) -> str:
+    """The pull-off force of a contact with several wires: a pull test pulls one of them, so each has the force of its own section and the smaller one counts; a cell that lists wires
+    together answers by them alone. "" — the base does not give it for every wire."""
+    cells = [read_shared_cell(cell, True) for cell in (record.pull_force_min, record.pull_force_max)]
+    if any(entry.wires for cell in cells for entry in cell.entries):
+        return "–".join(dict.fromkeys(entry.value for cell in cells if (entry := _entry_of_these(cell, shared)) and entry.value))
+    forces = []
+    for wire in shared.wires:
+        row = terminal_record_for_section(candidates, wire)
+        height = entry_for(read_crimp_cell(row.crimp_height), wire) if row else None
+        forces.append("" if not row or _row_gap((row,), read_shared_cell) else height.pull_force if height and height.pull_force else _pull_of_row(row, wire))
+    return min(forces, key=lambda force: _decimal(re.match(_HEIGHT_NUMBER, force)[0])) if all(re.match(_HEIGHT_NUMBER, force) for force in forces) else ""
+
+
+def shared_row(candidates: Sequence[TerminalRecord], shared: SharedContact) -> TerminalRecord | None:
+    """The row whose strip length and applicator a contact with several wires has: they are the contact's, whatever is crimped into it."""
+    return next((record for wire in shared.wires if (record := terminal_record_for_section(candidates, wire))), candidates[0] if len(candidates) == 1 else None)
+
+
+def _names_wires(record: TerminalRecord) -> bool:
+    """The row gives its norm by wires in one contact: such a cell answers for the wires it names alone. The force cell counts where the row has no heights."""
+    cells = [read_shared_cell(record.crimp_height)]
+    if not cells[0].entries:
+        cells = [read_shared_cell(cell, True) for cell in (record.pull_force_min, record.pull_force_max)]
+    return any(entry.wires for cell in cells for entry in cell.entries)
+
+
+def _shared_norm(candidates: Sequence[TerminalRecord], shared: SharedContact) -> TerminalSectionResolution:
+    """The norm of several wires in one contact (coordinator 26.12.2026): of the entry that names exactly these wires; else — unless the cell names other wires together — the height for
+    the copper of all of them, marked so, where the contact's own range holds it. Nothing is calculated by ±10 %, and one wire's height is never theirs: the reason says what to add."""
+    own = shared_row(candidates, shared)
+    nothing = TerminalSectionResolution(section=shared.label, crimp_height="", pull_force="", applicator=own.applicator if own else "", range_only=False, found=False)
+
+    def norm(record: TerminalRecord, height: str, force: str = "", **more: object) -> TerminalSectionResolution:
+        return replace(nothing, crimp_height=height, pull_force=force or _pull_of_shared(candidates, record, shared), applicator=record.applicator, found=True, **more)
+
+    def none(why: str) -> TerminalSectionResolution:
+        return replace(nothing, gap=why)
+    if not candidates:  # the terminal is not in the base: said as of one wire
+        return nothing
+    if shared.unsaid or not shared.copper:
+        return none(UNSAID if shared.unsaid else UNKNOWN_COPPER)
+    for record in candidates:
+        entry = _entry_of_these(read_shared_cell(record.crimp_height), shared)
+        if entry and entry.value:
+            gap = _row_gap((record,), read_shared_cell)
+            return none(gap) if gap else norm(record, entry.value, entry.pull_force)
+    if gap := _row_gap(candidates, read_shared_cell):  # a cell that is not read may name these very wires
+        return none(f"{gap}; несколько проводов вместе записывают «{shared.entry}»" if gap == UNREAD else gap)
+    for record in candidates:
+        if not record.crimp_height.strip() and _names_wires(record) and _pull_of_shared(candidates, record, shared):
+            return norm(record, "")
+    needed, copper = f"запись «{shared.entry}» в справочнике терминала", _comma(shared.copper.quantize(Decimal("0.01")).normalize())
+    spans = [(record, span) for record in candidates if (span := _row_span(record))]
+    held = sorted(((record, span) for record, span in spans if _within(shared.copper, *span)), key=lambda fit: fit[1][0] != fit[1][1])  # a row of one size goes first
+    if any(map(_names_wires, (record for record, _span in held[:1]) if held else candidates)):
+        return none(f"в ячейке записаны другие провода вместе — для этих нужна {needed}")
+    if held:
+        [(record, span), *_others] = held
+        cell = read_shared_cell(record.crimp_height)
+        entries = _entries_of_copper(cell, shared.copper, span)
+        heights = list(dict.fromkeys(entry.value for entry in entries))
+        if not cell.entries:  # the base has no height for this contact at all: the force alone; a row with neither says nothing, as to one wire
+            answer = norm(record, "")
+            given = record.pull_force_min.strip() or record.pull_force_max.strip()
+            return none(f"усилия отрыва для этих проводов в строке терминала нет — нужна {needed}") if given and not answer.pull_force else answer
+        if len(heights) == 1:
+            return norm(record, heights[0], summed=copper, range_only=entries[0].ranged or not entries[0].listed and span[0] != span[1])
+        return none(f"для суммы сечений {copper} мм² в ячейке {'подходят две разные записи' if heights else 'нет записи'} — нужна {needed}")
+    if spans:
+        low, high = min(span[0] for _record, span in spans), max(span[1] for _record, span in spans)
+        between = _comma(low.normalize()) if low == high else f"{_comma(low.normalize())}–{_comma(high.normalize())}"
+        return none(f"сумма сечений {copper} мм² вне диапазона терминала {between} мм² — нужен другой терминал или {needed}")
+    count = {2: "двух", 3: "трёх", 4: "четырёх"}.get(len(shared.wires), "нескольких")
+    return none(f"для {count} проводов в контакте нужна {needed}")
+
+
 def resolve_terminal(
     records: Iterable[TerminalRecord],
     article: str,
-    sections: Iterable[WireSection],
+    sections: Iterable[WireSection | SharedContact],
     *,
     any_sign: bool = False,
-    together: bool = False,
 ) -> TerminalResolution:
-    """The norms of a terminal for the wires crimped into it, one wire in one contact. `together` — the card has two wires in one contact: their norm is read as before the
-    grammar of one wire and has no reason of it (`_crimp_cell_of_two`, `_entry_of_two`)."""
+    """The norms of a terminal for what is crimped into it (`wires_by_contact`): a wire alone in its contact, or several wires in one (`_shared_norm`)."""
     records, rivals = tuple(records), ()
-    read, entry_of = (_crimp_cell_of_two, _entry_of_two) if together else (read_crimp_cell, entry_for)
+    read = read_crimp_cell
     try:
         candidates = find_terminal_records(records, article, any_sign=any_sign)
     except SeveralTerminals as several:
@@ -857,14 +1125,17 @@ def resolve_terminal(
     unique_sections = tuple(dict.fromkeys(section for section in sections if section.label))
     resolved = []
     for section in unique_sections:
+        if isinstance(section, SharedContact):
+            resolved.append(_shared_norm(candidates, section))
+            continue
         record = terminal_record_for_section(candidates, section)
         heights = read(record.crimp_height, False) if record else CrimpCell()
-        height = entry_of(heights, section)
+        height = entry_for(heights, section)
         awg_from, awg_to = (_decimal(record.awg_from), _decimal(record.awg_to)) if record else (Decimal(0), Decimal(0))
         item = TerminalSectionResolution(
             section=section.label,
             crimp_height=height.value if height else "",
-            pull_force=height.pull_force if height and height.pull_force else _pull_of_row(record, section, together) if record else "",
+            pull_force=height.pull_force if height and height.pull_force else _pull_of_row(record, section) if record else "",
             applicator=record.applicator if record else "",
             range_only=bool(record and (height and height.ranged if heights.listed else awg_from and awg_from != awg_to)),
             found=bool(record and (height and height.value or not heights.listed)),
@@ -881,13 +1152,15 @@ def resolve_terminal(
     pulls = [item.pull_force for item in found if item.pull_force]
     # No row fits the section → the terminal's first row gives its plain height, applicator and pull force
     # (`buildTerData_`: `terRecordForSection_(…) || recs[0]`); bySection keeps found=False for the warning.
-    record = (terminal_record_for_section(candidates, unique_sections[0]) if unique_sections else None) or (
+    first = unique_sections[0] if unique_sections else None
+    record = (shared_row(candidates, first) if isinstance(first, SharedContact) else terminal_record_for_section(candidates, first) if first else None) or (
         candidates[0] if candidates else None
     )
-    plain_height = record.crimp_height if record and not read(record.crimp_height, False).listed else ""
-    plain_pull = ""
-    if record and not read(record.pull_force_min, True).listed:  # one wire that no entry of «до» is for does not get its list either
-        plain_pull = _plain_pull(record) if together or not read(record.pull_force_max, True).listed else record.pull_force_min
+    plain_height = plain_pull = ""
+    if record and not any(isinstance(section, SharedContact) for section in unique_sections):  # what the row gives one wire is not for several
+        plain_height = "" if read(record.crimp_height, False).listed else record.crimp_height
+        if not read(record.pull_force_min, True).listed:  # one wire that no entry of «до» is for does not get its list either
+            plain_pull = record.pull_force_min if read(record.pull_force_max, True).listed else _plain_pull(record)
     return TerminalResolution(
         applicator=record.applicator if record and record.applicator else NO_DATA_MARK,
         crimp_height=(
@@ -908,14 +1181,13 @@ def _plain_pull(record: TerminalRecord) -> str:
     return " - ".join(dict.fromkeys(value for value in (record.pull_force_min, record.pull_force_max) if value))
 
 
-def _pull_of_row(record: TerminalRecord, section: WireSection, together: bool) -> str:
-    """The pull-off force the row gives a wire of this section: «от» and «до» are read alike, each gives its entry — «29–40»; two values for every wire of the row stand as they
-    are written. Two wires in one contact, as before: a list in «от» is read alone, else both cells stand whole."""
-    read, entry_of = (_crimp_cell_of_two, _entry_of_two) if together else (read_crimp_cell, entry_for)
-    low, high = read(record.pull_force_min, True), read(record.pull_force_max, True)
-    if not low.listed and (together or not high.listed):
+def _pull_of_row(record: TerminalRecord, section: WireSection) -> str:
+    """The pull-off force the row gives one wire of this section: «от» and «до» are read alike, each gives its entry — «29–40»; two values for every wire of the row stand as they are
+    written."""
+    cells = [read_crimp_cell(cell, True) for cell in (record.pull_force_min, record.pull_force_max)]
+    if not any(cell.listed for cell in cells):
         return _plain_pull(record)
-    return "–".join(dict.fromkeys(entry.value for cell in ((low,) if together else (low, high)) if (entry := entry_of(cell, section)) and entry.value))
+    return "–".join(dict.fromkeys(entry.value for cell in cells if (entry := entry_for(cell, section)) and entry.value))
 
 
 def operation_minutes(

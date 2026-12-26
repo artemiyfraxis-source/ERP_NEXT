@@ -60,6 +60,7 @@ from .domain import (
 )
 from .technology import (
     TECH_SNAPSHOT_SCHEMA_VERSION,
+    CrimpedWire,
     TerminalRecord,
     is_coax_cable_column,
     fold_wire_section,
@@ -69,6 +70,7 @@ from .technology import (
     schema_keys,
     terminal_card,
     wire_section,
+    wires_by_contact,
 )
 
 
@@ -132,12 +134,21 @@ class MovePayload(BaseModel):
     tab: TechOperationTab  # another base of the record's sheet family
 
 
+class WireContactsPayload(BaseModel):
+    count: int = Field(default=1, ge=1, le=500)
+    contacts: list[str] = Field(default_factory=list, max_length=500)
+
+
 class TerminalResolutionPayload(BaseModel):
     article: str = Field(min_length=1, max_length=512)
     wires: list[str] = Field(min_length=1, max_length=200)
     gost_awg: dict[str, int] = Field(default_factory=dict)
     folded: bool = False
-    together: bool = False  # two wires in one contact (`technology.resolve_terminal`)
+    # Who shares a contact at this end, as the card has it (`technology.wires_by_contact`): a line per wire of `wires` — `count` conductors, `contacts` — their numbers;
+    # `per` — «двойной обжим», so many wires in every contact; `doubled` — the contacts marked as holding two. Without it every wire is alone in its contact.
+    contacts: list[WireContactsPayload] = Field(default_factory=list, max_length=200)
+    per: int = Field(default=1, ge=1, le=20)
+    doubled: list[str] = Field(default_factory=list, max_length=200)
 
 
 class SupplymapSnapshotPayload(BaseModel):
@@ -357,13 +368,16 @@ def resolve_terminal_norm(
     sections = tuple(wire_section(value, payload.gost_awg) for value in payload.wires)
     if payload.folded:
         sections = tuple(fold_wire_section(section) for section in sections)
+    if payload.per > 1 or payload.doubled or payload.contacts:
+        said = [*payload.contacts, *(WireContactsPayload() for _ in range(len(sections) - len(payload.contacts)))]
+        crimped = [CrimpedWire.named(name, section, own.count, own.contacts) for name, section, own in zip(payload.wires, sections, said)]
+        sections = tuple(held for held, _places in wires_by_contact(crimped, per=payload.per, doubled=payload.doubled))
     result = resolve_terminal(
         (TerminalRecord.from_fields(record.fields, archived=record.id in shelved) for record in records),
         payload.article,
         sections,
-        together=payload.together,
     )
-    # `gap` — why the cells of the base give one wire nothing: only then the key, and no number beside it.
+    # `gap` — why the cells of the base give the wire nothing: only then the key, and no number beside it. `note` — what stands beside the height of several wires in one contact.
     return {
         "applicator": result.applicator,
         "crimp_height": result.crimp_height,
@@ -378,6 +392,7 @@ def resolve_terminal_norm(
                 "range_only": item.range_only,
                 "found": item.found,
                 **({"gap": item.gap} if item.gap else {}),
+                **({"note": item.height_note} if item.summed else {}),
             }
             for item in result.by_section
         ],
