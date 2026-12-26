@@ -7,23 +7,24 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
     Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, UniqueConstraint, Uuid,
-    false, or_, select, text,
+    false, func, or_, select, text, union,
 )
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.shared.advisory_lock import lock_key
-from app.shared.persistence import Base, lost_race
+from app.shared.persistence import AuditEventRow, Base, lost_race
 from app.shared.project_number import normalize_project_number
 
 from .customers import (
-    AddressRecord, ContactRecord, CustomerSummary, OldValue, Usage, address_key, bounded_key, clean_name, contact_key, customer_key, extract_inn, is_generic_name, is_pickup, valid_inn,
+    AddressRecord, ContactRecord, CustomerShipment, CustomerSummary, OldValue, Usage, address_key, bounded_key, clean_name, contact_key, customer_key, extract_inn, is_generic_name, is_pickup, valid_inn,
 )
+from .domain import ShipmentStatus
 from .normalize_rules import normalize_address
 
 USE_KINDS = ("address", "contact", "carrier")
@@ -226,6 +227,22 @@ RECORDS = {"address": CustomerAddressRow, "contact": CustomerContactRow}
 
 def _naive(value: datetime) -> datetime:
     return value.replace(tzinfo=None) if value.tzinfo else value
+
+
+def _shipment_owners():
+    """Чья отправка: записан заказчик (`shipments.customer_id`) — его и только его; не записан — тех, к кому привязан проект
+    любой её позиции. Отменённые ничьи. Пара (заказчик, отправка) — одна, сколько бы позиций и проектов ни подошло."""
+    from .infrastructure import ShipmentLineRow, ShipmentRow  # он сам берёт отсюда справочник
+
+    live = ShipmentRow.status != ShipmentStatus.CANCELLED.value
+    return union(
+        select(ShipmentRow.customer_id.label("customer_id"), ShipmentRow.id.label("shipment_id"))
+        .where(ShipmentRow.customer_id.is_not(None), live),
+        select(CustomerProjectRow.customer_id, ShipmentRow.id)
+        .join(ShipmentLineRow, ShipmentLineRow.project_key == CustomerProjectRow.project_key)
+        .join(ShipmentRow, ShipmentRow.id == ShipmentLineRow.shipment_id)
+        .where(ShipmentRow.customer_id.is_(None), live),
+    ).subquery()
 
 
 class SqlAlchemyCustomerDirectory:
@@ -489,12 +506,39 @@ class SqlAlchemyCustomerDirectory:
             or_(CustomerUseRow.address_id == record_id, CustomerUseRow.contact_id == record_id))))
 
     # ----- чтение
+    def _shipment_totals(self) -> dict[UUID, tuple[int, date | None]]:
+        """Число отправок и последний день отгрузки у всех заказчиков — одним запросом."""
+        from .infrastructure import ShipmentRow
+
+        owners = _shipment_owners()
+        return {customer_id: (count, last) for customer_id, count, last in self.session.execute(
+            select(owners.c.customer_id, func.count(), func.max(ShipmentRow.shipped_at))
+            .join(ShipmentRow, ShipmentRow.id == owners.c.shipment_id).group_by(owners.c.customer_id))}
+
+    def _shipments_of(self, customer_id: UUID) -> tuple[CustomerShipment, ...]:
+        from .infrastructure import ShipmentRow
+
+        owners = _shipment_owners()
+        return tuple(CustomerShipment(str(row.id), row.number, row.status, row.shipped_at, row.created_at) for row in self.session.execute(
+            select(ShipmentRow.id, ShipmentRow.number, ShipmentRow.status, ShipmentRow.shipped_at, ShipmentRow.created_at)
+            .join(owners, owners.c.shipment_id == ShipmentRow.id).where(owners.c.customer_id == customer_id)
+            .order_by(ShipmentRow.created_at.desc(), ShipmentRow.id.desc())))
+
+    def history(self, customer_id: UUID, events: tuple[str, ...], limit: int) -> tuple[list[AuditEventRow], bool] | None:
+        """События `events` об этом заказчике, новые первыми, не больше `limit`, и остались ли более ранние. Нет заказчика — None."""
+        if self.session.get(CustomerRow, customer_id) is None:
+            return None
+        rows = list(self.session.scalars(select(AuditEventRow).where(
+            AuditEventRow.aggregate_id == customer_id, AuditEventRow.event_type.in_(events),
+        ).order_by(AuditEventRow.occurred_at.desc(), AuditEventRow.id.desc()).limit(limit + 1)))
+        return rows[:limit], len(rows) > limit
+
     def summary(self, customer_id: UUID) -> CustomerSummary | None:
         return next(iter(self.summaries(customer_id)), None)
 
     def summaries(self, customer_id: UUID | None = None) -> list[CustomerSummary]:
         """Все заказчики, архивные тоже (`archived_at`). `addresses` / `contacts` / `carriers` — накопленное, самое частое
-        первым, без убранного человеком."""
+        первым, без убранного человеком. Отправки: у списка — число и последняя, у одного заказчика — ещё и сами отправки."""
         def grouped(row_class, *order) -> dict[UUID, list]:
             query = select(row_class).order_by(*order)
             found: dict[UUID, list] = {}
@@ -508,6 +552,10 @@ class SqlAlchemyCustomerDirectory:
         addresses = grouped(CustomerAddressRow, CustomerAddressRow.created_at, CustomerAddressRow.id)
         contacts = grouped(CustomerContactRow, CustomerContactRow.created_at, CustomerContactRow.id)
 
+        shipments = self._shipments_of(customer_id) if customer_id is not None else None
+        totals = self._shipment_totals() if shipments is None else {
+            customer_id: (len(shipments), max((item.shipped_at for item in shipments if item.shipped_at), default=None))}
+
         def usage(row: CustomerUseRow) -> Usage:
             return Usage(row.value, row.extra, row.uses, row.last_used_at, row.last_project)
 
@@ -518,6 +566,7 @@ class SqlAlchemyCustomerDirectory:
         query = select(CustomerRow).order_by(CustomerRow.name)
         for row in self.session.scalars(query if customer_id is None else query.where(CustomerRow.id == customer_id)):
             mine = sorted(uses.get(row.id, ()), key=often)
+            shipped, last_shipped = totals.get(row.id, (0, None))
             shown = {kind: tuple(usage(use) for use in mine if use.kind == kind and use.decision != "hidden") for kind in USE_KINDS}
             result.append(CustomerSummary(
                 id=str(row.id), name=row.name, inn=row.inn, last_project=row.last_project, upd_type=row.upd_type,
@@ -536,6 +585,7 @@ class SqlAlchemyCustomerDirectory:
                     id=str(use.id), kind=use.kind, usage=usage(use), decision=use.decision,
                     record_id=str(use.address_id or use.contact_id) if use.address_id or use.contact_id else None,
                     decided_at=use.decided_at, decided_by=use.decided_by, version=use.version) for use in mine),
+                shipments_count=shipped, last_shipped_at=last_shipped, shipments=shipments,
             ))
         return result
 

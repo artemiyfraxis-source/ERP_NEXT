@@ -100,10 +100,21 @@ def seed(engine: Engine, rows: int = ROWS) -> dict[str, int]:
                 for index, value in enumerate(values):
                     value.update(tab="ob", equipment_model_id=parents["equipment_model_id"][index % len(parents["equipment_model_id"] )],
                                  fields={"Тип": "Оборудование", "Наименование": "Тестовый станок", "Инв. номер": f"ОБ.{index + 1:03}"})
+            if table.name == "production_vna_port_cables" and not _different_cards(values, parents["vna_id"]):
+                continue
             connection.execute(table.insert(), values)
             inserted[table.name] = len(values)
         _seed_terminal_keys(connection, metadata, inserted)
     return inserted
+
+
+def _different_cards(values, cards) -> bool:
+    """0278: the VNA, its two cables and its two permanent adapters are five different cards (`ck_vna_port_cables_…`), the generic
+    fill gives one card to all of them. Fewer than five cards — no adapters; fewer than three — no row (False)."""
+    for index, value in enumerate(values):
+        own = [cards[(index + step) % len(cards)] for step in range(5)]
+        value.update(zip(("vna_id", "cable1_id", "cable2_id", "adapter1_id", "adapter2_id"), own if len(cards) >= 5 else own[:3] + [None, None]))
+    return len(cards) >= 3
 
 
 _TERMINAL_KEYS = "terminal_article_keys"

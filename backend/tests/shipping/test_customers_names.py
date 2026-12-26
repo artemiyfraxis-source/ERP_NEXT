@@ -304,3 +304,14 @@ def test_a_card_is_never_refused_and_stays_as_typed(env):
     assert (card["shipping_point"], card["contact"], card["carrier"]) == ("г. Тула, ул. Мира, д. 1", "Иванов Иван", "СДЭК")
     with sessions() as session:
         assert session.get(ProjectAddresseeRow, PROJECT).address_id is None
+
+
+def test_the_customers_history_shows_where_its_names_came_from(env):
+    client, _ = env
+    good(client, PROJECT, "Клевер")
+    made = ok(from_name(client, "Клевер"))
+    good(client, OTHER, "Клевер завод")
+    ok(same_as(client, made, "Клевер завод"))
+    history = client.get(f"{URL}/{made['id']}/history").json()["events"]
+    assert [(row["event_type"], row["details"]["source"], row["details"]["projects"]) for row in history] == [
+        ("shipping.customer_name_added", "Клевер завод", 1), ("shipping.customer_created", "Клевер", 1)]

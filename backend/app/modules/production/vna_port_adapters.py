@@ -77,6 +77,60 @@ def port_adapter_places(children: Iterable[tuple[object, str, RfDetails, bool]])
     return first * 2 if len(first) == 1 else first or [None, None]
 
 
+# ---- the stated order (25.12.2026) ---------------------------------------------------------------------------------------
+# WHICH cards stand on the ports only the functions above decide. A person may state in what ORDER the two chosen cables and the
+# two chosen adapters stand (`production_vna_port_cables`). The card ids he saw are witnesses: the order of a pair holds while
+# the very same pair is chosen; another pair — by number again, and the scheme says so. Nothing is refused because of it.
+
+def in_use(card) -> bool:
+    """A permanent adapter the ports may be given: not «Не используется» and there is one."""
+    return str(getattr(card.status, "value", card.status)) != "Не используется" and (card.quantity or 0) >= 1
+
+
+@dataclass(frozen=True)
+class StatedPorts:
+    """What a person said stands on ports 1 and 2; adapters None — there was no pair of them."""
+    cables: tuple[object, object]
+    adapters: tuple[object, object] | None = None
+
+
+@dataclass(frozen=True)
+class PortOrder:
+    """The stated order for the planner of a КБ: the cables of ports 1 and 2 (None — by number), are the adapters turned."""
+    cables: tuple[object, object] | None = None
+    turned: bool = False
+
+
+def cables_in_order(cables: Iterable[object], stated: StatedPorts | None) -> tuple[list, bool]:
+    """(the cables of the VNA port by port, is their stated order void). `cables` — the keys by inventory number."""
+    found = list(cables)
+    if stated is None or len(found) != 2:
+        return found, False
+    return (list(stated.cables), False) if set(stated.cables) == set(found) else (found, True)
+
+
+def adapters_turned(children: Iterable[tuple[object, str, RfDetails, bool]], stated: StatedPorts | None) -> tuple[bool, bool]:
+    """(do the two permanent adapters stand the other way round than by number, is their stated order void). `children` — as
+    `port_adapter_places`. Fewer than two in use — there is no order."""
+    if stated is None:
+        return False, False
+    children = list(children)
+    pair, _ = select_port_adapters([one[:3] for one in children if one[3]], (), [one[:3] for one in children if not one[3]])
+    if len(pair) != 2:
+        return False, False
+    if stated.adapters is None or set(stated.adapters) != set(pair):
+        return False, True
+    return tuple(pair) != stated.adapters, False
+
+
+def select_in_order(children, without: Collection[int] = (), idle=(), turned: bool = False) -> tuple[list, str | None]:
+    """`select_port_adapters`, its two ports exchanged when the adapters are `turned`."""
+    if not turned:
+        return select_port_adapters(children, without, idle)
+    chosen, problem = select_port_adapters(children, {3 - port for port in without}, idle)
+    return chosen[::-1], problem
+
+
 def outer_interface(rf: RfDetails):
     """The outer (3.5 mm male) interface of a port adapter, where the calibration plane is."""
     sides = port_adapter_sides(rf)

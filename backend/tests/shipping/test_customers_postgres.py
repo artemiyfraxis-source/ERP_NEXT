@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import threading
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID, uuid4
 
 import pytest
@@ -23,6 +23,7 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 import app.main  # noqa: F401 — вся схема
 from app.modules.shipping.api import _run
+from app.modules.shipping.customers_api import HISTORY_EVENTS
 from app.modules.shipping.customers_application import (
     ADDRESS, CONTACT, By, add_record, archive_customer, claim_customer_name, create_customer, create_from_name, edit_customer,
     set_main_record, sort_value,
@@ -31,7 +32,7 @@ from app.modules.shipping.customers_infrastructure import (
     CustomerAddressRow, CustomerContactRow, CustomerNameRow, CustomerProjectRow, CustomerRow, CustomerUseRow, SqlAlchemyCustomerDirectory,
 )
 from app.modules.shipping.infrastructure import (
-    FinishedGoodRow, ItemAddresseeRow, ProjectAddresseeRow, ShipmentRow, SqlAlchemyShippingUnitOfWork,
+    FinishedGoodRow, ItemAddresseeRow, ProjectAddresseeRow, ShipmentLineRow, ShipmentRow, SqlAlchemyShippingUnitOfWork,
 )
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, Base
@@ -51,7 +52,7 @@ def _create_tables(engine) -> None:
     """Только таблицы справочника, те, что с ним работают, и их родители: вся схема на каждый тест — минуты."""
     needed, queue = set(), [row_class.__table__ for row_class in (
         CustomerRow, CustomerNameRow, CustomerAddressRow, CustomerContactRow, CustomerUseRow, CustomerProjectRow, FinishedGoodRow,
-        ShipmentRow, ProjectAddresseeRow, ItemAddresseeRow, AuditEventRow)]
+        ShipmentRow, ShipmentLineRow, ProjectAddresseeRow, ItemAddresseeRow, AuditEventRow)]
     while queue:
         table = queue.pop()
         if table not in needed:
@@ -546,6 +547,33 @@ def test_a_lost_race_with_a_stale_customer_still_accumulates(sessions, monkeypat
         row = session.scalar(select(CustomerRow))
         assert (row.version, row.comment, len(calls)) == (2, "чужой", 2)
         assert session.scalar(select(func.count()).select_from(CustomerUseRow)) == 3
+
+
+def test_the_customers_shipments_and_history_are_read(sessions):
+    """Число и последняя отгрузка — у списка, сами отправки — у карточки: UNION, max(день) и порядок на обеих базах."""
+    first = create_customer({"name": "ООО «Ромашка»"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    second = create_customer({"name": "АО «Василёк»"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    with sessions() as session:
+        good = FinishedGoodRow(id=uuid4(), version=1, project="901К.1", item_index="КБ1", customer="", article="", name="Жгут", ordered=1,
+                               unit="шт", accepted=0, shipped=0, note="")
+        session.add_all([good, CustomerProjectRow(project_key="901К.1", customer_id=UUID(first.id), project="901К.1", linked_at=NOW)])
+        for number, day, owner, status in (("ОТГ-1", 1, None, "Отгружена"), ("ОТГ-2", 2, None, "Закрыта"),
+                                           ("ОТГ-3", 3, UUID(second.id), "Отгружена"), ("ОТГ-4", 4, None, "Отменена")):
+            row = ShipmentRow(**{**SHIPMENT, "id": uuid4(), "number": number, "status": status, "customer_id": owner,
+                                 "created_at": datetime(2026, 12, day), "shipped_at": date(2026, 12, day)})
+            session.add(row)
+            session.flush()
+            session.add_all([ShipmentLineRow(id=uuid4(), shipment_id=row.id, finished_good_id=good.id, position=position, project="901К.1",
+                                             item_index="КБ1", article="", name="Жгут", requested=1, picked=1, unit="шт") for position in (0, 1)])
+        session.commit()
+        directory = SqlAlchemyCustomerDirectory(session)
+        assert {row.name: (row.shipments_count, row.last_shipped_at, row.shipments) for row in directory.summaries()} == {
+            "ООО «Ромашка»": (2, date(2026, 12, 2), None), "АО «Василёк»": (1, date(2026, 12, 3), None)}
+        card = directory.summary(UUID(first.id))
+        assert ([item.number for item in card.shipments], card.shipments_count, card.last_shipped_at) == (["ОТГ-2", "ОТГ-1"], 2, date(2026, 12, 2))
+        rows, more = directory.history(UUID(first.id), HISTORY_EVENTS, 200)
+        assert ([row.event_type for row in rows], more) == (["shipping.customer_created"], False)
+        assert directory.history(uuid4(), HISTORY_EVENTS, 200) is None
 
 
 def test_versions_are_guarded_by_the_update_itself(sessions):
