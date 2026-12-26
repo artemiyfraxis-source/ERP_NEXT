@@ -9,7 +9,9 @@ pdftoppm is missing, OcrUnavailable; without tesseract a page goes as it lies. A
 timeout gives nothing. Tesseract's own text (the fallback reading of a page) stays with the warehouse.
 
 A page is measured before it is drawn: one that would take more than PIXELS_MAX at 300 dpi (`pdfinfo`, of the same
-poppler-utils) is drawn at a lower resolution, the others as usual; a picture over PIXELS_MAX is PictureTooLarge."""
+poppler-utils) is drawn at a lower resolution, the others as usual; a picture over PIXELS_MAX is PictureTooLarge.
+
+What went wrong with a program is heard by `watch`: the callers get «nothing», the one who asks why gets the reason."""
 
 from __future__ import annotations
 
@@ -18,6 +20,9 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from io import BytesIO
 from pathlib import Path
 
@@ -65,18 +70,43 @@ def check_picture(content: bytes, limit: int = PIXELS_MAX) -> None:
                               "и загрузите снова")
 
 
+PROGRAM_MISSING, PROGRAM_FAILED, PROGRAM_TIMEOUT = "program_missing", "program_failed", "program_timeout"
+_heard: ContextVar[list[tuple[str, str]] | None] = ContextVar("doc_reader_programs", default=None)
+
+
+@contextmanager
+def watch() -> Iterator[list[tuple[str, str]]]:
+    """(program, code) of every program that was missing, failed or ran past TIMEOUT inside the block, in this thread."""
+    problems: list[tuple[str, str]] = []
+    token = _heard.set(problems)
+    try:
+        yield problems
+    finally:
+        _heard.reset(token)
+
+
+def _tell(program: str, code: str) -> None:
+    problems = _heard.get()
+    if problems is not None:
+        problems.append((Path(program).stem, code))
+
+
 def _program(name: str) -> str:
     found = shutil.which(name)
     if not found:
+        _tell(name, PROGRAM_MISSING)
         raise OcrUnavailable(name)
     return found
 
 
-def _run(arguments: list[str]) -> bytes | None:
+def _run(arguments: list[str], *, tell: bool = True) -> bytes | None:
     try:
         done = subprocess.run(arguments, capture_output=True, timeout=TIMEOUT, check=False)
-    except (subprocess.TimeoutExpired, OSError):
+    except (subprocess.TimeoutExpired, OSError) as error:
+        _tell(arguments[0], PROGRAM_TIMEOUT if isinstance(error, subprocess.TimeoutExpired) else PROGRAM_FAILED)
         return None
+    if done.returncode != 0 and tell:
+        _tell(arguments[0], PROGRAM_FAILED)
     return done.stdout if done.returncode == 0 else None
 
 
@@ -142,7 +172,7 @@ TURNS = (90, 270, 180)  # Pillow's counter-clockwise turns tried when the orient
 
 
 def _osd_turn(tesseract: str, image: Path) -> int | None:
-    out = _run([tesseract, str(image), "stdout", "--psm", "0"])
+    out = _run([tesseract, str(image), "stdout", "--psm", "0"], tell=False)  # «too few characters» is no failure
     text = out.decode("utf-8", "replace") if out else ""
     rotate, confidence = _ROTATE.search(text), _CONFIDENCE.search(text)
     if rotate is None or confidence is None or float(confidence[1]) < OSD_CONFIDENCE:
