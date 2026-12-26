@@ -35,6 +35,8 @@ from app.shared.doc_reader.pages import (  # noqa: F401 — re-exported for the 
     _words,
     page_images,
     page_turn,
+    time_left,
+    until,
     watch,
 )
 

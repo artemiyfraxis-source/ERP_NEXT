@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -71,6 +72,8 @@ def check_picture(content: bytes, limit: int = PIXELS_MAX) -> None:
 
 
 PROGRAM_MISSING, PROGRAM_FAILED, PROGRAM_TIMEOUT = "program_missing", "program_failed", "program_timeout"
+OUT_OF_TIME = "no_time"
+_ends: ContextVar[float | None] = ContextVar("doc_reader_programs_end", default=None)
 _heard: ContextVar[list[tuple[str, str]] | None] = ContextVar("doc_reader_programs", default=None)
 
 
@@ -83,6 +86,24 @@ def watch() -> Iterator[list[tuple[str, str]]]:
         yield problems
     finally:
         _heard.reset(token)
+
+
+@contextmanager
+def until(moment: float) -> Iterator[None]:
+    """The programs started inside the block, in this thread, are cut at `moment` (time.monotonic), later ones not started.
+    A block inside another ends no later than it."""
+    outer = _ends.get()
+    token = _ends.set(moment if outer is None else min(outer, moment))
+    try:
+        yield
+    finally:
+        _ends.reset(token)
+
+
+def time_left() -> float:
+    """Seconds a program may still take: TIMEOUT, less near the end of `until`."""
+    ends = _ends.get()
+    return TIMEOUT if ends is None else min(TIMEOUT, ends - time.monotonic())
 
 
 def _tell(program: str, code: str) -> None:
@@ -100,10 +121,17 @@ def _program(name: str) -> str:
 
 
 def _run(arguments: list[str], *, tell: bool = True) -> bytes | None:
+    left = time_left()
+    if left <= 0:
+        _tell(arguments[0], OUT_OF_TIME)
+        return None
     try:
-        done = subprocess.run(arguments, capture_output=True, timeout=TIMEOUT, check=False)
-    except (subprocess.TimeoutExpired, OSError) as error:
-        _tell(arguments[0], PROGRAM_TIMEOUT if isinstance(error, subprocess.TimeoutExpired) else PROGRAM_FAILED)
+        done = subprocess.run(arguments, capture_output=True, timeout=left, check=False)
+    except subprocess.TimeoutExpired:
+        _tell(arguments[0], PROGRAM_TIMEOUT if left >= TIMEOUT else OUT_OF_TIME)
+        return None
+    except OSError:
+        _tell(arguments[0], PROGRAM_FAILED)
         return None
     if done.returncode != 0 and tell:
         _tell(arguments[0], PROGRAM_FAILED)

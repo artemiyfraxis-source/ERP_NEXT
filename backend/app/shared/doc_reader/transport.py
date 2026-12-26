@@ -8,6 +8,8 @@
 * A call: POST `{base}/chat/completions`, stdlib urllib. 5xx / 429 / timeout → one retry; then the fallback model once
   (`ask`). A 400 naming an optional parameter (`response_format`, `temperature`, `reasoning_effort`, `max_tokens`)
   drops it and asks again — relays differ in what they take.
+* A document somebody waits for has a `Plan` (26.12.2026: two timeouts of the main model ate its whole budget): the
+  fallback model keeps time of its own, and the calls of one document are counted — each one is paid.
 * Why a call failed goes back as a code (`Cause`): the texts of the service may carry anything, a code carries nothing.
 * The key is never logged nor answered: errors are cleaned of it; the log has model, seconds and tokens per call."""
 
@@ -18,6 +20,7 @@ import logging
 import os
 import re
 import socket
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -86,8 +89,8 @@ def key_hint(key: str) -> str:
     return f"{key[:5]}…{key[-4:]}" if len(key) >= 16 else "…"
 
 
-TIMEOUT, NO_CONNECTION, NOT_JSON, EMPTY_ANSWER, BAD_ANSWER, NO_TIME = (
-    "timeout", "no_connection", "not_json", "empty_answer", "bad_answer", "no_time")
+TIMEOUT, NO_CONNECTION, NOT_JSON, EMPTY_ANSWER, BAD_ANSWER, NO_TIME, NO_CALLS = (
+    "timeout", "no_connection", "not_json", "empty_answer", "bad_answer", "no_time", "no_calls")
 MAIN, FALLBACK = "main", "fallback"
 
 
@@ -107,6 +110,34 @@ class LlmError(RuntimeError):
         self.status = status
         self.retry = retry
         self.code = code or (f"http_{status}" if status else BAD_ANSWER)
+
+
+class Calls:
+    """How many times one document may still ask the service; the pages of it ask at once."""
+
+    def __init__(self, limit: int):
+        self._left, self._lock = limit, threading.Lock()
+
+    def take(self) -> bool:
+        with self._lock:
+            self._left -= 1
+            return self._left >= 0
+
+
+@dataclass(frozen=True)
+class Plan:
+    """The time and the calls of one document somebody waits for, in seconds from its start.
+
+    `total` — when the models stop. A document with a text of its own: the text is asked until `text`, and when no model
+    answered it — its pages until `total`. In each of these the main model leaves the fallback one `fallback` seconds,
+    but no more than `share` of what there is, and is not asked again after a timeout: the same question would take as
+    long. `calls` — requests to the service for the whole document, repeats included."""
+
+    total: float = 200.0
+    text: float = 120.0
+    fallback: float = 60.0
+    share: float = 0.4
+    calls: int = 30
 
 
 def _clean(text: str, key: str) -> str:
@@ -149,10 +180,14 @@ def _post(config: LlmConfig, payload: dict, timeout: float) -> dict:
     return answer
 
 
-def complete(config: LlmConfig, model: str, messages: list, options: Mapping[str, object], timeout: float) -> dict:
-    """One chat completion; a 400 that names an optional parameter drops it and asks again."""
+def complete(config: LlmConfig, model: str, messages: list, options: Mapping[str, object], timeout: float,
+             calls: Calls | None = None) -> dict:
+    """One chat completion; a 400 that names an optional parameter drops it and asks again. `calls` — every request is
+    taken from them, none left — LlmError."""
     options = dict(options)
     while True:
+        if calls is not None and not calls.take():
+            raise LlmError("запросов на документ больше нет", code=NO_CALLS)
         try:
             return _post(config, {"model": model, "messages": messages, **options}, timeout)
         except LlmError as error:
@@ -207,30 +242,37 @@ class Answer:
 
 
 def ask(config: LlmConfig, messages: list, options: Mapping[str, object], *, deadline: float, label: str,
-        clock: Callable[[], float] = time.monotonic, call_timeout: float = CALL_TIMEOUT) -> Answer:
+        clock: Callable[[], float] = time.monotonic, call_timeout: float = CALL_TIMEOUT, plan: Plan | None = None,
+        calls: Calls | None = None) -> Answer:
     """The main model (one retry on 5xx / 429 / timeout), then the fallback model once — each call within what is left
-    of `deadline`. `label` names the call in the log («стр. 2», «текст PDF»)."""
+    of `deadline`. `label` names the call in the log («стр. 2», «текст PDF»). With a `plan` the fallback model has its own
+    part of that time and the requests are taken from `calls`."""
     errors: list[str] = []
     causes: list[Cause] = []
     last: LlmError | None = None
-    for by, model, tries in zip((MAIN, FALLBACK), config.models(), (2, 1)):
-        for _attempt in range(tries):
-            remaining = deadline - clock()
+    models = config.models()
+    counted = {"calls": calls} if calls is not None else {}
+    for by, model, tries in zip((MAIN, FALLBACK), models, (2, 1)):
+        kept = min(plan.fallback, (deadline - clock()) * plan.share) if plan and by == MAIN and len(models) > 1 else 0.0
+        for attempt in range(tries):
+            remaining = deadline - kept - clock()
             if remaining < MIN_LEFT:
+                if attempt and kept:
+                    break  # the rest is the fallback model's
                 errors.append("время на распознавание вышло")
                 causes.append(Cause(NO_TIME, by))
                 return Answer(None, error="; ".join(errors), status=last.status if last else None, retry=True,
                               causes=tuple(causes))
             started = clock()
             try:
-                answer = complete(config, model, messages, options, min(call_timeout, remaining))
+                answer = complete(config, model, messages, options, min(call_timeout, remaining), **counted)
                 data = parse_answer(message_text(answer))
             except LlmError as error:
                 log.warning("Документ: модель %s, %s — %s (%.1f с)", model, label, error, clock() - started)
                 errors.append(f"{model}: {error}")
                 causes.append(Cause(error.code, by))
                 last = error
-                if error.retry:
+                if error.retry and not (kept and error.code == TIMEOUT):
                     continue
                 break
             usage = answer.get("usage") if isinstance(answer.get("usage"), dict) else {}

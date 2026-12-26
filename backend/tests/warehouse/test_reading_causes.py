@@ -22,8 +22,8 @@ from app.modules.warehouse.scan_reading import (
     NO_HEADER, SPARE, ScanReading, failure, merge_readings, model_view, read_scan, reading_from_json, reading_json, reason, why,
 )
 from app.shared.doc_reader import pages as doc_pages
-from app.shared.doc_reader import reader, transport
-from app.shared.doc_reader.transport import Cause, LlmConfig
+from app.shared.doc_reader import closing, reader, transport
+from app.shared.doc_reader.transport import Calls, Cause, LlmConfig, LlmError, Plan
 from app.shared.pdf_text import PdfLimitExceeded
 from tests.identity.test_api_tokens import _csrf, tokens_api  # noqa: F401  (fixture)
 from tests.pdf_samples import identity_pdf
@@ -102,8 +102,10 @@ def test_every_failure_of_the_service_is_kept_as_its_code_and_said(monkeypatch, 
     reading = read_scan(content, kind, CONFIG)
 
     models = [(kept, by, page) for kept, by, page in _codes(reading) if by in ("main", "fallback")]
-    where = 0 if document == "electronic" else 1  # the text of the whole document, or its page
-    assert set(models) == {(code, "main", where), (second[1], "fallback", where)}
+    # The text of the whole document, and — late, broken or out of form, never refused — its page; a scan has the page only.
+    tired = {"timeout", "not_json", "empty_answer", "bad_answer", "http_500", "http_503"}
+    asked = {1} if document == "scan" else {0, 1} if {code, second[1]} <= tired else {0}
+    assert set(models) == {(kept, by, page) for page in asked for kept, by in ((code, "main"), (second[1], "fallback"))}
     rest = [(kept, by) for kept, by, _ in _codes(reading) if by not in ("main", "fallback")]
     assert rest == ([] if reads else [("no_rows", "text")] if document == "electronic" else [("ocr_empty", "tesseract")])
 
@@ -241,29 +243,13 @@ def test_rows_without_a_header_are_kept_and_the_note_names_the_header(monkeypatc
 
 def test_an_electronic_pdf_with_a_header_and_no_rows_gets_them_from_tesseract(monkeypatch, upright):
     monkeypatch.setattr(receipt_ocr, "ocr_text", lambda content, kind: ROW)
+    monkeypatch.setattr(receipt_ocr, "page_text", lambda image: ROW)
     _service(monkeypatch, 500, 500)
     reading = read_scan(identity_pdf(ELECTRONIC), "application/pdf", CONFIG)
     assert (reading.found.upd_number, reading.engine, len(reading.lines)) == ("А-17", "текст PDF · tesseract", 1)
     assert reading.warning.endswith(SPARE) and reading.failed
     without_key = read_scan(identity_pdf(ELECTRONIC), "application/pdf", LlmConfig())
     assert (without_key.found.upd_number, len(without_key.lines), without_key.warning, without_key.failed) == ("А-17", 1, "", False)
-
-
-def test_after_a_long_model_stage_the_header_comes_at_once_without_tesseract(monkeypatch, upright):
-    """The screen waits four minutes: rows that come later than that are no help, the header still is."""
-    now = [0.0]
-    monkeypatch.setattr(scan_reading, "time", type("Time", (), {"monotonic": staticmethod(lambda: now[0])}))
-    monkeypatch.setattr(receipt_ocr, "ocr_text", lambda content, kind: ROW)
-
-    def late(config, model, messages, options, timeout):
-        now[0] += took
-        raise transport.LlmError("нет ответа: timed out", code="timeout")
-
-    monkeypatch.setattr(transport, "complete", late)
-    for took, rows, rest in ((59, 1, []), (60, 0, [("no_rows", "text", 0), ("no_time", "tesseract", 0)])):
-        now[0] = 0.0
-        reading = read_scan(identity_pdf(ELECTRONIC), "application/pdf", CONFIG)
-        assert (reading.found.upd_number, len(reading.lines)) == ("А-17", rows) and _codes(reading)[2:] == rest
 
 
 def test_a_merge_names_the_sheet_and_a_whole_one_has_no_cause(monkeypatch, upright):
@@ -287,7 +273,7 @@ def _pages_pdf(count: int) -> bytes:
     return out.getvalue()
 
 
-REST = "Прочитаны первые 10 страниц из 12 — остальные сверьте с документом"
+REST = "Прочитаны первые 10 страниц из 12 — остальное сверьте с документом"
 LEFT = ("first_10_of_12", "pictures", 0)
 
 
@@ -310,10 +296,10 @@ def test_a_file_with_more_pages_than_are_drawn_is_never_whole(monkeypatch, pages
         return
     said = f"рочитаны первые 10 страниц из {pages}"
     assert _codes(reading) == [(f"first_10_of_{pages}", "pictures", 0)] and reading.failed
-    assert reading.warning == f"П{said} — остальные сверьте с документом" and told["reason"] == f"п{said}"
+    assert reading.warning == f"П{said} — остальное сверьте с документом" and told["reason"] == f"п{said}"
     assert reading_from_json(reading_json(reading)) == reading
     note = scan_recognition.scan_answer(scan_recognition.ScanSources(), "/f/1", reading)["note"]
-    assert note.endswith(f"П{said} — остальные сверьте с документом")
+    assert note.endswith(f"П{said} — остальное сверьте с документом")
 
 
 def test_the_pages_left_out_are_said_beside_what_else_failed_and_after_a_merge(monkeypatch):
@@ -376,15 +362,261 @@ def test_a_crash_says_so(stand, monkeypatch):  # noqa: F811
         {"code": "crashed", "by": "server", "page": 0, "reason": "ошибка сервера при чтении"}]}
 
 
-def test_two_timeouts_of_the_main_model_leave_the_fallback_unasked_and_say_so(monkeypatch):
-    """The time rule itself is not changed here: what happened is told."""
-    now = [0.0]
+# --- time and calls of one document -------------------------------------------------------------------------------------
 
-    def late(config, model, messages, options, timeout):
-        now[0] += timeout
-        raise transport.LlmError("нет ответа: timed out", retry=True, code="timeout")
+class World:
+    """Made-up time. A model's call takes `seconds[(model, what)]` (a string — that answer at once), cut by its timeout; the
+    pages are read by PARALLEL workers, each with a time of its own; drawing, turning and tesseract take seconds too."""
 
-    monkeypatch.setattr(transport, "complete", late)
-    reading = reader.read_closing(CONFIG, text="", pictures=lambda: [b"1"], clock=lambda: now[0], budget=200)
-    assert [(cause.code, cause.by, cause.page) for cause in reading.causes] == [("timeout", "main", 1), ("timeout", "main", 1), ("no_time", "fallback", 1)]
-    assert why(reading.causes) == "основная — время ответа вышло; запасная — время на документ вышло"
+    def __init__(self, monkeypatch, pages: int, drawing=1.0, turning=2.0, ocr=8.0, text="", **seconds):
+        self.now, self.log, self.seconds, self.posts = 0.0, [], seconds, 0
+        clock = type("Time", (), {"monotonic": staticmethod(lambda: self.now)})
+        monkeypatch.setattr(scan_reading, "time", clock)
+        monkeypatch.setattr(doc_pages, "time", clock)
+        monkeypatch.setattr(transport, "_post", self.post)
+        monkeypatch.setattr(reader, "ThreadPoolExecutor", lambda max_workers, **more: Workers(self, max_workers))
+        monkeypatch.setattr(reader, "text_layer_or_why", lambda content: (text, ""))
+        self.file = _pages_pdf(pages)
+
+        def draw(content, kind, folder):
+            found = [folder / f"page-{number:02d}.png" for number in range(1, min(pages, doc_pages.PAGES) + 1)]
+            for page in found:
+                self.now += drawing
+                page.write_bytes(_png())
+            return found
+
+        def program(seconds, done, late):
+            left = receipt_ocr.time_left()
+            self.now += max(0.0, min(seconds, left))
+            return done if seconds <= left else late
+
+        monkeypatch.setattr(receipt_ocr, "page_images", draw)
+        monkeypatch.setattr(receipt_ocr, "page_turn", lambda image: program(turning, 0, 0))
+        monkeypatch.setattr(receipt_ocr, "page_text", lambda image: program(ocr, ROW, ""))
+
+    def post(self, config, payload, timeout):
+        self.posts += 1
+        by = "main" if payload["model"] == config.model else "fallback"
+        what = "text" if isinstance(payload["messages"][0]["content"], str) else "page"
+        takes = self.seconds.get(f"{by}_{what}", 8)
+        self.log.append((by, what, round(self.now), round(timeout)))
+        if isinstance(takes, int) and takes >= 400:
+            self.now += 1
+            raise LlmError(f"HTTP {takes}", status=takes, retry=takes >= 500 or takes == 429)
+        self.now += min(takes, timeout)
+        if takes >= timeout:
+            raise LlmError("нет ответа: timed out", retry=True, code="timeout")
+        return {"choices": [{"message": {"content": json.dumps(PAGE_1)}}]}
+
+    def read(self):
+        return read_scan(self.file, "application/pdf", CONFIG)
+
+
+class Workers:
+    def __init__(self, world, count):
+        self.world, self.free = world, [world.now] * count
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *error):
+        return False
+
+    def map(self, function, items):
+        out = []
+        for item in items:
+            first = self.free.index(min(self.free))
+            self.world.now = self.free[first]
+            out.append(function(item))
+            self.free[first] = self.world.now
+        self.world.now = max(self.free)
+        return out
+
+
+LATE = 399  # longer than any timeout, no HTTP status
+WAVES = {"fast": 8, "slow": 40, "timed out": LATE}
+
+
+@pytest.mark.parametrize("second", WAVES)
+@pytest.mark.parametrize("first", WAVES)
+@pytest.mark.parametrize("pages", [1, 5, 7, 10, 14])
+@pytest.mark.parametrize("document", ["electronic", "scan"])
+def test_whatever_is_slow_the_answer_comes_before_the_screen_gives_up(monkeypatch, document, pages, first, second):
+    """`first` — the main model, `second` — the fallback one, both of the text and of its pages."""
+    world = World(monkeypatch, pages, text="текст" if document == "electronic" else "", main_text=WAVES[first], main_page=WAVES[first],
+                  fallback_text=WAVES[second], fallback_page=WAVES[second])
+    reading = world.read()
+    assert world.now <= scan_reading.PROGRAMS_UNTIL < 240 and world.posts <= scan_reading.PLAN.calls
+    assert all(start + timeout <= scan_reading.PLAN.total + 0.5 for _, _, start, timeout in world.log), "no call outlives the models' time"
+    drawn, seen = min(pages, 10), len([page for page in reading.pages if page])
+    if first != "timed out" and document == "electronic":
+        assert world.log == [("main", "text", 0, 72)] and reading.complete and not reading.failed
+    elif first == "fast":
+        assert world.log[0][2:] == (3 * drawn, min(120, 200 - 3 * drawn - 60)) and seen == drawn
+    if first == "timed out" and second == "timed out":
+        assert seen == 0 and reading.failed and {"timeout"} <= {cause.code for cause in reading.causes}
+        assert {by for by, *_ in world.log} == {"main", "fallback"}, "the fallback model was asked"
+    if pages > 10 and not (document == "electronic" and seen == 1 and reading.engine.endswith("текст PDF")):
+        assert any(cause.code.startswith(("first_", "without_")) and cause.code.endswith("_of_14") for cause in reading.causes) or not reading.lines
+        assert reading.failed
+
+
+def test_the_seconds_of_each_model_written_out(monkeypatch):
+    # A one-page scan: 3 s to draw it; 197 left — 60 of them the fallback model's.
+    world = World(monkeypatch, 1, main_page=LATE, fallback_page=LATE)
+    world.read()
+    assert world.log == [("main", "page", 3, 120), ("fallback", "page", 123, 77)] and world.now == 208, "then tesseract, 8 s"
+    # An electronic PDF of seven pages: 120 s for the text, then its pages with what is left.
+    world = World(monkeypatch, 7, text="текст", main_text=LATE, fallback_text=LATE, main_page=8)
+    reading = world.read()
+    assert world.log[:2] == [("main", "text", 0, 72), ("fallback", "text", 72, 48)]
+    assert world.log[2:] == [("main", "page", 127, 44)] * 4 + [("main", "page", 135, 39)] * 3 and world.now == 143
+    assert reading.complete and not reading.failed and reading.warning == "" and reading.engine == CONFIG.model
+    # Nobody answers: the pages' 73 s are split as 44 + 29, tesseract has the rest until the 220th second.
+    world = World(monkeypatch, 7, text="текст", main_text=LATE, fallback_text=LATE, main_page=LATE, fallback_page=LATE)
+    reading = world.read()
+    assert world.log[2] == ("main", "page", 127, 44) and world.log[3] == ("fallback", "page", 171, 29) and world.now == 220
+    assert ("no_time", "main", 5) in _codes(reading) and reading.failed
+    # A quick refusal of the service is asked again, as before.
+    world = World(monkeypatch, 1, main_page=503)
+    assert world.read().complete and [by for by, *_ in world.log] == ["main", "main", "fallback"]
+
+
+@pytest.mark.parametrize("status", [400, 401, 402, 403, 404, 429])
+def test_a_refusal_is_not_answered_with_more_calls(monkeypatch, status):
+    for main, fallback in ((status, status), (LATE, status), (status, LATE), (503, status)):
+        world = World(monkeypatch, 7, text="текст", main_text=main, fallback_text=fallback)
+        world.read()
+        assert {what for _, what, *_ in world.log} == {"text"} and world.posts <= 3
+    world = World(monkeypatch, 7, text="текст", main_text=503, fallback_text=503)
+    assert world.read().complete and {what for _, what, *_ in world.log} == {"text", "page"}
+
+
+def test_a_document_has_a_limit_of_calls(monkeypatch):
+    world = World(monkeypatch, 10, main_page=503, fallback_page=503, ocr=1.0)
+    reading = world.read()
+    assert world.posts == 30 and reading.failed  # ten pages, three calls each
+    world = World(monkeypatch, 10, text="текст", main_text=503, fallback_text=503, main_page=503, fallback_page=503, ocr=1.0)
+    reading = world.read()
+    assert world.posts == 30 and ("no_calls", "main", 10) in _codes(reading)
+    assert "код 503" in reading.warning and "запросы на документ кончились" not in why([cause for cause in reading.causes if cause.page == 9])
+    gappy = {**PAGE_1, "lines": [{**PAGE_1["lines"][0], "seq": 1}, {**PAGE_1["lines"][1], "seq": 3}]}
+    world = World(monkeypatch, 10)
+    monkeypatch.setattr(transport, "message_text", lambda answer: json.dumps(gappy))
+    assert world.read().complete and world.posts == 20, "each page once more for the gap in its numbers"
+    calls = Calls(2)
+    assert [calls.take() for _ in range(4)] == [True, True, False, False]
+
+
+def test_a_dropped_parameter_is_a_call_too(monkeypatch):
+    def post(config, payload, timeout):
+        raise LlmError("HTTP 400: " + ", ".join(name for name in payload), status=400)
+
+    monkeypatch.setattr(transport, "_post", post)
+    calls = Calls(3)
+    with pytest.raises(LlmError) as refused:
+        transport.complete(CONFIG, "m", [], {"response_format": 1, "temperature": 0, "reasoning_effort": "x", "max_tokens": 1}, 5, calls)
+    assert refused.value.code == "no_calls"
+
+
+def test_the_other_readers_ask_as_before(monkeypatch):
+    world = World(monkeypatch, 1, main_text=LATE, fallback_text=LATE)
+    transport.ask(CONFIG, [{"content": "x"}], {}, deadline=200, label="КП", clock=lambda: world.now)
+    assert world.log == [("main", "text", 0, 120), ("main", "text", 120, 80)]
+    world = World(monkeypatch, 1, main_text=LATE, fallback_text=LATE)
+    reading = reader.read_closing(CONFIG, text="текст", pictures=lambda: pytest.fail("no pictures for the registry"), clock=lambda: world.now, budget=200)
+    assert reading.source == "text" and not reading.read and len(world.log) == 2
+
+
+# --- tesseract in time, partial drawings, a long text ---------------------------------------------------------------------
+
+def test_tesseract_stops_in_time_and_the_unread_pages_are_named(monkeypatch):
+    world = World(monkeypatch, 10, turning=0.0, ocr=30.0, main_page=503, fallback_page=503)
+    reading = world.read()
+    assert world.now == 220 and len(reading.lines) == 1, "the same row on every page read"
+    late = [page for code, by, page in _codes(reading) if (code, by) == ("no_time", "tesseract")]
+    assert late and late == list(range(late[0], 11)) and reading.failed
+    assert any(cause.code == f"first_{late[0] - 1}_of_10" for cause in reading.causes)
+    assert reading.warning.startswith("Модель распознавания не ответила: сервис распознавания неисправен, код 503")
+    # The model read some pages, tesseract had time for one of the others.
+    world = World(monkeypatch, 3, ocr=8.0)
+    answers = iter([8, LATE, 8, LATE, 8])  # by calls: page 1; page 2 and its fallback; page 3 and its
+    real = world.post
+    monkeypatch.setattr(transport, "_post", lambda config, payload, timeout: (world.seconds.update(main_page=next(answers, 8), fallback_page=LATE), real(config, payload, timeout))[1])
+    monkeypatch.setattr(scan_reading, "PROGRAMS_UNTIL", 210.0)
+    reading = world.read()
+    assert [bool(page) for page in reading.pages] == [True, False, False] and world.now <= 210
+    assert reading.warning.startswith("Модель не прочитала стр. 2 (время ответа вышло) — они прочитаны запасным способом")
+    assert "Стр. 3 не прочитаны (время ответа вышло; на запасной способ не хватило времени)" in reading.warning
+
+
+def test_programs_are_cut_by_the_end_of_the_reading(monkeypatch):
+    given = []
+
+    def run(arguments, **options):
+        given.append(options["timeout"])
+        raise subprocess.TimeoutExpired(arguments, options["timeout"])
+
+    now = [100.0]
+    monkeypatch.setattr(doc_pages, "time", type("Time", (), {"monotonic": staticmethod(lambda: now[0])}))
+    monkeypatch.setattr(doc_pages.subprocess, "run", run)
+    with doc_pages.watch() as problems, doc_pages.until(130.0):
+        with doc_pages.until(500.0):
+            doc_pages._run(["/usr/bin/tesseract"])
+        now[0] = 131.0
+        doc_pages._run(["/usr/bin/tesseract"])
+    doc_pages._run(["/usr/bin/pdftoppm"])
+    assert given == [30.0, doc_pages.TIMEOUT] and problems == [("tesseract", "no_time")] * 2
+
+
+@pytest.mark.parametrize(("drawn", "count", "code", "words"), [
+    ((1, 2, 3, 4, 5, 6, 7), 12, "first_7_of_12", "прочитаны первые 7 страниц из 12"),
+    ((1, 2, 4, 5, 6, 8, 9), 9, "without_3.7_of_9", "не прочитаны стр. 3, 7 из 9"),
+    ((2, 3), 3, "without_1_of_3", "не прочитаны стр. 1 из 3"), ((1,), 2, "first_1_of_2", "прочитана первая страница из 2"),
+])
+def test_a_partial_drawing_is_never_whole(monkeypatch, drawn, count, code, words):
+    def draw(content, folder):
+        found = [folder / f"page-{number:02d}.png" for number in drawn]
+        for page in found:
+            page.write_bytes(_png())
+        return found
+
+    monkeypatch.setattr(doc_pages, "_pdf_pages", draw)
+    monkeypatch.setattr(receipt_ocr, "page_turn", lambda image: 0)
+    _service(monkeypatch, _reply(PAGE_1))
+    reading = read_scan(_pages_pdf(count), "application/pdf", CONFIG)
+    assert _codes(reading) == [(code, "pictures", 0)] and reading.failed and failure(reading)["reason"] == words
+    monkeypatch.setattr(receipt_ocr, "page_text", lambda image: "")
+    _service(monkeypatch, 500, 500)
+    assert {page for _, by, page in _codes(read_scan(_pages_pdf(count), "application/pdf", CONFIG)) if by == "main"} == set(drawn), "pages by their own numbers"
+
+
+def test_a_page_whose_picture_is_cut_off_is_a_page_not_read(monkeypatch):
+    def draw(content, folder):
+        found = [folder / f"page-{number}.png" for number in (1, 2)]
+        found[0].write_bytes(_png())
+        found[1].write_bytes(_png()[:40])
+        return found
+
+    monkeypatch.setattr(doc_pages, "_pdf_pages", draw)
+    monkeypatch.setattr(receipt_ocr, "page_turn", lambda image: 0)
+    _service(monkeypatch, _reply(PAGE_1))
+    reading = read_scan(_pages_pdf(2), "application/pdf", CONFIG)
+    assert _codes(reading) == [("first_1_of_2", "pictures", 0)] and len(reading.lines) == 2
+
+
+def test_a_long_text_is_cut_and_says_so(monkeypatch):
+    monkeypatch.setattr(closing, "TEXT_LAYER_LIMIT", 300)
+    _service(monkeypatch, _reply(PAGE_1))
+    reading = read_scan(identity_pdf(ELECTRONIC), "application/pdf", CONFIG)
+    [cause] = reading.causes
+    assert cause.code.startswith("text_300_of_") and cause.by == "text" and reading.failed and reading.complete
+    assert reading.warning.startswith("Прочитано начало текста: ") and reading.warning.endswith("% длинного документа — остальное сверьте с документом")
+    monkeypatch.setattr(closing, "TEXT_LAYER_LIMIT", 60_000)
+    assert read_scan(identity_pdf(ELECTRONIC), "application/pdf", CONFIG).causes == ()
+
+
+def test_the_plan_is_what_the_screen_can_wait_for():
+    plan = scan_reading.PLAN
+    assert plan == Plan(total=200.0, text=120.0, fallback=60.0, share=0.4, calls=30)
+    assert plan.text < plan.total < scan_reading.PROGRAMS_UNTIL < 240 and scan_reading.DRAWN_IN < plan.total
