@@ -478,7 +478,9 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     if (busy) return;
     setBusy(true); setError(""); setNotice("");
     try {
-      applyMaps(await referencesApi.saveMaps({ suppliers: maps.suppliers, countries: maps.countries, gost_awg: maps.gost_awg }));
+      applyMaps(await referencesApi.saveMaps({ suppliers: maps.suppliers, countries: maps.countries, gost_awg: maps.gost_awg,
+        // what the screen loaded: the server refuses (409) when somebody changed the rows since, instead of erasing theirs
+        ...(savedMaps ? { loaded: JSON.parse(savedMaps) as ReferenceMaps } : {}) }));
       setNotice("Справочники сохранены целиком");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Справочники не сохранены");

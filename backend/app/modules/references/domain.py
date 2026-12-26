@@ -15,11 +15,100 @@ from .shrink_temperature import COLUMNS as SHRINK_TEMPERATURE_COLUMNS
 
 
 class ReferenceValidationError(ValueError):
-    pass
+    @property
+    def answer(self) -> dict:
+        """What the refusal of the API carries beside `detail` (the words): the row that is there, the rows changed."""
+        return {}
 
 
 class StaleRecordError(Exception):
-    pass
+    @property
+    def answer(self) -> dict:
+        return {}
+
+
+@dataclass(frozen=True)
+class ExistingRecord:
+    """The row a refused write met: the window opens it by `id` (REF-W17)."""
+    id: UUID
+    tab: str
+    article: str  # as that row writes it, not as it was typed
+    archived: bool = False
+
+    def as_dict(self) -> dict:
+        return {"id": str(self.id), "tab": self.tab, "article": self.article, "archived": self.archived}
+
+
+class ExistingRecordError(ReferenceValidationError):
+    """Such a record is already there; `existing` — which one."""
+
+    def __init__(self, words: str, existing: ExistingRecord) -> None:
+        self.existing = existing
+        super().__init__(words)
+
+    @property
+    def answer(self) -> dict:
+        return {"existing": self.existing.as_dict()}
+
+
+class CableMarkInUseError(ReferenceValidationError):
+    """A coax cable whose mark other rows name is not renamed: they find its D1–D3 by that mark."""
+
+    def __init__(self, words: str, connectors: Iterable[tuple[UUID, str, str]]) -> None:
+        self.connectors = tuple(connectors)  # (record id, article, the cable it names)
+        super().__init__(words)
+
+    @property
+    def answer(self) -> dict:
+        return {"connectors": [{"id": str(record_id), "article": article, "wire": wire}
+                               for record_id, article, wire in self.connectors]}
+
+
+@dataclass(frozen=True)
+class MapChange:
+    """A row of a map that is not what the client loaded: `was` None — added since, `now` None — removed since."""
+    kind: str
+    key: str
+    was: str | None
+    now: str | None
+
+    @property
+    def words(self) -> str:
+        if self.was is None:
+            return f"добавлено «{self.key}» → «{self.now}»"
+        if self.now is None:
+            return f"удалено «{self.key}» (было «{self.was}»)"
+        if self.was == self.now:
+            return f"переписан ключ «{self.key}»"
+        return f"«{self.key}»: было «{self.was}», стало «{self.now}»"
+
+
+_CHANGES_NAMED = 10
+
+
+def maps_changed_words(changes: Iterable[MapChange]) -> str:
+    changes = list(changes)
+    named = "; ".join(change.words for change in changes[:_CHANGES_NAMED])
+    more = f"; и ещё {len(changes) - _CHANGES_NAMED}" if len(changes) > _CHANGES_NAMED else ""
+    return (f"Пока таблица была открыта, её изменили: {named}{more}. Ничего не записано — откройте таблицу заново "
+            "и повторите свою правку")
+
+
+def map_changes_answer(changes: Iterable[MapChange]) -> dict:
+    return {"code": "maps_changed", "changed": [
+        {"map": change.kind, "key": change.key, "was": change.was, "now": change.now} for change in changes]}
+
+
+class StaleMapsError(StaleRecordError):
+    """«Соответствия»: the rows stored are not the ones the client loaded."""
+
+    def __init__(self, changes: Iterable[MapChange]) -> None:
+        self.changes = tuple(changes)
+        super().__init__(maps_changed_words(self.changes))
+
+    @property
+    def answer(self) -> dict:
+        return map_changes_answer(self.changes)
 
 
 @dataclass(frozen=True)
@@ -31,6 +120,8 @@ class TerminalTwin:
     row_bag: str = ""  # its BAG article, when the part stands there and not in the REEL cell
     table: str = ""  # its table; "" — the one being written
     archived: str | None = None  # why it is in the archive; None — it is live
+    record_id: UUID | None = None  # that row; None — a race lost at the index
+    tab: str = ""  # its base
 
     @property
     def place(self) -> str:
@@ -64,6 +155,13 @@ class TerminalTwinError(ReferenceValidationError):
         else:
             words = f"{found}: вторую строку не создаю, откройте имеющуюся"
         super().__init__(words)
+
+    @property
+    def answer(self) -> dict:
+        if self.twin.record_id is None:
+            return {}
+        return {"existing": ExistingRecord(self.twin.record_id, self.twin.tab, self.twin.row,
+                                           self.twin.archived is not None).as_dict()}
 
 
 class ReferenceKind(str, Enum):
@@ -147,10 +245,10 @@ SCREEN_GROUPS: dict[str, str] = {
 CABLE_TABS = (TechOperationTab.CAB_COAX, TechOperationTab.WIRE, TechOperationTab.CAB_MULTI, TechOperationTab.CAB_LAN)
 MATERIAL_TABS = (TechOperationTab.MATERIAL, TechOperationTab.HEAT_SHRINK, TechOperationTab.COVERING)
 MATERIAL_CATALOG_TABS = MATERIAL_TABS[1:]
-# The bases whose mistaken record goes «В архив» (owner 21.12.2026 via L15); «Термоусадка» and «Оболочки» keep the delete
-# they had (`delete_record(catalog_only=True)`), the operations have their own archive, the equipment its own delete.
-ARCHIVABLE_TABS = (TechOperationTab.TERMINAL, TechOperationTab.LUG, TechOperationTab.COAX, *CABLE_TABS,
-                   TechOperationTab.MATERIAL)
+# The bases whose mistaken record goes «В архив» (owner 21.12.2026 via L15); «Термоусадка» and «Оболочки» joined
+# 27.12.2026 (REF-W15): their plain delete (`delete_record(catalog_only=True)`) names no reason and checks no use. The
+# operations have their own archive, the equipment its own delete.
+ARCHIVABLE_TABS = (TechOperationTab.TERMINAL, TechOperationTab.LUG, TechOperationTab.COAX, *CABLE_TABS, *MATERIAL_TABS)
 # The cable kind (`cables.CableKind`, the API's «список кабелей») ↔ its base; the БД.ТЕР kind (contact / lug) ↔ its base.
 CABLE_TAB_BY_KIND: dict[str, TechOperationTab] = dict(zip(("coax", "wire", "multi", "lan"), CABLE_TABS))
 CABLE_KIND_BY_TAB: dict[TechOperationTab, str] = {tab: kind for kind, tab in CABLE_TAB_BY_KIND.items()}
@@ -445,9 +543,25 @@ def merge_country_pairs(saved: Iterable[tuple[str, str]]) -> list[tuple[str, str
     return result
 
 
+MAP_TITLES = {  # kind → (the table, its key, its value) as the screen names them
+    ReferenceKind.SUPPLIER: ("Домен → поставщик", "домен", "поставщик"),
+    ReferenceKind.COUNTRY: ("Изготовитель → страна", "изготовитель", "страна"),
+    ReferenceKind.GOST_AWG: ("ГОСТ → AWG", "сечение", "AWG"),
+}
+
+
 def pair_is_blank(key: str, value: str) -> bool:
-    """References.gs saveReferences: a row with an empty key or value is dropped, not an error (RF-2)."""
-    return not str(key or "").strip() or not str(value or "").strip()
+    """A wholly empty row («+ Запись» not filled in) is no row; a half-filled one is refused (`half_filled_problem`)."""
+    return not str(key or "").strip() and not str(value or "").strip()
+
+
+def half_filled_problem(kind: ReferenceKind, key: str, value: str) -> str | None:
+    """Why a map row cannot be stored — one of its two cells is empty (REF-W16: it was dropped in silence)."""
+    key, value = str(key or "").strip(), str(value or "").strip()
+    if bool(key) == bool(value):
+        return None
+    table, key_title, value_title = MAP_TITLES[kind]
+    return f"«{table}»: у строки «{key or value}» не заполнено: {value_title if key else key_title}"
 
 
 def normalized_manufacturer_key(value: str) -> str:
@@ -472,6 +586,28 @@ def cable_key(value: object) -> str:
     """The ETK generator's cable key (tcGenLogic `coaxCableDiaLookup_` / `coaxDiaFromRecords`): lower case without
     whitespace and hyphens — «RG-316», «RG 316» and «rg316» are one cable."""
     return re.sub(r"[\s-]", "", str(value or "").lower())
+
+
+_TIMES = re.compile(r"(?<=\d)[xх×](?=[\d(])")
+_COMMA = re.compile(r"(?<=\d),(?=\d)")
+_LOOSE_HYPHEN = re.compile(r"(?<!\d)[-‐‑‒–—−]|[-‐‑‒–—−](?!\d)")
+
+
+def _fold_size(key: str) -> str:
+    """The size inside a lower-case key without spaces: «2×0,5», «2х0,5» (Cyrillic) and «2x0.5» are one size."""
+    return _COMMA.sub(".", _TIMES.sub("x", key.replace("×", "x")))
+
+
+def cable_twin_key(value: object) -> str:
+    """`cable_key` with the size folded — ONLY to refuse a second row of one cable (REF-W07). Whoever looks a cable up
+    (the ETK generator, the D table, the cards) keeps `cable_key`: the stored rows and cards answer as before."""
+    return _fold_size(cable_key(value))
+
+
+def article_twin_key(value: object) -> str:
+    """An article to refuse a second row by: no case, spaces, the size folded, no hyphen beside a letter — «SMA-female
+    RG-316» = «SMA female RG 316». A hyphen between digits stays: «1-11» and «11-1» are two articles."""
+    return _fold_size(_LOOSE_HYPHEN.sub("", "".join(str(value or "").casefold().split())))
 
 
 def normalized_cable_key(value: str) -> str:
@@ -799,6 +935,11 @@ def wire_identity(fields: Mapping[str, str], mark: str | None = None) -> tuple[s
     return cable_key(fields.get("Марка") if mark is None else mark), color_key(fields.get(WIRE_COLOR_FIELD))
 
 
+def wire_twin_key(fields: Mapping[str, str], mark: str | None = None) -> tuple[str, str]:
+    """`wire_identity` with the size of the mark folded (`cable_twin_key`): a second «АУД 0.5» blue beside «АУД 0,5»."""
+    return cable_twin_key(fields.get("Марка") if mark is None else mark), color_key(fields.get(WIRE_COLOR_FIELD))
+
+
 def wire_color_rows(fields: Mapping[str, str]) -> list[dict[str, str]]:
     """A монтажный wire row that still holds its colours as a list («Цвета», the mirror sheet) → one row per colour,
     every other cell the same; «Цвета» becomes «Цвет» in place (the column order kept), an empty list — one row with an
@@ -1010,6 +1151,7 @@ class ValueCheck:
     header: re.Pattern[str]
     kind: str
     zero: bool = False  # 0 is a value (a contact flush with the face: «0,00…0,25»), not «nothing»
+    limit: int | None = None  # past it the number is a slip of the hand, in the unit of the field
 
     def fields(self, names: Iterable[str]) -> list[str]:
         """The record fields of the check, sheet columns first (the record window edits those)."""
@@ -1021,43 +1163,95 @@ _TERMINALS = frozenset({TechOperationTab.TERMINAL, TechOperationTab.LUG})
 _COAX = frozenset({TechOperationTab.COAX})
 VALUE_CHECKS: tuple[ValueCheck, ...] = (
     ValueCheck("Высота обжима проводника", _TERMINALS, frozenset({"terCrimpHeight"}),
-               re.compile(r"^(высота обжима проводника|crimp height conductor$|crimp height$)"), MEASURE),
+               re.compile(r"^(высота обжима проводника|crimp height conductor$|crimp height$)"), MEASURE, limit=100),
     ValueCheck("Высота обжима изоляции", _TERMINALS, frozenset({"terInsCrimpHeight"}),
-               re.compile(r"^(высота обжима изоляц|insulation crimp height)"), MEASURE),
+               re.compile(r"^(высота обжима изоляц|insulation crimp height)"), MEASURE, limit=100),
     ValueCheck("Усилие обрыва", _TERMINALS, frozenset({"terPullForceMin", "terPullForceMax"}),
-               re.compile(r"^(усилие обрыва|pull force|pull test|pull-off force)"), MEASURE),
+               re.compile(r"^(усилие обрыва|pull force|pull test|pull-off force)"), MEASURE, limit=100_000),
     ValueCheck("Макс. ток", _TERMINALS, frozenset({"terMaxCurrent"}),
-               re.compile(r"^(макс\S* (сила )?тока|максимальный ток|max current)"), MEASURE),
+               re.compile(r"^(макс\S* (сила )?тока|максимальный ток|max current)"), MEASURE, limit=10_000),
     ValueCheck("Пневма Автомат", _TERMINALS, frozenset(), re.compile(r"^пневма"), YES_NO),
     ValueCheck("ОТР", _TERMINALS, frozenset(), re.compile(r"^отр$"), YES_NO),
     ValueCheck("С зачисткой", _TERMINALS, frozenset(), re.compile(r"^с зачисткой$"), YES_NO),
-    ValueCheck("Волновое сопротивление", _COAX, frozenset(), re.compile(r"^волновое сопротивление"), MEASURE),
-    ValueCheck("Частота до", _COAX, frozenset(), re.compile(r"^частота до"), MEASURE),
-    ValueCheck("Заглубление контакта", _COAX, frozenset(), re.compile(r"^заглубление контакта, мм"), MEASURE, zero=True),
+    ValueCheck("Волновое сопротивление", _COAX, frozenset(), re.compile(r"^волновое сопротивление"), MEASURE, limit=10_000),
+    ValueCheck("Частота до", _COAX, frozenset(), re.compile(r"^частота до"), MEASURE, limit=1_000_000),
+    ValueCheck("Заглубление контакта", _COAX, frozenset(), re.compile(r"^заглубление контакта, мм"), MEASURE, zero=True, limit=100),
 )
+# «От» / «До» of one value (REF-W18): (the schema values, the sheet columns). AWG is not here —
+# its number falls as the wire grows, and the sheet writes both orders; the insulation Ø — `terminal_card_problems`.
+_RANGES = (
+    (("mm2From", "mm2To"), ("От мм2", "До мм2")),
+    (("terPullForceMin", "terPullForceMax"), ("", "")),
+)
+_PLAIN_NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
+
+
+def _range_problems(tab: TechOperationTab, before: Mapping[str, str], after: Mapping[str, str]) -> list[str]:
+    """«От» above «До» where the write changes either and both are plain numbers — a legacy pair saves as it is."""
+    if tab not in _TERMINALS:
+        return []
+    problems = []
+    for keys, columns in _RANGES:
+        def pair(fields: Mapping[str, str], keys=keys, columns=columns) -> list[str]:
+            return [str(fields.get(key) or fields.get(column) or "").strip() for key, column in zip(keys, columns)]
+        low, high = pair(after)
+        if [low, high] == pair(before) or not (_PLAIN_NUMBER.fullmatch(low) and _PLAIN_NUMBER.fullmatch(high)):
+            continue
+        if Decimal(low.replace(",", ".")) > Decimal(high.replace(",", ".")):
+            problems.append(f"{shown_title(columns[0] if columns[0] in after else keys[0])}: «от» {low} больше «до» {high}")
+    return problems
 
 _MEASURE_NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 _MINUS = re.compile(r"[-−]\s*(?=\d)")  # an ASCII hyphen or a minus sign before a digit; an en / em dash is a range
 
 
-def measure_problem(value: object, zero: bool = False) -> str | None:
-    """Why a measured value is junk, None — it reads. Junk: «нет данных» as a value, no number at all, a negative
-    number (a minus before a digit that follows no number, letter or «±»: «-5», «24 AWG: -1», «(−2)»; «1,2 - 1,6»,
-    «964971-1», «DC-6» are no negatives), only zeros where > 0 is required (`zero` — the value may be 0)."""
-    text = str(value or "").replace("\\n", "\n").strip()
+# «N AWG» — the size a value is for, not the value: «22 AWG», «28–22 AWG», «AWG 22»; `_SECTION` — the size with the colon
+# its value follows («18 AWG (0,75 мм²): …», «0,22 мм2: …»).
+_AWG_SIZE = (r"(?:(?<![\d.,])\d{1,2}(?:\s*[-–—…]\s*\d{1,2})?\s*AWG"
+             r"|AWG\s*#?\s*\d{1,2}(?![.,]?\d)(?:\s*[-–—…]\s*\d{1,2}(?![.,]?\d))?)")
+_AWG = re.compile(_AWG_SIZE, re.IGNORECASE)
+_SECTION = re.compile(rf"(?P<size>{_AWG_SIZE}|(?<![\d.,])\d+(?:[.,]\d+)?(?:\s*[-–—+…]\s*\d+(?:[.,]\d+)?)*\s*мм[2²])\s*(?:\([^()]*\))?\s*:",
+                      re.IGNORECASE)
+_TOLERANCE = re.compile(r"\+\s*/\s*[-−–]|\+\s*[-−–](?=\s*\d)")
+
+
+def measure_text(value: object) -> str:
+    """A measured value as it is stored: a tolerance typed «+/-» or «+-» is «±» — the one sign its readers know."""
+    return _TOLERANCE.sub("±", str(value or ""))
+
+
+def _measured(text: str, zero: bool, limit: int | None) -> str | None:
+    numbers = [Decimal(number.replace(",", ".")) for number in _MEASURE_NUMBER.findall(_AWG.sub(" ", text))]
+    if not numbers:
+        return f"нужно число {'не меньше' if zero else 'больше'} нуля (можно диапазон, допуск, по сечениям)"
+    if not zero and all(number == 0 for number in numbers):
+        return "нужно число больше нуля"
+    # a maker's note may hold a part number («single-wire-seal 964971-1, Ø 1,2 - 1,6 мм»): only a value with nothing
+    # else in it is too large
+    if limit is not None and min(number for number in numbers if zero or number) > limit:
+        return f"слишком большое число — проверьте (бывает до {limit})"
+    return None
+
+
+def measure_problem(value: object, zero: bool = False, limit: int | None = None) -> str | None:
+    """Why a measured value is junk, None — it reads. Junk: «нет данных» as a value, no number at all (the 22 of «22 AWG»
+    is not one), a size with no number after its colon («22 AWG: abc»; «24 AWG: —» — no data for that size — reads), a
+    negative number (a minus before a digit that follows no number, letter or «±»: «-5», «24 AWG: -1», «(−2)»; «1,2 - 1,6»,
+    «964971-1», «DC-6» are no negatives), only zeros where > 0 is required (`zero` — the value may be 0), a number
+    past `limit` («999999999»)."""
+    text = measure_text(value).replace("\\n", "\n").strip()
     if " ".join(text.casefold().split()) in _NO_DATA:
         return NO_DATA_REASON
-    numbers = [Decimal(number.replace(",", ".")) for number in _MEASURE_NUMBER.findall(text)]
-    sign = "не меньше" if zero else "больше"
-    if not numbers:
-        return f"нужно число {sign} нуля (можно диапазон, допуск, по сечениям)"
     for minus in _MINUS.finditer(text):
         before = text[:minus.start()].rstrip()
         if not before or not (before[-1].isalnum() or before[-1] == "±"):
-            return f"число не может быть отрицательным — нужно {sign} нуля"
-    if not zero and all(number == 0 for number in numbers):
-        return "нужно число больше нуля"
-    return None
+            return f"число не может быть отрицательным — нужно {'не меньше' if zero else 'больше'} нуля"
+    sections = list(_SECTION.finditer(text))
+    for section, following in zip(sections, [*sections[1:], None]):
+        held = text[section.end():following.start() if following else len(text)].strip(" \n\t/;,")
+        if held.casefold() not in _NO_DATA and (reason := _measured(held, zero, limit)) is not None:
+            return f"{' '.join(section['size'].split())}: {reason}"
+    return None if sections else _measured(text, zero, limit)
 
 
 def yes_no_value(value: object) -> str | None:
@@ -1073,7 +1267,7 @@ def value_problem(check: ValueCheck, value: object) -> str | None:
         return None
     if check.kind == YES_NO:
         return None if yes_no_value(text) is not None else f"{YES_NO_EXPECTED} или пусто, а не «{_quoted(text)}»"
-    reason = measure_problem(text, check.zero)
+    reason = measure_problem(text, check.zero, check.limit)
     if reason is None or reason == NO_DATA_REASON:
         return reason
     return f"{reason}, а не «{_quoted(text)}»"
@@ -1091,7 +1285,7 @@ def checked_values(tab: TechOperationTab, before: Mapping[str, str], after: Mapp
     `twins` — field → its equal-value twins (БД.ТЕР: a schema value and its sheet column, `technology.terminal_field_twins`):
     a value the field's own twin already held is no change (a load of rows stored before the contact card fills the
     schema value from its column); a value of ANOTHER field of the check is checked as any.
-    Returns `after` with the changed yes/no cells written TRUE / FALSE, and the reasons."""
+    Returns `after` with the changed yes/no cells written TRUE / FALSE and a typed «+/-» written «±», and the reasons."""
     fields, problems = dict(after), []
     own = {name: set(group) for group in (twins or {}).values() for name in group}
     for check in VALUE_CHECKS:
@@ -1105,6 +1299,5 @@ def checked_values(tab: TechOperationTab, before: Mapping[str, str], after: Mapp
             if (reason := value_problem(check, text)) is not None:
                 problems.append(f"{shown_title(name)}: {reason}")
                 break
-            if check.kind == YES_NO:
-                fields[name] = yes_no_value(text) or text
-    return fields, problems
+            fields[name] = yes_no_value(text) or text if check.kind == YES_NO else measure_text(text)
+    return fields, [*problems, *_range_problems(tab, before, after)]

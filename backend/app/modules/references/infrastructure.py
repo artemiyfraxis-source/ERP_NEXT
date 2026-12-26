@@ -29,8 +29,8 @@ from .cable_structure import (
 )
 from .search_text import search_rows, search_words
 from .domain import (
-    EDITABLE_TABS, EQUIPMENT_TABS, MATERIAL_TABS, SCREEN_GROUPS, TERMINAL_TABS, TERMINAL_TITLES, ReferenceEntry, ReferenceKind, StockArticle, StockLinkChange, StockLinkEntry,
-    SnapshotSkips, StockLinkEvent, TechOperationRecord, TechOperationTab, ReferenceValidationError, TerminalTwin, TerminalTwinError, family_root,
+    EDITABLE_TABS, EQUIPMENT_TABS, MAP_KINDS, MATERIAL_TABS, SCREEN_GROUPS, TERMINAL_TABS, TERMINAL_TITLES, ReferenceEntry, ReferenceKind, StockArticle, StockLinkChange, StockLinkEntry,
+    MapChange, SnapshotSkips, StockLinkEvent, maps_changed_words, TechOperationRecord, TechOperationTab, ReferenceValidationError, TerminalTwin, TerminalTwinError, family_root,
 )
 from .equipment_catalogs import CATALOG_TABLES, equipment_tab
 from .equipment import INV_KEY, field as equipment_field
@@ -577,13 +577,13 @@ def _sync_terminal_keys(session: Session, _context) -> None:
     for record_id, keys in wanted.items():
         for key in (key for key, live in keys.items() if live):
             if key in claims:  # two rows of one flush
-                raise TerminalTwinError(_twin(key, rows[record_id], rows[claims[key]]))
+                raise TerminalTwinError(_twin(key, rows[record_id], rows[claims[key]], record_id=claims[key]))
             claims[key] = record_id
     fresh = sorted(key for key, record_id in claims.items() if not stored[record_id].get(key))
     taken = connection.execute(select(_KEYS.c.key, _KEYS.c.record_id).where(_KEYS.c.key.in_(fresh), _KEYS.c.live, _KEYS.c.record_id.not_in(rows))).first() \
         if fresh else None
     if taken is not None:
-        raise TerminalTwinError(_twin(taken.key, rows[claims[taken.key]], _terminal_rows(connection, [taken.record_id]).get(taken.record_id)))
+        raise TerminalTwinError(_twin(taken.key, rows[claims[taken.key]], _terminal_rows(connection, [taken.record_id]).get(taken.record_id), record_id=taken.record_id))
     gone = [(record_id, key) for record_id, keys in stored.items() for key in keys if key not in wanted[record_id]]
     turned = [(record_id, key) for record_id, keys in wanted.items() for key, live in keys.items() if stored[record_id].get(key, live) != live]
     added = [{"record_id": record_id, "key": key, "live": live} for record_id, keys in wanted.items() for key, live in keys.items() if key not in stored[record_id]]
@@ -639,7 +639,8 @@ def _terminal_rows(connection, record_ids) -> dict[UUID, tuple[str, dict[str, st
             for row in connection.execute(select(model.id, model.tab, model.fields).where(model.id.in_(record_ids)))} if record_ids else {}
 
 
-def _twin(key: str, written: tuple[str, dict[str, str]], there: tuple[str, dict[str, str]] | None, archived: str | None = None) -> TerminalTwin:
+def _twin(key: str, written: tuple[str, dict[str, str]], there: tuple[str, dict[str, str]] | None, archived: str | None = None,
+          record_id: UUID | None = None) -> TerminalTwin:
     """Whose part `key` of the row being `written` is already: of the row `there` — both (base, cells); None — no row to be seen."""
     cells = part_cells(written[1], {key})
     article, bag = next(iter(cells.values()), ""), "terArticle" not in cells
@@ -648,7 +649,7 @@ def _twin(key: str, written: tuple[str, dict[str, str]], there: tuple[str, dict[
     name, found = row_article(there[1]), part_cells(there[1], {key})
     in_bag = found.get("terArticleBag", "") if "terArticle" not in found else ""
     return TerminalTwin(article, bag, row=name or "без артикула", row_bag=in_bag if in_bag != name else "",
-                        table="" if there[0] == written[0] else TERMINAL_TITLES[there[0]], archived=archived)
+                        table="" if there[0] == written[0] else TERMINAL_TITLES[there[0]], archived=archived, record_id=record_id, tab=there[0])
 
 
 class EquipmentOperationLinkRow(Base):
@@ -749,8 +750,27 @@ ETK_REFRESH_FLAG = "references:etk-refresh"
 _KINDS = {kind.value: kind for kind in ReferenceKind}
 
 
+_SHOWN_MAPS = frozenset(kind.value for kind in MAP_KINDS)
+
+
+class MapsChangedError(IntegrityError):
+    """An entry this command changes or removes was changed or removed by somebody since it was read. An `IntegrityError`,
+    what such a race ended in before (the index refused the rewritten key): whoever answers 409 to that one does to this."""
+
+    def __init__(self, changes) -> None:
+        self.changes = tuple(changes)
+        super().__init__(str(self), None, ValueError("reference_entries"))
+
+    def __str__(self) -> str:
+        if all(change.kind in _SHOWN_MAPS for change in self.changes):
+            return maps_changed_words(self.changes)
+        return "Эту же настройку справочника только что изменили — ничего не записано, обновите страницу и повторите"
+
+
 class SqlAlchemyReferenceRepository:
-    def __init__(self, session: Session): self.session = session
+    def __init__(self, session: Session):
+        self.session = session
+        self._read: dict[UUID, ReferenceEntry] | None = None  # what the last `list` gave — the base `replace` compares with
     def list(self) -> list[ReferenceEntry]:
         """Every entry of a kind this release knows. A kind it does not know (a later release wrote it, then the server
         was rolled back) is skipped with a log line instead of failing every reader of the maps (L15b)."""
@@ -764,6 +784,7 @@ class SqlAlchemyReferenceRepository:
             entries.append(ReferenceEntry(row.id, kind, row.key, row.normalized_key, row.value, row.position))
         if unknown:
             _log.warning("reference_entries: skipped entries of unknown kind %s", ", ".join(sorted(unknown)))
+        self._read = {entry.id: entry for entry in entries}
         return entries
     def add(self, entry: ReferenceEntry, *, refresh: bool = False) -> None:
         """One entry, the others untouched (the unique index refuses a second one of the same kind and key). `refresh` —
@@ -793,17 +814,52 @@ class SqlAlchemyReferenceRepository:
         return bool(rows)
 
     def replace(self, entries: tuple[ReferenceEntry, ...]) -> None:
-        """Rewrites the entries it is given, as before, but never the archive of operations: that kind has its own
-        `add` / `discard` (a list read earlier must not erase or resurrect an entry archived since); nor the archive of
-        records of the bases (`RECORD_ARCHIVE`), for the same reason."""
+        """Makes the maps what `entries` say — writes only the DIFFERENCE to what this unit of work read last (`list`):
+        an entry somebody added since (a supplier a purchase learned, a column view) is not known here and stays; the
+        same entries write nothing. An entry this command changes or removes must still be the one it read: its row is
+        locked and compared, and when somebody changed or removed it since — `MapsChangedError` (409), nothing written.
+        Only the place of a row changes — nobody's work is lost, no conflict. A second entry of one key is refused by the
+        unique index, as before.
+        Never the archive of operations: that kind has its own `add` / `discard` (a list read earlier must not erase or
+        resurrect an entry archived since); nor the archive of records of the bases (`RECORD_ARCHIVE`), for the same
+        reason; nor an entry of a kind this release does not know (`list` leaves it out)."""
         own = (ReferenceKind.OPERATION_ARCHIVE, ReferenceKind.RECORD_ARCHIVE)
-        # an entry of a kind this release does not know is not its to erase either
-        self.session.execute(delete(ReferenceEntryRow).where(ReferenceEntryRow.kind.not_in([kind.value for kind in own]),
-                                                             ReferenceEntryRow.kind.in_(list(_KINDS))))
+        if self._read is None:
+            self.list()
+        known = {entry_id: entry for entry_id, entry in self._read.items() if entry.kind not in own}
+        wanted = [entry for entry in entries if entry.kind not in own]
+        given = {entry.id for entry in wanted}
+        gone = {(entry.kind, entry.normalized_key): entry for entry in known.values() if entry.id not in given}
+        # a caller that builds its entries anew gives the row of a key a new id: it is the same row
+        wanted = [entry if entry.id in known or (same := gone.pop((entry.kind, entry.normalized_key), None)) is None
+                  else replace(entry, id=same.id) for entry in wanted]
+        changed = [entry for entry in wanted if entry.id in known and known[entry.id] != entry]
+        fresh = [entry for entry in wanted if entry.id not in known]
+        if ids := [*(entry.id for entry in gone.values()), *(entry.id for entry in changed)]:
+            rows = {row.id: row for row in self.session.scalars(
+                select(ReferenceEntryRow).where(ReferenceEntryRow.id.in_(ids)).order_by(ReferenceEntryRow.id)
+                .with_for_update().execution_options(populate_existing=True))}
+            lost = []
+            for entry_id, now in [*((entry.id, None) for entry in gone.values()), *((entry.id, entry) for entry in changed)]:
+                was, row = known[entry_id], rows.get(entry_id)
+                if now is not None and (now.key, now.value) == (was.key, was.value):
+                    if row is not None:
+                        row.position = now.position
+                elif row is None or (row.key, row.value) != (was.key, was.value):
+                    lost.append(MapChange(was.kind.value, was.key, was.value, None if row is None else row.value))
+                elif now is None:
+                    self.session.delete(row)
+                else:
+                    row.key, row.normalized_key, row.value, row.position = now.key, now.normalized_key, now.value, now.position
+            if lost:
+                raise MapsChangedError(lost)
+            self.session.flush()  # a removed key goes before the one that takes it
         self.session.add_all(ReferenceEntryRow(
             id=entry.id, kind=entry.kind.value, key=entry.key, normalized_key=entry.normalized_key,
             value=entry.value, position=entry.position,
-        ) for entry in entries if entry.kind not in own)
+        ) for entry in fresh)
+        self.session.flush()
+        self._read = {entry.id: entry for entry in (*wanted, *(item for item in self._read.values() if item.kind in own))}
 
 
 _STABLE_TABS = (*CATALOG_TABLES, TechOperationTab.OPERATION.value, *(tab.value for tab in MATERIAL_TABS))
@@ -1118,7 +1174,7 @@ class SqlAlchemyTechOperationRepository:
         if others:  # a live row first, then the REEL article of the written one
             found = min(others, key=lambda other: (other.record_id in reasons, other.key not in reel, other.key))
             there = _terminal_rows(self.session.connection(), [found.record_id]).get(found.record_id)
-            raise TerminalTwinError(_twin(found.key, (record.tab.value, record.fields), there, reasons.get(found.record_id)))
+            raise TerminalTwinError(_twin(found.key, (record.tab.value, record.fields), there, reasons.get(found.record_id), found.record_id))
 
     def part_twins(self, record, *, live: bool) -> dict[UUID, set[str]]:
         """The other rows, live or archived, that have a part of `record` → the `part_keys` they share with it. Asked by the archive commands."""

@@ -11,11 +11,14 @@ from typing import Annotated, Any, Literal, Sequence
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.shared.clock import shop_now
 from app.workflows.stock_article import read_stock_article
+from app.workflows.terminal_groups import terminal_groups
 from app.workflows.equipment_instruments import instrument_passports
 from app.shared.http_auth import (
     Principal, references_edit_principal, references_import_principal, references_maps_edit_principal,
@@ -31,11 +34,12 @@ from .application import (
     SnapshotReplaceResult, replace_maps, replace_snapshot_report, add_column, custom_columns, remove_column, set_coax_diameters, set_covering_group, coverings_catalog,
 )
 from .application import MoveRecordCommand, NewDiameters, NewHookup, archived_operation_facts, family_member, move_record, operation_code
-from .application import RecordArchiveCommand, RecordArchiveConflict, archived_record_facts, part_switch_refusal, set_record_archived
+from .application import connectors_of_mark, existing_record, part_switch, shown_map
+from .application import RecordArchiveCommand, RecordArchiveConflict, archived_record_facts, set_record_archived
 from .application import archived_record_reasons, bring_up_to_date_plan, open_tables, resolvable_records
 from .domain import ARCHIVABLE_TABS
-from .infrastructure import BUSY_REASON, lock_busy
-from .domain import archive_key
+from .infrastructure import BUSY_REASON, MapsChangedError, lock_busy
+from .domain import archive_key, cable_key, map_changes_answer
 from .lugs import lug_columns, ter_kind_of
 from .crimps import change_target, change_terminal, crimp_codes, crimp_overview, crimp_targets
 from .equipment import EXTRA_KEYS, next_instance_inventory, next_model_inventory, next_row_number
@@ -52,10 +56,10 @@ from .application import (
 from .cable_structure import (
     LAYER_LABELS, CoaxCard, HookupWire, WireGauge, parse_hookup, type_card,
 )
-from .cables import CONNECTOR_FIELDS, DIAMETERS, CableKind, CableRow, cable_counts, cable_rows, compatible_connectors
+from .cables import CONNECTOR_FIELDS, DIAMETERS, CableKind, CableRow, cable_counts, cable_mark, cable_rows, compatible_connectors, diameter_index
 from .domain import (
     CABLE_COLUMNS, CABLE_KIND_BY_TAB, CABLE_TABS, TERMINAL_TABS, cable_list_own, cable_tab, tab_family, ter_tab,
-    BASE_COLUMNS, COAX_DROPPED_COLUMNS, MAX_ROW_EDITS, SUPPLIER_BY_LINK, merge_country_pairs, VIEW_ONLY_BASES, ReferenceKind, ReferenceValidationError, TechOperationRecord,
+    BASE_COLUMNS, COAX_DROPPED_COLUMNS, MAX_ROW_EDITS, VIEW_ONLY_BASES, ReferenceKind, ReferenceValidationError, TechOperationRecord,
     StockLinkEntry, TechOperationTab,
 )
 from .technology import (
@@ -76,19 +80,50 @@ from .technology import (
 
 _log = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/references", tags=["references"])
+class Refusal(HTTPException):
+    """A refusal with more than its words: `detail` stays the text every screen shows, `body` stands beside it in the
+    answer (`existing` — the row that is there; `connectors`; `changed`). A handler that knows only HTTPException answers
+    the words alone."""
+
+    def __init__(self, status_code: int, detail: str, body: dict) -> None:
+        super().__init__(status_code=status_code, detail=detail)
+        self.body = body
+
+
+class ReferenceRoute(APIRoute):
+    def get_route_handler(self) -> Callable:
+        handle = super().get_route_handler()
+
+        async def explained(request: Request):
+            try:
+                return await handle(request)
+            except Refusal as refusal:
+                return JSONResponse(status_code=refusal.status_code, content={**refusal.body, "detail": refusal.detail})
+
+        return explained
+
+
+router = APIRouter(prefix="/api/references", tags=["references"], route_class=ReferenceRoute)
 
 
 class PairPayload(BaseModel):
-    # An empty row is dropped on save (References.gs saveReferences, RF-2), so empty strings are accepted here.
+    # A wholly empty row is dropped on save (References.gs saveReferences, RF-2), a half-filled one is refused by name.
     key: str = Field(default="", max_length=2048)
     value: str = Field(default="", max_length=512)
+
+
+class LoadedMapsPayload(BaseModel):
+    """The rows the screen was given (GET /maps, or the answer of its last save), as they came."""
+    suppliers: list[PairPayload] = Field(max_length=10_000)
+    countries: list[PairPayload] = Field(max_length=10_000)
 
 
 class MapsPayload(BaseModel):
     suppliers: list[PairPayload] = Field(max_length=5000)
     countries: list[PairPayload] = Field(max_length=5000)
     gost_awg: list[PairPayload] = Field(max_length=500)
+    # Not sent (a page open since before 27.12.2026) — the rows stored and not sent are kept: that page may not know them.
+    loaded: LoadedMapsPayload | None = None
 
 
 class TechRecordPayload(BaseModel):
@@ -167,7 +202,8 @@ def references_uow_factory(request: Request) -> Callable[[], UnitOfWork]:
 
 def _run(operation):
     try: return operation()
-    except ReferenceValidationError as error: raise HTTPException(status_code=422, detail=str(error)) from error
+    except ReferenceValidationError as error: raise Refusal(422, str(error), error.answer) from error
+    except MapsChangedError as error: raise Refusal(409, str(error), map_changes_answer(error.changes)) from error
     except IntegrityError as error: raise HTTPException(status_code=409, detail="Справочник изменён конкурентно") from error
     except DBAPIError as error:  # another command holds the record (`hold`): said at once, not a hang nor a 500
         if lock_busy(error): raise HTTPException(status_code=409, detail=BUSY_REASON) from error
@@ -175,25 +211,9 @@ def _run(operation):
 
 
 def _maps(entries) -> dict:
-    suppliers = [{"key": item.key, "value": item.value} for item in entries if item.kind == ReferenceKind.SUPPLIER]
-    countries = [{"key": item.key, "value": item.value} for item in entries if item.kind == ReferenceKind.COUNTRY]
-    return {
-        "suppliers": suppliers,
-        "countries": countries,
-        "gost_awg": [{"key": item.key, "value": item.value} for item in entries if item.kind == ReferenceKind.GOST_AWG],
-    }
-
-
-def _shown_maps(saved: dict) -> dict:
-    """What «Соответствия» shows: nothing saved yet → the SUPPLIER_BY_LINK seed (stored on the first save); the
-    country map is always saved rows + the COUNTRY_BY_MANUFACTURER seed for the keys not saved (owner 12.10.2026)."""
-    shown = dict(saved)
-    if not saved["suppliers"] and not saved["countries"]:
-        shown["suppliers"] = [{"key": key, "value": value} for key, value in SUPPLIER_BY_LINK]
-    shown["countries"] = [
-        {"key": key, "value": value} for key, value in merge_country_pairs((item["key"], item["value"]) for item in saved["countries"])
-    ]
-    return shown
+    """What «Соответствия» shows (`application.shown_map`: the saved rows and the seeds)."""
+    return {name: [{"key": key, "value": value} for key, value in shown_map(kind, entries)] for name, kind in (
+        ("suppliers", ReferenceKind.SUPPLIER), ("countries", ReferenceKind.COUNTRY), ("gost_awg", ReferenceKind.GOST_AWG))}
 
 
 def _map_rights(principal: Principal) -> dict[str, bool]:
@@ -209,7 +229,7 @@ def _map_rights(principal: Principal) -> dict[str, bool]:
 @router.get("/maps")
 def maps(principal: Annotated[Principal, Depends(references_maps_view_principal)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)]) -> dict:
     with uow_factory() as uow: entries = uow.references.list()
-    return {**_shown_maps(_maps(entries)), "can_edit": _map_rights(principal)}
+    return {**_maps(entries), "can_edit": _map_rights(principal)}
 
 
 @router.put("/maps")
@@ -219,13 +239,16 @@ def save_maps(payload: MapsPayload, principal: Annotated[Principal, Depends(refe
         ({ReferenceKind.SUPPLIER, ReferenceKind.COUNTRY} if rights["suppliers"] else set())
         | ({ReferenceKind.GOST_AWG} if rights["gost_awg"] else set())
     )
-    entries = _run(lambda: replace_maps(ReplaceMapsCommand(
-        suppliers=tuple(ReferencePair(item.key, item.value) for item in payload.suppliers),
-        countries=tuple(ReferencePair(item.key, item.value) for item in payload.countries),
-        gost_awg=tuple(ReferencePair(item.key, item.value) for item in payload.gost_awg),
-        actor=principal.actor, now=now, kinds=kinds,
+    def pairs(rows: list[PairPayload]) -> tuple[ReferencePair, ...]:
+        return tuple(ReferencePair(item.key, item.value) for item in rows)
+
+    loaded = None if payload.loaded is None else {
+        ReferenceKind.SUPPLIER: pairs(payload.loaded.suppliers), ReferenceKind.COUNTRY: pairs(payload.loaded.countries)}
+    entries = _run_edit(lambda: replace_maps(ReplaceMapsCommand(
+        suppliers=pairs(payload.suppliers), countries=pairs(payload.countries), gost_awg=pairs(payload.gost_awg),
+        actor=principal.actor, now=now, kinds=kinds, loaded=loaded,
     ), uow_factory()))
-    return {**_shown_maps(_maps(entries)), "can_edit": rights}
+    return {**_maps(entries), "can_edit": rights}
 
 
 def _columns(tab: TechOperationTab | None, records: Sequence[TechOperationRecord], own: Sequence[str] = ()) -> list[str]:
@@ -274,7 +297,8 @@ def tech_operations(
 ) -> dict:
     """The rows of one base with its columns. `family` — the rows of every base of the tab's sheet (БД.ТЕР: «Терминалы»
     and «Наконечники»; БД.ПРОВ: the four cable bases) for the readers that look a crimped end or a cable up by its
-    article / mark; the columns stay the tab's. `ter_kind` — the list API before migration 0165 («lug» with tab «ter»
+    article / mark; the columns stay the tab's. «Терминалы» asked whole: every row says its connector series (`group`)
+    and the place of that group in the list (`group_order`). `ter_kind` — the list API before migration 0165 («lug» with tab «ter»
     is the base «lug»). БД.ОП: a row of an archived operation («В архив») is left out — the list is what the pickers read —
     unless `include_archived`: then it is in, marked `archived` with its reason."""
     if ter_kind is not None:
@@ -295,6 +319,13 @@ def tech_operations(
         records = ([item for item in records if item.id not in shelved][:limit]
                    + ([item for item in records if item.id in shelved] if include_archived else []))
         metadata = uow.tech_operations.metadata()
+        # «Терминалы» as the screen lists them: the connector series of every row, the same whoever asks (REF-W20). The
+        # pickers (a query, the family) show no groups and are not kept waiting for them.
+        series = {}
+        if tab == TechOperationTab.TERMINAL and not family and not q:
+            contacts, lugs = (uow.tech_operations.list(tab=base, query="", limit=100_000) for base in TERMINAL_TABS)
+            series = terminal_groups([(str(item.id), item.fields, item.id in shelved) for item in contacts],
+                                     [item.fields for item in lugs])
         own = custom_columns(tab, uow) if tab is not None else []
         catalog_columns = material_columns(tab, uow) if tab in MATERIAL_CATALOG_TABS else None
         removed = sorted(removed_columns(tab, uow)) if tab in MATERIAL_CATALOG_TABS else []
@@ -341,6 +372,7 @@ def tech_operations(
             "fields": normalize_terminal_fields(item.fields) if item.tab in TERMINAL_TABS else item.fields,
             # «Терминалы»: the contact card by protocol v5.2, read from the record as the generator reads it.
             **({"card": terminal_card(item.fields)} if item.tab in TERMINAL_TABS else {}),
+            **({"group": series[str(item.id)][0], "group_order": series[str(item.id)][1]} if str(item.id) in series else {}),
             **({"equipment_model_id": str(item.equipment_model_id)} if item.equipment_model_id else {}),
             **({"archived": True, **_archive_json(archived[archive_key(operation_code(item.fields))])}
                if archived and archive_key(operation_code(item.fields)) in archived else {}),
@@ -484,7 +516,7 @@ def _record_json(item) -> dict:
 
 def _run_edit(operation):
     try: return _run(operation)
-    except StaleRecordError as error: raise HTTPException(status_code=409, detail=str(error)) from error
+    except StaleRecordError as error: raise Refusal(409, str(error), error.answer) from error
     except LookupError as error: raise HTTPException(status_code=404, detail=str(error)) from error
 
 
@@ -499,7 +531,10 @@ def bases(
         counts = uow.tech_operations.counts()
         gauges = len(uow.cable_structure.gauges())
         shelved = set(archived_record_reasons(uow))
-        for record_tab in uow.tech_operations.tabs_of(shelved).values():  # an archived record counts in no list
+        tabs = uow.tech_operations.tabs_of(shelved)
+        # «Термоусадка» / «Оболочки» are not in the registry `tabs_of` reads
+        others = (uow.tech_operations.get(record_id) for record_id in shelved - set(tabs))
+        for record_tab in (*tabs.values(), *(item.tab for item in others if item is not None)):  # an archived record counts in no list
             if counts.get(record_tab):
                 counts[record_tab] -= 1
     return {
@@ -921,9 +956,11 @@ def coverings(
     _principal: Annotated[Principal, Depends(references_view_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
     tab: Literal["heat_shrink", "cov"] = "cov",
+    include_archived: bool = False,
 ) -> dict:
-    """One physical material catalog, parsed for its stored groups and ordered by size."""
-    return coverings_catalog(uow_factory(), TechOperationTab(tab))
+    """One physical material catalog, parsed for its stored groups and ordered by size. The archived records are left out
+    (`archived_count` says how many) unless `include_archived`: then they follow the others, marked with the reason."""
+    return coverings_catalog(uow_factory(), TechOperationTab(tab), include_archived=include_archived)
 
 
 class CoveringGroupPayload(BaseModel):
@@ -970,7 +1007,21 @@ def edit_tech_record(
         actor=principal.actor, now=now, version=payload.version,
         hookup=_new_hookup(payload.hookup, mark), diameters=_new_diameters(payload.diameters), move_to=payload.tab,
     ), uow_factory()))
-    return _record_json(record)
+    return {**_record_json(record), **_mark_change(current, record, uow_factory)}
+
+
+def _mark_change(before: TechOperationRecord | None, record: TechOperationRecord, uow_factory) -> dict:
+    """`mark_change` of a coax cable that got another mark: the D row it has now (it went along with the mark) and the
+    connectors that still name the old one. No such change — no key."""
+    if before is None or record.tab != TechOperationTab.CAB_COAX or cable_key(cable_mark(before)) == cable_key(cable_mark(record)):
+        return {}
+    with uow_factory() as uow:
+        rows = uow.tech_operations.list(tab=TechOperationTab.KAB_COAX, query="", limit=100_000)
+        named = connectors_of_mark(cable_mark(before), uow)
+    return {"mark_change": {
+        "old": cable_mark(before), "new": cable_mark(record),
+        "dia": _dia_json(diameter_index(rows).get(cable_key(cable_mark(record)))),
+        "connectors": [{"id": str(record_id), "article": article, "wire": wire} for record_id, article, wire in named]}}
 
 
 class ColumnPayload(BaseModel):
@@ -1309,7 +1360,8 @@ def record_return_plan(
     """The cells «Вернуть из архива» brings up to date from an active row of the same mark / article (field, old, new):
     the window shows them and sends them back, `/unarchive` writes exactly these. Quick — it reads one base and never
     waits for the check of the issued ETKs (`/reissue`). An active record brings nothing. `refused` — only when the server
-    would refuse the return, or «В архив» of an active record, whatever the reason typed: the window says it at once."""
+    would refuse the return, or «В архив» of an active record, whatever the reason typed: the window says it at once;
+    with it `existing` — the other row, to open it."""
     with uow_factory() as uow:
         open_tables(uow)
         record = uow.tech_operations.get(record_id)
@@ -1317,8 +1369,9 @@ def record_return_plan(
             raise HTTPException(status_code=404, detail="Запись справочника не найдена")
         archived = set(archived_record_reasons(uow))
         plan = bring_up_to_date_plan(record, uow, archived - {record_id}) if record_id in archived else ()
-        refused = part_switch_refusal(record, record_id not in archived, uow)
-    return {"brought": [{"field": edit.field, "old": edit.old, "new": edit.value} for edit in plan], **({"refused": refused} if refused else {})}
+        refused, other = part_switch(record, record_id not in archived, uow)
+        existing = {} if other is None else {"existing": existing_record(other, uow).as_dict()}
+    return {"brought": [{"field": edit.field, "old": edit.old, "new": edit.value} for edit in plan], **({"refused": refused, **existing} if refused else {})}
 
 
 @router.get("/tech-operations/{record_id}/reissue")
