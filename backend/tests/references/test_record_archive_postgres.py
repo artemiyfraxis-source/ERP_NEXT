@@ -31,11 +31,10 @@ from app.modules.warehouse.domain import StockLot
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.shared.persistence import create_schema
 from app.workflows.reference_usage import record_usage
-from tests.references.test_etk_pass_refdata_1222 import CONTACT, n1, outside_a_container, postgres, script, waits_for_lock  # noqa: F401
+from tests.references.test_etk_pass_refdata_1222 import CONTACT, WAIT, n1, outside_a_container, postgres, script, waits_for_lock  # noqa: F401
 
 NOW = datetime(2026, 12, 22, 10, 0)
 ADVISORY_HELD = text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()")
-WAIT = 30  # s for the second writer to come to the lock of the first; the first holds it twice as long
 # a connection of this test (`sessions` names them all alike) waits for a lock that another one holds
 ONE_WAITS_FOR_ANOTHER = text(
     "SELECT count(*) FROM pg_stat_activity AS second JOIN pg_stat_activity AS first USING (application_name)"
@@ -803,7 +802,7 @@ def test_a_script_that_locks_the_tables_first_meets_no_cycle(postgres, n1, monke
 
     def paused(*args, **kwargs):  # the tables are locked, nothing is written yet
         locked.set()
-        assert go.wait(20)
+        assert go.wait(2 * WAIT)
         return real(*args, **kwargs)
     run = _others(postgres.sessions, group)[other]
     monkeypatch.setattr(script, "apply_plan", paused)
@@ -879,7 +878,7 @@ def test_a_script_that_locks_two_tables_meets_no_command_half_way(postgres, monk
         result = real(self, *args)
         if ours and threading.get_ident() == ours[0] and not reached.is_set():
             reached.set()
-            assert release.wait(20)
+            assert release.wait(2 * WAIT)
         return result
     monkeypatch.setattr(SqlAlchemyTechOperationRepository, method, stops)
     done, wrote = [], []
