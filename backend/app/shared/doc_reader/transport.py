@@ -114,11 +114,13 @@ class LlmError(RuntimeError):
 
 class Calls:
     """How many times one document may still ask the service — its pages ask at once — and what the service refused of the
-    parameters: found out once, not on every page."""
+    parameters: found out once, not on every page. `main_late` — the main model had its full time in this document and did
+    not answer: it is not asked again, a page that starts later goes to the fallback model at once."""
 
     def __init__(self, limit: int):
         self._left, self._lock = limit, threading.Lock()
         self.refused: set[str] = set()
+        self.main_late = False
 
     def take(self) -> bool:
         with self._lock:
@@ -131,8 +133,8 @@ class Plan:
     """The time and the calls of one document somebody waits for, in seconds from its start.
 
     `total` — when the models stop. The first call of the main model, for a text or a page, waits as long as without a
-    plan: a good answer may take two minutes. After a timeout it is not asked again — the same question would take as long
-    —, the rest is the fallback model's; a repeat after a quick failure leaves that one `fallback` seconds, but no more
+    plan: a good answer may take two minutes. After a timeout it is not asked again in this document
+    (`Calls.main_late`): a page that starts later goes to the fallback model, whose is all the rest; a repeat after a quick failure leaves that one `fallback` seconds, but no more
     than `share` of what there is. `calls` — requests to the service for the whole document, repeats included."""
 
     total: float = 200.0
@@ -262,7 +264,10 @@ def ask(config: LlmConfig, messages: list, options: Mapping[str, object], *, dea
     last: LlmError | None = None
     models = config.models()
     counted = {"calls": calls, "clock": clock} if calls is not None else {}
-    for by, model, tries in zip((MAIN, FALLBACK), models, (2, 1)):
+    turns = list(zip((MAIN, FALLBACK), models, (2, 1)))
+    if calls is not None and calls.main_late and len(turns) > 1:
+        turns = turns[1:]
+    for by, model, tries in turns:
         kept = min(plan.fallback, (deadline - clock()) * plan.share) if plan and by == MAIN and len(models) > 1 else 0.0
         for attempt in range(tries):
             remaining = deadline - (kept if attempt else 0.0) - clock()
@@ -282,6 +287,8 @@ def ask(config: LlmConfig, messages: list, options: Mapping[str, object], *, dea
                 errors.append(f"{model}: {error}")
                 causes.append(Cause(error.code, by))
                 last = error
+                if calls is not None and by == MAIN and error.code == TIMEOUT:
+                    calls.main_late = True
                 if error.retry and not (plan and error.code == TIMEOUT):
                     continue
                 break

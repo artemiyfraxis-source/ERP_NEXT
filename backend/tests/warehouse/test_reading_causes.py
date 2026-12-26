@@ -106,7 +106,10 @@ def test_every_failure_of_the_service_is_kept_as_its_code_and_said(monkeypatch, 
     # The text of the whole document, and — late, broken or out of form, never refused — its page; a scan has the page only.
     tired = {"timeout", "not_json", "empty_answer", "bad_answer", "http_500", "http_503"}
     asked = {1} if document == "scan" else {0, 1} if {code, second[1]} <= tired else {0}
-    assert set(models) == {(kept, by, page) for page in asked for kept, by in ((code, "main"), (second[1], "fallback"))}
+    expected = {(kept, by, page) for page in asked for kept, by in ((code, "main"), (second[1], "fallback"))}
+    if document == "electronic" and code == "timeout":
+        expected -= {(code, "main", 1)}  # it had its full time in this document
+    assert set(models) == expected
     rest = [(kept, by) for kept, by, _ in _codes(reading) if by not in ("main", "fallback")]
     assert rest == ([] if reads else [("no_rows", "text")] if document == "electronic" else [("ocr_empty", "tesseract")])
 
@@ -376,6 +379,7 @@ class World:
         monkeypatch.setattr(doc_pages, "time", clock)
         monkeypatch.setattr(transport, "_post", self.post)
         monkeypatch.setattr(reader, "ThreadPoolExecutor", lambda max_workers, **more: Workers(self, max_workers))
+        monkeypatch.setattr(reader, "Calls", type("TimedCalls", (Calls,), {"main_late": MomentKnown(self)}))
         monkeypatch.setattr(reader, "text_layer_or_why", lambda content: (text, ""))
         self.file = _pages_pdf(pages)
 
@@ -414,6 +418,21 @@ class World:
 
     def read(self):
         return read_scan(self.file, "application/pdf", CONFIG)
+
+
+class MomentKnown:
+    """`Calls.main_late` in the made-up time: the workers are run one after another, so what one of them learnt at the 150th
+    second is not known to another that starts at the 30th."""
+
+    def __init__(self, world):
+        self.world = world
+
+    def __get__(self, calls, owner=None):
+        return self.world.now >= calls.__dict__.get("late_at", float("inf"))
+
+    def __set__(self, calls, late):
+        if late:
+            calls.__dict__["late_at"] = min(self.world.now, calls.__dict__.get("late_at", float("inf")))
 
 
 class Workers:
@@ -459,6 +478,9 @@ def test_whatever_is_slow_the_answer_comes_before_the_screen_gives_up(monkeypatc
             assert timeout == min(120, 200 - start), "the first call of the main model has its own time on every page"
     if document == "electronic" and (first != "timed out" or second != "timed out"):
         assert reading.complete and not reading.failed and world.posts == (1 if first != "timed out" else 2)
+    if document == "scan" and first == "timed out" and second != "timed out":
+        assert [start for by, _, start, _ in world.log if by == "main"] == [3 * drawn] * min(drawn, reader.PARALLEL), "asked by the first pages only"
+        assert seen == drawn if second == "fast" else seen >= min(drawn, 4)
     if document == "scan" and first != "timed out":
         assert seen == drawn and world.posts == drawn, "every page, as before"
     if first == "timed out" and second == "timed out":
@@ -474,6 +496,21 @@ def test_a_good_answer_that_takes_two_minutes_is_not_lost(monkeypatch):
         assert world.read().engine.endswith("текст PDF") and world.posts == 1 and world.now == took
         world = World(monkeypatch, 1, main_page=took)
         assert world.read().complete and world.posts == 1
+
+
+def test_after_its_timeout_the_main_model_is_not_asked_again_in_the_document(monkeypatch):
+    world = World(monkeypatch, 10, main_page=LATE)
+    reading = world.read()
+    assert reading.complete and not reading.failed and reading.engine == CONFIG.fallback_model
+    assert world.posts == 4 + 10 and [by for by, *_ in world.log].count("main") == 4
+    assert world.read().complete and world.log[world.posts // 2][0] == "main", "the next document asks it again"
+    # A quick failure is no timeout: every page asks it.
+    world = World(monkeypatch, 6, main_page=503)
+    assert world.read().complete and [by for by, *_ in world.log].count("main") == 12
+    # No fallback model — nobody else to ask.
+    world = World(monkeypatch, 6, main_page=LATE)
+    alone = LlmConfig(base_url=CONFIG.base_url, api_key=KEY, fallback_model="")
+    assert not read_scan(world.file, "application/pdf", alone).complete and {by for by, *_ in world.log} == {"main"} and world.posts == 6
 
 
 def test_ten_pages_of_fifty_seconds_are_all_read(monkeypatch):
@@ -492,6 +529,9 @@ def test_the_seconds_of_each_model_written_out(monkeypatch):
     world = World(monkeypatch, 10, main_page=LATE, fallback_page=8)
     world.read()
     assert world.log[0] == ("main", "page", 30, 120) and ("fallback", "page", 150, 50) in world.log
+    # The pages that start after its timeout are not waited for twice.
+    assert [(by, start) for by, _, start, _ in world.log] == [("main", 30), ("fallback", 150)] * 4 + [("fallback", 158)] * 4 + [("fallback", 166)] * 2
+    assert world.now == 174
     # An electronic PDF: 120 s and 80 s for the text; both late — no time for its pages, tesseract looks for the rows.
     world = World(monkeypatch, 7, text="текст", main_text=LATE, fallback_text=LATE)
     reading = world.read()
