@@ -24,7 +24,8 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 import app.main  # noqa: F401 — вся схема
 from app.modules.shipping.api import _run
 from app.modules.shipping.application import (
-    SetProjectAddresseeCommand, SetTkNoteCommand, UpdateDocumentsCommand, set_project_addressee, set_tk_note, update_documents,
+    SetProjectAddresseeCommand, SetTkNoteCommand, ShipmentCommand, UpdateDocumentsCommand, pack_shipment, set_project_addressee, set_tk_note,
+    update_documents,
 )
 from app.modules.shipping.customers_api import HISTORY_EVENTS
 from app.modules.shipping.customers_application import (
@@ -36,7 +37,7 @@ from app.modules.shipping.customers_infrastructure import (
 )
 from app.modules.shipping.infrastructure import (
     FinishedGoodRow, ItemAddresseeRow, ProjectAddresseeRow, ShipmentBoxRow, ShipmentLineLotRow, ShipmentLineRow, ShipmentRow,
-    SqlAlchemyShippingUnitOfWork,
+    ShippingSequenceRow, SqlAlchemyShippingUnitOfWork,
 )
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, Base, OutboxMessageRow
@@ -57,7 +58,7 @@ def _create_tables(engine) -> None:
     needed, queue = set(), [row_class.__table__ for row_class in (
         CustomerRow, CustomerNameRow, CustomerAddressRow, CustomerContactRow, CustomerUseRow, CustomerProjectRow, FinishedGoodRow,
         ShipmentRow, ShipmentLineRow, ShipmentLineLotRow, ShipmentBoxRow, ProjectAddresseeRow, ItemAddresseeRow, AuditEventRow,
-        OutboxMessageRow)]
+        OutboxMessageRow, ShippingSequenceRow)]
     while queue:
         table = queue.pop()
         if table not in needed:
@@ -512,6 +513,45 @@ def test_a_card_retyped_while_its_value_is_sorted(sessions, card_first):
         assert card.shipping_point == "г. Тула, ул. Другая, д. 4" or isinstance(card.address_id, UUID)
         if "Другая" in card.shipping_point:
             assert (card.address_id, card.address_value_id) == (None, None)
+
+
+@pytest.mark.parametrize("snapshot", [True, False])
+@pytest.mark.parametrize("pack_first", [True, False])
+def test_a_shipment_packed_while_its_record_is_edited(sessions, pack_first, snapshot):
+    """Упаковка и правка записи сразу: упаковалась первой — на бумаге прежний адрес, ссылка на исправленную запись снята;
+    первой была правка — упаковка отказывает («изменилась»), и собранная отправка берёт новый адрес. Между ними ничего нет."""
+    owner, place = _owned_place(sessions)
+    set_project_addressee(SetProjectAddresseeCommand("901К.1", {"address_id": place}, 0, BY.actor, NOW), SqlAlchemyShippingUnitOfWork(sessions))
+    old, new, shipment_id = "г. Тула, ул. Мира, д. 1", "г. Тула, ул. Мира, д. 2", uuid4()
+    with sessions() as session:
+        good = session.scalar(select(FinishedGoodRow))
+        session.add(ShipmentRow(**{**SHIPMENT, "id": shipment_id, "number": "ОТГ-1", "status": "Собрана", "customer": "Ромашка", "receiver": "Склад",
+                                   "shipping_point": old, "tk_note": "", "customer_id": owner, "address_id": place,
+                                   "inherited_fields": "" if snapshot else "shipping_point", "delivery_snapshot_at": NOW if snapshot else None}))
+        session.flush()
+        session.add(ShipmentLineRow(id=uuid4(), shipment_id=shipment_id, finished_good_id=good.id, position=0, project="901К.1", item_index="КБ1",
+                                    article="A", name="Жгут", requested=1, picked=1, unit="шт"))
+        session.commit()
+
+    def pack(uow):
+        return pack_shipment(ShipmentCommand(shipment_id, 1, BY.actor, NOW), uow)
+
+    def change(uow):
+        return edit_record(ADDRESS, owner, place, 1, {"text": new}, BY, uow)
+
+    results = race(sessions, *((pack, change) if pack_first else (change, pack)))
+    done = [not isinstance(result, HTTPException) for result in results]
+    assert done[0], results
+    packed, edited = done if pack_first else reversed(done)
+    with sessions() as session:
+        row = session.get(ShipmentRow, shipment_id)
+        text = (row.status, row.shipping_point, row.address_id)
+    if packed:
+        assert text == ("Упакована", old, None if edited else place)
+        if edited:
+            assert "PL901К.1-1" in results[1 if pack_first else 0].notice
+    else:
+        assert text == ("Собрана", new, place) and results[1].status_code == 409
 
 
 @pytest.mark.parametrize("back", [False, True])  # разбор ставит ссылку; возврат её снимает

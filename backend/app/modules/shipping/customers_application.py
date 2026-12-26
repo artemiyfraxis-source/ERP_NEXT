@@ -399,9 +399,9 @@ def _follow_record(uow: UnitOfWork, kind: str, row: Any, texts: Sequence[Any], b
             if not differs(current):
                 continue
             updated = replace(updated, version=current.version + 1, updated_by=by.actor.name, updated_at=by.now)
+            kept.extend(freeze_papers(text.project, current, updated, by.actor, by.now, uow))
             uow.addressees.add(updated)
             written("card", _addressee_id(text.project), current, updated, where)
-            kept.extend(freeze_papers(text.project, current, updated, by.actor, by.now, uow))
             for shipment in uow.shipments.open_for_project(text.project):
                 followed = shipment.follow(updated)
                 if followed is not shipment and not shipment.holds_text:
@@ -412,7 +412,10 @@ def _follow_record(uow: UnitOfWork, kind: str, row: Any, texts: Sequence[Any], b
             if getattr(current, column) != row.id or not differs(current):
                 continue
             if current.holds_text:
-                loosened = replace(without_stale_records(uow, current), version=current.version + 1)
+                if without_stale_records(uow, current) == current:
+                    continue  # у записи сменилось только написание: ни текст, ни ссылка отправки не меняются
+                base = current if current.delivery_snapshot_at is not None else current.frozen(uow.addressees.get(text.project), by.now)
+                loosened = replace(without_stale_records(uow, base), version=current.version + 1)
                 uow.shipments.add(loosened)
                 audit_frozen(current, loosened, fields, by.actor, by.now, uow)
                 kept.append(paper_label(current))
@@ -424,12 +427,19 @@ def _follow_record(uow: UnitOfWork, kind: str, row: Any, texts: Sequence[Any], b
         "Нужна новая — выберите её", "Нужен новый — выберите его")
 
 
+def _freeze_before_mark(uow: UnitOfWork, text: Any, by: By) -> None:
+    """Разбор и возврат пишут карточке ссылку — тоже запись справочника в карточку: сначала снимок бумаге."""
+    if text.place == "card":
+        card = uow.addressees.get(text.project)
+        freeze_papers(text.project, card, card, by.actor, by.now, uow)
+
+
 def _same_text(uow: UnitOfWork, customer_id: UUID, value: Any) -> list:
     """Тексты в работе этого заказчика, которые дают ровно тот же ключ, что накопленное значение, и ссылки ещё не имеют."""
     found = []
     for text in uow.references.in_work():
         written = text.shipping_point if value.kind == ADDRESS else text.contact
-        if text.pickup or not written.strip() or getattr(text, COLUMN[value.kind]) is not None:
+        if text.pickup or text.on_paper or not written.strip() or getattr(text, COLUMN[value.kind]) is not None:
             continue
         if (address_key(written) if value.kind == ADDRESS else contact_key(written, text.phone)) != value.key:
             continue
@@ -577,7 +587,10 @@ def sort_value(customer_id: UUID, value_id: UUID, version: int, decision: str, b
         row.version += 1
         uow.customers.flush()
         record_id = row.address_id or row.contact_id
-        linked = sum(uow.references.refer(text, COLUMN[row.kind], record_id, customer_id, row.id) for text in same_text())
+        linked = 0
+        for text in same_text():
+            _freeze_before_mark(uow, text, by)
+            linked += uow.references.refer(text, COLUMN[row.kind], record_id, customer_id, row.id)
         _audit(uow, customer_id, VALUE_EVENTS[decision], by, {
             "customer": customer.name, "kind": row.kind, "value": _value_text(row), **details, **({"linked": str(linked)} if linked else {})})
         return _done(uow, customer_id)
@@ -596,7 +609,12 @@ def return_value(customer_id: UUID, value_id: UUID, version: int, by: By, uow: U
             raise ShippingConflict("Значение и так не разобрано")
         details = {"decision": row.decision}
         record_id = row.address_id or row.contact_id
-        released = sum(uow.references.release(text, COLUMN[row.kind]) for text in marked())
+        released = 0
+        for text in marked():
+            if text.on_paper:
+                continue  # отправку на бумаге возврат не трогает, как не трогал и разбор
+            _freeze_before_mark(uow, text, by)
+            released += uow.references.release(text, COLUMN[row.kind])
         if released:
             details["released"] = str(released)
         if row.decision == ADDED and row.kind == CARRIER:

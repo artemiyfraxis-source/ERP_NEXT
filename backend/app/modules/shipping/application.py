@@ -1425,6 +1425,8 @@ def _set_project_addressee(command: SetProjectAddresseeCommand, uow: UnitOfWork)
     if not edited.differs(current):
         return current, current, ()
     updated = replace(edited, version=current.version + 1, updated_by=command.actor.name, updated_at=command.now)
+    # Карточке пишет справочник (выбрали запись) — сначала снимок бумаге. Правка руками — как всегда: без него.
+    kept = freeze_papers(project, current, updated, command.actor, command.now, uow) if any(chosen.get(key) for key in ID_FIELDS) else ()
     uow.addressees.add(updated)
     _audit(_addressee_id(project), "shipping.addressee_set", command.actor, command.now, {
         "project": project, "fields": sorted({**command.fields, **fields}),
@@ -1440,12 +1442,6 @@ def _set_project_addressee(command: SetProjectAddresseeCommand, uow: UnitOfWork)
                   + (updated.note or "Комментарий для склада очищен")),
             kind="ship", reference=project, audiences=(STOREKEEPER_AUDIENCE,), link=place("intake", q=project),
         ))
-    # Адрес или получателя карточке поставил справочник — упакованное остаётся как на бумаге. Правка руками — как всегда:
-    # отправка без снимка идёт за карточкой.
-    picked = [field for key, texts in (("address_id", ("shipping_point", "receiver")), ("contact_id", ("contact", "phone")))
-              if chosen.get(key) for field in texts]
-    kept = freeze_papers(project, current, updated, command.actor, command.now, uow) \
-        if any(getattr(current, field) != getattr(updated, field) for field in picked) else ()
     follow_card(project, updated, command.actor, command.now, uow)
     return current, updated, kept
 
@@ -1455,28 +1451,36 @@ def _delivery_line(text: Mapping[str, object], fields: Sequence[str]) -> str:
 
 
 def audit_frozen(before: Shipment, after: Shipment, now_text: Mapping[str, object], actor: Actor, now: datetime, uow: UnitOfWork) -> None:
-    """«Зафиксирована прежняя доставка»: что осталось в отправке и что стало в карточке или в справочнике."""
+    """«Зафиксирована прежняя доставка»: что осталось в отправке — разошедшееся с карточкой или справочником и взятое печатью
+    из карточки — и что там теперь."""
     kept = after.delivery()
-    fields = [key for key in ADDRESSEE_CARD_FIELDS if key in now_text and (now_text[key] or "") != (kept[key] or "")]
+    moved = [key for key in ADDRESSEE_CARD_FIELDS if key in now_text and (now_text[key] or "") != (kept[key] or "")]
+    fields = moved or [key for key in ADDRESSEE_CARD_FIELDS if (kept[key] or "") != (getattr(before, key) or "")]
     _audit(before.id, "shipping.head_frozen", actor, now, {
-        "project": before.lines[0].project if before.lines else "", "kept": _delivery_line(kept, fields), "card_now": _delivery_line(now_text, fields)}, uow)
+        "project": before.lines[0].project if before.lines else "", **({"kept": _delivery_line(kept, fields)} if fields else {}),
+        **({"card_now": _delivery_line(now_text, moved)} if moved else {})}, uow)
 
 
 def freeze_papers(project: str, before: ProjectAddressee, after: ProjectAddressee, actor: Actor, now: datetime, uow: UnitOfWork) -> tuple[str, ...]:
-    """Карточку меняет справочник, а отправка без снимка доставки уже на бумаге (упакована, выдан PL/DN, записан трек):
-    прежде чем карточка изменится для неё, отправка получает снимок того, что напечатано, и за карточкой больше не идёт.
-    Дальше её меняет только человек — в ней самой. Ответ — какие отправки остались с прежней доставкой."""
+    """БУМАГА САМА НЕ МЕНЯЕТСЯ. Перед любой записью, которую справочник делает в карточку проекта (правка записи, выбор в
+    карточке, разбор накопленного и его возврат), каждая отправка проекта на бумаге (`Shipment.holds_text`: упакована,
+    уехала, закрыта, выдан PL/DN, записан трек) без снимка доставки получает снимок ровно того, что печатает
+    `documents._delivery_fields` сейчас: пустое печать брала из карточки — и взяла бы новое. Отменённые не печатают. Второй
+    раз делать нечего. Дальше отправку меняет только человек — в ней самой. Ответ — неотгруженные, у которых новая
+    доставка карточки разошлась с напечатанной: выбрать её в них может человек."""
     kept = []
-    for shipment in uow.shipments.open_for_project(project):
-        if shipment.status not in ACTIVE_SHIPMENT_STATUSES or not shipment.holds_text or shipment.delivery_snapshot_at is not None:
+    for shipment in uow.shipments.without_snapshot(project):
+        if not shipment.holds_text:
             continue
+        active = shipment.status in ACTIVE_SHIPMENT_STATUSES
         moved = shipment.follow(after).paper_text(after)
-        if moved == shipment.paper_text(before):
-            continue
-        frozen = without_stale_records(uow, shipment.frozen(before, now))
+        frozen = shipment.frozen(before, now)
+        if active:
+            frozen = without_stale_records(uow, frozen)
         uow.shipments.add(frozen)
         audit_frozen(shipment, frozen, moved, actor, now, uow)
-        kept.append(paper_label(shipment))
+        if active and moved != frozen.delivery():
+            kept.append(paper_label(shipment))
     return tuple(kept)
 
 
@@ -2181,7 +2185,7 @@ def ship_project(command: ProjectShipCommand, uow: UnitOfWork) -> ProjectShipRes
                 project=project, fields=command.addressee_fields, expected_version=command.addressee_version,
                 actor=command.actor, now=command.now,
             ), uow)
-            if kept and into is not None and found.version == command.shipment_version:
+            if into is not None and found.version == command.shipment_version and any(command.addressee_fields.get(key) for key in ID_FIELDS):
                 # Отправку, в которую упаковывают, только что зафиксировали сами: сверка версии с экраном уже пройдена.
                 command = replace(command, shipment_version=uow.shipments.get(into).version)
         customer = next((good.customer for good in uow.goods.for_project(project) if good.customer), "")
@@ -2405,19 +2409,13 @@ ROLLBACK_SHIPPED_DENIED = "Откатить «Отгружено» может т
 
 
 def _back_to_work(shipment: Shipment, actor: Actor, now: datetime, uow: UnitOfWork) -> Shipment:
-    """Уехавшую отправку справочник не менял, а она снова в работе. Запись с тех пор исправили — ссылка снята, текст
-    остаётся вписанным. Карточку тем временем поменял справочник, а отправка шла бы за ней, — зафиксировано то, с чем она
-    уезжала."""
-    card = _card(shipment, uow)
-    updated = without_stale_records(uow, shipment)
-    if updated.delivery_snapshot_at is None and card is not None and any(getattr(card, key) for key in ID_FIELDS):
-        moved = updated.follow(card).paper_text(card)
-        if moved != updated.paper_text(card):
-            updated = replace(updated.frozen(card, now), version=shipment.version)
-            audit_frozen(shipment, updated, moved, actor, now, uow)
-            return updated
-    if updated != shipment:
-        audit_frozen(shipment, updated, _record_text(shipment, uow), actor, now, uow)
+    """Уехавшая отправка снова в работе, а запись справочника с тех пор исправили: ссылка снята, текст остаётся вписанным.
+    Без снимка её пустое печать берёт из карточки — сначала снимок."""
+    if without_stale_records(uow, shipment) == shipment:
+        return shipment
+    base = shipment if shipment.delivery_snapshot_at is not None else replace(shipment.frozen(_card(shipment, uow), now), version=shipment.version)
+    updated = without_stale_records(uow, base)
+    audit_frozen(shipment, updated, _record_text(shipment, uow), actor, now, uow)
     return updated
 
 

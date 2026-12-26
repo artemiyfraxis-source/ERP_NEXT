@@ -79,7 +79,7 @@ def test_a_mark_stands_only_beside_its_reference_and_blocks_the_downgrade(databa
     with engine.begin() as db:  # уехавшую отправку возврат решения не освобождает — выход только копия базы
         db.execute(text("UPDATE shipments SET status = 'Закрыта', customer_id = (SELECT customer_id FROM shipping_customer_addresses ORDER BY id LIMIT 1), "
                         "address_id = (SELECT id FROM shipping_customer_addresses ORDER BY id LIMIT 1), address_value_id = :value"), {"value": value})
-    with pytest.raises(RuntimeError, match="в уехавших, закрытых и отменённых отправках — 6.*восстановите копию базы"):
+    with pytest.raises(RuntimeError, match="в отправках на бумаге и отменённых — 6.*восстановите копию базы"):
         command.downgrade(config, BEFORE)
 
 

@@ -418,9 +418,10 @@ def test_what_is_on_paper_stays_after_the_directory_and_the_next_step(env, cause
     on_paper = papers not in ("new", "collected")
     if moves and on_paper:
         assert "осталась" in answer or "остался" in answer
-        assert (PAPERS[papers].get("pl_number") or PROJECT) in answer and len(frozen_events(sessions)) == 1
+        assert (PAPERS[papers].get("pl_number") or PROJECT) in answer
     else:
-        assert answer is None and frozen_events(sessions) == []
+        assert answer is None  # ничего не разошлось — и говорить не о чем
+    assert len(frozen_events(sessions)) == on_paper  # снимок — перед любой записью справочника в карточку, один раз
     expected = {key: before[key] for key in KEPT}
     if moves and not on_paper:
         expected["shipping_point"] = NEW_TEXT
@@ -543,13 +544,15 @@ def test_a_shipment_back_from_the_road_keeps_its_text_as_typed(world, snapshot):
         session.commit()
     ok(client.put(f"{URL}/{mine['id']}/addresses/{ids['address_id']}", json={"version": 1, "text": NEW_TEXT}))
     assert shipment_of(client, shipment["id"])["shipping_point"] == "г. Тула, ул. Мира, д. 1"
-    back = client.post(f"/api/shipping/shipments/{shipment['id']}/unship", json={"version": shipment["version"], "reason": "нажали по ошибке"})
+    version = shipment_of(client, shipment["id"])["version"]
+    back = client.post(f"/api/shipping/shipments/{shipment['id']}/unship", json={"version": version, "reason": "нажали по ошибке"})
     assert back.status_code == 200, back.text
     now = shipment_of(client, shipment["id"])
     assert (now["status"], now["shipping_point"], now["address_id"], now["contact_id"]) == (
         "Упакована", "г. Тула, ул. Мира, д. 1", None, ids["contact_id"])
-    (details,) = frozen_events(sessions)
-    assert (details["kept"], details["card_now"]) == ("г. Тула, ул. Мира, д. 1", NEW_TEXT)
+    written = frozen_events(sessions)  # без снимка — ещё и снимок, пока была в дороге
+    assert len(written) == (1 if snapshot else 2)
+    assert (written[-1]["kept"], written[-1]["card_now"]) == ("г. Тула, ул. Мира, д. 1", NEW_TEXT)
     assert documents(client, now, upd_number="77").status_code == 200
     assert shipment_of(client, shipment["id"])["shipping_point"] == "г. Тула, ул. Мира, д. 1"
 
@@ -611,6 +614,20 @@ def test_changed_papers_are_named_for_a_track_and_for_a_refresh(world):
         session.commit()
     answer = head(client, answer["shipment"], refresh_delivery=True).json()  # доставка КБ — своя
     assert answer["warnings"] == ["Данные доставки изменены: перепечатайте PL901К.1-1"]
+
+
+def test_a_new_spelling_of_the_record_does_not_touch_a_packed_shipment(world):
+    """У записи сменился только регистр: текст и ссылка упакованной отправки те же — ни версии, ни события, ни слова."""
+    client, sessions, mine, _, shipment = world
+    place = mine["address_records"][0]
+    head(client, shipment, address_id=place["id"])
+    with sessions() as session:
+        session.execute(update(ShipmentRow).values(status="Упакована", pl_number="PL901К.1-1"))
+        session.commit()
+    before = rows(sessions, ShipmentRow)
+    answer = client.put(f"{URL}/{mine['id']}/addresses/{place['id']}", json={"version": 1, "text": place["text"].upper()})
+    assert ok(answer)["address_records"][0]["version"] == 2 and answer.json()["notice"] is None
+    assert rows(sessions, ShipmentRow) == before and frozen_events(sessions) == []
 
 
 def test_filling_an_empty_shipment_brings_no_foreign_customer(world):
