@@ -411,6 +411,7 @@ _COUPLED_VALUES: dict[tuple[str, str], Any] = {
     # A pending job was not read yet and is no «Прочитать заново» (0281_scan_job_reread).
     ("warehouse_scan_jobs", "reread"): False,
     ("warehouse_scan_jobs", "attempts"): 0,
+    ("warehouse_scan_jobs", "picked_up_at"): None,
     # «Who» goes with «when» (0162_pack_decision_no_upd): a seeded card is not decided, a shipment has no no-УПД permit.
     ("shipping_project_addressees", "pack_decided_by"): "",
     ("shipping_project_addressees", "pack_decided_at"): None,

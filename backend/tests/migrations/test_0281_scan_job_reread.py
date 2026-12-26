@@ -1,5 +1,5 @@
-"""Миграция 0281: прежние задания сканирования остаются как были и получают false и 0; второе ждущее «Прочитать заново» на тот же
-файл, третья попытка и отметки не у готового задания на УПД невозможны; откат убирает обе колонки, строки целы; схема — как у модели.
+"""Миграция 0281: прежние задания сканирования остаются как были и получают false, 0 и пусто; второе ждущее «Прочитать заново» на тот же
+файл, третья попытка и отметки не у готового задания на УПД невозможны; откат убирает три колонки, строки целы; схема — как у модели.
 На PostgreSQL — то же, если задан ERP_TEST_POSTGRES_URL."""
 
 from __future__ import annotations
@@ -99,13 +99,13 @@ def test_old_jobs_stay_and_the_marks_go_back(base):
     _old_rows(engine)
     before = _rows(engine)
     command.upgrade(config, AFTER)
-    assert _rows(engine, "reread, attempts") == [(False, 0)] * 4
+    assert _rows(engine, "reread, attempts, picked_up_at") == [(False, 0, None)] * 4
     kept = _rows(engine, OLD)
     _add(engine, reread=True, attempts=2)
     command.downgrade(config, BEFORE)
     assert len(_rows(engine)) == 5 and set(before) <= set(_rows(engine))
     command.upgrade(config, AFTER)
-    assert _rows(engine, "reread, attempts") == [(False, 0)] * 5 and set(kept) <= set(_rows(engine, OLD))
+    assert _rows(engine, "reread, attempts, picked_up_at") == [(False, 0, None)] * 5 and set(kept) <= set(_rows(engine, OLD))
 
 
 def test_what_the_base_refuses(base):
@@ -114,10 +114,10 @@ def test_what_the_base_refuses(base):
     command.upgrade(config, AFTER)
     _add(engine, reread=True)
     pending = {"status": "pending", "claimed_at": None, "finished_at": None, "file_id": None}
-    for broken in ({"reread": True}, {"attempts": 3}, {"attempts": -1}, {**pending, "reread": True}, {**pending, "attempts": 1}):
+    for broken in ({"reread": True}, {"attempts": 3}, {"attempts": -1}, {"picked_up_at": "2026-12-26 10:00:00"}, {**pending, "reread": True}, {**pending, "attempts": 1}):
         with pytest.raises(IntegrityError):
             _add(engine, **broken)
-    for good in ({"reread": True, "result": "{}"}, {"attempts": 2}, pending):
+    for good in ({"reread": True, "result": "{}"}, {"attempts": 2, "picked_up_at": "2026-12-26 10:00:00"}, pending):
         _add(engine, **good)
 
 
@@ -126,7 +126,7 @@ def test_the_schema_is_the_models(base):
     command.upgrade(config, AFTER)
     inspector = inspect(engine)
     columns = {column["name"]: column["nullable"] for column in inspector.get_columns(TABLE)}
-    assert columns["reread"] is False and columns["attempts"] is False
+    assert columns["reread"] is False and columns["attempts"] is False and columns["picked_up_at"] is True
     checks = {check["name"] for check in inspector.get_check_constraints(TABLE)}
     assert {str(item.name) for item in ScanJobRow.__table__.constraints if str(item.name).startswith("ck_")} == checks
     model = {index.name: index for index in ScanJobRow.__table__.indexes}

@@ -3,10 +3,13 @@ reading stays, a delivery with accepted lots is never touched, a file that kills
 
 from __future__ import annotations
 
+import inspect
 import json
+import re
 import threading
 from datetime import timedelta
 from decimal import Decimal
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
@@ -16,14 +19,17 @@ from sqlalchemy.orm import sessionmaker
 
 from app.main import app
 from app.modules.warehouse import scan_jobs, scan_jobs_api, scan_recognition
-from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork, WarehouseReceiptFileRow, WarehouseReceiptRow
-from app.modules.warehouse.receipt_scan import NO_TEXT, RecognisedUpd
+from app.modules.warehouse.domain import ReceiptConflict
+from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork, StockLotRow, WarehouseReceiptFileRow, WarehouseReceiptRow
+from app.modules.warehouse.receipt_scan import NO_TEXT, PARTLY, RecognisedUpd
+from app.modules.warehouse.scan_agents import ScanAgentRow
 from app.modules.warehouse.scan_jobs import ScanJobRow
-from app.modules.warehouse.scan_reading import ScanReading, reading_from_json, reading_json, why_old_stays
+from app.modules.warehouse.scan_reading import ScanReading, better_reading, reading_from_json, reading_json
 from app.modules.warehouse.upd_lines import UpdLine
-from app.shared.clock import shop_ago
+from app.shared.clock import shop_ago, shop_day, shop_midnight
 from app.shared.doc_reader.transport import Cause
 from app.shared.identity import Actor
+from app.shared.persistence import Base
 from tests.identity.test_api_tokens import NOW, _csrf, tokens_api  # noqa: F401  (fixture)
 from tests.test_api_workers import two_processes  # noqa: F401  (fixture: SQLite and PostgreSQL)
 from tests.warehouse.test_receipt_llm import KEY, PAGE_1, PAGE_2, SETTINGS, _png, _reply, api, stand  # noqa: F401  (fixtures)
@@ -117,7 +123,6 @@ def _reading(rows: int, pages: str = "", causes=(), header: str = "А-17") -> Sc
     # Nothing was read before: whatever came is better; a header is not given up for nothing.
     (_reading(0, header=""), _reading(1, "", [LATE], header=""), ""), (_reading(0, header=""), _reading(0, "", [LATE], header=""), ""),
     (_reading(0), _reading(0, "", [LATE], header=""), "время ответа вышло"), (_reading(0), _reading(3, "", [LATE], header=""), ""),
-    (_reading(3), _reading(3, "++", header=""), "прочитано меньше, чем было"),
     # Rows that may stand on the sheets this reading did not see: fourteen sheets merged, the reread draws ten pages.
     (_reading(20, "+" * 14), _reading(25, "+" * 10, [Cause("first_10_of_14", "pictures")]), "прочитаны первые 10 страниц из 14"),
     (_reading(20), _reading(25, "+" * 10, [Cause("first_10_of_14", "pictures")]), "прочитаны первые 10 страниц из 14"),
@@ -130,9 +135,25 @@ def _reading(rows: int, pages: str = "", causes=(), header: str = "А-17") -> Sc
     (_reading(5, "+"), _reading(9, "+", [Cause("text_60000_of_75000", "text")]), "прочитано начало текста: 80 % длинного документа"),
 ])
 def test_the_better_of_two_readings(old, new, stays):
-    assert why_old_stays(old, new) == stays
-    kept = reading_from_json(reading_json(old))  # as it lies in the base
-    assert why_old_stays(kept, new) == stays
+    for kept in (old, reading_from_json(reading_json(old))):  # as it was made, as it lies in the base
+        shown, remark = better_reading(kept, new)
+        assert (shown is kept) == bool(stays) and shown.lines == (kept if stays else new).lines
+        if stays:
+            assert remark == f"Прочитать заново лучше не получилось ({stays}) — показано прежнее чтение"
+
+
+def test_rows_read_without_a_header_keep_the_header_read_before():
+    junk, rows = _reading(1), _reading(40, "++", header="")
+    shown, remark = better_reading(junk, rows)
+    assert len(shown.lines) == 40 and shown.found.upd_number == "А-17" and shown.note == PARTLY and shown.pages == rows.pages
+    assert remark == "Строки прочитаны заново, шапка — из прежнего чтения"
+    shown, remark = better_reading(_reading(9), _reading(5, "++", header=""))
+    assert shown.found.upd_number == "А-17" and remark == (
+        "Прочитано заново: строк теперь 5, было 9 — сверьте с документом. Строки прочитаны заново, шапка — из прежнего чтения")
+    assert better_reading(_reading(9), _reading(5, "++"))[1] == "Прочитано заново: строк теперь 5, было 9 — сверьте с документом"
+    assert better_reading(_reading(5), _reading(5, "++"))[1] == ""
+    new = _reading(0, "", [LATE], header="")  # nothing in it to put a header on
+    assert better_reading(_reading(0, header=""), new) == (new, "")
 
 
 # --- the button ------------------------------------------------------------------------------------------------------------
@@ -147,7 +168,7 @@ def test_a_failed_reading_is_read_again_on_the_same_file(shop, api):  # noqa: F8
     assert second["id"] != first["id"] and second["recognising"] is True and second["scan_file"] == link
     done = _poll(admin, second["id"])["result"]
     assert done["recognised"]["upd_number"] == "А-17" and len(done["lines"]) == 2 and "failure" not in done
-    assert done["reread"] == {"shown": "new", "saved": True, "rows": 2, "rows_before": 0} and len(fake.requests) == 4
+    assert done["reread"] == {"shown": "new", "rows": 2, "rows_before": 0} and len(fake.requests) == 4
     assert len(json.loads(_file(sessions, link))["lines"]) == 2
     assert _poll(admin, first["id"])["result"] == first["result"], "the first answer stays what it was"
     assert (_row(sessions, first["id"]).reread, _row(sessions, first["id"]).attempts) == (False, 1)
@@ -160,7 +181,7 @@ def test_a_worse_second_reading_leaves_the_first_to_the_byte(shop, api, monkeypa
     api(_reply(PAGE_1), 429, 429, 429, _reply(one_row))
     first = _upload(admin)
     link, kept = first["scan_file"], _file(sessions, first["scan_file"])
-    said = {"shown": "old", "saved": False, "rows": 0, "rows_before": 2}
+    said = {"shown": "old", "rows": 0, "rows_before": 2}
     result = _answer(admin, link)
     assert result["note"].startswith("Прочитать заново лучше не получилось (слишком много запросов, код 429) — показано прежнее чтение. Строки прочитаны")
     assert result["lines"] == first["result"]["lines"] and result["reread"] == said and _file(sessions, link) == kept
@@ -269,51 +290,122 @@ def _lists(admin, receipt: dict) -> tuple:
     return rows[receipt["id"]], admin.get(f"/api/stock/receipts/{receipt['id']}/unaccepted").json()
 
 
-def test_a_delivery_with_accepted_lots_keeps_its_reading_and_its_lists(shop, api):  # noqa: F811
+# Before → how the file comes to be read: every way ends in `keep_reading`.
+WAYS = ("first reading", "open window's poll", "reread of an answered job", "reread while the first job waits", "pickup")
+
+
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("state", ["no receipt", "open", "with lots", "closed"])
+def test_no_reading_moves_a_delivery_with_accepted_lots_or_a_closed_one(shop, api, no_process, look, state, way):  # noqa: F811
     admin, sessions = shop
-    more = {**PAGE_1, "lines": [*PAGE_1["lines"], *PAGE_2["lines"]]}
-    api(_reply(PAGE_1), _reply(more), _reply(PAGE_1), _reply(more))
-    first = _upload(admin)
-    link, kept = first["scan_file"], _file(sessions, first["scan_file"])
-    receipt = _delivery(admin, link)
-    line = first["result"]["lines"][0]
-    _accept(admin, receipt, article=line["article"] or line["name"])
+    if way == "reread of an answered job":
+        fake = api(500, 500, 500, _reply(PAGE_1))
+        job = _upload(admin)
+    else:
+        fake = api(_reply(PAGE_1))
+        with no_process():
+            job = admin.post(SCAN, headers=_csrf(admin), files={"file": ("1.png", _png(), "image/png")}).json()
+    link, asked = job["scan_file"], len(fake.requests)
+    kept = _file(sessions, link)
+    receipt = None if state == "no receipt" else _delivery(admin, link)
+    if state == "with lots":
+        _accept(admin, receipt)
+    if state == "closed":
+        _change(sessions, WarehouseReceiptRow, WarehouseReceiptRow.id == UUID(receipt["id"]), closed_at=NOW, closed_by="Кладовщик", closed_reason="не привезли")
+    before = _lists(admin, receipt) if receipt else None
+
+    if way == "first reading":
+        factory = app.state.warehouse_uow_factory
+        assert scan_recognition.recognise_job(factory, scan_recognition.ScanSources(warehouse=factory), scan_jobs.get_job(factory(), UUID(job["id"]), now=NOW))
+    elif way == "open window's poll":
+        _poll(admin, job["id"])
+    elif way == "pickup":
+        _change(sessions, ScanJobRow, ScanJobRow.id == UUID(job["id"]), finished_at=shop_ago(NOW, timedelta(hours=1)))
+        assert look(100.0) == (None if state in ("with lots", "closed") else job["id"])
+    else:
+        again = _again(admin, link).json()
+        assert (again["id"] == job["id"]) == (way == "reread while the first job waits")
+        job = again
+
+    settled = state in ("with lots", "closed")
+    if settled:
+        assert _file(sessions, link) == kept and _lists(admin, receipt) == before
+    else:
+        assert len(json.loads(_file(sessions, link))["lines"]) == 2
+    if settled and way == "pickup":
+        assert len(fake.requests) == asked, "nobody waits for it: not paid for"
+        return
+    result = _poll(admin, job["id"])["result"]
+    assert len(result["lines"]) == 2 and len(fake.requests) == asked + 1, "the answer is there in any case"
+    assert result.get("settled", False) == settled == result["note"].startswith(scan_recognition.SETTLED)
+
+
+def test_twelve_lines_accepted_by_hand_and_the_first_job_read_after_all(shop, api, no_process):  # noqa: F811
+    admin, sessions = shop
+    api(_reply(PAGE_1))
+    with no_process():  # the server was restarted
+        first = admin.post(SCAN, headers=_csrf(admin), files={"file": ("1.png", _png(), "image/png")}).json()
+    receipt = _delivery(admin, first["scan_file"])
+    for number in range(12):
+        _accept(admin, receipt, article=f"CON-{number:03d}")
     before = _lists(admin, receipt)
-    result = _answer(admin, link)
-    assert len(result["lines"]) == 3 and result["note"].startswith(scan_recognition.SETTLED), "the answer shows the better one"
-    assert result["reread"] == {"shown": "new", "saved": False, "rows": 3, "rows_before": 2}
-    assert _file(sessions, link) == kept and _lists(admin, receipt) == before
-    # Without an accepted line the delivery takes the better reading.
-    other = _upload(admin)
-    opened = _delivery(admin, other["scan_file"], upd_number="124")
-    assert _answer(admin, other["scan_file"])["reread"]["saved"] is True and _lists(admin, opened)[1]["lines"] == 3
+    again = _again(admin, first["scan_file"]).json()
+    assert again["id"] == first["id"] and len(_poll(admin, again["id"])["result"]["lines"]) == 2
+    assert _lists(admin, receipt) == before and _file(sessions, first["scan_file"]) == ""
 
 
-def test_a_line_accepted_while_the_file_is_read_again_counts(shop, api, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("answered", [True, False])
+def test_a_line_accepted_while_the_file_is_being_read_counts(shop, api, monkeypatch, no_process, answered):  # noqa: F811
     admin, sessions = shop
     more = {**PAGE_1, "lines": [*PAGE_1["lines"], *PAGE_2["lines"]]}
-    api(_reply(PAGE_1), _reply(more))
-    first = _upload(admin)
-    link, kept = first["scan_file"], _file(sessions, first["scan_file"])
+    if answered:
+        api(_reply(PAGE_1), _reply(more))
+        job = _upload(admin)
+    else:
+        api(_reply(more))
+        with no_process():
+            job = admin.post(SCAN, headers=_csrf(admin), files={"file": ("1.png", _png(), "image/png")}).json()
+    link, kept = job["scan_file"], _file(sessions, job["scan_file"])
     receipt = _delivery(admin, link)
-    real = scan_recognition.read_scan
+    real, lists = scan_recognition.read_scan, []
 
     def slow(*args):
         _accept(admin, receipt)
+        lists.append(_lists(admin, receipt))
         return real(*args)
 
     monkeypatch.setattr(scan_recognition, "read_scan", slow)
-    assert _answer(admin, link)["reread"]["saved"] is False and _file(sessions, link) == kept
+    result = _answer(admin, link)
+    assert result["settled"] is True and len(result["lines"]) == 3 and _file(sessions, link) == kept and lists == [_lists(admin, receipt)]
 
 
-def test_a_closed_delivery_keeps_its_reading(shop, api):  # noqa: F811
+def test_the_kept_reading_has_one_writer():
+    """`keep_recognition` is the raw write of `warehouse_receipt_files.recognition`: only `keep_reading` may call it, after it
+    looked at the delivery and at the reading kept before."""
+    root = Path(scan_recognition.__file__).parents[2]
+    sources = {path.relative_to(root).as_posix(): path.read_text(encoding="utf-8") for path in root.rglob("*.py")}
+    calls = [(name, line.strip()) for name, text_ in sources.items() for line in text_.splitlines() if "keep_recognition(" in line and "def " not in line]
+    assert calls == [("modules/warehouse/scan_recognition.py", "uow.receipts.keep_recognition(file_id, reading_json(shown))")]
+    body = inspect.getsource(scan_recognition.keep_reading)
+    assert calls[0][1] in body and body.index("_settled(") < body.index("keep_recognition(")
+    writes = [name for name, text_ in sources.items() for _ in re.findall(r"\brecognition=|\.recognition = |SET recognition", text_)]
+    assert writes == ["modules/warehouse/infrastructure.py"], "no other statement writes the column"
+
+
+def test_a_press_while_the_answer_is_put_together_starts_nothing(shop, api, monkeypatch):  # noqa: F811
     admin, sessions = shop
-    api(500, 500, 500, _reply(PAGE_1))
+    fake = api(_reply(PAGE_1))
+    real, pressed = scan_recognition.scan_answer, []
+
+    def pressing(sources, link, reading):
+        assert _file(sessions, link), "kept already, not answered yet"
+        pressed.append(_again(admin, link).json()["id"])
+        return real(sources, link, reading)
+
+    monkeypatch.setattr(scan_recognition, "scan_answer", pressing)
     first = _upload(admin)
-    kept = _file(sessions, first["scan_file"])
-    receipt = _delivery(admin, first["scan_file"])
-    _change(sessions, WarehouseReceiptRow, WarehouseReceiptRow.id == UUID(receipt["id"]), closed_at=NOW, closed_by="Кладовщик", closed_reason="не привезли")
-    assert _answer(admin, first["scan_file"])["reread"]["saved"] is False and _file(sessions, first["scan_file"]) == kept
+    with sessions() as session:
+        assert pressed == [first["id"]] and session.scalars(select(ScanJobRow.id)).all() == [UUID(first["id"])] and len(fake.requests) == 1
 
 
 # --- a job without an answer -----------------------------------------------------------------------------------------------
@@ -334,11 +426,11 @@ def lost(shop, no_process):
 
 @pytest.fixture()
 def look():
-    """(second) → the job picked up at that second of the process, or None."""
+    """(second, now) → the job picked up at that second of the process, or None."""
     factory = app.state.warehouse_uow_factory
 
-    def at(second: float) -> str | None:
-        found = scan_recognition.pick_up_lost(factory, scan_recognition.ScanSources(warehouse=factory), NOW, lambda: second)
+    def at(second: float, now=NOW) -> str | None:
+        found = scan_recognition.pick_up_lost(factory, scan_recognition.ScanSources(warehouse=factory), now, lambda: second)
         return str(found) if found else None
 
     return at
@@ -400,32 +492,29 @@ def test_a_reread_that_dies_twice_shows_the_old_reading(shop, api, no_process): 
     assert result["lines"] == first["result"]["lines"] and "(ошибка сервера при чтении)" in result["note"] and "failure" not in result
 
 
-def test_the_pickup_passes_over_a_delivery_with_accepted_lots_and_one_being_read(shop, api, lost, look, monkeypatch):  # noqa: F811
-    admin, sessions = shop
+def test_the_pickup_passes_over_a_file_being_read(shop, api, lost, look):  # noqa: F811
+    _admin, sessions = shop
     fake = api(_reply(PAGE_1))
-    accepted, busy, free = lost(timedelta(hours=5)), lost(timedelta(hours=4)), lost(timedelta(hours=3))
-    receipt = _delivery(admin, accepted["scan_file"])
-    _accept(admin, receipt)
-    before = _lists(admin, receipt)
-    real = scan_recognition.recognition_try_lock
-
-    class Taken:
-        __enter__, __exit__ = lambda self: False, lambda self, *error: False
-
-    monkeypatch.setattr(scan_recognition, "recognition_try_lock", lambda uow, job_id: Taken() if str(job_id) == busy["id"] else real(uow, job_id))
-    assert look(100.0) == free["id"] and len(fake.requests) == 1
-    assert _file(sessions, accepted["scan_file"]) == "" and _lists(admin, receipt) == before and _row(sessions, busy["id"]).attempts == 0
+    busy, free = lost(timedelta(hours=4)), lost(timedelta(hours=3))
+    with scan_jobs.recognition_try_lock(app.state.warehouse_uow_factory(), UUID(busy["scan_file"].rsplit("/", 1)[1])) as got:
+        assert got and look(100.0) == free["id"] and len(fake.requests) == 1
+    assert _row(sessions, busy["id"]).attempts == 0 and _row(sessions, busy["id"]).picked_up_at is None
 
 
-def test_a_line_accepted_while_a_lost_scan_is_read_keeps_the_lists(shop, api, lost, look, monkeypatch):  # noqa: F811
-    admin, sessions = shop
-    api(_reply(PAGE_1))
-    job = lost(timedelta(hours=1))
-    receipt = _delivery(admin, job["scan_file"])
-    real = scan_recognition.read_scan
-    monkeypatch.setattr(scan_recognition, "read_scan", lambda *args: (_accept(admin, receipt), real(*args))[1])
-    assert look(100.0) == job["id"] and _file(sessions, job["scan_file"]) == ""
-    assert len(_poll(admin, job["id"])["result"]["lines"]) == 2, "the answer stays with the job"
+def test_the_pickup_has_a_ceiling_for_a_day(shop, api, lost, look, monkeypatch):  # noqa: F811
+    _admin, sessions = shop
+    fake = api(*[_reply(PAGE_1)] * 9)
+    monkeypatch.setattr(scan_recognition, "PICKUPS_A_DAY", 2)
+    jobs = [lost(timedelta(hours=hours)) for hours in (9, 8, 7, 6)]
+    kept = lost(timedelta(hours=12))  # read, and the process died before the answer: nothing to pay for
+    _change(sessions, WarehouseReceiptFileRow, WarehouseReceiptFileRow.id == UUID(kept["scan_file"].rsplit("/", 1)[1]),
+            recognition=reading_json(ScanReading(RecognisedUpd(upd_number="А-17"))))
+    assert [look(second) for second in (100.0, 200.0, 300.0, 400.0, 500.0)] == [kept["id"], jobs[0]["id"], jobs[1]["id"], None, None]
+    assert len(fake.requests) == 2 and _row(sessions, kept["id"]).picked_up_at is None
+    # A new process knows the count too; the next shop day has a ceiling of its own.
+    monkeypatch.setattr(scan_recognition, "_last_look", [0.0])
+    assert look(1.0) is None and look(100.0, shop_midnight(shop_day(NOW) + timedelta(days=1)) + timedelta(minutes=1)) == jobs[2]["id"]
+    assert scan_recognition.PICKUPS_A_DAY == 2 and len(fake.requests) == 3
 
 
 def test_the_agents_poll_is_what_picks_it_up(queue, monkeypatch):  # noqa: F811
@@ -438,13 +527,14 @@ def test_the_agents_poll_is_what_picks_it_up(queue, monkeypatch):  # noqa: F811
 
 # --- two processes, and what the base itself refuses -----------------------------------------------------------------------
 
-def _stored(engine, recognition: str) -> UUID:
+def _stored(engine, recognition: str, answered: bool = True) -> UUID:
     file_id, now = uuid4(), NOW
     with engine.begin() as connection:
         connection.execute(WarehouseReceiptFileRow.__table__.insert().values(
             id=file_id, file_name="upd.pdf", content_type="application/pdf", size=3, content=b"%PD", uploaded_by="Агент", uploaded_at=now, recognition=recognition))
-        connection.execute(ScanJobRow.__table__.insert().values(
-            id=uuid4(), status="done", requested_by="Кладовщик", created_at=now, claimed_at=now, finished_at=now, file_id=file_id, error="", result="{}"))
+        if answered:
+            connection.execute(ScanJobRow.__table__.insert().values(
+                id=uuid4(), status="done", requested_by="Кладовщик", created_at=now, claimed_at=now, finished_at=now, file_id=file_id, error="", result="{}"))
     return file_id
 
 
@@ -470,6 +560,135 @@ def test_two_processes_asking_at_once_queue_one_reading(two_processes):  # noqa:
     with two_processes[0].connect() as connection:
         assert connection.execute(select(ScanJobRow.id).where(ScanJobRow.file_id == file_id, ScanJobRow.result == "")).scalars().all() == [jobs[0]]
         assert connection.execute(select(WarehouseReceiptFileRow.recognition)).scalar_one() == kept, "the press itself changes no reading"
+
+
+PERSON = Actor(id=uuid4(), name="Петрова", department="Склад")
+
+
+@pytest.fixture()
+def readers(two_processes, monkeypatch):  # noqa: F811
+    """Two API processes over one base, and a paid reading that lasts until it is let go."""
+    engines = two_processes
+    needed, queue_ = set(), [WarehouseReceiptRow.__table__, StockLotRow.__table__]
+    while queue_:
+        table = queue_.pop()
+        if table not in needed:
+            needed.add(table)
+            queue_ += [key.column.table for key in table.foreign_keys]
+    Base.metadata.create_all(engines[0], tables=list(needed))
+    monkeypatch.setattr(scan_recognition, "_last_look", [0.0])
+    monkeypatch.setattr(scan_recognition, "scan_answer", lambda _sources, link, reading: {"scan_file": link, "lines": [1] * len(reading.lines), "note": ""})
+
+    class Readers:
+        def __init__(self):
+            self.factories, self.calls = _factories(engines), []
+            self.started, self.go, self.found = threading.Event(), threading.Event(), {}
+
+        def read(self, _factory, file_id, _config):
+            self.calls.append(file_id)
+            self.started.set()
+            assert self.go.wait(20)
+            return _reading(2, "+")
+
+        def lost(self, minutes: int, foreign: bool = False) -> tuple[UUID, UUID]:
+            """(job, file) of a scan nobody answered."""
+            file_id = _stored(engines[0], "", answered=False)
+            job_id, then = uuid4(), shop_ago(NOW, timedelta(minutes=minutes))
+            with engines[0].begin() as connection:
+                if foreign:
+                    connection.execute(ScanAgentRow.__table__.insert().values(machine_id="pc", pc_name="ПК", first_seen=then, last_seen=then))
+                connection.execute(ScanJobRow.__table__.insert().values(
+                    id=job_id, status="done", requested_by="Иванов", created_at=then, claimed_at=then, finished_at=then, file_id=file_id, error="", result="",
+                    **({"target_machine_id": "pc", "target_scanner": "s", "requester_id": uuid4()} if foreign else {})))
+            return job_id, file_id
+
+        def job(self, job_id: UUID):
+            return scan_jobs.get_job(self.factories[1](), job_id, now=NOW)
+
+        def recognise(self, process: int, job_id: UUID) -> bool:
+            return scan_recognition.recognise_job(self.factories[process], scan_recognition.ScanSources(), self.job(job_id))
+
+        def pick_up(self, process: int, second: float) -> UUID | None:
+            return scan_recognition.pick_up_lost(self.factories[process], scan_recognition.ScanSources(), NOW, lambda: second)
+
+        def apart(self, name: str, action) -> threading.Thread:
+            thread = threading.Thread(target=lambda: self.found.__setitem__(name, action()))
+            thread.start()
+            return thread
+
+    made = Readers()
+    monkeypatch.setattr(scan_recognition, "_read_file", made.read)
+    yield made
+    made.go.set()
+
+
+def test_a_pickup_does_not_read_what_a_reread_is_reading(readers):
+    """Иванов's scanner job waits for 11 minutes, Петрова pressed «Прочитать заново», then an agent's poll comes."""
+    ivanov, file_id = readers.lost(11, foreign=True)
+    hers = scan_recognition.reread(readers.factories[0](), file_id, PERSON, NOW)
+    assert hers.id != ivanov and hers.reread
+    reading = readers.apart("hers", lambda: readers.recognise(0, hers.id))
+    assert readers.started.wait(20)
+    assert readers.pick_up(1, 100.0) is None and readers.calls == [file_id], "the file is being read"
+    readers.go.set()
+    reading.join(20)
+    assert readers.found == {"hers": True} and len(json.loads(readers.job(hers.id).result)["lines"]) == 2
+    assert readers.pick_up(1, 200.0) == ivanov and readers.calls == [file_id], "answered from the reading kept meanwhile"
+    assert len(json.loads(readers.job(ivanov).result)["lines"]) == 2
+
+
+def test_a_reread_does_not_read_what_a_pickup_is_reading(readers):
+    ivanov, file_id = readers.lost(11, foreign=True)
+    reading = readers.apart("picked", lambda: readers.pick_up(0, 100.0))
+    assert readers.started.wait(20)
+    with pytest.raises(ReceiptConflict, match="сейчас читается"):
+        scan_recognition.reread(readers.factories[1](), file_id, PERSON, NOW)
+    readers.go.set()
+    reading.join(20)
+    assert readers.found == {"picked": ivanov} and readers.calls == [file_id]
+
+
+def test_a_second_reread_while_the_first_reads_is_the_same_one(readers):
+    first, file_id = readers.lost(1)
+    assert scan_recognition.reread(readers.factories[0](), file_id, PERSON, NOW).id == first
+    readers.go.set()
+    assert readers.recognise(0, first) and readers.calls == [file_id]
+    readers.go.clear()
+    readers.started.clear()
+    again = scan_recognition.reread(readers.factories[0](), file_id, PERSON, NOW)
+    reading = readers.apart("again", lambda: readers.recognise(0, again.id))
+    assert readers.started.wait(20)
+    other = Actor(id=uuid4(), name="Сидоров", department="Склад")
+    assert scan_recognition.reread(readers.factories[1](), file_id, other, NOW).id == again.id
+    assert readers.recognise(1, again.id) is False, "the other window's poll leaves"
+    readers.go.set()
+    reading.join(20)
+    assert readers.found == {"again": True} and readers.calls == [file_id] * 2
+
+
+def test_two_processes_pick_up_one_at_a_time(readers):
+    older, first_file = readers.lost(60)
+    newer, second_file = readers.lost(30)
+    reading = readers.apart("one", lambda: readers.pick_up(0, 100.0))
+    assert readers.started.wait(20)
+    assert readers.pick_up(1, 200.0) is None and readers.calls == [first_file], "nor another file: one paid reading in the whole ERP"
+    readers.go.set()
+    reading.join(20)
+    assert readers.found == {"one": older} and readers.pick_up(1, 300.0) == newer and readers.calls == [first_file, second_file]
+    assert scan_jobs.pickups_since(readers.factories[0](), NOW) == 2
+
+
+def test_a_merge_waits_for_its_sheet_and_does_not_pay_twice(readers):
+    sheet, file_id = readers.lost(1)
+    reading = readers.apart("sheet", lambda: readers.recognise(0, sheet))
+    assert readers.started.wait(20)
+    merge = readers.apart("merge", lambda: scan_recognition.sheet_reading(readers.factories[1], file_id, lambda: None))
+    merge.join(0.5)
+    assert merge.is_alive() and readers.calls == [file_id]
+    readers.go.set()
+    reading.join(20)
+    merge.join(20)
+    assert len(readers.found["merge"].lines) == 2 and readers.calls == [file_id]
 
 
 def test_the_base_holds_one_waiting_reread_and_two_attempts(two_processes):  # noqa: F811

@@ -76,6 +76,9 @@ SPARE = " — скан прочитан запасным способом, св�
 PAGES_FAILED = "Модель не прочитала стр. {pages} ({why}) — они прочитаны запасным способом, сверьте их строки"
 PAGES_LOST = "Стр. {pages} не прочитаны ({why}; на запасной способ не хватило времени) — сверьте их с документом"
 NO_HEADER = "Шапка не распознана — заполните вручную"
+KEPT_OLD = "Прочитать заново лучше не получилось ({why}) — показано прежнее чтение"
+FEWER_ROWS = "Прочитано заново: строк теперь {now}, было {before} — сверьте с документом"
+OLD_HEADER = "Строки прочитаны заново, шапка — из прежнего чтения"
 # Who tried, besides the MAIN and FALLBACK models (`Cause.by`).
 TEXT, PICTURES, TESSERACT, SERVER = "text", "pictures", "tesseract", "server"
 NOT_ASKED = (NO_TIME, NO_CALLS)  # the model was not even called
@@ -149,21 +152,36 @@ def _unread(reading: ScanReading) -> frozenset[int]:
     return frozenset(pages)
 
 
-def why_old_stays(old: ScanReading, new: ScanReading) -> str:
-    """The same file read twice: «» — the new reading takes the place of the old one, else why it does not. An old record
-    says itself how whole it is (`complete`, its rows) — one without causes may be anything. A reading that saw fewer
-    pages never takes the place of rows that may stand on them (sheets of a merge beyond the drawn ten)."""
+def _why_old_stays(old: ScanReading, new: ScanReading) -> str:
+    """«» — the new reading of the same file is not worse. An old record says itself how whole it is (`complete`, its
+    rows): one without causes may be anything. A reading that saw fewer pages never takes the place of rows that may stand
+    on the others (sheets of a merge beyond the drawn ten)."""
     said = why(new.causes) or "прочитано меньше, чем было"
-    lost_header = new.found.empty and not old.found.empty
+    if not new.lines:
+        return said if old.lines or new.found.empty and not old.found.empty else ""
     if not old.lines:
-        return said if lost_header and not new.lines else ""
-    if lost_header or not new.lines or _unread(new) - _unread(old):
+        return ""
+    if _unread(new) - _unread(old):
         return said
     whole = lambda reading: reading.complete and not _left(reading.causes)  # noqa: E731
     fewer = len(new.lines) < len(old.lines)
     if whole(new):
         return f"строк стало меньше: {len(new.lines)}, было {len(old.lines)}" if fewer and whole(old) else ""
     return said if whole(old) or fewer else ""
+
+
+def better_reading(old: ScanReading, new: ScanReading) -> tuple[ScanReading, str]:
+    """Two readings of one file: (the one to keep — `old` itself, or the new one —, what the note says of the choice). Rows
+    read without a header keep the header that was read before."""
+    if stays := _why_old_stays(old, new):
+        return old, KEPT_OLD.format(why=stays)
+    said = []
+    if len(new.lines) < len(old.lines):
+        said.append(FEWER_ROWS.format(now=len(new.lines), before=len(old.lines)))
+    if new.lines and new.found.empty and not old.found.empty:
+        new = replace(new, found=old.found, note=header_note(old.found, new.lines))
+        said.append(OLD_HEADER)
+    return new, ". ".join(said)
 
 
 def reason(cause: Cause) -> str:
@@ -189,9 +207,11 @@ def _left(causes: Sequence[Cause]) -> tuple[Cause, ...]:
 
 
 def _unanswered(causes: Sequence[Cause]) -> tuple[Cause, ...]:
-    """Without what the main model failed with where the fallback one answered: that part is read."""
-    answered = {cause.page for cause in causes if cause.code == READ}
-    return tuple(cause for cause in causes if cause.by not in (MAIN, FALLBACK) or cause.page not in answered)
+    """Without what the models failed with before one of them answered: that part is read. What is said of the answer
+    itself («nothing_found») comes after it and stays."""
+    answered = {cause.page: place for place, cause in enumerate(causes) if cause.code == READ}
+    return tuple(cause for place, cause in enumerate(causes)
+                 if cause.by not in (MAIN, FALLBACK) or place > answered.get(cause.page, -1))
 
 
 def why(causes: Sequence[Cause]) -> str:
@@ -236,10 +256,11 @@ def _warning(causes: Sequence[Cause], read: bool) -> str:
 
 def failure(reading: ScanReading) -> dict | None:
     """What the API says of a reading that is not whole: `{reason, causes: [{code, by, page, reason}]}`; None — it is."""
-    if not reading.failed:
+    causes = _unanswered(reading.causes)
+    if not reading.failed or not causes:
         return None
-    return {"reason": why(reading.causes), "causes": [
-        {"code": cause.code, "by": cause.by, "page": cause.page, "reason": reason(cause)} for cause in _unanswered(reading.causes)]}
+    return {"reason": why(causes), "causes": [
+        {"code": cause.code, "by": cause.by, "page": cause.page, "reason": reason(cause)} for cause in causes]}
 
 
 def header_note(found: RecognisedUpd, lines: Sequence[UpdLine] = ()) -> str:

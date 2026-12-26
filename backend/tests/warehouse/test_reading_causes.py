@@ -640,6 +640,16 @@ def test_which_page_the_fallback_model_read_is_kept_and_is_no_failure(monkeypatc
     assert failure(left)["reason"] == "прочитаны первые 6 страниц из 9"
 
 
+@pytest.mark.parametrize("text", ["", "текст"])
+def test_an_empty_document_from_the_fallback_model_has_a_reason(monkeypatch, upright, text):
+    world = World(monkeypatch, 1, text=text, main_text=LATE, main_page=LATE)
+    monkeypatch.setattr(transport, "message_text", lambda answer: json.dumps({"docKind": "OTHER", "lines": []}))
+    said = failure(world.read())
+    assert said["reason"] == "модель не нашла ни шапки, ни строк" and [cause["code"] for cause in said["causes"]] == ["nothing_found"]
+    # An old record that says no more than which model read it: no reason — no `failure`, never an empty one.
+    assert failure(ScanReading(RecognisedUpd(), pages=(None,), causes=(Cause("read", "fallback", 1),))) is None
+
+
 def test_what_is_asked_again_without_a_parameter_has_what_is_left(monkeypatch):
     now, given = [0.0], []
 
