@@ -19,6 +19,8 @@ text layer too, and an item row of a УПД is recognisable by its own shape —
   «\\\\/», I as 1 when the digits after it spell the tape width, Cyrillic look-alikes in a Latin part, O / l between
   digits); a series code (fewer than 3 digits) takes the size and colour of the name: «МТ-2К 6,4/3,2 белая».
   `snap_articles` then replaces it with the known article it is (stock, purchasing, reference DB).
+* The seller's «XHP-4@JST» is article «XHP-4» of maker «JST» (`_split_maker`), and «км» is metres × 1000 on the shelf
+  (`invoice_quantity` / `invoice_unit` stay as invoiced).
 
 Pure: no I/O."""
 
@@ -30,6 +32,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 
 from app.shared.article_key import mark_fractions
+from app.shared.article_maker import split_article_maker
 from app.shared.doc_reader.quantities import RowCheck, RowMoney, check_rows
 
 from .word_search import article_key, fold
@@ -48,6 +51,7 @@ _UNIT_WORDS = (
     ("к-т", "компл"), ("набор", "набор"), ("кг", "кг"), ("пар", "пар"), ("лист", "лист"), ("м2", "м2"),
     ("пог", "м"), ("м", "м"), ("г", "г"), ("л", "л"),
 )
+_KM = re.compile(r"(?:км|километр[а-я]*)\.?", re.I)
 _UNIT = r"(?P<unit>шт|упак|уп|рул|бух|компл|к-т|набор|кг|пар|лист|пог\.?\s?м|м2|м|г|л)\.?(?![А-Яа-яЁё0-9])"
 # 1С prints the quantity with three decimals («3,000», «1 000,000»); a bare integer is taken only when that fails.
 _QTY = r"(?P<qty>\d{1,3}(?:\s\d{3})*,\d{3}|\d+(?:[,.]\d{1,3})?)(?=[\s|!\]}]|$)"
@@ -59,6 +63,10 @@ _ROW = re.compile(
 # A form without the OKEI column: the unit word and a quantity in 1С's «3,000» shape.
 _ROW_NO_OKEI = re.compile(
     _HEAD + r"(?P<name>\S.*?)[\s|!\]\-]+" + _UNIT + r"[\s|!\]‚,'`’]+(?P<qty>\d{1,3}(?:\s\d{3})*,\d{3})(?=[\s|!\]}]|$)"
+)
+# A row invoiced in «км» (OKEI 008): the word «км» is required, so no row of another unit is read differently.
+_ROW_KM = re.compile(
+    _HEAD + r"(?P<name>\S.*?)[\s|!\]\-]+(?:008[\s|!\]]+)?(?P<unit>км)\.?(?![А-Яа-яЁё0-9])[\s|!\]‚,'`’]*" + _QTY
 )
 _TABLE_END = re.compile(
     r"Всего\s+к\s+оплате|Итого|Товар\s*\(груз\)|Основание\s+передачи|Данные\s+о\s+транспорт|Руководитель|"
@@ -177,10 +185,12 @@ def _number(text: str) -> Decimal | None:
 
 def _unit(word: str | None, okei: str | None) -> str:
     word = (word or "").casefold()
+    if _KM.fullmatch(word):
+        return "км"
     for stem, unit in _UNIT_WORDS:
         if word.startswith(stem):
             return unit
-    return OKEI.get(okei or "", "шт")
+    return "км" if okei == "008" else OKEI.get(okei or "", "шт")
 
 
 def unit_of(text: str | None) -> str:
@@ -192,11 +202,13 @@ def unit_of(text: str | None) -> str:
     if word in OKEI:
         return OKEI[word]
     folded = word.casefold()
+    if word == "008" or _KM.fullmatch(folded):
+        return "км"
     return next((unit for stem, unit in _UNIT_WORDS if folded.startswith(stem)), word[:16])
 
 
 def _row(line: str):
-    return _ROW.match(line) or _ROW_NO_OKEI.match(line)
+    return _ROW.match(line) or _ROW_NO_OKEI.match(line) or _ROW_KM.match(line)
 
 
 def _wrapped_part(line: str) -> str:
@@ -321,6 +333,16 @@ def _size_and_colour(name: str, after: int) -> tuple[str, str]:
     return "", ""
 
 
+def _split_maker(article: str) -> tuple[str, str]:
+    """«XHP-4@JST» → («XHP-4», «JST»), by the rule of the «Поставка» screen (`splitArticleCell`): only a trailing
+    «@MAKER» splits. An e-mail, «@100», nothing before «@», two «@», a pack size or a note beside the maker — the text
+    stays as it is, with no maker."""
+    split = split_article_maker(article)
+    if not split.maker or split.pack_qty or split.note:
+        return article, ""
+    return split.article, split.maker
+
+
 def name_article(name: str) -> tuple[str, str, str]:
     """(the article read from the name, the name with that code fixed, the colour the article took or «»)."""
     name = _W.sub("W", name)
@@ -331,7 +353,8 @@ def name_article(name: str) -> tuple[str, str, str]:
     token, start = max(codes, key=lambda pair: (_score(pair[0]), -pair[1]))
     fixed = _fix_code(token, name)
     name = name[:start] + name[start:].replace(token, fixed, 1)
-    if sum(char.isdigit() for char in fixed) >= 3:
+    # «ARTICLE@MAKER» states the article whole: it is no series code that needs a size and a colour
+    if sum(char.isdigit() for char in fixed) >= 3 or _split_maker(fixed)[1]:
         return fixed, name, ""
     pack = find_pack(name)
     sized = name if pack is None else name[:pack.span[0]] + " " * (pack.span[1] - pack.span[0]) + name[pack.span[1]:]
@@ -381,13 +404,17 @@ def item_line(name: str, quantity: Decimal | None, unit: str, *, supplier_code: 
     («НШВ 10» of «НШВ 1.0») is refused: no article — the storekeeper gives it —, not what little the rules read."""
     printed = " ".join(str(name or "").split())
     read, name, colour = name_article(printed)
-    article = " ".join(str(article or "").split())[:255]
+    read, read_maker = _split_maker(read)
+    article, maker = _split_maker(" ".join(str(article or "").split())[:255])
     if not article or (read and _loose(read)[0].startswith(_loose(article)[0])):
-        article = read
+        article, maker = read, read_maker
     else:
         if contradicted_by_fraction(article, printed):
-            article = ""
+            article, maker = "", ""
         colour = ""
+    invoice_quantity, invoice_unit = quantity, unit
+    if unit == "км":
+        quantity, unit = None if quantity is None else quantity * 1000, "м"
     pack = find_pack(name)
     if pack is not None and not pack.explicit:
         pack = None
@@ -395,11 +422,12 @@ def item_line(name: str, quantity: Decimal | None, unit: str, *, supplier_code: 
         pack = _pieces_in_pack(name)
     total, total_unit, packs = _apply_pack(quantity, unit, pack)
     return UpdLine(
-        article=article, name=name, quantity=total, unit=total_unit, invoice_quantity=quantity, invoice_unit=unit,
+        article=article, name=name, quantity=total, unit=total_unit, invoice_quantity=invoice_quantity,
+        invoice_unit=invoice_unit,
         packs=packs, pack=f"{number_text(pack.size)} {pack.unit}" if pack else "", pack_kind=pack.kind if pack else "",
         supplier_code=str(supplier_code or "").strip()[:64], colour=colour, number=str(number or "").strip()[:16],
         short_name=" ".join(str(short_name or "").split())[:255], item_type=str(item_type or "").strip()[:255],
-        manufacturer=str(manufacturer or "").strip()[:255],
+        manufacturer=(str(manufacturer or "").strip() or maker)[:255],
     )
 
 
@@ -411,8 +439,11 @@ def line_from_item(name: str, code: str, unit_word: str, okei: str, quantity: De
     code = str(code or "").strip()
     line = item_line(name, quantity, _unit(unit_word, okei), supplier_code=code, **model)
     refused = not line.article and str(model.get("article") or "").strip()
-    article = line.article or (code[:64] if _is_code(code) and not refused else "")
-    return replace(line, article=article, source="файл ЭДО")
+    article, maker = line.article, ""
+    if not article and _is_code(code) and not refused:
+        article, maker = _split_maker(code)
+        article = article[:64]
+    return replace(line, article=article, manufacturer=line.manufacturer or maker, source="файл ЭДО")
 
 
 def expected_rows(numbers: Sequence[str]) -> int | None:
