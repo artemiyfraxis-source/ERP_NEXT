@@ -1125,3 +1125,39 @@ def test_confirm_not_ready_without_a_preview_token_is_refused(production):
     assert not isinstance(refused.value, stage_cascade.WorkedTasksConflict)
     assert "обновите предпросмотр" in str(refused.value)
     assert _world(sessions) == before and _rows(sessions) == []
+
+
+# ── «Отменён»: что останется открытым (обход 26.12.2026, PRJ-07) ────────────────────────────────────────────────
+
+
+def test_the_preview_of_a_cancellation_names_open_requests_reserves_and_tasks_and_writes_nothing(production):
+    factory, sessions = production
+    lot, other = _lot(sessions, "G-1", "A-1"), _lot(sessions, "G-2", "B-2")
+    picking = _request(sessions, "КБ1", lot, "5", status=FulfillmentStatus.UNDERFILLED)
+    waiting = _request(sessions, "КБ2", lot, "4", picked=False)
+    _request(sessions, "КБ3", lot, "3", status=FulfillmentStatus.CANCELLED, picked=False)
+    _request(sessions, "КБ3", lot, "3", status=FulfillmentStatus.DONE, picked=False, kind=FulfillmentKind.EXTRA)
+    _reserve(sessions, "КБ2", other, "2.5")
+    _task(factory, "КБ1", "ПЗ-0001", working=True)
+    _work(sessions, _task(factory, "КБ2", "ПЗ-0002"))
+    world, rows = _world(sessions), len(_rows(sessions))
+
+    preview = flow.preview_project_stage(_state(factory, sessions, value="Отменён"), "Отменён")
+
+    assert (preview["value"], preview["direction"], preview["error"], preview["kbs"], preview["close"]) == (
+        "Отменён", "none", "", [], [])
+    assert [(item["kind"], item["label"]) for item in preview["open"]] == [
+        ("kit_request", f"{picking.number} · КБ1 · Набирается · в резерве 1 поз."),
+        ("kit_request", f"{waiting.number} · КБ2 · Не начата"),
+        ("reserve", "КБ2 · B-2 · G-2 · 2,5 шт"),
+        ("task", "ПЗ-0001 · КБ1 · Жгут · идёт работа"),
+        ("task", "ПЗ-0002 · КБ2 · Жгут · сделано: операции: 12 шт сдано, коробки: 1"),
+    ]
+    assert (_world(sessions), len(_rows(sessions))) == (world, rows)
+
+
+def test_the_preview_of_a_cancellation_with_nothing_open(production):
+    factory, sessions = production
+    assert flow.preview_project_stage(_state(factory, sessions), "Отменён")["open"] == []
+    with pytest.raises(ProductionValidationError):  # one КБ is not cancelled this way: «Снять с заказа…»
+        flow.preview_project_stage(_state(factory, sessions, "КБ1"), "Отменён", "КБ1")

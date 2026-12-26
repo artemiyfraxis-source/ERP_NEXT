@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError } from "./api";
+import { ApiError, kitsetsApi, productionPlanApi } from "./api";
 import type { KbProgressChanges, KbProgressField, KbProgressState, StageCloseItem, StageKeepItem, StageNotReadyItem, StagePreview, StageWorkedConflict } from "./api";
 import { AutoTextarea } from "./AutoTextarea";
 import { ProjectWindow } from "./ProjectWindow";
@@ -319,6 +319,40 @@ function KbProgressDialog({ project, kb, loadProgress, applyProgress, onClose }:
   </ProjectWindow>;
 }
 
+/** Что отмена проекта не закрывает (`open` предпросмотра этапа «Отменён»): строка — номер, КБ, состояние, резерв. */
+interface LeftOpenItem { kind: string; id: string; label: string }
+
+const OPEN_GROUPS: Array<{ kind: string; title: string; where: string }> = [
+  { kind: "kit_request", title: "Заявки на комплектацию", where: "отменить — «Комплектация и выдача»" },
+  { kind: "reserve", title: "Резерв ГРН по спецификации", where: "снять — «Спецификация» проекта" },
+  { kind: "task", title: "Задания цеха", where: "отменить — «Ресурсное планирование»" },
+];
+
+/** null — сервер списка не дал (старый ответ). Карточка проекта открыта не всем, кому открыт план: им отвечает план. */
+async function loadLeftOpen(project: string, value: string): Promise<LeftOpenItem[] | null> {
+  const preview = await kitsetsApi.stagePreview(project, value).catch((reason: unknown) => {
+    if (reason instanceof ApiError && (reason.status === 403 || reason.status === 404)) return productionPlanApi.stagePreview(project, value);
+    throw reason;
+  }) as StagePreview & { open?: LeftOpenItem[] };
+  return Array.isArray(preview?.open) ? preview.open : null;
+}
+
+function LeftOpenPart({ items }: { items: LeftOpenItem[] | null | undefined }) {
+  if (items === undefined) return <div className="page-sub" role="status">Смотрю, что останется открытым…</div>;
+  if (items === null) return <div className="page-sub" role="status">Что останется открытым, прочитать не удалось — после отмены проверьте «Комплектация и выдача» и «Ресурсное планирование».</div>;
+  if (!items.length) return <div className="page-sub" role="status">Открытых заявок на комплектацию, резерва и заданий цеха у проекта нет.</div>;
+  return <section className="warning-inline stage-cascade" role="status" aria-label="Останется открытым">
+    <h3>Отмена это не закроет — закройте сами:</h3>
+    <ul className="stage-cascade-list">{OPEN_GROUPS.map(({ kind, title, where }) => {
+      const rows = items.filter((item) => item.kind === kind);
+      return rows.length > 0 && <li key={kind}><details open={rows.length <= OPEN_LIMIT}>
+        <summary><b>{title}: {rows.length}</b> <span className="muted">({where})</span></summary>
+        <ul>{rows.map((row) => <li key={row.id}>{row.label}</li>)}</ul>
+      </details></li>;
+    })}</ul>
+  </section>;
+}
+
 /** Закрытие проекта («Отменён») — только через это окно: подтверждение и обязательная причина, она уходит в журнал
  *  проекта («Статус проекта · Отменён — причина»). Вернуть проект — «Вернуть в работу» в меню статуса. */
 export function ProjectCloseDialog({ project, value, apply, onClose }: {
@@ -331,6 +365,13 @@ export function ProjectCloseDialog({ project, value, apply, onClose }: {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [leftOpen, setLeftOpen] = useState<LeftOpenItem[] | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    setLeftOpen(undefined);
+    loadLeftOpen(project, value).catch(() => null).then((items) => { if (live) setLeftOpen(items); });
+    return () => { live = false; };
+  }, [project, value]);
   const action = value === "Отменён" ? "Отменить проект" : `Закрыть проект: ${value}`;
 
   async function submit() {
@@ -345,9 +386,10 @@ export function ProjectCloseDialog({ project, value, apply, onClose }: {
   return <ProjectWindow title={`${action} ${project}?`} label={`${action} ${project}`} busy={busy} close={onClose} dirty={Boolean(reason.trim())}
     onSubmit={() => void submit()} primary={{ label: busy ? "Закрываю…" : verb, disabled: !reason.trim(), hint: "нужна причина", danger: true }}>
       <div className="page-sub">Проект уйдёт в «Закрытые». Вернуть его можно в меню статуса: «Вернуть в работу».</div>
+      <LeftOpenPart items={leftOpen} />
       <div className="stage-dialog-body">
         <label className="wide">Причина (обязательно)
-          <AutoTextarea aria-label="Причина отмены проекта" autoFocus value={reason} onChange={setReason} maxRows={4} readOnly={busy}
+          <AutoTextarea aria-label="Причина отмены проекта" data-autofocus="" value={reason} onChange={setReason} maxRows={4} readOnly={busy}
             placeholder="например: заказчик отказался от заказа" />
         </label>
       </div>

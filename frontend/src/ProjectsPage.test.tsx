@@ -738,13 +738,14 @@ describe("ProjectsPage", () => {
     expect(screen.getByRole("tab", { name: "Где сейчас", selected: true })).toBeInTheDocument();
   });
 
-  it("shows purposes in words, its own text when the calculation cannot be read, and asks before closing a filled window", async () => {
+  it("shows purposes in words, the server's reason of a 503 as it is, and asks before closing a filled window", async () => {
+    let loadRefusal = "Расчёт по ссылке сейчас не читается: чтение Google Таблиц на сервере не настроено. Сообщите администратору.";
     const fetchMock = vi.mocked(fetch);
     const base = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (input, init) => {
       const url = String(input);
       if (url === "/api/requests/schema") return json({ purposes: ["RND", "FRX", "Обеспечение производства"], delivery_points: ["Москва"] });
-      if (url === "/api/techcards/kitsets/load") return json({ detail: "Чтение расчёта по ссылке не настроено — вставьте диапазон листа ЗКП вручную (ниже)." }, 503);
+      if (url === "/api/techcards/kitsets/load") return json({ detail: loadRefusal }, 503);
       return base(input, init);
     });
     render(<ProjectsPage principal={{ ...editor, permissions: { projects: "edit" as const, newrequest: "edit" as const } }} />);
@@ -757,7 +758,11 @@ describe("ProjectsPage", () => {
     fireEvent.change(within(dialog).getByLabelText("Ссылка на расчёт"), { target: { value: "https://docs.google.com/spreadsheets/d/1AbC/edit" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Создать проект и заявки" }));
     expect(await within(dialog).findByText(/Расчёт по ссылке сейчас не читается/)).toBeTruthy();
-    expect(dialog.textContent).not.toMatch(/ниже/);
+    // Другая причина 503 не выдаётся за ненастроенный Google.
+    loadRefusal = "Производство занято другим запросом — повторите позже";
+    fireEvent.click(within(dialog).getByRole("button", { name: "Создать проект и заявки" }));
+    expect(await within(dialog).findByText(loadRefusal)).toBeTruthy();
+    expect(within(dialog).queryByText(/Google/)).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "Отмена" }));
     expect(within(dialog).getByText("Закрыть без сохранения? Введённое пропадёт.")).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть без сохранения" }));

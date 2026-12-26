@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  ApiError,
   kitsetsApi,
   requestsApi,
   type KitsetLoadResult,
@@ -170,10 +169,7 @@ function CreateFromCalc({ canRequest, close, done }: {
       done(res.project, `Проект «${res.project}»: сборок ${res.assemblies}, позиций ${res.lines}` + (made ? `, ${made}` : "")
         + (problems.length ? ` · ${problems.join(" · ")}` : ""), problems.length > 0);
     } catch (reason) {
-      // Сервер пишет текст для «Оформить заявку → Из расчёта» («вставьте диапазон … ниже») — здесь такого поля нет.
-      setError(reason instanceof ApiError && reason.status === 503
-        ? "Расчёт по ссылке сейчас не читается: чтение Google Таблиц на сервере не настроено. Сообщите администратору."
-        : message(reason, "Проект не заведён"));
+      setError(message(reason, "Проект не заведён"));
     } finally { setBusy(false); }
   }
 
@@ -182,7 +178,7 @@ function CreateFromCalc({ canRequest, close, done }: {
     onSubmit={() => void submit()} primary={{ label: busy ? "Читаю расчёт…" : withRequests ? "Создать проект и заявки" : "Создать проект" }}>
     <fieldset className="pw-group"><legend>Заказ</legend>
       <div className="form-grid">
-        <label className="wide">Ссылка на расчёт<input aria-label="Ссылка на расчёт" autoFocus value={url} placeholder="https://docs.google.com/spreadsheets/…" onChange={(event) => setUrl(event.target.value)} /></label>
+        <label className="wide">Ссылка на расчёт<input aria-label="Ссылка на расчёт" data-autofocus="" value={url} placeholder="https://docs.google.com/spreadsheets/…" onChange={(event) => setUrl(event.target.value)} /></label>
         <label>№ проекта<input value={form.number} placeholder="пусто — из расчёта" onChange={(event) => setForm({ ...form, number: event.target.value })} /></label>
         <label>Дедлайн<input type="date" min={today} value={form.deadline} onChange={(event) => { setForm({ ...form, deadline: event.target.value }); setPastAsked(false); }} /></label>
       </div>

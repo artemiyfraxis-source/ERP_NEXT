@@ -42,7 +42,7 @@ from app.modules.fulfillment.application import (
 )
 from app.modules.fulfillment.domain import (
     DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError, ItemNeed,
-    MANUAL_UNIT_NOTE, item_index_key, item_line_key, kb_quantity_of,
+    MANUAL_UNIT_NOTE, item_index_key, item_line_key, kb_of, kb_quantity_of,
 )
 from app.modules.procurement.application import (
     ConcurrentProcurementUpdate,
@@ -165,7 +165,10 @@ from app.modules.techcards.kitsets import (
     nothing_to_pick,
     item_id,
     project_key,
+    customer_is_lead_title,
     customer_is_placeholder,
+    index_key,
+    same_content,
     project_number_valid,
     supply_lines,
     refresh_from_calc,
@@ -173,9 +176,10 @@ from app.modules.techcards.kitsets import (
 from app.modules.techcards.project_cards import ProjectTechcard, TechcardStatus
 from app.shared.events import AuditEvent
 from app.shared.advisory_lock import lock_project_run
-from app.shared.file_types import stored_content_type
+from app.shared.file_types import sniffed_type, stored_content_type
 from app.shared.identity import Actor
 from app.workflows.production_plan import excluded_indexes, issued_runs, kit_stage_facts, project_kits
+from app.workflows.kitset_refresh import settle_kbs
 from app.workflows.run_journal import record_run_changes
 
 
@@ -228,7 +232,7 @@ class LoadKitsetResult:
     ship_error: str = ""
     ship_to_error: str = ""
     deadline_error: str = ""
-    # «Обновить из расчёта»: what of the stored rows was not kept as it stood (`refresh_from_calc`).
+    # «Обновить из расчёта»: what changed, what was kept against the calculation, which КБ left it — sentences.
     notes: tuple[str, ...] = ()
 
 
@@ -240,6 +244,11 @@ def _audit(uow, project: str, event_type: str, actor: Actor, now: datetime, deta
 
 
 _log = logging.getLogger(__name__)
+
+
+CALC_NOT_READABLE = (
+    "Расчёт по ссылке сейчас не читается: чтение Google Таблиц на сервере не настроено. Сообщите администратору."
+)
 
 
 class CalcSheetsReader(Protocol):
@@ -255,7 +264,13 @@ def read_calc_by_link(url: str, reader: Callable[[], CalcSheetsReader]):
     spreadsheet_id = spreadsheet_id_from_url(link)
     if not spreadsheet_id:
         raise KitsetValidationError(f"Не похоже на ссылку Google Таблицы: {link}")
-    title, sheets = reader().read_sheets(spreadsheet_id, (PROJECT_SHEET, SPEC_SHEET))
+    try:
+        title, sheets = reader().read_sheets(spreadsheet_id, (PROJECT_SHEET, SPEC_SHEET))
+    except CalcSheetError as error:
+        if error.kind != "config":
+            raise
+        # The reader's own words send the person to a field of «Оформить заявку» («вставьте диапазон … ниже»).
+        raise CalcSheetError(CALC_NOT_READABLE, kind="config") from error
     data = parse_calc_sheets(sheets, title, link)
     ops = read_calc_ops(link, [assembly.index for assembly in data.assemblies], reader)
     if ops is None:
@@ -437,10 +452,22 @@ def load_kitset(
             raise KitsetAlreadyExists(f"Проект {current.project} уже заведён")
         if not command.create_only and partner_managed(uow, data.project):
             raise KitsetPartnerManaged(PARTNER_MANAGED_MESSAGE)
+        customer_note = ""
         if customer_is_placeholder(data.customer):
             if current is None or customer_is_placeholder(current.customer):
                 raise KitsetValidationError("Не заполнен заказчик (ЗКЗ!B3) — заполните его в расчёте")
             data = replace(data, customer=current.customer)
+            customer_note = f"Заказчик в расчёте (ЗКЗ!B3) не заполнен, оставлен «{current.customer}»."
+        if customer_is_lead_title(data.customer) and not command.create_only:  # the partner's feed creates as before
+            if current is None:
+                raise KitsetValidationError(
+                    "Вместо заказчика в расчёте (ЗКЗ!B3) — название обращения из CRM. Впишите туда заказчика и повторите")
+            customer_note = "Вместо заказчика в расчёте (ЗКЗ!B3) — название обращения из CRM"
+            if customer_is_placeholder(current.customer) or customer_is_lead_title(current.customer):
+                customer_note += ". Впишите туда заказчика."
+            else:
+                data = replace(data, customer=current.customer)
+                customer_note += f", оставлен «{current.customer}»."
         if current is not None:
             if not number and current.calc_source.strip():
                 current_id = drive_file_id(current.calc_source)
@@ -457,18 +484,32 @@ def load_kitset(
                     )
             data = replace(data, project=current.project)
         kitset, notes = refresh_from_calc(data, current, who=command.actor.name, now=command.now)
-        try:
-            uow.kitsets.save(kitset, expected_version=current.version if current is not None else None)
-        except KitsetVersionConflict as error:
-            raise ConcurrentKitsetUpdate("Карточка проекта изменена конкурентно — обновите") from error
-        # Тираж из расчёта — тоже запись «было → стало» в журнале, в этой же транзакции (ревью #1343, B2).
-        record_run_changes(uow, current, kitset, reason="из расчёта", who=command.actor.name, now=command.now)
-        _audit(uow, kitset.project, "techcards.kitset_loaded", command.actor, command.now, {
-            "assemblies": str(len(kitset.assemblies)), "lines": str(kitset.lines),
-            **({"notes": " ".join(notes)} if notes else {}),  # a ГРН taken off a row is findable after the screen is closed
-        })
-        uow.commit()
-    result = LoadKitsetResult(project=kitset.project, assemblies=len(kitset.assemblies), lines=kitset.lines, notes=notes)
+        journaled = False
+        if current is not None:
+            kitset, left, journaled = settle_kbs(
+                uow, current, kitset, {index_key(item.index) for item in data.assemblies},
+                actor=command.actor, now=command.now,
+            )
+            notes = (*left, *([customer_note] if customer_note else []), *notes)
+        changed = current is None or not same_content(kitset, current)
+        if changed:
+            try:
+                uow.kitsets.save(kitset, expected_version=current.version if current is not None else None)
+            except KitsetVersionConflict as error:
+                raise ConcurrentKitsetUpdate("Карточка проекта изменена конкурентно — обновите") from error
+            # Тираж из расчёта — тоже запись «было → стало» в журнале, в этой же транзакции (ревью #1343, B2).
+            record_run_changes(uow, current, kitset, reason="из расчёта", who=command.actor.name, now=command.now)
+        else:
+            kitset = current  # the calculation says what the card holds: no write, no new version
+        if changed or journaled:
+            _audit(uow, kitset.project, "techcards.kitset_loaded", command.actor, command.now, {
+                "assemblies": str(len(kitset.live_assemblies)), "lines": str(kitset.lines),
+                **({"notes": " ".join(notes)} if notes else {}),  # findable after the screen is closed
+            })
+            uow.commit()
+    result = LoadKitsetResult(
+        project=kitset.project, assemblies=len(kitset.live_assemblies), lines=kitset.lines, notes=notes,
+    )
 
     # Проект — в реестр ERP: одна сущность, а не параллельный список. Существующий не трогаем.
     if production_uow is not None:
@@ -1404,7 +1445,54 @@ class ProjectStageChange:
         return stage_change_payload(self.state, self.plan, self.cascade)
 
 
+_OPEN_KITS = frozenset({
+    FulfillmentStatus.NEW, FulfillmentStatus.UNDERFILLED, FulfillmentStatus.COMPLETE, FulfillmentStatus.READY,
+    FulfillmentStatus.PARTLY_ISSUED,
+})
+
+
+def _left_open(state: ProjectStageState) -> list[dict[str, str]]:
+    """What closing the project leaves as it is, and a person has to close: its kit requests on the kitting board (with
+    the positions that hold a reserve), the reserves of its specification rows and the shop tasks still launched."""
+    canon = normalize_project_number(state.project)
+    facts, rows = state.cascade, []
+
+    def add(kind: str, item_id: object, *parts: str) -> None:
+        rows.append({"kind": kind, "id": str(item_id), "label": " · ".join(part for part in parts if part)})
+
+    for request in sorted(facts.requests, key=lambda item: item.number):
+        if request.status in _OPEN_KITS and normalize_project_number(project_from_purpose(request.purpose)) == canon:
+            held = sum(1 for line in request.lines if line.reserved > 0)
+            add("kit_request", request.id, request.number, kb_of(request.purpose), request.status.word,
+                f"в резерве {held} поз." if held else "")
+    for reserve in sorted(facts.reserves, key=lambda item: (item.item_index, item.article)):
+        if reserve.active and normalize_project_number(reserve.project) == canon:
+            add("reserve", reserve.id, reserve.item_index, reserve.article, reserve.grn,
+                f"{kit_number_payload(reserve.quantity)} {reserve.unit}".replace(".", ",").strip())
+    for task in sorted(facts.tasks, key=lambda item: item.number):
+        if task.status is ProductionStatus.RUNNING and normalize_project_number(task.project) == canon:
+            work = facts.work.get(task.id)
+            done = work.text() if work is not None and work.done else ""
+            add("task", task.id, task.number, task.item, str(task.name or "").strip(),
+                "идёт работа" if task.id in facts.busy else "", f"сделано: {done}" if done else "")
+    return rows
+
+
+def _preview_closing(state: ProjectStageState, value: str) -> dict[str, Any]:
+    """«Отменён» before it is written, in the shape of a stage preview (the same request of the screen): no КБ changes its
+    stage and nothing is closed; `open` — what stays open."""
+    return {
+        "project": state.project, "value": value, "kb": "", "direction": "none", "reason_required": True, "error": "",
+        "message": "", "terminal": state.terminal,
+        "blocker": state.blocker.type if state.blocker is not None else "", "kbs": [], "warnings": [],
+        **stage_cascade.cascade_payload(stage_cascade.StageCascade()), "preview_token": "", "open": _left_open(state),
+    }
+
+
 def preview_project_stage(state: ProjectStageState, value: str, kb: str = "") -> dict[str, Any]:
+    closing = str(value or "").strip()
+    if closing in PROJECT_TERMINALS and not str(kb or "").strip():
+        return _preview_closing(state, closing)
     return stage_change_payload(state, plan_stage_change(state.kits, value, kb))
 
 
@@ -2637,6 +2725,33 @@ def _purge_requests(
 # ── КД (TcKd.gs) ────────────────────────────────────────────────────────
 
 
+# What the КД of a КБ may be: drawings and models of any CAD, pictures, office documents, archives.
+DOCUMENT_EXTENSIONS = frozenset(
+    "pdf dwg dxf dwt dwf dwfx dgn cdw cdt frw spw kdw m3d a3d t3d sldprt sldasm slddrw ipt iam idw ipn prt asm drw par psm "
+    "catpart catproduct catdrawing step stp iges igs stl obj 3mf 3dm x_t x_b sat jt vsd vsdx sch schdoc pcb pcbdoc brd "
+    "kicad_sch kicad_pcb gbr ger drl png jpg jpeg jfif gif bmp tif tiff webp heic heif svg eps ai cdr psd djvu djv "
+    "doc docx docm rtf odt txt md csv tsv xls xlsx xlsm xlsb ods ppt pptx odp xps oxps xml json html htm eml msg "
+    "zip rar 7z tar gz tgz".split()
+)
+
+
+def _check_document_type(name: str, content: bytes) -> None:
+    """Refused by the extension (обход 26.12.2026, PRJ-30: an .exe became КД). A name without one («ФРКС.685631.001 СБ»
+    ends with a designation, not an extension) passes when its bytes are a PDF or a picture."""
+    plain = re.sub(r"\.\d+$", "", name)  # Creo numbers its versions after the extension: «bracket.prt.12»
+    found = re.search(r"\.(?=\w*[a-z])([a-z0-9_]{1,10})$", plain, flags=re.I)
+    extension = found[1].casefold() if found else ""
+    if extension in DOCUMENT_EXTENSIONS or (not extension and sniffed_type(content) is not None):
+        return
+    if not extension:
+        raise KitsetValidationError(
+            f"Файл «{name or 'без имени'}» не приложен: у имени нет расширения, а по содержимому это не PDF и не картинка. "
+            "Допишите расширение и приложите снова.")
+    raise KitsetValidationError(
+        f"Файл «{name}» не приложен: .{extension} — не чертёж и не документ. Подходят PDF, файлы САПР (DWG, DXF, CDW, "
+        "STEP…), картинки, документы Word и Excel, архивы.")
+
+
 def attach_document(
     project: str, index: str, file_name: str, content_type: str, content: bytes, actor: Actor, now: datetime,
     techcards_uow: Callable[[], TechcardsUnitOfWork], audit_extra: dict[str, str] | None = None,
@@ -2651,6 +2766,7 @@ def attach_document(
         raise KitsetValidationError("Файл не передан")
     if len(content) > MAX_DOCUMENT_BYTES:
         raise KitsetValidationError("Файл КД больше 20 МБ")
+    _check_document_type(str(file_name or "").strip(), content)
     with techcards_uow() as uow:
         kitset = uow.kitsets.get(project)
         if kitset is None:

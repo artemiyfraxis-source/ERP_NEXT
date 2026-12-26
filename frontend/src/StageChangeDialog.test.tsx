@@ -395,3 +395,55 @@ describe("ProjectCloseDialog — отмена проекта с причиной
     expect(onClose).not.toHaveBeenCalled();
   });
 });
+
+describe("ProjectCloseDialog — что отмена не закроет (обход 26.12.2026, PRJ-07)", () => {
+  const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  const open = [
+    { kind: "kit_request", id: "r1", label: "REQ.26.0000004 · КБ1 · Набирается · в резерве 3 поз." },
+    { kind: "task", id: "t1", label: "ПЗ-0083 · КБ1 · Жгут · идёт работа" },
+  ];
+  const show = (project = "803К.1") => render(<ProjectCloseDialog project={project} value="Отменён" apply={vi.fn()} onClose={vi.fn()} />);
+
+  it("lists open kit requests with their reserve and shop tasks, and where to close them", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => { calls.push(decodeURIComponent(String(input))); return answer({ open }); }));
+    show();
+    const part = await screen.findByRole("status", { name: "Останется открытым" });
+    expect(part).toHaveTextContent("Заявки на комплектацию: 1 (отменить — «Комплектация и выдача»)");
+    expect(part).toHaveTextContent("REQ.26.0000004 · КБ1 · Набирается · в резерве 3 поз.");
+    expect(part).toHaveTextContent("Задания цеха: 1 (отменить — «Ресурсное планирование»)");
+    expect(part).not.toHaveTextContent("Резерв ГРН");
+    expect(calls).toEqual(["/api/techcards/kitsets/803К.1/status/preview?value=Отменён&kb="]);
+  });
+
+  it("says so when nothing is open", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => answer({ open: [] })));
+    show();
+    expect(await screen.findByText(/Открытых заявок на комплектацию, резерва и заданий цеха у проекта нет/)).toBeTruthy();
+  });
+
+  it.each([["old server", 422, { detail: "Неизвестный этап" }], ["old shape", 200, { kbs: [] }]])("%s: says it could not read the list, never «ничего нет», and still cancels", async (_name, status, body) => {
+    vi.stubGlobal("fetch", vi.fn(async () => answer(body, status as number)));
+    const apply = vi.fn(async () => undefined);
+    render(<ProjectCloseDialog project="803К.1" value="Отменён" apply={apply} onClose={vi.fn()} />);
+    expect(await screen.findByText(/прочитать не удалось/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Причина отмены проекта"), { target: { value: "заказчик отказался" } });
+    fireEvent.click(screen.getByRole("button", { name: "Отменить проект 803К.1" }));
+    await waitFor(() => expect(apply).toHaveBeenCalledWith("заказчик отказался"));
+  });
+
+  it("without the right to projects asks the plan; a late answer about another project is not shown", async () => {
+    const pending: Array<(value: Response) => void> = [];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = decodeURIComponent(String(input));
+      if (url.includes("803К.1")) return new Promise<Response>((resolve) => pending.push(resolve));
+      return Promise.resolve(url.startsWith("/api/techcards") ? answer({ detail: "нет доступа" }, 403) : answer({ open: [open[1]] }));
+    }));
+    const { rerender } = show();
+    rerender(<ProjectCloseDialog project="804К.1" value="Отменён" apply={vi.fn()} onClose={vi.fn()} />);
+    expect(await screen.findByText("ПЗ-0083 · КБ1 · Жгут · идёт работа")).toBeTruthy();
+    pending.forEach((resolve) => resolve(answer({ open: [open[0]] })));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByText(/REQ\.26\.0000004/)).toBeNull();
+  });
+});
