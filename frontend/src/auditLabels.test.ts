@@ -388,3 +388,9 @@ it("shows how many cards and shipments a decision of the directory touched", () 
   expect(auditDetails({ project: "901К.1", before_phone: "+7 900 000-00-01", after_phone: "+7 900 000-00-02" }, "shipping.head_followed_record")).toBe(
     "проект: 901К.1 · телефон было: +7 900 000-00-01 · телефон стало: +7 900 000-00-02");
 });
+
+it("names a shipment left as printed when the directory changed its card", () => {
+  expect(auditEventName("shipping.head_frozen")).toBe("Отправка: зафиксирована прежняя доставка");
+  expect(auditDetails({ project: "901К.1", kept: "г. Тула, ул. Мира, д. 1", card_now: "г. Тула, ул. Мира, д. 100" }, "shipping.head_frozen")).toBe(
+    "проект: 901К.1 · оставлено: г. Тула, ул. Мира, д. 1 · в карточке или справочнике теперь: г. Тула, ул. Мира, д. 100");
+});

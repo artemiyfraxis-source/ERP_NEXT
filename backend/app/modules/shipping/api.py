@@ -33,7 +33,7 @@ from .application import (
     RequestedGood, StockLotRequest, RollbackAcceptanceCommand, RollbackShippedCommand, SetProjectAddresseeCommand, SetRequestedCommand, SetTkNoteCommand, ShipmentCommand,
     ShipCommand, ShippingConflict, ShippingPermissionError, UnitOfWork, UnpickCommand, UpdUpload, UpdateDocumentsCommand, cancel_shipment,
     close_shipment, correct_shipment_history, create_shipment, drop_project, edit_shipment_head, issue_document, lay_out_shipment, mark_shipped, pack_project,
-    pack_shipment, pick_shipment, queue_project, register_good, rollback_acceptance, rollback_shipped, set_project_addressee, set_requested, set_tk_note,
+    pack_shipment, pick_shipment, queue_project, register_good, rollback_acceptance, rollback_shipped, store_project_addressee, kept_notice, set_requested, set_tk_note,
     ship_project, unpick_line, update_documents,
 )
 from .customers_api import add_customer_routes
@@ -528,11 +528,14 @@ def _pickup_warnings(typed: dict, terms: DeliveryTerms | None) -> list[str]:
 
 
 def _reprint_warnings(before: Shipment | None, after: Shipment) -> list[str]:
-    """В отправку с выданными документами выбрали запись справочника, и данные доставки стали другими: на бумаге — прежние."""
-    papers = [number for number in (after.pl_number, after.dn_number) if number]
-    if before is None or not papers or before.delivery() == after.delivery():
+    """В отправку, которая уже на бумаге или у ТК, выбрали запись справочника или взяли доставку КБ заново, и данные стали
+    другими: на бумаге — прежние."""
+    if before is None or before.delivery() == after.delivery():
         return []
-    return [f"Данные доставки изменены: перепечатайте {', '.join(papers)}"]
+    papers = [number for number in (after.pl_number, after.dn_number) if number]
+    if papers:
+        return [f"Данные доставки изменены: перепечатайте {', '.join(papers)}"]
+    return [f"Данные доставки изменены, а трек {after.track_number} записан по прежним: проверьте его"] if after.track_number.strip() else []
 
 
 def _beyond_order(operation):
@@ -852,11 +855,12 @@ def save_project_addressee(
 ) -> dict:
     fields = payload.model_dump(exclude={"project", "version"}, exclude_unset=True)
     fields = {key: value.value if hasattr(value, "value") else value for key, value in fields.items()}
-    addressee = _run(lambda: set_project_addressee(SetProjectAddresseeCommand(
+    addressee, kept = _run(lambda: store_project_addressee(SetProjectAddresseeCommand(
         project=payload.project, fields=fields, expected_version=payload.version,
         actor=principal.actor, now=now,
     ), uow_factory()))
-    return {"addressee": _addressee_results([addressee], uow_factory)[0], "warnings": _pickup_warnings(fields, addressee.terms)}
+    return {"addressee": _addressee_results([addressee], uow_factory)[0],
+            "warnings": [*_pickup_warnings(fields, addressee.terms), *filter(None, [kept_notice(kept)])]}
 
 
 @router.get("/shipments")
@@ -954,7 +958,7 @@ def documents(shipment_id: UUID, payload: DocumentsPayload, principal: Annotated
 def head(shipment_id: UUID, payload: HeadPayload, principal: Annotated[Principal, Depends(shipping_editor_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
     fields = {key: getattr(payload, key) for key in payload.model_fields_set if key not in {"version", "refresh_delivery"}}
     before = None
-    if any(fields.get(key) for key in ID_FIELDS):
+    if payload.refresh_delivery or any(fields.get(key) for key in ID_FIELDS):
         with uow_factory() as uow: before = uow.shipments.get(shipment_id)
     shipment = _run(lambda: edit_shipment_head(EditHeadCommand(
         shipment_id=shipment_id, expected_version=payload.version, actor=principal.actor, now=now, fields=fields,

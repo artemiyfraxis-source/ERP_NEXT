@@ -41,11 +41,18 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    held = sum(op.get_bind().execute(sa.text(
-        f"SELECT count(*) FROM {table} WHERE {' OR '.join(f'{mark} IS NOT NULL' for mark in MARKS.values())}")).scalar_one() for table in TABLES)
+    marked = " OR ".join(f"{mark} IS NOT NULL" for mark in MARKS.values())
+
+    def count(table: str, where: str = "") -> int:
+        return op.get_bind().execute(sa.text(f"SELECT count(*) FROM {table} WHERE ({marked}){where}")).scalar_one()
+
+    held = sum(count(table) for table in TABLES)
     if held:
-        raise RuntimeError(f"Откат 0280 невозможен: ссылок, поставленных разбором справочника, — {held}. "
-                           "Верните решения в «Не разобрано» или восстановите копию базы до обновления.")
+        gone = count("shipments", " AND status IN ('Отгружена', 'Закрыта', 'Отменена')")
+        raise RuntimeError(
+            f"Откат 0280 невозможен: ссылок, поставленных разбором справочника, — {held}, из них в уехавших, закрытых и отменённых "
+            f"отправках — {gone}. " + ("Такие отправки не меняются и возвратом решений не освобождаются: восстановите копию базы до обновления."
+                                       if gone else "Их снимет возврат этих решений в «Не разобрано» на карточках заказчиков."))
     for table in TABLES:
         for mark in MARKS.values():
             op.drop_index(f"ix_{table}_{mark}", table_name=table)

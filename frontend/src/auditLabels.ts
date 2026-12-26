@@ -436,6 +436,7 @@ const EVENT_NAMES: Record<string, string> = {
   "shipping.addressee_followed_record": "Адрес отгрузки изменён вслед за справочником",
   "shipping.item_addressee_followed_record": "Адрес позиции изменён вслед за справочником",
   "shipping.head_followed_record": "Отправка изменена вслед за справочником",
+  "shipping.head_frozen": "Отправка: зафиксирована прежняя доставка",
   "shipping.customer_project_unlinked": "Проект отвязан от заказчика: на нём другое название",
   "techcards.assembly_draft_created": "Черновик сборки создан",
   "techcards.assembly_draft_finalised": "Черновик сборки оформлен",
@@ -676,6 +677,7 @@ const DETAIL_LABELS: Record<string, string> = {
   before_receiver: "получатель было", after_receiver: "получатель стало", before_shipping_point: "адрес отгрузки было",
   after_shipping_point: "адрес отгрузки стало", before_terms: "условия было", after_terms: "условия стало",
   before_upd_type: "тип УПД было", after_upd_type: "тип УПД стало", schema: "схема", total: "всего",
+  card_now: "в карточке или справочнике теперь",
   job_title: "должность", qualification: "квалификация", personnel_number: "таб. №", manager: "руководитель", active: "активен",
 };
 

@@ -23,11 +23,13 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 import app.main  # noqa: F401 — вся схема
 from app.modules.shipping.api import _run
-from app.modules.shipping.application import SetProjectAddresseeCommand, set_project_addressee
+from app.modules.shipping.application import (
+    SetProjectAddresseeCommand, SetTkNoteCommand, UpdateDocumentsCommand, set_project_addressee, set_tk_note, update_documents,
+)
 from app.modules.shipping.customers_api import HISTORY_EVENTS
 from app.modules.shipping.customers_application import (
     ADDRESS, CONTACT, By, add_record, archive_customer, claim_customer_name, create_customer, create_from_name, edit_customer,
-    edit_record, set_main_record, sort_value,
+    edit_record, return_value, set_main_record, sort_value,
 )
 from app.modules.shipping.customers_infrastructure import (
     CustomerAddressRow, CustomerContactRow, CustomerNameRow, CustomerProjectRow, CustomerRow, CustomerUseRow, SqlAlchemyCustomerDirectory,
@@ -37,7 +39,7 @@ from app.modules.shipping.infrastructure import (
     SqlAlchemyShippingUnitOfWork,
 )
 from app.shared.identity import Actor
-from app.shared.persistence import AuditEventRow, Base
+from app.shared.persistence import AuditEventRow, Base, OutboxMessageRow
 
 NOW = datetime(2026, 12, 25, 10, 0)
 BY = By(Actor(id=UUID(int=1), name="Менеджер", department="Продажи"), NOW)
@@ -54,7 +56,8 @@ def _create_tables(engine) -> None:
     """Только таблицы справочника, те, что с ним работают, и их родители: вся схема на каждый тест — минуты."""
     needed, queue = set(), [row_class.__table__ for row_class in (
         CustomerRow, CustomerNameRow, CustomerAddressRow, CustomerContactRow, CustomerUseRow, CustomerProjectRow, FinishedGoodRow,
-        ShipmentRow, ShipmentLineRow, ShipmentLineLotRow, ShipmentBoxRow, ProjectAddresseeRow, ItemAddresseeRow, AuditEventRow)]
+        ShipmentRow, ShipmentLineRow, ShipmentLineLotRow, ShipmentBoxRow, ProjectAddresseeRow, ItemAddresseeRow, AuditEventRow,
+        OutboxMessageRow)]
     while queue:
         table = queue.pop()
         if table not in needed:
@@ -509,6 +512,47 @@ def test_a_card_retyped_while_its_value_is_sorted(sessions, card_first):
         assert card.shipping_point == "г. Тула, ул. Другая, д. 4" or isinstance(card.address_id, UUID)
         if "Другая" in card.shipping_point:
             assert (card.address_id, card.address_value_id) == (None, None)
+
+
+@pytest.mark.parametrize("back", [False, True])  # разбор ставит ссылку; возврат её снимает
+@pytest.mark.parametrize("sort_first", [True, False])
+@pytest.mark.parametrize("step", ["documents", "tk_note"])
+def test_a_shipment_worked_on_while_a_value_is_sorted_loses_no_reference(sessions, step, sort_first, back):
+    """Документы или комментарий ТК пишут вместе с разбором: чужая запись не стирает ссылку и не возвращает снятую."""
+    owner, place = _owned_place(sessions)
+    shipment_id = uuid4()
+    with sessions() as session:
+        good = session.scalar(select(FinishedGoodRow))
+        session.add(ShipmentRow(**{**SHIPMENT, "id": shipment_id, "number": "ОТГ-1", "customer": "Ромашка", "receiver": "Склад",
+                                   "shipping_point": "г Тула, ул Мира, д 1", "tk_note": "", "inherited_fields": "", "delivery_snapshot_at": NOW}))
+        session.flush()
+        session.add(ShipmentLineRow(id=uuid4(), shipment_id=shipment_id, finished_good_id=good.id, position=0, project="901К.1", item_index="КБ1",
+                                    article="A", name="Жгут", requested=1, picked=0, unit="шт"))
+        value = CustomerUseRow(id=uuid4(), customer_id=owner, kind="address", key="г тула ул мира д 1", value="г Тула, ул Мира, д 1",
+                               uses=1, last_used_at=NOW, version=1)
+        session.add(value)
+        session.commit()
+    if back:
+        sort_value(owner, value.id, 1, "same", BY, SqlAlchemyShippingUnitOfWork(sessions), record_id=place)
+
+    def settle(uow):
+        return return_value(owner, value.id, 2, BY, uow) if back else sort_value(owner, value.id, 1, "same", BY, uow, record_id=place)
+
+    def work(uow):
+        common = {"shipment_id": shipment_id, "expected_version": 1, "actor": BY.actor, "now": NOW}
+        if step == "tk_note":
+            return set_tk_note(SetTkNoteCommand(**common, tk_note="Позвонить"), uow)
+        return update_documents(UpdateDocumentsCommand(**common, upd_type=None, upd_number="77", upd_date=None, upd_url="", track_number=""), uow)
+
+    results = race(sessions, *((settle, work) if sort_first else (work, settle)))
+    done = [not isinstance(result, HTTPException) for result in results]
+    assert done[0], results
+    settled, worked = done if sort_first else reversed(done)
+    with sessions() as session:
+        row = session.get(ShipmentRow, shipment_id)
+        assert (row.upd_number, row.tk_note) == (("77", "") if step == "documents" else ("", "Позвонить")) or not worked
+        linked = settled is not back
+        assert (row.address_id, row.address_value_id, row.customer_id) == ((place, value.id, owner) if linked else (None, None, None))
 
 
 def test_a_shipment_saved_while_its_value_is_sorted_keeps_both(sessions):

@@ -18,13 +18,14 @@ from app.shared.inn import OWN_INNS
 from app.shared.project_number import normalize_project_number
 
 from .application import (
-    ConcurrentShippingUpdate, ShippingConflict, UnitOfWork, _addressee_id, _before_after, item_addressee_id,
+    ConcurrentShippingUpdate, ShippingConflict, UnitOfWork, _addressee_id, _before_after, audit_frozen, freeze_papers,
+    item_addressee_id, kept_notice, paper_label,
 )
 from .customers import (
     CustomerSummary, address_fields, address_key, check_defaults, clean_name, comment_text, contact_fields, contact_key, customer_key,
     extract_inn, is_generic_name, is_pickup, master_carrier, master_inn, master_kpp, master_name, matching_inn,
 )
-from .customers_references import project_customer, project_customer_name
+from .customers_references import project_customer, project_customer_name, without_stale_records
 from .domain import MARKS, DeliveryTerms, ShippingValidationError
 
 ADDRESS, CONTACT, CARRIER = "address", "contact", "carrier"
@@ -135,7 +136,8 @@ def _nobodys_notice(uow: UnitOfWork, key: str, owned: bool) -> str:
     """Название было чьим-то (`owned`), а теперь его носят несколько: сколько проектов, где оно без ИНН, это касается."""
     if not owned or uow.customers.owner(key) is not None or len([row for row in uow.customers.claimants(key) if row.archived_at is None]) < 2:
         return ""
-    names = [name for _project, name in _project_names(uow).values() if _spelling(name) == (key, "")]
+    names = [name for project, name in _project_names(uow).values()
+             if _spelling(name) == (key, "") and project_customer(uow, project, name) is None]  # привязанный к тёзке — при своём
     if not names:
         return ""
     return (f"Название «{clean_name(names[0])}» теперь носят несколько заказчиков: проектов, где оно написано без ИНН, — {len(names)}, "
@@ -320,7 +322,7 @@ def _first_main(uow: UnitOfWork, kind: str, row: Any, fields: Mapping[str, Any])
 def edit_record(kind: str, customer_id: UUID, record_id: UUID, version: int, fields: Mapping[str, Any], by: By,
                 uow: UnitOfWork) -> CustomerSummary:
     with uow:
-        in_work = _texts_under_lock(uow, lambda: [text for text in uow.references.in_work() if getattr(text, COLUMN[kind]) == record_id])
+        in_work = _texts_under_lock(uow, lambda: uow.references.holding(COLUMN[kind], record_id))
         customer = _customer(uow, customer_id)
         row = _record(uow, kind, customer_id, record_id, version)
         if row.archived_at is not None:
@@ -360,10 +362,12 @@ def _texts_under_lock(uow: UnitOfWork, pick: Callable[[], list]) -> Callable[[],
 
 
 def _follow_record(uow: UnitOfWork, kind: str, row: Any, texts: Sequence[Any], by: By) -> tuple[int, str]:
-    """Запись исправили — текст, взятый из неё карточками в работе и отправками, которые ещё не упакованы, меняется вместе с
-    ней, с «было → стало» в их журнале. Упакованная и всякая с выданным документом или треком остаётся как на бумаге — их
-    называет `notice`; уехавшие, закрытые и отменённые не трогаются. Порядок один: доставка КБ, карточка и за ней её прежние
-    отправки без снимка, затем остальные отправки — каждая читается заново и меняется один раз."""
+    """Запись исправили — текст, взятый из неё карточками, доставкой КБ и отправками, которые ещё не упакованы, меняется
+    вместе с ней, с «было → стало» в их журнале. Карточка — не документ: она идёт за записью и у завершённого проекта.
+    Упакованная и всякая с выданным документом или треком остаётся как на бумаге: идущая за карточкой сперва получает
+    снимок (`freeze_papers`), ссылка на исправленную запись снята; их называет `notice`. Уехавшие, закрытые и отменённые не
+    трогаются. Порядок один: доставка КБ, карточка и за ней её отправки без снимка, затем остальные — каждая читается
+    заново и меняется один раз."""
     column, mark = COLUMN[kind], MARKS[COLUMN[kind]]
     fields = {"shipping_point": row.text} if kind == ADDRESS else {"contact": row.person, "phone": row.phone}
     changed, kept = 0, []
@@ -397,28 +401,27 @@ def _follow_record(uow: UnitOfWork, kind: str, row: Any, texts: Sequence[Any], b
             updated = replace(updated, version=current.version + 1, updated_by=by.actor.name, updated_at=by.now)
             uow.addressees.add(updated)
             written("card", _addressee_id(text.project), current, updated, where)
+            kept.extend(freeze_papers(text.project, current, updated, by.actor, by.now, uow))
             for shipment in uow.shipments.open_for_project(text.project):
                 followed = shipment.follow(updated)
-                if followed is shipment:
-                    continue
-                if shipment.holds_text:
-                    kept.append(shipment.pl_number or shipment.dn_number or shipment.label)
-                    continue
-                uow.shipments.add(followed)
-                written("shipment", shipment.id, shipment, followed, where)
+                if followed is not shipment and not shipment.holds_text:
+                    uow.shipments.add(followed)
+                    written("shipment", shipment.id, shipment, followed, where)
         else:
             current = uow.shipments.get(text.shipment_id)
             if getattr(current, column) != row.id or not differs(current):
                 continue
             if current.holds_text:
-                kept.append(current.pl_number or current.dn_number or current.label)
+                loosened = replace(without_stale_records(uow, current), version=current.version + 1)
+                uow.shipments.add(loosened)
+                audit_frozen(current, loosened, fields, by.actor, by.now, uow)
+                kept.append(paper_label(current))
                 continue
             updated = current.edit_head(fields, uow.addressees.get(text.project), chosen(current), current.customer_id)
             uow.shipments.add(updated)
             written("shipment", current.id, current, updated, where)
-    what = "Прежний адрес остался" if kind == ADDRESS else "Прежний получатель остался"
-    notice = f"{what} в упакованных отправках: {', '.join(dict.fromkeys(kept))}. Нужен новый — выберите его в самой отправке" if kept else ""
-    return changed, notice
+    return changed, kept_notice(kept, "Прежний адрес остался" if kind == ADDRESS else "Прежний получатель остался").replace(
+        "Нужна новая — выберите её", "Нужен новый — выберите его")
 
 
 def _same_text(uow: UnitOfWork, customer_id: UUID, value: Any) -> list:
@@ -586,7 +589,7 @@ def return_value(customer_id: UUID, value_id: UUID, version: int, by: By, uow: U
     with uow:
         seen = uow.customers.value(customer_id, value_id)
         # Ссылки, которые поставило именно это решение и которых с тех пор никто не выбирал сам (`*_value_id`).
-        marked = _texts_under_lock(uow, lambda: uow.references.marked(MARKS[COLUMN[seen.kind]], value_id)) \
+        marked = _texts_under_lock(uow, lambda: uow.references.holding(MARKS[COLUMN[seen.kind]], value_id)) \
             if seen is not None and seen.kind != CARRIER else list
         customer, row = _value(uow, customer_id, value_id, version)
         if row.decision is None:

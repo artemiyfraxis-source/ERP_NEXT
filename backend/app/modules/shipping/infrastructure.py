@@ -1720,9 +1720,9 @@ class SqlAlchemyDirectoryReferences:
         finished = self._finished()
         return [text for text in self._texts() if text.place == "shipment" or normalize_project_number(text.project) not in finished]
 
-    def marked(self, mark: str, value_id: UUID) -> list[DeliveryText]:
-        """Все тексты, ссылку которым поставил разбор этого значения, — кроме уехавших отправок."""
-        return self._texts(lambda row_class: getattr(row_class, mark) == value_id)
+    def holding(self, column: str, value: UUID) -> list[DeliveryText]:
+        """Все тексты с этой ссылкой (или отметкой разбора), карточки завершённых проектов тоже, — кроме уехавших отправок."""
+        return self._texts(lambda row_class: getattr(row_class, column) == value)
 
     def _texts(self, where=None) -> list[DeliveryText]:
         def rows(row_class, *order, **_):

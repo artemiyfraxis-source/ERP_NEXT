@@ -340,7 +340,9 @@ def _delivery_fields(shipment: Shipment, customer: str, card: ProjectAddressee |
         # Условий нет, но едет ТК — «Доставка ТК».
         "terms": _TERMS_LABELS[terms] if terms else ("Доставка ТК" if carrier else ""),
         "receiver": receiver, "address": address,
-        "contact": shipment.contact or delivery.contact, "phone": shipment.phone or delivery.phone,
+        "contact": shipment.contact or delivery.contact, 
+        # Получатель выбран из справочника без телефона — телефон карточки не его.
+        "phone": shipment.phone or (delivery.phone if shipment.contact_id is None else ""),
         "carrier": carrier, "track": track,
     }
 

@@ -759,7 +759,7 @@ RECORD_FIELDS = (*ID_FIELDS, *MARKS.values())
 ADDRESSEE_PLAN_FIELDS = ("plan_date", "note", "upd_url", "upd_number", "upd_date")
 
 
-def _same_address(before: str, after: str) -> bool:
+def same_address(before: str, after: str) -> bool:
     return before == after or normalize_address(before).text.casefold() == normalize_address(after).text.casefold()
 
 
@@ -775,7 +775,7 @@ def _phone_identity(phone: str) -> tuple[str, str]:
     return ("7" + digits if len(digits) == 10 and not text.startswith("+") else digits), extension
 
 
-def _same_contact(before: tuple[str, str], after: tuple[str, str]) -> bool:
+def same_contact(before: tuple[str, str], after: tuple[str, str]) -> bool:
     return before == after or (" ".join(before[0].split()).casefold(), _phone_identity(before[1])) == (
         " ".join(after[0].split()).casefold(), _phone_identity(after[1]))
 
@@ -788,9 +788,9 @@ def kept_records(before, after, chosen: Mapping[str, UUID | None] | None = None)
     chosen = chosen or {}
     kept: dict[str, UUID | None] = {}
     for key, same, present in (
-        ("address_id", lambda: _same_address(before.shipping_point, after.shipping_point),
+        ("address_id", lambda: same_address(before.shipping_point, after.shipping_point),
          bool(after.shipping_point) and after.terms != DeliveryTerms.PICKUP),
-        ("contact_id", lambda: _same_contact((before.contact, before.phone), (after.contact, after.phone)), bool(after.contact)),
+        ("contact_id", lambda: same_contact((before.contact, before.phone), (after.contact, after.phone)), bool(after.contact)),
     ):
         source = chosen if key in chosen else {name: getattr(before, name) for name in (key, MARKS[key])} \
             if getattr(before, key) is not None and same() else {}
@@ -1454,6 +1454,7 @@ class Shipment:
             if self.status != ShipmentStatus.SHIPPED:
                 _check_track(edited)
             edited = replace(edited, track_number=normalize_track_input(edited.track_number))
+        edited = edited.with_records(kept_records(self, edited, self._shared_records(card)))
         return replace(edited, version=self.version + 1)
 
     def edit_head(self, fields: dict[str, object], card: ProjectAddressee | None,
@@ -1470,7 +1471,8 @@ class Shipment:
         for key, value in fields.items():
             # Тип доставки — str-перечисление: `strip()` превратил бы его в голую строку (HTTP 500 при записи, 29.10).
             value = value.strip() if isinstance(value, str) and not isinstance(value, Enum) else value
-            if key in ADDRESSEE_CARD_FIELDS and value in (None, "") and self.delivery_snapshot_at is None:
+            own_phone = key == "phone" and bool((chosen or {}).get("contact_id"))  # у выбранного получателя телефона нет — и чужого не берём
+            if key in ADDRESSEE_CARD_FIELDS and value in (None, "") and self.delivery_snapshot_at is None and not own_phone:
                 inherited.add(key)
                 continue
             if key in ADDRESSEE_CARD_FIELDS and value is None and key not in {"terms", "upd_type"}:
@@ -1491,6 +1493,21 @@ class Shipment:
         if not edited.receiver:
             raise ShippingValidationError("Организация не может быть пустой")
         return replace(edited, version=self.version + 1)
+
+    def paper_text(self, card: ProjectAddressee | None) -> dict[str, object]:
+        """Доставка, какой её печатают документы (`documents._delivery_fields`): своя, а у отправки без снимка пустое — из
+        карточки. Телефон получателя, выбранного из справочника, — только его собственный."""
+        text = self.delivery()
+        if self.delivery_snapshot_at is None and card is not None:
+            for key in ("terms", "shipping_point", "contact", "phone", "carrier"):
+                if not text[key] and not (key == "phone" and self.contact_id is not None):
+                    text[key] = getattr(card, key)
+        return text
+
+    def frozen(self, card: ProjectAddressee | None, now: datetime) -> Shipment:
+        """Зафиксировать доставку, которая стоит на бумаге: отправка больше не идёт за карточкой. `card` — карточка до её
+        изменения."""
+        return replace(self, **self.paper_text(card), inherited=frozenset(), delivery_snapshot_at=now, version=self.version + 1)
 
     @property
     def holds_text(self) -> bool:

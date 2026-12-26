@@ -73,9 +73,14 @@ def test_a_mark_stands_only_beside_its_reference_and_blocks_the_downgrade(databa
     with engine.begin() as db:
         db.execute(text("UPDATE shipping_project_addressees SET address_value_id = :value WHERE address_id IS NOT NULL"), {"value": value})
     before = evidence(engine)
-    with pytest.raises(RuntimeError, match="Откат 0280 невозможен"):
+    with pytest.raises(RuntimeError, match="Их снимет возврат этих решений"):
         command.downgrade(config, BEFORE)
     assert evidence(engine) == before
+    with engine.begin() as db:  # уехавшую отправку возврат решения не освобождает — выход только копия базы
+        db.execute(text("UPDATE shipments SET status = 'Закрыта', customer_id = (SELECT customer_id FROM shipping_customer_addresses ORDER BY id LIMIT 1), "
+                        "address_id = (SELECT id FROM shipping_customer_addresses ORDER BY id LIMIT 1), address_value_id = :value"), {"value": value})
+    with pytest.raises(RuntimeError, match="в уехавших, закрытых и отменённых отправках — 6.*восстановите копию базы"):
+        command.downgrade(config, BEFORE)
 
 
 def test_the_models_and_the_migration_say_the_same(database):
