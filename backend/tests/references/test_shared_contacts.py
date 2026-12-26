@@ -66,6 +66,7 @@ SAID = {
     "двойной, строки по две жилы, контакты против листа": ([("22 AWG", 2, "1 1"), ("20 AWG", 2, "2 2")], 2, (), ["22 AWG, 20 AWG вместе"]),
     "двойной, строки по две жилы": ([("22 AWG", 2, ""), ("20 AWG", 2, "")], 2, (), ["22 AWG, 20 AWG вместе"]),
     "двойной, три в одном контакте": ([("20 AWG", 4, "1 1 1 2")], 2, (), ["20 AWG вместе"]),
+    "двойной, три в одном, четвёртый не назван": ([("20 AWG", 4, "1 1 1")], 2, (), ["20 AWG вместе"]),
     "по три": ([("20 AWG", 1, ""), ("22 AWG", 1, ""), ("20 AWG", 1, "")], 3, (), ["22 AWG + 2×20 AWG"]),
 }
 
@@ -198,6 +199,39 @@ def test_the_row_that_holds_their_copper_gives_the_norm():
     assert _ask([replace(thick, crimp_height="16 AWG: 1,40 медный"), named], "20 AWG", "20 AWG")[0] == "1,33"
     far = _ask([thin], "20 AWG", "20 AWG")[3]
     assert far.startswith("сумма сечений 1,04 мм² вне диапазона терминала 0,2–0,5 мм²")
+
+
+def test_the_entry_that_names_these_wires_is_read_to_the_last_sign():
+    of = lambda cell, *names, **row: _ask(replace(ROW, crimp_height=cell, **row), *names)  # noqa: E731
+    named = "3×20 AWG: 1,55; 20+20 AWG: 1,33; 0,5+0,5 мм²: 1,31"
+    assert [of(named, *names)[0] for names in (("20 AWG",) * 3, ("20 AWG",) * 2, ("0,5",) * 2)] == ["1,55", "1,33", "1,31"]  # as many wires as it names; of two near entries the nearer
+    # «—» is no height: neither the dash is printed, nor the height for the copper of both
+    assert of("22+20 AWG: —; 18 AWG: 1,20", "22 AWG", "20 AWG")[::3] == ("", _needs("в ячейке записаны другие провода вместе — для этих нужна", "22+20 AWG"))
+    assert of("22+20 AWG: 1,12", "22 AWG", "20 AWG", pull_force_min="20 AWG: 60 медный")[::3] == ("", UNREAD)  # a row with a cell that is not known gives nothing, as to one wire
+
+
+def test_of_several_rows_the_one_for_their_copper_answers_alone():
+    low = replace(ROW, mm2_from="0,2", mm2_to="0,5", awg_from="24", awg_to="20", applicator="A1", crimp_height="24+24 AWG: 0,80; 20 AWG: 1,00")
+    high = replace(ROW, mm2_from="0,6", mm2_to="1,5", awg_from="18", awg_to="16", applicator="A2", crimp_height="17 AWG: 1,30; 16 AWG: 1,40")
+    assert _ask([low, high], "20 AWG", "20 AWG")[0] == "1,30"  # wires named together in another row do not close this one
+    assert _ask([high, replace(high, mm2_from="1", mm2_to="1", crimp_height="17 AWG: 1,33")], "20 AWG", "20 AWG")[0] == "1,33"  # a row of one size goes before a range
+    assert resolve_terminal([low, high], "T-1", (contact("18 AWG", "18 AWG"),)).applicator == "A2"  # of the row for one of these wires, not of the first row
+    # the force of each wire is that of its own row, and a row that is not known gives none
+    named, other = replace(ROW, mm2_from="0,3", mm2_to="0,35", awg_from="22", awg_to="22", crimp_height="22+20 AWG: 1,12", pull_force_min="22 AWG: 44"), replace(ROW, mm2_from="0,5", mm2_to="1", awg_from="20", awg_to="18", crimp_height="20 AWG: 1,00", pull_force_min="20 AWG: 40")
+    assert _ask([named, other], "22 AWG", "20 AWG") == ("1,12", "40", "", "")
+    assert _ask([named, replace(other, crimp_height="20 AWG: 1,00 медный")], "22 AWG", "20 AWG") == ("1,12", "", "", "")
+
+
+def test_the_range_of_a_contact_is_read_from_whichever_end_and_by_its_gauges_where_it_has_no_sections():
+    for row in (replace(ROW, mm2_from="", mm2_to=""), replace(ROW, mm2_from="", mm2_to="", awg_from="16", awg_to="24"), replace(ROW, mm2_from="1,31", mm2_to="0,2")):
+        row = replace(row, crimp_height="17 AWG: 1,30; 13 AWG: 1,80")
+        assert _ask(row, "20 AWG", "20 AWG")[0] == "1,30"
+        assert _ask(row, "16 AWG", "16 AWG")[3].startswith("сумма сечений 2,62 мм² вне диапазона терминала 0,2–1,31 мм²")
+
+
+def test_a_height_taken_by_a_range_says_so():
+    by_range = lambda cell, **row: resolve_terminal([replace(ROW, crimp_height=cell, **row)], "T-1", (contact("20 AWG", "20 AWG"),)).by_section[0].range_only  # noqa: E731
+    assert [by_range("17 AWG: 1,30"), by_range("18–16 AWG: 1,30"), by_range("1,30"), by_range("1,30", mm2_from="1", mm2_to="1"), by_range("20+20 AWG: 1,33")] == [False, True, True, False, False]
 
 
 def test_wires_together_and_alone_in_one_operation_have_a_line_each():

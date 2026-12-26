@@ -7,6 +7,7 @@ import { etkCrimpEnds, etkDrawCrimp, etkParams } from "./etkDraw";
 import { etkFigCrimp, etkFigLug } from "./etkFigures";
 import { etkPrintPages } from "./etkPrint";
 import { etkStationDocumentHtml } from "./etkPrintStation";
+import { etkToleranceLines } from "./etkOperation";
 import { etkCheckRows, etkShortSteps } from "./etkSheetModel";
 import { etkHeadChips, etkStationNumbers } from "./etkStationData";
 import type { MachineQueueRow } from "./machineQueueApi";
@@ -46,7 +47,9 @@ function outputs(operation: Row): Record<string, string[]> {
     "экран у станка: числа": table(".etk-st-numbers tr"), "экран у станка: чипы": table(".etk-st-chip"), "экран у станка: шаги": table(".etk-st-steps li"), "экран у станка: проверки": table(".etk-st-checks tr"),
     "чипы": etkHeadChips(operation).flatMap((group) => group.chips.map((chip) => `${chip.label}: ${chip.value} ${chip.mark ?? ""}`)),
     "лист операции на печати": [...etkStationDocumentHtml("Лист", cardOf(operation)).replace(/<svg[\s\S]*?<\/svg>/g, "").matchAll(/<(tr|li)\b[\s\S]*?<\/\1>/g)].map(([row]) => plain(row)),
-    "ЭТК на печати": etkPrintPages(cardOf(operation), []).flatMap((page) => page.blocks).flatMap((block) => ("table" in block ? block.table.rows.map((row) => row.join(" · ")) : [])),
+    // Допуск шага на печати ЭТК, в комплекте ТД и в «Полном по СТО» делится на строки по «; » — пометка нужна в строке своего числа.
+    "ЭТК на печати": etkPrintPages(cardOf(operation), []).flatMap((page) => page.blocks).flatMap((block) => ("table" in block ? block.table.rows.flatMap((row) => row.flatMap((cell) => cell.split("\n"))) : [])),
+    "допуски шагов по строкам": ((operation.card as Row).steps as Row[]).flatMap((step) => etkToleranceLines(step.tolerance)).map((line) => `${line.label} ${line.value}`),
     "наладка пресса": required ? [`${required.crimpHeight} мм (${required.crimpNote ?? ""})`] : [],
     "окно наладки": need ? [needText(need).replace(/^1,3 /, "1,30 ")] : [], // окно пишет число своим видом: «1,3 мм»
     "карточка станка": [needsOf(operation).shown.crimp ?? ""],
@@ -77,6 +80,7 @@ describe("два провода в контакте, высота по сумм�
   it("наладка: провода названы парой — везде одними словами, и отрыв — без пометки: он по одному проводу", () => {
     expect(etkPressRequired(documentOf(OPERATIONS.summed), 1)).toMatchObject({ wire: "2×UL1007 20 AWG", sections: ["2×20 AWG"], crimpHeight: "1,30", crimpNote: NOTE });
     expect(crimpFacts(queueOf(OPERATIONS.summed)).wire).toBe("2×UL1007 20 AWG");
+    expect(crimpFacts([{ ...queueOf(OPERATIONS.summed)[0], wire: "UL1007 20AWG", section: "20 AWG" }, { ...queueOf(OPERATIONS.summed)[0], wire: "ПуГВ", section: "0,5" }]).wire).toBe("UL1007 20AWG 20 AWG, ПуГВ 0,5 мм²"); // единица — у числа без неё
     expect(needsOf(OPERATIONS.summed).needs).toMatchObject({ wire: { text: "2×UL1007 20 AWG" }, crimp_height_mm: { norm: { nominal: 1.3 }, note: NOTE } });
     expect(etkParams(OPERATIONS.summed).sides![0].items).toContainEqual(["Отрыв", "≥ 60 Н"]);
     expect(etkParams(OPERATIONS.summed).common).toContainEqual(["Сечение жилы", "20 AWG"]);

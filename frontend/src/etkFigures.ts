@@ -6,7 +6,7 @@ import {
   ETK_CHECK_HEIGHT, ETK_CHECK_PULL, crimpText, etkEmptyCavities, etkHousingSvg, housingWarn, pinRanges, type EtkHousing, cutToleranceFor, etkCardMeasures, etkCrimpEnds, etkCutEnds, etkCutLengths, etkIsLugCrimp,
   etkLugCuffColor, etkTubePieces, etkTolerance, etkWireColor, mm, num, type CutEnd, type EtkCrimpEnd,
 } from "./etkDraw";
-import { contactWires, figureMark, sectionWithUnit, wiresTogether } from "./crimpContact";
+import { figureMark, sectionWithUnit, sharedContact, sumNotes, wiresTogether } from "./crimpContact";
 import { wireSection } from "./etkDocOps";
 import { etkEndLetter } from "./etkEndLetter";
 import { etkFigSplice, type FigContext } from "./etkFigSplice";
@@ -136,7 +136,7 @@ type CrimpView = {
 function crimpView(operation: Row): CrimpView {
   const fields = obj(operation.fields), entries = etkCrimpEnds(fields), first = entries[0];
   // Несколько проводов в контакте — их общее имя: сечения стоят рядом, у каждого своё.
-  const wires = list(fields.wires), common = (first?.wire ?? "").trim(), wire = (contactWires(first?.section ?? "").length > 1 && common) || wireName(wires[0] ?? {}) || common;
+  const wires = list(fields.wires), common = (first?.wire ?? "").trim(), wire = (sharedContact(first?.section ?? "") && common) || wireName(wires[0] ?? {}) || common;
   const strip = obj(fields.strip), stripOwn = str(strip.lenA || strip.lenB).trim();
   // Ячейка базы не для одного провода: чисел у записи нет, и числа другого сечения из общего поля — не её.
   const own = (value: string | undefined, common: unknown) => (first?.gap ? "" : value || str(common)).trim();
@@ -158,10 +158,10 @@ function moreRows(view: CrimpView, x: number, y: number, lug: boolean): string {
   if (!view.more.length) return "";
   let out = text(x, y, "Другие сечения партии", "m");
   view.more.slice(0, 4).forEach((entry, at) => {
-    const section = sectionWithUnit(entry.section ?? "") || entry.wire || "", note = entry.crimpHeightNote?.trim() ?? "";
-    // Число без своей пометки не стоит нигде: проводов вместе — целиком, расчётное — коротко (полная — в шапке и шагах).
-    const mark = !note ? "" : figureMark(note) === "расч." ? " (расч.)" : ` (${note})`;
-    const parts = [section, lug ? "" : entry.crimpHeight ? `${crimpText(entry.crimpHeight)} мм${mark}` : "высота — нет в карте",
+    const section = sectionWithUnit(entry.section ?? "") || entry.wire || "";
+    // Высота проводов вместе без своей пометки не стоит нигде; у расчётной пометка — в шапке и шагах.
+    const sum = sumNotes(entry.crimpHeightNote ?? "");
+    const parts = [section, lug ? "" : entry.crimpHeight ? `${crimpText(entry.crimpHeight)} мм${sum ? ` (${sum})` : ""}` : "высота — нет в карте",
       entry.pullForce ? pullFigText(entry.pullForce) : "отрыв — нет в карте"].filter(Boolean);
     out += fitText(x, y + 20 + at * 18, parts.join(" · "), 900, "l");
   });

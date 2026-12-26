@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from app.modules.references.technology import FOR_SEVERAL, UNREAD, UNSAID, TerminalRecord
+from app.modules.techcards.etk_builder import _heights_by_wires
 from app.workflows.techcard_build import enrich_terminal_norms
 from tests.workflows.test_techcard_build_crimp_gaps import OTHER, _checks, _document, _operation, _shown
 
@@ -70,6 +71,16 @@ def test_the_lines_of_the_sheet_follow_who_shares_a_contact(case):
     assert _lines(fields) == lines
 
 
+def test_several_conductors_of_one_wire_are_counted_by_contacts_and_by_ends():
+    cable = _operation("prsTerm", A(20), A(20), pins=["1-3", "3"])  # «1-3» are three contacts, and the third holds another wire as well
+    cable["wires"][0]["qty"] = 3
+    assert _lines(_document([ROW, OTHER], cable)["operations"][0]["fields"]) == [("20 AWG", "1,00", "60", ""), PAIR]
+    ends = _operation("prsTerm", A(20), epIds=["E1", "E2"], groupEnds=[{"epId": end, "wire": A(20), "pin": ""} for end in ("E1", "E2")])  # four wires at two equal ends, no contacts
+    ends["wires"][0]["qty"] = 4
+    ends["ep"] |= DOUBLE
+    assert _lines(_document([ROW, OTHER], ends)["operations"][0]["fields"]) == [PAIR]
+
+
 def test_a_single_wire_beside_a_double_contact_is_not_given_the_height_of_two():
     """The hole #1691 left open: one contact with two wires, and every wire of the operation was read as on main — «20 AWG: 1,10 (2 провода)» gave the lone 20 AWG its 1,10."""
     row = replace(ROW, crimp_height="22 AWG: 1,05; 20 AWG: 1,10 (2 провода)", pull_force_min="22 AWG: 44; 20 AWG: 60")
@@ -116,6 +127,18 @@ def test_every_place_of_the_sheet_has_the_norm_with_its_mark_or_none_of_it(case,
     head = f"Операция 1 (PRS_TERMINAL_auto): {'нет нормы терминала' if reason else 'норма терминала'} T-1 для {size}"
     assert said == ([f"{head}: {line[2]}"] if reason else [f"{head} {note}"] if note else [])
     assert '"1,00' not in _shown(document) and '"0,9' not in _shown(document)  # the height of one of the wires is nowhere, whatever the answer
+
+
+def test_each_of_several_heights_has_its_own_mark_in_the_check():
+    """The sheet, its print and the document set write the norm of a check line by line, split by «; »: the height of a pair must not part with what it is taken by."""
+    heights = lambda *wires, **marks: _checks(_document([ROW, OTHER], _operation("prsTerm", *wires, **marks)))[0]  # noqa: E731
+    assert heights(A(20), A(20), A(20), pins=["1", "1", "2"]) == f"2×20 AWG: 1,30 мм ({SUM}); 20 AWG: 1,00 мм"
+    assert heights(A(22), A(22), A(20), A(20), pins=["1", "1", "2", "2"]) == f"2×20 AWG: 1,30 мм (2×20 AWG — {SUM})"  # one height alone: as it was
+    # of single wires the text is as it was, a calculated height among them
+    calculated = "расчётная: вне диапазона производителя, от 17 AWG +10 % — подтвердить на пробных образцах"
+    assert heights(A(22), A(20), A(14)) == f"22 AWG: 0,90; 20 AWG: 1,00; 14 AWG: 1,43 мм (14 AWG — {calculated})"
+    entry = {"ends": ["A"], "section": "2×20 AWG", "crimpHeight": "1,30", "crimpHeightNote": SUM}
+    assert _heights_by_wires({"crimpEnds": [entry, {"ends": ["B"], "section": "20 AWG", "crimpHeight": "1,00"}]}) == ""  # the text of two ends names the ends
 
 
 def test_a_crimp_at_both_ends_judges_each_end_by_its_own_contacts():

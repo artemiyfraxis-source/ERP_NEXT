@@ -3490,6 +3490,17 @@ CALCULATED_TERMINAL_MARK = "расчётная"
 SUMMED_TERMINAL_MARK = "по сумме сечений"  # several wires in one contact, the height is for their copper together (`techcard_build._enrich_side`)
 
 
+def _heights_by_wires(fields: Mapping[str, Any]) -> str:
+    """Several heights at one end, one of them for wires together: each on its own with its own mark — the sheet and the print set such a text line by line (`etkToleranceLines`), and a
+    number must not lose its mark on the way. "" — no such height: the text is as it was."""
+    entries = [item for item in fields.get("crimpEnds") or [] if isinstance(item, Mapping) and item.get("crimpHeight")]
+    if len({str(item["crimpHeight"]) for item in entries}) < 2 or len({str(item.get("ends")) for item in entries}) > 1 or not any(
+            str(item.get("crimpHeightNote") or "").startswith(SUMMED_TERMINAL_MARK) for item in entries):
+        return ""
+    marks = [f" ({item['crimpHeightNote']})" if item.get("crimpHeightNote") else "" for item in entries]
+    return "; ".join(f"{item.get('section')}: {item['crimpHeight']} мм{mark}" for item, mark in zip(entries, marks))
+
+
 def _calculated_notes(fields: Mapping[str, Any], key: str) -> str:
     """The notes `key` of the crimp entries: one note as is; several entries — each with its section («20 AWG — …»)."""
     entries = [item for item in fields.get("crimpEnds") or [] if isinstance(item, Mapping)]
@@ -3868,7 +3879,7 @@ def _resolve_card(
             if fields.get("crimpHeight") is not None and re.search(r"datasheet|высота обжима|геометр", lowered):
                 tolerance = f"{fields.get('crimpHeight')} мм".strip()
                 if note := _calculated_notes(fields, "crimpHeightNote"):
-                    tolerance = f"{tolerance} ({note})"
+                    tolerance = _heights_by_wires(fields) or f"{tolerance} ({note})"
                     height_named = True
             elif fields.get("pullForce") is not None and re.search(r"pull[\s-]?test|разрыв|усилие обрыва", lowered):
                 tolerance = f"{fields.get('pullForce')} Н".strip()

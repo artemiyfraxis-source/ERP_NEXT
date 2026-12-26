@@ -64,6 +64,9 @@ afterEach(() => { vi.restoreAllMocks(); });
 it("reads what the ETK operation requires: terminal, wire, applicator and crimp height, per section when they differ", () => {
   expect(etkPressRequired(ETK.card.document, 3)).toEqual({ terminal: "61117-4", wire: "МГТФ 0,35", sections: ["0,35"], applicator: "A-12", crimpHeight: "1,10–1,20" });
   expect(etkPressRequired(ETK.card.document, 4)).toBeNull();
+  // The unit stands after a number alone: «20 AWG» is a size already.
+  expect(etkPressRequired({ operations: [{ position: 1, fields: { crimpEnds: [{ ends: ["A"], art: "T1", wire: "UL1007 20AWG", section: "20 AWG" }, { ends: ["B"], art: "T1", wire: "ПуГВ", section: "0,5" }] } }] }, 1))
+    .toMatchObject({ wire: "UL1007 20AWG 20 AWG, ПуГВ 0,5 мм²" });
   expect(etkPressRequired({ operations: [{ position: 1, fields: { crimpEnds: [
     { ends: ["A"], art: "T1", wire: "W", section: "0,35", applicator: "A-1", crimpHeight: "0,80" },
     { ends: ["B"], art: "T1", wire: "W", section: "0,5", applicator: "A-1", crimpHeight: "0,90" }] } }] }, 1))
@@ -269,17 +272,17 @@ it("several wires in one contact take only a reference recorded for them togethe
   expect(fits("22 AWG + 20 AWG")).toEqual(["UL1007 22 AWG + 20 AWG"]);
   expect(fits("2×0,75 мм² (18 AWG)")).toEqual(["2×НВ4 0,75"]);
   expect(fits("2×20 AWG")).toEqual([]);
-  expect(fits("22 AWG, 20 AWG вместе")).toEqual(["UL1007 22 AWG + 20 AWG"]);
+  for (const unsaid of ["22 AWG, 20 AWG вместе", "22 AWG вместе"]) expect(fits(unsaid)).toEqual([]);  // the card does not say which wires meet
   expect(fits("2×22 AWG", "22 AWG").sort()).toEqual(["2×UL1007 22 AWG", "UL1007 22 AWG"]);
   expect(fits()).toHaveLength(texts.length);  // nothing is known of the wires: every reference of the terminal, as before
 });
 
-it.each([["2×22 AWG", "2×UL1007 22 AWG", false], ["22 AWG", "UL1007 22 AWG", true]])(
-  "no height in the ETK for %s: the height of one wire comes from a reference only for one wire", async (section, wire, taken) => {
+it.each([["2×22 AWG", "2×UL1007 22 AWG", "UL1007 22 AWG", false], ["2×22 AWG", "2×UL1007 22 AWG", "2×UL1007 20 AWG", false], ["2×22 AWG", "2×UL1007 22 AWG", "2×UL1007 22 AWG", true], ["22 AWG", "UL1007 22 AWG", "UL1007 22 AWG", true]])(
+  "no height in the ETK for %s (%s): a reference of %s gives it only when it is of these very wires", async (section, wire, held, taken) => {
     const gap = "для суммы сечений 0,66 мм² в ячейке нет записи — нужна запись «22+22 AWG» в справочнике терминала";
     const end = { ends: ["A"], art: "61117-4", wire: "UL1007 22 AWG", section, applicator: "A-12", crimpHeight: "", gap };
     serve({ etk: () => json({ ...ETK, card: { document: { operations: [{ position: 3, fields: { crimpEnds: [end] } }] } } }) });
-    mount({}, { ...SETUP, references: [{ ...REF, wire: "UL1007 22 AWG", values: { crimp_height_mm: "0.90" } }] });
+    mount({}, { ...SETUP, references: [{ ...REF, wire: held, values: { crimp_height_mm: "0.90" } }] });
     await waitFor(() => expect(row("Провод").textContent).toContain(wire));
     expect(row("Высота обжима жилы").textContent!.includes("0,90")).toBe(taken);
   });

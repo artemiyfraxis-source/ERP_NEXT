@@ -188,9 +188,9 @@ export function MachineSetupWindow({ row, canWrite, close, saved }: { row: Machi
     const fromReference = !need && latest?.values?.[item.key];
     return <tr key={item.key} className={isBad(verdict) && verdict !== "не записано" ? "is-bad" : ""}>
       <th scope="row">{item.label}{item.unit && <span className="ms-unit">, {item.unit}</span>}</th>
-      <td className="ms-num">{need ? needShown(need)
+      <td className="ms-num">{need ? <>{needShown(need)}{need.kind === "number" && need.note && <small className="ms-sum">{need.note}</small>}</>
         : fromReference ? <span title="из последнего эталона станка">{shown(fromReference)} · эталон</span> : EMPTY}</td>
-      <td className="ms-num">{need?.kind === "number" ? <>{boundsText(need.norm) || "не задан"}{need.note && <small className="ms-sum">{need.note}</small>}</> : need ? "то же" : EMPTY}</td>
+      <td className="ms-num">{need?.kind === "number" ? boundsText(need.norm) || "не задан" : need ? "то же" : EMPTY}</td>
       <td className="ms-num">{nowShown(item) || EMPTY}</td>
       <td><input name={`setup_${item.key}`} autoComplete="off" spellCheck={false} aria-label={`${item.label}, настроено`} inputMode={item.unit ? "decimal" : "text"}
         value={typedOf(item)} disabled={!canWrite || busy} aria-invalid={wrong || isBad(verdict) || undefined}

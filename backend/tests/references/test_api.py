@@ -250,6 +250,8 @@ def test_the_form_says_who_shares_a_contact_and_gets_the_norm_of_the_card(refere
     assert ask(a20, contacts=[{"count": 3}], doubled=["7"])["by_section"] == [pair, one]
     assert ask(a20, "UL1007 22 AWG", contacts=[{"count": 2}, {"count": 2}], per=2)["by_section"][0]["gap"] == UNSAID
     assert ask(a20, "Экран UL2464 22 AWG", contacts=[{"contacts": ["1"]}] * 2)["by_section"][0]["gap"] == UNKNOWN_COPPER
+    [thick] = ask("UL1007 14 AWG")["by_section"]  # a calculated height of one wire is answered as before: without a mark
+    assert (thick["found"], thick["crimp_height"], "note" in thick) == (False, "1,43", False)
     assert references_api.post("/api/references/technology/resolve-terminal", json={"article": "T-1", "wires": [a20], "contacts": [{"count": 501}]}).status_code == 422
 
 

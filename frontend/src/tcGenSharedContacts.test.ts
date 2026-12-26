@@ -39,6 +39,7 @@ const topology = () => {
 const CASES: Record<string, () => [GenData, GenState]> = {
   "двойной обжим": () => [D, made(D, {}, { double: true })],
   "двойной обжим, контакты названы": () => [D, made(D, { r: "1", k: "1", w: "2", g: "2" }, { double: true })],
+  "двойной обжим поверх отметки контакта": () => [D, made(D, { r: "1", k: "1", w: "2", g: "2" }, { double: true, doublePins: [1] })],
   "двойной контакт": () => { const S = made(D, ALONE); return [D, doublePin(D, S, "a1", idx(S, "k"), 0, 1)]; },
   "контакт дважды без отметки": () => [D, made(D, { r: "1", k: "1", w: "2", g: "3" })],
   "по три в терминал": () => { const S = switchGenTab(made(D, {}), "complex"); return [D, updateEndpoint(D, S, "a1", { double: true, perTerm: 3, wireIdxs: ["r", "k", "g"].map((id) => idx(S, id)) })]; },

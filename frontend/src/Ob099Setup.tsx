@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { failureText, productionApi } from "./api";
-import { contactWires, sectionWithUnit, wiresTogether } from "./crimpContact";
+import { contactWires, sectionWithUnit, sharedContact, unsaidWires, wiresTogether } from "./crimpContact";
 import { etkDocOperations } from "./etkDocOps";
 import { crimpText, etkCrimpEnds } from "./etkDraw";
 import { EMPTY, formatMoment, formatNumber } from "./format";
@@ -142,7 +142,8 @@ export function wireTokens(text: string): Set<string> {
 export function referenceCandidates(references: Reference[], contact: string, wires: string[], applicator: string): Reference[] {
   const key = plainKey(contact);
   if (!key) return [];
-  const together = wires.map(contactWires).filter((held) => held.length > 1), alone = wires.filter((wire) => contactWires(wire).length < 2);
+  const shared = wires.filter(sharedContact), alone = wires.filter((wire) => !sharedContact(wire));
+  const together = shared.filter((wire) => !unsaidWires(wire)).map(contactWires); // кто с кем не сказано — эталона им не выбрать
   const sizes = new Set(alone.flatMap((wire) => [...wireTokens(wire)]));
   const wireKeys = alone.map(plainKey).filter(Boolean);
   const oneFits = (wire: string) => sizes.size ? [...wireTokens(wire)].some((token) => sizes.has(token)) : wireKeys.includes(plainKey(wire));
@@ -156,7 +157,7 @@ export function referenceCandidates(references: Reference[], contact: string, wi
   const wireFits = (wire: string) => { const own = contactWires(wire); return own.length > 1 ? together.some((held) => same(held, own)) : wireKeys.length > 0 && oneFits(wire); };
   const wanted = plainKey(applicator);
   return references.filter((item) => plainKey(item.contact) === key)
-    .filter((item) => !(wireKeys.length || together.length) || wireFits(item.wire))
+    .filter((item) => !(wireKeys.length || shared.length) || wireFits(item.wire))
     .filter((item) => !wanted || !item.values.applicator || applicatorCodes(applicator).has(applicatorKey(item.values.applicator)))
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
@@ -282,7 +283,7 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
   // подходящих — не выбираем молча: «Несколько эталонов — выберите».
   const contactNow = values.contact ?? (required?.terminal || (fresh ? live?.job.terminal : "") || configuration?.contact || "");
   const liveWire = fresh && !stubWire(live?.job.wire) ? live?.job.wire ?? "" : "", liveApplicator = fresh ? live?.job.applicator ?? "" : "";
-  const wiresNow = useMemo(() => values.wire ? [values.wire] : required ? [...required.sections, ...(required.sections.some((section) => contactWires(section).length > 1) ? [] : [required.wire])].filter(Boolean)
+  const wiresNow = useMemo(() => values.wire ? [values.wire] : required ? [...required.sections, ...(required.sections.some(sharedContact) ? [] : [required.wire])].filter(Boolean)
     : liveWire ? [liveWire] : [], [values.wire, required, liveWire]);
   const applicatorNow = values.applicator ?? (required?.applicator && !/[;:]/.test(required.applicator) ? required.applicator : liveApplicator);
   const candidates = useMemo(() => referenceCandidates(setup?.references ?? [], contactNow, wiresNow, applicatorNow),

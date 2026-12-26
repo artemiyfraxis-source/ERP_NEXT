@@ -64,7 +64,7 @@ function expand(param: EtkParam, end: EndKey, source: unknown): EndRow[] {
   const parts: Array<[string, string]> = rows?.length ? rows : [["", value]];
   return parts.map(([sub, line]) => {
     const own = numberValue(line);
-    return { what: label, where: placed(source, end, sub), ...own, calc: !!normMark(own.value).mark, end, sub };
+    return { what: label, where: placed(source, end, sub), ...own, calc: /\((?:расчётная|по сумме сечений)/.test(own.value), end, sub };
   });
 }
 

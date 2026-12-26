@@ -79,6 +79,11 @@ it("two wires in one contact are a setup of their own: named together, their hei
   // The pair and a lone wire of the step need two heights: neither is asked of the machine.
   expect(lineNeeds(asStep(step("s", null, [pair, { ...crimp("T-1", "UL1007 20 AWG", "A7", "1,00"), section: "20 AWG" }])), keys).needs).toEqual({
     contact: { kind: "name", text: "T-1", applicator: false }, applicator: { kind: "name", text: "A7", applicator: true } });
+  // The card does not say which wires meet: no wire to compare, not even the lone one of the step.
+  for (const section of ["22 AWG, 20 AWG вместе", "20 AWG вместе"]) {
+    const unsaid = { ...crimp("T-1", "UL1007", "A7"), section, gap: "карта не говорит, какие провода вместе" };
+    for (const beside of [[], [{ ...crimp("T-1", "UL1007 18 AWG", "A7", "1,20"), section: "18 AWG" }]]) expect(lineNeeds(asStep(step("s", null, [unsaid, ...beside])), keys).needs).not.toHaveProperty("wire");
+  }
   // A calculated height of one wire is as it was: its note is in the words, not in the need.
   expect(lineNeeds(asStep(step("s", null, [{ ...crimp("T-1", "НВ4 0,5", "A7", "0,99–1,10"), crimp_height_note: "расчётная: вне диапазона" }])), keys).needs.crimp_height_mm).not.toHaveProperty("note");
 });

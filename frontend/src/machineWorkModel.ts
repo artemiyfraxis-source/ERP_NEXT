@@ -1,4 +1,4 @@
-import { sumNotes, wiresTogether } from "./crimpContact";
+import { sumNotes, unsaidWires, wiresTogether } from "./crimpContact";
 import type { CuttingQueueRow } from "./cuttingQueueApi";
 import { parseDecimal } from "./decimalInput";
 import { etkDocOperations } from "./etkDocOps";
@@ -124,7 +124,8 @@ export function lineNeeds(line: QueueLine | null, keys: ReadonlySet<string> | nu
   };
   if (line.kind === "step") {
     const crimp = line.row.crimp ?? [];
-    const wire = one(distinct(crimp.map((item) => wiresTogether(item.wire ?? "", item.section ?? "") || item.wire)));
+    // Кто с кем в контакте, карта не говорит — и провод наладки не назвать.
+    const wire = crimp.some((item) => unsaidWires(item.section ?? "")) ? "" : one(distinct(crimp.map((item) => wiresTogether(item.wire ?? "", item.section ?? "") || item.wire)));
     const contact = one(distinct(crimp.map((item) => item.terminal)));
     const applicator = one(distinct(crimp.map((item) => item.applicator)));
     // Один провод шага без нормы (`gap`) — высоты у шага нет: высота другого провода не его.

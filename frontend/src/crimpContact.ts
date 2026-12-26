@@ -1,10 +1,15 @@
 /** Сечение записи обжима словами сервера (`references/technology.py`, `SharedContact.label`): один провод — «20 AWG», «1,5 мм² (16 AWG)»; несколько в одном контакте —
  *  «2×1,5 мм² (16 AWG)», «22 AWG + 0,5 мм² (20 AWG)»; какие из них вместе, карта не говорит — «22 AWG, 20 AWG вместе». */
 
-/** Сечения проводов контакта по одному: «2×20 AWG» — два «20 AWG»; один провод — он сам. */
+const UNSAID = /\s+вместе$/;
+/** Карта говорит, что в контакте несколько проводов, но не какие из них встречаются: «22 AWG, 20 AWG вместе». */
+export const unsaidWires = (section: string) => UNSAID.test(section.trim());
+/** Запись — о нескольких проводах в одном контакте. */
+export const sharedContact = (section: string) => unsaidWires(section) || contactWires(section).length > 1;
+
+/** Сечения проводов контакта по одному: «2×20 AWG» — два «20 AWG»; один провод — он сам; кто с кем не сказано — какие есть. */
 export function contactWires(section: string): string[] {
-  const unsaid = /^(.+\S)\s+вместе$/.exec(section.trim());
-  if (unsaid) return unsaid[1].split(/,\s+/);
+  if (unsaidWires(section)) return section.trim().replace(UNSAID, "").split(/,\s+/);
   return section.split(/\s\+\s/).map((part) => part.trim()).filter(Boolean).flatMap((part) => {
     const times = /^([2-9]|1\d)×(.+)$/.exec(part);
     return times ? Array.from({ length: Number(times[1]) }, () => times[2].trim()) : [part];
@@ -13,7 +18,7 @@ export function contactWires(section: string): string[] {
 
 /** Сечение проводов контакта вместе, мм²: число перед «мм²», иначе первое число строки («0.75»); калибр — не сечение, и карта, не сказавшая, кто с кем, — тоже: null. */
 export function contactMm2(section: string): number | null {
-  if (/\sвместе$/.test(section.trim())) return null;
+  if (unsaidWires(section)) return null;
   const sizes = contactWires(section).map((text) => {
     const found = /(\d+(?:[.,]\d+)?)\s*(?:мм|mm)/i.exec(text) ?? /^\s*(\d+(?:[.,]\d+)?)(?![\d.,]|\s*AWG)/i.exec(text);
     return found ? Number(found[1].replace(",", ".")) : 0;
@@ -24,11 +29,11 @@ export function contactMm2(section: string): number | null {
 /** Провода одного контакта так, как их зовут у станка и на рисунке: «2×UL1007 20 AWG»; разного сечения — общим именем с сечениями, «UL1007 22 AWG + 20 AWG». Провод в контакте один — пусто:
  *  у каждого экрана для него свои слова. */
 export function wiresTogether(wire: string, section: string): string {
+  if (!sharedContact(section)) return "";
   const sizes = contactWires(section), name = wire.trim();
-  if (sizes.length < 2) return "";
   const numbers = (text: string): string[] => text.replace(/\./g, ",").match(/\d+(?:,\d+)?/g) ?? [], [size] = numbers(sizes[0]);
-  const alike = new Set(sizes).size === 1 && !!name && !/^\d+ провод/.test(name) && (!size || numbers(name).includes(size));
-  return alike ? `${sizes.length}×${name}` : [name, section.trim()].filter(Boolean).join(" ");
+  const alike = new Set(sizes).size === 1 && !!name && !/^\d+ провод/.test(name) && (!size || numbers(name).includes(size)); // имя уже говорит сечение
+  return alike ? (unsaidWires(section) ? `${name} вместе` : `${sizes.length}×${name}`) : [name, section.trim()].filter(Boolean).join(" ");
 }
 
 /** Сечение с единицей: «0,5» — «0,5 мм²»; «20 AWG» и «2×20 AWG» — как есть. */
