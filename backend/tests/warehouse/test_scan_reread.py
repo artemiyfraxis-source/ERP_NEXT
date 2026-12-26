@@ -280,7 +280,7 @@ def test_a_delivery_with_accepted_lots_keeps_its_reading_and_its_lists(shop, api
     _accept(admin, receipt, article=line["article"] or line["name"])
     before = _lists(admin, receipt)
     result = _answer(admin, link)
-    assert len(result["lines"]) == 3 and result["note"].startswith(scan_recognition.ACCEPTED), "the answer shows the better one"
+    assert len(result["lines"]) == 3 and result["note"].startswith(scan_recognition.SETTLED), "the answer shows the better one"
     assert result["reread"] == {"shown": "new", "saved": False, "rows": 3, "rows_before": 2}
     assert _file(sessions, link) == kept and _lists(admin, receipt) == before
     # Without an accepted line the delivery takes the better reading.

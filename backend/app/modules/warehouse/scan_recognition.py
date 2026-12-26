@@ -77,7 +77,7 @@ from .upd_lines import line_answer, line_from_item, snap_articles, split_row
 OCR_LINES = "Строки прочитаны со скана ({count}) — сверьте артикулы и количество"
 FAILED = "УПД не удалось распознать — заполните вручную"
 KEPT_OLD = "Прочитать заново лучше не получилось ({why}) — показано прежнее чтение"
-ACCEPTED = "Строки этой поставки уже принимали — в ней осталось прежнее чтение"
+SETTLED = "Поставка уже принимается или закрыта — прочитанное заново в ней не сохранено"
 NOT_A_SCAN = "Заново читается только скан УПД (PDF, JPG, PNG) — загрузите его через «Файл…»"
 NO_FILE = "Скан не найден — загрузите его заново"
 BEING_READ = "Этот скан сейчас читается — подождите ответа"
@@ -291,8 +291,8 @@ def reread(uow: UnitOfWork, file_id: UUID, actor: Actor, now: datetime) -> ScanJ
     """«Прочитать заново»: a job on the same stored file. While one of them waits for its answer it is given back — two
     presses, two people, one reading (the file's row is locked; the UNIQUE of 0281 holds it in any case). A scan of the
     МФУ card is no УПД; its jobs are purged after 30 days, and then a file is a УПД only if it was read as one or a
-    delivery carries it. KeyError — no such file; WarehouseValidationError — no УПД scan; ReceiptConflict — a scanner job of another
-    person, which only that person may poll, is being read."""
+    delivery carries it. KeyError — no such file; WarehouseValidationError — no УПД scan; ReceiptConflict — a scanner job
+    of another person, which only that person may poll, is being read."""
     with uow:
         session = uow.session
         # A write first: it serializes two requests on PostgreSQL and takes SQLite's writer before any read.
@@ -342,7 +342,7 @@ def _read_again(uow_factory: Callable[[], UnitOfWork], file_id: UUID, config: Ca
     if stays:
         return old, KEPT_OLD.format(why=stays), said
     said["saved"] = keep_unless_settled(uow_factory(), file_id, reading_json(new))
-    return new, "" if said["saved"] else ACCEPTED, said
+    return new, "" if said["saved"] else SETTLED, said
 
 
 _last_look = [0.0]
