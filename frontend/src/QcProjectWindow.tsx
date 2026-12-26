@@ -205,8 +205,9 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   onPick?: () => void;
   /** На месте окна — окно, открытое страницей отсюда (карточка задания, коробка): окно спрятано, его выбор цел. */
   hidden?: boolean;
-  /** Коробка, найденная сканом на доске (её КБ — `highlightTask`): выбрана сразу — ждущая или строка уже принятой. */
-  highlightBox?: { id: string; name: string } | null;
+  /** Коробка, найденная сканом на доске (её КБ — `highlightTask`): выбрана сразу — ждущая или строка уже принятой. В окне её
+   *  нет — `missed` словами и ничего не выбрано: другую коробку или изделие вместо отсканированной окно не предлагает. */
+  highlightBox?: { id: string; name: string; missed: string } | null;
 }) {
   const counts = project.counts;
   const perKb = new Map<string, number>();
@@ -243,7 +244,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   }
   /** Выбор самим контролёром (строка, скан): итог прошлого дела уходит. */
   function userPick(next: Picked | null) {
-    setPicked(next); setLocalNotice(""); onPick?.();
+    setPicked(next); setLocalNotice(""); setSoughtDone(highlightBox); onPick?.();
   }
 
   // Новый скан на доске при открытом окне — сразу его КБ и изделие.
@@ -252,12 +253,19 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
     if (highlightTask && project.kbs.some((entry) => entry.task_id === highlightTask)) enterKb(highlightTask);
     setPicked({ kind: "serial", id: highlight });
   }, [highlight, highlightTask]);
+  // Коробка со скана доски ищется, пока не найдена или контролёр не выбрал сам (`soughtDone`).
+  const [soughtDone, setSoughtDone] = useState<typeof highlightBox>(null);
+  const sought = highlightBox && highlightBox !== soughtDone ? highlightBox : null;
+  const soughtGroup = sought ? board.groups.find((entry) => entry.kind === "batch" && entry.box?.id === sought.id) : undefined;
+  const soughtPast = sought && project.kbs.some((entry) => entry.task_id === highlightTask && entry.batch)
+    ? (board.batch_history ?? []).find((entry) => entry.task_id === highlightTask && entry.box === sought.name) : undefined;
+  const missedBox = sought && !soughtGroup && !soughtPast ? sought : null;
   useEffect(() => {
-    if (!highlightBox) return;
-    const group = board.groups.find((entry) => entry.kind === "batch" && entry.box?.id === highlightBox.id);
-    const past = (board.batch_history ?? []).find((entry) => entry.task_id === highlightTask && entry.box === highlightBox.name);
-    if (group) setPicked({ kind: "box", key: group.key }); else if (past) setPicked({ kind: "history", key: historyKey(past) });
-  }, [highlightBox]);
+    if (!sought) return;
+    enterKb(highlightTask);
+    setPicked(soughtGroup ? { kind: "box", key: soughtGroup.key } : soughtPast ? { kind: "history", key: historyKey(soughtPast) } : null);
+    if (!missedBox) setSoughtDone(sought);
+  }, [highlightBox, board]);
 
   // Изделия КБ перечитываются, когда изменились её данные на доске, в её карточке задания или решение принято здесь.
   const signature = kb ? `${JSON.stringify(kb.counts)}|${kb.handed_at ?? ""}|${kb.last_accepted_at ?? ""}` : "";
@@ -294,7 +302,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   // ждущая коробка, иначе последняя принятая. Выбранное исчезло из КБ (коробку приняли) — то же правило.
   // Решаем по выбору на момент записи, а не отрисовки: строку, нажатую сразу после её появления, выбор по умолчанию не перебивает.
   useEffect(() => {
-    if (!kb) return;
+    if (!kb || missedBox) return;
     setPicked((current) => {
       if (current?.kind === "box" && waitingBoxes.some((group) => group.key === current.key)) return current;
       const firstBox: Picked | null = waitingBoxes[0] ? { kind: "box", key: waitingBoxes[0].key } : null;
@@ -446,6 +454,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
             <p className="qcwp-why-detail">Замеры файлами партии не загружаются: {filesRefusal}. Замер одного изделия — «Загрузить файл замера» в его карточке справа, решение за контролёром.</p>
           </details>}
           {scanNote && <p className="danger-text qcwp-scan-note" role="alert">{scanNote}</p>}
+          {missedBox && <p className="warning-inline qcwp-scan-note" role="alert">{missedBox.missed}</p>}
           <div className={`qcwp-split${kb.batch ? " qcwp-boxes" : boxWords ? " qcwp-rework" : ""}`}>
           <section className="qcwp-list" aria-label={`${kb.kb} ${kb.name}`}>
           {!kb.batch && waitingBoxes.length > 0 && <div className="qcwp-after qcp-table">

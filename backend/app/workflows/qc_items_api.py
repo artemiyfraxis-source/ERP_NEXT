@@ -848,7 +848,8 @@ def qc_task_vna_session(task_id: UUID, principal: Annotated[Principal, Depends(q
 def _scanned_boxes(uow, text: str) -> list[dict[str, Any]]:
     """Коробки по номеру (000123-4) или коду с коробки (разделители любые, `box_code_key`). `state` — что с ней у ОТК:
     `waiting` — ждёт, `inspected` — ОТК её принимал, `not_handed` — монтажник ещё не сдал, `other_operation` — не с
-    последней операции (в ОТК такую не сдают), `closed` — ушла дальше без приёмки коробкой."""
+    последней операции (в ОТК такую не сдают), `closed` — израсходована без приёмки коробкой, `shipped` — не принята,
+    а КБ уже отгружен: на доске её нет (`shipped_task_ids`)."""
     try:
         numbered = uow.boxes.by_number(validate_box_number(text))
         boxes = [numbered] if numbered is not None else []
@@ -858,6 +859,7 @@ def _scanned_boxes(uow, text: str) -> list[dict[str, Any]]:
         return []
     tasks = uow.production.get_many(list({box.task_id for box in boxes}))
     inspected = {record.box_id for record in uow.qc.box_inspections(task_ids=list(tasks))}
+    shipped = shipped_task_ids(uow, list(tasks.values()))
     result = []
     for box in boxes:
         task = tasks.get(box.task_id)
@@ -865,7 +867,8 @@ def _scanned_boxes(uow, text: str) -> list[dict[str, Any]]:
             continue
         state = ("inspected" if box.id in inspected else "other_operation" if box.operation_id != task.final_operation.id
                  else "not_handed" if box.status in (BoxStatus.OPEN, BoxStatus.RETURNED)
-                 else "waiting" if box.status in (BoxStatus.OPERATOR_CLOSED, BoxStatus.CONFIRMED) else "closed")
+                 else "closed" if box.status not in (BoxStatus.OPERATOR_CLOSED, BoxStatus.CONFIRMED)
+                 else "shipped" if task.id in shipped else "waiting")
         result.append({"box_id": str(box.id), "code": box.code, "number": box.number, "task_id": str(task.id),
                        "task_number": task.number, "project": task.project, "item": task.item, "state": state,
                        "operation_position": box.operation_position})

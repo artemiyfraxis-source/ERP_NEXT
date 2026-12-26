@@ -2094,7 +2094,12 @@ class SqlAlchemyBoxRepository:
         exact = self.session.scalar(select(ProductionBoxRow).where(ProductionBoxRow.code == str(text).strip()).limit(1))
         if exact is not None:
             return [self._domain(exact)]
-        rows = self.session.scalars(select(ProductionBoxRow).where(ProductionBoxRow.code.is_not(None)))
+        # Ключ не меняет цифры и их порядок — база отбирает коробки с теми же цифрами в коде (в коде всегда есть дата),
+        # ключ сверяется у немногих, а не у всех коробок на каждый ненайденный скан.
+        digits = re.sub(r"[^0-9]", "", key)
+        if not digits:
+            return []
+        rows = self.session.scalars(select(ProductionBoxRow).where(ProductionBoxRow.code.like(f"%{'%'.join(digits)}%")))
         return [self._domain(row) for row in rows if box_code_key(row.code) == key]
 
     def search(self, text: str, limit: int = 200) -> list[ProductionBox]:

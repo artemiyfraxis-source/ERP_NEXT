@@ -507,3 +507,11 @@ it("names the pieces the board counts on rework but does not list one by one, an
   expect(reworkItems([reworkGroup()], [itemsProject(3)], [row({ task_id: undefined })])).toHaveLength(1);
   expect(reworkItems([reworkGroup()], [itemsProject(3)], null)).toHaveLength(1);
 });
+
+it("shows the load error instead of leftover rows when the box rejects are not read", () => {
+  tab([], { projects: [itemsProject(3)], groups: [reworkGroup()], error: "Нет связи с ERP" });
+  expect(screen.getByRole("alert")).toHaveTextContent("Нет связи с ERP");
+  expect(within(screen.getByRole("table", { name: "Изделия на доработке" })).getAllByRole("row")).toHaveLength(2);   // шапка и названное изделие
+  expect(screen.queryByText("2 шт")).not.toBeInTheDocument();
+  expect(screen.queryByText("На доработке ничего нет")).not.toBeInTheDocument();
+});

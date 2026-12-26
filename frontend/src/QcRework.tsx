@@ -200,7 +200,8 @@ export function QcReworkTab({ rejections, projects, groups = [], error, canHandI
   const [opened, setOpened] = useState<(Opened & { entry: ReworkRow }) | null>(null);
   const [done, setDone] = useState("");
   const rows = rejections ? reworkRows(rejections, projects) : [];
-  const items = reworkItems(groups, projects, rejections);
+  // Брак коробок не прочитан — остаток не считаем: его штуки попали бы в «изделия».
+  const items = reworkItems(groups, projects, error ? null : rejections);
   const rights = { canHandIn, canDecide };
   const withControl = rows.some((entry) => entry.fullControl);   // колонка — только когда есть что сказать
   const width = withControl ? 12 : 11;
@@ -250,7 +251,8 @@ export function QcReworkTab({ rejections, projects, groups = [], error, canHandI
             <td className="decision"><span className="in"><span className="w">{row.decision?.disposition}</span>
               {can.replace && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={stop(() => open("replace", entry))}>Исправить…</button>}</span></td>
           </tr>;
-        }) : <tr className="qcb-empty"><td colSpan={width}><b>На доработке ничего нет</b>
+        }) : error ? <tr className="qcb-empty"><td colSpan={width}><b>Брак коробок не загрузился</b>Обновите страницу.</td></tr>
+        : <tr className="qcb-empty"><td colSpan={width}><b>На доработке ничего нет</b>
           Здесь будут изделия и штуки из брака коробок, отправленные «На доработку», пока их не примут или не спишут.</td></tr>}</tbody>
     </table></div>}
     {opened && current && <ReworkWindow kind={opened.kind} entry={current} close={() => setOpened(null)} finish={finish} refreshed={onChanged} />}
@@ -267,7 +269,7 @@ function ReworkItems({ rows, projects, onOpenProject }: { rows: ReworkItemRow[];
         const project = projects.find((entry) => entry.kbs.some((kb) => kb.task_id === row.taskId));
         const open = project && onOpenProject ? () => onOpenProject(project, row.serialId || undefined, row.taskId) : undefined;
         const name = row.number || `${row.pieces} шт`;
-        return <tr key={row.key} className={open ? undefined : "still"} aria-label={`На доработке ${name}`} tabIndex={open ? 0 : undefined} onClick={open}
+        return <tr key={row.key} className={[row.serialId ? "" : "rest", open ? "" : "still"].filter(Boolean).join(" ") || undefined} aria-label={`На доработке ${name}`} tabIndex={open ? 0 : undefined} onClick={open}
           onKeyDown={(event: KeyboardEvent<HTMLElement>) => { if (open && event.key === "Enter" && event.target === event.currentTarget) open(); }}>
           <td className="key tabular">{name}</td><td>{row.project || "Без проекта"}</td><td>{row.kb}</td><td className="tabular">{row.defect || "—"}</td>
           <td className="qcb-long wide" title={row.what}><span>{row.what || "—"}</span></td><td>{row.who || "—"}</td><td className="tabular">{formatMoment(row.at) || "—"}</td>

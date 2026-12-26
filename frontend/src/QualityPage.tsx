@@ -17,7 +17,7 @@ import { boxTitle } from "./BoxLabel";
 import { PageWindow } from "./PageWindow";
 import { printCoaxPassport } from "./coaxPassportPrint";
 import { useCanPrint } from "./rights";
-import { NothingInQc, QcBoardView } from "./QcBoard";
+import { NothingInQc, QcBoardView, type SoughtBox } from "./QcBoard";
 import { QcProjectWindow } from "./QcProjectWindow";
 import { QcItemWindow } from "./QcItemWindow";
 import { QcTaskWindow } from "./QcTaskWindow";
@@ -80,7 +80,7 @@ export function QualityPage({ principal }: { principal: Principal }) {
   const [initialShowVswr] = useState(urlShowVswr);
   // Карточка проекта (владелец 07.12.2026): `?project=<код>` открывает её сразу; скан — с выделенным изделием.
   // `snapshot` — проект вне списка доски (задание КСВН, ещё не сданное в ОТК): карточка собрана на экране доски.
-  const [openProject, setOpenProject] = useState<{ code: string; serial: string; task?: string; snapshot?: QcProject; box?: { id: string; name: string }; asked?: string } | null>(() => {
+  const [openProject, setOpenProject] = useState<{ code: string; serial: string; task?: string; snapshot?: QcProject; box?: SoughtBox; asked?: string } | null>(() => {
     const code = new URLSearchParams(window.location.search).get("project");
     return code === null ? null : { code: normalizeProjectNumber(code), serial: "", asked: code.trim() };
   });

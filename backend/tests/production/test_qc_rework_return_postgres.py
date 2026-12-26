@@ -387,3 +387,22 @@ def test_a_measurement_reads_its_box_rejects_and_the_rework_after_it(engine):
             id=uuid4(), serial_id=serial_id, attempt=2, state="open", version=1, opened_at=NOW + timedelta(minutes=40)))
         uow.commit()
     assert marks(serial_id) == [(0, True), (1, True)]                       # та же минута — ещё до попытки
+
+
+def test_the_board_reads_the_defects_of_box_r_and_the_scan_finds_a_box_by_its_code(engine):
+    """Доска ОТК: браки коробки R одним `SELECT DISTINCT` с текстом дефекта; скан: код отбирается базой по цифрам."""
+    task_id, box_b, inspection = _seed(engine)
+    factory, _ = _factory(engine)
+    handed = hand_in_box_rework(HandInBoxReworkCommand(
+        inspection_id=inspection, numbers=tuple(_numbers(engine, task_id)), version=_version(engine, inspection),
+        actor=ACTOR, now=NOW, privileged=True), factory())
+    with factory() as uow:
+        record = next(item["inspection"] for item in uow.qc.rejection_list() if item["inspection"].id == inspection)
+        assert uow.qc.rework_box_defects([box_b, handed.box.id]) == {handed.box.id: [{
+            "number": record.defect_number, "character": record.defect_character, "description": record.defect_description}]}
+        uow.session.get(ProductionBoxRow, box_b).code = "614K.1·КБ2·26.12·С01·3"   # «K» в проекте — латинская
+        uow.commit()
+    with factory() as uow:
+        for text in ("614K.1·КБ2·26.12·С01·3", "614к1 kb2 2612 с01 3"):
+            assert [box.id for box in uow.boxes.by_code(text)] == [box_b]
+        assert not any(uow.boxes.by_code(text) for text in ("614К.1·КБ2·26.12·С01·4", "FRX", "614К.1·КБ2·26.12·С013·3"))

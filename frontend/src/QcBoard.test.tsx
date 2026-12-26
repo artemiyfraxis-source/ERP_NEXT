@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { QcBoardView, type QcScanBox } from "./QcBoard";
+import { QcBoardView, missedBoxText, type QcScanBox } from "./QcBoard";
 import { productionApi, type VswrTaskListItem } from "./api";
 import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcCounts, type QcProject, type QcProjectKb } from "./qualityApi";
 
@@ -311,7 +311,8 @@ it("opens the project of a scanned box with this box", async () => {
   boxFound([scanBox()]);
   const handlers = show({ flow: true });
   submit("831К.·КБ4·26.12·С01·3");
-  await waitFor(() => expect(handlers.onOpenProject).toHaveBeenCalledWith(hot, undefined, "t1", { id: "b9", name: "831К.·КБ4·26.12·С01·3" }));
+  await waitFor(() => expect(handlers.onOpenProject).toHaveBeenCalledWith(hot, undefined, "t1", { id: "b9", name: "831К.·КБ4·26.12·С01·3",
+    missed: "Коробка 831К.·КБ4·26.12·С01·3: ждёт ОТК, но этот КБ принимают по изделиям — выберите изделие. В этом окне она не выбрана" }));
 });
 
 it("says in words why a scanned box is not in ОТК", async () => {
@@ -329,7 +330,7 @@ it("says in words why a scanned box is not in ОТК", async () => {
   boxFound([scanBox(), scanBox({ box_id: "b10", code: null })]);
   submit("0000");
   fireEvent.click(await screen.findByRole("button", { name: "Коробка 000009-1 · 831К." }));
-  expect(handlers.onOpenProject.mock.calls).toEqual([[hot, undefined, "t1", { id: "b10", name: "000009-1" }]]);
+  expect(handlers.onOpenProject.mock.calls).toEqual([[hot, undefined, "t1", expect.objectContaining({ id: "b10", name: "000009-1" })]]);
 });
 
 it("a late scan answer opens nothing once another number is typed, another row is opened or the board is gone", async () => {
@@ -350,4 +351,34 @@ it("a late scan answer opens nothing once another number is typed, another row i
   view.unmount();
   await act(async () => answers[2](found));
   expect(handlers.onOpenProject).toHaveBeenCalledTimes(1);
+});
+
+it("says what is with a box the project window cannot select", () => {
+  const text = (state: QcScanBox["state"], batch: boolean) => missedBoxText(scanBox({ code: "К-1", state }), { batch });
+  expect(text("inspected", true)).toBe("Коробка К-1: ОТК её уже проверил. В этом окне она не выбрана");
+  expect(text("closed", true)).toContain("израсходована, ОТК её не ждёт");
+  expect(text("shipped", true)).toContain("КБ уже отгружен, приёмки этой коробки не было");
+  expect(text("waiting", true)).toContain("в списке её нет — обновите страницу");
+});
+
+it("rereads the board before it opens a waiting box the loaded board does not know yet", async () => {
+  boxFound([scanBox({ project: "900К.1", task_id: "t90" })]);
+  const fresh: QcProject = { ...calm, key: "900К.1", project: "900К.1", kbs: [kb({ task_id: "t90", batch: true })] };
+  const handlers = { onOpenTask: vi.fn(), onOpenProject: vi.fn(), onDecide: vi.fn() };
+  const onChanged = vi.fn();
+  const view = render(<QcBoardView board={board} canQuality canDecide onChanged={onChanged} {...handlers} />);
+  onChanged.mockImplementation(async () => { view.rerender(<QcBoardView board={{ ...board, projects: [fresh] }} canQuality canDecide onChanged={onChanged} {...handlers} />); });
+  submit("000009-1");
+  await waitFor(() => expect(handlers.onOpenProject).toHaveBeenCalledTimes(1));
+  expect(onChanged).toHaveBeenCalledTimes(1);
+  expect(handlers.onOpenProject.mock.calls[0].slice(0, 3)).toEqual([fresh, undefined, "t90"]);
+  expect(screen.queryByText(/в ОТК дел нет/)).not.toBeInTheDocument();
+});
+
+it("counts pieces on «Доработка»: the badge equals the sum of the column «На доработке»", async () => {
+  vi.spyOn(qualityApi, "rejections").mockRejectedValue(new Error("нет связи"));   // счёт от чтения брака коробок не зависит
+  show({ board: { ...board, projects: [{ ...hot, counts: counts({ items: 8, rework: 3 }) }, { ...calm, counts: counts({ items: 6, rework: 4 }) }] } });
+  expect(await screen.findByRole("tab", { name: /Доработка/ })).toHaveTextContent("Доработка 7");
+  const cells = ["831К.", "713К.4"].map((name) => Number(within(screen.getByRole("row", { name })).getAllByRole("cell")[6].textContent));
+  expect(cells[0] + cells[1]).toBe(7);
 });

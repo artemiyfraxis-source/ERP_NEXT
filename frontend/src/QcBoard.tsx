@@ -4,7 +4,7 @@ import { productionApi, type VswrTaskListItem } from "./api";
 import { formatDayMonth, formatMoment, formatNumber } from "./format";
 import { parseServerTime, shopNow } from "./serverTime";
 import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcCounts, type QcItemState, type QcProject, type QcProjectKb, type QcRejectionRow, type QcScanItem, type QcVswrProgress } from "./qualityApi";
-import { BY_ITEMS_NOTE, QcReworkTab, reworkItems, reworkRows } from "./QcRework";
+import { BY_ITEMS_NOTE, QcReworkTab } from "./QcRework";
 import { scanText } from "./vnaScan";
 
 /** Значок состояния изделия в карточке задания; та же легенда там же. */
@@ -38,10 +38,22 @@ export const kbName = (item: string) => item.split(".").pop() || item;
 /** Коробка, найденная сканом (`GET /qc/scan`, ключ `boxes`; старый сервер его не шлёт). `state` — что с ней у ОТК. */
 export interface QcScanBox {
   box_id: string; code: string | null; number: string | null; task_id: string; task_number: string; project: string; item: string;
-  state: "waiting" | "inspected" | "not_handed" | "other_operation" | "closed"; operation_position: number;
+  state: "waiting" | "inspected" | "not_handed" | "other_operation" | "closed" | "shipped"; operation_position: number;
 }
 type ScanAnswer = { items: QcScanItem[]; boxes?: QcScanBox[] };
 const boxName = (box: QcScanBox) => box.code || box.number || "";
+
+/** Коробка для окна проекта: выбрать её, а нет её там — сказать `missed`. */
+export interface SoughtBox { id: string; name: string; missed: string }
+/** Что с коробкой, если в окне проекта её не выбрать: КБ по изделиям, решена давно, израсходована, отгружена. */
+export function missedBoxText(box: QcScanBox, kb: Pick<QcProjectKb, "batch"> | undefined): string {
+  const why = box.state === "inspected" ? "ОТК её уже проверил"
+    : box.state === "closed" ? "израсходована, ОТК её не ждёт"
+    : box.state === "shipped" ? "КБ уже отгружен, приёмки этой коробки не было"
+    : kb && !kb.batch ? "ждёт ОТК, но этот КБ принимают по изделиям — выберите изделие"
+    : "ждёт ОТК, но в списке её нет — обновите страницу";
+  return `Коробка ${boxName(box)}: ${why}. В этом окне она не выбрана`;
+}
 
 /** «591К.3: в ОТК дел нет» — проекта нет на доске: все его изделия — в «Реестре изделий» (обход 26.12). */
 export function NothingInQc({ project, box = "" }: { project: string; box?: string }) {
@@ -138,7 +150,7 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
   itemOpen?: boolean;
   onOpenTask: (taskId: string, serialId?: string) => void;
   /** Проект ОТК — рабочее место; скан передаёт изделие и его задание, чтобы оно сразу открылось справа. */
-  onOpenProject: (project: QcProject, serialId?: string, taskId?: string, box?: { id: string; name: string }) => void;
+  onOpenProject: (project: QcProject, serialId?: string, taskId?: string, box?: SoughtBox) => void;
   onDecide: (group: QcBoardGroup, item?: QcBoardItem) => void;
 }) {
   const [tab, setTab] = useState<BoardTab>("projects");
@@ -176,8 +188,8 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
   }, [board, rejectionsRead]);
   /** Брак коробки у КБ, которую ОТК принимает по изделиям: решения по коробке сервер не примет. */
   const byItems = useMemo(() => new Set((rejections ?? []).filter((row) => row.by_items).map((row) => row.id)), [rejections]);
-  // Изделия на доработке — с доски, штуки коробок — из брака коробок: счёт вкладки — строки обеих таблиц.
-  const reworkCount = useMemo(() => (rejections ? reworkRows(rejections, projects).length : 0) + reworkItems(board.groups, projects, rejections).length, [rejections, board]);
+  // Штуки — те же, что в колонке «На доработке» таблицы проектов: число на вкладке равно её сумме.
+  const reworkCount = working.reduce((sum, project) => sum + project.counts.rework, 0);
 
   const [coax, setCoax] = useState<VswrTaskListItem[] | null>(null);
   const [coaxError, setCoaxError] = useState("");
@@ -216,15 +228,26 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
     else onOpenProject(project, match.serial_id, match.task_id);
   }
 
+  /** Ждущей коробки на открытой доске ещё нет (сдали после загрузки) — сперва перечитать доску, потом открывать. */
+  const [reread, setReread] = useState<QcScanBox | null>(null);
+  useEffect(() => { if (reread) { setReread(null); openBox(reread); } }, [reread]);
+  async function foundBox(box: QcScanBox) {
+    if (box.state !== "waiting" || !onChanged || board.groups.some((group) => group.box?.id === box.box_id)) { openBox(box); return; }
+    const run = scanRun.current;
+    await onChanged();
+    if (run === scanRun.current) setReread(box);
+  }
+
   /** Коробка → окно её проекта с ней; ОТК её не ждёт — словами, что с ней. */
   function openBox(box: QcScanBox) {
     clearScan();
     if (box.state === "not_handed") { setScanError(`Коробка ${boxName(box)} ещё не сдана в ОТК`); return; }
     if (box.state === "other_operation") { setScanError(`Коробка ${boxName(box)} — с операции ${box.operation_position}: в ОТК сдают коробку последней операции`); return; }
     const project = projects.find((entry) => entry.key === normalizeProjectNumber(box.project) && entry.kbs.some((kb) => kb.task_id === box.task_id));
+    const kb = project?.kbs.find((entry) => entry.task_id === box.task_id);
     if (!project) { setScanError(<NothingInQc project={box.project} box={boxName(box)} />); return; }
     setScan("");
-    onOpenProject(project, undefined, box.task_id, { id: box.box_id, name: boxName(box) });
+    onOpenProject(project, undefined, box.task_id, { id: box.box_id, name: boxName(box), missed: missedBoxText(box, kb) });
   }
 
   async function submitScan() {
@@ -242,7 +265,7 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
       const foundBoxes = found.items.length ? [] : found.boxes ?? [];
       if (found.items.length === 1) openMatch(found.items[0]);
       else if (found.items.length) { setScanError(`«${text}» — несколько изделий, выберите:`); setMatches(found.items); }
-      else if (foundBoxes.length === 1) openBox(foundBoxes[0]);
+      else if (foundBoxes.length === 1) await foundBox(foundBoxes[0]);
       else if (foundBoxes.length) { setScanError(`«${text}» — несколько коробок, выберите:`); setBoxes(foundBoxes); }
       else setScanError(`«${text}» — ни изделия, ни коробки с таким номером нет`);
     } catch (reason) {
@@ -274,7 +297,7 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
     {scanError && <p className="danger-text qcb-scan-error" role="alert">{scanError}
       {matches.map((match) => <button key={match.serial_id} type="button" className="secondary small" onClick={() => openMatch(match)}>
         {match.factory_number || match.short} · {projectLabel(match.project)}</button>)}
-      {boxes.map((box) => <button key={box.box_id} type="button" className="secondary small" onClick={() => openBox(box)}>
+      {boxes.map((box) => <button key={box.box_id} type="button" className="secondary small" onClick={() => void foundBox(box)}>
         Коробка {boxName(box)} · {projectLabel(box.project)}</button>)}</p>}
     <div className="qcb-bar">
       <div className="seg-tabs" role="tablist" aria-label="Разделы доски ОТК">
