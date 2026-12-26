@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Ob099Live, UnitSetup } from "./machinesApi";
 import { etkPressRequired, heightFits, Ob099Setup, PRESS_READ_ONLY, referenceCandidates, wireTokens } from "./Ob099Setup";
@@ -263,29 +263,128 @@ it("matches a wire size by whole tokens: a number by value, AWG by its own token
   expect(ids(["A"])).toEqual(["A"]);  // a press label without a size is compared whole
 });
 
-it("several wires in one contact take only a reference recorded for them together, a lone wire — only one of its own", () => {
-  const texts = ["UL1007 22 AWG", "2×UL1007 22 AWG", "3×UL1007 22 AWG", "UL1007 22 AWG + 20 AWG", "ПуГВ 2", "2×НВ4 0,75"];
-  const refs = texts.map((wire, index) => ({ ...REF, id: `w${index}`, wire, values: { crimp_height_mm: "1,05" } }));
-  const fits = (...sections: string[]) => referenceCandidates(refs, "61117-4", sections, "").map((item) => item.wire);
+it("a lone wire is never offered a reference recorded for several wires in one contact; otherwise as before", () => {
+  const texts = ["UL1007 22 AWG", "2×UL1007 22 AWG", "2 x UL1007 22 AWG", "UL1007 22 AWG + 20 AWG", "ПуГВ 2х0,50"];
+  const refs = texts.map((wire, index) => ({ ...REF, id: `w${index}`, wire, values: {} }));
+  const fits = (...wires: string[]) => referenceCandidates(refs, "61117-4", wires, "").map((item) => item.wire);
   expect(fits("22 AWG", "UL1007 22 AWG")).toEqual(["UL1007 22 AWG"]);
-  expect(fits("2×22 AWG")).toEqual(["2×UL1007 22 AWG"]);  // neither the height of one wire, nor of a wire of 2 mm²
-  expect(fits("22 AWG + 20 AWG")).toEqual(["UL1007 22 AWG + 20 AWG"]);
-  expect(fits("2×0,75 мм² (18 AWG)")).toEqual(["2×НВ4 0,75"]);
-  expect(fits("2×20 AWG")).toEqual([]);
-  for (const unsaid of ["22 AWG, 20 AWG вместе", "22 AWG вместе"]) expect(fits(unsaid)).toEqual([]);  // the card does not say which wires meet
-  expect(fits("2×22 AWG", "22 AWG").sort()).toEqual(["2×UL1007 22 AWG", "UL1007 22 AWG"]);
-  expect(fits()).toHaveLength(texts.length);  // nothing is known of the wires: every reference of the terminal, as before
+  expect(fits("0,5")).toEqual(["ПуГВ 2х0,50"]);  // a cable of two cores is one wire
+  expect(fits()).toHaveLength(texts.length);  // nothing is known of the wire: every reference of the terminal to pick from, as before
 });
 
-it.each([["2×22 AWG", "2×UL1007 22 AWG", "UL1007 22 AWG", false], ["2×22 AWG", "2×UL1007 22 AWG", "2×UL1007 20 AWG", false], ["2×22 AWG", "2×UL1007 22 AWG", "2×UL1007 22 AWG", true], ["22 AWG", "UL1007 22 AWG", "UL1007 22 AWG", true]])(
-  "no height in the ETK for %s (%s): a reference of %s gives it only when it is of these very wires", async (section, wire, held, taken) => {
-    const gap = "для суммы сечений 0,66 мм² в ячейке нет записи — нужна запись «22+22 AWG» в справочнике терминала";
-    const end = { ends: ["A"], art: "61117-4", wire: "UL1007 22 AWG", section, applicator: "A-12", crimpHeight: "", gap };
-    serve({ etk: () => json({ ...ETK, card: { document: { operations: [{ position: 3, fields: { crimpEnds: [end] } }] } } }) });
-    mount({}, { ...SETUP, references: [{ ...REF, wire: held, values: { crimp_height_mm: "0.90" } }] });
-    await waitFor(() => expect(row("Провод").textContent).toContain(wire));
-    expect(row("Высота обжима жилы").textContent!.includes("0,90")).toBe(taken);
-  });
+/** The review's cases: what the ETK has for the crimp, the references of the press → the window. */
+const GAP = "для суммы сечений 0,66 мм² в ячейке нет записи — нужна запись «22+22 AWG» в справочнике терминала";
+const pairOf = (over = {}) => ({ ends: ["A"], art: "61117-4", wire: "UL1007 22 AWG", section: "2×22 AWG", applicator: "A-12", crimpHeight: "", gap: GAP, ...over });
+const loneOf = (over = {}) => ({ ends: ["A"], art: "61117-4", wire: "UL1007 20 AWG", section: "20 AWG", applicator: "A-12", crimpHeight: "1,00", ...over });
+const etkOf = (...ends: object[]) => ({ etk: () => json({ ...ETK, card: { document: { operations: [{ position: 3, fields: { crimpEnds: ends } }] } } }) });
+const refOf = (wire: string, height: string, created = "2026-11-18T10:00:00+01:00") => ({ ...REF, id: wire + created, wire, created_at: created, values: { crimp_height_mm: height, ins_crimp_height_mm: "1.9" } });
+const height = () => row("Высота обжима жилы").cells[1].textContent!.replace(/\u00a0/g, " "), insulation = () => row("Высота обжима изоляции").cells[1].textContent!;
+
+it("two wires in one contact without a norm: the reason stands where the height would, and no reference of another wire", async () => {
+  serve(etkOf(pairOf()));
+  mount({}, { ...SETUP, references: [refOf("UL1007 22 AWG", "0.90"), refOf("2×UL1007 20 AWG", "1.30")] });
+  await waitFor(() => expect(row("Провод").textContent).toContain("2×UL1007 22 AWG"));
+  expect(height()).toBe(`нормы нет: ${GAP}`);
+  expect(insulation()).toBe("—");
+  expect(screen.queryByText(/Эталон$|Несколько эталонов/)).toBeNull();
+  expect(screen.getByText("Эталона для этих проводов вместе нет — наладьте по пробным образцам и запишите")).toBeTruthy();
+});
+
+it("what is typed into «Настроено» does not change what the card asks for: no reference of a lone wire, the reason stays", async () => {
+  serve(etkOf(pairOf()));
+  mount({}, { ...SETUP, references: [refOf("UL1007 22 AWG", "0.90")] });
+  await waitFor(() => expect(row("Провод").textContent).toContain("2×UL1007 22 AWG"));
+  fireEvent.change(within(row("Провод")).getByRole("textbox"), { target: { value: "UL1007 22 AWG" } });
+  expect(height()).toBe(`нормы нет: ${GAP}`);
+  expect(insulation()).toBe("—");
+  expect(screen.getByText(/^Эталона для этих проводов вместе нет/)).toBeTruthy();
+});
+
+it("the recorded reference of these very wires is taken by itself, the reason stays under its number", async () => {
+  serve(etkOf(pairOf()));
+  mount({}, { ...SETUP, references: [refOf("UL1007 22 AWG", "0.90"), refOf("2x UL1007 22 AWG", "1.05")] });
+  await waitFor(() => expect(height()).toContain("1,05"));
+  expect(height()).toBe(`1,05из эталона 18.11 · допуск пресса 1,00–1,10нормы нет: ${GAP}`);
+  expect(insulation()).toContain("1,9");
+  expect(screen.queryByText(/^Эталона для этих проводов/)).toBeNull();
+});
+
+it("22, 22 and 20 in one operation: nobody's reference speaks for all of it, and each height is said by its wires", async () => {
+  serve(etkOf(pairOf(), loneOf()));
+  mount({}, { ...SETUP, references: [refOf("UL1007 20 AWG", "1.02")] });
+  await waitFor(() => expect(height()).toContain("20 AWG"));
+  expect(height()).toBe(`2×22 AWG — нормы нет: ${GAP}20 AWG — 1,00 мм`);
+  expect(insulation()).toBe("—");  // not the 1,9 of the lone wire
+  expect(screen.queryByRole("combobox", { name: /Эталон|эталон/ })).toBeNull();
+  expect(screen.getByText(/^Эталона для этих проводов вместе нет/)).toBeTruthy();
+});
+
+it("the reference of the pair is offered beside a lone wire, never taken for the whole operation by itself", async () => {
+  serve(etkOf(pairOf(), loneOf()));
+  mount({}, { ...SETUP, references: [refOf("UL1007 20 AWG", "1.02"), refOf("2×UL1007 22 AWG", "1.05")] });
+  const pick = await screen.findByRole("combobox", { name: "Эталон не для всех проводов операции — выберите" });
+  expect([...pick.querySelectorAll("option")].map((item) => item.textContent)).toEqual(["не брать эталон", "18.11 · 2×UL1007 22 AWG"]);
+  expect(insulation()).toBe("—");
+  const heights = `2×22 AWG — нормы нет: ${GAP}20 AWG — 1,00 мм`;
+  expect(height()).toBe(heights);
+  fireEvent.change(pick, { target: { value: (pick as HTMLSelectElement).options[1].value } });  // chosen by a person: its height stands with the wires it was recorded for
+  expect(height()).toBe(`1,05эталон 18.11 · 2×UL1007 22 AWG${heights}`);
+  expect(insulation()).toContain("1,9");
+});
+
+it("without a norm and without a reference the setting is still recorded", async () => {
+  const calls = serve(etkOf(pairOf()));
+  mount({ live: { ...LIVE, crimp: { ...LIVE.crimp, height_mm: null } } }, { ...SETUP, references: [refOf("UL1007 22 AWG", "0.90")] });
+  await screen.findByText(/^Эталона для этих проводов вместе нет/);
+  fireEvent.change(within(row("Высота обжима жилы")).getByRole("textbox"), { target: { value: "1,06" } });
+  fireEvent.click(screen.getByRole("button", { name: "Подтвердить наладку" }));
+  await screen.findByText(/^Записано в ERP/);
+  expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({ values: { crimp_height_mm: "1,06" }, wire: "2×UL1007 22 AWG", contact: "61117-4" });
+});
+
+it("«Настроено» starts with the wires of the card together, never with the lone wire of the setting before; «Сверьте с ЭТК» only when there is something to check against", async () => {
+  const own = { ...LIVE, job: { ...LIVE.job, wire: "" } }, before = { ...SETUP, configuration: { ...SETUP.configuration!, wire: "НВ4 0,5" } };
+  const wire = () => (within(row("Провод")).getByRole("textbox") as HTMLInputElement).value;
+  serve(etkOf(pairOf({ wire: "НВ4 0,5", section: "2×0,5 мм² (20 AWG)" })));
+  const { hint } = mount({ live: own }, { ...before, references: [] });
+  await waitFor(() => expect(wire()).toBe("2×НВ4 0,5"));  // the comma is a part of the name
+  await waitFor(() => expect(hint).toHaveBeenLastCalledWith({ note: "", hint: "Наладьте по пробным образцам и нажмите «Подтвердить наладку»" }));
+  cleanup();
+  const known = mount({ live: own }, { ...before, references: [refOf("2×НВ4 0,5", "1.25")] });
+  await waitFor(() => expect(height()).toContain("1,25"));
+  const compare = { note: "", hint: "Сверьте пресс с ЭТК и нажмите «Подтвердить наладку»" };
+  await waitFor(() => expect(known.hint).toHaveBeenLastCalledWith(compare));
+  cleanup();
+  serve(etkOf(pairOf({ crimpHeight: "1,20–1,30", crimpHeightNote: "по сумме сечений 1 мм² — подтвердить на пробных образцах", gap: undefined })));  // a norm there is, only the reference is missing
+  const summed = mount({ live: own }, { ...before, references: [] });
+  await screen.findByText(/^Эталона для этих проводов вместе нет/);  // the ETK is read
+  await waitFor(() => expect(summed.hint).toHaveBeenLastCalledWith(compare));
+  cleanup();
+  serve(etkOf(pairOf(), loneOf()));  // two crimps in one operation: nobody's name says both
+  mount({ live: own }, { ...before, references: [] });
+  await waitFor(() => expect(row("Провод").textContent).toContain("2×UL1007 22 AWG, UL1007 20 AWG"));
+  expect(wire()).toBe("");
+});
+
+it("«Выставьте …» names a height that is not the maker's own with its mark (1062-20-0222, two wires of 0,5 mm²)", async () => {
+  const sum = "по сумме сечений 1 мм² — подтвердить на пробных образцах";
+  const crimp = { ends: ["A"], art: "61117-4", wire: "НВ4 0,5", section: "2×0,5 мм² (20 AWG)", applicator: "A-12", crimpHeight: "1,22 - 1,30", crimpHeightNote: sum };
+  serve(etkOf(crimp));
+  const { hint } = mount({ live: { ...LIVE, crimp: { ...LIVE.crimp, height_mm: 0.96 } } });
+  const button = "Подтвердить наладку";
+  await waitFor(() => expect(hint).toHaveBeenLastCalledWith({ note: "высота жилы не по ЭТК", hint: `Выставьте 1,22–1,30 мм (${sum}) на пульте и нажмите «${button}»` }));
+  expect(height()).toBe(`1,22–1,30из ЭТК · ${sum}`);
+  const field = within(row("Высота обжима жилы")).getByRole("textbox") as HTMLInputElement;
+  expect([field.value, field.placeholder]).toEqual(["", ""]);  // the number does not stand in the field without its mark either
+});
+
+it("a nominal taken into «Настроено» from the ETK says there that it is by the sum", async () => {
+  const sum = "по сумме сечений 1,04 мм² — подтвердить на пробных образцах";
+  serve(etkOf({ ...pairOf(), crimpHeight: "1,30", crimpHeightNote: sum, gap: undefined }));
+  mount({ live: { ...LIVE, crimp: { ...LIVE.crimp, height_mm: null } } });
+  await waitFor(() => expect((within(row("Высота обжима жилы")).getByRole("textbox") as HTMLInputElement).value).toBe("1,30"));
+  expect(row("Высота обжима жилы").cells[row("Высота обжима жилы").cells.length - 1].textContent).toContain("из ЭТК · по сумме сечений");
+});
 
 it("a name the press holds differently stays empty, and «как есть» records what is on the press", async () => {
   const calls = serve();

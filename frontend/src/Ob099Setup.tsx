@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { failureText, productionApi } from "./api";
-import { contactWires, sectionWithUnit, sharedContact, unsaidWires, wiresTogether } from "./crimpContact";
+import { heightText, markWord, sectionWithUnit, sharedContact, unbroken, withMark, wiresTogether } from "./crimpContact";
 import { etkDocOperations } from "./etkDocOps";
 import { crimpText, etkCrimpEnds } from "./etkDraw";
 import { EMPTY, formatMoment, formatNumber } from "./format";
 import type { MachineQueue } from "./machineQueueApi";
 import { machinesApi, type MachineTaskContext, type Ob099Live, type UnitSetup } from "./machinesApi";
 import { applicatorCodes, applicatorKey, nameCodes, Ob099Queue, plainKey, pressOptions, rowKeyOf } from "./Ob099Queue";
+import { etalonsOf, etalonsTogether, type CrimpedWires } from "./pressEtalons";
 import { inBounds, MARGIN, toleranceBounds } from "./setupTolerance";
 import { formatServerClock, shopNow } from "./serverTime";
 
@@ -24,9 +25,20 @@ export interface PressRequired {
   terminal: string; wire: string; sections: string[]; applicator: string; crimpHeight: string;
   /** Высота вне таблицы производителя (владелец 10.12.2026): «расчётная: … — подтвердить на пробных образцах»; по сечениям — с сечением. */
   crimpNote?: string;
+  /** Несколько проводов в одном контакте: записи обжима — по ним выбирают эталон — и высота каждой словами: со своей пометкой или (`none`) причиной, почему её нет. Каждый провод в своём
+   *  контакте — нет. */
+  together?: { crimps: CrimpedWires[]; heights: Array<{ text: string; none: boolean }>; reason: boolean };
 }
 
 const distinct = (values: (string | undefined)[]) => [...new Set(values.map((value) => (value ?? "").trim()).filter(Boolean))];
+
+/** Записи обжима операции, где в одном контакте несколько проводов, — для выбора эталона и строками для «Требуется». */
+export interface CrimpLine extends CrimpedWires { height?: string | null; note?: string | null; gap?: string }
+export function togetherOf(crimps: CrimpLine[]): NonNullable<PressRequired["together"]> {
+  const text = (crimp: CrimpLine) => (crimp.height ? heightText(crimp.height, crimp.note) : `нормы нет: ${crimp.gap || "в карте не задана"}`);
+  const heights = new Map(crimps.map((crimp) => [crimps.length > 1 ? `${crimp.section || crimp.wire || EMPTY} — ${text(crimp)}` : text(crimp), !crimp.height]));
+  return { crimps: crimps.map(({ wire, section }) => ({ wire, section })), reason: crimps.some((crimp) => !crimp.height), heights: [...heights].map(([line, none]) => ({ text: line, none })) };
+}
 
 /** Операция `position` документа ЭТК → требуемое прессу; null — операции нет или в ней нет записей обжима. */
 export function etkPressRequired(document: Record<string, unknown> | null | undefined, position: number): PressRequired | null {
@@ -52,6 +64,8 @@ export function etkPressRequired(document: Record<string, unknown> | null | unde
     applicator: bySection((entry) => entry.applicator),
     crimpHeight: bySection((entry) => (entry.crimpHeight ? crimpText(entry.crimpHeight) : "")),
     ...(crimpNote ? { crimpNote } : {}),
+    ...(entries.some((entry) => sharedContact(entry.section ?? "")) ? { together: togetherOf(entries.map((entry) => (
+      { wire: entry.wire, section: entry.section, height: entry.crimpHeight ? crimpText(entry.crimpHeight) : "", note: entry.crimpHeightNote, gap: entry.gap }))) } : {}),
   };
 }
 
@@ -137,27 +151,17 @@ export function wireTokens(text: string): Set<string> {
 }
 
 /** Эталоны клеммы, подходящие по проводу (сечение из ЭТК, провод ЭТК или пресса) и аппликатору, когда они известны.
- *  Провод без размера (метка пресса «A») сравнивается целиком. Несколько проводов в контакте («2×UL1007 20 AWG») и один — разные
- *  наладки: высота одного провода двум не годится, поэтому им — только эталон тех же проводов вместе, а одному — только одного. */
+ *  Провод без размера (метка пресса «A») сравнивается целиком. Это выбор для одного провода в контакте: эталон, записанный для
+ *  нескольких вместе («2×НВ4 0,5»), ему не предлагается; их самих выбирает `etalonsTogether`. */
 export function referenceCandidates(references: Reference[], contact: string, wires: string[], applicator: string): Reference[] {
   const key = plainKey(contact);
   if (!key) return [];
-  const shared = wires.filter(sharedContact), alone = wires.filter((wire) => !sharedContact(wire));
-  const together = shared.filter((wire) => !unsaidWires(wire)).map(contactWires); // кто с кем не сказано — эталона им не выбрать
-  const sizes = new Set(alone.flatMap((wire) => [...wireTokens(wire)]));
-  const wireKeys = alone.map(plainKey).filter(Boolean);
-  const oneFits = (wire: string) => sizes.size ? [...wireTokens(wire)].some((token) => sizes.has(token)) : wireKeys.includes(plainKey(wire));
-  const same = (held: string[], own: string[]) => {
-    const rest = own.map(wireTokens);
-    return held.length === own.length && held.map(wireTokens).every((size) => {
-      const at = rest.findIndex((tokens) => [...tokens].some((token) => size.has(token)));
-      return at >= 0 && rest.splice(at, 1).length > 0;
-    });
-  };
-  const wireFits = (wire: string) => { const own = contactWires(wire); return own.length > 1 ? together.some((held) => same(held, own)) : wireKeys.length > 0 && oneFits(wire); };
+  const sizes = new Set(wires.flatMap((wire) => [...wireTokens(wire)]));
+  const wireKeys = wires.map(plainKey).filter(Boolean);
+  const wireFits = (wire: string) => sizes.size ? [...wireTokens(wire)].some((token) => sizes.has(token)) : wireKeys.includes(plainKey(wire));
   const wanted = plainKey(applicator);
   return references.filter((item) => plainKey(item.contact) === key)
-    .filter((item) => !(wireKeys.length || shared.length) || wireFits(item.wire))
+    .filter((item) => !wireKeys.length || (wireFits(item.wire) && !sharedContact(item.wire)))
     .filter((item) => !wanted || !item.values.applicator || applicatorCodes(applicator).has(applicatorKey(item.values.applicator)))
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
@@ -283,14 +287,17 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
   // подходящих — не выбираем молча: «Несколько эталонов — выберите».
   const contactNow = values.contact ?? (required?.terminal || (fresh ? live?.job.terminal : "") || configuration?.contact || "");
   const liveWire = fresh && !stubWire(live?.job.wire) ? live?.job.wire ?? "" : "", liveApplicator = fresh ? live?.job.applicator ?? "" : "";
-  const wiresNow = useMemo(() => values.wire ? [values.wire] : required ? [...required.sections, ...(required.sections.some(sharedContact) ? [] : [required.wire])].filter(Boolean)
+  const wiresNow = useMemo(() => values.wire ? [values.wire] : required ? [...required.sections, required.wire].filter(Boolean)
     : liveWire ? [liveWire] : [], [values.wire, required, liveWire]);
   const applicatorNow = values.applicator ?? (required?.applicator && !/[;:]/.test(required.applicator) ? required.applicator : liveApplicator);
-  const candidates = useMemo(() => referenceCandidates(setup?.references ?? [], contactNow, wiresNow, applicatorNow),
-    [setup, contactNow, wiresNow, applicatorNow]);
+  // Несколько проводов в контакте — только эталон, записанный для них же вместе; за операцию, где рядом есть и другой провод, сам он не берётся.
+  const together = useMemo(() => etalonsTogether(etalonsOf(setup?.references ?? [], contactNow, applicatorNow),
+    required?.together?.crimps ?? wiresNow.map((section) => ({ section }))), [setup, contactNow, wiresNow, applicatorNow, required]);
+  const candidates = useMemo(() => together?.offered ?? referenceCandidates(setup?.references ?? [], contactNow, wiresNow, applicatorNow),
+    [together, setup, contactNow, wiresNow, applicatorNow]);
   // A single candidate is taken by itself only when the wire is known; with no wire any эталон of the terminal fits,
   // so the наладчик picks one (an эталон of another wire would give a false «вне допуска»).
-  const auto = candidates.length === 1 && wiresNow.length > 0;
+  const auto = candidates.length === 1 && (together ? together.whole : wiresNow.length > 0);
   const reference = auto ? candidates[0] : candidates.find((item) => item.id === picked) ?? null;
   const choose = candidates.length > (auto ? 1 : 0) && !reference;
   function requiredOf(key: string): { value: string; from: string } {
@@ -303,6 +310,8 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
       : { value: "", from: "" };
   }
 
+  /** Пометка требуемой высоты, когда она не из таблицы производителя: рядом с числом — и в строке таблицы, и в подсказке, и в журнале. */
+  const markOf = (item: PressRow) => (item.id === "crimp_height_mm" && requiredOf(item.id).from === "ЭТК" ? required?.crimpNote ?? "" : "");
   const recorded = (item: PressRow) => (item.key === "contact" ? configuration?.contact : item.key === "wire" ? configuration?.wire
     : configuration?.values[item.key]) ?? "";
   /** «Настроено»: введённое; пресс работает — записанное в ERP; пресс не на связи — пусто (устаревшие слова не подставляем);
@@ -319,8 +328,10 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
     if (press?.fits === false) return { value: "", from: "" };
     if (press?.raw) return { value: press.raw, from: "с пресса" };
     const need = requiredOf(item.id);
-    if (need.value && (item.numeric ? /^\d+(?:,\d+)?$/.test(need.value) : !/[,;:]/.test(need.value))) return { value: need.value, from: needSource(need.from).replace(/^из эталона.*/, "из эталона") };
-    const before = recorded(item);
+    // Провода одного контакта — одно имя, хотя в нём запятая («2×НВ4 0,5»); записанный раньше провод — другой наладки, вместо них он не встаёт.
+    const pair = item.id === "wire" ? required?.together?.crimps.length : undefined;
+    if (need.value && (item.numeric ? /^\d+(?:,\d+)?$/.test(need.value) : pair ? pair === 1 : !/[,;:]/.test(need.value))) return { value: need.value, from: [needSource(need.from).replace(/^из эталона.*/, "из эталона"), markWord(markOf(item))].filter(Boolean).join(" · ") };
+    const before = pair ? "" : recorded(item);
     return before ? { value: item.numeric ? before.replace(".", ",") : before, from: "как записано" } : { value: "", from: "" };
   };
 
@@ -364,10 +375,10 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
   const action = byTask ? "Подтвердить наладку" : "Записать наладку";
   const shortOf = (item: PressRow) => SHORT_LABEL[item.id] ?? item.label.toLocaleLowerCase("ru");
   /** Что выставить: «2,50 мм» из «2,50 ± 0,05», диапазон и имена — как в требуемом. */
-  const target = (item: PressRow, labeled: boolean) => {
+  const target = (item: PressRow, labeled: boolean) => {  // высота — со своей пометкой: подсказка стоит вверху карточки, отдельно от таблицы
     const need = requiredOf(item.id).value;
     const nominal = /^(\d+(?:[.,]\d+)?)\s*±/.exec(need)?.[1] ?? need;
-    return `${labeled ? `${shortOf(item)} ` : ""}${nominal}${item.unit && /\d$/.test(nominal) ? ` ${item.unit}` : ""}`;
+    return `${labeled ? `${shortOf(item)} ` : ""}${withMark(`${nominal}${item.unit && /\d$/.test(nominal) ? ` ${item.unit}` : ""}`, markOf(item))}`;
   };
   /** Под «Требуется»: откуда значение и допуск словами — свой допуск ЭТК, а у одного числа — допуск пресса. */
   function needWords(item: PressRow): string {
@@ -376,24 +387,25 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
     const borrowed = item.id === "crimp_height_mm" && !own ? heightBounds(need.value, live?.crimp.tolerance_mm ?? null) : null;
     const words = own && !/^\d+(?:[.,]\d+)?\s*[–—-]\s*\d/.test(need.value) ? `допуск ${deviation(own[0])}–${deviation(own[1])}`
       : borrowed ? `допуск пресса ${deviation(borrowed[0])}–${deviation(borrowed[1])}` : "";
-    const calculated = item.id === "crimp_height_mm" && need.from === "ЭТК" ? required?.crimpNote ?? "" : "";
-    return [need.from ? needSource(need.from) : "", calculated, words].filter(Boolean).join(" · ");
+    return [need.from ? needSource(need.from) : "", markOf(item), words].filter(Boolean).join(" · ");
   }
   /** Что уходит в журнал при «как есть»: по каждому параметру не как требуется — требуемое с источником и допуском,
    *  что показывал пресс (или «нет связи»), что записано. */
   const deviations = () => mismatchedRows.map((item) => {
     const need = requiredOf(item.id), words = needWords(item), press = pressValue(item.id);
     const recorded = item.id === "contact" ? contact || asIs(item) : item.id === "wire" ? wire || asIs(item) : draftOf(item).value.trim() || asIs(item);
-    return { parameter: item.label, required: `${need.value}${item.unit && /\d$/.test(need.value) ? ` ${item.unit}` : ""}${words ? ` (${words})` : ""}`,
+    return { parameter: item.label, required: withMark(`${need.value}${item.unit && /\d$/.test(need.value) ? ` ${item.unit}` : ""}`, words),
       on_machine: !press ? "пресс не ответил" : fresh ? press.shown : `${press.shown} (нет связи)`, recorded };
   });
   const note = !setup || !live || !differsRows.length ? ""
     : `${differsRows.map(shortOf).join(", ")} не ${differsRows.every((item) => requiredOf(item.id).from === "ЭТК") ? "по ЭТК" : "как требуется"}`;
+  // Нормы нет, эталона этих проводов тоже — сверять высоту не с чем: её находят по образцам.
+  const compare = required?.together?.reason && together?.missing ? "Наладьте по пробным образцам" : "";
   const hint = !setup || !live ? "" : differsRows.length === 1 ? `Выставьте ${target(differsRows[0], false)} на пульте и нажмите «${action}»`
     : differsRows.length ? `Выставьте на пульте: ${differsRows.map((item) => target(item, true)).join(", ")} — и нажмите «${action}»`
-      : byTask && task?.can_confirm ? "Сверьте пресс с ЭТК и нажмите «Подтвердить наладку»"
+      : byTask && task?.can_confirm ? `${compare || "Сверьте пресс с ЭТК"} и нажмите «Подтвердить наладку»`
         // «Без задания» with nothing typed: no setup is wanted — the strip says the press is ready, not «укажите причину».
-        : !byTask && !running && reasonText.trim() ? "Сверьте значения и нажмите «Записать наладку»" : "";
+        : !byTask && !running && reasonText.trim() ? `${compare || "Сверьте значения"} и нажмите «Записать наладку»` : "";
   useEffect(() => { onHint?.({ note, hint }); }, [note, hint, onHint]);
 
   /** First press with differences — a confirmation listing them; «Подтвердить, как есть» records. */
@@ -436,7 +448,7 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
     const wrong = pressValue(item.id)?.fits === false && !own.value;
     return <td><span className="ob099-set">
       <input name={`press_${item.key}`} autoComplete="off" spellCheck={false} aria-label={`${item.label}, настроено`}
-        className={`${item.numeric ? "num tnum" : "txt"}${(own.value || need).length > 7 ? " rng" : ""}${wrong ? " need" : ""}`} placeholder={need || (item.id === "program" ? "№ программы" : "")} value={own.value}
+        className={`${item.numeric ? "num tnum" : "txt"}${(own.value || need).length > 7 ? " rng" : ""}${wrong ? " need" : ""}`} placeholder={markOf(item) || needHeights(item) ? "" : need || (item.id === "program" ? "№ программы" : "")} value={own.value}
         disabled={!canWrite || busy || running} inputMode={item.numeric ? "decimal" : "text"}
         onChange={(event) => { setValues({ ...values, [item.key]: event.target.value }); setConfirming(false); }} />
       {item.unit && <span className="u">{item.unit}</span>}
@@ -444,12 +456,23 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
         : <span className="from">{own.value ? own.from : !fresh && !running ? "введите с пульта" : ""}</span>}
     </span></td>;
   };
+  /** Несколько проводов в контакте: высота каждой записи со своей пометкой, а где нормы нет — причина; число эталона этих же проводов стоит над ней. */
+  function needHeights(item: PressRow): NonNullable<PressRequired["together"]>["heights"] | null {
+    const own = item.id === "crimp_height_mm" ? required?.together : null;
+    return own && (own.reason || own.crimps.length > 1) ? own.heights : null;
+  }
   const line = (item: PressRow, extra?: string) => {
     const need = requiredOf(item.id), pressNow = pressValue(item.id), src = needWords(item);
+    const heights = needHeights(item);
+    // Эталон одного из контактов операции выбрал наладчик: его высота — с проводами, для которых он записан.
+    const chosenOwn = heights && need.from === "ЭТК" ? reference?.values[item.id] : "";
+    const [figure, whose] = chosenOwn ? [chosenOwn.replace(".", ","), `эталон ${referenceLabel(reference!)}`] : need.from === "ЭТК" ? ["", ""] : [need.value, src];
     return <tr key={item.key} className={pressNow?.fits === false ? "is-diff" : ""}>
       <th scope="row">{item.label}{extra && <small>{extra}</small>}</th>
-      <td>{need.value ? <><span className="ob099-val tnum">{need.value}</span>{src && <span className="ob099-src">{src}</span>}</>
-        : <span className="machine-muted">{etkLoading && item.id !== "program" ? "…" : EMPTY}</span>}</td>
+      <td>{heights ? <>{figure && <><span className="ob099-val tnum">{figure}</span><span className="ob099-src">{unbroken(whose)}</span></>}
+          {heights.map(({ text, none }) => <span className={`ob099-src${none ? " is-none" : ""}`} key={text}>{unbroken(text)}</span>)}</>
+        : need.value ? <><span className="ob099-val tnum">{need.value}</span>{src && <span className="ob099-src">{unbroken(src)}</span>}</>
+          : <span className="machine-muted">{etkLoading && item.id !== "program" ? "…" : EMPTY}</span>}</td>
       {showPress && <td className={`ob099-live${pressNow?.muted ? " no" : ""}`}>
         <span className={`machine-mono${fresh ? "" : " machine-muted"}${pressNow?.fits === false ? " bad" : ""}`}>{pressNow?.shown ?? EMPTY}</span>
         {pressNow?.fits === true && <span className="ob099-ok" aria-label="как требуется"> ✓</span>}
@@ -477,7 +500,7 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
   const height = live?.crimp.height_mm;
   const diffWords = differsRows.map((item) => item.id === "crimp_height_mm" && height !== null && height !== undefined
     ? `Высота жилы ${mm3(height)} мм вне допуска`
-    : `${item.label}: на прессе ${pressValue(item.id)?.raw || EMPTY}, нужно ${requiredOf(item.id).value || EMPTY}`).join("; ");
+    : `${item.label}: на прессе ${pressValue(item.id)?.raw || EMPTY}, нужно ${target(item, false) || EMPTY}`).join("; ");
   const message = result?.text ?? (why || (diffWords ? `${diffWords} — поправьте на пульте` : ""));
   const messageTone = result ? `tone-${result.tone}` : why ? "grey" : "amber";
   const by = setup.history[0]?.operation ? "по ЭТК" : "без задания";
@@ -492,11 +515,12 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
           ? "Заданий на пресс нет: в запущенных заданиях нет операций опрессовки для этого пресса." : ""} />
       {unnamed.length > 0 && <p className="warning-inline ob099-unnamed">В ЭТК не указан пресс: {unnamed.map((item) =>
         `${[item.task_number, item.project, item.item].filter(Boolean).join(" · ")} · ЭТК ${item.etk_position}`).join("; ")} — в очередь пресса эти операции не попадают</p>}
-      {(candidates.length > 1 || (candidates.length === 1 && !auto)) && <label className="machine-pick"><span>{choose ? (candidates.length > 1 ? "Несколько эталонов — выберите" : "Провод не известен — выберите эталон") : "Эталон"}</span>
+      {(candidates.length > 1 || (candidates.length === 1 && !auto)) && <label className="machine-pick"><span>{!choose ? "Эталон" : candidates.length > 1 ? "Несколько эталонов — выберите" : together ? "Эталон не для всех проводов операции — выберите" : "Провод не известен — выберите эталон"}</span>
         <select name="press_reference" value={reference?.id ?? ""} disabled={busy} onChange={(event) => { setPicked(event.target.value); setConfirming(false); }}>
           <option value="">не брать эталон</option>
           {candidates.map((item) => <option key={item.id} value={item.id}>{referenceLabel(item)}</option>)}
         </select></label>}
+      {together?.missing && <p className="warning-inline" role="status">{together.missing}</p>}
       {source && etk?.key === sourceKey && etk.error && <p className="warning-inline">ЭТК задания не прочитана: {etk.error}</p>}
       {source && etk?.key === sourceKey && !etk.error && !etk.required && !etkLoading
         && <p className="warning-inline">В операции ЭТК {source.position} нет клеммы и высоты обжима</p>}

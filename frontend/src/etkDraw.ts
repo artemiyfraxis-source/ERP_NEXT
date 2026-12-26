@@ -8,7 +8,7 @@ import { coaxEndNames, coaxEndTitle, coaxKindTitle } from "./coaxNames";
 import { etkConnectorShown, etkEndKeyName, etkEndLetter, etkEndLettersAB, etkEndSide } from "./etkEndLetter";
 import { connectorFace, connectorFaceUnits, connectorSummary, wireColor, type HousingBody, type Mate, type Roof } from "./connectorArt";
 import { connectorTopView } from "./connectorTopView";
-import { contactMm2, contactWires, figureMark } from "./crimpContact";
+import { contactMm2, contactWires, figureMark, heightText, markWord, withMark } from "./crimpContact";
 import { etkSameWire, pinCoreColor, pinCoreName, pinCoreNet, pinCoreStripe, withCoreColors, type EtkRecordedContact } from "./etkCoreColors";
 import { wireEndArt } from "./etkDefectArt";
 import { solderMode } from "./etkOperation";
@@ -883,11 +883,15 @@ export function etkDrawCrimp(operation: Row): string {
   const same = (shown: unknown, own: unknown) => str(shown).trim() !== "" && str(shown).trim() === str(own).trim();
   const showHeight = !!str(f.crimpHeight).trim() || cardMeasures(operation, ETK_CHECK_HEIGHT);
   const showPull = !!str(f.pullForce).trim() || cardMeasures(operation, ETK_CHECK_PULL);
-  const heightNotes = [str(f.crimpHeightNote).trim(), ...entries.filter((entry) => same(f.crimpHeight, entry.crimpHeight)).map((entry) => entry.crimpHeightNote ?? "")].filter(Boolean);
-  // Высота проводов вместе — предположение: чем она подтверждается, стоит на рисунке целиком, своей строкой; высот несколько («2×20 AWG: 1,30; 20 AWG: 1,00») — с сечением.
-  const isSum = (note = "") => figureMark(note) === "по сумме", listed = `; ${str(f.crimpHeight)};`;
-  const sums = [...new Set([...heightNotes.filter(isSum).map((note) => `Высота ${note}`),
-    ...entries.filter((entry) => isSum(entry.crimpHeightNote) && listed.includes(`; ${entry.section}: ${entry.crimpHeight};`)).map((entry) => `${entry.section} — высота ${entry.crimpHeightNote}`)])];
+  // Высота проводов вместе — предположение: чем она подтверждается, стоит на рисунке целиком, своей строкой. В строке нормы несколько высот («2×20 AWG: 1,30; 20 AWG: 1,00») или одна у проводов
+  // с разными пометками — каждая запись своей строкой: слово у числа не сказало бы, чья пометка. Расчётная — словом, полный текст стоит в таблице чисел рядом.
+  const isSum = (note = "") => figureMark(note) === "по сумме";
+  const shown = entries.filter((entry) => same(f.crimpHeight, entry.crimpHeight)), heightNotes = [str(f.crimpHeightNote).trim(), ...shown.map((entry) => entry.crimpHeightNote ?? "")].filter(Boolean);
+  const held = entries.filter((entry) => entry.crimpHeight?.trim());
+  const apart = held.some((entry) => entry.crimpHeightNote) && (!shown.length || new Set(shown.map((entry) => entry.crimpHeightNote ?? "")).size > 1);
+  const whose = (entry: EtkCrimpEnd) => [new Set(held.map((item) => item.ends.join())).size > 1 ? endsText(entry.ends, operation) : "", entry.section || entry.wire].filter(Boolean).join(", ");
+  const sums = [...new Set(apart ? held.map((entry) => `${whose(entry)}: ${heightText(entry.crimpHeight!, isSum(entry.crimpHeightNote) ? entry.crimpHeightNote : markWord(entry.crimpHeightNote))}`)
+    : heightNotes.filter(isSum).map((note) => `Высота ${note}`))].flatMap((line) => (line.length > 88 ? line.split(/ (?=\((?:по сумме|расчётная))/) : [line])); // три провода с сечениями в ширину рисунка не входят
   const calcPull = !!str(f.pullForceNote).trim() || entries.some((entry) => entry.pullForceNote && same(f.pullForce, entry.pullForce));
   const ln = (x1: number, y1: number, x2: number, y2: number, extra = "") =>
     `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${edge}" stroke-width=".8"${extra}/>`;
@@ -931,7 +935,7 @@ export function etkDrawCrimp(operation: Row): string {
     call(356, cy + 38, 350, cy + 3, "выход жил") +
     (showHeight ? `<line x1="326" y1="${cy - 20}" x2="326" y2="${cy + 20}" stroke="#55666b" stroke-width=".7" data-role="extension"/>` +
       `<line x1="326" y1="${cy - 9}" x2="326" y2="${cy + 12}" stroke="${edge}" marker-start="url(#etkA)" marker-end="url(#etkA)"/>` : "") +
-    crimpNorm(300, cy + 62, "Высота обжима по жиле", f.crimpHeight ? `${str(f.crimpHeight)} мм` : "", figureMark(heightNotes.find(isSum) ?? heightNotes[0] ?? ""), edge, showHeight) +
+    crimpNorm(300, cy + 62, "Высота обжима по жиле", apart ? "по сечениям" : f.crimpHeight ? `${str(f.crimpHeight)} мм` : "", apart ? "" : figureMark(heightNotes.find(isSum) ?? heightNotes[0] ?? ""), edge, showHeight) +
     crimpNorm(24, cy + 62, "Отрыв", f.pullForce ? pullText(str(f.pullForce)) : "", calcPull ? "расч." : "", edge, showPull) +
     sums.map((line, at) => `<text x="536" y="${cy + 80 + at * 14}" text-anchor="end" font-size="11" fill="#5f7470" data-role="note">${esc(line)}</text>`).join("");
   return svg(560, showHeight || showPull ? cy + (sums.length ? 76 + sums.length * 14 : 72) : cy + 50, body);
@@ -1710,8 +1714,6 @@ const withUnit = (value: string | undefined, unit: string) => value?.trim() ? `$
 /** Отрыв: одно число — нижняя граница «≥ 9,8 Н», диапазон — как есть «9,8–39,2 Н». */
 const pullText = (value: string | undefined) => !value?.trim() ? ETK_NOT_SET
   : /[–;:]/.test(crimpText(value)) ? `${crimpText(value)} Н` : `≥ ${crimpText(value)} Н`;
-/** Расчётная норма — со своей пометкой рядом со значением: «0,99–1,10 мм (расчётная: …)». */
-const withNote = (value: string, note: string | undefined) => note?.trim() ? `${value} (${note.trim()})` : value;
 /** Концы записи обжима: прежние листы — ключом латиницей «A»/«B», как были выданы; с `endLetters` (`source` — операция) — «А»/«Б». */
 const endsText = (ends: string[], source?: unknown) => {
   const names = ends.map((end) => (end === "A" || end === "B" ? etkEndLetter(source, end, "B", "A") : end));
@@ -1766,8 +1768,8 @@ function sideItems(operation: Row, end: "A" | "B"): EtkParam[] {
   if (entries.length) {
     out.push(["Терминал", [...new Set(entries.map((entry) => entry.art).filter(Boolean))].join(", ") || ETK_NOT_SET],
       sideParam("Аппликатор", entries, (entry) => entry.applicator?.trim() || ETK_NOT_SET),
-      sideParam("Высота обжима", entries, (entry) => withNote(withUnit(entry.crimpHeight, "мм"), entry.crimpHeightNote)),
-      sideParam("Отрыв", entries, (entry) => withNote(pullText(entry.pullForce), entry.pullForceNote)));
+      sideParam("Высота обжима", entries, (entry) => withMark(withUnit(entry.crimpHeight, "мм"), entry.crimpHeightNote)),
+      sideParam("Отрыв", entries, (entry) => withMark(pullText(entry.pullForce), entry.pullForceNote)));
   }
   // Зачистка: резка считает концы по коду операции (лужёный конец зачищен всегда); прочие — по полю зачистки.
   const entryStrip = entries.map((entry) => entry.strip?.trim()).find(Boolean) || "";
@@ -1812,7 +1814,7 @@ export function etkParams(operation: Row): EtkParams {
   // ЭТК, выданные до норм по концам (`crimpEnds`): аппликатор, высота обжима, отрыв — как были, в «Общих».
   if (!etkCrimpEnds(f).length) {
     if (f.applicator) common.push(["Аппликатор", crimpText(f.applicator)]);
-    if ("crimpHeight" in f) common.push(["Высота обжима", f.crimpHeight ? `${crimpText(f.crimpHeight)} мм` : ETK_NOT_SET]);
+    if ("crimpHeight" in f) common.push(["Высота обжима", f.crimpHeight ? heightText(crimpText(f.crimpHeight), str(f.crimpHeightNote)) : ETK_NOT_SET]);
     if (f.pullForce) common.push(["Отрыв", pullText(str(f.pullForce))]);
   }
   // Партия резки — провода разной длины: каждая длина со своим числом штук «180 мм ×3, 200 мм ×1», а не первая.

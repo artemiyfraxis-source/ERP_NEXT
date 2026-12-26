@@ -2080,12 +2080,13 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   const wirePinsAt_ = (ep: Endpoint, w: WireEntry) => topologyOn_() ? physicalPinsAt_(ep, w).filter((p) => !isShieldPos_(w, p.end.unit)).map((p) => p.pin)
     : corePinsOf_(ep, w.idx).filter((p, k): p is number => p != null && !isShieldPos_(w, k));
   /** Кто с кем в одном контакте обжимного разъёма — по проводам, теми же строками, что уйдут в карту (routedDetail_): сколько жил провода здесь и их контакты, экран на контакте — своей строкой;
-   *  `per` — проводов в каждом контакте («двойной обжим»), `doubled` — контакты, отмеченные двойными. Каждый провод в своём контакте — null. */
+   *  `per` — проводов в каждом контакте («двойной обжим»), `doubled` — контакты, отмеченные двойными. Каждый провод в своём контакте — null. Кабель, от которого сюда пришёл один экран (в карте у
+   *  него «жил 0»), здесь не провод: его строка — экран. */
   function sharedContacts_(ep: Endpoint): { wires: string[]; contacts: Array<{ count: number; contacts: string[] }>; per: number; doubled: string[] } | null {
     const routed = new Set(routedWireIdxs_(ep)), here = activeWires_().filter((w) => routed.has(w.idx));
     const nameOf = (w: WireEntry) => { const c = getCompById(w.compId); return c?.art || c?.name || ""; };
     const rows = [
-      ...here.map((w) => ({ name: nameOf(w), count: endUnits_(ep, w), pins: wirePinsAt_(ep, w) })),
+      ...here.map((w) => ({ name: nameOf(w), count: endUnits_(ep, w), pins: wirePinsAt_(ep, w) })).filter((row) => row.count > 0),
       ...here.map((w) => ({ name: `Экран ${nameOf(w) || "кабеля"}`, pins: shieldPinsAt_(ep, w) })).filter((row) => row.pins.length).map((row) => ({ ...row, count: row.pins.length })),
     ];
     const doubled = ep.double ? [] : epDoublePins_(ep), named = rows.flatMap((row) => row.pins);

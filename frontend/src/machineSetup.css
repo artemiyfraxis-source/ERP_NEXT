@@ -23,7 +23,8 @@
 .table-wrap .ms-table tbody tr:nth-child(even) > th { background: var(--table-zebra); }
 .ms-unit { font-weight: 400; color: var(--muted-foreground); }
 .ms-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.ms-sum { display: block; max-width: 190px; white-space: normal; font-size: 12px; line-height: 1.3; color: var(--tone-warn); }
+.ms-norm-note { display: block; min-width: 120px; max-width: min(260px, 48vw); white-space: normal; font-size: 12px; line-height: 1.3; }
+.ms-norm-note.is-warn { color: var(--tone-warn); }
 .ms-table input { width: 140px; min-height: 40px; font-size: 16px; text-align: right; font-variant-numeric: tabular-nums; }
 .ms-table input[inputmode="text"] { text-align: left; width: 200px; }
 /* Строка вне допуска — поверх полосатости таблицы (правило `.grid` весит больше простого класса). */

@@ -1,4 +1,4 @@
-import { sumNotes, unsaidWires, wiresTogether } from "./crimpContact";
+import { heightText, sharedContact, unsaidWires, withMark, wiresTogether } from "./crimpContact";
 import type { CuttingQueueRow } from "./cuttingQueueApi";
 import { parseDecimal } from "./decimalInput";
 import { etkDocOperations } from "./etkDocOps";
@@ -6,6 +6,7 @@ import { formatNumber } from "./format";
 import type { MachineQueueRow } from "./machineQueueApi";
 import type { UnitSetup } from "./machinesApi";
 import { applicatorCodes, applicatorKey, plainKey } from "./Ob099Queue";
+import { sameWires } from "./pressEtalons";
 import { inBounds, MARGIN, parseNorm, type Norm } from "./setupTolerance";
 
 /** Карточка станка «счёт вручную» (RD7, 10.12.2026): одна очередь — шаги ЭТК станка и строки резки вместе — и ответ
@@ -43,9 +44,9 @@ const distinct = (values: (string | null | undefined)[]) => [...new Set(values.m
 const one = (values: string[]) => (values.length === 1 ? values[0] : "");
 const mm = (value: string | number) => `${formatNumber(value, { digits: 2 })} мм`;
 
-/** Что требуется от одного параметра: число с допуском (или только номинал) либо имя (провод, клемма, аппликатор). `note` — у высоты нескольких проводов в контакте:
- *  она по сумме их сечений, и пометка стоит у числа везде. */
-export type Need = { kind: "number"; norm: Norm; note?: string } | { kind: "name"; text: string; applicator: boolean };
+/** Что требуется от одного параметра: число с допуском (или только номинал) либо имя (провод, клемма, аппликатор). `note` — пометка высоты обжима не из таблицы производителя, она стоит у числа
+ *  везде; `together` — несколько проводов в одном контакте («2×НВ4 0,5»): имя сверяется по проводам, а не по частям до запятой. */
+export type Need = { kind: "number"; norm: Norm; note?: string } | { kind: "name"; text: string; applicator: boolean; together?: true };
 /** Группа для слов карточки: «проверьте длину и разделку». */
 export type NeedGroup = "length" | "strip" | "diameters" | "crimp" | "applicator";
 const GROUP_WORDS: Record<NeedGroup, string> = { length: "длину", strip: "разделку", diameters: "диаметры слоёв", crimp: "высоту обжима", applicator: "аппликатор" };
@@ -130,7 +131,7 @@ export function lineNeeds(line: QueueLine | null, keys: ReadonlySet<string> | nu
     const applicator = one(distinct(crimp.map((item) => item.applicator)));
     // Один провод шага без нормы (`gap`) — высоты у шага нет: высота другого провода не его.
     const height = crimp.some((item) => item.gap) ? "" : one(distinct(crimp.map((item) => item.crimp_height)));
-    if (wire) result.needs.wire = { kind: "name", text: wire, applicator: false };
+    if (wire) result.needs.wire = { kind: "name", text: wire, applicator: false, ...(sharedContact(wire) ? { together: true as const } : {}) };
     if (contact) result.needs.contact = { kind: "name", text: contact, applicator: false };
     if (applicator) {
       if (keys === null || has("applicator")) result.needs.applicator = { kind: "name", text: applicator, applicator: true };
@@ -139,8 +140,8 @@ export function lineNeeds(line: QueueLine | null, keys: ReadonlySet<string> | nu
     if (height && !height.includes(":")) {
       // Норма вне таблицы производителя (владелец 10.12.2026) — с пометкой «расчётная … подтвердить на пробных образцах».
       const note = distinct(crimp.filter((item) => item.crimp_height === height).map((item) => item.crimp_height_note)).join("; ");
-      result.shown.crimp = `${height}${/\d$/.test(height) ? " мм" : ""}${note ? ` (${note})` : ""}`;
-      number("crimp_height_mm", "crimp", parseNorm(height), sumNotes(note));
+      result.shown.crimp = /\d$/.test(height) ? heightText(height, note) : withMark(height, note);
+      number("crimp_height_mm", "crimp", parseNorm(height), note);
     }
     return result;
   }
@@ -227,6 +228,7 @@ export type SetupVerdict =
 const sameName = (need: Extract<Need, { kind: "name" }>, held: string) => {
   if (!held.trim()) return false;
   if (need.applicator) return applicatorCodes(need.text).has(applicatorKey(held));
+  if (need.together) return sameWires(need.text, held);
   return materialKey(need.text) === materialKey(held) || plainKey(need.text) === plainKey(held);
 };
 

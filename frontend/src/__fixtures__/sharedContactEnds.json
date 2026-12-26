@@ -583,5 +583,74 @@
     "4"
    ]
   }
+ },
+ "экран без своих жил с проводом": {
+  "form": {
+   "wires": [
+    "UL1007 20 AWG красный",
+    "UL1007 20 AWG чёрный",
+    "Экран LiYCY 4x0,5"
+   ],
+   "contacts": [
+    {
+     "count": 1,
+     "contacts": [
+      "1"
+     ]
+    },
+    {
+     "count": 1,
+     "contacts": [
+      "2"
+     ]
+    },
+    {
+     "count": 1,
+     "contacts": [
+      "2"
+     ]
+    }
+   ],
+   "per": 1,
+   "doubled": []
+  },
+  "card": {
+   "type": "prsTerm",
+   "side": "A",
+   "ep": {
+    "termArt": "T-1",
+    "double": false,
+    "perTerm": 2
+   },
+   "wires": [
+    {
+     "name": "LiYCY 4x0,5",
+     "art": "LiYCY 4x0,5",
+     "qty": 1,
+     "cores": 0
+    },
+    {
+     "name": "UL1007 20 AWG красный",
+     "art": "UL1007 20 AWG красный",
+     "qty": 1
+    },
+    {
+     "name": "UL1007 20 AWG чёрный",
+     "art": "UL1007 20 AWG чёрный",
+     "qty": 1
+    },
+    {
+     "name": "Экран LiYCY 4x0,5",
+     "art": "Экран LiYCY 4x0,5",
+     "qty": 1
+    }
+   ],
+   "pins": [
+    "",
+    "1",
+    "2",
+    "2"
+   ]
+  }
  }
 }

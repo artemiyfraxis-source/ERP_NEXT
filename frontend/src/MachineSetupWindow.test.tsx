@@ -182,6 +182,59 @@ it("«Нужно» comes from the chosen row: wire and strips fill the column; t
   expect(within(wire).getByText("не совпадает")).toBeTruthy();
 });
 
+/** Шаг опрессовки с записями обжима, как их отдаёт очередь станка, и пресс без связи с эталонами. */
+const crimpOf = (section: string, over: object = {}) => ({ terminal: "T-1", wire: "НВ4 0,5", section, applicator: null, crimp_height: null, pull_force: null, crimp_height_note: null, ...over });
+const stepOf = (...crimp: object[]) => ({ key: "s1", task_id: "t4", operation_id: "o4", task_number: "", project: "999К.1", item: "КБ1", pf: "", etk_position: 1, step: "Опрессовка", planned: "10", done: "0", left: "10", etk: [], warnings: [], job: null, crimp, planned_start: null });
+const etalonOf = (wire: string, height: string, created = "2026-12-20T10:00:00+01:00") => ({ id: wire, wire, contact: "T-1", version: 1, values: { crimp_height_mm: height, dies: "20-16" }, created_by: "Иван", created_at: created });
+const pressOf = (...references: ReturnType<typeof etalonOf>[]): UnitSetup => ({ ...SETUP, configuration: null, history: [], references,
+  parameters: [{ key: "crimp_height_mm", label: "Высота обжима жилы", unit: "мм", source: "ЭТК", source_field: "", register: "" }, { key: "dies", label: "Матрица", unit: "", source: "оснастка", source_field: "", register: "" }] });
+const REASON = "для суммы сечений 1 мм² в ячейке нет записи — нужна запись «0,5+0,5 мм²» в справочнике терминала";
+const MISSING = "Эталона для этих проводов вместе нет — наладьте по пробным образцам и запишите";
+const needed = (name: RegExp) => (screen.getByRole("row", { name }) as HTMLTableRowElement).cells[1].textContent!.replace(/\u00a0/g, " ");
+
+it("two wires in one contact without a norm: the reason, not the last reference of the machine — which is of another wire", async () => {
+  const posts: Post[] = [];
+  const before = { values: { crimp_height_mm: "0.96", dies: "20-16" }, wire: "НВ4 0,5", contact: "T-1", set_by: "Наладчик", set_at: null, version: 3 };
+  mock(posts, { ...pressOf(etalonOf("НВ4 0,5", "0.96"), etalonOf("2×НВ4 0,75", "1.52", "2026-12-21T10:00:00+01:00")), configuration: before }, { cuts: [], steps: [stepOf(crimpOf("2×0,5 мм² (20 AWG)", { gap: REASON }))] });
+  open();
+  await screen.findByText(MISSING);
+  expect(needed(/Высота обжима жилы/)).toBe(`нормы нет: ${REASON}`);
+  expect(needed(/Матрица/)).toBe("—");  // nor any other number of a foreign reference
+  // the window says so and lets the setting be written
+  expect(within(screen.getByRole("row", { name: /Провод/ })).getByText("совпадает")).toBeTruthy();  // «2×НВ4 0,5»: the comma is a part of the name
+  const typed = screen.getByRole("textbox", { name: "Высота обжима жилы, настроено" }) as HTMLInputElement;
+  expect([typed.value, typed.placeholder]).toEqual(["", "с линейки"]);  // the 0,96 on the machine is of the lone wire set before
+  fireEvent.change(typed, { target: { value: "1,24" } });
+  fireEvent.click(screen.getByRole("button", { name: "Записать наладку" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body).toMatchObject({ wire: "2×НВ4 0,5", contact: "T-1", values: { crimp_height_mm: "1,24", dies: "20-16" } });
+  expect(posts[0].body).not.toHaveProperty("as_is");
+});
+
+it("a reference of these very wires together is shown above the reason", async () => {
+  mock([], pressOf(etalonOf("2x НВ4 0,5", "1.26"), etalonOf("НВ4 0,5", "0.96", "2026-12-22T10:00:00+01:00")), { cuts: [], steps: [stepOf(crimpOf("2×0,5 мм² (20 AWG)", { gap: REASON }))] });
+  open();
+  await screen.findByText("1,26 · эталон");
+  expect(needed(/Высота обжима жилы/)).toBe(`1,26 · эталоннормы нет: ${REASON}`);
+  expect(needed(/Матрица/)).toBe("20-16 · эталон");
+  expect(screen.queryByText(MISSING)).toBeNull();
+});
+
+it("a pair beside a lone wire: each height by its wires, and nobody's reference for the whole operation", async () => {
+  mock([], pressOf(etalonOf("НВ4 0,75", "1.10"), etalonOf("2×НВ4 0,5", "1.26")), { cuts: [], steps: [stepOf(crimpOf("2×0,5 мм² (20 AWG)", { gap: REASON }), crimpOf("0,75 мм² (18 AWG)", { wire: "НВ4 0,75", crimp_height: "1,17–1,25" }))] });
+  open();
+  await waitFor(() => expect(needed(/Высота обжима жилы/)).toBe(`2×0,5 мм² (20 AWG) — нормы нет: ${REASON}0,75 мм² (18 AWG) — 1,17–1,25 ммэталон 2×НВ4 0,5 — 1,26 мм`));
+  expect(needed(/Матрица/)).toBe("—");
+  expect(screen.queryByText(/^Эталона для/)).toBeNull();  // it is there, for the pair, and says whose it is
+});
+
+it("a lone wire: the last reference of the machine as before, but never one recorded for a pair", async () => {
+  mock([], pressOf(etalonOf("НВ4 0,5", "0.96"), etalonOf("2×НВ4 0,5", "1.26", "2026-12-22T10:00:00+01:00")), { cuts: [], steps: [stepOf(crimpOf("0,5 мм² (20 AWG)"))] });
+  open();
+  await screen.findByText("0,96 · эталон");
+  expect(screen.queryByText(/1,26|^Эталона для/)).toBeNull();
+});
+
 it("a crimp height of two wires in one contact stands with its mark, and goes with it into the journal", async () => {
   const posts: Post[] = [], sum = "по сумме сечений 1,04 мм² — подтвердить на пробных образцах";
   const setup: UnitSetup = { ...SETUP, configuration: null, history: [], parameters: [{ key: "crimp_height_mm", label: "Высота обжима жилы", unit: "мм", source: "ЭТК", source_field: "", register: "" }] };

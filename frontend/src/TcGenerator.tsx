@@ -15,6 +15,7 @@ import {
   type SharedContacts,
   type TerminalResolution,
 } from "./api";
+import { withMark } from "./crimpContact";
 import { formatNumber } from "./format";
 import {
   CRIMP_BOTH_,
@@ -1577,7 +1578,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         </>}
       </div>}
       {crimp && norm && (norm.by_section.length > 0 || norm.gap) && <div className="ep-norm">
-        <span>Подбор по сечению: {norm.by_section.length === 0 ? `сечение? → нет нормы: ${norm.gap}` : norm.by_section.map((item) => `${item.section || "сечение?"} → ${item.found ? `${item.applicator || "аппл. —"}, h=${item.crimp_height || "—"}${item.note ? ` (${item.note})` : ""}${item.pull_force ? `, F=${item.pull_force}` : ""}${item.range_only ? " (по вилке)" : ""}` : `нет нормы${item.gap ? `: ${item.gap}` : ""}`}`).join("; ")}</span>
+        <span>Подбор по сечению: {norm.by_section.length === 0 ? `сечение? → нет нормы: ${norm.gap}` : norm.by_section.map((item) => `${item.section || "сечение?"} → ${item.found ? `${item.applicator || "аппл. —"}, h=${withMark(item.crimp_height || "—", item.note)}${item.pull_force ? `, F=${item.pull_force}` : ""}${item.range_only ? " (по вилке)" : ""}` : `нет нормы${item.gap ? `: ${item.gap}` : ""}`}`).join("; ")}</span>
         {pickApplicator && pickApplicator !== terValues.applicator && <button type="button" className="btn-link" title={`Аппликатор ${pickApplicator} — в поле «Аппликатор»`} onClick={() => setTer("applicator", pickApplicator)}>Применить</button>}
       </div>}
       {crimp ? <div className="chip-row ep-opts">

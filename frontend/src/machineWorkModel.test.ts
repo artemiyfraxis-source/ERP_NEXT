@@ -84,8 +84,14 @@ it("two wires in one contact are a setup of their own: named together, their hei
     const unsaid = { ...crimp("T-1", "UL1007", "A7"), section, gap: "карта не говорит, какие провода вместе" };
     for (const beside of [[], [{ ...crimp("T-1", "UL1007 18 AWG", "A7", "1,20"), section: "18 AWG" }]]) expect(lineNeeds(asStep(step("s", null, [unsaid, ...beside])), keys).needs).not.toHaveProperty("wire");
   }
-  // A calculated height of one wire is as it was: its note is in the words, not in the need.
-  expect(lineNeeds(asStep(step("s", null, [{ ...crimp("T-1", "НВ4 0,5", "A7", "0,99–1,10"), crimp_height_note: "расчётная: вне диапазона" }])), keys).needs.crimp_height_mm).not.toHaveProperty("note");
+  // A calculated height of one wire has its mark in the need as well; the wire itself is compared as before.
+  const one = lineNeeds(asStep(step("s", null, [{ ...crimp("T-1", "НВ4 0,5", "A7", "0,99–1,10"), crimp_height_note: "расчётная: вне диапазона" }])), keys).needs;
+  expect(one).toMatchObject({ crimp_height_mm: { note: "расчётная: вне диапазона" }, wire: { kind: "name", text: "НВ4 0,5", applicator: false } });
+  expect(one.wire).not.toHaveProperty("together");
+  // The same two wires however the setter wrote them, and never one of them.
+  for (const [text, kind] of [["2x UL1007 20 AWG", "fits"], ["2 х UL1007 20 AWG красный", "fits"], ["3×UL1007 20 AWG", "needed"], ["2×UL1007 22 AWG", "needed"]] as const) {
+    expect(setupVerdict(needs, held(text, "T-1", { applicator: "A7", crimp_height_mm: "1.3" }), record()).kind).toBe(kind);
+  }
 });
 
 it("nothing recorded on the machine — everything the row needs is a difference; a row that needs nothing is not judged", () => {

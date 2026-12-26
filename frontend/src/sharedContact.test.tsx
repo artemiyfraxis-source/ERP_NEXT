@@ -8,7 +8,7 @@ import { etkFigCrimp, etkFigLug } from "./etkFigures";
 import { etkPrintPages } from "./etkPrint";
 import { etkStationDocumentHtml } from "./etkPrintStation";
 import { etkToleranceLines } from "./etkOperation";
-import { etkCheckRows, etkShortSteps } from "./etkSheetModel";
+import { etkCheckRows, etkShortSteps, etkSplitTolerance } from "./etkSheetModel";
 import { etkHeadChips, etkStationNumbers } from "./etkStationData";
 import type { MachineQueueRow } from "./machineQueueApi";
 import { needsFromEtk, needText } from "./machineSetupModel";
@@ -104,7 +104,7 @@ describe("рядом с парой — одиночный провод того 
   });
 
   it("рисунки: число пары не стоит без пометки", () => {
-    expect(labels(etkDrawCrimp(OPERATIONS.beside))).toEqual(expect.arrayContaining(["Высота обжима по жиле: 2×20 AWG: 1,30; 20 AWG: 1,00 мм", `2×20 AWG — высота ${NOTE}`]));
+    expect(labels(etkDrawCrimp(OPERATIONS.beside))).toEqual(expect.arrayContaining(["Высота обжима по жиле: по сечениям", `2×20 AWG: 1,30 мм (${NOTE})`, "20 AWG: 1,00 мм"]));
     expect(labels(etkFigCrimp(OPERATIONS.beside))).toEqual(expect.arrayContaining(["по сумме", "сечений 1,04 мм²", "20 AWG · 1,00 мм · не менее 60 Н"]));
     // Пара — не первой строкой: на рисунке она в списке «Другие сечения партии», и пометка — у её числа.
     const fields = OPERATIONS.beside.fields as Row, turned = { ...OPERATIONS.beside, fields: { ...fields, crimpEnds: [...(fields.crimpEnds as Row[])].reverse() } };
@@ -115,7 +115,7 @@ describe("рядом с парой — одиночный провод того 
     const [first] = OPERATIONS.summed.fields ? ((OPERATIONS.summed.fields as Row).crimpEnds as Row[]) : [];
     const other = { ...first, wire: "НВ4 0,5", section: "2×0,5 мм² (20 AWG)", crimpHeightNote: NOTE.replace("1,04", "1") };
     const operation = { ...OPERATIONS.summed, fields: { ...(OPERATIONS.summed.fields as Row), crimpEnds: [first, other] } };
-    expect(labels(etkDrawCrimp(operation)).filter((line) => line.startsWith("Высота по"))).toEqual([`Высота ${NOTE}`, `Высота ${NOTE.replace("1,04", "1")}`]);
+    expect(labels(etkDrawCrimp(operation)).slice(-4)).toEqual(["Высота обжима по жиле: по сечениям", "Отрыв: ≥ 60 Н", `2×20 AWG: 1,30 мм (${NOTE})`, `2×0,5 мм² (20 AWG): 1,30 мм (${NOTE.replace("1,04", "1")})`]);
     expect(needsOf(operation).shown.crimp).toBe(`1,30 мм (${NOTE}; ${NOTE.replace("1,04", "1")})`);
   });
 });
@@ -146,5 +146,47 @@ describe("запись этих же проводов в базе и отказ"
     const [first] = (OPERATIONS.lug.fields as Row).crimpEnds as Row[];
     const thick = { ...OPERATIONS.lug, fields: { ...(OPERATIONS.lug.fields as Row), crimpEnds: [{ ...first, section: "2×1 мм² (18 AWG)" }] } };
     expect(labels(etkFigLug(thick))).toContain("манжета синяя");
+  });
+});
+
+describe("высот у операции несколько, и у одной — пометка", () => {
+  const CALC = "расчётная: вне диапазона производителя, от 16 AWG +10 % — подтвердить на пробных образцах";
+  const end = (over: Row): Row => ({ ends: ["A"], art: "T-1", wire: "UL1007", section: "22 AWG", applicator: "A7", crimpHeight: "0,90", pullForce: "44", ...over });
+  const pair = end({ wire: "UL1007 20 AWG", section: "2×20 AWG", crimpHeight: "1,30", crimpHeightNote: NOTE });
+  const operationOf = (crimpHeight: string, ...ends: Row[]): Row => ({ ...OPERATIONS.beside, fields: { ...(OPERATIONS.beside.fields as Row), crimpHeight, crimpEnds: ends } });
+
+  it("расчётная рядом с нормой производителя: рисунки называют, какая из них расчётная", () => {
+    const operation = operationOf("22 AWG: 0,90; 14 AWG: 1,43", end({}), end({ section: "14 AWG", crimpHeight: "1,43", crimpHeightNote: CALC }));
+    expect(labels(etkDrawCrimp(operation)).slice(-3)).toEqual(["Отрыв: ≥ 60 Н", "22 AWG: 0,90 мм", "14 AWG: 1,43 мм (расчётная)"]); // полная пометка — в таблице чисел над рисунком
+    expect(labels(etkFigCrimp(operation))).toContain(`14 AWG · 1,43 мм (${CALC}) · не менее 44 Н`);
+  });
+
+  it("расчётная рядом с нормой производителя: лист и печать делят норму проверки на строки, и пометка — в своей", () => {
+    const norm = `22 AWG: 0,90; 14 AWG: 1,43 мм (14 AWG — ${CALC})`; // так её пишет сборщик, `heights_text`
+    expect(etkToleranceLines(norm).map((line) => [line.label, line.value].filter(Boolean).join(": "))).toEqual(["22 AWG: 0,90 мм", `14 AWG: 1,43 мм (${CALC})`]);
+    expect(etkSplitTolerance(norm).tolerance).toBe(`22 AWG: 0,90 мм; 14 AWG: 1,43 мм (${CALC})`);
+  });
+
+  it("разные контакты концов «1,30 (А) / 1,00 (Б)»: пометка — со своими проводами", () => {
+    const sheet = labels(etkDrawCrimp(operationOf("1,30 (А) / 1,00 (Б)", pair, end({ ends: ["B"], section: "20 AWG", crimpHeight: "1,00" }))));
+    expect(sheet.slice(-2)).toEqual([`Конец A, 2×20 AWG: 1,30 мм (${NOTE})`, "Конец B, 20 AWG: 1,00 мм"]);
+  });
+
+  it("три провода с сечениями: пометка — двумя строками, а не за край рисунка", () => {
+    const section = "22 AWG + 0,5 мм² (20 AWG) + 0,75 мм² (18 AWG)";
+    const sheet = labels(etkDrawCrimp(operationOf(`${section}: 1,60; 22 AWG: 0,90`, end({ section, crimpHeight: "1,60", crimpHeightNote: NOTE.replace("1,04", "1,58") }), end({}))));
+    expect(sheet.slice(-3)).toEqual([`${section}: 1,60 мм`, `(${NOTE.replace("1,04", "1,58")})`, "22 AWG: 0,90 мм"]);
+  });
+
+  it("у первой записи своей высоты нет: общая строка операции — с пометкой той высоты, что в ней", () => {
+    const operation = operationOf("2×20 AWG: 1,30", end({ crimpHeight: "" }), pair), figure = labels(etkFigCrimp(operation));
+    expect(figure[figure.indexOf("2×20 AWG: 1,30") + 2]).toBe("по сумме");
+    expect(labels(etkDrawCrimp(operation)).at(-1)).toBe(`2×20 AWG: 1,30 мм (${NOTE})`);
+  });
+
+  it("одна высота с одной пометкой и несколько высот производителя — рисунок прежний", () => {
+    const calculated = operationOf("1,43", end({ section: "14 AWG", crimpHeight: "1,43", crimpHeightNote: CALC })), own = operationOf("22 AWG: 0,90; 20 AWG: 1,00", end({}), end({ section: "20 AWG", crimpHeight: "1,00" }));
+    expect(labels(etkDrawCrimp(calculated)).slice(-2)).toEqual(["Высота обжима по жиле: 1,43 мм расч.", "Отрыв: ≥ 60 Н"]);
+    expect(labels(etkDrawCrimp(own)).slice(-2)).toEqual(["Высота обжима по жиле: 22 AWG: 0,90; 20 AWG: 1,00 мм", "Отрыв: ≥ 60 Н"]);
   });
 });

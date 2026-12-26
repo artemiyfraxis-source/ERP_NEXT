@@ -6,7 +6,7 @@ import {
   ETK_CHECK_HEIGHT, ETK_CHECK_PULL, crimpText, etkEmptyCavities, etkHousingSvg, housingWarn, pinRanges, type EtkHousing, cutToleranceFor, etkCardMeasures, etkCrimpEnds, etkCutEnds, etkCutLengths, etkIsLugCrimp,
   etkLugCuffColor, etkTubePieces, etkTolerance, etkWireColor, mm, num, type CutEnd, type EtkCrimpEnd,
 } from "./etkDraw";
-import { figureMark, sectionWithUnit, sharedContact, sumNotes, wiresTogether } from "./crimpContact";
+import { figureMark, heightText, sectionWithUnit, sharedContact, wiresTogether } from "./crimpContact";
 import { wireSection } from "./etkDocOps";
 import { etkEndLetter } from "./etkEndLetter";
 import { etkFigSplice, type FigContext } from "./etkFigSplice";
@@ -145,7 +145,8 @@ function crimpView(operation: Row): CrimpView {
   return {
     wire, section: ((first?.section ?? "").trim() || wireSection(wire)), art, applicator: crimpText(first?.applicator || fields.applicator),
     strip: (first?.strip || stripOwn).trim(), height, pull,
-    heightNote: (first?.crimpHeightNote || str(fields.crimpHeightNote)).trim(), calcPull: !!(first?.pullForceNote || str(fields.pullForceNote).trim()),
+    // Своей высоты у первой записи нет — показана общая строка операции, и пометка той записи, чья в ней высота.
+    heightNote: ((first?.crimpHeight ? first.crimpHeightNote : entries.map((entry) => entry.crimpHeightNote).find(Boolean)) || str(fields.crimpHeightNote)).trim(), calcPull: !!(first?.pullForceNote || str(fields.pullForceNote).trim()),
     measuresHeight: etkCardMeasures(operation, ETK_CHECK_HEIGHT), measuresPull: etkCardMeasures(operation, ETK_CHECK_PULL),
     more: entries.slice(1),
   };
@@ -159,9 +160,7 @@ function moreRows(view: CrimpView, x: number, y: number, lug: boolean): string {
   let out = text(x, y, "Другие сечения партии", "m");
   view.more.slice(0, 4).forEach((entry, at) => {
     const section = sectionWithUnit(entry.section ?? "") || entry.wire || "";
-    // Высота проводов вместе без своей пометки не стоит нигде; у расчётной пометка — в шапке и шагах.
-    const sum = sumNotes(entry.crimpHeightNote ?? "");
-    const parts = [section, lug ? "" : entry.crimpHeight ? `${crimpText(entry.crimpHeight)} мм${sum ? ` (${sum})` : ""}` : "высота — нет в карте",
+    const parts = [section, lug ? "" : entry.crimpHeight ? heightText(crimpText(entry.crimpHeight), entry.crimpHeightNote) : "высота — нет в карте",
       entry.pullForce ? pullFigText(entry.pullForce) : "отрыв — нет в карте"].filter(Boolean);
     out += fitText(x, y + 20 + at * 18, parts.join(" · "), 900, "l");
   });
