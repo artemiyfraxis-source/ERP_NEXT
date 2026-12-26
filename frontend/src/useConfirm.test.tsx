@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { PageWindow } from "./PageWindow";
-import { useConfirm, type ConfirmQuestion } from "./useConfirm";
+import { useConfirm, useConfirmReason, type ConfirmQuestion, type ReasonQuestion } from "./useConfirm";
 
 afterEach(() => cleanup());
 
@@ -106,4 +106,68 @@ it("скан, пока открыт вопрос, — не ответ: ни «О
   clock.mockRestore();
   await act(async () => { fireEvent.keyDown(document.activeElement!, { key: "Escape" }); });
   expect(answered.mock.calls).toEqual([[false]]);
+});
+
+const withReason: ReasonQuestion = { title: "Аннулировать проверку?", text: "Отменить нельзя.", action: "Аннулировать", danger: true,
+  reason: { label: "Причина", min: 10, max: 500, placeholder: "например: …" } };
+
+function ReasonScreen({ ask = withReason, answered }: { ask?: ReasonQuestion; answered: (reason: string | null) => void }) {
+  const [askReason, reasonWindow] = useConfirmReason();
+  return <><button type="button" onClick={() => void askReason(ask).then(answered)}>Отгрузить…</button>{reasonWindow}</>;
+}
+const field = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Причина" });
+
+it("причина обязательна: короткую поле не пропускает и говорит, сколько не хватает; ответ — одной строкой", async () => {
+  const answered = vi.fn();
+  render(<ReasonScreen answered={answered} />);
+  open();
+  expect(screen.getByRole("dialog", { name: "Аннулировать проверку?" })).toHaveAttribute("data-size", "confirm");
+  fireEvent.change(field(), { target: { value: "  мало " } });
+  expect(screen.queryByRole("alert")).toBeNull();   // пока печатают — не ошибка
+  await press("Аннулировать");
+  expect(screen.getByRole("alert")).toHaveTextContent("Не короче 10 знаков: нужно ещё 6");
+  expect(field()).toHaveFocus();
+  expect(field()).toHaveAttribute("aria-invalid", "true");
+  expect(answered).not.toHaveBeenCalled();
+  fireEvent.change(field(), { target: { value: " предел \n не  учитывал потерь " } });
+  expect(screen.queryByRole("alert")).toBeNull();
+  await press("Аннулировать");
+  expect(answered.mock.calls).toEqual([["предел не учитывал потерь"]]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("набранное не пропадает молча: «Отмена» и Esc спрашивают, пустое окно закрывается сразу", async () => {
+  const answered = vi.fn();
+  render(<ReasonScreen answered={answered} />);
+  open();
+  await press("Отмена");
+  expect(answered.mock.calls).toEqual([[null]]);
+  open();
+  fireEvent.change(field(), { target: { value: "причина" } });
+  await press("Отмена");
+  await press("Остаться");
+  expect(field()).toHaveValue("причина");
+  await act(async () => { fireEvent.keyDown(field(), { key: "Escape" }); });
+  await press("Закрыть без сохранения");
+  expect(answered.mock.calls).toEqual([[null], [null]]);
+});
+
+it("скан печатается в поле причины и ответом не становится", async () => {
+  const answered = vi.fn();
+  render(<ReasonScreen answered={answered} />);
+  open();
+  for (const key of "PPM.26.000009") fireEvent.keyDown(field(), { key });
+  fireEvent.change(field(), { target: { value: "PPM.26.000009" } });
+  await act(async () => { fireEvent.keyDown(field(), { key: "Enter" }); });
+  expect(screen.getByRole("dialog", { name: "Аннулировать проверку?" })).toBeInTheDocument();
+  expect(answered).not.toHaveBeenCalled();
+});
+
+it("прошлая причина стоит в поле, и закрыть её нетронутой можно без вопроса", async () => {
+  const answered = vi.fn();
+  render(<ReasonScreen ask={{ ...withReason, reason: { ...withReason.reason, initial: "мера была грязной" } }} answered={answered} />);
+  open();
+  expect(field()).toHaveValue("мера была грязной");
+  await press("Отмена");
+  expect(answered.mock.calls).toEqual([[null]]);
 });

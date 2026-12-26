@@ -6,11 +6,12 @@ from pathlib import Path
 import re
 from dataclasses import replace
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 
 from app.main import app
 from app.modules.identity.infrastructure import IdentityUserRow
@@ -20,6 +21,7 @@ from app.modules.production.instrument_concession_infrastructure import Instrume
 from app.modules.production.mating_infrastructure import InstrumentMatingRow
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import RfDetails, RfInterface
+from app.modules.production.vna_check_api import ANNULS
 from app.modules.production.vna_check_infrastructure import VnaCheckRow
 from app.modules.production.vna_checks import KitStandard, kit_response
 from app.modules.production import vna_bench as bench
@@ -39,9 +41,12 @@ from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow
 from app.workflows.vna_bench_api import _agent_code
+from app.workflows import vna_bench_checks as checks
+from app.workflows.vna_bench_checks import KIT_AGENT
 from tests.evidence_guards import evidence_unlocked
 from tests.identity.test_api_tokens import _bearer, _csrf, _issue, _login, tokens_api  # noqa: F401
 from tests.production.test_api import production_api  # noqa: F401
+from tests.production.test_vna_control_infrastructure import stored_curve
 from tests.warehouse.test_vna_jobs import CLAIM, HEARTBEAT, NAME, S2_INSTRUMENT, capture  # noqa: F401
 
 URL = "/api/production/vna-bench"
@@ -49,8 +54,12 @@ SERIAL, ACM_SERIAL = "26030095", "26140008"
 OPS = ["device_status", "apply_screen", "acm_confidence", "store_memory", "release", "read_kit"]
 TEMPS = {"vna_c": [30.0, 30.5], "acm_c": 29.8}
 OVER_A_SCREEN = "ВАЦ: ВАЦ: проверка чтением не совпала: CALCulate(1).SELected.LIMit.DATA"
-KIT = [dict(label="OPEN-F", type="OPEN"), dict(label="SHORT-F", type="SHORT"), dict(label="LOAD-F", type="LOAD"),
-       dict(label="MA6666A", type="THRU")]
+# The 6650F27 that S2VNA 26.2.2 carries built in, in its order: a plug (-M-) and a socket (-F-) of the open and of the short, one
+# description for both loads and one for all the thrus. The numbers are of the passport (раздел 7), the same for both connectors.
+KIT = [dict(type=kind, label=f"{kind} -{letter}-", **model) for kind, model in (
+    ("OPEN", dict(delay=29.243e-12, loss=2.2e9, c=(49.433, -310.13, 23.168, -0.15966))),
+    ("SHORT", dict(delay=31.785e-12, loss=2.36e9, l=(2.0765, -108.54, 2.1705, -0.01)))) for letter in "MF"] + [
+        dict(type="LOAD", label="BROADBAND LOAD"), dict(type="THRU", label="THRU")]
 
 
 def port(series="3.5mm", male=True, maximum=26.5):
@@ -120,7 +129,7 @@ class Agent:
         f = grid(profile)
         n = len(f)
         if self.connected and self.connected[0] == "kit":
-            standard = KitStandard(**{k: v for k, v in self.connected[1].items() if k in ("type", "label")})
+            standard = KitStandard(**self.connected[1])
             model = [kit_response(standard, hz) for hz in f]
             if standard.type == "THRU":
                 return touchstone(f, [0j] * n, model)
@@ -389,10 +398,56 @@ def measure(env, view, target=None, expect=200, reason=REMEASURE):
                 expect)
 
 
+def on_cables(view) -> dict:
+    """What the window shows of a piece of a check that may be on the cables, and of which press; {} — it shows nothing."""
+    return next((check["on_cables"] for check in view["session"]["checks"] if check["on_cables"]), {})
+
+
+def taken_off(env, expect=200, view=None):
+    """«Снято — к изделиям»: the operator has taken the piece of the check off the cables, and items are measured again. `view` — what his
+    window has shown, when it is behind."""
+    view = view or state(env)
+    return post(env, session_path(view, "/check-piece/removed"), {"version": view["session"]["version"], "press": on_cables(view).get("press", "-")}, expect)
+
+
+def weekly_ready(env) -> UUID:
+    """A weekly check can be begun in this session: ВО.009, 3,5 мм розетка – розетка, is appointed and has a curve in force, taken
+    at the connectors the stand has now, yesterday. How both come about — `test_vna_control_api`."""
+    with env["sessions"]() as session:
+        row, now, key = session.scalar(select(VnaSessionRow)), env["clock"].now - timedelta(days=1), uuid4()
+        session.add(ProductionInstrumentRow(id=key, version=1, inventory_number="ВО.009", name="Переход коаксиальный ADP1A", instrument_type="Оснастка",
+                                            kind="Принадлежность", status="Действует", serial_number="T-009"))
+        session.flush()
+        RfRepository(session).save(key, RfDetails((port(male=False), port(male=False)), "adapter", True, "Паспорт", norm_id="adp1a-35"))
+        faces = [plane.interface.label for plane in checks._session_planes(SimpleNamespace(session=session), row)]
+        stored_curve(session, row, key, (env["ids"]["cable1"], env["ids"]["cable2"]), now, connectors=(faces[0], faces[1]),
+                     content=env["stub"].sweep(row.snapshot["profile"]))
+        session.commit()
+    return key
+
+
+def annul(env, kind, reason):
+    """«Аннулировать…» in the VNA's card for its failed check of this kind. The bench is signed in as an administrator, and he only
+    learns whom to ask; the same person made a superadministrator goes on in the sign-in he has."""
+    with env["sessions"]() as session:
+        failed = session.scalars(select(VnaCheckRow.id).where(VnaCheckRow.kind == kind, VnaCheckRow.passed.is_(False))).one()
+
+    def press():
+        return env["admin"].post(f"/api/production/instruments/{S2_INSTRUMENT}/vna-checks/{failed}/annulment",
+                                 json={"reason": reason}, headers=_csrf(env["admin"]))
+    refused = press()
+    assert (refused.status_code, refused.json()["detail"]) == (403, ANNULS)
+    with env["sessions"]() as session:
+        session.execute(update(IdentityUserRow).where(IdentityUserRow.login == "admin").values(access_level="superadmin"))
+        session.commit()
+    done = press()
+    assert done.status_code == 200, done.text
+
+
 def retry(env, view, expect=200, **more):
     """«Повторить» as the screen presses it: with the object it has chosen — by default the very one the failure names."""
     failure = view["session"]["failure"] or {}
-    chosen = {key: failure.get(key) for key in ("target", "capture", "check_id")}
+    chosen = {key: failure.get(key) for key in ("target", "capture", "check_id", "mode")}
     return post(env, session_path(view, "/retry"), {"version": view["session"]["version"], **chosen, **more}, expect)
 
 
@@ -830,9 +885,9 @@ def test_failed_label_render_keeps_the_record(env, monkeypatch):
 
 
 @pytest.mark.parametrize("marked", [True, False])
-def test_a_recorded_pass_moves_a_kept_reference_curve_to_itself(env, marked):
-    """Owner 04.12.2026 «эталон выбирается сам»: a card with a reference curve (the control standard) takes the newest
-    годный measurement as it; a card without one gets no mark (the weekly check finds the control standard by it)."""
+def test_a_recorded_pass_never_moves_the_reference_curve(env, marked):
+    """СТО ФРАК-002 изм. 3, 14.4.2: no other measurement of the control adapter changes its reference curve — a VNA that has
+    drifted would become its own reference. Until 22.12.2026 a good one took the mark to itself («эталон выбирается сам»)."""
     old = uuid4()
     with env["sessions"]() as db:
         db.add(ProductionInstrumentFileRow(id=old, instrument_id=env["ids"]["dut"], kind="Прочее",
@@ -852,13 +907,7 @@ def test_a_recorded_pass_moves_a_kept_reference_curve_to_itself(env, marked):
         recorded = db.scalar(select(VnaBenchItemRow.recorded_file_id))
         events = db.scalars(select(AuditEventRow).where(
             AuditEventRow.event_type == "production.instrument_reference_curve_set")).all()
-    assert len(marks) == 2
-    if marked:
-        assert marks == {old: False, recorded: True}
-        assert [(e.details["file_id"], e.details["previous_file_id"], e.details["auto"]) for e in events] == [
-            (str(recorded), str(old), True)]
-    else:
-        assert not any(marks.values()) and events == []
+    assert marks == {old: marked, recorded: False} and events == []
 
 
 def test_refusals_before_and_during_items(env):
@@ -945,16 +994,23 @@ def test_refused_calibration_reading_and_acm_change_and_failed_control_stop_work
         view = state(env)
         assert view["calibration"]["valid"] and not view["session"]["error"], view["session"]
         assert view["session"]["items"][-1]["verdict"]["code"] == "pass"
+        assert [d["status"] for d in view["due"]] == ["due", "due"]   # no weekly or monthly record at all warns, never stops
     env["stub"].acm_serial, env["stub"].temps = ACM_SERIAL, dict(TEMPS)
     with env["sessions"]() as session:
+        curve = stored_curve(session, session.get(VnaSessionRow, UUID(view["session"]["id"])), env["ids"]["standard"],
+                             (env["ids"]["cable1"], env["ids"]["cable2"]), env["clock"].now)
         session.add(VnaCheckRow(id=uuid4(), instrument_id=UUID(S2_INSTRUMENT), kind="control_standard", passed=False,
                                 performed_at=env["clock"].now, recorded_at=env["clock"].now, source="weekly-failed",
                                 payload_hash="b" * 64, operator="", actor="", calibration_id="", acm_serial="", profile="",
-                                standard_inventory="СИ.009", reference="", vswr_dev=0.05, vswr_limit=0.02,
-                                s21_dev_db=0.01, s21_limit_db=0.1, note=""))
+                                standard_inventory="СИ.009", reference="", reference_id=curve, vswr_dev=0.05,
+                                vswr_limit=0.02, s21_dev_db=0.01, s21_limit_db=0.1, note=""))
         session.commit()
     assert measure(env, view, expect=409)["detail"]["code"] == "control_failed"
     assert state(env)["due"][0] == {**state(env)["due"][0], "kind": "weekly", "status": "failed"}
+    annul(env, "control_standard", "переход был не затянут")   # the failed row stays in the journal and stops nothing any more
+    view = state(env)
+    assert (view["due"][0]["status"], view["due"][0]["annulled"]) == ("due", True)
+    measure(env, view)
 
 
 def test_agent_without_protocol_2_ops_cannot_open_a_bench_session(env):
@@ -1200,6 +1256,26 @@ def test_an_old_format_session_renders_and_may_finish_its_old_steps(env):
     assert_calibrated(env, state(env))
 
 
+def test_an_exceedance_of_an_old_check_is_never_written_as_within(env):
+    """23.12.2026: «передача 0,424 дБ ≤ 0,1» stood beside «не годен»."""
+    env["stub"].confidence_offset = 0.05
+    step = open_old_session(env)["session"]["steps"][1]
+    assert (step["status"], step["result_text"]) == ("failed", "передача 0,424 дБ > 0,1; отражение 0,424 дБ > 0,4/0,5")
+    env["stub"].confidence_offset = 0.0
+    post(env, session_path(state(env), "/steps/calibration"), {"version": state(env)["session"]["version"]})
+    env["stub"].drive()
+    start_old_flex(env)
+    check = state(env)["session"]["checks"][0]
+    for connected in (("kit", KIT[0]), ("load",)):   # an open in the place of the load of port 1
+        env["stub"].connected = connected
+        view = state(env)
+        post(env, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]})
+        env["stub"].drive()
+    wrong, right = state(env)["session"]["checks"][0]["phases"][:2]
+    assert (wrong["status"], right["status"]) == ("failed", "passed")
+    assert wrong["result_text"].endswith(" > 1,06") and right["result_text"].endswith(" ≤ 1,06")
+
+
 def test_an_old_session_waiting_for_load_calibrates_anew_on_click(env):
     view = open_old_session(env)
     assert view["session"]["steps"][2]["status"] == "pending"
@@ -1232,15 +1308,9 @@ def test_old_flex_weekly_and_monthly_checks_write_the_journal(env):
         stub.drive()
     check = state(env)["session"]["checks"][0]
     assert check["status"] == "passed", check
-    # Weekly: СИ.009 against its reference curve, measured on the same grid.
+    # Weekly: the control adapter against its curve in force, on the same grid.
     stub.connected = None
-    with env["sessions"]() as session:
-        profile = session.scalar(select(VnaSessionRow)).snapshot["profile"]
-        session.add(ProductionInstrumentFileRow(id=uuid4(), instrument_id=env["ids"]["standard"], kind="Прочее",
-                    file_name="Замер ВАЦ S50180, калибровка АКМ, 16.11.2026, зав. N8B140.s2p", content=stub.sweep(profile),
-                    uploaded_at=env["clock"].now, uploaded_by=session.scalar(select(VnaSessionRow.operator_id)),
-                    is_reference=True))
-        session.commit()
+    weekly_ready(env)
     view = state(env)
     view = post(env, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "weekly"})
     stub.drive()
@@ -1248,8 +1318,10 @@ def test_old_flex_weekly_and_monthly_checks_write_the_journal(env):
     view = state(env)
     post(env, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]})
     stub.drive()
-    assert state(env)["session"]["checks"][1]["status"] == "passed"
+    check = state(env)["session"]["checks"][1]
+    assert (check["status"], check["result_text"]) == ("passed", "КСВН 0 при U 0,0156; S21 0 дБ при U 0,1 дБ")
     # Monthly: 6650F27 read from S2VNA, each standard three times.
+    control_heartbeat(env["agent"], version=KIT_AGENT)
     view = state(env)
     post(env, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "monthly"})
     stub.drive()
@@ -1265,7 +1337,8 @@ def test_old_flex_weekly_and_monthly_checks_write_the_journal(env):
     assert check["status"] == "passed", check
     with env["sessions"]() as session:
         kinds = [(r.kind, r.passed) for r in session.scalars(select(VnaCheckRow).order_by(VnaCheckRow.recorded_at))]
-        assert kinds == [("session", True), ("flex", True), ("control_standard", True), ("kit_standards", True)]
+        # The first of the monthly rows is of the fixture, a day older: what the curve in force rests on.
+        assert kinds == [("kit_standards", True), ("session", True), ("flex", True), ("control_standard", True), ("kit_standards", True)]
         assert session.scalar(select(func.count()).select_from(VnaBenchItemRow).where(
             VnaBenchItemRow.kind == "kit_standards")) == 21
     assert [(d["kind"], d["status"]) for d in state(env)["due"]] == [("weekly", "ok"), ("monthly", "ok")]

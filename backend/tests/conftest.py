@@ -55,7 +55,7 @@ def _remove_stale_runs(root: Path) -> None:
             continue
 
 
-event.listen(Table, "after_create", guard_created_table)   # migration 0273 on every schema built from the models
+event.listen(Table, "after_create", guard_created_table)   # migrations 0273 and 0274 on every schema built from the models
 
 
 @pytest.fixture(autouse=True)

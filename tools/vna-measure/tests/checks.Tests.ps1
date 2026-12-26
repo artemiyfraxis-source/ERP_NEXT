@@ -109,6 +109,23 @@ Describe 'Check records and due dates' {
         (Send-VnaCheck $session $record).replayed | Should Be $true
         @(Get-VnaOfflineChecks $session).Count | Should Be 1
     }
+    It 'sends a rejected weekly or monthly record to the ERP bench and any other to the serial number' {
+        $session = [pscustomobject]@{ Offline = $false; ServerUrl = 'https://erp.example.test' }
+        Mock Send-VnaCheck { throw 'the ERP answered 422' }
+        Mock Get-VnaHttpStatus { 422 }
+        foreach ($case in @(@('control_standard', 'выполните эту проверку на рабочем месте ВАЦ в ERP'), @('kit_standards', 'выполните эту проверку на рабочем месте ВАЦ в ERP'),
+                @('session', 'проверьте зав. № в карточке ВАЦ'))) {
+            $pending = Join-Path $TestDrive ('rejected-' + $case[0])
+            $record = [ordered]@{ source = 'vna-check-' + [guid]::NewGuid().ToString(); kind = $case[0]; passed = $false }
+            $null = Save-VnaPendingCheck $pending (Get-VnaMatingTarget -Session $session) $record
+            $script:printed = New-Object 'System.Collections.Generic.List[string]'
+            Mock Write-Host { param($Object); $script:printed.Add([string]$Object) }
+            (Sync-VnaPendingChecks $session $pending).Rejected | Should Be 1
+            ($script:printed -join "`n") | Should Match ([regex]::Escape($case[1]))
+            @($script:printed | Where-Object { $_ -match 'проверьте зав' }).Count | Should Be $(if ($case[0] -eq 'session') { 1 } else { 0 })
+            @(Get-ChildItem -LiteralPath (Join-Path $pending 'rejected') -Filter '*.json').Count | Should Be 1
+        }
+    }
     It 'reports weekly and monthly control as overdue, failed or in time' {
         $now = [datetimeoffset]::Parse('2026-11-18T12:00:00Z')
         $records = @(

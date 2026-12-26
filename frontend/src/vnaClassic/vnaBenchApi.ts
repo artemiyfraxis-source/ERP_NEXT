@@ -320,10 +320,26 @@ export interface VnaBenchCheckPhase {
   result_text: string | null;
 }
 
+/** Что снять с кабелей — словами для строки — и нажатие «Измерить» в проверке, для которого это подключили: слово оператора — о нём и ни о чём
+ *  после него. */
+export interface VnaOnCables { text: string; press: string }
+
 export interface VnaBenchCheck {
   id: string;
   version: number;
   kind: VnaBenchCheckKind;
+  /** `reference` — съёмка новой эталонной кривой: не проверка, и ведёт её новое окно. */
+  mode?: "compare" | "reference";
+  /** Еженедельная: переход `number` служит и переходом стенда (проект изм. 3, 14.7.2). */
+  number?: string;
+  shared?: boolean;
+  /** Проверка начата, и её продолжают: в ней нажимали «Измерить», к ней ведёт главная клавиша. Не больше одной в сеансе; решает сервер, окна
+   *  сами этого не считают. Прежний сервер поля не присылает. */
+  holds?: string | null;
+  /** «Снимите ВО.004 с кабелей»: мера этой проверки или контрольный переход, может быть, ещё на кабелях — и когда проверка закончена, начата
+   *  заново или брошена. Пока оператор не скажет, что снял (`pieceRemoved`), сервер не измерит и не запишет ни одного изделия. Не больше
+   *  одной в сеансе. */
+  on_cables?: VnaOnCables | null;
   status: VnaBenchStatus;
   phases: VnaBenchCheckPhase[];
   result_text: string | null;
@@ -436,6 +452,8 @@ export interface VnaBenchFailureView {
   text: string; detail: string | null; go_on?: boolean;
   name?: string | null; target?: VnaBenchTarget | null; through?: string | null; chain_token?: string | null;
   capture?: KitCaptureInput | null; check_id?: string | null;
+  /** Потеряно подключение новой эталонной кривой: повторяет его новое окно. */
+  mode?: "reference" | null;
 }
 export interface VnaRetrySaid { target?: VnaBenchTarget | null; chain_token?: string | null; capture?: KitCaptureInput | null; check_id?: string | null }
 
@@ -713,6 +731,9 @@ export const vnaBenchApi = {
   /** Выполнить текущую фазу проверки (после того, как оператор подключил то, что сказано). */
   checkNext: (sessionId: string, checkId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/checks/${id(checkId)}/next`, { version }),
+  /** «Снято — к изделиям»: мера проверки или контрольный переход сняты с кабелей. Слово оператора — в журнале ВАЦ. */
+  pieceRemoved: (sessionId: string, version: number, press: string) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/check-piece/removed`, { version, press }),
   /** Прервать текущую команду и вернуть прибор оператору. */
   /** Прервать сеанс. `dropCalibration` — оператор подтвердил, что действующая калибровка будет стёрта: без этого сервер откажет. */
   abort: (sessionId: string, version: number, dropCalibration = false) =>
@@ -794,12 +815,12 @@ const REFUSALS: Record<string, string> = {
   other_calibration: "Этому объекту нужна другая калибровка (другая полоса или число точек) — откройте новый сеанс.",
   stale: "Состояние уже изменилось (другая вкладка или контролёр) — экран обновлён, повторите действие.",
   calibration_required: "Калибровка не подтверждена (доверительный тест или нагрузка не пройдены) — проверьте соединения и откалибруйте заново.",
-  control_failed: "Еженедельная или ежемесячная проверка не пройдена — замеры СИ и КБ остановлены до выяснения причины.",
+  control_failed: "Еженедельная или ежемесячная проверка не пройдена — замеры СИ и КБ остановлены: пройдите её заново или аннулируйте в карточке ВАЦ → «Журнал проверок ВАЦ» (суперадминистратор).",
   not_final: "Решение ещё не окончательное — выполните все подключения, затем записывайте.",
   stopped: "Прервано — начат следующий объект или проверка.",
   station_setup: "Рабочее место не собрано в реестре СИ: у карточки ВАЦ нужны АКМ и два тестовых кабеля.",
   no_fixture_file: "У оснастки нет своего файла .s2p — замер с ней не выполняют (СТО п. 12.2).",
-  no_reference: "У контрольной меры нет эталонной кривой — отметьте файл в её карточке СИ.",
+  no_reference: "У контрольного перехода нет эталонной кривой — снимите её в новом окне стенда.",
   kit_choice: "В наборе несколько мер одного типа — укажите, какую подключаете.",
   conflict: "Действие не выполнено: сеанс в другом состоянии. Экран обновлён.",
   invalid: "Данные не приняты сервером.",
@@ -807,7 +828,7 @@ const REFUSALS: Record<string, string> = {
   refused: "Команда не выполнена.",
 };
 /** Коды, у которых текст сервера точнее общего: в нём номер СИ, список мер, имя поля. */
-const DETAILED = new Set(["vna_not_connected", "station_setup", "no_fixture_file", "no_reference", "kit_choice", "conflict", "invalid", "not_mating", "not_found", "refused",
+const DETAILED = new Set(["vna_not_connected", "station_setup", "no_fixture_file", "no_reference", "check_piece", "other_planes", "kit_choice", "conflict", "invalid", "not_mating", "not_found", "refused",
   // 02.12.2026: причина плана (какая полоса, какой шаг, какой АКМ) точнее общей фразы — её и показывает строка у кнопки.
   "other_calibration", "points_over_limit", "no_band", "no_norm"]);
 /** Что делать — к причинам плана, которые сервер говорит словами реестра (владелец 02.12.2026: «объясняй по-русски»). */
@@ -815,6 +836,8 @@ const PLAN_HINTS: [RegExp, string][] = [
   [/подтверждённого АКМ|полного 6650F27/, "Проверьте карточку АКМ в реестре СИ: разъёмы и рабочая полоса должны быть подтверждены и покрывать полосу изделия."],
   [/ВЧ-интерфейсы и рабочая полоса не подтверждены/, "Проверьте карточку ВАЦ в реестре СИ: разъёмы портов и рабочая полоса."],
   [/Интерфейсы изделия должны иметь подтверждённые 50 Ом/, "В ЭТК у разъёмов изделия нет волнового сопротивления или верхней частоты — их дополняет технолог в БД.КОАКС."],
+  // Сервер говорит обоим окнам одно, а кнопка для кривой есть только в новом.
+  [/нет эталонной кривой — снимите её|снимите новую кривую|съёмка эталонной кривой/, "Кривую снимают в новом окне."],
 ];
 
 /** Ни кода в словаре, ни текста сервера — всё равно понятная строка, никогда не пустой баннер. */

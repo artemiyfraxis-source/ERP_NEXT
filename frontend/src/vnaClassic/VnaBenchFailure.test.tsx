@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { VnaBench } from "./VnaBench";
 import { productionApi } from "../api";
@@ -287,19 +287,42 @@ it("the same item through other adapters: the plan on the screen is not the lost
   expect(key).toBeDisabled();
 });
 
-it("a lost phase of a check: «Повторить» is the main key only while nothing else is chosen", async () => {
+it.each([["may be on the cables", { text: "Снимите ВО.009 с кабелей", press: "p1" }, "Начните проверку заново."],   // замеру сервер откажет
+  ["is off the cables", null, "Измерьте выбранное — или начните проверку заново."]])(
+"a lost phase of a check whose piece %s: «Повторить» is the main key only while nothing else is chosen", async (_, on_cables, advice) => {
   const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state({ state: "ready", failure: null, error: null, can_retry: false }));
   vi.spyOn(vnaBenchApi, "plan").mockRejectedValue(new Error("план здесь не важен"));
-  const check = { id: "k1", version: 41, kind: "weekly" as const, status: "refused" as const, phases: [], result_text: null, refusal: null, started_at: FROM, finished_at: null };
+  const check = { id: "k1", version: 41, kind: "weekly" as const, status: "refused" as const, phases: [], on_cables, result_text: null, refusal: null, started_at: FROM, finished_at: null };
   const failed = state({ checks: [check], failure: { ...UNSENT, name: "контрольная мера СИ.009", target: null, through: null, chain_token: null, capture: null, check_id: "k1" } });
   show(failed);
   const key = await screen.findByRole("button", { name: "Повторить: контрольная мера СИ.009" });
   expect(key).toHaveClass("primary");
+  expect(key.closest("[role=alert]")).toHaveTextContent("Можно и просто продолжить: начать проверку заново. Не помогает — «···», «Прервать сеанс».");   // сквозь начатую не меряют
   await choose(si("СИ.035"));
   await waitFor(() => expect(screen.getByRole("button", { name: "Повторить: контрольная мера СИ.009" })).toBeDisabled());
   expect(screen.getByRole("button", { name: "Повторить: контрольная мера СИ.009" }).closest("[role=alert]")).toHaveTextContent(
-    "«Повторить» снимет фазу проверки: контрольная мера СИ.009. Измерьте выбранное — или начните проверку заново.");
+    `«Повторить» снимет фазу проверки: контрольная мера СИ.009. ${advice}`);
   expect(retry).not.toHaveBeenCalled();
+});
+
+it("a lost sweep of an item, and the control adapter may be on the cables: here too it comes off first, and «Повторить» waits for the word", async () => {
+  const check = { id: "k1", version: 41, kind: "weekly" as const, status: "passed" as const, phases: [], result_text: null, refusal: null, on_cables: { text: "Снимите ВО.004 с кабелей", press: "p7" }, started_at: FROM, finished_at: "x" };
+  vi.spyOn(vnaBenchApi, "plan").mockRejectedValue(new Error("план здесь не важен"));
+  const before = lost(si("СИ.035"), "СИ.035"), after = lost(si("СИ.035"), "СИ.035");
+  before.session!.checks = [check]; after.session!.checks = [{ ...check, on_cables: null }];
+  const said = vi.spyOn(vnaBenchApi, "pieceRemoved").mockImplementation(async () => { vi.spyOn(vnaBenchApi, "state").mockResolvedValue(after); return after; });
+  show(before);
+  const key = await screen.findByRole("button", { name: "Снято — к изделиям" }), repeat = () => screen.getByRole("button", { name: "Повторить: СИ.035" });
+  await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
+  for (let turn = 0; turn < 3; turn += 1) await act(async () => {});   // план ответил: дальше клавишу держит только слово о кабелях
+  expect([key.className.split(" ")[0], repeat().className, (repeat() as HTMLButtonElement).disabled]).toEqual(["primary", "secondary", true]);
+  expect(repeat().closest("[role=alert]")).toHaveTextContent("Снимите ВО.004 с кабелей и подтвердите, потом подключите СИ.035 напрямую и нажмите «Повторить».");
+  expect(repeat().closest("[role=alert]")).not.toHaveTextContent("Можно и просто продолжить");
+  expect(document.querySelector(".vnac-strip-text")).toHaveTextContent("Кабели заняты");
+  fireEvent.click(key);
+  await waitFor(() => expect(said).toHaveBeenCalledExactlyOnceWith("s1", 41, "p7"));
+  await waitFor(() => expect(repeat()).toHaveClass("primary"));
+  expect(screen.queryByRole("button", { name: "Снято — к изделиям" })).toBeNull();
 });
 
 it("the phase of a check is repeated with the check the screen is in", async () => {
@@ -308,6 +331,18 @@ it("the phase of a check is repeated with the check the screen is in", async () 
   show(state({ checks: [check], failure: { ...UNSENT, name: "контрольная мера СИ.009", target: null, through: null, chain_token: null, capture: null, check_id: "k1" } }));
   fireEvent.click(await screen.findByRole("button", { name: "Повторить: контрольная мера СИ.009" }));
   await waitFor(() => expect(retry).toHaveBeenCalledExactlyOnceWith("s1", 41, { check_id: "k1" }));
+});
+
+it("a lost connection of a new reference curve is repeated in the new window: the key is closed and says where", async () => {
+  const retry = vi.spyOn(vnaBenchApi, "retry");
+  const check = { id: "k1", version: 41, kind: "weekly" as const, mode: "reference" as const, status: "refused" as const, phases: [], result_text: null, refusal: null, started_at: FROM, finished_at: null };
+  show(state({ checks: [check], failure: { ...UNSENT, name: "контрольный переход ВО.004", target: null, through: null, chain_token: null, capture: null, check_id: "k1", mode: "reference" } }));
+  const key = await screen.findByRole("button", { name: "Повторить: контрольный переход ВО.004" });
+  expect(key).toBeDisabled();
+  expect(key.closest("[role=alert]")).toHaveTextContent("Кривую снимают в новом окне — повторите там.");
+  expect(key.closest("[role=alert]")).not.toHaveTextContent("выбрано другое");
+  fireEvent.click(key);
+  expect(retry).not.toHaveBeenCalled();
 });
 
 it("stopping a calibrated session names the calibration that will be erased; «Не прерывать» sends nothing", async () => {

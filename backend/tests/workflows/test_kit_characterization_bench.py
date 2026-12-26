@@ -24,7 +24,9 @@ from app.modules.production.rf_kit_characterization_infrastructure import (RfKit
                                                                            RfStandardCharacterizationRow)
 from app.modules.production.vna_dsp import from_t, multiply, to_t
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
+from app.modules.production.vna_sessions import SessionConflict
 from app.shared.persistence import AuditEventRow
+from app.workflows import vna_bench_api
 from tests.identity.test_api_tokens import _csrf, tokens_api  # noqa: F401
 from tests.production.test_api import production_api  # noqa: F401
 from tests.warehouse.test_vna_jobs import capture  # noqa: F401
@@ -558,10 +560,12 @@ def test_a_kit_sweep_the_judge_refused_was_a_connection(env, refusal):
     assert {key: value - start[key] for key, value in ends(env).items() if value != start[key]} == once
 
 
-@pytest.mark.parametrize("refused", ["another piece", "the same piece", "a calibration"])
-def test_a_refused_capture_of_another_piece_takes_the_fixture_off_its_cable(env, refused):
+@pytest.mark.parametrize("refused", ["another piece", "another piece: the session changes before it is locked", "the same piece", "a calibration"])
+def test_a_refused_capture_of_another_piece_takes_the_fixture_off_its_cable(env, monkeypatch, refused):
     """The fixture stays on the cable between two pieces — unless a piece without it was screwed on in between: refused, its «Снять»
     left no trace, and the fixture passed for mounted (review of #1623). A refusal about the same piece changes nothing."""
+    def changed(*_args):
+        raise SessionConflict("Сессия изменилась — обновите шаг")
     view, networks = open_kit_session(env), fixture_networks()
     fa = str(env["ids"]["fa"])
     view = sweep(env, view, networks["fa"], {"fixture_id": fa})
@@ -569,9 +573,12 @@ def test_a_refused_capture_of_another_piece_takes_the_fixture_off_its_cable(env,
     view = sweep(env, view, through(networks["fa"], GAMMA[("OPEN", "male")]), male)
     assert not view["session"]["error"], view["session"]["error"]
     start = ends(env)
-    body = {"another piece": {"standard_id": env["pieces"][("OPEN", "female")]}, "the same piece": male, "a calibration": {}}[refused]
+    body = {"another piece": {"standard_id": env["pieces"][("OPEN", "female")]}, "the same piece": male, "a calibration": {}}[refused.split(":")[0]]
     path = "/steps/calibration" if refused == "a calibration" else "/characterization/captures"
-    post(env, session_path(view, path), {"version": 1, **body}, 409)   # from an old page
+    with monkeypatch.context() as patch:
+        if ":" in refused:
+            patch.setattr(vna_bench_api, "_another_on_the_cables", changed)
+        post(env, session_path(view, path), {"version": 1, **body}, 409)   # from an old page
     view = sweep(env, view, through(networks["fa"], GAMMA[("OPEN", "male")]), male)
     assert not view["session"]["error"], view["session"]["error"]
     delta = {key: value - start[key] for key, value in ends(env).items() if value != start[key]}

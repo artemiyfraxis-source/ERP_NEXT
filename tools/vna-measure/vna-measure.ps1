@@ -306,6 +306,13 @@ function Assert-VnaCalibrationChecked {
     if ($Calibration.LoadCheck -ne 'pass') { throw 'Нужен успешный контроль нагрузкой (пункт 3).' }
 }
 
+function Assert-VnaPeriodicCheckAllowed {
+    param([switch]$Offline)
+    # The ERP takes the weekly and the monthly check only from its own bench: made here, a failed one would be refused and
+    # lost together with the stop it must cause. Asked before the calibration, the login and any sweep.
+    if (-not $Offline) { throw 'Еженедельную и ежемесячную проверки выполняйте на рабочем месте ВАЦ в ERP' }
+}
+
 function Update-VnaCheckState {
     param($Session, [string]$PendingDirectory, [string]$StatusCache, $Calibration, $Previous)
     # Sends the waiting records, then reads the weekly/monthly state of this VNA; a network failure keeps the last known
@@ -416,7 +423,7 @@ function Start-VnaMeasure {
         $running = $true
         while ($running) {
             if ($checkDue) { foreach ($line in @(Format-VnaCheckReminders $checkDue)) { Write-Host $line -ForegroundColor $(if ($line -match 'в срок') { 'Gray' } else { 'Yellow' }) } }
-            Write-Host "`n1 Проверить прибор и АКМ`n2 Калибровка АКМ и доверительный тест`n3 Контроль нагрузкой`n4 Замер переходника`n5 Вернуть настройки оператора`n6 Экран: выбрать вариант`n7 Отправить сочленения и проверки в ERP`n8 Вернуть прежний экран`n9 Шевеление: запомнить графики (до изгиба)`n10 Записать экраны в файлы S2VNA`n11 Проверка тракта на изгиб (перемычка)`n12 Еженедельно: контрольная мера`n13 Ежемесячно: меры 6650F27`n0 Выход"
+            Write-Host "`n1 Проверить прибор и АКМ`n2 Калибровка АКМ и доверительный тест`n3 Контроль нагрузкой`n4 Замер переходника`n5 Вернуть настройки оператора`n6 Экран: выбрать вариант`n7 Отправить сочленения и проверки в ERP`n8 Вернуть прежний экран`n9 Шевеление: запомнить графики (до изгиба)`n10 Записать экраны в файлы S2VNA`n11 Проверка тракта на изгиб (перемычка)`n12 Еженедельно: контрольная мера (выполняется в ERP; здесь — учебный режим)`n13 Ежемесячно: меры 6650F27 (выполняется в ERP; здесь — учебный режим)`n0 Выход"
             try {
                 switch (Read-Host 'Выберите действие') {
                     '1' { Show-VnaInstrumentState $connection $calibration }
@@ -505,7 +512,7 @@ function Start-VnaMeasure {
                                 $record = New-VnaCheckRecord session $calibration -Values @{ confidence_passed = $true; confidence_tx_dev_db = $calibration.ConfidenceTxDevDb
                                     confidence_rx_dev_db = $calibration.ConfidenceRxDevDb; load_p1_vswr = $values[0]; load_p2_vswr = $values[1] } -Profile (Get-VnaCheckProfile)
                                 $null = Save-VnaPendingCheck $pendingChecks $matingTarget $record
-                                Write-Host 'Результат проверки калибровки сохранён для журнала ВАЦ (отправка в ERP — пункты 4, 7, 11–13).'
+                                Write-Host 'Результат проверки калибровки сохранён для журнала ВАЦ (отправка в ERP — пункты 4, 7, 11).'
                             }
                         }
                     }
@@ -668,6 +675,7 @@ function Start-VnaMeasure {
                         $checkDue = Update-VnaCheckState $session $pendingChecks $statusCache $calibration $checkDue
                     }
                     '12' {
+                        Assert-VnaPeriodicCheckAllowed -Offline:$Offline
                         Assert-VnaCalibrationChecked $calibration
                         if (-not $session) { $session = Connect-VnaErp -Offline:$Offline -OfflineDirectory $OfflineDirectory -ConfigPath $ConfigPath; $matingTarget = Get-VnaMatingTarget -Session $session }
                         if (-not $config -and -not $Offline) { $config = Read-VnaConfig -Path $ConfigPath }
@@ -689,6 +697,7 @@ function Start-VnaMeasure {
                         $checkDue = Update-VnaCheckState $session $pendingChecks $statusCache $calibration $checkDue
                     }
                     '13' {
+                        Assert-VnaPeriodicCheckAllowed -Offline:$Offline
                         Assert-VnaCalibrationChecked $calibration
                         if (-not $session) { $session = Connect-VnaErp -Offline:$Offline -OfflineDirectory $OfflineDirectory -ConfigPath $ConfigPath; $matingTarget = Get-VnaMatingTarget -Session $session }
                         if (-not $config -and -not $Offline) { $config = Read-VnaConfig -Path $ConfigPath }

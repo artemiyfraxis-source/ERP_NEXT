@@ -147,17 +147,6 @@ def test_upper_frequency_follows_series_norm_and_band():
         bench.fmax_hz("Переход BNC", None, None, profile, requested_ghz=6)
 
 
-def test_kit_choice_needs_the_operator_only_for_several_standards_of_a_type():
-    kit = [dict(label="OPEN-F", type="OPEN"), dict(label="SHORT-F", type="SHORT"), dict(label="LOAD-F", type="LOAD"),
-           dict(label="MA6666A", type="THRU"), dict(label="MA6666B", type="THRU")]
-    with pytest.raises(ProductionValidationError, match="MA6666A, MA6666B"):
-        bench.kit_choice(kit, {})
-    plan = bench.kit_choice(kit, {"THRU": "MA6666B"})
-    assert [(k, p) for k, p, _ in plan] == list(bench.KIT_ORDER) and plan[-1][2]["label"] == "MA6666B"
-    with pytest.raises(ProductionValidationError, match="нет меры"):
-        bench.kit_choice(kit[1:], {})
-
-
 def test_read_kit_is_a_typed_v2_op_without_paths_or_slots():
     from app.modules.production.vna_bench_protocol import command_args, validate_result_v2
 
