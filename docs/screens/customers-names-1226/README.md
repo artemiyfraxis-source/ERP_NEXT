@@ -12,6 +12,8 @@
 | «Завести заказчика» | [2560](names-create-2560.png) | [1920](names-create-1920.png) | [1366](names-create-1366.png) | [1024](names-create-1024.png) | [390](names-create-390.png) |
 | «Это тот же, что…», поиск | [2560](names-pick-2560.png) | [1920](names-pick-1920.png) | [1366](names-pick-1366.png) | [1024](names-pick-1024.png) | [390](names-pick-390.png) |
 | «Это тот же, что…», все | [2560](names-pick-all-2560.png) | [1920](names-pick-all-1920.png) | [1366](names-pick-all-1366.png) | [1024](names-pick-all-1024.png) | [390](names-pick-all-390.png) |
+| «Вписать ИНН заказчику…» | [2560](names-inn-2560.png) | [1920](names-inn-1920.png) | [1366](names-inn-1366.png) | [1024](names-inn-1024.png) | [390](names-inn-390.png) |
+| …и его карточка | [2560](names-inn-card-2560.png) | [1920](names-inn-card-1920.png) | [1366](names-inn-card-1366.png) | [1024](names-inn-card-1024.png) | [390](names-inn-card-390.png) |
 | Отказ сервера | [2560](names-refusal-2560.png) | [1920](names-refusal-1920.png) | [1366](names-refusal-1366.png) | [1024](names-refusal-1024.png) | [390](names-refusal-390.png) |
 
 Только 1366: [после решения](names-said-1366.png).

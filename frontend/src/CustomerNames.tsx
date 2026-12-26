@@ -40,9 +40,9 @@ export function CustomerNames({ names, customers, canEdit, canOpenProjects, busy
   const narrow = width < 1600;
   const none = <span className="cell-empty">—</span>;
   const columns: Array<DataColumn<LooseName> | false> = [
-    { key: "name", title: "Название на проекте", value: (row) => row.name, wrap: true, ...(narrow ? { width: 150, maxWidth: 180 } : { grow: true, minWidth: 170 }) },
+    { key: "name", title: "Название на проекте", value: (row) => row.name, wrap: true, ...(narrow ? { width: 140, maxWidth: 170 } : { grow: true, minWidth: 170 }) },
     { key: "reason", title: "Почему", value: reasonText, wrap: true, width: 120, maxWidth: narrow ? 150 : 230 },
-    { key: "alike", title: "Похожие в справочнике", value: (row) => alike(row).map((item) => item.text).join("; "), wrap: true, width: 120, ...(narrow ? { maxWidth: 160 } : { grow: true, minWidth: 160 }),
+    { key: "alike", title: "Похожие в справочнике", value: (row) => alike(row).map((item) => item.text).join("; "), wrap: true, width: 120, ...(narrow ? { maxWidth: 145 } : { grow: true, minWidth: 160 }),
       render: (row) => row.candidates.length ? <span className="cust-stack">{alike(row).map((item) => <button type="button" key={item.id} className="link-button cust-inline" onClick={() => onOpen(item.id)}>{item.text}</button>)}</span> : none },
     { key: "projects", title: "Проекты", value: (row) => row.projects.join(", "), wrap: true, width: 70, maxWidth: narrow ? 90 : 220,
       render: (row) => row.projects.length ? <span className="cust-links">{row.projects.map((project) => canOpenProjects ? <PlaceLink key={project} section="projects" params={{ project }}>{project}</PlaceLink> : <span key={project}>{project}</span>)}</span> : none },
