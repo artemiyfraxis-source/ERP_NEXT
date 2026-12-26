@@ -23,6 +23,7 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 import app.main  # noqa: F401 — вся схема
 from app.modules.shipping.api import _run
+from app.modules.shipping.customers_api import HISTORY_EVENTS
 from app.modules.shipping.customers_application import (
     ADDRESS, CONTACT, By, add_record, archive_customer, create_customer, edit_customer, set_main_record, sort_value,
 )
@@ -516,9 +517,9 @@ def test_the_customers_shipments_and_history_are_read(sessions):
             "ООО «Ромашка»": (2, date(2026, 12, 2), None), "АО «Василёк»": (1, date(2026, 12, 3), None)}
         card = directory.summary(UUID(first.id))
         assert ([item.number for item in card.shipments], card.shipments_count, card.last_shipped_at) == (["ОТГ-2", "ОТГ-1"], 2, date(2026, 12, 2))
-        rows, more = directory.history(UUID(first.id), 200)
+        rows, more = directory.history(UUID(first.id), HISTORY_EVENTS, 200)
         assert ([row.event_type for row in rows], more) == (["shipping.customer_created"], False)
-        assert directory.history(uuid4(), 200) is None
+        assert directory.history(uuid4(), HISTORY_EVENTS, 200) is None
 
 
 def test_versions_are_guarded_by_the_update_itself(sessions):
