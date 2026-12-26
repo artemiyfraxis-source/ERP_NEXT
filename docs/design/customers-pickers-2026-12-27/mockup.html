@@ -1,0 +1,29 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Адрес и получатель из справочника — макет 27.12.2026</title>
+<!-- Все организации, адреса и люди выдуманы. Состояние — в адресе после #; ширины — shoot-mock.mjs. -->
+<link rel="stylesheet" href="../../../frontend/src/styles.css"><link rel="stylesheet" href="../../../frontend/src/dispatch.css"><link rel="stylesheet" href="../../../frontend/src/shipping.css"><link rel="stylesheet" href="../../../frontend/src/deliveryFields.css"><link rel="stylesheet" href="mockup.css">
+</head><body><div id="app"></div><script>
+const esc = (s) => s;
+const F = (label, control, o = {}) => `<div class="delivery-field${o.wide ? " wide" : ""}"><span class="delivery-head"><span class="delivery-label">${label}</span>${o.mark ? '<span class="delivery-mark">из справочника</span>' : ""}${o.act ? `<button class="link-button">${o.act}</button>` : ""}</span>${control}${o.after || ""}</div>`;
+const inp = (v, ph = "", d) => `<span class="delivery-input"><input value="${v}" placeholder="${ph}" ${d ? "disabled" : ""}></span>`;
+const sel = (v, d) => `<select ${d ? "disabled" : ""}><option>${v}</option></select>`;
+const rec = (v, b = 1) => `<span class="delivery-record"><span>${v}</span>${b ? '<button title="Выбрать другой">▾</button><button title="Отвязать от справочника">×</button>' : ""}</span>`;
+const pick = (t, open) => `<button class="delivery-pick" aria-expanded="${!!open}">${t}</button>`;
+const opts = (list, at, other) => `<ul class="delivery-options">${list.map(([t, s], i) => `<li aria-selected="${i === at}">${t}<small>${s}</small></li>`).join("")}<li class="other">${other}</li></ul>`;
+const A = [["г. Тула, ул. Мира, д. 1", "основной · принимает ООО «Ромашка» · въезд со двора, пропуск заказать за день"], ["г. Калуга, ул. Садовая, д. 24, корп. 2, помещение 3", "принимает АО «Ромашка-Сервис»"], ["г. Клин, Опытный пр-д, д. 14", ""]];
+const C = [["Петрова Анна Сергеевна", "+7 900 555-20-08 доб. 114 · для этого адреса"], ["Иванов Иван", "+7 900 555-20-07 · основной"], ["Склад Калуга", "без телефона"]];
+const block = (o, grid) => `<div class="delivery-fields ${grid}">${o.ro || o.pickup ? "" : `<p class="delivery-owner">${o.owner || OWN}</p>`}${o.org || F("Организация", inp("", "как в документах"))}${o.contact}${o.phone}${o.address || ""}${F("Способ доставки", sel(o.terms || "Доставка ТК", o.ro))}${o.pickup ? "" : F("Перевозчик", sel(o.carrier || "СДЭК", o.ro))}${F("Тип УПД", sel("ЭДО", o.ro))}</div>`;
+const OWN = 'Заказчик в справочнике: ООО «Ромашка» — <a href="#">изменить в справочнике</a>';
+const S = {
+  pick: { contact: F("Получатель", pick("Выбрать из справочника")), phone: F("Телефон", inp("")), address: F("Адрес доставки", pick("Выбрать из справочника"), { wide: 1 }) },
+  "open-address": { contact: F("Получатель", pick("Выбрать из справочника")), phone: F("Телефон", inp("")), address: F("Адрес доставки", pick("Выбрать из справочника", 1), { wide: 1, after: opts(A, 0, "Ввести другой адрес…") }) },
+  "open-contact": { org: F("Организация", inp("АО «Ромашка-Сервис»")), contact: F("Получатель", pick("Выбрать из справочника", 1), { after: opts(C, 0, "Ввести другого получателя…") }), phone: F("Телефон", inp("")), address: F("Адрес доставки", rec(A[1][0]), { wide: 1, mark: 1 }) },
+  chosen: { org: F("Организация", inp("АО «Ромашка-Сервис»")), contact: F("Получатель", rec("Петрова Анна Сергеевна"), { mark: 1 }), phone: F("Телефон", rec("+7 900 555-20-08 доб. 114", 0), { mark: 1 }), address: F("Адрес доставки", rec(A[1][0]), { wide: 1, mark: 1 }) },
+  typed: { org: F("Организация", inp("ООО «Ромашка»")), contact: F("Получатель", inp("Иванов И."), { act: "Выбрать ▾" }), phone: F("Телефон", inp("+7 900 555-20-07")), address: F("Адрес доставки", inp("Тула, Мира 1, позвонить за час"), { wide: 1, act: "Выбрать ▾" }) },
+  norecords: { owner: 'Заказчик в справочнике: ООО «Лютик», адресов и получателей у него нет — <a href="#">добавить в справочнике</a>', contact: F("Получатель", inp("", "ФИО, кому передать груз")), phone: F("Телефон", inp("")), address: F("Адрес доставки", inp(""), { wide: 1 }), terms: "не выбран", carrier: "не выбран" },
+  unknown: { owner: 'Заказчика нет в справочнике: ООО «Стойка-Про» — <a href="#">завести</a>', org: F("Организация", inp("ООО «Стойка-Про»")), contact: F("Получатель", inp("Соколов А.")), phone: F("Телефон", inp("+7 900 555-01-14")), address: F("Адрес доставки", inp("г. Тула, ул. Оружейная, 12"), { wide: 1 }) },
+  pickup: { pickup: 1, terms: "Самовывоз", org: F("Организация", inp("ООО «Ромашка»")), contact: F("Получатель", inp("Иванов Иван")), phone: F("Телефон", inp("+7 900 555-20-07")) },
+  reader: { ro: 1, org: F("Организация", inp("АО «Ромашка-Сервис»", "", 1)), contact: F("Получатель", inp("Петрова Анна Сергеевна", "", 1), { mark: 1 }), phone: F("Телефон", inp("+7 900 555-20-08 доб. 114", "", 1), { mark: 1 }), address: F("Адрес доставки", inp(A[1][0], "", 1), { wide: 1, mark: 1 }) },
+};
+const [name, grid] = location.hash.slice(1).split(":"); const o = S[name] || S.pick;
+document.getElementById("app").innerHTML = `<div class="dialog-overlay"><div class="page-window" data-size="m"><form class="panel ship-data"><h2>Данные отправки · 901К.2</h2><p class="ship-data-sub">ООО «Ромашка» · доставка по умолчанию для КБ проекта</p>${block(o, grid === "wide" ? "wide-grid" : "delivery-wide")}<details class="ship-more"><summary>Реквизиты проекта</summary></details><div class="ship-actions"><span class="ship-actions-end"><button type="button" class="secondary">Отмена</button><button type="button" class="primary">Сохранить</button></span></div></form></div></div>`;
+</script></body></html>
