@@ -791,6 +791,16 @@ def test_shipments_belong_to_the_written_customer_else_to_the_customer_of_the_pr
     assert ok(edit(client, card, comment="x"))["shipments"] == card["shipments"]
 
 
+def test_a_shipment_of_two_customers_projects_is_seen_at_both(env):
+    client, sessions = env
+    remember(sessions, "ООО «Ромашка»", project="901К.1", contact="Иванов Иван")
+    remember(sessions, "АО «Василёк»", project="903К.1", contact="Петров Пётр")
+    ship(sessions, "ОТГ-1", "901К.1", "903К.1", shipped_at=date(2026, 12, 3))  # заказчик не записан
+    rows = client.get(URL).json()["customers"]
+    assert [(row["shipments_count"], row["last_shipped_at"]) for row in rows] == [(1, "2026-12-03")] * 2
+    assert [[item["number"] for item in ok(client.get(f"{URL}/{row['id']}"))["shipments"]] for row in rows] == [["ОТГ-1"]] * 2
+
+
 def test_the_list_costs_the_same_queries_for_any_number_of_customers(env):
     client, sessions = env
     asked = []
