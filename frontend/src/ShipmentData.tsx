@@ -13,6 +13,7 @@ import { useCanPrint, useCanScan } from "./rights";
 import { openShippingForms } from "./shippingPrint";
 import { formatDate } from "./format";
 import { useDirectory, withRecords } from "./CustomerPicker";
+import { NOTHING, ServerSaid, serverWords, type Result } from "./ServerSaid";
 import { DeliveryFields, deliveryProblems, problemSummary } from "./deliveryFields";
 import { normalizePhone } from "./phone";
 import { shipmentDispatchStage, type DispatchStage } from "./dispatchStage";
@@ -121,7 +122,10 @@ const readDataUrl = (file: File) => new Promise<{ name: string; type: string; ba
 });
 
 /** «Взять данные КБ»: слова сервера о бумагах; прежний сервер молчит — общая просьба перепечатать. */
-export const refreshedText = (warnings?: string[]) => `Доставка обновлена. ${warnings?.length ? warnings.join(". ") : "Перепечатайте этикетки и документы."}`;
+export const refreshed = (answer: unknown): Result => {
+  const said = serverWords(answer);
+  return { done: "Доставка обновлена", said: said.length ? said : ["Перепечатайте этикетки и документы"] };
+};
 
 /** Кнопка «—»: «данных нет, отправляем без них». */
 export function DashButton({ onClick, label, on = false, title = "Данных нет — отправляем без них", disabled = false, text = "" }: {
@@ -221,13 +225,12 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
   const [removedUrl, setRemovedUrl] = useState("");
   const fileShown = Boolean(shipment.upd_url) && shipment.upd_url !== removedUrl;
   const [note, setNote] = useState("");
-  const [deliveryNotice, setDeliveryNotice] = useState("");
   const [applying, setApplying] = useState(false);
   const [replacing, setReplacing] = useState<{ answer: WarehouseReceiptScan; typed: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [warning, setWarning] = useState("");
+  const [result, setResult] = useState<Result>(NOTHING);
   const pickup = delivery === "САМОВЫВОЗ";
   const carrierTrip = delivery === "ДОСТАВКА ТК";
   const noUpd = updType === "БЕЗ УПД";
@@ -283,7 +286,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
     const records = canEditHead && !shipped ? directory.changes(pickup) : {};
     const summary = canEditHead && !records.contact_id ? problemSummary(deliveryProblems({ phone }, { phone: shipment.phone })) : "";
     if (summary) { setError(summary); return; }
-    setSaving(true); setError(""); setWarning(""); setDeliveryNotice("");
+    setSaving(true); setError(""); setResult(NOTHING);
     try {
       let current = shipment;
       let head: Record<string, unknown> = {};
@@ -298,8 +301,8 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
         if (!shipped && !pickup && (point ?? "").trim() !== (shipment.shipping_point ?? "").trim()) head.shipping_point = point.trim();
         head = withRecords(head, records);
       }
-      let warnings: string[] = [];
-      if (Object.keys(head).length) { const answer = await shippingApi.head(shipment.id, { version: current.version, ...head }); current = answer.shipment; warnings = answer.warnings ?? []; adopt(current); setWarehouseNote(current.note); }
+      let said: string[] = [];
+      if (Object.keys(head).length) { const answer = await shippingApi.head(shipment.id, { version: current.version, ...head }); current = answer.shipment; said = serverWords(answer); adopt(current); setWarehouseNote(current.note); }
       const number = noUpd ? "" : updNumber.trim();
       const day = noUpd ? "" : updDate;
       const url = removedUrl && current.upd_url === removedUrl ? "" : current.upd_url;
@@ -312,7 +315,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
         setShipment(current); setUpdType(current.upd_type ?? ""); setUpdNumber(current.upd_number); setUpdDate(current.upd_date ?? ""); setRemovedUrl("");
       }
       await onSaved();
-      if (warnings.length) { setWarning(warnings.join(" ")); return; }  // самовывоз не хранит ТК и адрес: окно остаётся и говорит об этом
+      if (said.length) { setResult({ done: "Сохранено", said }); return; }  // самовывоз не хранит ТК и адрес: окно остаётся и говорит об этом
       close();
     } catch (reason) {
       directory.refused(reason);
@@ -392,22 +395,21 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
       <ItemCorrections notes={opened.corrections} hint={historical && !recentShipment(opened, shopNow())
         ? `Отправка старше ${SHIPPED_DAYS} дней: позицию в ней исправляет руководитель командной строкой на сервере.` : undefined} />
       {error && <div className="error-banner" role="alert">{error}</div>}
-      {warning && <p className="warning-inline" role="status">Сохранено. {warning}</p>}
-      {deliveryNotice && <p className="warning-inline" role="status">{deliveryNotice}</p>}
+      <ServerSaid {...result} />
       <div className="ship-actions"><span className="ship-actions-end">
         {canEditHead && <button type="button" className="secondary" disabled={saving || reading} onClick={async () => {
-          setSaving(true); setError(""); setWarning(""); setDeliveryNotice("");
+          setSaving(true); setError(""); setResult(NOTHING);
           try {
-            const { shipment: refreshed, warnings } = await shippingApi.head(shipment.id, { version: shipment.version, refresh_delivery: true });
-            adopt(refreshed); setUpdType(refreshed.upd_type ?? "");
-            setDeliveryNotice(refreshedText(warnings));
+            const answer = await shippingApi.head(shipment.id, { version: shipment.version, refresh_delivery: true });
+            adopt(answer.shipment); setUpdType(answer.shipment.upd_type ?? "");
+            setResult(refreshed(answer));
             await onSaved();
           } catch (reason) { setError(failureText(reason, "Не удалось обновить доставку КБ")); }
           finally { setSaving(false); }
         }}>Взять данные КБ</button>}
         {grantedEdit && canCorrectHistory && historical && <button type="button" className="secondary" disabled={saving || reading} onClick={() => setCorrecting(true)}>Исправить историю</button>}
         {shipment.pl_number && canPrint && <button type="button" className="secondary" onClick={() => void printPl()}>Печать ПЛ · {shipment.pl_number}</button>}
-        <button type="button" className="secondary" onClick={close}>{warning ? "Закрыть" : "Отмена"}</button>
+        <button type="button" className="secondary" onClick={close}>{result.done ? "Закрыть" : "Отмена"}</button>
         {canEdit && <button className="primary" disabled={saving || reading}>{saving ? "Сохраняем…" : "Сохранить"}</button>}
       </span></div>
     </form>
@@ -508,7 +510,7 @@ function ShipmentHistoryWindow({ shipment: opened, close, onSaved }: {
             value={source} disabled={busy || conflict} onChange={(event) => setSource(event.target.value)} /></label>
         </div>
       </>}
-      {saved && <div className="success-banner" role="status">Исправление истории сохранено.</div>}
+      <ServerSaid done={saved ? "Исправление истории сохранено." : ""} />
       {error && <div className="error-banner" role="alert">{error}</div>}
       <div className="ship-actions"><span className="ship-actions-end">
         <button type="button" className="secondary" disabled={busy} onClick={close}>{saved ? "Закрыть" : "Отмена"}</button>

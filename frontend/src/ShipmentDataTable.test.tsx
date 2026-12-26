@@ -117,7 +117,8 @@ it("слова сервера о бумагах после правки ячей
   render(<ShipmentDataTable shipments={[ship({ phone: "", missing_ship: ["телефон получателя"] })]} rights={manager} reload={vi.fn()} />);
   fireEvent.click(cellOf("внести: Телефон"));
   fireEvent.click(screen.getByRole("button", { name: /Нет данных: Телефон/ }));
-  expect(await screen.findByText(/: Данные доставки изменены: перепечатайте PL1$/)).toBeInTheDocument();
+  expect((await screen.findByText("Данные доставки изменены: перепечатайте PL1")).closest(".warning-inline")).toBeInTheDocument();
+  expect(screen.getByText(/: сохранено$/)).toHaveClass("success-banner");
 });
 
 it("Tab saves the cell and opens the next empty one", async () => {

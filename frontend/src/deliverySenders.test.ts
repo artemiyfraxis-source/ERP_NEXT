@@ -30,8 +30,8 @@ const SENDERS: Record<string, Array<[call: string, times: number, why: string]>>
 const API = ["api.ts", "productionIntakeApi.ts"];
 const wrappers = API.flatMap((name) => files[name].split(/^ {2}(?=\w+: )/m).filter((block) => ENDPOINT.test(block) && WRITES.test(block)).map((block) => block.match(/^\w+/)![0]));
 
-/** Исходник без импортов и примечаний. */
-const body = (text: string) => text.replace(/^import [\s\S]*?;$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "$1");
+/** Исходник без импортов и примечаний (`image/*` в `accept` — не начало примечания). */
+const body = (text: string) => text.replace(/^import [\s\S]*?;$/gm, "").replace(/(?<!\w)\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "$1");
 /** API целиком — разобранный (`const { head } = shippingApi`), переданный или переименованный — прячет вызов от перечня. */
 const whole = (text: string) => body(text).match(/(?<!(?:const|let) )\b(?:shippingApi|intakeApi)\b(?!\??\.\w)/g) ?? [];
 

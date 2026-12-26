@@ -1,3 +1,4 @@
+import { NOTHING, ServerSaid, serverWords, type Result } from "./ServerSaid";
 import { useState } from "react";
 import { ApiError, DELIVERY_FIELDS, failureText, shippingApi, type DeliveryField, type DeliveryValues, type ItemAddressee, type ProjectAddressee } from "./api";
 import { Fragment, type ReactNode } from "react";
@@ -36,7 +37,7 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
   const [plan, setPlan] = useState({ plan_date: stored?.plan_date ?? "", note: stored?.note ?? "" });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [warning, setWarning] = useState("");  // ответ сервера: самовывоз не хранит перевозчика и адрес — окно остаётся и говорит об этом
+  const [result, setResult] = useState<Result>(NOTHING);  // ответ сервера: самовывоз не хранит перевозчика и адрес — окно остаётся и говорит об этом
   const pickup = delivery === "САМОВЫВОЗ";
   const carrierTrip = delivery === "ДОСТАВКА ТК";
   // Окно остаётся открытым, когда сервер что-то сказал: дальше правят то, что он сохранил, а не набранное раньше.
@@ -54,7 +55,7 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
     const records = directory.changes(pickup);
     const summary = records.contact_id ? "" : problemSummary(deliveryProblems({ phone }, { phone: card?.phone ?? "" }));
     if (summary) { setError(summary); return; }
-    setSaving(true); setError(""); setWarning("");
+    setSaving(true); setError(""); setResult(NOTHING);
     try {
       const fields: Record<string, unknown> = {};
       const was = (key: keyof ProjectAddressee) => String(card?.[key] ?? "").trim();
@@ -72,7 +73,8 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
       const answer = Object.keys(changed).length ? await shippingApi.saveAddressee({ project, version: card?.version ?? 0, ...changed }) : null;
       if (answer) adopt(answer.addressee);
       await onSaved();
-      if (answer?.warnings?.length) { setWarning(answer.warnings.join(" ")); return; }
+      const said = serverWords(answer);
+      if (said.length) { setResult({ done: "Сохранено", said }); return; }
       close();
     } catch (reason) {
       directory.refused(reason);
@@ -106,9 +108,9 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
         </div>
       </details>
       {error && <div className="error-banner" role="alert">{error}</div>}
-      {warning && <p className="warning-inline" role="status">Сохранено. {warning}</p>}
+      <ServerSaid {...result} />
       <div className="ship-actions"><span className="ship-actions-end">
-        <button type="button" className="secondary" onClick={close}>{warning ? "Закрыть" : "Отмена"}</button>
+        <button type="button" className="secondary" onClick={close}>{result.done ? "Закрыть" : "Отмена"}</button>
         <button className="primary" disabled={saving}>{saving ? "Сохраняем…" : "Сохранить"}</button>
       </span></div>
     </form>

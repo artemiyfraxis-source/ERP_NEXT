@@ -1,3 +1,4 @@
+import { ServerSaid } from "./ServerSaid";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, failureText, shippingApi, shippingFailureText } from "./api";
 import { CARRIERS, isPickupShipment, needsTrack, termsText } from "./carriers";
@@ -87,11 +88,11 @@ function ShipmentInfo({ shipment, rights, pl, dn, deliveryButton, onShipment, on
   const pickup = isPickupShipment(shipment);
   const noUpd = shipment.upd_type === "БЕЗ УПД";
 
-  const [warning, setWarning] = useState("");
+  const [said, setSaid] = useState<string[]>([]);
   /** Одна правка: шапка → документы → «Для перевозчика»; что успело сохраниться — в экран, отказ — словами сервера. */
-  const save = async (draft: ShipmentDraft, records?: RecordIds) => {
-    setWarning("");
-    try { onShipment(await saveShipment(shipment, draft, records, (said) => setWarning(said.join(" ")))); }
+  const save = async (draft: ShipmentDraft, records: RecordIds = {}) => {
+    setSaid([]);
+    try { onShipment(await saveShipment(shipment, draft, records, setSaid)); }
     catch (reason) {
       const cause = reason instanceof PartialSaveError ? reason.cause : reason;
       if (conflicted(cause)) { await onConflict(); throw new Error(CONFLICT_TEXT, { cause }); }
@@ -177,7 +178,7 @@ function ShipmentInfo({ shipment, rights, pl, dn, deliveryButton, onShipment, on
   const any = (keys: DraftKey[]) => keys.some(can);
 
   return <div className="intake-info">
-    {warning && <p className="warning-inline" role="status">Сохранено. {warning}</p>}
+    {said.length > 0 && <ServerSaid done="Сохранено" said={said} />}
     <div className="intake-panels">
       <EditSection scope={shipment.id} title="Документы" editable={any(docKeys)} values={values(docKeys)} onSave={save}>
         <div className="intake-fields">

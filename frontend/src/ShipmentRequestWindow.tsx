@@ -58,7 +58,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
   // Карточка проекта: её записи справочника и телефон, каким он пришёл; null — ещё не ответила.
   const [card, setCard] = useState<RecordIds & { phone: string } | null>(null);
   const attempt = useRef<{ body: string; key: string } | null>(null);
-  const { busy, error, notice, mutate, setError } = useMutate(reload);
+  const { busy, error, notice, said, mutate, setError } = useMutate(reload);
 
   useEffect(() => {
     let live = true;
@@ -182,7 +182,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
     void mutate("shipment:new", async () => {
       try { return await shippingApi.create(payload, key); }
       catch (reason) { const info = beyondOrder(reason); if (info) { setBeyond(info); return { beyond: info }; } directory.refused(reason); throw reason; }
-    }, (result) => (result as { beyond?: BeyondOrder }).beyond ? { warning: "" } : "Заявка на отгрузку создана").then((saved) => {
+    }, (result) => (result as { beyond?: BeyondOrder }).beyond ? { partial: "" } : "Заявка на отгрузку создана").then((saved) => {
       if (saved) { attempt.current = null; close(); }
     });
   };
@@ -228,7 +228,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
     <form className="panel ship-request" onSubmit={(event) => { event.preventDefault(); submit(); }}>
       <header className="page-head"><h2>Заявка на отгрузку</h2><button type="button" className="td-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={leave}>×</button></header>
       <p className="muted">Менеджер: что отгрузить, кому и к какому сроку. Склад увидит её на доске в «Принято» или «Упаковано». Разрешение упаковки по КБ для заявки не нужно: что есть на складе, набирается сразу.</p>
-      <Banners error={error || cardError} notice={notice} />
+      <Banners error={error || cardError} notice={notice} said={said} />
       <div className="ship-form">
         <label className="ship-span2">Проект / заказчик
           <input list="ship-request-projects" value={project} placeholder="Номер проекта" autoComplete="off" onChange={(event) => setProject(event.target.value)} />

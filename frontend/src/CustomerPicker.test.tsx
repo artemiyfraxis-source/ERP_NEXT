@@ -224,12 +224,13 @@ describe("слова сервера не теряются", () => {
     expect(screen.getByText(kept).closest(".warning-inline")).toBeInTheDocument();
   });
 
-  it.each([["слова сервера", { warnings: ["Перепечатайте PL-1", "Трек X записан по прежним данным: проверьте его"] }, "Доставка обновлена. Перепечатайте PL-1. Трек X записан по прежним данным: проверьте его"], ["прежний сервер", {}, "Доставка обновлена. Перепечатайте этикетки и документы."]])("«Взять данные КБ»: %s", async (_name, more, text) => {
+  it.each([["слова сервера", { warnings: ["Перепечатайте PL-1", "Трек X записан по прежним данным: проверьте его"] }, ["Перепечатайте PL-1", "Трек X записан по прежним данным: проверьте его"]], ["прежний сервер", {}, ["Перепечатайте этикетки и документы"]]])("«Взять данные КБ»: %s", async (_name, more, said) => {
     values = { ...FULL };
     answer = (call) => call.body.refresh_delivery ? json({ shipment: { ...shipment(values), version: 5 }, ...more }) : undefined;
     FORMS["Данные отправки"].open();
     press("Взять данные КБ");
-    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(await screen.findByText("Доставка обновлена")).toHaveClass("success-banner");
+    for (const text of said) expect(screen.getByText(text).closest(".warning-inline")).toBeInTheDocument();
   });
 });
 

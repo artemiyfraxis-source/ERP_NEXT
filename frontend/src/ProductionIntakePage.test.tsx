@@ -223,7 +223,8 @@ describe("доска по стадиям", () => {
     const sent = calls.filter((call) => call.url === "/api/shipping/project-ship");
     expect((sent[0].body as Record<string, unknown>).confirm_beyond_order).toBeUndefined();
     expect((sent[1].body as Record<string, unknown>).confirm_beyond_order).toBe(true);
-    await screen.findByText(/Упаковано 2 КБ.*Прежняя доставка осталась в PL591К\.3-1$/);
+    expect(await screen.findByText(/^Упаковано 2 КБ · [\d\s]+ шт$/)).toHaveClass("success-banner");
+    expect(screen.getByText("Прежняя доставка осталась в PL591К.3-1").closest(".warning-inline")).toBeInTheDocument();
     expect(attempts).toBe(2);
   });
 

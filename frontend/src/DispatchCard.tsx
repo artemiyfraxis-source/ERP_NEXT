@@ -1,3 +1,4 @@
+import { NOTHING, ServerSaid, serverWords, type Result } from "./ServerSaid";
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { ApiError, failureText, shippingApi, type ProjectAddressee } from "./api";
 import { AddresseeSuggestion } from "./AddresseeSuggestion";
@@ -51,7 +52,7 @@ export function readFile(file: File) {
 export function DispatchFields({ project, draft, onChange, editable, card, onCardSaved, suffix = "", hideAddress = false, hideUpd = false, directory }: {
   project: string; draft: DispatchDraft; onChange: (draft: DispatchDraft) => void; editable: boolean;
   card: Partial<ProjectAddressee> | Partial<DispatchData> | null | undefined;
-  onCardSaved: (card: ProjectAddressee, message: string) => void; suffix?: string;
+  onCardSaved: (card: ProjectAddressee, result: Result) => void; suffix?: string;
   /** Адрес можно скрыть там, где он не нужен; в карточке остаётся как было. */
   hideAddress?: boolean;
   /** «В ожидании» / «В производстве» (29.10): менеджер вносит только адрес, получателя, телефон — УПД позже. */
@@ -70,10 +71,10 @@ export function DispatchFields({ project, draft, onChange, editable, card, onCar
     try {
       let link = nextUrl;
       if (file) link = (await shippingApi.uploadCardUpd(project, await readFile(file))).file.url;
-      const { addressee, warnings } = await shippingApi.saveAddressee({
+      const answer = await shippingApi.saveAddressee({
         project, version: card?.version ?? 0, upd_url: link, ...(link ? { upd_type: draft.upd_type } : {}),
       });
-      onCardSaved(addressee, [message, ...(warnings ?? [])].join(". "));
+      onCardSaved(answer.addressee, { done: message, said: serverWords(answer) });
     } catch (reason) {
       setProblem(reason instanceof ApiError && reason.status === 409 ? CONFLICT : failureText(reason, "Файл УПД не сохранён"));
     } finally { setBusy(false); }
@@ -122,8 +123,7 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
   const [loaded, setLoaded] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [error, setError] = useState("");
-  const [saved, setSaved] = useState("");
-  const [warning, setWarning] = useState("");
+  const [saved, setSaved] = useState<Result>(NOTHING);
   const [busy, setBusy] = useState(false);
   const directory = useDirectory({ project, stored: data, enabled: loaded && !loadFailed && canEdit });
 
@@ -141,11 +141,11 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
     const records = directory.changes(draft.terms === "САМОВЫВОЗ");
     const summary = records.contact_id ? "" : problemSummary(deliveryProblems(draft, { phone: data?.phone ?? "" }));
     if (summary) { setError(summary); return; }
-    setBusy(true); setError(""); setSaved(""); setWarning("");
+    setBusy(true); setError(""); setSaved(NOTHING);
     try {
       const result = await intakeApi.saveDispatch({ project, version: data?.version ?? 0, ...withRecords(changedDispatch(draft, data), records) });
-      directory.reset(); setWarning((result.warnings ?? []).join(" "));
-      setData(result.addressee); setDraft(dispatchDraft(result.addressee)); setSaved("Данные отправки сохранены");
+      directory.reset();
+      setData(result.addressee); setDraft(dispatchDraft(result.addressee)); setSaved({ done: "Данные отправки сохранены", said: serverWords(result) });
       onSaved?.();
     } catch (reason) {
       directory.refused(reason);
@@ -162,7 +162,7 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
       ...current, receiver: next.receiver, contact: next.contact, shipping_point: next.shipping_point, phone: next.phone,
       carrier: next.carrier, ...(early ? {} : { upd_type: next.upd_type }),
     }));
-    setSaved("");
+    setSaved(NOTHING);
   };
 
   /** «Подставить» основные записи справочника — тот же выбор руками, что из списков. */
@@ -171,12 +171,12 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
     if (!main) return;
     const taken = { ...(main.address ? directory.pick("address", main.address, draft) : {}), ...(main.contact ? directory.pick("contact", main.contact, draft) : {}) };
     setDraft((current) => ({ ...current, ...taken }));
-    setSaved("");
+    setSaved(NOTHING);
   };
 
   // Файл УПД сохранён сразу: новая версия карточки, набранное в полях остаётся.
-  const fileSaved = (card: ProjectAddressee, message: string) => {
-    setData(card as DispatchData); setDraft((current) => ({ ...current, upd_type: card.upd_type ?? current.upd_type })); setSaved(message);
+  const fileSaved = (card: ProjectAddressee, result: Result) => {
+    setData(card as DispatchData); setDraft((current) => ({ ...current, upd_type: card.upd_type ?? current.upd_type })); setSaved(result);
     onSaved?.();
   };
 
@@ -186,11 +186,10 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
         <button type="button" className="win-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
       <p className="muted">Доставка по умолчанию для КБ проекта</p>
       {error && <div className="error-banner" role="alert">{error}</div>}
-      {saved && <div className="success-banner" role="status">{saved}</div>}
-      {warning && <p className="warning-inline" role="status">{warning}</p>}
+      <ServerSaid {...saved} />
       {!loaded ? <div className="empty">Загрузка…</div> : loadFailed ? <div className="empty">Закройте окно и откройте заново, чтобы загрузить данные.</div> : <>
         <AddresseeSuggestion project={project} customer={customer} active={cardEmpty && draft.terms !== "САМОВЫВОЗ"} apply={useSuggestion} main={main} applyMain={useMain} />
-        <DispatchFields project={project} draft={draft} onChange={(next) => { setDraft(next); setSaved(""); }} editable={canEdit}
+        <DispatchFields project={project} draft={draft} onChange={(next) => { setDraft(next); setSaved(NOTHING); }} editable={canEdit}
           card={data} onCardSaved={fileSaved} hideUpd={early} directory={directory} />
         {deciding && <PackDecision project={project} editable={canEdit} onReload={async () => { await onSaved?.(); }} />}
         <div className="dispatch-actions">

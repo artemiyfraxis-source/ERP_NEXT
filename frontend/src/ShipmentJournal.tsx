@@ -222,12 +222,12 @@ export function JournalView({ shipments, initialQuery = "", selectedShipment, on
 export function RegisterGoodWindow({ close, reload }: { close: () => void; reload: () => Promise<void> | void }) {
   const blank = { project: "", item_index: "", customer: "", article: "", name: "", ordered: "", unit: "шт", note: "" };
   const [draft, setDraft] = useState(blank);
-  const { busy, error, notice, mutate } = useMutate(reload);
+  const { busy, error, notice, said, mutate } = useMutate(reload);
   const labels = { project: "Проект", item_index: "КБ", customer: "Заказчик", article: "Артикул КД", name: "Наименование", ordered: "В заказе", unit: "Ед. изм." };
   return <PageWindow label="Позиция готовой продукции" close={close} size="m">
     <form className="panel ship-request" onSubmit={(event) => { event.preventDefault(); void mutate("good:new", () => shippingApi.registerGood(draft), "КБ добавлена в готовую продукцию").then((saved) => { if (saved) close(); }); }}>
       <header className="page-head"><h2>КБ проекта в готовую продукцию</h2><button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
-      <Banners error={error} notice={notice} />
+      <Banners error={error} notice={notice} said={said} />
       <div className="ship-form">
         {(["project", "item_index", "customer", "article", "name", "ordered", "unit"] as const).map((key) => <label key={key} className={key === "name" ? "ship-span2" : undefined}>{labels[key]}
           <input required={["project", "item_index", "name", "ordered", "unit"].includes(key)} type={key === "ordered" ? "number" : "text"} min={key === "ordered" ? "0.000001" : undefined} step={key === "ordered" ? "any" : undefined} value={draft[key]} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} /></label>)}

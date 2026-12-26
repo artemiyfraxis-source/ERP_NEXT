@@ -5436,7 +5436,7 @@ export const shippingApi = {
   /** Партии запаса без заказа; `article` — тот же артикул, `free` — только с непереданными штуками. */
   stockLots: async (article: string, free = true) => (await api<{ lots?: StockLot[] }>(`/api/shipping/stock-lots?article=${encodeURIComponent(article)}${free ? "&free=1" : ""}`)).lots ?? [],
   /** `idempotencyKey` обязателен с `stock_lots`: тот же ключ с тем же телом — та же заявка. */
-  create: (payload: Record<string, unknown>, idempotencyKey?: string) => api<{ shipment: Shipment }>("/api/shipping/shipments", {
+  create: (payload: Record<string, unknown>, idempotencyKey?: string) => api<{ shipment: Shipment; warnings?: string[] }>("/api/shipping/shipments", {
     method: "POST", body: JSON.stringify(payload), ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
   }),
   action: (shipmentId: string, action: "pick" | "pack" | "ship" | "close" | "cancel", version: number) =>
