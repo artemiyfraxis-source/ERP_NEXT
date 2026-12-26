@@ -825,7 +825,7 @@ export function splitArticleMaker(text: string | null | undefined): ArticleSplit
 
 const SIZE_ONLY = /^[\d,./*xх×X²]+$/u;
 const UNIT_SUFFIX = /(\d)(?:мм|см|м|шт|кг|г|mm|cm|m)/gu;
-const COLOUR = /^,?(?:бел|ч[её]рн|красн|син|зел[её]н|ж[её]лт|прозрачн|сер|оранжев|коричнев|фиолетов|голуб|розов)/iu;
+const COLOUR = /^(?:бел|ч[её]рн|красн|син|зел[её]н|ж[её]лт|прозрачн|сер|оранжев|коричнев|фиолетов|голуб|розов)(?:ый|ий|ой|ая|яя|ое|ее|ые|ие)?$/iu;
 const MAKER_NUMBER = /^(?:\d{5,}(?:-\d{1,4})?|\d-\d{5,}-\d)$/u; // «89709», «174047-2»: a code with no letter
 
 const isSize = (token: string) => SIZE_ONLY.test(token.replace(UNIT_SUFFIX, "$1"));
@@ -839,12 +839,12 @@ function isCode(token: string): boolean {
   return dash >= 0 && capital.test(token.slice(0, dash)) && capital.test(token.slice(dash + 1));
 }
 
-/** What the server asks of a split besides `splitArticleMaker` (backend `upd_lines._split_maker`; both run the cases of
+/** What the server asks of a split besides `splitArticleMaker` (backend `article_maker.split_article_cell`; both run the cases of
  *  `article-maker-cell.json`): the word before «@» is a code, and after «@» stands a maker and nothing else. */
 function makerOnly(cell: string, article: string): boolean {
   const code = article.split(PY_SPACE).filter(Boolean).pop() ?? ""; // the word at «@»
   if (!isCode(code) && !MAKER_NUMBER.test(code)) return false;
-  const words = cell.slice(cell.lastIndexOf("@") + 1).split(PY_SPACE).filter(Boolean);
+  const words = cell.slice(cell.lastIndexOf("@") + 1).split(PY_SPACE).map((word) => trimChars(word, ".;:")).filter(Boolean);
   const numbered = words.length > 1 && words.some((word) => /\d/.test(word));
   return !numbered && !words.some((word) => isSize(word) || COLOUR.test(word));
 }

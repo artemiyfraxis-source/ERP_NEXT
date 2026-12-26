@@ -595,7 +595,7 @@ def test_the_maker_tail_leaves_the_article(typed, article, maker):
     assert _split(typed) == (article, maker)
 
 
-@pytest.mark.parametrize("kept", CELLS["whole"])
+@pytest.mark.parametrize("kept", CELLS["whole"] + [typed for typed, *_ in CELLS["on_accept"]])
 def test_an_at_that_is_no_maker_tail_leaves_the_cell_as_it_is(kept):
     assert _split(kept) == (kept, "")
 
@@ -680,6 +680,13 @@ def _read_as(path: str, text: str) -> UpdLine:
         return line_from_item("Колодка", text, "шт", "796", Decimal(3))
     found = parse_upd_lines(f"1 |{text} 796 шт 5,000 1,00 5,00")
     return found[0] if found else None
+
+
+@pytest.mark.parametrize("name, quantity, unit, expected", AS_MAIN["lines"])
+def test_a_line_with_a_pack_or_metres_reads_as_it_did_on_main(name, quantity, unit, expected):
+    line = item_line(name, Decimal(quantity), unit)
+    assert [line.article, str(line.quantity), line.unit, str(line.invoice_quantity), line.invoice_unit, str(line.packs),
+            line.pack, line.pack_kind] == expected
 
 
 @pytest.mark.parametrize("path", ["model", "name", "text", "edo"])

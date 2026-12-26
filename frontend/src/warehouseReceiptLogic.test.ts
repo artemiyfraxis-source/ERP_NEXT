@@ -271,11 +271,11 @@ it("Артикул «XHP-4@JST» becomes «XHP-4» and fills an empty Произ
 
 it("the cell splits by the server's rule, on the same table of cases", () => {
   const cells = JSON.parse(readFileSync(`${process.cwd()}/../backend/tests/warehouse/fixtures/article-maker-cell.json`, "utf8") as string) as
-    { split: Array<[string, string, string]>; whole: string[] };
+    { split: Array<[string, string, string]>; whole: string[]; on_accept: Array<[string, string, string]> };
   for (const [cell, article, manufacturer] of cells.split) {
     expect(splitArticleCell(filled({ article: cell })), cell).toMatchObject({ article, manufacturer });
   }
-  for (const cell of cells.whole) {
+  for (const cell of [...cells.whole, ...cells.on_accept.map(([typed]) => typed)]) {
     const line = filled({ article: cell });
     expect(splitArticleCell(line), cell).toBe(line);
   }

@@ -32,7 +32,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 
 from app.shared.article_key import mark_fractions
-from app.shared.article_maker import normalize_maker, split_article_maker
+from app.shared.article_maker import is_code as _is_code, is_size as _is_size, normalize_maker, split_article_cell
 from app.shared.doc_reader.quantities import RowCheck, RowMoney, check_rows
 
 from .word_search import article_key, fold
@@ -98,10 +98,6 @@ _PACKAGED = {"шт", "упак", "рул", "бух", "компл", "набор"}
 # W read as «\М/», «\\/», «\/\/», «VV» right after a letter or digit of a code.
 _W = re.compile(r"(?<=[0-9A-Za-zА-Яа-яЁё])(?:\\\\/|\\[МMNИ]/|\\/\\/|VV)")
 _TOKEN = re.compile(r"[^\s,;«»\"()]+")
-_UNIT_SUFFIX = re.compile(r"(?<=\d)(?:мм|см|м|шт|кг|г|mm|cm|m)")
-_SIZE_ONLY = re.compile(r"[\d,./*xх×X²]+")
-# A maker's number with no letter in it («89709@MOLEX», «174047-2@TYCO», «1-1318853-3»): a code too, before «@MAKER».
-_MAKER_NUMBER = re.compile(r"\d{5,}(?:-\d{1,4})?|\d-\d{5,}-\d")
 _TO_LATIN = str.maketrans("АВЕКМНОРСТХУаеорсху", "ABEKMHOPCTXYaeopcxy")
 _SIZE = re.compile(r"(?<![\d,.])(\d+(?:[,.]\d+)?(?:\s*[/xх×*]\s*\d+(?:[,.]\d+)?)+)\s*(?:мм|mm)?(?![а-яёa-z])", re.I)
 _ONE_SIZE = re.compile(r"(?<![\d,./])(\d+(?:[,.]\d+)?)\s*(?:мм|mm)(?![а-яёa-z])", re.I)
@@ -280,23 +276,6 @@ def _apply_pack(quantity: Decimal | None, unit: str, pack: _Pack | None) -> tupl
     return quantity, unit, None
 
 
-def _is_size(token: str) -> bool:
-    return bool(_SIZE_ONLY.fullmatch(_UNIT_SUFFIX.sub("", token)))
-
-
-def _is_code(token: str) -> bool:
-    if token.isdigit():
-        return len(token) >= 6  # Molex 0430250600
-    if len(token) < 2 or _is_size(token):
-        return False
-    digits = sum(char.isdigit() for char in token)
-    letters = _LETTER.findall(token)
-    if digits and letters:
-        return True
-    head, separator, tail = token.partition("-")
-    return bool(separator and any(c.isupper() for c in head) and any(c.isupper() for c in tail))
-
-
 def _score(token: str) -> int:
     return (2 * ("-" in token) + bool(_LETTER.match(token)) + any(c.isupper() for c in token)
             + (len(token) >= 4))
@@ -330,18 +309,10 @@ def _size_and_colour(name: str, after: int) -> tuple[str, str]:
 
 
 def _split_maker(article: str) -> tuple[str, str]:
-    """«XHP-4@JST» → («XHP-4», «JST»): the «Поставка» screen's rule (`splitArticleCell`: a trailing «@MAKER», with no
-    pack size or note beside it), when the word before «@» is a code itself (not the «5-8» of «1,5-8@КВТ») and after «@» stands
-    a maker and nothing else (no size or colour, which would be lost: «МТ-2К@RUICHI 6х2»). Otherwise the text stays as
-    it is, with no maker. The screen applies the same rule (`splitArticleCell`); both run the cases of
-    `tests/warehouse/fixtures/article-maker-cell.json`."""
-    split = split_article_maker(article)
-    code = (split.article.split() or [""])[-1]  # the word at «@»: «НШВИ 1,5-8@КВТ» ends in a size, not a code
-    if not split.maker or split.pack_qty or split.note or not (_is_code(code) or _MAKER_NUMBER.fullmatch(code)):
-        return article, ""
-    words = article.rpartition("@")[2].split()
-    numbered = len(words) > 1 and any(char.isdigit() for word in words for char in word)  # one word may: «3M»
-    if numbered or any(_is_size(word) or _COLOUR.match(word) for word in words):
+    """(article, maker) of a row before it is accepted: with a pack size or a note beside the maker the cell stays as
+    it is — the grid has no «Описание», «Принять» splits it and keeps them there."""
+    split = split_article_cell(article)
+    if not split.maker or split.pack_qty or split.note:
         return article, ""
     return split.article, split.maker
 
