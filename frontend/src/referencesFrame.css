@@ -44,6 +44,11 @@
 .data-table tr:hover .rf-row-x, .data-table .rf-row-x:focus-visible { opacity: 1; }
 .data-table .rf-row-x:hover { border-color: var(--border); color: var(--tone-danger); }
 
+/* Телефон: вкладки группы — своей строкой под названием, кнопки загрузки базы — под ними. */
+@media (max-width: 720px) {
+  .references-page > .rf-head { flex-wrap: wrap; gap: 8px 12px; }
+  .rf-head > .rf-tabs { flex-basis: 100%; }
+}
 @media (pointer: coarse) {
   .rf-tab, .rf-group-block > button { min-height: 44px; }
   .data-table .rf-row-x { min-width: 44px; min-height: 40px; opacity: 1; }

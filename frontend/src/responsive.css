@@ -45,6 +45,8 @@
   .page-actions > button, .page-actions > a { white-space: nowrap; }
   /* Строка поиска и фильтров таблицы не липнет к верху: на телефоне она занимает треть экрана. */
   .filters, .data-table .filters { position: static; }
+  /* Таблица не шире экрана: кнопки справа от поиска переносятся, а не раздвигают её («Операции»). */
+  .data-table { grid-template-columns: minmax(0, 1fr); }
   /* Сетки, чья колонка растёт по содержимому, держат ширину экрана (комплектация: открытая заявка). */
   .fulfillment-open { grid-template-columns: minmax(0, 1fr); }
   .fulfillment-open > * { min-width: 0; max-width: 100%; }

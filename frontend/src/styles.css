@@ -660,6 +660,8 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
   :root { --pw-max-h: 100dvh; }
   html .dialog-overlay[data-page-window] { padding: 0; }
   .dialog-overlay[data-page-window] > .page-window[data-size] { width: 100%; min-width: 0; max-width: 100%; height: 100dvh; max-height: 100dvh; margin: 0; border-radius: 0; background: var(--card); box-shadow: none; }
+  /* вопрос — посередине экрана: слова и кнопки рядом, а не под верхним краем */
+  .dialog-overlay[data-page-window] > .page-window[data-size="confirm"] { display: grid; align-content: safe center; }
   .dialog-overlay[data-page-window] > .page-window > .panel { border: 0; border-radius: 0; box-shadow: none; }
   .dialog-overlay[data-page-window] > .page-window > .scan-refused { position: fixed; right: 0; bottom: 0; left: 0; z-index: 3; margin: 0; padding: 8px 18px; border-radius: 0; }
 }
@@ -1156,6 +1158,7 @@ table.ship-lines td:first-child { width: 1%; }
 .ship-open-note > span { display: inline-flex; gap: 6px; align-items: center; color: var(--foreground); }
 .ship-rollback { display: grid; grid-template-columns: minmax(260px, 1fr) auto auto; gap: 8px; align-items: end; padding: 12px; border: 1px solid var(--chip-danger-bg); border-radius: 8px; background: var(--danger-soft); }
 .ship-rollback label { gap: 4px; }
+@media (max-width: 640px) { .ship-rollback { grid-template-columns: minmax(0, 1fr); } }
 .ship-rollback input { padding: 7px 10px; }
 /* Сквозной статус готовой продукции: полоска долей и подписи с точкой того же цвета (подпись — легенда). */
 .goods-states { display: inline-flex; flex-direction: column; gap: 4px; min-width: 0; vertical-align: middle; }
@@ -1978,7 +1981,9 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .data-table .column-chooser { display: block; padding: 8px 12px 12px; background: var(--card); }
 .data-table .column-chooser legend { padding: 0 4px; font-size: 13px; font-weight: 600; }
 .column-chooser-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; color: var(--muted-foreground); font-size: 12px; }
-.column-list { max-height: min(50vh, 520px); overflow: auto; columns: 440px; column-gap: 24px; margin: 0; padding: 0; list-style: none; }
+/* Прокрутка вниз — у обёртки: у самого списка с колонками лишнее уходило бы вбок третьим столбцом. */
+.column-scroll { max-height: min(50vh, 520px); overflow: auto; }
+.column-list { columns: 440px; column-gap: 24px; margin: 0; padding: 0; list-style: none; }
 .column-item { display: grid; grid-template-columns: minmax(0, 1fr) 132px auto; align-items: center; gap: 8px; padding: 2px 4px; border-radius: 6px; break-inside: avoid; font-size: 13px; }
 .column-item:hover, .column-item:focus-within { background: var(--accent); }
 .column-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -1986,6 +1991,12 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .column-item.dragging { opacity: .5; }
 .column-item .check-inline { min-width: 0; line-height: 1.3; overflow-wrap: anywhere; white-space: normal; }
 .column-item .check-inline > input { flex: none; }
+/* Телефон: название, своя подпись и кнопки — друг под другом. */
+@media (max-width: 640px) {
+  .column-scroll { max-height: 60vh; }
+  .column-list { columns: auto; }
+  .column-item { grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 6px 4px; }
+}
 /* Quiet until the row is pointed at: thirty rows of framed inputs and buttons read as noise. */
 .column-item .column-caption { height: 28px; padding: 2px 8px; border-color: transparent; background: transparent; font-size: 12px; }
 .column-item .column-caption:not(:placeholder-shown), .column-item:hover .column-caption, .column-item .column-caption:focus { border-color: var(--border); background: var(--card); }
@@ -2033,7 +2044,6 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .dt-edit-note { color: var(--foreground); }
 @media (pointer: coarse) {
   .data-table thead th .dt-resize { width: 20px; }
-  .column-item { grid-template-columns: minmax(0, 1fr) 132px auto; }
   .column-item .column-caption { height: 40px; border-color: var(--border); background: var(--card); }
   .column-tools .small, .column-tools .column-width, .column-item .column-remove { min-width: 40px; min-height: 40px; }
   .column-tools .small:not(:disabled) { border-color: var(--border); color: var(--foreground); }
@@ -3285,6 +3295,8 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .psm-item[data-tone="danger"] { color: var(--chip-danger-fg); }
 .psm-item[data-tone="neutral"] { color: var(--chip-neutral-fg); }
 .proj-status-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; width: min(420px, 86vw); display: grid; white-space: normal; text-align: left; gap: 6px; padding: 10px 12px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--card, var(--card)); box-shadow: 0 10px 30px rgba(0,0,0,.14); cursor: default; }
+/* Пока плавающее меню расставляется, оно скрыто — и не раздвигает страницу телефона (по её ширине его и ставят). */
+.proj-status-menu[style*="visibility: hidden"] { position: fixed; top: 0; left: 0; }
 .psm-head { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted-foreground); margin-top: 2px; }
 .psm-row { display: flex; flex-wrap: wrap; gap: 5px; }
 .psm-item { border: 1px solid var(--border); border-radius: 999px; background: var(--card); padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }

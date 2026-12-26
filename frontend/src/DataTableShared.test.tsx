@@ -162,3 +162,21 @@ describe("phone rules of the shared sheets", () => {
     expect(phoneOf(css("responsive.css"))).toMatch(/\.kit-sostav > table\.grid > tbody > tr:nth-child\(n\) \{\s*display: grid; height: auto;/);
   });
 });
+
+describe("«Колонки» and the stage menu", () => {
+  it("wraps a long column name and scrolls the list down, not sideways", () => {
+    render(table());
+    fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
+    expect(document.querySelector(".column-scroll > ol.column-list > li")).not.toBeNull();
+    const sheet = css("styles.css");
+    expect(sheet).toMatch(/^\.column-item \.check-inline \{[^}]*white-space: normal;/m);
+    expect(sheet).toMatch(/^\.column-scroll \{ max-height: [^;]*; overflow: auto; \}/m);
+    expect(sheet).not.toMatch(/^\.column-list \{[^}]*max-height/m);
+  });
+  it("keeps «Поставить» whole beside a long reason, and a menu not yet placed out of the page's width", () => {
+    const sheet = css("styles.css");
+    expect(sheet).toMatch(/^\.psm-reason > button \{ flex: none; white-space: nowrap; \}/m);
+    expect(sheet).toMatch(/^\.psm-reason \{ display: flex; align-items: flex-end;/m);
+    expect(sheet).toMatch(/^\.proj-status-menu\[style\*="visibility: hidden"\] \{ position: fixed;/m);
+  });
+});

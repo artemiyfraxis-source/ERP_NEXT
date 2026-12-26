@@ -2038,7 +2038,7 @@ export function DataTable<T>({
               <button type="button" className="secondary small" disabled={!customized && hidden.join() === defaultHidden().join()} onClick={resetView}>Сбросить вид</button>
             </span>
           </div>
-          <ol className="column-list">
+          <div className="column-scroll"><ol className="column-list">
             {ordered.map((column, index) => {
               const width = widths[column.key];
               return (
@@ -2070,7 +2070,7 @@ export function DataTable<T>({
                 </li>
               );
             })}
-          </ol>
+          </ol></div>
         </fieldset>
       )}
       {!frame && presetChips}
