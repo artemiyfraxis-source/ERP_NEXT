@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
+from app.modules.references.technology import FOR_SEVERAL
 from app.workflows.instrument_catalog import SqlAlchemyInstrumentReferencesUnitOfWork
 from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
@@ -212,6 +213,24 @@ def test_the_form_asks_for_an_article_as_the_base_writes_it(references_api):
         "article": article, "wires": ["UL1007 16 AWG"], "gost_awg": {}}).json()
     assert (ask("НВИ 2.5-4")["pull_force"], ask("НВИ 2.5-4")["applicator"]) == ("135", "M32")
     assert ask("НВИ 2,5-4") == ask("НЕТ-В-БАЗЕ") and ask("НВИ 2,5-4")["by_section"][0]["found"] is False
+
+
+def test_the_form_is_told_why_a_cell_of_the_base_gives_one_wire_nothing(references_api):
+    """The reason stands beside «нет нормы» and no number does (coordinator 25.12.2026); an answer without one has the keys it always had. Two wires in one contact are
+    asked for with `together`: the reasons of one wire are not for them, they are given the list as before."""
+    pairs = "22+22 AWG: 1,00–1,10; 22+20 AWG: 1,05–1,15"
+    row = lambda article, height: {"tab": "ter", "display_text": article, "source_sheet": "БД.ТЕР", "fields": {  # noqa: E731
+        "terArticle": article, "terApplicator": "M49", "terCrimpHeight": height, "terPullForceMin": "22 AWG: 44,1", "awgFrom": "22", "awgTo": "20"}}
+    references_api.put("/api/references/tech-operations/snapshot", json={"schema_version": 14, "records": [row("PAIR-1", pairs), row("PLAIN-1", "22 AWG: 1,10; 20 AWG: 1,20")]})
+    ask = lambda article, *wires, **more: references_api.post("/api/references/technology/resolve-terminal", json={  # noqa: E731
+        "article": article, "wires": list(wires), "gost_awg": {}, **more}).json()
+    nothing = {"crimp_height": "", "pull_force": "", "applicator": "M49"}
+    assert ask("PAIR-1", "UL1007 22 AWG") == {**nothing, "by_section": [{"section": "22 AWG", **nothing, "range_only": False, "found": False, "gap": FOR_SEVERAL}]}
+    assert ask("PAIR-1", "провод") == {**nothing, "by_section": [], "gap": FOR_SEVERAL}  # no section is read in the name of the wire
+    plain = {"section": "22 AWG", "crimp_height": "1,10", "pull_force": "44,1", "applicator": "M49", "range_only": False, "found": True}
+    assert ask("PLAIN-1", "UL1007 22 AWG") == ask("PLAIN-1", "UL1007 22 AWG", together=True) == {"crimp_height": "1,10", "pull_force": "44,1", "applicator": "M49", "by_section": [plain]}
+    assert ask("PAIR-1", "UL1007 22 AWG", "UL1007 22 AWG", together=True) == {
+        "crimp_height": pairs, "pull_force": "44,1", "applicator": "M49", "by_section": [{**plain, "crimp_height": pairs, "range_only": True}]}
 
 
 def test_rejects_outdated_technology_snapshot_schema(references_api):

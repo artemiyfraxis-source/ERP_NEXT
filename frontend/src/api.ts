@@ -5670,7 +5670,7 @@ export const referencesApi = {
     api<{ targets: CrimpTarget[] }>(`/api/references/tech-operations/${toolId}/crimps/targets${add ? "" : "/remove"}`, {
       method: "POST", body: JSON.stringify(target),
     }),
-  resolveTerminal: (payload: { article: string; wires: string[]; folded?: boolean; gost_awg?: Record<string, number> }) =>
+  resolveTerminal: (payload: { article: string; wires: string[]; folded?: boolean; together?: boolean; gost_awg?: Record<string, number> }) =>
     api<TerminalResolution>("/api/references/technology/resolve-terminal", { method: "POST", body: JSON.stringify(payload) }),
 };
 
@@ -5688,7 +5688,9 @@ export interface TerminalResolution {
   applicator: string;
   crimp_height: string;
   pull_force: string;
-  by_section: Array<{ section: string; crimp_height: string; pull_force: string; applicator: string; range_only: boolean; found: boolean }>;
+  by_section: Array<{ section: string; crimp_height: string; pull_force: string; applicator: string; range_only: boolean; found: boolean; gap?: string }>;
+  /** Почему ячейки базы не дают нормы одному проводу; у провода с известным сечением — в его строке. Поля нет — причины нет (или ответ прежней версии). */
+  gap?: string;
 }
 
 export const techcardsApi = {
