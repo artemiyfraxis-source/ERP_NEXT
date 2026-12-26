@@ -76,7 +76,7 @@ export function CustomersPage({ principal }: { principal: Principal }) {
 
   const [names, setNames] = useState<LooseName[] | null>(null);
   const [namesError, setNamesError] = useState("");
-  const [deciding, setDeciding] = useState<{ item: LooseName; way: "create" | "same" } | null>(null);
+  const [deciding, setDeciding] = useState<{ item: LooseName; way: "create" | "same" | "inn" } | null>(null);
   const [said, setSaid] = useState<{ tone: "ok" | "danger"; text: string; customer?: string } | null>(null);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -106,7 +106,7 @@ export function CustomersPage({ principal }: { principal: Principal }) {
   const decide = (next: typeof deciding) => { decision.current += 1; setDeciding(next); setSaid(null); };
 
   const open = useCallback((id: string, notice: string | null = null) => { setOpened({ id, notice }); setUrlParam("customer", id); }, []);
-  const close = () => { setOpened(null); setUrlParam("customer", null); };
+  const close = () => { setOpened(null); setUrlParam("customer", null); void readNames(); };  // в карточке могли вписать ИНН — и название нашло заказчика
   /** Ответ карточки или команды встаёт в строку реестра; нового заказчика в списке ещё нет. */
   const changed = useCallback((customer: Customer, saved = false) => { if (saved) { settle(customer.id); void readNames(); } fresher.current.set(customer.id, customer); setRows((now) => now && (now.some((row) => row.id === customer.id)
     ? now.map((row) => (row.id === customer.id ? customer : row))
@@ -170,7 +170,7 @@ export function CustomersPage({ principal }: { principal: Principal }) {
     {rows === null ? !error && <div className="empty">Загрузка…</div>
       : filter === NAMES ? names === null ? !namesError && <div className="empty">Загрузка…</div>
         : <CustomerNames names={names} customers={rows} canEdit={canEdit} canOpenProjects={canSee(principal, "projects")} busy={busy} chips={chips} primary={primary}
-            onOpen={open} onCreate={(item) => decide({ item, way: "create" })} onSame={(item) => decide({ item, way: "same" })} onRestore={restore} />
+            onOpen={open} onCreate={(item) => decide({ item, way: "create" })} onSame={(item) => decide({ item, way: "same" })} onInn={(item) => decide({ item, way: "inn" })} onRestore={restore} />
       : <DataTable frame label="Заказчики" storageKey="shipping-customers:v2" rows={shown} columns={columns} rowKey={(row) => row.id} exportName="Заказчики" renderAll
           searchPlaceholder="Название или ИНН" searchText={(row) => [...row.names, ...row.projects, ...row.contact_records.map(contactText)]} emptyText={EMPTY_TEXT[filter]}
           onRowClick={(row) => open(row.id)} rowTitle={(row) => `Открыть: ${row.name}`}
@@ -181,8 +181,9 @@ export function CustomersPage({ principal }: { principal: Principal }) {
       source={{ name: nameWithoutInn(deciding.item.name), inn: innInName(deciding.item.name) }}
       save={(fields) => settleName(deciding.item, () => customersApi.fromName(deciding.item.name, filled(fields)), (now) => `Заведён: ${linked(now, deciding.item)}`)} />}
     {deciding?.way === "same" && rows && <PickCustomerWindow key={deciding.item.name} source={deciding.item.name} customers={rows.filter((row) => !row.archived_at)} close={() => decide(null)}
-      onOpen={(id) => { decide(null); open(id); }}
       save={(customer) => settleName(deciding.item, () => customersApi.claimName(customer.id, deciding.item.name), (now) => `Отнесено: ${linked(now, deciding.item)}`)} />}
+    {deciding?.way === "inn" && rows && <PickCustomerWindow key={deciding.item.name} source={deciding.item.name} inn={innInName(deciding.item.name)} customers={rows.filter((row) => !row.archived_at)}
+      close={() => decide(null)} save={(customer) => { decide(null); open(customer.id, `На проекте написано: ${deciding.item.name}. Если это он — «Изменить…» и ИНН ${innInName(deciding.item.name)}`); }} />}
     {creating && <RequisitesForm title="Новый заказчик" action="Завести заказчика" creating close={() => startCreating(false)} save={async (fields) => {
       const own = creation.current;
       const answer = await customersApi.create(filled(fields))

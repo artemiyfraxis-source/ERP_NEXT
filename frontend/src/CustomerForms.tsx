@@ -219,10 +219,11 @@ export function SameWindow({ value, records, save, close }: {
 const nameWords = (name: string) => name.split(/[^\p{L}\d]+/u).map(searchKey).filter((word) => word.length >= 4);
 
 /** «Это тот же, что…»: чьё это название с проектов. Похожие (общее слово в названии) — первыми, остальных находят поиском.
- *  Отказ — словами сервера; нужен ли заказчику ИНН, правят в его карточке: она открывается отсюда же. */
-export function PickCustomerWindow({ source, customers, save, onOpen, close }: {
-  source: string; customers: Customer[]; onOpen: (customer: string) => void; save: (customer: Customer) => Promise<void>; close: () => void;
+ *  `inn` — в названии стоит ИНН, которого у заказчика нет: окно ничего не пишет, а открывает его карточку, где ИНН вписывают. */
+export function PickCustomerWindow({ source, inn = "", customers, save, close }: {
+  source: string; inn?: string; customers: Customer[]; save: (customer: Customer) => Promise<void> | void; close: () => void;
 }) {
+  const title = inn ? "Вписать ИНН заказчику" : "Это тот же, что…";
   const [state, setState] = useState({ query: "", picked: "" });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -249,20 +250,19 @@ export function PickCustomerWindow({ source, customers, save, onOpen, close }: {
       <input type="radio" name="customer" checked={state.picked === row.id} onChange={() => change({ picked: row.id })} />
       <span>{row.name}<small>{[row.inn ? `ИНН ${row.inn}` : "без ИНН", countLabel(row.projects.length, ["проект", "проекта", "проектов"])].join(" · ")}</small></span></label>)}</div>
   </>;
-  return <PageWindow label="Это тот же, что…" size="s" close={close} initialFocus="input" scanRefusal={SCAN_REFUSED}>
+  return <PageWindow label={title} size="s" close={close} initialFocus="input" scanRefusal={SCAN_REFUSED}>
     <form className="panel cust-form" onKeyDown={(event) => { typed.fromScanner(event); }} onSubmit={(event) => void submit(event)}>
-      <header><h2>Это тот же, что…</h2><button type="button" className="cust-x td-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
-      <p>На проекте написано: <b>{source}</b>. Это заказчик:</p>
+      <header><h2>{title}</h2><button type="button" className="cust-x td-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
+      <p>На проекте написано: <b>{source}</b>. {inn ? "Если это имеющийся заказчик, впишите ИНН в его карточку:" : "Это заказчик:"}</p>
       <input type="search" name="customer_search" autoComplete="off" spellCheck={false} aria-label="Найти заказчика" placeholder="Название, ИНН или № проекта" value={state.query} onChange={(event) => change({ query: event.target.value })} />
       <div className="cust-pick-list" role="radiogroup" aria-label="Заказчик">
         {group("Похожие", found.filter(alike))}
         {group(found.some(alike) ? "Остальные" : "Заказчики", found.filter((row) => !alike(row)))}
         {!found.length && <p className="cust-none">Не найдено: измените поиск или заведите заказчика</p>}
       </div>
-      {error && picked && <button type="button" className="link-button cust-inline cust-open" onClick={() => onOpen(picked.id)}>Открыть карточку: {picked.name}</button>}
       <div className="form-actions"><Said error={error} alert={Boolean(error)} scan={typed.refused} />
         <button type="button" className="secondary" onClick={close}>Отмена</button>
-        <button type="submit" className="primary" disabled={busy} aria-busy={busy || undefined}>{busy ? "Сохраняем…" : "Отнести к заказчику"}</button></div>
+        <button type="submit" className="primary" disabled={busy} aria-busy={busy || undefined}>{busy ? "Сохраняем…" : inn ? "Открыть карточку заказчика" : "Отнести к заказчику"}</button></div>
     </form>
   </PageWindow>;
 }

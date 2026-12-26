@@ -91,7 +91,10 @@ it("действия — только те, что сервер может пр�
   expect(buttons("Ирис")).toEqual(["ООО «Ирис», ИНН 7700000087", "ООО «Ирис», ИНН 7700000094"]);  // решать нечем: только посмотреть похожих
   expect(buttons("Астра Приборы")).toEqual(["ООО «Астра Приборы»", "Вернуть из архива", "Это тот же, что…"]);
   const ways = (item: LooseName) => Object.entries(waysOf(item)).filter(([, value]) => value).map(([key]) => key);
-  expect(ways(loose("Ирис, ИНН 500000000100", "other_inn"))).toEqual(["create", "same"]);
+  expect(ways(loose("Ирис, ИНН 500000000100", "other_inn"))).toEqual(["create", "inn"]);
+  expect(ways({ ...ASTRA, name: "Астра Приборы, ИНН 500000000100" })).toEqual(["inn", "restore"]);
+  expect(ways(loose("Лютик, ИНН 7700000017"))).toEqual(["create", "same"]);  // контрольные цифры неверны — всё равно что без ИНН
+  expect(buttons(IP.name)).toEqual(["Завести заказчика", "Вписать ИНН заказчику…"]);
   expect(ways({ ...ASTRA, candidates: [...ASTRA.candidates, { id: "g2", name: "ООО «Астра Приборы»" }] })).toEqual(["same"]);
   expect(ways(loose("Самовывоз"))).toEqual([]);
 });
@@ -206,19 +209,15 @@ describe("«Это тот же, что…»", () => {
     expect(await screen.findByText("За каждым названием на проектах и отправках есть заказчик.")).toBeInTheDocument();
   });
 
-  it("отказ — словами сервера и в окне: ИНН сначала вписывают в карточку", async () => {
+  it("отказ — словами сервера и в окне, выбор цел", async () => {
     await page();
-    const pick = await openPick(IP.name);
-    const said = "В названии стоит ИНН 500000000100, у заказчика «ООО «Ромашка»» записан другой — впишите ИНН в карточке заказчика, если это он";
+    const pick = await openPick("Клевер завод");
+    const said = "Заказчик в архиве: сначала верните его";
     answer = (call) => call.method === "POST" ? json({ detail: said }, 409) : undefined;
     fireEvent.click(within(pick).getByRole("radio", { name: /Ромашка/ }));
     fireEvent.click(within(pick).getByRole("button", { name: "Отнести к заказчику" }));
     expect(await within(pick).findByText(said)).toBeInTheDocument();
     expect(within(pick).getByRole("radio", { name: /Ромашка/ })).toBeChecked();
-    answer = (call) => call.url === `${URL_}/r` ? json({ customer: DAISY }) : undefined;
-    fireEvent.click(within(pick).getByRole("button", { name: "Открыть карточку: ООО «Ромашка»" }));  // туда ИНН и вписывают
-    expect(await screen.findByRole("dialog", { name: "Заказчик ООО «Ромашка»" })).toBeInTheDocument();
-    expect(screen.queryByRole("dialog", { name: "Это тот же, что…" })).toBeNull();
   });
 
   it("окно закрыли раньше ответа: отказ виден на странице, решённое название уходит из списка", async () => {
@@ -270,6 +269,33 @@ describe("«Это тот же, что…»", () => {
   });
 });
 
+it("название с ИНН: «Вписать ИНН заказчику…» открывает карточку без запроса; вписали и закрыли — названия в списке нет", async () => {
+  const plain = customer("p", "ИП Ландышев", { version: 1 });
+  list = [...list, plain];
+  await page();
+  fireEvent.click(within(rowOf(IP.name)).getByRole("button", { name: "Вписать ИНН заказчику…" }));
+  const pick = await screen.findByRole("dialog", { name: "Вписать ИНН заказчику" });
+  expect(within(pick).getAllByRole("heading", { level: 3 }).map((item) => item.textContent)).toEqual(["Похожие", "Остальные"]);
+  answer = (call) => call.method === "GET" && call.url === `${URL_}/p` ? json({ customer: plain })
+    : call.method === "PUT" ? accept(IP.name, { ...plain, inn: "500000000100", version: 2 }) : undefined;
+  fireEvent.click(within(pick).getByRole("radio", { name: /Ландышев/ }));
+  fireEvent.click(within(pick).getByRole("button", { name: "Открыть карточку заказчика" }));
+  const card = await screen.findByRole("dialog", { name: "Заказчик ИП Ландышев" });
+  expect(writes()).toEqual([]);
+  expect(screen.queryByRole("dialog", { name: "Вписать ИНН заказчику" })).toBeNull();
+  expect(await within(card).findByText(/Если это он — «Изменить…» и ИНН 500000000100/)).toBeInTheDocument();
+  fireEvent.click(within(card).getByRole("button", { name: "Изменить…" }));
+  const form = await screen.findByRole("dialog", { name: "Реквизиты заказчика" });
+  fireEvent.change(within(form).getByLabelText("ИНН"), { target: { value: "500000000100" } });
+  fireEvent.click(within(form).getByRole("button", { name: "Сохранить" }));
+  await within(card).findByText("Реквизиты сохранены");
+  const before = reads(NAMES_URL);
+  fireEvent.click(within(card).getByRole("button", { name: "Закрыть" }));
+  await waitFor(() => expect(reads(NAMES_URL)).toBe(before + 1));
+  expect(screen.queryByText(IP.name)).toBeNull();
+  expect(writes().map((call) => call.url)).toEqual([`${URL_}/p`]);  // ни одного «/names»
+});
+
 describe("«Вернуть из архива»", () => {
   const back = { ...GONE, archived_at: null, version: 4 };
   const press = () => fireEvent.click(within(rowOf("Астра Приборы")).getByRole("button", { name: "Вернуть из архива" }));
@@ -312,7 +338,7 @@ describe("«Вернуть из архива»", () => {
 it("читатель видит список и причины без действий", async () => {
   const table = await page("view");
   expect(within(table).getByText("подходит нескольким: впишите ИНН в название на проекте")).toBeInTheDocument();
-  expect(within(table).queryByRole("button", { name: /Завести|Это тот же|Вернуть/ })).toBeNull();
+  expect(within(table).queryByRole("button", { name: /Завести|Это тот же|Вписать|Вернуть/ })).toBeNull();
   expect(within(table).queryByText("Действия")).toBeNull();
 });
 

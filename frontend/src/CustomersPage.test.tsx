@@ -454,7 +454,7 @@ describe("карточка", () => {
     fireEvent.change(within(form).getByLabelText("Название"), { target: { value: "ООО «Лютик»" } });
     fireEvent.click(within(form).getByRole("button", { name: "Сохранить" }));
     expect(await screen.findByText(note)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Понятно" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Понятно" }));  // карточка видна, когда окно правки закроется
     expect(screen.queryByText(note)).toBeNull();
   });
 
