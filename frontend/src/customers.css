@@ -50,6 +50,10 @@
 .cust-foot { flex: none; display: flex; align-items: center; gap: 12px; min-height: 57px; padding: 10px 20px; border-top: 1px solid var(--border); font-size: 13px; }
 .cust-foot .cust-say { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .cust-foot button { flex: none; }
+/* «Скан не принят» — поверх нижней строки: карточка бывает во всю высоту, и полоса сверху сдвигала бы кнопки между нажатием и отпусканием. */
+.page-window:has(> .cust-card) { position: relative; }
+.page-window:has(> .cust-card):has(> .scan-refused) { margin-bottom: 0; }
+.page-window:has(> .cust-card) > .scan-refused { position: absolute; right: 0; bottom: 0; left: 0; z-index: 3; height: auto; min-height: 57px; margin: 0; padding: 10px 20px; border-radius: 0 0 12px 12px; }
 .cust-none { margin: 0; padding: 10px 12px; border: 1px dashed var(--border); border-radius: 8px; color: var(--muted-foreground); font-size: 13px; }
 .cust-tail { margin: 0; font-size: 12px; }
 .page-window > .panel.cust-form { display: grid; gap: 14px; }

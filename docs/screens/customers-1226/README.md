@@ -18,7 +18,7 @@
 | Новый адрес | [2560](form-address-2560.png) | [1920](form-address-1920.png) | [1366](form-address-1366.png) | [1024](form-address-1024.png) | [390](form-address-390.png) |
 | Вопрос перед архивом | [2560](confirm-archive-2560.png) | [1920](confirm-archive-1920.png) | [1366](confirm-archive-1366.png) | [1024](confirm-archive-1024.png) | [390](confirm-archive-390.png) |
 
-Только 1366: [замечание сервера](card-notice-1366.png), [«Это то же, что…»](form-same-1366.png), [получатель добавлен — у других его написаний появилось «Это то же, что…»](card-half-1366.png).
+Только 1366: [замечание сервера](card-notice-1366.png), [«Это то же, что…»](form-same-1366.png), [получатель добавлен — у других его написаний появилось «Это то же, что…»](card-half-1366.png), [скан сканером не принят](card-scan-refused-1366.png).
 
 ## Макет и готовое рядом (слева макет)
 
