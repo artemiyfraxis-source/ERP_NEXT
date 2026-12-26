@@ -1776,7 +1776,7 @@ def correct_shipment_history(command: HistoryCorrectionCommand, uow: UnitOfWork)
         if not isinstance(value, str) or not value.strip() or len(value) > 2000:
             raise ShippingValidationError(f"Укажите {label} исправления (от 1 до 2000 символов)")
     with uow:
-        shipment = _packing_shipment(command.shipment_id, command.expected_version, uow)
+        shipment = _shipment(command.shipment_id, command.expected_version, uow)  # уехавшую не меняет ни справочник, ни упаковка
         updated = shipment.correct_history(command.fields)
         if updated == shipment:
             return shipment
@@ -1800,7 +1800,7 @@ def normalize_shipment_history(command: HistoryCorrectionCommand, uow: UnitOfWor
     if not command.allowed:
         raise ShippingPermissionError("Править историю отгрузки может только администратор")
     with uow:
-        shipment = _packing_shipment(command.shipment_id, command.expected_version, uow)
+        shipment = _shipment(command.shipment_id, command.expected_version, uow)  # уехавшую не меняет ни справочник, ни упаковка
         updated = shipment.correct_history(command.fields)
         if updated == shipment:
             return shipment
