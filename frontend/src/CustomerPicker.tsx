@@ -135,6 +135,7 @@ export function RecordChoice({ kind, directory, label, caption, className, onPic
     document.addEventListener("focusin", away);
     return () => { document.removeEventListener("pointerdown", away); document.removeEventListener("focusin", away); };
   }, [open]);
+  useEffect(() => { if (open) document.getElementById(id)?.scrollIntoView?.({ block: "nearest" }); }, [open, id]);  // список у нижнего края окна виден целиком
   useEffect(() => { if (open) document.getElementById(`${id}-${active}`)?.scrollIntoView?.({ block: "nearest" }); }, [open, active, id]);
   const show = () => { setActive(Math.max(0, options.findIndex((item) => item.id === directory.ids[kind]))); setOpen(true); };
   const choose = (index: number) => { setOpen(false); if (index < options.length) onPick(options[index]); else onOther(); };
@@ -188,6 +189,13 @@ export function OwnerLine({ directory }: { directory: Directory }) {
   }
   const [text, action] = REASONS[owner.reason ?? ""] ?? ["Заказчика нет в справочнике", "завести"];
   return <p className="delivery-owner">{text}: {owner.name} — {link({ filter: "names", q: owner.name }, action)}</p>;
+}
+
+/** Доставку ещё никто не вносил: название заказчика вместо организации сервер подставляет сам. */
+export function blankDelivery(values: Partial<Record<keyof DeliveryDraft, string | null>>, owner: ProjectCustomer | null): boolean {
+  const receiver = (values.receiver ?? "").trim();
+  return (!receiver || receiver === owner?.name || receiver === owner?.customer?.name)
+    && (["contact", "phone", "shipping_point", "terms", "carrier"] as const).every((key) => !(values[key] ?? "").trim());
 }
 
 /** Способ доставки и ТК, с которыми заказчик обычно работает. ТК без способа — это «Доставка ТК». */

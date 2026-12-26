@@ -263,9 +263,9 @@ function RecipientFields({ shipment, stored, editable, gaps, pickup, directory }
       </span></div>;
   };
   return <div ref={box} className="intake-fields">
+    {show("receiver", "Организация")}
     {show("contact", "Получатель", { linked: Boolean(shipment.contact_id) })}
     {show("phone", "Телефон", { copy: "телефон" })}
     {show("shipping_point", "Адрес", { wide: true, copy: "адрес", linked: Boolean(shipment.address_id) && !pickup })}
-    {show("receiver", "Организация", { wide: true })}
   </div>;
 }

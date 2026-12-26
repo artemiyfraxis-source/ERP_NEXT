@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, DELIVERY_FIELDS, failureText, shippingApi, type DeliveryValues, type ItemAddressee, type Shipment } from "./api";
 import { termsText } from "./carriers";
-import { commonRecords, useDirectory, usualDelivery, withRecords, type RecordIds } from "./CustomerPicker";
-import { DeliveryFields, deliveryProblems, problemSummary, type DeliveryKey } from "./deliveryFields";
+import { blankDelivery, commonRecords, useDirectory, usualDelivery, withRecords, type RecordIds } from "./CustomerPicker";
+import { DeliveryFields, deliveryProblems, problemSummary } from "./deliveryFields";
 import { actShares } from "./dispatchPositionRows";
 import { canPack, kbKey, num, ofProject, packAllowed, packable, permittedPack, round2 } from "./intakeStages";
 import { PageWindow } from "./PageWindow";
@@ -168,16 +168,17 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
   const targetPlaces = target ? target.boxes.length || (target.lines.some((line) => num(line.picked) > 0) ? 1 : 0) : 0;
 
   // Данные отправки: то, что даёт доставка выбранных КБ (в существующую — её данные), поверх — набранное здесь.
-  const base: Partial<DeliveryValues> | undefined = target ? target as unknown as DeliveryValues : kbDelivery;
+  const given: Partial<DeliveryValues> | undefined = target ? target as unknown as DeliveryValues : kbDelivery;
   const group = chosenGroups[0] ?? groups[0];
-  const directory = useDirectory({ project, stored: target ?? commonRecords(destinations.filter((item) => group?.items.includes(item.item_index))), enabled: canEdit && !nothing });
-  // Подставленные сами способ и ТК заказчика — не набранное: закрыть окно с ними можно без вопроса.
-  const usual = directory.owner?.customer ? usualDelivery(directory.owner.customer) : null;
-  const records = directory.changes((edits.terms ?? String(base?.terms ?? "")) === "САМОВЫВОЗ");
-  const typed = Object.values(qty).some((text) => text.trim()) || boxesDraft !== null || Object.keys(records).length > 0
-    || Object.entries(edits).some(([key, text]) => text !== usual?.[key as DeliveryKey]);
+  const directory = useDirectory({ project, stored: target ?? commonRecords(destinations.filter((item) => group?.items.includes(item.item_index))), enabled: canEdit && !nothing, prefill: false });
+  // Доставку этих КБ никто не вносил — способ и ТК заказчика: слоем под набранным, а не набранным, — отметили КБ со своей
+  // доставкой, и осталась её доставка; закрыть окно с ними можно без вопроса.
+  const usual = addresseeVersion !== null && directory.owner?.customer && blankDelivery(given ?? {}, directory.owner) ? usualDelivery(directory.owner.customer) ?? {} : {};
+  const base: Partial<DeliveryValues> = { ...given, ...usual as Partial<DeliveryValues> };
+  const records = directory.changes((edits.terms ?? String(base.terms ?? "")) === "САМОВЫВОЗ");
+  const typed = Object.values(qty).some((text) => text.trim()) || boxesDraft !== null || Object.keys(records).length > 0 || Object.keys(edits).length > 0;
   useEffect(() => { onDirty(typed); return () => onDirty(false); }, [typed, onDirty]);
-  const value = (key: DataKey): string => edits[key] ?? String(base?.[key] ?? "");
+  const value = (key: DataKey): string => edits[key] ?? String(base[key] ?? "");
   const set = (key: DataKey, next: string) => setEdits((current) => ({ ...current, [key]: next }));
   const pickup = value("terms") === "САМОВЫВОЗ";
   const carrierTrip = value("terms") === "ДОСТАВКА ТК";
@@ -249,13 +250,13 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
     if (over) { setProblem(`${over.item_index}: можно упаковать не больше ${formatNumber(permittedPack(over))}`); return; }
     if (!layoutOk) { setProblem("Разложите всё упакованное по коробам: у каждой КБ сумма по местам должна совпасть, пустых мест быть не должно."); return; }
     if (badWeight >= 0) { setProblem(`Место ${badWeight + 1}: вес — число в кг, например 12,5`); return; }
-    const summary = records.contact_id ? "" : problemSummary(deliveryProblems({ phone: value("phone") }, { phone: String(base?.phone ?? "") }));
+    const summary = records.contact_id ? "" : problemSummary(deliveryProblems({ phone: value("phone") }, { phone: String(base.phone ?? "") }));
     if (summary) { setProblem(summary); return; }
     const lines = chosen.map((row) => ({ good_id: String(row.good_id), version: row.good_version ?? 0, quantity: String(qty[kbKey(row)]).replace(",", ".") }));
     const boxBody = boxes.map((box) => ({ kind: box.kind, dims: box.dims.trim(), net: box.net.trim(), gross: box.gross.trim(), seal: box.seal.trim(),
       items: totals.map((item) => ({ item_index: item.index, quantity: String(num(box.q[item.index])) })).filter((item) => num(item.quantity) > 0) }));
     headWarnings.current = [];
-    const { address_id: _address, contact_id: _contact, ...draft } = withRecords(Object.fromEntries(Object.entries(edits).filter(([, text]) => text !== undefined)), records);
+    const { address_id: _address, contact_id: _contact, ...draft } = withRecords(Object.fromEntries(Object.entries({ ...usual, ...edits }).filter(([, text]) => text !== undefined)), records);
     // Ключ повтора привязан к телу запроса: тот же набор КБ и количеств — тот же ключ (повтор), иной — новый (иначе 409).
     const signature = JSON.stringify([project, addresseeVersion ?? 0, lines, target?.id ?? "", target?.version ?? 0, confirmBeyond]);
     if (packSignature.current !== signature) { packKey.current = crypto.randomUUID(); packSignature.current = signature; }
@@ -385,7 +386,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
 
       <Step no={3} title="Данные отправки"><span className="pw-hint">— заполните сейчас или поставьте «—», если их нет; менеджер может дописать позже</span></Step>
       <DeliveryFields className="wide-grid" values={{ receiver: value("receiver"), contact: value("contact"), phone: value("phone"), shipping_point: value("shipping_point"),
-        terms: value("terms"), carrier: value("carrier"), upd_type: value("upd_type") }} stored={{ phone: String(base?.phone ?? "") }}
+        terms: value("terms"), carrier: value("carrier"), upd_type: value("upd_type") }} stored={{ phone: String(base.phone ?? "") }}
         disabled={!canEdit} showDash={canEdit} noUpd={noUpd} required={need} directory={directory}
         onChange={(patch) => { for (const [key, text] of Object.entries(patch)) set(key as DataKey, text); }} />
 

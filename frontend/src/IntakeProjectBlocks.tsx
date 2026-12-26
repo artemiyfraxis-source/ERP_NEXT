@@ -68,12 +68,11 @@ export function IntakeProjectBlocks({ groups, projectCard, projectDeadline, canE
     </Panel>
     <Panel title="Получатель" onEdit={edit(item.group.items)}>
       <div className="intake-fields">
+        <Field label="Организация">{item.d.receiver?.trim() || dash}</Field>
         <Field label="Получатель">{item.d.contact?.trim() || dash}</Field>
         <Field label="Телефон">{item.d.phone?.trim() || dash}</Field>
         <div className="intake-field wide"><span className="intake-field-label">Адрес</span>
           <span className="intake-field-value" data-label="Адрес">{item.pickup ? <span className="muted">самовывоз</span> : item.d.shipping_point?.trim() || dash}</span></div>
-        <div className="intake-field wide"><span className="intake-field-label">Организация</span>
-          <span className="intake-field-value" data-label="Организация">{item.d.receiver?.trim() || dash}</span></div>
       </div>
     </Panel>
   </>;

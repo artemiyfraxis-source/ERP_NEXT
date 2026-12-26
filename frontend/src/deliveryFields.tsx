@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CARRIERS, PICKUP_CARRIER } from "./carriers";
-import { OwnerLine, RecordChoice, UnlinkButton, usualDelivery, type Directory } from "./CustomerPicker";
+import { blankDelivery, OwnerLine, RecordChoice, UnlinkButton, usualDelivery, type Directory } from "./CustomerPicker";
 import { phoneProblem, normalizePhone } from "./phone";
 import type { RecordKind } from "./customersApi";
 import { UPD_TYPES } from "./ShipmentData";
@@ -120,7 +120,7 @@ export function DeliveryFields({ values, stored, onChange, readOnly = false, dis
   // Способ доставки и ТК заказчика — только в пустую форму и один раз: стёртое руками само не возвращается.
   const usual = active && directory?.prefill && directory.owner?.customer ? usualDelivery(directory.owner.customer) : null;
   const filled = useRef(false);
-  const empty = !mixed && (["receiver", "contact", "phone", "shipping_point", "terms", "carrier"] as const).every((key) => !values[key].trim());
+  const empty = !mixed && blankDelivery(values, directory?.owner ?? null);
   useEffect(() => {
     if (!usual || filled.current) return;
     filled.current = true;

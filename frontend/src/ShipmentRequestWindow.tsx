@@ -81,12 +81,14 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
   // Сменился проект — прежний ввод сбрасывается. До отрисовки (layout-эффект): обычный эффект шёл уже после появления строк
   // и стирал набранное в них в первый же миг, и Esc после этого закрывал окно без вопроса.
   useLayoutEffect(() => {
-    setQuantities({}); setPicks({}); setLotsByGood({}); setLotsFailed(false); setCardError(""); setTried(false); setCard(null);
+    setQuantities({}); setPicks({}); setLotsByGood({}); setLotsFailed(false); setCardError(""); setTried(false); setCard(null); setPlain(false);
     dirty.current = new Set();
     setDraft((current) => ({ ...blank, deadline: current.deadline }));
   }, [chosen]);
 
-  const directory = useDirectory({ project: chosen, name: customer, stored: card, prefill: card !== null });
+  // Способ и ТК заказчика подставляются, только если своей доставки нет и у КБ: вписанное в заявке её бы перекрыло.
+  const [plain, setPlain] = useState(false);
+  const directory = useDirectory({ project: chosen, name: customer, stored: card, prefill: card !== null && plain });
 
   // Выбрали проект — реквизиты доставки из его карточки (только поля, которые руками ещё не правили) и запас без заказа по артикулам КБ.
   useEffect(() => {
@@ -108,6 +110,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
         return next as typeof blank;
       });
     }).catch((reason) => { if (live) setCardError(failureText(reason, "Не удалось загрузить карточку доставки проекта")); });
+    shippingApi.itemAddressees(chosen).then((result) => { if (live) setPlain((result.items ?? []).every((item) => !Object.keys(item.overrides ?? {}).length)); }).catch(() => undefined);  // не узнали — не подставляем
     const articles = [...new Set(rows.map(lotArticle))];
     void Promise.all(articles.map((article) => shippingApi.stockLots(article, true).then((lots) => [article, lots, true] as const, () => [article, [] as StockLot[], false] as const))).then((found) => {
       if (!live) return;
@@ -233,7 +236,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
         </label>
         <label>Срок отгрузки<input type="date" value={draft.deadline} onChange={(event) => setDraft({ ...draft, deadline: event.target.value })} /></label>
       </div>
-      <DeliveryFields className="wide-grid" values={Object.fromEntries(DELIVERY_ORDER.map((key) => [key, draft[key]])) as DeliveryDraft} stored={{ phone: card?.phone }} directory={directory}
+      <DeliveryFields key={chosen} className="wide-grid" values={Object.fromEntries(DELIVERY_ORDER.map((key) => [key, draft[key]])) as DeliveryDraft} stored={{ phone: card?.phone }} directory={directory}
         unset="из карточки проекта" placeholders={{ phone: "из карточки проекта", shipping_point: "из карточки проекта" }} errors={tried && needCarrier ? { carrier: "выберите ТК" } : undefined} onChange={edit} />
       <h3 className="ship-req-title">Позиции заказа</h3>
       {!goods ? <div className="empty">Загрузка…</div> : !chosen ? <div className="empty">Выберите проект — покажем его КБ.</div> : <div className="table-scroll"><table className="ship-lines">

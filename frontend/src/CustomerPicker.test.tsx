@@ -248,10 +248,14 @@ describe("подставляется и показывается", () => {
     fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "" } });
     expect(screen.getByLabelText("Способ доставки")).toHaveValue("");
     cleanup();
-    values = { ...BLANK, receiver: "ООО «Ромашка»" };
+    values = { ...BLANK, receiver: "АО «Другая»" };
     FORMS["Данные отправки проекта"].open();
     await settled();
     expect(screen.getByLabelText("Способ доставки")).toHaveValue("");
+    cleanup();
+    values = { ...BLANK, receiver: "ООО «Ромашка»" };  // название заказчика подставил сервер — форма пуста
+    FORMS["Данные отправки проекта"].open();
+    await waitFor(() => expect(screen.getByLabelText("Перевозчик")).toHaveValue("СДЭК"));
   });
 
   it("справочник ответил позже, чем начали печатать: набранное и курсор на месте", async () => {
@@ -331,6 +335,27 @@ describe("подставляется и показывается", () => {
     answer = (call) => call.method === "PUT" && "address_id" in call.body ? json({ shipment: { ...shipment(BLANK), version: 9, status: "Упакована", pl_number: "PL901К.2-1", dn_number: "DN901К.2-1" }, addressee: card(BLANK), warnings: [reprint] }) : undefined;
     FORMS[name].save();
     expect(await screen.findByText(new RegExp("перепечатайте PL901К.2-1, DN901К.2-1"))).toBeInTheDocument();
+  });
+
+  it("упаковка: доставка КБ пришла позже справочника — её способ не затёрт; подставленное уходит, когда своего нет", async () => {
+    let release: () => void = () => undefined;
+    const base = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("item-addressees")) await new Promise<void>((resolve) => { release = resolve; });
+      return base(input, init);
+    }));
+    values = { ...BLANK, receiver: "ООО «Ромашка»", terms: "САМОВЫВОЗ" };
+    FORMS["Упаковка"].open();
+    await settled();
+    expect(screen.getByLabelText("Способ доставки")).toHaveValue("");
+    release();
+    await waitFor(() => expect(screen.getByLabelText("Способ доставки")).toHaveValue("САМОВЫВОЗ"));
+    cleanup(); vi.stubGlobal("fetch", base); calls = [];
+    values = { ...BLANK, receiver: "ООО «Ромашка»" };
+    FORMS["Упаковка"].open();
+    await waitFor(() => expect(screen.getByLabelText("Перевозчик")).toHaveValue("СДЭК"));
+    FORMS["Упаковка"].save();
+    await waitFor(() => expect(FORMS["Упаковка"].sent()).toMatchObject({ terms: "ДОСТАВКА ТК", carrier: "СДЭК" }));
   });
 
   it("окно упаковки с подставленными способом и ТК закрывается без вопроса", async () => {
@@ -440,6 +465,16 @@ describe("заявка на отгрузку", () => {
     await waitFor(() => expect(form.sent()).toBeDefined());
     expect(form.sent()).toMatchObject({ shipping_point: "г. Омск", contact_id: "c1" });
     expect(form.sent()).not.toHaveProperty("address_id");
+  });
+
+  it("у КБ своя доставка: способ и ТК заказчика в заявку не подставляются", async () => {
+    answer = (call) => call.url.includes("item-addressees") ? json({ project: PROJECT, items: [{ ...item(BLANK), overrides: { terms: "САМОВЫВОЗ" } }] }) : undefined;
+    await form.open();
+    await settled();
+    await waitFor(() => expect(calls.some((call) => call.url.includes("item-addressees"))).toBe(true));
+    form.save();
+    await waitFor(() => expect(form.sent()).toBeDefined());
+    expect(form.sent()).toMatchObject({ terms: null, carrier: "" });
   });
 
   it("подставленные способ и ТК — не ввод: заявка закрывается без вопроса", async () => {
