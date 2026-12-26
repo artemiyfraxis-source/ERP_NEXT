@@ -265,7 +265,7 @@ it("a failed first load says so with «Повторить» and no «заяво�
 
 // ---- введённое не теряется ------------------------------------------------------------------------------------------------
 
-it("«Новая заявка», «Довыдать» and a scanned box ask before they close; an untouched window closes at once", async () => {
+it("«Новая заявка», «Довыдать» and a box still on its way to the reserve ask before they close; an untouched window closes at once", async () => {
   serve([kit("1", "728К.1", "КБ1", "КБ Выдана", [line("a", { issued: "4", lot })]), kit("2", "730К.1", "КБ1", "Новая", [line("x")])],
     { items: [item("x", { group: "found", take: "4", match: "exact", lots: [{ ...lookalikeLot, grn: "PPM.26.000001", match: "exact" }], kbs: [{ request_id: "2", kb: "КБ1", need: "4", taken: "0", waiting: "4", take: "4" }] })] });
   open("/?section=kitting");
@@ -297,16 +297,27 @@ it("«Новая заявка», «Довыдать» and a scanned box ask befo
   fireEvent.click(within(await screen.findByRole("dialog", { name: "Закрыть без сохранения?" })).getByRole("button", { name: "Закрыть без сохранения" }));
   fireEvent.click(within(await screen.findByRole("dialog", { name: "728К.1" })).getByRole("button", { name: "Закрыть" }));
 
-  // Окно набора: отметки по умолчанию — не введённое; отсканированная коробка — введённое.
+  // Окно набора: коробка, которую сервер ещё ставит в резерв, — не законченное дело; поставлена — окно закрывается сразу.
+  let release = () => {};
+  const base = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    if (!String(input).endsWith("/scan-grn")) return base(input, init);
+    await new Promise<void>((resolve) => { release = resolve; });
+    return json({ message: "PPM.26.000001 → 730К.1 КБ1: 4 шт", project: "730К.1", grn: "PPM.26.000001", article: "A-x", name: "Деталь x", unit: "шт", versions: {}, bindings: [], scan_id: "s" });
+  });
   fireEvent.click(await screen.findByRole("button", { name: /^Открыть 730К\.1/ }));
   const pick = await screen.findByRole("dialog", { name: "730К.1" });
   const field = await within(pick).findByRole("searchbox", { name: "Скан ГРН или поиск по набору" });
   fireEvent.change(field, { target: { value: "PPM.26.000001" } });
   fireEvent.submit(field);
-  expect(await within(pick).findByText(/· скан$/)).toBeInTheDocument();
+  expect(await within(pick).findByText("Ставлю в резерв: PPM.26.000001")).toBeInTheDocument();
   escape(pick);
   await stay();
-  expect(within(pick).getByText(/· скан$/)).toBeInTheDocument();
+  release();
+  expect(await within(pick).findByText("PPM.26.000001 → 730К.1 КБ1: 4 шт")).toBeInTheDocument();
+  await waitFor(() => expect(within(pick).queryByText(/^Ставлю в резерв/)).not.toBeInTheDocument());
+  escape(pick);
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 });
 
 // ---- «Новая заявка»: вписанное, но не добавленное -------------------------------------------------------------------------
