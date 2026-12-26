@@ -4,8 +4,8 @@
 our parser and Артемий's «становятся одним целым»): an electronic PDF (a real text layer) in ONE text call, a scan page
 by page in parallel; the pages merged and checked (`closing.closing_doc`) and the warehouse's part taken
 (`receipt_llm.reading_header` / `reading_lines`); a page no model read — tesseract; the model not answering a text
-layer — its pages one by one, then the text layer's rules. Without a key — a PDF text layer that gives the header is read
-by rules, anything else by tesseract. The rules know the row of a printed form, not of a text layer: a text layer that
+layer — the text layer's rules, as before. Without a key — a PDF text layer that gives the header is read by rules,
+anything else by tesseract. The rules know the row of a printed form, not of a text layer: a text layer that
 gave a header and no rows gets its rows from tesseract over the drawn pages.
 
 Why a part was not read is kept with the reading as codes (`causes`, 26.12.2026) and said in Russian (`REASONS`): «модель
@@ -23,7 +23,9 @@ Pure apart from the programs and the HTTP calls of the readers it calls."""
 from __future__ import annotations
 
 import json
+import re
 import tempfile
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import date
@@ -33,12 +35,11 @@ from pathlib import Path
 
 from app.shared.doc_reader import closing
 from app.shared.doc_reader import reader as doc_reader
-from app.shared.doc_reader.pages import PROGRAM_FAILED, PROGRAM_MISSING, PROGRAM_TIMEOUT, PictureTooLarge
+from app.shared.doc_reader.pages import PAGES, PROGRAM_FAILED, PROGRAM_MISSING, PROGRAM_TIMEOUT, PictureTooLarge
 from app.shared.doc_reader.transport import (
     BAD_ANSWER,
     EMPTY_ANSWER,
     FALLBACK,
-    FALLBACK_TIME,
     MAIN,
     NO_CONNECTION,
     NO_TIME,
@@ -81,10 +82,16 @@ REASONS = {
     PROGRAM_MISSING: "на сервере нет программы чтения", PROGRAM_FAILED: "программа чтения не справилась с файлом",
     PROGRAM_TIMEOUT: "программа чтения не уложилась в 60 с", "crashed": "ошибка сервера при чтении",
 }
+# Only the first PAGES pages of a file are drawn: «first_10_of_23».
+_FIRST = re.compile(r"first_(\d+)_of_(\d+)")
+REST = "{why} — остальные сверьте с документом"
 _HTTP = {401: "ключ не принят", 402: "закончились деньги на счёте", 403: "доступ закрыт", 429: "слишком много запросов"}
 CHECK_ROWS = "Проверьте количество: {rows} — кол-во × цена не равно сумме или прочитано не всё"
 NO_MONEY = "Цены или суммы не прочитаны ни в одной строке — сверьте количество каждой с документом"
 TEXT_ENGINE = "текст PDF"
+# The screen waits 240 s and tesseract takes seconds a page: after a model stage longer than this an electronic PDF is
+# answered with its header at once, as before, instead of late with rows.
+ROWS_BEFORE = 120.0
 _HEADER = ("supplier", "inn", "upd_number", "upd_date", "invoice_number", "invoice_date", "prd_number", "prd_date")
 
 
@@ -114,8 +121,8 @@ class ScanReading:
 
     @property
     def failed(self) -> bool:
-        """Something was not read as it should be: worth reading again."""
-        return bool(self.causes) and not (self.complete and (self.lines or not self.found.empty))
+        """Something was not read as it should be; pages nobody looked at — whatever the read ones gave."""
+        return bool(self.causes) and (bool(_left(self.causes)) or not (self.complete and (self.lines or not self.found.empty)))
 
 
 def reason(cause: Cause) -> str:
@@ -124,12 +131,25 @@ def reason(cause: Cause) -> str:
         status = int(cause.code[5:])
         said = _HTTP.get(status) or ("сервис распознавания неисправен" if status >= 500 else "сервис отклонил запрос")
         return f"{said}, код {status}"
+    if first := _FIRST.fullmatch(cause.code):
+        return f"прочитаны первые {first[1]} страниц из {first[2]}"
     return REASONS.get(cause.code, REASONS["crashed"])
+
+
+def _left(causes: Sequence[Cause]) -> tuple[Cause, ...]:
+    """The cause that says pages were left out (`_pages_left`)."""
+    return tuple(cause for cause in causes if _FIRST.fullmatch(cause.code))
 
 
 def why(causes: Sequence[Cause]) -> str:
     """What stopped the reading, in one phrase: the last word of the main model and of the fallback one; no model was
-    asked — the first other cause."""
+    asked — the first other cause; pages left out — last."""
+    left = _left(causes)
+    stopped = _stopped([cause for cause in causes if cause not in left])
+    return "; ".join(filter(None, (stopped, reason(left[0]) if left else "")))
+
+
+def _stopped(causes: Sequence[Cause]) -> str:
     said: dict[str, str] = {}
     for cause in causes:
         if cause.by in (MAIN, FALLBACK) and (cause.code != NO_TIME or cause.by not in said):
@@ -139,26 +159,31 @@ def why(causes: Sequence[Cause]) -> str:
     return next(iter(said.values()), "") or (reason(causes[0]) if causes else "")
 
 
+def _sentence(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
 def _warning(causes: Sequence[Cause], read: bool) -> str:
-    """How the reading fell back, for the storekeeper; «» — it did not. `read` — the spare way gave something. «Модель не
-    ответила» is said only of a model that was asked."""
-    if not causes:
-        return ""
-    asked = [cause for cause in causes if cause.by in (MAIN, FALLBACK) and cause.code != NO_TIME]
-    text = why(causes)
-    if not asked:
-        text = text[:1].upper() + text[1:]
-    else:
-        text = (MODEL_WRONG if all(cause.code in (NOT_JSON, EMPTY_ANSWER) for cause in asked) else MODEL_FAILED).format(why=text)
-    return text + (SPARE if read else "")
+    """How the reading fell back and what it left out, for the storekeeper; «» — nothing. `read` — the spare way gave
+    something. «Модель не ответила» is said only of a model that was asked."""
+    left = _left(causes)
+    causes = [cause for cause in causes if cause not in left]
+    said = []
+    if causes:
+        asked = [cause for cause in causes if cause.by in (MAIN, FALLBACK) and cause.code != NO_TIME]
+        text = _stopped(causes)
+        wrong = all(cause.code in (NOT_JSON, EMPTY_ANSWER) for cause in asked)
+        said.append(((MODEL_WRONG if wrong else MODEL_FAILED).format(why=text) if asked else _sentence(text)) + (SPARE if read else ""))
+    if left:
+        said.append(_sentence(REST.format(why=reason(left[0]))))
+    return ". ".join(said)
 
 
 def failure(reading: ScanReading) -> dict | None:
-    """What the API says of a reading worth repeating: `{reason, causes: [{code, by, page, reason}], reread}`; None — the
-    reading is whole."""
+    """What the API says of a reading that is not whole: `{reason, causes: [{code, by, page, reason}]}`; None — it is."""
     if not reading.failed:
         return None
-    return {"reason": why(reading.causes), "reread": True, "causes": [
+    return {"reason": why(reading.causes), "causes": [
         {"code": cause.code, "by": cause.by, "page": cause.page, "reason": reason(cause)} for cause in reading.causes]}
 
 
@@ -223,20 +248,34 @@ def _text_layer(content: bytes) -> ScanReading | None:
     return ScanReading(found, lines, header_note(found), "", TEXT_ENGINE, checks=_checks(lines), missing=_missing(lines))
 
 
-def _spare_text(content: bytes, causes: Sequence[Cause], read: Callable[[], str]) -> ScanReading | None:
+def _spare_text(content: bytes, causes: Sequence[Cause], read: Callable[[], str] | None) -> ScanReading | None:
     """An electronic PDF without a model: the header by the rules of its text layer; its rows by them too, else those
-    tesseract finds on the drawn pages (`read`). None — the text layer gives no header."""
+    tesseract finds on the drawn pages (`read`; None — no time left for it). None — the text layer gives no header."""
     spare = _text_layer(content)
     if spare is None:
         return None
     if not spare.lines:
         with receipt_ocr.watch() as problems:
-            rows = tuple(parse_upd_lines(read()))
+            rows = tuple(parse_upd_lines(read())) if read else ()
         if rows:
+            causes = (*causes, *_pages_left(content))
             spare = replace(spare, lines=rows, engine=f"{TEXT_ENGINE} · tesseract", checks=_checks(rows), missing=_missing(rows))
         else:
-            causes = (*causes, Cause("no_rows", TEXT), *_told(problems))
+            causes = (*causes, Cause("no_rows", TEXT), *(_told(problems) if read else (Cause(NO_TIME, TESSERACT),)))
     return replace(spare, warning=_warning(causes, bool(spare.lines)), causes=tuple(causes))
+
+
+def _pages_left(content: bytes) -> tuple[Cause, ...]:
+    """The pages of a PDF beyond the PAGES that are drawn; () — all of them are, or it is no PDF."""
+    if b"%PDF" not in content[:1024]:
+        return ()
+    from pypdf import PdfReader  # only where the pages were drawn
+
+    try:
+        count = len(PdfReader(BytesIO(content)).pages)
+    except Exception:  # noqa: BLE001 — pypdf raises many types; the drawn pages are read all the same
+        return ()
+    return (Cause(f"first_{PAGES}_of_{count}", PICTURES),) if count > PAGES else ()
 
 
 def _told(problems: Sequence[tuple[str, str]]) -> tuple[Cause, ...]:
@@ -275,9 +314,9 @@ def model_view(pages: Sequence[dict | None], types: Sequence[str] = ITEM_TYPES_C
 
 def _model_reading(content: bytes, kind: str, config: receipt_llm.LlmConfig,
                    types: Sequence[str] = ITEM_TYPES_CANON) -> tuple[ScanReading | None, tuple[Cause, ...]]:
-    """The file through the document reader: a text layer in one call — no model answered it: page by page —, else the
-    upright pages in parallel; a page no model read — tesseract. (None, why) — no model read it and there are no page
-    pictures: the caller falls back."""
+    """The file through the document reader: a text layer in one call, else the upright pages in parallel; a page no
+    model read — tesseract. (None, why) — the model read nothing of a text layer, or there are no page pictures: the
+    caller falls back as before."""
     text, stopped = doc_reader.text_layer_or_why(content) if kind == "application/pdf" else ("", "")
     early = [Cause(stopped, TEXT)] if stopped else []
     with tempfile.TemporaryDirectory(prefix="erp-upd-") as temporary, receipt_ocr.watch() as problems:
@@ -293,26 +332,23 @@ def _model_reading(content: bytes, kind: str, config: receipt_llm.LlmConfig,
                 early.append(Cause("picture_too_large", PICTURES))
             except (OSError, SyntaxError):  # SyntaxError — Pillow's «broken PNG file»
                 early.append(Cause("picture_damaged", PICTURES))
-            images.clear()
             return []
 
-        reading = doc_reader.read_closing(config, text=text, pictures=pictures, types=types, budget=receipt_llm.DOCUMENT_BUDGET,
-                                          fallback_time=FALLBACK_TIME, pages_after_text=True)
+        reading = doc_reader.read_closing(config, text=text, pictures=pictures, types=types,
+                                          budget=receipt_llm.DOCUMENT_BUDGET)
         causes = (*early, *reading.causes)
-        if not images and not reading.read:
-            if not any(cause.by == PICTURES for cause in causes):
-                causes += _undrawn(content, kind, problems)
+        if not reading.pages:
+            return None, causes if any(cause.by == PICTURES for cause in causes) else (*causes, *_undrawn(content, kind, problems))
+        if reading.source == "text" and not reading.read:
             return None, causes
-        if text and not reading.read:
-            spare = _spare_text(content, causes, lambda: "\n".join(receipt_ocr.page_text(image) for image in images))
-            if spare is not None:
-                return spare, causes
         pages = _with_ocr_inns(reading.pages, images) if reading.source == "pages" else reading.pages
         reading = replace(reading, pages=pages)
         fallback = []
         for number in reading.failed:
             page_text = receipt_ocr.page_text(images[number - 1])
             fallback.append(ScanReading(parse_upd_text(page_text), tuple(parse_upd_lines(page_text)), engine="tesseract"))
+    if len(images) >= PAGES:
+        causes += _pages_left(content)
     if not reading.read:
         merged = merge_readings(fallback, types)
         if merged.found.empty and not merged.lines:
@@ -321,13 +357,14 @@ def _model_reading(content: bytes, kind: str, config: receipt_llm.LlmConfig,
     engine = reading.model + (f", {TEXT_ENGINE}" if reading.source == "text" else "")
     view = model_view(reading.pages, types, engine)
     causes += view.causes
+    left = _warning(_left(causes), True)
     if not fallback:
-        return replace(view, causes=causes), causes
+        return replace(view, warning=left, causes=causes), causes
     # The model's pages first (merged as one document), then what tesseract read of the others.
     merged = merge_readings([replace(view, pages=(), causes=()), *fallback], types)
     unread = [cause for cause in causes if cause.page in reading.failed]
-    return replace(merged, warning=PAGES_FAILED.format(pages=", ".join(map(str, reading.failed)), why=why(unread)),
-                   pages=view.pages, causes=causes), causes
+    warning = PAGES_FAILED.format(pages=", ".join(map(str, reading.failed)), why=why(unread))
+    return replace(merged, warning=". ".join(filter(None, (warning, left))), pages=view.pages, causes=causes), causes
 
 
 def _with_ocr_inns(pages: tuple[dict | None, ...], images: Sequence[Path]) -> tuple[dict | None, ...]:
@@ -354,12 +391,15 @@ def _read_scan(content: bytes, kind: str | None, config: receipt_llm.LlmConfig |
     if kind not in RECOGNISED_KINDS:
         causes = (Cause("unsupported_type", SERVER),)
         return ScanReading(RecognisedUpd(), note=NO_TEXT, warning=_warning(causes, False), causes=causes)
+    started = time.monotonic()
     if config is not None and config.ready:
         reading, causes = _model_reading(content, kind, config, types)
         if reading is not None:
             return reading
-    if kind == "application/pdf" and (reading := _spare_text(content, causes, lambda: _ocr_text(content, kind))) is not None:
-        return reading
+    if kind == "application/pdf":
+        read = (lambda: _ocr_text(content, kind)) if time.monotonic() - started < ROWS_BEFORE else None
+        if (reading := _spare_text(content, causes, read)) is not None:
+            return reading
     with receipt_ocr.watch() as problems:
         try:
             found, note, text = recognise_upd_text(content, kind)
@@ -368,6 +408,8 @@ def _read_scan(content: bytes, kind: str | None, config: receipt_llm.LlmConfig |
             causes = causes or (Cause("picture_too_large" if isinstance(error, PictureTooLarge) else "picture_damaged", PICTURES),)
     lines = tuple(parse_upd_lines(text))
     known = bool(causes)
+    if kind == "application/pdf" and (lines or not found.empty):
+        causes += _pages_left(content)
     if found.empty and lines:
         note = NO_HEADER
     elif found.empty:
@@ -403,7 +445,9 @@ def merge_readings(readings: list[ScanReading], types: Sequence[str] = ITEM_TYPE
                           for number, reading in enumerate(readings, start=1) if reading.undecoded)
     if all(reading.complete for reading in readings):
         pages = tuple(page for reading in readings for page in reading.pages)
-        return replace(model_view(pages, types, engine), warning=warning, undecoded=undecoded)
+        whole = model_view(pages, types, engine)
+        left = tuple(replace(cause, page=number) for number, reading in enumerate(readings, start=1) for cause in _left(reading.causes))
+        return replace(whole, warning=warning, undecoded=undecoded, causes=(*whole.causes, *left))
     empty = RecognisedUpd()
     found = RecognisedUpd(**{
         name: next((value for reading in readings if (value := getattr(reading.found, name))), getattr(empty, name))

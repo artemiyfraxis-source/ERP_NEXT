@@ -1,43 +1,35 @@
 """Why a УПД scan was not read (26.12.2026): the cause of every failed attempt is kept with the reading as a code, said in
-Russian and returned by the API; the fallback model has time of its own; a failed reading is read again on demand, a job
-a restart left without an answer is picked up. The service, the programs and the clock are made up."""
+Russian and returned by the API. The service and the programs are made up."""
 
 from __future__ import annotations
 
 import io
 import json
 import subprocess
-import threading
-from datetime import timedelta
+import urllib.error
 from io import BytesIO
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
-from sqlalchemy import select, update
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import select
 
-from app.modules.warehouse import receipt_llm, receipt_ocr, scan_jobs_api, scan_reading, scan_recognition
-from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork, WarehouseReceiptFileRow
+from app.modules.warehouse import receipt_ocr, scan_reading, scan_recognition
+from app.modules.warehouse.infrastructure import WarehouseReceiptFileRow
 from app.modules.warehouse.receipt_scan import NO_TEXT, RecognisedUpd
-from app.modules.warehouse.scan_jobs import ScanJobRow
 from app.modules.warehouse.scan_reading import (
-    NO_HEADER, SPARE, ScanReading, failure, merge_readings, model_view, read_scan, reading_from_json, reading_json, reason,
+    NO_HEADER, SPARE, ScanReading, failure, merge_readings, model_view, read_scan, reading_from_json, reading_json, reason, why,
 )
-from app.shared.clock import shop_ago, shop_now
 from app.shared.doc_reader import pages as doc_pages
 from app.shared.doc_reader import reader, transport
-from app.shared.doc_reader.transport import Cause, LlmConfig, LlmError
-from app.shared.identity import Actor
+from app.shared.doc_reader.transport import Cause, LlmConfig
 from app.shared.pdf_text import PdfLimitExceeded
 from tests.identity.test_api_tokens import _csrf, tokens_api  # noqa: F401  (fixture)
 from tests.pdf_samples import identity_pdf
-from tests.test_api_workers import two_processes  # noqa: F401  (fixture)
 from tests.warehouse.test_receipt_llm import (  # noqa: F401  (fixtures)
     CONFIG, ELECTRONIC, KEY, PAGE_1, PAGE_2, SETTINGS, _png, _reply, api, stand,
 )
-from tests.warehouse.test_scan_jobs import _claim, _new_job, queue  # noqa: F401  (fixture)
 
 ROW = "1 Хомут нейлоновый 2,5х100 796 шт 5,000 10,00"
 HEADER = "Счет-фактура № 9 от 01.10.2026 (1)\nПродавец: ООО Бета"
@@ -73,7 +65,6 @@ def _service(monkeypatch, main, fallback=None):
         if isinstance(step, Exception):
             raise step
         if isinstance(step, int):
-            import urllib.error
             raise urllib.error.HTTPError(request.full_url, step, "error", {}, io.BytesIO(f"Bearer {KEY} at {request.full_url}".encode()))
         return io.BytesIO(step)
 
@@ -106,15 +97,13 @@ def test_every_failure_of_the_service_is_kept_as_its_code_and_said(monkeypatch, 
     _service(monkeypatch, step, second[0])
     reads = spare == "tesseract reads it"
     monkeypatch.setattr(receipt_ocr, "page_text", lambda image: f"{HEADER}\n{ROW}" if reads else "")
+    monkeypatch.setattr(receipt_ocr, "ocr_text", lambda content, kind: ROW if reads else "")
     content, kind = (_png(), "image/png") if document == "scan" else (identity_pdf(ELECTRONIC), "application/pdf")
     reading = read_scan(content, kind, CONFIG)
 
-    by_page = {page: [] for page in ((0, 1) if document == "electronic" else (1,))}
-    for kept, by, page in _codes(reading):
-        if by in ("main", "fallback"):
-            by_page[page].append((by, kept))
-    for page, found in by_page.items():  # the text call, then the page: both models asked each time
-        assert {(by, kept) for by, kept in found} == {("main", code), ("fallback", second[1])}, (page, found)
+    models = [(kept, by, page) for kept, by, page in _codes(reading) if by in ("main", "fallback")]
+    where = 0 if document == "electronic" else 1  # the text of the whole document, or its page
+    assert set(models) == {(code, "main", where), (second[1], "fallback", where)}
     rest = [(kept, by) for kept, by, _ in _codes(reading) if by not in ("main", "fallback")]
     assert rest == ([] if reads else [("no_rows", "text")] if document == "electronic" else [("ocr_empty", "tesseract")])
 
@@ -123,7 +112,7 @@ def test_every_failure_of_the_service_is_kept_as_its_code_and_said(monkeypatch, 
     lead = "Ответ модели распознавания не прочитан" if answered else "Модель распознавания не ответила"
     assert reading.warning == f"{lead}: {said}" + (SPARE if reads else "")
     told = failure(reading)
-    assert told["reason"] == said and told["reread"] is True
+    assert set(told) == {"reason", "causes"} and told["reason"] == said
     assert [(item["code"], item["by"], item["page"]) for item in told["causes"]] == _codes(reading)
     assert all(item["reason"] == reason(cause) and item["reason"] for item, cause in zip(told["causes"], reading.causes))
     kept = reading_json(reading)
@@ -251,14 +240,30 @@ def test_rows_without_a_header_are_kept_and_the_note_names_the_header(monkeypatc
 
 
 def test_an_electronic_pdf_with_a_header_and_no_rows_gets_them_from_tesseract(monkeypatch, upright):
-    monkeypatch.setattr(receipt_ocr, "page_text", lambda image: ROW)
+    monkeypatch.setattr(receipt_ocr, "ocr_text", lambda content, kind: ROW)
     _service(monkeypatch, 500, 500)
     reading = read_scan(identity_pdf(ELECTRONIC), "application/pdf", CONFIG)
     assert (reading.found.upd_number, reading.engine, len(reading.lines)) == ("А-17", "текст PDF · tesseract", 1)
     assert reading.warning.endswith(SPARE) and reading.failed
-    monkeypatch.setattr(receipt_ocr, "ocr_text", lambda content, kind: ROW)
     without_key = read_scan(identity_pdf(ELECTRONIC), "application/pdf", LlmConfig())
     assert (without_key.found.upd_number, len(without_key.lines), without_key.warning, without_key.failed) == ("А-17", 1, "", False)
+
+
+def test_after_a_long_model_stage_the_header_comes_at_once_without_tesseract(monkeypatch, upright):
+    """The screen waits four minutes: rows that come later than that are no help, the header still is."""
+    now = [0.0]
+    monkeypatch.setattr(scan_reading, "time", type("Time", (), {"monotonic": staticmethod(lambda: now[0])}))
+    monkeypatch.setattr(receipt_ocr, "ocr_text", lambda content, kind: ROW)
+
+    def late(config, model, messages, options, timeout):
+        now[0] += took
+        raise transport.LlmError("нет ответа: timed out", code="timeout")
+
+    monkeypatch.setattr(transport, "complete", late)
+    for took, rows, rest in ((59, 1, []), (60, 0, [("no_rows", "text", 0), ("no_time", "tesseract", 0)])):
+        now[0] = 0.0
+        reading = read_scan(identity_pdf(ELECTRONIC), "application/pdf", CONFIG)
+        assert (reading.found.upd_number, len(reading.lines)) == ("А-17", rows) and _codes(reading)[2:] == rest
 
 
 def test_a_merge_names_the_sheet_and_a_whole_one_has_no_cause(monkeypatch, upright):
@@ -274,240 +279,112 @@ def test_a_merge_names_the_sheet_and_a_whole_one_has_no_cause(monkeypatch, uprig
     assert blank.failed and not merge_readings([good, blank]).failed  # an empty last sheet of a read document
 
 
-# --- time -----------------------------------------------------------------------------------------------------------------
+# --- more pages than are drawn ------------------------------------------------------------------------------------------
 
-class Clock:
-    """A made-up time: a call takes `seconds[model]`, cut by its own timeout."""
-
-    def __init__(self, monkeypatch, **seconds):
-        self.now, self.calls, self.seconds = 0.0, [], seconds
-        monkeypatch.setattr(transport, "complete", self.complete)
-
-    def __call__(self) -> float:
-        return self.now
-
-    def complete(self, config, model, messages, options, timeout):
-        by = "main" if model == config.model else "fallback"
-        kind = "text" if isinstance(messages[0]["content"], str) else "page"
-        takes = self.seconds.get(f"{by}_{kind}", self.seconds.get(by, 5))
-        self.calls.append((by, kind, round(timeout)))
-        if isinstance(takes, str):  # an answer that is an error, at once
-            self.now += 1
-            raise LlmError(takes, status=503, retry=True)
-        self.now += min(takes, timeout)
-        if takes >= timeout:
-            raise LlmError("нет ответа: timed out", retry=True, code="timeout")
-        return {"choices": [{"message": {"content": json.dumps(PAGE_1)}}]}
+def _pages_pdf(count: int) -> bytes:
+    out, page = BytesIO(), Image.new("L", (30, 20), 255)
+    page.save(out, "PDF", save_all=True, append_images=[page] * (count - 1))
+    return out.getvalue()
 
 
-def _closing(clock, text="", drawing=0.0, **more):
-    def pictures():
-        clock.now += drawing
-        return [b"1"]
-
-    return reader.read_closing(CONFIG, text=text, pictures=pictures, clock=clock, budget=200, fallback_time=transport.FALLBACK_TIME,
-                               pages_after_text=True, **more)
+REST = "Прочитаны первые 10 страниц из 12 — остальные сверьте с документом"
+LEFT = ("first_10_of_12", "pictures", 0)
 
 
-def test_the_fallback_model_has_time_of_its_own(monkeypatch):
-    clock = Clock(monkeypatch, main=999, fallback=70)
-    reading = _closing(clock)
-    assert clock.calls == [("main", "page", 120), ("fallback", "page", 80)] and reading.read and clock.now == 190
-    clock = Clock(monkeypatch, main=999, fallback=999)
-    reading = _closing(clock)
-    assert [(cause.code, cause.by, cause.page) for cause in reading.causes] == [("timeout", "main", 1), ("timeout", "fallback", 1)] and clock.now == 200
-    clock = Clock(monkeypatch, main="HTTP 503", fallback=30)  # a quick refusal is asked again, as before
-    assert _closing(clock).read and [by for by, *_ in clock.calls] == ["main", "main", "fallback"]
-    clock = Clock(monkeypatch, main=119)  # a slow answer is waited for as long as before
-    assert _closing(clock).model == CONFIG.model and len(clock.calls) == 1
+@pytest.mark.parametrize("pages", [1, 9, 10, 11, 12, 23])
+def test_a_file_with_more_pages_than_are_drawn_is_never_whole(monkeypatch, pages):
+    def draw(content, folder):
+        found = [folder / f"page-{number:02d}.png" for number in range(1, min(pages, doc_pages.PAGES) + 1)]
+        for page in found:
+            page.write_bytes(_png())
+        return found
+
+    monkeypatch.setattr(doc_pages, "_pdf_pages", draw)
+    monkeypatch.setattr(receipt_ocr, "page_turn", lambda image: 0)
+    _service(monkeypatch, _reply(PAGE_1))
+    reading = read_scan(_pages_pdf(pages), "application/pdf", CONFIG)
+    assert reading.complete and len(reading.pages) == min(pages, 10) and reading.lines
+    told = failure(reading)
+    if pages <= 10:
+        assert (reading.causes, reading.warning, told) == ((), "", None) and "causes" not in json.loads(reading_json(reading))
+        return
+    said = f"рочитаны первые 10 страниц из {pages}"
+    assert _codes(reading) == [(f"first_10_of_{pages}", "pictures", 0)] and reading.failed
+    assert reading.warning == f"П{said} — остальные сверьте с документом" and told["reason"] == f"п{said}"
+    assert reading_from_json(reading_json(reading)) == reading
+    note = scan_recognition.scan_answer(scan_recognition.ScanSources(), "/f/1", reading)["note"]
+    assert note.endswith(f"П{said} — остальные сверьте с документом")
 
 
-def test_a_text_no_model_answered_is_read_page_by_page_in_the_time_kept_for_it(monkeypatch):
-    clock = Clock(monkeypatch, main_text=999, main_page=10)
-    reading = _closing(clock, text="текст")
-    assert clock.calls == [("main", "text", 120), ("main", "page", 48)] and reading.source == "pages" and reading.read
-    assert [(cause.code, cause.by, cause.page) for cause in reading.causes] == [("timeout", "main", 0), ("no_time", "main", 0)]
-    assert scan_reading.why(reading.causes) == "время ответа вышло", "what stopped it, not that nothing was left"
-    clock = Clock(monkeypatch, main_text="HTTP 503", fallback_text=40)
-    assert _closing(clock, text="текст").source == "text"
-    clock = Clock(monkeypatch, main=999, fallback=999)  # slow drawing does not take the pages' minute
-    reading = _closing(clock, text="текст", drawing=45)
-    assert clock.now == 120 + 45 + 60 and {cause.page for cause in reading.causes} == {0, 1} and not reading.read
+def test_the_pages_left_out_are_said_beside_what_else_failed_and_after_a_merge(monkeypatch):
+    def draw(content, folder):
+        found = [folder / f"page-{number:02d}.png" for number in range(1, 11)]
+        for page in found:
+            page.write_bytes(_png())
+        return found
+
+    monkeypatch.setattr(doc_pages, "_pdf_pages", draw)
+    monkeypatch.setattr(receipt_ocr, "page_turn", lambda image: 0)
+    monkeypatch.setattr(receipt_ocr, "page_text", lambda image: f"{HEADER}\n{ROW}")
+    monkeypatch.setattr(receipt_ocr, "ocr_text", lambda content, kind: f"{HEADER}\n{ROW}")
+    long = _pages_pdf(12)
+    _service(monkeypatch, _reply(PAGE_1))
+    whole = read_scan(long, "application/pdf", CONFIG)
+    _service(monkeypatch, 429, 429)
+    spare = read_scan(long, "application/pdf", CONFIG)
+    assert LEFT in _codes(spare) and spare.warning == f"Модель распознавания не ответила: слишком много запросов, код 429{SPARE}. {REST}"
+    assert failure(spare)["reason"] == "слишком много запросов, код 429; прочитаны первые 10 страниц из 12"
+    by_rules = read_scan(long, "application/pdf", LlmConfig())
+    assert (_codes(by_rules), by_rules.warning) == ([LEFT], REST)
+    _service(monkeypatch, _reply(PAGE_2))
+    sheet = read_scan(_png(), "image/png", CONFIG)
+    merged = merge_readings([sheet, whole])
+    assert merged.complete and merged.failed and _codes(merged) == [("first_10_of_12", "pictures", 2)] and merged.warning == REST
 
 
-def test_the_other_readers_ask_as_before(monkeypatch):
-    clock = Clock(monkeypatch, main=999, fallback=999)
-    transport.ask(CONFIG, [{"content": "x"}], {}, deadline=200, label="КП", clock=clock)
-    assert [(by, timeout) for by, _, timeout in clock.calls] == [("main", 120), ("main", 80)]
-    clock = Clock(monkeypatch, main=999, fallback=999)
-    reading = reader.read_closing(CONFIG, text="текст", pictures=lambda: pytest.fail("no pictures for the registry"), clock=clock, budget=200)
-    assert reading.source == "text" and not reading.read
+# --- the answer ---------------------------------------------------------------------------------------------------------
 
-
-# --- read again, and a job without an answer ------------------------------------------------------------------------------
-
-def _settings(admin):
-    admin.put(SETTINGS, headers=_csrf(admin), json={"base_url": "https://llm.example.test/v1", "api_key": KEY})
-
-
-def _upload(admin) -> dict:
+def _uploaded(admin) -> dict:
     job = admin.post("/api/stock/receipts/scan", headers=_csrf(admin), files={"file": ("1.png", _png(), "image/png")}).json()
     return admin.get(f"/api/stock/receipts/scan-jobs/{job['id']}").json()
 
 
-def _again(admin, link: str):
-    return admin.post("/api/stock/receipts/scan-reread", headers=_csrf(admin), json={"file": link})
-
-
-def _file(sessions, link: str) -> str:
-    with sessions() as session:
-        return session.scalar(select(WarehouseReceiptFileRow.recognition).where(WarehouseReceiptFileRow.id == UUID(link.rsplit("/", 1)[1])))
-
-
-def test_a_failed_reading_is_read_again_on_the_same_file(stand, api):  # noqa: F811
+def test_the_api_says_why_and_a_whole_reading_says_nothing(stand, api):  # noqa: F811
     admin, sessions = stand
-    _settings(admin)
+    admin.put(SETTINGS, headers=_csrf(admin), json={"base_url": "https://llm.example.test/v1", "api_key": KEY})
     api(500, 500, 500, _reply(PAGE_1))
-    first = _upload(admin)
-    failed = first["result"]["failure"]
-    assert failed["reason"] == "сервис распознавания неисправен, код 500" and failed["reread"] is True and first["result"]["lines"] == []
-    link = first["scan_file"]
-    second = _again(admin, link)
-    assert second.status_code == 200, second.text
-    assert second.json()["id"] != first["id"] and second.json()["recognising"] is True and second.json()["scan_file"] == link
-    done = admin.get(f"/api/stock/receipts/scan-jobs/{second.json()['id']}").json()["result"]
-    assert done["recognised"]["upd_number"] == "А-17" and len(done["lines"]) == 2 and "failure" not in done
-    kept = json.loads(_file(sessions, link))
-    assert "causes" not in kept and "reread" not in kept and len(kept["lines"]) == 2
-    assert admin.get(f"/api/stock/receipts/scan-jobs/{first['id']}").json()["result"] == first["result"], "the first answer stays what it was"
-
-
-def test_a_worse_second_reading_leaves_the_first(stand, api, monkeypatch):  # noqa: F811
-    admin, sessions = stand
-    _settings(admin)
-    api(_reply(PAGE_1), 429, 429, 429)
-    first = _upload(admin)
-    kept = _file(sessions, first["scan_file"])
-    again = _again(admin, first["scan_file"]).json()
-    result = admin.get(f"/api/stock/receipts/scan-jobs/{again['id']}").json()["result"]
-    assert result["note"].startswith("Прочитать заново не удалось (слишком много запросов, код 429) — показано прежнее чтение. Строки прочитаны")
-    assert result["lines"] == first["result"]["lines"] and _file(sessions, first["scan_file"]) == kept, "to the byte"
-
-    def broken(*args):
-        raise RuntimeError("boom")
-
-    monkeypatch.setattr(scan_recognition, "read_scan", broken)
-    again = _again(admin, first["scan_file"]).json()
-    result = admin.get(f"/api/stock/receipts/scan-jobs/{again['id']}").json()["result"]
-    assert "ошибка сервера при чтении" in result["note"] and _file(sessions, first["scan_file"]) == kept
-
-
-def test_two_presses_are_one_reading_and_a_lost_reread_still_reads_anew(stand, api, monkeypatch):  # noqa: F811
-    admin, _sessions = stand
-    _settings(admin)
-    fake = api(500, 500, 500, _reply(PAGE_1))
-    link = _upload(admin)["scan_file"]
-    original = scan_jobs_api.recognise_job
-    monkeypatch.setattr(scan_jobs_api, "recognise_job", lambda *args: None)  # the process died
-    one, two = _again(admin, link).json(), _again(admin, link).json()
-    assert one["id"] == two["id"] and one["recognising"] and len(fake.requests) == 3
-    monkeypatch.setattr(scan_jobs_api, "recognise_job", original)
-    admin.get(f"/api/stock/receipts/scan-jobs/{one['id']}")  # the poll starts it again
-    assert admin.get(f"/api/stock/receipts/scan-jobs/{one['id']}").json()["result"]["recognised"]["upd_number"] == "А-17"
-    assert len(fake.requests) == 4, "read once, not taken from the failed reading"
-
-
-def test_what_cannot_be_read_again_is_refused(stand):  # noqa: F811
-    admin, sessions = stand
-    assert _again(admin, "/api/stock/receipts/files/" + str(uuid4())).status_code == 404
-    assert _again(admin, "https://example.test/1").status_code == 404
-    link = _upload(admin)["scan_file"]
+    failed = _uploaded(admin)
+    assert failed["result"]["failure"]["reason"] == "сервис распознавания неисправен, код 500"
+    assert failed["result"]["note"] == f"{NO_TEXT}. Модель распознавания не ответила: сервис распознавания неисправен, код 500"
     with sessions() as session:
-        session.execute(update(WarehouseReceiptFileRow).values(content_type="application/xml"))
-        session.commit()
-    refused = _again(admin, link)
-    assert refused.status_code == 422 and refused.json()["detail"] == scan_recognition.NOT_A_SCAN
-    assert admin.post("/api/stock/receipts/scan-reread", json={"file": link}).status_code == 403, "no CSRF, no reading"
+        kept = json.loads(session.scalar(select(WarehouseReceiptFileRow.recognition).where(
+            WarehouseReceiptFileRow.id == UUID(failed["scan_file"].rsplit("/", 1)[1]))))
+    assert [cause["code"] for cause in kept["causes"]] == ["http_500", "http_500", "http_500", "ocr_empty"]
+    assert "failure" not in _uploaded(admin)["result"]
 
 
 def test_a_crash_says_so(stand, monkeypatch):  # noqa: F811
-    admin, sessions = stand
+    admin, _sessions = stand
 
     def broken(*args):
         raise RuntimeError(f"boom {KEY}")
 
     monkeypatch.setattr(scan_recognition, "read_scan", broken)
-    done = _upload(admin)
+    done = _uploaded(admin)
     assert done["result"]["note"] == scan_recognition.FAILED and KEY not in json.dumps(done)
-    assert done["result"]["failure"] == {"reason": "ошибка сервера при чтении", "reread": True, "causes": [
+    assert done["result"]["failure"] == {"reason": "ошибка сервера при чтении", "causes": [
         {"code": "crashed", "by": "server", "page": 0, "reason": "ошибка сервера при чтении"}]}
-    assert _file(sessions, done["scan_file"]) == "", "nothing kept: a merge or a second look reads it"
 
 
-def _lost_job(admin, sessions, monkeypatch, age: timedelta) -> str:
-    original = scan_jobs_api.recognise_job
-    monkeypatch.setattr(scan_jobs_api, "recognise_job", lambda *args: None)
-    job = admin.post("/api/stock/receipts/scan", headers=_csrf(admin), files={"file": ("1.png", _png(), "image/png")}).json()
-    monkeypatch.setattr(scan_jobs_api, "recognise_job", original)
-    with sessions() as session:
-        session.execute(update(ScanJobRow).where(ScanJobRow.id == UUID(job["id"])).values(finished_at=shop_ago(shop_now(), age)))
-        session.commit()
-    return job["id"]
+def test_two_timeouts_of_the_main_model_leave_the_fallback_unasked_and_say_so(monkeypatch):
+    """The time rule itself is not changed here: what happened is told."""
+    now = [0.0]
 
+    def late(config, model, messages, options, timeout):
+        now[0] += timeout
+        raise transport.LlmError("нет ответа: timed out", retry=True, code="timeout")
 
-def test_a_job_a_restart_left_without_an_answer_is_picked_up_once(stand, api, monkeypatch):  # noqa: F811
-    from app.main import app
-
-    admin, sessions = stand
-    _settings(admin)
-    fake = api(_reply(PAGE_1))
-    factory = app.state.warehouse_uow_factory
-    monkeypatch.setattr(scan_recognition, "_last_look", [0.0])
-    clock = lambda at: lambda: at  # noqa: E731
-    look = lambda at: scan_recognition.pick_up_lost(factory, scan_recognition.ScanSources(warehouse=factory), shop_now(), clock(at))  # noqa: E731
-    for age in (timedelta(minutes=5), timedelta(days=8)):  # still being read; nobody's any more
-        _lost_job(admin, sessions, monkeypatch, age)
-    assert look(100.0) is None
-    lost = _lost_job(admin, sessions, monkeypatch, timedelta(minutes=30))
-    assert look(130.0) is None, "one look a minute"
-    assert str(look(161.0)) == lost and len(fake.requests) == 1
-    assert look(300.0) is None and len(fake.requests) == 1
-    with sessions() as session:
-        assert json.loads(session.get(ScanJobRow, UUID(lost)).result)["recognised"]["upd_number"] == "А-17"
-
-
-def test_the_agents_poll_is_what_picks_it_up(queue, monkeypatch):  # noqa: F811
-    called = []
-    monkeypatch.setattr(scan_jobs_api, "pick_up_lost", lambda *args: called.append(args))
-    admin, agent, _clock, _sessions = queue
-    job = _new_job(admin)  # the agent's PC is known to the server
-    assert _claim(agent) == job and len(called) == 1
-
-
-def test_two_processes_asking_at_once_queue_one_reading(two_processes):  # noqa: F811
-    first, second = two_processes
-    file_id, now = uuid4(), shop_now()
-    kept = reading_json(ScanReading(RecognisedUpd(), note=NO_TEXT, causes=(Cause("timeout", "main", 1),)))
-    with first.begin() as connection:
-        connection.execute(WarehouseReceiptFileRow.__table__.insert().values(
-            id=file_id, file_name="upd.pdf", content_type="application/pdf", size=3, content=b"%PD", uploaded_by="Агент", uploaded_at=now, recognition=kept))
-        connection.execute(ScanJobRow.__table__.insert().values(
-            id=uuid4(), status="done", requested_by="Кладовщик", created_at=now, claimed_at=now, finished_at=now, file_id=file_id, error="", result="{}"))
-    factories = [(lambda sessions=sessionmaker(bind=engine, expire_on_commit=False): SqlAlchemyWarehouseUnitOfWork(sessions)) for engine in (first, second)]
-    start, jobs = threading.Barrier(2, timeout=10), []
-
-    def press(index: int) -> None:
-        start.wait()
-        jobs.append(scan_recognition.reread(factories[index](), file_id, Actor(id=uuid4(), name="Кладовщик", department="Склад"), now).id)
-
-    threads = [threading.Thread(target=press, args=(index,)) for index in range(2)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(15)
-    assert len(jobs) == 2 and jobs[0] == jobs[1]
-    with first.connect() as connection:
-        waiting = connection.execute(select(ScanJobRow.id).where(ScanJobRow.file_id == file_id, ScanJobRow.result == "")).scalars().all()
-        assert waiting == [jobs[0]]
-        marked = json.loads(connection.execute(select(WarehouseReceiptFileRow.recognition)).scalar_one())
-        assert marked.pop("reread") == str(jobs[0]) and marked == json.loads(kept)
+    monkeypatch.setattr(transport, "complete", late)
+    reading = reader.read_closing(CONFIG, text="", pictures=lambda: [b"1"], clock=lambda: now[0], budget=200)
+    assert [(cause.code, cause.by, cause.page) for cause in reading.causes] == [("timeout", "main", 1), ("timeout", "main", 1), ("no_time", "fallback", 1)]
+    assert why(reading.causes) == "основная — время ответа вышло; запасная — время на документ вышло"

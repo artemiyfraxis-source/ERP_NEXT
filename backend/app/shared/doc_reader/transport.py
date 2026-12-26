@@ -8,8 +8,6 @@
 * A call: POST `{base}/chat/completions`, stdlib urllib. 5xx / 429 / timeout → one retry; then the fallback model once
   (`ask`). A 400 naming an optional parameter (`response_format`, `temperature`, `reasoning_effort`, `max_tokens`)
   drops it and asks again — relays differ in what they take.
-* The fallback model has time of its own when the caller asks for it (`ask(fallback_time=…)`, 26.12.2026: two timeouts of
-  the main model ate a document's whole budget): the main model is not asked again after a timeout and leaves that time.
 * Why a call failed goes back as a code (`Cause`): the texts of the service may carry anything, a code carries nothing.
 * The key is never logged nor answered: errors are cleaned of it; the log has model, seconds and tokens per call."""
 
@@ -38,8 +36,6 @@ ENV = {
 CALL_TIMEOUT = 120.0
 CHECK_TIMEOUT = 25.0  # «Проверить» runs inside a request: two models stay under the proxy's minute
 MIN_LEFT = 5.0  # a call with less time left than this is not started
-FALLBACK_TIME = 60.0  # what the main model leaves to the fallback one …
-FALLBACK_SHARE = 0.4  # … but of a short rest no more than this part of it
 ERROR_TEXT = 300
 OPTIONAL = ("response_format", "temperature", "reasoning_effort", "max_tokens")
 
@@ -211,23 +207,16 @@ class Answer:
 
 
 def ask(config: LlmConfig, messages: list, options: Mapping[str, object], *, deadline: float, label: str,
-        clock: Callable[[], float] = time.monotonic, call_timeout: float = CALL_TIMEOUT,
-        fallback_time: float = 0.0) -> Answer:
+        clock: Callable[[], float] = time.monotonic, call_timeout: float = CALL_TIMEOUT) -> Answer:
     """The main model (one retry on 5xx / 429 / timeout), then the fallback model once — each call within what is left
-    of `deadline`. `label` names the call in the log («стр. 2», «текст PDF»). `fallback_time` — seconds the main model
-    leaves to the fallback one (FALLBACK_SHARE of a short rest at most); with it a call that timed out is not repeated:
-    the same question would take as long. 0 — the main model may take everything."""
+    of `deadline`. `label` names the call in the log («стр. 2», «текст PDF»)."""
     errors: list[str] = []
     causes: list[Cause] = []
     last: LlmError | None = None
-    models = config.models()
-    for by, model, tries in zip((MAIN, FALLBACK), models, (2, 1)):
-        kept = min(fallback_time, (deadline - clock()) * FALLBACK_SHARE) if by == MAIN and len(models) > 1 else 0.0
-        for attempt in range(tries):
-            remaining = deadline - kept - clock()
+    for by, model, tries in zip((MAIN, FALLBACK), config.models(), (2, 1)):
+        for _attempt in range(tries):
+            remaining = deadline - clock()
             if remaining < MIN_LEFT:
-                if attempt and kept:
-                    break  # the rest is the fallback model's
                 errors.append("время на распознавание вышло")
                 causes.append(Cause(NO_TIME, by))
                 return Answer(None, error="; ".join(errors), status=last.status if last else None, retry=True,
@@ -241,7 +230,7 @@ def ask(config: LlmConfig, messages: list, options: Mapping[str, object], *, dea
                 errors.append(f"{model}: {error}")
                 causes.append(Cause(error.code, by))
                 last = error
-                if error.retry and not (kept and error.code == TIMEOUT):
+                if error.retry:
                     continue
                 break
             usage = answer.get("usage") if isinstance(answer.get("usage"), dict) else {}
