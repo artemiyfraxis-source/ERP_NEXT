@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -16,12 +16,15 @@ from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.shared.project_number import normalize_project_number
 
-from .application import ConcurrentShippingUpdate, ShippingConflict, UnitOfWork
-from .customers import (
-    CustomerSummary, address_fields, check_defaults, clean_name, comment_text, contact_fields, customer_key, extract_inn, is_pickup,
-    master_carrier, master_inn, master_kpp, master_name,
+from .application import (
+    ConcurrentShippingUpdate, ShippingConflict, UnitOfWork, _addressee_id, _before_after, item_addressee_id,
 )
-from .domain import DeliveryTerms, ShippingValidationError
+from .customers import (
+    CustomerSummary, address_fields, address_key, check_defaults, clean_name, comment_text, contact_fields, contact_key, customer_key,
+    extract_inn, is_pickup, master_carrier, master_inn, master_kpp, master_name,
+)
+from .customers_references import project_customer, project_name
+from .domain import MARKS, DeliveryTerms, ShippingValidationError
 
 ADDRESS, CONTACT, CARRIER = "address", "contact", "carrier"
 ADDED, SAME, HIDDEN = "added", "same", "hidden"
@@ -46,6 +49,9 @@ RECORD_EVENTS = {
         "archived": "shipping.customer_contact_archived", "restored": "shipping.customer_contact_restored",
     },
 }
+COLUMN = {ADDRESS: "address_id", CONTACT: "contact_id"}
+FOLLOWED = {"card": "shipping.addressee_followed_record", "item": "shipping.item_addressee_followed_record",
+            "shipment": "shipping.head_followed_record"}
 VALUE_EVENTS = {ADDED: "shipping.customer_value_added", SAME: "shipping.customer_value_same", HIDDEN: "shipping.customer_value_hidden"}
 
 
@@ -294,6 +300,7 @@ def _first_main(uow: UnitOfWork, kind: str, row: Any, fields: Mapping[str, Any])
 def edit_record(kind: str, customer_id: UUID, record_id: UUID, version: int, fields: Mapping[str, Any], by: By,
                 uow: UnitOfWork) -> CustomerSummary:
     with uow:
+        in_work = _texts_under_lock(uow, lambda: [text for text in uow.references.in_work() if getattr(text, COLUMN[kind]) == record_id])
         customer = _customer(uow, customer_id)
         row = _record(uow, kind, customer_id, record_id, version)
         if row.archived_at is not None:
@@ -305,8 +312,108 @@ def edit_record(kind: str, customer_id: UUID, record_id: UUID, version: int, fie
         if not details:
             return uow.customers.summary(customer_id)
         row.version += 1
-        _audit(uow, customer_id, RECORD_EVENTS[kind]["edited"], by, {"customer": customer.name, "value": _label(kind, row), **details})
-        return _done(uow, customer_id)
+        uow.customers.flush()
+        followed, notice = _follow_record(uow, kind, row, in_work(), by) if FOLLOWS[kind] & details.keys() else (0, "")
+        _audit(uow, customer_id, RECORD_EVENTS[kind]["edited"], by, {
+            "customer": customer.name, "value": _label(kind, row), **details, **({"followed": str(followed)} if followed else {})})
+        return replace(_done(uow, customer_id), notice=notice)
+
+
+# ------------------------------------------------------------------ карточки, доставка КБ и отправки за справочником
+
+FOLLOWS = {ADDRESS: {"after_text"}, CONTACT: {"after_person", "after_phone"}}
+
+
+def _texts_under_lock(uow: UnitOfWork, pick: Callable[[], list]) -> Callable[[], list]:
+    """Запереть проекты, чьи карточки и отправки команда изменит, — раньше заказчика, как их запирает обычная правка.
+    Ответ — чем прочитать их под замком заказчика ещё раз: появилась новая — повторить команду, а не пропустить её."""
+    locked = {project for text in pick() for project in text.projects}
+    uow.lock_projects(sorted(locked))
+
+    def again() -> list:
+        texts = pick()
+        if any(project not in locked for text in texts for project in text.projects):
+            raise ConcurrentShippingUpdate("Данные доставки только что изменились: повторите действие")
+        return texts
+
+    return again
+
+
+def _follow_record(uow: UnitOfWork, kind: str, row: Any, texts: Sequence[Any], by: By) -> tuple[int, str]:
+    """Запись исправили — текст, взятый из неё карточками в работе и отправками, которые ещё не упакованы, меняется вместе с
+    ней, с «было → стало» в их журнале. Упакованная и всякая с выданным документом или треком остаётся как на бумаге — их
+    называет `notice`; уехавшие, закрытые и отменённые не трогаются. Порядок один: доставка КБ, карточка и за ней её прежние
+    отправки без снимка, затем остальные отправки — каждая читается заново и меняется один раз."""
+    column, mark = COLUMN[kind], MARKS[COLUMN[kind]]
+    fields = {"shipping_point": row.text} if kind == ADDRESS else {"contact": row.person, "phone": row.phone}
+    changed, kept = 0, []
+
+    def chosen(current: Any) -> dict:
+        return {column: row.id, mark: getattr(current, mark)}  # не выбор человека: кто поставил ссылку, остаётся
+
+    def written(place: str, aggregate_id: UUID, before: Any, after: Any, where: dict) -> None:
+        nonlocal changed
+        changed += 1
+        uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=aggregate_id, event_type=FOLLOWED[place], actor=by.actor, occurred_at=by.now,
+                                 details={**where, **_before_after(before, after, fields)}))
+
+    def differs(current: Any) -> bool:
+        return any(getattr(current, key) != value for key, value in fields.items())
+
+    for text in sorted(texts, key=lambda item: ("item", "card", "shipment").index(item.place)):
+        where = {"project": text.project}
+        if text.place == "item":
+            current = uow.item_addressees.get(text.project, text.item_index)
+            updated = current.edit(fields, (), chosen(current))
+            if differs(current):
+                updated = replace(updated, version=current.version + 1, updated_by=by.actor.name, updated_at=by.now)
+                uow.item_addressees.add(updated)
+                written("item", item_addressee_id(text.project, text.item_index), current, updated, {**where, "item_index": text.item_index})
+        elif text.place == "card":
+            current = uow.addressees.get(text.project)
+            updated = current.edit(fields, chosen(current))
+            if not differs(current):
+                continue
+            updated = replace(updated, version=current.version + 1, updated_by=by.actor.name, updated_at=by.now)
+            uow.addressees.add(updated)
+            written("card", _addressee_id(text.project), current, updated, where)
+            for shipment in uow.shipments.open_for_project(text.project):
+                followed = shipment.follow(updated)
+                if followed is shipment:
+                    continue
+                if shipment.holds_text:
+                    kept.append(shipment.pl_number or shipment.dn_number or shipment.label)
+                    continue
+                uow.shipments.add(followed)
+                written("shipment", shipment.id, shipment, followed, where)
+        else:
+            current = uow.shipments.get(text.shipment_id)
+            if getattr(current, column) != row.id or not differs(current):
+                continue
+            if current.holds_text:
+                kept.append(current.pl_number or current.dn_number or current.label)
+                continue
+            updated = current.edit_head(fields, uow.addressees.get(text.project), chosen(current), current.customer_id)
+            uow.shipments.add(updated)
+            written("shipment", current.id, current, updated, where)
+    what = "Прежний адрес остался" if kind == ADDRESS else "Прежний получатель остался"
+    notice = f"{what} в упакованных отправках: {', '.join(dict.fromkeys(kept))}. Нужен новый — выберите его в самой отправке" if kept else ""
+    return changed, notice
+
+
+def _same_text(uow: UnitOfWork, customer_id: UUID, value: Any) -> list:
+    """Тексты в работе этого заказчика, которые дают ровно тот же ключ, что накопленное значение, и ссылки ещё не имеют."""
+    found = []
+    for text in uow.references.in_work():
+        written = text.shipping_point if value.kind == ADDRESS else text.contact
+        if text.pickup or not written.strip() or getattr(text, COLUMN[value.kind]) is not None:
+            continue
+        if (address_key(written) if value.kind == ADDRESS else contact_key(written, text.phone)) != value.key:
+            continue
+        owner = project_customer(uow, text.project, text.customer.strip() or project_name(uow, text.project))
+        if owner is not None and owner.id == customer_id:
+            found.append(text)
+    return found
 
 
 def set_main_record(kind: str, customer_id: UUID, record_id: UUID, version: int, main: bool, by: By, uow: UnitOfWork) -> CustomerSummary:
@@ -416,8 +523,12 @@ def _can_come_back(uow: UnitOfWork, item: Any, fields: Mapping[str, Any]) -> boo
 def sort_value(customer_id: UUID, value_id: UUID, version: int, decision: str, by: By, uow: UnitOfWork, *,
                record_id: UUID | None = None, fields: Mapping[str, Any] | None = None) -> CustomerSummary:
     """Что делать с накопленным значением: `added` — сделать из него запись, `same` — это запись `record_id`,
-    `hidden` — убрать. Отправки и карточки проектов не меняются."""
+    `hidden` — убрать. Карточки в работе и неотгруженные отправки с ровно таким же текстом получают ссылку на запись;
+    сам текст не меняется."""
     with uow:
+        seen = uow.customers.value(customer_id, value_id)
+        same_text = _texts_under_lock(uow, lambda: _same_text(uow, customer_id, seen)) \
+            if seen is not None and seen.kind != CARRIER and decision in (ADDED, SAME) else list
         customer, row = _value(uow, customer_id, value_id, version)
         if row.decision is not None:
             raise ShippingConflict("Значение уже разобрано: сначала верните его в «Не разобрано»")
@@ -441,8 +552,11 @@ def sort_value(customer_id: UUID, value_id: UUID, version: int, decision: str, b
             raise ShippingValidationError("Неизвестное решение о значении")
         row.decision, row.decided_at, row.decided_by = decision, by.now, by.actor.name
         row.version += 1
-        _audit(uow, customer_id, VALUE_EVENTS[decision], by,
-               {"customer": customer.name, "kind": row.kind, "value": _value_text(row), **details})
+        uow.customers.flush()
+        record_id = row.address_id or row.contact_id
+        linked = sum(uow.references.refer(text, COLUMN[row.kind], record_id, customer_id, row.id) for text in same_text())
+        _audit(uow, customer_id, VALUE_EVENTS[decision], by, {
+            "customer": customer.name, "kind": row.kind, "value": _value_text(row), **details, **({"linked": str(linked)} if linked else {})})
         return _done(uow, customer_id)
 
 
@@ -450,11 +564,18 @@ def return_value(customer_id: UUID, value_id: UUID, version: int, by: By, uow: U
     """Отменить решение: значение снова «не разобрано». Запись, сделанная из него, уходит в архив, только если её с тех
     пор не меняли и на неё ничего не опирается; иначе она остаётся — убрать её можно отдельно."""
     with uow:
+        seen = uow.customers.value(customer_id, value_id)
+        # Ссылки, которые поставило именно это решение и которых с тех пор никто не выбирал сам (`*_value_id`).
+        marked = _texts_under_lock(uow, lambda: uow.references.marked(MARKS[COLUMN[seen.kind]], value_id)) \
+            if seen is not None and seen.kind != CARRIER else list
         customer, row = _value(uow, customer_id, value_id, version)
         if row.decision is None:
             raise ShippingConflict("Значение и так не разобрано")
         details = {"decision": row.decision}
         record_id = row.address_id or row.contact_id
+        released = sum(uow.references.release(text, COLUMN[row.kind]) for text in marked())
+        if released:
+            details["released"] = str(released)
         if row.decision == ADDED and row.kind == CARRIER:
             if row.sets_carrier:  # ТК поставило это значение, и человек её с тех пор не менял
                 row.sets_carrier = False
@@ -470,7 +591,8 @@ def return_value(customer_id: UUID, value_id: UUID, version: int, by: By, uow: U
             record = _record(uow, row.kind, customer_id, record_id)
             others = [item for item in uow.customers.values_of(record.id) if item.id != row.id]
             linked = _linked_contacts(uow, customer_id, record.id) if row.kind == ADDRESS else []
-            if record.archived_at is None and record.version == row.record_version and not others and not linked:
+            if record.archived_at is None and record.version == row.record_version and not others and not linked \
+                    and not uow.references.used(COLUMN[row.kind], record.id):
                 _set_archived(record, True, by)
                 details["record_archived"] = _label(row.kind, record)
         row.decision = row.address_id = row.contact_id = row.record_version = row.decided_at = None
@@ -616,3 +738,12 @@ def claim_customer_name(customer_id: UUID, name: str, by: By, uow: UnitOfWork) -
         _audit(uow, customer.id, "shipping.customer_name_added", by, {
             "customer": customer.name, "source": source, **details, **({"projects": len(moved)} if moved else {})})
         return _done(uow, customer.id)
+
+
+def customer_of_project(uow: UnitOfWork, project: str, name: str = "") -> tuple[CustomerSummary | None, str, str]:
+    """(заказчик справочника, название на проекте, почему его нет) — чьи адреса и получателей предлагать карточке."""
+    shown = name.strip() or project_name(uow, project)
+    owner = project_customer(uow, project, shown)
+    if owner is not None:
+        return uow.customers.summary(owner.id), shown, ""
+    return None, shown, _why_loose(uow.customers, shown)[0] if shown else ""
