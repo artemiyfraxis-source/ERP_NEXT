@@ -314,14 +314,15 @@ def file_reading(uow_factory: Callable[[], UnitOfWork], file_id: UUID, config: C
     return keep_reading(uow_factory(), file_id, _read_file(uow_factory, file_id, config), in_time)
 
 
-def sheet_reading(uow_factory: Callable[[], UnitOfWork], file_id: UUID, config: Callable[[], receipt_llm.LlmConfig],
-                  in_time: bool) -> ScanReading:
-    """The reading of one sheet of a merge; the sheet's own job may be at it right now — then waited for, not paid twice."""
+def sheet_reading(uow_factory: Callable[[], UnitOfWork], file_id: UUID,
+                  config: Callable[[], receipt_llm.LlmConfig]) -> ScanReading:
+    """The reading of one sheet of a merge; the sheet's own job may be at it right now — then waited for, not paid twice.
+    Never «in time» for the sheet itself: it may be an old file with a delivery of its own, the merge takes the reading."""
     kept = reading_from_json(scan_recognition(uow_factory(), file_id))
     if kept is not None:
         return kept
     with recognition_lock(uow_factory(), file_id):
-        return file_reading(uow_factory, file_id, config, in_time).reading
+        return file_reading(uow_factory, file_id, config, in_time=False).reading
 
 
 def readings_kept(uow_factory: Callable[[], UnitOfWork], files: list[UUID]) -> bool:
@@ -442,7 +443,7 @@ def recognise_job(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, j
             elif not started:
                 raise RuntimeError(BROKEN_OFF)
             elif pages:
-                readings = [sheet_reading(uow_factory, page, config, in_time) for page in pages]
+                readings = [sheet_reading(uow_factory, page, config) for page in pages]
                 kept = keep_reading(uow_factory(), job.file_id, merge_readings(readings, item_types(uow_factory())), in_time)
             else:
                 kept = file_reading(uow_factory, job.file_id, config, in_time)

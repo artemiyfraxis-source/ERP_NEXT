@@ -375,6 +375,36 @@ def test_an_ordinary_upload_is_kept_though_a_line_was_accepted_by_hand_meanwhile
     assert len(registry.lines) == 2
 
 
+@pytest.mark.parametrize("accepted", [True, False])
+def test_a_sheet_read_for_a_merge_does_not_move_its_own_delivery(shop, api, monkeypatch, accepted):  # noqa: F811
+    """Sheet 1 failed, its delivery was typed by hand, then sheet 2 is added: the new job is in time, sheet 1 is not."""
+    admin, sessions = shop
+    real = scan_recognition.read_scan
+
+    def broken(*args):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(scan_recognition, "read_scan", broken)
+    first = _upload(admin)
+    assert first["result"]["note"] == scan_recognition.FAILED and _file(sessions, first["scan_file"]) == ""
+    receipt = _delivery(admin, first["scan_file"])
+    if accepted:
+        _accept(admin, receipt)
+    before = _lists(admin, receipt)
+    monkeypatch.setattr(scan_recognition, "read_scan", real)
+    fake = api(_reply(PAGE_2), _reply(PAGE_1))
+    second = _upload(admin)
+    response = admin.post("/api/stock/receipts/scan-merge", headers=_csrf(admin), json={"files": [first["scan_file"], second["scan_file"]]})
+    assert response.status_code == 200, response.text
+    merged = _poll(admin, response.json()["id"])
+    assert len(merged["result"]["lines"]) == 3 and "settled" not in merged["result"] and len(fake.requests) == 2
+    assert len(json.loads(_file(sessions, merged["scan_file"]))["lines"]) == 3
+    if accepted:
+        assert _lists(admin, receipt) == before and _file(sessions, first["scan_file"]) == ""
+    else:
+        assert _lists(admin, receipt)[1]["lines"] == 2
+
+
 def test_twelve_lines_accepted_by_hand_and_the_first_job_read_after_all(shop, api, no_process):  # noqa: F811
     admin, sessions = shop
     api(_reply(PAGE_1))
@@ -719,7 +749,7 @@ def test_a_merge_waits_for_its_sheet_and_does_not_pay_twice(readers):
     sheet, file_id = readers.lost(1)
     reading = readers.apart("sheet", lambda: readers.recognise(0, sheet))
     assert readers.started.wait(20)
-    merge = readers.apart("merge", lambda: scan_recognition.sheet_reading(readers.factories[1], file_id, lambda: None, True))
+    merge = readers.apart("merge", lambda: scan_recognition.sheet_reading(readers.factories[1], file_id, lambda: None))
     merge.join(0.5)
     assert merge.is_alive() and readers.calls == [file_id]
     readers.go.set()

@@ -28,7 +28,7 @@ from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork, 
 from app.modules.warehouse.scan_agents import ScanAgentRow
 from app.modules.warehouse.scan_jobs import DONE, ScanJob, ScanJobRow, stored_result
 from app.shared import device_logs
-from app.shared.advisory_lock import advisory_lock, lock_key
+from app.shared.advisory_lock import advisory_lock, advisory_lock_held, lock_key
 from app.shared.persistence import Base
 
 NOW = datetime(2026, 10, 26, 12, 0, tzinfo=timezone.utc)
@@ -87,6 +87,17 @@ def test_an_advisory_lock_held_by_one_process_is_held_for_the_other(two_processe
             assert another_key  # another key is free
     with advisory_lock(second, key, wait=False) as other:
         assert other  # released on leaving the block
+
+
+def test_looking_at_a_lock_does_not_take_it(two_processes):
+    first, second = two_processes
+    keys = [lock_key("look", number) for number in range(20)]
+    for key in (min(keys), max(keys), 5, -5):  # both halves of a bigint, either sign
+        with sessionmaker(bind=second)() as session:
+            assert not advisory_lock_held(session, key)
+            with advisory_lock(first, key, wait=False) as got:
+                assert got and advisory_lock_held(session, key) and not advisory_lock_held(session, key + 1)
+            assert not advisory_lock_held(session, key)
 
 
 def test_a_waiting_process_gets_the_lock_once_the_holder_leaves(two_processes):

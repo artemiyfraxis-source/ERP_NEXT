@@ -31,7 +31,7 @@ from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, ForeignKey, Ind
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from app.shared.advisory_lock import advisory_lock, lock_key
+from app.shared.advisory_lock import advisory_lock, advisory_lock_held, lock_key
 from app.shared.clock import shop_ago
 from app.shared.persistence import Base
 
@@ -596,8 +596,7 @@ def recognition_try_lock(uow, file_id: UUID) -> Iterator[bool]:
 
 def being_read(session: Session, file_id: UUID) -> bool:
     """Is one of the file's jobs at it now — asked inside the caller's transaction."""
-    with advisory_lock(session.get_bind(), lock_key("warehouse-scan-recognition", file_id), wait=False) as idle:
-        return not idle
+    return advisory_lock_held(session, lock_key("warehouse-scan-recognition", file_id))
 
 
 @contextmanager
