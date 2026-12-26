@@ -17,7 +17,7 @@ from tests.migrations.check_seeded_downgrade import evidence
 from tests.migrations.seed_any_revision import seed
 from tests.shipping.test_pack_decision_migration import _config
 
-BEFORE, HEAD = "0273_evidence_rows_immutable", "0279_customers_directory"
+BEFORE, HEAD = "0274_vna_control_standard", "0279_customers_directory"
 DELIVERY = "receiver, shipping_point, contact, phone, terms, carrier"
 TEXT = {  # всё, что было в этих таблицах до 0279
     "shipments": f"id, number, version, status, customer, {DELIVERY}, inherited_fields, delivery_snapshot_at",
@@ -45,7 +45,7 @@ def _rows(engine):
 
 @pytest.fixture(scope="module")
 def seeded(tmp_path_factory):
-    """База на 0273: строки во всех таблицах и четыре заказчика — двое с одним названием и разными ИНН, третий без ИНН."""
+    """База на 0274: строки во всех таблицах и четыре заказчика — двое с одним названием и разными ИНН, третий без ИНН."""
     path = tmp_path_factory.mktemp("customers-0279") / "seeded.db"
     with pytest.MonkeyPatch.context() as patch:
         patch.delenv("ERP_DATABASE_URL", raising=False)
