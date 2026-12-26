@@ -7,6 +7,7 @@ from __future__ import annotations
 import io
 import json
 import subprocess
+import threading
 from datetime import timedelta
 from io import BytesIO
 from uuid import UUID, uuid4
@@ -15,9 +16,10 @@ import pytest
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
 from sqlalchemy import select, update
+from sqlalchemy.orm import sessionmaker
 
 from app.modules.warehouse import receipt_llm, receipt_ocr, scan_jobs_api, scan_reading, scan_recognition
-from app.modules.warehouse.infrastructure import WarehouseReceiptFileRow
+from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork, WarehouseReceiptFileRow
 from app.modules.warehouse.receipt_scan import NO_TEXT, RecognisedUpd
 from app.modules.warehouse.scan_jobs import ScanJobRow
 from app.modules.warehouse.scan_reading import (
@@ -27,9 +29,11 @@ from app.shared.clock import shop_ago, shop_now
 from app.shared.doc_reader import pages as doc_pages
 from app.shared.doc_reader import reader, transport
 from app.shared.doc_reader.transport import Cause, LlmConfig, LlmError
+from app.shared.identity import Actor
 from app.shared.pdf_text import PdfLimitExceeded
 from tests.identity.test_api_tokens import _csrf, tokens_api  # noqa: F401  (fixture)
 from tests.pdf_samples import identity_pdf
+from tests.test_api_workers import two_processes  # noqa: F401  (fixture)
 from tests.warehouse.test_receipt_llm import (  # noqa: F401  (fixtures)
     CONFIG, ELECTRONIC, KEY, PAGE_1, PAGE_2, SETTINGS, _png, _reply, api, stand,
 )
@@ -478,3 +482,32 @@ def test_the_agents_poll_is_what_picks_it_up(queue, monkeypatch):  # noqa: F811
     admin, agent, _clock, _sessions = queue
     job = _new_job(admin)  # the agent's PC is known to the server
     assert _claim(agent) == job and len(called) == 1
+
+
+def test_two_processes_asking_at_once_queue_one_reading(two_processes):  # noqa: F811
+    first, second = two_processes
+    file_id, now = uuid4(), shop_now()
+    kept = reading_json(ScanReading(RecognisedUpd(), note=NO_TEXT, causes=(Cause("timeout", "main", 1),)))
+    with first.begin() as connection:
+        connection.execute(WarehouseReceiptFileRow.__table__.insert().values(
+            id=file_id, file_name="upd.pdf", content_type="application/pdf", size=3, content=b"%PD", uploaded_by="Агент", uploaded_at=now, recognition=kept))
+        connection.execute(ScanJobRow.__table__.insert().values(
+            id=uuid4(), status="done", requested_by="Кладовщик", created_at=now, claimed_at=now, finished_at=now, file_id=file_id, error="", result="{}"))
+    factories = [(lambda sessions=sessionmaker(bind=engine, expire_on_commit=False): SqlAlchemyWarehouseUnitOfWork(sessions)) for engine in (first, second)]
+    start, jobs = threading.Barrier(2, timeout=10), []
+
+    def press(index: int) -> None:
+        start.wait()
+        jobs.append(scan_recognition.reread(factories[index](), file_id, Actor(id=uuid4(), name="Кладовщик", department="Склад"), now).id)
+
+    threads = [threading.Thread(target=press, args=(index,)) for index in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(15)
+    assert len(jobs) == 2 and jobs[0] == jobs[1]
+    with first.connect() as connection:
+        waiting = connection.execute(select(ScanJobRow.id).where(ScanJobRow.file_id == file_id, ScanJobRow.result == "")).scalars().all()
+        assert waiting == [jobs[0]]
+        marked = json.loads(connection.execute(select(WarehouseReceiptFileRow.recognition)).scalar_one())
+        assert marked.pop("reread") == str(jobs[0]) and marked == json.loads(kept)
