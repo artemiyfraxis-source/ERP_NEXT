@@ -79,7 +79,8 @@ def required(document: Mapping | None, position: int) -> Required:
         values = {_text(item.get(key)) for item in ends} - {""}
         return values.pop() if len(values) == 1 else ""
     terminals = tuple(dict.fromkeys(_text(item.get("art")) for item in ends if _text(item.get("art"))))
-    height = one("crimpHeight")
+    # A wire the base's cells give nothing (`gap`) has no height, and the one of the other wire is not the height of the operation.
+    height = "" if any(item.get("gap") for item in ends) else one("crimpHeight")
     notes = {_text(item.get("crimpHeightNote")) for item in ends if _text(item.get("crimpHeight")) == height} - {""} \
         if height else set()
     return Required(terminals=terminals, applicator=one("applicator"), crimp_height=height,

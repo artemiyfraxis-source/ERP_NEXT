@@ -7,10 +7,11 @@ from app.shared.article_key import BOUNDARY_MARK, COMMA_MARK, DOT_MARK
 from app.modules.references.technology import (
     TerminalRecord,
     OperationWorkload,
+    UNKNOWN_WORDS,
     WireWorkload,
     calculate_operation_time,
     WireSection,
-    crimp_entry,
+    entry_for,
     fold_wire_section,
     SeveralTerminals,
     _article_key,
@@ -18,7 +19,7 @@ from app.modules.references.technology import (
     find_terminal_records,
     matching_terminal_records,
     operation_minutes,
-    parse_crimp_profiles,
+    read_crimp_cell,
     resolve_terminal,
     scaled_crimp_height,
     terminal_record_for_section,
@@ -40,14 +41,13 @@ def test_folded_wire_uses_doubled_cross_section_for_crimp_selection():
 
 
 def test_crimp_profile_prefers_exact_awg_over_range_and_keeps_pull_force():
-    text = "28–22 AWG: 0,65 - 0,85 (4,9 Н); 24 AWG: 0,76 - 0,81 (29,3 Н)"
-    profiles = parse_crimp_profiles(text)
-    selected = crimp_entry(text, 24)
+    cell = read_crimp_cell("28–22 AWG: 0,65 - 0,85 (4,9 Н); 24 AWG: 0,76 - 0,81 (29,3 Н)")
+    selected = entry_for(cell, WireSection(24, Decimal("0.2")))
 
-    assert len(profiles) == 2
-    assert selected.height == "0,76 - 0,81"
+    assert len(cell.entries) == 2
+    assert selected.value == "0,76 - 0,81"
     assert selected.pull_force == "29,3"
-    assert selected.range is False
+    assert selected.ranged is False
 
 
 def test_terminal_row_prefers_exact_section_over_compatible_range():
@@ -304,11 +304,13 @@ def test_thinner_wire_pull_is_the_smaller_of_pick_and_own_value():
     item = resolve_terminal((MOLEX, *low), "39000079", (wire_section("1,0 мм²"),)).by_section[0]
     assert (item.pull_force, item.pull_own_awg, item.pull_maker) == ("50", 0, "Molex")
     assert item.pull_note == "по сечению, как у других контактов Molex"
-    # Non-numeric own value: ignored, the pick stays; non-numeric and no pick: nothing.
-    text = replace(MOLEX, pull_force_min="по аппликатору")
-    pick = (_contact_18("M-1", "Molex", "108"),)
-    assert resolve_terminal((text, *pick), "39000079", (wire_section("1,0 мм²"),)).by_section[0].pull_force == "108"
-    assert resolve_terminal((text,), "39000079", (wire_section("1,0 мм²"),)).by_section[0].pull_force == ""
+    # Words instead of the own value: the cell is not for one wire, so no pick and no calculated height stand beside its reason (coordinator 23.12.2026;
+    # before it the pick was printed). No own value: the pick.
+    pick, text = (_contact_18("M-1", "Molex", "108"),), replace(MOLEX, pull_force_min="по аппликатору")
+    for records in ((text, *pick), (text,)):
+        held = resolve_terminal(records, "39000079", (wire_section("1,0 мм²"),)).by_section[0]
+        assert (held.crimp_height, held.pull_force, held.gap) == ("", "", UNKNOWN_WORDS)
+    assert resolve_terminal((replace(MOLEX, pull_force_min=""), *pick), "39000079", (wire_section("1,0 мм²"),)).by_section[0].pull_force == "108"
     # A thicker wire keeps the pick as before, the own value is not consulted.
     thick = resolve_terminal((replace(MOLEX, awg_from="18", awg_to="18", crimp_height="18 AWG: 1,10 - 1,20", pull_force_min="18 AWG: 30"),
                               replace(_contact_18("M-1", "Molex", "40"), pull_force_min="16 AWG: 40")), "39000079", (WireSection(16, Decimal("1.31")),)).by_section[0]

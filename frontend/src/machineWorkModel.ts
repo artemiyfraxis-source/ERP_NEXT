@@ -125,7 +125,8 @@ export function lineNeeds(line: QueueLine | null, keys: ReadonlySet<string> | nu
     const wire = one(distinct(crimp.map((item) => item.wire)));
     const contact = one(distinct(crimp.map((item) => item.terminal)));
     const applicator = one(distinct(crimp.map((item) => item.applicator)));
-    const height = one(distinct(crimp.map((item) => item.crimp_height)));
+    // Один провод шага без нормы (`gap`) — высоты у шага нет: высота другого провода не его.
+    const height = crimp.some((item) => item.gap) ? "" : one(distinct(crimp.map((item) => item.crimp_height)));
     if (wire) result.needs.wire = { kind: "name", text: wire, applicator: false };
     if (contact) result.needs.contact = { kind: "name", text: contact, applicator: false };
     if (applicator) {

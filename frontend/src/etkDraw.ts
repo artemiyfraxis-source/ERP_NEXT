@@ -1687,6 +1687,8 @@ export type EtkCrimpEnd = {
   applicator?: string; crimpHeight?: string; pullForce?: string; strip?: string;
   /** Норма вне таблицы производителя (владелец 10.12.2026): как рассчитана — «расчётная: … +10 % / −10 % …», «по сечению, как у других контактов JST». */
   crimpHeightNote?: string; pullForceNote?: string;
+  /** Почему у провода нет нормы: ячейка базы не для одного провода. Высота соседней записи — не его высота. */
+  gap?: string;
 };
 
 export function etkCrimpEnds(fields: Row): EtkCrimpEnd[] {
@@ -1696,6 +1698,7 @@ export function etkCrimpEnds(fields: Row): EtkCrimpEnd[] {
     pullForce: str(item.pullForce), strip: str(item.strip),
     ...(str(item.crimpHeightNote).trim() ? { crimpHeightNote: str(item.crimpHeightNote).trim() } : {}),
     ...(str(item.pullForceNote).trim() ? { pullForceNote: str(item.pullForceNote).trim() } : {}),
+    ...(str(item.gap).trim() ? { gap: str(item.gap).trim() } : {}),
   }));
 }
 

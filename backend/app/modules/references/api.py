@@ -137,6 +137,7 @@ class TerminalResolutionPayload(BaseModel):
     wires: list[str] = Field(min_length=1, max_length=200)
     gost_awg: dict[str, int] = Field(default_factory=dict)
     folded: bool = False
+    together: bool = False  # two wires in one contact (`technology.resolve_terminal`)
 
 
 class SupplymapSnapshotPayload(BaseModel):
@@ -360,11 +361,14 @@ def resolve_terminal_norm(
         (TerminalRecord.from_fields(record.fields, archived=record.id in shelved) for record in records),
         payload.article,
         sections,
+        together=payload.together,
     )
+    # `gap` — why the cells of the base give one wire nothing: only then the key, and no number beside it.
     return {
         "applicator": result.applicator,
         "crimp_height": result.crimp_height,
         "pull_force": result.pull_force,
+        **({"gap": result.gap} if result.gap else {}),
         "by_section": [
             {
                 "section": item.section,
@@ -373,6 +377,7 @@ def resolve_terminal_norm(
                 "applicator": item.applicator,
                 "range_only": item.range_only,
                 "found": item.found,
+                **({"gap": item.gap} if item.gap else {}),
             }
             for item in result.by_section
         ],
