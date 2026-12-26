@@ -194,6 +194,27 @@ it("offers the latest open shipment with the same delivery as «Куда упа�
   expect(writes[0].body).toMatchObject({ project: "П", ship: false, shipment_id: "p2", shipment_version: 5, lines: [{ good_id: "g1", quantity: "5" }] });
 });
 
+it("упаковка в существующую: «перепечатайте PL, DN…» не теряется ни при «Повторить», ни при «Не повторять»", async () => {
+  const target = openPl("p1", "PLП-1", "2026-12-01T10:00:00");
+  const options = { items: [{ item_index: "КБ1", effective: delivery }], failAt: "/boxes" as string | undefined, shipResult: { shipment: { ...target, version: 8 }, shipped: false, closed: false, why: "", replayed: false, added: true, reissued: true, warning: "Проверьте УПД № 599" } };
+  stub(options);
+  show([row], [target]);
+  fireEvent.change(await screen.findByLabelText("Сколько упаковать КБ1"), { target: { value: "5" } });
+  fireEvent.change(screen.getByLabelText("Габариты, место 1"), { target: { value: "40х30х20" } });
+  const add = await screen.findByRole("button", { name: "Добавить в PLП-1 · 5 шт" });
+  await waitFor(() => expect(add).toBeEnabled());
+  fireEvent.click(add);
+  const words = "Состав PL/DN изменился — перепечатайте PL, DN и этикетки коробов. Проверьте УПД № 599";
+  const retry = await screen.findByRole("button", { name: "Повторить: Короба" });
+  expect(screen.getByText(words)).toBeInTheDocument();
+  const first = calls.find((call) => call.url.endsWith("/boxes"))!.body;
+  options.failAt = undefined;
+  fireEvent.click(retry);
+  expect(await screen.findByText(new RegExp(`^Упаковано: .*${words}$`))).toBeInTheDocument();
+  expect(screen.queryByText(words)).toBeNull();  // слова ушли в сообщение об успехе, второй раз не стоят
+  expect(calls.filter((call) => call.url.endsWith("/boxes")).at(-1)!.body).toEqual(first);
+});
+
 it("«Новая отправка» packs as before; an own layout keeps the earlier places of the target", async () => {
   stub({ items: [{ item_index: "КБ1", effective: delivery }] });
   show([row], [openPl("p1", "PLП-1", "2026-12-01T10:00:00")]);

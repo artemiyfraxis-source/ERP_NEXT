@@ -1,4 +1,5 @@
 import { cleanup, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ItemAddressee, ProjectAddressee, Shipment } from "./api";
 import { DispatchCard } from "./DispatchCard";
@@ -228,6 +229,62 @@ describe("слова сервера не теряются", () => {
     FORMS["Данные отправки"].open();
     press("Взять данные КБ");
     expect(await screen.findByText(text)).toBeInTheDocument();
+  });
+});
+
+describe("упаковка: «Повторить» шлёт то, что собрано при первом нажатии", () => {
+  const second = { ...row, item_index: "КБ2", good_id: "g2" } as IntakeRow;
+  /** Экран перечитывает строки: КБ1 упакована целиком и из выбора ушла; `left` — что осталось. */
+  function Host({ left }: { left: IntakeRow[] }) {
+    const [rows, setRows] = useState<IntakeRow[]>([row, second]);
+    return <PackWindow project={PROJECT} rows={rows} shipments={[]} rights={{ canEdit: true, canManage: false, canWarehouse: true, canUnship: false }} reload={async () => setRows(left)} close={vi.fn()} />;
+  }
+  const own = { ...FULL, terms: "САМОВЫВОЗ", carrier: "", shipping_point: "" };
+  const headOf = (call: Call) => { const { version: _version, ...fields } = call.body; return fields; };
+  const heads = () => writes().filter((call) => call.url.endsWith("/head"));
+  const start = async (left: IntakeRow[]) => {
+    answer = (call) => call.url.includes("item-addressees") ? json({ project: PROJECT, items: [item(own), item(BLANK, "КБ2")] })
+      : call.url.includes("project-ship") ? json({ shipment: { ...shipment(own), version: 1 }, warning: "Прежняя доставка осталась в упакованных отправках: PL901К.2-1" })
+      : call.url.endsWith("/head") && heads().length === 1 ? json({ detail: "нет связи" }, 503) : undefined;
+    render(<Host left={left} />);
+    await waitFor(() => expect(screen.getByLabelText("Способ доставки")).toHaveValue("САМОВЫВОЗ"));
+    fireEvent.change(screen.getByLabelText("Сколько упаковать КБ1"), { target: { value: "6" } });
+    fireEvent.change(screen.getByLabelText("Организация"), { target: { value: "ООО «Другая»" } });
+    press(/^Упаковать 6 шт/);
+    await screen.findByRole("button", { name: "Повторить: Данные отправки" });
+  };
+
+  it("КБ упакована целиком, осталась другая без доставки: способ и ТК заказчика в повтор не попадают", async () => {
+    await start([second]);
+    expect(screen.getByLabelText("Способ доставки")).toHaveValue("САМОВЫВОЗ");
+    press("Повторить: Данные отправки");
+    await waitFor(() => expect(heads()).toHaveLength(2));
+    expect(headOf(heads()[0])).toEqual({ receiver: "ООО «Другая»" });
+    expect(headOf(heads()[1])).toEqual(headOf(heads()[0]));
+  });
+
+  it("упаковывать больше нечего: форма с «Повторить» остаётся, повтор тот же", async () => {
+    await start([]);
+    press("Повторить: Данные отправки");
+    await waitFor(() => expect(heads()).toHaveLength(2));
+    expect(headOf(heads()[1])).toEqual(headOf(heads()[0]));
+    expect(await screen.findByText(/^Упаковано: .*Прежняя доставка осталась/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Повторить/ })).toBeNull();
+  });
+
+  it.each([["осталась другая КБ", [second]], ["ничего не осталось", []]])("«Не повторять» (%s): слова сервера, сказанные до сбоя, остаются на экране", async (_name, left) => {
+    await start(left as IntakeRow[]);
+    press("Не повторять");
+    expect(screen.queryByRole("button", { name: /^Повторить/ })).toBeNull();
+    expect(screen.getByText("Прежняя доставка осталась в упакованных отправках: PL901К.2-1")).toBeInTheDocument();
+  });
+
+  it("поправленное после сбоя уходит поправленным", async () => {
+    await start([second]);
+    fireEvent.change(screen.getByLabelText("Организация"), { target: { value: "АО «Третья»" } });
+    press("Повторить: Данные отправки");
+    await waitFor(() => expect(heads()).toHaveLength(2));
+    expect(headOf(heads()[1])).toEqual({ receiver: "АО «Третья»" });
   });
 });
 
