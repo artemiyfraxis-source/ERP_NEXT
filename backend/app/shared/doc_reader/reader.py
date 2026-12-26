@@ -10,6 +10,8 @@
 * A seller's or buyer's ИНН failing its check digits gets the valid ИНН of the document's own text beside it
   (`with_text_inns`: the text layer here, tesseract's page in the warehouse) — `closing` puts the misread one right
   by them (27.10.2026: the model read «5256004951» off «5256084961»).
+* The text call failed and the caller allows it (`read_closing(pages_after_text=True)`, the warehouse, 26.12.2026: 5- and
+  7-page electronic УПД no model answered as one text) — the same document page by page, in the time kept for it.
 * A page neither model read stays None: the warehouse reads it by tesseract, the registry names it in the remarks.
 
 The whole document has `budget` seconds (the warehouse screen waits four minutes; the registry reads in the
@@ -23,30 +25,37 @@ import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.shared.inn import inn_valid, inns_in_text
 from app.shared.pdf_text import PdfLimitExceeded, pdf_text
 
 from . import closing
-from .transport import CALL_TIMEOUT, LlmConfig, ask, json_options
+from .transport import CALL_TIMEOUT, Cause, LlmConfig, ask, json_options
 
 MIN_TEXT_LETTERS = 200  # fewer Cyrillic letters — a scan without a real text layer
 PARALLEL = 4
 DOCUMENT_BUDGET = 200.0  # seconds for a whole document by default (the warehouse screen's wait)
+PAGES_TIME = 80.0  # of it, kept from a text call for reading the pages when no model answers the text
+PAGES_LEAST = 60.0  # the pages get this much even when drawing them took long
 
 log = logging.getLogger(__name__)
 
 
-def text_layer(content: bytes) -> str:
-    """The PDF's own text when it is a real one (an electronic document, not a scan); '' otherwise."""
+def text_layer_or_why(content: bytes) -> tuple[str, str]:
+    """(the PDF's own text when it is a real one, the code of what stopped the reading of it — «» for a plain scan)."""
     try:
         text = pdf_text(content)
     except PdfLimitExceeded:
-        return ""
+        return "", "text_too_heavy"
     except Exception:  # noqa: BLE001 — a broken text layer only means «read the pictures»
-        return ""
-    return text if len(re.findall("[А-Яа-яЁё]", text or "")) >= MIN_TEXT_LETTERS else ""
+        return "", "text_damaged"
+    return (text if len(re.findall("[А-Яа-яЁё]", text or "")) >= MIN_TEXT_LETTERS else ""), ""
+
+
+def text_layer(content: bytes) -> str:
+    """The PDF's own text when it is a real one (an electronic document, not a scan); '' otherwise."""
+    return text_layer_or_why(content)[0]
 
 
 @dataclass(frozen=True)
@@ -55,6 +64,7 @@ class PageAnswer:
     data: dict | None  # the model's JSON; None — no model read the page
     model: str = ""
     error: str = ""
+    causes: tuple[Cause, ...] = ()  # why no model read it, with the page's number
 
 
 def _row_numbers(data: Mapping) -> list[int]:
@@ -77,7 +87,8 @@ def numbering_gap(data: Mapping) -> bool:
 
 
 def read_page(config: LlmConfig, jpeg: bytes, page: int, deadline: float, clock: Callable[[], float] = time.monotonic,
-              gap_retry: bool = True, *, prompt: str, call_timeout: float = CALL_TIMEOUT) -> PageAnswer:
+              gap_retry: bool = True, *, prompt: str, call_timeout: float = CALL_TIMEOUT,
+              fallback_time: float = 0.0) -> PageAnswer:
     """One page through the main model (one retry on 5xx / timeout), then the fallback model. A reading whose row
     numbers have a gap is read once more; the reading with more rows wins."""
     messages = [{"role": "user", "content": [
@@ -85,27 +96,30 @@ def read_page(config: LlmConfig, jpeg: bytes, page: int, deadline: float, clock:
         {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
     ]}]
     answer = ask(config, messages, json_options(config), deadline=deadline, label=f"стр. {page}", clock=clock,
-                 call_timeout=call_timeout)
+                 call_timeout=call_timeout, fallback_time=fallback_time)
     if answer.data is None:
-        return PageAnswer(page, None, error=answer.error)
+        return PageAnswer(page, None, error=answer.error, causes=tuple(replace(cause, page=page) for cause in answer.causes))
     if gap_retry and numbering_gap(answer.data):
         log.info("Документ: модель %s, стр. %d — пропуск в номерах строк %s, читаю ещё раз", answer.model, page,
                  _row_numbers(answer.data))
-        again = read_page(config, jpeg, page, deadline, clock, gap_retry=False, prompt=prompt, call_timeout=call_timeout)
+        again = read_page(config, jpeg, page, deadline, clock, gap_retry=False, prompt=prompt, call_timeout=call_timeout,
+                          fallback_time=fallback_time)
         if again.data is not None and len(_row_numbers(again.data)) > len(_row_numbers(answer.data)):
             return again
     return PageAnswer(page, answer.data, model=answer.model)
 
 
 def read_pages(config: LlmConfig, jpegs: Sequence[bytes], *, prompt: str, clock: Callable[[], float] = time.monotonic,
-               budget: float = DOCUMENT_BUDGET, call_timeout: float = CALL_TIMEOUT) -> list[PageAnswer]:
+               budget: float = DOCUMENT_BUDGET, call_timeout: float = CALL_TIMEOUT,
+               fallback_time: float = 0.0) -> list[PageAnswer]:
     """Every page at once (≤ PARALLEL calls), answers in page order."""
     if not jpegs:
         return []
     deadline = clock() + budget
     with ThreadPoolExecutor(max_workers=min(PARALLEL, len(jpegs)), thread_name_prefix="doc-llm") as pool:
         return list(pool.map(
-            lambda pair: read_page(config, pair[1], pair[0], deadline, clock, prompt=prompt, call_timeout=call_timeout),
+            lambda pair: read_page(config, pair[1], pair[0], deadline, clock, prompt=prompt, call_timeout=call_timeout,
+                                   fallback_time=fallback_time),
             enumerate(jpegs, start=1)))
 
 
@@ -114,7 +128,7 @@ def read_text(config: LlmConfig, prompt: str, *, clock: Callable[[], float] = ti
     """An electronic document: the prompt carries its text layer, no pictures — one call."""
     answer = ask(config, [{"role": "user", "content": prompt}], json_options(config), deadline=clock() + budget,
                  label="текст PDF", clock=clock, call_timeout=call_timeout)
-    return PageAnswer(1, answer.data, model=answer.model, error=answer.error)
+    return PageAnswer(1, answer.data, model=answer.model, error=answer.error, causes=answer.causes)
 
 
 def misread_inn(data: Mapping | None, keys: Sequence[str] = ("sellerInn", "buyerInn")) -> bool:
@@ -144,6 +158,7 @@ class ClosingReading:
     source: str = ""  # «text» | «pages» | «» (nothing to read)
     models: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
+    causes: tuple[Cause, ...] = ()  # the same failures as codes: of the text call (page 0), then of the pages
 
     @property
     def read(self) -> bool:
@@ -163,20 +178,32 @@ class ClosingReading:
 
 def read_closing(config: LlmConfig, *, text: str, pictures: Callable[[], list[bytes]], tag: str = "",
                  types: Sequence[str] | None = None, clock: Callable[[], float] = time.monotonic,
-                 budget: float = DOCUMENT_BUDGET, call_timeout: float = CALL_TIMEOUT) -> ClosingReading:
+                 budget: float = DOCUMENT_BUDGET, call_timeout: float = CALL_TIMEOUT, fallback_time: float = 0.0,
+                 pages_after_text: bool = False) -> ClosingReading:
     """One closing document: `text` — its text layer (`text_layer`; '' — a scan), `pictures` — its pages as JPEGs,
-    asked for only when there is no text. `types` — the stock's item types (the warehouse fields of a row)."""
+    asked for only when there is no text — or, with `pages_after_text`, when no model answered it. `types` — the stock's
+    item types (the warehouse fields of a row). `fallback_time` — `transport.ask`, for the pages."""
+    failed = None
     if text:
-        answer = read_text(config, closing.prompt(tag, text, types=types), clock=clock, budget=budget,
+        ends = clock() + budget
+        answer = read_text(config, closing.prompt(tag, text, types=types), clock=clock,
+                           budget=max(budget - PAGES_TIME, budget / 2) if pages_after_text else budget,
                            call_timeout=call_timeout)
-        return ClosingReading((with_text_inns(answer.data, text),), "text", (answer.model,),
-                              (answer.error,) if answer.error else ())
-    jpegs = pictures()
+        failed = ClosingReading((with_text_inns(answer.data, text),), "text", (answer.model,),
+                                (answer.error,) if answer.error else (), answer.causes)
+        if failed.read or not pages_after_text:
+            return failed
+        jpegs = pictures()
+        budget = max(ends - clock(), min(PAGES_LEAST, budget))
+    else:
+        jpegs = pictures()
     if not jpegs:
-        return ClosingReading()
+        return failed or ClosingReading()
     answers = read_pages(config, jpegs, prompt=closing.prompt(tag, types=types, page=True), clock=clock,
-                         budget=budget, call_timeout=call_timeout)
+                         budget=budget, call_timeout=call_timeout, fallback_time=fallback_time)
     return ClosingReading(
-        tuple(answer.data for answer in answers), "pages", tuple(answer.model for answer in answers if answer.model),
-        tuple(f"стр. {answer.page}: {answer.error}" for answer in answers if answer.error),
+        tuple(with_text_inns(answer.data, text) for answer in answers) if text else tuple(answer.data for answer in answers),
+        "pages", tuple(answer.model for answer in answers if answer.model),
+        (failed.errors if failed else ()) + tuple(f"стр. {answer.page}: {answer.error}" for answer in answers if answer.error),
+        (failed.causes if failed else ()) + tuple(cause for answer in answers for cause in answer.causes),
     )

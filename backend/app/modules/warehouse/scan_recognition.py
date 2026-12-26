@@ -6,6 +6,11 @@ runs as a background task (`recognise_job`), and the screen polls the job until 
 keeps its own reading (`scan_reading`, since 26.10.2026 by the ERP's document reader, `app.shared.doc_reader`), so a
 merge of sheets combines the kept readings — re-merged and re-checked as one document — and reads nothing again.
 
+No reading is final (26.12.2026). `reread` queues the same stored file once more: a new done job, the file marked for
+it (`REREAD` in the kept JSON — the old reading stays until the new one is in, and stays for good when that one is
+worse). `pick_up_lost` starts a job whose process died before its answer while no screen polls it. What a reading lacks
+and why is `failure` in the answer (`scan_reading.failure`), beside the note.
+
 The answer — `{scan_file, recognised: {supplier, inn, upd_number, upd_date, invoice_number, invoice_date}, lines:
 [{article, name, upd_name, item_type, manufacturer, quantity, unit, packs, pack, pack_kind, supplier_code, source}],
 note}` (`name` — our short name when a model gave one, `upd_name` — as printed; `remark` beside them when the PDF has
@@ -17,13 +22,20 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from uuid import UUID
 
 from fastapi import Request
+from sqlalchemy import select, update
 
+from app.shared.clock import shop_ago
+from app.shared.doc_reader.transport import Cause
 from app.shared.file_types import sniffed_type
+from app.shared.identity import Actor
 from app.shared.inn import OWN_INNS, inn_valid
 from app.shared.pdf_remark import undecoded_text
 from app.workflows.edo_receipt import EdoDelivery
@@ -32,8 +44,9 @@ from app.workflows.stock_receipt import known_articles, upd_document
 
 from . import receipt_learning, receipt_llm
 from .application import UnitOfWork
-from .domain import RECEIPT_SCAN_PATH
-from .receipt_scan import NO_TEXT, RecognisedUpd, parse_upd_text
+from .domain import RECEIPT_SCAN_PATH, WarehouseValidationError
+from .infrastructure import WarehouseReceiptFileRow
+from .receipt_scan import NO_TEXT, RECOGNISED_KINDS, RecognisedUpd, parse_upd_text
 from .reference_fields import item_types
 from .receipts_application import (
     keep_scan_recognition,
@@ -41,12 +54,30 @@ from .receipts_application import (
     scan_recognition,
     upd_llm_settings,
 )
-from .scan_jobs import DONE, ScanJob, recognition_try_lock, save_result, stored_result
-from .scan_reading import ScanReading, merge_readings, read_scan, reading_from_json, reading_json
+from .scan_jobs import DONE, ScanJob, ScanJobRow, add_done_job, get_job, recognition_try_lock, save_result, stored_result
+from .scan_reading import (
+    NO_HEADER,
+    SERVER,
+    ScanReading,
+    failure,
+    merge_readings,
+    read_scan,
+    reading_from_json,
+    reading_json,
+    why,
+)
 from .upd_lines import line_answer, line_from_item, snap_articles
 
 OCR_LINES = "Строки прочитаны со скана ({count}) — сверьте артикулы и количество"
 FAILED = "УПД не удалось распознать — заполните вручную"
+CRASHED = "crashed"
+REREAD = "reread"  # in the kept JSON: the job this file is read again for
+KEPT_OLD = "Прочитать заново не удалось ({why}) — показано прежнее чтение"
+NOT_A_SCAN = "Заново читается только скан УПД: PDF, JPG или PNG"
+NO_FILE = "Скан не найден — загрузите его заново"
+# A job is lost when nothing answered it for longer than any reading takes; an old one is nobody's any more.
+LOST_AFTER, LOST_UNTIL = timedelta(minutes=10), timedelta(days=7)
+LOST_EVERY = 60.0  # seconds between two looks of one process
 log = logging.getLogger(__name__)
 
 
@@ -132,7 +163,7 @@ def scan_answer(sources: ScanSources, link: str, reading: ScanReading) -> dict:
                                                                   sources.references))
         lines = [{**line_answer(line), "original": line_answer(raw)} for line, raw in zip(read, reading.lines)]
         read_note = OCR_LINES.format(count=len(lines))
-        note = f"Шапка не распознана — заполните вручную. {read_note}" if note == NO_TEXT else note or read_note
+        note = f"{NO_HEADER}. {read_note}" if note in (NO_TEXT, NO_HEADER) else note or read_note
     if document is None:
         for remark in (reading.warning, inn.remark):
             if remark:
@@ -146,7 +177,8 @@ def scan_answer(sources: ScanSources, link: str, reading: ScanReading) -> dict:
     return _learning_answer(sources, {"scan_file": link, "recognised": recognised_dict(found), "lines": lines,
                                       "source_supplier": source_supplier, "note": note,
                                       **({"missing": reading.missing} if reading.missing and own else {}),
-                                      **({"remark": remark} if remark else {})})
+                                      **({"remark": remark} if remark else {}),
+                                      **({"failure": failed} if own and (failed := failure(reading)) else {})})
 
 
 def _learning_answer(sources: ScanSources, answer: dict) -> dict:
@@ -220,6 +252,89 @@ def readings_kept(uow_factory: Callable[[], UnitOfWork], files: list[UUID]) -> b
     return all(reading_from_json(scan_recognition(uow_factory(), file_id)) is not None for file_id in files)
 
 
+def _marked(kept: str) -> tuple[dict, str]:
+    """(the kept JSON, the job its file is to be read again for — «» none)."""
+    try:
+        data = json.loads(kept) if kept else {}
+    except ValueError:
+        data = {}
+    return (data, str(data.get(REREAD) or "")) if isinstance(data, dict) else ({}, "")
+
+
+def reread(uow: UnitOfWork, file_id: UUID, actor: Actor, now: datetime) -> ScanJob:
+    """«Прочитать заново»: a done job on the same stored file. A job of that file still waiting for its answer is given
+    back instead — two presses, two people, one reading. KeyError — no such file; WarehouseValidationError — not a scan."""
+    with uow:
+        session = uow.session
+        # A write first: it serializes two requests on PostgreSQL and takes SQLite's writer before any read.
+        held = session.execute(update(WarehouseReceiptFileRow).where(WarehouseReceiptFileRow.id == file_id)
+                               .values(size=WarehouseReceiptFileRow.size).execution_options(synchronize_session=False))
+        if not held.rowcount:
+            raise KeyError(NO_FILE)
+        kind, kept = session.execute(select(WarehouseReceiptFileRow.content_type, WarehouseReceiptFileRow.recognition)
+                                     .where(WarehouseReceiptFileRow.id == file_id)).one()
+        jobs = session.execute(select(ScanJobRow.id, ScanJobRow.purpose, ScanJobRow.result).where(
+            ScanJobRow.file_id == file_id, ScanJobRow.kind == "scan", ScanJobRow.status == DONE).order_by(ScanJobRow.created_at)).all()
+        if kind not in RECOGNISED_KINDS or any(job.purpose != "upd" for job in jobs):
+            raise WarehouseValidationError(NOT_A_SCAN)
+        waiting = next((job.id for job in jobs if not job.result), None)
+        if waiting is None:
+            job = add_done_job(session, file_id=file_id, requested_by=actor.name, now=now)
+            if kept:
+                data, _ = _marked(kept)
+                uow.receipts.keep_recognition(file_id, json.dumps({**data, REREAD: str(job.id)}, ensure_ascii=False))
+            uow.commit()
+            return job
+    return get_job(uow, waiting, now=now)
+
+
+def _read_again(uow_factory: Callable[[], UnitOfWork], job: ScanJob, kept: str,
+                config: Callable[[], receipt_llm.LlmConfig]) -> tuple[ScanReading, str]:
+    """The file read once more and the better reading kept: (it, a remark when that is the old one)."""
+    old = reading_from_json(kept)
+    found = scan_file(uow_factory(), job.file_id)
+    content = found[1] if found else b""
+    try:
+        new = read_scan(content, sniffed_type(content), config(), item_types(uow_factory()))
+    except Exception:  # noqa: BLE001 — the old reading is still there
+        log.exception("Повторное чтение скана УПД по заданию %s не удалось", job.id)
+        new = ScanReading(RecognisedUpd(), note=NO_TEXT, causes=(Cause(CRASHED, SERVER),))
+
+    def worth(reading: ScanReading) -> tuple:
+        return bool(reading.lines), not reading.failed, not reading.found.empty, len(reading.lines)
+
+    stays = old is not None and new.failed and worth(old) > worth(new)
+    keep_scan_recognition(uow_factory(), job.file_id, reading_json(old if stays else new))
+    return (old, KEPT_OLD.format(why=why(new.causes))) if stays else (new, "")
+
+
+_last_look = [0.0]
+_look = threading.Lock()
+
+
+def pick_up_lost(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, now: datetime,
+                 clock: Callable[[], float] = time.monotonic) -> UUID | None:
+    """One job that ended with a file and was never answered (the process died, the screen was closed), read now. Looked
+    for at most every LOST_EVERY seconds; → its id."""
+    with _look:
+        if _last_look[0] and clock() - _last_look[0] < LOST_EVERY:
+            return None
+        _last_look[0] = clock()
+    uow = uow_factory()
+    with uow:
+        lost = uow.session.scalar(
+            select(ScanJobRow.id).join(WarehouseReceiptFileRow, WarehouseReceiptFileRow.id == ScanJobRow.file_id).where(
+                ScanJobRow.status == DONE, ScanJobRow.kind == "scan", ScanJobRow.purpose == "upd", ScanJobRow.result == "",
+                ScanJobRow.finished_at < shop_ago(now, LOST_AFTER), ScanJobRow.finished_at > shop_ago(now, LOST_UNTIL),
+                WarehouseReceiptFileRow.content_type.in_(RECOGNISED_KINDS),
+            ).order_by(ScanJobRow.finished_at.desc()).limit(1))
+    if lost is None:
+        return None
+    log.info("Скан УПД: задание %s осталось без ответа — читается сейчас", lost)
+    recognise_job(uow_factory, sources, get_job(uow_factory(), lost, now=now))
+    return lost
+
+
 def recognise_job(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, job: ScanJob,
                   pages: list[UUID] | None = None) -> None:
     """The background task: the done job's file read (or, for a merge, its sheets' kept readings combined), the
@@ -240,17 +355,24 @@ def recognise_job(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, j
                 settings.append(llm_config(uow_factory))
             return settings[0]
 
+        remark = ""
         try:
-            if pages:
+            kept = "" if pages else scan_recognition(uow_factory(), job.file_id)
+            if _marked(kept)[1] == str(job.id):
+                reading, remark = _read_again(uow_factory, job, kept, config)
+            elif pages:
                 readings = [file_reading(uow_factory, page, config) for page in pages]
                 reading = merge_readings(readings, item_types(uow_factory()))
                 keep_scan_recognition(uow_factory(), job.file_id, reading_json(reading))
             else:
                 reading = file_reading(uow_factory, job.file_id, config)
             answer = scan_answer(sources, link, reading)
+            if remark:
+                answer = {**answer, "note": ". ".join(filter(None, (remark, answer["note"])))}
         except Exception:  # noqa: BLE001 — the storekeeper fills the delivery by hand rather than waits forever
             log.exception("Распознавание скана УПД по заданию %s не удалось", job.id)
-            answer = {"scan_file": link, "recognised": recognised_dict(RecognisedUpd()), "lines": [], "note": FAILED}
+            answer = {"scan_file": link, "recognised": recognised_dict(RecognisedUpd()), "lines": [], "note": FAILED,
+                      "failure": failure(ScanReading(RecognisedUpd(), causes=(Cause(CRASHED, SERVER),)))}
         save_result(uow_factory(), job.id, json.dumps(answer, ensure_ascii=False))
 
 

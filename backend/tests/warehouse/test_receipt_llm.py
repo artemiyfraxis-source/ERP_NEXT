@@ -25,7 +25,7 @@ from app.main import app
 from app.modules.warehouse import receipt_llm, receipt_ocr
 from app.modules.warehouse.receipt_scan import NO_TEXT, PARTLY, RecognisedUpd, parse_upd_text, prd_refs
 from app.modules.warehouse.scan_reading import (
-    MODEL_FAILED, PAGES_FAILED, ScanReading, merge_readings, model_view, read_scan, reading_from_json, reading_json,
+    PAGES_FAILED, ScanReading, merge_readings, model_view, read_scan, reading_from_json, reading_json,
 )
 from app.modules.warehouse.upd_lines import item_line, line_answer
 from app.shared.doc_reader import pages as doc_pages
@@ -37,6 +37,8 @@ from tests.pdf_samples import identity_pdf
 from tests.identity.test_api_tokens import _csrf, _login, tokens_api  # noqa: F401  (fixture)
 
 KEY = "sk-test-0123456789-secret-AbCd"
+BROKEN = "Модель распознавания не ответила: сервис распознавания неисправен, код 500"
+SPARE = " — скан прочитан запасным способом, сверьте строки"
 SETTINGS = "/api/stock/receipts/llm-settings"
 CONFIG = receipt_llm.LlmConfig(base_url="https://llm.example.test/v1", api_key=KEY)
 PAGE_1 = {
@@ -374,7 +376,7 @@ def test_a_page_no_model_read_goes_to_tesseract(api, monkeypatch):
     api(500, 500, 500)
     reading = read_scan(_png(), "image/png", CONFIG)
     assert (reading.found.upd_number, reading.found.supplier) == ("9", "ООО Бета")
-    assert reading.warning == MODEL_FAILED and reading.engine == "tesseract"
+    assert reading.warning == BROKEN + SPARE and reading.engine == "tesseract"
 
 
 def test_without_a_key_the_scan_is_read_by_tesseract_as_before(api, monkeypatch):
@@ -403,13 +405,15 @@ def test_an_electronic_pdf_is_one_text_call_of_the_reader_no_pictures(api, monke
     assert len(reading.pages) == 1 and reading.complete
 
 
-def test_a_text_layer_the_model_did_not_read_falls_back_to_its_rules(api):
+def test_a_text_layer_the_model_did_not_read_falls_back_to_its_rules(api, monkeypatch):
+    monkeypatch.setattr(receipt_ocr.shutil, "which", lambda name: None)  # no page to draw: the pages are not asked
     api(500, 500, 500)
     reading = read_scan(identity_pdf(ELECTRONIC), "application/pdf", CONFIG)
-    assert (reading.found.upd_number, reading.engine, reading.warning) == ("А-17", "текст PDF", MODEL_FAILED)
+    assert (reading.found.upd_number, reading.engine, reading.warning) == ("А-17", "текст PDF", BROKEN)
     assert reading.pages == ()
     without_key = read_scan(identity_pdf(ELECTRONIC), "application/pdf", receipt_llm.LlmConfig())
-    assert (without_key.found.upd_number, without_key.warning, without_key.pages) == ("А-17", "", ()), "as before"
+    assert (without_key.found.upd_number, without_key.warning, without_key.pages) == (
+        "А-17", "В тексте PDF не нашлось строк таблицы", ()), "a header without rows says so"
 
 
 def test_a_page_no_model_read_is_read_by_tesseract_next_to_the_model_pages(api, monkeypatch, tmp_path):
@@ -427,7 +431,7 @@ def test_a_page_no_model_read_is_read_by_tesseract_next_to_the_model_pages(api, 
 
     api(by_page, by_page, by_page)
     reading = read_scan(b"%PDF-1.4 scan", "application/pdf", CONFIG)
-    assert reading.found.upd_number == "А-17" and reading.warning == PAGES_FAILED.format(pages="2")
+    assert reading.found.upd_number == "А-17" and reading.warning == PAGES_FAILED.format(pages="2", why="ключ не принят, код 401")
     assert [line.supplier_code for line in reading.lines][:2] == ["00-0001", "00-0002"] and len(reading.lines) == 3
     assert reading.pages == (PAGE_1, None) and not reading.complete, "the registry learns which page is missing"
     assert reading.engine == "gpt-5.6-luna · tesseract"
