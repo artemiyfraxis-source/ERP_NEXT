@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { failureText } from "./api";
-import { CarrierSelect } from "./carriers";
+import { CARRIERS } from "./carriers";
 import { valueText, type Customer, type CustomerAddress, type CustomerContact, type CustomerValue, type Fields } from "./customersApi";
 import { changedValues, useUnsavedGuard } from "./EditSection";
 import { countLabel } from "./format";
@@ -14,7 +14,7 @@ interface Field {
   key: string; label: string; wide?: boolean; hint?: string; max?: number; area?: boolean; required?: string;
   /** Выбор вместо ввода: значение → слово. */
   options?: Array<[string, string]>;
-  carrier?: boolean; disabled?: boolean; digits?: boolean;
+  disabled?: boolean; keyboard?: "numeric" | "tel";
   /** По каким словам отказа сервера узнать это поле; проверяется по порядку полей. */
   refusal: RegExp;
 }
@@ -103,10 +103,9 @@ export function CustomerForm({ title, action, size, fields: fieldsOf, values: cu
         const change = (event: { target: { value: string } }) => set(field.key, event.target.value);
         return <div key={field.key} className={`cust-field${field.wide ? " wide" : ""}${error ? " invalid" : ""}`}>
           <label htmlFor={inputId}>{field.label}</label>
-          {field.carrier ? <CarrierSelect label={field.label} empty="не задана" value={common.value} disabled={field.disabled} onChange={(value) => set(field.key, value)} />
-            : field.options ? <select {...common} onChange={change}>{field.options.map(([value, word]) => <option key={value} value={value}>{word}</option>)}</select>
+          {field.options ? <select {...common} onChange={change}>{field.options.map(([value, word]) => <option key={value} value={value}>{word}</option>)}</select>
               : field.area ? <textarea {...common} rows={2} maxLength={field.max} onChange={change} />
-                : <input {...common} maxLength={field.max} inputMode={field.digits ? "numeric" : undefined} spellCheck={field.digits ? false : undefined} onChange={change} />}
+                : <input {...common} maxLength={field.max} inputMode={field.keyboard} spellCheck={field.keyboard ? false : undefined} onChange={change} />}
           {note && <small id={`${inputId}-note`} className={error ? undefined : "hint"} role={error ? "alert" : undefined}>{note}</small>}
         </div>;
       })}</div>
@@ -126,16 +125,19 @@ export const nullable = (changed: Values, ...keys: string[]): Fields =>
   Object.fromEntries(Object.entries(changed).map(([key, value]) => [key, keys.includes(key) ? value || null : value]));
 
 export function RequisitesForm({ customer, ...rest }: { customer?: Customer } & Rest) {
+  // ТК не из списка (накопилась раньше) остаётся в выборе как есть.
+  const names = [...new Set([...CARRIERS, ...(customer?.default_carrier ? [customer.default_carrier] : [])])];
+  const carriers: Array<[string, string]> = [["", "не задана"], ...names.map((name): [string, string] => [name, name])];
   return <CustomerForm {...rest} size="m"
     values={{ name: customer?.name ?? "", inn: customer?.inn ?? "", kpp: customer?.kpp ?? "", default_terms: customer?.default_terms ?? "",
       default_carrier: customer?.default_carrier ?? "", comment: customer?.comment ?? "" }}
     adjust={(values, key) => key === "default_terms" && values.default_terms === "САМОВЫВОЗ" ? { ...values, default_carrier: "" } : values}
     fields={(values) => [
       { key: "name", label: "Название", wide: true, max: 512, required: "Укажите название заказчика", refusal: /назван|в своём поле|как заказчика/i },
-      { key: "inn", label: "ИНН", digits: true, max: 20, hint: "10 цифр у организации, 12 у предпринимателя", refusal: /^ИНН|наш собственный/ },
+      { key: "inn", label: "ИНН", keyboard: "numeric", max: 20, hint: "10 цифр у организации, 12 у предпринимателя", refusal: /^ИНН|наш собственный/ },
       { key: "kpp", label: "КПП", max: 20, refusal: /^КПП/ },
       { key: "default_terms", label: "Способ доставки по умолчанию", options: [["", "не задан"], ["САМОВЫВОЗ", "Самовывоз"], ["ДОСТАВКА ТК", "Доставка ТК"]], refusal: /^Способ доставки/ },
-      { key: "default_carrier", label: "ТК по умолчанию", carrier: true, disabled: values.default_terms === "САМОВЫВОЗ",
+      { key: "default_carrier", label: "ТК по умолчанию", options: carriers, disabled: values.default_terms === "САМОВЫВОЗ",
         hint: values.default_terms === "САМОВЫВОЗ" ? "При самовывозе ТК не указывают" : undefined, refusal: /ТК/ },
       { key: "comment", label: "Комментарий", wide: true, area: true, max: 5000, refusal: /^Комментарий/ },
     ]} />;
@@ -153,7 +155,7 @@ export function ContactForm({ contact, addresses, ...rest }: { contact?: Pick<Cu
   const options = addresses.filter((item) => !item.archived_at || item.id === contact?.address_id).map((item): [string, string] => [item.id, item.text]);
   return <CustomerForm {...rest} size="s" values={{ person: contact?.person ?? "", phone: contact?.phone ?? "", address_id: contact?.address_id ?? "" }} fields={() => [
     { key: "person", label: "Получатель", max: 255, required: "Укажите получателя — кого спросить при доставке", refusal: /^Укажите получателя|^Получатель|^Такой получатель|как получателя/ },
-    { key: "phone", label: "Телефон", max: 128, refusal: /телефон/i },
+    { key: "phone", label: "Телефон", keyboard: "tel", max: 128, refusal: /телефон/i },
     { key: "address_id", label: "Адрес", options: [["", "не указан"], ...options], refusal: /^Адрес/ },
   ]} />;
 }

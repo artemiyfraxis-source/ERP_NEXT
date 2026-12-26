@@ -287,6 +287,32 @@ describe("карточка", () => {
     expect(screen.queryByText("Проверьте")).toBeNull();
   });
 
+  it("список пришёл позже команды из карточки по ссылке — строка не откатывается", async () => {
+    window.history.replaceState({}, "", "/?section=customers&customer=b");
+    let release: (response: Response) => void = () => undefined;
+    answer = (call) => call.url.endsWith("?archived=true") ? new Promise<Response>((resolve) => { release = resolve; })
+      : call.url.endsWith("/hide") ? json({ customer: { ...BIRCH, unsorted: BIRCH.unsorted.slice(0, 3) }, notice: null }) : undefined;
+    render(<CustomersPage principal={EDITOR} />);
+    const card = await screen.findByRole("dialog");
+    fireEvent.click(await within(card).findByRole("button", { name: "Убрать: Самовывоз" }));
+    await within(card).findByText("Убрано: Самовывоз");
+    release(json({ customers: list }));
+    expect(await screen.findByText("Разобрать 3")).toBeInTheDocument();
+  });
+
+  it("второй щелчок двойного не достаётся строке, вставшей на место разобранной", async () => {
+    const card = await openCard("ООО «Берёзка»");
+    fireEvent.click(within(card).getByRole("button", { name: "Убрать: Самовывоз" }), { detail: 2 });
+    expect(writes()).toEqual([]);
+  });
+
+  it("свежих данных нет — экран их не обещает", async () => {
+    const card = await openCard("ООО «Берёзка»");
+    answer = (call) => call.url.endsWith("/hide") ? json({ detail: "Значение уже разобрал кто-то другой: обновите данные" }, 409) : call.url === `${URL_}/b` ? json({ detail: "Сбой" }, 500) : undefined;
+    fireEvent.click(within(card).getByRole("button", { name: "Убрать: Самовывоз" }));
+    expect(await within(card).findByText("Значение уже разобрал кто-то другой: обновите данные")).toBeInTheDocument();
+  });
+
   it("читатель видит всё и ничего не правит", async () => {
     const card = await openCard("ООО «Берёзка»", READER);
     expect(screen.queryByRole("button", { name: "+ Заказчик" })).toBeNull();
@@ -362,11 +388,17 @@ describe("история", () => {
 
   it("«было → стало» словами: ни кодов, ни ключей записей", () => {
     expect(historyLines(event("shipping.customer_contact_edited", { customer: "ООО «Ромашка»", value: "Иванов Иван", before_address_id: "", after_address_id: "a1", before_phone: "", after_phone: "+7 900 000-00-01" }), DAISY))
-      .toEqual(["значение: Иванов Иван", "адрес: — → г. Тула, ул. Мира, д. 1", "телефон: — → +7 900 000-00-01"]);
+      .toEqual(["Иванов Иван", "адрес: — → г. Тула, ул. Мира, д. 1", "телефон: — → +7 900 000-00-01"]);
     expect(historyLines(event("shipping.customer_edited", { before_default_terms: "", after_default_terms: "САМОВЫВОЗ", before_verified_at: "", after_verified_at: "2026-12-24T15:18:00", before_verified_by: "", after_verified_by: "Менеджер" }), DAISY))
       .toEqual(["условия доставки по умолчанию: — → Самовывоз", "проверил: — → Менеджер"]);
     expect(historyLines(event("shipping.customer_value_returned", { kind: "address", value: "Самовывоз", decision: "hidden" }), DAISY))
-      .toEqual(["вид: адрес", "значение: Самовывоз", "было решено: убрано"]);
+      .toEqual(["адрес: Самовывоз", "было решено: убрано"]);
+  });
+
+  it("накопленное — одной строкой; запись названа, только если она другая", () => {
+    const added = (record: string) => historyLines(event("shipping.customer_value_added", { customer: "ООО «Ромашка»", kind: "contact", value: "Иванов Иван", record, main: "да" }), DAISY);
+    expect(added("Иванов Иван")).toEqual(["получатель: Иванов Иван", "основной: да"]);
+    expect(added("Иванов И. И.")).toEqual(["получатель: Иванов Иван", "запись справочника: Иванов И. И.", "основной: да"]);
   });
 
   it("читается при открытии вкладки; пустая и отказ говорят словами", async () => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { failureText } from "./api";
 import { CustomerCard, verifiedText } from "./CustomerCard";
 import { RequisitesForm, nullable } from "./CustomerForms";
@@ -61,19 +61,22 @@ export function CustomersPage({ principal }: { principal: Principal }) {
   const [opened, setOpened] = useState<{ id: string; notice?: string | null } | null>(() => (urlParam("customer") ? { id: urlParam("customer") } : null));
   const [creating, setCreating] = useState(false);
 
+  // Карточка по ссылке открывается раньше списка: поздний список не возвращает строке то, что было до команды.
+  const fresher = useRef(new Map<string, Customer>());
+
   useEffect(() => {
     let live = true;
-    setError("");
-    customersApi.list().then((found) => { if (live) setRows(found); }).catch((reason) => { if (live) setError(failureText(reason, "Не удалось загрузить заказчиков")); });
+    setError(""); fresher.current.clear();
+    customersApi.list().then((found) => { if (live) setRows(found.map((row) => fresher.current.get(row.id) ?? row)); }).catch((reason) => { if (live) setError(failureText(reason, "Не удалось загрузить заказчиков")); });
     return () => { live = false; };
   }, [attempt]);
 
   const open = useCallback((id: string, notice: string | null = null) => { setOpened({ id, notice }); setUrlParam("customer", id); }, []);
   const close = () => { setOpened(null); setUrlParam("customer", null); };
   /** Ответ карточки или команды встаёт в строку реестра; нового заказчика в списке ещё нет. */
-  const changed = useCallback((customer: Customer) => setRows((now) => now && (now.some((row) => row.id === customer.id)
+  const changed = useCallback((customer: Customer) => { fresher.current.set(customer.id, customer); setRows((now) => now && (now.some((row) => row.id === customer.id)
     ? now.map((row) => (row.id === customer.id ? customer : row))
-    : [...now, customer].sort((a, b) => a.name.localeCompare(b.name, "ru")))), []);
+    : [...now, customer].sort((a, b) => a.name.localeCompare(b.name, "ru")))); }, []);
   const [width] = useState(() => window.innerWidth);
   const columns = useMemo(() => columnsOf((row) => open(row.id), canEdit, width), [open, canEdit, width]);
   const shown = useMemo(() => (rows ?? []).filter(FILTERS.find((item) => item.key === filter)!.test), [rows, filter]);

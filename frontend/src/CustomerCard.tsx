@@ -29,7 +29,6 @@ interface Say { tone: "ok" | "danger"; text: string; undo?: string }
 const VALUE_WORDS = { address: "Адрес", contact: "Получатель", carrier: "ТК" };
 const KIND_ORDER = { address: 0, contact: 1, carrier: 2 };
 const dash = <span className="muted">—</span>;
-const text = (value: string) => value || dash;
 export const dayOf = (moment: string | null) => (moment ? formatDay(viewerDay(moment)) : "");
 export const verifiedText = (customer: Customer) => (customer.verified_at ? [customer.verified_by, dayOf(customer.verified_at)].filter(Boolean).join(", ") : "");
 
@@ -95,7 +94,12 @@ export function CustomerCard({ id, title, canEdit, canOpenProjects, notice: give
     } catch (reason) {
       if (live.current && (!(reason instanceof ApiError) || reason.status === 409 || reason.status === 404)) {
         const fresh = await customersApi.get(id).catch(() => null);
-        if (fresh) { onChanged(fresh); if (live.current) setCustomer(fresh); }
+        if (fresh) {
+          onChanged(fresh);
+          if (live.current) setCustomer(fresh);
+          // Обновлять человеку уже нечего: свежая карточка перед ним.
+          if (reason instanceof ApiError) throw new ApiError(reason.message.replace(/: обновите данные$/, ". Показаны свежие данные"), reason.status, reason.detail);
+        }
       }
       throw reason;
     } finally {
@@ -110,7 +114,7 @@ export function CustomerCard({ id, title, canEdit, canOpenProjects, notice: give
       const now = await run(operation);
       if (now) setSay({ tone: "ok", text: done(now), undo });
     } catch (reason) {
-      if (live.current) setSay({ tone: "danger", text: failureText(reason, "Не сохранено") + (reason instanceof ApiError && reason.status === 409 ? ". Показаны свежие данные" : "") });
+      if (live.current) setSay({ tone: "danger", text: failureText(reason, "Не сохранено") });
     }
   }
   /** То же из окна правки: отказ остаётся в окне, у своего поля. */
@@ -143,7 +147,7 @@ export function CustomerCard({ id, title, canEdit, canOpenProjects, notice: give
       const refusal = failureText(reason, "Не сохранено");
       // Значение с ошибкой («уточнить» вместо телефона) — исправить и добавить тут же.
       if (value.kind !== "carrier" && reason instanceof ApiError && reason.status === 422) setForm({ kind: value.kind, value, error: refusal });
-      else setSay({ tone: "danger", text: refusal + (reason instanceof ApiError && reason.status === 409 ? ". Показаны свежие данные" : "") });
+      else setSay({ tone: "danger", text: refusal });
     }
   }
 
@@ -179,7 +183,8 @@ export function CustomerCard({ id, title, canEdit, canOpenProjects, notice: give
         {mayEdit && <button type="button" className="secondary" disabled={busy} onClick={() => setForm({ kind: "requisites" })}>Изменить…</button>}
         <button type="button" className="cust-x td-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button>
       </header>
-      <div className="cust-body">
+      {/* Строка разобрана — на её место встаёт следующая: второй щелчок двойного её не трогает. */}
+      <div className="cust-body" onClickCapture={(event) => { if (event.detail > 1 && (event.target as Element).closest(".cust-acts")) { event.preventDefault(); event.stopPropagation(); } }}>
         {loadError ? <div className="error-banner" role="alert">{loadError} <button type="button" className="link-button cust-inline" onClick={() => setAttempt((count) => count + 1)}>Повторить</button></div>
           : !customer ? <div className="empty">Загрузка…</div> : <>
             {customer.archived_at && <div className="warning-inline cust-banner"><span>В архиве с {dayOf(customer.archived_at)}: в списке не показывается, правка закрыта</span>
@@ -273,7 +278,7 @@ function Unsorted({ customer, rows, mayEdit, canOpenProjects, busy, onAdd, onSam
     { key: "value", title: "Накопленное значение", value: (row) => row.value, wrap: true, grow: true, minWidth: 190,
       render: (row) => { const why = refusalOf(customer, row); return <>{row.value}{why && <span className="cust-why"> — {why}</span>}</>; } },
     { key: "kind", title: "Вид", value: (row) => VALUE_WORDS[row.kind] },
-    { key: "phone", title: "Телефон", value: (row) => row.extra, render: (row) => text(row.extra) },
+    { key: "phone", title: "Телефон", value: (row) => row.extra },
     { key: "uses", title: "Раз", hint: "Сколько раз значение стояло в карточках и отправках", value: (row) => row.uses, numeric: true },
     { key: "project", title: "Проект", hint: "Последний проект с этим значением", value: (row) => row.last_project,
       render: (row) => !row.last_project ? dash : canOpenProjects ? <PlaceLink section="projects" params={{ project: row.last_project }}>{row.last_project}</PlaceLink> : row.last_project },
@@ -294,8 +299,8 @@ function Sorted({ customer, mayEdit, busy, onReturn }: { customer: Customer; may
       { key: "value", title: "Накопленное значение", value: valueText, wrap: true, grow: true, minWidth: 190 },
       { key: "kind", title: "Вид", value: (row) => VALUE_WORDS[row.kind] },
       { key: "decision", title: "Решение", value: decision, wrap: true, grow: true, minWidth: 190 },
-      { key: "by", title: "Кто", value: (row) => row.decided_by, render: (row) => text(row.decided_by) },
-      { key: "when", title: "Когда", value: (row) => row.decided_at, render: (row) => text(dayOf(row.decided_at)) },
+      { key: "by", title: "Кто", value: (row) => row.decided_by },
+      { key: "when", title: "Когда", value: (row) => dayOf(row.decided_at) },
       mayEdit && { key: "acts", title: "Действия", export: false, align: "right", value: () => "", render: (row) => <span className="cust-acts">
         <button type="button" className="link-button" disabled={busy} aria-label={`Вернуть: ${valueText(row)}`} onClick={() => onReturn(row)}>Вернуть</button></span> },
     ]} /></details>;
@@ -313,12 +318,12 @@ function Records({ kind, customer, mayEdit, busy, open, main, archive, restore }
   const [title, one] = isAddress ? ["Адреса", "Адрес"] : ["Получатели", "Получатель"];
   const own: DataColumn<Row>[] = isAddress ? [
     { key: "text", title: "Адрес", value: (row) => row.text, wrap: true, grow: true, minWidth: 190 },
-    { key: "consignee", title: "Грузополучатель", value: (row) => row.consignee, wrap: true, width: 150, render: (row) => text(row.consignee) },
-    { key: "comment", title: "Комментарий", value: (row) => row.comment, wrap: true, width: 160, render: (row) => text(row.comment) },
+    { key: "consignee", title: "Грузополучатель", value: (row) => row.consignee, wrap: true, width: 150 },
+    { key: "comment", title: "Комментарий", value: (row) => row.comment, wrap: true, width: 160 },
   ] : [
     { key: "person", title: "Получатель", value: (row) => row.person, wrap: true, width: 170 },
-    { key: "phone", title: "Телефон", value: (row) => row.phone, render: (row) => text(row.phone) },
-    { key: "address", title: "Адрес", value: (row) => recordText(customer, row.address_id), wrap: true, grow: true, minWidth: 190, render: (row) => text(recordText(customer, row.address_id)) },
+    { key: "phone", title: "Телефон", value: (row) => row.phone },
+    { key: "address", title: "Адрес", value: (row) => recordText(customer, row.address_id), wrap: true, grow: true, minWidth: 190 },
   ];
   const acts = (render: (row: Row) => ReactNode): DataColumn<Row> => ({ key: "acts", title: "Действия", export: false, align: "right", value: () => "", render: (row) => <span className="cust-acts">{render(row)}</span> });
   return <Block title={title} count={rows.length} add={`+ ${one}`} disabled={busy} onAdd={mayEdit ? () => open() : undefined}>
@@ -329,7 +334,7 @@ function Records({ kind, customer, mayEdit, busy, open, main, archive, restore }
         <button type="button" className="link-button quiet" disabled={busy} aria-label={`В архив: ${recordText(customer, row.id)}`} onClick={() => archive(row)}>В архив…</button></>)]} />
       : <p className="cust-none">{isAddress ? "Адресов нет" : "Получателей нет"}{mayEdit ? customer.unsorted.some((value) => value.kind === kind) ? `: добавьте из накопленного выше или нажмите «+ ${one}»` : `: нажмите «+ ${one}»` : ""}</p>}
     {archived.length > 0 && <details className="cust-more"><summary>В архиве · {archived.length}</summary>
-      <Rows label={`${title} в архиве`} rows={archived} columns={[...own, { key: "since", title: "В архиве с", value: (row) => row.archived_at, render: (row) => text(dayOf(row.archived_at)) },
+      <Rows label={`${title} в архиве`} rows={archived} columns={[...own, { key: "since", title: "В архиве с", value: (row) => dayOf(row.archived_at) },
         mayEdit && acts((row) => <button type="button" className="link-button" disabled={busy} aria-label={`Вернуть из архива: ${recordText(customer, row.id)}`} onClick={() => restore(row)}>Вернуть</button>)]} /></details>}
   </Block>;
 }
@@ -343,8 +348,8 @@ function Places({ customer, canOpenProjects }: { customer: Customer; canOpenProj
       ? <Rows label="Отправки" rows={customer.shipments} columns={[
         { key: "number", title: "№", value: (row) => row.number, render: (row) => <PlaceLink section="intake" params={{ shipment: row.id }}>{row.number}</PlaceLink> },
         { key: "status", title: "Состояние", value: (row) => row.status },
-        { key: "shipped", title: "Отгружена", value: (row) => row.shipped_at, render: (row) => text(formatDay(row.shipped_at)) },
-        { key: "created", title: "Заведена", value: (row) => row.created_at, render: (row) => text(dayOf(row.created_at)) },
+        { key: "shipped", title: "Отгружена", value: (row) => formatDay(row.shipped_at) },
+        { key: "created", title: "Заведена", value: (row) => dayOf(row.created_at) },
       ]} /> : <p className="cust-none">Отправок ещё не было</p>}</Block>}
   </div>;
 }
@@ -358,7 +363,12 @@ export function historyLines(event: CustomerEvent, customer: Customer): string[]
     return [line.slice(0, cut), line.slice(cut + 2)];
   };
   const lines: string[] = [];
-  for (const [key, value] of Object.entries(event.details)) {
+  const { kind, value: gathered, record, ...rest } = event.details;
+  // Накопленное: «адрес: г. Тула…» вместо трёх строк «вид», «значение», «запись» с одним и тем же.
+  if (kind) lines.push(`${shown("kind", kind)[1]}: ${String(gathered ?? "")}`);
+  else if (gathered) lines.push(String(gathered));
+  if (record && record !== gathered) lines.push(`запись справочника: ${String(record)}`);
+  for (const [key, value] of Object.entries(rest)) {
     const [, when, base] = /^(?:(before|after)_)?(.+)$/.exec(key) ?? [];
     if (base === "customer" || base === "verified_at" || when === "after") continue;
     const after = event.details[`after_${base}`];
