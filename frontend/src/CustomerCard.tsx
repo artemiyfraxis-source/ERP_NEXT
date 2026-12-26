@@ -36,7 +36,7 @@ export const lateRefusal = (name: string, reason: unknown) => reason instanceof 
 export const verifiedText = (customer: Customer) => (customer.verified_at ? [customer.verified_by, dayOf(customer.verified_at)].filter(Boolean).join(", ") : "");
 
 /** Ссылка на соседний раздел: обычная для Ctrl+щелчка, без перезагрузки — для простого. */
-function PlaceLink({ section, params, children }: { section: string; params: Record<string, string>; children: ReactNode }) {
+export function PlaceLink({ section, params, children }: { section: string; params: Record<string, string>; children: ReactNode }) {
   return <a href={`?${new URLSearchParams({ section, ...params })}`} onClick={(event: ReactMouseEvent) => {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return;
     event.preventDefault(); openPlace(section, params);
