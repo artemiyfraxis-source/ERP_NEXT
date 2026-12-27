@@ -783,18 +783,40 @@ describe("доска «Ресурсное планирование»", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Проект AAA" }));
     const reads = () => calls.filter((call) => call.path === "/api/production/board?project=AAA").length;
     await waitFor(() => expect(reads()).toBe(1));
+    // ОТК списал штуку — заданий столько же, а КБ снова к запуску: список перечитывается вместе с проектами.
+    const launchables = () => calls.filter((call) => call.path === "/api/production/launchable").length;
+    const first = launchables();
     fireEvent.focus(window);
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(reads()).toBe(1);
+    expect([reads(), launchables()]).toEqual([1, first]);
     vi.setSystemTime(new Date("2026-12-07T10:01:00+01:00"));
     fireEvent.focus(window);
-    await waitFor(() => expect(reads()).toBe(2));
+    await waitFor(() => expect([reads(), launchables()]).toEqual([2, first + 1]));
     fireEvent.click(await screen.findByTitle(/Показать схему ПФ AAA/));
     fireEvent.click(await screen.findByRole("button", { name: "выбрать ПФ" }));
     vi.setSystemTime(new Date("2026-12-07T10:02:00+01:00"));
     fireEvent.focus(window);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(reads()).toBe(2);
+  });
+
+  it("список «к запуску» не прочитался при возврате в окно — КБ остаётся на доске, строка говорит об этом; прочитался — строка ушла", async () => {
+    let fail = false;
+    const answer = () => json({ items: [{ techcard_id: "tc-9", project: "BBB", index: "КБ2", item: "BBBКБ2", name: "", customer: "", run: "8", deadline: null, launched: 0, written_off: 0, remainder: 8, operations: 2 }] });
+    answers["GET /api/production/launchable"] = () => { if (fail) throw new TypeError("Failed to fetch"); return answer(); };
+    mount();
+    expect(await screen.findByRole("button", { name: "Проект BBB" })).toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    fail = true;
+    vi.setSystemTime(new Date("2026-12-07T10:01:00+01:00"));
+    fireEvent.focus(window);
+    expect(await screen.findByRole("status")).toHaveTextContent(/Нет связи|не обновился/);
+    expect(screen.getByRole("button", { name: "Проект BBB" })).toBeInTheDocument();
+    fail = false;
+    vi.setSystemTime(new Date("2026-12-07T10:02:00+01:00"));
+    fireEvent.focus(window);
+    await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Проект BBB" })).toBeInTheDocument();
   });
 
   it("перенос, начатый на будущей КБ до ответа назначения и отпущенный после, идёт в созданное задание (тираж 10 из 30), второго запуска нет", async () => {

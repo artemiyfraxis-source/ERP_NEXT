@@ -73,6 +73,7 @@ from tests.workflows.test_arbiter import (
     set_run,
     ship,
     tasks,
+    write_off,
 )
 
 
@@ -479,6 +480,36 @@ def test_the_rest_is_counted_and_rewritten_in_the_database(erp, in_card):
     assert close_followed_up(at(27), erp.sessions) == 1
     assert titles() == [(f"{text}3 шт", "done")]
     assert [(rule, job) for _task, rule, job in closes(erp)] == [("run_launched", last.number)]
+
+
+def test_a_piece_written_off_by_quality_control_is_left_to_launch_again(erp):
+    """Тираж 5, запущено 3 и 2. ОТК списал 1 из трёх, пока задача открыта: в тексте снова на одну больше. Запущено всё —
+    задача закрыта, и новое списание её не открывает: остаток показывает доска."""
+    set_run(erp.sessions, 5)
+    issue_kit(erp, now=at(21), kb_quantity=5)
+    run(erp)
+    job = launch(erp, now=at(22))
+    with erp.sessions() as session:
+        session.get(ProductionTaskRow, job.id).quantity = 3
+        session.commit()
+    text = f"Задание можно запускать: {PROJECT} КБ1 выдана полностью — осталось запустить "
+    close_followed_up(at(23), erp.sessions)
+    assert [task.title for task in tasks(erp)] == [f"{text}2 шт"]
+
+    write_off(erp.sessions, job.id, 2, 1)
+    assert close_followed_up(at(24, 11), erp.sessions) == 1
+    assert [task.title for task in tasks(erp)] == [f"{text}3 шт"]
+    launch(erp, now=at(25))
+    assert close_followed_up(at(25, 11), erp.sessions) == 1
+    assert [task.title for task in tasks(erp)] == [f"{text}1 шт"]
+    again = launch(erp, now=at(26))
+    assert close_followed_up(at(26, 11), erp.sessions) == 1
+    assert closes(erp) == [(tasks(erp)[0].id, "run_launched", again.number)]
+
+    write_off(erp.sessions, again.id, 1, 1, now=at(27))
+    run(erp, now=at(27, 11))
+    assert close_followed_up(at(27, 12), erp.sessions) == 0
+    assert [task.status.value for task in tasks(erp)] == ["done"]
 
 
 def test_the_scan_of_tasks_closed_as_made_reads_runs_only_where_the_kb_is_not_made_any_more(erp, monkeypatch):

@@ -1,34 +1,8 @@
 /* Отгрузка: журнал и мелочи карточки отправки (остальное — в styles.css, блок ship-*). */
 .ship-doc-link { padding: 0; font-size: inherit; text-decoration: underline; white-space: nowrap; }
-.ship-partial { display: inline-flex; flex-direction: column; align-items: flex-end; line-height: 1.2; font-weight: 600; }
-.ship-partial small { font-size: 11.5px; font-weight: 400; }
-.ship-note { max-width: 420px; overflow: hidden; color: var(--muted-foreground); text-overflow: ellipsis; white-space: nowrap; }
-.ship-note::before { content: "Комментарий: "; }
 .ship-form select, .ship-docs select, .ship-form input:not([type="checkbox"]):not([type="file"]), .ship-docs input { min-height: 36px; box-sizing: border-box; line-height: 1.3; }
-/* «Данные отправки» проекта на «На складе» — тот же набор, что в окне «Приёмки с производства» (DispatchFields). */
-.ship-dispatch h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted-foreground); }
-/* № и дата УПД, срок отправки — короткие значения: три узких поля, не на всю ширину. */
-@media (min-width: 1200px) { .ship-form.ship-pack-docs { grid-template-columns: repeat(3, minmax(0, 240px)); } }
-/* «Отправки» (владелец 15.10): строка — одна линия; длинное обрезается «…», целиком — в подсказке. */
-.ship-clip { display: block; max-width: var(--ship-clip, 240px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ship-clip-projects { --ship-clip: clamp(140px, 13vw, 360px); }
-.ship-clip-where { --ship-clip: clamp(160px, 16vw, 440px); }
-.ship-status { display: inline-flex; gap: 8px; align-items: center; white-space: nowrap; }
-.ship-status-day, .ship-due { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.ship-status-day { color: var(--muted-foreground); font-size: 12px; }
-.ship-step { font-weight: 600; white-space: nowrap; }
+.ship-due { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ship-due-late { font-weight: 600; }
-.ship-docs-cell { white-space: nowrap; color: var(--muted-foreground); }
-.ship-docs-cell .ship-doc-link { min-height: 0; padding: 0; color: var(--foreground); vertical-align: baseline; }
-/* Второй ряд «Данных отправки»: ТК, условия (выводятся из ТК), контакт, срок. Условия — текст, не поле. */
-.ship-way.form-grid { padding: 0; margin-top: 10px; }
-@media (min-width: 1200px) {
-  .ship-dispatch .dispatch-grid.form-grid { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.9fr) minmax(0, 1fr) minmax(0, .8fr); }
-  .ship-dispatch .dispatch-grid-3.form-grid { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, .8fr); }
-  .ship-way.form-grid { grid-template-columns: minmax(0, 1.1fr) minmax(0, .8fr) minmax(0, 1.9fr) minmax(0, 1fr); }
-}
-.ship-way select, .ship-way input { min-height: 36px; box-sizing: border-box; }
-.ship-terms { display: flex; align-items: center; min-height: 36px; font-weight: 600; white-space: nowrap; }
 .ship-more .ship-form { margin-top: 8px; }
 /* «Данные отправки» (владелец 28.10): чип «ждёт данных» со словами сервера и окно с полями менеджера. */
 .ship-gaps { display: inline-flex; gap: 8px; align-items: center; min-width: 0; }
@@ -36,66 +10,22 @@
 .ship-data h2 { margin: 0 0 4px; }
 .ship-data-sub { margin: 0 0 12px; color: var(--muted-foreground); }
 .ship-data .ship-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.ship-upd-file { display: flex; gap: 12px; align-items: center; min-height: 36px; font-weight: 400; }
 
 /* «Упаковка»: список по проектам (владелец 28.10) — склад проекта развёрнут, полоса готовности данных, отправки в упаковке. */
-.ship-pack-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 10px; }
-.ship-pack-search { width: min(420px, 100%); padding: 7px 10px; }
-.ship-pack-count { color: var(--muted-foreground); font-size: 13px; }
-.ship-pack-tools { display: inline-flex; gap: 8px; margin-left: auto; }
-.ship-customer { margin: 0 0 16px; }
-.ship-customer-name { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted-foreground); text-transform: none; }
 .ship-project { border: 1px solid var(--border); border-radius: 10px; background: var(--card); padding: 8px 12px 10px; margin: 0 0 8px; }
-.ship-project-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 6px; }
-.ship-project-head h3 { margin: 0; font-size: 15px; }
-.ship-project-head > .small { margin-left: auto; }
 .ship-ready { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
-.ship-ready .ship-ready-gap { font-weight: 400; }
-table.ship-lines.ship-lines-compact { width: max-content; min-width: 0; max-width: 100%; }
-table.ship-lines.ship-lines-compact td.ship-name { width: auto; min-width: 260px; }
-.ship-lines-compact th, .ship-lines-compact td { padding: 3px 14px 3px 0; }
-.ship-lines-compact th.num, .ship-lines-compact td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .ship-panel .ship-actions { margin: 8px 0 0; }
-.ship-deadline { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted-foreground); }
 .ship-narrow { width: 150px; }
-.ship-packing { margin: 10px 0 0; }
-.ship-packing h4 { margin: 0 0 4px; font-size: 13px; color: var(--muted-foreground); font-weight: 600; }
-.ship-packing-item { border-top: 1px solid var(--border); padding: 4px 0; }
-.ship-packing-item > summary { cursor: pointer; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 13px; }
-.ship-packing-item[open] > summary { margin-bottom: 6px; }
-.ship-panel > table.ship-lines-compact { justify-self: start; }
 /* «Данные отправок»: прогноз готовности под сроком; карточки вместо таблицы. */
 .ship-forecast { display: block; font-size: 12px; line-height: 1.3; color: var(--muted-foreground); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ship-forecast.tone-danger { color: var(--tone-danger); font-weight: 600; }
-.view-switch { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
-.view-switch button { border: 0; border-radius: 0; min-height: 30px; padding: 0 12px; background: var(--card); font-size: 13px; }
-.view-switch button + button { border-left: 1px solid var(--border); }
-.view-switch button[aria-pressed="true"] { background: color-mix(in srgb, var(--primary) 14%, var(--card)); color: var(--primary); font-weight: 600; }
 .dt-card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; padding: 4px 0 8px; }
 .data-card { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); color: var(--foreground); text-align: left; font: inherit; cursor: pointer; }
 .data-card:hover { border-color: var(--primary); box-shadow: 0 1px 6px rgb(0 0 0 / 8%); }
-.data-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.data-card-head strong { font-size: 14px; font-variant-numeric: tabular-nums; }
-.data-card-project { font-size: 13px; overflow-wrap: anywhere; }
-.data-card-customer { font-size: 14px; font-weight: 600; }
-.ship-upd-cell { display: inline-flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; white-space: nowrap; }
-.data-card-upd { display: flex; gap: 2px 10px; align-items: baseline; font-size: 13px; }
-.data-card-due { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; font-size: 13px; }
-.ship-data-project { display: flex; flex-direction: column; gap: 4px; white-space: normal; }
-.ship-data-project > strong { font-size: 14px; font-variant-numeric: tabular-nums; }
-.ship-data-project > .ship-sub { display: flex; flex-wrap: wrap; gap: 4px 8px; }
-.ship-data-line { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; align-items: baseline; }
-.ship-data-line > span { overflow-wrap: anywhere; }
-.ship-data-grn { grid-column: 2; font-variant-numeric: tabular-nums; font-size: 12px; }
-.ship-data-kb, .ship-pl { font-variant-numeric: tabular-nums; }
-.data-card-main { display: flex; flex-direction: column; gap: 8px; width: 100%; min-width: 0; border: 0; padding: 0; background: transparent; color: inherit; text-align: left; font: inherit; cursor: pointer; }
-.data-card-main .data-card-head { align-items: flex-start; }
-.data-card-main:focus-visible, .ship-pl:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; }
-.data-card-main .ship-data-project { min-width: 0; }
-.shipping-page .ship-data-readiness { display: flex; flex-direction: column; gap: 4px; }
+.ship-pl { font-variant-numeric: tabular-nums; }
+.ship-pl:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; }
 .ship-positions-page .data-table .grid td { font-size: 13px; padding: 5px 6px; vertical-align: top; }
 .ship-positions-page .data-table .grid th { font-size: 12px; padding-left: 6px; padding-right: 6px; }
-.ship-position-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; white-space: normal; }
 .ship-group-head { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; font-weight: 400; }
 .ship-group-head strong { font-variant-numeric: tabular-nums; }
 .shipping-page td:is([data-label="Создана"], [data-label="Срок"], [data-label="Отгружена"], [data-label="Дата приёмки"], [data-label="Дата УПД"]),
@@ -104,30 +34,15 @@ table.ship-lines.ship-lines-compact td.ship-name { width: auto; min-width: 260px
 @media (pointer: coarse) { .ship-group-head button { min-height: 40px; } }
 .ship-positions-page .dt-card-group { margin-top: 12px; }
 .ship-positions-page .dt-card-group-title { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-.ship-position-group-title { padding: 0; font: inherit; font-size: 16px; font-weight: 700; text-align: left; }
-.dt-parent-row .ship-position-group, .dt-parent-row .ship-pack-decision { flex-wrap: nowrap; white-space: nowrap; }
-.dt-parent-row .ship-position-group-title { font-size: 13px; }
+.dt-parent-row .ship-pack-decision { flex-wrap: nowrap; white-space: nowrap; }
 .dt-group-cells .ship-position-document { display: inline-flex; flex-direction: row; }
-.ship-position-group-data { font-size: 13px; font-weight: 400; }
-.ship-shipment-group { display: inline-flex; max-width: calc(100% - 40px); min-width: 0; font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; }
-.ship-group-open { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0; font: inherit; text-align: left; }
-.ship-group-field { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px; min-width: 0; overflow-wrap: anywhere; font-size: 13px; font-weight: 400; }
-.ship-group-field .ship-upd-cell { white-space: normal; }
-.ship-group-open:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; }
-@media (pointer: coarse) {
-  .ship-group-open, .ship-group-field .link-button { min-height: 40px; }
-}
-.ship-position-name { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.4; overflow-wrap: anywhere; }
-.ship-position-shipment, .ship-position-document { display: flex; flex-direction: column; gap: 2px; line-height: 1.25; }
+.ship-position-document { display: flex; flex-direction: column; gap: 2px; line-height: 1.25; }
 .ship-position-document .ship-pl { padding: 0; font: inherit; text-align: left; line-height: 1.25; }
-.ship-position-grn, .ship-position-shipment .ship-sub,
 .ship-positions-page td[data-label="Количество"], .ship-positions-page td[data-label="Дата отгрузки"] { font-variant-numeric: tabular-nums; }
-.ship-position-shipment .ship-sub { font-size: 12px; overflow-wrap: anywhere; }
 .ship-positions-page .status-chip { font-size: 13px; }
-.ship-position-group-title:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; }
 .ship-position-document .ship-pl:disabled { color: var(--muted-foreground); text-decoration: none; cursor: not-allowed; }
 @media (pointer: coarse) {
-  .ship-position-document .ship-pl, .ship-position-group-title { min-height: 40px; }
+  .ship-position-document .ship-pl { min-height: 40px; }
 }
 .shipping-page .ship-pack-decision { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; font-size: 13px; overflow-wrap: anywhere; }
 .shipping-page .ship-pack-decision input:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
@@ -138,35 +53,10 @@ table.ship-lines.ship-lines-compact td.ship-name { width: auto; min-width: 260px
 @media (pointer: coarse) { .ship-pl { min-height: 40px; } }
 .ship-ready .ship-gaps-list { white-space: normal; }
 .shipping-page .ship-forecast { color: var(--muted-foreground); font-weight: 400; }
-.pack-permission-window .intake-window-table { table-layout: fixed; width: 100%; min-width: 0; }
-.pack-permission-window .intake-window-table th,
-.pack-permission-window .intake-window-table td { white-space: normal; overflow-wrap: anywhere; }
-.pack-permission-window .ship-qty { max-width: 100%; }
-/* Телефон: шесть колонок ломали слова по буквам — строка КБ карточкой «подпись — число». */
-@media (max-width: 640px) {
-  .pack-permission-window .intake-window-table, .pack-permission-window .intake-window-table tbody, .pack-permission-window .intake-window-table td { display: block; }
-  .pack-permission-window .intake-window-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .pack-permission-window .intake-window-table tr { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); }
-  .pack-permission-window .intake-window-table td { grid-column: 2; padding: 2px 0; border: 0; }
-  .pack-permission-window .intake-window-table td:first-child { grid-column: 1; grid-row: 1 / span 5; }
-  .pack-permission-window .intake-window-table td[data-label] { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 2px 12px; }
-  .pack-permission-window .intake-window-table td[data-label]::before { content: attr(data-label); color: var(--muted-foreground); font-size: 12px; }
-}
 /* Окно упаковки v2: четыре группы действий, главное действие заметнее, крупнее шрифт. */
 .intake-pack .ship-card { gap: 14px; padding: 16px 18px; font-size: 14px; }
 .intake-pack .ship-card-head { font-size: 14px; }
-.intake-pack .ship-lines th, .intake-pack .ship-lines td, .intake-pack .intake-pack-table th, .intake-pack .intake-pack-table td { padding-top: 7px; padding-bottom: 7px; font-size: 14px; }
-.ship-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; align-items: start; }
-.ship-group { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
-.ship-group-main { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 6%, var(--card)); }
-.ship-group-title { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; color: var(--muted-foreground); }
-.ship-group .ship-docs { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-top: 0; border-top: 0; }
-button.ship-primary { min-height: 44px; padding: 10px 28px; font-size: 16px; font-weight: 700; }
-.intake-pack-cell { display: inline-grid; justify-items: end; gap: 2px; }
-.intake-pack-cell small { font-size: 12px; white-space: nowrap; }
-.intake-pack-table .ship-qty { width: 96px; text-align: right; font-variant-numeric: tabular-nums; }
-.intake-pack-table .ship-qty.invalid { border-color: var(--tone-danger); }
-.intake-pack-table td.num { font-variant-numeric: tabular-nums; }
+.intake-pack .ship-lines th, .intake-pack .ship-lines td { padding-top: 7px; padding-bottom: 7px; font-size: 14px; }
 
 /* Окно «Упаковка» (владелец 02.12.2026): четыре шага; «—» в ячейке — «данных нет, отправляем без них». */
 .pw-no { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--primary); color: #fff; font-size: 13px; }
@@ -183,8 +73,6 @@ button.ship-primary { min-height: 44px; padding: 10px 28px; font-size: 16px; fon
 .pw-pl { padding: 0; font-weight: 600; white-space: nowrap; }
 .dashbtn { min-width: 28px; height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); font: inherit; font-weight: 700; color: var(--muted-foreground); cursor: pointer; }
 .dashbtn.on { border-color: var(--tone-warn); color: var(--tone-warn); background: color-mix(in srgb, var(--tone-warn) 10%, var(--card)); }
-.ship-with-dash { display: flex; gap: 6px; align-items: center; }
-.ship-with-dash > input, .ship-with-dash > select { flex: 1; min-width: 0; }
 
 /* «Внести» / «загрузить»: пустое обязательное поле светится и открывается щелчком (владелец 02.12.2026). */
 .gap-cell-box { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }

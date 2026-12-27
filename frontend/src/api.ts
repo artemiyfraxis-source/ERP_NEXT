@@ -1329,6 +1329,9 @@ export interface ProductionLaunchable {
   run: string;
   deadline: string | null;
   launched: number;
+  /** Списано ОТК и снова к запуску; остаток — тем же счётом, что предел запуска. Старый ответ без полей. */
+  written_off?: number;
+  remainder?: number | null;
   operations: number;
 }
 

@@ -141,7 +141,8 @@ def compose_workload(
             continue
         good = goods_by_key.get(key)
         shop = delivered.get(key)
-        done = done_of(shop.delivered if shop else ZERO, good.accepted if good else ZERO, good.sent if good else ZERO)
+        # Списанное ОТК сдано цехом, но делать его ещё раз: из сделанного оно уходит, как из запущенного.
+        done = done_of(shop.delivered - shop.written_off if shop else ZERO, good.accepted if good else ZERO, good.sent if good else ZERO)
         own = tasks_by_key.get(key, [])
         site, note = kb_site(
             (task.handed_to for task in own),
