@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { DeliveryValues, ProjectAddressee } from "./api";
-import { isPickup, termsText } from "./carriers";
+import { isPickup, needsTrack, termsText } from "./carriers";
 import { formatDay, formatDayMonth } from "./format";
 import { updLabel } from "./ShipmentData";
 import "./deliveryFields.css";
@@ -41,7 +41,9 @@ export function IntakeProjectBlocks({ groups, projectCard, projectDeadline, canE
   const rows = groups.map((group) => {
     const d = group.delivery;
     const pickup = d.terms === "САМОВЫВОЗ" || isPickup(d.carrier ?? "");
-    return { group, d, pickup };
+    // Самовывоз, наш курьер, Яндекс Доставка уезжают без трека; перевозчик не выбран — трек может понадобиться.
+    const track = !pickup && needsTrack({ terms: "ДОСТАВКА ТК", carrier: d.carrier });
+    return { group, d, pickup, track };
   });
   const plan = <Panel title="Срок и комментарии" className="intake-panel intake-strip-section" onEdit={canEdit ? onEditPlan : undefined}>
     <div className="intake-strip">
@@ -63,7 +65,7 @@ export function IntakeProjectBlocks({ groups, projectCard, projectDeadline, canE
       <div className="intake-fields">
         <Field label="Способ доставки">{termsText(item.d.terms) || (item.pickup ? "Самовывоз" : "") || dash}</Field>
         <Field label="Перевозчик">{item.pickup ? dash : item.d.carrier?.trim() || dash}</Field>
-        <Field label="Трек-номер"><span className="muted">{item.pickup ? "не нужен" : "после УПД"}</span></Field>
+        <Field label="Трек-номер"><span className="muted">{item.track ? "после УПД" : "не нужен"}</span></Field>
       </div>
     </Panel>
     <Panel title="Получатель" onEdit={edit(item.group.items)}>

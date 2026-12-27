@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildBoard, nameParts, type BoardRights } from "./intakeBoard";
 import { IntakeBoard } from "./IntakeBoardView";
@@ -190,5 +190,54 @@ describe("доска целиком (обход 26.12: INT-21, INT-25)", () => {
     view.rerender(<div hidden><IntakeBoard cards={all} {...props} /></div>);
     act(() => { scan("ГП.26.0000010"); });
     expect(screen.getByLabelText("Поиск по доске")).toHaveValue("ГП.26.0000011");
+  });
+
+  it("скан при открытом «⋯» тоже снимает «Заказчика» и чипы: найденная отправка видна", async () => {
+    render(<IntakeBoard cards={cards()} busy={false} rights={{ canManage: true, canWarehouse: true, canPrint: false }} initial={{}} picked={null} onOpen={() => undefined} onAction={() => undefined}
+      onPrint={() => undefined} menuOf={() => [{ label: "Изменить упаковку…", run: () => undefined }]} columnTools={() => null} onJournal={() => undefined} />);
+    fireEvent.change(screen.getByLabelText("Заказчик"), { target: { value: packed.customer } });
+    fireEvent.click(screen.getByRole("button", { name: "Только с пробелами" }));
+    fireEvent.click(within(column("Упаковано")).getByRole("button", { name: /^Ещё действия/ }));
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    act(() => { scan("ГП.26.0000011"); });
+    await waitFor(() => expect(inColumn("Отгружено")).toEqual(["s:g11"]));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByLabelText("Заказчик")).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Только с пробелами" })).toHaveAttribute("aria-pressed", "false");
+    // Набранное рукой отборы не трогает.
+    fireEvent.click(screen.getByRole("button", { name: "Только с пробелами" }));
+    fireEvent.change(screen.getByLabelText("Поиск по доске"), { target: { value: "11К.1" } });
+    expect(screen.getByRole("button", { name: "Только с пробелами" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("тот же код ещё раз: группа, свёрнутая при отборе вручную, раскрывается", () => {
+    board(cards());
+    act(() => { scan("ГП.26.0000011"); });
+    fireEvent.click(within(column("Отгружено")).getByRole("button", { name: /Ждут файл УПД/ }));
+    expect(inColumn("Отгружено")).toEqual([]);
+    act(() => { scan("ГП.26.0000011"); });
+    expect(inColumn("Отгружено")).toEqual(["s:g11"]);
+  });
+
+  it("телефон: последняя карточка стадии ушла — экран остаётся на стадии, вкладку не нажимали; скан ведёт к карточке", () => {
+    phone();
+    const props = { busy: false, rights: { canManage: true, canWarehouse: true, canPrint: false }, initial: {}, picked: null, onOpen: () => undefined, onAction: () => undefined, onPrint: () => undefined, menuOf: () => [], columnTools: () => null, onJournal: () => undefined };
+    const ready = sent(20, { status: "Упакована", ready_to_ship: true, shipped_at: null } as Partial<DispatchShipment>);
+    const of = (shipment: DispatchShipment) => buildBoard({ rows: [], shipments: [shipment, sent(10)], addressees: [], rights: both, now });
+    const selected = () => screen.getByRole("tab", { selected: true }).textContent;
+    const view = render(<IntakeBoard cards={of(ready)} {...props} />);
+    expect(selected()).toBe("На отгрузку 1");
+    act(() => { scan("ГП.26.0000020"); });
+    expect(selected()).toBe("На отгрузку 1");
+    view.rerender(<IntakeBoard cards={of(sent(20))} {...props} />);
+    expect(selected()).toBe("На отгрузку 0");
+    expect(screen.getByRole("region", { name: "На отгрузку" })).toHaveTextContent("Ничего не найдено.");
+    act(() => { scan("ГП.26.0000020"); });
+    expect(selected()).toBe("Отгружено 1");
+    cleanup();
+    const plain = render(<IntakeBoard cards={of(ready)} {...props} />);
+    plain.rerender(<IntakeBoard cards={of(sent(20))} {...props} />);
+    expect(selected()).toBe("На отгрузку 0");
+    expect(screen.getByRole("region", { name: "На отгрузку" })).toHaveTextContent("Готового к отгрузке нет.");
   });
 });

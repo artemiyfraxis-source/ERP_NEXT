@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { DELIVERY_FIELDS, type ItemAddressee } from "./api";
+import { DELIVERY_FIELDS, type DeliveryValues, type ItemAddressee } from "./api";
 import { IntakeCardWindow } from "./IntakeCardWindow";
+import { IntakeProjectBlocks } from "./IntakeProjectBlocks";
 
 afterEach(() => cleanup());
 
@@ -24,6 +25,14 @@ function show(cardValue: never, props: Record<string, unknown> = {}) {
     groups={[{ delivery: delivery(), items: ["КБ1", "КБ2"] }] as never} deliveryItems={[item("КБ1"), item("КБ2")]} projectCard={{ project: "663К.1", version: 1, plan_date: "2026-12-20", note: "Хрупкое", ...delivery() } as never} {...handlers} {...props} />);
   return handlers;
 }
+
+it("трек проекта: перевозчику — «после УПД», нашему курьеру, Яндекс Доставке и самовывозу — «не нужен»", () => {
+  for (const [terms, carrier, words] of [["ДОСТАВКА ТК", "СДЭК", "после УПД"], [null, "", "после УПД"], ["ДОСТАВКА ТК", "Курьер (наш)", "не нужен"], ["ДОСТАВКА ТК", "Яндекс Доставка", "не нужен"], ["САМОВЫВОЗ", "", "не нужен"]] as const) {
+    const view = render(<IntakeProjectBlocks groups={[{ delivery: delivery({ terms, carrier }) as unknown as DeliveryValues, items: ["КБ1"] }]} projectCard={null} canEdit={false} onEditDelivery={vi.fn()} onEditPlan={vi.fn()} />);
+    expect(screen.getByText("Трек-номер").parentElement).toHaveTextContent(`Трек-номер${words}`);
+    view.unmount();
+  }
+});
 
 it("окно «Принято» без отправки показывает те же четыре блока с честными пустыми местами и «Редактировать»", () => {
   const handlers = show(card({ column: "accepted", group: "accepted", kbs: [kb("КБ1", { accepted: "10" }), kb("КБ2", { accepted: "10" })], started: [],

@@ -187,11 +187,13 @@ export function IntakeBoard({ cards, busy, rights, initial, picked, onOpen, onAc
   const of = (column: ColumnId, list: BoardCard[]) => list.filter((card) => card.column === column);
 
   // Телефон: одна стадия во всю ширину, стадии — вкладками над ней. Выбранная вкладка держится; отбор оставил её пустой —
-  // показывается первая, где есть карточки.
+  // показывается первая, где есть карточки. Стадия на экране (`looking`) не меняется и тогда, когда ушла её последняя карточка.
   const phone = useMedia("(max-width: 640px)");
   const [stage, setStage] = useState<{ id: ColumnId; of: string } | null>(picked ? { id: picked, of: filterKey } : null);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const current = stage && (stage.of === filterKey || of(stage.id, visible).length > 0) ? stage.id : COLUMNS.find(([id]) => of(id, visible).length > 0)?.[0] ?? "production";
+  const [looking, setLooking] = useState<{ id: ColumnId; of: string } | null>(null);
+  const current = looking?.of === filterKey ? looking.id : stage && (stage.of === filterKey || of(stage.id, visible).length > 0) ? stage.id : COLUMNS.find(([id]) => of(id, visible).length > 0)?.[0] ?? "production";
+  useEffect(() => { if (phone && visible.length && looking?.of !== filterKey) setLooking({ id: current, of: filterKey }); });
   // Пуста вся стадия, а не её отбор: поиск колонок не сворачивает. «Отгружено» не сворачивается: там вход в журнал.
   const [unfolded, setUnfolded] = useState<Partial<Record<ColumnId, boolean>>>(picked ? { [picked]: true } : {});
   const anyWork = cards.some((card) => card.column !== "shipped");
@@ -201,14 +203,21 @@ export function IntakeBoard({ cards, busy, rights, initial, picked, onOpen, onAc
   const grid = columns.map(([id]) => strip(id) ? "40px" : "minmax(150px, 1fr)").join(" ");
 
   /* Скан мимо поля — после щелчка по карточке или кнопке — ищет отправку этого ГРН, а Enter сканера ничего не нажимает.
-     Код берётся как есть; пришёл русскими буквами — латиницей; прежний отбор найденное не прячет. */
+     Код берётся как есть; пришёл русскими буквами — латиницей. Найденное ничто не прячет: прежний отбор, свёрнутое при нём
+     вручную и стадия телефона, где этой карточки уже нет, сбрасываются. */
   const finds = (query: string) => cards.some((card) => matchesFilter(card, { ...NO_FILTER, query }));
   const readable = (code: string) => finds(code) || !finds(latinKeys(code)) ? code : latinKeys(code);
   const root = useRef<HTMLDivElement>(null);
   // Под другим видом страницы («Отправки», «Журнал») доска остаётся в ней скрытой: скан там не её.
   const [onScreen, setOnScreen] = useState(true);
   useEffect(() => { setOnScreen(!root.current?.closest("[hidden]")); });
-  useScanAnywhere((code) => setFilter({ ...NO_FILTER, query: readable(code) }), onScreen);
+  const scanned = (code: string) => {
+    setFilter({ ...NO_FILTER, query: readable(code) }); setFound({ of: "", folded: {} }); setLooking(null);
+    setStage((chosen) => chosen && { ...chosen, of: "" });
+  };
+  useScanAnywhere(scanned, onScreen);
+  /** Скан при открытом «⋯» приходит в поле целиком (`passScan`): событие послала программа, а не клавиша или вставка человека. */
+  const passed = (event: Event) => event.type === "input" && !event.isTrusted;
 
   const show = (list: BoardCard[], none = "") => <Cards cards={list} busy={busy} rights={rights} onOpen={onOpen} onAction={onAction} onPrint={onPrint} menuOf={menuOf} empty={none} />;
   const group = (key: string, byDefault: boolean, head: ReactNode, list: BoardCard[], hint?: string) => {
@@ -241,7 +250,7 @@ export function IntakeBoard({ cards, busy, rights, initial, picked, onOpen, onAc
     <div className="board-tools">
       <form className="fb-scan is-compact is-shared" onSubmit={(event) => { event.preventDefault(); if (filter.query.trim()) set({ query: readable(filter.query) }); }}>
         <input type="search" data-scan-field="" className="board-search" aria-label="Поиск по доске" placeholder="Проект, КБ, ГРН, PL, УПД, получатель…"
-          value={filter.query} onChange={(event) => set({ query: event.target.value })} /></form>
+          value={filter.query} onChange={(event) => { if (event.target.value && passed(event.nativeEvent)) scanned(event.target.value); else set({ query: event.target.value }); }} /></form>
       {phone && <button type="button" className="secondary fb-filters-key" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(!filtersOpen)}>Отбор{filter.mine || filter.gaps || filter.customer
         ? <> · <b>{[filter.mine, filter.gaps, filter.customer].filter(Boolean).length}</b></> : null}</button>}
       {(!phone || filtersOpen) && <>
@@ -253,7 +262,7 @@ export function IntakeBoard({ cards, busy, rights, initial, picked, onOpen, onAc
       {filtered && <button type="button" className="link-button" onClick={() => setFilter(NO_FILTER)}>Сбросить</button>}
     </div>
     {phone && <div className="seg-tabs fb-stage-tabs" role="tablist" aria-label="Стадия">{COLUMNS.map(([id, title]) => <button key={id} type="button" role="tab" aria-selected={current === id}
-      className={current === id ? "on" : undefined} onClick={() => setStage({ id, of: filterKey })}>{title} <b>{counted(of(id, visible))[0]}</b></button>)}</div>}
+      className={current === id ? "on" : undefined} onClick={() => { setStage({ id, of: filterKey }); setLooking({ id, of: filterKey }); }}>{title} <b>{counted(of(id, visible))[0]}</b></button>)}</div>}
     <div className="board-columns fb-columns fb-stages" style={{ "--fb-grid": grid } as CSSProperties}>
       {columns.map(([column, title]) => {
         if (strip(column)) return <section key={column} className="board-column fb-strip" data-column={column} aria-label={title}>
