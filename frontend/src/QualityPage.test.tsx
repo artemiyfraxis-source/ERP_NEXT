@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { QualityPage, boxAcceptedText, operationName } from "./QualityPage";
 import { type Principal, type ProductionInstrument, type ProductionOperation, type ProductionTask, type QcPlan } from "./api";
@@ -554,7 +554,7 @@ it("names an ETK operation in Russian without its operation code", () => {
 });
 
 
-it("lets the master decide a QC box reject and a shop defect from the «Брак — решение» column", async () => {
+it("lets the master decide a QC box reject and a shop defect from the «Брак и доработка» table", async () => {
   const posted: Array<{ path: string; body: unknown }> = [];
   const requested = qualityFetch({ rejections: [rejection], defects: [defect] }, (path, body) => {
     posted.push({ path, body });
@@ -562,10 +562,10 @@ it("lets the master decide a QC box reject and a shop defect from the «Брак
   });
   render(<QualityPage principal={master} />);
 
-  fireEvent.click(await screen.findByRole("tab", { name: /Брак — решение/ }));
-  const column = screen.getByRole("table", { name: "Брак — решение" });
+  fireEvent.click(await screen.findByRole("tab", { name: /Брак и доработка/ }));
+  const column = screen.getByRole("table", { name: "Брак и доработка" });
   expect(requested).not.toContain("/api/production/instruments");
-  fireEvent.click(within(within(column).getByRole("row", { name: "Брак Б-000001-7" })).getByRole("button", { name: "Решение…" }));
+  fireEvent.click(within(within(column).getByRole("row", { name: /^Брак Б-000001-7/ })).getByRole("button", { name: "Решение…" }));
   let dialog = await screen.findByRole("dialog", { name: "Решение по браку Б-000001-7" });
   // Брак коробки без кода СТО: «как есть» нельзя (класс не определён) — вариант недоступен и сказано почему; у брака
   // штуками — свои подсказки.
@@ -583,7 +583,7 @@ it("lets the master decide a QC box reject and a shop defect from the «Брак
   expect(await screen.findByText("Решение по Б-000001-7 записано: Доработка")).toBeInTheDocument();
 
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  fireEvent.click(within(within(column).getByRole("row", { name: "Брак Б-000009-1" })).getByRole("button", { name: "Решение…" }));
+  fireEvent.click(within(within(column).getByRole("row", { name: /^Брак Б-000009-1/ })).getByRole("button", { name: "Решение…" }));
   dialog = await screen.findByRole("dialog", { name: "Решение по браку Б-000009-1" });
   expect(within(dialog).getByRole("button", { name: "Принять решение" })).toBeDisabled();
   fireEvent.click(within(dialog).getByRole("radio", { name: /Списание/ }));
@@ -599,8 +599,8 @@ it("gives the inspector no reject decisions and the master no item actions", asy
   qualityFetch({ rejections: [rejection], boxes: [box("000003-4", 3, assembly)] });
   render(<QualityPage principal={qc} />);
   expect(await screen.findByRole("row", { name: "591K.3" })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("tab", { name: /Брак — решение/ }));
-  expect(screen.getByRole("row", { name: "Брак Б-000001-7" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: /Брак и доработка/ }));
+  expect(screen.getByRole("row", { name: /^Брак Б-000001-7/ })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Решение…" })).not.toBeInTheDocument();
   expect(screen.getByLabelText("Скан или номер изделия или коробки")).toBeInTheDocument();
 });
@@ -682,4 +682,62 @@ it("names a box with no good pieces as rejected, with the defect number", () => 
   expect(boxAcceptedText(named, 3, 1, "Б-000002-7")).toBe("Коробка 614К.1·КБ2·26.12·С01·3 принята: 3 шт, брак 1 шт, Б-000002-7");
   expect(boxAcceptedText(named, 0, 1)).toBe("Коробка 614К.1·КБ2·26.12·С01·3 забракована: 1 шт");
   expect(boxAcceptedText(named, 50, 0)).toBe("Коробка 614К.1·КБ2·26.12·С01·3 принята: 50 шт");
+});
+
+// Одно окно изделия на все входы (27.12.2026): строка «Брак и доработка», карточка задания, ссылка — и правая часть окна проекта.
+it("opens one and the same item view from the board, the task card, the link and the project window", async () => {
+  const task = { id: "t9", number: "ПЗ-0009", project: "591К.3", item: "591К.3.КБ1", name: "Сборка SMA", quantity: 1 };
+  const counts = { items: 1, idle: 0, waiting: 0, rework: 0, rejected: 1, accepted: 0, scrapped: 0 };
+  const item = { serial_id: "s1", position: 1, serial_number: "ПЗ-0009-0001", factory_number: "FRX.591К.3.КБ1.1", short: ".КБ1.1", state: "rejected", state_name: "Брак — решение", attempt: 1, version: 0,
+    review_version: 1, reason: "", defect_number: "Б-000004-2", defect_character: "", defect_description: "", defects: [{ code: null, name: "Царапина", class: null, location: "гайка" }],
+    decided_at: "2026-12-26T20:54:00+01:00", inspector: "Лебедева О.", disposition: null, act_reference: "", disposed_by: "", disposed_at: null };
+  const other = { ...item, serial_id: "s2", position: 2, factory_number: "FRX.591К.3.КБ1.2", short: ".КБ1.2", defect_number: "Б-000005-9" };
+  const etk = { item_index: "КБ1", product_name: "", revision: 1, current_revision: 1 };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/production/qc/board") return json({ workshop_defects: 0, expired_instruments: 0, accepted_days: 30, today: { checked: 0, rejected: 0 }, batch_history: [],
+      groups: [{ key: "t9:rejected", column: "rejected", kind: "items", task, control: "", handed_at: null, vswr: null, items: [item] }],
+      projects: [{ key: normalizeProjectNumber(task.project), project: task.project, customer: "", deadline: "2027-01-07", last_handed_at: null, active: true, counts,
+        kbs: [{ task_id: "t9", task_number: task.number, kb: "КБ1", item: task.item, name: task.name, quantity: 1, handed_at: null, control: "", escalated: false, vswr_mode: "none", vswr_norm: null, batch: false,
+          counts, last_accepted_at: null, done: false }] }] });
+    if (path.startsWith("/api/production/qc/items/")) return json({ item: { ...(path.endsWith("/s2") ? other : item), task, etk, handed_at: null, status: "Брак", can_check: false, blocked: "", state_label: "Брак" }, checks: [], vswr: null, measurements: [],
+      attempts: [], instruments: [], defects: [], sto: { designation: "СТО ФРАК-001-2026", revision: "3", title: "" }, machine: { vna: false, analyser_id: null, link: "" } });
+    if (path === "/api/production/qc/tasks/t9") return json({ task, etk, control: "", handed_at: null, items_mode: true, norm: null, vswr: null, items: [item, other].map((one) => ({ ...one, in_qc: true, in_sample: false, vswr: null })),
+      without_numbers: 0, measurements: [] });
+    if (path === "/api/production/qc/rejections") return json({ rejections: [] });
+    if (path === "/api/production/instruments") return json({ instruments: [] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  const why = (scope: HTMLElement) => within(scope).findByLabelText("Брак изделия");
+  const WHY = "Б-000004-2 Царапина — гайкаЛебедева О. · 26.12 20:54";
+  const itemWindow = () => screen.findByRole("dialog", { name: "ОТК · FRX.591К.3.КБ1.1" });
+
+  render(<QualityPage principal={{ ...qc, permissions: { ...qc.permissions, production: "edit" } }} />);
+  fireEvent.click(await screen.findByRole("tab", { name: /Брак и доработка/ }));
+  fireEvent.click(await screen.findByRole("row", { name: "Брак Б-000004-2 · Брак — решение" }));
+  let shown = await itemWindow();
+  expect(await why(shown)).toHaveTextContent(WHY);
+  expect(shown).toHaveTextContent("Срок отгрузки 07.01");
+  // Из окна изделия — в окно его проекта: то же изделие правой частью.
+  fireEvent.click(within(shown).getByRole("button", { name: "591К.3" }));
+  const project = await screen.findByRole("dialog", { name: "ОТК · проект 591К.3" });
+  expect(await why(project)).toHaveTextContent(WHY);
+  expect(screen.queryByRole("dialog", { name: "ОТК · FRX.591К.3.КБ1.1" })).toBeNull();
+  // Контролёр взял в окне проекта другое изделие — дальше «Проект» обязан вернуть к тому, из чьего окна нажат.
+  fireEvent.click(within(project).getByRole("row", { name: /КБ1\.2/ }));
+  await waitFor(() => expect(project).toHaveTextContent("Б-000005-9"));
+  // Из карточки задания — тем же окном на её месте.
+  fireEvent.click(within(project).getByRole("button", { name: "Карточка задания КБ1" }));
+  fireEvent.click(await screen.findByRole("button", { name: "FRX.591К.3.КБ1.1 — брак" }));
+  shown = await itemWindow();
+  expect(await why(shown)).toHaveTextContent(WHY);
+  fireEvent.click(within(shown).getByRole("button", { name: "591К.3" }));
+  const again = await screen.findByRole("dialog", { name: "ОТК · проект 591К.3" });
+  expect(within(again).getByRole("row", { name: /КБ1\.1/ })).toHaveAttribute("aria-selected", "true");
+  expect(await why(again)).toHaveTextContent(WHY);
+  expect(again).not.toHaveTextContent("Б-000005-9");
+  cleanup();
+  window.history.replaceState({}, "", "/?section=quality&item=s1");
+  render(<QualityPage principal={qc} />);
+  expect(await why(await itemWindow())).toHaveTextContent(WHY);
 });
