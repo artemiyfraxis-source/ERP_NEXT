@@ -178,6 +178,25 @@ check "status says it exists" grep -q 'уже есть' "$root/backup-status.jso
 run --pre-update 'bad/name'
 check "bad name refused" [ "$rc" = 2 ]
 
+case_name="the dump a red data check waits for"
+old_dumps() {
+  setup "$1"; mkdir -p "$root/pre-update"
+  for i in 01 02 03 04 05 06 07 08 09 10 11 12; do
+    f=$root/pre-update/erp_2026-01-$i.dump; echo old > "$f"; echo x > "$f.sha256"; touch -d "2026-01-$i" "$f"
+  done
+}
+old_dumps listed; echo 'pre-update/erp_2026-01-01.dump' > "$root/.protected"; run --pre-update 2026-10-10_020000
+check "exit 0" [ "$rc" = 0 ]
+check "it stays, with its .sha256" [ -e "$root/pre-update/erp_2026-01-01.dump.sha256" ]
+check "the others go as before" [ "$(count pre-update)" = 11 ]
+old_dumps unlisted; run --pre-update 2026-10-10_020000
+check "no list: none goes" [ "$(count pre-update)" = 13 ]
+check "and the log says why" grep -q 'нет списка копий' <<< "$out"
+old_dumps unknown; echo '*' > "$root/.protected"; run --pre-update 2026-10-10_020000
+check "it is not known which one: none goes" [ "$(count pre-update)" = 13 ]
+old_dumps empty; : > "$root/.protected"; run --pre-update 2026-10-10_020000
+check "nothing waits: as before" [ "$(count pre-update)" = 10 ]
+
 case_name="pre-restore rotation spares the dump being restored"
 setup prerestore
 mkdir -p "$root/pre-restore"

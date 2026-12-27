@@ -88,9 +88,15 @@ write_status() {  # ok kind result code — keeps the last-success fields unless
 
 keep_newest() {  # dir count [protected file]: delete all but the newest <count> dumps (and their .sha256)
   local f
+  # The dump a red data check waits for (serverstate.py `protect`, before every update; «*» — it is not known which one). No list
+  # or an unreadable one: which dump is needed is not known, so none goes.
+  if [ "$1" = "$root/pre-update" ] && { [ ! -r "$root/.protected" ] || grep -qxF '*' "$root/.protected"; }; then
+    log "нет списка копий, которые удалять нельзя ($root/.protected) — старые в $1 не удаляю" >&2; return 0
+  fi
   # shellcheck disable=SC2012  # names are our own erp_<stamp>.dump, no spaces or newlines
   ls -1t "$1"/*.dump 2>/dev/null | tail -n +$(($2 + 1)) | while IFS= read -r f; do
     if [ -n "${3:-}" ] && [ "$f" -ef "$3" ]; then continue; fi
+    if [ "$1" = "$root/pre-update" ] && grep -qxF -- "${f#"$root/"}" "$root/.protected"; then continue; fi
     rm -f -- "$f" "$f.sha256"
   done
 }

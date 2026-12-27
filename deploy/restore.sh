@@ -2,6 +2,7 @@
 # Restore the database from a dump — into a NEW database first; production switches over only after the checks:
 #   deploy/restore.sh /opt/erp/backups/daily/erp_2026-10-10_030001.dump
 #   deploy/restore.sh /opt/erp/backups/pre-update/erp_2026-10-06_020013-final.dump   # state right before a migration
+#  0. the lock of the server (lock.sh): no update and no recover.sh meanwhile;
 #  1. flock backups/.lock: no nightly/pre-update dump and no rotation runs meanwhile, a second restore waits
 #     (ERP_RESTORE_LOCK_WAIT, 900 s);
 #  2. the dump's .sha256 must match (a dump without one — taken before 10.10.2026 — is pinned by its hash now);
@@ -42,6 +43,9 @@ esac
 case "$dump" in *"/../"* | *"/./"*) echo "путь к копии без /../ и /./" >&2; exit 2 ;; esac
 if [ ! -f "$dump" ] || [ ! -s "$dump" ]; then echo "нет файла копии $dump" >&2; exit 2; fi
 rel=${dump#"$backups/"}
+# shellcheck source=deploy/lock.sh
+. "$here/lock.sh"
+server_lock "${ERP_LOCK_WAIT:-$lock_wait}" || { echo "идёт обновление или recover.sh — ничего не изменено, повторить позже" >&2; exit 1; }
 
 step=start created=0 stopped=0 switched=0 finished=0 pinned="" dump_rev=""
 mkdir -p "$work"
@@ -120,9 +124,9 @@ databases() { psql_db postgres "SELECT datname FROM pg_database WHERE datname IN
 # 1. Lock.
 step=lock
 command -v flock >/dev/null 2>&1 || fail "нет flock (util-linux) — без блокировки не восстанавливаю"
-exec 9>> "$backups/.lock"
+exec 8>> "$backups/.lock"
 say "жду блокировку копий ($backups/.lock, до $lock_wait с)"
-flock -w "$lock_wait" 9 || fail "идёт копирование или другое восстановление дольше $lock_wait с"
+flock -w "$lock_wait" 8 || fail "идёт копирование или другое восстановление дольше $lock_wait с"
 
 # 2. The source.
 step=checksum
