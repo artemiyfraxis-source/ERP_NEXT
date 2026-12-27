@@ -1,0 +1,5 @@
+/* «Загрузить файл замера»: вопрос сервера, чей это замер, и ответ галочкой. */
+.vswr-file-question { display: grid; gap: 4px; }
+.vswr-file-question p { margin: 0; overflow-wrap: anywhere; }
+.vswr-file-question label { display: flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 600; cursor: pointer; }
+.vswr-file-question input { flex: none; width: 20px; height: 20px; margin: 0; }

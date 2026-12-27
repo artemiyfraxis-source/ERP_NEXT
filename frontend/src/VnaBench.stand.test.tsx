@@ -169,7 +169,7 @@ it("after a pass: the verdict takes the action slot under the chain; «Изме�
   const result = await screen.findByRole("region", { name: "Замер" });
   expect(screen.queryByRole("region", { name: "Действие" })).not.toBeInTheDocument();
   await lamp("Годен");
-  expect(result.querySelector(".vna-outcome-numbers")).toHaveTextContent("КСВН1,21на частоте4 870 МГцпогрешность0,02");
+  expect(result.querySelector(".vna-outcome-numbers")).toHaveTextContent("КСВН1,210на частоте4 870 МГцпогрешность0,02");
   expect(within(result).getByText(/^✓ Записано: изделие FRX\.990К\.КБ2\.3, 21\.12 \d\d:34$/)).toBeInTheDocument();
   const next = await within(result).findByRole("button", { name: "Измерить следующее: FRX.990К.КБ2.4" });
   const again = await within(result).findByRole("button", { name: "Перемерить" });

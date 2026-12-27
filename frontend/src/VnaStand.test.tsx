@@ -69,7 +69,8 @@ it("«Предыдущие замеры» lists the journal rows with the verdic
   expect(await screen.findByText("FRX.1.КБ2.2")).toBeInTheDocument();
   expect(screen.getByText("Годен")).toBeInTheDocument();
   expect(screen.getByText("Не годен")).toBeInTheDocument();
-  expect(screen.getByText("1,19")).toBeInTheDocument();
+  expect(screen.getByText("1,190")).toBeInTheDocument();
+  expect(screen.getAllByText("≤ 1,35")).toHaveLength(2);   // норма — рядом с вердиктом
   history.mockResolvedValue({ rows: [], truncated: false });
   rerender(<RecentMeasures refresh="b" />);
   expect(await screen.findByText(/Других замеров на этом приборе пока нет/)).toBeInTheDocument();

@@ -71,14 +71,14 @@ export function placeFixed(cable: [Face, Face] | null, adapter: [Face, Face] | n
 export interface SchemeColumns { fold: 0 | 1 | 2; label: number; cable: number; adapter: number; plane: number; link: number; item: number; end: number; needs: number }
 export function schemeColumns(width: number, row: number, one: number, two: number, nut = 22, named = false): SchemeColumns {
   const links = one + two, unit = row / 13;   // текст мерится кеглем строки, рисунок — размером гайки
-  const base = { label: Math.max(58 * unit, nut * 2.65), plane: nut * 0.62, end: nut * 2.1 };
-  const own = 102 * unit ** 1.5, room = Math.max(148 * unit, nut * 5.9);   // «ADP1A-35M-35F» целиком; обе стороны изделия рядом
+  const base = { label: Math.max(58 * unit, nut * 2.65), plane: nut * 0.62, end: nut * 2.25 };
+  const own = 107 * unit ** 1.5, tight = 102 * unit ** 1.5, room = Math.max(148 * unit, nut * 5.9);   // «ADP1A-35M-35F» целиком и просвет до соседнего артикула (рядом свёрнутый кабель — без просвета); обе стороны изделия рядом
   const keys = named ? 188 * unit : 0;   // под изделием рядом «+ На порт 1» и «+ На порт 2» целиком
   interface Step { fold: 0 | 1 | 2; cable: number; adapter: number; least: number; item: number }
   const steps: Step[] = [
     { fold: 0, cable: nut * 5.5, adapter: Math.max(own, nut * 4.3), least: nut * 6.2, item: room },
     { fold: 0, cable: nut * 4.6, adapter: Math.max(own, nut * 3.7), least: links > 2 ? nut * 4.6 : nut * 6.2, item: room },
-    { fold: 1, cable: nut * 2.35, adapter: Math.max(own, nut * 3.6), least: 98 * unit, item: Math.max(144 * unit, nut * 5.6) },
+    { fold: 1, cable: nut * 2.35, adapter: Math.max(tight, nut * 3.6), least: 98 * unit, item: Math.max(144 * unit, nut * 5.6) },
     { fold: 2, cable: 0, adapter: nut * 2.8, least: 98 * unit, item: nut * 5 }];
   const needs = (step: Step) => base.label + base.end + 2 * (step.cable + step.adapter + base.plane) + links * step.least + Math.max(step.item, keys);
   const step = width > 0 ? steps.find((one) => needs(one) <= width) ?? steps[3] : steps[0];

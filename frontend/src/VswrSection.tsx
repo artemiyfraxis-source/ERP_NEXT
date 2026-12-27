@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   productionApi,
   type ProductionInstrument,
   type VswrMeasurement,
@@ -19,6 +20,7 @@ import { StatusChip } from "./StatusChip";
 import type { Tone } from "./statusTone";
 import { VswrChart } from "./VswrChart";
 import { VnaCapture, VnaSettings, captureRefusals } from "./vnaCapture";
+import "./VswrUpload.css";
 
 /* Замер КСВН изделия (окно «Загрузить файл замера» карточки изделия ОТК, план ОТК v2 §3): файл замера Arinst или чужого
    прибора, норма — из ЭТК задания на сервере. Общего журнала замеров в ОТК больше нет: он — в карточке ВАЦ «Оборудования».
@@ -85,6 +87,16 @@ export const VSWR_TONES: Record<VswrTone, { label: string; tone: Tone; hint: str
   fail: { label: "Брак", tone: "danger", hint: "не соответствует норме" },
   none: { label: "Не измерено", tone: "neutral", hint: "замера нет" },
 };
+
+/** Файл не покрыл полосу нормы или конец сборки: по нему изделие не годно и не брак — нужен новый замер. Поля нет (старый сервер) — по его причине. */
+export const isIncomplete = (measurement: { verdict: string; verdict_reason?: string; incomplete?: boolean } | null | undefined): boolean =>
+  measurement?.verdict === "fail" && (measurement.incomplete ?? (/не покрывает полосу|Не измерен конец|нет точек в требуемой полосе/.test(measurement.verdict_reason ?? "")
+    && !/КСВН выше нормы/.test(measurement.verdict_reason ?? "")));
+
+/** Коды отказа `workflows/vswr_file_name.py`: в имени файла нет номера изделия — запишется, когда человек подтвердит, чей это замер. */
+const UNCONFIRMED = "file_item_unconfirmed";
+
+const INCOMPLETE_TONE: { label: string; tone: Tone; hint: string } = { label: "Неполный", tone: "warning", hint: "файл не покрывает полосу нормы — нужен новый замер" };
 
 export function vswrTone(measurement: Pick<VswrMeasurement, "verdict" | "decision"> | null): VswrTone {
   if (!measurement) return "none";
@@ -230,6 +242,9 @@ export function VswrUploadWindow({ task, norm, row, instruments, standInstrument
   const [remeasureReason, setRemeasureReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // В имени файла нет номера изделия: вопрос сервера и ответ человека; другой файл — вопрос заново.
+  const [question, setQuestion] = useState("");
+  const [fileConfirmed, setFileConfirmed] = useState(false);
   const [result, setResult] = useState<VswrMeasurement | null>(null);
   const nextButton = useRef<HTMLButtonElement>(null);
   const savedCaptureSettings = result?.file_meta?.capture_settings ?? captureSettings;
@@ -241,7 +256,7 @@ export function VswrUploadWindow({ task, norm, row, instruments, standInstrument
   const bandNeeded = bandRequired(norm);
 
   async function submit() {
-    if (!file || busy || capturing || problems.length || refusals.length) return;
+    if (!file || busy || capturing || problems.length || refusals.length || question && !fileConfirmed) return;
     setBusy(true);
     setError("");
     try {
@@ -252,12 +267,14 @@ export function VswrUploadWindow({ task, norm, row, instruments, standInstrument
         band_from_mhz: parseMhz(bandFrom), band_to_mhz: parseMhz(bandTo),
         ...(undefinedNorm ? { verdict: verdict as "pass" | "fail", reason: reason.trim() } : {}),
         ...(remeasure ? { remeasure_reason: remeasureReason.trim() } : {}),
+        ...(question ? { file_confirmed: true } : {}),
       });
       setResult(saved.measurement);
       await onSaved();
       // Паспорт после замера не печатается: его выдаёт приёмка ОТК («Годен»), а не замер.
     } catch (reasonError) {
       const message = reasonError instanceof Error ? reasonError.message : "Замер не загружен";
+      if (reasonError instanceof ApiError && (reasonError.detail as { code?: unknown } | null | undefined)?.code === UNCONFIRMED) { setQuestion(message); return; }
       setError(message);
       if (message.includes("только с причиной")) setRemeasureLater(true);
     } finally {
@@ -271,7 +288,8 @@ export function VswrUploadWindow({ task, norm, row, instruments, standInstrument
   }, [flow, captureJobId, file]);
   useEffect(() => { if (result) nextButton.current?.focus(); }, [result]);
 
-  const tone = result ? VSWR_TONES[vswrTone(result)] : null;
+  const incomplete = isIncomplete(result);
+  const tone = !result ? null : incomplete ? INCOMPLETE_TONE : VSWR_TONES[vswrTone(result)];
   return <PageWindow label={`Замер КСВН ${label ?? unitNumber(row)}`} size="m" close={close} replace><div className="panel vswr-upload">
     <div className="manual-stock-head"><h2>Замер КСВН · {label ?? unitNumber(row)}</h2>{!label && <span className="page-count">{task.number}</span>}</div>
     {error && <div className="error-banner" role="alert">{error}</div>}
@@ -293,11 +311,11 @@ export function VswrUploadWindow({ task, norm, row, instruments, standInstrument
           <label htmlFor="vswr-measurement-file">Файл замера</label>
           <input ref={fileInput} id="vswr-measurement-file" type="file" hidden accept={FILE_ACCEPT} aria-label="Файл замера"
             disabled={busy || capturing} onChange={(event) => {
-              setFile(event.target.files?.[0] ?? null); setCapturedInstrument(false); setCaptureSettings(null); setCaptureJobId("");
+              setFile(event.target.files?.[0] ?? null); setError(""); setQuestion(""); setFileConfirmed(false); setCapturedInstrument(false); setCaptureSettings(null); setCaptureJobId("");
             }} />
           <VnaCapture instruments={active} disabled={busy} onBusy={setCapturing} autoOpen={capture} autoStart={capture && flow} onFile={(captured, selectedId, settings, jobId) => {
             if (fileInput.current) fileInput.current.value = "";
-            setFile(captured); setInstrumentId(selectedId); setCapturedInstrument(true); setCaptureSettings(settings); setCaptureJobId(jobId); setError("");
+            setFile(captured); setInstrumentId(selectedId); setCapturedInstrument(true); setCaptureSettings(settings); setCaptureJobId(jobId); setError(""); setQuestion(""); setFileConfirmed(false);
           }}>
             <button type="button" className="secondary small" disabled={busy || capturing} onClick={() => fileInput.current?.click()}>Выбрать файл…</button>
           </VnaCapture>
@@ -321,11 +339,13 @@ export function VswrUploadWindow({ task, norm, row, instruments, standInstrument
         {remeasure && <div className="wide"><RemeasurePresets reason={remeasureReason} onPick={setRemeasureReason} /></div>}
       </div>
       {captureSettings && <VnaSettings settings={captureSettings} norm={norm} />}
+      {question && <div className="warning-inline vswr-file-question" role="alert"><p>{question}.</p>
+        <label><input type="checkbox" checked={fileConfirmed} disabled={busy} onChange={(event) => setFileConfirmed(event.target.checked)} /> Это замер изделия {label ?? unitNumber(row)}</label></div>}
       {problems.length > 0 && <small className={problems.every((text) => text === FILE_HINT) ? "muted vswr-problems" : "danger-text vswr-problems"}
         role={problems.every((text) => text === FILE_HINT) ? "status" : undefined}>{problems.join(". ")}.</small>}
       <div className="form-actions">
         <button className="secondary small" onClick={close}>Отмена</button>
-        <button className="primary small" disabled={busy || capturing || problems.length > 0 || refusals.length > 0} onClick={() => void submit()}>{busy ? "Загрузка…" : "Загрузить замер"}</button>
+        <button className="primary small" disabled={busy || capturing || problems.length > 0 || refusals.length > 0 || Boolean(question) && !fileConfirmed} onClick={() => void submit()}>{busy ? "Загрузка…" : "Загрузить замер"}</button>
       </div>
     </>}
     {result && tone && <>
@@ -338,10 +358,10 @@ export function VswrUploadWindow({ task, norm, row, instruments, standInstrument
       {result.remeasure_reason && <p className="vswr-norm">Измерено повторно: {result.remeasure_reason}</p>}
       {result.verdict_manual && <p className="vswr-norm is-undefined">Вердикт назначен контролёром: {result.verdict_reason}</p>}
       {result.decision?.status === "border" && <p className="warning-inline" role="status">{result.decision.text}{result.decision.uncertainty != null ? ` (погрешность ВАЦ ±${num(result.decision.uncertainty, 3)})` : ""}.</p>}
-      {!result.verdict_manual && result.verdict === "fail" && result.verdict_reason && result.decision?.status !== "border" && <p className="danger-text">{result.verdict_reason}</p>}
+      {!result.verdict_manual && result.verdict === "fail" && result.verdict_reason && result.decision?.status !== "border" && <p className={incomplete ? "warning-inline" : "danger-text"}>{incomplete ? `${result.verdict_reason}. Это не брак: снимите замер заново на всей полосе.` : result.verdict_reason}</p>}
       <VswrChart trace={result.trace ?? []} normMax={result.norm_vswr_max} band={result.band_mhz} maxVswr={result.max_vswr} maxMhz={result.max_vswr_mhz} />
       <div className="form-actions">
-        {result.verdict === "fail" && canReject && <button className="secondary small" onClick={() => onReject({
+        {result.verdict === "fail" && !incomplete && canReject && <button className="secondary small" onClick={() => onReject({
           taskId: task.id, serialNumber: unitNumber(row), description: rejectDescription(unitNumber(row), result),
         })}>В брак ОТК</button>}
         <button className="secondary small" onClick={close}>Закрыть</button>
