@@ -101,7 +101,6 @@
 .intake-num-btn:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
 .intake-num-btn:disabled { color: var(--muted-foreground); border-style: dashed; cursor: not-allowed; }
 .intake-take-btn:focus-visible, .intake-num-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
-.intake-tracks { font-variant-numeric: tabular-nums; }
 .intake-delivery-list { display: flex; flex-direction: column; gap: 8px; white-space: normal; }
 .intake-delivery-line { display: flex; align-items: baseline; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
 .intake-delivery-line > span { white-space: pre-line; }
@@ -110,7 +109,7 @@
 .intake-contact { margin-top: 4px; font-size: 12px; }
 .intake-page td[data-label="Телефон"], .intake-page td[data-label="Дата приёмки"], .intake-page td[data-label="Дата отгрузки"] { font-variant-numeric: tabular-nums; }
 .intake-ships { display: grid; gap: 10px; margin-top: 14px; }
-.intake-ships h3, .intake-window h3:where(:not(.pw-step)) { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted-foreground); }
+.intake-ships h3, .intake-window h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted-foreground); }
 .intake-ship { display: grid; gap: 10px; }
 .ship-card-ready { margin-top: -4px; }
 .intake-pin-grid { padding: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -309,6 +308,12 @@
 .board.ib.fb[data-mode="all"] .board-card-title { flex: 1 1 auto; min-width: min-content; }
 .board.ib.fb[data-mode="all"] .board-card.is-closed .board-card-title { flex: 1 1 9em; min-width: 0; overflow-wrap: break-word; }
 .board.ib .board-column-head { flex-wrap: wrap; gap: 0 8px; }
+/* Пункты «⋯» переносятся в ширину своей колонки: длинный выходил за её край, и начало срезалось (`cqw` — ширина тела колонки).
+   На телефоне колонка во весь экран — пункты помещаются, а тело не прокручивается само: меню нижней карточки листает страница. */
+@media (min-width: 641px) {
+  .board.ib .board-column-body { container-type: inline-size; }
+  .board.ib .board-menu-list { max-width: calc(100cqw - 16px); }
+}
 /* Цех: «принято 80 из 90 · осталось 10» — рядом с номером КБ, а не отдельной строкой. */
 .board.ib .kb-list tr:not(:has(> .grn)) > td.n { flex: 1 1 0; min-width: 8em; }
 /* Ноутбук и планшет, пять колонок с работой: номер, количество и ГРН — одной строкой. */

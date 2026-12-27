@@ -156,8 +156,9 @@ def open_td_issue(
     with uow_factory() as uow:  # пустые Разраб., Н. контр., Утв. — подписанты по умолчанию (td_issues.DEFAULT_SIGNERS)
         signers = default_signers(getattr(uow, "session", None))
     value = replace(value, signatories=with_signers(value.signatories, signers, only_blank=True))
-    snapshot = _run(lambda: _snapshot_of(uow_factory, etk, grades)(card_id))
-    issue = _run(lambda: create_issue(uow_factory(), card_id, value, snapshot, principal.actor.name, now))
+    issue = _run(lambda: create_issue(
+        uow_factory(), card_id, value, _snapshot_of(uow_factory, etk, grades), principal.actor.name, now,
+    ))
     return _view(issue, uow_factory)
 
 
