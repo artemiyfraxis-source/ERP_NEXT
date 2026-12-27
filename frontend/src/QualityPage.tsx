@@ -42,7 +42,7 @@ function urlTab(): QualityTab {
   return tab === "methods" || tab === "passports" ? tab : "board";
 }
 
-/* «ОТК» (владелец 27.11.2026, план ОТК v2): одна доска изделий — «Ждут ОТК», «На доработке», «Брак — решение», «Принято».
+/* «ОТК» (владелец 27.11.2026, план ОТК v2): одна доска изделий — «Проекты в ОТК», «Брак и доработка», «Принято».
    Изделие по номерам открывает карточку с чек-листом из ЭТК; КБ «партией» — прежнее окно коробки (годных / брак числом).
    Права: проверку и решение по изделию ведёт правка «ОТК» (`quality`), решение по браку — правка «Ресурсного
    планирования» (`production`); уровни с полным доступом проходят оба. */
@@ -150,7 +150,7 @@ export function QualityPage({ principal }: { principal: Principal }) {
     });
     if (done) {
       setDeciding(null);
-      // Строка ушла из «Брак — решение» — итог говорим словами (обход 21.12 Q5); предупреждения сервера — следом.
+      // Строка ушла из «Ждёт решения» — итог говорим словами (обход 21.12 Q5); предупреждения сервера — следом.
       const number = item?.defect_number ?? group.defect?.number ?? group.rejection?.defect_number ?? "";
       setNotice((warnings) => [`Решение по ${number || "браку"} записано: ${disposition}`, warnings].filter(Boolean).join(". "));
     }
@@ -166,6 +166,11 @@ export function QualityPage({ principal }: { principal: Principal }) {
     setNotice((warnings) => [message, warnings].filter(Boolean).join(". "));
   };
   const projectData = openProject ? board?.projects?.find((entry) => entry.key === openProject.code) ?? openProject.snapshot ?? null : null;
+  const deadlineOf = (code: string) => board?.projects?.find((entry) => entry.key === normalizeProjectNumber(code))?.deadline ?? null;
+  /** Проект из шапки окна изделия: его окно с этим же изделием. */
+  const toProject = (code: string, taskId: string, serialId: string) => {
+    setNotice(""); setOpenItem(""); setOpenTask(null); setOpenProject({ code: normalizeProjectNumber(code), serial: serialId, task: taskId, asked: code });
+  };
   const windowOpen = Boolean(openItem || openTask || batch || deciding || projectData);
   return <section className="page quality-page">
     <header className="page-head qc-head"><h1>ОТК</h1>
@@ -204,10 +209,11 @@ export function QualityPage({ principal }: { principal: Principal }) {
         error={error} mutate={mutate} draft={boxDraft(group.box.id)} setDraft={patchDraft(group.box.id)} close={() => undefined} done={boxDone(group.box.id)} />} />}
     {openTask && <QcTaskWindow key={`${openTask.taskId}:${openTask.serialId}`} taskId={openTask.taskId} initialSerial={openTask.serialId}
       canQuality={canQuality} canDecide={canEdit} instruments={instruments} instrumentsError={instrumentsError}
+      deadlineOf={deadlineOf} onOpenProject={toProject}
       batches={(board?.groups ?? []).filter((group) => group.kind === "batch" && group.task?.id === openTask.taskId)}
       close={() => setOpenTask(null)}
       onChanged={() => { setTouched((last) => ({ taskId: openTask.taskId, n: (last?.n ?? 0) + 1 })); return reload(); }} onOpenBatch={(group) => { setOpenTask(null); setBatch(group); }} />}
-    {openItem && <QcItemWindow serialId={openItem} canQuality={canQuality} instruments={instruments} instrumentsError={instrumentsError} flow={flow}
+    {openItem && <QcItemWindow serialId={openItem} canQuality={canQuality} instruments={instruments} instrumentsError={instrumentsError} flow={flow} deadlineOf={deadlineOf} onOpenProject={toProject}
       close={() => setOpenItem("")}
       onChanged={() => { if (itemTask) setTouched((last) => ({ taskId: itemTask, n: (last?.n ?? 0) + 1 })); return reload(); }} />}
     {batchBox && canQuality && <QcWindow box={batchBox} task={batch.task} instruments={instruments} busy={Boolean(busy)} error={error} mutate={mutate}

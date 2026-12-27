@@ -1,16 +1,143 @@
-/* Окно изделия ОТК: «только просмотр», брак из приёмки коробкой, колонка «№» и ячейка «Проверка» чек-листа. */
-.qci-readonly { margin: 0; font-size: 13px; color: var(--muted-foreground); }
-.qci-readonly .link-button { padding: 0; font-size: 13px; }
-.qci-tag.state-rejected_batch { color: var(--tone-danger); }
+/* Изделие ОТК — одно для доски, карточки задания, реестра (окно) и окна проекта (правая часть): шапка, чьё оно, чем плохо, замер,
+   чек-лист строками «проверка · СИ · результат» с критерием под ней, внизу закреплённая строка решений — опасное слева, следующий
+   шаг справа (27.12.2026; строки чек-листа — по макету 21.12.2026). */
+.page-window .panel.qci { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; border: 0; border-radius: 0; }
+.qci > :not(.qci-head, .qci-facts, .qci-foot) { margin-left: 16px; margin-right: 16px; }
+.qci > :is(.warning-inline, .error-banner, .success-banner) { margin-top: 0; margin-bottom: 0; }
+.qci > .empty { margin-top: 24px; margin-bottom: 24px; }
+.page-window .qci > .qci-head:first-child { top: 0; flex-wrap: wrap; justify-content: flex-start; gap: 8px 12px; margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.qci-head :is(h2, h3) { margin: 0; font-size: 18px; font-weight: 700; white-space: nowrap; }
+.qci-spacer { flex: 1; }
+.qci-tag { display: inline-block; padding: 1px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; line-height: 18px; background: var(--panel-soft); color: var(--seg-fg); border: 1px solid var(--border); }
+.qci-tag.state-accepted { background: var(--bg-green-2); color: var(--tone-ok); border-color: transparent; }
+.qci-tag.state-rework { background: var(--warn-soft); color: var(--tone-warn); border-color: transparent; }
+.qci-tag:is(.state-rejected, .state-rejected_batch, .state-scrapped) { background: var(--danger-soft); color: var(--tone-danger); border-color: transparent; }
 /* Отгружено без решения ОТК: тот же приглушённый тон, что колонка «Без ОТК», и одна тихая строка вместо формы. */
 .qci-tag.muted { color: var(--fg-gray-7); }
+.qci-nav { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted-foreground); white-space: nowrap; }
+.qci-facts { display: flex; flex-wrap: wrap; gap: 4px 24px; margin-top: -10px; padding: 8px 16px; border-bottom: 1px solid var(--border); background: var(--panel-soft); font-size: 13px; }
+.qci-facts .link-button { padding: 0; font-size: 13px; font-weight: 600; }
+/* Чем плохо — до замера и чек-листа. */
+.qci-why { display: grid; gap: 2px; padding: 8px 12px; border-left: 3px solid var(--border); border-radius: 0 8px 8px 0; background: var(--panel-soft); font-size: 14px; }
+.qci-why.bad { border-color: var(--tone-danger); background: var(--danger-soft); }
+.qci-why.rework { border-color: var(--tone-warn); background: var(--warn-soft); }
+.qci-why p { margin: 0; overflow-wrap: anywhere; }
+.qci-why.bad p > :is(b, span:not(.muted)) { color: var(--tone-danger); font-weight: 600; }
+.qci-why small { font-size: 13px; color: var(--muted-foreground); }
+.qci-readonly { margin: 0; font-size: 13px; color: var(--muted-foreground); }
+.qci-readonly .link-button { padding: 0; font-size: 13px; }
 .qci .qci-backdate { align-self: flex-start; padding: 0; font-size: 13px; text-align: left; white-space: normal; }
-/* «№»: правило окон-таблиц (`width: 1%`) сжимало колонку до 14 px и срезало цифру и заголовок. */
-.qci-checks th.num, .qci-checks td.num,
-.page-window[data-size] .qci-checks th.num, .page-window[data-size] .qci-checks td.num { width: 44px; min-width: 44px; padding-left: 6px; padding-right: 6px; text-align: center; }
-/* «Проверка» — ячейка строки, фон строки (не белый на подкрашенной строке). */
-.table-wrap .qc-item-checks tbody th[scope="row"] { background: transparent; }
-.table-wrap .qc-item-checks tbody tr:nth-child(even) > th { background: var(--table-zebra); }
+.qci .qci-oot { display: block; font-weight: 600; }
+
+/* Полоса замера: КСВН, затухание, ВАЦ (у принятого — паспорт). */
+.qci-strip { display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.qci-strip > * + * { border-left: 1px solid var(--border); }
+.qci-tile { flex: 1 1 0; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; align-content: flex-start; gap: 0 10px; padding: 6px 12px; }
+.qci-tile.ok { background: var(--bg-green-2); }
+.qci-tile.need { background: var(--warn-soft); }
+.qci-tile.bad { background: var(--bg-red-5); }
+.qci-label { font-size: 12px; font-weight: 600; color: var(--muted-foreground); }
+.qci-value { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.3; white-space: nowrap; }
+.qci-note { font-size: 12px; color: var(--muted-foreground); }
+.qci-tile .qci-note { flex-basis: 100%; }
+.qci-more-note summary { cursor: pointer; display: inline; color: var(--primary); }
+.qci-vna { flex: 0 1 auto; min-width: 260px; display: flex; flex-direction: column; gap: 4px; padding: 6px 12px; }
+.qcwp-pane .qci-vna { flex: 0 1 300px; min-width: 0; }
+.qci-vna-actions, .qci-passport { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.qci-vna-actions .link-button, .qci-passport .link-button { padding: 0; font-size: 13px; text-decoration: none; }
+.qci-vna-actions .link-button:hover, .qci-passport .link-button:hover { text-decoration: underline; }
+
+/* Чек-лист: таблица строками-сетками; заголовок остаётся для чтения с экрана. */
+.qci > .table-wrap { overflow: visible; border-radius: 8px; }
+.qcwp-pane .qci > .table-wrap { border: 0; border-radius: 0; }
+.qci-checks { font-size: 13px; }
+.qci .qci-checks, .qci .qci-checks tbody { display: block; width: 100%; }
+.qci .qci-checks thead { display: block; position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.qci .qci-checks tr { display: grid; grid-template-columns: 28px minmax(0, 1fr) minmax(190px, 300px) minmax(228px, auto); grid-template-areas: "num title tools result" "num points tools result";
+  grid-template-rows: auto 1fr; gap: 2px 12px; align-items: start; margin: 0; padding: 10px 12px; border-bottom: 1px solid var(--sheet-line); }
+.qci .qci-checks tbody tr:last-child { border-bottom: 0; }
+.qci .qci-checks tr:nth-child(even) { background: var(--table-zebra); }
+.qci .qci-checks tr.qci-row-ok { box-shadow: inset 3px 0 var(--tone-ok); }
+.qci .qci-checks tr.qci-row-fail { box-shadow: inset 3px 0 var(--tone-danger); }
+.qci .qci-checks tr.qc-optional { color: var(--muted-foreground); }
+.page-window .qci .qci-checks tr > * { width: auto; min-width: 0; height: auto; padding: 0; border: 0; background: none !important; white-space: normal; overflow-wrap: anywhere; }
+.page-window .qci .qci-checks td.num { grid-area: num; text-align: left; color: var(--muted-foreground); font-variant-numeric: tabular-nums; padding-top: 7px; }
+.page-window .qci .qci-checks th[scope="row"] { grid-area: title; font-size: 14px; font-weight: 700; padding-top: 6px; }
+.qci .qci-checks tr:not(.qci-done) > td:nth-child(3) { grid-area: points; }
+.qci .qci-checks tr:not(.qci-done) > td:nth-child(4) { grid-area: tools; }
+.qci .qci-checks td.qc-result { grid-area: result; }
+.page-window .qci .qci-checks tr:not(.qci-done) > td:is(:nth-child(4), .qc-result):not(:has(button, select, input)) { padding-top: 6px; }
+.qci .qci-checks tr.qci-done { grid-template-columns: 28px minmax(0, 1fr) auto; grid-template-areas: "num title result"; grid-template-rows: auto; align-items: center; padding: 6px 12px; }
+.page-window .qci .qci-checks tr.qci-done > :is(td.num, th[scope="row"]) { padding-top: 0; }
+.qci .qci-checks tr.qci-done > td.qc-result { display: flex; align-items: baseline; gap: 12px; }
+.qci .qci-checks tr.qci-done .qci-result { flex-direction: row; align-items: baseline; gap: 10px; }
+.qci .qci-reopen { min-height: 40px; padding: 0 4px; font-size: 13px; }
+.qci .qci-checks select { width: 100%; min-width: 0; height: 32px; }
+/* Шаги строки: первый — не больше двух строк, остальные за «ещё N шагов»; пропуски ЭТК — одной серой строкой, а не в каждом шаге. */
+.qci-points { margin: 0; padding-left: 18px; display: grid; gap: 3px; line-height: 1.35; }
+.qci-points.qci-clamp li { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.qci .qci-more { padding: 2px 0; font-size: 13px; }
+.qci-gaps, .qci-basis { margin-top: 4px; font-size: 12px; color: var(--muted-foreground); }
+.qci-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.qci-chip { padding: 1px 8px; border-radius: 999px; background: var(--panel-soft); border: 1px solid var(--border); font-size: 12px; }
+.qci-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.qci-seg button { min-height: 40px; padding: 0 16px; border: 0; border-radius: 0; background: var(--card); font-weight: 600; font-size: 13px; cursor: pointer; color: inherit; }
+.qci-seg button + button { border-left: 1px solid var(--border); }
+.qci-seg button.on-ok { background: var(--bg-green-2); color: var(--tone-ok); }
+.qci-seg button.on-bad { background: var(--bg-red-5); color: var(--tone-danger); }
+.qc-result-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; }
+.qc-result-actions input { width: 132px; height: 40px; }
+.qc-result-actions input.qc-value { width: 72px; text-align: right; font-variant-numeric: tabular-nums; }
+.qc-result small { display: block; }
+.qci-result { display: flex; flex-direction: column; gap: 1px; font-size: 13px; line-height: 1.35; }
+.qci-result b { font-weight: 600; }
+.qci-result small { font-size: 12px; }
+.qci-carried { font-size: 12px; white-space: nowrap; }
+
+.qci-exec { border: 1px dashed var(--border); border-radius: 8px; padding: 10px 14px; background: var(--sheet-edit); }
+.qci-exec h3 { margin: 0 0 6px; font-size: 13px; }
+.qci-exec h3 .muted { font-weight: 400; }
+.qci-exec-cols { columns: 2; column-gap: 28px; font-size: 12px; color: var(--muted-foreground); }
+.qcwp-pane .qci-exec-cols { columns: 1; }
+.qci-exec-cols > div { break-inside: avoid; margin-bottom: 4px; }
+
+/* Нижняя строка: всегда на виду и у окна, и у правой части окна проекта. */
+.qci-foot { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: auto; padding: 12px 16px; border-top: 1px solid var(--border); background: var(--card); }
+.qci-foot button { min-height: 36px; white-space: nowrap; }
+.qci-foot .qci-reject { color: var(--tone-danger); border-color: color-mix(in srgb, var(--tone-danger) 40%, var(--border)); }
+.qci-hint { font-size: 13px; color: var(--muted-foreground); }
+.qcwp-pane .qci-foot small.qci-hint { flex-basis: 100%; order: -1; text-align: right; }
+
+/* Правая часть окна проекта. */
+.page-window .qcwp-pane > .panel.qci { flex: 1; }
+.page-window .qcwp-pane .qci > .qci-head:first-child { position: static; padding: 10px 16px; }
+@media (max-width: 1500px) {
+  .qcwp-pane .qci .qci-checks tr:not(.qci-done) { grid-template-columns: 24px minmax(0, 1fr) minmax(150px, 190px) minmax(212px, auto); column-gap: 10px; }
+}
+@media (max-width: 1180px), (pointer: coarse) {
+  .qci-foot button, .qci-carried, .qci-seg button, .qc-result-actions input, .qci .qci-checks select { min-height: 44px; }
+  .qci-vna-actions :is(.link-button, .small) { min-height: 40px; display: inline-flex; align-items: center; }
+  .qci-facts .link-button { min-height: 40px; }
+}
+/* Узкая правая часть (1024) и телефон: строка чек-листа — столбиком. */
+@media (max-width: 1180px) {
+  .qcwp-pane .qci .qci-checks tr:not(.qci-done) { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "points" "tools" "result"; grid-template-rows: none; }
+  .qcwp-pane .qci .qci-checks tr:not(.qci-done) td.num { display: none; }
+}
+@media (max-width: 760px) {
+  .qci .qci-checks tr:not(.qci-done) { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "points" "tools" "result"; grid-template-rows: none; }
+  .qci .qci-checks tr:not(.qci-done) td.num { display: none; }
+  .qci .qci-checks tr.qci-done { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title result"; }
+  .qci .qci-checks tr.qci-done td.num { display: none; }
+  .qci-exec-cols { columns: 1; }
+  .qci-strip { flex-direction: column; }
+  .qci-strip > *, .qcwp-pane .qci-vna { flex: none; }
+  .qci-strip > * + * { border-left: 0; border-top: 1px solid var(--border); }
+  .qci > .qc-history { overflow-x: auto; }
+  .qci-foot .qci-spacer { display: none; }
+  .qci-foot small.qci-hint { flex: 1 0 100%; order: -1; }
+  .qci-foot > button { flex: 1 1 40%; }
+}
 
 /* ── Окно проекта ОТК (обход 21.12.2026, Q13): слева КБ, в середине узкий список «номер + состояние», справа — чек-лист на всю
  *  ширину. Действия КБ (скан, «Загрузить замеры…», «Принять партию», «Карточка задания») — одной строкой над списком и панелью. ── */
@@ -43,80 +170,6 @@
 .page-window .qcwp .qcp-table.qcwp-table col.c-box { width: 172px; }
 .page-window .qcwp .qcp-table.qcwp-table col.c-qty { width: 44px; }
 .page-window .qcwp .qcp-table.qcwp-table col.c-time { width: 100px; }
-/* Забракованное изделие: номер брака, дефект и место — строкой под шапкой карточки. */
-.qci .qci-defect { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 0; font-size: 14px; }
-.qci .qci-defect.bad > b, .qci .qci-defect.bad > span:not(.muted) { color: var(--tone-danger); font-weight: 600; }
-/* Решение по выбранному изделию (кто, когда, замечание) — над его карточкой: в списке этих колонок больше нет. */
-.qcwp-decision { display: flex; flex-wrap: wrap; gap: 2px 16px; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--panel-soft); font-size: 13px; }
-.qcwp-decision .tone-danger, .qcwp-decision .tone-warn { font-weight: 600; }
-
-/* Изделие справа: компактная полоса замера, чек-лист строками — «проверка · СИ · результат» в одной строке, критерий под ней. */
-.qcwp-pane > .qci.qci-pane { padding: 10px 0 0; gap: 8px; }
-.qcwp-pane .qci.qci-pane > :not(.qci-foot), .page-window .qcwp-pane .qci.qci-pane > .manual-stock-head:first-child { margin-left: 14px; margin-right: 14px; }
-.page-window .qcwp-pane .qci.qci-pane > .manual-stock-head:first-child { margin-top: 0; padding: 0 0 8px; position: static; border-bottom: 1px solid var(--border); }
-.page-window .qcwp-pane .qci.qci-pane .qci-foot.qci-pane-foot { margin: auto 0 0; padding: 12px 14px; }
-.qcwp-pane .qci-pane .qci-strip { display: flex; flex-wrap: nowrap; gap: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
-.qcwp-pane .qci-pane .qci-tile, .qcwp-pane .qci-pane .qci-vna { border: 0; border-radius: 0; padding: 6px 12px; gap: 0; justify-content: flex-start; }
-.qcwp-pane .qci-pane .qci-tile { flex: 1 1 0; min-width: 0; display: flex; flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 0 10px; align-content: flex-start; }
-.qcwp-pane .qci-pane .qci-tile .qci-value { font-size: 18px; white-space: nowrap; }
-.qcwp-pane .qci-pane .qci-tile .qci-note { flex-basis: 100%; font-size: 12px; }
-.qcwp-pane .qci-pane .qci-vna { flex: 0 1 300px; min-width: 0; border-left: 1px solid var(--border); gap: 4px; }
-.qcwp-pane .qci-pane .qci-tile + .qci-tile { border-left: 1px solid var(--border); }
-.qcwp-pane .qci-pane .qci-vna .qci-note { font-size: 12px; }
-.qcwp-pane .qci-pane .qci-vna .qci-vna-actions { gap: 4px 10px; }
-.qci-more-note summary { cursor: pointer; display: inline; color: var(--primary); }
-.qcwp-pane .qci-pane .table-wrap { margin-top: 0; }
-.qcwp-pane .qci-pane .warning-inline, .qcwp-pane .qci-pane .error-banner, .qcwp-pane .qci-pane .success-banner { margin-top: 0; margin-bottom: 0; }
-.qcwp-pane .qci-pane .qci-checks, .qcwp-pane .qci-pane .qci-checks tbody { display: block; width: 100%; }
-.qcwp-pane .qci-pane .qci-checks thead { display: block; position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-.qcwp-pane .qci-pane .qci-checks tr { display: grid; grid-template-columns: 28px minmax(0, 1fr) minmax(190px, 260px) minmax(228px, auto);
-  grid-template-areas: "num title tools result" "num points tools result"; grid-template-rows: auto 1fr; column-gap: 12px; row-gap: 2px; align-items: start;
-  margin: 0; padding: 10px 12px; border: 0; border-bottom: 1px solid var(--sheet-line); border-radius: 0; }
-.qcwp-pane .qci-pane .qci-checks tr:nth-child(even) { background: var(--table-zebra); }
-.qcwp-pane .qci-pane .qci-checks tr.qci-row-ok { box-shadow: inset 3px 0 var(--tone-ok); }
-.qcwp-pane .qci-pane .qci-checks tr.qci-row-fail { box-shadow: inset 3px 0 var(--tone-danger); }
-.qcwp-pane .qci-pane .qci-checks tr > * { width: auto; min-width: 0; height: auto; padding: 0; border: 0; background: none !important; white-space: normal; }
-.qcwp-pane .qci-pane .qci-checks td.num { display: block; grid-area: num; text-align: left; color: var(--muted-foreground); font-variant-numeric: tabular-nums; padding-top: 7px; }
-.qcwp-pane .qci-pane .qci-checks th[scope="row"] { grid-area: title; font-size: 14px; padding-top: 6px; align-self: start; }
-.qcwp-pane .qci-pane .qci-checks tr:not(.qci-done) > td:nth-child(3) { grid-area: points; }
-.qcwp-pane .qci-pane .qci-checks tr:not(.qci-done) > td:nth-child(4) { grid-area: tools; }
-.qcwp-pane .qci-pane .qci-checks tr:not(.qci-done) > td.qc-result { grid-area: result; }
-.qcwp-pane .qci-pane .qci-checks tr:not(.qci-done) > td:is(:nth-child(4), .qc-result):not(:has(button, select, input)) { padding-top: 6px; }
-.qcwp-pane .qci-pane .qci-points { font-size: 13px; color: var(--foreground); }
-/* Шаги строки: первый — не больше двух строк, остальные за «ещё N шагов»; пропуски ЭТК — одной серой строкой, а не в каждом шаге. */
-.qcwp-pane .qci-pane .qci-points.qci-clamp li { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-.qcwp-pane .qci-pane .qci-more { padding: 2px 0; font-size: 13px; }
-.qcwp-pane .qci-pane .qci-gaps { margin-top: 4px; font-size: 12px; color: var(--muted-foreground); }
-.qcwp-pane .qci-pane .qci-checks tr.qci-done { grid-template-columns: 28px minmax(0, 1fr) auto; grid-template-areas: "num title result"; grid-template-rows: auto; align-items: center; padding: 6px 12px; }
-.qcwp-pane .qci-pane .qci-checks tr.qci-done > :is(td.num, th[scope="row"]) { padding-top: 0; align-self: center; }
-.qcwp-pane .qci-pane .qci-checks tr.qci-done > td.qc-result { grid-area: result; display: flex; align-items: baseline; gap: 12px; }
-.qcwp-pane .qci-pane .qci-checks tr.qci-done .qci-result { flex-direction: row; align-items: baseline; gap: 10px; }
-.qcwp-pane .qci-pane .qci-checks tr.qci-done th[scope="row"] { font-weight: 600; }
-.qcwp-pane .qci-pane .qci-reopen { padding: 0 4px; font-size: 13px; min-height: 40px; }
-.qcwp-pane .qci-pane .qci-basis { margin-top: 4px; }
-.qcwp-pane .qci-pane .qci-checks select { width: 100%; height: 32px; }
-.qcwp-pane .qci-pane .qc-result-actions { flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
-.qcwp-pane .qci-pane .qci-seg button { min-height: 40px; padding: 0 16px; }
-.qcwp-pane .qci-pane .qc-result-actions input { height: 40px; }
-@media (pointer: coarse) {
-  .qcwp-pane .qci-pane .qci-seg button, .qcwp-pane .qci-pane .qc-result-actions input, .qcwp-pane .qci-pane .qci-checks select { min-height: 44px; }
-  .qcwp-pane .qci-pane .qci-vna-actions .link-button { min-height: 40px; display: inline-flex; align-items: center; }
-  .qcwp-pane .qci-pane .qci-vna-actions .small { min-height: 40px; }
-}
-@media (max-width: 1500px) {
-  .qcwp-pane .qci-pane .qci-checks tr { grid-template-columns: 24px minmax(0, 1fr) minmax(150px, 190px) minmax(212px, auto); column-gap: 10px; }
-}
-@media (max-width: 1180px) {
-  .page-window .qcwp .qcwp-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .qcwp-split { grid-template-columns: 316px minmax(0, 1fr); }
-  .page-window .qcwp .qcp-table.qcwp-table col.c-serial { width: 112px; }
-  .page-window .qcwp .qcp-table.qcwp-table col.c-state { width: 140px; }
-  .qcwp-pane .qci-pane .qci-checks tr { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "points" "tools" "result"; grid-template-rows: none; }
-  .qcwp-pane .qci-pane .qci-checks th[scope="row"] { padding-top: 0; }
-  .qcwp-pane .qci-pane .qci-checks td.num { display: none; }
-}
-/* «вне допуска» — спокойное предупреждение рядом со значением: предупреждает, не блокирует. */
-.qci .qci-oot { display: block; font-weight: 600; }
 .qcwp-main .qcwp-bar .qcwp-task { align-self: center; padding: 0 4px; }
 
 /* Строка про загрузку замеров: одна спокойная строка, подробности — по «Подробнее». */
@@ -126,13 +179,9 @@
 /* Почему примется не всё — своей строкой под кнопками; длина текста ширину окна не меняет. */
 .qcwp-bar .qcwp-accept-why.line { flex: 0 0 100%; width: 0; min-width: 100%; text-align: right; }
 .qcp-table td.num.tone-ok { color: var(--tone-ok); }
-/* Телефон: плитки замера друг под другом — рядом в 326 px их подписи ложились одна на другую. */
 @media (max-width: 640px) {
-  .qcwp-pane .qci-pane .qci-strip { flex-direction: column; }
   .qcwp-bar .qcwp-accept-why.line { text-align: left; }
   /* «Сдано» у коробки стоит в её сводке под списком: в 358 px колонка обрывалась на «26.». */
   .qcwp-table .qcp-boxes tr:not(.qcb-empty) > :nth-child(4), .qcwp-table .qcp-boxes col.c-time { display: none; }
   .page-window .qcwp .qcp-table.qcwp-table .qcp-boxes col.c-box { width: auto; }
-  .qcwp-pane .qci-pane .qci-strip > * { flex: none; }
-  .qcwp-pane .qci-pane .qci-vna, .qcwp-pane .qci-pane .qci-tile + .qci-tile { border-left: 0; border-top: 1px solid var(--border); }
 }

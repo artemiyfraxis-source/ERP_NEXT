@@ -346,3 +346,51 @@ it("colours the VSWR of a tile by the measurement, not by the state of the item"
   expect(screen.getByText("КСВН 1,42")).toHaveClass("tone-danger");
   expect(screen.getByText("КСВН 1,30")).toHaveClass("tone-warn");
 });
+
+// Одно окно изделия: плитка открывает его на месте карточки, оно же ведёт обратно (27.12.2026; раньше — длинный блок под плитками).
+it("opens the item window from a tile in place of the card, follows its item and comes back to the same tile", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench({ session: session() }));
+  vi.mocked(qualityApi.item).mockImplementation(async (id) => { const at = Number(id.slice(1)); return { ...itemCard, item: { ...itemCard.item, ...tile(at, "waiting"), can_check: true },
+    nav: { prev: { serial_id: `s${at - 1}`, short: `.КБ1.${at - 1}` }, next: { serial_id: `s${at + 1}`, short: `.КБ1.${at + 1}` }, index: at, total: 4, next_waiting: null } }; });
+  open({ deadlineOf: () => "2027-01-07" });
+  expect(await screen.findByRole("list", { name: "Изделия задания" })).toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: /ОТК · FRX/ })).toBeNull();   // карточка сама окно не открывает
+  fireEvent.click(screen.getByRole("button", { name: "FRX.831К.КБ1.2 — брак" }));
+  const item = await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.2" });
+  expect(document.querySelectorAll("[data-page-window]:not([hidden])")).toHaveLength(1);   // карточка спрятана, не закрыта
+  expect(item).toHaveTextContent("Срок отгрузки 07.01");
+  fireEvent.click(within(item).getByRole("button", { name: "Следующее изделие" }));
+  const next = await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.3" });
+  fireEvent.click(within(next).getByRole("button", { name: "Закрыть" }));
+  expect(screen.queryByRole("dialog", { name: /ОТК · FRX/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "FRX.831К.КБ1.3 — ждёт" })).toHaveAttribute("aria-pressed", "true");
+});
+
+it("measures from the item window on the VNA of the card: the window closes and the card targets this item", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench({ session: session() }));
+  vi.mocked(qualityApi.item).mockResolvedValue({ ...itemCard, item: { ...itemCard.item, can_measure: true },
+    checks: [{ position: 1, kind: "vswr", title: "КСВН", criterion: "≤ 1,99", source: "", tools: "", required: true, result: null, value: "", instrument_id: null, suggested_instrument_id: null, checked_by: "", checked_at: null }] });
+  const scrolled = vi.fn();
+  const before = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+  Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: function (this: Element) { scrolled(this.className); } });
+  try {
+    open({ initialSerial: "s3" });   // ссылка с изделием — сразу его окном
+    fireEvent.click(await screen.findByRole("button", { name: "Измерить КСВН на ВАЦ" }));
+    expect(screen.queryByRole("dialog", { name: /ОТК · FRX/ })).toBeNull();
+    expect(scrolled).toHaveBeenCalledWith(expect.stringContaining("qc-vna"));
+    expect(screen.getByText("Следующее:").parentElement).toHaveTextContent("FRX.831К.КБ1.3");
+  } finally {
+    if (before) Object.defineProperty(Element.prototype, "scrollIntoView", before); else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  }
+});
+
+it("a tile of a КБ accepted by boxes only picks what to measure: there is no item decision to open", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench());
+  vi.mocked(qualityApi.task).mockResolvedValue({ ...card, items_mode: false });
+  open({ initialSerial: "s3" });
+  const picked = await screen.findByRole("button", { name: "FRX.831К.КБ1.1 — годен" });
+  fireEvent.click(picked);
+  expect(picked).toHaveAttribute("aria-pressed", "true");
+  expect(screen.queryByRole("dialog", { name: /ОТК · FRX/ })).toBeNull();
+  expect(qualityApi.item).not.toHaveBeenCalled();
+});

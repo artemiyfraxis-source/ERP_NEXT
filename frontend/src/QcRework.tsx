@@ -1,18 +1,19 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ApiError } from "./api";
 import { boxTitle } from "./BoxLabel";
-import { formatMoment } from "./format";
+import { formatMoment, formatNumber } from "./format";
 import { shopNow, parseServerTime } from "./serverTime";
 import { PageWindow } from "./PageWindow";
 import { defectLabel } from "./QcDefectPicker";
 import { USE_AS_IS_CLAUSE, boxUseAsIsRefusal } from "./QcRejectWindow";
+import { RowActionMenu } from "./RowActionMenu";
 import { qualityApi, type QcBoardGroup, type QcBoardItem, type QcBoxRework, type QcDisposition, type QcPieceState, type QcProject, type QcProjectKb, type QcRejectionPiece, type QcRejectionPieces, type QcRejectionRow } from "./qualityApi";
 import "./qcDecision.css";
 
-/* «Доработка» доски ОТК (план «ОТК: возврат доработки по коробке», шаг T3, 22.12.2026): брак коробки после решения —
-   строка на брак, штуки по состояниям в своих колонках, действие — в ячейке того, на что оно действует. «Доработка» не
-   списание: штуки на доработке КБ должны. Каждое действие предлагается тому, кто может, и в том состоянии, которое примет
-   сервер; отказ сервера (409/422/403) — его словами в окне, строка обновляется. */
+/* «Брак и доработка» доски ОТК (27.12.2026): брак цеха, коробок и изделий и всё, что вернулось с доработки, — одной таблицей
+   вместо «Брак — решение» и «Доработка»; строка — одно дело, в её ячейке — её следующий шаг. «Доработка» не списание: штуки на
+   доработке КБ должны. Каждое действие предлагается тому, кто может, и в том состоянии, которое примет сервер; отказ сервера
+   (409/422/403) — его словами в окне, строка обновляется. */
 
 /** КБ по изделиям: где принимают решение вместо действий по коробке. */
 export const BY_ITEMS_NOTE = "решение по изделию — в карточке изделия";
@@ -20,9 +21,9 @@ const WEEK_MS = 7 * 24 * 3600 * 1000;
 
 /** Слова цеха для состояний изделия брака коробки — одни и те же в таблице, окнах и итоге. */
 export const PIECE_WORDS: Record<QcPieceState, string> = {
-  pending: "Брак ждёт решения",
+  pending: "Ждёт решения",
   rework: "На доработке",
-  rechecking: "Сдано после доработки — ждёт ОТК",
+  rechecking: "Вернулось, ждёт ОТК",
   accepted: "Принято после доработки",
   rejected_again: "Снова брак",
   conceded: "Допущено по акту",
@@ -33,6 +34,9 @@ const PIECE_TONES: Record<QcPieceState, string> = {
   pending: "tone-danger", rework: "tone-warn", rechecking: "tone-info", accepted: "tone-ok", rejected_again: "tone-danger",
   conceded: "tone-ok", scrapped: "tone-danger", use_as_is: "tone-danger",
 };
+/** Тон плашки «Где сейчас» — токенами общей плашки статуса (`.status-chip`). */
+const PIECE_TONE: Record<DefectRow["state"], string> = { pending: "danger", rework: "warning", rechecking: "info", accepted: "success", rejected_again: "danger",
+  conceded: "success", scrapped: "neutral", use_as_is: "neutral", decided: "neutral" };
 const STATES: QcPieceState[] = ["pending", "rework", "rechecking", "accepted", "rejected_again", "conceded", "scrapped", "use_as_is"];
 
 export type PieceCounts = Record<QcPieceState, number>;
@@ -65,7 +69,7 @@ export interface ReworkRow {
 export const fullControlText = (kb: Pick<QcProjectKb, "escalated" | "vswr_mode"> | undefined): string =>
   !kb?.escalated ? "" : kb.vswr_mode === "none" ? "сплошной — проверка каждой штуки" : "сплошной — замер каждой штуки";
 
-/** Строки вкладки: брак коробки с решением, у которого штуки на доработке или сданы после неё, и решённый за 7 дней
+/** Брак коробки с решением, у которого штуки на доработке или сданы после неё, и решённый за 7 дней
  *  (ошибочное решение можно исправить). Должные — выше, старые — ниже. */
 export function reworkRows(rejections: QcRejectionRow[], projects: QcProject[], now = shopNow().getTime()): ReworkRow[] {
   const kbs = projects.flatMap((project) => project.kbs.map((kb) => ({ project, kb })));
@@ -84,43 +88,6 @@ export function reworkRows(rejections: QcRejectionRow[], projects: QcProject[], 
   }
   return rows.sort((left, right) => Number(right.open) - Number(left.open)
     || (right.row.decision?.decided_at ?? "").localeCompare(left.row.decision?.decided_at ?? ""));
-}
-
-/** Изделие на доработке — строкой таблицы изделий. `serialId` пуст — доска таких изделий поштучно не назвала (КБ уже
- *  отгружена): строка со счётом ведёт в проект. */
-export interface ReworkItemRow {
-  key: string; serialId: string; number: string; pieces: number; project: string; kb: string; taskId: string;
-  defect: string; what: string; who: string; at: string | null;
-}
-
-const itemDefects = (item: QcBoardItem): string => item.defects?.length
-  ? item.defects.map((defect) => [defectLabel(defect), defect.location].filter(Boolean).join(" — ")).join("; ")
-  : [item.defect_character, item.defect_description].filter(Boolean).join(" — ") || item.reason;
-
-/** Изделия в состоянии «на доработке» с доски, свежие выше. Счётчик «На доработке» КБ больше, чем названо изделиями и
- *  штуками брака коробок, — остаток строкой со счётом (обход 26.12: счётчик 7, вкладка пуста). */
-export function reworkItems(groups: QcBoardGroup[], projects: QcProject[], rejections: QcRejectionRow[] | null): ReworkItemRow[] {
-  const rows: ReworkItemRow[] = [];
-  const named = new Map<string, number>();
-  for (const group of groups) {
-    if (group.kind !== "items" || !group.task) continue;
-    for (const item of group.items.filter((entry) => entry.state === "rework")) {
-      rows.push({ key: item.serial_id, serialId: item.serial_id, number: item.factory_number || item.short, pieces: 1, project: group.task.project,
-        kb: kbOf(group.task.item), taskId: group.task.id, defect: item.defect_number ?? "", what: itemDefects(item),
-        who: item.disposed_by || item.inspector, at: item.disposed_at ?? item.decided_at });
-      named.set(group.task.id, (named.get(group.task.id) ?? 0) + 1);
-    }
-  }
-  rows.sort((left, right) => (right.at ?? "").localeCompare(left.at ?? ""));
-  // Старый ответ без `task_id`: чьи это штуки, не узнать — остаток не выдумываем.
-  if (!rejections || rejections.some((row) => !row.task_id)) return rows;
-  for (const row of rejections) named.set(row.task_id!, (named.get(row.task_id!) ?? 0) + pieceCounts(row).rework);
-  for (const project of projects) for (const kb of project.kbs) {
-    const rest = kb.counts.rework - (named.get(kb.task_id) ?? 0);
-    if (rest > 0) rows.push({ key: `rest:${kb.task_id}`, serialId: "", number: "", pieces: rest, project: project.project, kb: kb.kb, taskId: kb.task_id,
-      defect: "", what: "", who: "", at: null });
-  }
-  return rows;
 }
 
 /** `refused` — почему сервер этот вариант не примет: известно заранее (класс дефекта СТО). */
@@ -174,111 +141,218 @@ export function rowActions(entry: ReworkRow, rights: ReworkRights) {
   };
 }
 
-/** Число колонки: ноль — «—», чтобы строку несли ненулевые. */
-const Count = ({ value, tone }: { value: number; tone?: string }) =>
-  value ? <b className={`tabular ${tone ?? ""}`}>{value}</b> : <span className="qcb-zero">—</span>;
-
 /** Штуки перед своим действием: «2 шт [Сдать в ОТК…]»; ноль — «—». Одна ячейка и на доске, и в «Моих заданиях». */
 export const PieceCell = ({ value, tone, children }: { value: number; tone?: string; children?: ReactNode }) =>
   <span className="qcr-cell"><span className="qcr-n tabular">{value ? <><b className={tone}>{value}</b>{"\u00a0"}шт</> : <span className="qcb-zero">—</span>}</span>{children}</span>;
 
 export type ReworkWindowKind = "handin" | "cancel" | "scrap" | "replace" | "pieces";
-type Opened = { kind: ReworkWindowKind; id: string };
 
-/** Вкладка «Доработка»: итог, таблица и окна действий. `onChanged` — перечитать доску (и брак коробок вместе с ней). */
-export function QcReworkTab({ rejections, projects, groups = [], error, canHandIn, canDecide, onChanged, onOpenProject }: {
-  rejections: QcRejectionRow[] | null;
-  projects: QcProject[];
-  /** Группы доски: из них — изделия «на доработке». */
-  groups?: QcBoardGroup[];
-  onOpenProject?: (project: QcProject, serialId?: string, taskId?: string) => void;
-  error: string;
-  canHandIn: boolean;
-  canDecide: boolean;
+/** Ждёт решения · на доработке · вернулось, ждёт ОТК · решено — отбор таблицы; «все» — открытое, без решённого. */
+export type DefectFilter = "open" | "pending" | "rework" | "rechecking" | "closed";
+const filterOf = (state: DefectRow["state"]): DefectFilter =>
+  state === "pending" || state === "rework" || state === "rechecking" ? state : "closed";
+
+/** Строка таблицы «Брак и доработка»: одно дело — штуки одного брака в одном состоянии. Брак коробки, чьи штуки в разных
+ *  состояниях, — строка на состояние: у каждой свой следующий шаг, а «Шт» строк складываются в счётчики доски. */
+export interface DefectRow {
+  key: string;
+  /** `decided` — решено, а штук по состояниям в ответе нет (старый сервер). */
+  state: QcPieceState | "decided";
+  /** `rest` — на доработке по счёту КБ, но поштучно не названо (КБ уже отгружена, брак коробок не прочитан). */
+  kind: "shop" | "box" | "item" | "rest";
+  number: string; project: string; kb: string; taskId: string;
+  /** «КБ1.4» или «коробка …»; `title` — полный заводской номер. */
+  product: string; title: string; pieces: number; defect: string; place: string; who: string; at: string | null;
+  /** «сплошной — …» — выборка ОТК КБ не прошла. */
+  fullControl: string;
+  /** Брак коробки у КБ, которую ОТК решает по изделиям: действий по коробке сервер не примет. */
+  byItems: boolean;
+  group?: QcBoardGroup;
+  item?: QcBoardItem;
+  entry?: ReworkRow;
+  /** Коробка после доработки, которая ждёт ОТК. */
+  waitingBox?: { id: string; name: string };
+}
+
+type Verdict = Pick<QcBoardItem, "defects" | "defect_character" | "defect_description" | "reason">;
+/** Дефекты изделия: что — отдельно от «где и что именно»; старые решения — характер и описание. */
+function itemDefects(item: Verdict): { defect: string; place: string } {
+  if (item.defects?.length) return { defect: item.defects.map(defectLabel).join("; "), place: item.defects.map((entry) => entry.location).filter(Boolean).join("; ") };
+  return { defect: item.defect_character, place: item.defect_description || item.reason };
+}
+
+/** Состояние изделия доски, если оно — дело этой таблицы. Вернулось с доработки — попытка вторая и дальше: ждёт ОТК снова. */
+const itemState = (item: QcBoardItem): QcPieceState | null => item.state === "rejected" ? "pending" : item.state === "rework" ? "rework"
+  : (item.state === "waiting" || item.state === "open") && item.attempt > 1 ? "rechecking" : null;
+
+/** Все строки «Брак и доработка»: брак цеха и коробок без решения, штуки решённого брака коробок по состояниям, изделия. Штуки
+ *  «на доработке» в сумме равны счётчику «На доработке» доски: чего строки не назвали — строкой со счётом (обход 26.12:
+ *  счётчик 7, список пуст). Брак коробок ещё не прочитан (null) или не загрузился — его штуки стоят в той же строке со счётом:
+ *  она говорит только «на доработке N шт», а не чьи это штуки. */
+export function defectRows(groups: QcBoardGroup[], projects: QcProject[], rejections: QcRejectionRow[] | null, now = shopNow().getTime()): DefectRow[] {
+  const rows: DefectRow[] = [];
+  const kbs = new Map(projects.flatMap((project) => project.kbs.map((kb) => [kb.task_id, { project, kb }] as const)));
+  const byItems = new Set((rejections ?? []).filter((row) => row.by_items).map((row) => row.id));
+  const named = new Map<string, number>();
+  const name = (taskId: string, count: number) => named.set(taskId, (named.get(taskId) ?? 0) + count);
+  for (const group of groups) {
+    const base = { project: group.task?.project ?? "", kb: group.task ? kbOf(group.task.item) : "", taskId: group.task?.id ?? "", group,
+      fullControl: fullControlText(kbs.get(group.task?.id ?? "")?.kb), byItems: false };
+    if (group.kind === "defect" && group.defect) {
+      const defect = group.defect;
+      rows.push({ ...base, key: group.key, state: "pending", kind: "shop", number: defect.number, product: "", title: "", pieces: Number(defect.quantity) || 0,
+        defect: defect.character, place: defect.description, who: defect.operator, at: group.handed_at });
+    } else if (group.kind === "box_reject" && group.rejection) {
+      const reject = group.rejection;
+      rows.push({ ...base, key: group.key, state: "pending", kind: "box", number: reject.defect_number ?? "", product: reject.box ? `коробка ${reject.box}` : "", title: "",
+        pieces: reject.rejected, defect: reject.character, place: reject.description, who: reject.inspector ?? "", at: group.handed_at, byItems: byItems.has(reject.id) });
+    } else if (group.kind === "items" && group.task) {
+      for (const item of group.items) {
+        const state = itemState(item);
+        if (!state) continue;
+        // Попытка после доработки уже открыта — своего решения у неё нет: что перепроверять, говорит прошлая.
+        const last = item.before_rework ?? item;
+        rows.push({ ...base, key: `${group.key}:${item.serial_id}`, state, kind: "item", number: last.defect_number ?? "", product: item.short.replace(/^\./, "") || item.factory_number || "",
+          title: item.factory_number ?? "", pieces: 1, ...itemDefects(last), who: last.disposed_by || last.inspector, at: last.disposed_at ?? last.decided_at, item });
+        if (state === "rework") name(group.task.id, 1);
+      }
+    }
+  }
+  for (const entry of rejections ? reworkRows(rejections, projects, now) : []) {
+    const { row, counts } = entry;
+    const waiting = row.rework_boxes?.find((box) => !box.inspected);
+    const base = { kind: "box" as const, number: row.defect_number ?? "", project: entry.project, kb: entry.kb, taskId: row.task_id ?? "", title: "",
+      product: row.box_code || row.box_number ? `коробка ${row.box_code || row.box_number}` : "", defect: row.defect_character, place: row.defect_description,
+      who: row.decision?.decided_by ?? "", at: row.decision?.decided_at ?? null, fullControl: entry.fullControl, byItems: Boolean(row.by_items), entry };
+    for (const state of STATES) if (counts[state]) rows.push({ ...base, key: `${row.id}:${state}`, state, pieces: counts[state],
+      ...(state === "rechecking" && waiting ? { waitingBox: { id: waiting.id, name: waiting.code || waiting.number } } : {}) });
+    if (!total(counts)) rows.push({ ...base, key: `${row.id}:decided`, state: "decided", pieces: row.rejected });
+  }
+  // Старый ответ без `task_id`: чьи это штуки, не узнать — остаток не выдумываем.
+  if ((rejections ?? []).every((row) => row.task_id)) {
+    for (const row of rejections ?? []) name(row.task_id!, pieceCounts(row).rework);
+    for (const { project, kb } of kbs.values()) {
+      const rest = kb.counts.rework - (named.get(kb.task_id) ?? 0);
+      if (rest > 0) rows.push({ key: `rest:${kb.task_id}`, state: "rework", kind: "rest", number: "", project: project.project, kb: kb.kb, taskId: kb.task_id, product: "", title: "",
+        pieces: rest, defect: "", place: "", who: "", at: null, fullControl: "", byItems: false });
+    }
+  }
+  const order: DefectFilter[] = ["pending", "rechecking", "rework", "closed"];
+  return rows.sort((left, right) => order.indexOf(filterOf(left.state)) - order.indexOf(filterOf(right.state)) || (right.at ?? "").localeCompare(left.at ?? ""));
+}
+
+const inFilter = (row: DefectRow, filter: DefectFilter) => filter === "open" ? filterOf(row.state) !== "closed" : filterOf(row.state) === filter;
+/** Штуки отбора — сумма «Шт» его строк. */
+export const defectPieces = (rows: DefectRow[], filter: DefectFilter) => rows.reduce((sum, row) => sum + (inFilter(row, filter) ? row.pieces : 0), 0);
+
+const FILTERS: Array<[DefectFilter, string]> = [["open", "Все"], ["pending", PIECE_WORDS.pending], ["rework", PIECE_WORDS.rework], ["rechecking", PIECE_WORDS.rechecking], ["closed", "Решено"]];
+
+/** Отбор таблицы чипами со счётом штук. */
+export function DefectFilters({ rows, filter, onFilter }: { rows: DefectRow[]; filter: DefectFilter; onFilter: (next: DefectFilter) => void }) {
+  return <div className="calendar-chips qcb-filters" role="group" aria-label="Отбор: где сейчас">{FILTERS.map(([id, label]) => <button key={id} type="button"
+    className={`calendar-chip${filter === id ? " active" : ""}`} aria-pressed={filter === id} onClick={() => onFilter(id)}>{label} <b className="tabular">{formatNumber(defectPieces(rows, id))}</b></button>)}</div>;
+}
+
+interface Step { label: string; run: () => void; primary?: boolean; title?: string }
+export interface DefectRights extends ReworkRights { canQuality: boolean }
+
+/** Вкладка «Брак и доработка»: одна таблица коробок и изделий, у строки — её следующий шаг, редкие действия — в «⋯». Каждое
+ *  действие предлагается тому, кто может, и в том состоянии, которое примет сервер. `onChanged` — перечитать доску. */
+export function QcDefectsTab({ rows, filter, projects, loading = false, error, canQuality, canHandIn, canDecide, onChanged, onDecide, onOpenItem, onOpenProject }: DefectRights & {
+  rows: DefectRow[]; filter: DefectFilter; projects: QcProject[]; loading?: boolean; error: string;
   onChanged: () => void | Promise<void>;
+  onDecide: (group: QcBoardGroup, item?: QcBoardItem) => void;
+  onOpenItem: (taskId: string, serialId: string) => void;
+  onOpenProject: (project: QcProject, serialId?: string, taskId?: string, box?: { id: string; name: string; missed: string }) => void;
 }) {
-  const [opened, setOpened] = useState<(Opened & { entry: ReworkRow }) | null>(null);
+  const [opened, setOpened] = useState<{ kind: ReworkWindowKind; entry: ReworkRow } | null>(null);
   const [done, setDone] = useState("");
-  const rows = rejections ? reworkRows(rejections, projects) : [];
-  // Брак коробок не прочитан — остаток не считаем: его штуки попали бы в «изделия».
-  const items = reworkItems(groups, projects, error ? null : rejections);
-  const rights = { canHandIn, canDecide };
-  const withControl = rows.some((entry) => entry.fullControl);   // колонка — только когда есть что сказать
-  const width = withControl ? 12 : 11;
+  const shown = rows.filter((row) => inFilter(row, filter));
+  const withControl = shown.some((row) => row.fullControl);   // колонка — только когда есть что сказать
+  const width = withControl ? 13 : 12;
   // Окно держит свежую строку (после обновления доски), а если строки больше нет — последнюю увиденную.
-  const current = opened ? rows.find((entry) => entry.row.id === opened.id) ?? opened.entry : null;
-  const open = (kind: Opened["kind"], entry: ReworkRow) => { setDone(""); setOpened({ kind, id: entry.row.id, entry }); };
+  const current = opened ? rows.find((row) => row.entry?.row.id === opened.entry.row.id)?.entry ?? opened.entry : null;
+  const act = (kind: ReworkWindowKind, entry: ReworkRow) => () => { setDone(""); setOpened({ kind, entry }); };
   const finish = (message: string) => { setOpened(null); setDone(message); void onChanged(); };
-  const stop = (action: () => void) => (event: { stopPropagation: () => void }) => { event.stopPropagation(); action(); };
 
+  /** Шаги строки: `main` — кнопка, `more` — «⋯», `open` — нажатие на саму строку (открыть предмет). */
+  function steps(row: DefectRow): { main?: Step; more: Step[]; open?: () => void } {
+    const { entry, group, item } = row;
+    const project = projects.find((one) => one.kbs.some((kb) => kb.task_id === row.taskId));
+    if (item) {
+      const open = () => { setDone(""); onOpenItem(row.taskId, item.serial_id); };
+      if (row.state === "pending" && canDecide) return { main: { label: "Решение…", primary: true, run: () => { setDone(""); onDecide(group!, item); } }, more: [], open };
+      return { main: { label: row.state === "rechecking" && canQuality ? "Проверить" : "Открыть", primary: row.state === "rechecking" && canQuality, run: open }, more: [], open };
+    }
+    if (row.kind === "rest") {
+      const open = project && (() => onOpenProject(project, undefined, row.taskId));
+      return { main: open && { label: "Открыть", run: open }, more: [], open };
+    }
+    if (!entry) {   // брак цеха или коробки без решения: своей карточки нет, предмет строки — решение
+      const open = canDecide && !row.byItems ? () => { setDone(""); onDecide(group!); } : undefined;
+      return { main: open && { label: "Решение…", primary: true, run: open }, more: [], open };
+    }
+    const open = act("pieces", entry);
+    if (row.byItems) return { more: [], open };
+    const can = rowActions(entry, { canHandIn, canDecide });
+    const pieces: Step = { label: "Открыть", run: open };
+    const fix: Step = { label: "Исправить решение…", run: act("replace", entry) };
+    if (row.state === "rework") {
+      const rare = [...(can.scrap ? [{ label: "Списать остаток…", run: act("scrap", entry) }] : []), ...(can.replace ? [fix] : [])];
+      return { main: can.handIn ? { label: "Сдать в ОТК…", title: "Сдать после доработки", run: act("handin", entry) } : pieces, more: rare, open };
+    }
+    if (row.state === "rechecking") {
+      const box = row.waitingBox;
+      const check = canQuality && project && box ? () => onOpenProject(project, undefined, row.taskId, { ...box, missed: `Коробка ${box.name}: ждёт ОТК, но в списке её нет — обновите страницу` }) : undefined;
+      return { main: check ? { label: `Проверить ${formatNumber(row.pieces)} шт`, primary: true, run: check } : pieces,
+        more: can.cancel ? [{ label: "Отменить сдачу…", run: act("cancel", entry) }] : [], open };
+    }
+    // Исправляют штуки, которые решение создало: «Списание» — у списанных, «как есть» до 22.12 — у выбывших.
+    return { main: can.replace && (row.state === "scrapped" || row.state === "use_as_is") ? { ...fix, label: "Исправить…" } : pieces, more: [], open };
+  }
+
+  const dash = <span className="muted">—</span>;
   return <>
     {error && <p className="error-banner" role="alert">{error}</p>}
     {done && <p className="success-banner" role="status">{done}</p>}
-    {items.length > 0 && <ReworkItems rows={items} projects={projects} onOpenProject={onOpenProject} />}
-    {items.length > 0 && rows.length > 0 && <h2 className="qcb-part">Штуки из брака коробок</h2>}
-    {(rows.length > 0 || !items.length || rejections === null) && <div className="qcb-table qcb-rework"><table aria-label="Доработка брака коробок">
-      {/* Штуки — перед своим действием, действие — в колонке своего счёта; «Списать» — у «Списано», не рядом с «Сдать».
-          «Решение» — последней: исправляют его редко, а счёт штук на телефоне должен быть виден первым. */}
-      <thead><tr><th>Брак</th><th>Проект</th><th>КБ</th>{withControl && <th>Контроль</th>}<th className="num nw">Забраковано</th>
-        <th>{PIECE_WORDS.rework}</th><th>{PIECE_WORDS.rechecking}</th><th className="num">{PIECE_WORDS.accepted}</th>
-        <th className="num">{PIECE_WORDS.rejected_again}</th><th className="num">{PIECE_WORDS.conceded}</th><th>{PIECE_WORDS.scrapped}</th><th>Решение</th></tr></thead>
-      <tbody>{rejections === null ? <tr className="qcb-empty"><td colSpan={width}>Загрузка…</td></tr>
-        : rows.length ? rows.map((entry) => {
-          const { row, counts } = entry;
-          const can = rowActions(entry, rights);
-          const number = row.defect_number || "—";
-          return <tr key={row.id} className={entry.open ? undefined : "quiet"} aria-label={`Брак ${number}`} tabIndex={0}
-            onClick={() => open("pieces", entry)} onKeyDown={(event: KeyboardEvent<HTMLElement>) => { if (event.key === "Enter" && event.target === event.currentTarget) open("pieces", entry); }}>
-            <td className="key tabular">{number}</td>
-            <td>{entry.project || "—"}</td>
-            <td>{entry.kb || "—"}</td>
-            {withControl && <td>{entry.fullControl ? <span className="tone-warn" title={`Контроль ${entry.fullControl}: выборка ОТК не прошла`}>сплошной</span> : <span className="qcb-zero">—</span>}</td>}
-            <td className="num tabular">{row.rejected}</td>
-            <td title={entry.batch === false && counts.rework && !row.by_items ? "КБ принимается по изделиям — сдать по коробке нельзя: исправьте решение или спишите остаток" : undefined}>
-              <PieceCell value={counts.rework} tone="tone-warn">
-                {row.by_items && <span className="muted qcr-elsewhere">{BY_ITEMS_NOTE}</span>}
-                {can.handIn && <button type="button" className="secondary small" aria-haspopup="dialog" title="Сдать после доработки" onClick={stop(() => open("handin", entry))}>Сдать в ОТК…</button>}
-              </PieceCell></td>
-            <td><PieceCell value={counts.rechecking} tone="tone-info">
-              {can.cancel && <button type="button" className="secondary small" aria-haspopup="dialog" title="Отменить сдачу после доработки" onClick={stop(() => open("cancel", entry))}>Отменить сдачу…</button>}
-            </PieceCell></td>
-            <td className="num"><Count value={counts.accepted} tone="tone-ok" /></td>
-            <td className="num"><Count value={counts.rejected_again} tone="tone-danger" /></td>
-            <td className="num"><Count value={counts.conceded} tone="tone-ok" /></td>
-            <td><PieceCell value={counts.scrapped + counts.use_as_is} tone="tone-danger">
-              {can.scrap && <button type="button" className="secondary small" aria-haspopup="dialog" title="Списать остаток доработки" onClick={stop(() => open("scrap", entry))}>Списать остаток…</button>}
-            </PieceCell></td>
-            <td className="decision"><span className="in"><span className="w">{row.decision?.disposition}</span>
-              {can.replace && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={stop(() => open("replace", entry))}>Исправить…</button>}</span></td>
-          </tr>;
-        }) : error ? <tr className="qcb-empty"><td colSpan={width}><b>Брак коробок не загрузился</b>Обновите страницу.</td></tr>
-        : <tr className="qcb-empty"><td colSpan={width}><b>На доработке ничего нет</b>
-          Здесь будут изделия и штуки из брака коробок, отправленные «На доработку», пока их не примут или не спишут.</td></tr>}</tbody>
-    </table></div>}
+    <div className="qcb-table qcb-defects"><table aria-label="Брак и доработка">
+      <thead><tr><th>Брак</th><th className="src">Откуда</th><th>Проект</th><th>КБ</th><th>Изделие</th><th className="num">Шт</th><th>Дефект</th><th>Где и что именно</th><th>Где сейчас</th>
+        {withControl && <th>Контроль</th>}<th className="who">Кто отметил</th><th className="when">Когда</th><th className="act">Следующий шаг</th></tr></thead>
+      <tbody>{shown.map((row) => {
+        const { main, more, open } = steps(row);
+        const closed = filterOf(row.state) === "closed";
+        const word = row.state === "decided" ? `Решено: ${row.entry?.row.decision?.disposition}` : PIECE_WORDS[row.state];
+        const why = row.state === "rework" && row.entry?.batch === false && !row.byItems ? "КБ принимается по изделиям — сдать по коробке нельзя: исправьте решение или спишите остаток" : undefined;
+        return <tr key={row.key} className={[row.state === "pending" ? "hot" : closed ? "quiet" : "", open ? "" : "still", row.number ? "" : "nonumber"].filter(Boolean).join(" ") || undefined}
+          aria-label={[row.number ? `Брак ${row.number}` : row.title || row.product || `${row.project} ${row.kb}`, word].join(" · ")} tabIndex={open ? 0 : undefined} onClick={open}
+          onKeyDown={(event: KeyboardEvent<HTMLElement>) => { if (open && event.key === "Enter" && event.target === event.currentTarget) open(); }}>
+          <td className="key tabular">{row.number || "—"}</td>
+          <td className="src"><span className={`qcb-tag ${row.kind === "shop" ? "shop" : "idle"}`}>{row.kind === "shop" ? "цех" : "ОТК"}</span></td>
+          <td className="pr">{row.project || "Без проекта"}</td><td className="kb">{row.kb || "—"}</td>
+          <td className="it tabular" title={row.title || undefined}>{row.product || dash}</td>
+          <td className="num tabular q">{formatNumber(row.pieces)}</td>
+          <td className="qcb-long" title={row.defect || undefined}><span>{row.defect || dash}</span></td>
+          <td className="qcb-long place" title={row.place || undefined}><span>{row.place || dash}</span></td>
+          <td className="now"><span className="status-chip" data-tone={PIECE_TONE[row.state]} title={why}>{word}</span></td>
+          {withControl && <td className="ctl">{row.fullControl ? <span className="tone-warn" title={`Контроль ${row.fullControl}: выборка ОТК не прошла`}>сплошной</span> : dash}</td>}
+          <td className="who">{row.who || dash}</td><td className="tabular when">{formatMoment(row.at) || dash}</td>
+          <td className="act"><span className="in" onClick={(event) => event.stopPropagation()}>
+            {row.byItems && !main && <span className="muted qcb-elsewhere">{BY_ITEMS_NOTE}</span>}
+            {main && <button type="button" className={`${main.primary ? "primary" : "secondary"} small`} title={main.title} onClick={main.run}>{main.label}</button>}
+            {more.length > 0 && <RowActionMenu label={`Ещё действия: ${row.number || row.product}`} items={more} />}
+          </span></td>
+        </tr>;
+      })}
+        {loading ? <tr className="qcb-empty"><td colSpan={width}>Загрузка…</td></tr> : !shown.length && <tr className="qcb-empty"><td colSpan={width}>
+          {error ? <><b>Брак коробок не загрузился</b>Обновите страницу.</> : filter === "open" ? <><b>Брака и доработки нет</b>Здесь будут забракованные изделия и коробки, пока их не примут или не спишут.</>
+            : <b>{EMPTY_WORDS[filter]}</b>}</td></tr>}</tbody>
+    </table></div>
     {opened && current && <ReworkWindow kind={opened.kind} entry={current} close={() => setOpened(null)} finish={finish} refreshed={onChanged} />}
   </>;
 }
 
-/** «Изделия на доработке»: сдаёт их монтажник в «Моих заданиях», здесь — найти изделие и открыть его проект. */
-function ReworkItems({ rows, projects, onOpenProject }: { rows: ReworkItemRow[]; projects: QcProject[]; onOpenProject?: (project: QcProject, serialId?: string, taskId?: string) => void }) {
-  return <>
-    <h2 className="qcb-part">Изделия на доработке</h2>
-    <div className="qcb-table qcb-rework-items"><table aria-label="Изделия на доработке">
-      <thead><tr><th>Изделие</th><th>Проект</th><th>КБ</th><th>Брак</th><th>Что доработать</th><th>Отправил</th><th>Когда</th><th /></tr></thead>
-      <tbody>{rows.map((row) => {
-        const project = projects.find((entry) => entry.kbs.some((kb) => kb.task_id === row.taskId));
-        const open = project && onOpenProject ? () => onOpenProject(project, row.serialId || undefined, row.taskId) : undefined;
-        const name = row.number || `${row.pieces} шт`;
-        return <tr key={row.key} className={[row.serialId ? "" : "rest", open ? "" : "still"].filter(Boolean).join(" ") || undefined} aria-label={`На доработке ${name}`} tabIndex={open ? 0 : undefined} onClick={open}
-          onKeyDown={(event: KeyboardEvent<HTMLElement>) => { if (open && event.key === "Enter" && event.target === event.currentTarget) open(); }}>
-          <td className="key tabular">{name}</td><td>{row.project || "Без проекта"}</td><td>{row.kb}</td><td className="tabular">{row.defect || "—"}</td>
-          <td className="qcb-long wide" title={row.what}><span>{row.what || "—"}</span></td><td>{row.who || "—"}</td><td className="tabular">{formatMoment(row.at) || "—"}</td>
-          <td className="act">{open && <button type="button" className="secondary small" onClick={(event) => { event.stopPropagation(); open(); }}>Открыть</button>}</td>
-        </tr>;
-      })}</tbody>
-    </table></div>
-  </>;
-}
+const EMPTY_WORDS: Record<Exclude<DefectFilter, "open">, string> = { pending: "Брака на решение нет", rework: "На доработке ничего нет", rechecking: "С доработки ничего не вернулось",
+  closed: "За 7 дней решений по браку коробок нет" };
 
 const subject = (entry: ReworkRow, box?: string) => [entry.project, entry.kb, box ? `коробка брака ${box}` : ""].filter(Boolean).join(" · ");
 const label = (entry: ReworkRow) => entry.row.defect_number || "коробки";

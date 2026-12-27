@@ -39,6 +39,10 @@ export interface QcBoardItem {
   act_reference: string;
   disposed_by: string;
   disposed_at: string | null;
+  /** Вернулось с доработки, новая попытка уже открыта: решение прошлой — что перепроверить и кто отправил. Нет ключа — такой
+   *  попытки нет (или старый сервер). */
+  before_rework?: Pick<QcBoardItem, "defects" | "reason" | "defect_number" | "defect_character" | "defect_description" | "inspector" | "decided_at" | "disposition"
+    | "act_reference" | "disposed_by" | "disposed_at">;
 }
 
 /** Ход замеров КСВН задания (бывший обзор «Замеры КСВН»): контроль ЭТК, «померено N из M», брак, норма. */
@@ -338,7 +342,7 @@ export const qualityApi = {
   /** Всё, что спрашивающий должен после доработки по своим заданиям, — одним чтением на «Мои задания» (шаг T2). */
   rework: () => api<{ items: QcReworkItem[]; box_rework?: QcBoxRework[] }>("/api/production/qc/rework"),
   reworkDone: (serialId: string) => api<{ serial_id: string; status: string; attempt: number }>(`/api/production/my/serials/${serialId}/rework-done`, { method: "POST" }),
-  /** Брак коробок ОТК: решения, штуки по состояниям, версия (вкладка «Доработка» доски). */
+  /** Брак коробок ОТК: решения, штуки по состояниям, версия (вкладка «Брак и доработка» доски). */
   rejections: () => api<{ rejections: QcRejectionRow[] }>("/api/production/qc/rejections"),
   /** Изделия брака коробки — выбор номеров в окнах «Сдать после доработки», «Отменить сдачу», «Списать остаток». */
   rejectionPieces: (inspectionId: string) => api<QcRejectionPieces>(`/api/production/qc/rejections/${inspectionId}/pieces`),
