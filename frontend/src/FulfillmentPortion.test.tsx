@@ -155,7 +155,7 @@ it("portion window: a stale version (409) stays in the window as an error and th
   await waitFor(() => expect(within(dialog).getByRole("button", { name: "Выдать 60 шт" })).toBeEnabled());
   failWith = json({ detail: "Заявка изменилась — обновите" }, 409);
   fireEvent.click(within(dialog).getByRole("button", { name: "Выдать 60 шт" }));
-  expect(await within(dialog).findByRole("alert")).toHaveTextContent("Заявка изменилась — обновите. Ничего не выдано. Данные обновлены.");
+  await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("Заявка изменилась — обновите. Ничего не выдано. Данные обновлены."));
   await waitFor(() => expect(calls.filter((call) => /^\/api\/issues(\?starts=1)?$/.test(call.path)).length).toBeGreaterThan(1));
 });
 

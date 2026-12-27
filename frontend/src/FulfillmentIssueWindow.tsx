@@ -37,13 +37,15 @@ export function issueRows(all: FulfillmentRequest[], asked: string[]): Fulfillme
     .sort((a, b) => kbOf(a).localeCompare(kbOf(b), "ru", { numeric: true }));
 }
 
-/** Отказ — словами сервера: он называет КБ, на которой всё остановилось. При 409 прямо сказано, что ничего не выдано; экран
- *  уже перечитывает заявки — «обновите экран» лишнее. */
+/** Отказ — словами сервера: он называет КБ, на которой всё остановилось. При 409 прямо сказано, что ничего не выдано;
+ *  заявки перечитывает само окно — «обновите экран» лишнее, вышло ли — `reread`. */
 function refusal(reason: unknown): string {
   if (!(reason instanceof ApiError) || reason.status !== 409) return actionFailure(reason, "Не удалось выдать");
   const words = reason.message.replace(" — обновите экран", "");
-  return `${words}${/ничего не выдано/i.test(words) ? "" : `${/[.!]$/.test(words) ? "" : "."} Ничего не выдано.`} Данные обновлены.`;
+  return `${words}${/ничего не выдано/i.test(words) ? "" : `${/[.!]$/.test(words) ? "" : "."} Ничего не выдано.`}`;
 }
+const reread = (reason: unknown, fresh: boolean) => !fresh ? " Список не обновился — закройте окно и откройте снова."
+  : reason instanceof ApiError && reason.status === 409 ? " Данные обновлены." : "";
 
 interface Item { id: string; version: number; kind: Way["kind"]; pieces?: number }
 const handOut = (requests: Item[], receivedBy: FulfillmentReceiver) =>
@@ -126,7 +128,7 @@ function TakeTable({ rows, title, label, norm = false }: { rows: Take[]; title: 
 /** Итог нажатия: окно остаётся, под шапкой — что произошло; формы под итогом нет (она читалась бы как вторая выдача). */
 interface Handed { title: string; message: string; receiver: string; kits: Take[][]; answered: FulfillmentRequest[]; portions: string[] }
 
-/** Отмечено сразу: одна КБ, на которой нажали, или готовые КБ, которые кнопка «Выдать: КБ1, КБ2» назвала. Несколько КБ «на
+/** Отмечено сразу: одна КБ, на которой нажали, или готовые КБ карточки и заказа («Выдать в цех…», «Выдать: КБ1, КБ2»). Несколько КБ «на
  *  N шт» или «набранное» не отмечены: штуки и рассыпание на довыдачу человек решает по каждой (ревью #1724). */
 function ticked(all: FulfillmentRequest[], asked: string[], byPieces: boolean): Set<string> {
   const whole = !byPieces && all.every((request) => !asked.includes(request.id) || wayOf(request)?.kind === "whole");
@@ -144,11 +146,13 @@ export interface IssueWindowProps {
   close: () => void;
   /** Выдано: страница перечитывает заявки; `text` — итог, если окно уже закрыли и показать его больше негде. */
   done: (text?: string) => void;
-  /** Не выдано: страница перечитывает заявки; `text` — причина, если окно уже закрыли и сказать её больше негде. */
-  stale: (text?: string) => void;
+  /** Не выдано: страница перечитывает заявки и отвечает, вышло ли. */
+  stale: () => Promise<boolean>;
+  /** Причина отказа, если окно закрыли раньше и сказать её больше негде. */
+  lost: (text: string) => void;
 }
 
-export function FulfillmentIssueWindow({ all, asked, byPieces = false, close, done, stale }: IssueWindowProps) {
+export function FulfillmentIssueWindow({ all, asked, byPieces = false, close, done, stale, lost }: IssueWindowProps) {
   const [ticks, setTicks] = useState(() => ticked(all, asked, byPieces));
   const [texts, setTexts] = useState<Record<string, string>>({});
   const [previews, setPreviews] = useState<Record<string, FulfillmentPortionPreview>>({});
@@ -251,9 +255,11 @@ export function FulfillmentIssueWindow({ all, asked, byPieces = false, close, do
       done(alive.current ? undefined : answer.message);
     } catch (reason) {
       const text = refusal(reason);
-      setTried(Object.fromEntries(items.map((item) => [item.id, item.version])));
+      // К прежним неудачам, а не вместо них: КБ, снятая после первого отказа, вторым не отмечается сама.
+      setTried((current) => ({ ...current, ...Object.fromEntries(items.map((item) => [item.id, item.version])) }));
       setError(text);
-      stale(alive.current ? undefined : text);
+      const said = `${text}${reread(reason, await stale())}`;
+      if (alive.current) setError(said); else lost(said);
     } finally {
       sending.current = false;
       setBusy(false);

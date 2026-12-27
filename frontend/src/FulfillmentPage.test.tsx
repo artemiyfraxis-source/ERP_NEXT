@@ -1387,6 +1387,37 @@ it("keeps the chooser open and names the КБ when the server refuses the batch"
   expect(screen.getByRole("dialog", { name: "Выдать в цех · 33МФ.2" })).toBeInTheDocument();
 });
 
+it("a refusal whose re-read failed says so; closing the window reads the list again", async () => {
+  let offline = false;
+  let lists = 0;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
+    if (init?.method === "POST") {
+      offline = true;
+      return new Response(JSON.stringify({ detail: "КБ1 (REQ.26.0000019): заявка изменилась после загрузки — обновите экран. Ничего не выдано." }), { status: 409, headers: { "Content-Type": "application/json" } });
+    }
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) {
+      lists += 1;
+      if (offline) return new Response(JSON.stringify({ detail: "Сервер занят" }), { status: 500, headers: { "Content-Type": "application/json" } });
+      return json({ requests: order([{ status: "Укомплектован" }]), next_cursor: null });
+    }
+    if (path === "/api/issues/lots") return json({ lots: [] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  fireEvent.click(await screen.findByRole("button", { name: /^Выдать в цех…/ }));
+  const dialog = await screen.findByRole("dialog", { name: "Выдать в цех · 33МФ.2 · КБ1" });
+  fireEvent.change(await within(dialog).findByLabelText("Получил"), { target: { value: "staff-1" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать комплект" }));
+  await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("Ничего не выдано. Список не обновился — закройте окно и откройте снова."));
+  offline = false;
+  const before = lists;
+  fireEvent.click(within(dialog).getByRole("button", { name: "Отмена" }));
+  await waitFor(() => expect(lists).toBe(before + 1));
+  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+});
+
 it("keeps the issue button visible but disabled, with the reason, when no КБ is ready; an issued КБ says so on its chip", async () => {
   issueFetch(order([
     { status: "КБ Выдана", at_issued: "2026-10-05T15:20:00", lines: [{ ...boundLine, reserved: "0", issued: "4" }] },

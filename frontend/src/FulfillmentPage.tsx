@@ -304,7 +304,9 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
   const visible = useMemo(() => mode ? requests.filter((request) => customerMatches(request, customer)) : requests, [requests, customer, mode]);
   const shown = visible.filter(inScreen);
 
-  async function reload() {
+  const reload = async () => { await readAll(); };
+  /** Заявки и партии заново; false — не прочитались, на экране прежние. */
+  async function readAll(): Promise<boolean> {
     setError("");
     try {
       const [requestResult, lotResult] = await Promise.all([
@@ -316,9 +318,11 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
       setLots(lotResult.lots);
       setLoaded(true);
       setFailed(false);
+      return true;
     } catch (reason) {
       setFailed(true);
       setError(reason instanceof Error ? reason.message : "Не удалось загрузить выдачу");
+      return false;
     }
   }
 
@@ -646,10 +650,12 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
           : <><FulfillmentCard key={`${winRequest!.id}:${winRequest!.version}`} request={winRequest!} bare busy={busy === winRequest!.id} {...cardProps} />
             {canEdit && <LooseScan onScan={(code) => setError(`${code}: в резерв не встала — у этой заявки нет проекта. Возьмите партию в строке позиции или закройте окно и сканируйте на доске.`)} />}</>}
       </PageWindow>}
-      {issueWin && <FulfillmentIssueWindow all={requests} asked={issueWin.ids} byPieces={issueWin.byPieces} close={() => setIssueWin(null)}
+      {issueWin && <FulfillmentIssueWindow all={requests} asked={issueWin.ids} byPieces={issueWin.byPieces}
+        // Список не обновился — закрытие окна читает его заново: открытое снова окно покажет, что на самом деле.
+        close={() => { setIssueWin(null); if (failed) void reload(); }}
         // Итог показывает само окно; всплывающей строки рядом с ним нет.
         done={(text) => { setError(""); setNotice(text ?? ""); void reload(); }}
-        stale={(text) => { void reload().then(() => { if (text) setError(text); }); }} />}
+        stale={readAll} lost={setError} />}
       {portionWin?.kind === "close" && portionRequests.length > 0 && <CloseRemainderWindow {...portionProps} />}
       {portionWin?.kind === "over" && portionRequests.length > 0 && <OverReportWindow {...portionProps} />}
       {returnWin && returnRequests.length > 0 && <ReturnWindow requests={returnRequests} close={() => setReturnWin(null)}

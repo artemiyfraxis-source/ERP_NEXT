@@ -469,6 +469,7 @@ def test_two_storekeepers_on_two_kits_with_the_same_lots_in_opposite_order(stand
     error = next(error for error in failed if error is not None)
     assert isinstance(error, HTTPException) and error.status_code == 409, repr(error)
     assert error.detail == "Заявку или её партии меняли одновременно с вами. Ничего не выдано."
+    assert error.__cause__.orig.sqlstate == "40P01"  # именно взаимная блокировка: у проигранной версии текст тот же
     issued, refused = (first, second) if failed[0] is None else (second, first)
 
     def written_off(*requests):

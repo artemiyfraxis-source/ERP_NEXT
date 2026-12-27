@@ -48,10 +48,10 @@ function serve(answer: () => Response | Promise<Response> = () => json({ request
 }
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-const calls = { close: vi.fn(), done: vi.fn(), stale: vi.fn() };
+const calls = { close: vi.fn(), done: vi.fn(), stale: vi.fn(), lost: vi.fn() };
 const windowOf = (all: FulfillmentRequest[], asked = [all[0].id], byPieces = false) =>
   <FulfillmentIssueWindow all={all} asked={asked} byPieces={byPieces} {...calls} />;
-const open = (...args: Parameters<typeof windowOf>) => { Object.values(calls).forEach((spy) => spy.mockReset()); return render(windowOf(...args)); };
+const open = (...args: Parameters<typeof windowOf>) => { Object.values(calls).forEach((spy) => spy.mockReset()); calls.stale.mockResolvedValue(true); return render(windowOf(...args)); };
 const type = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
 const pieces = (kb = "КБ1") => screen.getByLabelText(`Выдать сейчас, шт: ${kb}`) as HTMLInputElement;
 const receiver = async () => (await screen.findByLabelText("Получил")) as HTMLSelectElement;
@@ -215,8 +215,9 @@ it("другой человек выдал часть, пока окно отк�
   serve(() => json({ detail: "КБ1 (REQ.КБ1): заявка изменилась после загрузки — обновите экран. Ничего не выдано." }, 409));
   const view = open([portionKit()]);
   await handOut("5");
-  expect(await screen.findByRole("alert")).toHaveTextContent("КБ1 (REQ.КБ1): заявка изменилась после загрузки. Ничего не выдано. Данные обновлены.");
-  expect(calls.stale).toHaveBeenCalledWith(undefined);
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("КБ1 (REQ.КБ1): заявка изменилась после загрузки. Ничего не выдано. Данные обновлены."));
+  expect(calls.stale).toHaveBeenCalledTimes(1);
+  expect(calls.lost).not.toHaveBeenCalled();
   expect(calls.done).not.toHaveBeenCalled();
   view.rerender(windowOf([portionKit("КБ1", { version: 4, status: "Выдана частично", pieces_issued: 5 })]));
   expect(screen.getByRole("status")).toHaveTextContent("614К.1 · КБ1: заявка изменилась — проверьте, сколько уже в цехе, и отметьте заново.");
@@ -236,7 +237,39 @@ it.each([
   open([kit("КБ1")]);
   type(await receiver(), "volkov");
   fireEvent.click(button("Выдать комплект"));
-  expect((await screen.findByRole("alert")).textContent).toBe(shown);
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(shown));
+});
+
+it.each([
+  ["отказ 409", () => json({ detail: "КБ1 (REQ.КБ1): заявка изменилась после загрузки — обновите экран. Ничего не выдано." }, 409), /Ничего не выдано\. Список не обновился — закройте окно и откройте снова\.$/],
+  ["обрыв связи", () => Promise.reject(new TypeError("Failed to fetch")), /^Результат неизвестен.* Список не обновился — закройте окно и откройте снова\.$/],
+])("список не перечитался (%s): окно не говорит «данные обновлены»", async (_name, answer, shown) => {
+  serve(answer);
+  open([kit("КБ1")]);
+  calls.stale.mockResolvedValue(false);
+  type(await receiver(), "volkov");
+  fireEvent.click(button("Выдать комплект"));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(shown));
+  expect(screen.getByRole("alert")).not.toHaveTextContent("Данные обновлены");
+});
+
+it("два отказа подряд: КБ, снятая после первого, вторым не отмечается сама", async () => {
+  serve(() => json({ detail: "КБ1 (REQ.КБ1): заявка изменилась после загрузки — обновите экран. Ничего не выдано." }, 409));
+  const view = open([kit("КБ1"), kit("КБ2")], ["КБ1", "КБ2"]);
+  type(await receiver(), "volkov");
+  fireEvent.click(button("Выдать: КБ1, КБ2"));
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Данные обновлены."));
+  view.rerender(windowOf([kit("КБ1", { version: 4 }), kit("КБ2")], ["КБ1", "КБ2"]));
+  const warned = "614К.1 · КБ1: заявка изменилась — проверьте, сколько уже в цехе, и отметьте заново.";
+  const state = () => [screen.getByLabelText("Выдать КБ1"), screen.getByLabelText("Выдать КБ2")].map((box) => (box as HTMLInputElement).checked);
+  expect(state()).toEqual([false, true]);
+  await waitFor(() => expect(button("Выдать: КБ2")).toBeEnabled());
+  fireEvent.click(button("Выдать: КБ2"));
+  await waitFor(() => expect(posts).toHaveLength(2));
+  await waitFor(() => expect(button("Выдать: КБ2")).toBeEnabled());
+  expect(posts[1].requests).toEqual([{ id: "КБ2", version: 3, kind: "whole" }]);
+  expect(state()).toEqual([false, true]);
+  expect(screen.getByRole("status")).toHaveTextContent(warned);
 });
 
 it("четыре КБ и больше: кнопка называет число, а что уйдёт — строка над ней", async () => {
@@ -284,7 +317,7 @@ it("окно закрыли до ответа: отказ говорит стр�
   fireEvent.click(button("Выдать комплект"));
   view.unmount();
   release();
-  await waitFor(() => expect(calls.stale).toHaveBeenCalledWith("Партия FRX.26.0000002 заблокирована: требуется решение ОТК"));
+  await waitFor(() => expect(calls.lost.mock.calls).toEqual([["Партия FRX.26.0000002 заблокирована: требуется решение ОТК"]]));
   expect(posts).toHaveLength(1);
 });
 
