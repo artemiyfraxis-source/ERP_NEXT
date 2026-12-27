@@ -66,7 +66,7 @@ export function KbPick({ assemblies, current, marks, pick }: Parameters<typeof K
   const names = shortKbNames(assemblies.map((assembly) => assembly.name));
   const ids = kbIds(assemblies);
   const at = ids.indexOf(current);
-  const off = assemblies.filter((assembly) => assembly.excluded);
+  const off = assemblies.filter((assembly, i) => assembly.excluded && ids[i] !== current);
   const step = (by: number) => { const next = ids[at + by]; if (next) pick(next); };
   return <div className="ps-pick">
     <button type="button" className="secondary" aria-label="Предыдущая КБ" disabled={at <= 0} onClick={() => step(-1)}>‹</button>

@@ -676,7 +676,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
           <h2>{current.excluded ? <><span className="kb-off-name">{current.index} · {current.name}</span> <ExcludedMark index={current.index} excluded={current.excluded} /></>
             : [current.index, current.name].filter(Boolean).join(" · ")}</h2>
           <span className="muted">кол-во {formatNumber(current.run)} · {countLabel(current.components.length, ["позиция", "позиции", "позиций"])}</span>
-          {canEdit && <span className={failed ? "ps-status tone-danger" : "ps-status muted"} role="status">{status}</span>}
+          {canEdit && (!current.excluded || saving || failed > 0) && <span className={failed ? "ps-status tone-danger" : "ps-status muted"} role="status">{status}</span>}
           {canEdit && !saving && !failed && lotsToCheck.length > 0 && <span className="ps-status tone-warn" role="status">под ГРН {shortList(lotsToCheck)} — проверьте, что партия та</span>}
         </div>
         {current.excluded && <p className="kb-off-note">Снята с заказа: {exclusionText(current.excluded)}. На комплектацию не отправляется, строки только для просмотра.</p>}
