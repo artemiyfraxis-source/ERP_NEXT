@@ -392,7 +392,9 @@ const SERIES_COLUMNS: DataColumn<ConnectorSeries>[] = [
     render: (item) => <span className="conn-row-title"><span className="conn-row-pic" aria-hidden="true">{item.sample && <Thumb housing={item.sample.housing} />}</span><strong>{item.title}</strong></span> },
   { key: "maker", title: "Производитель", value: (item) => item.maker },
   { key: "pitch", title: "Шаг, мм", numeric: true, value: (item) => item.pitch ?? "", render: (item) => item.pitch == null ? blank : comma(item.pitch) },
-  { key: "counts", title: "Контактов", wrap: true, maxWidth: 200, value: (item) => countsText(item.counts), render: (item) => countsText(item.counts) || blank },
+  // Без переноса: в узком окне длинный ряд режется «…», целиком — подсказкой (колонка с переносом резала его краем).
+  { key: "counts", title: "Контактов", value: (item) => countsText(item.counts),
+    render: (item) => item.counts.length ? <span title={countsText(item.counts)}>{countsText(item.counts)}</span> : blank },
   { key: "housings", title: "Корпусов", numeric: true, value: (item) => housingCount(item) || "", render: (item) => housingCount(item) || blank },
   { key: "terminals", title: "Терминалов", numeric: true, value: (item) => item.terminals.length || "", render: (item) => item.terminals.length || blank },
   { key: "catalog", title: "Артикулов", numeric: true, hidden: true, value: (item) => item.catalog.length || "", render: (item) => item.catalog.length || blank },

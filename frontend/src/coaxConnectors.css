@@ -5,6 +5,8 @@
 /* REF-W28: текст в блоке таблицы — в одну строку и режется «…», а не краем ячейки (общий `width: max-content` ячейки
    с переносом делал его шире колонки, и многоточия не было). */
 .coax-db .data-table.dt-blocks table.dt-fixed td.text > .cell-wrap { width: auto; }
+/* артикул — `strong` отдельной строкой: многоточие ему своё */
+.coax-db .data-table.dt-blocks table.dt-fixed td.text > .cell-wrap strong { overflow: hidden; text-overflow: ellipsis; }
 
 .coax-db .coax-row-active > td { background: var(--sheet-selected); }
 .coax-db .coax-row-active > td:first-child { box-shadow: inset 3px 0 0 var(--primary); }

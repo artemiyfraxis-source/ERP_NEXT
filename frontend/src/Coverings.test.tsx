@@ -103,38 +103,37 @@ it("searches across the groups", async () => {
   expect(blockLines()).toEqual(["Оплётки · 1"]); // the empty blocks are not shown
 });
 
-it("moves a row to another group by hand in its window, on «Сохранить»", async () => {
+it("moves a row to another group by hand in its window, on «Сохранить», with the old value", async () => {
   const load = mockCoverings();
-  const save = vi.spyOn(referencesApi, "setCoveringGroup").mockResolvedValue({} as never);
-  const edit = vi.spyOn(referencesApi, "editRecord");
+  const edit = vi.spyOn(referencesApi, "editRecord").mockResolvedValue({ id: "g1", tab: "cov", display_text: "", source_sheet: "", fields: {} });
   render(<CoveringsTable canEdit />);
   fireEvent.click(await screen.findByText("Трубка гофрированная 8,5мм"));
   const select = await screen.findByRole("combobox", { name: "Раздел оболочек" });
   expect(select).toHaveValue("");
   fireEvent.change(select, { target: { value: "Прочее" } });
-  expect(save).not.toHaveBeenCalled(); // nothing is written before «Сохранить»
+  expect(edit).not.toHaveBeenCalled(); // nothing is written before «Сохранить»
   fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1\sправку$/ }));
-  await waitFor(() => expect(save).toHaveBeenCalledWith("g1", "Прочее"));
+  await waitFor(() => expect(edit).toHaveBeenCalledWith("g1", [{ field: "Раздел оболочек", old: "", value: "Прочее" }]));
   await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
-  expect(edit).not.toHaveBeenCalled();
   expect(await screen.findByRole("status")).toHaveTextContent("Запись сохранена");
 });
 
-it("returns a hand-set group to «Авто» and writes the other cells as field edits", async () => {
+it("returns a hand-set group to «Авто» together with the other cells, in one command", async () => {
   mockCoverings({ ...DATA, rows: [row({ id: "g1", name: "Гофра 8,5", group: "corrugated", group_source: "вручную" })] });
   vi.mocked(referencesApi.techOperations).mockResolvedValue({ metadata: null, records: [
     { id: "g1", tab: "cov", display_text: "Гофра 8,5", source_sheet: "БД.МАТ", fields: { Наименование: "Гофра 8,5", Цвет: "черный", "Раздел оболочек": "Гофра" } }] });
-  const save = vi.spyOn(referencesApi, "setCoveringGroup").mockResolvedValue({ id: "g1", tab: "cov", display_text: "", source_sheet: "", fields: {} });
   const edit = vi.spyOn(referencesApi, "editRecord").mockResolvedValue({ id: "g1", tab: "cov", display_text: "", source_sheet: "", fields: {} });
   render(<CoveringsTable canEdit />);
   fireEvent.click(await screen.findByText("Гофра 8,5"));
   const select = await screen.findByRole("combobox", { name: "Раздел оболочек" });
   expect(select).toHaveValue("Гофра");
+  expect(screen.getAllByRole("combobox", { name: "Раздел оболочек" })).toHaveLength(1);
   fireEvent.change(select, { target: { value: "" } });
   fireEvent.change(screen.getByLabelText("Цвет"), { target: { value: "белый" } });
   fireEvent.click(screen.getByRole("button", { name: /^Сохранить 2\sправки$/ }));
-  await waitFor(() => expect(save).toHaveBeenCalledWith("g1", ""));
-  expect(edit).toHaveBeenCalledWith("g1", [{ field: "Цвет", old: "черный", value: "белый" }]);
+  await waitFor(() => expect(edit).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(edit).mock.calls[0][1]).toEqual(expect.arrayContaining([
+    { field: "Раздел оболочек", old: "Гофра", value: "" }, { field: "Цвет", old: "черный", value: "белый" }]));
 });
 
 it("REF-W15: a row click opens the record window at once; nothing expands in the table, Esc asks about typed text", async () => {

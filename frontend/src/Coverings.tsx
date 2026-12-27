@@ -18,7 +18,8 @@ const CHOICES: Array<{ value: string; label: string }> = [
   { value: "", label: "Авто" }, { value: "ТУТ", label: "ТУТ" }, { value: "ТТК", label: "ТТК" }, { value: "Кембрик", label: "Кембрик" },
   { value: "Гофра", label: "Гофра" }, { value: "Оплётки", label: "Оплётки" }, { value: "Ленты", label: "Ленты" }, { value: "Прочее", label: "Прочее" },
 ];
-// The manual group of a row (a cell of the record, empty — «Авто»): chosen in the record window, saved with «Сохранить».
+// The manual group of a row (a cell of the record, empty — «Авто»): a field of the record window, saved with «Сохранить»
+// as every field — with its old value, so a colleague's choice is not written over unseen.
 const GROUP_FIELD = "Раздел оболочек";
 
 const mm = (value: number | null) => value === null ? "" : String(value).replace(".", ",");
@@ -226,22 +227,11 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
   async function saveRecord(edits: RecordEdit[]) {
     try {
       const original = editing?.original ?? null;
-      // The group of an existing row has its own command; the other cells go as field edits.
-      const group = original ? edits.find((edit) => edit.field === GROUP_FIELD) : undefined;
-      const cells = edits.filter((edit) => edit !== group).map(({ field, old, value }) => ({ field, old, value }));
-      let saved = original
-        ? cells.length ? await referencesApi.editRecord(original.id, cells) : original
+      const saved = original
+        ? edits.length ? await referencesApi.editRecord(original.id, edits.map(({ field, old, value }) => ({ field, old, value }))) : original
         : await referencesApi.createRecord(tab, Object.fromEntries(edits.map((edit) => [edit.field, edit.value])));
-      if (original && group) {
-        try {
-          saved = await referencesApi.setCoveringGroup(original.id, group.value) ?? saved;
-        } catch (reason) {
-          if (cells.length) await load();  // the cells are written: the window takes them, only the group stays unsaved
-          throw reason;
-        }
-      }
       setEditing(null);
-      setNotice(!saved.tab || saved.tab === tab ? "Запись сохранена" : `Запись перенесена в «${COVERING_LABELS[saved.tab as CoveringTab] ?? "Материалы"}»`);
+      setNotice(saved.tab === tab ? "Запись сохранена" : `Запись перенесена в «${COVERING_LABELS[saved.tab as CoveringTab] ?? "Материалы"}»`);
       await changed();
     } catch (reason) {
       // The original error keeps its status and text, so the window recognises a stale record (409) and a refused field (422).
