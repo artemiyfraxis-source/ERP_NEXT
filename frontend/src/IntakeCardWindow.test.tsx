@@ -646,6 +646,7 @@ it("INT-09: сервер отклонил трек: Esc отменяет пол�
   expect(screen.queryByRole("textbox", { name: "Трек-номер" })).toBeNull();
   expect(close).not.toHaveBeenCalled();
   await refuse();
+  await waitFor(() => expect(hasUnsaved("s1")).toBe(true));  // отказ на экране раньше эффекта, который ставит охрану
   fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }));
   expect(await screen.findByRole("heading", { name: "Уйти без сохранения?" })).toBeInTheDocument();
   expect(close).not.toHaveBeenCalled();
@@ -671,6 +672,11 @@ it("INT-25: отгруженная ЭДО с № без файла: шаг «У�
   expect(screen.getByText("Не закрыта: нет № УПД, файла УПД, трек-номера")).toBeInTheDocument();
   expect(within(tile()).getByRole("button", { name: "Внести УПД…" })).toBeInTheDocument();
   cleanup();
+  // Главная кнопка внизу уже «Загрузить УПД…» — в шаге второй такой нет.
+  render(<ShipHost value={shipment()} action={{ id: "enter-upd-file", label: "Загрузить УПД…" }} />);
+  expect(screen.getAllByRole("button", { name: "Загрузить УПД…" })).toHaveLength(1);
+  expect(tile()).toHaveTextContent("ждём файл");
+  cleanup();
   // До отгрузки файл ЭДО не держит, закрытая ничего не ждёт.
   for (const value of [shipment({ status: "Упакована", shipped_at: null }), shipment({ ...FILE, status: "Закрыта" })]) {
     render(<ShipHost value={value} />);
@@ -689,6 +695,11 @@ it("INT-12: старше месяца — та же карточка: печат
   expect(screen.getByRole("button", { name: /^Исправить историю / })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /^Доставка КБ/ })).toBeNull();
   cleanup();
+  for (const shipped_at of [null, "2027-01-15"]) {  // даты нет или она впереди: «старше 30 дней» сказать не с чего
+    render(<ShipHost value={shipment({ shipped_at })} />);
+    expect(screen.queryByText(/^Отправка старше/)).toBeNull();
+    cleanup();
+  }
   for (const status of ["Закрыта", "Отменена"]) {  // править нечего — карточка только для чтения
     render(<ShipHost value={shipment({ status, shipped_at: status === "Закрыта" ? "2026-11-01" : null, upd_type: null, pl_number: "", dn_number: "", missing_ship: ["тип УПД"], missing_data: ["тип УПД"] })} rights={{ ...FULL, canManage: true }} />);
     expect(screen.queryByRole("button", { name: /^(Редактировать|Внести|Вписать|Загрузить|внести|загрузить|Доставка КБ|Ещё действия)/ })).toBeNull();

@@ -110,7 +110,7 @@ describe("отказ под полем (INT-09)", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("не похож");
     expect(input).toHaveFocus();
     expect(input).toHaveAttribute("aria-invalid", "true");
-    expect([hasUnsaved("s1"), hasUnsaved("s2")]).toEqual([true, false]);
+    await waitFor(() => expect([hasUnsaved("s1"), hasUnsaved("s2")]).toEqual([true, false]));
     fireEvent.keyDown(input, { key: "Escape" });
     expect(seen).not.toHaveBeenCalled();
     expect(screen.queryByRole("textbox")).toBeNull();
@@ -140,6 +140,6 @@ describe("отказ под полем (INT-09)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Изменить: Телефон" }));
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "b" } });
     expect(await screen.findByRole("alert")).toBeInTheDocument();
-    expect(screen.getByRole("combobox")).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole("combobox")).toHaveFocus());
   });
 });

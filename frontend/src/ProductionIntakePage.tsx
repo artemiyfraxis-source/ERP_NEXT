@@ -342,7 +342,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     setShipProgress(null);
     if (shippedCount) setNotice(shippedText(shippedCount) + (ready.length === 1 ? `: ${shipmentTitle(ready[0])}` : ""), said);
     await reload();
-    if (failed.length) setError(`Не отгружено ${failed.length} — ${failed.join("; ")}`);
+    if (failed.length) setError(ready.length === 1 ? `Не отгружена ${failed[0]}` : `Не отгружено ${failed.length} — ${failed.join("; ")}`);
     setBusy("");
     return shippedCount > 0;
   }

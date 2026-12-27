@@ -17,3 +17,10 @@
 .board-window .icw-not-closed { margin: 0 0 12px; }
 /* «Исправить историю» — в самой карточке: рамка окна одна. */
 .icw-history > .ship-data { padding: 0; border: 0; background: none; box-shadow: none; }
+.icw-history > .ship-data > h2:first-child { padding: 0 0 4px; }
+.icw-history > .ship-data > .ship-actions { margin-top: 12px; }
+/* Кнопка шага под его словами, а не в строку: иначе четыре равных шага растягивают всё окно. */
+.icw-step-act { display: block; margin-top: 4px; }
+.board-window > .ship-rollback { margin-bottom: 12px; }
+/* Прокрученная карточка: главная кнопка не прижата к нижнему краю окна. */
+.board-window > .board-window-foot { margin-bottom: -16px; padding-bottom: 14px; }

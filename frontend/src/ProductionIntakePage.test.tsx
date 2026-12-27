@@ -793,7 +793,7 @@ describe("карточка отправки с любого вида и итог
     fireEvent.click(within(await cardDialog()).getByRole("button", { name: /^Отгрузить/ }));
     await waitFor(() => expect(screen.getAllByText(/Отгрузка изменилась после загрузки формы/)).toHaveLength(1));
     const dialog = await cardDialog();
-    expect(within(dialog).getByRole("alert")).toHaveTextContent("Не отгружено 1 — 711К.3 · КБ1 · PL711К.3-1: Отгрузка изменилась");
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Не отгружена 711К.3 · КБ1 · PL711К.3-1: Отгрузка изменилась");
     // Следующая карточка чужого отказа не показывает.
     fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть окно" }));
     fireEvent.click(within(cardsIn("На отгрузку")[0]).getByRole("button", { name: /^Открыть 711К\.3/ }));

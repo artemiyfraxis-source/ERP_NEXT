@@ -15,7 +15,7 @@ import { ShipmentStageChip } from "./ShipmentStageChip";
 import { ShipmentUpdScan } from "./ShipmentUpdScan";
 import { editableKeys } from "./shipmentSaves";
 import { useCanScan } from "./rights";
-import { shopNow } from "./serverTime";
+import { serverDay, shopNow } from "./serverTime";
 import "./deliveryFields.css";
 import type { ItemAddressee, ProjectAddressee } from "./api";
 import { ItemDeliveryWindow, ProjectDataWindow } from "./ProjectData";
@@ -245,7 +245,7 @@ function RollbackForm({ shipment, title, busy, mutate, done }: { shipment: Dispa
 function Step({ index, title, done, value, button, warn = "" }: { index: number; title: string; done: boolean; value?: ReactNode; button?: ReactNode; warn?: string }) {
   return <li className={`board-step${warn ? " is-warn" : done ? " is-done" : ""}`} data-step={title}>
     <span className="board-step-title">{index} {title}</span>
-    <span className="board-step-value">{warn ? <><span className="tone-warn">{warn}</span>{button && <> {button}</>}</> : done ? <><span className="tone-ok" aria-hidden="true">✓</span> {value}</> : button ?? <span className="muted">нет</span>}</span>
+    <span className="board-step-value">{warn ? <><span className="tone-warn">{warn}</span>{button && <span className="icw-step-act">{button}</span>}</> : done ? <><span className="tone-ok" aria-hidden="true">✓</span> {value}</> : button ?? <span className="muted">нет</span>}</span>
   </li>;
 }
 
@@ -283,8 +283,8 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
   const box = useRef<HTMLDivElement>(null);
   const shipment = card.shipment;
   // Уехавшая больше месяца назад открывается той же карточкой, но её уже не перевыпускают, не откатывают и не исправляют позиции;
-  // недостающие документы и история — да.
-  const past = Boolean(shipment && SHIPPED.includes(shipment.status) && !recentShipment(shipment, shopNow()));
+  // недостающие документы и история — да. Дата отгрузки не записана или ещё впереди — о возрасте сказать нечего.
+  const past = Boolean(shipment?.shipped_at && SHIPPED.includes(shipment.status) && !recentShipment(shipment, shopNow()) && String(shipment.shipped_at).slice(0, 10) < serverDay(shopNow()));
   const rights = past ? { ...given, canRollback: false } : given;
   const [confirm, confirmWindow] = useConfirm();
   const [editing, setEditing] = useState<{ kind: "delivery"; items: string[] } | { kind: "plan" } | null>(null);
@@ -441,6 +441,8 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
   const updAction: CardAction | null = shipment.status !== "Отгружена" ? updGapAction(shipment)
     : waits[0] === "файл УПД" ? { id: "enter-upd-file", label: "Загрузить УПД…" }
       : waits.length && shipment.upd_type && shipment.upd_type !== "БЕЗ УПД" ? { id: "enter-upd-number", label: "Вписать № УПД…" } : null;
+  // У отгруженной то же самое делает главная кнопка внизу: вторая такая в шаге лишняя.
+  const updInFoot = shipment.status === "Отгружена" && primary?.id === (updAction?.id ?? "enter-upd");
   const updMissing = shipment.status === "Отгружена" ? waits.length > 0 : Boolean(updAction) || gaps.some((gap) => UPD_WORDS.includes(gap));
   const updValue = shipment.no_upd_approved_by ? `без УПД — разрешил ${shipment.no_upd_approved_by}${shipment.no_upd_approved_at ? `, ${formatDate(shipment.no_upd_approved_at)}` : ""}`
     : shipment.upd_type === "БЕЗ УПД" ? "без УПД, разрешено" : [updLabel(shipment.upd_type), shipment.upd_number && `№ ${shipment.upd_number}`].filter(Boolean).join(" ");
@@ -497,7 +499,7 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
         button={active && shipment.pl_number ? <button type="button" className="secondary small" disabled={busy} onClick={() => onAction(card, { id: "make-dn", label: "Сформировать DN" })}>Сформировать DN</button>
           : <span className="muted">{shipment.pl_number ? "не сформирован" : "после PL"}</span>} />
       <Step index={3} title="УПД" done={!updMissing} warn={notUpd.length ? "файл — не УПД" : updWaits} value={updValue || "внесён"}
-        button={canFill && updMissing ? <button type="button" className="secondary small" onClick={() => focusField(updAction?.id === "enter-upd-number" ? "№ УПД" : updAction?.id === "enter-upd-file" ? "file" : "УПД")}>{updAction?.label ?? "Внести УПД…"}</button> : undefined} />
+        button={canFill && updMissing && !updInFoot ? <button type="button" className="secondary small" onClick={() => focusField(updAction?.id === "enter-upd-number" ? "№ УПД" : updAction?.id === "enter-upd-file" ? "file" : "УПД")}>{updAction?.label ?? "Внести УПД…"}</button> : undefined} />
       <Step index={4} title="Трек" done={!trackNeeded || Boolean(track)} value={trackNeeded ? track : "не нужен"}
         button={canFill && (shipment.ready_for_track || shipment.status === "Отгружена") ? <button type="button" className="secondary small" onClick={() => focusField("Трек")}>Вписать трек…</button>
           : <span className="muted">{["Отгружена", "Закрыта"].includes(shipment.status) ? "не внесён" : "после УПД и ТК"}</span>} />
