@@ -174,6 +174,9 @@ export interface DataTableProps<T> {
   /** «Excel» — все строки и все колонки, без поиска, чипов, фильтров и выбора «Колонок» (отчёт, где вид по умолчанию урезан). */
   exportAll?: boolean;
   emptyText?: string;
+  /** Строка под «Ничего не найдено» — что ещё можно сделать именно на этом экране («Разъёмы»: «Проверить артикул» покажет
+      корпус). `emptyText` там не показывается: он про список без строк. */
+  emptyHint?: ReactNode;
   pageSize?: number;
   /** Every row at once: no «Показать ещё» page cap and no block windowing (the lists of «База данных»: Ctrl+F finds any row). */
   renderAll?: boolean;
@@ -594,6 +597,7 @@ export function DataTable<T>({
   exportName,
   exportAll = false,
   emptyText = "Ничего не найдено.",
+  emptyHint,
   pageSize = 200,
   renderAll = false,
   toolbar,
@@ -1956,11 +1960,13 @@ export function DataTable<T>({
   ];
   // Rows there are, but none is left on the screen: the words name what hid them, and one press takes it off. The chip is
   // named only when the search and the filters alone would leave rows. A list that has only a part of the server's rows
-  // (`countText`) or searches the server by its button (`onSearch`) says so.
+  // (`countText`) or searches the server by its button (`onSearch`) says so. The list as it opens (its default chip, no
+  // search, no filter) keeps the screen's own words: «Отклонений нет: задания идут по базовому плану» is the answer there.
   const asked = Boolean(query.trim()) && !(searchedQuery !== undefined && query.trim() === searchedQuery.trim());
-  const nothingLeft = !loading && rows.length > 0 && filtered.length === 0;
+  const asOpened = !query.trim() && activeFilters.length === 0 && preset === defaultPreset;
+  const nothingLeft = !loading && rows.length > 0 && filtered.length === 0 && !asOpened;
   const nothingText = searched.length > 0 ? `В отборе «${activePreset?.label}» ничего нет`
-    : `${onSearch || countText ? "Среди показанных ничего не найдено" : "Ничего не найдено"} — ${onSearch && asked ? `нажмите «${searchButton}» или измените поиск`
+    : `${onSearch || countText ? "Среди показанных ничего не найдено" : "Ничего не найдено"} — ${onSearch && asked && !emptyHint ? `нажмите «${searchButton}» или измените поиск`
       : activeFilters.length === 0 ? "измените поиск" : asked ? "измените поиск или фильтры" : "измените фильтры"}`;
   function showAgain() {
     setPreset("");
@@ -1971,6 +1977,7 @@ export function DataTable<T>({
   }
   const emptyState: ReactNode = loading ? "Загрузка…" : nothingLeft ? <div className="dt-nothing">
     <span>{nothingText}</span> <button type="button" className="secondary small" onClick={showAgain}>{searched.length > 0 ? "Показать все" : "Сбросить"}</button>
+    {emptyHint && <small className="dt-nothing-hint">{emptyHint}</small>}
   </div> : emptyText;
   const columnsButton = <button type="button" className="secondary small" aria-expanded={choosingColumns} onClick={() => setChoosingColumns((current) => !current)}>Колонки</button>;
   // `frame`: one «Excel ▾» — the list as it is shown, then what the screen adds (a file for editing, its upload, a journal).

@@ -644,7 +644,10 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
    задаёт ширину; окно растёт вместе с экраном в своих границах. Высота — до 92 % экрана (`--pw-max-h`), тело прокручивается. */
 :root { --pw-max-h: min(92vh, calc(100vh - 32px)); }
 /* 100vh на телефоне включает панель браузера: окно не выше видимой части, строка действий не уезжает вниз (ProjectWindow и все окна). */
-@media (pointer: coarse) { :root { --pw-max-h: calc(100dvh - 32px); } }
+@media (pointer: coarse) {
+  :root { --pw-max-h: calc(100vh - 32px); }
+  @supports (height: 100dvh) { :root { --pw-max-h: calc(100dvh - 32px); } }
+}
 .page-window { width: min(720px, 100%); max-width: 96vw; max-height: var(--pw-max-h); overflow: auto; overscroll-behavior: contain; outline: none; box-shadow: 0 12px 40px rgba(0, 0, 0, .25); border-radius: 12px; }
 .page-window[data-size="confirm"] { width: clamp(440px, 30vw, 560px); }
 .page-window[data-size="s"] { width: clamp(560px, 30vw, 720px); }
@@ -655,15 +658,20 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
 .page-window[data-size="table"] { width: fit-content; min-width: min(96vw, max(72rem, 66vw)); }
 /* Числовые колонки таблицы в окне узкие (по содержимому, справа): лишнее место растёт в текстовые колонки. */
 @media (min-width: 641px) { .page-window[data-size="table"] :is(th, td).num { width: 1%; white-space: nowrap; } .page-window[data-size="table"] td.num :is(input, select) { min-width: 6em; } }
-/* Телефон: любое окно — во весь экран (стандарт окон §3a), панель внутри без своей рамки; «Скан не принят» — полосой внизу. */
+/* Телефон: окно `PageWindow` — во весь экран (стандарт окон §3a), панель внутри без своей рамки. 100vh — для ТСД склада
+   (Chrome 70 не знает dvh). «Скан не принят» — полосой внизу: у окна, где она бывает (`data-scan-strip`), место под неё есть
+   всегда — полоса не закрывает кнопки и не сдвигает их под пальцем. */
 @media (max-width: 640px) {
-  :root { --pw-max-h: 100dvh; }
+  :root { --pw-full-h: 100vh; --pw-max-h: 100vh; }
+  @supports (height: 100dvh) { :root { --pw-full-h: 100dvh; --pw-max-h: 100dvh; } }
   html .dialog-overlay[data-page-window] { padding: 0; }
-  .dialog-overlay[data-page-window] > .page-window[data-size] { width: 100%; min-width: 0; max-width: 100%; height: 100dvh; max-height: 100dvh; margin: 0; border-radius: 0; background: var(--card); box-shadow: none; }
+  .dialog-overlay[data-page-window] > .page-window[data-size] { width: 100%; min-width: 0; max-width: 100%; height: var(--pw-full-h); max-height: var(--pw-full-h); margin: 0; border-radius: 0; background: var(--card); box-shadow: none; }
   /* вопрос — посередине экрана: слова и кнопки рядом, а не под верхним краем */
-  .dialog-overlay[data-page-window] > .page-window[data-size="confirm"] { display: grid; align-content: safe center; }
-  .dialog-overlay[data-page-window] > .page-window > .panel { border: 0; border-radius: 0; box-shadow: none; }
-  .dialog-overlay[data-page-window] > .page-window > .scan-refused { position: fixed; right: 0; bottom: 0; left: 0; z-index: 3; margin: 0; padding: 8px 18px; border-radius: 0; }
+  .dialog-overlay[data-page-window] > .page-window[data-size="confirm"] { display: flex; flex-direction: column; padding-top: 64px; }
+  .dialog-overlay[data-page-window] > .page-window[data-size="confirm"] > :not(.scan-refused) { flex: none; margin-top: auto; margin-bottom: auto; }
+  .dialog-overlay[data-page-window] > .page-window[data-scan-strip] { --pw-max-h: calc(var(--pw-full-h) - 64px); padding-bottom: 64px; }
+  .dialog-overlay[data-page-window] > .page-window > .panel, .dialog-overlay[data-page-window] .panel.board-window { border: 0; border-radius: 0; box-shadow: none; }
+  .dialog-overlay[data-page-window] > .page-window > .scan-refused { position: fixed; right: 0; bottom: 0; left: 0; z-index: 3; height: 64px; min-height: 0; margin: 0; padding: 8px 18px; border-radius: 0; }
 }
 .page-window > .panel { margin: 0; padding: 18px; }
 /* «Скан не принят» над вопросом: фон окна — у его панели, поэтому полоса во всю ширину заходит под её скруглённый верх.
@@ -1934,6 +1942,7 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .data-table .cell-empty { color: var(--muted-foreground); }
 /* «Ничего не найдено · Сбросить» — посередине видимой части, а не таблицы шире экрана. */
 .dt-nothing { position: sticky; left: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 12px; box-sizing: border-box; max-width: calc(var(--detail-width, 100%) - 24px); white-space: normal; }
+.dt-nothing-hint { flex-basis: 100%; color: var(--muted-foreground); font-size: 12px; }
 .data-table td.num, .data-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .data-table .align-center { text-align: center; }
 .data-table .align-right { text-align: right; }

@@ -71,6 +71,27 @@ describe("nothing found is not an empty list", () => {
     expect(screen.queryByText("Контакт")).toBeNull();
   });
 
+  it("keeps the screen's words for the list as it opens: its default chip leaves nothing and nobody searched", () => {
+    render(table({ presets: [{ label: "С отклонениями", test: () => false }, { label: "Molex", test: () => false }], defaultPreset: "С отклонениями", emptyText: "Отклонений нет: задания идут по плану" }));
+    expect(screen.getByText("Отклонений нет: задания идут по плану")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Показать все" })).toBeNull();
+    search("XH"); // now the person asked: the chip hides what was found
+    expect(screen.getByText("В отборе «С отклонениями» ничего нет")).toBeInTheDocument();
+    search("");
+    expect(screen.getByText("Отклонений нет: задания идут по плану")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Molex · 0/ }));
+    expect(screen.getByText("В отборе «Molex» ничего нет")).toBeInTheDocument();
+  });
+
+  it("adds the screen's own next step under the common words, never under an empty list", () => {
+    const { rerender } = render(table({ emptyHint: "«Проверить артикул» покажет корпус." }));
+    search("zzz");
+    expect(screen.getByText("Ничего не найдено — измените поиск")).toBeInTheDocument();
+    expect(screen.getByText("«Проверить артикул» покажет корпус.")).toBeInTheDocument();
+    rerender(table({ rows: [], emptyHint: "«Проверить артикул» покажет корпус." }));
+    expect(screen.queryByText("«Проверить артикул» покажет корпус.")).toBeNull();
+  });
+
   it("speaks only for the rows it has when the server has more", () => {
     const onSearch = vi.fn();
     const { rerender } = render(table({ onSearch, searchButton: "Проверить артикул" }));

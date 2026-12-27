@@ -62,8 +62,11 @@ describe("размер окон PageWindow", () => {
 
   it("на телефоне любое окно — во весь экран, без полей (§3a)", () => {
     const css = readFileSync(`${dir}/styles.css`, "utf8") as string;
-    const phone = css.split("@media (max-width: 640px) {").find((part) => part.includes("--pw-max-h: 100dvh"))!;
+    const phone = css.split("@media (max-width: 640px) {").find((part) => part.includes("--pw-full-h: 100dvh"))!;
     expect(phone).toContain("html .dialog-overlay[data-page-window] { padding: 0; }");
-    expect(phone).toMatch(/\.dialog-overlay\[data-page-window\] > \.page-window\[data-size\] \{ width: 100%; [^}]*height: 100dvh; max-height: 100dvh;/);
+    expect(phone).toMatch(/\.dialog-overlay\[data-page-window\] > \.page-window\[data-size\] \{ width: 100%; [^}]*height: var\(--pw-full-h\); max-height: var\(--pw-full-h\);/);
+    // Chrome 70 (ТСД склада) не знает dvh: сначала vh, dvh — только под @supports
+    expect(phone).toMatch(/:root \{ --pw-full-h: 100vh; --pw-max-h: 100vh; \}\s*@supports \(height: 100dvh\)/);
+    expect(phone).toMatch(/\[data-scan-strip\] \{ --pw-max-h: calc\(var\(--pw-full-h\) - 64px\); padding-bottom: 64px; \}/);
   });
 });

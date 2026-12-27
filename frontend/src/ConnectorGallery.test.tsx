@@ -268,7 +268,8 @@ describe("ConnectorGallery — разъёмы по сериям", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "← Все серии" }));
     fireEvent.change(screen.getByLabelText("Серия или артикул корпуса"), { target: { value: "XYZ-1" } });
-    expect(screen.getByText(/ничего не найдено — нажмите «Проверить артикул»/)).toBeInTheDocument();
+    expect(screen.getByText("Среди показанных ничего не найдено — измените поиск")).toBeInTheDocument();
+    expect(screen.getByText("«Проверить артикул» покажет, как ERP нарисует корпус.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Проверить артикул" }));
     expect(await screen.findByText("«XYZ-1» — серия не распознана: на схеме будет только название.")).toBeInTheDocument();
   });
