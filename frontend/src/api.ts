@@ -4858,27 +4858,9 @@ export const fulfillmentApi = {
       method: "POST",
       body: JSON.stringify(typeof place === "string" ? { version, handout_location: place } : { version, place }),
     }),
-  /** «Выдать комплект» / «Выдать выбранные»: one transaction for every kit given, all or nothing. A «Укомплектован»
-      kit is sent to the handout point on the way (the place the server offers). */
-  issueBatch: (requests: Array<{ id: string; version: number }>, receivedBy: FulfillmentReceiver) =>
-    api<{ requests: FulfillmentRequest[]; message: string }>("/api/issues/issue-batch", {
-      method: "POST",
-      body: JSON.stringify({ requests, received_by: receivedBy }),
-    }),
-  /** «Выдать набранное» (owner 17.11.2026): the picked lines of a kit still being picked are issued, the rest moves
-      into a new «Довыдача» (`extra`) unchanged. */
-  issuePicked: (requestId: string, version: number, receivedBy: FulfillmentReceiver) =>
-    api<{ request: FulfillmentRequest; extra: FulfillmentRequest; message: string }>(`/api/issues/${requestId}/issue-picked`, {
-      method: "POST",
-      body: JSON.stringify({ version, received_by: receivedBy }),
-    }),
   /** «Выдать на N шт…»: что спишется на N изделий (предпросмотр, ничего не пишет). */
   portionPreview: (requestId: string, pieces: number) =>
     api<FulfillmentPortionPreview>(`/api/issues/${requestId}/portion-preview?pieces=${pieces}`),
-  issuePortion: (requestId: string, version: number, pieces: number, receivedBy: FulfillmentReceiver) =>
-    api<{ request: FulfillmentRequest; message: string }>(`/api/issues/${requestId}/issue-portion`, {
-      method: "POST", body: JSON.stringify({ version, pieces, received_by: receivedBy }),
-    }),
   /** «Сдано больше, чем выдано»: КБ уменьшается на `pieces`, лишний резерв возвращается на склад. */
   confirmOverReport: (requestId: string, version: number, pieces: number) =>
     api<{ request: FulfillmentRequest; released: FulfillmentReleased[]; message: string }>(`/api/issues/${requestId}/confirm-over-report`, {
