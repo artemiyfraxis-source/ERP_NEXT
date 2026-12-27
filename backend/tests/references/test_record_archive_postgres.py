@@ -1174,3 +1174,29 @@ def test_a_row_that_has_just_taken_an_archived_part_does_not_go_to_the_archive(s
     result = _behind(sessions, edit, lambda: _attempt(lambda: set_record_archived(
         RecordArchiveCommand(record_id=live.id, reason="не нужна", actor=ACTOR, now=NOW, archive=True), SqlAlchemyReferencesUnitOfWork(sessions))))
     assert isinstance(result, ReferenceValidationError) and "В архив нельзя: у строки в архиве «ГОНКА 2,5-4» тот же артикул «ГОНКА 2.5-4»" in str(result), result
+
+
+@pytest.mark.parametrize("load_first", [True, False])
+def test_a_load_and_a_new_cable_of_two_spellings_give_one_row(sessions, load_first):
+    """«2x0,5» and «2×0,5» are one cable: whoever writes second waits for the first and is refused."""
+    from app.modules.references.domain import ReferenceValidationError
+    from app.modules.references.importers import import_rows
+    from app.shared.bulk_import import ImportRowIn
+
+    def load(mark, uow=None):
+        return import_rows("cab_multi", uow or SqlAlchemyReferencesUnitOfWork(sessions), [ImportRowIn(fields={"Марка": mark})],
+                           ACTOR, NOW, dry_run=False, limiter=None)
+
+    def create(mark, uow=None):
+        return create_record(CreateRecordCommand(tab=TechOperationTab.CAB_MULTI, fields={"Марка": mark}, actor=ACTOR, now=NOW),
+                             uow or SqlAlchemyReferencesUnitOfWork(sessions))
+
+    if load_first:
+        result = _behind(sessions, lambda uow: load("ШВВП 2x0,5", uow), lambda: create("ШВВП 2×0,5"))
+        assert isinstance(result, ReferenceValidationError) and "уже есть в базе" in str(result)
+    else:
+        result = _behind(sessions, lambda uow: create("ШВВП 2x0,5", uow), lambda: load("ШВВП 2×0,5"))
+        assert not isinstance(result, Exception), result
+        assert result.created == [] and result.refused[0].existing["article"] == "ШВВП 2x0,5"
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        assert [row.fields["Марка"] for row in uow.tech_operations.list(tab=TechOperationTab.CAB_MULTI, query="", limit=10)] == ["ШВВП 2x0,5"]

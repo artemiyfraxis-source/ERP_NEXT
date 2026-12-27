@@ -52,6 +52,8 @@ from collections.abc import Set
 from typing import Any, Callable, Mapping, Sequence
 from uuid import UUID
 
+from pydantic import Field, SerializeAsAny
+
 from app.shared.bulk_import import (
     AUDIT_KEYS_MAX, DUPLICATE_REASON, MAX_IMPORT_ROWS, ImportRateLimiter, ImportRefusal, ImportReport as RowsReport, ImportRowIn,
     ImportTable, ImportTooLarge, RowRefused, clean_value,
@@ -61,7 +63,8 @@ from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
 from .application import (
-    UnitOfWork, _audit, _archived_follow_load, _check_wire_row, _join_group, _kind_rule, _same_wire_mark, _search_text, _sync_gost_awg, _wire_fields,
+    UnitOfWork, _audit, _archived_follow_load, _check_unique, _check_wire_row, _join_group, _kind_rule, _same_wire_mark, _search_text, _sync_gost_awg,
+    _wire_fields,
     archived_detail, archived_record_reasons, hold_load, hold_records, lock_new_identities, row_name, row_savepoint,
     cable_custom_columns, cable_overrides, custom_columns, material_columns, removed_columns,
 )
@@ -81,7 +84,7 @@ from .domain import (
     BASE_COLUMNS, CABLE_COLUMNS, CABLE_DROPPED, CABLE_KIND_BY_TAB, CABLE_KIND_VALUES, CABLE_NEW_ROW_EXTRA, CABLE_TABS,
     CABLE_WRITABLE, COUNTRY_BY_MANUFACTURER, SUPPLIER_BY_LINK, TERMINAL_TABS, VALUE_CHECKS, ReferenceEntry, cable_list_own, cable_tab,
     ReferenceKind, ReferenceValidationError, TechOperationRecord, StaleRecordError, TechOperationTab, TerminalTwin, TerminalTwinError, WIRE_COLOR_FIELD,
-    WIRE_ROW_OWN,
+    WIRE_ROW_OWN, ExistingRecord, ExistingRecordError,
     cable_key, checked_values, color_key,
     normalized_manufacturer_key, normalized_section_key, normalized_supplier_key, split_colors, validate_entries,
     wire_color_rows,
@@ -843,6 +846,15 @@ def _ter_cell(name: str, value: Any) -> Any:
     return text
 
 
+class _ExistingRefusal(ImportRefusal):
+    """A row refused because such a record is there: `existing` names it, as the record window's 422 does."""
+    existing: dict[str, Any]
+
+
+class _ReportWithExisting(RowsReport):
+    refused: list[SerializeAsAny[ImportRefusal]] = Field(default_factory=list)  # `existing` of a duplicate is kept
+
+
 class _Target:
     """Writes through the unit of work the import runs in; what is not committed is dropped when it closes (a dry
     run, or nothing changed), so `rollback` has nothing to do. The audit event carries the load's `source`."""
@@ -1110,6 +1122,8 @@ class _TechTarget(_Target):
         self.ambiguous: set[str] = set()
         self.duplicates: set[str] = set()
         self.created: set[tuple[str, object]] = set()
+        self.there: dict[tuple[str, str], ExistingRecord] = {}  # (key, reason) of a refused duplicate → the row there
+        self.new_ids: set[UUID] = set()  # the rows this load adds: in a preview they are in no base
         self._kind_of = None  # БД.ПРОВ: (fields, mark) → the list of a new row, read once on the first create
         self._list_columns: dict[CableKind, tuple[str, ...]] = {}  # БД.ПРОВ: the columns of each list, read once
 
@@ -1335,7 +1349,7 @@ class _TechTarget(_Target):
                 try:
                     _check_wire_row(stored, self.uow)
                 except ReferenceValidationError as error:
-                    raise RowRefused(str(error)) from error
+                    raise self._refused(key, error) from error
         else:
             stored = {name: "" for name in self.columns}  # every column of the base, so the row is editable on screen
             stored.update(fields)
@@ -1367,6 +1381,12 @@ class _TechTarget(_Target):
                                                 cable_kind=kind.value if kind else None, ter_kind=ter_kind)
         except ReferenceValidationError as error:
             raise RowRefused(str(error)) from error
+        if self.table.cables or self.table.tab == TechOperationTab.COAX:
+            # the file finds its row by the key as written: «2×0,5» beside «2x0,5» is refused by the record window's key
+            try:
+                _check_unique(record.tab, stored, self.uow)
+            except ExistingRecordError as error:
+                raise self._refused(key, error) from error
         try:  # the equipment links refuse before writing (a supporting unit as the machine of an operation)
             self.uow.tech_operations.save(record)
             _join_group(record, self.uow)
@@ -1376,6 +1396,14 @@ class _TechTarget(_Target):
         except ReferenceValidationError as error:
             raise RowRefused(str(error)) from error
         self.created |= forms
+        self.new_ids.add(record.id)
+
+    def _refused(self, key: str, error: ReferenceValidationError) -> RowRefused:
+        """The refusal of a row; a duplicate's keeps the row that is there for the report (`import_rows`)."""
+        reason = str(error)
+        if isinstance(error, ExistingRecordError):
+            self.there[(key, reason)] = error.existing
+        return RowRefused(reason)
 
     def _update(self, key, changes):
         record = self.matched[key]
@@ -1719,6 +1747,12 @@ def import_rows(table: str, uow: UnitOfWork, rows: Sequence[ImportRowIn], actor:
                         refusal.key = f"#{source_numbers[index]}"
             report.refused[:0] = name_refusals
         report.archived_rows = list(uow.tech_operations.archived_written.values())
+        if there := getattr(target, "there", None):
+            if dry_run:  # a preview's own new row cannot be opened
+                there = {place: row for place, row in there.items() if row.id not in target.new_ids}
+            refused = [_ExistingRefusal(key=item.key, reason=item.reason, existing=row.as_dict())
+                       if (row := there.get((item.key, item.reason))) else item for item in report.refused]
+            return _ReportWithExisting.model_construct(**{**dict(report), "refused": refused})
         return report
 
 
