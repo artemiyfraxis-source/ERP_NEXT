@@ -934,10 +934,11 @@ COMMANDS = {  # имя: (метод, путь, тело); {a} адрес, {b} а
     "value_same": ("post", "/values/{v}/same", {"record_id": "{a}"}),
     "value_hide": ("post", "/values/{v}/hide", {}),
     "value_return": ("post", "/values/{w}/return", {}),
+    "values_sort": ("post", "/values/sort", {"decisions": [{"value_id": "{v}", "version": 1, "decision": "same", "record_id": "{a}"}]}),
     "archive": ("post", "/archive", {}),
     "restore": ("post", "/restore", {}),
 }
-UNVERSIONED = {"address_add", "contact_add"}
+UNVERSIONED = {"address_add", "contact_add", "values_sort"}
 
 
 def _world(client, sessions, name, project):
@@ -959,6 +960,8 @@ def _run_command(client, name, customer, things):
     target = next((things[key] for key in "abpqvw" if "{" + key + "}" in path), customer)
     ids = {key: item["id"] for key, item in things.items()}
     body = {key: item.format(**ids) if isinstance(item, str) else item for key, item in body.items()}
+    if "decisions" in body:
+        body["decisions"] = [{key: item.format(**ids) if isinstance(item, str) else item for key, item in row.items()} for row in body["decisions"]]
     if name not in UNVERSIONED:
         body["version"] = target["version"]
     return client.request(method, f"{URL}/{customer['id']}{path.format(**ids)}", json=body)

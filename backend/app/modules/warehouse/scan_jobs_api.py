@@ -23,7 +23,14 @@ from starlette.concurrency import run_in_threadpool
 
 from app.shared.clock import shop_now
 from app.shared.vna_capture import CaptureSettings
-from app.shared.http_auth import TOKEN_SCOPE_PREFIX, Principal, authenticated_principal, require_section, warehouse_edit_principal
+from app.shared.http_auth import (
+    TOKEN_SCOPE_PREFIX,
+    Principal,
+    authenticated_principal,
+    require_section,
+    section_allowed,
+    warehouse_edit_principal,
+)
 from app.workflows.edo_receipt import EdoRejected, file_kind, is_edo_upload, read_delivery
 
 from . import devices, scan_agents, vna_jobs
@@ -72,8 +79,20 @@ router = APIRouter(prefix="/api/stock", tags=["warehouse"])
 UowFactory = Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)]
 # «Сканирование документов» (owner 28.10.2026): the scan buttons, their jobs, the agent list and the agent install
 # (workflows/scan_agent_install.py) — whoever may scan may also set up their own PC's agent.
-scan_edit_principal = require_section("scan", "edit", detail="Сканирование документов вам не открыто.")
+NO_SCANNING = "Сканирование документов вам не открыто."
+scan_edit_principal = require_section("scan", "edit", detail=NO_SCANNING)
 ScanPerson = Annotated[Principal, Depends(scan_edit_principal)]
+
+
+def job_reader_principal(principal: Annotated[Principal, Depends(authenticated_principal)]) -> Principal:
+    """The answer of a job: whoever scans, and whoever enters the delivery by hand — an uploaded file, a merge and a
+    reread are no scanning (`scan_job` keeps a scanner's job to the scanning right)."""
+    if not section_allowed(principal, ("scan", "warehouse"), "edit"):
+        raise HTTPException(status_code=403, detail=NO_SCANNING)
+    return principal
+
+
+JobReader = Annotated[Principal, Depends(job_reader_principal)]
 
 
 class AgentJSON(JSONResponse):
@@ -174,11 +193,13 @@ def scan_job(
     job_id: UUID,
     request: Request,
     background: BackgroundTasks,
-    _principal: ScanPerson,
+    _principal: JobReader,
     now: Annotated[datetime, Depends(shop_now)],
     uow_factory: UowFactory,
 ) -> dict:
     job = _queue(lambda: get_job(uow_factory(), job_id, now=now))
+    if job.target_machine_id and not section_allowed(_principal, ("scan",), "edit"):
+        raise HTTPException(status_code=403, detail=NO_SCANNING)
     if job.kind != "scan" or job.purpose != "upd" or (job.target_machine_id and job.requester_id != _principal.actor.id):
         raise HTTPException(404, "Задание сканирования не найдено")
     _recognise_later(background, uow_factory, scan_sources(request, uow_factory), job, now)

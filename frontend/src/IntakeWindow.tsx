@@ -1,5 +1,6 @@
 import { ActState, OtkFactsText } from "./IntakeOtk";
 import { useRef, useState, type ReactNode } from "react";
+import { nextPress } from "./actionOutcomes";
 import { ApiError, failureText } from "./api";
 import { PageWindow } from "./PageWindow";
 import { intakeApi, type IntakeAct, type IntakeRow } from "./productionIntakeApi";
@@ -36,7 +37,7 @@ type ServerBeyond = { code?: string; rows?: Array<{ project: string; item_index:
 /** `quantities` — сколько предложить по умолчанию (штуки строки, с которой открыли окно); предел — всё, что можно принять
  *  по КБ. `blank` — поле пустое: «Принять досрочно» (сверх сданного) не подставляет остаток до тиража. */
 export function IntakeWindow({ rows, quantities, blank = false, close, onDone }: {
-  rows: IntakeRow[]; quantities?: Record<string, number | null>; blank?: boolean; close: () => void; onDone: (pieces: number) => Promise<void> | void;
+  rows: IntakeRow[]; quantities?: Record<string, number | null>; blank?: boolean; close: () => void; onDone: (pieces: number, press: number) => Promise<void> | void;
 }) {
   const [offered] = useState<Record<string, string>>(() => Object.fromEntries(rows.map((row) => [keyOf(row),
     blank || quantities?.[keyOf(row)] === null ? "" : quantities?.[keyOf(row)] !== undefined ? String(quantities[keyOf(row)]) : row.remaining])));
@@ -90,9 +91,10 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
         ...(place ? { location: place } : {}), ...(confirmed.has(keyOf(row)) ? { confirm_beyond_tasks: true } : {}) };
     });
     setBusy(true); setError("");
+    const press = nextPress();
     try {
       await intakeApi.accept(lines, day || null, "", idempotencyKey.current);
-      await onDone(total);
+      await onDone(total, press);
     } catch (reason) {
       // Сервер насчитал сданного меньше, чем видел экран: спросить о его строках с его N и повторить с новым ключом.
       const server = reason instanceof ApiError && reason.status === 409 ? reason.body as ServerBeyond | undefined : undefined;
@@ -196,7 +198,7 @@ export function takenReason(taken: number, sent: number, unit: string): string {
 /** «Откатить приёмку» акта (руководитель): сводка акта, причина обязательна; штуки акта снова «В производстве».
  *  `onStock` — сколько штук акта ещё лежит на складе (не набрано в отправки). */
 export function RollbackActWindow({ row, act, onStock, close, onDone }: {
-  row: IntakeRow; act: IntakeAct; onStock: number; close: () => void; onDone: (message: string) => Promise<void> | void;
+  row: IntakeRow; act: IntakeAct; onStock: number; close: () => void; onDone: (message: string, press: number) => Promise<void> | void;
 }) {
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
@@ -214,9 +216,10 @@ export function RollbackActWindow({ row, act, onStock, close, onDone }: {
     if (busy || blocked || !reason.trim()) return;
     leaveButton();
     setBusy(true); setError("");
+    const press = nextPress();
     try {
       const result = await intakeApi.rollbackAct(act.grn, reason.trim(), idempotencyKey);
-      await onDone(`Приёмка откатена: ${result.grn} · ${result.quantity} шт снова в производстве`);
+      await onDone(`Приёмка откатена: ${result.grn} · ${result.quantity} шт снова в производстве`, press);
     } catch (failure) { setError(failureText(failure, "Откат приёмки не выполнен")); }
     finally { setBusy(false); }
   }

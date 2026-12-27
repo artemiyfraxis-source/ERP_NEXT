@@ -611,7 +611,7 @@ export function UpdDeliveryWindow({ group, start, taken = false, onClose, onSent
   dirtyRef.current = dirty;
   const deliveryRef = useRef(delivery);
   deliveryRef.current = delivery;
-  const reread = useScanReread(receivingApi.updScan.scanJob);
+  const reread = useScanReread(receivingApi.updScan.scanJob, "/api/receiving/upd/scan-reread");
 
   async function propose(scan: WarehouseReceiptScan, pages: number, edo: boolean, warehouse?: string) {
     setMatching(true);
@@ -641,8 +641,8 @@ export function UpdDeliveryWindow({ group, start, taken = false, onClose, onSent
     if (answer.settled) reread.say({ file: answer.scan_file, ...rereadResult(answer, false) });
     else void propose(answer, pages, false);
   });
-  // «Прочитать заново» is the warehouse's right, and its answer is polled by the scanning one: others read the reason
-  const canReread = useCanAct("warehouse") && canScan;
+  // whoever accepts the delivery by hand may have its scan read again
+  const canReread = useCanAct("receiving");
   const scanned = reading ?? delivery?.scan ?? null;
   const rereadable = scan.lost?.file ?? scanned?.scan_file ?? "";
   /** An ЭДО file is read whole by the server: there is no scan to read again. */

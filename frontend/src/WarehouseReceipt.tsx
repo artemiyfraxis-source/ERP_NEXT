@@ -14,7 +14,7 @@ import { expectedBanner } from "./receivingByUpdLogic";
 import { ScanDeviceLine, useScanAgent } from "./ScanAgent";
 import { useCanAct, useCanScan } from "./rights";
 import { NewReading, ReplaceQuestion, ScanReadingLines, keepUnanswered, readingPrint, rereadResult, rowsPrint, rowsWord, scanTrouble, useScanReread, type ReadScan } from "./scanReread";
-import { unglued, type LostScan } from "./useUpdScan";
+import { sheetsRefusal, unglued, type LostScan } from "./useUpdScan";
 import { HandKey } from "./VnaHandKey";
 import { SuggestInput } from "./SuggestInput";
 import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
@@ -138,8 +138,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   useEffect(() => () => { scanRun.current += 1; deliveryRun.current += 1; }, []);
   const scanAgent = useScanAgent(warehouseApi.startScanJob);
   const canScan = useCanScan();
-  // «Прочитать заново» is the warehouse's right, and its answer is polled by the scanning one: others read the reason
-  const canReread = useCanAct("warehouse") && canScan;
+  // whoever enters the delivery by hand may have its scan read again
+  const canReread = useCanAct("warehouse");
   const reread = useScanReread(warehouseApi.scanJob);
   // why the reading of the attached scan is not whole; a stored file whose reading did not arrive
   const [trouble, setTrouble] = useState({ file: "", text: "" });
@@ -689,6 +689,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   }
 
   async function scan(files: File[]) {
+    const refusal = files.some(isEdoFile) ? "" : sheetsRefusal(scanPagesRef.current.length, files.length);
+    if (refusal) { setScanError(refusal); if (fileInput.current) fileInput.current.value = ""; return; }
     const run = beginScan();
     forgetReading();
     setScanning(true);
@@ -720,6 +722,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
 
   /** «Сканировать»: задание уходит на ПК склада, ответ опрашиваем каждые 1,5 с, не дольше 130 с. */
   async function scanFromScanner(again = false) {
+    const refusal = again ? "" : sheetsRefusal(scanPagesRef.current.length, 1);
+    if (refusal) { setScanError(refusal); return; }
     const run = beginScan();
     if (again) { setScanPages([]); setScanWarnings([]); setScanFile(""); setScanEdo(false); expectedRun.current += 1; setExpected(null); scanHeaderRef.current = {}; }
     forgetReading();
@@ -803,7 +807,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
       setScanNote(""); // of the scan taken before, not of this delivery
       setScanWarnings([]);
       setScanPages([]);
-      setScanEdo(false);
+      setScanEdo(Boolean(saved.scan_edo)); // an ЭДО file: there is no scan to read again
       const next = withTrailingBlank([...lots.map(lineFromLot), ...restored].slice(0, RECEIPT_LIMIT));
       linesRef.current = next;
       setLines(next);
@@ -975,9 +979,11 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     epoch.current += 1; // «Принять» clicks queued for the delivery this window was about to create wait
     const started = `Поставка по этому УПД уже начата ${saved.created_by || "другим пользователем"}, ${formatServerMoment(saved.created_at)} — продолжаем её`;
     let lots: WarehouseLot[];
+    let edo = false;
     try {
       const loaded = await warehouseApi.receipt(saved.id);
       lots = loaded.lots;
+      edo = Boolean(loaded.receipt.scan_edo);
       earlierRef.current = earlierLines((loaded as { earlier?: unknown }).earlier);
     } catch (reason) {
       setError(`${started}, но её принятые строки не загрузились: ${failureText(reason, "ошибка сервера")}. Откройте её через «Продолжить поставку»`);
@@ -986,7 +992,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     const joined = joinHeader(saved, headerRef.current, scanFileRef.current);
     headerRef.current = joined.header;
     setHeader(joined.header);
-    if (joined.scan !== scanFileRef.current) { leaveScan(); scanFileRef.current = joined.scan; setScanFile(joined.scan); setScanPages([]); setScanEdo(false); }
+    if (joined.scan !== scanFileRef.current) { leaveScan(); scanFileRef.current = joined.scan; setScanFile(joined.scan); setScanPages([]); setScanEdo(edo); }
     const restored = loadUnresolved(saved.id);
     const current = linesRef.current;
     const shown = new Set(current.flatMap((line) => (line.accepted ? [line.accepted.lotId] : [])));
