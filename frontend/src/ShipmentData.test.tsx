@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, shippingApi, type Shipment } from "./api";
-import { attachUpdFile, Readiness, readinessItems, ShipmentDataWindow } from "./ShipmentData";
+import { attachUpdFile, Readiness, readinessItems, ShipmentDataWindow, ShipmentHistoryForm } from "./ShipmentData";
 
 vi.mock("./ScanAgent", () => ({
   useScanAgent: () => ({ begin: async () => null, dialogs: () => null }),
@@ -225,6 +225,68 @@ describe("ShipmentDataWindow read-only mode", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Укажите причину");
     expect(screen.getByLabelText("Причина исправления")).toHaveFocus();
     expect(screen.queryByRole("button", { name: "Записать исправление" })).not.toBeInTheDocument();
+  });
+
+  it("самовывоз: в исправлении истории нет адреса и перевозчика, у доставки ТК — есть", () => {
+    const names = () => screen.getAllByRole("checkbox").map((input) => input.getAttribute("aria-label"));
+    render(<ShipmentDataWindow shipment={{ ...historical, terms: "САМОВЫВОЗ", carrier: "", shipping_point: "" }} canCorrectHistory close={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Исправить историю" }));
+    expect(names()).toEqual(["Исправить Организация", "Исправить Получатель", "Исправить Телефон", "Исправить Трек-номер"]);
+    cleanup();
+    render(<ShipmentDataWindow shipment={{ ...historical, terms: "ДОСТАВКА ТК" }} canCorrectHistory close={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Исправить историю" }));
+    expect(names()).toContain("Исправить Адрес доставки");
+    expect(names()).toContain("Исправить Перевозчик");
+  });
+
+  it("форма истории живёт и без своего окна: сообщает, есть ли несохранённое", async () => {
+    vi.spyOn(shippingApi, "correctHistory").mockResolvedValue({ shipment: { ...historical, version: 5 } });
+    const state = vi.fn();
+    render(<ShipmentHistoryForm shipment={historical} close={vi.fn()} onSaved={async () => undefined} onState={state} />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(state).toHaveBeenLastCalledWith({ dirty: false, busy: false });
+    fireEvent.click(screen.getByLabelText("Исправить Телефон"));
+    expect(state).toHaveBeenLastCalledWith({ dirty: true, busy: false });
+    fireEvent.click(screen.getByRole("button", { name: "Очистить Телефон" }));
+    fireEvent.change(screen.getByLabelText("Причина исправления"), { target: { value: "Ошибка" } });
+    fireEvent.change(screen.getByLabelText("Источник правильных данных"), { target: { value: "Накладная" } });
+    fireEvent.click(screen.getByRole("button", { name: "Проверить исправление" }));
+    fireEvent.click(screen.getByRole("button", { name: "Записать исправление" }));
+    await screen.findByText("Исправление истории сохранено.");
+    await waitFor(() => expect(state).toHaveBeenLastCalledWith({ dirty: false, busy: false }));
+  });
+
+  it("Esc с набранным спрашивает — и в данных отправки, и в исправлении истории; ничего не введено — закрывает", () => {
+    const close = vi.fn();
+    const ask = () => screen.queryByRole("dialog", { name: "Закрыть без сохранения?" });
+    render(<ShipmentDataWindow shipment={historical} canCorrectHistory close={close} onSaved={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Исправить историю" }));
+    fireEvent.change(screen.getByLabelText("Причина исправления"), { target: { value: "Ошибка" } });
+    fireEvent.keyDown(screen.getByRole("dialog", { name: /Исправление истории/ }), { key: "Escape" });
+    expect(ask()).toBeInTheDocument();
+    cleanup();
+    render(<ShipmentDataWindow shipment={shipment} stage="packed" close={close} onSaved={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Получатель"), { target: { value: "Петров" } });
+    fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+    expect(ask()).toBeInTheDocument();
+    expect(close).not.toHaveBeenCalled();
+    cleanup();
+    for (const stored of [shipment, { ...shipment, terms: null, carrier: "Самовывоз" }]) {  // старая запись без условия — не «набранное»
+      render(<ShipmentDataWindow shipment={stored} stage="packed" close={close} onSaved={vi.fn()} />);
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+      expect(ask()).toBeNull();
+      cleanup();
+    }
+    expect(close).toHaveBeenCalledTimes(2);
+  });
+
+  it("самовывоз отправки не шлёт ни скрытого адреса, ни перевозчика", async () => {
+    const head = vi.spyOn(shippingApi, "head").mockResolvedValue({ shipment: { ...shipment, terms: "САМОВЫВОЗ", carrier: "", shipping_point: "", version: 5 } });
+    render(<ShipmentDataWindow shipment={{ ...shipment, terms: "ДОСТАВКА ТК", carrier: "СДЭК" }} stage="packed" close={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Адрес доставки"), { target: { value: "Пермь" } });
+    fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "САМОВЫВОЗ" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(head).toHaveBeenCalledWith(shipment.id, { version: 4, terms: "САМОВЫВОЗ" }));
   });
 
   it("does not repeat a committed correction when refreshing the list fails", async () => {

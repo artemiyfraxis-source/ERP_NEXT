@@ -5,7 +5,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event, select, update
 
 from app.modules.shipping.application import QueueProjectCommand, queue_project
 from app.modules.shipping.customers_infrastructure import CustomerProjectRow, CustomerRow, CustomerUseRow, SqlAlchemyCustomerDirectory
@@ -97,8 +97,16 @@ def test_pickup_gathers_neither_address_nor_carrier(env, fields):
     client, sessions = env
     create(client, NAME)
     stock = good(client)
-    save_card(client, **fields)
-    head(client, ship(client, stock), **fields)
+    if "terms" in fields:
+        save_card(client, **fields)
+        head(client, ship(client, stock), **fields)
+    else:  # «самовывоз» текстом сервер больше не принимает — таким его записали раньше
+        save_card(client, note="карточка")
+        with sessions() as session:
+            session.execute(update(ProjectAddresseeRow).values(**fields))
+            session.commit()
+        save_card(client, note="правка")
+        head(client, ship(client, stock), note="правка")
     (customer,) = client.get(URL).json()["customers"]
     assert customer["unsorted"] == [] and customer["projects"] == [PROJECT]
 

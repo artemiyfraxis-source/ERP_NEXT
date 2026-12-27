@@ -129,15 +129,55 @@ describe("Данные отправки", () => {
     expect(screen.getByLabelText("Перевозчик")).toHaveValue("СДЭК");
     fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "САМОВЫВОЗ" } });
     expect(screen.queryByLabelText("Адрес доставки")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Сохранить" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
     await screen.findByText("Данные отправки сохранены");
-    expect(calls.find((call) => call.method === "PUT")!.body).toEqual({ project: "591К.3", version: 2, carrier: "Самовывоз", terms: "САМОВЫВОЗ" });
+    expect(calls.find((call) => call.method === "PUT")!.body).toEqual({ project: "591К.3", version: 2, terms: "САМОВЫВОЗ" });
     fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "ДОСТАВКА ТК" } });
     expect(await screen.findByLabelText("Адрес доставки")).toHaveValue("Москва");
     fireEvent.change(await screen.findByLabelText("Перевозчик"), { target: { value: "Деловые линии" } });
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
     await waitFor(() => expect(calls.filter((call) => call.method === "PUT")).toHaveLength(2));
     expect(calls.filter((call) => call.method === "PUT")[1].body).toEqual({ project: "591К.3", version: 3, carrier: "Деловые линии", terms: "ДОСТАВКА ТК" });
+  });
+
+  it("самовывоз проекта: до сохранения называет КБ, чьи адрес и перевозчик будут убраны; пока не знает — не сохраняет", async () => {
+    await open();
+    let answer: (value: Response) => void = () => undefined;
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>((resolve) => { answer = resolve; }));
+    fireEvent.change(screen.getByLabelText("Адрес доставки"), { target: { value: "Пермь" } });
+    fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "САМОВЫВОЗ" } });
+    expect(screen.getByRole("button", { name: "Сохранить" })).toBeDisabled();
+    const kb = (item_index: string, overrides: object) => ({ project: "591К.3", item_index, overrides });
+    answer(json({ items: [kb("КБ1", { shipping_point: "Пермь" }), kb("КБ2", { terms: "ДОСТАВКА ТК", shipping_point: "Пермь" }), kb("КБ3", { shipping_point: "Клин", carrier: "" }), kb("КБ4", { phone: "1" })] }));
+    expect(await screen.findByText("У КБ1, КБ3 свой адрес — при самовывозе он будет убран")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await screen.findByText("Данные отправки сохранены");
+    expect(calls.find((call) => call.method === "PUT")!.body).toEqual({ project: "591К.3", version: 2, terms: "САМОВЫВОЗ" });
+  });
+
+  it("не смогли проверить КБ — предупреждает и сохранять даёт", async () => {
+    await open();
+    vi.mocked(fetch).mockResolvedValueOnce(json({ detail: "нет" }, 500));
+    fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "САМОВЫВОЗ" } });
+    expect(await screen.findByText(/Не удалось проверить доставку КБ/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Сохранить" })).toBeEnabled();
+  });
+
+  it("заголовок повторяет кнопку «Данные доставки проекта…»; Esc с набранным спрашивает, без набранного закрывает", async () => {
+    const close = vi.fn();
+    render(<DispatchCard project="591К.3" customer="ООО Ромашка" canEdit close={close} />);
+    await waitFor(() => expect(screen.getByLabelText("Организация")).toHaveValue("ООО Заказчик"));
+    expect(screen.getByRole("heading", { name: "Данные доставки проекта · 591К.3 · ООО Ромашка" })).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog", { name: "Данные доставки проекта 591К.3" });
+    fireEvent.change(screen.getByLabelText("Получатель"), { target: { value: "Петров" } });
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Закрыть без сохранения?" })).getByRole("button", { name: "Остаться" }));
+    expect(screen.getByLabelText("Получатель")).toHaveValue("Петров");
+    fireEvent.change(screen.getByLabelText("Получатель"), { target: { value: "Иван" } });
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(close).toHaveBeenCalledTimes(1);
   });
 
   it("у ранней карточки (В ожидании) способ доставки виден, УПД скрыта", async () => {

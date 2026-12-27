@@ -64,6 +64,7 @@
 .delivery-head .link-button { margin-left: auto; padding: 0; font-size: 12px; line-height: 18px; }
 .delivery-head > .link-button + .delivery-choice > .link-button { margin-left: 0; }
 .delivery-mark { padding: 0 6px; border-radius: 999px; background: var(--chip-success-bg); color: var(--chip-success-fg); font-size: 11px; font-weight: 600; line-height: 16px; white-space: nowrap; }
+.delivery-mark.own { background: var(--chip-warning-bg); color: var(--chip-warning-fg); white-space: normal; }
 .delivery-record { display: flex; align-items: center; gap: 4px; min-height: 36px; box-sizing: border-box; padding: 4px 4px 4px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-soft); font-size: 14px; line-height: 1.35; font-variant-numeric: tabular-nums; }
 .delivery-choice { display: contents; }
 .delivery-record > span:first-child { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
@@ -82,3 +83,4 @@
 .delivery-fields.wide-grid .delivery-options { right: auto; width: max(100%, 280px); }
 @media (max-width: 640px) { .delivery-fields.delivery-wide { grid-template-columns: minmax(0, 1fr); } .delivery-fields.wide-grid .delivery-options { right: 0; width: auto; } }
 @media (pointer: coarse) { .delivery-record, .delivery-pick { min-height: 44px; } .delivery-record button { width: 40px; height: 40px; } .delivery-options > li { padding: 10px 8px; } .delivery-head .link-button { min-height: 40px; margin-block: -10px; } .delivery-owner a { padding-block: 10px; margin-block: -10px; } }
+.dispatch-card .dispatch-actions { justify-content: flex-end; }

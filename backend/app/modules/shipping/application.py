@@ -1459,9 +1459,9 @@ def _settle_own_delivery(before: ProjectAddressee, after: ProjectAddressee, acto
         return []
     dropped, own = [], {}
     for item in uow.item_addressees.for_project(after.project):
-        held = item.own_delivery()
+        held = [key for key in item.own_delivery() if getattr(item, key) != getattr(after, key)]
         if item.terms_under(after.terms) == DeliveryTerms.PICKUP:
-            if before.terms != DeliveryTerms.PICKUP and "terms" not in item.overridden and held:
+            if before.terms != DeliveryTerms.PICKUP and "terms" not in item.overridden and item.own_delivery():
                 cleared = replace(item.without_hidden_delivery(), version=item.version + 1, updated_by=actor.name, updated_at=now)
                 uow.item_addressees.add(cleared)
                 _audit(item_addressee_id(item.project, item.item_index), "shipping.item_addressee_set", actor, now, {
