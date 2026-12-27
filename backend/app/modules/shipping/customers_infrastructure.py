@@ -307,16 +307,33 @@ class SqlAlchemyCustomerDirectory:
         link = self.session.get(CustomerProjectRow, normalize_project_number(project))
         return self.session.get(CustomerRow, link.customer_id) if link is not None else None
 
-    def holder(self, project: str, name: object) -> CustomerRow | None:
-        """ПРАВИЛО ЧТЕНИЯ — чей это проект (или отправка с ним), когда написано `name`: действующий, к кому проект привязан, если
-        так зовут или звали его самого; иначе — чьё это название. Названия нет — тот, к кому привязан."""
+    def linked_by_name(self, project: str, name: object) -> CustomerRow | None:
+        """К кому проект привязан, если так зовут или звали его самого (или названия нет), — архивный тоже. Такую связь ничто
+        попутное не меняет: ни сохранение доставки, ни приход, ни разбор, ни архив с возвратом."""
         held, named = self.for_project(project), str(name or "").strip()
-        if held is not None and held.archived_at is None and (not named or self.own_name(held, named)):
+        return held if held is not None and (not named or self.own_name(held, named)) else None
+
+    def holder(self, project: str, name: object) -> CustomerRow | None:
+        """ПРАВИЛО ЧТЕНИЯ — у кого проект (или отправка с ним) стоит, когда написано `name`: действующий, к кому он привязан, если
+        так зовут или звали его самого; иначе — чьё это название. Названия нет — тот, к кому привязан."""
+        held = self.linked_by_name(project, name)
+        if held is not None and held.archived_at is None:
             return held
-        return self.find(named) if named else None
+        return self.find(name) if str(name or "").strip() else None
+
+    def keeper(self, project: str, name: object) -> CustomerRow | None:
+        """У кого копить вписанное и чьи ссылки ставить: как `holder`, но проект архивного тёзка только показывает — его адреса и
+        получатели копятся не у тёзки, а ни у кого: вернут из архива — соберутся у своего."""
+        held = self.linked_by_name(project, name)
+        if held is not None:
+            return held if held.archived_at is None else None
+        return self.find(name) if str(name or "").strip() else None
 
     def project_keys(self, customer_id: UUID) -> list[str]:
-        return list(self.session.scalars(select(CustomerProjectRow.project_key).where(CustomerProjectRow.customer_id == customer_id)))
+        """Привязанные к заказчику проекты, где написан он сам (или никто)."""
+        directory, names = self.loaded(), self.project_names()
+        return [key for key in self.session.scalars(select(CustomerProjectRow.project_key).where(CustomerProjectRow.customer_id == customer_id))
+                if directory.linked_by_name(key, names.get(key, ("", ""))[1]) is not None]
 
     def loaded(self) -> _LoadedDirectory:
         """Тот же справочник, прочитанный целиком: поиск по сотне названий — без запроса на каждое. Только для чтения."""
@@ -415,23 +432,16 @@ class SqlAlchemyCustomerDirectory:
 
     def settle_project(self, project: str, name: str, now: datetime) -> CustomerRow | None:
         """Проект — у заказчика, которого так зовут; прежний, от которого проект ушёл к тому, кого в справочнике нет, — в
-        ответ: иначе проект «Б» получал бы подсказки «А». Своё название прежнего (он в архиве, у него есть тёзка) связь не
-        рвёт — если в нём не вписан ИНН другой организации; от действующего и тёзка его не уводит (`holder`)."""
-        held = self.for_project(project)
-        if held is not None and held.archived_at is None and self.own_name(held, name):
+        ответ: иначе проект «Б» получал бы подсказки «А». Своё название прежнего связь не рвёт и к тёзке её не уводит — и пока
+        прежний в архиве (`linked_by_name`)."""
+        if self.linked_by_name(project, name) is not None:
             return None
-        owner = self.find(name)
+        former, owner = self.for_project(project), self.find(name)
         if owner is not None:
             self.link_project(project, owner, now)
             return None
-        link = self.session.get(CustomerProjectRow, normalize_project_number(project))
-        if link is None:
-            return None
-        former = self.session.get(CustomerRow, link.customer_id)
-        if former is not None and self.own_name(former, name):
-            return None
-        self.session.delete(link)
-        self.session.flush()
+        if former is not None:
+            self.unlink_project(project)
         return former
 
     def _use(self, customer: CustomerRow, kind: str, key: str, value: str, extra: str, project: str, now: datetime, uses: int) -> None:
@@ -486,7 +496,7 @@ class SqlAlchemyCustomerDirectory:
             former = self.settle_project(project, project_name, now)
             if former is not None and unlinked is not None:
                 unlinked(former)
-        row = self.find(customer, inn) if matching_inn("", inn) else self.holder(project, customer)
+        row = self.find(customer, inn) if matching_inn("", inn) else self.keeper(project, customer)
         if row is None:
             return None
         address, contact, carrier = ("" if is_pickup(value) else value for value in (address, contact, carrier))

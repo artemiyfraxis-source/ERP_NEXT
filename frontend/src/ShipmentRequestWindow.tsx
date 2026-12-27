@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { failureText, shippingApi, type FinishedGood, type StockLot } from "./api";
+import { failureText, shippingApi, type FinishedGood, type Shipment, type StockLot } from "./api";
 import { useDirectory, withRecords, type RecordIds } from "./CustomerPicker";
 import { DELIVERY_ORDER, DeliveryFields, deliveryProblems, problemSummary, type DeliveryDraft } from "./deliveryFields";
 import { parseDecimal } from "./decimalInput";
@@ -9,6 +9,10 @@ import { BeyondOrderWindow, beyondOrder, type BeyondOrder } from "./BeyondOrderW
 import { Banners, useMutate } from "./ShipmentCard";
 import { checkQuantity, isQuantityError } from "./shipQuantity";
 import { updLabel } from "./ShipmentData";
+import { shipmentStageLabel } from "./dispatchStage";
+import { openSection } from "./navigation";
+import { ServerSaid, serverWords, type Result } from "./ServerSaid";
+import { shipmentTitle } from "./shipmentTitle";
 
 /* «+ Заявка на отгрузку» (владелец 03.12.2026): один проект на заявку, КБ этого проекта, а то, чего не хватает на складе, —
    из запаса без заказа (тот же артикул). Штуки запаса входят в количество строки: строка = со склада КБ + из партий. */
@@ -38,12 +42,25 @@ interface RowPlan {
   good: FinishedGood; qty: number; remaining: number; shortage: number; lots: Taken[]; taken: number; freeTotal: number; covered: number;
 }
 
-export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProject = "" }: {
+/** «614к.1 » и «614К.1» — один проект. */
+const sameName = (value: string) => value.trim().toLowerCase();
+
+/** Итог заявки: какая отправка завелась, на каком она этапе и что об этом сказал сервер. Прежний ответ без строк — без номера. */
+function outcome(answer: unknown): Result & { shipment: Shipment | null } {
+  const made = (answer as { shipment?: Partial<Shipment> } | undefined)?.shipment;
+  const shipment = made?.lines?.length && made.status ? made as Shipment : null;
+  return { done: shipment ? `Заявка создана: ${shipmentTitle(shipment)}, этап «${shipmentStageLabel(shipment)}»` : "Заявка на отгрузку создана", said: serverWords(answer), shipment };
+}
+
+export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProject = "", onDone }: {
   close: () => void; reload: () => Promise<void> | void; onPrintLabel?: (grn: string) => Promise<void> | void;
   /** Проект уже выбран — заявка открыта из карточки проекта. */
   initialProject?: string;
+  /** Заявка создана: окно закрылось, итог показывает экран. Без этого (карточка проекта) итог остаётся в самом окне. */
+  onDone?: (result: Result, shipment: Shipment | null) => void;
 }) {
   const [goods, setGoods] = useState<FinishedGood[] | null>(null);
+  const [goodsFailed, setGoodsFailed] = useState(false);
   const [project, setProject] = useState(initialProject);
   const [draft, setDraft] = useState(blank);
   const [quantities, setQuantities] = useState<Record<string, string>>({});
@@ -63,7 +80,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
   useEffect(() => {
     let live = true;
     shippingApi.goods().then((result) => { if (live) setGoods(result.goods ?? []); })
-      .catch((reason) => { if (live) { setGoods([]); setError(failureText(reason, "Не удалось загрузить готовую продукцию")); } });
+      .catch((reason) => { if (live) { setGoods([]); setGoodsFailed(true); setError(failureText(reason, "Не удалось загрузить готовую продукцию")); } });
     return () => { live = false; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -74,7 +91,13 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
     for (const good of open) if (!seen.has(good.project)) seen.set(good.project, good.customer);
     return [...seen.entries()].sort(([left], [right]) => left.localeCompare(right, "ru", { numeric: true }));
   }, [open]);
-  const chosen = projects.some(([name]) => name === project.trim()) ? project.trim() : "";
+  const wanted = sameName(project);
+  const chosen = projects.find(([name]) => sameName(name) === wanted)?.[0] ?? "";
+  /** Почему КБ не показаны: номер ещё не набран, всё отгружено или такого проекта нет — слова разные. */
+  const noRows = goodsFailed ? "Список проектов не загружен — закройте окно и откройте его заново."
+    : !wanted || projects.some(([name]) => sameName(name).startsWith(wanted)) ? "Выберите проект — покажем его КБ."
+      : list.some((good) => sameName(good.project) === wanted) ? `Проект ${project.trim()} отгружен полностью — заявка не нужна.`
+        : `Проекта «${project.trim()}» нет среди неотгруженных.`;
   const rows = useMemo(() => open.filter((good) => good.project === chosen), [open, chosen]);
   const customer = list.find((good) => good.project === chosen && good.customer)?.customer ?? "";
 
@@ -169,6 +192,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
   };
   const needCarrier = draft.terms === "ДОСТАВКА ТК" && !draft.carrier.trim();
   const [beyond, setBeyond] = useState<BeyondOrder | null>(null);
+  const [made, setMade] = useState<ReturnType<typeof outcome> | null>(null);
   const submit = (confirmBeyond = false) => {
     if (needCarrier) { setTried(true); return; }
     const summary = records.contact_id ? "" : problemSummary(deliveryProblems({ phone: draft.phone }, { phone: card?.phone }));
@@ -179,11 +203,15 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
     if (attempt.current?.body !== text) attempt.current = { body: text, key: newKey() };
     const { key } = attempt.current;
     // Сверх остатка заказа — не ошибка: окно спрашивает, «Отгрузить больше заказа» повторяет заявку с подтверждением.
+    let answer: unknown;
     void mutate("shipment:new", async () => {
-      try { return await shippingApi.create(payload, key); }
+      try { return answer = await shippingApi.create(payload, key); }
       catch (reason) { const info = beyondOrder(reason); if (info) { setBeyond(info); return { beyond: info }; } directory.refused(reason); throw reason; }
     }, (result) => (result as { beyond?: BeyondOrder }).beyond ? { partial: "" } : "Заявка на отгрузку создана").then((saved) => {
-      if (saved) { attempt.current = null; close(); }
+      if (!saved) return;
+      attempt.current = null;
+      const result = outcome(answer);
+      if (onDone) { close(); onDone({ done: result.done, said: result.said }, result.shipment); } else setMade(result);
     });
   };
 
@@ -207,10 +235,10 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
   const pill = (plan: RowPlan) => {
     if (plan.qty > 0 && plan.shortage === 0) return <span className="pill ok">{stockPill}</span>;
     if (plan.shortage > 0 && lotsFailed) return <span className="pill warn">не удалось проверить склад без заказа</span>;
-    if (plan.shortage > 0 && plan.freeTotal > 0) return <span className="pill warn">{plan.remaining > 0 ? `на складе ${show(plan.remaining)}` : "на складе нет"} — ниже есть {show(plan.freeTotal)} без заказа, наберём {show(plan.covered)}, не хватает {show(r6(plan.qty - plan.covered))}</span>;
+    if (plan.shortage > 0 && plan.freeTotal > 0) return <span className="pill warn">{plan.remaining > 0 ? `на складе ${show(plan.remaining)}` : "на складе нет"} — ниже есть {show(plan.freeTotal)} без заказа, наберём {show(plan.covered)}{plan.qty > plan.covered && `, не хватает ${show(r6(plan.qty - plan.covered))}`}</span>;
     if (plan.shortage > 0 && plan.remaining > 0) return <span className="pill warn">на складе {show(plan.remaining)} — наберём {show(plan.remaining)}, не хватает {show(plan.shortage)}</span>;
     if (plan.shortage > 0) return <span className="pill warn">нет нигде</span>;
-    return plan.remaining > 0 ? <span className="pill ok">{stockPill}</span> : <span className="pill wait">в работе в цехе</span>;
+    return plan.remaining > 0 ? <span className="pill ok">{stockPill}</span> : <span className="pill wait">на складе нет</span>;  // где КБ сейчас, список готовой продукции не знает
   };
   const edit = (patch: Partial<DeliveryDraft>, prefilled = false) => {
     for (const key of Object.keys(patch)) dirty.current.add(key);
@@ -224,9 +252,15 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
   const [asking, setAsking] = useState(false);
   const filled = project.trim() !== initialProject.trim() || selected.length > 0 || noDocs || edited;
   const leave = () => { if (filled) setAsking(true); else close(); };
+  if (made) return <PageWindow label="Заявка на отгрузку" close={close} size="s"><section className="panel ship-request">
+    <header className="page-head"><h2>Заявка на отгрузку</h2><button type="button" className="win-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
+    <ServerSaid done={made.done} said={made.said} />
+    {made.shipment && <div className="ship-actions"><span className="ship-actions-end">
+      <button type="button" className="secondary" onClick={() => openSection("intake", { shipment: made.shipment!.id })}>Открыть отправку</button></span></div>}
+  </section></PageWindow>;
   return <PageWindow label="Заявка на отгрузку" close={leave} size="table">
     <form className="panel ship-request" onSubmit={(event) => { event.preventDefault(); submit(); }}>
-      <header className="page-head"><h2>Заявка на отгрузку</h2><button type="button" className="td-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={leave}>×</button></header>
+      <header className="page-head"><h2>Заявка на отгрузку</h2><button type="button" className="win-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={leave}>×</button></header>
       <p className="muted">Менеджер: что отгрузить, кому и к какому сроку. Склад увидит её на доске в «Принято» или «Упаковано». Разрешение упаковки по КБ для заявки не нужно: что есть на складе, набирается сразу.</p>
       <Banners error={error || cardError} notice={notice} said={said} />
       <div className="ship-form">
@@ -239,7 +273,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
       <DeliveryFields key={chosen} className="wide-grid" values={Object.fromEntries(DELIVERY_ORDER.map((key) => [key, draft[key]])) as DeliveryDraft} stored={{ phone: card?.phone }} directory={directory}
         unset="из карточки проекта" placeholders={{ phone: "из карточки проекта", shipping_point: "из карточки проекта" }} errors={tried && needCarrier ? { carrier: "выберите ТК" } : undefined} onChange={edit} />
       <h3 className="ship-req-title">Позиции заказа</h3>
-      {!goods ? <div className="empty">Загрузка…</div> : !chosen ? <div className="empty">Выберите проект — покажем его КБ.</div> : <div className="table-scroll"><table className="ship-lines">
+      {!goods ? <div className="empty">Загрузка…</div> : !chosen ? <div className="empty" role="status">{noRows}</div> : <div className="table-scroll"><table className="ship-lines">
         <thead><tr><th>КБ</th><th>Наименование</th><th className="num">В заказе</th><th className="num">Уже отгружено</th><th className="num">В отправках</th><th className="num">На складе</th><th className="num">Отгрузить</th><th>Что будет</th></tr></thead>
         <tbody>{plans.map((plan) => <tr key={plan.good.id}>
           <td><strong>{plan.good.item_index}</strong></td><td className="ship-name">{plan.good.name}</td>
@@ -255,7 +289,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
           <thead><tr><th></th><th>ГРН</th><th>Изделие</th><th>Откуда</th><th className="num">На складе</th><th className="num">Взять в {plan.good.item_index}</th></tr></thead>
           <tbody>{plan.lots.map((item) => <tr key={item.key}>
             <td><input type="checkbox" aria-label={`Взять ${item.lot.grn}`} checked={item.on} onChange={(event) => setPicks({ ...picks, [item.key]: { ...picks[item.key], on: event.target.checked } })} /></td>
-            <td>{onPrintLabel ? <button type="button" className="link ship-doc-link" title="Печать этикетки" onClick={() => void onPrintLabel(item.lot.grn)}>{item.lot.grn}</button> : item.lot.grn}</td>
+            <td>{onPrintLabel ? <button type="button" className="grn-link" title="Печать этикетки" onClick={() => void onPrintLabel(item.lot.grn)}>{item.lot.grn}</button> : item.lot.grn}</td>
             <td className="ship-name">{[item.lot.article, item.lot.name].filter(Boolean).join(" · ")}</td>
             <td>{item.lot.origin_text}</td><td className="num">{show(item.free)}</td>
             <td className="num"><input className={`ship-qty${item.over ? " invalid" : ""}`} aria-label={`Взять в ${plan.good.item_index} из ${item.lot.grn}`} type="text" inputMode="decimal" autoComplete="off" disabled={!item.on}

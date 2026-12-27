@@ -6,8 +6,9 @@ import { shopToday } from "./serverTime";
 import { PageWindow } from "./PageWindow";
 import { intakeApi, type DispatchShipment, type NoUpdApprover } from "./productionIntakeApi";
 import { useCanPrint } from "./rights";
-import { parseDecimal } from "./decimalInput";
-import { checkQuantity, isQuantityError } from "./shipQuantity";
+import { useUnsavedGuard } from "./EditSection";
+import { addBox, blankBox, boxesBody, boxesState, changeBox, filled, MAX_BOXES, removeBox, spread, type BoxDraft, type PackItem } from "./boxLayout";
+import { BoxTable, LaidLine } from "./BoxTable";
 import { fetchBoxLabels, openBoxLabels, openShippingForms } from "./shippingPrint";
 import { StatusChip as SharedChip } from "./StatusChip";
 import { useConfirm } from "./useConfirm";
@@ -123,7 +124,8 @@ export interface CardRights { canManage: boolean; canWarehouse: boolean; canEdit
  *  пробелы остаются «не заполнено» и вносятся позже; закроется сама, когда всё внесено. Только полный доступ. */
 export function ShipWithoutDataWindow({ shipment, gaps, close, mutate }: { shipment: DispatchShipment; gaps: string[]; close: () => void; mutate: Mutate }) {
   const [reason, setReason] = useState("");
-  const [day, setDay] = useState(shopToday());
+  const [start] = useState(shopToday);
+  const [day, setDay] = useState(start);
   const [busy, setBusy] = useState(false);
   const noUpd = Boolean(shipment.no_upd_offered);
   const ready = Boolean(reason.trim() && day) && !busy;
@@ -139,10 +141,10 @@ export function ShipWithoutDataWindow({ shipment, gaps, close, mutate }: { shipm
     if (saved) close();
   }
   // INT-10: одно название в меню, заголовке и кнопке; запись разрешения без УПД на ваше имя — предупреждением над кнопкой.
-  return <PageWindow label={`Отметить отгруженной без данных · ${shipmentTitle(shipment)}`} close={close} size="s">
+  return <PageWindow label={`Отметить отгруженной без данных · ${shipmentTitle(shipment)}`} close={close} size="s" dirty={Boolean(reason.trim()) || day !== start}>
     <form className="panel intake-pin" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <header className="page-head"><h2>Отметить отгруженной без данных · {shipmentTitle(shipment)}</h2>
-        <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
+        <button type="button" className="win-x" data-window-close="" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
       <p className="muted">Груз уже уехал. Не заполнено — останется видно и вносится позже:</p>
       <ul aria-label="Не заполнено">{gaps.map((gap) => <li key={gap} className="tone-warn">{gap}</li>)}</ul>
       <div className="form-grid intake-pin-grid">
@@ -189,7 +191,7 @@ export function NoUpdWindow({ shipment, close, mutate }: { shipment: DispatchShi
   return <PageWindow label={`Отгрузка без УПД · ${shipmentTitle(shipment)}`} close={close} size="s">
     <form className="panel intake-pin" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <header className="page-head"><h2>Отгрузка без УПД · {shipmentTitle(shipment)}</h2>
-        <button type="button" className="td-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
+        <button type="button" className="win-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
       {!nobody && <p className="muted">Разрешение на одну эту отправку. Уполномоченный выбирает себя и вводит свой разрешительный ПИН (не PIN входа).</p>}
       {error && <div className="error-banner" role="alert">{error}</div>}
       {nobody && !error && <div className="warning-inline" role="status">Разрешить некому: ни у одного уполномоченного не задан разрешительный ПИН. Его задаёт сам сотрудник в личном кабинете.</div>}
@@ -206,12 +208,12 @@ export function NoUpdWindow({ shipment, close, mutate }: { shipment: DispatchShi
   </PageWindow>;
 }
 
-interface BoxDraft { kind: string; dims: string; net: string; gross: string; seal: string; q: Record<string, string> }
-
-/** Сетка «КБ × BXN», характеристики каждого места и примечания для ТК: «Сформировать» — PL и DN, «Перевыпустить» — заново. */
-export function BoxesEditor({ shipment, busy, mutate, onDone }: { shipment: Shipment; busy: string; mutate: Mutate; onDone: () => void }) {
+/** Раскладка упакованного по местам и примечания для ТК: «Сформировать» — PL и DN, «Перевыпустить» — заново. */
+export function BoxesEditor({ shipment, busy, mutate, onDone, onDirty }: { shipment: Shipment; busy: string; mutate: Mutate; onDone: () => void;
+  /** Раскладку меняли и не сохранили: окно, которое держит её, спросит перед закрытием. */
+  onDirty?: (dirty: boolean) => void }) {
   const packed = useMemo(() => {
-    const order: Array<{ index: string; name: string; qty: number; unit: string }> = [];
+    const order: PackItem[] = [];
     for (const line of shipment.lines) {
       if (!(num(line.picked) > 0)) continue;
       const found = order.find((item) => item.index === line.item_index);
@@ -219,55 +221,42 @@ export function BoxesEditor({ shipment, busy, mutate, onDone }: { shipment: Ship
     }
     return order;
   }, [shipment]);
-  const blank = (): BoxDraft => ({ kind: "Короб", dims: "", net: "", gross: "", seal: "", q: {} });
-  const [boxes, setBoxes] = useState<BoxDraft[]>(() => (shipment.boxes ?? []).length
-    ? shipment.boxes.map((box) => ({ kind: box.kind, dims: box.dims, net: box.net, gross: box.gross, seal: box.seal, q: Object.fromEntries(box.items.map((item) => [item.item_index, item.quantity])) }))
-    : [{ ...blank(), q: Object.fromEntries(packed.map((item) => [item.index, String(item.qty)])) }]);
+  const [initial] = useState<BoxDraft[]>(() => (shipment.boxes ?? []).length
+    ? shipment.boxes.map((box) => ({ kind: box.kind, dims: box.dims, net: box.net, gross: box.gross, seal: box.seal, q: Object.fromEntries(box.items.map((item) => [item.item_index, String(item.quantity).replace(".", ",")])) }))
+    : [blankBox()]);
+  const [draft, setDraft] = useState(initial);
   const [tkNote, setTkNote] = useState(shipment.tk_note);
   const [confirm, confirmWindow] = useConfirm();
-  const resize = (wanted: number) => {
-    const count = Math.max(1, Math.min(30, Math.floor(wanted) || 1));
-    setBoxes((current) => {
-      const next = current.map((box) => ({ ...box, q: { ...box.q } }));
-      while (next.length < count) next.push(blank());
-      // Убранные короба не теряют количество: оно возвращается в последний оставшийся.
-      while (next.length > count) {
-        const gone = next.pop()!; const last = next[next.length - 1];
-        for (const item of packed) last.q[item.index] = String(round2(num(last.q[item.index]) + num(gone.q[item.index])) || "");
-      }
-      return next;
-    });
+  const boxes = filled(draft, packed);
+  const state = boxesState(boxes, packed, shipment.boxes ?? []);
+  const dirty = !busy && (tkNote !== shipment.tk_note || JSON.stringify(boxes) !== JSON.stringify(filled(initial, packed)));
+  const title = `${shipment.pl_number ? "Перевыпустить документы" : "Отгрузочные документы"} · ${shipmentTitle(shipment)}`;
+  useUnsavedGuard(dirty, title, shipment.id);
+  useEffect(() => { onDirty?.(dirty); return () => onDirty?.(false); }, [dirty, onDirty]);
+  const cancel = async () => {
+    if (dirty && !await confirm({ title: "Закрыть без сохранения?", text: "Раскладка по местам пропадёт.", action: "Закрыть без сохранения", danger: true })) return;
+    onDone();
   };
-  const change = (index: number, patch: Partial<BoxDraft>) => setBoxes((current) => current.map((box, position) => position === index ? { ...box, ...patch } : box));
-  /** Количество в месте — через `parseDecimal`: «1 000» — тысяча, «abc» — отказ под полем (раньше молча 0). */
-  const boxProblem = (box: BoxDraft, item: { index: string; unit: string }): string => {
-    const text = box.q[item.index];
-    if (text === undefined || text.trim() === "") return "";
-    const checked = checkQuantity(text, { unit: item.unit, allowZero: true });
-    return isQuantityError(checked) ? checked.error : "";
-  };
-  const hasBoxProblem = boxes.some((box) => packed.some((item) => boxProblem(box, item)));
   const submit = async () => {
-    if (hasBoxProblem) return;
+    if (!state.ok) return;
     if (shipment.pl_number && !await confirm({ title: `Перевыпустить ${[shipment.pl_number, shipment.dn_number].filter(Boolean).join(" и ")}?`,
       text: "Прежние документы и этикетки станут недействительны — их придётся перепечатать.", action: "Перевыпустить" })) return;
-    send();
+    const saved = await mutate(`boxes:${shipment.id}`, () => shippingApi.boxes(shipment.id, { version: shipment.version, tk_note: tkNote, boxes: boxesBody(boxes, packed) }),
+      shipment.pl_number ? `Перевыпущены: ${shipment.pl_number} и ${shipment.dn_number}` : "Отгрузочные документы сформированы");
+    if (saved) onDone();
   };
-  const send = () => void mutate(`boxes:${shipment.id}`, () => shippingApi.boxes(shipment.id, {
-    version: shipment.version, tk_note: tkNote,
-    boxes: boxes.map((box) => ({ kind: box.kind, dims: box.dims, net: box.net, gross: box.gross, seal: box.seal,
-      items: packed.map((item) => ({ item_index: item.index, quantity: String(parseDecimal(box.q[item.index]) ?? 0) })).filter((item) => num(item.quantity) > 0) })),
-  }), shipment.pl_number ? `Перевыпущены: ${shipment.pl_number} и ${shipment.dn_number}` : "Отгрузочные документы сформированы").then((saved) => { if (saved) onDone(); });
-  const fields: Array<[keyof BoxDraft, string, string]> = [["kind", "Вид упаковки", "Короб"], ["dims", "Габариты ШхДхВ, см", "30х30х30"], ["net", "Вес нетто, кг", "13,6"], ["gross", "Вес брутто, кг", "14,2"], ["seal", "Пломба №", ""]];
-  return <div className="ship-boxes">
-    <div className="ship-boxes-head"><strong>{shipment.pl_number ? "Перевыпустить документы" : "Отгрузочные документы"} · {shipmentTitle(shipment)}</strong>
-      <label className="ship-inline">Коробов<input aria-label="Коробов" type="number" min="1" max="30" value={boxes.length} onChange={(event) => resize(Number(event.target.value))} /></label></div>
-    <div className="table-scroll"><table className="ship-lines"><thead><tr><th>КБ</th><th className="num">Упак.</th>{boxes.map((_, index) => <th key={index}>BXN {index + 1}</th>)}</tr></thead><tbody>
-      {packed.map((item) => <tr key={item.index}><td><strong>{item.index}</strong><small>{item.name}</small></td><td className="num">{item.qty}</td>{boxes.map((box, index) => <td key={index}><input className={boxProblem(box, item) ? "ship-qty invalid" : "ship-qty"} aria-invalid={boxProblem(box, item) ? true : undefined} type="text" inputMode="decimal" autoComplete="off" aria-label={`${item.index} в BXN ${index + 1}`} value={box.q[item.index] ?? ""} onChange={(event) => change(index, { q: { ...box.q, [item.index]: event.target.value } })} />{boxProblem(box, item) && <small className="tone-danger ship-row-error" role="alert">{boxProblem(box, item)}</small>}</td>)}</tr>)}
-      {fields.map(([key, label, placeholder]) => <tr key={key}><td colSpan={2}>{label}</td>{boxes.map((box, index) => <td key={index}><input aria-label={`${label} BXN ${index + 1}`} placeholder={placeholder} value={String(box[key] ?? "")} onChange={(event) => change(index, { [key]: event.target.value })} /></td>)}</tr>)}
-    </tbody></table></div>
-    <label>Примечания для ТК<textarea rows={2} value={tkNote} onChange={(event) => setTkNote(event.target.value)} /></label>
-    <div className="ship-actions"><button type="button" className="primary" disabled={Boolean(busy) || hasBoxProblem} onClick={() => void submit()}>{shipment.pl_number ? "Перевыпустить" : "Сформировать"}</button><button type="button" className="secondary" onClick={onDone}>Отмена</button></div>
+  return <div className="pack-editor">
+    <h3 className="pack-step">{title}<span className="pack-step-acts">
+      <button type="button" className="secondary small" disabled={boxes.length < 2} onClick={() => setDraft(spread(boxes, packed))}>Разложить поровну</button>
+      <button type="button" className="secondary small" disabled={boxes.length >= MAX_BOXES} onClick={() => setDraft(addBox(boxes, packed))}>+ Короб</button></span></h3>
+    <BoxTable boxes={boxes} items={packed} state={state} onRemove={(at) => setDraft(removeBox(boxes, at, packed))}
+      onChange={(at, patch) => setDraft(changeBox(draft, at, patch))} />
+    <LaidLine state={state} />
+    <label className="pack-tk">Примечания для ТК<textarea rows={2} value={tkNote} onChange={(event) => setTkNote(event.target.value)} /></label>
+    <div className="pack-foot pack-foot-inline">
+      <span className="pack-sum">{state.wrong.length > 0 && <span className="tone-danger">Исправьте: {state.wrong.join(", ")}</span>}</span>
+      <button type="button" className="secondary" disabled={Boolean(busy)} onClick={() => void cancel()}>Отмена</button>
+      <button type="button" className="primary" disabled={Boolean(busy) || !state.ok} onClick={() => void submit()}>{shipment.pl_number ? "Перевыпустить" : "Сформировать"}</button></div>
     {confirmWindow}
   </div>;
 }

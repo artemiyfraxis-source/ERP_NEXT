@@ -8,6 +8,9 @@ export type DeadlineState = "не успевает" | "риск" | "нет пр�
 /** Куда ведёт строка: карточка проекта, комплектация, «План по людям», ОТК, приёмка с производства, техкарты, снабжение. */
 export type DeadlinePlace = "project" | "kitting" | "plan" | "quality" | "intake" | "techcards" | "procurement" | "";
 
+/** Один шаг проекта: чей он, где делается и может ли смотрящий его сделать. */
+export interface DeadlineStep { step: string; owner: string; place: DeadlinePlace; can: boolean }
+
 export interface DeadlineRow {
   project: string;
   customer: string;
@@ -39,6 +42,9 @@ export interface DeadlineRow {
   place: DeadlinePlace;
   /** Смотрящий может сделать этот шаг (правка нужного раздела); нет — шаг текстом, кто его делает. */
   can: boolean;
+  /** Каждый шаг отдельно: отправка на комплектацию (менеджер) идёт параллельно выпуску ТК (технолог). `step` и `owner` — они же
+   *  строкой, `place` и `can` — первого; прежний сервер присылает только их. */
+  steps?: DeadlineStep[];
 }
 
 export interface ProjectDeadlinesData {

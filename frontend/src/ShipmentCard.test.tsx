@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Shipment } from "./api";
 import type { DispatchShipment } from "./productionIntakeApi";
+import { hasUnsaved } from "./EditSection";
 import { Banners, BoxesEditor, overdue, ShipWithoutDataWindow, useMutate } from "./ShipmentCard";
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
@@ -68,7 +69,7 @@ it("окно коробов: количество в месте читается
   const { BoxesEditor } = await import("./ShipmentCard");
   const value = { ...gappy, boxes: [] } as unknown as Shipment;
   render(<BoxesEditor shipment={value} busy="" mutate={vi.fn()} onDone={vi.fn()} />);
-  const input = screen.getByLabelText("КБ1 в BXN 1") as HTMLInputElement;
+  const input = screen.getByLabelText("КБ1 в месте 1") as HTMLInputElement;
   fireEvent.change(input, { target: { value: "abc" } });
   expect(screen.getByText("введите число, например 12 или 12,5")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Сформировать" })).toBeDisabled();
@@ -108,4 +109,38 @@ it("уехала, но не закрылась: причина сервера р
   fireEvent.click(screen.getByRole("button", { name: "Отметить отгруженной" }));
   await screen.findByText(/^Отмечена отгруженной без данных/);
   yellow(word);
+});
+
+it("INT-08: «без данных» с набранной причиной и раскладка с правкой спрашивают перед закрытием, нетронутые — нет", async () => {
+  const close = vi.fn(), onDone = vi.fn();
+  const view = render(<ShipWithoutDataWindow shipment={gappy} gaps={["трек-номер"]} mutate={vi.fn()} close={close} />);
+  fireEvent.change(screen.getByLabelText("Почему без данных"), { target: { value: "позже" } });
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }));
+  expect(close).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog", { name: "Закрыть без сохранения?" })).toBeInTheDocument();
+  view.unmount();
+  render(<BoxesEditor shipment={gappy} busy="" mutate={vi.fn()} onDone={onDone} />);
+  expect(hasUnsaved("s1")).toBe(false);
+  fireEvent.change(screen.getByLabelText("Габариты, место 1"), { target: { value: "30х30х30" } });
+  expect(hasUnsaved("s1")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+  expect(onDone).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole("button", { name: "Закрыть без сохранения" }));
+  await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+});
+
+it("перевыпуск: дробь, записанная до правила, не держит правку габаритов; новая дробь — отказ", async () => {
+  const mutate = vi.fn(async (_key: string, operation: () => Promise<unknown>) => { await operation(); return true; });
+  const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ shipment: gappy })));
+  vi.stubGlobal("fetch", fetcher);
+  const boxes = ["2.5", "2.5"].map((quantity, at) => ({ place: at + 1, kind: "Короб", dims: "", net: "", gross: "", seal: "", items: [{ item_index: "КБ1", quantity }] }));
+  render(<BoxesEditor shipment={{ ...gappy, boxes } as unknown as Shipment} busy="" mutate={mutate} onDone={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText("Габариты, место 1"), { target: { value: "30х30х30" } });
+  fireEvent.click(screen.getByRole("button", { name: "Сформировать" }));
+  await waitFor(() => expect(fetcher).toHaveBeenCalled());
+  expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body)).boxes.map((box: { items: Array<{ quantity: string }> }) => box.items[0].quantity)).toEqual(["2.5", "2.5"]);
+  fireEvent.change(screen.getByLabelText("КБ1 в месте 1"), { target: { value: "1,5" } });
+  fireEvent.change(screen.getByLabelText("КБ1 в месте 2"), { target: { value: "3,5" } });
+  expect(screen.getAllByText("штуки — только целым числом")).toHaveLength(2);
+  expect(screen.getByRole("button", { name: "Сформировать" })).toBeDisabled();
 });

@@ -112,7 +112,7 @@ def test_a_kb_nothing_holds_leaves_the_order_and_stays_in_the_card(stand):
     res = _refresh(client, "КБ1")
 
     assert res["notes"] == ["КБ2 больше нет в расчёте — снята с заказа. Состав, КД и ТК остались в карточке; "
-                            "нужна — «Состав» → «Вернуть в заказ…»."]
+                            "нужна — «Где сейчас» → «⋯» → «Вернуть в заказ…»."]
     assert res["assemblies"] == 1
     card = client.get(URL).json()
     kb2 = next(item for item in card["assemblies"] if item["index"] == "КБ2")
@@ -145,7 +145,7 @@ def test_a_kit_request_keeps_the_kb_in_the_order_and_is_named(stand):
     words = ("КБ2 больше нет в расчёте, в заказе оставлена: "
              "заявка на комплектацию REQ.26.0000001 (Не начата)")
     assert first["notes"] == second["notes"] == [
-        f"{words}. Если КБ не нужна, отмените это и снимите её: «Состав» → «Снять с заказа…»."]
+        f"{words}. Если КБ не нужна, отмените это и снимите её: «Где сейчас» → «⋯» → «Снять с заказа…»."]
     assert [item.index for item in _stored().live_assemblies] == ["КБ1", "КБ2"] and _goods() == ["КБ1", "КБ2"]
     assert _journal() == [("КБ2", "kb_missing_in_calc", words)]  # one row per departure, not per refresh
     with app.state.fulfillment_uow_factory() as uow:
@@ -235,7 +235,7 @@ def test_a_returned_kb_takes_its_reserve_again_and_says_what_it_got(stand, shelf
         uow.commit()
     # A КБ taken out names every lot it held (on main each was named as taken off).
     assert _refresh(client, "КБ1")["notes"] == [
-        "КБ2 больше нет в расчёте — снята с заказа. Состав, КД и ТК остались в карточке; нужна — «Состав» → «Вернуть в "
+        "КБ2 больше нет в расчёте — снята с заказа. Состав, КД и ТК остались в карточке; нужна — «Где сейчас» → «⋯» → «Вернуть в "
         "заказ…». Резерв за ней больше не держится: FRX.26.0000001 («43030-0007»)."]
     assert _refresh(client, "КБ1", "КБ2")["notes"] == [
         f"КБ2 снова есть в расчёте — возвращена в заказ. {words}"]

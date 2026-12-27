@@ -1,0 +1,8 @@
+[
+  { "name": "состав есть, заявки нет", "items": "есть", "request": "", "send": true },
+  { "name": "состава нет", "items": "нет", "request": "", "send": false },
+  { "name": "набирать нечего", "items": "нечего", "request": "", "send": false },
+  { "name": "заявка новая", "items": "есть", "request": "Новая", "send": false },
+  { "name": "комплект выдан", "items": "есть", "request": "КБ Выдана", "send": false },
+  { "name": "заявка отменена", "items": "есть", "request": "Отменена", "send": true }
+]
