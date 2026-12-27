@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CableKind, CableRow, CablesResult } from "./api";
+import { identityApi, referencesApi, type CableKind, type CableRow, type CablesResult } from "./api";
 import { numberProblems } from "./cableNumbers";
 import { CableTable, kindSelect } from "./CableTables";
 import { GaugeTable, HookupWireTable } from "./CableStructure";
@@ -431,7 +431,7 @@ describe("a wire renamed into a mark that has its own structure", () => {
     expect(screen.queryByText(/читаем её заново/)).toBeNull();
     press(/^Сохранить 2/);
     await waitFor(() => expect(error("Марка")).toMatch(/уже есть в списке со своим строением/));
-    expect(calls).toHaveLength(1);
+    expect(calls.filter((call) => call.method !== "GET")).toHaveLength(1); // one save; the read of the archive is a GET
   });
 });
 
@@ -486,5 +486,183 @@ describe("text in a numeric field is marked before anything is sent", () => {
     expect([...of("AWG", "22", "1/0"), ...of("Темп. от, °C", "-60", "+5"), ...of("D1", "0"), ...of("Волновое сопротивление, Ом", "100 ±15")]).toEqual([]);
     expect(of("Марка", "abc")).toEqual([]);
     expect(of("Наружный диаметр, мм", "0", "0×4", "-1", "abc")).toHaveLength(4);
+  });
+});
+
+/* Leftovers of the record windows (27.12.2026). */
+const group = (name: string) => within(box().getByRole("region", { name }));
+const makerField = () => box().getByLabelText("Производители: добавить");
+
+describe("the hookup-wire window: «Цвет» and «Производители» are in «Основное»", () => {
+  it.each([["a new wire", () => add()], ["a wire of the list", () => openRow("ПРОБА 0,5")]] as const)("%s", (_name, open) => {
+    render(<Host kind="wire" />);
+    open();
+    const main = group("Основное");
+    const color = main.getByRole("group", { name: "Цвет" });
+    expect(main.getByRole("group", { name: "Производители" })).toBeInTheDocument();
+    expect(color.compareDocumentPosition(main.getByLabelText(/^Марка/)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(box().getAllByRole("group", { name: "Цвет" })).toHaveLength(1);
+  });
+
+  it("the other cable windows keep «Производители» under the fields", () => {
+    render(<Host kind="multi" />);
+    openRow("ТЕСТ 4x0,5");
+    expect(box().getByRole("group", { name: "Производители" }).closest(".rw-extra")).not.toBeNull();
+  });
+});
+
+describe("«Сечение» is never an internal id", () => {
+  const moved = (id: string) => (rows: CableRow[]) => rows.map((item) => item.id === "w1" ? { ...item, hookup: { ...hookup, gauge_id: id, voltage_v: 600 } } : item);
+  const clash = async (reload: (rows: CableRow[]) => CableRow[]) => {
+    render(<Host kind="wire" reload={reload} sizes={[]} />);
+    openRow("ПРОБА 0,5"); type("Ø наружный, мм", "1,7");
+    refuse("Провод уже поменяли — откройте его заново", 409);
+    press(/^Сохранить 1/);
+    return screen.findByRole("status", { name: "Что изменилось" });
+  };
+
+  it("the sizes did not come with the read: the stored words stay", async () => {
+    const note = await clash(moved("g20"));
+    expect(note).not.toHaveTextContent("Сечение:");
+    expect(box().getByLabelText("Сечение")).toHaveValue(G20);
+    expect(screen.getByRole("dialog").textContent).not.toMatch(/g20/);
+  });
+
+  it("a size nobody has seen is «сечение не прочитано», and the id still goes to the server", async () => {
+    const note = await clash(moved("9f1c-unknown"));
+    expect(note).toHaveTextContent(`Сечение: «${G20}» → «сечение не прочитано»`);
+    expect(box().getByLabelText("Сечение")).toHaveValue("сечение не прочитано");
+    expect(screen.getByRole("dialog").textContent).not.toMatch(/unknown/);
+    press(/^Сохранить 1/);
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].body.hookup).toMatchObject({ gauge_id: "9f1c-unknown", old: { gauge_id: "9f1c-unknown" } });
+  });
+});
+
+describe("a mark whose structure is on the server and whose wires are all in the archive", () => {
+  const WHY = "строение этой марки уже записано, все её провода в архиве — верните один из архива";
+  const shelved = row("w7", "wire", { "Марка": "ПРОБА 2,0", "Цвет": "" }, { hookup });
+  const list = (rows: unknown[]) => answers.push({ rows });
+
+  it("a rename into it: the true reason at «Марка», again on the next try", async () => {
+    render(<Host kind="wire" />);
+    openRow("ПРОБА 0,5"); type("Марка", "проба-2,0");
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      refuse("Справочник изменён конкурентно", 409);
+      list([{ ...shelved, archived: true }]);
+      press(/^Сохранить 1/);
+      await waitFor(() => expect(error("Марка")).toBe(WHY));
+    }
+    expect(calls.map((call) => [call.method, call.path])).toContainEqual(["GET", "/api/references/cables?include_archived=true"]);
+    expect(box().getByLabelText("Марка")).toHaveValue("проба-2,0");
+  });
+
+  it("a new wire of it: the same words, not «читаем её заново» for ever", async () => {
+    render(<Host kind="wire" />);
+    add();
+    type(/^Марка/, "ПРОБА 2,0"); type(/^Серия/, "ПРОБА"); type(/^Сечение/, G20);
+    refuse("Провод уже поменяли — откройте его заново", 409);
+    list([{ ...shelved, archived: true }]);
+    press("Сохранить запись");
+    await waitFor(() => expect(error(/^Марка/)).toBe(WHY));
+    expect(screen.queryByText(/читаем её заново/)).toBeNull();
+    expect(box().getByLabelText(/^Марка/)).toHaveValue("ПРОБА 2,0");
+  });
+
+  it.each([
+    ["an active wire of the mark is there", [shelved]],
+    ["one colour is in the archive, one is not", [{ ...shelved, archived: true }, { ...shelved, id: "w8" }]],
+    ["the list answers with nothing of the mark", []],
+  ] as const)("%s: a colleague's change, the list is read again", async (_name, rows) => {
+    render(<Host kind="wire" />);
+    add();
+    type(/^Марка/, "ПРОБА 2,0"); type(/^Серия/, "ПРОБА"); type(/^Сечение/, G20);
+    refuse("Провод уже поменяли — откройте его заново", 409);
+    list([...rows]);
+    press("Сохранить запись");
+    await waitFor(() => expect(error(/^Марка/)).toBe("строение «ПРОБА 2,0» поменял коллега — список перечитан, проверьте и сохраните ещё раз"));
+  });
+});
+
+describe("«Открыть …» under a duplicate refusal of a cable", () => {
+  const there = (id: string, tab: string, article: string) => ({ existing: { id, tab, article, archived: false } });
+  beforeEach(() => { vi.spyOn(identityApi, "me").mockResolvedValue({ permissions: { erpref: "edit" } } as never); });
+
+  it.each([
+    ["multi", "m1", "cab_multi", "ТЕСТ 4x0,5", "Многожильные кабели", "Кабель «ТЕСТ 4x0,5» уже есть в базе — вторую такую запись не создаю, откройте имеющуюся"],
+    ["wire", "w1", "prov", "ПРОБА 0,5", "Монтажные провода", "Провод «ПРОБА 0,5» цвета «белый» уже есть — у каждого цвета марки одна строка"],
+  ] as const)("%s: opens that record over the typed one", async (kind, id, tab, mark, crumb, detail) => {
+    const record = START.find((item) => item.id === id)!.record!;
+    const read = vi.spyOn(referencesApi, "techOperations").mockResolvedValue({ metadata: null, records: [{ ...record, tab }] });
+    render(<Host kind={kind} />);
+    add();
+    type(/^Марка/, mark.toLowerCase());
+    if (kind === "wire") { type(/^Серия/, "ПРОБА"); type(/^Сечение/, G20); }
+    refuse(detail, 422, there(id, tab, mark));
+    press("Сохранить запись");
+    await waitFor(() => expect(error(/^Марка/)).toContain("уже есть"));
+    press(`Открыть ${mark}`);
+    const other = await screen.findByRole("dialog", { name: `Запись: ${mark}` });
+    expect(within(other).getByText(`База данных · ${crumb}`)).toBeInTheDocument();
+    expect(within(other).getByLabelText(/^Марка/)).toHaveValue(mark);
+    expect(read).toHaveBeenCalledWith(tab, "", 5000, false, false);
+    fireEvent.click(within(other).getByRole("button", { name: "Отмена" }));
+    expect(box().getByLabelText(/^Марка/)).toHaveValue(mark.toLowerCase());
+  });
+
+  it("a server that names no row leaves the words alone", async () => {
+    render(<Host kind="multi" />);
+    add();
+    type(/^Марка/, "тест 4x0,5");
+    refuse("Кабель «ТЕСТ 4x0,5» уже есть в базе — вторую такую запись не создаю, откройте имеющуюся");
+    press("Сохранить запись");
+    expect(await box().findByText(/уже есть в базе/)).toBeInTheDocument();
+    expect(box().queryByRole("button", { name: /^Открыть/ })).toBeNull();
+  });
+});
+
+describe("a maker typed and not yet added is unsaved input (REF-W04)", () => {
+  const esc = (element: Element) => fireEvent.keyDown(element, { key: "Escape" });
+
+  it.each([["multi", "ТЕСТ 4x0,5"], ["wire", "ПРОБА 0,5"]] as const)("%s: Esc in the field asks, the text stays; «Сохранить» takes it", async (kind, mark) => {
+    render(<Host kind={kind} />);
+    openRow(mark);
+    fireEvent.change(makerField(), { target: { value: "Новый завод" } });
+    esc(makerField());
+    const question = await screen.findByRole("dialog", { name: "Несохранённые правки" });
+    fireEvent.click(within(question).getByRole("button", { name: "Вернуться к правкам" }));
+    expect(makerField()).toHaveValue("Новый завод");
+    fireEvent.blur(makerField()); // the press on the button moves the focus first
+    press(/^Сохранить 1/);
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body.edits).toEqual([{ field: "Производители", old: "Завод", value: "Завод, Новый завод" }]);
+  });
+
+  it("a maker the record already has is no input: Esc closes at once", () => {
+    render(<Host kind="multi" />);
+    openRow("ТЕСТ 4x0,5");
+    fireEvent.change(makerField(), { target: { value: "завод" } });
+    expect(box().getByRole("button", { name: "Сохранить" })).toBeDisabled();
+    esc(makerField());
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("typed and erased again: nothing to ask about", () => {
+    render(<Host kind="multi" />);
+    openRow("ТЕСТ 4x0,5");
+    fireEvent.change(makerField(), { target: { value: "Но" } });
+    fireEvent.change(makerField(), { target: { value: "" } });
+    esc(makerField());
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("Esc in «+ другой» colour drops that field alone, not the window", () => {
+    render(<Host kind="wire" />);
+    openRow("ПРОБА 0,5"); press("+ другой");
+    fireEvent.change(box().getByLabelText("Другой цвет"), { target: { value: "хаки" } });
+    esc(box().getByLabelText("Другой цвет"));
+    expect(screen.getByRole("dialog", { name: "Провод ПРОБА 0,5" })).toBeInTheDocument();
+    expect(box().queryByLabelText("Другой цвет")).toBeNull();
+    expect(box().getByRole("button", { name: "Сохранить" })).toBeDisabled();
   });
 });

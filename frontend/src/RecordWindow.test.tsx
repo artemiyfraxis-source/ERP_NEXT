@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { useState } from "react";
+import { useState, type JSX } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RecordWindow, type RecordEdit } from "./RecordWindow";
 import { ApiError, identityApi, referencesApi, type TechOperationRecord } from "./api";
@@ -266,4 +266,95 @@ it("REF-W17: «В архив» refused because the part has another row opens th
   render(<RecordArchiveWindow target={{ id: "r-1", name: "X", mayRefuse: true }} onDone={vi.fn()} close={vi.fn()} />);
   fireEvent.click(await screen.findByRole("button", { name: "Открыть SCZH-003T-P0.5" }));
   expect(await screen.findByRole("dialog", { name: "Запись: SCZH-003T-P0.5" })).toBeInTheDocument();
+});
+
+/* Leftovers of the record windows (27.12.2026): a custom editor inside a group, and a window that says what happened
+   when the read after a 409 brought nothing. */
+describe("RecordWindow: own editors inside a group", () => {
+  const show = (inGroup: Record<string, JSX.Element>) => render(<RecordWindow label="Запись" title="Запись" crumb="База данных" values={{ "Серия": "CZ" }} isNew={false}
+    groups={[{ title: "Основное", fields: ["Серия"] }]} fieldTitle={title} inGroup={inGroup} onSave={async () => undefined} close={() => undefined} />);
+
+  it("stands at the top of its group, before the fields", () => {
+    show({ "Основное": <button type="button">свой редактор</button> });
+    const group = screen.getByRole("region", { name: "Основное" });
+    const own = within(group).getByRole("button", { name: "свой редактор" });
+    expect(own.compareDocumentPosition(within(group).getByLabelText("Серия")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("is not lost when the window has no such group", () => {
+    show({ "Поставка": <button type="button">свой редактор</button> });
+    expect(within(screen.getByRole("region", { name: "Поставка" })).getByRole("button", { name: "свой редактор" })).toBeInTheDocument();
+  });
+});
+
+describe("RecordWindow: a 409 whose re-read brings nothing is said, the typed text stays", () => {
+  const stale = () => Promise.reject(Object.assign(new Error("Запись изменили"), { status: 409 }));
+  const open = (onStale?: () => Promise<unknown> | void, save: () => Promise<void> = stale) => {
+    render(<RecordWindow label="Запись" title="Запись" crumb="База данных" values={{ "Серия": "CZ" }} isNew={false}
+      groups={[{ title: "Основное", fields: ["Серия"] }]} fieldTitle={title} onSave={save} onStale={onStale} close={() => undefined} />);
+    fireEvent.change(screen.getByLabelText("Серия"), { target: { value: "CZ-1" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Сохранить/ }));
+  };
+  const said = (text: RegExp) => waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(text));
+
+  it.each([
+    ["the read throws its words", () => Promise.reject(new Error("запись ушла в архив")), /Не сохранено: запись ушла в архив/],
+    ["the read brings the same values (a list that did not read, a record that left it)", () => Promise.resolve(), /новые значения в окно не пришли — закройте и откройте запись/],
+    ["there is nothing to read with", undefined, /новые значения в окно не пришли — закройте и откройте запись/],
+  ] as const)("%s", async (_name, onStale, words) => {
+    open(onStale);
+    await said(words);
+    expect(screen.queryByText(/читаем её заново/)).toBeNull();
+    expect(screen.getByLabelText("Серия")).toHaveValue("CZ-1");
+  });
+
+  it("the read of an earlier save says nothing over a later one", async () => {
+    let read: () => void = () => undefined;
+    const save = vi.fn<() => Promise<void>>().mockImplementationOnce(stale).mockRejectedValue(new Error("Нет связи с ERP"));
+    open(() => new Promise<void>((resolve) => { read = resolve; }), save);
+    await said(/читаем её заново/);
+    fireEvent.click(screen.getByRole("button", { name: /^Сохранить/ }));
+    await said(/Нет связи с ERP/);
+    read();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(screen.getByRole("alert")).toHaveTextContent("Нет связи с ERP");
+    expect(screen.getByRole("alert")).not.toHaveTextContent("не пришли");
+  });
+
+  it("a select names its error", async () => {
+    render(<RecordWindow label="Запись" title="Запись" crumb="База данных" values={{ "С зачисткой": "" }} isNew={false}
+      groups={[{ title: "Обжим", fields: ["С зачисткой"] }]} fieldTitle={title} options={() => [{ value: "", label: "—" }, { value: "TRUE", label: "да" }]}
+      onSave={async () => { throw new Error("С зачисткой: только да или нет"); }} close={() => undefined} />);
+    fireEvent.change(screen.getByLabelText("С зачисткой"), { target: { value: "TRUE" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Сохранить/ }));
+    await screen.findByText("только да или нет");
+    expect(screen.getByLabelText("С зачисткой")).toHaveAccessibleDescription("только да или нет");
+  });
+});
+
+describe("«Открыть …»: the opened record changed meanwhile and cannot be read again", () => {
+  beforeEach(() => { signedIn(); });
+  const answers = (records: TechOperationRecord[]) => ({ metadata: null, records });
+
+  it.each([
+    ["the read fails", () => Promise.reject(new Error("503")), () => Promise.reject(new Error("503")), /не удалось перечитать — закройте и откройте запись/],
+    ["a colleague archived it", () => Promise.resolve(answers([])), () => Promise.resolve(answers([{ ...OTHER, archived: true }])), /запись ушла в архив/],
+    ["it left the list", () => Promise.resolve(answers([])), () => Promise.resolve(answers([])), /записи в списке больше нет/],
+  ] as const)("%s: said in its window, the input stays", async (_name, active, withArchived, words) => {
+    const read = vi.spyOn(referencesApi, "techOperations").mockResolvedValueOnce(answers([OTHER]))
+      .mockImplementation((_tab, _query, _limit, _family, archived) => (archived ? withArchived() : active()));
+    vi.spyOn(referencesApi, "editRecord").mockRejectedValue(new ApiError("Запись изменили", 409));
+    render(<RecordWindow label="Новая запись: Терминалы" title="Новая запись" crumb="База данных · Терминалы" values={NEW} isNew
+      groups={groupRecordFields(Object.keys(NEW), title)} fieldTitle={title} onSave={async () => { throw taken(); }} close={() => undefined} />);
+    fireEvent.change(screen.getByLabelText("Артикул контакта (катушка)"), { target: { value: "sczh-003t-p0.5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Открыть SCZH-003T-P0.5" }));
+    const other = within(await screen.findByRole("dialog", { name: "Запись: SCZH-003T-P0.5" }));
+    fireEvent.change(other.getByLabelText("От AWG"), { target: { value: "28" } });
+    fireEvent.click(other.getByRole("button", { name: /^Сохранить/ }));
+    await waitFor(() => expect(other.getByRole("alert")).toHaveTextContent(words));
+    expect(other.queryByText(/читаем её заново/)).toBeNull();
+    expect(other.getByLabelText("От AWG")).toHaveValue("28");
+    expect(read).toHaveBeenCalled();
+  });
 });
