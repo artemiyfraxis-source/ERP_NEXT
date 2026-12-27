@@ -10,6 +10,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 
 from .customers import CustomerSummary, OldValue, _near, address_fields, address_key, contact_fields, contact_key, is_pickup, master_carrier, phone_key
 from .domain import DeliveryTerms, ShippingValidationError
@@ -53,6 +54,7 @@ _STREETS = ((re.compile(r"\b(?:пр-?к?т|просп)\b"), "проспект"),
 _FILLER = frozenset("г город гор ул улица д дом россия рф".split())
 
 
+@lru_cache(maxsize=4096)  # каждое значение сравнивают со всеми прежними
 def _address_words(text: str) -> Counter[str]:
     folded = normalize_address(text).text.casefold().replace("ё", "е")
     folded = _REGION.sub(" ", folded)
