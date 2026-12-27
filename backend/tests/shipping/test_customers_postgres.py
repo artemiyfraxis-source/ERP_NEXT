@@ -1393,6 +1393,32 @@ def test_a_merge_meets_the_real_packing(sessions, merge_first):
     assert _stands(sessions) == (["ООО «Берёзка»"], [])
 
 
+@pytest.mark.parametrize("merge_first", [True, False])
+def test_the_kept_address_is_edited_while_a_packed_shipment_joins_it(sessions, merge_first):
+    """У обеих карточек один адрес, на адрес второй ссылается упакованная отправка. Адрес остающейся правят во время объединения: правка,
+    которая прошла после него, отправку называет, а в ней не меняется ничего."""
+    kept, gone = _two_cards(sessions)
+    place = UUID(_alone(sessions, add_record, ADDRESS, kept, {"text": "г. Тула, ул. Мира, д. 1"}).address_records[0].id)
+    with sessions() as session:
+        row = session.scalar(select(ShipmentRow))
+        row.status, row.pl_number, old = "Упакована", "PL-1", row.address_id
+        session.commit()
+    edit = lambda uow: edit_record(ADDRESS, kept, place, 1, {"text": "г. Клин, ул. Своя, д. 2"}, BY, uow)  # noqa: E731
+    merging = _merging(sessions, kept, gone)
+    results = race(sessions, *((merging, edit) if merge_first else (edit, merging)))
+    assert not isinstance(results[0], HTTPException), results
+    if merge_first:
+        if isinstance(results[1], HTTPException):  # отправки второй карточки ещё не были заперты: «повторите действие»
+            assert results[1].status_code == 409, results
+            results = results[0], edit(SqlAlchemyShippingUnitOfWork(sessions))
+        assert "PL-1" in results[1].notice
+    else:
+        assert isinstance(results[1], HTTPException) and results[1].status_code == 409, results  # вопрос устарел
+    with sessions() as session:
+        row = session.scalar(select(ShipmentRow))
+        assert (row.shipping_point, row.address_id, row.customer_id, row.version) == ("г. Тула, ул. Мира, д. 1", old, gone, 1)
+
+
 def test_the_question_waits_for_nobody_and_leaves_no_locks(sessions):
     """Вопрос проделывает всё под замками и откатывает: после него ни строки, ни замка."""
     kept, gone = _two_cards(sessions)

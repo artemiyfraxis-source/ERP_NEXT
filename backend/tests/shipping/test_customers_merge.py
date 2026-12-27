@@ -379,6 +379,80 @@ def test_a_shipment_back_from_paper_follows_the_kept_card(two, way, fields, edit
     assert ("PL-1" in (answer.json()["notice"] or "")) is paper
 
 
+EDITS = {  # вид: (ссылка, список, путь, новое, другое написание того же)
+    "address": ("address_id", "address_records", "addresses", {"text": "г. Клин, ул. Своя, д. 22"}, {"text": "г. Клин, ул. СВОЯ, д. 2"}),
+    "contact": ("contact_id", "contact_records", "contacts", {"phone": "+7 900 000-00-22"}, {"person": "ПЕТРОВ Пётр"})}
+
+
+def _packed(client, sessions, clove, kind, number, status="Упакована"):
+    """Отправка с адресом и получателем второй карточки — уже с PL."""
+    place = next(item for item in clove["address_records"] if item["text"] == YARD)
+    person = next(item for item in clove["contact_records"] if item["person"] == "Петров Пётр")
+    save_card(client, THEIRS, address_id=place["id"], contact_id=person["id"])
+    shipment = ship(client, good(client, THEIRS, CLOVE, f"КБ{number}"))
+    with sessions() as session:
+        row = session.get(ShipmentRow, UUID(shipment["id"]))
+        assert (row.address_id, row.contact_id) == (UUID(place["id"]), UUID(person["id"]))
+        row.status, row.pl_number = status, f"PL-{number}"
+        session.commit()
+    return shipment, {"address": place, "contact": person}[kind]
+
+
+@pytest.mark.parametrize("chain", [False, True])
+@pytest.mark.parametrize("kind", EDITS)
+def test_an_edit_at_the_kept_card_names_what_was_packed_before_the_merge(two, kind, chain):
+    """Упаковали, объединили, у остающейся исправили адрес (получателя): груз ещё здесь и уедет по прежнему — ответ это говорит. В самой
+    отправке не меняется ни знака. Уехавшую не называет; упакованную после объединения — как и раньше."""
+    client, sessions, birch, clove = two
+    column, group, path, new, spelled = EDITS[kind]
+    before, record = _packed(client, sessions, clove, kind, 11)
+    _packed(client, sessions, clove, kind, 12, "Отгружена")
+    kept = merged(client, birch, card(client, clove))["customer"]
+    if chain:  # остающуюся саму потом объединили с третьей
+        kept = merged(client, create(client, "ООО «Лютик»"), kept)["customer"]
+
+    def label(item):
+        return item.get("text") or item["person"]
+
+    mine = next(item for item in kept[group] if label(item) == label(record))
+    later = ship(client, good(client, THEIRS, CLOVE, "КБ13"))
+    assert later[column] == mine["id"]
+    with sessions() as session:
+        row = session.get(ShipmentRow, UUID(later["id"]))
+        row.status, row.pl_number = "Упакована", "PL-13"
+        session.commit()
+
+    def paper():
+        with sessions() as session:
+            return [[repr(getattr(row, item.key)) for item in ShipmentRow.__table__.columns] for row in session.scalars(
+                select(ShipmentRow).where(ShipmentRow.pl_number.in_(("PL-11", "PL-12"))).order_by(ShipmentRow.pl_number))]
+
+    def change(fields, version):
+        answer = client.put(f"{URL}/{kept['id']}/{path}/{mine['id']}", json={"version": version, **fields})
+        ok(answer)
+        return answer.json()["notice"] or ""
+
+    papers = paper()
+    assert "PL-" not in change(spelled, mine["version"])  # другое написание того же — на бумаге то же самое
+    said = change(new, mine["version"] + 1)
+    assert said.startswith({"address": "Прежний адрес остался в упакованных отправках: ", "contact": "Прежний получатель остался в упакованных отправках: "}[kind])
+    assert "PL-11" in said and "PL-13" in said and "PL-12" not in said
+    assert paper() == papers
+    assert (shipment_of(client, before["id"])[column], shipment_of(client, later["id"])[column]) == (record["id"], None)
+    kinds = {"address": "shipping.customer_address_edited", "contact": "shipping.customer_contact_edited"}
+    assert sorted(events(sessions, kinds[kind])[-1][1]["kept_papers"].split(", ")) == ["PL-11", "PL-13"]
+
+
+def test_an_edit_of_another_record_names_no_merged_paper(two):
+    client, sessions, birch, clove = two
+    _packed(client, sessions, clove, "address", 11)
+    kept = merged(client, birch, card(client, clove))["customer"]
+    other = next(item for item in kept["address_records"] if item["text"] == NEAR)
+    answer = client.put(f"{URL}/{kept['id']}/addresses/{other['id']}", json={"version": other["version"], "text": "г. Омск, ул. Иная, д. 4"})
+    ok(answer)
+    assert answer.json()["notice"] is None
+
+
 def test_an_open_shipment_that_absorbs_a_packed_one_follows_the_kept_card(two):
     client, sessions, birch, clove = two
     shipment, _place = _on_paper(client, sessions, clove, status="Упакована", pl_number="PL-1", customer="", receiver="Склад")
