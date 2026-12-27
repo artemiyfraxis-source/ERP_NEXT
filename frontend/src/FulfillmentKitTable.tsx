@@ -480,12 +480,13 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
     return () => window.removeEventListener("keydown", onEscape, true);
   }, [picker]);
 
-  const shown = rows.filter((row) => matchesWords([row.place, row.site, row.item.name, row.item.article, ...(row.item.picked_articles ?? []), row.state, row.note,
-    ...row.kbs, ...row.item.lots.map((lot) => lot.grn)], query));
+  const matching = (words: string) => rows.filter((row) => matchesWords([row.place, row.site, row.item.name, row.item.article, ...(row.item.picked_articles ?? []), row.state, row.note,
+    ...row.kbs, ...row.item.lots.map((lot) => lot.grn)], words));
+  const shown = matching(query);
   const takeable = rows.filter((row) => row.takeable);
   const marked = takeable.filter((row) => isOn(session, row));
   session.live = { busy, rows, requests, reload, onDirty, focusRow: setFocusKey,
-    search: (words) => setQuery((typed) => typed || words),
+    finds: (words) => matching(words).length > 0, search: (words) => setQuery((typed) => typed || words),
     alike: (code) => rows.find((row) => row.action === "pick" && scannedLot(code, row)) };
   useLayoutEffect(() => noticeGone(session, rows), [session, rows]);
   useEffect(() => { onDirty?.(pending); }, [pending]);  // eslint-disable-line react-hooks/exhaustive-deps
@@ -533,13 +534,13 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
   function submit(event: FormEvent) {
     event.preventDefault();
     const code = query.trim();
-    if (code && scanLike(code)) scanned(code);
+    if (code && scanLike(code)) scanned(code, true);
   }
   // Код сканера ловится во всём окне, где бы ни стоял фокус; полки и ячейки («10A12») сканер тоже читает — это поиск.
-  useScanAnywhere(scanned, canEdit, root);
-  function scanned(code: string) {
+  useScanAnywhere((code) => scanned(code, false), canEdit, root);
+  function scanned(code: string, typed: boolean) {
     setQuery("");
-    if (closed) setClosedScan(code); else accept(session, code);
+    if (closed) setClosedScan(code); else accept(session, code, typed);
   }
   const [closedScan, setClosedScan] = useState("");
 

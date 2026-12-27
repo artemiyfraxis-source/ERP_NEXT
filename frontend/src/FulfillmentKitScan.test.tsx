@@ -314,7 +314,7 @@ it("the answer that comes while the КБ tab is open is there on return, and the
 const WORDS = "PPM.26.000001 (A-a): слова сервера, нет ждущей позиции, уже набрана";
 type Answer = "question" | "in reserve" | "search" | "words";
 it.each<[string, Answer, Answer]>([
-  ["no_waiting_position", "question", "in reserve"], ["already_picked", "words", "in reserve"], ["no_free_stock", "words", "in reserve"], ["not_a_grn", "search", "search"],
+  ["no_waiting_position", "question", "in reserve"], ["already_picked", "words", "in reserve"], ["no_free_stock", "words", "in reserve"], ["not_a_grn", "words", "words"],
   ...["lot_not_found", "lot_empty", "not_issuable", "several_packages", "no_project", "request_gone", "lookalike", "unit_mismatch", "held_by_other_kb", "changed", "a_code_of_tomorrow", "toString"]
     .map((reason): [string, Answer, Answer] => [reason, "words", "words"]),
 ])("the server's reason decides, not its text — %s", async (reason, fresh, placed) => {
@@ -344,6 +344,32 @@ it.each<[string, Answer, Answer]>([
   await waitFor(() => expect(scans()).toHaveLength(3));
   expect(await seen()).toBe(placed);
   expect(within(dialog).getByRole("button", { name: "отменить" })).toBeInTheDocument();
+});
+
+const NO_LABEL = "«4607001234567» — не этикетка ГРН: отсканируйте ГРН партии или подберите позицию вручную";
+it.each([["with the reason code", { reason: "not_a_grn" }], ["old server, by the text", {}]])("not a ГРН label (%s): typed by hand — a search; a stranger's sticker from the scanner — the server's words over a full table", async (_name, extra) => {
+  onScan = (_path, code) => json({ detail: NO_LABEL.replace("4607001234567", code), ...extra }, 422);
+  const dialog = await open();
+  const field = within(dialog).getByRole("searchbox", { name: "Скан ГРН или поиск по набору" });
+  const rows = () => within(dialog).getAllByRole("row").filter((row) => row.hasAttribute("data-kit-item"));
+  scan("4607001234567");
+  expect(await within(dialog).findByText(NO_LABEL)).toBeInTheDocument();
+  expect(field).toHaveValue("");
+  expect(rows()).toHaveLength(3);
+  expect(within(dialog).queryByRole("button", { name: "Поставить другому заказу" })).not.toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Убрать сообщение" }));
+  // Наклейка полки: по ней есть строки — это поиск и со сканера.
+  await waitFor(() => expect(within(dialog).queryByText(/^Ставлю в резерв/)).not.toBeInTheDocument());
+  scan("PPM.26.00000b");
+  await waitFor(() => expect(field).toHaveValue("PPM.26.00000b"));
+  expect(rows()).toHaveLength(1);
+  // Набрано руками — поиск, даже если ничего не нашлось.
+  fireEvent.change(field, { target: { value: "4607001234567" } });
+  fireEvent.submit((field as HTMLInputElement).form!);
+  await waitFor(() => expect(scans()).toHaveLength(3));
+  await waitFor(() => expect(field).toHaveValue("4607001234567"));
+  expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+  expect(within(dialog).getByText(/^По запросу ничего нет/)).toBeInTheDocument();
 });
 
 function Listener({ onCode }: { onCode: (code: string) => void }) {

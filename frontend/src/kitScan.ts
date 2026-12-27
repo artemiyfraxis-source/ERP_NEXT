@@ -49,6 +49,8 @@ export interface KitLive {
   requests: FulfillmentRequest[];
   reload?: () => void | Promise<void>;
   onDirty?: (dirty: boolean) => void;
+  /** Есть ли строки по этим словам. */
+  finds: (words: string) => boolean;
   search: (words: string) => void;
   focusRow: (key: string) => void;
   /** Похожая строка («Выбрать…»), которой сервер предложил эту партию. */
@@ -64,7 +66,8 @@ export interface KitSession {
   /** Галочки, которые поставил или снял человек (и снятые вместе с пропавшей партией). */
   choice: ReadonlyMap<string, boolean>;
   notes: ScanNote[];
-  queue: string[];
+  /** `typed` — код набран в поле руками, а не прочитан сканером. */
+  queue: Array<{ code: string; typed: boolean }>;
   /** Код, который сейчас у сервера. */
   sending: string | null;
   undoing: boolean;
@@ -101,7 +104,7 @@ export function useKitSession(project: string, root: { current: Element | null }
 
 /** Окно ещё открыто — пусть таблицы сейчас и нет на экране (вкладка КБ). */
 const isOpen = (session: KitSession) => (session.win ? session.win.isConnected : session.mounted);
-export const codesOf = (session: KitSession) => [...(session.sending === null ? [] : [session.sending]), ...session.queue];
+export const codesOf = (session: KitSession) => [...(session.sending === null ? [] : [session.sending]), ...session.queue.map((item) => item.code)];
 export const isPending = (session: KitSession) => session.sending !== null || session.queue.length > 0;
 
 function tell(session: KitSession, note: ScanNote) { session.notes = withNote(session.notes, note); session.changed(); }
@@ -160,7 +163,7 @@ function placedOk(session: KitSession, code: string, result: FulfillmentScanResu
 /** Отказ сервера ничего не записал; без ответа и при 409 таблица перечитывается — на экране то, что на самом деле. */
 const rereadAfter = async (session: KitSession, reason: unknown) => { if (!(reason instanceof ApiError) || reason.status === 409) await session.live?.reload?.(); };
 
-async function scanHere(session: KitSession, code: string) {
+async function scanHere(session: KitSession, code: string, typed: boolean) {
   try {
     // Как скан с доски: партия действует сама по себе, версии заявок не сверяются — только проект этот.
     const result = await fulfillmentApi.scanGrn(session.project, code);
@@ -169,7 +172,9 @@ async function scanHere(session: KitSession, code: string) {
   } catch (reason) {
     const text = failureText(reason, "Не удалось поставить ГРН в резерв");
     const refusal = refusalOf(reason, text);
-    if (refusal === "label") { session.live?.search(code); return; }
+    // Не этикетка ГРН — это поиск, если набрано руками или что-то найдётся (сканер прочёл полку). Чужая наклейка без
+    // совпадений — слова сервера: пустая таблица не объяснила бы, что отсканировали не то.
+    if (refusal === "label" && (typed || session.live?.finds(code))) { session.live?.search(code); return; }
     const placed = refusal === "nobody" || refusal === "picked" ? stillPlaced(session, code) : undefined;
     if (placed) { tell(session, already(code, placed)); return; }
     const alike = session.live?.alike(code);
@@ -193,13 +198,13 @@ async function working(session: KitSession, code: string, act: () => Promise<voi
 export async function pump(session: KitSession) {
   while (session.sending === null && !session.live?.busy && session.queue.length && isOpen(session)) {
     const next = session.queue.shift()!;
-    await working(session, next, () => scanHere(session, next));
+    await working(session, next.code, () => scanHere(session, next.code, next.typed));
   }
   // Таблицы на экране нет, а окно открыто: «есть незаконченное» снимает очередь, а не таблица.
   if (!session.mounted && isOpen(session) && !isPending(session)) session.live?.onDirty?.(false);
 }
-export function accept(session: KitSession, code: string) {
-  session.queue.push(code);
+export function accept(session: KitSession, code: string, typed: boolean) {
+  session.queue.push({ code, typed });
   session.changed();
   void pump(session);
 }
