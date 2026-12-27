@@ -30,15 +30,16 @@ function base() {
     record("t1", "ter", { Производитель: "JST", Series: "EHR", [REEL]: "SEH-1", [STRIP]: "2,2" }), record("t2", "ter", { Производитель: "JST", Series: "EHR", [REEL]: "SEH-2", [STRIP]: "2,2" }),
     record("l1", "lug", { "Product Name": "НКИ", [REEL]: "НКИ 1.5-4", [STRIP]: "6" }),
     record("c1", "coax", { Артикул: "S-1", "Тип/Серия": "SMA male", Провод: "RG316", Производитель: "Завод", Ссылка: "" }), record("c2", "coax", { Артикул: "S-1", "Тип/Серия": "SMA male", Провод: "RG58", Производитель: "Завод", Ссылка: "" }),
-    record("m1", "mat", { Наименование: "Припой ПОС61", Группа: "припой/флюс", Поставщик: "Альфа" }),
+    record("m1", "mat", { Наименование: "Припой ПОС61", Группа: "припой/флюс", Поставщик: "Альфа" }), record("m2", "mat", { Наименование: "Флюс ЛТИ", Группа: "припой/флюс", Поставщик: "Гамма" }),
     record("o1", "ob", { Тип: "Оборудование", "Инв. номер": "ОБ.104", Наименование: "Станок" }),
     record("k1", "cab_multi", { Марка: "КМ 4x0,2", "Число жил": "4" }),
   ];
-  const db = { rows, asked: [] as string[], hold: "", held: [] as Array<() => void> };
+  const db = { rows, asked: [] as string[], hold: "", refuse: "", held: [] as Array<() => void> };
   let made = 0;
   const shown = (row: Row, whole: boolean): Row => ({ ...structuredClone(row),
     ...(row.tab === "ter" || row.tab === "lug" ? { card: { article: row.fields[REEL], maker: row.fields["Производитель"] ?? "", series: row.fields.Series ?? "", strip: row.fields[STRIP] } } : {}),
-    ...(row.tab === "ter" && whole ? { group: `JST ${row.fields.Series}`, group_order: 0 } : {}) });
+    // the groups of the contacts are built over the lugs too (terminal_groups.py): here a lug's strip length names them
+    ...(row.tab === "ter" && whole ? { group: `JST ${row.fields.Series}${rows.some((item) => item.tab === "lug" && item.fields[STRIP] === "7") ? " новая" : ""}`, group_order: 0 } : {}) });
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = new URL(String(input), "http://erp");
     const method = init?.method ?? "GET";
@@ -86,6 +87,7 @@ function base() {
       if (url.pathname === "/api/references/instruments") return json({ instruments: [], count: 0, quantity: 0, custom_columns: [] });
       return json({ bases: [], views: {}, can_edit: false, items: [], series: [], match: null, records: [], owners: {}, by_code: {}, models: [], screen_groups: [], ids: [], technician_ids: [], entries: [], rows: [], links: [] });
     };
+    if (db.refuse && method !== "GET" && url.pathname.includes(db.refuse)) return json({ detail: "Не записано ничего — отклонено полей: 1; запись уже поменяли — откройте её заново" }, 409);
     if (db.hold && `${method} ${url.pathname}${url.search}`.includes(db.hold)) return new Promise<Response>((resolve) => { const ready = answer(); db.held.push(() => resolve(ready)); });
     return answer();
   });
@@ -105,6 +107,13 @@ function typeInCell(cell: HTMLElement, value: string) {
   fireEvent.change(input, { target: { value } });
   fireEvent.keyDown(input, { key: "Enter" });
 }
+function pasteInto(cell: HTMLElement, text: string) {
+  fireEvent.click(cell);
+  const paste = new Event("paste", { bubbles: true, cancelable: true }) as Event & { clipboardData: { getData: () => string } };
+  Object.defineProperty(paste, "clipboardData", { value: { getData: () => text } });
+  fireEvent(cell, paste);
+}
+const letGo = (db: ReturnType<typeof base>) => act(async () => { db.hold = ""; db.held.splice(0).forEach((answer) => answer()); });
 const dialog = () => screen.getByRole("dialog");
 const type = (label: string | RegExp, value: string) => fireEvent.change(within(dialog()).getByRole("textbox", { name: label }), { target: { value } });
 const press = (name: string | RegExp) => fireEvent.click(within(dialog()).getByRole("button", { name }));
@@ -117,6 +126,8 @@ async function archive(text: string) {
   await screen.findByText(/перенесена в архив/);
 }
 
+// What each kind of edit reads after it is taken, exactly: nothing where the answer says all; the rows of the article; the
+// table's own list where the server alone knows the rest (a new row, the archive, the groups, the cables). Never the base.
 type Kind = [name: string, tab: DbTab, before: string, run: () => Promise<void> | void, reads: string[], after: () => void];
 const LIST = (tab: string) => `GET references/tech-operations?tab=${tab}&limit=5000`;
 const ROWS = (tab: string, article: string) => `GET references/tech-operations?tab=${tab}&q=${article}&limit=200`;
@@ -137,7 +148,7 @@ const KINDS: Kind[] = [
   ["a terminal into the archive", "ter", "SEH-1", () => archive("SEH-1"), [BASES, LIST("ter")], () => expect(screen.queryByText("SEH-1")).toBeNull()],
   ["a cell of a lug", "lug", "НКИ 1.5-4", () => typeInCell(cellOf("НКИ 1.5-4", STRIP), "7"), [ROWS("lug", "НКИ+1.5-4")], () => expect(cellOf("НКИ 1.5-4", STRIP)).toHaveTextContent("7")],
   ["a connector's own cell", "coax", "RG316", () => { fireEvent.click(screen.getByText("RG316")); type("Ссылка", "https://example.test/1"); press(/^Сохранить 1/); }, [],
-    () => expect(screen.getByText("RG316")).toBeInTheDocument()],
+    () => { fireEvent.click(screen.getByText("RG316")); expect(within(dialog()).getByRole("textbox", { name: "Ссылка" })).toHaveValue("https://example.test/1"); }],
   ["a connector's property: the server writes it to every row of the article", "coax", "RG316", () => { fireEvent.click(screen.getByText("RG316")); type("Производитель", "Другой"); press(/^Сохранить 1/); }, [ROWS("coax", "S-1")],
     () => expect(screen.getAllByText("Другой")).toHaveLength(2)],
   ["a cell of a consumable", "mat_use", "Припой ПОС61", () => typeInCell(cellOf("Припой ПОС61", "Поставщик"), "Бета"), [], () => expect(cellOf("Припой ПОС61", "Поставщик")).toHaveTextContent("Бета")],
@@ -153,7 +164,7 @@ const KINDS: Kind[] = [
 // what a window reads about its own record before anything is written
 const OWN = /references\/(stock-links|tech-operations\/[^/]+\/(usage|return-plan|reissue))|equipment-number/;
 
-it.each(KINDS)("%s: the base is not read again, the screen shows the stored value", async (_name, tab, before, run, reads, after) => {
+it.each(KINDS)("%s: only its own table is read, the screen shows the stored value", async (_name, tab, before, run, reads, after) => {
   const db = base();
   render(<ReferencesPage principal={admin} initialTab={tab} />);
   await screen.findAllByText(before);
@@ -166,6 +177,122 @@ it.each(KINDS)("%s: the base is not read again, the screen shows the stored valu
   expect([...asked].sort()).toEqual([...reads].sort());
   after();
 }, 15_000);
+
+/* A list is patched from an answer and kept for the next visit only while it knows of every write of its table. */
+
+it.each([
+  ["a consumable added", "mat_use", "Флюс ЛТИ", "Поставщик", "mat", () => { fireEvent.click(screen.getByRole("button", { name: "+ Запись" })); type(/^Наименование/, "Припой новый"); press("Сохранить запись"); },
+    () => expect(screen.getByText("Припой новый")).toBeInTheDocument()],
+  ["a consumable archived", "mat_use", "Флюс ЛТИ", "Поставщик", "mat", () => archive("Припой ПОС61"), () => expect(screen.queryByText("Припой ПОС61")).toBeNull()],
+  ["a terminal added", "ter", "SEH-2", STRIP, "ter", () => { fireEvent.click(screen.getByRole("button", { name: "+ Запись" })); type(/^Серия/, "EHR"); type(/катушка/, "SEH-3"); press("Сохранить запись"); },
+    () => expect(screen.getByText("SEH-3")).toBeInTheDocument()],
+  ["a terminal archived", "ter", "SEH-2", STRIP, "ter", () => archive("SEH-1"), () => expect(screen.queryByText("SEH-1")).toBeNull()],
+] as Array<[string, DbTab, string, string, string, () => Promise<void> | void, () => void]>)("%s, and a cell edited while the list is on its way: both are there, also after another tab", async (_name, tab, text, column, table, first, after) => {
+  const db = base();
+  render(<ReferencesPage principal={admin} initialTab={tab} />);
+  await screen.findByText(text);
+  await loaded();
+  db.hold = `GET /api/references/tech-operations?tab=${table}&limit=5000`;
+  await first();
+  await waitFor(() => expect(db.held).toHaveLength(1)); // asked for before the next save
+  typeInCell(cellOf(text, column), "5,5");
+  await waitFor(() => expect(cellOf(text, column)).toHaveTextContent("5,5"));
+  await letGo(db);
+  await pause(900);
+  after();
+  expect(cellOf(text, column)).toHaveTextContent("5,5");
+  openDbTab(/^Наконечники/);
+  await screen.findByText("НКИ 1.5-4");
+  openDbTab(tab === "ter" ? /^Терминалы/ : /^Расходники|^Припо/);
+  await screen.findByText(text);
+  after();
+  expect(cellOf(text, column)).toHaveTextContent("5,5");
+}, 15_000);
+
+it("a connector added, and another edited in its window while the list is on its way: both are there", async () => {
+  const db = base();
+  render(<ReferencesPage principal={admin} initialTab="coax" />);
+  await screen.findByText("RG316");
+  await loaded();
+  db.hold = "GET /api/references/tech-operations?tab=coax&limit=5000";
+  fireEvent.click(screen.getByRole("button", { name: "+ Запись" }));
+  type(/^Артикул/, "S-9");
+  press("Сохранить запись");
+  await waitFor(() => expect(db.held).toHaveLength(1));
+  fireEvent.click(screen.getByText("RG316"));
+  type("Ссылка", "https://example.test/1");
+  press(/^Сохранить 1/);
+  await waitFor(() => expect(db.asked.some((path) => path.startsWith("PATCH"))).toBe(true));
+  await letGo(db);
+  await pause(900);
+  expect(screen.getByText("S-9")).toBeInTheDocument();
+  openDbTab(/^Терминалы/);
+  await screen.findByText("SEH-1");
+  openDbTab(/^Коаксиальные разъёмы/);
+  expect(await screen.findByText("S-9")).toBeInTheDocument();
+});
+
+it("a column pasted over a colleague's change: the refused cell shows his value, the others are written, nothing old is kept", async () => {
+  const db = base();
+  render(<ReferencesPage principal={admin} initialTab="mat_use" />);
+  await screen.findByText("Припой ПОС61");
+  await loaded();
+  db.rows.find((item) => item.id === "m1")!.fields["Поставщик"] = "Коллега"; // the first of the two cells
+  const from = db.asked.length;
+  pasteInto(cellOf("Припой ПОС61", "Поставщик"), "Бета\r\nДельта\r\n");
+  expect(await screen.findByText(/Не записано 1 из 2/)).toBeInTheDocument();
+  await pause(600);
+  expect(db.asked.slice(from)).toContain(LIST("mat"));
+  const both = () => { expect(cellOf("Припой ПОС61", "Поставщик")).toHaveTextContent("Коллега"); expect(cellOf("Флюс ЛТИ", "Поставщик")).toHaveTextContent("Дельта"); };
+  both();
+  openDbTab(/^Наконечники/);
+  await screen.findByText("НКИ 1.5-4");
+  openDbTab(/^Расходники|^Припо/);
+  await screen.findByText("Припой ПОС61");
+  both();
+});
+
+it("a lug's save answered while «Терминалы» are being read: the groups are the new ones", async () => {
+  const db = base();
+  render(<ReferencesPage principal={admin} initialTab="ter" />);
+  await screen.findByText("SEH-1");
+  await loaded();
+  openDbTab(/^Наконечники/);
+  await screen.findByText("НКИ 1.5-4");
+  db.hold = "PATCH";
+  typeInCell(cellOf("НКИ 1.5-4", STRIP), "7");
+  await waitFor(() => expect(db.held).toHaveLength(1));
+  // the server has not written it yet for the reading below
+  const lug = db.rows.find((item) => item.id === "l1")!;
+  lug.fields[STRIP] = "6";
+  openDbTab(/^Терминалы/);
+  await screen.findByRole("button", { name: /JST EHR/ });
+  lug.fields[STRIP] = "7";
+  await letGo(db);
+  expect(await screen.findByRole("button", { name: /JST EHR новая/ }, { timeout: 3000 })).toBeInTheDocument();
+});
+
+it.each([
+  ["a terminal's cell", "ter", "SEH-1", () => typeInCell(cellOf("SEH-1", STRIP), "3,1"), LIST("ter")],
+  ["a terminal's window", "ter", "SEH-1", () => { fireEvent.click(screen.getByText("SEH-1")); type(STRIP, "3,1"); press(/^Сохранить 1/); }, LIST("ter")],
+  ["a lug's cell", "lug", "НКИ 1.5-4", () => typeInCell(cellOf("НКИ 1.5-4", STRIP), "8"), LIST("lug")],
+  ["a consumable's cell", "mat_use", "Припой ПОС61", () => typeInCell(cellOf("Припой ПОС61", "Поставщик"), "Бета"), LIST("mat")],
+  ["a consumable's window", "mat_use", "Припой ПОС61", () => { fireEvent.click(screen.getByText("Припой ПОС61")); type("Поставщик", "Бета"); press(/^Сохранить 1/); }, LIST("mat")],
+  ["a connector's window", "coax", "RG316", () => { fireEvent.click(screen.getByText("RG316")); type("Производитель", "Бета"); press(/^Сохранить 1/); }, LIST("coax")],
+  ["a cable's cell", "cab_multi", "КМ 4x0,2", () => typeInCell(cellOf("КМ 4x0,2", "Число жил"), "57"), CABLES],
+  ["a cable's window", "cab_multi", "КМ 4x0,2", () => { fireEvent.click(screen.getByText("КМ 4x0,2")); type("Число жил", "57"); press(/^Сохранить 1/); }, CABLES],
+] as Array<[string, DbTab, string, () => void, string]>)("409 on %s: the list is read again", async (_name, tab, text, run, list) => {
+  const db = base();
+  render(<ReferencesPage principal={admin} initialTab={tab} />);
+  await screen.findAllByText(text);
+  await loaded();
+  db.refuse = "/tech-operations/";
+  const from = db.asked.length;
+  run();
+  await waitFor(() => expect(db.asked.slice(from)).toContain(list), { timeout: 3000 });
+  await pause(600);
+  expect(db.asked.slice(from).filter((path) => path === list)).toHaveLength(1); // once
+});
 
 it("cables: the answer asked for before a newer save does not take the newer rows back", async () => {
   const db = base();

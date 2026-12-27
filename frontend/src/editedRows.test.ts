@@ -19,7 +19,7 @@ it("what a saved cell leaves to read: nothing, the rows of the article, or the w
   const coax = row("1", "coax", { Артикул: "S-1" });
   const mat = row("1", "mat", { Наименование: "Припой" });
   expect(editNeeds("ter", ter, ter, ["Длина зачистки, мм", "Высота обжима проводника , мм"])).toEqual(["SEH-1"]);
-  for (const field of ["Производитель", "Series", REEL, BAG, "terSeries", "terArticle"]) expect(editNeeds("ter", ter, ter, [field]), field).toEqual([""]);
+  for (const field of ["Производитель", "Series", "Product Name", "terComponent", "Комплектующая", REEL, BAG, "terSeries", "terArticle"]) expect(editNeeds("ter", ter, ter, [field]), field).toEqual([""]);
   expect(editNeeds("lug", lug, lug, ["Производитель"])).toEqual(["НКИ"]);
   expect(editNeeds("coax", coax, coax, ["Ссылка", "Примечание"])).toEqual([]);
   expect(editNeeds("coax", coax, coax, ["Ссылка", "Тип пина"])).toEqual(["S-1"]);

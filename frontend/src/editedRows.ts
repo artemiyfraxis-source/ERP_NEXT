@@ -8,8 +8,9 @@ import { fieldTitle, headerKey } from "./referenceLabels";
 
 const TITLES = {
   article: new Set(["артикул контакта (катушка)", "артикул контакта (пакет)", "артикул контакта", "артикул bag (россыпь)", "артикул"]),
-  // with the article they decide which connector series a contact stands in, and so its neighbours (terminal_groups.py)
-  series: new Set(["производитель", "серия"]),
+  // with the article they decide which connector series a contact stands in, and so its neighbours (terminal_groups.py,
+  // connector_series.py `terminals_for`: by the series or by the component)
+  series: new Set(["производитель", "серия", "наименование", "комплектующая"]),
   // «Коаксиальные разъёмы»: the row's own cells (application.py `COAX_ROW_OWN`); any other cell goes to every row of the article
   coaxOwn: new Set(["наименование", "ссылка", "цена, ₽", "дата цены", "примечание", "источник данных"]),
 };

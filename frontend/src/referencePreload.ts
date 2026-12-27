@@ -148,9 +148,13 @@ export interface ReferencePreload {
   ready: Promise<void>;
   /** A tab is open: a new row goes into its table (the request does not name it), the lists out of date are read now. */
   open: (tab: DbTab) => void;
+  /** How many writes have left the list out of date so far, refused ones among them. Taken before the list is asked for:
+   *  the same number when it comes — it knows of every write; another — somebody wrote meanwhile, and it may not. */
+  stamp: (path: string) => number;
   /** The list the open tab shows now (`techPath`, `CABLES`): read by the tab itself or put together from the server's
-   *  answer to a write — it is not read again, and its rows are known by their ids. */
-  keep: (path: string, list: unknown) => void;
+   *  answer to a write — it is not read again, and its rows are known by their ids. `stamp` — the writes it knows of;
+   *  a list that misses one is not kept. */
+  keep: (path: string, list: unknown, stamp: number) => void;
   /** The section was left: nothing more is asked for. */
   stop: () => void;
 }
@@ -162,8 +166,9 @@ export function rememberRows(tab: TechOperationTab, records: Array<{ id: string 
   if (table) learn?.(table, records.map((record) => record.id));
 }
 
-/** Reads the base a few lists at a time after the lists of `tab` and keeps it read after every write (see above). */
-export function startReferencePreload(access: ReferenceAccess, tab: DbTab): ReferencePreload {
+/** Reads the base a few lists at a time after the lists of `tab` and keeps it read after every write (see above).
+ *  `written` — a write of the base has finished, taken or refused, and the stamps of its lists have moved. */
+export function startReferencePreload(access: ReferenceAccess, tab: DbTab, written: () => void = () => undefined): ReferencePreload {
   const lists = new Map(referenceBaseReads(access).map((list) => [list.path, list]));
   const first = new Set(listsOfTab(tab).filter((path) => lists.has(path)));
   const queue = [...first, ...[...lists.keys()].filter((path) => !first.has(path))];
@@ -171,6 +176,7 @@ export function startReferencePreload(access: ReferenceAccess, tab: DbTab): Refe
   // the row's id → its table, as the lists said; null — two lists have it, so a write to it touches nobody knows which
   const tableOf = new Map<string, EditedTable | null>();
   const later = new Set<string>(); // out of date: read when a tab is opened
+  const stamps = new Map<string, number>();
   let openTable = tableOfTab(tab);
   let running = 0;
   let stopped = false;
@@ -238,14 +244,17 @@ export function startReferencePreload(access: ReferenceAccess, tab: DbTab): Refe
     // tabs ask again for themselves.
     if (!/^\/api\/(references|techcards)\//.test(path)) { kept.clear(); return; }
     const stale = touched(path);
-    for (const key of stale ?? lists.keys()) kept.delete(key);
+    for (const key of stale ?? lists.keys()) { kept.delete(key); stamps.set(key, (stamps.get(key) ?? 0) + 1); }
     // api.ts forgot every read: the untouched ones are put back
     for (const [key, promise] of kept) void visitRead(key, () => promise).catch(() => undefined);
-    if (stale) { for (const key of stale) later.add(key); return; }
-    tableOf.clear();
-    reread = true;
-    clearTimeout(timer);
-    timer = setTimeout(() => { reread = false; ask(lists.keys()); }, REREAD_MS);
+    if (stale) for (const key of stale) later.add(key);
+    else {
+      tableOf.clear();
+      reread = true;
+      clearTimeout(timer);
+      timer = setTimeout(() => { reread = false; ask(lists.keys()); }, REREAD_MS);
+    }
+    written();
   });
   learn = claim;
 
@@ -259,7 +268,9 @@ export function startReferencePreload(access: ReferenceAccess, tab: DbTab): Refe
       if (next !== tab) { first.clear(); letGo(); } // the person did not wait for the first tab: nothing else does
       if (!reread) ask([...later]); else pump();
     },
-    keep: (path, list) => {
+    stamp: (path) => stamps.get(path) ?? 0,
+    keep: (path, list, stamp) => {
+      if (stamp !== (stamps.get(path) ?? 0)) return;
       const answer = Promise.resolve(list);
       kept.set(path, answer);
       later.delete(path);
