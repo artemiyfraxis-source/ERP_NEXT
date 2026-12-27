@@ -32,12 +32,14 @@ export const dispatchDraft = (card?: Partial<ProjectAddressee> | Partial<Dispatc
 });
 
 /** Только изменённые поля: остальное в карточке не трогается (PUT меняет присланное, пустое стирает). Скрытое самовывозом —
- *  адрес и перевозчик — не уходит. */
-export function changedDispatch(draft: DispatchDraft, card?: Partial<ProjectAddressee> | Partial<DispatchData> | null): Record<string, string | null> {
+ *  адрес и перевозчик — не уходит. `termsTouched` — способ доставки меняли: у старой карточки («Самовывоз» перевозчиком,
+ *  условий нет) выбор того же, что показано, — тоже выбор, и условие уходит. */
+export function changedDispatch(draft: DispatchDraft, card?: Partial<ProjectAddressee> | Partial<DispatchData> | null, termsTouched = false): Record<string, string | null> {
   const before = dispatchDraft(card);
   const pickup = draft.terms === "САМОВЫВОЗ";
   const changed = KEYS.filter((key) => draft[key].trim() !== before[key] && !(pickup && (key === "shipping_point" || key === "carrier")))
     .map((key): [string, string | null] => [key, key === "upd_type" || key === "upd_date" || key === "terms" ? draft[key] || null : draft[key].trim()]);
+  if (termsTouched && draft.terms && draft.terms !== (card?.terms ?? "")) changed.push(["terms", draft.terms]);
   return Object.fromEntries(changed);
 }
 
@@ -124,6 +126,7 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
   const deciding = stage === "ready" || stage === "accepted";
   const [data, setData] = useState<DispatchData | null>(null);
   const [draft, setDraft] = useState<DispatchDraft>(dispatchDraft(null));
+  const [termsTouched, setTermsTouched] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [error, setError] = useState("");
@@ -133,7 +136,7 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
 
   const loss = usePickupLoss(project, loaded && !loadFailed ? draft.terms : "", dispatchDraft(data).terms);
   const dirty = loaded && !loadFailed && canEdit
-    && Object.keys({ ...changedDispatch(draft, data), ...directory.changes(draft.terms === "САМОВЫВОЗ") }).length > 0;
+    && Object.keys({ ...changedDispatch(draft, data, termsTouched), ...directory.changes(draft.terms === "САМОВЫВОЗ") }).length > 0;
 
   useEffect(() => {
     let live = true;
@@ -151,9 +154,9 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
     if (summary) { setError(summary); return; }
     setBusy(true); setError(""); setSaved(NOTHING);
     try {
-      const result = await intakeApi.saveDispatch({ project, version: data?.version ?? 0, ...withRecords(changedDispatch(draft, data), records) });
+      const result = await intakeApi.saveDispatch({ project, version: data?.version ?? 0, ...withRecords(changedDispatch(draft, data, termsTouched), records) });
       directory.reset();
-      setData(result.addressee); setDraft(dispatchDraft(result.addressee)); setSaved({ done: "Данные доставки сохранены", said: serverWords(result) });
+      setData(result.addressee); setDraft(dispatchDraft(result.addressee)); setTermsTouched(false); setSaved({ done: "Данные доставки сохранены", said: serverWords(result) });
       onSaved?.();
     } catch (reason) {
       directory.refused(reason);
@@ -197,7 +200,7 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
       <ServerSaid {...saved} />
       {!loaded ? <div className="empty">Загрузка…</div> : loadFailed ? <div className="empty">Закройте окно и откройте заново, чтобы загрузить данные.</div> : <>
         <AddresseeSuggestion project={project} customer={customer} active={cardEmpty && draft.terms !== "САМОВЫВОЗ"} apply={useSuggestion} main={main} applyMain={useMain} />
-        <DispatchFields project={project} draft={draft} onChange={(next) => { setDraft(next); setSaved(NOTHING); }} editable={canEdit}
+        <DispatchFields project={project} draft={draft} onChange={(next) => { if (next.terms !== draft.terms) setTermsTouched(true); setDraft(next); setSaved(NOTHING); }} editable={canEdit}
           card={data} onCardSaved={fileSaved} hideUpd={early} directory={directory} />
         {loss.note}
         {deciding && <PackDecision project={project} editable={canEdit} onReload={async () => { await onSaved?.(); }} />}

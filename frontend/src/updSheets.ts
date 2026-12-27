@@ -1,0 +1,56 @@
+import { shippingApi, type Shipment, type WarehouseReceiptScan } from "./api";
+import { applyUpdAnswer, attachUpdFile, readUpdFile, type AttachedUpd } from "./ShipmentData";
+import { isEdoFile } from "./useUpdScan";
+
+/* УПД отправки из нескольких листов и общая запись прочитанного: карточка («Загрузить») и «Сканировать УПД…». */
+
+const POLL_MS = 1500;
+const MERGE_WAIT_MS = 240_000;
+export type AskNumber = (typed: string, found: string) => boolean | Promise<boolean>;
+
+/** Отправку за это время изменили: прочитанное цело, его вносят ещё раз поверх свежих данных. */
+export class StaleShipment extends Error {
+  constructor() { super("Отгрузка изменилась — данные обновлены, повторите"); }
+}
+
+/** Прочитанное → отправка. Другой уже внесённый № меняется только с ответа человека (`ask`), и когда его вписали, пока документ
+ *  читался, тоже. `null` — `alive` сказал, что ответа уже не ждут: ничего не записано. */
+export async function layUpdAnswer(shipment: Shipment, answer: WarehouseReceiptScan, ask: AskNumber, edo = false, alive: () => boolean = () => true) {
+  const found = (answer.recognised.upd_number ?? "").trim(), typed = shipment.upd_number.trim();
+  let number: "replace" | "keep" = found && typed && typed !== found && !await ask(typed, found) ? "keep" : "replace";
+  if (!alive()) return null;
+  let saved = await applyUpdAnswer(shipment, answer, number, edo);
+  if (saved.status === "conflict") {
+    number = await ask(saved.current, saved.found) ? "replace" : "keep";
+    if (!alive()) return null;
+    saved = await applyUpdAnswer(shipment, answer, number, edo);
+  }
+  if (saved.status === "conflict") throw new StaleShipment();
+  return { shipment: saved.shipment, invoice: saved.invoice, found, kept: number === "keep" };
+}
+
+/** «Загрузить» УПД карточки: один файл — как раньше; несколько — листы одного документа: читаются по порядку, сервер склеивает
+ *  их в один PDF, и в отправку ложится он. Лист не прочитан или не склеен — не приложено ничего: половина документа хуже отказа. */
+export async function attachUpdSheets(shipment: Shipment, files: File[], ask: AskNumber, onSheet: (index: number) => void = () => undefined): Promise<AttachedUpd> {
+  if (files.length === 1) return attachUpdFile(shipment, files[0], ask);
+  if (files.some(isEdoFile)) throw new Error("Файл ЭДО — целый документ: выберите один файл");
+  const sheets: string[] = [];
+  for (const [index, file] of files.entries()) {
+    onSheet(index + 1);
+    try { sheets.push((await readUpdFile(shipment.id, file)).scan_file); }
+    catch (reason) { throw new Error(`Лист ${index + 1} из ${files.length} «${file.name}»: ${reason instanceof Error ? reason.message : String(reason)}. Файл не приложен`, { cause: reason }); }
+  }
+  onSheet(0);
+  const api = shippingApi.updScan(shipment.id);
+  let job = await api.mergeScans(sheets);
+  for (const deadline = Date.now() + MERGE_WAIT_MS; !job.result;) {
+    if (job.status === "failed") throw new Error(`${job.error || "Не удалось склеить листы УПД"}. Файл не приложен`);
+    if (Date.now() >= deadline) throw new Error("Листы УПД не склеены за 4 минуты. Файл не приложен");
+    await new Promise((resolve) => window.setTimeout(resolve, POLL_MS));
+    job = await api.scanJob(job.id);
+  }
+  const answer = job.result;
+  const laid = (await layUpdAnswer(shipment, answer, ask, shipment.upd_type === "ЭДО"))!;
+  const fresh = !laid.kept && Boolean(laid.found);
+  return { shipment: laid.shipment, recognised: true, number: fresh ? laid.found : "", date: fresh ? answer.recognised.upd_date ?? "" : "", fresh };
+}

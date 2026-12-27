@@ -421,6 +421,21 @@ def test_a_request_refuses_a_typed_pickup_word_and_takes_a_stored_one(env, field
     assert {getattr(row, field) for row in rows(sessions, ShipmentRow)} == {"Самовывоз"}
 
 
+@pytest.mark.parametrize(("terms", "asks"), [(None, True), ("ДОСТАВКА ТК", True), ("САМОВЫВОЗ", False)])
+def test_a_request_asks_about_the_word_inside_an_address(env, terms, asks):  # noqa: F811
+    """«+ Заявка»: «самовывоз с терминала» — вопрос, как у шапки отправки и карточки проекта, а не отказ: заявка заведена."""
+    client, sessions = env
+    item = _stock(client)
+    text = "г. Тула, терминал ТК, самовывоз с терминала"
+    made = client.post("/api/shipping/shipments", json={"terms": terms, "shipping_point": text, "lines": [{"good_id": item["id"], "quantity": "1"}]})
+    assert made.status_code == 200, made.text
+    question = f"«{text}» — это адрес доставки? Если груз забирает сам заказчик, выберите условие «Самовывоз»"
+    assert made.json()["warnings"] == ([question] if asks else ["Самовывоз: перевозчик и адрес не сохраняются"])
+    assert rows(sessions, ShipmentRow)[0].shipping_point == (text if asks else "")
+    plain = client.post("/api/shipping/shipments", json={"terms": terms, "lines": [{"good_id": item["id"], "quantity": "1"}]})
+    assert plain.json()["warnings"] == []  # адреса не писали — не спрашиваем
+
+
 @pytest.mark.parametrize("terms", [None, "ДОСТАВКА ТК", "САМОВЫВОЗ"])
 @pytest.mark.parametrize("words", [{"shipping_point": "Самовывоз"}, {"contact": "самовывоз"}, {"shipping_point": "САМОВЫВОЗ", "contact": "Самовывоз", "carrier": "Самовывоз"}])
 def test_the_old_cards_of_the_shop_work_as_before(env, terms, words):  # noqa: F811

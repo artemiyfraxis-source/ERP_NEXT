@@ -10,7 +10,8 @@ import { daysUntil } from "./productionGraph";
 import { overdue } from "./ShipmentCard";
 import { InlineField } from "./InlineField";
 import type { DispatchShipment } from "./productionIntakeApi";
-import { DASH, UPD_TYPES, attachUpdFile, gapCodes, updLabel } from "./ShipmentData";
+import { DASH, UPD_TYPES, gapCodes, updLabel } from "./ShipmentData";
+import { attachUpdSheets, StaleShipment } from "./updSheets";
 import { trackWarning } from "./phone";
 import { GapCell } from "./ShipmentDataTable";
 import { shipmentTitle } from "./shipmentTitle";
@@ -55,7 +56,7 @@ export interface ShipmentInfoRights {
 
 /** Отказ 409: отправку уже изменили — экран перечитывает данные, а человек повторяет правку на свежей версии. */
 export const CONFLICT_TEXT = "Отгрузка изменилась — данные обновлены, повторите";
-const conflicted = (reason: unknown) => reason instanceof ApiError && reason.status === 409;
+const conflicted = (reason: unknown) => reason instanceof StaleShipment || (reason instanceof ApiError && reason.status === 409);
 
 interface ShipmentInfoProps {
   shipment: DispatchShipment;
@@ -82,6 +83,7 @@ function ShipmentInfo({ shipment, rights, pl, dn, deliveryButton, onShipment, on
   const can = (key: DraftKey) => editable.has(key);
   const [fileBusy, setFileBusy] = useState(false);
   const [fileError, setFileError] = useState("");
+  const [sheet, setSheet] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const historical = ["Отгружена", "Закрыта"].includes(shipment.status);
   const places = shipment.places || shipment.boxes?.length || 0;
@@ -124,21 +126,22 @@ function ShipmentInfo({ shipment, rights, pl, dn, deliveryButton, onShipment, on
     return <InlineField name={key} label={label} value={storedValue(shipment, key)} editable={can(key)} onSave={one(key)} {...extra} />;
   };
 
-  const upload = async (file: File | undefined) => {
-    if (!file) return;
+  const upload = async (files: File[]) => {
+    if (!files.length) return;
     setFileBusy(true); setFileError(""); setSaid([]);
     try {
       // Файл читается: № и дата документа встают в отправку сами; не прочиталось — файл приложен, № и дата «внести».
-      const result = await attachUpdFile(shipment, file, (typed, found) =>
+      // Несколько файлов — листы одной УПД: сервер склеивает их в один документ.
+      const result = await attachUpdSheets(shipment, files, (typed, found) =>
         window.confirm(`Заменить № УПД «${typed}» на «${found}» из документа?
-ОК — заменить, Отмена — оставить мой №.`));
+ОК — заменить, Отмена — оставить мой №.`), (index) => setSheet(index ? `Лист ${index} из ${files.length}…` : "Склеиваем…"));
       onShipment(result.shipment as DispatchShipment);
       if (!result.recognised) setFileError("Файл приложен, № и дату распознать не удалось — внесите их вручную.");
     } catch (reason) {
       if (conflicted(reason)) { await onConflict(); setFileError(CONFLICT_TEXT); }
       else setFileError(failureText(reason, "Файл УПД не загружен"));
     }
-    finally { setFileBusy(false); }
+    finally { setFileBusy(false); setSheet(""); }
   };
   const removeFile = async () => {
     if (!window.confirm(`Убрать файл УПД из отправки ${name}?`)) return;
@@ -157,11 +160,11 @@ function ShipmentInfo({ shipment, rights, pl, dn, deliveryButton, onShipment, on
         : noUpd || !shipment.upd_type ? dash : fileGap && canFile ? null : <span className="muted">файл не приложен</span>}
       {canFile && <>
         <button type="button" className={fileGap && !shipment.upd_url ? "gap-cell-btn" : "link-button"} disabled={fileBusy} aria-label={`${shipment.upd_url ? "Заменить" : "Загрузить"} файл УПД ${name}`}
-          onClick={() => fileInput.current?.click()}>{fileBusy ? "Распознаём…" : shipment.upd_url ? "Заменить" : fileGap ? "загрузить" : "Загрузить"}</button>
+          onClick={() => fileInput.current?.click()}>{fileBusy ? sheet || "Распознаём…" : shipment.upd_url ? "Заменить" : fileGap ? "загрузить" : "Загрузить"}</button>
         {shipment.upd_url && <button type="button" className="link-button" disabled={fileBusy} aria-label={`Убрать файл УПД ${name}`}
           onClick={() => void removeFile()}>Убрать</button>}
-        <input ref={fileInput} type="file" hidden accept=".pdf,.xml,.zip,image/*,application/xml,text/xml,application/zip" aria-label={`Файл УПД ${name}`}
-          onChange={(event) => { const chosen = event.target.files?.[0]; event.target.value = ""; void upload(chosen); }} />
+        <input ref={fileInput} type="file" hidden multiple={shipment.upd_type !== "ЭДО"} accept=".pdf,.xml,.zip,image/*,application/xml,text/xml,application/zip" aria-label={`Файл УПД ${name}`}
+          onChange={(event) => { const chosen = Array.from(event.target.files ?? []); event.target.value = ""; void upload(chosen); }} />
       </>}
     </span>
     {fileError && <span className="inline-field-error" role="alert">{fileError}</span>}

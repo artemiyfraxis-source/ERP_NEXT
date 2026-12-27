@@ -1,9 +1,27 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { useSection } from "./EditSection";
+import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useSection, useUnsavedGuard } from "./EditSection";
 
 /* Поле с правкой на месте (владелец 26.11, v2): обычный вид — текст, карандаш при наведении; щелчок — поле ввода,
    выпадашка или дата. Enter или уход из поля сохраняет, Esc отменяет; ошибка — под полем, набранное остаётся.
    Внутри «Редактировать» блока (`EditSection`) поле сразу открыто и пишет в черновик блока. */
+
+/** Чья это правка (id отправки) — область вопроса «Уйти без сохранения?» для полей на месте; ставит окно, где они лежат. */
+export const FieldScope = createContext("");
+
+/** Открытое поле с отказом под ним или с набранным и ещё не отправленным — несохранённая правка: окно спрашивает перед уходом. */
+export function useFieldGuard(unsaved: boolean, label: string) {
+  useUnsavedGuard(unsaved, label, useContext(FieldScope));
+}
+
+/** Отказ возвращает курсор в поле, если он упал на страницу (список на время записи выключается): Esc отменяет поле, а не
+ *  закрывает окно. Ушёл человек в другое место сам — не забираем. */
+export function useFocusAfterRefusal(error: string) {
+  const field = useRef<HTMLInputElement & HTMLSelectElement & HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (error && (!document.activeElement || document.activeElement === document.body)) field.current?.focus();
+  }, [error]);
+  return field;
+}
 
 export type InlineKind = "text" | "tel" | "date" | "select" | "textarea";
 
@@ -48,6 +66,9 @@ export function InlineField({ name, label, value, display, kind = "text", option
     wasOpen.current = open;
   }, [open]);
 
+  useFieldGuard(!inSection && draft !== null && (Boolean(error) || (!saving && draft.trim() !== value.trim())), label);
+  const field = useFocusAfterRefusal(error);
+
   const cancel = () => { closed.current = true; setDraft(null); setError(""); };
   const commit = async (next = current) => {
     if (inSection || saving || closed.current) return;
@@ -63,16 +84,17 @@ export function InlineField({ name, label, value, display, kind = "text", option
   };
   const keys = (event: KeyboardEvent<HTMLElement>) => {
     if (inSection) return;
-    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancel(); }
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!saving) cancel(); }  // ушедшее на сервер не отменить
     if (event.key === "Enter" && (kind !== "textarea" || event.ctrlKey || event.metaKey)) { event.preventDefault(); void commit(); }
   };
 
   const common = {
-    "aria-label": label, value: current, disabled: saving, autoFocus: !inSection, maxLength,
+    // Выключенное поле теряет курсор, и Esc закрывал всё окно: на время записи поле только не правится.
+    ref: field, "aria-label": label, value: current, readOnly: saving, "aria-invalid": error ? true as const : undefined, autoFocus: !inSection, maxLength,
     onKeyDown: keys, onBlur: () => { if (!inSection && kind !== "select") void commit(); },
   };
   const editor = kind === "select"
-    ? <select {...common} onChange={(event) => change(event.target.value)}>
+    ? <select {...{ ...common, readOnly: undefined, maxLength: undefined }} disabled={saving} onChange={(event) => change(event.target.value)}>
       {options.map(([key, text]) => <option key={key} value={key}>{text}</option>)}
       {current && !options.some(([key]) => key === current) && <option value={current}>{current} (прежнее)</option>}
     </select>

@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DispatchCard } from "./DispatchCard";
+import { changedDispatch, DispatchCard, dispatchDraft } from "./DispatchCard";
 
 /* «Данные отправки» (владелец 14.10): только получатель, адрес, телефон, вариант УПД; у бумажной — приложить файл. */
 
@@ -297,5 +297,24 @@ describe("Данные отправки", () => {
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
     await screen.findByText("Данные доставки сохранены");
     expect(calls.find((call) => call.method === "PUT")!.body).toEqual({ project: "591К.3", version: 2, phone: "+7 900 123-45-67" });
+  });
+});
+
+describe("старая карточка: «Самовывоз» перевозчиком, условий нет", () => {
+  const save = async () => { fireEvent.click(screen.getByRole("button", { name: "Сохранить" })); await screen.findByText("Данные доставки сохранены"); return calls.find((call) => call.method === "PUT")!.body; };
+  beforeEach(() => { stored = { ...card, terms: null, carrier: "Самовывоз", shipping_point: "" }; });
+
+  it("способ доставки тронули и вернули «Самовывоз» — условие уходит", async () => {
+    await open();
+    expect(screen.getByLabelText("Способ доставки")).toHaveValue("САМОВЫВОЗ");
+    for (const value of ["ДОСТАВКА ТК", "САМОВЫВОЗ"]) fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value } });
+    expect(await save()).toEqual({ project: "591К.3", version: 2, terms: "САМОВЫВОЗ" });
+  });
+
+  it("не трогали — не уходит; у карточки с условием возврат к тому же ничего не меняет", async () => {
+    await open();
+    fireEvent.change(screen.getByLabelText("Получатель"), { target: { value: "Петров" } });
+    expect(await save()).toEqual({ project: "591К.3", version: 2, contact: "Петров" });
+    expect(changedDispatch(dispatchDraft(card as never), card as never, true)).toEqual({});
   });
 });

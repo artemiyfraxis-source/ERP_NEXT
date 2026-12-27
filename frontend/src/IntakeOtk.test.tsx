@@ -19,7 +19,7 @@ const RIGHTS = { canEdit: true, canHistory: false, canWarehouse: true, canRollba
 function openCard(kb: IntakeRow, acts: IntakeAct[] = [act()]) {
   render(<IntakeCardWindow card={{ id: "c", column: "accepted", group: "accepted", project: "814К.2", customer: "Заказчик", kbs: [kb], started: [], blockers: [], action: null } as never}
     rights={RIGHTS} focus={null} busy={false} docLink={() => null} piecesReady={() => 0} shares={() => acts.map((item) => ({ grn: item.grn, quantity: Number(item.quantity), act: item })) as never}
-    onAccept={vi.fn()} onAction={vi.fn()} onShipment={vi.fn()} onHistory={vi.fn()} onConflict={vi.fn()} onDelivery={vi.fn()} onRollback={vi.fn()} onPrintLabel={vi.fn()} close={vi.fn()} />);
+    onAccept={vi.fn()} onAction={vi.fn()} onShipment={vi.fn()} onConflict={vi.fn()} onDelivery={vi.fn()} onRollback={vi.fn()} onPrintLabel={vi.fn()} close={vi.fn()} />);
   return [...document.querySelectorAll<HTMLElement>('td[data-label="ОТК"]')];
 }
 

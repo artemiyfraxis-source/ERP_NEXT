@@ -18,10 +18,8 @@ const calls = (text: string) => count(text, new RegExp(`\\b(?:shippingApi|intake
 /** Экраны отгрузки: ходят в её API или сохраняют отправку. */
 const screens = Object.entries(files).filter(([name, text]) => !API.includes(name) && name !== "ServerSaid.tsx" && (/\b(?:shippingApi|intakeApi)\.|\bsaveShipment\(/.test(text) || name === "ItemCorrection.tsx"));
 
-/** Почему слова ответа здесь не показывают. */
-const SILENT: Record<string, [calls: number, why: string]> = {
-  "ShipmentRequestWindow.tsx": [1, "заявка: сервер предупреждает только о ТК и адресе при самовывозе, а окно их при самовывозе не шлёт"],
-};
+/** Почему слова ответа здесь не показывают: сейчас таких мест нет. */
+const SILENT: Record<string, [calls: number, why: string]> = {};
 /** Свой показ: не итог действия, а последствия до кнопки. */
 const OWN: Record<string, string> = { "ItemCorrection.tsx": "исправление позиции: последствия списком под числами, каждое своей строкой, до «Исправить»" };
 
@@ -77,8 +75,9 @@ it("почему отправка не закрылась — тоже слов�
 it("каждый экран, который может закрыть отправку, показывает, почему она не закрылась", () => {
   const closing = /\b(?:shippingApi\.(?:documents|correctHistory|action)\([^)]*(?:"ship"|payload|\{)|shippingApi\.shipWithoutData\b|attachUpdFile\(|saveShipment\()/;
   const found = screens.filter(([, text]) => closing.test(text)).map(([name]) => name);
-  expect(found.sort()).toEqual(["IntakeShipmentInfo.tsx", "PackWindow.tsx", "ProductionIntakePage.tsx", "ShipmentCard.tsx", "ShipmentData.tsx", "ShipmentDataTable.tsx", "shipmentSaves.ts"]);
-  for (const name of found) expect([name, /\bserverWords\(|\bnotClosed\(|\bsaveShipment\(/.test(files[name])]).toEqual([name, true]);
+  expect(found.sort()).toEqual(["IntakeShipmentInfo.tsx", "PackWindow.tsx", "ProductionIntakePage.tsx", "ShipmentCard.tsx", "ShipmentData.tsx", "ShipmentDataTable.tsx", "shipmentSaves.ts", "updSheets.ts"]);
+  // `updSheets.ts` — общая запись УПД без экрана: причину она отдаёт в самой отправке, показывают карточка и окно сканера.
+  for (const name of found.filter((name) => name !== "updSheets.ts")) expect([name, /\bserverWords\(|\bnotClosed\(|\bsaveShipment\(/.test(files[name])]).toEqual([name, true]);
 });
 
 it("ответ с `warnings`, с одиночным `warning` и прежний без них", () => {

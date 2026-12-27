@@ -818,14 +818,13 @@ def test_shipment_journal_orders_effective_day_instead_of_creation_or_status(shi
 
 
 def test_shipment_journal_breaks_day_ties_by_creation_then_id_descending(shipping_api):
-    ids = _journal_shipments(shipping_api, [
-        {"created_at": datetime(2026, 11, 1, 9), "shipped_at": date(2026, 11, 15)},
-        {"created_at": datetime(2026, 11, 1, 10), "shipped_at": date(2026, 11, 15)},
-        {"created_at": datetime(2026, 11, 1, 10), "shipped_at": date(2026, 11, 15)},
-    ])
+    from app.modules.shipping.domain import ShipmentStatus
+
+    ids = _journal_shipments(shipping_api, [{"created_at": datetime(2026, 11, 1, hour), "shipped_at": date(2026, 11, 15),
+                                             "status": ShipmentStatus.CLOSED} for hour in (9, 10, 10)])
     response = shipping_api.get("/api/shipping/shipments", params={"limit": 2})
     assert response.status_code == 200, response.text
-    assert [row["id"] for row in response.json()["shipments"]] == [ids[2], ids[1]]
+    assert [row["id"] for row in response.json()["shipments"] if row["id"] in ids] == [ids[2], ids[1]]
 
 
 def test_shipment_journal_uses_creation_calendar_day_before_time_tiebreak(shipping_api):
@@ -836,19 +835,21 @@ def test_shipment_journal_uses_creation_calendar_day_before_time_tiebreak(shippi
     ])
     response = shipping_api.get("/api/shipping/shipments", params={"limit": 3})
     assert response.status_code == 200, response.text
-    assert [row["id"] for row in response.json()["shipments"]] == [ids[0], ids[2], ids[1]]
+    assert [row["id"] for row in response.json()["shipments"] if row["id"] in ids] == [ids[0], ids[2], ids[1]]
 
 
 def test_shipment_journal_orders_before_default_200_limit_and_keeps_direct_lookup(shipping_api):
+    from app.modules.shipping.domain import ShipmentStatus
+
     ids = _journal_shipments(shipping_api, [
         # Created long ago, but the newest effective date must remain in the bounded result.
-        {"created_at": datetime(2026, 1, 1), "shipped_at": date(2026, 12, 31)},
+        {"created_at": datetime(2026, 1, 1), "shipped_at": date(2026, 12, 31), "status": ShipmentStatus.CLOSED},
         *[{"created_at": datetime(2026, 11, 1) + timedelta(minutes=index),
-           "shipped_at": date(2026, 11, 1), "deadline": None} for index in range(205)],
+           "shipped_at": date(2026, 11, 1), "deadline": None, "status": ShipmentStatus.CLOSED} for index in range(205)],
     ])
     response = shipping_api.get("/api/shipping/shipments")
     assert response.status_code == 200, response.text
-    rows = response.json()["shipments"]
+    rows = [row for row in response.json()["shipments"] if row["id"] in ids]
     assert len(rows) == 200
     assert [row["id"] for row in rows] == [ids[0], *reversed(ids[7:])]
     assert ids[1] not in {row["id"] for row in rows}
