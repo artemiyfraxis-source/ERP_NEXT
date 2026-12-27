@@ -2039,7 +2039,7 @@ def lay_out_shipment(command: LayOutCommand, uow: UnitOfWork) -> Shipment:
     """
     with uow:
         shipment = _packing_shipment(command.shipment_id, command.expected_version, uow, validate_delivery=True)
-        boxes = check_boxes(packed_by_index(shipment.lines), list(command.boxes))
+        boxes = check_boxes(packed_by_index(shipment.lines), list(command.boxes), shipment.boxes)
         updated = shipment.lay_out(boxes, command.tk_note)
         uow.shipments.add(updated)
         _audit(shipment.id, "shipping.boxes_laid_out", command.actor, command.now, {"places": len(boxes)}, uow)
