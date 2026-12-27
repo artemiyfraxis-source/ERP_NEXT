@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ReferencesPage } from "./ReferencesPage";
 import { distributorLink, profileLines, rangeText, terminalCardLines, type TerminalCardData } from "./TerminalCard";
 import type { Principal } from "./api";
+import { headerLabel } from "./referenceLabels";
 
 const admin: Principal = {
   user: { id: "10000000-0000-0000-0000-000000000001", email: "admin@example.test", name: "Администратор", department: "ERP" },
@@ -69,7 +70,9 @@ it("puts one AWG per line in a crimp profile", () => {
 it("reads the card in Russian: gender as штырь / гнездо, wire by AWG and mm², empty stays empty", () => {
   const { contact, crimp } = terminalCardLines({ ...MINI_FIT, mm2_from: "0,2", mm2_to: "0,8", l_plus: "0,5" });
   const shown = Object.fromEntries([...contact, ...crimp].map(([title, value]) => [title, value]));
-  expect(shown["Пол"]).toBe("Гнездо (мама)");
+  expect(shown["Тип контакта"]).toBe("гнездо");
+  // one thing — one name in the card and in the table (REF-W20)
+  for (const header of ["Артикул\n контакта (REEL)", "Артикул\n контакта (BAG)", "Шаг разьема", "Тип\n контакта"]) expect(shown).toHaveProperty([headerLabel(header)]);
   expect(shown["Провод"]).toBe("24–18 AWG · 0,2–0,8 мм²");
   expect(shown["Диаметр изоляции, мм"]).toBe("1,3–3,1");
   expect(shown["Высота обжима изоляции, мм"]).toBe(""); // null-spec: nothing averaged or guessed
@@ -77,7 +80,7 @@ it("reads the card in Russian: gender as штырь / гнездо, wire by AWG 
   const hint = crimp.find(([title]) => title === "L+ / L−, мм")?.[2]?.hint ?? "";
   expect(hint).toContain("глубина конца жилы от торца корпуса со стороны провода");
   expect(hint).toContain("от конца жилы до стыковочного торца");
-  expect(terminalCardLines({ ...EMPTY, gender: "Male" }).contact[0][1]).toBe("Штырь (папа)");
+  expect(terminalCardLines({ ...EMPTY, gender: "Male" }).contact[0][1]).toBe("штырь");
   expect(terminalCardLines({ ...EMPTY, gender: "Обжимной контакт" }).contact[0][1]).toBe("");
 });
 
@@ -95,7 +98,7 @@ it("opens the contact card from the address; «Править запись» rep
   render(<ReferencesPage principal={admin} initialTab="ter" />);
   const card = await screen.findByRole("dialog", { name: "Карточка контакта" });
   expect(within(card).getByText("Molex · Mini-Fit Jr. · 5556")).toBeInTheDocument();
-  for (const [title, value] of [["Пол", "Гнездо (мама)"], ["Артикул BAG (россыпь)", "39000039"], ["Материал / покрытие", "Brass / Tin"],
+  for (const [title, value] of [["Тип контакта", "гнездо"], ["Артикул контакта (катушка)", "39000038"], ["Артикул контакта (пакет)", "39000039"], ["Материал / покрытие", "Brass / Tin"],
     ["Макс. ток, А", "9"], ["Диаметр изоляции, мм", "1,3–3,1"], ["Провод", "24–18 AWG"], ["Аппликатор", "M5"]]) {
     expect(within(card).getByText(title).nextElementSibling).toHaveTextContent(value);
   }

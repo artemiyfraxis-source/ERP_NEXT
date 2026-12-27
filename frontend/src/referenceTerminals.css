@@ -1,0 +1,11 @@
+/* «База данных», walk 26.12.2026 (F18): what the contacts of a block share, beside its name; a contact named by its bag
+   article; a refused save of «Соответствия». */
+.data-table.dt-blocks > .dt-block-title .ter-note { margin-left: 8px; color: var(--muted-foreground); font-size: 13px; font-weight: 400; }
+.data-table .ter-bag { color: var(--muted-foreground); font-size: 12px; font-weight: 400; }
+.rf-map-refused { display: grid; gap: 6px; }
+.rf-map-refused p, .rf-map-refused ul { margin: 0; }
+.rf-map-refused ul { padding-left: 18px; }
+.rf-map-refused .form-actions { justify-content: flex-start; margin-top: 2px; }
+.rf-row-half td { background: var(--warn-soft); }
+.eq-editor > .form-actions { align-items: center; }
+.eq-editor > .error-banner { margin: 14px 0 0; }

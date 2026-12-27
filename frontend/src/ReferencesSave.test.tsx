@@ -1,0 +1,325 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { hasUnsaved } from "./EditSection";
+import { ReferencesPage } from "./ReferencesPage";
+import type { Principal, ReferenceMaps, ReferencePair } from "./api";
+import { blockLines, listHeads } from "./test/blocks";
+import { openDbTab } from "./test/dbTabs";
+
+/* «База данных», обход 26.12.2026 (F18): сохранённое видно сразу, одна правка не перечитывает всю базу, «Соответствия»
+   вдвоём, окно оборудования, артикул первым. */
+
+const admin: Principal = {
+  user: { id: "10000000-0000-0000-0000-000000000001", email: "admin@example.test", name: "Администратор", department: "ERP" },
+  roles: ["admin"], access_level: "admin", permissions: { erpref: "edit", erptctpl: "edit", procurement: "edit" },
+};
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+const REEL = "Артикул\n контакта (REEL)";
+const BAG = "Артикул\n контакта (BAG)";
+const STRIP = "Длина зачистки, мм";
+const CRIMP = "Высота обжима проводника , мм";
+const COLUMNS = ["Производитель", "Product Name", "Series", "Шаг разьема", "Тип\n контакта", REEL, BAG, "Аппликатор", STRIP, CRIMP, "От AWG", "До AWG"];
+const row = (id: string, article: string, more: Record<string, string> = {}) => ({ id, tab: "ter", display_text: article, source_sheet: "", group: "JST EH", group_order: 0,
+  fields: { Производитель: "JST", "Product Name": "EH", Series: "EHR", "Шаг разьема": "2,5", "Тип\n контакта": "Female", [REEL]: article, [BAG]: "", Аппликатор: "", [STRIP]: "2,2", [CRIMP]: "30 AWG: 0,58–0,62", "От AWG": "30", "До AWG": "22", ...more } as Record<string, string> });
+
+/** The stored base; `gate` holds the terminals' answers, each with the rows as they were when it was asked. */
+function serve(rows = [row("t1", "SEH-1"), row("t2", "SEH-2")], maps: ReferenceMaps = { suppliers: [], countries: [], gost_awg: [] }) {
+  const db = { rows: structuredClone(rows), maps: structuredClone(maps), refuse: "", asked: [] as string[], puts: [] as unknown[], hold: false, held: [] as Array<() => void>, view: {} as Record<string, unknown> };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    const method = init?.method ?? "GET";
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    db.asked.push(`${method} ${path}`);
+    if (method === "PATCH") {
+      const found = db.rows.find((item) => path.endsWith(`/${item.id}`))!;
+      for (const edit of body.edits) {
+        if ((found.fields[edit.field] ?? "") !== edit.old) return json({ detail: "Не записано ничего — отклонено полей: 1; запись уже поменяли" }, 409);
+        found.fields[edit.field] = edit.value;
+      }
+      const { group: _group, group_order: _order, ...answer } = found; // the answer names no group (api.py `_record_json`)
+      return json({ ...answer, fields: { ...answer.fields, [CRIMP]: "30 AWG: 0,58 - 0,62" } }); // …and the crimp as stored
+    }
+    if (path === "/api/references/maps" && method === "PUT") {
+      db.puts.push(body);
+      const stored = db.maps.suppliers;
+      const loaded: ReferencePair[] = body.loaded.suppliers;
+      const changed = [...stored.filter((item) => loaded.find((was) => was.key === item.key)?.value !== item.value)
+        .map((item) => ({ map: "supplier", key: item.key, was: loaded.find((was) => was.key === item.key)?.value ?? null, now: item.value }))];
+      if (changed.length) return json({ detail: "Пока таблица была открыта, её изменили", code: "maps_changed", changed }, 409);
+      db.maps = { ...db.maps, suppliers: body.suppliers.filter((item: ReferencePair) => item.key) };
+      return json({ ...db.maps, can_edit: { suppliers: true } });
+    }
+    if (path === "/api/references/tech-operations" && method === "POST") return json({ detail: "Наименование: заполните — без него запись не найти" }, 422);
+    if (path === "/api/references/maps") return json({ ...db.maps, can_edit: { suppliers: true } });
+    if (path === "/api/references/column-views") return json({ views: db.view, can_edit: false });
+    if (path === "/api/references/bases") return json({ bases: [], tabs: { ter: db.rows.length } });
+    if (path.startsWith("/api/references/coverings?")) return json({ rows: [], titles: {}, kinds: {} });
+    if (path === "/api/references/cables") return json({ columns: [], counts: { coax: 0, wire: 0, multi: 0, lan: 0 }, rows: [], gauges: [] });
+    if (path === "/api/references/instruments") return json({ instruments: [], count: 0, quantity: 0, custom_columns: [] });
+    if (path === "/api/references/tech-operations?tab=ter&limit=5000") {
+      const answer = json({ metadata: null, columns: COLUMNS, records: structuredClone(db.rows) });
+      return db.hold ? new Promise<Response>((resolve) => { db.held.push(() => resolve(answer)); }) : answer;
+    }
+    if (path.startsWith("/api/references/tech-operations/equipment-number")) return json({ inventory: "ОБ.105", row: "1" });
+    if (/tab=ob(&|$)/.test(path)) return json({ metadata: null, columns: ["Тип", "Инв. номер", "Артикул", "Наименование"], records: [
+      { id: "o1", tab: "ob", display_text: "Станок", source_sheet: "", fields: { Тип: "Оборудование", "Инв. номер": "ОБ.104", Наименование: "Станок", Артикул: "С-1" } }] });
+    if (path.startsWith("/api/references/stock-links")) return json({ entries: [], items: [], rows: [], links: [] });
+    if (path.startsWith("/api/techcards/")) return json({ items: [], series: [], match: null, series_count: 0 });
+    return json({ metadata: null, records: [], owners: {}, by_code: {}, models: [], screen_groups: [], ids: [], technician_ids: [] });
+  });
+  return db;
+}
+const loaded = () => waitFor(() => expect(screen.queryByText("Загрузка базы…")).toBeNull());
+const pause = (ms: number) => act(() => new Promise<void>((resolve) => { setTimeout(resolve, ms); }));
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); window.localStorage.clear(); window.history.replaceState({}, "", "/"); });
+
+const heads = () => listHeads().map((head) => head.textContent?.trim() ?? "");
+const cellOf = (article: string, column: string) => within(screen.getByText(article).closest("tr")!).getAllByRole("cell")[heads().indexOf(column)] as HTMLElement;
+function typeInCell(cell: HTMLElement, value: string) {
+  fireEvent.click(cell);
+  fireEvent.keyDown(cell, { key: "Enter" });
+  const input = within(cell).getByRole("textbox");
+  fireEvent.change(input, { target: { value } });
+  fireEvent.keyDown(input, { key: "Enter" });
+}
+async function saveStrip(value: string) {
+  fireEvent.change(await screen.findByRole("textbox", { name: STRIP }), { target: { value } });
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1\sправку$/ }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+}
+
+it("REF-W10: a record reopened right after saving shows the saved value and saves again, while the list is still on its way", async () => {
+  const db = serve();
+  render(<ReferencesPage principal={admin} initialTab="ter" />);
+  await screen.findByText("SEH-1");
+  await loaded();
+  db.hold = true;
+  fireEvent.click(screen.getByText("SEH-1"));
+  await saveStrip("1,1");
+  expect(blockLines()[0]).toMatch(/^JST EH/); // the answer has no group: the row stays in its own
+  fireEvent.click(screen.getByText("SEH-1"));
+  expect(await screen.findByRole("textbox", { name: STRIP })).toHaveValue("1,1");
+  await saveStrip("1,2");
+  expect(db.rows[0].fields[STRIP]).toBe("1,2");
+  expect(cellOf("SEH-1", STRIP)).toHaveTextContent("1,2");
+
+  // a late answer asked for before the last save does not take the row back
+  await waitFor(() => expect(db.held.length).toBeGreaterThan(0));
+  fireEvent.click(screen.getByText("SEH-1"));
+  await saveStrip("1,3");
+  db.held.shift()!();
+  await pause(50);
+  expect(cellOf("SEH-1", STRIP)).toHaveTextContent("1,3");
+  fireEvent.click(screen.getByText("SEH-1"));
+  expect(await screen.findByRole("textbox", { name: STRIP })).toHaveValue("1,3");
+  db.hold = false;
+  await waitFor(() => { db.held.splice(0).forEach((answer) => answer()); expect(db.asked.filter((path) => path.startsWith("GET /api/references/tech-operations?tab=ter")).length).toBeGreaterThan(2); }, { timeout: 3000 });
+  await pause(100);
+  // the list came: the open window says nothing about a colleague, the crimp nobody edited reads as before
+  expect(screen.queryByText(/Запись изменили/)).toBeNull();
+  expect(screen.getByRole("textbox", { name: STRIP })).toHaveValue("1,3");
+});
+
+it("REF-W11: one edited cell reads the written table and the counts again, nothing else; the other tabs stay read", async () => {
+  const db = serve();
+  render(<ReferencesPage principal={admin} initialTab="ter" />);
+  await screen.findByText("SEH-1");
+  await loaded();
+  const before = db.asked.length;
+  typeInCell(cellOf("SEH-1", STRIP), "3,1");
+  await waitFor(() => expect(db.asked.slice(before)).toHaveLength(3), { timeout: 3000 });
+  await pause(900);
+  expect(db.asked.slice(before).sort()).toEqual(["GET /api/references/bases", "GET /api/references/tech-operations?tab=ter&limit=5000", "PATCH /api/references/tech-operations/t1"]);
+  // a burst of ten: ten writes, the table and the counts once
+  const burst = db.asked.length;
+  for (let at = 41; at < 51; at += 1) {
+    typeInCell(cellOf("SEH-2", STRIP), `4,${at}1`);
+    await waitFor(() => expect(db.rows[1].fields[STRIP]).toBe(`4,${at}1`));
+    await waitFor(() => expect(cellOf("SEH-2", STRIP)).toHaveTextContent(`4,${at}1`));
+  }
+  await pause(900);
+  const reads = db.asked.slice(burst).filter((path) => path.startsWith("GET"));
+  expect(db.asked.slice(burst).filter((path) => path.startsWith("PATCH"))).toHaveLength(10);
+  expect(new Set(reads)).toEqual(new Set(["GET /api/references/bases", "GET /api/references/tech-operations?tab=ter&limit=5000"]));
+
+  // another tab opens from what is already read; only what the edited contacts feed is asked for again
+  const switched = db.asked.length;
+  for (const label of [/^Коаксиальные разъёмы/, /^Монтажные провода/, /^Оболочки/, /^Средства измерений/, /^Аппликаторы/, /^Операции/]) {
+    openDbTab(label);
+    await pause(20);
+    expect(screen.queryByText("Загрузка…"), String(label)).toBeNull();
+  }
+  await pause(600);
+  expect(db.asked.slice(switched).sort()).toEqual(["GET /api/references/tech-operations/crimp-codes", "GET /api/references/tech-operations/crimp-targets",
+    "GET /api/techcards/connector-series"]);
+});
+
+it("REF-W11: leaving the section stops the reading of the base; a write after that reads nothing", async () => {
+  const db = serve();
+  const view = render(<ReferencesPage principal={admin} initialTab="ter" />);
+  await waitFor(() => expect(db.asked.length).toBeGreaterThan(3));
+  view.unmount();
+  const left = db.asked.length;
+  await pause(500);
+  expect(db.asked.length).toBeLessThanOrEqual(left + 1); // at most what was already on its way
+});
+
+it("a refused cell shows the fresh value at once and keeps what was typed", async () => {
+  const db = serve();
+  render(<ReferencesPage principal={admin} initialTab="ter" />);
+  await screen.findByText("SEH-1");
+  await loaded();
+  db.rows[0].fields[STRIP] = "9,9";
+  typeInCell(cellOf("SEH-1", STRIP), "3,1");
+  expect(await screen.findByText(/Ячейку уже поменяли/)).toBeInTheDocument();
+  expect(within(cellOf("SEH-1", STRIP)).getByRole("textbox")).toHaveValue("3,1");
+  fireEvent.keyDown(within(cellOf("SEH-1", STRIP)).getByRole("textbox"), { key: "Escape" });
+  await waitFor(() => expect(cellOf("SEH-1", STRIP)).toHaveTextContent("9,9"));
+});
+
+const pairs = (...list: Array<[string, string]>): ReferenceMaps => ({ suppliers: list.map(([key, value]) => ({ key, value })), countries: [], gost_awg: [] });
+
+it("MISS-1: a save over a colleague's rows keeps the typed ones, takes the fresh rows under them and saves both", async () => {
+  const db = serve([], pairs(["a.ru", "А"], ["b.ru", "Б"]));
+  render(<ReferencesPage principal={admin} initialTab="suppliers" />);
+  await screen.findByText("a.ru");
+  db.maps = pairs(["a.ru", "АА"], ["b.ru", "Б"], ["чужой.рф", "Чужой"]); // the second tab
+  typeInCell(screen.getByText("А", { selector: "td" }), "А2");
+  typeInCell(screen.getByText("Б", { selector: "td" }), "Б2");
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 2\sправки/ }));
+  const refusal = await screen.findByText("Не сохранено: пока вы правили, таблицу изменили.");
+  expect(refusal.closest("[role=alert]")).toHaveTextContent("«a.ru»: было «А», стало «АА»");
+  expect(refusal.closest("[role=alert]")).toHaveTextContent("добавлено «чужой.рф» → «Чужой»");
+  expect(screen.getByText("Б2", { selector: "td" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Сохранить/ })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Взять свежие строки, мои правки оставить" }));
+  expect(await screen.findByText("чужой.рф")).toBeInTheDocument();
+  expect(screen.getByText(/у коллеги «АА», у вас «А2»/)).toBeInTheDocument();
+  expect(db.puts).toHaveLength(1); // the person saves, not the merge
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 2\sправки/ }));
+  expect(await screen.findByText("Справочники сохранены целиком")).toBeInTheDocument();
+  expect(db.maps.suppliers).toEqual(pairs(["a.ru", "А2"], ["b.ru", "Б2"], ["чужой.рф", "Чужой"]).suppliers);
+  expect(hasUnsaved()).toBe(false);
+});
+
+it("MISS-1: the typed rows go only when the person says so", async () => {
+  const db = serve([], pairs(["a.ru", "А"]));
+  render(<ReferencesPage principal={admin} initialTab="suppliers" />);
+  await screen.findByText("a.ru");
+  db.maps = pairs(["a.ru", "АА"]);
+  typeInCell(screen.getByText("А", { selector: "td" }), "А2");
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Отбросить мои правки" }));
+  expect(await screen.findByText("АА", { selector: "td" })).toBeInTheDocument();
+  expect(screen.queryByText("А2")).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Сохранить/ })).toBeNull();
+});
+
+it("REF-W16: «+ Запись» opens the new row's first cell, also under a search; a half-filled row is refused by its name", async () => {
+  const db = serve([], pairs(["a.ru", "А"], ["b.ru", "Б"]));
+  const seen = vi.fn();
+  Element.prototype.scrollIntoView = seen;
+  render(<ReferencesPage principal={admin} initialTab="suppliers" />);
+  await screen.findByText("a.ru");
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "b.ru" } });
+  await waitFor(() => expect(screen.queryByText("a.ru")).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "+ Запись" }));
+  const input = await waitFor(() => screen.getAllByRole("row").at(-1)!.querySelector("td input") as HTMLInputElement);
+  expect(input).not.toBeNull();
+  expect(input).toHaveFocus();
+  expect(seen).toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: "nokey.ru" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await screen.findByText("nokey.ru");
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1\sправку/ }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("строка «nokey.ru»: не заполнено «Поставщик»");
+  expect(screen.getByText("nokey.ru").closest("tr")).toHaveClass("rf-row-half");
+  expect(db.puts).toEqual([]);
+  typeInCell(within(screen.getByText("nokey.ru").closest("tr")!).getAllByRole("cell")[1], "Поставщик Н");
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить/ }));
+  await waitFor(() => expect(db.puts).toHaveLength(1));
+});
+
+it("REF-W12 / REF-W04: the equipment form says the refusal in its window and asks before it drops the input", async () => {
+  serve();
+  render(<ReferencesPage principal={admin} initialTab="ob" />);
+  fireEvent.click(await screen.findByRole("button", { name: "+ Запись" }));
+  const form = () => screen.getByRole("dialog", { name: "Правка оборудования" });
+  await waitFor(() => expect(within(form()).getByLabelText("Инв. номер")).toHaveValue("ОБ.105"));
+  expect(within(form()).getAllByRole("button").map((button) => button.textContent).filter((text) => /Отмена|Сохранить/.test(text ?? ""))).toEqual(["Отмена", "Сохранить запись"]);
+  fireEvent.click(within(form()).getByRole("button", { name: "Сохранить запись" }));
+  expect(await within(form()).findByRole("alert")).toHaveTextContent("Не сохранено: Наименование: заполните");
+  expect(screen.getAllByRole("alert")).toHaveLength(1); // not in the banner of the page too
+  // nothing typed (the number is the server's proposal): it closes at once, the refusal goes with it
+  fireEvent.click(within(form()).getByRole("button", { name: "Отмена" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "+ Запись" }));
+  expect(within(form()).queryByRole("alert")).toBeNull();
+  fireEvent.change(within(form()).getByLabelText("Наименование"), { target: { value: "Новый станок" } });
+  expect(hasUnsaved()).toBe(true);
+  fireEvent.keyDown(form(), { key: "Escape" });
+  expect(await screen.findByText("Уйти без сохранения?")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Вернуться к правкам" }));
+  expect(within(form()).getByLabelText("Наименование")).toHaveValue("Новый станок");
+  fireEvent.click(within(form()).getByRole("button", { name: "Отмена" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Уйти без сохранения" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(hasUnsaved()).toBe(false);
+});
+
+it("REF-W13: the article first, the maker, series and pitch once in the heading; a contact sold by the bag is named by the bag article", async () => {
+  serve([row("t1", "SEH-1"), row("t2", "", { [BAG]: "BEH-2", [STRIP]: "" })]);
+  render(<ReferencesPage principal={admin} initialTab="ter" />);
+  await screen.findByText("SEH-1");
+  expect(heads().slice(0, 6)).toEqual(["Артикул контакта (катушка)", "Тип контакта", "Аппликатор", STRIP, "AWG", "Обжим: AWG │ по жиле, мм │ по изоляции, мм │ отрыв, Н"]);
+  expect(blockLines()).toEqual(["JST EH серия EHR · шаг 2,5 мм · 2"]);
+  expect(screen.getByText("пакет").closest("td")).toHaveTextContent("BEH-2 пакет");
+  // an empty cell is «—» in every column (REF-W24)
+  expect(within(screen.getByText("пакет").closest("tr")!).getAllByRole("cell").slice(0, 4).map((cell) => cell.textContent)).toEqual(["BEH-2 пакет", "гнездо", "—", "—"]);
+});
+
+const OLD_HIDDEN = [CRIMP, "От AWG", "До AWG", "__source"];
+const stored = (view: object) => window.localStorage.setItem("erp-table:db:ter", JSON.stringify(view));
+
+it("REF-W13: a copy of the old default gives way to the new one; a view a person set stays, column by column", async () => {
+  serve();
+  const known = [...COLUMNS, "__crimp", "__awg", "__source"];
+  stored({ hidden: OLD_HIDDEN, known, sort: null, preset: "", foldedBlocks: ["JST GH"] });
+  const first = render(<ReferencesPage principal={admin} initialTab="ter" />);
+  await screen.findByText("SEH-1");
+  expect(heads()).not.toContain("Производитель");
+  expect(JSON.parse(window.localStorage.getItem("erp-table:db:ter")!).foldedBlocks).toEqual(["JST GH"]);
+  first.unmount();
+
+  // «Производитель» turned on afterwards is a choice: it is not taken for the old default at the next opening
+  stored({ hidden: OLD_HIDDEN, known, layout: "article-first" });
+  const second = render(<ReferencesPage principal={admin} initialTab="ter" />);
+  await screen.findByText("SEH-1");
+  expect(heads()).toContain("Производитель");
+  second.unmount();
+
+  // an order of one's own, or another set of columns
+  for (const own of [{ hidden: OLD_HIDDEN, known, order: ["Производитель", ...known.filter((key) => key !== "Производитель")] }, { hidden: [...OLD_HIDDEN, STRIP], known }]) {
+    stored(own);
+    const view = render(<ReferencesPage principal={admin} initialTab="ter" />);
+    await screen.findByText("SEH-1");
+    expect(heads()).toContain("Производитель");
+    expect(heads().includes(STRIP)).toBe(!own.hidden.includes(STRIP));
+    if ("order" in own) expect(heads()[0]).toBe("Производитель");
+    view.unmount();
+  }
+});
+
+it("REF-W13: the view saved for everybody stands as it was saved, its order and its columns", async () => {
+  const db = serve();
+  const order = ["Производитель", "Шаг разьема", REEL, "До AWG", "От AWG", "__crimp"];
+  db.view = { ter: [...order.map((key) => ({ key, visible: true })), ...COLUMNS.filter((key) => !order.includes(key)).map((key) => ({ key, visible: false })), { key: "__awg", visible: false }] };
+  render(<ReferencesPage principal={admin} initialTab="ter" />);
+  await screen.findByText("SEH-1");
+  await waitFor(() => expect(heads()).toEqual(["Производитель", "Шаг разъёма, мм", "Артикул контакта (катушка)", "До AWG", "От AWG", "Обжим: AWG │ по жиле, мм │ по изоляции, мм │ отрыв, Н"]));
+});
