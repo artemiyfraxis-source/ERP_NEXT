@@ -81,7 +81,11 @@ export async function readUpdFile(shipmentId: string, file: File, signal?: { sto
   }
 }
 
-export interface AttachedUpd { shipment: Shipment; recognised: boolean; number: string; date: string; fresh: boolean }
+export interface AttachedUpd { shipment: Shipment; recognised: boolean; number: string; date: string; fresh: boolean;
+  /** Среди листов — не УПД: файл приложен, № и дату сервер не внёс — его словами, почему. */
+  remark?: string }
+/** Среди листов документа есть не УПД (`foreign` ответа чтения): № и даты из него не будет, спрашивать о них не о чем. */
+export const hasForeign = (answer: WarehouseReceiptScan) => Boolean((answer as { foreign?: unknown }).foreign);
 /** «Загрузить» файл УПД: читаем, вносим файл, № и дату одним запросом. Другой уже внесённый № молча не затирается:
  *  `ask(внесённый, найденный)` — «заменить?» (сервер при гонке тоже отвечает конфликтом). Не прочиталось — файл всё равно
  *  прикладывается, № и дата остаются «внести». */
@@ -94,13 +98,14 @@ export async function attachUpdFile(shipment: Shipment, file: File, ask: (typed:
   }
   const found = (answer.recognised.upd_number ?? "").trim();
   const typed = shipment.upd_number.trim();
-  let number: "replace" | "keep" = found && typed && typed !== found && !await ask(typed, found) ? "keep" : "replace";
+  let number: "replace" | "keep" = hasForeign(answer) || found && typed && typed !== found && !await ask(typed, found) ? "keep" : "replace";
   let result = await applyUpdAnswer(shipment, answer, number, isEdoFile(file) || shipment.upd_type === "ЭДО");
   if (result.status === "conflict") {
     number = await ask(result.current, result.found) ? "replace" : "keep";
     result = await applyUpdAnswer(shipment, answer, number, isEdoFile(file) || shipment.upd_type === "ЭДО");
   }
   if (result.status === "conflict") throw new Error("Отгрузка изменилась — данные обновлены, повторите");
+  if (result.remark) return { shipment: result.shipment, recognised: false, number: "", date: "", fresh: false, remark: result.remark };
   const taken = number === "replace" && Boolean(found);
   return { shipment: result.shipment, recognised: true, number: taken ? found : "", date: taken ? answer.recognised.upd_date ?? "" : "", fresh: taken };
 }

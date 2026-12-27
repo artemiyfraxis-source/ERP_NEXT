@@ -30,9 +30,10 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from io import BytesIO
 from uuid import UUID
 
 from fastapi import Request
@@ -48,7 +49,7 @@ from app.workflows.edo_receipt import EdoDelivery
 from app.workflows.seller_inn import seller_inn
 from app.workflows.stock_receipt import known_articles, upd_document
 
-from . import receipt_learning, receipt_llm
+from . import receipt_learning, receipt_llm, scan_foreign
 from .application import UnitOfWork
 from .domain import RECEIPT_SCAN_PATH, ReceiptConflict, WarehouseValidationError
 from .infrastructure import StockLotRow, WarehouseReceiptFileRow, WarehouseReceiptRow
@@ -267,6 +268,7 @@ class Kept:
     shown: str = "new"
     rows: int = 0
     rows_before: int = 0
+    passed: ScanReading | None = None  # a new reading the old one was kept over
 
 
 def _settled(session, file_id: UUID) -> bool:
@@ -292,7 +294,7 @@ def keep_reading(uow: UnitOfWork, file_id: UUID, new: ScanReading, in_time: bool
         shown, remark = (new, "") if old is None else better_reading(old, new)
         rows = {"rows": len(new.lines), "rows_before": len(old.lines) if old else 0}
         if shown is old:
-            return Kept(shown, remark, shown="old", **rows)
+            return Kept(shown, remark, shown="old", passed=new, **rows)
         if not in_time and _settled(uow.session, file_id):
             return Kept(shown, ". ".join(filter(None, (SETTLED, remark))), settled=True, **rows)
         uow.receipts.keep_recognition(file_id, reading_json(shown))
@@ -415,6 +417,16 @@ def pick_up_lost(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, no
     return None
 
 
+def _page_count(uow_factory: Callable[[], UnitOfWork], file_id: UUID) -> int:
+    from pypdf import PdfReader
+
+    found = scan_file(uow_factory(), file_id)
+    try:
+        return len(PdfReader(BytesIO(found[1])).pages) if found else 1
+    except Exception:  # noqa: BLE001 — pypdf raises many types; the merge itself has read the file
+        return 1
+
+
 def recognise_job(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, job: ScanJob,
                   pages: list[UUID] | None = None, now: datetime | None = None, *, picked_up: bool = False) -> bool:
     """The background task: the done job's file read (or, for a merge, its sheets' kept readings combined), the
@@ -441,6 +453,8 @@ def recognise_job(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, j
                 settings.append(llm_config(uow_factory))
             return settings[0]
 
+        readings: list[ScanReading] = []
+        sheets = [(page, _page_count(uow_factory, page)) for page in pages or ()]
         try:
             if job.reread:
                 kept = _read_again(uow_factory, job.file_id, config, started)
@@ -455,19 +469,26 @@ def recognise_job(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, j
             answer = {**answer, "note": ". ".join(filter(None, (kept.remark, answer["note"]))),
                       **({"settled": True} if kept.settled else {}),
                       **({"reread": {"shown": kept.shown, "rows": kept.rows, "rows_before": kept.rows_before}} if job.reread else {})}
+            with uow_factory() as uow:  # a sheet that is no УПД (`scan_foreign`)
+                asked, document = scan_foreign.question(uow.session, job.file_id, answer, readings or list(filter(None, [kept.reading])), sheets, kept.passed)
+            answer = {**answer, **({"foreign": asked} if asked else {}), **({scan_foreign.KEPT: document} if document else {})}
         except Exception:  # noqa: BLE001 — the storekeeper fills the delivery by hand rather than waits forever
             log.exception("Распознавание скана УПД по заданию %s не удалось", job.id)
             answer = {"scan_file": link, "recognised": recognised_dict(RecognisedUpd()), "lines": [], "note": FAILED,
-                      "failure": failure(ScanReading(RecognisedUpd(), causes=(Cause("crashed", SERVER),)))}
+                      "failure": failure(ScanReading(RecognisedUpd(), causes=(Cause("crashed", SERVER),))),
+                      **({scan_foreign.KEPT: {"glued": [[str(sheet), count] for sheet, count in sheets]}} if sheets else {})}
         save_result(uow_factory(), job.id, json.dumps(answer, ensure_ascii=False))
         return True
 
 
 def job_view(job: ScanJob) -> dict:
     """The job as the screen polls it: `result` once stored; `recognising` — done, the answer is being made."""
+    result = json.loads(job.result) if job.result else None
+    if result:
+        result.pop(scan_foreign.KEPT, None)  # the server's own notes of the file
     return {
         "id": str(job.id), "status": job.status, "error": job.error,
-        "result": json.loads(job.result) if job.result else None,
+        "result": result,
         "recognising": job.status == DONE and not job.result,
         "scan_file": f"{RECEIPT_SCAN_PATH}{job.file_id}" if job.file_id else "",
     }
