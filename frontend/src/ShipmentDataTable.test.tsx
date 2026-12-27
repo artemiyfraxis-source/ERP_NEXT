@@ -49,8 +49,39 @@ it("columns follow the mock, no «Срок»; empty required cells are «вне�
 
 const heads = () => screen.getAllByRole("columnheader").map((head) => head.textContent);
 
+/** УПД есть, не хватает только трека: ERP его примет — это работа склада. */
+const onlyTrack = () => ship({ upd_number: "У-1", upd_url: "/f", missing_ship: ["трек-номер"], ready_for_track: true } as Partial<DispatchShipment>);
+it("INT-13: until ERP takes the track it is nobody's gap: the storekeeper has nothing to fill, the manager has the УПД", () => {
+  const view = render(<ShipmentDataTable shipments={[ship()]} rights={{ canManage: false, canWarehouse: true }} reload={vi.fn()} />);
+  expect(chip("Открытые")).toHaveAttribute("aria-pressed", "true");
+  expect(document.querySelector('td.gap-cell[data-key="track_number"]')).toBeNull();
+  view.unmount();
+  render(<ShipmentDataTable shipments={[ship()]} rights={manager} reload={vi.fn()} />);
+  expect(heads().slice(3, 5)).toEqual(["№ УПД", "Файл"]);
+});
+
+it("INT-13: the empty track cell does not open while the track must wait and says why; it opens once ERP takes the track", () => {
+  const early = (over: Partial<DispatchShipment>) => ship({ ready_for_track: false, ...over } as Partial<DispatchShipment>);
+  const cell = () => document.querySelector<HTMLElement>('td[data-key="track_number"]')!;
+  const both = { canManage: true, canWarehouse: true };
+  for (const [shipment, why] of [[early({}), "после УПД"], [early({ upd_number: "У-1", upd_url: "/f", missing_ship: ["адрес доставки", "трек-номер"] }), "после данных отправки"],
+    [early({ status: "Собрана" }), "после упаковки"]] as const) {
+    const view = render(<ShipmentDataTable shipments={[shipment]} rights={both} reload={vi.fn()} />);
+    expect(cell()).toHaveTextContent(new RegExp(`^${why}$`));
+    fireEvent.click(cell());
+    expect(cell().querySelector("button, input")).toBeNull();
+    view.unmount();
+  }
+  const view = render(<ShipmentDataTable shipments={[onlyTrack()]} rights={both} reload={vi.fn()} />);
+  expect(within(cell()).getByRole("button", { name: /^внести: Трек-номер/ })).toBeInTheDocument();
+  view.unmount();
+  // Записанный трек виден как есть, даже если остальное ещё не внесено.
+  render(<ShipmentDataTable shipments={[early({ track_number: "1048237716" })]} rights={both} reload={vi.fn()} />);
+  expect(cell()).toHaveTextContent("1048237716");
+});
+
 it("the columns a person has to fill come first: the storekeeper's «Трек», nothing moved for a viewer without rights", () => {
-  render(<ShipmentDataTable shipments={[ship()]} rights={{ canManage: false, canWarehouse: true }} reload={vi.fn()} />);
+  render(<ShipmentDataTable shipments={[onlyTrack()]} rights={{ canManage: false, canWarehouse: true }} reload={vi.fn()} />);
   expect(heads().slice(0, 4)).toEqual(["Проект", "PL", "Этап", "Трек"]);
   cleanup();
   render(<ShipmentDataTable shipments={[ship()]} rights={{ canManage: false, canWarehouse: false }} reload={vi.fn()} />);
@@ -184,7 +215,7 @@ it("«Мои действия» keeps rows with gaps of my role, «Открыт�
   fireEvent.change(screen.getByLabelText("Поиск по данным отправок"), { target: { value: "111К" } });
   expect(screen.queryByText("PL9-1")).not.toBeInTheDocument();
   expect(screen.getByText("PL1-1")).toBeInTheDocument();
-  view.rerender(<ShipmentDataTable shipments={[ship()]} rights={warehouse} reload={vi.fn()} />);
+  view.rerender(<ShipmentDataTable shipments={[onlyTrack()]} rights={warehouse} reload={vi.fn()} />);
   fireEvent.change(screen.getByLabelText("Поиск по данным отправок"), { target: { value: "" } });
   expect(screen.getByText("PL663К.1-5")).toBeInTheDocument(); // у склада есть пустой трек
   expect(screen.getByRole("button", { name: /^внести: Трек-номер/ })).toBeInTheDocument();
@@ -271,7 +302,7 @@ it("INT-10: a storekeeper with nothing to enter sees the open shipments at once;
 });
 
 it("INT-10: with own actions the table starts on them; a viewer has no «Мои действия»", () => {
-  const view = render(<ShipmentDataTable shipments={[ship()]} rights={storekeeper} reload={vi.fn()} />);
+  const view = render(<ShipmentDataTable shipments={[onlyTrack()]} rights={storekeeper} reload={vi.fn()} />);
   expect(chip("Мои действия")).toHaveAttribute("aria-pressed", "true");
   view.unmount();
   render(<ShipmentDataTable shipments={[ship()]} rights={{ canManage: false, canWarehouse: false }} reload={vi.fn()} />);

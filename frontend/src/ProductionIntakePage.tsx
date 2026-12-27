@@ -1,8 +1,10 @@
-import { NOTHING, ServerSaid, serverWords, type Result } from "./ServerSaid";
+import { OutcomeLines, useOutcomes, type About } from "./actionOutcomes";
+import { serverWords } from "./ServerSaid";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, failureText, shippingApi, type ItemAddressee, type Principal, type ProjectAddressee, type ProjectForecast, type Shipment } from "./api";
 import { DispatchCard } from "./DispatchCard";
-import type { DispatchStage } from "./dispatchStage";
+import { shipmentStageLabel, type DispatchStage } from "./dispatchStage";
+import { useLeaveAsk } from "./EditSection";
 import { IntakePositions } from "./IntakePositionsWindow";
 import { ItemDeliveryWindow } from "./ProjectData";
 import { formatNumber, NBSP, plural } from "./format";
@@ -18,7 +20,7 @@ import { printResultText, useAgentStatus, type PrintResult } from "./LabelPrint"
 import { PackWindow } from "./PackWindow";
 import { BeyondOrderWindow, beyondOrder, type BeyondOrder } from "./BeyondOrderWindow";
 import { PrintSetupWindow } from "./PrintSetupWindow";
-import { NoUpdWindow, onlyUpdBlocks, ShipWithoutDataWindow, type CardRights, type Mutate } from "./ShipmentCard";
+import { NoUpdWindow, onlyUpdBlocks, ShipWithoutDataWindow, type CardRights, type Mutate, type Report } from "./ShipmentCard";
 import { FinishedStockIntakeWindow } from "./FinishedStockIntakeWindow";
 import { JournalView, useDocLink } from "./ShipmentJournal";
 import { ShipmentRequestWindow } from "./ShipmentRequestWindow";
@@ -42,7 +44,7 @@ const LOST_LINK = "Отправка из ссылки не найдена — в
 const TAB_COLUMN: Record<string, ColumnId> = { waiting: "production", production: "production", ready: "production", accepted: "accepted", stock: "accepted", pack: "accepted",
   packed: "packed", shipments: "packed", to_ship: "to_ship", ship: "to_ship", shipped: "shipped", done: "shipped" };
 type IntakeRow = ApiIntakeRow & { pack_auto_allowed?: boolean };
-type Opened = { kind: "pack"; project: string } | { kind: "noupd" | "bare"; shipment: DispatchShipment };
+type Opened = { kind: "pack"; project: string; /** Из меню или с карточки этой отправки: добавляют в неё; `aimed` растёт, когда открытое окно позвали снова. */ shipmentId?: string; aimed?: number } | { kind: "noupd" | "bare"; shipment: DispatchShipment };
 type RollingBack = { row: IntakeRow; act: IntakeAct; onStock: number };
 
 const TOAST_MS = 6000;
@@ -120,12 +122,12 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const [itemAddressees, setItemAddressees] = useState<Record<string, ItemAddressee[]>>({});
   const [deliveryEdit, setDeliveryEdit] = useState<{ project: string; items: ItemAddressee[] } | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const [error, setError] = useState("");
+  /** Список не прочитан: снимает его удачное чтение, а не чьё-то действие. */
+  const [loadError, setLoadError] = useState("");
+  /** Чем кончились действия экрана и карточки: у каждого — своя строка (`actionOutcomes.tsx`). */
+  const outcomes = useOutcomes();
   /** Отправки из ссылки нет: говорим об этом, а доска работает. */
   const [lostLink, setLostLink] = useState("");
-  /** Итог действия; `open` — отправка, которую оно завело: её открывают прямо отсюда. */
-  const [result, setResult] = useState<Result & { open?: string }>(NOTHING);
-  const setNotice = (done: string, said: string[] = []) => setResult({ done, said });
   const [busy, setBusy] = useState("");
   // «Больше заказа» при пакетной упаковке: окно ERP, ответ — «Отгрузить больше заказа» (true) или «Вернуться» (false).
   const [beyondAsk, setBeyondAsk] = useState<{ info: BeyondOrder; answer: (ok: boolean) => void } | null>(null);
@@ -141,6 +143,8 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const [label, setLabel] = useState<Label | null>(null);
   const [projectData, setProjectData] = useState<{ project: string; stage: DispatchStage } | null>(null);
   const [forecasts, setForecasts] = useState<Record<string, ProjectForecast>>({});
+  const [raised, setRaised] = useState(0);
+  const [leaveCard, leaveCardWindow] = useLeaveAsk();
   const [permissionProject, setPermissionProject] = useState<{ project: string; items?: string[] } | null>(null);
   const pageRef = useRef<HTMLElement>(null);
   const userId = principal.user.id;
@@ -194,11 +198,11 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
         }
       }
       if (turn !== reloads.current) return;
-      setRows(loadedRows); setShipments(loadedShipments); setError("");
+      setRows(loadedRows); setShipments(loadedShipments); setLoadError("");
       setAddressees(addresseeResult.addressees ?? []);
       setItemAddressees(deliveries);
     } catch (reason) {
-      if (turn === reloads.current) setError(failureText(reason, "Не удалось загрузить список КБ в работе"));
+      if (turn === reloads.current) setLoadError(failureText(reason, "Не удалось загрузить список КБ в работе"));
     } finally { if (turn === reloads.current) setLoaded(true); }
   }
   function forgetLink(words: string) {
@@ -249,22 +253,16 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     printChain.current = next;
     return next;
   }
-  const mutate: Mutate = (key, operation, message) => mutateFor("", key, operation, message);
-  /** `about` — чья это отправка: отказ называет её сам, даже если карточку успели сменить. */
-  async function mutateFor(about: string, ...[key, operation, message]: Parameters<Mutate>): Promise<boolean> {
-    if (busy) return false;
-    setBusy(key); setError(""); setNotice("");
-    try {
-      const answer = await operation();
-      const outcome = typeof message === "string" ? message : message(answer);
-      if (typeof outcome === "string") setNotice(outcome, serverWords(answer)); else if ("partial" in outcome) setNotice(outcome.partial); else setResult(outcome);
-      await reload(); return true;
-    }
-    catch (reason) { setError((about ? `${about}: ` : "") + failureText(reason, "Операция не выполнена")); return false; }
-    finally { setBusy(""); }
+  const aboutOf = (shipment: Shipment): About => ({ id: shipment.id, title: shipmentTitle(shipment) });
+  async function mutateFor(shipment: Shipment, ...[key, operation, message]: Parameters<Mutate>): Promise<void> {
+    if (busy) return;
+    setBusy(key);
+    try { await outcomes.run(key, aboutOf(shipment), operation, message, reload); } finally { setBusy(""); }
   }
-  async function rolledBack(message: string) { setRollingBack(null); setError(""); setNotice(message); await reload(); }
-  async function accepted(pieceCount: number) { setAccepting(null); setError(""); setNotice(`Принято на склад: ${pieceCount} шт`); await reload(); }
+  /** Итог маленького окна доски, которое уже закрылось. */
+  const reportOf = (key: string, shipment: Shipment): Report => async (told) => { outcomes.tell(`${key}:${shipment.id}`, aboutOf(shipment), told); await reload(); };
+  async function rolledBack(message: string) { setRollingBack(null); outcomes.begin(); outcomes.tell("rollback", undefined, { done: message }); await reload(); }
+  async function accepted(pieceCount: number) { setAccepting(null); outcomes.begin(); outcomes.tell("accept", undefined, { done: `Принято на склад: ${pieceCount} шт` }); await reload(); }
 
   /** «Упаковать все разрешённые КБ» проекта: каждая КБ — на своё разрешение; по одной отправке на группу доставки, как в окне упаковки. */
   async function packAll(project: string, list: Array<{ kb: IntakeRow; quantity: number }>, skipped: number) {
@@ -280,7 +278,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       + (buckets.size > 1 ? ` У КБ разные данные доставки — будет ${buckets.size} отправки, по одной на группу.` : "")
       + (skipped ? ` Без разрешения пропущено: ${skipped} КБ.` : "");
     if (!window.confirm(question)) return;
-    setBusy(`bulk-pack:${project}`); setError(""); setNotice("");
+    setBusy(`bulk-pack:${project}`); outcomes.begin();
     const failed: string[] = []; const said = new Set<string>();
     let packedKb = 0; let packedPieces = 0;
     for (const entries of buckets.values()) {
@@ -306,9 +304,10 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
         failed.push(`${entries.map((entry) => entry.kb.item_index).join(", ")}: ${failureText(reason, "не упаковано")}`);
       }
     }
-    if (packedKb) setNotice(`Упаковано ${packedKb} КБ · ${formatNumber(round2(packedPieces))} шт`, [...said]);
+    outcomes.tell(`pack:${project}`, { id: `p:${project}`, title: project }, { said: [...said],
+      ...(packedKb ? { done: `Упаковано ${packedKb} КБ · ${formatNumber(round2(packedPieces))} шт` } : {}),
+      ...(failed.length ? { error: `Не упаковано ${list.length - packedKb} КБ — ${failed.join("; ")}` } : {}) });
     await reload();
-    if (failed.length) setError(`Не упаковано ${list.length - packedKb} КБ — ${failed.join("; ")}`);
     setBusy("");
   }
 
@@ -329,22 +328,23 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     const question = `Отгрузить ${count}${scope}: ${ready.map((shipment) => `${shipmentTitle(shipment)} (${shipmentSize(shipment)})`).join("; ")}?`
       + (others.length ? ` Отправка уезжает целиком: ${others.join("; ")}.` : "");
     if (!window.confirm(question)) return false;
-    setBusy("bulk-ship"); setError(""); setNotice("");
-    let shippedCount = 0; const failed: string[] = []; const said: string[] = [];
+    setBusy("bulk-ship"); outcomes.begin();
+    const gone: DispatchShipment[] = []; const said: string[] = [];
     for (const [index, shipment] of ready.entries()) {
       setShipProgress({ done: index, total: ready.length });
       try {
-        const answer = await shippingApi.action(shipment.id, "ship", shipment.version); shippedCount += 1;
+        const answer = await shippingApi.action(shipment.id, "ship", shipment.version);
+        gone.push(shipment); outcomes.drop(`ship:${shipment.id}`);  // уехала — её прежний отказ снят
         said.push(...serverWords(answer).map((text) => `${shipmentTitle(shipment)}: ${text}`));  // уехала, но не закрылась — почему
       }
-      catch (reason) { failed.push(`${shipmentTitle(shipment)}: ${failureText(reason, "не отгружена")}`); }
+      catch (reason) { outcomes.tell(`ship:${shipment.id}`, aboutOf(shipment), { error: failureText(reason, "не отгружена") }); }
     }
     setShipProgress(null);
-    if (shippedCount) setNotice(shippedText(shippedCount) + (ready.length === 1 ? `: ${shipmentTitle(ready[0])}` : ""), said);
+    if (gone.length === 1) outcomes.tell(`ship:${gone[0].id}`, aboutOf(gone[0]), { done: `${shippedText(1)}: ${shipmentTitle(gone[0])}`, said });
+    else if (gone.length) outcomes.tell("ship", undefined, { done: shippedText(gone.length), said });
     await reload();
-    if (failed.length) setError(ready.length === 1 ? `Не отгружена ${failed[0]}` : `Не отгружено ${failed.length} — ${failed.join("; ")}`);
     setBusy("");
-    return shippedCount > 0;
+    return gone.length > 0;
   }
 
   /** Окно приёмки только для переданных КБ: у сданных цехом — их штуки, у остальных поле пустое. */
@@ -352,8 +352,8 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     const plan = acceptPlan(kbs, piecesReady);
     if (plan.rows.length) setAccepting(plan as typeof plan & { rows: IntakeRow[] });
   }
-  /** Итог прошлого действия в чужую карточку не переходит: он был о другом. */
-  const clearSaid = () => { setError(""); setResult(NOTHING); setLostLink(""); clearDocError(); };
+  /** Прочитанная удача в другую карточку не переходит; отказы стоят, пока своё действие не удастся или их не закроют, и названы. */
+  const clearSaid = () => { outcomes.begin(); setLostLink(""); };
   const openCardOf = (id: string, focus: FocusField | null = null) => { clearSaid(); setCard({ id, focus }); };
   const openCard = (target: BoardCard, focus: FocusField | null = null) => openCardOf(target.id, focus);
   function closeCard() {
@@ -370,10 +370,11 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
         acceptKbs(acceptable(target, piecesReady));
         return;
       }
-      case "pack": setOpened({ kind: "pack", project: target.project }); return;
+      // Окно упаковки уже открыто под карточкой — возвращаемся к нему: набранное в нём цело, а адрес — отправка этой карточки.
+      case "pack": if (opened?.kind === "pack") leaveCard(() => { closeCard(); if (shipment) setOpened({ ...opened, shipmentId: shipment.id, aimed: (opened.aimed ?? 0) + 1 }); }, target.shipment?.id); else setOpened({ kind: "pack", project: target.project.split(" + ")[0], shipmentId: shipment?.id }); return;
       case "permit": setPermissionProject({ project: target.project, items: action.items }); return;
-      case "make-pl": if (shipment) void mutateFor(title, `pl:${shipment.id}`, () => shippingApi.issueDocument(shipment.id, shipment.version, "pl"), `PL сформирован: ${title}`); return;
-      case "make-dn": if (shipment) void mutateFor(title, `dn:${shipment.id}`, () => shippingApi.issueDocument(shipment.id, shipment.version, "dn"), `DN сформирован: ${title}`); return;
+      case "make-pl": if (shipment) void mutateFor(shipment, `pl:${shipment.id}`, () => shippingApi.issueDocument(shipment.id, shipment.version, "pl"), `PL сформирован: ${title}`); return;
+      case "make-dn": if (shipment) void mutateFor(shipment, `dn:${shipment.id}`, () => shippingApi.issueDocument(shipment.id, shipment.version, "dn"), `DN сформирован: ${title}`); return;
       case "ship": if (shipment) void shipShipments([shipment]); return;
       default: openCard(target, focusOf(action, shipment));
     }
@@ -383,7 +384,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     const shipment = target.shipment;
     const firstProject = target.project.split(" + ")[0];
     if (shipment) {
-      if (canDispatch && ["Новая", "Собрана", "Упакована"].includes(shipment.status)) items.push({ label: shipment.status === "Упакована" ? "Изменить упаковку…" : "Открыть упаковку…", run: () => setOpened({ kind: "pack", project: firstProject }) });
+      if (canDispatch && ["Новая", "Собрана", "Упакована"].includes(shipment.status)) items.push({ label: shipment.status === "Упакована" ? "Изменить упаковку…" : "Открыть упаковку…", run: () => setOpened({ kind: "pack", project: firstProject, shipmentId: shipment.id }) });
       if (target.column === "packed" || target.column === "accepted") {
         if (canWarehouse && onlyUpdBlocks(shipment) && (shipment.status === "Упакована" || Boolean(shipment.dn_number))) items.push({ label: "Отгрузить без УПД…", run: () => setOpened({ kind: "noupd", shipment }) });
         if (rights.canUnship && shipment.lines.some((line) => num(line.picked) > 0) && shipment.missing_ship.length > 0) items.push({ label: "Отметить отгруженной без данных…", run: () => setOpened({ kind: "bare", shipment }) });
@@ -421,8 +422,15 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const initialFilter = { query: linked.current.get("q") ?? "", gaps: linked.current.get("filter") === "gaps" };
 
   const openShipment = (shipment: Shipment) => openCardOf(`s:${shipment.id}`);
-  const made = result.open ? shipments.find((shipment) => shipment.id === result.open) : undefined;
-  const pageError = error || docError;
+  /** Из окна упаковки: под ним может лежать карточка — этой отправки или другой. Она уступает место, поэтому спрашивает о своей
+   *  несохранённой правке. */
+  const openOverPack = (shipment: Shipment) => {
+    const show = () => { setRaised((turn) => turn + 1); openShipment(shipment); };
+    if (open) leaveCard(show, open.shipment?.id); else show();
+  };
+  /** Свежая отправка для маленького окна доски: после отказа «изменилась» повторяют поверх неё. */
+  const latestOf = (shipment: DispatchShipment) => shipments.find((item) => item.id === shipment.id) ?? shipment;
+  const reads = [{ text: loadError }, { name: "Печать", text: docError, close: clearDocError }];
   const selectedShipment = linkedOnly ? shipments.find((shipment) => shipment.id === linkedOnly) : undefined;
   const journalTools = <div className="seg-tabs sub" role="tablist" aria-label="Вид журнала">
     {JOURNAL_MODES.map(([mode, title]) => <button key={mode} type="button" role="tab" aria-selected={view === mode} className={view === mode ? "on" : undefined} onClick={() => choose(mode)}>{title}</button>)}
@@ -446,10 +454,8 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
         {canSee(principal, "warehouse") && <button type="button" className="secondary small intake-gear" aria-label="Настройка печати" title="Настройка печати" onClick={() => setHeader("printer")}>⚙</button>}
       </div></header>
     {/* Пока открыта карточка, итог действия говорит она: под окном его не видно. */}
-    {!open && pageError && <div className="error-banner" role="alert">{pageError}</div>}
     {lostLink && <div className="error-banner" role="alert">{lostLink}</div>}
-    {!open && <ServerSaid done={result.done} said={result.said} />}
-    {!open && made && <p className="icw-made"><button type="button" className="link-button" onClick={() => openShipment(made)}>Открыть {shipmentTitle(made)}</button></p>}
+    {!open && <OutcomeLines outcomes={outcomes} reads={reads} onOpen={(id) => { const made = shipments.find((shipment) => shipment.id === id); if (made) openShipment(made); }} />}
     {shipProgress && <div className="warning-inline" role="status">Отгружаем {shipProgress.done + 1} из {shipProgress.total}…</div>}
     {!loaded ? <div className="empty">Загрузка…</div> : <>
       {view === "data" && <ShipmentDataTable shipments={shipments} rights={{ canManage, canWarehouse }} reload={reload} onOpen={openShipment} />}
@@ -461,9 +467,10 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
         onOpen={(target) => openCard(target)} onAction={act} menuOf={menuOf} columnTools={columnTools} onJournal={() => choose("journal")} /></div>}
       {label && <PrintToast label={label} onAgain={(grn) => void printLabel(grn)} close={() => setLabel(null)} />}
     </>}
-    {open && <IntakeCardWindow key={open.id} card={open} focus={card?.focus ?? null} busy={Boolean(busy)} docLink={docLink}
+    {open && <IntakeCardWindow key={`${open.id}:${raised}`} card={open} focus={card?.focus ?? null} busy={Boolean(busy)} docLink={docLink}
       rights={{ canEdit: canDispatch, canHistory: rights.canUnship, canWarehouse, canRollback, canManage, viewing: Boolean(principal.viewing) }} freeOf={freeOf}
-      shares={(kb) => actShares(kb, shipments)} piecesReady={piecesReady} onAccept={acceptKbs} onAction={act} onShipment={replaceShipment} onConflict={reload} page={{ error: pageError, result }} onOwnAction={clearSaid}
+      shares={(kb) => actShares(kb, shipments)} piecesReady={piecesReady} onAccept={acceptKbs} onAction={act} onShipment={replaceShipment} onConflict={reload} outcomes={outcomes} reads={reads}
+      stageOf={(id) => { const found = shipments.find((shipment) => shipment.id === id); return found && shipmentStageLabel(found); }}
       onDelivery={deliveryFor} deliveryItems={open.shipment ? undefined : itemAddressees[open.project]} onReload={reload}
       groups={open.shipment ? undefined : deliveryGroups((itemAddressees[open.project] ?? []).filter((item) => open.kbs.some((kb) => kb.item_index === item.item_index)))}
       projectCard={addressees.find((item) => item.project === open.project)} onRollback={(row, rolledAct, onStock) => setRollingBack({ row, act: rolledAct, onStock })} onPrintLabel={(grn) => void printLabel(grn)} close={closeCard} />}
@@ -471,12 +478,13 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     {rollingBack && <RollbackActWindow row={rollingBack.row} act={rollingBack.act} onStock={rollingBack.onStock} close={() => setRollingBack(null)} onDone={rolledBack} />}
     {beyondAsk && <BeyondOrderWindow info={beyondAsk.info} back={() => { beyondAsk.answer(false); setBeyondAsk(null); }}
       confirm={() => { beyondAsk.answer(true); setBeyondAsk(null); }} />}
-    {opened?.kind === "pack" && <PackWindow project={opened.project} rows={projectRows(opened.project)} shipments={projectShips(opened.project)} rights={rights} reload={reload} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} close={() => setOpened(null)} />}
-    {opened?.kind === "noupd" && <NoUpdWindow shipment={opened.shipment} mutate={mutate} close={() => setOpened(null)} />}
-    {opened?.kind === "bare" && <ShipWithoutDataWindow shipment={opened.shipment} gaps={opened.shipment.missing_ship} mutate={mutate} close={() => setOpened(null)} />}
+    {leaveCardWindow}
+    {opened?.kind === "pack" && <PackWindow forShipment={opened.shipmentId} aimed={opened.aimed} onOpenShipment={openOverPack} project={opened.project} rows={projectRows(opened.project)} shipments={projectShips(opened.project)} rights={rights} reload={reload} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} close={() => setOpened(null)} />}
+    {opened?.kind === "noupd" && <NoUpdWindow shipment={latestOf(opened.shipment)} onStale={reload} report={reportOf("noupd", opened.shipment)} close={() => setOpened(null)} />}
+    {opened?.kind === "bare" && <ShipWithoutDataWindow shipment={latestOf(opened.shipment)} gaps={latestOf(opened.shipment).missing_ship} onStale={reload} report={reportOf("bare", opened.shipment)} close={() => setOpened(null)} />}
     {header === "printer" && <PrintSetupWindow kind="intake" readOnly={!canAct(principal, "warehouse")} close={() => setHeader(null)} />}
     {header === "good" && <FinishedStockIntakeWindow onPrintLabel={printLabel} onSaved={reload} close={() => setHeader(null)} />}
-    {header === "request" && <ShipmentRequestWindow reload={reload} close={() => setHeader(null)} onDone={(done, shipment) => { setError(""); setResult({ ...done, open: shipment?.id }); }} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} />}
+    {header === "request" && <ShipmentRequestWindow reload={reload} close={() => setHeader(null)} onDone={(done, shipment) => { outcomes.begin(); outcomes.tell(`request:${shipment?.id ?? ""}`, shipment ? aboutOf(shipment) : undefined, { ...done, open: shipment?.id }); }} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} />}
     {permissionProject && <PackingPermissionWindow project={permissionProject.project} items={permissionProject.items} editable={canDispatch} close={() => setPermissionProject(null)} saved={reload} />}
     {projectData && <DispatchCard project={projectData.project} stage={projectData.stage} customer={head[projectData.project]?.customer} canEdit={canDispatch} onSaved={() => void reload()} close={() => setProjectData(null)} />}
     {deliveryEdit && <ItemDeliveryWindow project={deliveryEdit.project} items={deliveryEdit.items} close={() => setDeliveryEdit(null)} onSaved={reload} />}

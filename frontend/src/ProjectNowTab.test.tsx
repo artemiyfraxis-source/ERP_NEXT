@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectNowTab } from "./ProjectNowTab";
 import { kitsetsApi, type KitsetAssembly, type KitsetCard } from "./api";
 import type { ProjectNow, ProjectNowKb } from "./projectsApi";
@@ -42,8 +42,11 @@ const shipment = (id: string, status: string, picked: string, extra: Record<stri
 });
 
 describe("ProjectNowTab", () => {
+  afterEach(() => { vi.useRealTimers(); });
   beforeEach(() => {
     vi.restoreAllMocks();
+    // Доска показывает отгруженное за 30 дней: «сегодня» тестов — постоянное, иначе отправка 08.12 с 08.01 пропадёт из таблицы.
+    vi.useFakeTimers({ now: new Date("2026-12-27T10:00:00Z"), toFake: ["Date"] });
     window.history.replaceState({}, "", "/?section=projects&project=614К.1");
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = decodeURIComponent(String(input));
@@ -94,7 +97,21 @@ describe("ProjectNowTab", () => {
     expect(sent).toHaveTextContent("08.12.2026");
     expect(sent).toHaveTextContent("СДЭК-1048822031");
     expect(sent).toHaveTextContent("№ УПД-0614/1");
-    expect(within(block).getByText("PL614К.1-2").closest("tr")).toHaveTextContent("Упакована");
+    expect(within(block).getByText("PL614К.1-2").closest("tr")).toHaveTextContent("Упаковано");
+  });
+
+  it("names the stage of a shipment as the board does: word, colour, the record status in the hint", async () => {
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => String(input).startsWith("/api/shipping/shipments") ? json({ shipments: [
+      shipment("1", "Новая", "0"), shipment("2", "Упакована", "5"), shipment("3", "Собрана", "5", { ready_to_ship: true }), shipment("4", "Закрыта", "5", { shipped_at: "2026-12-08" }),
+    ] }) : answer(input, init));
+    render(tab(now()));
+    const block = within(await screen.findByRole("region", { name: "Отгрузки проекта" }));
+    await block.findByText("PL614К.1-1");
+    expect(block.getByRole("columnheader", { name: "Этап" })).toBeInTheDocument();
+    const chip = (id: string) => { const found = block.getByText(`PL614К.1-${id}`).closest("tr")!.querySelector(".status-chip")!; return [found.textContent, found.getAttribute("data-tone")]; };
+    expect(["1", "2", "3", "4"].map(chip)).toEqual([["Не набрано", "neutral"], ["Упаковано", "info"], ["На отгрузку", "info"], ["Отгружено", "success"]]);
+    expect(block.getByText("Отгружено")).toHaveAttribute("title", "Статус «Закрыта»: уехала, документы на месте");
   });
 
   it("hides the columns of sections the reader cannot open and says so", () => {

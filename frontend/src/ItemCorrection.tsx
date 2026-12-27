@@ -3,6 +3,7 @@ import { failureText, type ItemCorrectionNote } from "./api";
 import { parseDecimal } from "./decimalInput";
 import "./deliveryFields.css";
 import { useLeaveAsk, useUnsavedGuard } from "./EditSection";
+import { shipmentStageLabel } from "./dispatchStage";
 import { formatDay, formatMoment, formatNumber, formatQty } from "./format";
 import { num } from "./intakeStages";
 import "./itemCorrection.css";
@@ -78,9 +79,9 @@ const mostAt = (place: CorrectionPlace) => Math.min(num(place.quantity), num(pla
 
 /** Где исправить: сервер предлагает места (склад, открытые отправки, уехавшие; короба с последнего), руководитель меняет
  *  число у места. */
-function PlacesTable({ data, result, amounts, errors, busy, edit }: {
+function PlacesTable({ data, result, amounts, errors, busy, edit, stageOf }: {
   data: CorrectionWindowData; result: CorrectionResult; amounts: Record<string, string>; errors: Record<string, string>; busy: boolean;
-  edit: (key: string, text: string) => void;
+  edit: (key: string, text: string) => void; stageOf?: (shipmentId: string) => string | undefined;
 }) {
   const from = data.source.item_index;
   return <div className="board-table-wrap"><table className="board-table">
@@ -91,7 +92,7 @@ function PlacesTable({ data, result, amounts, errors, busy, edit }: {
       const lines = place.shipment_id ? lineChanges(result, place.shipment_id) : "";
       const first = Boolean(place.shipment_id) && place.shipment_id !== data.places[index - 1]?.shipment_id;
       return [
-        first && <tr key={`group:${place.shipment_id}`} className="item-fix-group"><td className="item-fix-text" colSpan={4}>{place.title} · {place.status}
+        first && <tr key={`group:${place.shipment_id}`} className="item-fix-group"><td className="item-fix-text" colSpan={4}>{place.title} · {stageOf?.(place.shipment_id!) ?? shipmentStageLabel({ status: place.status, lines: [{ picked: place.quantity }] })}
           {lines && <span className="muted"> · в отправке: {lines}</span>}</td></tr>,
         <tr key={key} className="item-fix-place">
           <td className="bt-kb">{placeName(place)}</td>
@@ -130,7 +131,7 @@ function ReasonField({ label, placeholder, value, invalid, disabled, error, chan
 export interface FixAct { grn: string; quantity: string; unit: string; item: string }
 
 /** Окно исправления: что исправляют (если актов несколько), верная КБ, сколько, причина — и всё, что изменится. */
-export function ItemCorrectionWindow({ title, acts, shipmentId, close, onDone }: {
+export function ItemCorrectionWindow({ title, acts, shipmentId, close, onDone, stageOf }: {
   /** «PL900К.2-1» или «900К.2 КБ7» — откуда открыли. */
   title: string;
   /** Из «⋯» отправки — акты всех её строк, из строки — только её. */
@@ -140,6 +141,8 @@ export function ItemCorrectionWindow({ title, acts, shipmentId, close, onDone }:
   close: () => void;
   /** Исправление записано: окно закрывает и список обновляет тот, кто открыл. */
   onDone: (message: string) => void;
+  /** Слово этапа отправки, как его говорит экран: ответ сервера знает статус записи, а не то, всего ли ей хватает. */
+  stageOf?: (shipmentId: string) => string | undefined;
 }) {
   const [grn, setGrn] = useState(acts.length === 1 ? acts[0].grn : "");
   // Открыли из «⋯» отправки: позицию выбирают вместе с актом, КБ в списке — первой (по ней ищут с клавиатуры).
@@ -298,7 +301,7 @@ export function ItemCorrectionWindow({ title, acts, shipmentId, close, onDone }:
         <div className="item-fix-part"><h3>Что изменится</h3><GoodsTable result={seen.result} /></div>
         <Notes result={seen.result} />
         <div className="item-fix-part item-fix-places"><h3>Где исправить</h3>
-          <PlacesTable data={data} result={seen.result} amounts={amounts} errors={errors} busy={busy} edit={editPlace} /></div>
+          <PlacesTable data={data} result={seen.result} amounts={amounts} errors={errors} busy={busy} edit={editPlace} stageOf={stageOf} /></div>
       </div>}
       {data && !data.blocked && <footer className="item-fix-foot">
         <small className="muted">{goal} получит новый акт и ГРН. Этикетки не печатаются.</small>

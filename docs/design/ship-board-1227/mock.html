@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><title>Доска приёмки — макет</title>
+<link rel="stylesheet" href="../../../frontend/src/styles.css">
+<link rel="stylesheet" href="../../../frontend/src/productionIntake.css">
+<link rel="stylesheet" href="../../../frontend/src/fulfillmentBoard.css">
+<link rel="stylesheet" href="../../../frontend/src/fulfillmentBoardStages.css">
+<style>
+  body { margin: 0; background: var(--background, #f6fafa); }
+  .shell { display: grid; grid-template-columns: 239px minmax(0, 1fr); min-height: 100vh; } .side { background: #fff; border-right: 1px solid var(--border); padding: 20px; font-weight: 700; letter-spacing: 2px; }
+  .main { padding: 32px 34px; } .top { display: none; }
+  @media (max-width: 1100px) { .shell { grid-template-columns: minmax(0, 1fr); } .side { display: none; } .main { padding: 16px 18px; } .top { display: flex; align-items: center; height: 60px; padding: 0 14px; background: #fff; border-bottom: 1px solid var(--border); font-weight: 700; letter-spacing: 2px; } }
+  .hd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 12px; } .hd h1 { margin: 0; font-size: 22px; } .hd .r { margin-left: auto; display: flex; gap: 8px; }
+  @media (max-width: 640px) { .main { padding: 14px; } .hd h1 { font-size: 19px; } .hd .r { margin-left: 0; } }
+  /* новое в карточке */
+  .kb-list td { border: 0; }
+  .kb-list td.nm .same { color: var(--muted-foreground); } .kb-list td.nm b { font-weight: 600; }
+  .board-column-head { flex-wrap: wrap; gap: 0 8px; }
+  .card-foot { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; } .card-foot .board-card-act { margin-left: auto; }
+  @media (max-width: 640px) { .card-foot .board-card-act { flex: 1 1 100%; min-height: 44px; } }
+  .win { position: fixed; inset: 0; background: #fff; display: flex; flex-direction: column; } .win header { display: flex; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--border); } .win h2 { flex: 1; margin: 0; font-size: 16px; }
+  .win .x { min-width: 44px; min-height: 44px; border: 1px solid var(--border); border-radius: 8px; background: #fff; font-size: 18px; } .win main { flex: 1; overflow: auto; padding: 8px 12px; }
+  .row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px 12px; margin: 0 0 8px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; } .row .w { grid-column: 1 / -1; } .row small { display: block; color: var(--muted-foreground); font-size: 12px; }
+  .row .q { grid-column: span 1; } .row .p { grid-column: span 2; } .row input { box-sizing: border-box; width: 100%; height: 44px; font-size: 16px; border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; }
+  .win footer { padding: 8px 12px; border-top: 1px solid var(--border); display: grid; gap: 8px; } .win footer .primary { min-height: 44px; }
+</style>
+<body><div class="top">FRAXIS</div><div class="shell"><div class="side">FRAXIS</div><div class="main" id="app"></div></div>
+<script>
+const state = new URLSearchParams(location.search).get("s"), phone = innerWidth <= 640, { rows, shipments } = DATA;
+const day = (iso) => iso.slice(8, 10) + "." + iso.slice(5, 7), num = (text) => Number(text), byKb = (a, b) => a.item_index.localeCompare(b.item_index, "ru", { numeric: true });
+const word = (n, [one, few, many]) => n % 10 === 1 && n % 100 !== 11 ? one : n % 10 > 1 && n % 10 < 5 && (n % 100 < 12 || n % 100 > 14) ? few : many;
+const shared = (names) => { if (names.length < 2) return 0; let at = 0; while (names.every((name) => at < name.length && name[at] === names[0][at])) at++; return Math.max(names[0].lastIndexOf(".", at - 1), names[0].lastIndexOf(" ", at - 1)) + 1; };
+const list = (items) => { const cut = shared(items.map((item) => item.name)); return `<table class="kb-list"><tbody>${items.map((item) => `<tr><td class="kb">${item.item_index}</td><td class="nm">${cut ? `<span class="same">${item.name.slice(0, cut)}</span><wbr><b>${item.name.slice(cut)}</b>` : item.name}</td><td class="n">${item.n}</td>${item.grn ? `<td class="grn">${item.grn.map((grn) => `<button class="grn-link">${grn}</button>`).join(", ")}</td>` : ""}${item.pill ? `<td class="st"><span class="pill ${item.tone}">${item.pill}</span></td>` : ""}</tr>`).join("")}</tbody></table>`; };
+const card = (project, customer, pl, body, foot = "", button = "", main = false) => `<article class="board-card"><div class="board-card-head"><button class="board-card-title"><strong>${project}</strong></button>${pl ? `<span class="board-card-pl">${pl}</span>` : ""}<span class="board-menu"><button class="secondary small board-menu-btn">⋯</button></span></div><div class="board-card-org">${customer}</div>${body}${foot || button ? `<div class="card-foot"><span class="muted">${foot}</span>${button ? `<button class="board-card-act ${main ? "primary" : "secondary"}">${button}</button>` : ""}</div>` : ""}</article>`;
+const group = (title, open, cards) => `<div class="board-group"><button class="board-group-head"><span>${open ? "▾" : "▸"}</span><span class="board-group-text">${title}</span></button>${open ? cards : ""}</div>`;
+const projects = (stage) => Object.values(rows.filter((row) => row.stage === stage).reduce((all, row) => ({ ...all, [row.project]: [...(all[row.project] ?? []), row] }), {}));
+const ready = projects("Готово").map((own) => card(own[0].project, own[0].customer, "", list(own.map((row) => ({ ...row, n: `принято ${row.accepted} из ${row.needed} · осталось ${row.remaining}`, pill: "можно принять", tone: "wait" }))), "", `Принять ${own[0].item_index}…`, true)).join("");
+const work = projects("В работе").map((own) => card(own[0].project, own[0].customer, "", list(own.slice(0, 3).map((row) => ({ ...row, n: "в работе" }))) + (own.length > 3 ? `<div class="kb-more">ещё ${own.length - 3} КБ</div>` : ""))).join("");
+const got = projects("Принято складом").map((own) => card(own[0].project, own[0].customer, "", list(own.map((row) => ({ ...row, n: `${row.accepted} шт`, grn: [row.grn], pill: num(row.pack_permission_remaining) ? "можно упаковать" : "нет разрешения", tone: num(row.pack_permission_remaining) ? "ok" : "warn" }))), "", "Упаковать КБ3…", true));
+const lines = (item) => [...item.lines].sort(byKb).map((line) => ({ ...line, n: `${line.picked} шт`, grn: line.grns }));
+const packed = shipments.filter((item) => item.status === "Упакована" && !item.ready_to_ship), go = shipments.filter((item) => item.ready_to_ship && item.status === "Упакована"), gone = shipments.filter((item) => item.status === "Отгружена"), closed = shipments.filter((item) => item.status === "Закрыта");
+const todo = (who, items) => `<div class="todo"><span class="todo-who">${who}</span><div class="todo-items">${items.map((item) => `<span class="miss">${item}</span>`).join("")}</div></div>`;
+const packedCards = packed.map((item) => { const gaps = item.missing_ship.filter((gap) => gap !== "трек-номер"); return card(item.lines[0].project, item.customer, item.pl_number, list(lines(item)) + (gaps.length ? todo("Менеджер · внести", gaps) : ""), "", !gaps.length ? "Вписать трек…" : gaps[0] === "№ УПД" ? "Вписать № УПД…" : "Внести данные…"); }).join("");
+const goCards = go.map((item) => card(item.lines[0].project, item.customer, item.pl_number, list(lines(item)) + `<div class="todo done"><span class="todo-who">✓ Данные есть · ${item.carrier} · УПД № ${item.upd_number}</span></div>`, "", "Отгрузить", true)).join("");
+const goneCard = (item) => { const file = item.upd_number; const names = item.lines.map((line) => line.item_index); return card(item.lines[0].project, item.customer, item.pl_number, `<div class="board-card-kb"><span class="kb-line">${names.length === 1 ? `${names[0]} · ${item.lines[0].name}` : `${names[0]}–${names[names.length - 1]}`}</span></div>` + (file ? "" : todo("Менеджер · внести", ["№ УПД", "файл УПД"])), `отгружено ${day(item.shipped_at)}`, file ? "Загрузить УПД…" : "Вписать № УПД…"); };
+const wait = gone.filter((item) => item.upd_number), other = gone.filter((item) => !item.upd_number), kbs = (own) => own.reduce((sum, item) => sum + item.lines.length, 0);
+const closedCard = (item) => `<article class="board-card is-closed"><div class="board-card-head"><span class="board-card-closed tone-ok">✓</span><button class="board-card-title"><strong>${item.lines[0].project}</strong><span class="board-card-customer"> · ${item.customer}</span></button><span class="board-card-pl">${item.pl_number}</span></div></article>`;
+const P = ["проект", "проекта", "проектов"], S = ["отправка", "отправки", "отправок"];
+const inShop = [...projects("Готово"), ...projects("В работе")];
+const columns = [
+  ["Производство", inShop.length, inShop.flat().length, P, group(`<span class="status-chip tone-ok">Готово</span> · ${projects("Готово").length} проекта · 2 КБ`, true, ready) + group(`<span class="status-chip tone-info">В работе</span> · 2 проекта · 9 КБ`, true, work)],
+  ["Принято", got.length, got.length * 2, P, got.join("")],
+  ["Упаковано", packed.length, kbs(packed), S, packedCards],
+  ["На отгрузку", go.length, kbs(go), S, `<div class="board-column-tools" style="padding:0"><button class="secondary small">Отгрузить все готовые · ${go.length}</button></div>${goCards}`],
+  ["Отгружено", gone.length + closed.length, kbs([...gone, ...closed]), S, other.map(goneCard).join("") + group(`Ждут файл УПД · ${wait.length} ${word(wait.length, S)} · ${kbs(wait)} КБ`, false, "") + closed.map(closedCard).join("") + `<button class="board-journal link-button">Старше 30 дней — в «Журнале»</button>`],
+];
+const column = ([title, count, kb, unit, body]) => !count && !phone ? `<section class="board-column fb-strip"><button>${title} <b>0</b></button></section>`
+  : `<section class="board-column"><header class="board-column-head"><h2>${title}</h2><span class="board-count">${count} ${word(count, unit)}<span class="muted"> · ${kb} КБ</span></span></header><div class="board-column-body">${body}</div></section>`;
+const shown = phone ? [columns[2]] : columns;
+const grid = phone ? "" : columns.map(([title, count]) => !count ? "40px" : title === "Отгружено" ? "minmax(150px, .8fr)" : "minmax(150px, 1fr)").join(" ");
+app.innerHTML = `<div class="hd"><h1>Приёмка с производства</h1><div class="seg-tabs" style="margin:0"><button class="on">Доска</button><button>Отправки</button><button>Журнал</button></div><span style="color:var(--primary);font-size:13px">Заказчики</span><div class="r"><button class="secondary small">+ Заявка</button><button class="secondary small">+ Приход</button></div></div>
+<div class="board fb" data-mode="all"><div class="board-tools"><input class="board-search" placeholder="Проект, КБ, ГРН, PL, УПД, получатель…">${phone ? `<button class="secondary fb-filters-key">Отбор</button>` : `<button class="board-chip">Мои действия</button><button class="board-chip">Только с пробелами</button><select class="board-customer"><option>Заказчик: все</option></select>`}</div>
+${phone ? `<div class="seg-tabs fb-stage-tabs">${columns.map(([title, count]) => `<button class="${title === "Упаковано" ? "on" : ""}">${title} <b>${count}</b></button>`).join("")}</div>` : ""}
+<div class="board-columns fb-columns fb-stages" style="--fb-grid:${grid}">${shown.map(column).join("")}</div></div>`;
+if (state === "accept") { const own = projects("В работе")[0]; document.body.insertAdjacentHTML("beforeend", `<div class="win"><header><h2>Принять всё · ${own[0].project}</h2><button class="x">×</button></header><main>${own.map((row, at) => `<div class="row"><span class="w"><b>${row.item_index}</b> ${row.name}</span><span><small>Заказано</small>${row.needed}</span><span><small>Принято</small>0</span><span><small>Сдано, не принято</small>0</span><span class="q"><small>Принять, шт</small><input value="${at ? "" : "40"}"></span><span class="p"><small>Место хранения</small><input placeholder="ячейка"></span></div>`).join("")}</main><footer><span>Дата приёмки 27.12.2026</span><button class="primary">Принять на склад</button></footer></div>`); }
+</script></body></html>

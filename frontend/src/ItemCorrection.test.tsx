@@ -111,7 +111,7 @@ it("показывает то же, что проверка сервера: об
   expect(within(goods).getAllByRole("row").slice(1).map(cells)).toEqual([
     ["КБ7", "Жгут стойки питания, 7 жил", "60", "60 → 2", "60 → 2", "60 → 2", "60 → 2", ACT, "58 → 0"],
     ["КБ5", "Жгут стойки питания, 5 жил", "60", "2 → 60", "2 → 60", "2 → 60", "2 → 60", "новый", "0 → 58"]]);
-  expect(cells(within(places).getAllByRole("row")[1])).toEqual(["PL900К.2-1 · Закрыта · в отправке: КБ7 60 → 2; КБ5 2 → 60"]);
+  expect(cells(within(places).getAllByRole("row")[1])).toEqual(["PL900К.2-1 · Отгружено · в отправке: КБ7 60 → 2; КБ5 2 → 60"]);
   expect(cells(box(1).closest("tr")!)).toEqual(["Короб 1", "2", "", "без изменений"]);
   expect(cells(box(5).closest("tr")!)).toEqual(["Короб 5", "15", "", "КБ9 — 5, КБ5 — 15"]);
   expect([1, 5, 6, 7, 8].map((number) => box(number).value)).toEqual(["0", "15", "15", "14", "14"]);
@@ -413,4 +413,17 @@ it("«Исправления позиций»: новые сверху, част
 
 it("одно исправление стоит у двух актов — в карточке остатка показано раз", () => {
   expect(correctionsOfActs([{ acts: [{ corrections: [note()] }, {}] }, { acts: [{ corrections: [note(), note({ id: "c2" })] }] }, {}]).map((item) => item.id)).toEqual(["c1", "c2"]);
+});
+
+it("место в отправке названо этапом экрана: он знает, что ей всего хватает; без него — этап по статусу записи", async () => {
+  const packed = { ...place(1, "58"), status: "Упакована" };
+  window_ = () => json(seen({ places: [packed] }));
+  const head = async (stageOf?: (id: string) => string | undefined) => {
+    render(<ItemCorrectionWindow title="900К.2 КБ7" acts={[fixAct(ACT, "58")]} shipmentId={SHIP} close={vi.fn()} onDone={vi.fn()} stageOf={stageOf} />);
+    type(await kb(), KB5.good_id);
+    return (await screen.findByText(/^PL900К\.2-1 · /)).textContent;
+  };
+  expect(await head()).toContain("PL900К.2-1 · Упаковано");
+  cleanup();
+  expect(await head((id) => id === SHIP ? "На отгрузку" : undefined)).toContain("PL900К.2-1 · На отгрузку");
 });

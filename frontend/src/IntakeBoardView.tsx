@@ -1,18 +1,28 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import { COLUMNS, distinctKbNames, foldedByDefault, handedCount, matchesFilter, NO_FILTER, PAGE_SIZE, productionGroups, todoView, type BoardCard, type BoardFilter, type BoardRights, type CardAction, type ColumnId, type KbRow } from "./intakeBoard";
+import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { COLUMNS, foldedByDefault, handedCount, matchesFilter, nameParts, NO_FILTER, PAGE_SIZE, productionGroups, todoView, type BoardCard, type BoardFilter, type BoardRights, type CardAction, type ColumnId, type KbRow } from "./intakeBoard";
 import { plural } from "./format";
+import { useMedia } from "./FulfillmentKitTable";
+import { latinKeys } from "./FulfillmentPick";
 import { StatusChip } from "./StatusChip";
-import { useMenuScanGuard } from "./scanHandoff";
+import { useMenuScanGuard, useScanAnywhere } from "./scanHandoff";
+import "./productionIntake.css";
+import "./fulfillmentBoard.css";
+import "./fulfillmentBoardStages.css";
 
 /* Доска «Приёмка с производства»: пять колонок по стадиям, поиск и чипы над ними. Карточка — проект или отправка;
    клик открывает окно, главная кнопка двигает дальше, «⋯» — остальное. Первые 20 карточек колонки, дальше «ещё N».
+   Устройство — как у доски «Комплектация» (27.12): пустая стадия — полоса, на телефоне одна стадия под вкладками, скан
+   ловится везде; оттуда же и стили (`.board.fb`, `fulfillmentBoardStages.css`), своё — `.board.ib` в productionIntake.css.
    Карточка (владелец 02.12): строка 1 — проект, заказчик, PL; список КБ с количеством, ГРН (клик — печать этикетки) и
    состоянием; блоки «Менеджер» / «Склад» — чего не хватает и чья это работа; одна кнопка следующего шага роли зрителя.
-   Сроков и прогнозов на доске нет. Закрытая отгруженная — одна строка. */
+   Сроков и прогнозов на доске нет (порядок карточек — по сроку). Закрытая отгруженная — одна строка; отгруженные, которым до
+   закрытия не хватает только файла УПД, — одной свёрнутой группой. */
 
 export interface MenuItem { label: string; run: () => void; disabled?: boolean }
 /** Группы колонки «Производство» — этапы КБ; своё решение зрителя по этапу хранится здесь, остальное — по умолчанию (`foldedByDefault`). */
 const FOLD_KEY = "production-intake:groups:v3";
+/** Ключ группы «Ждут файл УПД» в той же памяти. */
+const FILE_GROUP = "shipped:file";
 const loadFolded = (): Record<string, boolean> => {
   try { return { ...JSON.parse(window.localStorage.getItem(FOLD_KEY) ?? "{}") }; }
   catch { return {}; }
@@ -29,14 +39,14 @@ const ACTION_DATA = new Set(["fill", "enter-upd", "enter-upd-number", "enter-upd
 export interface CardRightsView extends Pick<BoardRights, "canManage" | "canWarehouse"> { canPrint: boolean }
 
 function KbList({ rows, rights, onPrint }: { rows: KbRow[]; rights: CardRightsView; onPrint: (grn: string) => void }) {
-  const grns = rows.some((row) => row.grns.length > 0); const names = rows.some((row) => row.name); const notes = rows.some((row) => row.note);
-  // Имена одной карточки часто начинаются одинаково («Кабельная сборка …»): на карточке — различающаяся часть.
-  const shown = distinctKbNames(rows.map((row) => row.name));
-  return <table className="kb-list"><tbody>{rows.map((row, at) => <tr key={row.index}>
-    <td className="kb">{row.index}</td>{names && <td className="nm" title={row.name}>{shown[at]}</td>}<td className="n">{row.qty}{row.short && <span className="tone-warn kb-short" title="Заявка просит больше, чем есть на складе"> · {row.short}</span>}</td>
+  const grns = rows.some((row) => row.grns.length > 0); const names = rows.some((row) => row.name); const pills = rows.some((row) => row.pill);
+  // Имена одной карточки часто начинаются одинаково («Кабельная сборка АБВГ.002.…»): имя целиком, выделена своя часть.
+  const parts = nameParts(rows.map((row) => row.name));
+  return <table className="kb-list"><tbody>{rows.map((row, at) => <tr key={`${row.index}:${at}`}>
+    <td className="kb">{row.index}</td>{names && <td className="nm" title={row.name}>{parts[at].same ? <><span className="kb-same">{parts[at].same}</span><wbr /><b>{parts[at].own}</b></> : parts[at].own}</td>}
+    <td className="n">{row.qty}{row.short && <span className="tone-warn kb-short" title="Заявка просит больше, чем есть на складе"> · {row.short}</span>}</td>
     {grns && <td className="grn">{row.grns.map((grn, index) => <Fragment key={grn}>{index > 0 && ", "}<GrnLink grn={grn} canPrint={rights.canPrint} onPrint={onPrint} /></Fragment>)}</td>}
-    {notes && <td className="muted note">{row.note}</td>}
-    <td className="st">{row.pill && <span className={`pill ${row.pill.tone}`}>{row.pill.text}</span>}</td></tr>)}</tbody></table>;
+    {pills && <td className="st">{row.pill && <span className={`pill ${row.pill.tone}`}>{row.pill.text}</span>}</td>}</tr>)}</tbody></table>;
 }
 
 export function CardMenu({ items, label }: { items: MenuItem[]; label: string }) {
@@ -92,18 +102,20 @@ function Card({ card, busy, rights, onOpen, onAction, onPrint, menu }: {
   </div>;
   if (compact) return <article className="board-card is-closed" data-column={card.column} data-card={card.id} title={card.kbLine} onClick={() => onOpen(card)}>{head}</article>;
   const view = todoView(card, rights);
+  const foot = view.ready ? "" : card.brief;
   return <article className="board-card" data-column={card.column} data-card={card.id} onClick={() => onOpen(card)}>
     {head}
     {card.customer && <div className="board-card-org" title={card.customer}>{card.customer}</div>}
     {card.kbRows.length > 0 ? <KbList rows={card.kbRows} rights={rights} onPrint={onPrint} />
-      : <div className="board-card-kb"><span className="kb-line" title={card.kbLine}>{card.kbShort}</span>{card.brief && <span> · {card.brief}</span>}</div>}
+      : <div className="board-card-kb"><span className="kb-line" title={card.kbLine}>{card.kbShort}</span></div>}
     {card.more && <div className="kb-more">{card.more}</div>}
-    {view.ready && <div className="todo done"><span className="todo-who">✓ Все данные есть — склад отгружает</span></div>}
+    {view.ready && <div className="todo done"><span className="todo-who">✓ {["Данные есть", card.brief, rights.canWarehouse ? "" : "отгружает склад"].filter(Boolean).join(" · ")}</span></div>}
     {view.blocks.map((block) => <div key={block.role} className="todo" data-role={block.role}><span className="todo-who">{block.title}</span>
       <div className="todo-items">{block.items.map((item) => <span key={item} className="miss">{item}</span>)}</div></div>)}
     {view.waiting.map((text) => <div key={text} className="todo-wait muted">{text}</div>)}
-    {action && <div className="card-act"><button type="button" className={`board-card-act ${ACTION_DATA.has(action.id) ? "secondary" : "primary"}`} disabled={busy}
-      onClick={(event) => { event.stopPropagation(); onAction(card, action); }}>{action.label}</button></div>}
+    {(action || foot) && <div className="card-act">{foot && <span className="card-foot muted">{foot}</span>}
+      {action && <button type="button" className={`board-card-act ${ACTION_DATA.has(action.id) ? "secondary" : "primary"}`} disabled={busy}
+        onClick={(event) => { event.stopPropagation(); onAction(card, action); }}>{action.label}</button>}</div>}
   </article>;
 }
 
@@ -126,6 +138,26 @@ const EMPTY: Record<ColumnId, string> = {
   to_ship: "Готового к отгрузке нет.", shipped: "Отгруженного за 30 дней нет.",
 };
 
+type Unit = readonly [one: string, few: string, many: string];
+const PROJECTS: Unit = ["проект", "проекта", "проектов"]; const SHIPS: Unit = ["отправка", "отправки", "отправок"]; const CARDS: Unit = ["карточка", "карточки", "карточек"];
+/** Счётчик колонки называет, что считает: проекты (один на разных этапах — один) или отправки; в «Принято» бывают и те и
+ *  другие — «карточки». */
+function counted(list: BoardCard[]): [number, Unit] {
+  const ships = list.filter((card) => card.shipment).length;
+  return !ships ? [new Set(list.map((card) => card.project)).size, PROJECTS]
+    : ships === list.length ? [ships, SHIPS] : [list.length, CARDS];
+}
+const kbCount = (list: BoardCard[]) => list.reduce((sum, card) => sum + card.kbCount, 0);
+
+function Count({ all, list, filtered }: { all: BoardCard[]; list: BoardCard[]; filtered: boolean }) {
+  const [total, unit] = counted(all);
+  // Отбор считает тем же, чем вся колонка: «1 из 3 карточек», даже если остались одни проекты.
+  const shown = unit === CARDS ? list.length : counted(list)[0];
+  if (!total) return <span className="board-count">0</span>;
+  return <span className="board-count">{filtered ? `${shown} из ${total} ${plural(total, [unit[1], unit[2], unit[2]])}` : `${total} ${plural(total, unit)}`}
+    <span className="muted"> · {kbCount(list)} КБ</span></span>;
+}
+
 export function IntakeBoard({ cards, busy, rights, initial, picked, onOpen, onAction, onPrint, menuOf, columnTools, onJournal }: {
   cards: BoardCard[]; busy: boolean; rights: CardRightsView; onPrint: (grn: string) => void; initial: Partial<BoardFilter>; picked: ColumnId | null;
   onOpen: (card: BoardCard) => void; onAction: (card: BoardCard, action: CardAction) => void; menuOf: (card: BoardCard) => MenuItem[];
@@ -136,52 +168,111 @@ export function IntakeBoard({ cards, busy, rights, initial, picked, onOpen, onAc
   const [filter, setFilter] = useState<BoardFilter>({ ...NO_FILTER, ...initial });
   const [folded, setFolded] = useState(loadFolded);
   const set = (patch: Partial<BoardFilter>) => setFilter((current) => ({ ...current, ...patch }));
-  const isFolded = (stage: string, own: BoardCard[]) => folded[stage] ?? foldedByDefault(stage, own);
-  const toggleGroup = (stage: string, own: BoardCard[]) => setFolded((current) => {
-    const next = { ...current, [stage]: !isFolded(stage, own) };
-    try { window.localStorage.setItem(FOLD_KEY, JSON.stringify(next)); } catch { /* память браузера недоступна */ }
-    return next;
-  });
+  const filtered = Boolean(filter.query.trim() || filter.mine || filter.gaps || filter.customer);
+  const filterKey = JSON.stringify(filter);
+  // Отбор раскрывает группы: найденное не прячется. Свёрнутое при отборе помнится, пока отбор тот же; своя память доски цела.
+  const [found, setFound] = useState<{ of: string; folded: Record<string, boolean> }>({ of: "", folded: {} });
+  const isFolded = (key: string, byDefault: boolean) => filtered ? (found.of === filterKey && found.folded[key]) || false : folded[key] ?? byDefault;
+  const toggleGroup = (key: string, byDefault: boolean) => {
+    const next = !isFolded(key, byDefault);
+    if (filtered) { setFound({ of: filterKey, folded: { ...(found.of === filterKey ? found.folded : {}), [key]: next } }); return; }
+    setFolded((current) => {
+      const saved = { ...current, [key]: next };
+      try { window.localStorage.setItem(FOLD_KEY, JSON.stringify(saved)); } catch { /* память браузера недоступна */ }
+      return saved;
+    });
+  };
   const customers = useMemo(() => [...new Set(cards.map((card) => card.customer).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru")), [cards]);
   const visible = useMemo(() => cards.filter((card) => matchesFilter(card, filter)), [cards, filter]);
-  const filtered = Boolean(filter.query.trim() || filter.mine || filter.gaps || filter.customer);
-  const total = (column: ColumnId, list: BoardCard[]) => list.filter((card) => card.column === column);
-  const kbCount = (list: BoardCard[]) => list.reduce((sum, card) => sum + card.kbCount, 0);
+  const of = (column: ColumnId, list: BoardCard[]) => list.filter((card) => card.column === column);
 
-  return <div className="board">
+  // Телефон: одна стадия во всю ширину, стадии — вкладками над ней. Выбранная вкладка держится; отбор оставил её пустой —
+  // показывается первая, где есть карточки. Стадия на экране (`looking`) не меняется и тогда, когда ушла её последняя карточка.
+  const phone = useMedia("(max-width: 640px)");
+  const [stage, setStage] = useState<{ id: ColumnId; of: string } | null>(picked ? { id: picked, of: filterKey } : null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [looking, setLooking] = useState<{ id: ColumnId; of: string } | null>(null);
+  const current = looking?.of === filterKey ? looking.id : stage && (stage.of === filterKey || of(stage.id, visible).length > 0) ? stage.id : COLUMNS.find(([id]) => of(id, visible).length > 0)?.[0] ?? "production";
+  useEffect(() => { if (phone && visible.length && looking?.of !== filterKey) setLooking({ id: current, of: filterKey }); });
+  // Пуста вся стадия, а не её отбор: поиск колонок не сворачивает. «Отгружено» не сворачивается: там вход в журнал.
+  const [unfolded, setUnfolded] = useState<Partial<Record<ColumnId, boolean>>>(picked ? { [picked]: true } : {});
+  const anyWork = cards.some((card) => card.column !== "shipped");
+  const empty = (id: ColumnId) => anyWork && id !== "shipped" && !cards.some((card) => card.column === id);
+  const strip = (id: ColumnId) => !phone && empty(id) && !unfolded[id];
+  const columns = phone ? COLUMNS.filter(([id]) => id === current) : COLUMNS;
+  const grid = columns.map(([id]) => strip(id) ? "40px" : "minmax(150px, 1fr)").join(" ");
+
+  /* Скан мимо поля — после щелчка по карточке или кнопке — ищет отправку этого ГРН, а Enter сканера ничего не нажимает.
+     Код берётся как есть; пришёл русскими буквами — латиницей. Найденное ничто не прячет: прежний отбор, свёрнутое при нём
+     вручную и стадия телефона, где этой карточки уже нет, сбрасываются. */
+  const finds = (query: string) => cards.some((card) => matchesFilter(card, { ...NO_FILTER, query }));
+  const readable = (code: string) => finds(code) || !finds(latinKeys(code)) ? code : latinKeys(code);
+  const root = useRef<HTMLDivElement>(null);
+  // Под другим видом страницы («Отправки», «Журнал») доска остаётся в ней скрытой: скан там не её.
+  const [onScreen, setOnScreen] = useState(true);
+  useEffect(() => { setOnScreen(!root.current?.closest("[hidden]")); });
+  const scanned = (code: string) => {
+    setFilter({ ...NO_FILTER, query: readable(code) }); setFound({ of: "", folded: {} }); setLooking(null);
+    setStage((chosen) => chosen && { ...chosen, of: "" });
+  };
+  useScanAnywhere(scanned, onScreen);
+  /** Скан при открытом «⋯» приходит в поле целиком (`passScan`): событие послала программа, а не клавиша или вставка человека. */
+  const passed = (event: Event) => event.type === "input" && !event.isTrusted;
+
+  const show = (list: BoardCard[], none = "") => <Cards cards={list} busy={busy} rights={rights} onOpen={onOpen} onAction={onAction} onPrint={onPrint} menuOf={menuOf} empty={none} />;
+  const group = (key: string, byDefault: boolean, head: ReactNode, list: BoardCard[], hint?: string) => {
+    const open = !isFolded(key, byDefault);
+    return <div key={key} className="board-group">
+      <button type="button" className="board-group-head" aria-expanded={open} title={hint} onClick={() => toggleGroup(key, byDefault)}>
+        <span aria-hidden="true">{open ? "▾" : "▸"}</span><span className="board-group-text">{head}</span></button>
+      {open && show(list)}
+    </div>;
+  };
+  const body = (column: ColumnId, list: BoardCard[]) => {
+    if (!list.length) return <div className="board-empty muted">{filtered ? "Ничего не найдено." : EMPTY[column]}
+      {!phone && empty(column) && <button type="button" className="link-button fb-fold" onClick={() => setUnfolded({ ...unfolded, [column]: false })}>Свернуть</button>}</div>;
+    if (column === "production") return productionGroups(list).map(({ stage: word, cards: own }) => {
+      const byDefault = foldedByDefault(word, own); const waitingKbs = handedCount(own);
+      return group(word, byDefault, <><StatusChip status={word}>{word}</StatusChip> · {own.length} {plural(own.length, PROJECTS)} · {kbCount(own)} КБ{isFolded(word, byDefault) && waitingKbs > 0 && ` · ждёт приёмки ${waitingKbs} КБ`}</>, own);
+    });
+    if (column !== "shipped") return show(list);
+    // Сначала те, где есть что вписать; ждут только файла — одной строкой; закрытые — последними.
+    const waits = list.filter((card) => card.waitsFile); const work = list.filter((card) => !card.waitsFile && !card.closed); const closed = list.filter((card) => card.closed);
+    return <>
+      {work.length > 0 && show(work)}
+      {waits.length > 0 && group(FILE_GROUP, true, <>Ждут файл УПД · {waits.length} {plural(waits.length, SHIPS)} · {kbCount(waits)} КБ</>, waits,
+        "Уехали, но не закрыты: закроются сами, когда приложат файл УПД")}
+      {closed.length > 0 && show(closed)}
+    </>;
+  };
+
+  return <div className="board fb ib" data-mode="all" ref={root}>
     <div className="board-tools">
-      <input type="search" className="board-search" aria-label="Поиск по доске" placeholder="Проект, КБ, ГРН, PL, УПД, получатель…"
-        value={filter.query} onChange={(event) => set({ query: event.target.value })} />
-      <button type="button" className={`board-chip${filter.mine ? " on" : ""}`} aria-pressed={filter.mine} onClick={() => set({ mine: !filter.mine })}>Мои действия</button>
-      <button type="button" className={`board-chip${filter.gaps ? " on" : ""}`} aria-pressed={filter.gaps} onClick={() => set({ gaps: !filter.gaps })}>Только с пробелами</button>
-      <select className="board-customer" aria-label="Заказчик" value={filter.customer} onChange={(event) => set({ customer: event.target.value })}>
-        <option value="">Заказчик: все</option>{customers.map((name) => <option key={name} value={name}>{name}</option>)}
-      </select>
+      <form className="fb-scan is-compact is-shared" onSubmit={(event) => { event.preventDefault(); if (filter.query.trim()) set({ query: readable(filter.query) }); }}>
+        <input type="search" data-scan-field="" className="board-search" aria-label="Поиск по доске" placeholder="Проект, КБ, ГРН, PL, УПД, получатель…"
+          value={filter.query} onChange={(event) => { if (event.target.value && passed(event.nativeEvent)) scanned(event.target.value); else set({ query: event.target.value }); }} /></form>
+      {phone && <button type="button" className="secondary fb-filters-key" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(!filtersOpen)}>Отбор{filter.mine || filter.gaps || filter.customer
+        ? <> · <b>{[filter.mine, filter.gaps, filter.customer].filter(Boolean).length}</b></> : null}</button>}
+      {(!phone || filtersOpen) && <>
+        <button type="button" className={`board-chip${filter.mine ? " on" : ""}`} aria-pressed={filter.mine} onClick={() => set({ mine: !filter.mine })}>Мои действия</button>
+        <button type="button" className={`board-chip${filter.gaps ? " on" : ""}`} aria-pressed={filter.gaps} onClick={() => set({ gaps: !filter.gaps })}>Только с пробелами</button>
+        <select className="board-customer" aria-label="Заказчик" value={filter.customer} onChange={(event) => set({ customer: event.target.value })}>
+          <option value="">Заказчик: все</option>{customers.map((name) => <option key={name} value={name}>{name}</option>)}
+        </select></>}
       {filtered && <button type="button" className="link-button" onClick={() => setFilter(NO_FILTER)}>Сбросить</button>}
     </div>
-    <div className="board-columns">
-      {COLUMNS.map(([column, title]) => {
-        const all = total(column, cards); const list = total(column, visible);
+    {phone && <div className="seg-tabs fb-stage-tabs" role="tablist" aria-label="Стадия">{COLUMNS.map(([id, title]) => <button key={id} type="button" role="tab" aria-selected={current === id}
+      className={current === id ? "on" : undefined} onClick={() => { setStage({ id, of: filterKey }); setLooking({ id, of: filterKey }); }}>{title} <b>{counted(of(id, visible))[0]}</b></button>)}</div>}
+    <div className="board-columns fb-columns fb-stages" style={{ "--fb-grid": grid } as CSSProperties}>
+      {columns.map(([column, title]) => {
+        if (strip(column)) return <section key={column} className="board-column fb-strip" data-column={column} aria-label={title}>
+          <button type="button" aria-expanded="false" title={`Пусто. ${EMPTY[column]}`} onClick={() => setUnfolded({ ...unfolded, [column]: true })}>{title} <b>0</b></button></section>;
+        const all = of(column, cards); const list = of(column, visible);
         return <section key={column} className={`board-column${picked === column ? " is-picked" : ""}`} data-column={column} aria-label={title}>
-          <header className="board-column-head">
-            <h2>{title}</h2>
-            <span className="board-count" title="Карточек; серым — КБ">{filtered ? `${list.length} из ${all.length}` : list.length}
-              {column !== "production" && <span className="muted"> · {kbCount(list)} КБ</span>}</span>
-          </header>
+          <header className="board-column-head"><h2>{title}</h2><Count all={all} list={list} filtered={filtered} /></header>
           {columnTools(column, list)}
-          <div className="board-column-body">
-            {column === "production" ? (list.length ? productionGroups(list).map(({ stage, cards: own }) => {
-              const open = !isFolded(stage, own); const waitingKbs = handedCount(own);
-              return <div key={stage} className="board-group">
-                <button type="button" className="board-group-head" aria-expanded={open} onClick={() => toggleGroup(stage, own)}>
-                  <span aria-hidden="true">{open ? "▾" : "▸"}</span><span className="board-group-text"><StatusChip status={stage}>{stage}</StatusChip> · {own.length} {plural(own.length, ["проект", "проекта", "проектов"])} · {kbCount(own)} КБ{!open && waitingKbs > 0 && ` · ждёт приёмки ${waitingKbs} КБ`}</span></button>
-                {open && <Cards cards={own} busy={busy} rights={rights} onOpen={onOpen} onAction={onAction} onPrint={onPrint} menuOf={menuOf} empty="" />}
-              </div>;
-            }) : <div className="board-empty muted">{filtered ? "Ничего не найдено." : EMPTY.production}</div>) : <>
-              <Cards cards={list} busy={busy} rights={rights} onOpen={onOpen} onAction={onAction} onPrint={onPrint} menuOf={menuOf} empty={filtered ? "Ничего не найдено." : EMPTY[column]} />
-              {column === "shipped" && <button type="button" className="board-journal link-button" onClick={onJournal}>Старше 30 дней — в «Журнале»</button>}
-            </>}
-          </div>
+          <div className="board-column-body">{body(column, list)}
+            {column === "shipped" && <button type="button" className="board-journal link-button" onClick={onJournal}>Старше 30 дней — в «Журнале»</button>}</div>
         </section>;
       })}
     </div>
