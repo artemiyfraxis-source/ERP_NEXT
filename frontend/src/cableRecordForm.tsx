@@ -154,7 +154,7 @@ export function useCableForm({ row, kind, extras, gone = false, seriesColors = "
   const extra = (own?: ReactNode) => <div className="rw-extra cr-extra">
     {gone && <p className="error-banner cr-gone" role="alert">Записи больше нет в этом списке: её перенесли, убрали в архив или список не прочитался. Введённое осталось в окне.</p>}
     {inUse && <ServerSaid said={[inUse.answer.text, /* в тексте — первые имена; длиннее — список целиком */
-      ...(/ и ещё \d/.test(inUse.answer.text) ? [...inUse.answer.places, ...inUse.answer.connectors.map((item) => `Разъём «${item.article}» — кабель «${item.wire}»`)] : [])]} />}
+      ...(/ и ещё \d/.test(inUse.answer.text) ? [...inUse.answer.places, ...(inUse.answer.connectors.length ? [`Все разъёмы (${inUse.answer.connectors.length}): ${inUse.answer.connectors.map((item) => `«${item.article}»`).join(", ")}`] : [])] : [])]} />}
     {own}
     {extras.length > 0 && <div className="cr-pair">
       {extras.includes(COLOR) && <div className="rw-group"><ColorPicker single label="Цвет" value={valueOf(COLOR)} onChange={(value) => set(COLOR, value)} seriesColors={seriesColors} />{clash(COLOR)}</div>}

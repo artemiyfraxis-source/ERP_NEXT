@@ -120,7 +120,7 @@ export function GaugeTable({ gauges, canEdit, onSaved }: {
   // Owner 25.10.2026: «размер, затем наименование» — the section as a number, no section — last, then AWG.
   const ordered = useMemo(() => [...gauges].sort((a, b) => compareNumbers(a.section_mm2, b.section_mm2) || compareNames(a.awg, b.awg)), [gauges]);
   const columns: DataColumn<WireGauge>[] = [
-    { key: "awg", title: "AWG", value: (gauge) => gauge.awg, render: (gauge) => gauge.awg ? <strong>{gauge.awg}</strong> : <span className="cell-empty" title="Только ГОСТ — номера AWG у этого сечения нет" aria-label="только ГОСТ">—</span> },
+    { key: "awg", title: "AWG", value: (gauge) => gauge.awg, render: (gauge) => gauge.awg ? <strong>{gauge.awg}</strong> : <span className="cell-empty" title="Только ГОСТ — номера AWG у этого сечения нет">—</span> },
     { key: "section", title: "Сечение, мм²", numeric: true, value: (gauge) => gauge.section_mm2, render: (gauge) => num(gauge.section_mm2) },
     // Ø жилы правится прямо в ячейке тем же сохранением, что форма сечения; AWG и сечение — ключ строки, в форме.
     { key: "dia", title: "Ø жилы, мм", numeric: true, value: (gauge) => gauge.conductor_d_mm ?? "", render: (gauge) => num(gauge.conductor_d_mm) || <span className="muted">—</span>,
@@ -254,7 +254,7 @@ export function HookupWireTable({ data, canEdit, onSaved, kindSelect, toolbar, r
   // rows (owner 25.10.2026: «у группировки есть параметры, а в таблице нет — наоборот надо»).
   const groupLabel = (name: string) => name;
   const gaugeOf = (row: CableRow) => row.hookup ? byId.get(row.hookup.gauge_id) ?? null : null;
-  // The structure is the mark's: a new colour of a structured mark takes it (`HookupEditor`).
+  // The structure is the mark's: a new colour of a structured mark takes it (`HookupWindow`).
   const hookupOf = (mark: string) => rows.find((item) => item.hookup && markKey(item.cable) === markKey(mark))?.hookup ?? null;
   const field = (row: CableRow, name: string) => row.record?.fields[name] ?? "";
   const clip = (text: string) => <span className="cable-clip" title={text}>{text}</span>;

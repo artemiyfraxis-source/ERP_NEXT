@@ -236,7 +236,7 @@ describe("the server's answer about a mark (MISS-references-3)", () => {
       422, { places, connectors: [{ id: "k1", article: "SMA-X", wire: "ТЕСТ-316" }] });
     press(/^Сохранить 1/);
     await waitFor(() => expect(error("Марка")).toMatch(/эту марку называют 7\sмест/));
-    for (const place of [...places, "Разъём «SMA-X» — кабель «ТЕСТ-316»"]) expect(box().getByText(place)).toBeInTheDocument();
+    for (const place of [...places, "Все разъёмы (1): «SMA-X»"]) expect(box().getByText(place)).toBeInTheDocument();
     expect(box().getByText(/Заведите новую запись под новой маркой/)).toBeInTheDocument();
     expect(box().getByLabelText("Марка")).toHaveValue("ТЕСТ-316 Б");
   });
@@ -272,6 +272,39 @@ describe("a colleague changed the record meanwhile", () => {
     press(/^Сохранить 1/);
     await waitFor(() => expect(calls).toHaveLength(2));
     expect(calls[1].body.hookup).toMatchObject({ outer_d_mm: "1,7", voltage_v: "600", insulation: "ФЭП", old: { outer_d_mm: "1,6", voltage_v: "600", insulation: "ФЭП" } });
+  });
+
+  it("two changes in a row: each time the window takes the fresh values and keeps what was typed", async () => {
+    let voltage = 500;
+    render(<Host kind="wire" reload={(rows) => { voltage += 100; return change("w1", {}, { hookup: { ...hookup, voltage_v: voltage } })(rows); }} />);
+    openRow("ПРОБА 0,5"); type("Ø наружный, мм", "1,7");
+    for (const [was, now] of [["300", "600"], ["600", "700"]]) {
+      refuse("Провод уже поменяли — откройте его заново", 409);
+      press(/^Сохранить 1/);
+      expect(await screen.findByText(`Напряжение, В: «${was}» → «${now}»`)).toBeInTheDocument();
+    }
+    expect(box().getByLabelText("Ø наружный, мм")).toHaveValue("1,7");
+    press(/^Сохранить 1/);
+    await waitFor(() => expect(calls).toHaveLength(3));
+    expect(calls[2].body.hookup).toMatchObject({ outer_d_mm: "1,7", voltage_v: "700", old: { voltage_v: "700" } });
+  });
+
+  it("while the answer is on its way the window neither closes nor sends again", async () => {
+    let release: () => void = () => undefined;
+    const fetchMock = vi.mocked(globalThis.fetch); const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => { await new Promise<void>((resolve) => { release = resolve; }); return answer(input, init); });
+    render(<Host kind="multi" />);
+    openRow("ТЕСТ 4x0,5"); type("AWG", "24"); press(/^Сохранить 1/);
+    expect(box().getByRole("button", { name: "Сохраняем…" })).toBeDisabled();
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
+    expect(screen.getByRole("dialog", { name: "Запись ТЕСТ 4x0,5" })).toBeInTheDocument();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    release();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls).toHaveLength(1);
   });
 
   it("the same «Производители»: nothing goes over the colleague until the person chooses", async () => {
@@ -317,7 +350,7 @@ it("empty cells are «—» and a datasheet is «открыть» in the lists a
 describe("«Сечения AWG ↔ мм²» in the same window", () => {
   it("a refusal stays at its field; a deletion asks in an ERP window", async () => {
     render(<GaugeTable gauges={GAUGES} canEdit onSaved={() => undefined} />);
-    fireEvent.click(screen.getByLabelText("только ГОСТ"));
+    fireEvent.click(screen.getByTitle(/^Только ГОСТ/));
     type("AWG", "20");
     refuse("Такой AWG уже есть в таблице сечений");
     press(/^Сохранить 1/);

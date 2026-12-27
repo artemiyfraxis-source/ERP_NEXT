@@ -537,7 +537,7 @@ it("structures a hook-up wire from its БД.ПРОВ suggestion and edits a size
 
   openDbTab(/^Сечения AWG/);
   // REF-W23: no AWG is «—» with the hint, not a cut «только ГОСТ»
-  fireEvent.click(await screen.findByLabelText("только ГОСТ"));
+  fireEvent.click(await screen.findByTitle(/^Только ГОСТ/));
   const size = within(screen.getByRole("dialog", { name: "Сечение 0,07 мм²" })); // a small window, not a row unfolded
   expect(size.getByRole("button", { name: "Удалить сечение…" })).toBeInTheDocument(); // no wire on 0,07
   expect(size.getByRole("button", { name: "Сохранить" })).toBeDisabled(); // nothing changed — nothing to write
