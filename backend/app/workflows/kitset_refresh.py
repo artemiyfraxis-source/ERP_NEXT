@@ -23,10 +23,10 @@ from datetime import datetime
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from app.modules.fulfillment.domain import FulfillmentStatus
+from app.modules.fulfillment.domain import FulfillmentStatus, item_index_key
 from app.modules.production.infrastructure import SqlAlchemyPlanEventRepository
 from app.modules.shipping.application import DropKbCommand, drop_kb
-from app.modules.techcards.kitsets import Kitset, index_key
+from app.modules.techcards.kitsets import KitAssembly, Kitset, index_key
 from app.shared.identity import Actor
 from app.workflows.kb_exclusion import (
     EXCLUDED_FIELD, RESTORED_FIELD, _audit, _journal, _obstacles, _shipping,
@@ -50,6 +50,27 @@ def _board_word(hold: str) -> str:
         for status in FulfillmentStatus:
             hold = hold.replace(f"({status.value})", f"({status.word})")
     return hold
+
+
+def _bound_lots(assembly: KitAssembly) -> list[str]:
+    return list(dict.fromkeys(
+        f"{row.lot.grn} («{row.name or row.article}»)" for row in assembly.components if row.lot is not None))
+
+
+def _same_kb_note(kitset: Kitset, left: KitAssembly, in_calc: Collection[str]) -> str:
+    """«КБ1» became «КБ1А» in the calculation while «КБ1» stays in the order: both are bought, made and shipped. By the
+    number (a kit request knows only that) or by the name; whether it is one КБ, only a person can tell."""
+    number, name = item_index_key(left.index), left.name.strip().casefold()
+    twins = [
+        item.index for item in kitset.live_assemblies
+        if index_key(item.index) in in_calc
+        and (item_index_key(item.index) == number or (name and item.name.strip().casefold() == name))
+    ]
+    if not twins:
+        return ""
+    listed = ", ".join(twins)
+    return (f" В расчёте есть {listed}, а {left.index} осталась в заказе: если это одна и та же КБ, потребность и "
+            "«Заказано» считаются дважды — снимите одну.")
 
 
 def _drop_goods(uow, kitset: Kitset, index: str, shipping, actor: Actor, now: datetime) -> tuple[bool, bool]:
@@ -86,13 +107,14 @@ def settle_kbs(
         wrote = True
 
     def marked(index: str) -> str:
-        """The last journal mark «missing» / «back» of the КБ, '' — none."""
+        """The last journal mark of the КБ about its place in the order or the calculation, '' — none. All four kinds:
+        a КБ that was missing, then taken out and returned is not missing any more."""
         nonlocal last_mark
         if last_mark is None:
             last_mark = {
                 index_key(event.item_index): event.field
                 for event in SqlAlchemyPlanEventRepository(uow.session).of_project(kitset.project)
-                if event.field in (MISSING_FIELD, BACK_FIELD)
+                if event.field in (MISSING_FIELD, BACK_FIELD, EXCLUDED_FIELD, RESTORED_FIELD)
             }
         return last_mark.get(index_key(index), "")
 
@@ -139,10 +161,12 @@ def settle_kbs(
             _audit(uow, kitset.project, "techcards.kb_excluded", actor, now, {
                 "index": index, "reason": LEFT_REASON, "goods_dropped": str(dropped).lower(),
             })
+            lots = _bound_lots(assembly)
             notes.append(f"{index} больше нет в расчёте — снята с заказа. Состав, КД и ТК остались в карточке; "
-                         "нужна — «Состав» → «Вернуть в заказ…».")
+                         "нужна — «Состав» → «Вернуть в заказ…»."
+                         + (f" Резерв за ней больше не держится: {', '.join(lots)}." if lots else ""))
             continue
-        notes.append(f"{words}.{tail}")
+        notes.append(f"{words}.{tail}{_same_kb_note(kitset, assembly, in_calc)}")
         if marked(index) != MISSING_FIELD:  # one row per departure, not one per refresh
             journal(index, words, MISSING_FIELD)
     return replace(kitset, version=current.version + 1, updated_at=now, updated_by=actor.name), notes, wrote

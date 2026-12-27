@@ -1158,3 +1158,18 @@ def test_a_kb_is_restored_right_after_it_was_excluded_when_sqlite_dropped_the_zo
     assert naive.restored("КБ2", who="Т", now=moment + timedelta(seconds=1)).exclusion("КБ2") is None
     with pytest.raises(KitsetValidationError, match="раньше"):
         naive.restored("КБ2", who="Т", now=moment - timedelta(minutes=1))
+
+
+def test_a_changed_kb_sheet_a_filled_name_and_an_excluded_kb_are_named():
+    data = _calc()
+    ops = tuple(replace(item, calc_ops=({"code": "CUT_WIRE", "len": "100"},)) for item in data.assemblies)
+    stored = write_from_calc(replace(data, assemblies=ops), None, who="Т", now=NOW).excluded("КБ2", reason="Снята", who="Т", now=NOW)
+    fresh = _calc(**{"UL1007 22AWG": ("Провод UL1007", "1,5", "https://snab.example/ul1007")})
+    fresh = replace(fresh, assemblies=(
+        replace(fresh.assemblies[0], calc_ops=({"code": "CUT_WIRE", "len": "120"},)),
+        replace(fresh.assemblies[1], calc_ops=ops[1].calc_ops, name="Другое имя")))
+    assert refresh_from_calc(fresh, stored, who="Т", now=NOW)[1] == (
+        "КБ1: строки листа КБ1 расчёта (длины резки, лужение) изменились и взяты из расчёта.",
+        "КБ1: пустые наименование или ссылка заполнены из расчёта: UL1007 22AWG.",
+        "КБ2 (снята с заказа): данные обновлены по расчёту.",
+    )

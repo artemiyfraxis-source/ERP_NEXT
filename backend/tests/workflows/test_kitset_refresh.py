@@ -218,7 +218,10 @@ def test_a_returned_kb_says_that_its_reserve_did_not_come_back(stand):
         uow.kitsets.save(replace(card, version=card.version + 1, assemblies=(card.assemblies[0], replace(
             card.assemblies[1], components=(replace(card.assemblies[1].components[0], lot=lot),)))))
         uow.commit()
-    _refresh(client, "КБ1")
+    # A КБ taken out names every lot it held (on main each was named as taken off).
+    assert _refresh(client, "КБ1")["notes"] == [
+        "КБ2 больше нет в расчёте — снята с заказа. Состав, КД и ТК остались в карточке; нужна — «Состав» → «Вернуть в "
+        "заказ…». Резерв за ней больше не держится: FRX.26.0000001 («43030-0007»)."]
     assert _refresh(client, "КБ1", "КБ2")["notes"] == [
         "КБ2 снова есть в расчёте — возвращена в заказ. Резерв её ГРН не вернулся: партии займёт отправка на комплектацию."]
     assert _stored().assembly("КБ2").components[0].lot == lot
@@ -327,6 +330,8 @@ def test_google_not_configured_is_said_in_words_that_fit_every_screen(stand):
     ("Чертёж.PDF", b"%PDF-1.4", True), ("Чертёж.dwg", b"AC1032", True), ("Модель.step", b"ISO-10303-21", True),
     ("КД.zip", b"PK\x03\x04", True), ("деталь.prt.12", b"x", True), ("фото.heic", b"x", True),
     ("ФРКС.685631.001 СБ", b"%PDF-1.4", True), ("чертёж", b"%PDF-1.4", True), ("скан", b"\x89PNG\r\n\x1a\n", True),
+    ("чертёж rev.B.pdf", b"%PDF-1.4", True), ("чертёж rev.B", b"%PDF-1.4", True), ("чертёж rev.B", b"MZ", False),
+    ("чертёж ред.А", b"%PDF-1.4", True), ("чертёж rev.B.dwg", b"AC1032", True), ("данные.xyz", b"x", False),
     ("bad.exe", b"MZ", False), ("bad.exe", b"%PDF-1.4", False), ("чертёж.pdf.exe", b"MZ", False),
     ("run.bat", b"x", False), ("ФРКС.685631.001", b"MZ", False), ("чертёж", b"MZ", False), ("", b"MZ", False),
 ])
@@ -348,3 +353,86 @@ def test_a_kb_is_returned_right_after_it_was_taken_out_at_the_shop_time(stand):
     assert taken.status_code == 200, taken.text
     returned = client.post(f"{URL}/kb/КБ2/restore", json={"version": _stored().version})
     assert returned.status_code == 200, returned.text
+
+
+def _audited(sessions):
+    with sessions() as session:
+        return session.scalar(select(func.count()).select_from(AuditEventRow))
+
+
+def test_the_whole_chain_held_taken_out_returned_unchanged_and_gone_again(stand):
+    """Held by a request → the request cancelled, taken out → back in the calculation → a repeat writes nothing → sent and
+    gone again: that departure gets its own journal row."""
+    client, sessions = stand
+    _send("КБ2")
+    _refresh(client, "КБ1")
+    with app.state.fulfillment_uow_factory() as uow:
+        [request] = uow.fulfillment.list(limit=5)
+    cancel_fulfillment(VersionedFulfillmentCommand(request.id, request.version, ACTOR, NOW), app.state.fulfillment_uow_factory())
+    _refresh(client, "КБ1")
+    _refresh(client, "КБ1", "КБ2")
+    chain = ["kb_missing_in_calc", "kb_excluded", "kb_restored"]
+    assert [field for _kb, field, _text in _journal()] == chain
+
+    before = (_stored().version, _journal(), _audited(sessions))
+    assert _refresh(client, "КБ1", "КБ2")["notes"] == []
+    assert (_stored().version, _journal(), _audited(sessions)) == before
+
+    _send("КБ2")
+    assert "в заказе оставлена: заявка на комплектацию REQ.26.0000002" in _refresh(client, "КБ1")["notes"][0]
+    assert [field for _kb, field, _text in _journal()] == [*chain, "kb_missing_in_calc"]
+
+
+def _renamed(old, new, name=None):
+    reader = _sheets("КБ1", "КБ2")
+    for sheet in reader.sheets.values():
+        for row in sheet:
+            for place, cell in enumerate(row):
+                if cell.upper() == old:
+                    row[place] = new
+                    if name is not None and sheet is reader.sheets["ЗКЗ"]:
+                        row[place + 1] = name
+    return reader
+
+
+@pytest.mark.parametrize(("new", "name", "twins"), [
+    ("КБ2А", "Другое имя", True),       # the same number, another name
+    ("КБ7", None, True),                # another number, the same name
+    ("КБ7", "Другое имя", False),
+])
+def test_a_kb_renamed_in_the_calculation_while_a_request_holds_the_old_one_is_called_out(stand, new, name, twins):
+    """The old КБ stays with its request and the new one comes in: need and «Заказано» count both. Nothing is taken off
+    by itself; the answer says it, at every refresh."""
+    client, _sessions = stand
+    _send("КБ2")
+    for _ in range(2):
+        app.state.kitset_sheets_reader = _renamed("КБ2", new, name)
+        notes = client.post("/api/techcards/kitsets/load", json={"url": CALC, "number": PROJECT}).json()["res"]["notes"]
+        words = (f"В расчёте есть {new}, а КБ2 осталась в заказе: если это одна и та же КБ, потребность и «Заказано» "
+                 "считаются дважды — снимите одну.")
+        assert notes[0].startswith("КБ2 больше нет в расчёте, в заказе оставлена: заявка на комплектацию REQ.26.0000001")
+        assert (words in notes[0]) is twins
+    assert [item.index for item in _stored().live_assemblies] == ["КБ1", new, "КБ2"]
+    assert _goods() == sorted(["КБ1", new, "КБ2"])
+
+
+def test_a_changed_row_type_a_changed_kb_sheet_and_another_order_are_said(stand):
+    client, _sessions = stand
+
+    def load(reader):
+        app.state.kitset_sheets_reader = reader
+        return client.post("/api/techcards/kitsets/load", json={"url": CALC, "number": PROJECT}).json()["res"]["notes"]
+
+    retyped = _sheets("КБ1", "КБ2")
+    for row in retyped.sheets["СПЯ"]:
+        if row[1] == "43025-0400":
+            row[2] = "Корпус"
+    version = _stored().version
+    assert load(retyped) == ["КБ1: тип строк изменён по расчёту: 43025-0400: «Разъём» → «Корпус»."]
+    assert _stored().version == version + 1
+
+    reordered = _sheets("КБ1", "КБ2")
+    rows = reordered.sheets["СПЯ"]
+    rows[1], rows[2] = [*rows[2][:2], "Корпус", *rows[2][3:]], rows[1]
+    assert load(reordered) == ["КБ1: порядок строк взят из расчёта."]
+    assert load(reordered) == []

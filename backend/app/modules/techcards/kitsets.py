@@ -660,6 +660,13 @@ def _kept_notes(index: str, kept: list[tuple[KitComponent, KitComponent]]) -> li
     Every quantity is named with both numbers — the kit and the purchase go by the card's; names and links by article.
     «% брака» is not compared: the calculation has no such column."""
     notes = []
+    retyped = [f"{fresh.article}: «{was.type}» → «{fresh.type}»" for fresh, was in kept if fresh.type != was.type]
+    if retyped:
+        notes.append(f"{index}: тип строк изменён по расчёту: {_named(retyped)}.")
+    filled = [fresh.article for fresh, was in kept
+              if (fresh.name and not was.name) or (fresh.link and not was.link)]
+    if filled:
+        notes.append(f"{index}: пустые наименование или ссылка заполнены из расчёта: {_named(filled)}.")
     articles = [fresh.article for fresh, _ in kept]
     numbers = [
         f"{fresh.article}{f' «{was.name}»' if articles.count(fresh.article) > 1 and was.name else ''} — "
@@ -698,6 +705,9 @@ def _change_notes(before: KitAssembly, after: KitAssembly, fresh: KitAssembly) -
     gone = [row.article for row in before.components if row.article not in has | bound]
     if gone:
         notes.append(f"{index}: строк больше нет в расчёте, убраны: {_named(gone)}.")
+    if before.calc_ops != after.calc_ops:
+        notes.append(f"{index}: строки листа {index} расчёта (длины резки, лужение) "
+                     f"{'прочитаны' if before.calc_ops is None else 'изменились и взяты из расчёта'}.")
     return notes
 
 
@@ -733,6 +743,8 @@ def refresh_from_calc(
     notes: list[str] = []
     if current is not None and data.customer != current.customer:
         notes.append(f"Заказчик: «{current.customer}» → «{data.customer}».")
+    if current is not None and data.calc_source != current.calc_source:
+        notes.append("Ссылка на расчёт в карточке заменена.")
     assemblies = []
     for assembly in data.assemblies:
         kept: list[tuple[KitComponent, KitComponent]] = []
@@ -762,13 +774,21 @@ def refresh_from_calc(
         assemblies.append(replace(
             assembly, components=tuple(components), calc_ops=ops, run=run, run_manual=run_manual,
         ))
-        if current is None or current.exclusion(assembly.index) is not None:
-            continue  # a new card has nothing to compare; nothing is picked or bought for a КБ снятая с заказа
+        if current is None:
+            continue
+        if current.exclusion(assembly.index) is not None:  # nothing is picked or bought for it: one line is enough
+            if previous is not None and previous != assemblies[-1]:
+                notes.append(f"{assembly.index} (снята с заказа): данные обновлены по расчёту.")
+            continue
         if previous is None:
             notes.append(f"{assembly.index} добавлена из расчёта: тираж {_comma(run)}, строк состава {len(components)}.")
             continue
-        notes += _change_notes(previous, assemblies[-1], assembly)
-        notes += _kept_notes(assembly.index, kept)
+        said = [*_change_notes(previous, assemblies[-1], assembly), *_kept_notes(assembly.index, kept)]
+        after = assemblies[-1].components
+        if [row.article for row in after] != [row.article for row in previous.components] \
+                and sorted(row.article for row in after) == sorted(row.article for row in previous.components):
+            said.append(f"{assembly.index}: порядок строк взят из расчёта.")
+        notes += said
     in_calc = {index_key(assembly.index) for assembly in data.assemblies}
     assemblies += [item for item in (current.assemblies if current else ()) if index_key(item.index) not in in_calc]
     listed = {(assembly.index, component.article) for assembly in assemblies for component in assembly.components}

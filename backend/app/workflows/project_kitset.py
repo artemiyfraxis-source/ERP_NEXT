@@ -135,7 +135,7 @@ from app.modules.shipping.application import (
     queue_project,
     set_project_addressee,
 )
-from app.modules.shipping.domain import FinishedGood, ProjectAssembly
+from app.modules.shipping.domain import FinishedGood, ProjectAssembly, Shipment, ShipmentStatus
 from app.modules.shipping.infrastructure import SqlAlchemyFinishedGoodsRepository
 from app.modules.techcards.application import UnitOfWork as TechcardsUnitOfWork
 from app.modules.techcards.card_holds import project_refusal
@@ -203,6 +203,10 @@ class LoadKitsetCommand:
 
 class KitsetAlreadyExists(KitsetValidationError):
     """`create_only` and the project already has a card."""
+
+
+class LeadTitleCustomer(KitsetValidationError):
+    """A new project whose calculation holds a CRM lead title instead of the customer."""
 
 
 class KitsetPartnerManaged(KitsetValidationError):
@@ -460,7 +464,7 @@ def load_kitset(
             customer_note = f"Заказчик в расчёте (ЗКЗ!B3) не заполнен, оставлен «{current.customer}»."
         elif customer_is_lead_title(data.customer) and not command.create_only:  # the partner's feed creates as before
             if current is None:
-                raise KitsetValidationError(
+                raise LeadTitleCustomer(
                     "Вместо заказчика в расчёте (ЗКЗ!B3) — название обращения из CRM. Впишите туда заказчика и повторите")
             customer_note = "Вместо заказчика в расчёте (ЗКЗ!B3) — название обращения из CRM"
             if customer_is_placeholder(current.customer) or customer_is_lead_title(current.customer):
@@ -492,6 +496,8 @@ def load_kitset(
             )
             notes = (*left, *([customer_note] if customer_note else []), *notes)
         changed = current is None or not same_content(kitset, current)
+        if changed and not notes and current is not None:
+            notes = ("Карточка записана заново по расчёту: изменился порядок КБ или служебные данные строк.",)
         if changed:
             try:
                 uow.kitsets.save(kitset, expected_version=current.version if current is not None else None)
@@ -1261,6 +1267,8 @@ class ProjectStageState:
     cascade: stage_cascade.CascadeFacts = field(default_factory=stage_cascade.CascadeFacts)
     runs: dict[str, int] = field(default_factory=dict)
     progress: dict[str, KbProgress] = field(default_factory=dict)
+    # Its shipments, read only for the preview of closing the project.
+    shipments: tuple[Shipment, ...] = ()
 
 
 def project_stage_state(
@@ -1314,9 +1322,13 @@ def load_project_stage_state(
         stage_cascade.cascade_uow_factory(production), project,
         with_readiness=str(value or "").strip() == stage_cascade.QC_STAGE,
     )
-    return project_stage_state(
+    state = project_stage_state(
         project, item_indexes, facts, sequence=sequence, kb=kb, cascade=cascade, excluded=excluded_indexes(kitset),
     )
+    if str(value or "").strip() not in PROJECT_TERMINALS or shipping is None:
+        return state
+    with shipping() as uow:
+        return replace(state, shipments=tuple(uow.shipments.for_project(project)))
 
 
 def preview_project_kb_progress(state: ProjectStageState, kb: str, notices: Iterable[str] = ()) -> dict[str, Any]:
@@ -1451,9 +1463,13 @@ _OPEN_KITS = frozenset({
 })
 
 
+_OPEN_SHIPMENTS = frozenset({ShipmentStatus.NEW, ShipmentStatus.ASSEMBLED, ShipmentStatus.PACKED})
+
+
 def _left_open(state: ProjectStageState) -> list[dict[str, str]]:
     """What closing the project leaves as it is, and a person has to close: its kit requests on the kitting board (with
-    the positions that hold a reserve), the reserves of its specification rows and the shop tasks still launched."""
+    the positions that hold a reserve), the reserves of its specification rows, the shop tasks still launched and the
+    shipments that have not left. Purchases are not listed: the supply block stays out of it (owner)."""
     canon = normalize_project_number(state.project)
     facts, rows = state.cascade, []
 
@@ -1475,6 +1491,10 @@ def _left_open(state: ProjectStageState) -> list[dict[str, str]]:
             done = work.text() if work is not None and work.done else ""
             add("task", task.id, task.number, task.item, str(task.name or "").strip(),
                 "идёт работа" if task.id in facts.busy else "", f"сделано: {done}" if done else "")
+    for shipment in state.shipments:
+        kbs = dict.fromkeys(line.item_index for line in shipment.lines if normalize_project_number(line.project) == canon)
+        if kbs and shipment.status in _OPEN_SHIPMENTS:
+            add("shipment", shipment.id, shipment.pl_number or "без PL", ", ".join(kbs), shipment.status.value)
     return rows
 
 
@@ -2735,21 +2755,23 @@ DOCUMENT_EXTENSIONS = frozenset(
 )
 
 
+# Never КД, whatever the bytes look like: a program can carry a PDF header.
+_PROGRAM_EXTENSIONS = frozenset("exe com scr bat cmd msi msp ps1 vbs vbe js jse wsf hta jar dll lnk reg cpl".split())
+
+
 def _check_document_type(name: str, content: bytes) -> None:
-    """Refused by the extension (обход 26.12.2026, PRJ-30: an .exe became КД). A name without one («ФРКС.685631.001 СБ»
-    ends with a designation, not an extension) passes when its bytes are a PDF or a picture."""
+    """Refused by name and bytes (обход 26.12.2026, PRJ-30: an .exe became КД). An extension is only a known one at the
+    end of the name: «чертёж rev.B» and «ФРКС.685631.001» have none and pass when the bytes are a PDF or a picture."""
     plain = re.sub(r"\.\d+$", "", name)  # Creo numbers its versions after the extension: «bracket.prt.12»
-    found = re.search(r"\.(?=\w*[a-z])([a-z0-9_]{1,10})$", plain, flags=re.I)
-    extension = found[1].casefold() if found else ""
-    if extension in DOCUMENT_EXTENSIONS or (not extension and sniffed_type(content) is not None):
+    extension = plain.rsplit(".", 1)[1].strip().casefold() if "." in plain else ""
+    if extension in DOCUMENT_EXTENSIONS:
         return
-    if not extension:
-        raise KitsetValidationError(
-            f"Файл «{name or 'без имени'}» не приложен: у имени нет расширения, а по содержимому это не PDF и не картинка. "
-            "Допишите расширение и приложите снова.")
+    if extension not in _PROGRAM_EXTENSIONS and sniffed_type(content) is not None:
+        return
     raise KitsetValidationError(
-        f"Файл «{name}» не приложен: .{extension} — не чертёж и не документ. Подходят PDF, файлы САПР (DWG, DXF, CDW, "
-        "STEP…), картинки, документы Word и Excel, архивы.")
+        f"Файл «{name or 'без имени'}» не приложен: по имени и содержимому это не чертёж и не документ. Подходят PDF, "
+        "файлы САПР (DWG, DXF, CDW, STEP…), картинки, документы Word и Excel, архивы; если расширения в имени нет — "
+        "допишите его.")
 
 
 def attach_document(

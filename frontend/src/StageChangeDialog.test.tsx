@@ -401,6 +401,7 @@ describe("ProjectCloseDialog — что отмена не закроет (обх
   const open = [
     { kind: "kit_request", id: "r1", label: "REQ.26.0000004 · КБ1 · Набирается · в резерве 3 поз." },
     { kind: "task", id: "t1", label: "ПЗ-0083 · КБ1 · Жгут · идёт работа" },
+    { kind: "shipment", id: "s1", label: "PL803К.1-1 · КБ1 · Упакована" },
   ];
   const show = (project = "803К.1") => render(<ProjectCloseDialog project={project} value="Отменён" apply={vi.fn()} onClose={vi.fn()} />);
 
@@ -412,6 +413,8 @@ describe("ProjectCloseDialog — что отмена не закроет (обх
     expect(part).toHaveTextContent("Заявки на комплектацию: 1 (отменить — «Комплектация и выдача»)");
     expect(part).toHaveTextContent("REQ.26.0000004 · КБ1 · Набирается · в резерве 3 поз.");
     expect(part).toHaveTextContent("Задания цеха: 1 (отменить — «Ресурсное планирование»)");
+    expect(part).toHaveTextContent("Отправки, которые не уехали: 1 (отменить — «Приёмка с производства»)");
+    expect(part).toHaveTextContent("PL803К.1-1 · КБ1 · Упакована");
     expect(part).not.toHaveTextContent("Резерв ГРН");
     expect(calls).toEqual(["/api/techcards/kitsets/803К.1/status/preview?value=Отменён&kb="]);
   });
@@ -419,7 +422,7 @@ describe("ProjectCloseDialog — что отмена не закроет (обх
   it("says so when nothing is open", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => answer({ open: [] })));
     show();
-    expect(await screen.findByText(/Открытых заявок на комплектацию, резерва и заданий цеха у проекта нет/)).toBeTruthy();
+    expect(await screen.findByText(/Открытых заявок на комплектацию, резерва, заданий цеха и не уехавших отправок у проекта нет/)).toBeTruthy();
   });
 
   it.each([["old server", 422, { detail: "Неизвестный этап" }], ["old shape", 200, { kbs: [] }]])("%s: says it could not read the list, never «ничего нет», and still cancels", async (_name, status, body) => {

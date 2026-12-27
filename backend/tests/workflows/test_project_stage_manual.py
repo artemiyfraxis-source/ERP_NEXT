@@ -1161,3 +1161,45 @@ def test_the_preview_of_a_cancellation_with_nothing_open(production):
     assert flow.preview_project_stage(_state(factory, sessions), "Отменён")["open"] == []
     with pytest.raises(ProductionValidationError):  # one КБ is not cancelled this way: «Снять с заказа…»
         flow.preview_project_stage(_state(factory, sessions, "КБ1"), "Отменён", "КБ1")
+
+
+def test_the_preview_of_a_cancellation_names_the_shipments_that_have_not_left(production):
+    from datetime import date
+
+    from app.modules.shipping.application import (
+        AcceptGoodCommand, CreateShipmentCommand, RegisterGoodCommand, RequestedGood, accept_good, create_shipment, register_good,
+    )
+    from app.modules.shipping.domain import ShipmentStatus
+    from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
+
+    factory, sessions = production
+
+    def shipping():
+        return SqlAlchemyShippingUnitOfWork(sessions)
+
+    good = register_good(RegisterGoodCommand(
+        project=PROJECT, item_index="КБ1", customer="ООО", article="A", name="Жгут", ordered=Decimal("50"), unit="шт",
+        note="", actor=ACTOR, now=NOW), shipping())
+    accept_good(AcceptGoodCommand(good_id=good.id, expected_version=good.version, quantity=Decimal("50"),
+                                  received_at=date(2026, 10, 9), actor=ACTOR, now=NOW), shipping())
+    made = {}
+    for number, status in enumerate(ShipmentStatus, 1):
+        shipment = create_shipment(CreateShipmentCommand(
+            customer="ООО", receiver="ООО", shipping_point="Склад", contact="", phone="", terms=None, carrier="",
+            deadline=None, upd_type=None, upd_number="", upd_date=None, upd_url="", note="",
+            lines=(RequestedGood(good.id, Decimal("2")),), actor=ACTOR, now=NOW, grant_pack=True), shipping())
+        with shipping() as uow:
+            packed = status in (ShipmentStatus.PACKED, ShipmentStatus.SHIPPED, ShipmentStatus.CLOSED)
+            uow.shipments.add(replace(shipment, status=status, pl_number=f"PL708К.4-{number}" if packed else ""))
+            uow.commit()
+        made[status] = str(shipment.id)
+
+    state = flow.load_project_stage_state(
+        PROJECT, production=factory, fulfillment=lambda: SqlAlchemyFulfillmentUnitOfWork(sessions), shipping=shipping,
+        item_indexes=KBS, value="Отменён")
+
+    assert sorted((item["id"], item["kind"], item["label"]) for item in flow.preview_project_stage(state, "Отменён")["open"]) == sorted([
+        (made[ShipmentStatus.NEW], "shipment", "без PL · КБ1 · Новая"),
+        (made[ShipmentStatus.ASSEMBLED], "shipment", "без PL · КБ1 · Собрана"),
+        (made[ShipmentStatus.PACKED], "shipment", "PL708К.4-3 · КБ1 · Упакована"),
+    ])

@@ -326,6 +326,7 @@ const OPEN_GROUPS: Array<{ kind: string; title: string; where: string }> = [
   { kind: "kit_request", title: "Заявки на комплектацию", where: "отменить — «Комплектация и выдача»" },
   { kind: "reserve", title: "Резерв ГРН по спецификации", where: "снять — «Спецификация» проекта" },
   { kind: "task", title: "Задания цеха", where: "отменить — «Ресурсное планирование»" },
+  { kind: "shipment", title: "Отправки, которые не уехали", where: "отменить — «Приёмка с производства»" },
 ];
 
 /** null — сервер списка не дал (старый ответ). Карточка проекта открыта не всем, кому открыт план: им отвечает план. */
@@ -339,8 +340,8 @@ async function loadLeftOpen(project: string, value: string): Promise<LeftOpenIte
 
 function LeftOpenPart({ items }: { items: LeftOpenItem[] | null | undefined }) {
   if (items === undefined) return <div className="page-sub" role="status">Смотрю, что останется открытым…</div>;
-  if (items === null) return <div className="page-sub" role="status">Что останется открытым, прочитать не удалось — после отмены проверьте «Комплектация и выдача» и «Ресурсное планирование».</div>;
-  if (!items.length) return <div className="page-sub" role="status">Открытых заявок на комплектацию, резерва и заданий цеха у проекта нет.</div>;
+  if (items === null) return <div className="page-sub" role="status">Что останется открытым, прочитать не удалось — после отмены проверьте «Комплектация и выдача», «Ресурсное планирование» и «Приёмка с производства».</div>;
+  if (!items.length) return <div className="page-sub" role="status">Открытых заявок на комплектацию, резерва, заданий цеха и не уехавших отправок у проекта нет.</div>;
   return <div className="warning-inline" role="status" aria-label="Останется открытым"><div className="stage-cascade"><section>
     <h3>Отмена это не закроет — закройте сами:</h3>
     <ul className="stage-cascade-list">{OPEN_GROUPS.map(({ kind, title, where }) => {
