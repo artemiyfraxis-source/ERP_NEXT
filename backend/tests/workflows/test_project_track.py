@@ -39,7 +39,8 @@ from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitsets import KitAssembly, Kitset
 from app.modules.techcards.project_cards import ProjectTechcard
 from app.shared.http_auth import Principal, authenticated_principal
-from app.shared.persistence import AuditEventRow, OutboxMessageRow, create_schema
+from app.shared.events import AuditEvent
+from app.shared.persistence import AuditEventRow, OutboxMessageRow, SqlAlchemyAuditRepository, create_schema
 from app.workflows.project_track import TrackEntry, _order, project_track
 from tests.factories import Actor
 from tests.procurement.test_backorder_flow import NOW as PURCHASE_AT
@@ -218,6 +219,7 @@ def test_every_entry_has_the_documented_shape(erp, seeded):
     assert first == {
         "at": "2026-09-19T09:00:00", "module": "Проекты", "kind": "Карточка проекта из расчёта",
         "ref": PROJECT, "status": "Создана", "item_index": "",
+        "history": {"what": "Проект заведён", "group": "scope", "now": "из расчёта"},
     }
     assert last["at"] is None and set(last) == {"at", "module", "kind", "ref", "status", "item_index"}
 
@@ -298,6 +300,77 @@ def test_reading_the_track_writes_nothing(erp, seeded):
     track(erp)
 
     assert counts() == before
+
+
+# ── «История»: что, было → стало, кто ────────────────────────────────────
+
+
+def history(entries):
+    """(что, было, стало, номер, кто) строк «Истории»."""
+    return [(row.what, row.was, row.now, row.number, row.who) for item in entries if (row := item.history) is not None]
+
+
+def test_every_module_row_says_what_happened_and_who_did_it(erp, seeded):
+    entries = track(erp)
+
+    assert history(entries) == [
+        ("Проект заведён", "", "из расчёта", "", ""),
+        ("Техкарта", "", "заведена", "", ""),
+        ("Карточка проекта", "", "последняя правка", "", "Технолог"),
+        ("Техкарта", "", "выдана, ревизия 1", "", ""),
+        ("Заявка на закупку", "", "сейчас: В работе", seeded.request.legacy_id, seeded.request.actor.name),
+        ("Позиция закупки", "", "сейчас: В пути", seeded.line.legacy_id, ""),
+        ("Оплата поставщику", "", "оплачено", seeded.line.legacy_id, ""),
+        ("Поставка ожидается", "", "сейчас: Принято", seeded.receipt.legacy_id, ""),
+        ("Отправлено на комплектацию", "", "сейчас: Закрыто", seeded.kit.number, "Технолог"),
+        ("Комплект выдан в цех", "", "", seeded.kit.number, ""),
+        ("Задание запущено", "", "сейчас: Запущено", seeded.task.number, "Технолог"),
+        ("Операция выполнена", "", "Разделка", seeded.task.number, ""),
+        ("Входной контроль", "", "сейчас: Принято", seeded.receipt.grn, ""),
+        ("Принято на склад ГП", "", "2 из 2 шт", seeded.good.grn or "", ""),
+        ("Отправка оформлена", "", "сейчас: Отгружена", seeded.shipment.pl_number, ""),
+        ("Отправка уехала", "", "2 шт", seeded.shipment.pl_number, ""),
+    ]
+    assert entries[-1].kind == "Готовая продукция ожидается" and entries[-1].history is None  # ещё не случилось
+
+
+def _loaded(erp, when, who, details):
+    with erp.sessions() as session:
+        SqlAlchemyAuditRepository(session).add(AuditEvent(
+            id=uuid4(), aggregate_id=uuid4(), event_type="techcards.kitset_loaded",
+            actor=Actor(name=who, department="Проекты"), occurred_at=when, details=details,
+        ))
+        session.commit()
+
+
+def test_a_refresh_from_the_calculation_lists_its_notes_as_lines(erp):
+    seed_project(erp)
+    notes = ["Заказчик: «А» → «Б».", "КБ1: тираж 2 → 5 по расчёту.",
+             "КБ1: «на 1 шт» оставлено как в карточке: НВ4 0,5 — в расчёте 2,5, в карточке 1,2. Нужно число из расчёта — "
+             "поправьте в «Спецификации».",
+             "КБ5 больше нет в расчёте — снята с заказа. Состав, КД и ТК остались в карточке; нужна — «Состав» → «Вернуть в заказ…».",
+             "КБ7, артикул ТТК 4,8/1,6мм: в расчёте изменилось число строк — значения взяты из расчёта. Было: «Трубка» на 1 шт 0.5. "
+             "Проверьте и задайте заново."]
+    _loaded(erp, at(19, 9), "Менеджер", {"project": PROJECT, "assemblies": "1", "lines": "3"})  # заведение карточки
+    _loaded(erp, at(20, 12), "Соколов", {"project": PROJECT, "assemblies": "7", "lines": "41", "notes": " ".join(notes)})
+    _loaded(erp, at(20, 13), "Соколов", {"project": NEIGHBOUR, "assemblies": "1", "lines": "1"})
+    _loaded(erp, at(21, 12), "Соколов", {"project": PROJECT, "assemblies": "7", "lines": "41"})  # запись до замечаний
+
+    entries = track(erp)
+
+    assert history(entries)[0] == ("Проект заведён", "", "из расчёта", "", "Менеджер")
+    refreshed = [item.history for item in entries if item.kind == "Обновление из расчёта"]
+    assert [(row.now, row.who) for row in refreshed] == [("КБ в заказе 7, строк состава 41", "Соколов")] * 2
+    assert list(refreshed[0].lines) == notes and refreshed[1].lines == ()
+
+
+def test_the_last_edit_row_goes_when_the_edit_itself_is_named(erp):
+    seed_project(erp)
+    _loaded(erp, at(19, 15), "Соколов", {"project": PROJECT, "assemblies": "1", "lines": "3"})  # тем же моментом, что updated_at
+
+    whats = [row[0] for row in history(track(erp))]
+
+    assert "Обновлено из расчёта" in whats and "Карточка проекта" not in whats
 
 
 # ── Порядок: время, без даты — в конце ───────────────────────────────────
