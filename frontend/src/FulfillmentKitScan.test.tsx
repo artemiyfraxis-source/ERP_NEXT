@@ -224,6 +224,36 @@ it("a box given to another order and scanned again is not offered a second time"
   expect(scans().filter(([path]) => path === "/api/issues/scan-grn")).toHaveLength(1);
 });
 
+it("a box given to a request without a project (server: project \"\") and scanned again is not offered a second time", async () => {
+  onScan = (path, code) => path === HERE ? taken(code, "в заявках проекта 713К.4 нет ждущей позиции с этим артикулом — подберите позицию вручную")
+    : json({ message: `${code} → 708К.2 · КБ1: 4 шт`, project: "", lot_id: "l", grn: code, package: "", article: "DT06", name: "Вилка", unit: "шт", kb: "", reserved: "4", remaining: "0", waiting_kb: "",
+      waiting_kb_need: "0", bindings: [], versions: { m: 2 }, scan_id: null });
+  const dialog = await open();
+  scan("PPM.26.000099");
+  const ask = await within(dialog).findByRole("button", { name: "Поставить другому заказу" });
+  await waitFor(() => expect(ask).toBeEnabled());
+  click(ask);
+  expect(await within(dialog).findByText("Заявка без проекта: PPM.26.000099 → 708К.2 · КБ1: 4 шт")).toBeInTheDocument();
+  expect(within(dialog).queryByRole("button", { name: "отменить" })).not.toBeInTheDocument();  // у ручной заявки отмены нет
+  await waitFor(() => expect(within(dialog).queryByText(/^Ставлю в резерв/)).not.toBeInTheDocument());
+  scan("PPM.26.000099");
+  expect(await within(dialog).findByText("PPM.26.000099 уже в резерве: заявка без проекта. Повторный скан ничего не изменил.")).toBeInTheDocument();
+  expect(within(dialog).queryByRole("button", { name: "Поставить другому заказу" })).not.toBeInTheDocument();
+  expect(scans().filter(([path]) => path === "/api/issues/scan-grn")).toHaveLength(1);
+});
+
+it("a refusal with an unknown reason code speaks the server's words, whatever they say: no question, no «уже в резерве»", async () => {
+  const detail = "PPM.26.000001 (A-a): в заявках проекта 713К.4 нет ждущей позиции с этим артикулом";
+  let count = 0;
+  onScan = (_path, code) => (count += 1) === 1 ? reserved(code) : json({ detail, code: "something_new" }, 422);
+  const dialog = await open();
+  scan("PPM.26.000001"); scan("PPM.26.000001");
+  expect(await within(dialog).findByText(detail)).toBeInTheDocument();
+  expect(within(dialog).queryByRole("button", { name: "Поставить другому заказу" })).not.toBeInTheDocument();
+  expect(within(dialog).queryByText(/уже в резерве/)).not.toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: "отменить" })).toBeInTheDocument();
+});
+
 // Отказы сервера (pick_scan.py, kit_pick_scan.py, application.py): вопрос — только на «нет ждущей позиции».
 it.each([
   ["nobody waits here", "PPM.26.000099 (DT06): в заявках проекта 713К.4 нет ждущей позиции с этим артикулом — подберите позицию вручную", true],

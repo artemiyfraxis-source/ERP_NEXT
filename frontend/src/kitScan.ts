@@ -24,11 +24,22 @@ const withNote = (list: ScanNote[], note: ScanNote) => [note, ...list.filter((ol
 /** Код без разницы в раскладке, регистре и пробелах. */
 const sameCode = (code: string) => latinKeys(code.replace(/\s+/g, ""));
 
-/** Только этот отказ значит «коробка здесь никому не нужна» — и только на него есть вопрос о другом заказе. Карантин,
-    удержание, срок, чужое давальческое, резерв другой КБ, другая единица (коробка нужна как раз здесь) — слова сервера. */
-const nobodyWaits = (text: string) => /нет ждущей позиции/i.test(text);
-/** Отказы, которые сервер даёт на коробку, уже поставленную в резерв. */
-const nothingMore = (text: string) => nobodyWaits(text) || /уже набрана|нет доступного остатка/i.test(text);
+/** Что значит отказ на скан. `nobody` — коробка здесь никому не нужна: только на него есть вопрос о другом заказе ·
+    `picked` — позиция уже набрана или в партии нечего брать: так отвечает и повторный скан поставленной коробки · `label` —
+    не этикетка ГРН · `other` — карантин, удержание, чужое давальческое, резерв другой КБ, другая единица и всё незнакомое:
+    слова сервера, без вопроса и без «уже в резерве». */
+type Refusal = "nobody" | "picked" | "label" | "other";
+/** Код причины с сервера (полоса F06) → что он значит. Кода нет в списке — `other`, что бы ни говорил текст. */
+const REFUSAL_BY_CODE: Record<string, Refusal> = {};
+/** Код — рядом с `detail`, как у других отказов ERP; прежний сервер кода не присылает — тогда решает текст. */
+function refusalOf(reason: unknown, text: string): Refusal {
+  const code = reason instanceof ApiError ? (reason.body as { code?: unknown } | undefined)?.code : undefined;
+  if (typeof code === "string" && code) return Object.hasOwn(REFUSAL_BY_CODE, code) ? REFUSAL_BY_CODE[code] : "other";
+  if (notAGrn(text)) return "label";
+  if (!(reason instanceof ApiError && reason.status === 422)) return "other";
+  if (/нет ждущей позиции/i.test(text)) return "nobody";
+  return /уже набрана|нет доступного остатка/i.test(text) ? "picked" : "other";
+}
 
 /** Что сейчас на экране: таблица отдаёт это сессии на каждой отрисовке. */
 export interface KitLive {
@@ -128,19 +139,20 @@ function remember(session: KitSession, code: string, result: FulfillmentScanResu
 function stillPlaced(session: KitSession, code: string) {
   const result = session.placed.get(sameCode(code));
   if (!result) return undefined;
-  if (result.project && result.project !== session.project) return result;
+  // Пустой проект — ручная заявка без проекта: тоже не этот заказ, её строк на экране нет.
+  if (result.project !== session.project) return result;
   const requests = session.live?.requests ?? [];
   // Заявки на экране ещё не перечитаны после этого скана (второй код шёл в очереди следом) — верим самому скану.
   const stale = requests.some((request) => (result.versions?.[request.id] ?? 0) > request.version);
   return stale || requests.some((request) => request.lines?.some((line) => line.lot?.id === result.lot_id)) ? result : undefined;
 }
-const whereOf = (session: KitSession, result: FulfillmentScanResult) => `${result.project || session.project} ${result.kb}`.trim();
-const already = (session: KitSession, code: string, result: FulfillmentScanResult) =>
-  noteOf("info", `${result.grn || code} уже в резерве: ${whereOf(session, result)}. Повторный скан ничего не изменил.`, code);
+const whereOf = (result: FulfillmentScanResult) => (result.project ? `${result.project} ${result.kb}`.trim() : ["заявка без проекта", result.kb].filter(Boolean).join(", "));
+const already = (code: string, result: FulfillmentScanResult) =>
+  noteOf("info", `${result.grn || code} уже в резерве: ${whereOf(result)}. Повторный скан ничего не изменил.`, code);
 
 function placedOk(session: KitSession, code: string, result: FulfillmentScanResult) {
   remember(session, code, result);
-  const elsewhere = result.project && result.project !== session.project ? `Проект ${result.project}: ` : "";
+  const elsewhere = result.project === session.project ? "" : result.project ? `Проект ${result.project}: ` : "Заявка без проекта: ";
   tell(session, noteOf("ok", `${elsewhere}${result.message}`, code, result));
   const wanted = positionKey({ article: result.article, name: result.name ?? "", unit: result.unit });
   const row = elsewhere ? undefined : session.live?.rows.find((item) => positionKey(item.item) === wanted);
@@ -152,19 +164,20 @@ const rereadAfter = async (session: KitSession, reason: unknown) => { if (!(reas
 async function scanHere(session: KitSession, code: string, typed: boolean) {
   try {
     // Как скан с доски: партия действует сама по себе, версии заявок не сверяются — только проект этот.
-    placedOk(session, code, await fulfillmentApi.scanGrn(session.project, code));
+    const result = await fulfillmentApi.scanGrn(session.project, code);
+    placedOk(session, code, { ...result, project: session.project });
     await session.live?.reload?.();
   } catch (reason) {
     const text = failureText(reason, "Не удалось поставить ГРН в резерв");
-    if (notAGrn(text) && (typed || session.live?.finds(code))) { session.live?.search(code); return; }
-    const refused = reason instanceof ApiError && reason.status === 422;
-    const placed = refused && nothingMore(text) ? stillPlaced(session, code) : undefined;
-    if (placed) { tell(session, already(session, code, placed)); return; }
+    const refusal = refusalOf(reason, text);
+    if (refusal === "label" && (typed || session.live?.finds(code))) { session.live?.search(code); return; }
+    const placed = refusal === "nobody" || refusal === "picked" ? stillPlaced(session, code) : undefined;
+    if (placed) { tell(session, already(code, placed)); return; }
     const alike = session.live?.alike(code);
     if (alike) session.live?.focusRow(alike.item.key);
     const said = alike ? `${text}. В этом заказе она похожа на «${alike.item.name}» — проверьте и возьмите через «Выбрать…» в строке` : text;
     // «Подберите вручную» — совет не к вопросу «отдать другому заказу?».
-    if (refused && nobodyWaits(text)) tell(session, noteOf("ask", said.replace(/\s*—\s*подбер\S+ (позицию )?вручную\.?/, ""), code));
+    if (refusal === "nobody") tell(session, noteOf("ask", said.replace(/\s*—\s*подбер\S+ (позицию )?вручную\.?/, ""), code));
     else tell(session, noteOf("err", said.includes(code) ? said : `${code}: ${said}`, code));
     await rereadAfter(session, reason);
   }
@@ -201,7 +214,7 @@ async function fromNote(session: KitSession, code: string, act: () => Promise<vo
 /** «Поставить другому заказу»: человек ответил на вопрос — сервер ищет, кто ждёт эту коробку, и называет его. */
 export const giveElsewhere = (session: KitSession, note: ScanNote) => fromNote(session, note.code, async () => {
   const placed = stillPlaced(session, note.code);
-  if (placed) { tell(session, already(session, note.code, placed)); return; }
+  if (placed) { tell(session, already(note.code, placed)); return; }
   try {
     placedOk(session, note.code, await fulfillmentApi.scanGrnAny(note.code));
     await session.live?.reload?.();
