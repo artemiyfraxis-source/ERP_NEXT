@@ -1401,7 +1401,7 @@ def test_the_kept_address_is_edited_while_a_packed_shipment_joins_it(sessions, m
     place = UUID(_alone(sessions, add_record, ADDRESS, kept, {"text": "г. Тула, ул. Мира, д. 1"}).address_records[0].id)
     with sessions() as session:
         row = session.scalar(select(ShipmentRow))
-        row.status, row.pl_number, old = "Упакована", "PL-1", row.address_id
+        row.status, row.pl_number, row.delivery_snapshot_at, old = "Упакована", "PL-1", NOW, row.address_id
         session.commit()
     edit = lambda uow: edit_record(ADDRESS, kept, place, 1, {"text": "г. Клин, ул. Своя, д. 2"}, BY, uow)  # noqa: E731
     merging = _merging(sessions, kept, gone)
