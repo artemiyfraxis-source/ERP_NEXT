@@ -357,6 +357,13 @@ class SqlAlchemyCustomerDirectory:
             link.customer_id, link.project, link.linked_at = customer.id, project.strip(), now
         self.session.flush()
 
+    def own_name(self, customer: CustomerRow, name: str) -> bool:
+        """Так этого заказчика зовут или звали — и ИНН другой организации в названии не вписан."""
+        number = matching_inn(name)
+        if number and customer.inn:
+            return number == customer.inn
+        return any(row.id == customer.id for row in self.claimants(customer_key(name)))
+
     def settle_project(self, project: str, name: str, now: datetime) -> CustomerRow | None:
         """Проект — у заказчика, которого так зовут; прежний, от которого проект ушёл к тому, кого в справочнике нет, — в
         ответ: иначе проект «Б» получал бы подсказки «А». Своё название прежнего (он в архиве, у него есть тёзка) связь не
@@ -368,11 +375,8 @@ class SqlAlchemyCustomerDirectory:
         link = self.session.get(CustomerProjectRow, normalize_project_number(project))
         if link is None:
             return None
-        former, number = self.session.get(CustomerRow, link.customer_id), matching_inn(name)
-        if former is not None and any(row.id == former.id for row in self.claimants(customer_key(name))) \
-                and not (number and former.inn and number != former.inn):
-            return None
-        if former is not None and number and former.inn == number:
+        former = self.session.get(CustomerRow, link.customer_id)
+        if former is not None and self.own_name(former, name):
             return None
         self.session.delete(link)
         self.session.flush()
@@ -484,6 +488,16 @@ class SqlAlchemyCustomerDirectory:
         row_class = RECORDS[kind]
         return self.session.scalar(select(row_class).where(row_class.id == record_id, row_class.customer_id == customer_id)
                                    .execution_options(populate_existing=True))
+
+    def value(self, customer_id: UUID, value_id: UUID) -> CustomerUseRow | None:
+        """Накопленное значение без замка — чтобы узнать, что запереть; решают по `locked_value`."""
+        return self.session.scalar(select(CustomerUseRow).where(CustomerUseRow.id == value_id, CustomerUseRow.customer_id == customer_id))
+
+    def record_by_id(self, kind: str, record_id: UUID):
+        return self.session.get(RECORDS[kind], record_id)
+
+    def customer(self, customer_id: UUID) -> CustomerRow | None:
+        return self.session.get(CustomerRow, customer_id)
 
     def records(self, kind: str, customer_id: UUID) -> list:
         row_class = RECORDS[kind]
