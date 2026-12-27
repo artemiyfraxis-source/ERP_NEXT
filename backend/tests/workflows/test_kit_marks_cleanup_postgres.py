@@ -36,7 +36,7 @@ def factory():
     schema = f"erp_kit_marks_{uuid4().hex}"
     admin = create_engine(url, poolclass=NullPool)
     engine = create_engine(url, poolclass=NullPool, connect_args={
-        "options": f"-cstatement_timeout=30000 -clock_timeout=20000 -csearch_path={schema}",
+        "options": f"-cstatement_timeout=30000 -clock_timeout=20000 -csearch_path={schema} -capplication_name={schema}",
     })
     with admin.begin() as connection:
         connection.execute(CreateSchema(schema))
@@ -292,7 +292,8 @@ def test_a_rename_between_the_read_and_the_write_of_the_sends_bind_is_waited_out
 
 
 def waiting_for_lock(sessions, seconds: float = 20) -> None:
-    """Кто-то в этой базе ждёт блокировку — событие базы, а не пауза."""
+    """Одно соединение этого теста ждёт блокировку, которую держит другое, — событие базы, а не пауза. Чужое ожидание в той же
+    базе (vacuum, тест другого файла) встречей не считается."""
     import time
 
     from sqlalchemy import text
@@ -301,13 +302,13 @@ def waiting_for_lock(sessions, seconds: float = 20) -> None:
     with sessions() as session:
         while time.monotonic() < limit:
             if session.scalar(text(
-                "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid)"
-                " WHERE NOT l.granted AND a.datname = current_database()"
+                "SELECT count(*) FROM pg_stat_activity AS second JOIN pg_stat_activity AS first USING (application_name)"
+                " WHERE application_name = current_setting('application_name') AND first.pid = ANY (pg_blocking_pids(second.pid))"
             )):
                 return
             session.rollback()
             time.sleep(0.02)
-    raise AssertionError("никто не ждёт блокировку")
+    raise AssertionError(f"за {seconds:g} с ни одно соединение теста не встало перед блокировкой другого")
 
 
 def while_a_rename_waits(case, sessions, kit, action):
