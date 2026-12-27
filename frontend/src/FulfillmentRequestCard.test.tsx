@@ -243,7 +243,7 @@ it("no «нечего выдавать» and no grey «Выдать компле
   expect(text(dialog)).not.toMatch(/нечего выдавать/i);
 });
 
-it.each([["Выдать на N шт…", "Выдать на N шт · КБ1"], ["Вернуть на склад…", /^Вернуть на склад/]])("«%s» stands in place of the kit window; closed, the kit is back with its marks and the scan field in focus", async (action, title) => {
+it.each([["Выдать на N шт…", "Выдать в цех · 713К.4 · КБ1"], ["Вернуть на склад…", /^Вернуть на склад/]])("«%s» stands in place of the kit window; closed, the kit is back with its marks and the scan field in focus", async (action, title) => {
   const positions = [{ line_id: "b", request_id: "1", kb: "КБ1", article: "A-b", name: "Деталь b", unit: "шт", need: "4", group: "absent", lots: [] }];
   const items = [{ key: "b", article: "A-b", name: "Деталь b", unit: "шт", need: "4", taken: "0", waiting: "4", take: "4", group: "found", note: "", match: "exact",
     kbs: [{ request_id: "1", kb: "КБ1", need: "4", taken: "0", waiting: "4", take: "4" }], lots: [{ lot_id: "l", grn: "PPM.26.000009", package: "", free: "20", place: "3A2", take: "4" }], line_ids: ["b"], picked_ids: [] }];

@@ -92,14 +92,13 @@ it("Терминалы: plain cells are edited in place with the old value; the 
 
   // «Тип разъёма» — в «Колонках», по умолчанию скрыт: строки идут группами по серии, «Обжим» влезает в 16" (16.10).
   expect(screen.getAllByRole("columnheader").map((th) => th.textContent)).not.toContain("Тип разъёма");
-  for (const fixed of ["Производитель", "Серия", "Тип контакта", "Артикул контакта (катушка)", "С зачисткой"]) {
+  // the article first (pinned); the maker and the series are said in the heading of the block (REF-W13)
+  expect(headers().slice(0, 4)).toEqual(["Артикул контакта (катушка)", "Тип контакта", "Аппликатор", "Длина зачистки, мм"]);
+  for (const said of ["Производитель", "Серия"]) expect(headers()).not.toContain(said);
+  for (const fixed of ["Тип контакта", "Артикул контакта (катушка)", "С зачисткой"]) {
     expect(cellOf("39000038", fixed)).not.toHaveClass("dt-editable");
   }
   expect(cellOf("39000038", "Аппликатор")).toHaveClass("dt-editable");
-  // Серия — узкой колонкой с «…», полный текст в подсказке.
-  const series = cellOf("39000038", "Серия").querySelector(".db-clip-narrow");
-  expect(series).not.toBeNull();
-  expect(series?.getAttribute("title")).toBe(series?.textContent);
   typeInCell(cellOf("39000038", "Длина зачистки, мм"), "3,1");
 
   await waitFor(() => expect(calls.find((call) => call.method === "PATCH")).toEqual({
@@ -113,10 +112,11 @@ it("Терминалы: plain cells are edited in place with the old value; the 
   expect(await screen.findByRole("dialog", { name: /^Запись:/ })).toBeInTheDocument();
 });
 
-it("Терминалы: grouped by connector series (catalogue, else the row's «Series»), chips «Без высоты обжима» and «Без аппликатора»", async () => {
-  mockDb();
-  // the catalogue's series are the templates' list: read with that right only (REF-22, walk 21.12.2026)
-  render(<ReferencesPage principal={{ ...admin, permissions: { ...admin.permissions, erptctpl: "view" } }} initialTab="ter" />);
+it("Терминалы: grouped by the series the server gives with the rows, chips «Без высоты обжима» and «Без аппликатора»", async () => {
+  // REF-W20: the groups and their order come with the list, the same whoever asks
+  const group: Record<string, [string, number]> = { t1: ["Molex Micro-Fit 3.0", 0], t2: ["Molex Mini-Fit Jr.", 1], t3: ["КВТ НВИ", 2] };
+  mockDb({ ter: TER.map((item) => ({ ...item, group: group[item.id][0], group_order: group[item.id][1] })) });
+  render(<ReferencesPage principal={admin} initialTab="ter" />);
   await screen.findByText("39000038");
   const groups = blockLines();
   expect(groups).toEqual(["Molex Micro-Fit 3.0 · 1", "Molex Mini-Fit Jr. · 1", "КВТ НВИ · 1"]);
@@ -248,9 +248,9 @@ it("Сечения AWG ↔ мм²: Ø жилы is written in the cell with the s
     throw new Error(`Unexpected request: ${path}`);
   });
   render(<ReferencesPage principal={admin} initialTab="gauges" />);
-  await screen.findByText("только ГОСТ");
+  await screen.findByTitle(/^Только ГОСТ/);
   expect(cellOf("22", "AWG")).not.toHaveClass("dt-editable");
-  typeInCell(cellOf("только ГОСТ", "Ø жилы, мм"), "0,39");
+  typeInCell(cellOf("0,12", "Ø жилы, мм"), "0,39");
   await waitFor(() => expect(saved).toEqual([{ awg: "", section_mm2: "0,12", conductor_d_mm: "0,39", strands: "" }]));
   fireEvent.click(screen.getByRole("button", { name: /^Без Ø жилы · 1/ }));
   expect(screen.queryByText("22")).toBeNull();

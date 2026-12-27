@@ -438,7 +438,7 @@ def test_the_window_refuses_junk_and_stores_the_tolerance(references_api):  # no
 
 def test_from_above_to_is_refused_only_when_the_edit_touches_it(references_api):  # noqa: F811
     refused = references_api.post(URL, json={"tab": "ter", "fields": {**CONTACT, "От мм2": "9", "До мм2": "0,35"}})
-    assert refused.status_code == 422 and "От мм2: «от» 9 больше «до» 0,35" in refused.json()["detail"]
+    assert refused.status_code == 422 and "От мм²: «от» 9 больше «до» 0,35" in refused.json()["detail"]
     record = _create(references_api, "ter", {**CONTACT, "От мм2": "0,35", "До мм2": "0,35"})
     assert _edit(references_api, record, "До мм2", "0,2").status_code == 422
     before = {"mm2From": "9", "mm2To": "0,35", "terSeries": "XH"}  # a row stored before the rule

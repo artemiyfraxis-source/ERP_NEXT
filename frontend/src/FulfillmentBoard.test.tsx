@@ -156,7 +156,7 @@ it("a viewer without the picking right gets no action buttons on the board, but 
   expect(screen.queryByRole("button", { name: /^Отправить на выдачу/ })).not.toBeInTheDocument();
 });
 
-it("handout columns; «Выдать в цех…» of a card with two ready КБ opens the window with the chooser already open", async () => {
+it("handout columns; «Выдать в цех…» of a card with two ready КБ opens the issue window with both ticked", async () => {
   const picking = kit("663К.2", "КБ17", "Недоукомплектован", [bound("1"), line("2")], { deadline: "2026-12-08" });
   const ready = kit("789К.1", "КБ1", "Готов к выдаче", [bound("1")], { handout_location: "5F1A" });
   const sent = kit("789К.1", "КБ2", "Укомплектован", [bound("1")], { handout_place: "Зона выдачи" });
@@ -186,16 +186,32 @@ it("handout columns; «Выдать в цех…» of a card with two ready КБ
   expect(within(column("Закрыто")).queryByRole("button", { name: /^Открыть 100К\.1( · |$)/ })).not.toBeInTheDocument();
 
   fireEvent.click(within(column("К выдаче")).getByRole("button", { name: "Выдать в цех…" }));
-  // Выбор КБ — своё окно на месте окна набора; закрыли — окно набора снова на месте.
-  const chooser = await screen.findByRole("dialog", { name: "Выдать комплекты · 789К.1" });
-  expect(within(chooser).getByRole("group", { name: "Выдать комплекты проекта 789К.1" })).toBeInTheDocument();
+  // Одно окно выдачи сразу поверх доски, обе КБ отмечены.
+  const chooser = await screen.findByRole("dialog", { name: "Выдать в цех · 789К.1" });
+  expect(screen.getAllByRole("dialog")).toEqual([chooser]);
+  expect(within(chooser).getByLabelText("Выдать КБ1")).toBeChecked();
+  expect(within(chooser).getByLabelText("Выдать КБ2")).toBeChecked();
   fireEvent.click(within(chooser).getByRole("button", { name: "Закрыть" }));
-  fireEvent.click(within(await screen.findByRole("dialog", { name: "789К.1" })).getByRole("button", { name: "Закрыть" }));
 
-  // «Выдать набранное…» of a single kit opens its own window.
+  // «Выдать набранное…» of a single kit opens the same window.
   fireEvent.click(within(column("Набирается")).getByRole("button", { name: /Ещё действия/ }));
   fireEvent.click(await screen.findByRole("menuitem", { name: "Выдать набранное…" }));
-  expect(await screen.findByRole("dialog", { name: `Выдать набранное · ${picking.number}` })).toBeInTheDocument();
+  expect(await screen.findByRole("dialog", { name: "Выдать в цех · 663К.2 · КБ17" })).toHaveTextContent("набранное: 1 поз.");
+});
+
+it("«Выдать набранное…» of a card with several КБ ticks none: one press never closes them all", async () => {
+  const lines = [bound("1"), line("2")];
+  serve([kit("663К.2", "КБ1", "Недоукомплектован", lines), kit("663К.2", "КБ2", "Недоукомплектован", lines)]);
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  await within(await screen.findByRole("region", { name: "Набирается" })).findByRole("button", { name: /^Открыть 663К\.2/ });
+  fireEvent.click(within(column("Набирается")).getByRole("button", { name: /Ещё действия/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Выдать набранное…" }));
+  const dialog = await screen.findByRole("dialog", { name: "Выдать в цех · 663К.2" });
+  expect(within(dialog).getAllByRole("checkbox").map((box) => (box as HTMLInputElement).checked)).toEqual([false, false]);
+  expect(within(dialog).getByRole("button", { name: "Выдать" })).toBeDisabled();
+  expect(within(dialog).queryByRole("table", { name: "В довыдачу" })).not.toBeInTheDocument();
+  fireEvent.click(within(dialog).getByLabelText("Выдать КБ2"));
+  expect(within(dialog).getByRole("button", { name: "Выдать: КБ2 — набранное" })).toBeInTheDocument();
 });
 
 it("legacy «КБ Выдана» sits in «Закрыто»: «Комплект вернулся…» is in «⋯»; the archive link is at the bottom", async () => {
@@ -265,7 +281,7 @@ it("one card — one next-step button; «Выдать в цех…» of a single
   fireEvent.click(within(card).getByRole("button", { name: "Выдать в цех…" }));
   const dialog = await screen.findByRole("dialog", { name: "Выдать в цех · 614К.1 · КБ2" });
   expect(within(dialog).getByRole("table", { name: "Спишется со склада" })).toHaveTextContent("FRX.26.0000001");
-  expect(within(dialog).getAllByRole("button").map((button) => button.textContent).slice(-2)).toEqual(["Отмена", "Выдать в цех"]);
+  expect(within(dialog).getAllByRole("button").map((button) => button.textContent).slice(-2)).toEqual(["Отмена", "Выдать комплект"]);
 });
 
 it("one field searches the board and takes a ГРН scan in any layout: the lot goes where it is needed and that project opens", async () => {

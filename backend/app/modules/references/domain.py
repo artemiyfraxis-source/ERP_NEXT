@@ -10,6 +10,7 @@ from enum import Enum
 from typing import Iterable, Mapping
 from uuid import UUID, uuid4, uuid5
 
+from .coverings import OVERRIDE_CHOICES, OVERRIDE_FIELD
 from .lugs import TER_KIND_REASON, TER_KIND_VALUES
 from .shrink_temperature import COLUMNS as SHRINK_TEMPERATURE_COLUMNS
 
@@ -1103,6 +1104,7 @@ _HEADER_WORDS: tuple[tuple[re.Pattern[str], str, int], ...] = (
     (re.compile(r", N$"), ", Н", 1),
     (re.compile(r"разьем", re.IGNORECASE), "разъём", 0),
     (re.compile(r"разъема", re.IGNORECASE), "разъёма", 0),
+    (re.compile(r"мм2(?![0-9])"), "мм²", 0),
 )
 
 
@@ -1301,4 +1303,9 @@ def checked_values(tab: TechOperationTab, before: Mapping[str, str], after: Mapp
                 problems.append(f"{shown_title(name)}: {reason}")
                 break
             fields[name] = yes_no_value(text) or text if check.kind == YES_NO else measure_text(text)
+    # REF-W15: «Раздел оболочек» is saved as any cell — a changed one is empty («Авто») or one of the choices of the
+    # group command (`set_covering_group`)
+    group = str(after.get(OVERRIDE_FIELD) or "").strip()
+    if tab in MATERIAL_TABS and group and group != str(before.get(OVERRIDE_FIELD) or "").strip() and group not in OVERRIDE_CHOICES:
+        problems.append(f"{OVERRIDE_FIELD}: {', '.join(OVERRIDE_CHOICES)}")
     return fields, [*problems, *_range_problems(tab, before, after)]
