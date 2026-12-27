@@ -170,6 +170,11 @@ function refreshSummary(res: KitsetLoadResult): string {
 
 type Tab = "now" | "sostav" | "supply" | "spec" | "gen" | "history" | `gen:${string}` | `tc:${string}` | `hn:${string}` | `rt:${string}`;
 
+/** Действия карточки, у каждого — свой итог: КД из папки, расчёт, папка, этап, отправка на комплектацию, вкладки. */
+type OutcomeKey = "kd" | "calc" | "folder" | "status" | "issue" | "sostav" | "spec" | "gen";
+type OutcomeTexts = Partial<Record<OutcomeKey, string>>;
+const OUTCOME_KEYS: OutcomeKey[] = ["status", "issue", "calc", "kd", "folder", "sostav", "spec", "gen"];
+
 const TABS = /^(now|sostav|supply|spec|gen|history|(gen|tc|hn|rt):.+)$/;
 
 /** Одна вкладка на все КБ (PRJ-18): «ТК», «Чертёж», «Маршрут»; какая КБ открыта — в адресе (`tab=tc:5`) и в выборе КБ над содержимым. */
@@ -224,7 +229,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   const seesShipping = canSee(principal, "shipping") || canSee(principal, "shipping_goods");
   const managesShipping = canAct(principal, "shipping") || canAct(principal, "shipping_goods");
   const [delivery, setDelivery] = useState<ItemAddressee[] | null>(null);
-  // КБ, которые ещё можно отправить на комплектацию: заявки нет, набирать есть что; null — не прочитано.
+  // КБ, которые ещё можно отправить на комплектацию: заявки нет, набирать есть что; null — ещё читается, не прочиталось — пусто.
   const [unsent, setUnsent] = useState<string[] | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [requesting, setRequesting] = useState(false);
@@ -234,16 +239,27 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   const [deliveryOpen, setDeliveryOpen] = useState(false);
   // «Генератор» — редактор техкарты технолога: только с правом на него (PJ-CARD PRJ-03 / F-02 / M4).
   const canGen = canSee(principal, "tcgen");
-  // Итог последнего действия: ошибка, удача или замечания. Чтение карточки — отдельно: его ошибку снимает удачное чтение.
-  const [error, setErrorText] = useState("");
-  const [note, setNoteText] = useState("");
-  const [warning, setWarning] = useState("");
+  // Итог действий: ошибка и замечания — у каждого действия свои, последняя удача — одна. Чтение карточки — отдельно: его ошибку
+  // снимает удачное чтение.
+  const [errors, setErrors] = useState<OutcomeTexts>({});
+  const [warnings, setWarnings] = useState<OutcomeTexts>({});
+  const [note, setNote] = useState<{ key: OutcomeKey; text: string } | null>(null);
   const [readErrors, setReadErrors] = useState({ card: "", now: "" });
   const readError = (key: "card" | "now", text: string) => setReadErrors((current) => (current[key] === text ? current : { ...current, [key]: text }));
-  /** Действие удалось: прежняя ошибка и прежние замечания уходят (PRJ-18). */
-  const setNote = (text: string) => { setErrorText(""); setWarning(""); setNoteText(text); };
-  /** Действие не удалось: слова о прежней удаче уходят; пусто — только снять ошибку. */
-  const setError = (text: string) => { setErrorText(text); if (text) setNoteText(""); };
+  /** Итог одного действия (PRJ-18): его удача снимает только его прежние ошибку и замечания — свежая ошибка другого остаётся,
+   *  пока то не удастся или её не закроют крестиком. */
+  const outcome = (key: OutcomeKey) => {
+    const put = (text: string) => (current: OutcomeTexts) => ((current[key] ?? "") === text ? current : { ...current, [key]: text });
+    const warn = (text: string) => setWarnings(put(text));
+    return {
+      warn,
+      done: (text = "", warning = "") => {
+        setErrors(put("")); warn(warning);
+        setNote((current) => (text ? { key, text } : current?.key === key ? null : current));
+      },
+      fail: (text: string) => { setErrors(put(text)); if (text) setNote((current) => (current?.key === key ? null : current)); },
+    };
+  };
   // Карточку закрыли — поздний ответ ничего не открывает и не уводит; порядковые номера чтений: старый ответ не ложится поверх нового.
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -263,20 +279,22 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   /** «Папка?»: сервер находит папку проекта по ссылке на расчёт (файл расчёта лежит в ней) и сохраняет ссылку. */
   async function findFolder() {
     if (folderFinding) return;
-    setFolderFinding(true); setError("");
-    try { putCard((await kitsetsApi.folderFromCalc(project)).card); setNote("Папка проекта найдена — ссылка в «Ещё ▾»."); }
-    catch (reason) { setError(message(reason, "Папка не найдена")); }
+    const said = outcome("folder");
+    setFolderFinding(true); said.done();
+    try { putCard((await kitsetsApi.folderFromCalc(project)).card); said.done("Папка проекта найдена — ссылка в «Ещё ▾»."); }
+    catch (reason) { said.fail(message(reason, "Папка не найдена")); }
     finally { setFolderFinding(false); }
   }
 
   async function pullKd() {
     if (!card || pullingKd) return;
-    setPullingKd(true); setNote("");
+    const said = outcome("kd");
+    setPullingKd(true); said.done();
     try {
       const result = await kitsetsApi.pullKd(card.project);
       putCard(result.card);
-      setNote(kdPullSummary(result.res));
-    } catch (reason) { setError(message(reason, "Не удалось подтянуть КД")); }
+      said.done(kdPullSummary(result.res));
+    } catch (reason) { said.fail(message(reason, "Не удалось подтянуть КД")); }
     finally { setPullingKd(false); }
   }
 
@@ -284,19 +302,19 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
      короче («720К.»), и обновление завело бы рядом вторую карточку. */
   async function refresh() {
     if (!card || refreshing) return;
-    setRefreshing(true); setNote("");
+    const said = outcome("calc");
+    setRefreshing(true); said.done();
     try {
       const { res } = await kitsetsApi.load({ url: card.calc_source, number: card.project });
       if (!alive.current) return;
-      setNote(refreshSummary(res));
-      setWarning([
+      said.done(refreshSummary(res), [
         ...(res.notes ?? []),
         res.erp_error && `Проект не записан в реестр ERP: ${res.erp_error}`,
         res.ship_error && `«Заказано» готовой продукции не обновлено: ${res.ship_error}`,
         res.reserve_error && `Резерв ГРН пересчитан не полностью: ${res.reserve_error}`,
       ].filter(Boolean).join("\n"));
       await load();
-    } catch (reason) { setError(message(reason, "Расчёт не прочитан")); }
+    } catch (reason) { said.fail(message(reason, "Расчёт не прочитан")); }
     finally { setRefreshing(false); }
   }
 
@@ -327,13 +345,11 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     if (seesShipping) shippingApi.itemAddressees(project).then((result) => { if (latest()) setDelivery(result.items ?? []); }).catch(() => { if (latest()) setDelivery(null); });
     if (canEdit) kitsetsApi.issueState(project)
       .then((result) => { if (latest()) setUnsent((result.assemblies ?? []).filter((item) => !item.request && item.has_items && !item.nothing_to_pick).map((item) => item.index)); })
-      .catch(() => { if (latest()) setUnsent(null); });
+      .catch(() => { if (latest()) setUnsent([]); });
     setRefreshKey((key) => key + 1);
   }
   /** Карточка и «Где сейчас» вместе: отправка на комплектацию версию карточки не меняет, без этого «не отправлена» держится до F5 (PRJ-05). */
   async function reloadAll() { await load(); await loadNow(); }
-  /** Действие своего текста не пишет, но удалось: снимается только прежняя ошибка. */
-  const settled = async (read: () => Promise<void>) => { setError(""); await read(); };
   useEffect(() => { if (card) void loadNow(); }, [card?.version, card?.status, card?.blocker, card?.deadline]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Удаление после подтверждения в окне: итог уходит баннером в список проектов. */
@@ -350,6 +366,9 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
       back({ text: `Проекта «${project}» в ERP уже нет — список обновлён.`, tone: "ok" });
     }
   }
+
+  /** «Дальше» и «Выпустить ТК»: генератор с той КБ, что была в нём открыта. */
+  const lastGen = (): Tab => (lastKb.current.gen ? `gen:${lastKb.current.gen}` : "gen");
 
   function openGen(index: string) {
     // Снятая с заказа КБ ничего не открывает. Без генератора щелчок по КБ открывает её выданную ТК, если она есть.
@@ -382,7 +401,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   const hnAssemblies = liveAssemblies.filter((assembly) => assembly.kd.some((document) => document.kind === "harness"));
   const tabs: Array<[Tab, string]> = [
     ["now", "Где сейчас"], ["sostav", "Состав"], ["spec", "Спецификация"], ["supply", "Снабжение"],
-    ...(canGen ? [[tab.startsWith("gen") ? tab : lastKb.current.gen ? `gen:${lastKb.current.gen}` : "gen", "Генератор"] as [Tab, string]] : []),
+    ...(canGen ? [[tab.startsWith("gen") ? tab : lastGen(), "Генератор"] as [Tab, string]] : []),
     ...(tcTabs.length || tab.startsWith("tc:") ? [[`tc:${tab.startsWith("tc:") ? tab.slice(3) : lastKb.current.tc || tcTabs[0]?.index || ""}` as Tab, "ТК"] as [Tab, string]] : []),
     // «Чертёж КБn» — редактор жгута в карточке: вкладка есть у позиции с привязанным чертежом и пока она открыта.
     // «Маршрут КБn» — рядом с чертежом: карточки полуфабрикатов, построенные по нему.
@@ -406,10 +425,14 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     const assembly = card.assemblies.find((item) => item.index === index);
     return !assembly?.excluded && !assembly?.stage?.kit;  // КБ, которой карточка ещё не знает, тоже ждёт отправки
   });
+  // Пока неизвестно, есть ли что отправлять, «Выпустить ТК» не показывается: иначе кнопка сменилась бы под курсором.
+  const sendKnown = !canEdit || unsent !== null;
   const primary = closed ? null
-    : managesShipping && waitingPack > 0 ? { label: "Заявка на отгрузку", run: () => setRequesting(true) }
-    : canEdit && toSend.length > 0 ? { label: "Отправить на комплектацию", run: () => setIssuing(true) }
-    : now?.next_place === "tc" && now.next_step && canAct(principal, "tcgen") && !tab.startsWith("gen") ? { label: now.next_step, run: () => setTab("gen") }
+    : managesShipping && waitingPack > 0 ? { kind: "ship", label: "Заявка на отгрузку", run: () => setRequesting(true) }
+    : canEdit && toSend.length > 0 ? { kind: "send", run: () => setIssuing(true),
+      label: `Отправить на комплектацию${toSend.length < liveAssemblies.length ? ` · ${toSend.length} КБ` : ""}` }
+    : sendKnown && now?.next_place === "tc" && now.next_step && canAct(principal, "tcgen") && !tab.startsWith("gen")
+      ? { kind: "tc", label: now.next_step, run: () => setTab(lastGen()) }
     : null;
   const more: MoreItem[] = [
     ...(printable ? [{ label: "Печать чертежей…", run: () => setPrinting(true) }] : []),
@@ -419,8 +442,8 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     ...(canEdit && (card.calc_source || card.folder_url) ? [{ label: pullingKd ? "Подтягиваю КД…" : "Подтянуть КД из папки", run: () => void pullKd(), disabled: pullingKd }] : []),
     ...(canEdit && card.calc_source ? [{ label: refreshing ? "Читаю расчёт…" : "Обновить из расчёта", run: () => void refresh(), disabled: refreshing }] : []),
     ...(canRequest && card.calc_source ? [{ label: "Оформить заявку из расчёта", run: () => openSection("newrequest", { calc_url: card.calc_source, calc_project: card.project }) }] : []),
-    ...(canEdit && primary?.label !== "Отправить на комплектацию" ? [{ label: "Отправить на комплектацию…", run: () => setIssuing(true) }] : []),
-    ...(managesShipping && primary?.label !== "Заявка на отгрузку" && !closed ? [{ label: "Заявка на отгрузку…", run: () => setRequesting(true) }] : []),
+    ...(canEdit && primary?.kind !== "send" ? [{ label: "Отправить на комплектацию…", run: () => setIssuing(true) }] : []),
+    ...(managesShipping && primary?.kind !== "ship" && !closed ? [{ label: "Заявка на отгрузку…", run: () => setRequesting(true) }] : []),
     ...(canEdit ? [{ label: "Ссылка на папку проекта…", run: () => setFolderOpen(true) }] : []),
     // Удаление — только там, где пройдёт: сервер заранее говорит, что держит проект. Старый ответ без этих полей — как раньше, решает сервер.
     ...(!canEdit ? [] : card.delete_holds?.length
@@ -434,27 +457,26 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     <header className="page-head kit-head">{toList}<h1>{card.project}</h1>
       <ProjectStatus project={card.project} status={card.status} blocker={card.blocker} canEdit={canEdit}
         tcReady={card.tc_ready} kitPicked={card.kit_picked} tcManual={card.tc_manual} kitManual={card.kit_manual}
-        stages={card.stages} terminals={card.terminals} blockers={card.blockers} onChanged={(next) => { setError(""); if (next) putCard(next); }} onError={setError} />
+        stages={card.stages} terminals={card.terminals} blockers={card.blockers} onChanged={(next) => { outcome("status").done(); if (next) putCard(next); }} onError={outcome("status").fail} />
       <span className="kit-head-end">
         {more.length > 0 && <CardMoreMenu project={card.project} items={more} />}
         {primary && <button type="button" className="primary" onClick={primary.run}>{primary.label}</button>}
       </span>
     </header>
     <ProjectFactsStrip now={now} customer={card.customer} delivery={seesShipping ? delivery : null} principal={principal}
-      openGenerator={canGen ? () => setTab("gen") : undefined}
+      openGenerator={canGen ? () => setTab(lastGen()) : undefined}
       editDeadline={canEdit ? () => setDeadlineOpen(true) : undefined}
       editDelivery={managesShipping && delivery?.length ? () => setDeliveryOpen(true) : undefined} />
     {blockerInfo && <p className="kit-blocker"><StatusChip status={blockerInfo.type} /> <span>с {formatDay(blockerInfo.since)} · {blockerInfo.text} — {blockerInfo.who}</span></p>}
     {folderOpen && <FolderDialog project={card.project} current={card.folder_url || ""} onClose={() => setFolderOpen(false)}
-      onSaved={(next) => { putCard(next); setNote(next.folder_url ? "Ссылка на папку проекта сохранена." : "Ссылка на папку проекта убрана."); setFolderOpen(false); }} />}
+      onSaved={(next) => { putCard(next); outcome("folder").done(next.folder_url ? "Ссылка на папку проекта сохранена." : "Ссылка на папку проекта убрана."); setFolderOpen(false); }} />}
     {printing && <ProjectPrintWindow project={card.project} close={() => setPrinting(false)} />}
-    {deadlineOpen && <DeadlineWindow project={card.project} current={now?.deadline ?? card.deadline} close={() => setDeadlineOpen(false)} saved={() => settled(load)} />}
-    {deliveryOpen && delivery && <ItemDeliveryWindow project={card.project} items={delivery} close={() => setDeliveryOpen(false)} onSaved={() => settled(loadNow)} />}
-    {requesting && <ShipmentRequestWindow initialProject={card.project} close={() => setRequesting(false)} reload={() => void settled(loadNow)} />}
-    {permitting && <PackingPermissionWindow project={card.project} editable={managesShipping} close={() => setPermitting(false)} saved={() => settled(loadNow)} />}
+    {deadlineOpen && <DeadlineWindow project={card.project} current={now?.deadline ?? card.deadline} close={() => setDeadlineOpen(false)} saved={load} />}
+    {deliveryOpen && delivery && <ItemDeliveryWindow project={card.project} items={delivery} close={() => setDeliveryOpen(false)} onSaved={loadNow} />}
+    {requesting && <ShipmentRequestWindow initialProject={card.project} close={() => setRequesting(false)} reload={() => void loadNow()} />}
+    {permitting && <PackingPermissionWindow project={card.project} editable={managesShipping} close={() => setPermitting(false)} saved={loadNow} />}
     {issuing && <IssueKitWindow project={card.project} deadline={now?.deadline ?? card.deadline} close={() => setIssuing(false)} done={(text, reserveError) => {
-      setIssuing(false); setNote(text);
-      setWarning(reserveError ? `Резерв ГРН пересчитан не полностью: ${reserveError}` : "");
+      setIssuing(false); outcome("issue").done(text, reserveError ? `Резерв ГРН пересчитан не полностью: ${reserveError}` : "");
       void reloadAll();
     }} />}
     {deleting && <DeleteProjectDialog project={card.project} remove={remove} onClose={() => setDeleting(false)} />}
@@ -463,27 +485,27 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
       <p className="pw-refusal">{card.delete_refusal}</p>
     </ProjectWindow>}
     {(["card", "now"] as const).map((key) => readErrors[key] && <Outcome key={key} tone="error" text={readErrors[key]} close={() => readError(key, "")} />)}
-    {error && <Outcome tone="error" text={error} close={() => setErrorText("")} />}
-    {note && <Outcome tone="success" text={note} close={() => setNoteText("")} />}
-    {warning && <Outcome tone="warning" text={warning} close={() => setWarning("")} />}
+    {OUTCOME_KEYS.map((key) => errors[key] && <Outcome key={key} tone="error" text={errors[key]} close={() => outcome(key).fail("")} />)}
+    {note && <Outcome tone="success" text={note.text} close={() => setNote(null)} />}
+    {OUTCOME_KEYS.map((key) => warnings[key] && <Outcome key={key} tone="warning" text={warnings[key]} close={() => outcome(key).warn("")} />)}
     <div className="seg-tabs" role="tablist">
       {tabs.map(([key, label]) => { const on = KB_TABS.some(([kind]) => key.startsWith(`${kind}:`) && tab.startsWith(`${kind}:`)) || tab === key;
         return <button key={label} role="tab" aria-selected={on} className={on ? "on" : ""} onClick={() => setTab(key)}>{label}</button>; })}
     </div>
     {tab === "now" && (now ? <ProjectNowTab now={now} canManage={managesShipping} permitPacking={() => setPermitting(true)} refreshKey={refreshKey} />
       : <div className="empty">Загрузка…</div>)}
-    {tab === "sostav" && <SostavTab card={card} canEdit={canEdit} reload={load} setNote={setNote} setError={setError} setWarning={setWarning} openGen={openGen} openTc={(index) => setTab(`tc:${index}`)} openDrawing={(index) => setTab(`hn:${index}`)} />}
+    {tab === "sostav" && <SostavTab card={card} canEdit={canEdit} reload={load} setNote={outcome("sostav").done} setError={outcome("sostav").fail} setWarning={outcome("sostav").warn} openGen={openGen} openTc={(index) => setTab(`tc:${index}`)} openDrawing={(index) => setTab(`hn:${index}`)} />}
     {tab === "supply" && <SupplyTab project={card.project} canOrder={canEdit && canRequest} deadline={card.deadline}
       canSeeStock={canSee(principal, "warehouse") || canSee(principal, "fulfillment", "edit")} />}
     {specOpened.current && <div hidden={tab !== "spec"}>
-      <SpecTab card={card} canEdit={canEdit} setNote={setNote} setWarning={setWarning} reload={() => settled(reloadAll)} />
+      <SpecTab card={card} canEdit={canEdit} setNote={outcome("spec").done} setWarning={outcome("spec").warn} reload={reloadAll} />
     </div>}
     {tab.startsWith("gen") && !canGen && <div className="empty">«Генератор» открыт технологу — у вас нет этого раздела.</div>}
     {tab.startsWith("gen") && canGen && <GenTab card={card} principal={principal} openDrawing={(index) => setTab(`hn:${index}`)} index={genIndex} pick={(index) => setTab(`gen:${index}`)} builtId={builtDrafts[genIndex] || ""}
       onBuiltChange={(id) => setBuiltDrafts((current) => ({ ...current, [genIndex]: id }))}
-      done={(index) => { void load(); setTab(`tc:${index}`); setNote(`Техкарта ${index} готова — открыта вкладка «ТК ${index}».`); }} />}
+      done={(index) => { void load(); setTab(`tc:${index}`); outcome("gen").done(`Техкарта ${index} готова — открыта вкладка «ТК ${index}».`); }} />}
     {tab === "history" && <>
-      {canEdit && <CommentForm project={card.project} changed={(next) => { setError(""); putCard(next); }} />}
+      {canEdit && <CommentForm project={card.project} changed={putCard} />}
       {/* Первое чтение «Где сейчас» (0 → 1) — не изменение: по прямой ссылке список читается один раз. */}
       <ProjectTrack project={card.project} journal={card.journal} version={`${card.version}:${card.journal?.[0]?.id ?? ""}:${Math.max(refreshKey, 1)}`} />
     </>}
@@ -584,7 +606,7 @@ export function FolderDialog({ project, current, onSaved, onClose }: {
   </ProjectWindow>;
 }
 
-/** Итог действия плашкой под строкой фактов; × убирает её, следующее удачное действие — тоже. */
+/** Итог действия плашкой под строкой фактов; × убирает её, следующая удача того же действия — тоже. */
 function Outcome({ tone, text, close }: { tone: "error" | "success" | "warning"; text: string; close: () => void }) {
   return <div className="kit-outcome">
     <div className={`${tone}-banner`} role={tone === "success" ? "status" : "alert"}><NoticeLines text={text} /></div>

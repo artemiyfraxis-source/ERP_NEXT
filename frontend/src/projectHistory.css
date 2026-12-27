@@ -12,7 +12,7 @@
 .ph-list-head { margin: 0 0 8px; }
 .ph-list { margin: 0; padding-left: 18px; line-height: 1.45; overflow-wrap: anywhere; }
 .ph-list li + li { margin-top: 6px; }
-/* Итог последнего действия карточки: одна плашка, закрывается крестиком; следующий успех сам убирает ошибку (PRJ-18). */
+/* Итог последнего действия карточки: одна плашка, закрывается крестиком; удача того же действия сама убирает ошибку (PRJ-18). */
 .kit-outcome { position: relative; margin-bottom: 12px; }
 .kit-outcome > :is(.error-banner, .success-banner, .warning-banner) { margin: 0; padding-right: 48px; overflow-wrap: anywhere; }
 .kit-outcome-close { position: absolute; top: 3px; right: 6px; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--foreground); font-size: 18px; line-height: 1; cursor: pointer; }
