@@ -977,26 +977,41 @@ def _check_mark_kept(before: TechOperationRecord, updated: TechOperationRecord, 
         ops.save(replace(moved, normalized_search=_search_text(moved)))
 
 
+def wires_by_identity(uow: UnitOfWork) -> dict[tuple[str, str], TechOperationRecord]:
+    """The монтажный rows by mark × colour (`wire_twin_key`), the first of a key: the base of the wires a load adds, read
+    ONCE per load — `_check_wire_row` reads it for every row, a load of N wires read it N times."""
+    found: dict[tuple[str, str], TechOperationRecord] = {}
+    for record in uow.tech_operations.list(tab=TechOperationTab.WIRE, query="", limit=100_000):
+        if record.cable_kind == CableKind.WIRE.value:
+            found.setdefault(wire_twin_key(record.fields, cable_mark(record)), record)
+    return found
+
+
 def _check_wire_row(fields: Mapping[str, str], uow: UnitOfWork, self_id: UUID | None = None,
-                    before: Mapping[str, str] | None = None) -> None:
+                    before: Mapping[str, str] | None = None,
+                    known: Callable[[], Mapping[tuple[str, str], TechOperationRecord]] | None = None) -> None:
     """A монтажный wire row holds one colour, and no other монтажный row has its mark (the size folded, `wire_twin_key`)
     and colour. `before` — what the row said: a respelling of its own size is refused by an equal spelling alone
-    (`_check_unique`). Read under the transaction of the write."""
+    (`_check_unique`). Read under the transaction of the write. `known` — a new row of a load: the rows already there
+    (`wires_by_identity`), kept by the load."""
     check_wire_color(fields.get(WIRE_COLOR_FIELD))
     key_of = wire_identity if before is not None and wire_twin_key(before) == wire_twin_key(fields) else wire_twin_key
     identity = key_of(fields)
     if not identity[0]:
         return
-    for other in uow.tech_operations.list(tab=TechOperationTab.WIRE, query="", limit=100_000):
-        if other.id != self_id and other.cable_kind == CableKind.WIRE.value and key_of(other.fields, cable_mark(other)) == identity:
-            color = str(fields.get(WIRE_COLOR_FIELD) or "").strip()
-            which = f"цвета «{color}»" if color else "без цвета"
-            archived = archived_record_reasons(uow)
-            if other.id in archived:
-                raise ExistingRecordError(f"Провод «{cable_mark(other)}» {which} {archived_message(archived[other.id])}",
-                                          existing_record(other, uow))
-            raise ExistingRecordError(
-                f"Провод «{cable_mark(other)}» {which} уже есть — у каждого цвета марки одна строка", existing_record(other, uow))
+    other = known().get(identity) if known is not None else next(
+        (row for row in uow.tech_operations.list(tab=TechOperationTab.WIRE, query="", limit=100_000)
+         if row.id != self_id and row.cable_kind == CableKind.WIRE.value and key_of(row.fields, cable_mark(row)) == identity), None)
+    if other is None:
+        return
+    color = str(fields.get(WIRE_COLOR_FIELD) or "").strip()
+    which = f"цвета «{color}»" if color else "без цвета"
+    archived = archived_record_reasons(uow)
+    if other.id in archived:
+        raise ExistingRecordError(f"Провод «{cable_mark(other)}» {which} {archived_message(archived[other.id])}",
+                                  existing_record(other, uow))
+    raise ExistingRecordError(
+        f"Провод «{cable_mark(other)}» {which} уже есть — у каждого цвета марки одна строка", existing_record(other, uow))
 
 
 def wire_siblings(record: TechOperationRecord, uow: UnitOfWork) -> list[TechOperationRecord]:
