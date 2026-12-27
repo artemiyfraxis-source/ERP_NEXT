@@ -318,3 +318,31 @@ it("prints no passport for a piece whose measurement predates its rework, whatev
   expect(within(tiles).getAllByRole("button", { name: /^Паспорт / }).map((node) => node.getAttribute("aria-label"))).toEqual(["Паспорт FRX.831К.КБ1.1"]);
   setRightsPrincipal(null);
 });
+
+// Обход 26.12.2026 (716К.1): «померены» — только когда это правда.
+it("says why there is nothing to measure from what the data prove", async () => {
+  const { nothingToMeasure } = await import("./QcTaskWindow");
+  const idle = { ...card, items: [tile(1, "idle"), tile(2, "idle")], vswr: { ...card.vswr!, total: 12, measured: 0 } };
+  expect(nothingToMeasure(idle)).toBe("Изделия ещё не сданы в ОТК · померено 0 из 12");
+  expect(nothingToMeasure({ ...card, items: [tile(1, "accepted", { vswr }), tile(2, "idle")] })).toBe("Все сданные изделия задания померены.");
+  // Забракованное без замера: мерить нечего, но «все померены» — неправда.
+  expect(nothingToMeasure({ ...card, items: [tile(1, "accepted", { vswr }), tile(2, "rejected")] })).toBe("Ждущих замера изделий нет · померено 2 из 4");
+  expect(nothingToMeasure({ ...card, vswr: null, items: [] })).toBe("Изделия ещё не сданы в ОТК");
+  vi.spyOn(qualityApi, "task").mockResolvedValue(idle);
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench({ session: session() }));
+  open();
+  expect(await screen.findByText("Изделия ещё не сданы в ОТК · померено 0 из 12")).toBeInTheDocument();
+  await screen.findByRole("button", { name: "Закрыть сеанс" });   // панель ВАЦ второй раз причину не повторяет
+  expect(screen.queryByText(/Все сданные изделия задания померены/)).not.toBeInTheDocument();
+});
+
+it("colours the VSWR of a tile by the measurement, not by the state of the item", async () => {
+  const bad = { ...vswr, id: "m9", max_vswr: 1.42, verdict: "fail" as const, verdict_name: "Не годно" };
+  vi.spyOn(qualityApi, "task").mockResolvedValue({ ...card, items: [tile(1, "rejected", { vswr: { ...vswr, max_vswr: 1.2 } }), tile(2, "waiting", { vswr: bad }),
+    tile(3, "waiting", { vswr: { ...vswr, max_vswr: 1.3, verdict: "held", verdict_name: "Ждёт подтверждения" } })] });
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench());
+  open();
+  expect(await screen.findByText("КСВН 1,20")).toHaveClass("tone-ok");
+  expect(screen.getByText("КСВН 1,42")).toHaveClass("tone-danger");
+  expect(screen.getByText("КСВН 1,30")).toHaveClass("tone-warn");
+});

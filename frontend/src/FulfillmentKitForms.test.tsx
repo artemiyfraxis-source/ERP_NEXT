@@ -221,7 +221,7 @@ it("the table search finds a request by a line's article and ГРН; a search wi
   fireEvent.change(search, { target: { value: "FRX.26.0000001" } });
   await waitFor(() => expect(screen.queryByText(one.number)).toBeInTheDocument());
   fireEvent.change(search, { target: { value: "нетничего" } });
-  expect(await screen.findByText(/^По запросу ничего нет/)).toBeInTheDocument();
+  expect(await screen.findByText(/^Ничего не найдено — измените поиск/)).toBeInTheDocument();
   expect(screen.queryByText(/^Заявок нет/)).not.toBeInTheDocument();
 });
 
@@ -250,8 +250,10 @@ it("the archive lives in the address; a cancelled request waits for nothing and 
   const row = (await screen.findByText(cancelled.number)).closest("tr") as HTMLElement;
   const headers = within(row.closest("table")!).getAllByRole("columnheader").map((cell) => cell.textContent ?? "");
   const cells = within(row).getAllByRole("cell");
-  expect(cells[headers.findIndex((title) => title.startsWith("Ждут ГРН"))]).toHaveTextContent("—");
-  expect(cells[headers.findIndex((title) => title.startsWith("Выдано, шт"))]).toHaveTextContent("—");
+  // «Ждут ГРН» и пустая «Выдано, шт» в архиве места не занимают (KIT-21); на их месте — когда закрыта и кто получил.
+  expect(headers.some((title) => /^(Ждут ГРН|Выдано, шт)/.test(title))).toBe(false);
+  expect(cells[headers.findIndex((title) => title.startsWith("Закрыта"))]).toHaveTextContent("—");
+  expect(cells[headers.findIndex((title) => title.startsWith("Получил"))]).toHaveTextContent("—");
   fireEvent.click(screen.getByRole("button", { name: "Активные" }));
   expect(window.location.search).not.toContain("archive");
 });

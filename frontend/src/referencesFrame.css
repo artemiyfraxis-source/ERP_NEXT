@@ -20,7 +20,7 @@
 .rf-tab-count { color: var(--muted-foreground); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .rf-tab.active .rf-tab-count { color: var(--primary); }
 .rf-ruler { position: absolute; top: 0; left: 0; display: flex; gap: 4px; height: 0; overflow: hidden; visibility: hidden; white-space: nowrap; pointer-events: none; }
-.rf-group-menu { z-index: 60; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px 18px; width: min(1220px, calc(100vw - 32px)); max-height: calc(100vh - 120px); overflow: auto; overscroll-behavior: contain; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); box-shadow: 0 6px 20px rgba(0, 0, 0, .15); }
+.rf-group-menu { z-index: 60; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px 18px; overflow: auto; overscroll-behavior: contain; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); box-shadow: 0 6px 20px rgba(0, 0, 0, .15); }
 .rf-group-block { display: grid; align-content: start; gap: 2px; }
 .rf-group-title { padding: 2px 10px 4px; color: var(--muted-foreground); font-size: 12px; font-weight: 600; }
 .rf-group-block > button { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; padding: 4px 10px; border: 0; border-radius: 6px; background: none; color: var(--foreground); font-size: 13px; text-align: left; cursor: pointer; }
@@ -44,6 +44,11 @@
 .data-table tr:hover .rf-row-x, .data-table .rf-row-x:focus-visible { opacity: 1; }
 .data-table .rf-row-x:hover { border-color: var(--border); color: var(--tone-danger); }
 
+/* Телефон: вкладки группы — своей строкой под названием, кнопки загрузки базы — под ними. */
+@media (max-width: 720px) {
+  .references-page > .rf-head { flex-wrap: wrap; gap: 8px 12px; }
+  .rf-head > .rf-tabs { flex-basis: 100%; }
+}
 @media (pointer: coarse) {
   .rf-tab, .rf-group-block > button { min-height: 44px; }
   .data-table .rf-row-x { min-width: 44px; min-height: 40px; opacity: 1; }

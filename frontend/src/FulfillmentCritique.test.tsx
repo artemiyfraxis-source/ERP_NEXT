@@ -82,7 +82,7 @@ it("the link reaches a cancelled request too (its own window), an unknown id say
   open("/?section=kitting&q=REQ.26.0009999&request=gone");
   expect(await screen.findByRole("alert")).toHaveTextContent("Заявка REQ.26.0009999 не найдена — возможно, её удалили.");
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  expect(window.location.search).toBe("?section=kitting&q=REQ.26.0009999");
+  await waitFor(() => expect(window.location.search).toBe("?section=kitting&q=REQ.26.0009999"));  // адрес чистит эффект после отрисовки
 });
 
 it("a link followed while the screen is already open (popstate) opens its request; the table is searched by `q` as well", async () => {
@@ -172,12 +172,12 @@ it("a line's main action follows what the stock holds; «нет на склад�
   expect(buttons(await row("Деталь x"))).toEqual(["Взять PPM.26.000001", "⋯"]);
   expect(buttons(await row("Деталь y"))).toEqual(["Выбрать…", "⋯"]);
   expect(await row("Деталь y")).toHaveTextContent("похожий артикул — проверьте: PPM.26.000005");
-  expect(buttons(await row("Деталь z"))).toEqual(["Нет на складе", "⋯"]);
+  expect(buttons(await row("Деталь z"))).toEqual(["Есть, не заведено…", "⋯"]);  // то же, что в «Весь заказ» (KIT-19)
   fireEvent.click(within(await row("Деталь z")).getByRole("button", { name: /^Ещё действия/ }));
-  expect((await screen.findAllByRole("menuitem")).map((entry) => entry.textContent)).toEqual(["Выбрать ГРН…", "Есть, не заведено…", "Исправить единицу позиции…"]);
+  expect((await screen.findAllByRole("menuitem")).map((entry) => entry.textContent)).toEqual(["Выбрать ГРН…", "Нет на складе", "Исправить единицу позиции…"]);
 });
 
-it.each([["окно заявки", { project: "", purpose: "728К.1 / КБ1" }], ["вкладка КБ проекта", {}]])("%s: until the stock answers for THIS version the main key is off — a press can never land on «Нет на складе» that takes its place", async (_name, extra) => {
+it.each([["окно заявки", { project: "", purpose: "728К.1 / КБ1" }], ["вкладка КБ проекта", {}]])("%s: until the stock answers for THIS version the main key is off — a press can never land on the key that takes its place", async (_name, extra) => {
   const absent: Partial<FulfillmentFound> = { positions: [{ line_id: "z", request_id: "1", kb: "КБ1", article: "", name: "", unit: "шт", need: "4", group: "absent", lots: [] }] };
   const requests = [kit("1", "728К.1", "КБ1", "Новая", [line("z")], extra)];
   serve(requests, absent);
@@ -189,19 +189,20 @@ it.each([["окно заявки", { project: "", purpose: "728К.1 / КБ1" }],
   const key = async (name: string) => within(dialog).findByRole("button", { name });
   expect(await key("ищем на складе…")).toBeDisabled();
   expect(within(dialog).getByRole("button", { name: "Ещё действия: Деталь z" })).toBeDisabled();
-  expect(within(dialog).queryByRole("button", { name: "Нет на складе" })).not.toBeInTheDocument();
+  expect(within(dialog).queryByRole("button", { name: "Есть, не заведено…" })).not.toBeInTheDocument();
   answer();
-  const mark = await key("Нет на складе");
+  const mark = await key("Есть, не заведено…");
   expect(mark).toBeEnabled();
   expect(within(dialog).getByRole("button", { name: "Ещё действия: Деталь z" })).toBeEnabled();
   // Действие подняло версию заявки: снова ждём ответа, прежний не в счёт.
   hold();
   requests[0] = { ...requests[0], version: 4 };
   fireEvent.click(mark);
+  fireEvent.click(await screen.findByRole("button", { name: "Отметить" }));
   expect(await key("ищем на складе…")).toBeDisabled();
-  expect(within(dialog).queryByRole("button", { name: "Нет на складе" })).not.toBeInTheDocument();
+  expect(within(dialog).queryByRole("button", { name: "Есть, не заведено…" })).not.toBeInTheDocument();
   answer();
-  expect(await key("Нет на складе")).toBeEnabled();
+  expect(await key("Есть, не заведено…")).toBeEnabled();
   expect(posts).toHaveLength(1);
 });
 
@@ -265,7 +266,7 @@ it("a failed first load says so with «Повторить» and no «заяво�
 
 // ---- введённое не теряется ------------------------------------------------------------------------------------------------
 
-it("«Новая заявка», «Довыдать» and a scanned box ask before they close; an untouched window closes at once", async () => {
+it("«Новая заявка», «Довыдать» and a box still on its way to the reserve ask before they close; an untouched window closes at once", async () => {
   serve([kit("1", "728К.1", "КБ1", "КБ Выдана", [line("a", { issued: "4", lot })]), kit("2", "730К.1", "КБ1", "Новая", [line("x")])],
     { items: [item("x", { group: "found", take: "4", match: "exact", lots: [{ ...lookalikeLot, grn: "PPM.26.000001", match: "exact" }], kbs: [{ request_id: "2", kb: "КБ1", need: "4", taken: "0", waiting: "4", take: "4" }] })] });
   open("/?section=kitting");
@@ -297,16 +298,27 @@ it("«Новая заявка», «Довыдать» and a scanned box ask befo
   fireEvent.click(within(await screen.findByRole("dialog", { name: "Закрыть без сохранения?" })).getByRole("button", { name: "Закрыть без сохранения" }));
   fireEvent.click(within(await screen.findByRole("dialog", { name: "728К.1" })).getByRole("button", { name: "Закрыть" }));
 
-  // Окно набора: отметки по умолчанию — не введённое; отсканированная коробка — введённое.
+  // Окно набора: коробка, которую сервер ещё ставит в резерв, — не законченное дело; поставлена — окно закрывается сразу.
+  let release = () => {};
+  const base = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    if (!String(input).endsWith("/scan-grn")) return base(input, init);
+    await new Promise<void>((resolve) => { release = resolve; });
+    return json({ message: "PPM.26.000001 → 730К.1 КБ1: 4 шт", project: "730К.1", grn: "PPM.26.000001", article: "A-x", name: "Деталь x", unit: "шт", versions: {}, bindings: [], scan_id: "s" });
+  });
   fireEvent.click(await screen.findByRole("button", { name: /^Открыть 730К\.1/ }));
   const pick = await screen.findByRole("dialog", { name: "730К.1" });
   const field = await within(pick).findByRole("searchbox", { name: "Скан ГРН или поиск по набору" });
   fireEvent.change(field, { target: { value: "PPM.26.000001" } });
   fireEvent.submit(field);
-  expect(await within(pick).findByText(/· скан$/)).toBeInTheDocument();
+  expect(await within(pick).findByText("Ставлю в резерв: PPM.26.000001")).toBeInTheDocument();
   escape(pick);
   await stay();
-  expect(within(pick).getByText(/· скан$/)).toBeInTheDocument();
+  release();
+  expect(await within(pick).findByText("PPM.26.000001 → 730К.1 КБ1: 4 шт")).toBeInTheDocument();
+  await waitFor(() => expect(within(pick).queryByText(/^Ставлю в резерв/)).not.toBeInTheDocument());
+  escape(pick);
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 });
 
 // ---- «Новая заявка»: вписанное, но не добавленное -------------------------------------------------------------------------

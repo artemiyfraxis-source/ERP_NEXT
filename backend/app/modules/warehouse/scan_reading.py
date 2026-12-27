@@ -49,6 +49,7 @@ from app.shared.doc_reader.transport import (
     NO_CONNECTION,
     NO_TIME,
     NOT_JSON,
+    READ,
     TIMEOUT,
     Cause,
     Plan,
@@ -75,6 +76,9 @@ SPARE = " — скан прочитан запасным способом, св�
 PAGES_FAILED = "Модель не прочитала стр. {pages} ({why}) — они прочитаны запасным способом, сверьте их строки"
 PAGES_LOST = "Стр. {pages} не прочитаны ({why}; на запасной способ не хватило времени) — сверьте их с документом"
 NO_HEADER = "Шапка не распознана — заполните вручную"
+KEPT_OLD = "Прочитать заново лучше не получилось ({why}) — показано прежнее чтение"
+FEWER_ROWS = "Прочитано заново: строк теперь {now}, было {before} — сверьте с документом"
+OLD_HEADER = "Строки прочитаны заново, шапка — из прежнего чтения"
 # Who tried, besides the MAIN and FALLBACK models (`Cause.by`).
 TEXT, PICTURES, TESSERACT, SERVER = "text", "pictures", "tesseract", "server"
 NOT_ASKED = (NO_TIME, NO_CALLS)  # the model was not even called
@@ -89,7 +93,7 @@ REASONS = {
     "picture_too_large": "картинка слишком большая", "picture_damaged": "картинка не открывается",
     "unsupported_type": "файл не PDF, JPG или PNG", "ocr_empty": "на картинке не нашлось текста УПД",
     PROGRAM_MISSING: "на сервере нет программы чтения", PROGRAM_FAILED: "программа чтения не справилась с файлом",
-    PROGRAM_TIMEOUT: "программа чтения не уложилась в 60 с", "crashed": "ошибка сервера при чтении",
+    PROGRAM_TIMEOUT: "программа чтения не уложилась в 60 с", READ: "прочитала запасная модель", "crashed": "ошибка сервера при чтении",
 }
 # What of a file nobody read: only its first pages were drawn (PAGES at most) — «first_10_of_23»; some page was not —
 # «without_3.7_of_9»; only the start of a long text was sent — «text_60000_of_75000».
@@ -135,6 +139,51 @@ class ScanReading:
         return bool(self.causes) and (bool(_left(self.causes)) or not (self.complete and (self.lines or not self.found.empty)))
 
 
+def _unread(reading: ScanReading) -> frozenset[int]:
+    """The pages of the file its reading left out (0 — the end of a long text). A sheet's own pages of a merge are not
+    counted: then the merged reading passes for one that saw them."""
+    pages: set[int] = set()
+    for cause in reading.causes:
+        if cause.page == 0 and (left := _LEFT_OUT.fullmatch(cause.code)):
+            if left[1] == "first":
+                pages.update(range(int(left[2]) + 1, int(left[3]) + 1))
+            else:
+                pages.update(map(int, left[2].split(".")) if left[1] == "without" else (0,))
+    return frozenset(pages)
+
+
+def _why_old_stays(old: ScanReading, new: ScanReading) -> str:
+    """«» — the new reading of the same file is not worse. An old record says itself how whole it is (`complete`, its
+    rows): one without causes may be anything. A reading that saw fewer pages never takes the place of rows that may stand
+    on the others (sheets of a merge beyond the drawn ten)."""
+    said = why(new.causes) or "прочитано меньше, чем было"
+    if not new.lines:
+        return said if old.lines or new.found.empty and not old.found.empty else ""
+    if not old.lines:
+        return ""
+    if _unread(new) - _unread(old):
+        return said
+    whole = lambda reading: reading.complete and not _left(reading.causes)  # noqa: E731
+    fewer = len(new.lines) < len(old.lines)
+    if whole(new):
+        return f"строк стало меньше: {len(new.lines)}, было {len(old.lines)}" if fewer and whole(old) else ""
+    return said if whole(old) or fewer else ""
+
+
+def better_reading(old: ScanReading, new: ScanReading) -> tuple[ScanReading, str]:
+    """Two readings of one file: (the one to keep — `old` itself, or the new one —, what the note says of the choice). Rows
+    read without a header keep the header that was read before."""
+    if stays := _why_old_stays(old, new):
+        return old, KEPT_OLD.format(why=stays)
+    said = []
+    if len(new.lines) < len(old.lines):
+        said.append(FEWER_ROWS.format(now=len(new.lines), before=len(old.lines)))
+    if new.lines and new.found.empty and not old.found.empty:
+        new = replace(new, found=old.found, note=header_note(old.found, new.lines))
+        said.append(OLD_HEADER)
+    return new, ". ".join(said)
+
+
 def reason(cause: Cause) -> str:
     """The cause in Russian, short, without a dot."""
     if cause.code.startswith("http_") and cause.code[5:].isdigit():
@@ -157,9 +206,18 @@ def _left(causes: Sequence[Cause]) -> tuple[Cause, ...]:
     return tuple(cause for cause in causes if _LEFT_OUT.fullmatch(cause.code))
 
 
+def _unanswered(causes: Sequence[Cause]) -> tuple[Cause, ...]:
+    """Without what the models failed with before one of them answered: that part is read. What is said of the answer
+    itself («nothing_found») comes after it and stays."""
+    answered = {cause.page: place for place, cause in enumerate(causes) if cause.code == READ}
+    return tuple(cause for place, cause in enumerate(causes)
+                 if cause.by not in (MAIN, FALLBACK) or place > answered.get(cause.page, -1))
+
+
 def why(causes: Sequence[Cause]) -> str:
     """What stopped the reading, in one phrase: the last word of the main model and of the fallback one; no model was
     asked — the first other cause; pages left out — last."""
+    causes = _unanswered(causes)
     left = _left(causes)
     stopped = _stopped([cause for cause in causes if cause not in left])
     return "; ".join(filter(None, (stopped, reason(left[0]) if left else "")))
@@ -182,6 +240,7 @@ def _sentence(text: str) -> str:
 def _warning(causes: Sequence[Cause], read: bool) -> str:
     """How the reading fell back and what it left out, for the storekeeper; «» — nothing. `read` — the spare way gave
     something. «Модель не ответила» is said only of a model that was asked."""
+    causes = _unanswered(causes)
     left = _left(causes)
     causes = [cause for cause in causes if cause not in left]
     said = []
@@ -197,10 +256,11 @@ def _warning(causes: Sequence[Cause], read: bool) -> str:
 
 def failure(reading: ScanReading) -> dict | None:
     """What the API says of a reading that is not whole: `{reason, causes: [{code, by, page, reason}]}`; None — it is."""
-    if not reading.failed:
+    causes = _unanswered(reading.causes)
+    if not reading.failed or not causes:
         return None
-    return {"reason": why(reading.causes), "causes": [
-        {"code": cause.code, "by": cause.by, "page": cause.page, "reason": reason(cause)} for cause in reading.causes]}
+    return {"reason": why(causes), "causes": [
+        {"code": cause.code, "by": cause.by, "page": cause.page, "reason": reason(cause)} for cause in causes]}
 
 
 def header_note(found: RecognisedUpd, lines: Sequence[UpdLine] = ()) -> str:
@@ -524,7 +584,7 @@ def merge_readings(readings: list[ScanReading], types: Sequence[str] = ITEM_TYPE
         note = readings[0].note  # «Распознавание недоступно…» says more than «не распознан»
     pages = tuple(page for reading in readings for page in reading.pages) if all(r.pages for r in readings) else ()
     causes = tuple(replace(cause, page=number) for number, reading in enumerate(readings, start=1) if reading.failed
-                   for cause in reading.causes)  # of a merge the page is the sheet
+                   for cause in _unanswered(reading.causes))  # of a merge the page is the sheet
     return ScanReading(found, tuple(lines), note, warning, engine, pages, _checks(lines), _missing(lines), undecoded, causes)
 
 

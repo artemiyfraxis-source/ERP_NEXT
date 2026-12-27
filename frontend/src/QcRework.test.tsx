@@ -1,8 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { QcBoardView } from "./QcBoard";
-import { matchPiece, pieceCounts, QcReworkTab, replaceOptions, reworkRows, rowActions, type ReworkRow } from "./QcRework";
-import type { QcBoard, QcCounts, QcProject, QcRejectionPiece, QcRejectionPieces, QcRejectionRow } from "./qualityApi";
+import { matchPiece, pieceCounts, QcReworkTab, replaceOptions, reworkItems, reworkRows, rowActions, type ReworkRow } from "./QcRework";
+import type { QcBoard, QcBoardGroup, QcCounts, QcProject, QcRejectionPiece, QcRejectionPieces, QcRejectionRow } from "./qualityApi";
 
 /* Вкладка «Доработка» доски ОТК (шаг T3): брак коробки после решения — строка на брак, действия в ячейках. Данные — форма
    ответа `GET /qc/rejections` шага T2 (task_id, project, item_index, version, pieces — все ключи, rework_boxes). */
@@ -459,4 +459,59 @@ it("ticks a piece by a tap anywhere on its row, and a scan ticks it and scrolls 
   } finally {
     if (before) Object.defineProperty(Element.prototype, "scrollIntoView", before); else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
   }
+});
+
+it("closes «Использовать как есть» in «Исправить решение» with the reason the server already gave", async () => {
+  const refusal = "«Использовать как есть» по Б-0047 нельзя: 5.8.1 КСВН вне нормы — критический. СТО ФРАК-001-2026, п. 5.3.7: «Допускается». Решение — «Доработка» или «Списание»";
+  const refused = (extra: Partial<QcRejectionRow> & { use_as_is_refusal?: string }) =>
+    replaceOptions(entryOf(row({ pieces: { ...ZERO, rework: 2 }, ...extra }))).find((option) => option.disposition === "Использовать как есть")?.refused;
+  expect(refused({ defect_character: "5.8.1 КСВН вне нормы", use_as_is_refusal: refusal })).toBe("Нельзя: 5.8.1 КСВН вне нормы — критический");
+  expect(refused({ defect_character: "Царапина", defect_description: "", use_as_is_refusal: refusal })).toBe("Нельзя: нет кода дефекта СТО");
+  expect(refused({ use_as_is_refusal: "" })).toBeUndefined();
+  expect(refused({ defect_character: "Царапина", defect_description: "" })).toBeUndefined();   // старый ответ: вариант как прежде
+
+  tab([row({ pieces: { ...ZERO, rework: 2 }, defect_character: "Царапина", defect_description: "", use_as_is_refusal: refusal } as Partial<QcRejectionRow>)]);
+  fireEvent.click(screen.getByRole("button", { name: "Исправить…" }));
+  const dialog = await screen.findByRole("dialog", { name: "Исправить решение Б-0047" });
+  expect(within(dialog).getByRole("radio", { name: "Использовать как есть" })).toBeDisabled();
+  expect(within(dialog).getByText("Нельзя: нет кода дефекта СТО")).toBeInTheDocument();
+  expect(within(dialog).getByRole("radio", { name: "Списание" })).toBeEnabled();
+});
+
+const reworkGroup = (extra: Partial<QcBoardGroup["items"][number]> = {}): QcBoardGroup => ({ key: "t5:rework", column: "rework", kind: "items", control: "", handed_at: null, vswr: null,
+  task: { id: "t5", number: "ПЗ-0500", project: "591К.3", item: "591К.3.КБ1", name: "Сборка", quantity: 7 },
+  items: [{ serial_id: "s3", position: 3, serial_number: "ПЗ-0500-0003", factory_number: "FRX.591К.3.КБ1.3", short: ".КБ1.3", state: "rework", state_name: "На доработке", attempt: 1,
+    version: 0, review_version: 1, reason: "", defect_number: null, defect_character: "", defect_description: "", decided_at: hoursAgo(3), inspector: "Лебедева М.", disposition: null,
+    act_reference: "", disposed_by: "", disposed_at: null, defects: [{ code: "4.2.3", name: "Обрыв жилы", class: "Критический", location: "у разъёма X2" }], ...extra }] });
+const itemsProject = (rework: number): QcProject => project({ key: "591К.3", project: "591К.3", counts: counts({ items: 7, rework }),
+  kbs: [{ ...project().kbs[0], task_id: "t5", kb: "КБ1", item: "591К.3.КБ1", batch: false, counts: counts({ items: 7, rework }) }] });
+
+it("lists the items in rework and opens their project with the item", () => {
+  const onOpenProject = vi.fn();
+  const own = itemsProject(1);
+  tab([], { projects: [own], groups: [reworkGroup()], onOpenProject });
+  const table = screen.getByRole("table", { name: "Изделия на доработке" });
+  const line = within(table).getByRole("row", { name: "На доработке FRX.591К.3.КБ1.3" });
+  expect(within(line).getAllByRole("cell").slice(0, 6).map((cell) => cell.textContent)).toEqual(
+    ["FRX.591К.3.КБ1.3", "591К.3", "КБ1", "—", "4.2.3 Обрыв жилы — у разъёма X2", "Лебедева М."]);
+  fireEvent.click(within(line).getByRole("button", { name: "Открыть" }));
+  fireEvent.click(line);
+  expect(onOpenProject.mock.calls).toEqual([[own, "s3", "t5"], [own, "s3", "t5"]]);
+  expect(screen.queryByText("На доработке ничего нет")).not.toBeInTheDocument();
+});
+
+it("names the pieces the board counts on rework but does not list one by one, and counts no box piece twice", () => {
+  expect(reworkItems([reworkGroup()], [itemsProject(3)], []).map((line) => [line.key, line.pieces])).toEqual([["s3", 1], ["rest:t5", 2]]);
+  expect(reworkItems([reworkGroup()], [itemsProject(3)], [row({ task_id: "t5", pieces: { ...ZERO, rework: 2 } })]).map((line) => line.key)).toEqual(["s3"]);
+  // Старый ответ без задания у брака или брак ещё не прочитан: остаток не выдумываем.
+  expect(reworkItems([reworkGroup()], [itemsProject(3)], [row({ task_id: undefined })])).toHaveLength(1);
+  expect(reworkItems([reworkGroup()], [itemsProject(3)], null)).toHaveLength(1);
+});
+
+it("shows the load error instead of leftover rows when the box rejects are not read", () => {
+  tab([], { projects: [itemsProject(3)], groups: [reworkGroup()], error: "Нет связи с ERP" });
+  expect(screen.getByRole("alert")).toHaveTextContent("Нет связи с ERP");
+  expect(within(screen.getByRole("table", { name: "Изделия на доработке" })).getAllByRole("row")).toHaveLength(2);   // шапка и названное изделие
+  expect(screen.queryByText("2 шт")).not.toBeInTheDocument();
+  expect(screen.queryByText("На доработке ничего нет")).not.toBeInTheDocument();
 });

@@ -7,3 +7,41 @@
   .qca-cb { min-height: 40px; min-width: 40px; }
   .qca-table td input[type="checkbox"] { width: 20px; height: 20px; }
 }
+/* Окно не шире экрана: прокручивается вбок только список изделий, шапка и строка действий целиком на виду (обход 26.12, 390). */
+.qca { min-width: 0; }
+.qca .qca-body { grid-template-columns: minmax(0, 1fr); }
+.qca .qca-table { min-width: 0; overflow-x: auto; }
+.qca .qca-head h2 { min-width: 0; }
+.qca .qca-body > .qca-msg { margin: 0; }
+/* «Где и что именно» — измеренное и требование целиком: место есть, а поле его не занимало. */
+@media (min-width: 1181px) { .qca .qca-table th.c-loc { width: 340px; } }
+@media (min-width: 1600px) { .qca .qca-table th.c-loc { width: 36%; } }
+/* 1024: все колонки до «Решения» видны без прокрутки; у́же (или с колонками прозвонки, изоляции) — таблица едет сама. */
+@media (max-width: 1180px) {
+  .qca .qca-table table:has(.c-dec) { min-width: 930px; }
+  .qca .qca-table table:has(.c-val ~ .c-val ~ .c-dec) { min-width: 1060px; }
+  .qca .qca-table th.c-cb { width: 62px; }
+  .qca .qca-table th.c-sn { width: 148px; }
+  .qca .qca-table th.c-time { width: 90px; }
+  .qca .qca-table th.c-val { width: 84px; }
+  .qca .qca-table table:has(.c-dec) th.c-loc { width: 190px; }
+  .qca .qca-table th.c-cls { width: 94px; }
+  .qca .qca-table th.c-dec { width: 156px; }
+}
+@media (max-width: 640px) {
+  .qca .qca-head { flex-wrap: wrap; gap: 2px 8px; padding: 10px 14px; }
+  .qca .qca-head h2 { flex: 1; font-size: 17px; white-space: normal; }
+  .qca .qca-head .sp { display: none; }
+  .qca .qca-name { order: 1; flex: 1 1 100%; }
+  .qca .qca-body { padding: 10px 14px; }
+  .qca .qca-sum { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .qca .qca-bar { flex-wrap: wrap; }
+  .qca .qca-scan { flex: 1 1 100%; }
+  .qca .qca-scan input { width: 100%; min-height: 44px; }
+  .qca .qca-table table:not(:has(.c-dec)) { min-width: 520px; }
+  .qca .qca-foot { flex-wrap: wrap; padding: 10px 14px; }
+  .qca .qca-foot .qca-note:not(:empty) { flex: 1 1 100%; }
+  .qca .qca-foot .qca-note:empty, .qca .qca-foot .sp { display: none; }
+  .qca .qca-foot button { min-height: 44px; }
+  .qca .qca-foot .primary { flex: 1; }
+}

@@ -557,7 +557,7 @@ textarea { resize: vertical; padding: 8px 10px; }
 textarea.auto-textarea { display: block; resize: none; overflow-y: hidden; line-height: 20px; padding-top: 8px; padding-bottom: 8px; box-sizing: border-box; }
 /* Кнопки: основная (одна на блок), обычная, опасная (удалить, отменить — отдельно и с подтверждением), значок-текст
    (✕, ▾, ⋯ с aria-label вместо эмодзи). Высота поля, 32 px (5 + 20 + 5 + рамка); .small — 28 px, в строке таблицы. */
-.primary, .secondary { border: 1px solid transparent; border-radius: var(--control-radius); padding: 5px 14px; font-weight: 600; line-height: 20px; }
+.primary, .secondary, :where(button:not([role="menuitem"], .ld-tbtn, .harness-root *)).danger { border: 1px solid transparent; border-radius: var(--control-radius); padding: 5px 14px; font-weight: 600; line-height: 20px; }
 .primary { color: var(--primary-foreground); background: var(--primary); }
 .primary:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 86%, #000); }
 .secondary { border-color: var(--border); color: var(--foreground); background: var(--card); }
@@ -572,7 +572,7 @@ button.primary.danger:disabled { border-color: transparent; color: var(--disable
 .icon-button:hover:not(:disabled) { color: var(--foreground); background: var(--accent); }
 .compact { width: auto; padding: 5px 16px; }
 .small { padding: 4px 10px; font-size: 12.5px; line-height: 18px; }
-@media (pointer: coarse) { .primary, .secondary { min-height: var(--control-h); } }
+@media (pointer: coarse) { .primary, .secondary, :where(button:not([role="menuitem"], .ld-tbtn, .harness-root *)).danger { min-height: var(--control-h); } }
 
 /* RQ-IMPORT-UI: the three ways to create a request (SUPPLYMAP openCreate), and the Excel/calc panels. */
 .mode-tabs { margin: 0 20px 14px; }
@@ -644,7 +644,10 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
    задаёт ширину; окно растёт вместе с экраном в своих границах. Высота — до 92 % экрана (`--pw-max-h`), тело прокручивается. */
 :root { --pw-max-h: min(92vh, calc(100vh - 32px)); }
 /* 100vh на телефоне включает панель браузера: окно не выше видимой части, строка действий не уезжает вниз (ProjectWindow и все окна). */
-@media (pointer: coarse) { :root { --pw-max-h: calc(100dvh - 32px); } }
+@media (pointer: coarse) {
+  :root { --pw-max-h: calc(100vh - 32px); }
+  @supports (height: 100dvh) { :root { --pw-max-h: calc(100dvh - 32px); } }
+}
 .page-window { width: min(720px, 100%); max-width: 96vw; max-height: var(--pw-max-h); overflow: auto; overscroll-behavior: contain; outline: none; box-shadow: 0 12px 40px rgba(0, 0, 0, .25); border-radius: 12px; }
 .page-window[data-size="confirm"] { width: clamp(440px, 30vw, 560px); }
 .page-window[data-size="s"] { width: clamp(560px, 30vw, 720px); }
@@ -655,7 +658,21 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
 .page-window[data-size="table"] { width: fit-content; min-width: min(96vw, max(72rem, 66vw)); }
 /* Числовые колонки таблицы в окне узкие (по содержимому, справа): лишнее место растёт в текстовые колонки. */
 @media (min-width: 641px) { .page-window[data-size="table"] :is(th, td).num { width: 1%; white-space: nowrap; } .page-window[data-size="table"] td.num :is(input, select) { min-width: 6em; } }
-@media (max-width: 640px) { .page-window, .page-window[data-size] { width: 100%; min-width: 0; max-width: 100%; } }
+/* Телефон: окно `PageWindow` — во весь экран (стандарт окон §3a), панель внутри без своей рамки. 100vh — для ТСД склада
+   (Chrome 70 не знает dvh). «Скан не принят» — полосой внизу: у окна, где она бывает (`data-scan-strip`), место под неё есть
+   всегда — полоса не закрывает кнопки и не сдвигает их под пальцем. */
+@media (max-width: 640px) {
+  :root { --pw-full-h: 100vh; --pw-max-h: 100vh; }
+  @supports (height: 100dvh) { :root { --pw-full-h: 100dvh; --pw-max-h: 100dvh; } }
+  html .dialog-overlay[data-page-window] { padding: 0; }
+  .dialog-overlay[data-page-window] > .page-window[data-size] { width: 100%; min-width: 0; max-width: 100%; height: var(--pw-full-h); max-height: var(--pw-full-h); margin: 0; border-radius: 0; background: var(--card); box-shadow: none; }
+  /* вопрос — посередине экрана: слова и кнопки рядом, а не под верхним краем */
+  .dialog-overlay[data-page-window] > .page-window[data-size="confirm"] { display: flex; flex-direction: column; padding-top: 64px; }
+  .dialog-overlay[data-page-window] > .page-window[data-size="confirm"] > :not(.scan-refused) { flex: none; margin-top: auto; margin-bottom: auto; }
+  .dialog-overlay[data-page-window] > .page-window[data-scan-strip] { --pw-max-h: calc(var(--pw-full-h) - 64px); padding-bottom: 64px; }
+  .dialog-overlay[data-page-window] > .page-window > .panel, .dialog-overlay[data-page-window] .panel.board-window { border: 0; border-radius: 0; box-shadow: none; }
+  .dialog-overlay[data-page-window] > .page-window > .scan-refused { position: fixed; right: 0; bottom: 0; left: 0; z-index: 3; height: 64px; min-height: 0; margin: 0; padding: 8px 18px; border-radius: 0; }
+}
 .page-window > .panel { margin: 0; padding: 18px; }
 /* «Скан не принят» над вопросом: фон окна — у его панели, поэтому полоса во всю ширину заходит под её скруглённый верх.
    Высота у полосы одна (две строки), и столько же места снизу: окно по центру, кнопки под рукой не сдвигаются. */
@@ -665,6 +682,8 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
 .page-window > .confirm-panel { font-size: 14px; }
 .page-window > .confirm-panel > h2 { margin: 0 0 8px; padding: 0; font-size: 16px; }
 .page-window > .confirm-panel > :is(p, div:not(.form-actions)) { margin: 0; line-height: 1.45; }
+/* Тот же вопрос в простой панели («Уйти без сохранения?»): без поля заголовка карточки. */
+.page-window[data-size="confirm"] > [class="panel"] > h2:first-child { padding: 0 0 8px; }
 .confirm-panel > .confirm-reason { margin-top: 12px; }
 .confirm-panel > .confirm-reason > .field-error { color: var(--tone-danger); font-size: 12px; font-weight: 400; }
 /* Шапка окна с «Закрыть» остаётся видна при прокрутке длинного списка (Компетенции). */
@@ -717,6 +736,9 @@ td small { margin-top: 3px; color: var(--muted-foreground); font-size: 12px; lin
 .error-banner, .success-banner { margin-bottom: 16px; border-radius: 11px; padding: 11px 14px; font-size: 13px; }
 .error-banner { color: var(--fg-red-6); background: var(--bg-red-8); }
 .success-banner { color: var(--fg-green-5); background: var(--bg-green-7); }
+/* Итог действия и слова сервера под ним (`ServerSaid.tsx`): один блок, отступ у него общий. */
+.server-said { display: grid; gap: 6px; margin-bottom: 16px; }
+.server-said > * { margin: 0; }
 .warning-banner { margin-bottom: 16px; border-radius: 11px; padding: 11px 14px; font-size: 13px; color: var(--fg-orange-8); background: var(--bg-orange-4); white-space: pre-line; }
 .warning-banner ul { margin: 4px 0 0; padding-left: 18px; }
 
@@ -1147,6 +1169,7 @@ table.ship-lines td:first-child { width: 1%; }
 .ship-open-note > span { display: inline-flex; gap: 6px; align-items: center; color: var(--foreground); }
 .ship-rollback { display: grid; grid-template-columns: minmax(260px, 1fr) auto auto; gap: 8px; align-items: end; padding: 12px; border: 1px solid var(--chip-danger-bg); border-radius: 8px; background: var(--danger-soft); }
 .ship-rollback label { gap: 4px; }
+@media (max-width: 640px) { .ship-rollback { grid-template-columns: minmax(0, 1fr); } }
 .ship-rollback input { padding: 7px 10px; }
 /* Сквозной статус готовой продукции: полоска долей и подписи с точкой того же цвета (подпись — легенда). */
 .goods-states { display: inline-flex; flex-direction: column; gap: 4px; min-width: 0; vertical-align: middle; }
@@ -1867,6 +1890,7 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .data-table.dt-blocks > .table-wrap { max-height: none; overflow: clip; }
 .data-table.dt-blocks table.grid.wide { width: 100%; min-width: 0; }
 .data-table.dt-blocks table.dt-fixed { table-layout: fixed; }
+.data-table.dt-blocks table.grid.wide.dt-fixed { width: var(--dt-table-width, 100%); }
 /* The header row sticks as one (the `thead`, not each of its cells: one sticky box per table to move on a scroll). */
 .data-table.dt-blocks > .table-wrap > table > thead { position: sticky; top: var(--dt-head-top, 0px); z-index: 2; }
 .data-table.dt-blocks > .table-wrap > table > thead > tr > th { position: relative; top: auto; box-shadow: none; }
@@ -1889,8 +1913,13 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .data-table.dt-blocks > .table-wrap > .dt-hscroll { position: sticky; top: var(--dt-head-top, 0px); z-index: 4; height: 12px; overflow-x: auto; overflow-y: hidden; background: var(--table-head); }
 .data-table.dt-blocks > .table-wrap > .dt-hscroll > div { height: 1px; }
 .data-table.dt-blocks > .table-wrap.dt-scroll-x > table > thead { top: calc(var(--dt-head-top, 0px) + 12px); }
+/* A finger: up and down — the page, sideways — the table (`swipeStart`, DataTable). */
+.data-table.dt-blocks > .table-wrap.dt-scroll-x { touch-action: pan-y pinch-zoom; }
 @media (pointer: coarse) {
-  .data-table.dt-blocks > .table-wrap > .dt-hscroll { height: 24px; }
+  .data-table.dt-blocks > .table-wrap > .dt-hscroll { height: 24px; scrollbar-width: none; }
+  /* A tablet hides its scrollbars: the strip draws its own thumb — `--dt-view` px of `--dt-wide` are on the screen. */
+  .data-table.dt-blocks > .table-wrap > .dt-hscroll > div { position: relative; height: 24px; }
+  .data-table.dt-blocks > .table-wrap > .dt-hscroll > div::before { content: ""; position: absolute; top: 8px; left: 0; width: calc(var(--dt-view, 0) * var(--dt-view, 0) / var(--dt-wide) * 1px); height: 8px; border-radius: 999px; background: color-mix(in srgb, var(--muted-foreground) 55%, transparent); transform: translateX(calc(var(--dt-x, 0px) * (1 + var(--dt-view, 0) / var(--dt-wide)))); }
   .data-table.dt-blocks > .table-wrap.dt-scroll-x > table > thead { top: calc(var(--dt-head-top, 0px) + 24px); }
 }
 /* Rows out of the window: empty space of their height (DataTable puts the rows near the screen in the page). */
@@ -1914,6 +1943,9 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .data-table table.grid.wide:has(> thead th.grow) { width: 100%; }
 .data-table table.grid.wide .dt-fill { width: auto; min-width: 0; padding: 0; }
 .data-table .cell-empty { color: var(--muted-foreground); }
+/* «Ничего не найдено · Сбросить» — посередине видимой части, а не таблицы шире экрана. */
+.dt-nothing { position: sticky; left: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 12px; box-sizing: border-box; max-width: calc(var(--detail-width, 100%) - 24px); white-space: normal; }
+.dt-nothing-hint { flex-basis: 100%; color: var(--muted-foreground); font-size: 12px; }
 .data-table td.num, .data-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .data-table .align-center { text-align: center; }
 .data-table .align-right { text-align: right; }
@@ -1961,13 +1993,22 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .data-table .column-chooser { display: block; padding: 8px 12px 12px; background: var(--card); }
 .data-table .column-chooser legend { padding: 0 4px; font-size: 13px; font-weight: 600; }
 .column-chooser-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; color: var(--muted-foreground); font-size: 12px; }
-.column-list { max-height: min(50vh, 520px); overflow: auto; columns: 440px; column-gap: 24px; margin: 0; padding: 0; list-style: none; }
+/* Прокрутка вниз — у обёртки: у самого списка с колонками лишнее уходило бы вбок третьим столбцом. */
+.column-scroll { max-height: min(50vh, 520px); overflow: auto; }
+.column-list { columns: 440px; column-gap: 24px; margin: 0; padding: 0; list-style: none; }
 .column-item { display: grid; grid-template-columns: minmax(0, 1fr) 132px auto; align-items: center; gap: 8px; padding: 2px 4px; border-radius: 6px; break-inside: avoid; font-size: 13px; }
 .column-item:hover, .column-item:focus-within { background: var(--accent); }
 .column-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .column-grip { flex: none; width: 16px; color: var(--muted-foreground); text-align: center; cursor: grab; user-select: none; }
 .column-item.dragging { opacity: .5; }
-.column-item .check-inline { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.column-item .check-inline { min-width: 0; line-height: 1.3; overflow-wrap: anywhere; white-space: normal; }
+.column-item .check-inline > input { flex: none; }
+/* Телефон: название, своя подпись и кнопки — друг под другом. */
+@media (max-width: 640px) {
+  .column-scroll { max-height: 60vh; }
+  .column-list { columns: auto; }
+  .column-item { grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 6px 4px; }
+}
 /* Quiet until the row is pointed at: thirty rows of framed inputs and buttons read as noise. */
 .column-item .column-caption { height: 28px; padding: 2px 8px; border-color: transparent; background: transparent; font-size: 12px; }
 .column-item .column-caption:not(:placeholder-shown), .column-item:hover .column-caption, .column-item .column-caption:focus { border-color: var(--border); background: var(--card); }
@@ -2015,7 +2056,6 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .dt-edit-note { color: var(--foreground); }
 @media (pointer: coarse) {
   .data-table thead th .dt-resize { width: 20px; }
-  .column-item { grid-template-columns: minmax(0, 1fr) 132px auto; }
   .column-item .column-caption { height: 40px; border-color: var(--border); background: var(--card); }
   .column-tools .small, .column-tools .column-width, .column-item .column-remove { min-width: 40px; min-height: 40px; }
   .column-tools .small:not(:disabled) { border-color: var(--border); color: var(--foreground); }
@@ -3267,13 +3307,17 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .psm-item[data-tone="danger"] { color: var(--chip-danger-fg); }
 .psm-item[data-tone="neutral"] { color: var(--chip-neutral-fg); }
 .proj-status-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; width: min(420px, 86vw); display: grid; white-space: normal; text-align: left; gap: 6px; padding: 10px 12px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--card, var(--card)); box-shadow: 0 10px 30px rgba(0,0,0,.14); cursor: default; }
+/* Пока плавающее меню расставляется, оно скрыто — и не раздвигает страницу телефона (по её ширине его и ставят). */
+.proj-status-menu[style*="visibility: hidden"] { position: fixed; top: 0; left: 0; }
 .psm-head { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted-foreground); margin-top: 2px; }
 .psm-row { display: flex; flex-wrap: wrap; gap: 5px; }
 .psm-item { border: 1px solid var(--border); border-radius: 999px; background: var(--card); padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }
 .psm-item:hover:not(:disabled) { border-color: currentColor; }
 .psm-item.on { font-weight: 700; box-shadow: 0 0 0 2px currentColor inset; }
-.psm-reason { display: flex; gap: 6px; }
-.psm-reason input { flex: 1; min-width: 0; }
+.psm-reason { display: flex; align-items: flex-end; gap: 6px; }
+.psm-reason > :is(input, textarea) { flex: 1; min-width: 0; }
+.psm-reason > button { flex: none; white-space: nowrap; }
+@media (max-width: 640px) { .psm-reason { flex-wrap: wrap; justify-content: flex-end; } .psm-reason > :is(input, textarea) { flex-basis: 100%; } }
 .psm-error { color: var(--tone-danger); font-size: 12px; }
 .kit-head { align-items: center; gap: 12px; }
 .kit-head .status-chip { height: 24px; padding: 0 10px; font-size: 13px; line-height: 24px; }
