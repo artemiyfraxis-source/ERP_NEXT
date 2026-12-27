@@ -10,6 +10,9 @@ and leaves nothing half-written:
   * ОТК accepting box R against «Исправить решение» (Доработка → Списание);
   * ОТК accepting box R against «Отменить сдачу после доработки».
 
+The run a write-off frees (`launchable.launch_facts`): an item written off by its own check, «Вернуть в работу», and two
+launches of the one replacement at once — the project lock is taken before the run is checked, so one of them is refused.
+
 And one read: the marks every VSWR read puts on a measurement (`infrastructure.box_marks`) next to real journal and
 review rows — `timestamptz` comparisons and correlated subqueries PostgreSQL runs, not SQLite.
 """
@@ -32,7 +35,10 @@ from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.modules.identity.infrastructure import IdentityUserRow
-from app.modules.production.application import ConcurrentProductionUpdate
+from app.modules.production.application import (
+    ConcurrentProductionUpdate, KbRunExceeded, SetProductionCancelledCommand, check_kb_run, launch_production,
+    set_production_cancelled,
+)
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.infrastructure import (
     ProductionBoxRow,
@@ -44,6 +50,7 @@ from app.modules.production.infrastructure import (
     ProductionTaskRow,
     SqlAlchemyProductionUnitOfWork,
 )
+from app.modules.production.plan import kit_stage_key
 from app.modules.production.qc_pieces import (
     CancelHandInCommand,
     HandInBoxReworkCommand,
@@ -60,6 +67,7 @@ from app.modules.production.traceability import DefectDisposition, ProductionBox
 from app.modules.production.vswr import VswrMeasurement, VswrVerdict, valid_now
 from app.shared.identity import Actor
 from app.shared.persistence import create_schema
+from tests.production.test_kb_run_limit import _command
 
 NOW = datetime(2026, 12, 22, 9, tzinfo=UTC)
 USER = uuid4()
@@ -406,3 +414,109 @@ def test_the_board_reads_the_defects_of_box_r_and_the_scan_finds_a_box_by_its_co
         for text in ("614K.1·КБ2·26.12·С01·3", "614к1 kb2 2612 с01 3"):
             assert [box.id for box in uow.boxes.by_code(text)] == [box_b]
         assert not any(uow.boxes.by_code(text) for text in ("614К.1·КБ2·26.12·С01·4", "FRX", "614К.1·КБ2·26.12·С013·3"))
+
+
+# ── Списанное снова к запуску ────────────────────────────────────────────────────────────────────────────────────────
+
+KB = ("830К.", "830К.КБ1")
+
+
+def _left(engine, run) -> int:
+    factory, _ = _factory(engine)
+    with factory() as uow:
+        for quantity in range(1, run + 2):
+            try:
+                check_kb_run(*KB, quantity, run, uow)
+            except KbRunExceeded:
+                return quantity - 1
+    raise AssertionError("предел запуска не сработал")
+
+
+def _scrap(engine, inspection_id) -> None:
+    factory, _ = _factory(engine)
+    decide_qc_rejection(DecideQcRejectionCommand(inspection_id=inspection_id, disposition=DefectDisposition.SCRAP,
+                                                 act_reference="Акт 1", actor=ACTOR, now=NOW), factory())
+
+
+def test_an_item_written_off_by_its_own_check_frees_the_run_until_a_later_attempt(engine):
+    task_id, _box, _inspection = _seed(engine, rework=False)          # обе штуки — брак коробки без решения
+    factory, sessions = _factory(engine)
+    other = launch_production(_command(3, None, project=KB[0], item=KB[1]), factory())
+    assert _left(engine, 5) == 0
+    with factory() as uow:
+        first, second = (uow.serials.by_position(other.id, position).id for position in (1, 2))
+    def review(serial_id, attempt, state, disposition=None):
+        done = {"disposed_by": "Мастер", "disposed_at": NOW, "act_reference": "Акт", "disposition": disposition} if disposition else {}
+        rejected = {"defect_number": f"Б-{uuid4().int % 10**6}", "defect_character": "4.1 Обжим", "defect_description": "надрыв"}
+        with sessions() as session, session.begin():
+            session.add(ProductionQcReviewRow(
+                id=uuid4(), serial_id=serial_id, attempt=attempt, state=state, version=1, opened_at=NOW, inspector_id=USER,
+                inspector_name="Мастер", **({"decided_at": NOW, **rejected} if state == "rejected" else {}), **done))
+    review(first, 1, "rejected", "Списание")
+    review(second, 1, "rejected")                                     # без решения — ничего
+    with factory() as uow:
+        assert uow.qc_reviews.written_off_by_task([task_id, other.id]) == {other.id: 1}
+    assert _left(engine, 5) == 1
+    review(first, 2, "open")                                          # проверяют заново — уже не списано
+    assert _left(engine, 5) == 0
+
+
+def test_a_cancelled_task_comes_back_next_to_the_replacement_of_its_written_off_pieces(engine):
+    task_id, _box, inspection = _seed(engine, pieces=3, rework=False)
+    _scrap(engine, inspection)
+    factory, _ = _factory(engine)
+    runs = {kit_stage_key(*KB): 3}
+
+    def cancel(cancelled):
+        with factory() as uow:
+            version = uow.production.get(task_id).version
+        return set_production_cancelled(SetProductionCancelledCommand(task_id, version, cancelled, ACTOR, NOW, runs), factory())
+
+    cancel(True)
+    assert _left(engine, 3) == 3
+    launch_production(_command(3, 3, project=KB[0], item=KB[1]), factory())
+    assert cancel(False).status.value == "Запущено"                   # все три списаны: место занимает только замена
+    assert _left(engine, 3) == 0
+
+
+class _HoldingProject(SqlAlchemyProductionUnitOfWork):
+    """The project lock of a launch is held a moment longer: the rival launch starts while it is held."""
+
+    def __init__(self, sessions, locked: threading.Event):
+        super().__init__(sessions)
+        self.locked = locked
+
+    def _bind_repositories(self) -> None:
+        super()._bind_repositories()
+        original = self.production.lock_projects
+
+        def lock_projects(*args, **kwargs):
+            original(*args, **kwargs)
+            self.locked.set()
+            time.sleep(0.5)
+
+        self.production.lock_projects = lock_projects
+
+
+def test_two_launches_of_the_one_replacement_at_once_one_wins(engine):
+    _task, _box, inspection = _seed(engine, rework=False)
+    _scrap(engine, inspection)
+    assert _left(engine, 1) == 1                                      # тираж 1: две старые штуки списаны
+    _plain, sessions = _factory(engine)
+    locked = threading.Event()
+
+    def launch(uow, wait):
+        if wait:
+            assert locked.wait(10)
+        try:
+            return launch_production(_command(1, 1, project=KB[0], item=KB[1]), uow)
+        except KbRunExceeded as error:
+            return error
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        one = pool.submit(launch, _HoldingProject(sessions, locked), False)
+        two = pool.submit(launch, SqlAlchemyProductionUnitOfWork(sessions), True)
+        first, second = one.result(), two.result()
+    assert first.quantity == 1 and isinstance(second, KbRunExceeded), (first, second)
+    assert "списано ОТК 2 — запускать больше нечего" in str(second)
+    assert _left(engine, 1) == 0

@@ -39,6 +39,7 @@ from app.modules.production.infrastructure import (
     SqlAlchemyOutputRepository,
     SqlAlchemyProductionRepository,
 )
+from app.modules.production.launchable import launch_facts, written_off_quantity
 from app.modules.production.plan import kit_stage_key, normalize_project_number
 from app.modules.shipping.application import (
     ConcurrentShippingUpdate,
@@ -210,6 +211,8 @@ class KbProduction:
     run: Decimal
     delivered: Decimal
     tasks: tuple[TaskShare, ...] = ()
+    # Из сданного списано ОТК и снова в остатке к запуску (`launchable.launch_facts`): эти штуки ещё делать.
+    written_off: int = 0
 
 
 def task_delivered(task: ProductionTask, delivered_by_site: Mapping[UUID, int], final_good: Mapping[UUID, Decimal]) -> Decimal:
@@ -263,7 +266,8 @@ def read_delivered(uow, tasks: Iterable[ProductionTask]) -> dict[str, KbProducti
     for output in uow.outputs.active_for_tasks(tuple(finals)):
         if finals.get(output.task_id) == output.operation_id:
             final_good[output.task_id] = final_good.get(output.task_id, ZERO) + Decimal(output.good_quantity)
-    return shop_delivered(live, by_site, final_good)
+    written_off = written_off_quantity(live, launch_facts(uow, live))
+    return {key: replace(kb, written_off=written_off.get(key, 0)) for key, kb in shop_delivered(live, by_site, final_good).items()}
 
 
 def _goods_by_key(goods: Iterable[FinishedGood]) -> dict[str, FinishedGood]:

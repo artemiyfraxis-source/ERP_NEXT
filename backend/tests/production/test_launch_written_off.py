@@ -10,13 +10,16 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import event
 
 from app.main import app
 from app.modules.operations.domain import ProjectTask
-from app.modules.production.application import KbRunExceeded, check_kb_run
+from app.modules.production.api import shipped_task_ids
+from app.modules.production.application import KbRunExceeded, check_kb_run, launch_production
 from app.modules.production.domain import FinishBasis, ProductionStatus
 from app.modules.production.launch_ready import suggested_quantity
 from app.modules.production.launchable import LaunchFacts, launched_quantity, net_launched, written_off_quantity
+from app.modules.production.infrastructure import ProductionQcReviewRow, ProductionSerialRow, ProductionTaskRow
 from app.modules.production.qc_pieces import (
     HandInBoxReworkCommand, ReplaceBoxDecisionCommand, ScrapBoxReworkRestCommand, hand_in_box_rework, pieces_version,
     replace_box_decision, scrap_box_rework_rest,
@@ -26,12 +29,13 @@ from app.modules.shipping.domain import FinishedGood, MoveContext
 from app.workflows.arbiter import LAUNCH, _kb_launches
 from tests.factories import Actor
 from tests.production.test_api import MASTER_ID, issue_card
+from tests.production.test_kb_run_limit import _command
 from tests.production.test_launch_ready import FulfillmentStatus, _kit_request
 from tests.production.test_qc_board_projects import _etk, file_api  # noqa: F401 — фикстура: брак двух коробок подряд
 from tests.production.test_qc_items import QUALITY, _board, _decide as _decide_item, _hand, _items
 from tests.production.test_stage_after_defects import _done, _listed, _work
 from tests.production.test_walk_execution_facts import _as_master
-from tests.workflows.test_arbiter import set_run
+from tests.workflows.test_arbiter import set_run, write_off
 from tests.workflows.test_coax_vswr_api import NOW, _as
 
 PROJECT, KB = "591К.3", "КБ1"
@@ -41,9 +45,9 @@ LATER = NOW + timedelta(hours=1)
 
 
 class Shop:
-    def __init__(self, client, operator_id, run=5, card=None):
+    def __init__(self, client, operator_id, run=5, card=None, ops=OPS):
         self.client, self.operator_id = client, operator_id
-        self.card = card or issue_card(PROJECT, KB, OPS, run=str(run))
+        self.card = card or issue_card(PROJECT, KB, ops, run=str(run))
         self.run = run
 
     def uow(self):
@@ -111,11 +115,12 @@ class Shop:
         assert closed.status_code == 200, closed.text
         return closed.json()["task"]
 
-    def stock(self, accepted):
+    def stock(self, accepted, sent=0):
         with app.state.shipping_uow_factory() as uow:
             good = next(iter(uow.goods.for_project(PROJECT)), None) or FinishedGood.create(
                 project=PROJECT, item_index=KB, customer="", article="", name="Жгут", ordered=Decimal(self.run), unit="шт")
-            uow.goods.add(replace(good, accepted=Decimal(accepted)), MoveContext(actor="Кладовщик", occurred_at=NOW))
+            uow.goods.add(replace(good, accepted=Decimal(accepted), shipped=Decimal(sent), sent=Decimal(sent), before_erp=Decimal(sent)),
+                          MoveContext(actor="Кладовщик", occurred_at=NOW))
             uow.commit()
 
     def left(self) -> int:
@@ -329,6 +334,120 @@ def test_the_board_lists_the_kb_of_a_running_job_and_launches_the_replacement(sh
     assert assigned.status_code == 200, assigned.text
     assert sorted(item["quantity"] for item in _listed(shop.client).values()) == [1, 5]
     assert shop.left() == 0
+
+
+@pytest.mark.parametrize("top_up, allowed", [(1, True), (2, False)])
+def test_a_task_closed_short_with_a_write_off_comes_back_only_while_its_shortfall_is_free(shop, top_up, allowed):
+    """Тираж 5: сдано 4 и недостача 1, из сданных одна списана — свободно 2. Вернуть задание — снова занять недостачу: рядом
+    с добором на 1 она помещается (4 без списанной + 1), рядом с добором на 2 — уже нет."""
+    task = shop.launch(5)
+    shop.decide(shop.inspect(shop.hand_in(task, 4, 1), 3, 1))
+    closed = shop.close(task, confirm_short=1)
+    shop.launch(top_up)
+    assert shop.left() == 2 - top_up
+    shop.set_run(5)  # тираж в карточке проекта: «Вернуть в работу» сверяется с ним
+    _as_master()
+    back = shop.client.post(f"/api/production/tasks/{task['id']}/status", json={"version": closed["version"], "done": False})
+    if allowed:
+        assert back.status_code == 200, back.text
+        assert back.json()["task"]["finished_short"] == 0 and shop.left() == 0
+    else:
+        assert back.status_code == 422, back.text
+        assert "его недостачу 1 шт уже запустили" in back.json()["detail"] and "запущено 5 из тиража 5 шт" in back.json()["detail"]
+
+
+# ── Соседние счета: отгружено, «Загрузка» ────────────────────────────────────────────────────────────────────────────
+
+
+def test_a_kb_shipped_whole_after_a_replacement_leaves_every_queue(shop):
+    """Запущено 5 и 1, списана 1, отгружено 5: уехали обе — списанная штука места в отгруженном не занимает."""
+    task = shop.launch(5)
+    shop.write_off(task, 4, 1)
+    again = shop.launch(1)
+    box = shop.hand_in(again, 1)
+    shop.inspect(box, 1, 0)
+
+    def shipped():
+        with shop.uow() as uow:
+            return {str(task_id) for task_id in shipped_task_ids(uow, uow.production.for_project(PROJECT))}
+
+    shop.stock(5, sent=4)
+    assert shipped() == set()
+    shop.stock(5, sent=5)
+    assert shipped() == {task["id"], again["id"]}
+    _as_master()
+    boxes = shop.client.get("/api/production/boxes", params={"task_id": again["id"]}).json()["boxes"]
+    assert [item["kb_shipped"] for item in boxes if item["id"] == box] == [True]
+
+
+def test_the_workload_keeps_the_hours_of_a_replacement_until_it_is_made(file_api):  # noqa: F811
+    """Норма 1 ч на штуку. Сдано 5 из 5, одна списана — делать ещё час; замену запустили — всё ещё час; сдали — ноль."""
+    shop = Shop(*file_api, ops=[("OP-1", "Монтаж", 3600, 0)])
+
+    def hours():
+        _as_master()
+        answer = shop.client.get("/api/production/workload")
+        assert answer.status_code == 200, answer.text
+        return sum(row["hours"] for row in answer.json()["projects"])
+
+    assert hours() == 5
+    task = shop.launch(5)
+    inspection = shop.inspect(shop.hand_in(task, 5), 4, 1)
+    assert hours() == 0
+    shop.decide(inspection)
+    assert hours() == 1
+    again = shop.launch(1)
+    assert hours() == 1
+    shop.hand_in(again, 1)
+    assert hours() == 0
+
+
+def test_the_board_reads_quality_control_once_however_many_jobs_are_finished(file_api):  # noqa: F811
+    """Запросов у «к запуску» и у доски столько же при 2 и при 9 выполненных заданиях со списанным: и у КБ к запуску, и у
+    КБ, которой в списке нет."""
+    shop = Shop(*file_api, run=50)
+    sessions = shop.uow().session_factory
+    engine = sessions.kw["bind"]
+
+    def finished(count):
+        for index in range(count):
+            for item in (KB, "КБ-БЕЗ-ЭТК"):
+                job = launch_production(_command(3, None, project=PROJECT, item=item), shop.uow())
+                write_off(sessions, job.id, 1, 1, now=NOW)
+                with sessions() as session, session.begin():
+                    row = session.get(ProductionTaskRow, job.id)
+                    row.status, row.finished_at, row.finished_by, row.finish_basis = "Выполнено", NOW, "Мастер", "stages"
+                    with_box = {piece.id for piece in session.query(ProductionSerialRow).filter_by(task_id=job.id) if piece.current_box_id}
+                    free = next(piece for piece in session.query(ProductionSerialRow).filter_by(task_id=job.id) if piece.id not in with_box)
+                    free.status = "Брак"
+                    session.add(_scrapped_review(free.id, index))
+
+    def statements(path):
+        seen = []
+        hook = lambda _c, _cur, statement, *_rest: seen.append(statement)  # noqa: E731
+        event.listen(engine, "before_cursor_execute", hook)
+        try:
+            _as_master()
+            answer = shop.client.get(path)
+        finally:
+            event.remove(engine, "before_cursor_execute", hook)
+        assert answer.status_code == 200, answer.text
+        return len(seen), answer.json()
+
+    finished(2)
+    before = {path: statements(path)[0] for path in ("/api/production/launchable", "/api/production/board")}
+    assert shop.left() == 50 - 2 * (3 - 2)  # из каждых трёх одна списана коробкой, одна — по изделию
+    finished(7)
+    after = {path: statements(path)[0] for path in before}
+    assert after == before
+    assert shop.left() == 50 - 9
+
+
+def _scrapped_review(serial_id, index):
+    return ProductionQcReviewRow(
+        id=uuid4(), serial_id=serial_id, attempt=1, state="rejected", version=1, opened_at=NOW, inspector_id=MASTER_ID,
+        inspector_name="Контролёр", decided_at=NOW, defect_number=f"Б-9{index}{uuid4().int % 10**6}", defect_character="4.1 Обжим",
+        defect_description="надрыв", disposition="Списание", disposed_by="Мастер", disposed_at=NOW, act_reference="Акт 1")
 
 
 def test_the_ready_list_offers_the_replacement_too(shop):

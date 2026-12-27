@@ -19,7 +19,7 @@ from .domain import (
     EtkOperation, ProductionOperation, ProductionStatus, ProductionTask, ProductionValidationError, link_inputs,
     operation_code_key,
 )
-from .plan import kit_stage_key
+from .plan import kit_stage_key, normalize_project_number
 
 
 @dataclass(frozen=True)
@@ -430,32 +430,34 @@ def launch_facts(uow, tasks: Iterable[ProductionTask]) -> LaunchFacts:
     «Брак» with «Списание» and which no box journal holds yet — each piece once. «Доработка» and an undecided reject still
     owe the КБ a piece, «как есть» is an accepted one: they free nothing. A shop shortfall is not a write-off and stays with
     the task (`finished_short`); the two together never exceed the task without the pieces ОТК accepted."""
-    from .qc_items import ReviewState, latest_reviews  # these modules import `application`, which imports this one
-    from .qc_pieces import count_pieces
-    from .traceability import DefectDisposition
+    from .qc_pieces import count_pieces  # it imports `application`, which imports this module
 
     live = {task.id: task for task in tasks if task.status is not ProductionStatus.CANCELLED}
     if not live or getattr(uow, "qc", None) is None:
         return NOTHING_LOST
-    pieces = uow.qc.rejected_pieces(list(live))
-    journaled = {piece.serial_id for piece in pieces}
-    lost = {task_id: counts.scrapped for task_id, counts in count_pieces(pieces).items() if counts.scrapped}
-    for task_id in uow.qc_reviews.rejected_by_task(list(live)):
-        scrapped = sum(
-            review.state is ReviewState.REJECTED and review.disposition is DefectDisposition.SCRAP and serial_id not in journaled
-            for serial_id, review in latest_reviews(uow.qc_reviews.for_task(task_id)).items())
-        if scrapped:
-            lost[task_id] = lost.get(task_id, 0) + scrapped
+    lost = {task_id: counts.scrapped for task_id, counts in count_pieces(uow.qc.rejected_pieces(list(live))).items()
+            if counts.scrapped}
+    for task_id, scrapped in uow.qc_reviews.written_off_by_task(list(live)).items():
+        lost[task_id] = lost.get(task_id, 0) + scrapped
     if not lost:
         return NOTHING_LOST
     accepted: dict[UUID, int] = {}
     for inspection in uow.qc.box_inspections(task_ids=list(lost)):
         accepted[inspection.task_id] = accepted.get(inspection.task_id, 0) + inspection.accepted
     lost = {task_id: min(count, max(_own_launched(live[task_id]) - accepted.get(task_id, 0), 0)) for task_id, count in lost.items()}
+    projects = {normalize_project_number(live[task_id].project) for task_id in lost}
+    # One statement however many projects: the board counts all of them at once.
+    goods = uow.goods.for_project(next(iter(projects))) if len(projects) == 1 else uow.goods.list(limit=1_000_000)
     return LaunchFacts(lost, {
         kit_stage_key(good.project, good.item_index): int(good.accepted.to_integral_value(rounding=ROUND_CEILING))
-        for project in {live[task_id].project for task_id in lost} for good in uow.goods.for_project(project)
+        for good in goods if normalize_project_number(good.project) in projects
     })
+
+
+def tasks_of_cards(ready: Iterable[ReadyCard], tasks: Iterable[ProductionTask]) -> tuple[ProductionTask, ...]:
+    """The tasks of the КБ in `ready` only: a board that counts them never reads ОТК facts of the whole history."""
+    keys = {card.key for card in ready}
+    return tuple(task for task in tasks if kit_stage_key(task.project, task.item) in keys)
 
 
 def _own_launched(task: ProductionTask) -> int:

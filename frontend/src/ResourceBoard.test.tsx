@@ -783,12 +783,15 @@ describe("доска «Ресурсное планирование»", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Проект AAA" }));
     const reads = () => calls.filter((call) => call.path === "/api/production/board?project=AAA").length;
     await waitFor(() => expect(reads()).toBe(1));
+    // ОТК списал штуку — заданий столько же, а КБ снова к запуску: список перечитывается вместе с проектами.
+    const launchables = () => calls.filter((call) => call.path === "/api/production/launchable").length;
+    const first = launchables();
     fireEvent.focus(window);
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(reads()).toBe(1);
+    expect([reads(), launchables()]).toEqual([1, first]);
     vi.setSystemTime(new Date("2026-12-07T10:01:00+01:00"));
     fireEvent.focus(window);
-    await waitFor(() => expect(reads()).toBe(2));
+    await waitFor(() => expect([reads(), launchables()]).toEqual([2, first + 1]));
     fireEvent.click(await screen.findByTitle(/Показать схему ПФ AAA/));
     fireEvent.click(await screen.findByRole("button", { name: "выбрать ПФ" }));
     vi.setSystemTime(new Date("2026-12-07T10:02:00+01:00"));
