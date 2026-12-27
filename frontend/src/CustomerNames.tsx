@@ -67,7 +67,7 @@ export function CustomerNames({ names, dismissed, customers, canEdit, canOpenPro
   const narrow = width < 1600;
   const columns: Array<DataColumn<LooseName> | false> = [
     { key: "name", title: "Название на проекте", value: (row) => row.name, wrap: true, ...(narrow ? { width: 150, maxWidth: 180 } : { grow: true, minWidth: 200 }) },
-    { key: "projects", title: "Проекты", value: (row) => row.projects.join(", "), wrap: true, width: 70, maxWidth: narrow ? 125 : 220, render: (row) => <Projects projects={row.projects} linked={canOpenProjects} /> },
+    { key: "projects", title: "Проекты", value: (row) => row.projects.join(", "), wrap: true, width: 70, maxWidth: narrow ? 100 : 220, render: (row) => <Projects projects={row.projects} linked={canOpenProjects} /> },
     { key: "shipments", title: "Отправок", value: (row) => row.shipments, numeric: true, hidden: width < 1100 },
     { key: "alike", title: "Похожий в справочнике", wrap: true, grow: true, minWidth: narrow ? 250 : 420,
       value: (row) => candidatesOf(row, customers).map((item) => [item.name, item.facts, item.mark].filter(Boolean).join(", ")).join("; ") || emptyNote(row, []),
@@ -76,7 +76,7 @@ export function CustomerNames({ names, dismissed, customers, canEdit, canOpenPro
         const note = emptyNote(row, found);
         return <span className="cust-cands">{found.map((item) => <span key={item.id} className="cust-cand">
           <span><button type="button" className="link-button cust-inline" onClick={() => onOpen(item.id)}>{item.name}</button>
-            {item.facts && <span className="cust-facts-line"> {item.facts}</span>}{item.mark && <> <span className="cust-mark">{item.mark}</span></>}</span>
+            {item.facts && <> <span className="cust-facts-line">{item.facts}</span></>}{item.mark && <> <span className="cust-mark">{item.mark}</span></>}</span>
           {canEdit && item.act && <HandKey className="secondary small" disabled={busy} onPress={() => onAct(row, item.id, item.act)}>{CAPTIONS[item.act]}</HandKey>}
         </span>)}{note && <span className="muted">{note}</span>}</span>;
       } },

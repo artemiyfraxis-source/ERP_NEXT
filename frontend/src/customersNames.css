@@ -1,6 +1,6 @@
 /* «Названия без заказчика» и строка инструментов реестра заказчиков. Общее с карточкой — в customers.css. */
 /* Поиск уступает место отборам и кнопкам: на ноутбуке всё — одной строкой. */
-.customers-page .data-table > .dt-frame-bar > .table-search { flex: 1 1 160px; }
+.customers-page .data-table > .dt-frame-bar > .table-search { flex: 1 1 160px; min-width: 160px; }
 @media (max-width: 1599px) {
   .customers-page .data-table > .dt-frame-bar { gap: 8px; }
   .customers-page .dt-frame-bar .calendar-chips { gap: 6px; }
@@ -10,11 +10,11 @@
 /* Похожий: название и реквизиты слева, действие — справа; на широком экране — не дальше 600 px от названия. */
 .cust-cands { display: grid; gap: 4px; max-width: 600px; }
 .cust-cand { display: flex; align-items: center; justify-content: space-between; gap: 4px 12px; min-width: 0; }
-.cust-cand > span { min-width: 0; overflow-wrap: anywhere; }
+.cust-cand > span { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; min-width: 0; overflow-wrap: anywhere; }
 .cust-cand > button { flex: none; }
 .cust-cand .small { padding: 1px 8px; white-space: nowrap; }
-.cust-cand .link-button { display: inline; white-space: normal; }
-.cust-facts-line { color: var(--muted-foreground); font-weight: 400; }
+.cust-cand .link-button { white-space: normal; }
+.cust-facts-line { color: var(--muted-foreground); font-weight: 400; white-space: nowrap; }
 .cust-mark { display: inline-block; padding: 0 8px; border-radius: 999px; background: var(--chip-warning-bg); color: var(--chip-warning-fg); font-size: 12px; font-weight: 600; line-height: 18px; white-space: nowrap; }
 .cust-away { margin-top: 14px; }
 
@@ -23,11 +23,15 @@
 .cust-todo.cust-lent { border-color: transparent; background: var(--chip-warning-bg); color: var(--chip-warning-fg); }
 .cust-lent-row { padding: 8px 12px; border-top: 1px solid var(--border); font-size: 13px; }
 .cust-lent-row:first-child { border-top: 0; }
-.cust-lent-row small { font-variant-numeric: tabular-nums; }
+.cust-lent-row small { flex-basis: 100%; font-variant-numeric: tabular-nums; }
 
-@media (max-width: 640px) { .cust-cand { flex-wrap: wrap; } }
+@media (max-width: 640px) {
+  /* Карточка строки на телефоне: значения у правого края — и кнопка под ними там же. */
+  .cust-cand { flex-wrap: wrap; justify-content: flex-end; }
+  .cust-cand > span { justify-content: flex-end; }
+  .cust-form .cust-cand, .cust-form .cust-cand > span { justify-content: space-between; }
+}
 @media (pointer: coarse) {
   .cust-cand .small { min-height: 40px; }
   .customers-page .data-table td :is(.cust-acts, .cust-cand) .link-button, .customers-page .cust-status .link-button { min-height: 40px; }
-  .customers-page .data-table td .cust-cand .link-button { display: inline-flex; align-items: center; }
 }

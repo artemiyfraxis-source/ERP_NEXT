@@ -6,12 +6,14 @@ from dataclasses import replace
 import pytest
 
 from app.modules.shipping.customers import Likeness
+from app.modules.shipping.customers_backfill import backfill
 from app.modules.shipping.customers_infrastructure import CustomerNameRow, CustomerProjectRow, CustomerRow, CustomerUseRow, DismissedNameRow
 from app.modules.shipping.infrastructure import ProjectAddresseeRow, ShipmentRow
 from app.shared.persistence import AuditEventRow
 from tests.shipping.test_customers_master import INN, INN_2, INN_IP, URL, create, edit, env, events, links, ok, refused  # noqa: F401
 from tests.shipping.test_customers_names import (
     NAME, OTHER, PERSON, PLACE, PROJECT, THIRD, from_name, good, loose, notice, rows, same_as, save_card, ship,
+    write_customer,
 )
 from tests.shipping.test_customers_places import dismiss, take_back
 from tests.shipping.test_project_ship import MANAGER, _as
@@ -169,6 +171,25 @@ def test_the_name_goes_back_to_whom_it_was_taken_from(env):
     assert links(sessions) == {PROJECT: old["id"], OTHER: fresh["id"]}
     refused(take_back(client, fresh, **undo_of(answer)), 409, "Проект уже не у заказчика")
     assert events(sessions, "shipping.customer_projects_returned")[-1][1]["project"] == PROJECT
+
+
+@pytest.mark.parametrize("way", ["backfill", "card"])
+def test_a_link_that_changes_otherwise_forgets_whom_it_was_taken_from(env, way):
+    """Проект забрали у E, потом на нём написали новое имя E: связь ушла к E попутно, и «забрали у E» больше не о ней."""
+    client, sessions = env
+    good(client, PROJECT, "Клевер")
+    old = ok(edit(client, create(client, "ООО «Клевер»"), name="ООО «Большой Клевер»"))
+    fresh = create(client, "ООО «Клевер»")
+    ok(same_as(client, fresh, "Клевер"))
+    write_customer(sessions, PROJECT, "ООО «Большой Клевер»")
+    if way == "card":
+        save_card(client, note="правка")
+    else:
+        with sessions() as session:
+            backfill(session)
+            session.commit()
+    with sessions() as session:
+        assert [(str(row.customer_id), row.moved_from_id) for row in session.query(CustomerProjectRow)] == [(old["id"], None)]
 
 
 def test_a_former_name_with_its_own_inn_stays_his(env):
