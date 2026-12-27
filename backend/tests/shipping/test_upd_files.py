@@ -54,8 +54,8 @@ def test_upload_is_refused_for_cancelled_shipment_empty_or_too_large_file(shippi
     shipment = _shipment(client, [{"good_id": good["id"], "quantity": "1"}])
     cancelled = client.post(f"/api/shipping/shipments/{shipment['id']}/cancel", json={"version": shipment["version"]}).json()["shipment"]
     live = _shipment(client, [{"good_id": good["id"], "quantity": "1"}])
-    monkeypatch.setattr(application, "UPD_FILE_LIMIT", 4)
+    monkeypatch.setattr(application, "UPD_FILE_LIMIT", 8)
 
-    assert _upload(client, cancelled, content=b"x").json()["detail"] == "Отправка отменена."
-    assert _upload(client, live, content=b"12345").json()["detail"] == "Файл УПД больше 20 МБ."
+    assert _upload(client, cancelled, content=b"%PDF-1.4").json()["detail"] == "Отправка отменена."
+    assert _upload(client, live, content=b"%PDF-1.4 upd").json()["detail"] == "Файл УПД больше 20 МБ."
     assert client.get("/api/shipping/files/00000000-0000-0000-0000-000000000000").status_code == 404

@@ -34,10 +34,15 @@ export const problemSummary = (problems: Partial<Record<DeliveryKey, string>>) =
   return count ? `Не сохранено: исправьте ${count === 1 ? "1 поле" : `${count} полей`}` : "";
 };
 
+/** Поле, которое у КБ своё: чьё оно — у подписи, рядом «как в проекте». Вернули — поле показывает значение проекта и уйдёт при
+ *  сохранении; пока не сохранили, своё можно оставить. */
+export interface OwnField { mark: string; inherit: boolean; value: string; onToggle: () => void }
+
 const Mark = ({ inherited = false }: { inherited?: boolean }) => <span className="delivery-mark">{inherited ? "как у проекта" : "из справочника"}</span>;
 
-/* Самовывоз: адрес доставки скрыт во всех формах, сохранённый адрес не стирается (вернётся при смене способа). */
-export function DeliveryFields({ values, stored, onChange, readOnly = false, disabled = false, mixed, required, showDash = false, noUpd = false, updLocked, suffix = "", hide = [], className, onFieldBlur, hints, placeholders, unset = "не выбран", errors, directory }: {
+/* Самовывоз: адрес доставки скрыт во всех формах. Набранное остаётся в черновике (вернётся при смене способа до сохранения), но
+   формы скрытого не шлют, а сервер его не хранит. */
+export function DeliveryFields({ values, stored, onChange, readOnly = false, disabled = false, mixed, required, showDash = false, noUpd = false, updLocked, suffix = "", hide = [], className, onFieldBlur, hints, placeholders, unset = "не выбран", errors, own, directory }: {
   values: DeliveryDraft;
   stored?: Partial<DeliveryDraft>;
   /** Одно или несколько полей сразу (смена способа доставки меняет и перевозчика). `prefilled` — подставила сама форма. */
@@ -65,6 +70,8 @@ export function DeliveryFields({ values, stored, onChange, readOnly = false, dis
   unset?: string;
   /** Отказ под полем, который знает окно («выберите ТК»). */
   errors?: Partial<Record<DeliveryKey, string>>;
+  /** Поля, которые у КБ свои, а не из карточки проекта. */
+  own?: Partial<Record<DeliveryKey, OwnField>>;
   /** Справочник заказчика (`useDirectory`): адрес и получатель выбираются из его записей. Без него — обычные поля. */
   directory?: Directory;
   className?: string;
@@ -80,8 +87,16 @@ export function DeliveryFields({ values, stored, onChange, readOnly = false, dis
     ? <button type="button" className="link-button" title="Данных нет — отправляем без них" aria-label={`Нет данных: ${DELIVERY_FIELD_LABELS[key].toLowerCase()}`}
       onMouseDown={(event) => event.preventDefault()} onClick={() => set(key, DASH)}>нет данных</button> : null;
   // Ссылка у подписи стоит вне <label>: щелчок по подписи ведёт в поле, а не нажимает её.
-  const wrap = (key: DeliveryKey, control: ReactNode, wide = false, mark = false, act?: ReactNode) => <div key={key} className={`delivery-field${wide ? " wide" : ""}${required?.[key] ? " need" : ""}`}>
-    <span className="delivery-head"><label className="delivery-label" htmlFor={`${id}-${key}`}>{DELIVERY_FIELD_LABELS[key]}{hints?.[key]}</label>{mark && <Mark />}{act}</span>{control}
+  const owned = (key: DeliveryKey) => { const field = own?.[key]; return field && <><span className="delivery-mark own">{field.mark}</span>
+    {!inactive && <button type="button" className="link-button" aria-label={`${DELIVERY_FIELD_LABELS[key]}: как в проекте${suffix}`} onClick={field.onToggle}>как в проекте</button>}</>; };
+  /** Своё вернули проекту: значение проекта и путь назад. */
+  const returned = (key: DeliveryKey, wide = false) => <div key={key} className={`delivery-field${wide ? " wide" : ""}`}>
+    <span className="delivery-head"><span className="delivery-label">{DELIVERY_FIELD_LABELS[key]}</span><Mark inherited />
+      <button type="button" className="link-button" disabled={inactive} aria-label={`${DELIVERY_FIELD_LABELS[key]}: оставить своё${suffix}`} onClick={own![key]!.onToggle}>оставить своё</button></span>
+    <span className="delivery-record" role="group" aria-label={`${DELIVERY_FIELD_LABELS[key]}${suffix}`}><span>{own![key]!.value}</span></span></div>;
+  const wrap = (key: DeliveryKey, control: ReactNode, wide = false, mark = false, act?: ReactNode) => own?.[key]?.inherit ? returned(key, wide)
+    : <div key={key} className={`delivery-field${wide ? " wide" : ""}${required?.[key] ? " need" : ""}`}>
+    <span className="delivery-head"><label className="delivery-label" htmlFor={`${id}-${key}`}>{DELIVERY_FIELD_LABELS[key]}{hints?.[key]}</label>{mark && <Mark />}{owned(key)}{act}</span>{control}
     {problems[key] && <span className="field-error" role="alert">{problems[key]}</span>}
   </div>;
   const plain = (key: "receiver" | "contact" | "phone" | "shipping_point", onFocus?: () => void) => {
@@ -105,6 +120,7 @@ export function DeliveryFields({ values, stored, onChange, readOnly = false, dis
   const record = (key: "contact" | "shipping_point", kind: RecordKind, wide = false) => {
     const label = DELIVERY_FIELD_LABELS[key];
     const chosen = directory?.ids[kind];
+    if (own?.[key]?.inherit) return returned(key, wide);
     if (!directory || !active) return text(key, wide, Boolean(chosen) && !pickup);
     const options = directory.options(kind).length > 0;
     const inherited = directory.inherited(kind);
@@ -112,7 +128,7 @@ export function DeliveryFields({ values, stored, onChange, readOnly = false, dis
     const choice = (caption: ReactNode, className: string, name: string) => <RecordChoice kind={kind} directory={directory} caption={caption} className={className} label={`${name}${suffix}`} onPick={pick}
       onOther={() => { if (chosen) directory.unlink(kind); toText(kind); }} />;
     const shell = (control: ReactNode, mark: boolean, act?: ReactNode) => <div key={key} data-kind={kind} className={`delivery-field${wide ? " wide" : ""}${required?.[key] ? " need" : ""}`}>
-      <span className="delivery-head"><span className="delivery-label">{label}{hints?.[key]}</span>{mark && <Mark inherited={inherited} />}{act}</span>{control}</div>;
+      <span className="delivery-head"><span className="delivery-label">{label}{hints?.[key]}</span>{mark && <Mark inherited={inherited} />}{owned(key)}{act}</span>{control}</div>;
     if (chosen) return shell(<span className="delivery-record" role="group" aria-label={`${label}${suffix}`}><span>{values[key]}</span>
       {options && choice("▾", "delivery-more", `${label}: выбрать другую запись`)}
       {!inherited && <UnlinkButton label={`${label}: отвязать от справочника${suffix}`} onUnlink={() => { directory.unlink(kind); toText(kind); }} />}</span>, true);
@@ -134,13 +150,13 @@ export function DeliveryFields({ values, stored, onChange, readOnly = false, dis
   const legacyCarrier = values.carrier && values.carrier !== PICKUP_CARRIER && !(CARRIER_CHOICES as readonly string[]).includes(values.carrier) ? values.carrier : "";
   const typeLabel = DELIVERY_FIELD_LABELS.upd_type;
 
-  const phoneOfRecord = Boolean(directory?.ids.contact) && !pickup;
+  const phoneOfRecord = Boolean(directory?.ids.contact) && !pickup && !own?.contact?.inherit;
   return <div ref={box} className={`delivery-fields${className ? ` ${className}` : ""}`}>
     {active && directory && <OwnerLine directory={directory} />}
     {visible("receiver") && text("receiver")}
     {visible("contact") && record("contact", "contact")}
     {visible("phone") && (phoneOfRecord && active
-      ? <div key="phone" className="delivery-field"><span className="delivery-head"><span className="delivery-label">{DELIVERY_FIELD_LABELS.phone}</span><Mark inherited={directory!.inherited("contact")} /></span>
+      ? <div key="phone" className="delivery-field"><span className="delivery-head"><span className="delivery-label">{DELIVERY_FIELD_LABELS.phone}</span><Mark inherited={directory!.inherited("contact")} />{owned("phone")}</span>
         <span className="delivery-record" role="group" aria-label={`${DELIVERY_FIELD_LABELS.phone}${suffix}`}><span>{values.phone || "—"}</span></span></div>
       : text("phone", false, phoneOfRecord))}
     {visible("shipping_point") && !pickup && record("shipping_point", "address", true)}

@@ -1,6 +1,6 @@
 import { GrnFields } from "./GrnFields";
 import { GRN_CATEGORIES, grnError, type GrnInput } from "./grn";
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   ApiError, failureText, receivingApi,
   type DeliveryDeviation, type ReceivingLine, type UpdDeliveryLinePayload, type UpdProposal, type WarehouseReceiptScan,
@@ -13,7 +13,9 @@ import { ReceiptLabels, type ReceiptLot } from "./LabelPrint";
 import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
 import { PageWindow } from "./PageWindow";
 import { ScanDeviceLine, useScanDevice } from "./ScanAgent";
-import { useCanScan } from "./rights";
+import { useCanAct, useCanScan } from "./rights";
+import { NewReading, ReplaceQuestion, ScanReadingLines, readingPrint, rereadResult, scanTrouble, useScanReread, type ReadScan } from "./scanReread";
+import { HandKey } from "./VnaHandKey";
 import { ConfirmQuantity } from "./ConfirmQuantity";
 import { useConfirm } from "./useConfirm";
 import { useUpdScan } from "./useUpdScan";
@@ -238,7 +240,7 @@ function CategoryOptions() {
 /** «Принять поставку»: все позиции поставщика отмечены, количества подставлены из заказа и видны числами, УПД — по желанию.
  *  По УПД (`upd`): отмечены найденные строки с «По УПД» по раскладке, скан — документ поставки, строки УПД без пары
  *  — отдельно, любую строку УПД можно перенести на другую позицию. */
-export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirty, highlight }: {
+export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirty, onSending, highlight, scanAction, scanReading }: {
   group: ExpectedGroup;
   upd?: UpdDelivery;
   onClose: () => void;
@@ -247,6 +249,12 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
   onWarehouse?: (warehouse: string) => void;
   /** Есть введённое и не проведённое — окно спросит перед закрытием (`PageWindow` `dirty`). */
   onDirty?: (dirty: boolean) => void;
+  /** «Принять» ушло и ждёт ответа: поставку под ним не заменяют. `perhaps` — ответа нет или строки уже изменил кто-то:
+   *  позиции могли быть приняты. */
+  onSending?: (sending: boolean, perhaps?: boolean) => void;
+  /** «Прочитать заново» у ссылки на скан и что из этого вышло — строками под ней */
+  scanAction?: ReactNode;
+  scanReading?: ReactNode;
   /** Строка, ради которой открыли поставку (ссылка с главной): подсвечена и видна. */
   highlight?: string;
 }) {
@@ -316,6 +324,8 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
       return;
     }
     setBusy(true);
+    onSending?.(true);
+    let perhaps = false;
     setError("");
     try {
       const lines: UpdDeliveryLinePayload[] = chosen.map((row) => {
@@ -349,6 +359,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
       setResults(new Map(result.lines.map((line) => [line.id, line])));
       onDone(result.lines);
     } catch (reason) {
+      perhaps = !(reason instanceof ApiError) || reason.status === 409 || reason.status >= 500;
       const text = reason instanceof ApiError && reason.status === 409
         ? "Строки изменились — обновите список"
         : failureText(reason, "Поставка не проведена");
@@ -359,6 +370,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
       setBadLine(named?.line.id ?? "");
     } finally {
       setBusy(false);
+      onSending?.(false, perhaps);
     }
   }
   useEffect(() => { if (badLine) form.current?.querySelector("tr.bad")?.scrollIntoView?.({ block: "center" }); }, [badLine]);
@@ -397,9 +409,11 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
         chip={done ? <StatusChip tone="success">Проведена</StatusChip> : undefined}>
         {upd && <p className="upd-match-note">
           {upd.edo ? "Файл ЭДО" : `Скан УПД${upd.pages > 1 ? ` · ${upd.pages} стр.` : ""}`}: <a href={upd.scan.scan_file} target="_blank" rel="noreferrer">открыть</a>
+          {!done && scanAction}
           {" · "}найдено в ожидании: <b>{rows.filter((row) => row.shares?.length).length}</b> из {updRows.length} строк УПД
           {unmatched.length > 0 && <> · <span className="tone-warn">без пары: {unmatched.length}</span></>}
         </p>}
+        {!done && scanReading}
         {upd?.scan.missing && !done && <p className="warning-inline" role="status">{upd.scan.missing}</p>}
         {upd?.scan.remark && !done && <p className="warning-inline" role="status">{upd.scan.remark}</p>}
         {upd && upd.proposal.other_warehouses.map((other) => (
@@ -561,12 +575,16 @@ export function deliveryDoneText(lines: ReceivingLine[]) {
 
 /** «Принять по УПД»: скан (сканер ПК склада, файл, «+ Страница») → распознанный УПД поверх листа ожидания → поставка
  *  этого поставщика открывается сама, с отмеченными строками. `start` — уже распознанный УПД («Склад → Поставка»),
- *  `group` — группа «Ожидаются», с которой начали (её поставщик, если в УПД он не распознан). */
-export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
+ *  `group` — группа «Ожидаются», с которой начали (её поставщик, если в УПД он не распознан). `taken` — строки этой
+ *  поставки уже приняты: новое чтение её не заполняет; `onSent` — «Принять» ушло; `onDone` — и поставка, по которой
+ *  приняли (после повторного чтения — не `start`). */
+export function UpdDeliveryWindow({ group, start, taken = false, onClose, onSent, onDone }: {
   group?: ExpectedGroup;
   start?: UpdDelivery;
+  taken?: boolean;
   onClose: () => void;
-  onDone: (lines: ReceivingLine[]) => void;
+  onSent?: () => void;
+  onDone: (lines: ReceivingLine[], delivery?: UpdDelivery) => void;
 }) {
   const [delivery, setDelivery] = useState<UpdDelivery | null>(start ?? null);
   const [matching, setMatching] = useState(false);
@@ -577,12 +595,31 @@ export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
   const [confirm, confirmWindow] = useConfirm();
   const fileInput = useRef<HTMLInputElement>(null);
 
+  // the latest reading of the document; `fresh` — a new one the delivery is not filled from: `offer` — it may be, after a
+  // yes (untouched rows — one question, typed values — a button), else it stands beside
+  const [reading, setReading] = useState<ReadScan | null>(null);
+  const [fresh, setFresh] = useState<{ answer: ReadScan; text: string; offer: boolean } | null>(null);
+  // positions of this УПД are, or may be, accepted: a new reading only stands beside, it never fills the delivery
+  const [sentOnce, setSentOnce] = useState(false);
+  const takenRef = useRef(false);
+  takenRef.current = takenRef.current || taken || sentOnce;
+  const [version, setVersion] = useState(0);
+  const sending = useRef(false);
+  const gone = useRef(false);
+  useEffect(() => { gone.current = false; return () => { gone.current = true; }; }, []);
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+  const deliveryRef = useRef(delivery);
+  deliveryRef.current = delivery;
+  const reread = useScanReread(receivingApi.updScan.scanJob);
+
   async function propose(scan: WarehouseReceiptScan, pages: number, edo: boolean, warehouse?: string) {
     setMatching(true);
     setError("");
     setEmpty("");
     try {
       const proposal = await receivingApi.updProposal(scan, { warehouse: warehouse ?? group?.warehouse, supplier: group?.supplier });
+      if (gone.current || sending.current) return;
       if (!proposal.lines.length) {
         setDelivery(null);
         setEmpty(`${scan.remark ? `${scan.remark}. ` : ""}В листе ожидания нет позиций ${scan.recognised.supplier ? `поставщика «${scan.recognised.supplier}»` : "этого УПД"}${scan.recognised.invoice_number ? ` и счёта ${scan.recognised.invoice_number}` : ""} — оформите поставку в «Склад → Поставка».`);
@@ -598,9 +635,92 @@ export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
 
   const canScan = useCanScan();
   const device = useScanDevice();
-  const scan = useUpdScan(receivingApi.updScan, (answer, pages) => void propose(answer, pages, false));
+  const scan = useUpdScan(receivingApi.updScan, (answer: ReadScan, pages) => {
+    setReading(answer);
+    setFresh(null);
+    if (answer.settled) reread.say({ file: answer.scan_file, ...rereadResult(answer, false) });
+    else void propose(answer, pages, false);
+  });
+  // «Прочитать заново» is the warehouse's right, and its answer is polled by the scanning one: others read the reason
+  const canReread = useCanAct("warehouse") && canScan;
+  const scanned = reading ?? delivery?.scan ?? null;
+  const rereadable = scan.lost?.file ?? scanned?.scan_file ?? "";
+  /** An ЭДО file is read whole by the server: there is no scan to read again. */
+  const edo = !scan.lost && !scan.pages.length && Boolean(scan.edo || delivery?.edo || start?.edo);
+
+  /** The new reading fills the delivery again (asked before: `rereadScan`, `applyOffer`) — never over typed values (`force`: the person agreed), never
+   *  when its positions are or may be accepted. A late proposal for a delivery that is no longer on the screen is dropped. */
+  async function refill(answer: ReadScan, text: string, force = false) {
+    const open = deliveryRef.current;
+    const waits = () => takenRef.current || sending.current || (!force && dirtyRef.current);
+    if (waits()) { setFresh({ answer, text, offer: true }); return; }
+    if (!open) { await propose(answer, Math.max(1, scan.pages.length), false); return; }
+    setMatching(true);
+    try {
+      const proposal = await receivingApi.updProposal(answer, { warehouse: open.proposal.warehouse, supplier: group?.supplier });
+      if (gone.current || deliveryRef.current !== open) return;
+      if (waits()) { setFresh({ answer, text, offer: true }); return; }
+      setFresh(null);
+      if (!proposal.lines.length) {
+        reread.say({ file: answer.scan_file, tone: "warn", text: "По новому чтению в листе ожидания нет позиций — поставка оставлена как была" });
+        return;
+      }
+      setDelivery({ scan: answer, proposal, pages: open.pages, edo: false });
+      setVersion((current) => current + 1);
+      setDirty(false);
+    } catch (reason) {
+      if (deliveryRef.current === open) reread.say({ file: answer.scan_file, tone: "bad", text: failureText(reason, "УПД не сопоставлен с листом ожидания") });
+    } finally {
+      setMatching(false);
+    }
+  }
+
+  async function rereadScan() {
+    const target = scan.lost;
+    const open = deliveryRef.current;
+    let answer: ReadScan | undefined = target?.read;
+    let earlier = false;
+    if (!answer) {
+      const done = await reread.read(rereadable);
+      if (!done || deliveryRef.current !== open) return;
+      ({ answer, earlier } = done);
+    }
+    const said = { file: rereadable, ...rereadResult(answer, earlier) };
+    if (answer.settled) { reread.say(said); return; }
+    if (target && !target.pages) {
+      const joined = await scan.resume([...target.before, answer]);
+      if (joined) reread.say({ ...said, file: joined.scan_file });
+      return;
+    }
+    scan.found();
+    setFresh(null);
+    reread.say(said);
+    setReading(answer);
+    if (open && readingPrint(answer) === readingPrint(open.scan)) return;
+    // the warehouse window's rule: nothing was laid yet — filled at once; laid rows give way only after a yes
+    if (!open || (!open.scan.lines.length && !dirtyRef.current)) await refill(answer, said.text);
+    else setFresh({ answer, text: said.text, offer: answer.lines.length > 0 });
+  }
+
+  async function applyOffer(answer: ReadScan, text: string) {
+    const open = deliveryRef.current;
+    if (await confirm({ title: "Заполнить по новому чтению?", text: "Введённое в этой поставке не проведено — оно пропадёт.", action: "Заполнить заново", danger: true })
+      && deliveryRef.current === open) await refill(answer, text, true);
+  }
+
   const phone = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
   const busy = scan.scanning || matching;
+  const rereadKey = canReread && rereadable && !edo ? <>{" · "}<HandKey className="link-button" disabled={busy || Boolean(reread.running)}
+    onPress={() => void rereadScan()}>Прочитать заново</HandKey></> : null;
+  const trouble = scanned ? scanTrouble(scanned) : "";
+  const besideShown = Boolean(fresh && (takenRef.current || !fresh.offer));
+  const asking = fresh?.offer && delivery && !takenRef.current && !dirty && !sending.current && !matching && !confirmWindow ? fresh : null;
+  const readingLines = <>
+    <ScanReadingLines reread={reread} file={rereadable} trouble={trouble} others={!canReread && !edo && Boolean(scan.lost || trouble)} said={!besideShown} />
+    {fresh && (besideShown ? <NewReading answer={fresh.answer} text={fresh.text} />
+      : dirty && !reread.running && <p className="upd-match-note">Введённое вами не заменено.{" "}
+        <button type="button" className="secondary small" disabled={matching} onClick={() => void applyOffer(fresh.answer, fresh.text)}>Заполнить по новому чтению…</button></p>)}
+  </>;
   // На связи ровно один сканер — «Сканировать» возьмёт его без лишнего шага. Их несколько и ни один не выбран, или нет ни
   // одного — отключена и говорит почему, а главная кнопка ведёт к тому, что можно сделать сейчас.
   const noScanner = !canScan || device.chosen || device.only ? ""
@@ -610,19 +730,22 @@ export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
     : "Сканировать нельзя: сканеров в сети нет";
   const canChoose = Boolean(noScanner) && !device.checking && (device.available ?? 0) > 1;
   const fileFirst = !canScan || (Boolean(noScanner) && !device.checking && !canChoose);
-  const scanKey = canScan && <button type="button" className={noScanner && !device.checking ? "secondary" : "primary"} disabled={busy || Boolean(noScanner)}
+  const taking = busy || Boolean(reread.running);
+  const scanKey = canScan && <button type="button" className={noScanner && !device.checking ? "secondary" : "primary"} disabled={taking || Boolean(noScanner)}
     aria-describedby={noScanner ? "rcv-no-scanner" : undefined} onClick={() => void scan.fromScanner(scan.pages.length === 0)}>{scan.pages.length > 0 ? "+ Страница" : "Сканировать"}</button>;
-  const fileKey = <button type="button" className={fileFirst ? "primary" : "secondary"} disabled={busy} onClick={() => fileInput.current?.click()}>{scan.scanning && !scan.status ? "Разбираем УПД…" : "Файл…"}</button>;
+  const fileKey = <button type="button" className={fileFirst ? "primary" : "secondary"} disabled={taking} onClick={() => fileInput.current?.click()}>{scan.scanning && !scan.status ? "Разбираем УПД…" : "Файл…"}</button>;
 
   return (
     <PageWindow label="Принять по УПД" size="table" dirty={Boolean(delivery) && dirty} close={() => { if (!busy || accepted.current) onClose(); }}>
       {scan.agentDialogs()}
       {delivery ? (
-        <DeliveryPanel key={`${delivery.scan.scan_file}:${delivery.proposal.warehouse}`} group={proposalGroup(delivery.proposal)} upd={delivery}
-          onClose={onClose} onDone={(lines) => { accepted.current = true; onDone(lines); }}
-          onDirty={setDirty}
+        <DeliveryPanel key={`${delivery.scan.scan_file}:${delivery.proposal.warehouse}:${version}`} group={proposalGroup(delivery.proposal)} upd={delivery}
+          onClose={onClose} onDone={(lines) => { accepted.current = true; setSentOnce(true); setFresh(null); reread.stop(); onDone(lines, delivery); }}
+          onDirty={setDirty} onSending={(value, perhaps) => { sending.current = value; if (value) onSent?.(); if (perhaps) setSentOnce(true); }} scanAction={rereadKey} scanReading={readingLines}
           onWarehouse={(warehouse) => void (async () => {
             if (dirty && !await confirm({ title: `Открыть поставку на ${warehouse}?`, text: `Введённое по складу ${delivery.proposal.warehouse} не проведено — оно пропадёт.`, action: `Открыть ${warehouse}`, danger: true })) return;
+            reread.stop();
+            setFresh(null);
             void propose(delivery.scan, delivery.pages, delivery.edo, warehouse);
           })()} />
       ) : (
@@ -643,10 +766,16 @@ export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
               {matching ? "Ищу позиции в листе ожидания…" : scan.statusText}
               {scan.status ? <> <a href="#" onClick={(event) => { event.preventDefault(); scan.cancel(); }}>Отменить</a></> : null}
             </p>}
+            {rereadable && !edo && <p className="upd-match-note">Скан УПД: <a href={rereadable} target="_blank" rel="noreferrer">открыть</a>{rereadKey}</p>}
+            {!scan.scanning && readingLines}
             {empty && <div className="warning-inline" role="status">{empty}</div>}
           </ReceivingFrame>
         </section>
       )}
+      {asking && delivery && <ReplaceQuestion count={delivery.scan.lines.length} answer={asking.answer} text={asking.text}
+        also="Отметки и количества поставки заполнятся по ним."
+        onKeep={() => setFresh({ ...asking, offer: false })}
+        onReplace={() => { setFresh({ ...asking, offer: false }); void refill(asking.answer, asking.text); }} />}
       {confirmWindow}
     </PageWindow>
   );

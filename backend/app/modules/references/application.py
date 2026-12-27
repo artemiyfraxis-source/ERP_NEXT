@@ -48,7 +48,7 @@ from .equipment import (
     prepare_equipment, normalize_equipment_fields, sync_name_edits, updated_display,
 )
 from .technology import (
-    COAX_CABLE_DIAMETERS_REASON, TECH_SNAPSHOT_SCHEMA_VERSION, is_coax_cable_column, checked_numbers,
+    COAX_CABLE_DIAMETERS_REASON, TECH_SNAPSHOT_SCHEMA_VERSION, is_coax_cable_column, checked_numbers, normalize_terminal_fields,
     operation_grade_problem, part_cells, row_article, schema_columns,
     schema_display_text, schema_keys, stored_schema_keys, sync_schema_fields, terminal_card_problems, terminal_field_twins, terminal_parts,
 )
@@ -770,6 +770,19 @@ def _row_own_columns(record: TechOperationRecord, uow: UnitOfWork) -> list[str]:
     return [*custom_columns(record.tab, uow), *(CABLE_WRITABLE[record.cable_kind] if record.tab in CABLE_TABS else ())]
 
 
+def shown_fields(tab: TechOperationTab, fields: Mapping[str, str]) -> Mapping[str, str]:
+    """A record's cells as the base is read (`GET /tech-operations`): БД.ТЕР — the crimp heights and pull forces in one
+    canonical text, the row keeps its own spelling; every other base — as stored."""
+    return normalize_terminal_fields(fields) if tab in TERMINAL_TABS else fields
+
+
+def still_says(tab: TechOperationTab, name: str, stored: object, old: object) -> bool:
+    """The version check of a cell: `old` — what the person who writes it saw — is the cell as it is read
+    (`shown_fields`) or as it is stored; the spaces around don't count."""
+    text = "" if stored is None else str(stored)
+    return str(old or "").strip() in (text.strip(), shown_fields(tab, {name: text})[name].strip())
+
+
 def _edit_in(record_id: UUID, edits: tuple[FieldEdit, ...], now: datetime, uow: UnitOfWork,
              siblings: bool = True, primary: bool = True) -> tuple[TechOperationRecord, TechOperationRecord]:
     """The row edit inside an open unit of work (nothing committed): returns the record before and after. A монтажный
@@ -797,7 +810,7 @@ def _edit_in(record_id: UUID, edits: tuple[FieldEdit, ...], now: datetime, uow: 
         except ReferenceValidationError as error:
             refused.append(f"{edit.field}: {error}")
             continue
-        if fields.get(edit.field, "") != str(edit.old or "").strip():
+        if not still_says(record.tab, edit.field, fields.get(edit.field), edit.old):
             refused.append(f"{edit.field}: запись уже поменяли — откройте её заново")
             continue
         if record.tab == TechOperationTab.COAX and is_coax_cable_column(edit.field) and value:

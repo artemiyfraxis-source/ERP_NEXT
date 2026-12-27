@@ -107,6 +107,8 @@ export type ReceiptLine = Record<LineKey, string> & GrnInput & {
   ruleNote?: string;
   /** the storekeeper confirmed a second lot identical to an accepted row of this delivery («Принять ещё раз?») */
   confirm_duplicate?: boolean;
+  /** a row the УПД reading laid, as it laid it (gone with the first edit of a cell): `rereadRule` */
+  asRead?: Record<string, string>;
 };
 
 /** The grid, left to right; the same order a headerless pasted block fills. «Паспорт» is the certificate. */
@@ -473,7 +475,7 @@ export function applyReceiptPaste(
     if (!changed.length) return was;
     const next = {
       ...was, ...Object.fromEntries(changed.map((key) => [key, line[key]])), auto: was.auto.filter((key) => !changed.includes(key)),
-      model: was.model.filter((key) => !changed.includes(key)), error: "",
+      model: was.model.filter((key) => !changed.includes(key)), error: "", asRead: undefined,
     };
     return changed.includes("article") ? splitArticleCell(next) : next;
   }).map((line, index) => (lines[index] ? line : splitArticleCell(line)));
@@ -556,6 +558,45 @@ export function applyScan(header: ReceiptHeader, lines: ReceiptLine[], scan: War
   return { header: nextHeader, lines: split, added: result.filled };
 }
 
+/** What a person can change in a row. */
+function held(line: ReceiptLine): Record<string, string> {
+  const rule = line.learning;
+  return {
+    ...Object.fromEntries(PASTE_ORDER.map((key) => [key, line[key]])), labels: line.labels, grn: line.grn_category ?? "",
+    rule: rule ? [rule.action, rule.pack_size, rule.quantity_basis, rule.convert_quantity, rule.confirm_supplier_name].join("|") : "",
+  };
+}
+
+/** The rows `applyScan` just laid remember how they were laid; `laid` — how many they are. */
+export function markAsRead(before: ReceiptLine[], after: ReceiptLine[]): { lines: ReceiptLine[]; laid: number } {
+  let laid = 0;
+  const lines = after.map((line, index) => {
+    if (line === before[index] || line.accepted || isEmptyLine(line)) return line;
+    laid += 1;
+    return { ...line, asRead: held(line) };
+  });
+  return { lines, laid };
+}
+
+/** Nobody touched the row since the reading laid it: a cell the catalog filled by itself does not count; a place is
+ *  always a person's, so is a press of «Принять». */
+function stillAsRead(line: ReceiptLine): boolean {
+  const read = line.asRead;
+  if (!read || line.accepted || line.unknown || line.stuck || line.error || line.confirm_expected || line.confirm_duplicate || line.place.trim()) return false;
+  return Object.entries(held(line)).every(([key, value]) => (line.auto as string[]).includes(key) || read[key] === value);
+}
+
+/** What another reading of the document may do to the table: «lay» — it is empty and nothing was ever laid in it: the
+ *  rows go in as a first reading's; «ask» — it holds exactly the rows the reading laid, all as they were read: replaced
+ *  whole after a yes; «keep» — anything else (typed, placed, accepted, added, removed, `taken` — something of the delivery
+ *  is or may be on stock): the reading changes nothing. Rows are never compared with rows. */
+export function rereadRule(lines: ReceiptLine[], laid: number, taken: boolean): "lay" | "ask" | "keep" {
+  if (taken) return "keep";
+  const rows = lines.filter((line) => !isEmptyLine(line));
+  if (!rows.length) return laid ? "keep" : "lay";
+  return rows.length === laid && rows.every(stillAsRead) ? "ask" : "keep";
+}
+
 /** The row with its quantity in doubt: the cell is empty, the number read waits beside. */
 function inDoubt(line: ReceiptLine): ReceiptLine {
   return { ...line, read_quantity: line.quantity, quantity: "",
@@ -575,7 +616,7 @@ function outOfDoubt(line: ReceiptLine): ReceiptLine {
 export function refreshDoubts(lines: ReceiptLine[], earlier: WarehouseReceiptScan["lines"]): ReceiptLine[] {
   const name = (value: string) => value.trim().replace(/\s+/g, " ").toLocaleLowerCase("ru");
   const waiting = earlier.map((row) => ({ name: name(text(row.upd_name) || text(row.name)), check: Boolean(text(row.check)), read: Boolean(text(row.source)) }));
-  return lines.map((line) => {
+  const refreshed = lines.map((line) => {
     const at = line.upd_name ? waiting.findIndex((row) => row.name === name(line.upd_name)) : -1;
     if (at < 0) return line;
     const [row] = waiting.splice(at, 1); // two rows of one name are two rows
@@ -584,6 +625,8 @@ export function refreshDoubts(lines: ReceiptLine[], earlier: WarehouseReceiptSca
     const asRead = line.ruleApplied ? !learningPairEdited(line) : line.quantity === cellValue("quantity", text(line.original?.quantity));
     return row.check && line.read_quantity === undefined && line.quantity.trim() && asRead ? inDoubt(line) : line;
   });
+  // the document changed the row, not a person: it is still as it was read
+  return refreshed.map((line, index) => (line !== lines[index] && stillAsRead(lines[index]) ? { ...line, asRead: held(line) } : line));
 }
 
 /** A server suggestion always uses invoice evidence, never the quantity already shown in the grid. */
@@ -865,7 +908,7 @@ export function splitArticleCell(line: ReceiptLine): ReceiptLine {
 
 /** An editing of a cell: it is the user's own text now. */
 export function editCell(line: ReceiptLine, key: LineKey, value: string): ReceiptLine {
-  return { ...line, ...(line.ruleOffer && (key === "quantity" || key === "unit") ? { ruleOffer: undefined } : {}), [key]: value, auto: line.auto.filter((item) => item !== key), model: line.model.filter((item) => item !== key), error: "" };
+  return { ...line, ...(line.ruleOffer && (key === "quantity" || key === "unit") ? { ruleOffer: undefined } : {}), [key]: value, auto: line.auto.filter((item) => item !== key), model: line.model.filter((item) => item !== key), error: "", asRead: undefined };
 }
 
 /** A lot already accepted with this supply, shown as a read-only row («Продолжить поставку»). */

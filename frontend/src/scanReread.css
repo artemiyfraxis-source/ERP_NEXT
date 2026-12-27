@@ -1,0 +1,13 @@
+/* «Прочитать заново» that changed nothing: the new reading beside the table, in its own scroll */
+.wr-reading { max-width: 960px; margin: 8px 0; }
+.wr-reading > details > summary { padding: 4px 0; color: var(--primary); }
+.wr-reading-head { color: var(--muted-foreground); font-weight: 400; }
+.wr-reading > .wr-scan-status { margin: 0; }
+/* the table under it keeps its rows in sight on a low screen */
+.wr-reading-scroll { max-height: clamp(124px, 19vh, 280px); overflow: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.wr-reading-scroll table { width: 100%; min-width: 0; border-collapse: collapse; font-size: 13px; }
+.wr-reading-scroll th { position: sticky; top: 0; padding: 6px 8px; background: var(--accent); color: var(--muted-foreground); font-size: 12px; font-weight: 500; text-align: left; white-space: nowrap; }
+.wr-reading-scroll td { padding: 5px 8px; border-top: 1px solid var(--border); white-space: normal; }
+.wr-reading-scroll td:first-child { overflow-wrap: anywhere; }
+.wr-reading-scroll .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wr-reading-scroll .code { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; font-variant-numeric: tabular-nums slashed-zero; }

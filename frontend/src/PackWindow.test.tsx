@@ -427,3 +427,34 @@ it.each([["Собрана", false, /^Вернуть набранное по /, "
     fireEvent.click(ask().getByRole("button", { name: action }));
     await waitFor(() => expect(calls.some((call) => call.url.includes(url))).toBe(true));
   });
+
+/* Цель по умолчанию и список объединения — по тому же правилу, что сервер (`deliveryConflicts.ts`, 27.12.2026). */
+const PICKUP = { terms: "САМОВЫВОЗ", carrier: "", shipping_point: "" };
+it("самовывоз и КБ с адресом без условий: открытая отправка не предлагается целью", async () => {
+  stub({ items: [{ item_index: "КБ1", effective: { ...delivery, terms: null, carrier: "" } }] });
+  show([row], [openPl("p1", "PLП-1", "2026-12-01T10:00:00", PICKUP)]);
+  await pick();
+  expect(screen.queryByLabelText("Куда упаковать")).toBeNull();
+  expect(screen.getByRole("button", { name: /^Упаковать 5 шт/ })).toBeEnabled();
+});
+
+it("объединять предлагает два самовывоза, старый тоже, но не самовывоз с доставкой", () => {
+  const pickup = openPl("a", "PL1", "2026-12-01", PICKUP);
+  const legacy = openPl("b", "PL2", "2026-12-02", { terms: null, carrier: "Самовывоз", shipping_point: "" });
+  const nowhere = openPl("c", "PL3", "2026-12-02", { terms: null, carrier: "", shipping_point: "—" });
+  const trip = openPl("d", "PL4", "2026-12-02", { terms: null, carrier: "СДЭК", shipping_point: "" });
+  expect(mergeTargets(pickup, [pickup, legacy, nowhere, trip]).map((item) => item.id)).toEqual(["b", "c"]);
+});
+
+it("брутто меньше нетто: слова сервера о коробах видны после упаковки", async () => {
+  const fetcher = stub();
+  const answer = fetcher.getMockImplementation()!;
+  const word = "Место 1: брутто 4 кг меньше нетто 5 кг — проверьте вес";
+  fetcher.mockImplementation(async (input, init) => String(input).endsWith("/boxes")
+    ? json({ shipment: { ...made, version: 2, status: "Упакована", pl_number: "PLП-1", dn_number: "DNП-1" }, warnings: [word] }) : answer(input, init));
+  show();
+  await pick();
+  fireEvent.click(screen.getByRole("button", { name: /^Упаковать 5 шт/ }));
+  await screen.findByText(/^Упаковано: П/);
+  expect(warnings()).toContain(word);
+});

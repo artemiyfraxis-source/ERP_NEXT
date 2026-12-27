@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import {
   applyHints, applyLearning, articleLooksLikeName, deactivateLearning, lineProblem, listedType, withTrailingBlank, applyReceiptPaste, applyScan, buildAccept, canAccept, editCell, emptyHeader, emptyLine, fillEmpty,
   headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot, lineSummary, lineTitle, mergeHeader, normalizeMaker, receiptLine,
-  splitArticleCell, splitArticleMaker, refreshDoubts, takeOffer, type ReceiptLine, copyPlaceDown, deliveryProblem, duplicateOf, joinHeader, placeCode, labelCount, ruleWords, placeProblem, refusalCells, rowState, withGrn, oldProblem,
+  splitArticleCell, splitArticleMaker, refreshDoubts, markAsRead, rereadRule, takeOffer, type ReceiptLine, copyPlaceDown, deliveryProblem, duplicateOf, joinHeader, placeCode, labelCount, ruleWords, placeProblem, refusalCells, rowState, withGrn, oldProblem,
 } from "./warehouseReceiptLogic";
 import type { WarehouseReceipt, WarehouseReceiptScan, WarehouseReceiptRule } from "./api";
 
@@ -549,4 +549,48 @@ it("«+ Страница» clears a mark the whole document clears — not one t
   expect(after(marked, {})).toBe(marked); // served from the registry
   const typed = { ...marked, quantity: "7" };
   expect(after(typed, { source: "скан УПД" })).toBe(typed);
+});
+
+it("another reading: an empty table takes it, untouched rows are asked about, anything else keeps the table", () => {
+  const scan = { ...sourceScan, lines: [{ article: "A", name: "Контакт", quantity: "200", unit: "шт" }, { article: "B", name: "Корпус", quantity: "5", unit: "шт", check: "сумма" }] };
+  const before = [emptyLine()];
+  const { lines, laid } = markAsRead(before, applyScan(emptyHeader(), before, scan).lines);
+  expect(laid).toBe(2);
+  const table = withTrailingBlank(lines);
+  const [a, b, blank] = table;
+  const rule = (rows: ReceiptLine[], taken = false) => rereadRule(rows, laid, taken);
+  expect(rereadRule([emptyLine()], 0, false)).toBe("lay");
+  expect(rereadRule([emptyLine()], 0, true)).toBe("keep");
+  expect(rule(table)).toBe("ask");
+  expect(rule(table, true)).toBe("keep");
+  // what the catalog fills by itself is not a person's
+  expect(rule([applyHints(a, { info: { source: "каталог", manufacturer: "JST", series: "", name: "Контакт SXH", item_type: "Контакт" }, places: ["1F4"] }), b, blank])).toBe("ask");
+  const touched: Record<string, ReceiptLine[]> = {
+    "typed and typed back": [editCell(editCell(a, "quantity", "7"), "quantity", "200"), b, blank],
+    "the doubtful quantity confirmed": [a, editCell(b, "quantity", "5"), blank],
+    placed: copyPlaceDown([editCell(a, "place", "1F4"), b, blank], 0),
+    labels: [{ ...a, labels: "3" }, b, blank],
+    "own ГРН": [{ ...a, grn_category: "GOS" }, b, blank],
+    refused: [{ ...a, error: "нет места" }, b, blank],
+    "answer lost": [{ ...a, unknown: true }, b, blank],
+    accepted: [{ ...a, accepted: { lotId: "l", grn: "PPM.1", place: "1F4", labels: 0, labelError: "" } }, b, blank],
+    "added by hand": [a, b, editCell(blank, "article", "C")],
+    "only a place on the blank row": [a, b, editCell(blank, "place", "1F4")],
+    removed: [a, blank],
+    "all removed": [blank],
+    pasted: (applyReceiptPaste(table, 0, "quantity", "7\n8") as { lines: ReceiptLine[] }).lines,
+  };
+  for (const [name, rows] of Object.entries(touched)) expect(`${name}: ${rule(rows)}`).toBe(`${name}: keep`);
+});
+
+it("«+ Страница» puts a read quantity in doubt: the document did it, the row is still as it was read", () => {
+  const before = [emptyLine()];
+  const scan = { ...sourceScan, lines: [{ article: "A", name: "Контакт", quantity: "200", unit: "шт", file_id: "f", source_line_key: "line:1",
+    original: { ...sourceScan.lines[0].original!, quantity: "200" } }] };
+  const { lines, laid } = markAsRead(before, applyScan(emptyHeader(), before, scan).lines);
+  const doubt = [{ ...scan.lines[0], check: "сумма" }];
+  const doubted = refreshDoubts(lines, doubt);
+  expect(doubted[0]).toMatchObject({ quantity: "", read_quantity: "200" });
+  expect(rereadRule(doubted, laid, false)).toBe("ask");
+  expect(rereadRule(refreshDoubts([{ ...lines[0], labels: "2" }], doubt), laid, false)).toBe("keep");
 });

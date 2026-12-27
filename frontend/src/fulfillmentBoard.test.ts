@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { FulfillmentLine, FulfillmentRequest } from "./api";
 import {
-  purposeTitle, absentPositions, arrivalLabel, buildBoard, columnOf, customerMatches, customerOf, customerOptions, NO_CUSTOMER, dueTone, isOverdue, kbRow, overReportOf, pieceRow, portionable, portionMax, portionPrimary, progressOf, requestMatches, stateWord, waitingForSupply, workshopStartOf,
+  foundPositions, positionsText, startGroup, purposeTitle, absentPositions, arrivalLabel, buildBoard, columnOf, customerMatches, customerOf, customerOptions, NO_CUSTOMER, dueTone, isOverdue, kbRow, overReportOf, pieceRow, portionable, portionMax, portionPrimary, progressOf, requestMatches, stateWord, waitingForSupply, workshopStartOf,
 } from "./fulfillmentBoardModel";
 
 /* Колонки доски «Комплектация и выдача»: колонка заявки выводится из статуса и строк. «Сегодня» — 7.12.2026. */
@@ -227,4 +227,22 @@ it("titles a request without a project by its purpose «проект / КБ», n
   // Пять КБ одного проекта — числом.
   const many = ["КБ1", "КБ2", "КБ3", "КБ4"].map((kb, index) => request("Новая", [line(String(index))], { purpose: `663К.1 · ${kb} · Жгут` }));
   expect(buildBoard(many, NOW).notStarted.map((card) => card.title)).toEqual(["663К.1 · 4 КБ"]);
+});
+
+it("the group of a card: no shop date goes by the deadline — today and in 2 days above, the rest «Дата цеха не задана» (KIT-20)", () => {
+  const group = (deadline: string | null, start?: string) => startGroup(buildBoard([request("Новая", [line("1")], { deadline, workshop_start: start ? { planned_start: `${start}T08:00:00+01:00`, task_id: "t", task_number: "ПЗ-1" } : null })], NOW).notStarted[0], NOW);
+  expect([group("2026-12-06"), group("2026-12-07"), group("2026-12-09"), group("2026-12-10"), group("2026-12-17"), group(null)]).toEqual(["overdue", "due", "due", "undated", "undated", "undated"]);
+  // Дата цеха есть: цех ждёт — раньше срока; срок в два дня — раньше дальнего начала цеха.
+  expect([group("2026-12-08", "2026-12-07"), group("2026-12-09", "2026-12-20"), group("2026-12-30", "2026-12-10"), group("2026-12-30", "2026-12-11"), group(null, "2026-12-20")]).toEqual(["wait", "due", "near", "later", "later"]);
+});
+
+it("counts are in positions: lots only when their number differs; found — full and partial positions", () => {
+  const other = { ...lot, id: "lot-2" };
+  const twin = { article: "A-1", name: "Деталь 1" };
+  expect(positionsText([bound("1")])).toMatch(/^1\s*позиция$/);
+  expect(positionsText([bound("1"), line("1b", { ...twin, lot: other })])).toMatch(/^1\s*позиция, 2\s*партии$/);
+  expect(positionsText([line("1"), line("2")])).toMatch(/^2\s*позиции$/);
+  const r = request("Новая", [line("1"), line("1b", twin), line("2"), line("3"), line("3b", { article: "A-3", name: "Деталь 3" }), bound("4")]);
+  expect(foundPositions([r], ["1", "1b", "2", "3", "4", "чужая"])).toEqual({ full: 2, partial: 1 });
+  expect(foundPositions([r], [])).toEqual({ full: 0, partial: 0 });
 });

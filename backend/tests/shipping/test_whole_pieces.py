@@ -10,7 +10,7 @@ from uuid import uuid4
 import pytest
 
 from app.modules.shipping.domain import (
-    FinishedGood, LotOrigin, ShipmentLine, ShippingValidationError, StockLot, require_whole,
+    FinishedGood, LotOrigin, PackedItem, ShipmentLine, ShippingValidationError, StockLot, check_boxes, require_whole, weight_warnings,
 )
 from tests.shipping.test_api import _queued_good, _stocked_good, permit_fixture_goods, shipping_api  # noqa: F401
 
@@ -84,3 +84,27 @@ def test_stock_receipt_refuses_half_a_piece_and_takes_half_a_metre(shop, client)
     refused = _post(client, unit="шт", quantity="0.5", idempotency_key="w-1", **{k: v for k, v in stock.items() if k != "reason"})
     assert refused.status_code == 422 and "целым" in refused.text
     assert _post(client, unit="м", quantity="0.5", idempotency_key="w-2", **{k: v for k, v in stock.items() if k != "reason"}).status_code == 200
+
+
+# ------------------------------------------------------------------ вес коробов (обход 26.12.2026, INT-03)
+
+def _boxes(quantity, **box):
+    return check_boxes([PackedItem("КБ1", Decimal(quantity), "А", "Жгут", "шт", "")], [{"items": [{"item_index": "КБ1", "quantity": quantity}], **box}])
+
+
+def test_gross_below_net_is_a_warning_with_the_place():
+    assert weight_warnings(_boxes("10", net="5", gross="4")) == ["Место 1: брутто 4 кг меньше нетто 5 кг — проверьте вес"]
+    assert weight_warnings(_boxes("10", net="4,2", gross="4,2")) == weight_warnings(_boxes("10", net="5")) == []
+
+
+def test_the_weight_warning_comes_with_the_answer(shipping_api):
+    client = shipping_api
+    item = _stocked_good(client, "КБ1", "5")
+    permit_fixture_goods(client)
+    made = client.post("/api/shipping/shipments", json={"receiver": "П", "lines": [{"good_id": item["id"], "quantity": "5"}]}).json()["shipment"]
+    assert made["status"] == "Упакована", made
+    url = f"/api/shipping/shipments/{made['id']}/boxes"
+
+    laid = client.put(url, json={"version": made["version"], "boxes": [
+        {"items": [{"item_index": item["item_index"], "quantity": "5"}], "net": "5", "gross": "4"}]})
+    assert laid.status_code == 200 and laid.json()["warnings"] == ["Место 1: брутто 4 кг меньше нетто 5 кг — проверьте вес"]

@@ -76,6 +76,13 @@ describe("FolderDialog и общий каркас окна", () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it("курсор сразу в поле ссылки (PRJ-16)", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: fine)", addEventListener() {}, removeEventListener() {} }));
+    render(<FolderDialog project="591К.3" current="" onSaved={vi.fn()} onClose={vi.fn()} />);
+    expect(document.activeElement).toBe(screen.getByLabelText("Ссылка на папку"));
+    vi.unstubAllGlobals();
+  });
+
   it("Esc с фокусом на странице (body) тоже спрашивает при вводе", () => {
     const close = vi.fn();
     render(<FolderDialog project="591К.3" current="https://a.example" onSaved={vi.fn()} onClose={close} />);

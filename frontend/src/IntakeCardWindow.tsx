@@ -24,6 +24,7 @@ import type { DispatchShipment, IntakeAct, IntakeRow } from "./productionIntakeA
 import { shipmentGaps } from "./intakeBoard";
 import { shipmentTitle } from "./shipmentTitle";
 import { useLeaveAsk, useUnsavedGuard } from "./EditSection";
+import { useNotClosed } from "./useNotClosed";
 import { useConfirm } from "./useConfirm";
 
 /* Окно карточки доски (владелец 27.11: «как сейчас — удобно»): сверху — что это, главная кнопка и «почему нельзя дальше»,
@@ -223,10 +224,11 @@ function RollbackForm({ shipment, title, busy, mutate, done }: { shipment: Dispa
   </div>;
 }
 
-function Step({ index, title, done, value, button }: { index: number; title: string; done: boolean; value?: ReactNode; button?: ReactNode }) {
-  return <li className={`board-step${done ? " is-done" : ""}`} data-step={title}>
+/** `warn` — документ внесён, но не годится: ни галочки, ни зелёного. */
+function Step({ index, title, done, value, button, warn = "" }: { index: number; title: string; done: boolean; value?: ReactNode; button?: ReactNode; warn?: string }) {
+  return <li className={`board-step${warn ? " is-warn" : done ? " is-done" : ""}`} data-step={title}>
     <span className="board-step-title">{index} {title}</span>
-    <span className="board-step-value">{done ? <><span className="tone-ok" aria-hidden="true">✓</span> {value}</> : button ?? <span className="muted">нет</span>}</span>
+    <span className="board-step-value">{warn ? <span className="tone-warn">{warn}</span> : done ? <><span className="tone-ok" aria-hidden="true">✓</span> {value}</> : button ?? <span className="muted">нет</span>}</span>
   </li>;
 }
 
@@ -289,6 +291,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
     else pencilOf(field)?.click();
   };
   useEffect(() => { if (focus) focusField(focus); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const notUpd = useNotClosed(shipment);  // уехала со всеми данными, но файл — не УПД: причина стоит, пока его не заменят
   const [leave, leaveWindow] = useLeaveAsk();
   const guardedClose = () => leave(close, shipment?.id);
 
@@ -429,7 +432,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   return <PageWindow label={`Карточка ${title}`} close={guardedClose} size="table"><div ref={box}><section className="panel intake-window board-window">
     {head}
     {leaveWindow}
-    <Banners error={rareError} notice={rareNotice} said={rareSaid} />
+    <Banners error={rareError} notice={rareNotice} said={[...new Set([...rareSaid, ...notUpd])]} />
     {fixWindows}
     {rare === "bare" && <ShipWithoutDataWindow shipment={shipment} gaps={shipment.missing_ship ?? []} mutate={mutate} close={closeRare} />}
     {rare === "noupd" && <NoUpdWindow shipment={shipment} mutate={mutate} close={closeRare} />}
@@ -440,7 +443,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
       <Step index={2} title="DN" done={Boolean(shipment.dn_number)} value={docLink(shipment, "dn")}
         button={active && shipment.pl_number ? <button type="button" className="secondary small" disabled={busy} onClick={() => onAction(card, { id: "make-dn", label: "Сформировать DN" })}>Сформировать DN</button>
           : <span className="muted">{shipment.pl_number ? "не сформирован" : "после PL"}</span>} />
-      <Step index={3} title="УПД" done={!updMissing} value={shipment.no_upd_approved_by ? `без УПД — разрешил ${shipment.no_upd_approved_by}${shipment.no_upd_approved_at ? `, ${formatDate(shipment.no_upd_approved_at)}` : ""}`
+      <Step index={3} title="УПД" done={!updMissing} warn={notUpd.length ? "файл — не УПД" : ""} value={shipment.no_upd_approved_by ? `без УПД — разрешил ${shipment.no_upd_approved_by}${shipment.no_upd_approved_at ? `, ${formatDate(shipment.no_upd_approved_at)}` : ""}`
         : shipment.upd_type === "БЕЗ УПД" ? "без УПД, разрешено" : [updLabel(shipment.upd_type), shipment.upd_number && `№ ${shipment.upd_number}`].filter(Boolean).join(" ") || "внесён"}
         button={rights.canEdit ? <button type="button" className="secondary small" onClick={() => focusField(updAction?.id === "enter-upd-number" ? "№ УПД" : updAction?.id === "enter-upd-file" ? "file" : "УПД")}>{updAction?.label ?? "Внести УПД…"}</button> : undefined} />
       <Step index={4} title="Трек" done={!trackNeeded || Boolean(track)} value={trackNeeded ? track : "не нужен"}

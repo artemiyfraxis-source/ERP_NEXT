@@ -1,0 +1,16 @@
+[
+  {"case": "одинаково, регистр и пробелы не в счёт", "ours": {"terms": "ДОСТАВКА ТК", "carrier": "СДЭК", "shipping_point": "г. Омск"}, "theirs": {"terms": "ДОСТАВКА ТК", "carrier": "сдэк", "shipping_point": " г.  омск "}, "differ": []},
+  {"case": "пустое с одной стороны — не расхождение", "ours": {"terms": "ДОСТАВКА ТК", "carrier": "СДЭК", "shipping_point": "г. Омск"}, "theirs": {"terms": null, "carrier": "", "shipping_point": ""}, "differ": []},
+  {"case": "разные адреса и ТК", "ours": {"terms": "ДОСТАВКА ТК", "carrier": "СДЭК", "shipping_point": "г. Омск"}, "theirs": {"terms": "ДОСТАВКА ТК", "carrier": "ПЭК", "shipping_point": "г. Тула"}, "differ": ["shipping_point", "carrier"]},
+  {"case": "самовывоз и доставка", "ours": {"terms": "САМОВЫВОЗ", "carrier": "", "shipping_point": ""}, "theirs": {"terms": "ДОСТАВКА ТК", "carrier": "СДЭК", "shipping_point": "г. Омск"}, "differ": ["terms"]},
+  {"case": "самовывоз и адрес без условий", "ours": {"terms": "САМОВЫВОЗ", "carrier": "", "shipping_point": ""}, "theirs": {"terms": null, "carrier": "", "shipping_point": "г. Омск"}, "differ": ["terms"]},
+  {"case": "ТК без условий и самовывоз", "ours": {"terms": null, "carrier": "СДЭК", "shipping_point": ""}, "theirs": {"terms": "САМОВЫВОЗ", "carrier": "", "shipping_point": ""}, "differ": ["terms"]},
+  {"case": "самовывоз и ничего не внесено", "ours": {"terms": "САМОВЫВОЗ", "carrier": "", "shipping_point": ""}, "theirs": {"terms": null, "carrier": "", "shipping_point": ""}, "differ": []},
+  {"case": "адрес «—» — данных нет, а не адрес", "ours": {"terms": "САМОВЫВОЗ", "carrier": "", "shipping_point": ""}, "theirs": {"terms": null, "carrier": "—", "shipping_point": "—"}, "differ": []},
+  {"case": "старый самовывоз без условий и самовывоз", "ours": {"terms": null, "carrier": "Самовывоз", "shipping_point": ""}, "theirs": {"terms": "САМОВЫВОЗ", "carrier": "", "shipping_point": ""}, "differ": []},
+  {"case": "два старых самовывоза, у одного остался адрес", "ours": {"terms": null, "carrier": "Самовывоз", "shipping_point": "г. Пермь"}, "theirs": {"terms": null, "carrier": "Самовывоз", "shipping_point": ""}, "differ": []},
+  {"case": "старый самовывоз с условием доставки и самовывоз", "ours": {"terms": "ДОСТАВКА ТК", "carrier": "Самовывоз", "shipping_point": ""}, "theirs": {"terms": "САМОВЫВОЗ", "carrier": "", "shipping_point": ""}, "differ": []},
+  {"case": "старый самовывоз и доставка", "ours": {"terms": null, "carrier": "Самовывоз", "shipping_point": ""}, "theirs": {"terms": "ДОСТАВКА ТК", "carrier": "СДЭК", "shipping_point": "г. Омск"}, "differ": ["terms"]},
+  {"case": "самовывоз со спрятанным адресом и самовывоз", "ours": {"terms": "САМОВЫВОЗ", "carrier": "ПЭК", "shipping_point": "г. Пермь"}, "theirs": {"terms": "САМОВЫВОЗ", "carrier": "", "shipping_point": ""}, "differ": []},
+  {"case": "получатель и телефон сверяются как всегда", "ours": {"terms": "САМОВЫВОЗ", "contact": "Петров", "phone": "+7 900 000-00-01"}, "theirs": {"terms": "САМОВЫВОЗ", "contact": "Иванов", "phone": ""}, "differ": ["contact"]}
+]

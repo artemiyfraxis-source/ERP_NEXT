@@ -1,0 +1,31 @@
+/* Доска «Комплектация»: стадии (обход 26.12.2026, макет docs/design/kit-board-1227). Ширины колонок ставит доска — пустая
+   стадия стоит полосой в 40 px; телефон — одна стадия во всю ширину под вкладками. */
+.board.fb[data-mode="all"] .board-columns.fb-columns.fb-stages { grid-template-columns: var(--fb-grid); }
+.board-group-head.is-soon { color: var(--tone-warn); }
+.board-column.fb-strip button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 176px; padding: 12px 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted-foreground); font: inherit; font-size: 14px; font-weight: 600; writing-mode: vertical-rl; cursor: pointer; }
+.board-column.fb-strip button:hover { background: color-mix(in srgb, var(--primary) 8%, var(--accent)); color: var(--foreground); }
+.board-column.fb-strip button:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.board-column.fb-strip b { text-combine-upright: all; }
+.fb-fold { display: block; margin: 8px auto 0; }
+.fb-stage-tabs b { font-variant-numeric: tabular-nums; }
+/* Ссылки строки отборов — в одну линию с чипами: у общей .link-button отступ только сверху. */
+.board.fb .board-tools .link-button { padding: 4px 2px; }
+@media (max-width: 640px) {
+  .board.fb .board-tools { margin-bottom: 8px; }
+  .board.fb .fb-filters-key { min-height: 44px; }
+  .board.fb .board-search { min-height: 44px; }
+  .seg-tabs.fb-stage-tabs { display: flex; flex-wrap: nowrap; overflow-x: auto; }
+  .seg-tabs.fb-stage-tabs button { flex: 1 1 auto; display: flex; flex-direction: column-reverse; align-items: center; justify-content: flex-end; min-height: 52px; padding: 6px 4px; font-size: 12px; line-height: 1.2; white-space: nowrap; }
+  .seg-tabs.fb-stage-tabs button b { font-size: 16px; }
+  .board.fb[data-mode="all"] .board-columns.fb-columns.fb-stages { grid-template-columns: minmax(0, 1fr); overflow: visible; }
+  .board.fb .fb-stages > .board-column { max-height: none; background: transparent; }
+  .board.fb .fb-stages .board-column-head { display: none; }
+  .board.fb .fb-stages .board-column-body { padding: 0; overflow: visible; }
+  .board.fb[data-mode="all"] .fb-hint { padding: 0 4px 4px; font-size: 12px; }
+  .board.fb .fb-stages .board-card { padding: 12px; font-size: 14px; }
+  .board.fb .fb-stages .board-card-title { font-size: 16px; }
+  .board.fb .fb-stages .card-act { display: grid; justify-content: stretch; }
+  .board.fb .fb-stages .board-card-act { min-height: 44px; }
+}
+/* Узкий телефон (360): пять стадий помещаются без прокрутки вбок. */
+@media (max-width: 385px) { .seg-tabs.fb-stage-tabs button { padding-inline: 2px; font-size: 11px; } }

@@ -21,6 +21,7 @@ from app.modules.production.domain import ProductionValidationError
 from app.modules.references.domain import (
     EQUIPMENT_TABS, ReferenceValidationError, StaleRecordError, TechOperationRecord, TechOperationTab,
 )
+from app.modules.references.application import still_says
 from app.modules.references.infrastructure import (
     EquipmentInstrumentBindingRow, EquipmentMeasuringRow, SqlAlchemyTechOperationRepository,
 )
@@ -159,7 +160,7 @@ class ReferenceInstrumentCatalog:
             raise StaleRecordError(f"Паспорт СИ меняется в реестре: /?section=references&tab=ob_measuring&instrument={item.id}")
         values = dict(item.custom_fields)
         for edit in edits:
-            if values.get(edit.field, "") != str(edit.old or "").strip():
+            if not still_says(TechOperationTab.MEASURING, edit.field, values.get(edit.field), edit.old):
                 raise StaleRecordError("СИ изменилось после загрузки формы")
             values[edit.field] = edit.value
         return self.record(self.update_custom(record_id, values, actor, now, source=source, version=version))

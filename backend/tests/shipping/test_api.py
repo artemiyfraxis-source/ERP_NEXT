@@ -4,12 +4,12 @@ from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, select
+from sqlalchemy import create_engine, event, select, update
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
-from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
+from app.modules.shipping.infrastructure import ProjectAddresseeRow, SqlAlchemyShippingUnitOfWork
 from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, OutboxMessageRow, create_schema
@@ -80,13 +80,21 @@ def test_bulk_project_card_readiness_includes_virtual_defaults_without_writes(sh
     assert client.get("/api/shipping/project-addressee", params={"project": "EMPTY"}).json()["addressee"]["dispatch_gaps"] == cards["EMPTY"]["dispatch_gaps"]
 
 
+def _stored_carrier(client, project: str, carrier: str) -> dict:
+    """Карточка со старым перевозчиком: «Самовывоз» перевозчиком сервер больше не принимает, но такие записи лежат."""
+    with app.state.shipping_uow_factory() as uow:
+        uow.session.execute(update(ProjectAddresseeRow).where(ProjectAddresseeRow.project == project).values(carrier=carrier))
+        uow.commit()
+    return client.get("/api/shipping/project-addressee", params={"project": project}).json()["addressee"]
+
+
 def test_project_card_readiness_is_not_shipment_readiness_or_pack_permission(shipping_api):
     client = shipping_api
     for carrier in ["Свой курьер", "Свой курьер до клиента", "Самовывоз"]:
         project = carrier
-        card = client.put("/api/shipping/project-addressee", json={
-            "project": project, "receiver": "Получатель", "phone": "+7 900 000-00-01", "carrier": carrier, "upd_type": "БУМАГА",
-        }).json()["addressee"]
+        client.put("/api/shipping/project-addressee", json={
+            "project": project, "receiver": "Получатель", "phone": "+7 900 000-00-01", "upd_type": "БУМАГА"})
+        card = _stored_carrier(client, project, carrier)
         assert card["dispatch_gaps"] == (["условия доставки", "№ УПД", "файл УПД"] if carrier == "Самовывоз"
                                          else ["условия доставки", "адрес доставки", "№ УПД", "файл УПД"])
         assert not card["pack_decided"]
@@ -401,9 +409,10 @@ def test_acceptance_notifies_about_missing_address_only_for_delivery(shipping_ap
     client = shipping_api
     card = client.put("/api/shipping/project-addressee", json={
         "project": "591К.3", "receiver": "Получатель", "phone": "+7 900 000-00-02", "terms": terms,
-        "carrier": carrier, "upd_type": "ЭДО", "upd_number": "УПД-1",
+        "carrier": carrier if terms else "", "upd_type": "ЭДО", "upd_number": "УПД-1",
     })
     assert card.status_code == 200, card.text
+    _stored_carrier(client, "591К.3", carrier)
     good = _good_with_stock(client, accepted="")
 
     accepted = client.post(f"/api/shipping/goods/{good['id']}/accept", json={"confirm_beyond_tasks": True, "version": good["version"], "quantity": "1"})

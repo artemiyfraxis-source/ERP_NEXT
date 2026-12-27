@@ -1,7 +1,7 @@
 """«Трек проекта» (ARCH-TRACK-3, C1): всё, что по проекту создано в модулях, по времени — только чтение через порты."""
 
 from dataclasses import replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -39,8 +39,9 @@ from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitsets import KitAssembly, Kitset
 from app.modules.techcards.project_cards import ProjectTechcard
 from app.shared.http_auth import Principal, authenticated_principal
-from app.shared.persistence import AuditEventRow, OutboxMessageRow, create_schema
-from app.workflows.project_track import TrackEntry, _order, project_track
+from app.shared.events import AuditEvent
+from app.shared.persistence import AuditEventRow, OutboxMessageRow, SqlAlchemyAuditRepository, create_schema
+from app.workflows.project_track import TrackEntry, _order, _stamp, project_track
 from tests.factories import Actor
 from tests.procurement.test_backorder_flow import NOW as PURCHASE_AT
 from tests.procurement.test_backorder_flow import inspect, paid_procurement_line
@@ -207,7 +208,7 @@ def test_track_follows_the_project_through_every_module_in_time_order(erp, seede
         ("Отгрузка", "Отправка уехала", seeded.shipment.pl_number or seeded.shipment.label, "Отгружена", "КБ1"),
         ("Отгрузка", "Готовая продукция ожидается", f"{PROJECT}КБ2", "В очереди: 4 шт", "КБ2"),
     ]
-    dated = [item.at for item in entries if item.at is not None]
+    dated = [_stamp(item.at) for item in entries if item.at is not None]  # PostgreSQL: moments with an offset next to bare days
     assert dated == sorted(dated)
     assert entries[-1].at is None and all(item.at is not None for item in entries[:-1])
 
@@ -215,9 +216,12 @@ def test_track_follows_the_project_through_every_module_in_time_order(erp, seede
 def test_every_entry_has_the_documented_shape(erp, seeded):
     first, *_rest, last = (item.payload() for item in track(erp))
 
+    # PostgreSQL gives the moment back with the shop's offset, SQLite without one: the same shop time.
+    assert datetime.fromisoformat(first.pop("at")).replace(tzinfo=None) == at(19, 9)
     assert first == {
-        "at": "2026-09-19T09:00:00", "module": "Проекты", "kind": "Карточка проекта из расчёта",
+        "module": "Проекты", "kind": "Карточка проекта из расчёта",
         "ref": PROJECT, "status": "Создана", "item_index": "",
+        "history": {"what": "Проект заведён", "group": "scope", "now": "из расчёта"},
     }
     assert last["at"] is None and set(last) == {"at", "module", "kind", "ref", "status", "item_index"}
 
@@ -300,6 +304,77 @@ def test_reading_the_track_writes_nothing(erp, seeded):
     assert counts() == before
 
 
+# ── «История»: что, было → стало, кто ────────────────────────────────────
+
+
+def history(entries):
+    """(что, было, стало, номер, кто) строк «Истории»."""
+    return [(row.what, row.was, row.now, row.number, row.who) for item in entries if (row := item.history) is not None]
+
+
+def test_every_module_row_says_what_happened_and_who_did_it(erp, seeded):
+    entries = track(erp)
+
+    assert history(entries) == [
+        ("Проект заведён", "", "из расчёта", "", ""),
+        ("Техкарта", "", "заведена", "", ""),
+        ("Карточка проекта", "", "последняя правка", "", "Технолог"),
+        ("Техкарта", "", "выдана, ревизия 1", "", ""),
+        ("Заявка на закупку", "", "сейчас: В работе", seeded.request.legacy_id, seeded.request.actor.name),
+        ("Позиция закупки", "", "сейчас: В пути", seeded.line.legacy_id, ""),
+        ("Оплата поставщику", "", "оплачено", seeded.line.legacy_id, ""),
+        ("Поставка ожидается", "", "сейчас: Принято", seeded.receipt.legacy_id, ""),
+        ("Отправлено на комплектацию", "", "сейчас: Закрыто", seeded.kit.number, "Технолог"),
+        ("Комплект выдан в цех", "", "", seeded.kit.number, ""),
+        ("Задание запущено", "", "сейчас: Запущено", seeded.task.number, "Технолог"),
+        ("Операция выполнена", "", "Разделка", seeded.task.number, ""),
+        ("Входной контроль", "", "сейчас: Принято", seeded.receipt.grn, ""),
+        ("Принято на склад ГП", "", "2 из 2 шт", seeded.good.grn or "", ""),
+        ("Отправка оформлена", "", "сейчас: Отгружена", seeded.shipment.pl_number, ""),
+        ("Отправка уехала", "", "2 шт", seeded.shipment.pl_number, ""),
+    ]
+    assert entries[-1].kind == "Готовая продукция ожидается" and entries[-1].history is None  # ещё не случилось
+
+
+def _loaded(erp, when, who, details):
+    with erp.sessions() as session:
+        SqlAlchemyAuditRepository(session).add(AuditEvent(
+            id=uuid4(), aggregate_id=uuid4(), event_type="techcards.kitset_loaded",
+            actor=Actor(name=who, department="Проекты"), occurred_at=when, details=details,
+        ))
+        session.commit()
+
+
+def test_a_refresh_from_the_calculation_lists_its_notes_as_lines(erp):
+    seed_project(erp)
+    notes = ["Заказчик: «А» → «Б».", "КБ1: тираж 2 → 5 по расчёту.",
+             "КБ1: «на 1 шт» оставлено как в карточке: НВ4 0,5 — в расчёте 2,5, в карточке 1,2. Нужно число из расчёта — "
+             "поправьте в «Спецификации».",
+             "КБ5 больше нет в расчёте — снята с заказа. Состав, КД и ТК остались в карточке; нужна — «Состав» → «Вернуть в заказ…».",
+             "КБ7, артикул ТТК 4,8/1,6мм: в расчёте изменилось число строк — значения взяты из расчёта. Было: «Трубка» на 1 шт 0.5. "
+             "Проверьте и задайте заново."]
+    _loaded(erp, at(19, 9), "Менеджер", {"project": PROJECT, "assemblies": "1", "lines": "3"})  # заведение карточки
+    _loaded(erp, at(20, 12), "Соколов", {"project": PROJECT, "assemblies": "7", "lines": "41", "notes": " ".join(notes)})
+    _loaded(erp, at(20, 13), "Соколов", {"project": NEIGHBOUR, "assemblies": "1", "lines": "1"})
+    _loaded(erp, at(21, 12), "Соколов", {"project": PROJECT, "assemblies": "7", "lines": "41"})  # запись до замечаний
+
+    entries = track(erp)
+
+    assert history(entries)[0] == ("Проект заведён", "", "из расчёта", "", "Менеджер")
+    refreshed = [item.history for item in entries if item.kind == "Обновление из расчёта"]
+    assert [(row.now, row.who) for row in refreshed] == [("КБ в заказе 7, строк состава 41", "Соколов")] * 2
+    assert list(refreshed[0].lines) == notes and refreshed[1].lines == ()
+
+
+def test_the_last_edit_row_goes_when_the_edit_itself_is_named(erp):
+    seed_project(erp)
+    _loaded(erp, at(19, 15), "Соколов", {"project": PROJECT, "assemblies": "1", "lines": "3"})  # тем же моментом, что updated_at
+
+    whats = [row[0] for row in history(track(erp))]
+
+    assert "Обновлено из расчёта" in whats and "Карточка проекта" not in whats
+
+
 # ── Порядок: время, без даты — в конце ───────────────────────────────────
 
 
@@ -317,13 +392,17 @@ def test_undated_entries_go_last_and_equal_times_keep_the_section_order():
 
 
 def test_naive_and_aware_times_sort_together():
-    naive = datetime(2026, 9, 21, 10, 0)
-    aware = datetime(2026, 9, 21, 10, 30, tzinfo=timezone.utc)
-    earlier_aware = datetime(2026, 9, 21, 9, 0, tzinfo=timezone.utc)
+    """Без пояса — часы цеха, а не UTC: 10:30 цеха стоит между 10:00 и 11:00 с поясом, зимой (+01:00) и летом (+02:00)."""
+    def order(*moments):
+        values = [datetime.fromisoformat(moment) for moment in moments]
+        return [item.at.isoformat() for item in _order([TrackEntry(value, "М", "К", "N", "С") for value in values])]
 
-    ordered = _order([TrackEntry(value, "М", "К", "N", "С") for value in (aware, naive, earlier_aware)])
-
-    assert [item.at for item in ordered] == [earlier_aware, naive, aware]
+    for day, offset in (("2026-12-01", "+01:00"), ("2026-07-01", "+02:00")):
+        ten, half, eleven = f"{day}T10:00:00{offset}", f"{day}T10:30:00", f"{day}T11:00:00{offset}"
+        assert order(eleven, half, ten) == [ten, half, eleven]
+        assert order(*(moment[:19] for moment in (eleven, half, ten))) == [moment[:19] for moment in (ten, half, eleven)]  # SQLite
+    # Перевод часов осенью: 02:10 второго прохода позже 02:50 первого.
+    assert order("2026-10-25T02:10:00+01:00", "2026-10-25T02:50:00+02:00") == ["2026-10-25T02:50:00+02:00", "2026-10-25T02:10:00+01:00"]
 
 
 # ── API ──────────────────────────────────────────────────────────────────
