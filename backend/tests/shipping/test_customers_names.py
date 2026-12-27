@@ -608,6 +608,17 @@ def test_a_project_held_by_the_archive_stands_at_whose_name_it_is(env):
     assert ok(client.get(f"{URL}/{mine['id']}"))["projects"] == [PROJECT]
 
 
+def test_a_link_under_another_name_is_read_by_the_name(env):
+    """Старая связь не со своим названием (так разошлось до этой правки): проект только в списке, а не ещё и в карточке."""
+    client, sessions = env
+    mine = create(client, NAME)
+    good(client)
+    write_customer(sessions, PROJECT, "ООО «Клевер»")
+    assert links(sessions) == {PROJECT: mine["id"]} and loose(client)["ООО «Клевер»"]["projects"] == [PROJECT]
+    assert ok(client.get(f"{URL}/{mine['id']}"))["projects"] == []
+    assert client.get(f"{URL}/of-project", params={"project": PROJECT}).json()["customer"] is None
+
+
 def test_many_projects_are_counted_not_listed(env):
     client, _ = env
     for number in range(8):
