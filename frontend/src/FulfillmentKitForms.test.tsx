@@ -221,7 +221,7 @@ it("the table search finds a request by a line's article and ГРН; a search wi
   fireEvent.change(search, { target: { value: "FRX.26.0000001" } });
   await waitFor(() => expect(screen.queryByText(one.number)).toBeInTheDocument());
   fireEvent.change(search, { target: { value: "нетничего" } });
-  expect(await screen.findByText(/^По запросу ничего нет/)).toBeInTheDocument();
+  expect(await screen.findByText(/^Ничего не найдено — измените поиск/)).toBeInTheDocument();
   expect(screen.queryByText(/^Заявок нет/)).not.toBeInTheDocument();
 });
 

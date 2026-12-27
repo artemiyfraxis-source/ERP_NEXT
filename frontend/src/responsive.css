@@ -45,6 +45,8 @@
   .page-actions > button, .page-actions > a { white-space: nowrap; }
   /* Строка поиска и фильтров таблицы не липнет к верху: на телефоне она занимает треть экрана. */
   .filters, .data-table .filters { position: static; }
+  /* Таблица не шире экрана: кнопки справа от поиска переносятся, а не раздвигают её («Операции»). */
+  .data-table { grid-template-columns: minmax(0, 1fr); }
   /* Сетки, чья колонка растёт по содержимому, держат ширину экрана (комплектация: открытая заявка). */
   .fulfillment-open { grid-template-columns: minmax(0, 1fr); }
   .fulfillment-open > * { min-width: 0; max-width: 100%; }
@@ -97,6 +99,10 @@
 @media (max-width: 720px) {
   .data-table.dt-cards > .table-wrap { max-height: none; overflow: visible; border: 0; border-radius: 0; background: none; }
   .data-table.dt-cards > .table-wrap > table.grid { display: block; width: 100%; min-width: 0; table-layout: auto; }
+  /* Блоки «Базы данных»: ширина и сдвиг широкой таблицы карточкам не нужны, полосы прокрутки над ними нет. */
+  .data-table.dt-cards.dt-blocks > .table-wrap > table.grid.wide.dt-fixed { width: 100%; transform: none; }
+  .data-table.dt-cards.dt-blocks > .table-wrap.dt-scroll-x > table.grid:not(.selectable) td.key { transform: none; }
+  .data-table.dt-cards.dt-blocks > .table-wrap > .dt-hscroll { display: none; }
   .data-table.dt-cards > .table-wrap > table.grid > thead { display: none; }
   .data-table.dt-cards > .table-wrap > table.grid > tbody { display: grid; gap: 8px; }
   .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n) {
@@ -136,6 +142,10 @@
   .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n) > td.empty { text-align: center; }
   .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n):is(.group-row, .detail) > td::before,
   .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n) > td.empty::before { content: none; }
+  /* Группа с ячейками по колонкам (отправка в «Журнале»): первая — заголовок, у остальных подпись колонки; пустых нет. */
+  .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n).group-row.dt-group-cells > td:not(.key) { display: flex; padding: 3px 4px; text-align: right; }
+  .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n).group-row.dt-group-cells > td:not(.key)::before { content: attr(data-label); }
+  .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n).group-row.dt-group-cells > td:is(.dt-fill, :empty, :has(> .cell-empty:only-child)) { display: none; }
   .data-table.dt-cards > .table-wrap > table.grid > tbody > tr.detail > td > .detail-body { position: static; max-width: none; }
   .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n).open { border-color: var(--primary); }
 }
@@ -189,7 +199,7 @@
   .kit-sostav > table.grid > thead { display: none; }
   .kit-sostav > table.grid > tbody { display: grid; gap: 8px; }
   .kit-sostav > table.grid > tbody > tr:nth-child(n) {
-    display: grid; grid-template-columns: minmax(0, 1fr); padding: 8px 12px;
+    display: grid; height: auto; grid-template-columns: minmax(0, 1fr); padding: 8px 12px;
     border: 1px solid var(--border); border-radius: 8px; background: var(--card);
   }
   .kit-sostav > table.grid > tbody > tr:nth-child(n) > td {

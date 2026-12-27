@@ -897,7 +897,7 @@ describe("groups as blocks (owner 25.10.2026: «визуал БД один», к
     fireEvent.click(screen.getByRole("button", { name: /^Без производителя/ }));
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "нет такого" } });
     expect(headings()).toEqual([]);
-    expect(screen.getByText("Ничего не найдено.")).toBeInTheDocument();
+    expect(screen.getByText("Ничего не найдено — измените поиск")).toBeInTheDocument();
   });
 
   it("applies «Колонки» to every block", () => {
