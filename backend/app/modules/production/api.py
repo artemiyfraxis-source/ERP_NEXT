@@ -74,7 +74,7 @@ from .cutting import kind_name, recipe_kind
 from .flow import EARLY_LIMIT, EARLY_NOTICE
 from .today import home_site
 from .launchable import (
-    item_id, kb_runs, launch_operations, launch_route, launched_quantity, operation_code, operation_codes, ready_cards,
+    counted_cards, item_id, kb_runs, launch_facts, launch_operations, launch_route, operation_code, operation_codes, ready_cards,
     norms_outdated, route_from_document, semifinished_steps, stage_name,
 )
 from .plan import kit_stage_key
@@ -2391,14 +2391,17 @@ def launchable(
     if techcards_factory is None:
         return {"items": []}
     with uow_factory() as uow:
-        launched = launched_quantity(uow.production.list(limit=10_000))
+        tasks = uow.production.list(limit=10_000)
+        facts = launch_facts(uow, tasks)
+    # Остаток и списанное ОТК — тем же счётом, что предел запуска (`check_kb_run`): доска показывает то, что запуск пропустит.
+    cards = counted_cards(_ready(techcards_factory, closed), tasks, facts)
     items = [{
         "techcard_id": str(card.techcard_id), "project": card.project, "index": card.index,
         "item": item_id(card.project, card.index), "name": card.name, "customer": card.customer, "run": card.run,
         "deadline": card.deadline.isoformat() if card.deadline else None,
-        "launched": launched.get(card.key, 0), "operations": len(card.route.steps),
-        "warnings": list(card.route.warnings),
-    } for card in _ready(techcards_factory, closed)]
+        "launched": card.launched, "written_off": card.written_off, "remainder": card.remainder,
+        "operations": len(card.route.steps), "warnings": list(card.route.warnings),
+    } for card in cards]
     items.sort(key=lambda value: (value["project"], value["index"]))
     return {"items": items}
 

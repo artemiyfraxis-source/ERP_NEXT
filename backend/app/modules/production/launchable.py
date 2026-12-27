@@ -699,6 +699,13 @@ class ReadyCard:
         return None if self.quantity is None else max(self.quantity - self.launched, 0)
 
 
+def counted_cards(ready: Iterable[ReadyCard], tasks: Iterable[ProductionTask], facts: LaunchFacts) -> list[ReadyCard]:
+    """Every card with its `launched` and `written_off` — `remainder` then says what the launch limit lets through."""
+    tasks = tuple(tasks)
+    launched, written_off = launched_quantity(tasks, facts), written_off_quantity(tasks, facts)
+    return [replace(card, launched=launched.get(card.key, 0), written_off=written_off.get(card.key, 0)) for card in ready]
+
+
 def launch_remainders(
     ready: Iterable[ReadyCard], tasks: Iterable[ProductionTask], facts: LaunchFacts = NOTHING_LOST,
 ) -> list[ReadyCard]:
@@ -707,14 +714,8 @@ def launch_remainders(
     уже не запущено»). tasks — задания (отменённые не считаются), facts — списанное ОТК (`launch_facts`). Каждая КБ —
     с `launched` (`launched_quantity`); в ответе те, у кого остаток тиража больше нуля, даже если задания по ней уже есть
     (запущено 200 из 500 — к запуску 300), и КБ без тиража, пока по ней нет ни одного задания (её покажут с причиной)."""
-    tasks = tuple(tasks)
-    launched, written_off = launched_quantity(tasks, facts), written_off_quantity(tasks, facts)
-    result: list[ReadyCard] = []
-    for card in ready:
-        card = replace(card, launched=launched.get(card.key, 0), written_off=written_off.get(card.key, 0))
-        if (card.remainder or 0) > 0 or (card.quantity is None and not card.launched):
-            result.append(card)
-    return result
+    return [card for card in counted_cards(ready, tasks, facts)
+            if (card.remainder or 0) > 0 or (card.quantity is None and not card.launched)]
 
 
 def run_quantity(run: Any) -> int | None:

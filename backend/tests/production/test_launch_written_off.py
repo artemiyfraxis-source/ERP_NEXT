@@ -129,6 +129,9 @@ class Shop:
         board = self.client.get("/api/production/board", params={"project": PROJECT})
         assert board.status_code == 200, board.text
         assert [item["quantity"] for item in board.json()["future"]] == ([left] if left else [])
+        (item,) = self.client.get("/api/production/launchable").json()["items"]
+        assert (item["remainder"], item["run"]) == (left, str(self.run))
+        assert item["launched"] == self.run - left or not left
         return left
 
     def _refused(self, uow, quantity) -> bool:
@@ -307,6 +310,24 @@ def test_a_cancelled_task_leaves_with_its_write_offs_and_comes_back_without_the_
     assert off.status_code == 200, off.text
     shop.launch(1)
     assert cancel(version, False).status_code == 200  # 4 годных и замена — ровно тираж
+    assert shop.left() == 0
+
+
+def test_the_board_lists_the_kb_of_a_running_job_and_launches_the_replacement(shop):
+    """Задание на 5 идёт, одна списана: доска получает «остаток 1» и списанную отдельно, назначение с доски запускает 1 шт."""
+    task = shop.launch(5)
+    shop.write_off(task, 4, 1)
+    _as_master()
+    (item,) = shop.client.get("/api/production/launchable").json()["items"]
+    assert (item["run"], item["launched"], item["written_off"], item["remainder"]) == ("5", 4, 1, 1)
+    assert _listed(shop.client)[task["id"]]["status"] == "Запущено"
+    (future,) = shop.client.get("/api/production/board", params={"project": PROJECT}).json()["future"]
+    assert (future["quantity"], future["launched"]) == (1, 4)
+
+    assigned = shop.client.post("/api/production/board/assign", json={"operator_id": str(shop.operator_id), "start": None, "items": [{
+        "techcard_id": future["techcard_id"], "techcard_version": future["techcard_version"], "position": 1, "launched": 4}]})
+    assert assigned.status_code == 200, assigned.text
+    assert sorted(item["quantity"] for item in _listed(shop.client).values()) == [1, 5]
     assert shop.left() == 0
 
 
