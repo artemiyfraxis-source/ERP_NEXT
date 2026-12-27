@@ -4,7 +4,7 @@ this search misses costs nothing; the search is simple and honest instead of cle
 
 References keep their records; the other modules name them by TEXT (article, mark, name), not by id. A place uses the
 record when one of its texts names the record's article / mark (any cell named like an article, the mark of a cable) or
-its name (a material). Compared in Python by `canonical_key`: case folded (`casefold`, every alphabet), white space and
+its name (a material). Compared in Python by `canonical_key`: the key the ETK build finds a tube by (`etk_heat_shrink.material_key`: `casefold`, ё = е), white space and
 every dash dropped («43030-0001» = «430300001», «МГТФ-0,12» = «МГТФ 0,12»); Latin and Cyrillic look-alikes stay different.
 An article cell may hold a list («A; B», «A/B», «A, B»): each item counts. In a free text (a name, a document) a key of
 6+ characters also counts inside it; a material's name is compared whole, never cut into parts.
@@ -17,19 +17,24 @@ READERS: склад — партии (артикул, наименование, 
 закупки — номенклатура, псевдонимы, запросы цен, строки УПД, цены; производство — ручные задания (провод, контакт);
 наладка — справки, настройки, поправки и скорости станков; ЭТК проектов, выданные и черновики (документ, исходные данные,
 правки); наборы КБ; привязки артикулов жгутов (`article_bindings`); черновики генератора и сборки; ячейки записей других
-баз. Not read (history, or no text of these bases): ревизии ЭТК, готовая продукция и отгрузки, журналы станков и
+баз. Only for «Термоусадка» and «Оболочки» (`MATERIAL_READERS`): the harness drawings of the positions with their saved versions and the
+operation templates with their drafts; an ETK also names a tube by its id (`shrinkRequirements[].reference_id`).
+The delete of such a record (`every_place`) IS a gate: the same readers, to the end, without the budget.
+Not read (history, or no text of these bases): ревизии ЭТК, готовая продукция и отгрузки, журналы станков и
 разделения артикулов, задания печати и профили маркировки, реестр СИ, свободный текст шаблонов карточек операций."""
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Callable, Iterable, Iterator
+from math import inf
 from time import monotonic
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import or_, select, text
+from sqlalchemy import and_, or_, select, text
 
 from app.modules.equipment_setup.setup_model_infrastructure import SetupConfigurationRow, SetupMachineCorrectionRow, SetupReferenceRow
 from app.modules.fulfillment.infrastructure import FulfillmentKitReserveRow, FulfillmentLineRow
@@ -40,16 +45,18 @@ from app.modules.purchasing.infrastructure import ItemAliasRow, ItemRow, PriceRe
 from app.modules.receiving.infrastructure import ReceivingLineRow
 from app.modules.references.application import open_tables
 from app.modules.references.cables import cable_mark
-from app.modules.references.domain import CABLE_TABS, MATERIAL_TABS, TechOperationRecord
+from app.modules.references.domain import CABLE_TABS, MATERIAL_CATALOG_TABS, MATERIAL_TABS, TechOperationRecord
 from app.modules.references.infrastructure import (
     EQUIPMENT_ROWS, MATERIAL_ROWS, RECORD_ROWS, ReferenceStockLinkRow, TechOperationRecordRow,
 )
 from app.modules.requests.infrastructure import CalcCompositionRow, RequestRow
 from app.modules.techcards.assembly_drafts_infrastructure import AssemblyDraftRow
+from app.modules.techcards.etk_heat_shrink import material_key
 from app.modules.techcards.generator_drafts_infrastructure import GeneratorDraftRow
-from app.modules.techcards.harness_infrastructure import HarnessComponentTemplateRow
-from app.modules.techcards.infrastructure import ProjectTechcardRow
-from app.modules.techcards.kitset_infrastructure import KitsetRow
+from app.modules.techcards.harness.schema import HARNESS_CONTENT_TYPE, HARNESS_UNLINKED_CONTENT_TYPE
+from app.modules.techcards.harness_infrastructure import HarnessComponentTemplateRow, HarnessRevisionRow
+from app.modules.techcards.infrastructure import OperationCardDraftRow, OperationCardTemplateRow, ProjectTechcardRow
+from app.modules.techcards.kitset_infrastructure import KitDocumentRow, KitsetRow
 from app.modules.warehouse.infrastructure import StockLotRow, SupplierItemRuleRow
 from app.workflows.search_api import DB_TAB_PLACES
 
@@ -58,15 +65,17 @@ logger = logging.getLogger(__name__)
 BUDGET_S = 2.0  # past it the window says «не удалось проверить всё» — archiving is allowed either way
 SHOWN = 12  # the places named in the answer; the rest is a number («и ещё N»)
 MIN_INSIDE = 6  # a key this long also counts inside a free text; a shorter one only as a whole cell / list item
-EXACT, FREE, JSON = "exact", "free", "json"  # a cell compared as a whole / as a free text / a document
+# a cell compared as a whole / as a free text / a document / a document kept as its bytes
+EXACT, FREE, JSON, BYTES = "exact", "free", "json", "bytes"
 
 _STRIP = re.compile(r"[\s\-\u2010-\u2015\u2212]")
 _PARTS = re.compile(r"[;/|\n\r]|,\s")
+_ITEMS = re.compile(r"[;|\n\r]|,\s")  # the items of a list of names: «ТУТ 4/2» is one name, its «/» divides nothing
 _ARTICLE_CELL = re.compile(r"артикул|article|part.?n(?:o|um)|партномер", re.IGNORECASE)
 
 
 def canonical_key(value: object) -> str:
-    return _STRIP.sub("", str(value or "").casefold())
+    return _STRIP.sub("", material_key(value))
 
 
 def key_parts(value: object) -> set[str]:
@@ -146,6 +155,18 @@ READERS: list[tuple[str, str, Any, Any, list[tuple[Any, str]], Any]] = [
      [(AssemblyDraftRow.draft_config, JSON), (AssemblyDraftRow.final_config, JSON)], None),
 ]
 
+MATERIAL_READERS: list[tuple[str, str, Any, Any, list[tuple[Any, str]], Any]] = [
+    ("чертёж жгута", "", KitDocumentRow, KitDocumentRow.project + " поз. " + KitDocumentRow.item_index,
+     [(KitDocumentRow.content, BYTES)], KitDocumentRow.content_type.in_((HARNESS_CONTENT_TYPE, HARNESS_UNLINKED_CONTENT_TYPE))),
+    ("шаблон операции", "", OperationCardTemplateRow, OperationCardTemplateRow.code,
+     [(OperationCardTemplateRow.document, JSON), (OperationCardTemplateRow.raw_rows, JSON), (OperationCardTemplateRow.edited, JSON)], None),
+    ("черновик шаблона операции", "", OperationCardDraftRow, OperationCardDraftRow.name, [(OperationCardDraftRow.rows, JSON)], None),
+    # «Вернуть версию» brings any of them back: an older drawing names its coverings too
+    ("прежняя версия чертежа жгута", "", HarnessRevisionRow, KitDocumentRow.project + " поз. " + KitDocumentRow.item_index,
+     [(HarnessRevisionRow.content, BYTES)],
+     and_(HarnessRevisionRow.document_id == KitDocumentRow.id, HarnessRevisionRow.content.is_distinct_from(KitDocumentRow.content))),
+]
+
 # The tab titles «Глобальный поиск» already names the bases by (one source), plus the bases it does not list.
 TAB_TITLES = {tab: label for tab, (_screen, label, _key) in DB_TAB_PLACES.items()} | {
     "mat": "Расходники", "kab_coax": "Ø коаксиальных кабелей", "kab_awg": "Ø проводов по AWG"}
@@ -156,6 +177,14 @@ _LABELS = {ManualJobRow: number_text}  # a place named the way its own screen na
 
 class _OutOfTime(Exception):
     pass
+
+
+def _document(content: bytes | None) -> Any:
+    """A document kept as its bytes; one that is not JSON — its text, so it still counts as a place."""
+    try:
+        return json.loads(content or b"null")
+    except ValueError:
+        return bytes(content or b"").decode("utf-8", errors="replace")
 
 
 def _strings(value: Any) -> Iterator[str]:
@@ -190,15 +219,19 @@ def _scan(session, reader, ids: set[str], names: set[str], deadline: float) -> I
         statement = statement.where(extra)
     for row in _rows(session, statement, deadline):
         for (_column, kind), value in zip(columns, row[1:]):
-            texts: Iterable[str] = _strings(value) if kind == JSON else (value,)
+            if kind == BYTES:
+                value = _document(value)
+            texts: Iterable[str] = _strings(value) if kind in (JSON, BYTES) else (value,)
             if any(_hit(item, ids, names, kind != EXACT) for item in texts if item):
                 yield f"{noun} {_LABELS.get(model, str)(row[0])}{suffix}"
                 break
 
 
-def _other_bases(session, record: TechOperationRecord, ids: set[str], deadline: float) -> Iterator[str]:
+def _other_bases(session, record: TechOperationRecord, ids: set[str], names: set[str], deadline: float) -> Iterator[str]:
     """Cells of the other bases' records that name an article or a mark of this record (a connector «под кабель», a row of
-    the cable Ø table, an equipment cell)."""
+    the cable Ø table, an equipment cell). `names` — of a heat-shrink or a covering: a cell, or an item of its list, that is the
+    record's name; such a record often has no article. The «Наименование» of a row of these two tables is that row's own name,
+    not a use of this one: a duplicate names nobody."""
     tables = {**RECORD_ROWS, **MATERIAL_ROWS, **EQUIPMENT_ROWS, "op": TechOperationRecordRow}
     for name, model in tables.items():
         statement = select(model.id, model.display_text, model.fields)
@@ -206,7 +239,8 @@ def _other_bases(session, record: TechOperationRecord, ids: set[str], deadline: 
             statement = statement.where(TechOperationRecordRow.tab == "op")
         for row in _rows(session, statement, deadline):
             if row.id != record.id and isinstance(row.fields, dict) and any(
-                    isinstance(value, str) and _hit(value, ids, set(), False) for value in row.fields.values()):
+                    isinstance(value, str) and (_hit(value, ids, names, False) or names and any(canonical_key(item) in names for item in _ITEMS.split(value)))
+                    for cell, value in row.fields.items() if not (names and name in MATERIAL_ROWS and cell == "Наименование")):
                 yield f"таблица «{TAB_TITLES.get(name, name)}»: {row.display_text}"
 
 
@@ -218,10 +252,20 @@ def _places(session, record: TechOperationRecord, deadline: float, found: list[s
     ids, names = record_keys(record)
     if not ids and not names:
         return
-    for reader in READERS:
-        found.extend(_scan(session, reader, ids, names, deadline))
-    if ids:
-        found.extend(_other_bases(session, record, ids, deadline))
+    material = record.tab in MATERIAL_CATALOG_TABS
+    named = ids | {canonical_key(record.id)} if material else ids
+    for reader in (*READERS, *(MATERIAL_READERS if material else ())):
+        found.extend(_scan(session, reader, named, names, deadline))
+    if ids or material:
+        found.extend(_other_bases(session, record, ids, names if material else set(), deadline))
+
+
+def every_place(record: TechOperationRecord, uow: Any) -> list[str]:
+    """Every place that names the record, for its delete: read to the end on the command's own transaction; a failure is
+    a failure, never «не найдено»."""
+    found: list[str] = []
+    _places(uow.session, record, inf, found)
+    return list(dict.fromkeys(found))
 
 
 def record_usage(record_id: UUID, uow_factory: Callable[[], Any], *, budget: float | None = None) -> dict[str, Any]:

@@ -356,7 +356,7 @@ def refresh(state: Any, *, actor: Actor, now: datetime, apply: bool) -> Report:
         stored = card.inputs if isinstance(card.inputs, dict) else {}
         config = {**config, **{key: stored[key] for key in (FORM_WARNINGS_KEY, WORDING_KEY) if key in stored}}
         try:
-            built_config, technology_source = with_technology(config, getattr(state, "references_uow_factory", None))
+            built_config, technology_source = with_technology(config, getattr(state, "references_uow_factory", None), stored=document)
             built = auto_build_project_techcard(AutoBuildProjectTechcardCommand(
                 card_id=card.id, expected_version=card.version, config=built_config, inputs=config, actor=actor, now=now,
                 technology_source=technology_source,

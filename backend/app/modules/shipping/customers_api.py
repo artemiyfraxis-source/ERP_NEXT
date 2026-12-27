@@ -17,9 +17,9 @@ from app.shared.http_auth import Principal, shipping_view_principal
 
 from .customers import CustomerSummary, OldValue, Usage
 from .customers_application import (
-    ADDED, ADDRESS, CONTACT, HIDDEN, RECORD_EVENTS, SAME, VALUE_EVENTS, By, LooseName, add_record, archive_customer, archive_record,
-    claim_customer_name, create_customer, create_from_name, customer_of_project, edit_customer, edit_record, names_without_customer, return_value,
-    set_main_record, sort_value,
+    ADDED, ADDRESS, CONTACT, HIDDEN, RECORD_EVENTS, SAME, VALUE_EVENTS, By, DismissedName, LooseName, add_record, archive_customer, archive_record,
+    claim_customer_name, create_customer, create_from_name, customer_of_project, dismiss_name, edit_customer, edit_record, loose_and_dismissed,
+    release_customer_name, reopen_name, return_value, set_main_record, similar_customers, sort_value,
 )
 from .domain import DeliveryTerms
 
@@ -27,7 +27,10 @@ HISTORY_LIMIT = 200
 # Все события, которые пишет справочник (`customers_application`): чужое событие на тот же ключ в историю не попадает.
 HISTORY_EVENTS = (
     "shipping.customer_created", "shipping.customer_edited", "shipping.customer_archived", "shipping.customer_restored",
-    "shipping.customer_name_added", "shipping.customer_project_unlinked", "shipping.customer_projects_moved", "shipping.customer_value_returned", *VALUE_EVENTS.values(), *(name for events in RECORD_EVENTS.values() for name in events.values()),
+    "shipping.customer_name_added", "shipping.customer_name_removed", "shipping.customer_projects_given", "shipping.customer_projects_returned",
+    # Решения о названии заказчика не касаются — в его истории их нет, но перечень событий справочника один.
+    "shipping.customer_name_dismissed", "shipping.customer_name_reopened",
+    "shipping.customer_project_unlinked", "shipping.customer_projects_moved", "shipping.customer_value_returned", *VALUE_EVENTS.values(), *(name for events in RECORD_EVENTS.values() for name in events.values()),
 )
 
 
@@ -71,6 +74,12 @@ class NamePayload(_Payload):
     """Название ровно как в списке «без заказчика» — как оно стоит на проекте или отправке, с «ИНН …»."""
 
     source: str = Field(min_length=1, max_length=1000)
+
+
+class ProjectsPayload(NamePayload):
+    """`projects` — только эти проекты с названием (один из тёзок; записаны за архивным); не прислано — всё название."""
+
+    projects: list[Annotated[str, Field(min_length=1, max_length=255)]] | None = Field(default=None, min_length=1, max_length=1000)
 
 
 class FromNamePayload(CustomerFields, NamePayload):
@@ -128,7 +137,16 @@ def _value_result(item: OldValue) -> dict:
 
 def _loose_result(item: LooseName) -> dict:
     return {"name": item.name, "projects": list(item.projects), "shipments": item.shipments, "last_used_at": _moment(item.last_used_at),
-            "reason": item.reason, "candidates": [{"id": identifier, "name": name} for identifier, name in item.candidates]}
+            "reason": item.reason, "candidates": _named(item.candidates), "similar": _named(item.similar)}
+
+
+def _named(rows) -> list[dict]:
+    return [{"id": identifier, "name": name} for identifier, name in rows]
+
+
+def _dismissed_result(item: DismissedName) -> dict:
+    return {"id": item.id, "name": item.name, "projects": list(item.projects), "shipments": item.shipments, "last_used_at": _moment(item.last_used_at),
+            "decided_at": _moment(item.decided_at), "decided_by": item.decided_by}
 
 
 def customer_result(row: CustomerSummary) -> dict:
@@ -154,6 +172,8 @@ def customer_result(row: CustomerSummary) -> dict:
         "contact_records": [{
             "id": item.id, "person": item.person, "phone": item.phone, "address_id": item.address_id, "main": item.is_main,
             "archived_at": _moment(item.archived_at), "version": item.version} for item in row.contact_records],
+        # Стоят у него, пока записаны за архивным: отдать насовсем — «это тот же, что …» с `source` и `projects`.
+        "lent": [{"customer_id": item.customer_id, "name": item.name, "source": item.source, "projects": list(item.projects)} for item in row.lent],
         # «Не разобрано» и то, что человек уже разобрал (решение можно отменить).
         "unsorted": [_value_result(item) for item in row.values if item.decision is None],
         "sorted": [_value_result(item) for item in row.values if item.decision is not None],
@@ -168,7 +188,8 @@ def add_customer_routes(router: APIRouter, *, editor: Callable, uow_factory: Cal
 
     def answer(operation: Callable[[], CustomerSummary]) -> dict:
         row = run(operation)
-        return {"customer": customer_result(row), "notice": row.notice or None}
+        undo = {} if row.undo is None else {"undo": {"source": row.undo.source, "projects": None if row.undo.projects is None else list(row.undo.projects)}}
+        return {"customer": customer_result(row), "notice": row.notice or None, **undo}
 
     @router.get("/customers")
     def customers_directory(
@@ -182,9 +203,25 @@ def add_customer_routes(router: APIRouter, *, editor: Callable, uow_factory: Cal
     # Раньше «/customers/{customer_id}»: иначе «names-without-customer» читалось бы как номер заказчика.
     @router.get("/customers/names-without-customer")
     def loose_names(_principal: Reader, uow: Uow) -> dict:
-        """Названия на проектах и отправках, за которыми нет действующего заказчика справочника."""
-        with uow() as opened: found = run(lambda: names_without_customer(opened))
-        return {"names": [_loose_result(item) for item in found]}
+        """Названия на проектах и отправках, за которыми нет действующего заказчика справочника; `dismissed` — «не заказчик»."""
+        with uow() as opened: found, dismissed = run(lambda: loose_and_dismissed(opened))
+        return {"names": [_loose_result(item) for item in found], "dismissed": [_dismissed_result(item) for item in dismissed]}
+
+    @router.post("/customers/names-without-customer/dismiss")
+    def dismiss(payload: NamePayload, principal: Editor, now: Now, uow: Uow) -> dict:
+        """«Не заказчик»: название уходит из списка; вернуть — `reopen` с номером из ответа."""
+        return {"dismissed": _dismissed_result(run(lambda: dismiss_name(payload.source, By(principal.actor, now), uow())))}
+
+    @router.post("/customers/names-without-customer/{decision_id}/reopen")
+    def reopen(decision_id: UUID, principal: Editor, now: Now, uow: Uow) -> dict:
+        run(lambda: reopen_name(decision_id, By(principal.actor, now), uow()))
+        return {"reopened": str(decision_id)}
+
+    @router.get("/customers/similar")
+    def similar(_principal: Reader, uow: Uow, name: Annotated[str, Query(max_length=1000)] = "") -> dict:
+        """Действующие с похожим названием — форме «Завести заказчика», до того как заведут второго."""
+        with uow() as opened: found = run(lambda: similar_customers(opened, name))
+        return {"customers": _named(found)}
 
     @router.get("/customers/of-project")
     def project_owner(
@@ -203,9 +240,14 @@ def add_customer_routes(router: APIRouter, *, editor: Callable, uow_factory: Cal
         return answer(lambda: create_from_name(payload.source, fields, By(principal.actor, now), uow()))
 
     @router.post("/customers/{customer_id}/names")
-    def add_name(customer_id: UUID, payload: NamePayload, principal: Editor, now: Now, uow: Uow) -> dict:
-        """«Это тот же, что …»: название с проектов записано за имеющимся заказчиком."""
-        return answer(lambda: claim_customer_name(customer_id, payload.source, By(principal.actor, now), uow()))
+    def add_name(customer_id: UUID, payload: ProjectsPayload, principal: Editor, now: Now, uow: Uow) -> dict:
+        """«Это тот же, что …»: название с проектов записано за имеющимся заказчиком. `undo` ответа — тело отмены (`names/remove`)."""
+        return answer(lambda: claim_customer_name(customer_id, payload.source, By(principal.actor, now), uow(), payload.projects))
+
+    @router.post("/customers/{customer_id}/names/remove")
+    def remove_name(customer_id: UUID, payload: ProjectsPayload, principal: Editor, now: Now, uow: Uow) -> dict:
+        """Отменить «это тот же, что …» — сразу или потом, у названия в карточке: проекты уходят туда, где были."""
+        return answer(lambda: release_customer_name(customer_id, payload.source, By(principal.actor, now), uow(), payload.projects))
 
     @router.get("/customers/{customer_id}")
     def customer_card(customer_id: UUID, _principal: Reader, uow: Uow) -> dict:

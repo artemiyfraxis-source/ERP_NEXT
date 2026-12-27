@@ -33,6 +33,7 @@ from app.modules.identity.infrastructure import SqlAlchemyIdentityUnitOfWork, pr
 from app.modules.references.application import RecordArchiveCommand, set_record_archived
 from app.modules.references.domain import CABLE_TABS, TechOperationRecord, TechOperationTab, archive_key
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
+from app.modules.references.shrink_temperature import DOCUMENT, KIND, LOWER, UPPER
 from app.modules.references.technology import TECH_SNAPSHOT_SCHEMA_VERSION
 from app.modules.techcards import application, etk_derive
 from app.modules.techcards.application import (
@@ -1181,6 +1182,48 @@ def test_a_replay_that_gives_the_same_card_writes_nothing(shop, tmp_path):
     text, code = replay(shop, rebuilt(lambda r: r.update(customerNote="по образцу")), ONE, tool.Writing("правила", tmp_path / "old.jsonl"))
     assert code == 0 and "── 100К. КБ1 · лист тот же, ревизия не нужна; в рецепте: customerNote: — → по образцу" in text
     assert "Записано: 0 из 0" in text and "Без изменений: 1 — 100К. КБ1" in text and dump(shop) == before
+
+
+def glue(shop, low: str) -> TechOperationRecord:
+    """A row of «Термоусадка» with the name of the tube of the harness; two of them — a duplicate of an older base."""
+    record = TechOperationRecord(
+        id=uuid4(), tab=TechOperationTab.HEAT_SHRINK, display_text=GLUE, normalized_search=GLUE.casefold(), source_sheet="БД.МАТ", sort_key=low,
+        fields={"Наименование": GLUE, "Группа": "ТТК", LOWER: low, UPPER: "140", KIND: "оптимальная", DOCUMENT: "Паспорт"})
+    with shop.references() as uow:
+        uow.tech_operations.save(record)
+        uow.commit()
+    return record
+
+
+def shrink(card: ProjectTechcard) -> Any:
+    return next(item for item in card.document["operations"] if item.get("opKey") == "heatHs")["fields"]["shrinkRequirements"]
+
+
+@pytest.mark.parametrize("lows", [("115", "115"), ("115", "120")])
+@pytest.mark.parametrize("shelve", [0, 1])
+def test_a_rebuild_of_an_issued_card_reads_the_tubes_it_was_built_from(shop, tmp_path, lows, shelve):
+    """REF-W15: one of two duplicates is in the archive — a replay has nothing to change, and a patch carries only its own change."""
+    both = [glue(shop, low) for low in lows]
+    issued = issue(shop, with_form(harness()))
+    before = shrink(issued)
+    assert before[0]["status"] == ("resolved" if lows[0] == lows[1] else "review")  # the card was built from both
+    set_record_archived(RecordArchiveCommand(record_id=both[shelve].id, reason="дубль", actor=TECHNOLOGIST, now=NOW, archive=True), shop.references())
+    run_refresh(shop.sessions, now=NOW)
+
+    text, code = replay(shop, rebuilt(), ONE, tool.Writing("правила", tmp_path / "old.jsonl"))
+    assert code == 0 and "Без изменений: 1 — 100К. КБ1" in text and "Записано: 0 из 0" in text, text
+    assert len(journal(shop)) == 1 and stored(shop).document == issued.document
+
+    text, code = patch(shop, "press", ONE, tool.Writing("оснастка", tmp_path / "press.jsonl"))
+    assert code == 0 and "Записано: 1 из 1" in text, text
+    assert shrink(stored(shop)) == before and "усадк" not in journal(shop)[1].reason
+    assert roll_back(shop, tmp_path / "press.jsonl", writing=tool.Writing("назад"))[1] == 0
+    assert comparable_document(stored(shop).document) == comparable_document(issued.document)
+
+    # only a card built new leaves the archived one out
+    fresh = with_technology(harness(), shop.references)[0]
+    requirement = next(item for item in fresh["ops"] if item["opKey"] == "heatHs")["shrinkRequirements"][0]
+    assert requirement["reference_id"] == str(both[1 - shelve].id)
 
 
 def test_the_form_gets_archived_rows_after_the_active_ones_and_marked(shop):

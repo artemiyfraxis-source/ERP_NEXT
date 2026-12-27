@@ -433,6 +433,11 @@ const EVENT_NAMES: Record<string, string> = {
   "shipping.customer_value_hidden": "Накопленное у заказчика: убрано",
   "shipping.customer_value_returned": "Накопленное у заказчика: снова не разобрано",
   "shipping.customer_name_added": "Название с проектов записано за заказчиком",
+  "shipping.customer_name_removed": "Название с проектов снято с заказчика",
+  "shipping.customer_projects_given": "Проекты отнесены к заказчику: название подходит нескольким",
+  "shipping.customer_projects_returned": "Отнесение проектов к заказчику отменено",
+  "shipping.customer_name_dismissed": "Название на проектах отмечено «не заказчик»",
+  "shipping.customer_name_reopened": "Название снова в «Названиях без заказчика»",
   "shipping.addressee_followed_record": "Адрес отгрузки изменён вслед за справочником",
   "shipping.item_addressee_followed_record": "Адрес позиции изменён вслед за справочником",
   "shipping.head_followed_record": "Отправка изменена вслед за справочником",
@@ -692,6 +697,7 @@ const CUSTOMER_LABELS: Record<string, string> = {
   was_main: "был основным", record_restored: "запись возвращена из архива", record_archived: "запись убрана в архив",
   carrier_cleared: "ТК по умолчанию снята", source: "как на проекте", projects: "привязано проектов", project: "проект", moved_from: "от кого", moved_to: "к кому", main_moved: "основным стал",
   linked: "поставлено в карточках и отправках", released: "снято в карточках и отправках", followed: "изменено карточек и отправок",
+  skipped_pickup: "не изменено (самовывоз)",
 };
 const CUSTOMER_WORDS: Record<string, string> = {
   address: "адрес", contact: "получатель", carrier: "ТК", added: "добавлено в справочник", same: "отнесено к записи", hidden: "убрано",

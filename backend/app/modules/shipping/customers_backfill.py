@@ -165,7 +165,7 @@ def backfill(session: Session, now: datetime | None = None, *, create: bool = Fa
         if link is None:
             session.add(CustomerProjectRow(project_key=key, customer_id=row.id, project=project, linked_at=now))
         elif link.customer_id != row.id:
-            link.customer_id, link.project = row.id, project
+            link.customer_id, link.project, link.moved_from_id = row.id, project, None  # «у кого забрали» — о прежней связи
     session.flush()
     for (customer_id, kind, key), (uses, at, value, extra, project) in totals.items():
         use = session.scalar(select(CustomerUseRow).where(

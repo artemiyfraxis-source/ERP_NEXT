@@ -50,7 +50,7 @@ from sqlalchemy import event, select, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.modules.references.domain import TERMINAL_TABS, ReferenceKind
+from app.modules.references.domain import MATERIAL_CATALOG_TABS, TERMINAL_TABS, ReferenceKind
 from app.modules.references.infrastructure import ETK_REFRESH_FLAG, ReferenceEntryRow, SqlAlchemyReferencesUnitOfWork
 from app.modules.references.coax_vswr import STATUS_OK, assembly_loss_norm
 from app.modules.techcards import etk_derive
@@ -66,7 +66,7 @@ from app.shared.events import AuditEvent
 from app.shared.notifications import TECHNOLOGIST_AUDIENCE, notification_requested, publish_notification
 from app.shared.identity import Actor
 from app.workflows import td_auto
-from app.workflows.techcard_build import Refs, accept_norms, load_refs, norms_checkable, with_technology
+from app.workflows.techcard_build import LEFT_OUT, Refs, accept_norms, load_refs, norms_checkable, with_technology
 
 ENV_FLAG = "ETK_AUTO_REVISION"
 NORMS_FLAG = "ETK_NORM_REFRESH"
@@ -97,7 +97,7 @@ TEMPLATE_TABLES = frozenset({"techcard_operation_templates", "techcard_operation
 # Keys that only say WHICH record a row is (the equipment model of an «Оборудование» row and of the coax machine,
 # migration 0171), never what the card says: a card whose content is the same and only gained or lost them is unchanged —
 # no revision, no refreshed draft. A rename of the model changes the shown name, and that is a change.
-IDENTITY_KEYS = frozenset({EQUIPMENT_ID})
+IDENTITY_KEYS = frozenset({EQUIPMENT_ID, LEFT_OUT})  # `LEFT_OUT` — which archived tubes the card was built without
 
 
 def without_identity(value: Any) -> Any:
@@ -287,7 +287,8 @@ def evaluate(
     saved_sketch_keys = tuple(dict.fromkeys([*saved_sketch_keys, *(sketch.operation_key for sketch in saved_sketches or ())]))
     overrides = _effective_overrides(card)
     document, conflicts = etk_derive.derive(
-        card.inputs, overrides, lambda config: with_technology(config, refs=ctx.refs, norms=ctx.norms)[0], ctx.templates,
+        card.inputs, overrides, lambda config: with_technology(config, refs=ctx.refs, norms=ctx.norms, stored=card.document)[0],
+        ctx.templates,
         operation_library_commit=ctx.commit, technology_source=ctx.snapshot, previous_document=card.document)
     if ctx.only_norms and (document is None or not etk_derive.norm_updates(document)):
         return None, None, CardResult(card.id, label, "unchanged")  # the norm pass leaves every other card alone
@@ -628,7 +629,8 @@ def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], tech
     evaluated by the refresh itself (`evaluate`, nothing written) with the bases as they are and as they would be; a
     card is listed when only the second gives a revision. The evaluation stops at `budget` seconds: `checked` of `total`
     cards were evaluated, `more` were not or failed (the window never says «none» for them). `failed` — the cards could
-    not be read at all. `review` — the cards that get no revision but the note «нужна проверка
+    not be read at all. «Термоусадка» and «Оболочки»: a stored card never reads them differently
+    (`with_technology(stored=…)`), so `touches` is False. `review` — the cards that get no revision but the note «нужна проверка
     технолога» (a saved edit would not map). `auto` — automatic revisions are on (ETK_AUTO_REVISION=1): the listed cards
     get their revision by themselves; off — the request waits for a manual run (`python -m app.workflows.etk_refresh`).
     `twin` — the active record the cards move to, "" when the key stays only in the archive. `pull` — a terminal that
@@ -644,7 +646,7 @@ def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], tech
             raise LookupError("Запись справочника не найдена")
         shelved = set(archived_record_reasons(uow))
         returning = record_id in shelved
-        same_key = records_of_key(record, uow)
+        same_key = [] if record.tab in MATERIAL_CATALOG_TABS else records_of_key(record, uow)
         twins = [other for other in same_key if other.id not in shelved]
         plan = bring_up_to_date_plan(record, uow, shelved - {record_id}) if returning else ()
     result: dict[str, Any] = {"cards": [], "total": 0, "checked": 0, "more": 0, "twin": key_text(twins[0]) if twins else "",

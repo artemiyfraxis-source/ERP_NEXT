@@ -18,7 +18,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from pydantic import BaseModel, Field
 
-from app.modules.references.application import UnitOfWork as ReferencesUnitOfWork, coax_dia_rows
+from app.modules.references.application import UnitOfWork as ReferencesUnitOfWork, archived_record_reasons, coax_dia_rows
 from app.modules.references.domain import CABLE_TABS, TERMINAL_TABS, MATERIAL_TABS, TechOperationTab
 from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, projects_edit_principal, projects_view_principal
@@ -50,21 +50,24 @@ def harness_catalog(
     покрытия, семейства разъёмов — только из справочников ERP."""
     if references_factory is None:
         raise HTTPException(status_code=503, detail="Справочники ERP не подключены")
-    metadata, tables = reference_tables(references_factory)
+    metadata, tables = reference_tables(references_factory, offered=True)
     stamp = metadata and (metadata["source_updated_at"] or metadata["imported_at"])
     return build_harness_catalog(tables, captured_utc=stamp.isoformat() if stamp else "")
 
 
-def reference_tables(references_factory: Callable[[], ReferencesUnitOfWork]) -> tuple[dict | None, dict[str, list]]:
+def reference_tables(references_factory: Callable[[], ReferencesUnitOfWork], *, offered: bool = False) -> tuple[dict | None, dict[str, list]]:
     """The reference tabs the harness catalog reads (tab → record fields) and the import metadata. СПР.КАБ · коаксиал
     carries one more row per other name of a cable (`coax_dia_rows`): a coax cable is found with its D1–D3 by its full
-    name, an article or another spelling of the mark too."""
+    name, an article or another spelling of the mark too. `offered` — for the picker: without the archived coverings; the
+    check of a saved drawing reads them all, so one drawn before stays valid."""
     with references_factory() as uow:
         metadata = uow.tech_operations.metadata()
+        shelved = archived_record_reasons(uow) if offered else {}
         tables = {
             tab: coax_dia_rows(uow, RECORD_LIMIT) if tab == "kab_coax" else
             [record.fields for record in uow.tech_operations.list(
-                tab=_TABLE_TABS.get(tab) or TechOperationTab(tab), query="", limit=RECORD_LIMIT)]
+                tab=_TABLE_TABS.get(tab) or TechOperationTab(tab), query="", limit=RECORD_LIMIT)
+                if not (record.tab in MATERIAL_TABS and record.id in shelved)]
             for tab in TABS
         }
     return metadata, tables

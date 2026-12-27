@@ -249,12 +249,9 @@ def run(
         return report
     refs = refs or load_refs(references_factory)
 
-    def enrich(config: Mapping[str, Any]) -> Mapping[str, Any]:
-        return with_technology(config, refs=refs)[0]
-
     source = dict(refs.snapshot) if refs.snapshot is not None else None
     for card in sorted(cards, key=lambda item: (item.project, item.item_index)):
-        result = classify(card, enrich, templates, source)
+        result = classify(card, lambda config, of=card: with_technology(config, refs=refs, stored=of.document)[0], templates, source)
         report.counts[result.verdict] += 1
         extra = ""
         if apply and result.write:
