@@ -40,11 +40,11 @@ it("слова читаются только через `serverWords` и ни о
   expect(lost).toEqual(Object.entries(SILENT).map(([name, [times]]) => [name, times]));
 });
 
-it("прочитанное показывает общий `ServerSaid` (или `Banners` с ним): своей зелёной и жёлтой плашки итога у экрана нет", () => {
+it("прочитанное показывает общий `ServerSaid` (или `Banners` и `OutcomeLines` с ним): своей зелёной и жёлтой плашки итога у экрана нет", () => {
   const reading = screens.filter(([name, text]) => name !== "shipmentSaves.ts" && (/\bserverWords\(|\brefreshed\b|\bsaveShipment\(/.test(text)));
   expect(reading.length).toBeGreaterThan(6);
   for (const [name, text] of reading) {
-    expect([name, /<ServerSaid\b|<Banners\b[^>]*\bsaid=/.test(text)]).toEqual([name, true]);
+    expect([name, /<ServerSaid\b|<Banners\b[^>]*\bsaid=|<OutcomeLines\b/.test(text)]).toEqual([name, true]);
     expect([name, text.includes('className="success-banner"')]).toEqual([name, false]);
   }
 });

@@ -10,7 +10,7 @@ import { useFieldGuard, useFocusAfterRefusal } from "./InlineField";
 import { compareShipments } from "./shipmentOrder";
 import { editableKeys, PartialSaveError, saveShipment, type DraftKey } from "./shipmentSaves";
 import { DASH, DashButton, attachUpdFile, UPD_TYPES, filledText, updLabel } from "./ShipmentData";
-import { shipmentGapCells } from "./intakeBoard";
+import { shipmentGapCells, trackWait } from "./intakeBoard";
 import { matchesShipment } from "./shipmentSearch";
 import { ShipmentStageChip } from "./ShipmentStageChip";
 import { shipmentTitle } from "./shipmentTitle";
@@ -199,6 +199,8 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
     if (["upd_url", "upd_number", "upd_date"].includes(field.key) && (noUpd || !shipment.upd_type)) hidden = "—";
     if (field.key === "upd_url" && shipment.upd_type === "ЭДО" && !shipment.upd_url) hidden = "—";
     if (field.key === "track_number" && !needsTrack(shipment) && !(shipment.track_number ?? "").trim()) hidden = "не нужен";
+    // Трек ERP пока не примет (422) — ячейка не открывается и говорит, чего ждёт: «после УПД».
+    if (field.key === "track_number" && trackWait(shipment)) hidden = trackWait(shipment);
     // Пробел, который просит доска, не прячется правилами показа: ячейка и доска говорят одно.
     if (gap) hidden = "";
     if (hidden) editable = false;
