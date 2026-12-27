@@ -125,12 +125,13 @@
 
 
 /* Доска, вкладка «Брак и доработка» (27.12.2026): одна таблица, следующий шаг закреплён справа. Дефект и место делят свободную
-   ширину; уже 1500 — тесные отступы и до трёх строк текста, уже 1100 — без «Откуда», «Кто отметил» и «Когда» (они в самом предмете). */
+   ширину; уже 1500 — тесные отступы, до трёх строк текста, кто и когда — в две строки. Не помещается — прокрутка в рамке. */
 .qcb-bar .qcb-filters { margin: 0; }
 .qcb-filters b { margin-left: 4px; }
 .qcb-defects td.qcb-long { width: 22%; max-width: none; }
 .qcb-defects td.qcb-long.place { width: 26%; }
-.qcb-defects td.it { max-width: 190px; white-space: normal; overflow-wrap: anywhere; line-height: 1.3; }
+.qcb-defects td.it { min-width: 88px; max-width: 190px; white-space: normal; overflow-wrap: anywhere; line-height: 1.3; }
+.qcb-defects th.act { text-align: right; }
 .qcb-defects td.act .in { display: inline-flex; align-items: center; gap: 4px; }
 .qcb-defects .status-chip { height: auto; min-height: 20px; padding: 2px 8px; line-height: 1.25; white-space: normal; border-radius: 10px; }
 .qcb-defects tr.quiet > td { color: var(--muted-foreground); }
@@ -139,13 +140,20 @@
   .qcb-defects th, .qcb-defects td { padding-left: 6px; padding-right: 6px; }
   .qcb-defects td.qcb-long { min-width: 110px; }
   .qcb-defects .qcb-long > span { -webkit-line-clamp: 3; }
-  .qcb-defects td.now { min-width: 104px; }
+  .qcb-defects td.now { min-width: 122px; }
+  .qcb-defects :is(td.who, td.when) { min-width: 64px; white-space: normal; line-height: 1.3; }
 }
 /* Штуки перед своим действием («Мои задания»): число и единица — слева, действие сразу за ними. */
 .qcr-cell { display: inline-flex; align-items: center; gap: 12px; }
 .qcr-cell .qcr-n { flex: none; min-width: 40px; white-space: nowrap; }
 .qcr-cell button { flex: none; white-space: nowrap; }
-@media (max-width: 1100px) { .qcb-table td.qcb-long { min-width: 124px; } .qcb-defects :is(.src, .who, .when) { display: none; } }
+@media (max-width: 1100px) {
+  .qcb-table td.qcb-long { min-width: 124px; }
+  .qcb-defects th { white-space: normal; line-height: 1.2; }
+  .qcb-defects td.qcb-long { min-width: 104px; }
+  .qcb-defects td.now { min-width: 108px; }
+  .qcb-defects :is(td.who, td.when) { min-width: 56px; }
+}
 @media (max-width: 640px) {
   .qc-board .qcb-table.qcb-projects :is(th, td):first-child { position: sticky; left: 0; z-index: 2; }
   .qcb-table td:first-child { background: var(--card); }
@@ -166,10 +174,11 @@
   .qcb-defects tr.nonumber td.it { grid-area: 1 / 1 / 2 / 3; font-size: 15px; font-weight: 700; }
   .qcb-defects td.now { grid-area: 1 / 3 / 2 / 5; justify-self: end; }
   .qcb-defects td.pr { grid-area: 2 / 1; } .qcb-defects td.kb { grid-area: 2 / 2; } .qcb-defects td.it { grid-area: 2 / 3; }
-  .qcb-defects td.q { grid-area: 2 / 4; } .qcb-defects td.q::after { content: " шт"; }
+  .qcb-defects td.q { grid-area: 2 / 4; justify-self: end; } .qcb-defects td.q::after { content: " шт"; }
   .qcb-defects :is(td.qcb-long, td.ctl, td.act) { grid-column: 1 / -1; }
   .qcb-defects :is(td.src, td.who, td.when) { color: var(--muted-foreground); }
   .qcb-defects td.src { grid-area: 6 / 1; } .qcb-defects td.who { grid-area: 6 / 2 / 7 / 4; } .qcb-defects td.when { grid-area: 6 / 4; }
+  .qcb-defects td.act { grid-row: 7; }
   .qcb-defects td.act .in { display: flex; padding-top: 6px; }
   .qcb-defects td.act .in > button { flex: 1; min-height: 44px; }
   .qcb-defects .row-action-open { min-width: 44px; height: 44px; border-color: var(--border); }

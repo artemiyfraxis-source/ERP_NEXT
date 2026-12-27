@@ -620,3 +620,9 @@ it("says the box rejects are not read and still shows the items and the count", 
   expect(screen.getAllByRole("row")).toHaveLength(3);   // шапка, названное изделие и остаток со счётом
   expect(screen.queryByText("Брака и доработки нет")).not.toBeInTheDocument();
 });
+
+it("shortens the box code by the project and the КБ of its own columns and keeps the whole code in the hint", () => {
+  tab([row({ box_code: "831К·КБ4·26.12·С01·3", pieces: { ...ZERO, rework: 1 }, rework_boxes: [] })]);
+  const box = within(line("Б-0047", REWORK)).getByText("коробка 26.12·С01·3");
+  expect(box).toHaveAttribute("title", "коробка 831К·КБ4·26.12·С01·3");
+});

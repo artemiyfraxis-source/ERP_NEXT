@@ -204,7 +204,7 @@ export function defectRows(groups: QcBoardGroup[], projects: QcProject[], reject
         defect: defect.character, place: defect.description, who: defect.operator, at: group.handed_at });
     } else if (group.kind === "box_reject" && group.rejection) {
       const reject = group.rejection;
-      rows.push({ ...base, key: group.key, state: "pending", kind: "box", number: reject.defect_number ?? "", product: reject.box ? `коробка ${reject.box}` : "", title: "",
+      rows.push({ ...base, key: group.key, state: "pending", kind: "box", number: reject.defect_number ?? "", ...boxProduct(reject.box, base.project, base.kb),
         pieces: reject.rejected, defect: reject.character, place: reject.description, who: reject.inspector ?? "", at: group.handed_at, byItems: byItems.has(reject.id) });
     } else if (group.kind === "items" && group.task) {
       for (const item of group.items) {
@@ -221,8 +221,8 @@ export function defectRows(groups: QcBoardGroup[], projects: QcProject[], reject
   for (const entry of rejections ? reworkRows(rejections, projects, now) : []) {
     const { row, counts } = entry;
     const waiting = row.rework_boxes?.find((box) => !box.inspected);
-    const base = { kind: "box" as const, number: row.defect_number ?? "", project: entry.project, kb: entry.kb, taskId: row.task_id ?? "", title: "",
-      product: row.box_code || row.box_number ? `коробка ${row.box_code || row.box_number}` : "", defect: row.defect_character, place: row.defect_description,
+    const base = { kind: "box" as const, number: row.defect_number ?? "", project: entry.project, kb: entry.kb, taskId: row.task_id ?? "",
+      ...boxProduct(row.box_code || row.box_number || "", entry.project, entry.kb), defect: row.defect_character, place: row.defect_description,
       who: row.decision?.decided_by ?? "", at: row.decision?.decided_at ?? null, fullControl: entry.fullControl, byItems: Boolean(row.by_items), entry };
     for (const state of STATES) if (counts[state]) rows.push({ ...base, key: `${row.id}:${state}`, state, pieces: counts[state],
       ...(state === "rechecking" && waiting ? { waitingBox: { id: waiting.id, name: waiting.code || waiting.number } } : {}) });
@@ -239,6 +239,12 @@ export function defectRows(groups: QcBoardGroup[], projects: QcProject[], reject
   }
   const order: DefectFilter[] = ["pending", "rechecking", "rework", "closed"];
   return rows.sort((left, right) => order.indexOf(filterOf(left.state)) - order.indexOf(filterOf(right.state)) || (right.at ?? "").localeCompare(left.at ?? ""));
+}
+
+/** «коробка 27.12·С01·4»: проект и КБ, с которых начинается код коробки, уже стоят в своих колонках; код целиком — в подсказке. */
+function boxProduct(code: string, project: string, kb: string): { product: string; title: string } {
+  const head = `${project}·${kb}·`;
+  return code ? { product: `коробка ${code.startsWith(head) ? code.slice(head.length) : code}`, title: `коробка ${code}` } : { product: "", title: "" };
 }
 
 const inFilter = (row: DefectRow, filter: DefectFilter) => filter === "open" ? filterOf(row.state) !== "closed" : filterOf(row.state) === filter;

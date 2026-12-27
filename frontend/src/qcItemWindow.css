@@ -5,7 +5,7 @@
 .qci > :not(.qci-head, .qci-facts, .qci-foot) { margin-left: 16px; margin-right: 16px; }
 .qci > :is(.warning-inline, .error-banner, .success-banner) { margin-top: 0; margin-bottom: 0; }
 .qci > .empty { margin-top: 24px; margin-bottom: 24px; }
-.page-window .qci > .qci-head:first-child { top: 0; flex-wrap: wrap; justify-content: flex-start; gap: 8px 12px; margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.page-window .qci > .qci-head:first-child { top: 0; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px 12px; margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--border); }
 .qci-head :is(h2, h3) { margin: 0; font-size: 18px; font-weight: 700; white-space: nowrap; }
 .qci-spacer { flex: 1; }
 .qci-tag { display: inline-block; padding: 1px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; line-height: 18px; background: var(--panel-soft); color: var(--seg-fg); border: 1px solid var(--border); }
@@ -15,7 +15,7 @@
 /* Отгружено без решения ОТК: тот же приглушённый тон, что колонка «Без ОТК», и одна тихая строка вместо формы. */
 .qci-tag.muted { color: var(--fg-gray-7); }
 .qci-nav { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted-foreground); white-space: nowrap; }
-.qci-facts { display: flex; flex-wrap: wrap; gap: 4px 24px; margin-top: -10px; padding: 8px 16px; border-bottom: 1px solid var(--border); background: var(--panel-soft); font-size: 13px; }
+.qci-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 24px; margin-top: -10px; padding: 8px 16px; border-bottom: 1px solid var(--border); background: var(--panel-soft); font-size: 13px; }
 .qci-facts .link-button { padding: 0; font-size: 13px; font-weight: 600; }
 /* Чем плохо — до замера и чек-листа. */
 .qci-why { display: grid; gap: 2px; padding: 8px 12px; border-left: 3px solid var(--border); border-radius: 0 8px 8px 0; background: var(--panel-soft); font-size: 14px; }
@@ -117,7 +117,7 @@
 @media (max-width: 1180px), (pointer: coarse) {
   .qci-foot button, .qci-carried, .qci-seg button, .qc-result-actions input, .qci .qci-checks select { min-height: 44px; }
   .qci-vna-actions :is(.link-button, .small) { min-height: 40px; display: inline-flex; align-items: center; }
-  .qci-facts .link-button { min-height: 40px; }
+  .qci-facts .link-button, .page-window .qci .qci-checks td > .link-button { min-height: 40px; }
 }
 /* Узкая правая часть (1024) и телефон: строка чек-листа — столбиком. */
 @media (max-width: 1180px) {
@@ -129,6 +129,8 @@
   .qci .qci-checks tr:not(.qci-done) td.num { display: none; }
   .qci .qci-checks tr.qci-done { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title result"; }
   .qci .qci-checks tr.qci-done td.num { display: none; }
+  /* «×» — в углу первой строки, переход между изделиями — под номером. */
+  .qci-frame .qci-nav { order: 1; flex: 1 0 100%; }
   .qci-exec-cols { columns: 1; }
   .qci-strip { flex-direction: column; }
   .qci-strip > *, .qcwp-pane .qci-vna { flex: none; }
@@ -170,6 +172,13 @@
 .page-window .qcwp .qcp-table.qcwp-table col.c-box { width: 172px; }
 .page-window .qcwp .qcp-table.qcwp-table col.c-qty { width: 44px; }
 .page-window .qcwp .qcp-table.qcwp-table col.c-time { width: 100px; }
+/* Планшет 1024: КБ — строкой сверху, список уже. */
+@media (max-width: 1180px) {
+  .page-window .qcwp .qcwp-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .qcwp-split { grid-template-columns: 316px minmax(0, 1fr); }
+  .page-window .qcwp .qcp-table.qcwp-table col.c-serial { width: 112px; }
+  .page-window .qcwp .qcp-table.qcwp-table col.c-state { width: 140px; }
+}
 .qcwp-main .qcwp-bar .qcwp-task { align-self: center; padding: 0 4px; }
 
 /* Строка про загрузку замеров: одна спокойная строка, подробности — по «Подробнее». */
