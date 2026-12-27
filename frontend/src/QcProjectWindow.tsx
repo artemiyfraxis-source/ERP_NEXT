@@ -272,7 +272,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
     if (taskId === kbTask) return;
     setKbTask(taskId); setTools({}); setLengths({}); setLocalNotice(""); setScanNote("");
   }
-  // Поздний ответ скана не уводит с изделия, которое контролёр успел выбрать сам.
+  // Поздний ответ скана не уводит с изделия, которое контролёр успел выбрать сам или скан с доски открыл после него.
   const pickRun = useRef(0);
   /** Выбор самим контролёром (строка, скан): итог прошлого дела уходит. */
   function userPick(next: Picked | null) {
@@ -283,7 +283,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   useEffect(() => {
     if (!highlight) return;
     if (highlightTask && project.kbs.some((entry) => entry.task_id === highlightTask)) enterKb(highlightTask);
-    setPicked({ kind: "serial", id: highlight });
+    pickRun.current += 1; setPicked({ kind: "serial", id: highlight });
   }, [highlight, highlightTask]);
   // Коробка со скана доски ищется, пока не найдена или контролёр не выбрал сам (`soughtDone`).
   const [soughtDone, setSoughtDone] = useState<typeof highlightBox>(null);
@@ -292,6 +292,8 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   const soughtPast = sought && project.kbs.some((entry) => entry.task_id === highlightTask && entry.batch)
     ? (board.batch_history ?? []).find((entry) => entry.task_id === highlightTask && entry.box === sought.name) : undefined;
   const missedBox = sought && !soughtGroup && !soughtPast ? sought : null;
+  // Только сам скан коробки: перечитанная доска (этот же скан, коробка всё ещё не найдена) скан в окне не отменяет.
+  useEffect(() => { if (highlightBox) pickRun.current += 1; }, [highlightBox]);
   useEffect(() => {
     if (!sought) return;
     enterKb(highlightTask);
@@ -370,16 +372,19 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
     if (box) { userPick({ kind: "box", key: box.key }); setScan(""); return; }
     setScanning(true);
     const run = pickRun.current;
+    // Ответ опоздал: его текст уходит из поля, набранное после него остаётся — иначе следующий скан допишется к старому.
+    const forget = () => setScan((current) => (current.startsWith(scan) ? current.slice(scan.length) : current));
     try {
       const search = async (value: string) => (await qualityApi.scan(value)).items.filter((match) => project.kbs.some((entry) => entry.task_id === match.task_id));
       let found = await search(typed);
       if (!found.length && typed !== text) found = await search(text);
-      if (run !== pickRun.current) return;
+      if (run !== pickRun.current) { forget(); return; }
       if (found.length === 1) {
         enterKb(found[0].task_id); userPick({ kind: "serial", id: found[0].serial_id }); setScan("");
       } else setScanNote(found.length ? `«${text}» — несколько изделий, уточните номер` : `«${text}» — в проекте ${projectLabel(project.project)} такого изделия нет`);
     } catch (reason) {
-      if (run === pickRun.current) setScanNote(reason instanceof Error ? reason.message : "Поиск изделия не выполнен");
+      if (run !== pickRun.current) forget();
+      else setScanNote(reason instanceof Error ? reason.message : "Поиск изделия не выполнен");
     } finally {
       setScanning(false);
     }

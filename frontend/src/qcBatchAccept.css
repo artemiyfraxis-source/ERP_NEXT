@@ -13,6 +13,9 @@
 .qca .qca-table { min-width: 0; overflow-x: auto; }
 .qca .qca-head h2 { min-width: 0; }
 .qca .qca-body > .qca-msg { margin: 0; }
+/* «Где и что именно» — измеренное и требование целиком: место есть, а поле его не занимало. */
+@media (min-width: 1181px) { .qca .qca-table th.c-loc { width: 340px; } }
+@media (min-width: 1600px) { .qca .qca-table th.c-loc { width: 36%; } }
 /* 1024: все колонки до «Решения» видны без прокрутки; у́же (или с колонками прозвонки, изоляции) — таблица едет сама. */
 @media (max-width: 1180px) {
   .qca .qca-table table:has(.c-dec) { min-width: 930px; }

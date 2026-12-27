@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { LEGACY_BORDER, QcItemPanel, QcItemWindow, acceptProblems, checkPoints, dimensionDefect, lossCriterion, lossLine, remainingText, splitGaps, vswrDefectText, vswrLine } from "./QcItemWindow";
+import { LEGACY_BORDER, QcItemPanel, QcItemWindow, acceptProblems, checkPoints, dimensionDefect, lossCriterion, lossDefectText, lossLine, measureDefects, remainingText, splitGaps, vswrDefectText, vswrLine } from "./QcItemWindow";
 import { productionApi, type ProductionInstrument, type VswrTaskOverview } from "./api";
 import { qualityApi, type QcItemCard, type QcItemCheck } from "./qualityApi";
 import { setRightsPrincipal } from "./rights";
@@ -437,8 +437,6 @@ it("writes the defect text from the real values: «>» only when the peak is abo
   expect(bare).not.toContain(">");
   expect(bare).toContain("1,25");
   expect(bare).toContain("предел стенда");
-  expect(text({ ...vswr, max_vswr: 1.1, max_vswr_mhz: 5997, norm_vswr_max: 1.5, verdict: "fail", loss_verdict: "fail" },
-    { after: 4, norm_db: 1.5, reason: "", source: "", peak_db: 1.9, peak_mhz: 5997, verdict: "fail", verdict_name: "не годно" })).toBe("Затухание 1,9 дБ при 5 997 МГц > 1,5 дБ; КСВН 1,1 при 5 997 МГц, норма ≤ 1,5");
 });
 
 // QUALITY-14: «Чем» — по виду проверки.
@@ -897,4 +895,39 @@ it("keeps the number and the decision of a former reject: «как есть» an
   cleanup();
   open(rejected({ state: "waiting", state_name: "Ждёт ОТК", can_check: true, disposition: "Доработка" }));
   expect(await screen.findByLabelText("Брак изделия")).toHaveTextContent("До доработки: Б-000009-1");
+});
+
+// Проверка #1716: код — по виду проверки из плана изделия; одно затухание — не «КСВН вне нормы».
+const PLAN = [{ code: "5.8.2", section: "5.8", defect: "Затухание сборки выше нормы", criterion: "", class: "Критический" },
+  { code: "5.8.1", section: "5.8", defect: "КСВН вне нормы", criterion: "", class: "Критический" }];
+const lossOf = (verdict: "pass" | "fail") => ({ after: 4, norm_db: 1.5, reason: "", source: "", peak_db: 1.9, peak_mhz: 5997, verdict, verdict_name: "" });
+const plain = (rows: ReturnType<typeof measureDefects>) => rows.map((row) => ({ code: row.code, description: row.description.replace(/\s/g, " ") }));
+const VSWR_ROW = { code: "5.8.1", description: "КСВН 2,31 при 9 400 МГц > 1,99" };
+const LOSS_ROW = { code: "5.8.2", description: "Затухание 1,9 дБ при 5 997 МГц > 1,5 дБ" };
+
+it("offers the defect of the check that failed: VSWR, attenuation, or both", () => {
+  const low = { ...failedVswr, max_vswr: 1.2 };
+  expect(plain(measureDefects({ ...failedVswr, loss_verdict: "pass" }, lossOf("pass"), PLAN))).toEqual([VSWR_ROW]);
+  expect(plain(measureDefects({ ...low, loss_verdict: "fail" }, lossOf("fail"), PLAN))).toEqual([LOSS_ROW]);
+  expect(plain(measureDefects({ ...failedVswr, loss_verdict: "fail" }, lossOf("fail"), PLAN))).toEqual([VSWR_ROW, LOSS_ROW]);
+  // КСВН выше нормы, но в пределах погрешности ВАЦ — годен: не прошло только затухание.
+  expect(plain(measureDefects({ ...failedVswr, max_vswr: 2, loss_verdict: "fail", verdict_reason: "КСВН 2 при норме 1,99, погрешность ВАЦ ±0,02" }, lossOf("fail"), PLAN))).toEqual([LOSS_ROW]);
+  expect(measureDefects({ ...failedVswr, verdict: "pass" }, lossOf("pass"), PLAN)).toEqual([]);
+  expect(measureDefects(null, null, PLAN)).toEqual([]);
+});
+
+it("offers attenuation without a code when the plan has none, and reads an old answer without `loss_verdict`", () => {
+  expect(measureDefects({ ...failedVswr, max_vswr: 1.2 }, lossOf("fail"), [PLAN[1]])).toEqual([{ code: null, name: "Затухание сборки выше нормы", description: lossDefectText(lossOf("fail")) }]);
+  expect(plain(measureDefects(failedVswr, null, PLAN))).toEqual([VSWR_ROW]);
+  expect(lossDefectText(null)).toBe("затухание выше нормы");
+});
+
+it("puts an attenuation-only failure into the reject window under its own name", async () => {
+  vi.spyOn(qualityApi, "defectCatalogue").mockRejectedValue(new Error("offline"));
+  open(card({ vswr: { ...failedVswr, max_vswr: 1.2, loss_verdict: "fail" }, loss: lossOf("fail"), defects: PLAN }, { version: 2, state: "open" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Брак…" }));
+  const reject = await screen.findByRole("dialog", { name: "Брак · FRX.831К.КБ1.3" });
+  const rows = within(within(reject).getByRole("list")).getAllByRole("listitem");
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toHaveTextContent("5.8.2 Затухание сборки выше нормы");
 });

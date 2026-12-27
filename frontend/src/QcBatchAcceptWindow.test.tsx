@@ -267,3 +267,17 @@ it("sends the reject decision to the tab where it is really taken", async () => 
   expect(await screen.findByText(/решение по нему на доске ОТК, вкладка «Брак — решение»/)).toBeInTheDocument();
   expect(screen.queryByText(/Ресурсном планировании/)).not.toBeInTheDocument();
 });
+
+it("offers every failed check of a blocked item, a size without an STO code under the name of the check", async () => {
+  const card = makeCard();
+  card.items[2] = { ...card.items[2], blocked: "«Размеры» — не годно", suggest: null,
+    suggestions: [{ code: "5.8.1", name: "КСВН вне нормы", location: "1,82 > 1,70" }, { code: null, name: "Размеры — не годно", location: "510 мм; требование: длина 500 мм" }] } as (typeof card.items)[number];
+  show(card);
+  const post = vi.spyOn(qualityApi, "postBatchAccept").mockResolvedValue({ accepted: 2, rework: 1, rejected: 0, unmeasured: 0, defect_numbers: [], passport: "" });
+  const submit = await screen.findByRole("button", { name: "Принять 2 шт · доработка 1 · брак 0" });
+  expect(submit).toBeEnabled();
+  expect(screen.getByRole("row", { name: /КБ4\.3/ })).toHaveTextContent("5.8.1 КСВН вне нормы +1");
+  fireEvent.click(submit);
+  await waitFor(() => expect(post).toHaveBeenCalledWith("t4", 7, [{ serial_id: "s3", decision: "rework", defects: [
+    { code: "5.8.1", location: "1,82 > 1,70" }, { code: null, name: "Размеры — не годно", location: "510 мм; требование: длина 500 мм" }] }], expect.any(Array)));
+});

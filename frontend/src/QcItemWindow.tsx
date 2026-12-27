@@ -25,16 +25,31 @@ export function vswrLine(vswr: QcVswr): string {
 }
 
 /** Текст дефекта «КСВН вне нормы» из РЕАЛЬНЫХ значений замера и нормы: «> норма» — только когда пик выше нормы; иначе причина
- *  сервера (полоса замера не покрывает норму, затухание), а не выдуманное сравнение. */
-export function vswrDefectText(vswr: QcVswr, loss?: QcLoss | null): string {
+ *  сервера (полоса замера не покрывает норму), а не выдуманное сравнение. */
+export function vswrDefectText(vswr: QcVswr): string {
   const peak = `КСВН ${num(vswr.max_vswr)} при ${num(vswr.max_vswr_mhz, 0)} МГц`;
   const norm = vswr.norm_vswr_max;
   if (norm != null && vswr.max_vswr > norm) return `${peak} > ${num(norm)}`;
   if (vswr.verdict_reason) return `${peak}${norm != null ? `, норма ≤ ${num(norm)}` : ""}: ${vswr.verdict_reason}`;
-  if (vswr.loss_verdict === "fail" && loss?.peak_db != null) {
-    return `Затухание ${num(loss.peak_db)} дБ${loss.peak_mhz != null ? ` при ${num(loss.peak_mhz, 0)} МГц` : ""}${loss.norm_db != null ? ` > ${num(loss.norm_db, 1)} дБ` : ""}; ${peak}${norm != null ? `, норма ≤ ${num(norm)}` : ""}`;
-  }
   return `${peak}${norm != null ? `, норма ≤ ${num(norm)}` : ""}${vswr.stand_note ? `; ${vswr.stand_note}` : ""}`;
+}
+
+/** Текст дефекта «Затухание выше нормы»: измеренное число и норма; числа нет (старый замер) — без него. */
+export const lossDefectText = (loss?: QcLoss | null): string => loss?.peak_db == null ? "затухание выше нормы"
+  : `Затухание ${num(loss.peak_db)} дБ${loss.peak_mhz != null ? ` при ${num(loss.peak_mhz, 0)} МГц` : ""}${loss.norm_db != null ? ` > ${num(loss.norm_db)} дБ` : ""}`;
+
+/** Дефекты негодного замера — по виду проверки, что не прошла: КСВН, затухание или оба; код — из плана изделия (СТО, разд. 5.8).
+ *  «Не годен» замер и по одному затуханию: тогда КСВН выше нормы в пределах погрешности ВАЦ — не дефект (причина сервера
+ *  «КСВН … при норме …», а не «… выше нормы …», `decide_by_rule`). */
+export function measureDefects(vswr: QcVswr | null, loss: QcLoss | null | undefined, defects: QcItemCard["defects"]): DefectPrefill[] {
+  if (vswr?.verdict !== "fail") return [];
+  const planned = (kind: RegExp) => defects.find((row) => /^5\.8(\.|$)/.test(row.section) && kind.test(row.defect))?.code;
+  const lossFailed = (vswr.loss_verdict ?? loss?.verdict) === "fail";
+  const over = vswr.norm_vswr_max != null && vswr.max_vswr > vswr.norm_vswr_max && !/КСВН [\d,]+ при норме/.test(vswr.verdict_reason ?? "");
+  return [
+    ...(over || !lossFailed ? [{ code: planned(/КСВН/i) ?? vswrDefectCode(defects), description: vswrDefectText(vswr) }] : []),
+    ...(lossFailed ? [{ code: planned(/затухан/i) ?? null, name: "Затухание сборки выше нормы", description: lossDefectText(loss) }] : []),
+  ];
 }
 
 /** «≤ 2,4 дБ» — критерий строки «Затухание»; нормы нет (в замере или в ЭТК) — «норма не задана (причина)». */
@@ -83,7 +98,8 @@ const byBatchOnly = (check: QcItemCheck) => check.value === "партией" && 
 const notCheckedText = (check: QcItemCheck) => `принято партией, ${NEEDS_INSTRUMENT.has(check.kind) ? "не измерялось" : "отдельно не проверялось"}`;
 
 /** Дефект из «Размеров — не годно»: измеренное значение и требование строки. Код СТО — только когда вид размера назван
- *  однозначно и код есть в плане изделия; иначе дефект без кода, под именем самой проверки. */
+ *  однозначно и код есть в плане изделия; иначе дефект без кода, под именем самой проверки. То же правило у «Принять партию»
+ *  на сервере (`qc_items.dimension_defect`). */
 export function dimensionDefect(check: Pick<QcItemCheck, "title" | "criterion" | "value">, defects: QcItemCard["defects"]): DefectPrefill {
   const criterion = criterionText(check.criterion);
   const text = `${check.title} ${criterion}`.toLocaleLowerCase("ru");
@@ -436,9 +452,9 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
     if (workplace) onNavigate?.(serialId);
   }
 
-  // Предложенные дефекты — из каждой проверки «не годно» с измеренным значением: КСВН, затем «Размеры».
+  // Предложенные дефекты — из каждой проверки «не годно» с измеренным значением: КСВН, затухание, «Размеры».
   const defectPrefill: DefectPrefill[] = card ? [
-    ...(card.vswr?.verdict === "fail" ? [{ code: vswrDefectCode(card.defects), description: vswrDefectText(card.vswr, card.loss) }] : []),
+    ...measureDefects(card.vswr, card.loss, card.defects),
     ...card.checks.filter((check) => check.kind === "dimensions" && check.result === "fail").map((check) => dimensionDefect(check, card.defects)),
   ].slice(0, MAX_DEFECTS) : [];
   // Реестр не пришёл (отказ, пусто): замер не должен быть невозможен — список из приборов задания и ВАЦ стенда.

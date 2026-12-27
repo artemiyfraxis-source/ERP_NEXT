@@ -130,6 +130,9 @@
 @media (max-width: 640px) {
   .qcwp-pane .qci-pane .qci-strip { flex-direction: column; }
   .qcwp-bar .qcwp-accept-why.line { text-align: left; }
+  /* «Сдано» у коробки стоит в её сводке под списком: в 358 px колонка обрывалась на «26.». */
+  .qcwp-table .qcp-boxes tr:not(.qcb-empty) > :nth-child(4), .qcwp-table .qcp-boxes col.c-time { display: none; }
+  .page-window .qcwp .qcp-table.qcwp-table .qcp-boxes col.c-box { width: auto; }
   .qcwp-pane .qci-pane .qci-strip > * { flex: none; }
   .qcwp-pane .qci-pane .qci-vna, .qcwp-pane .qci-pane .qci-tile + .qci-tile { border-left: 0; border-top: 1px solid var(--border); }
 }

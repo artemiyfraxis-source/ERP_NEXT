@@ -799,3 +799,77 @@ it("ignores a late scan answer once the inspector has picked another item", asyn
   await act(async () => { give({ items: [{ serial_id: "s5", task_id: "t4" }] as never[] }); });
   expect(screen.getByTestId("pane")).toHaveTextContent("изделие s1");
 });
+
+/** Скан в окне, ответ которого придёт, когда его позовут; дальше сервер находит изделие по номеру. */
+function slowScan() {
+  let give: (value: { items: never[] }) => void = () => undefined;
+  const scan = vi.spyOn(qualityApi, "scan").mockReturnValueOnce(new Promise((resolve) => { give = resolve; }))
+    .mockImplementation((query) => Promise.resolve({ items: (query === "FRX.831К.КБ4.4" ? [{ serial_id: "s4", task_id: "t4" }] : []) as never[] }));
+  return { scan, late: () => act(async () => { give({ items: [{ serial_id: "s5", task_id: "t4" }] as never[] }); }) };
+}
+const scanInput = () => screen.getByRole("searchbox", { name: "Скан или номер в проекте" });
+const type = (value: string) => { fireEvent.change(scanInput(), { target: { value } }); };
+
+it("empties the scan field after a late answer, so the next scan is searched clean", async () => {
+  const { scan, late } = slowScan();
+  show();
+  await table();
+  type("FRX.831К.КБ4.5");
+  fireEvent.submit(scanInput());
+  fireEvent.click(rowOf(1));
+  await late();
+  expect(scanInput()).toHaveValue("");
+  type(`${(scanInput() as HTMLInputElement).value}FRX.831К.КБ4.4`);   // сканер дописывает к тому, что в поле
+  fireEvent.submit(scanInput());
+  await waitFor(() => expect(screen.getByTestId("pane")).toHaveTextContent("изделие s4"));
+  expect(scan).toHaveBeenLastCalledWith("FRX.831К.КБ4.4");
+});
+
+it("keeps what was scanned into the field while the late answer was on its way, and clears it after a late failure too", async () => {
+  const { late } = slowScan();
+  show();
+  await table();
+  type("FRX.831К.КБ4.5");
+  fireEvent.submit(scanInput());
+  fireEvent.click(rowOf(1));
+  type("FRX.831К.КБ4.5FRX.831К.КБ4.4");
+  await late();
+  expect(scanInput()).toHaveValue("FRX.831К.КБ4.4");
+  let fail: (reason: Error) => void = () => undefined;
+  vi.spyOn(qualityApi, "scan").mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+  fireEvent.submit(scanInput());
+  fireEvent.click(rowOf(2));
+  await act(async () => { fail(new Error("Нет связи с ERP")); });
+  expect(scanInput()).toHaveValue("");
+  expect(screen.queryByText("Нет связи с ERP")).not.toBeInTheDocument();
+});
+
+it("does not let a late scan answer of the window override an item or a box scanned on the board after it", async () => {
+  const base = { project: project([kb()]), canQuality: true, close: vi.fn(), onOpenTask: vi.fn(), onOpenBatch: vi.fn() };
+  const first = slowScan();
+  const { rerender, unmount } = render(<QcProjectWindow {...base} board={board()} />);
+  await table();
+  type("FRX.831К.КБ4.5");
+  fireEvent.submit(scanInput());
+  rerender(<QcProjectWindow {...base} board={board()} highlight="s1" highlightTask="t4" />);
+  await first.late();
+  expect(screen.getByTestId("pane")).toHaveTextContent("изделие s1");
+  unmount();
+  const second = slowScan();
+  const box = { id: "gone", name: "К-900", missed: "Коробка К-900: что с ней. В этом окне она не выбрана" };
+  const again = render(<QcProjectWindow {...base} board={board()} />);
+  await table();
+  type("FRX.831К.КБ4.5");
+  fireEvent.submit(scanInput());
+  again.rerender(<QcProjectWindow {...base} board={board()} highlightTask="t4" highlightBox={box} />);
+  await second.late();
+  expect(screen.getByRole("alert")).toHaveTextContent("Коробка К-900");
+  expect(screen.queryByTestId("pane")).not.toBeInTheDocument();
+  // Скан в окне после скана коробки — свежее него: перечитанная доска его не отменяет.
+  const third = slowScan();
+  type("FRX.831К.КБ4.5");
+  fireEvent.submit(scanInput());
+  again.rerender(<QcProjectWindow {...base} board={board()} highlightTask="t4" highlightBox={box} />);
+  await third.late();
+  expect(screen.getByTestId("pane")).toHaveTextContent("изделие s5");
+});
