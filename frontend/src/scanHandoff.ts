@@ -1,5 +1,6 @@
-import { useRef, type KeyboardEvent } from "react";
+import { useEffect, useRef, type KeyboardEvent, type RefObject } from "react";
 import { SCAN_PAUSE_MS, SCAN_TAIL_MS } from "./PageWindow";
+import { SCAN_MAX_LENGTH, ScanReader } from "./scanKeys";
 
 /* Скан, пришедший не в то поле: фокус и сам код уходят в поле набора окна (`data-kit-scan`). */
 
@@ -90,4 +91,58 @@ export function useMenuScanGuard(close: () => void, trigger: { current: HTMLElem
     },
     onKeyUpCapture: (event: KeyboardEvent) => { if (event.key === " " && burst.pending()) event.preventDefault(); },
   };
+}
+
+/** Поле, которое само ждёт скан: набранное в него печатается как всегда, но код берётся из очереди клавиш сканера, а не из
+    поля — слова поиска, стоявшие там раньше, к коду не приклеиваются. */
+const SCAN_FIELD = "[data-kit-scan], [data-scan-field]";
+/** Где печатают руками: клавиши — этого поля. Галочка и кнопка-`input` полем не считаются: скан после щелчка по ним — скан. */
+const TYPED_FIELD = "input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=reset], [type=file], [type=range]), "
+  + "textarea, select, [contenteditable]:not([contenteditable=false])";
+
+/** Сверху другое окно (не то, где лежит `root`), всплывашка, меню или список: клавиши — их. */
+export function layerOver(root: Element | null): boolean {
+  const windows = Array.from(document.querySelectorAll<HTMLElement>("[data-page-window]")).filter((node) => !node.hidden);
+  const top = windows[windows.length - 1];
+  if (top && !(root && top.contains(root))) return true;
+  return document.querySelector("[role=dialog]:not(.page-window), [role=menu], [role=listbox]") !== null;
+}
+
+/** Скан ловится везде в окне (или на странице), где бы ни стоял фокус: после «Взять», после щелчка по галочке, мимо поля.
+    Очередь клавиш в темпе сканера и следом Enter или Tab (`ScanReader`) уходит в `onScan`, а сами клавиши конца — и второй
+    конец следом — ничего не нажимают и фокус не уводят. Поле, где печатают руками, окно поверх, меню и всплывашка держат
+    свои клавиши сами. `windowRef` — узел внутри окна, которое слушает; без него слушает страница, пока окон нет. */
+export function useScanAnywhere(onScan: (code: string) => void, enabled: boolean, windowRef?: RefObject<Element | null>) {
+  const handler = useRef(onScan);
+  handler.current = onScan;
+  useEffect(() => {
+    if (!enabled) return;
+    const keys = new ScanReader();
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      const field = event.target instanceof Element ? event.target.closest(TYPED_FIELD) : null;
+      const own = Boolean(field?.matches(SCAN_FIELD));
+      if ((field && !own) || layerOver(windowRef?.current ?? null)) { keys.forget(); return; }
+      const key = keys.read(event);
+      if (!key) return;
+      // Пробел и «/» внутри кода не нажимают кнопку в фокусе и не открывают поиск браузера; в своём поле — печатаются.
+      if (key.sign) { if (!own && key.code.length > 1) event.preventDefault(); return; }
+      if (!key.end || !(key.scanned || key.sinceEnd <= SCAN_TAIL_MS)) return;
+      event.preventDefault(); event.stopImmediatePropagation();
+      if (!key.scanned) return;
+      keys.take(event);
+      const code = key.code.trim();
+      if (code && code.length <= SCAN_MAX_LENGTH) handler.current(code);
+    };
+    window.addEventListener("keydown", onKey, true);  // раньше кнопок и сторожей под фокусом: скан принимает кто-то один
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [enabled, windowRef]);
+}
+
+/** После нажатия кнопки, которая записывает: фокус с неё уходит — Enter сканера её не повторит. На планшете — просто с
+    кнопки (поле открыло бы экранную клавиатуру поверх таблицы), иначе — в поле набора окна. */
+export function leaveButton() {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || active === document.body) return;
+  const coarse = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+  if (coarse) active.blur(); else focusScan(active);
 }

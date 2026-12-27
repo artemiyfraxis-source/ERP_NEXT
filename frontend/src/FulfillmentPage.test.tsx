@@ -6,7 +6,7 @@ import type { FulfillmentRequest, Principal } from "./api";
 import { capturePrintFrames } from "./testPrintFrames";
 import { STAFF_PATH, staffResponse } from "./fulfillmentTestStaff";
 
-/** Чип КБ по видимому тексту; имя вкладки кончается словом состояния («КБ1 ✓ — можно выдать»). */
+/** Чип КБ по видимому тексту; имя вкладки кончается словом состояния («КБ1 ✓ — набрано»). */
 const chip = (text: string) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} — `);
 
 const principal: Principal = {
@@ -957,19 +957,19 @@ it("counts a line «нет на складе» as waiting on its КБ chip and n
   expect(within(tabs).getByRole("tab", { name: chip("КБ1 ✓") })).toBeInTheDocument();
   expect(within(tabs).getByRole("tab", { name: chip("КБ2 · ждут 1 (нет 1)") })).toBeInTheDocument();
   const rows = screen.getAllByRole("row").filter((row) => row.hasAttribute("data-kit-item"));
-  // «Весь заказ» — одна строка на позицию, КБ столбцами: КБ1 взята («есть, не заведено») — можно выдать, КБ2 ждёт с отметкой —
+  // «Весь заказ» — одна строка на позицию, КБ столбцами: КБ1 взята («есть, не заведено») — набрано, КБ2 ждёт с отметкой —
   // «нет», не «есть»; примечание строки называет и то, и другое не цветом.
   expect(rows).toHaveLength(1);
   const cells = [...rows[0].querySelectorAll("td.kit-kb")];
   expect(cells.map((cell) => [cell.getAttribute("data-kb"), cell.getAttribute("aria-label")])).toEqual([
-    ["ready", "КБ1: нужно 4 шт — можно выдать (есть, не заведено)"],
+    ["ready", "КБ1: нужно 4 шт — набрано (есть, не заведено)"],
     ["none", "КБ2: нужно 4 шт — нет на складе (отмечено)"],
   ]);
-  expect(within(tabs).getByRole("tab", { name: "КБ1 ✓ — можно выдать" })).toHaveAttribute("data-kb", "ready");
+  expect(within(tabs).getByRole("tab", { name: "КБ1 ✓ — набрано" })).toHaveAttribute("data-kb", "ready");
   expect(within(tabs).getByRole("tab", { name: "КБ2 · ждут 1 (нет 1) — нет" })).toHaveAttribute("data-kb", "none");
   // Брать со склада нечего — главной кнопки «Взять отмеченные (0)» нет, вместо неё сказано почему.
   expect(screen.queryByRole("button", { name: /^Взять отмеченные/ })).not.toBeInTheDocument();
-  expect(screen.getByText("Со склада взять нечего: не найдено 1 поз.")).toBeInTheDocument();
+  expect(screen.getByText("Со склада больше взять нечего: ждут 1 поз.")).toBeInTheDocument();
 });
 
 it("picks several lots for every КБ at once, previews the FIFO split and reports what was assigned", async () => {
