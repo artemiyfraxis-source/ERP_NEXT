@@ -11,8 +11,8 @@ flatbed scans as a sheet of its own) and a page nobody read are none.
 The question is sticky for the document: a page any reading once called a stranger stays one in every later reading of a file it
 is in, and in every file glued with it — nobody's second reading takes it back, it costs one press. A page is known by the file
 it came in and its number there; the stored answer keeps, beside what the screen gets, what the file was glued of and which
-pages are strangers with the names of their rows (`KEPT`, taken off by `job_view`). When its job is old enough to be purged, the answer shrinks to that record (`marker`): the
-question stays, the text of the document does not."""
+pages are strangers with the names of their rows (`KEPT`, taken off by `job_view`). When its job is old enough to be purged, the answer
+shrinks to that record (`marker`): the question stays, the text of the document does not."""
 
 from __future__ import annotations
 

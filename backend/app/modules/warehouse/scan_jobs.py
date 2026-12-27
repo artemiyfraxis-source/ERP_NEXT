@@ -494,7 +494,7 @@ def _purge(session: Session, now: datetime) -> None:
     from .scan_foreign import marker  # it reads the jobs of this module
 
     old = and_(ScanJobRow.status.in_(FINISHED_STATUSES), ScanJobRow.finished_at < shop_ago(now, KEEP_FINISHED))
-    asked = ScanJobRow.result.contains('"strange"')
+    asked = ScanJobRow.result.contains('"strange": [')  # the key: a value that reads «strange» is followed by no colon
     session.execute(delete(ScanJobRow).where(old, ~asked))
     whole = session.execute(select(ScanJobRow.id, ScanJobRow.result).where(old, asked, ~ScanJobRow.result.startswith('{"document"'))
                             .order_by(ScanJobRow.id).with_for_update(skip_locked=True)).all()

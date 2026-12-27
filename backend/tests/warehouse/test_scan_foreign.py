@@ -341,6 +341,17 @@ def test_the_purge_leaves_a_marker_of_a_question_and_nothing_of_the_document(sho
     assert gone.status_code == 422 and "распознайте файл заново" in gone.text
 
 
+def test_a_row_that_reads_strange_is_purged_as_any_other(shop, api):  # noqa: F811
+    """The purge runs at every poll of an agent: an answer it took for a question would stop the scanners."""
+    admin, sessions = shop
+    model = api()
+    model.plan = [_reply({**PAGE_1, "lines": [{**PAGE_1["lines"][0], "article": "strange", "name": "strange"}]})]
+    assert _upload(admin, "1.pdf", _pdf(1))["lines"][0]["upd_name"] == "strange"
+    _a_month_later(sessions)
+    with sessions() as session:
+        assert session.query(ScanJobRow).count() == 0
+
+
 @pytest.mark.parametrize("start", ["С", "УС", "СУ"])
 @pytest.mark.parametrize("purged", [(0,), (1,), (0, 1, 2)], ids=["after the question", "after the reread", "every time"])
 def test_the_question_outlives_the_purge(shop, api, start, purged):  # noqa: F811
