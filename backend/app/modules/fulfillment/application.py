@@ -1898,7 +1898,23 @@ def _line_brief(line: FulfillmentLine, quantity: Decimal) -> dict:
 
 def issue_picked(command: IssueCommand, uow: UnitOfWork) -> PartialIssueResult:
     """«Выдать набранное» (owner 17.11.2026): a main kit at «Новая»/«Недоукомплектован» hands out the lines already
-    picked and leaves the rest to a «Довыдача», in one transaction.
+    picked and leaves the rest to a «Довыдача», in one transaction."""
+    with uow:
+        request = _versioned(command.request_id, command.expected_version, uow)
+        result = _hand_out_picked(request, command.actor, command.now, uow, {}, command.received_by)
+        uow.commit()
+        return result
+
+
+def _hand_out_picked(
+    request: FulfillmentRequest,
+    actor: Actor,
+    now: datetime,
+    uow: UnitOfWork,
+    lots: dict[UUID, StockLot],
+    receiver: Receiver,
+) -> PartialIssueResult:
+    """«Выдать набранное» of one kit inside the caller's unit of work (no commit).
 
     The open lines move into a new extra request of the same project and КБ unchanged — their lots and reserves too,
     so nothing moves on the warehouse for them (`FulfillmentRequest.remainder_of`). The main kit keeps the covered
@@ -1906,39 +1922,36 @@ def issue_picked(command: IssueCommand, uow: UnitOfWork) -> PartialIssueResult:
     used last (`handout_place`, no «готов к получению» message) and issued at once by `_hand_out` — the same
     reserve → списано and СПИСАНИЕ rows as any issue, for the covered lines only. A КБ with a quantity is refused
     before anything is written (`split_picked`): it goes out only in portions («Выдать на N шт»)."""
-    with uow:
-        request = _versioned(command.request_id, command.expected_version, uow)
-        kept, open_lines = request.split_picked()
-        key = f"partial-issue:{request.id}:v{request.version}"
-        extra = FulfillmentRequest.remainder_of(
-            request, open_lines,
-            number=uow.fulfillment.next_number(command.now.year),
-            source_idempotency_key=key,
-            source_fingerprint=sha256(key.encode("utf-8")).hexdigest(),
-            created_at=command.now,
-        ).stamped(command.now)
-        # The extra exists first (without lines), the open lines move over explicitly, then both are saved: the main
-        # kit no longer holds them, the extra holds them as they are.
-        uow.fulfillment.add(replace(extra, lines=()))
-        uow.fulfillment.move_lines([line.id for line in open_lines], request.id, extra.id)
-        uow.fulfillment.add(extra)
-        _audit(extra, "fulfillment.created", command.actor, command.now, {
-            "number": extra.number,
-            "reserved": sum(1 for line in extra.lines if line.reserved > 0),
-            "shortfall": extra.shortfall,
-            "from_request": request.number,
-            "partial_issue": True,
-        }, uow)
-        sent = _send_to_handout(kept, handout_place(kept, uow), command.actor, command.now, uow, notify=False)
-        issued = _hand_out(sent, command.actor, command.now, uow, {}, command.received_by, HandoutKind.PICKED)
-        _audit(issued, "fulfillment.issued_partial", command.actor, command.now, {
-            "issued": [_line_brief(line, line.issued) for line in issued.lines],
-            "moved": [_line_brief(line, line.requirement) for line in extra.lines],
-            "extra_id": str(extra.id),
-            "extra_number": extra.number,
-        }, uow)
-        uow.commit()
-        return PartialIssueResult(issued=issued, extra=extra)
+    kept, open_lines = request.split_picked()
+    key = f"partial-issue:{request.id}:v{request.version}"
+    extra = FulfillmentRequest.remainder_of(
+        request, open_lines,
+        number=uow.fulfillment.next_number(now.year),
+        source_idempotency_key=key,
+        source_fingerprint=sha256(key.encode("utf-8")).hexdigest(),
+        created_at=now,
+    ).stamped(now)
+    # The extra exists first (without lines), the open lines move over explicitly, then both are saved: the main
+    # kit no longer holds them, the extra holds them as they are.
+    uow.fulfillment.add(replace(extra, lines=()))
+    uow.fulfillment.move_lines([line.id for line in open_lines], request.id, extra.id)
+    uow.fulfillment.add(extra)
+    _audit(extra, "fulfillment.created", actor, now, {
+        "number": extra.number,
+        "reserved": sum(1 for line in extra.lines if line.reserved > 0),
+        "shortfall": extra.shortfall,
+        "from_request": request.number,
+        "partial_issue": True,
+    }, uow)
+    sent = _send_to_handout(kept, handout_place(kept, uow), actor, now, uow, notify=False)
+    issued = _hand_out(sent, actor, now, uow, lots, receiver, HandoutKind.PICKED)
+    _audit(issued, "fulfillment.issued_partial", actor, now, {
+        "issued": [_line_brief(line, line.issued) for line in issued.lines],
+        "moved": [_line_brief(line, line.requirement) for line in extra.lines],
+        "extra_id": str(extra.id),
+        "extra_number": extra.number,
+    }, uow)
+    return PartialIssueResult(issued=issued, extra=extra)
 
 
 # What «Выдать комплект» takes (owner 06.10.2026): a fully picked kit, sent to the handout point or not yet.
@@ -1972,46 +1985,114 @@ def _refuse_status(request: FulfillmentRequest) -> str:
     return f"заявку «{request.state_word}» не выдают"
 
 
-def issue_batch(command: IssueBatchCommand, uow: UnitOfWork) -> tuple[FulfillmentRequest, ...]:
+@dataclass(frozen=True)
+class HandOutItem:
+    """One КБ of a handout with the version the screen showed: the whole kit, `pieces` more pieces of it, or its picked
+    lines (the rest goes to a «Довыдача»)."""
+
+    request_id: UUID
+    version: int
+    kind: HandoutKind = HandoutKind.WHOLE  # WHOLE, PORTION or PICKED; a whole «Довыдача» is WHOLE here too
+    pieces: int | None = None  # PORTION only
+
+
+@dataclass(frozen=True)
+class HandOutCommand:
+    """«Выдать в цех»: every КБ ticked in the one issue window, each handed out its own way, to one receiver."""
+
+    items: tuple[HandOutItem, ...]
+    actor: Actor
+    now: datetime
+    received_by: Receiver
+
+
+@dataclass(frozen=True)
+class HandedOut:
+    item: HandOutItem
+    request: FulfillmentRequest  # after the handout
+    written_off: tuple[FulfillmentLine, ...]  # the lines this handout took from lots («есть, не заведено» has none)
+    extra: FulfillmentRequest | None = None  # the «Довыдача» of a picked part
+
+
+NOTHING_ISSUED = "Ничего не выдано."
+
+
+def hand_out(command: HandOutCommand, uow: UnitOfWork) -> tuple[HandedOut, ...]:
     """Hand out several kits at once — the whole order or the КБ ticked (owner 06.10.2026) — in one transaction.
 
     Every kit is checked before anything moves: it exists, still has the version the screen showed (a repeated or
-    double-clicked call finds the version moved on and is refused, so nothing is written off twice) and is fully
-    picked. A «Укомплектован» kit is sent to the handout point first (place: `handout_place`, «Отправлена на выдачу»
-    stamped, no «готов к получению» message) and handed out at once. Any refusal names the КБ and rolls the whole
-    batch back: nothing is issued."""
+    double-clicked call finds the version moved on and is refused, so nothing is written off twice) and a whole kit is
+    fully picked. Each kit goes out exactly as its own command does it: `_hand_out_whole`, `_hand_out_portion`,
+    `_hand_out_picked`, one after another in КБ order over one shared lot map. Any refusal names the КБ and rolls
+    everything back: nothing is issued."""
     with uow:
-        if not command.versions:
+        if not command.items:
             raise FulfillmentValidationError("Не выбрано ни одной заявки для выдачи")
-        if len({request_id for request_id, _ in command.versions}) != len(command.versions):
+        if len({item.request_id for item in command.items}) != len(command.items):
             raise FulfillmentValidationError("Заявка указана в выдаче дважды")
-        requests: list[FulfillmentRequest] = []
-        for request_id, version in command.versions:
-            request = uow.fulfillment.get(request_id)
+        picked: list[tuple[HandOutItem, FulfillmentRequest]] = []
+        for item in command.items:
+            request = uow.fulfillment.get(item.request_id)
             if request is None:
                 raise KeyError("Заявка на выдачу не найдена — обновите экран")
-            if request.version != version:
+            if request.version != item.version:
                 raise ConcurrentFulfillmentUpdate(
-                    f"{kit_label(request)}: заявка изменилась после загрузки — обновите экран. Ничего не выдано."
+                    f"{kit_label(request)}: заявка изменилась после загрузки — обновите экран. {NOTHING_ISSUED}"
                 )
-            if request.status not in ISSUABLE or not request.fully_reserved:
+            if item.kind is not HandoutKind.PORTION and item.pieces is not None:
+                raise FulfillmentValidationError(f"{kit_label(request)}: штуки указывают только при выдаче по штукам. {NOTHING_ISSUED}")
+            if item.kind is HandoutKind.WHOLE and (request.status not in ISSUABLE or not request.fully_reserved):
                 reason = _refuse_status(request) if request.status not in ISSUABLE else "комплект собран не целиком"
-                raise FulfillmentValidationError(f"{kit_label(request)}: {reason}. Ничего не выдано.")
-            requests.append(request)
+                raise FulfillmentValidationError(f"{kit_label(request)}: {reason}. {NOTHING_ISSUED}")
+            picked.append((item, request))
         lots: dict[UUID, StockLot] = {}
-        issued: list[FulfillmentRequest] = []
-        for request in sorted(requests, key=_kit_order):
+        done: list[HandedOut] = []
+        for item, request in sorted(picked, key=lambda pair: _kit_order(pair[1])):
             try:
-                current = request
-                if current.status is FulfillmentStatus.COMPLETE:
-                    current = _send_to_handout(
-                        current, handout_place(current, uow), command.actor, command.now, uow, notify=False,
-                    )
-                issued.append(_hand_out(current, command.actor, command.now, uow, lots, command.received_by))
+                done.append(_hand_out_item(item, request, command, uow, lots))
             except (FulfillmentValidationError, WarehouseValidationError) as error:
-                raise type(error)(f"{kit_label(request)}: {error}. Ничего не выдано.") from error
+                text = str(error).removesuffix(NOTHING_ISSUED).rstrip(" .")
+                raise type(error)(f"{kit_label(request)}: {text}. {NOTHING_ISSUED}") from error
         uow.commit()
-        return tuple(issued)
+        return tuple(done)
+
+
+def _hand_out_item(
+    item: HandOutItem, request: FulfillmentRequest, command: HandOutCommand, uow: UnitOfWork, lots: dict[UUID, StockLot],
+) -> HandedOut:
+    by = (command.actor, command.now, uow, lots, command.received_by)
+    if item.kind is HandoutKind.PORTION:
+        updated, takes = _hand_out_portion(request, item.pieces, *by)
+        return HandedOut(item, updated, tuple(take.line for take in takes if not take.line.off_book))
+    if item.kind is HandoutKind.PICKED:
+        result = _hand_out_picked(request, *by)
+        updated, extra = result.issued, result.extra
+    else:
+        updated, extra = _hand_out_whole(request, *by), None
+    return HandedOut(item, updated, tuple(line for line in updated.lines if not line.off_book and line.issued > 0), extra)
+
+
+def _hand_out_whole(
+    request: FulfillmentRequest,
+    actor: Actor,
+    now: datetime,
+    uow: UnitOfWork,
+    lots: dict[UUID, StockLot],
+    receiver: Receiver,
+) -> FulfillmentRequest:
+    """A whole kit: a «Укомплектован» one is sent to the handout point first (place: `handout_place`, «Отправлена на
+    выдачу» stamped, no «готов к получению» message) and handed out at once."""
+    if request.status is FulfillmentStatus.COMPLETE:
+        request = _send_to_handout(request, handout_place(request, uow), actor, now, uow, notify=False)
+    return _hand_out(request, actor, now, uow, lots, receiver)
+
+
+def issue_batch(command: IssueBatchCommand, uow: UnitOfWork) -> tuple[FulfillmentRequest, ...]:
+    """«Выдать выбранные»: whole kits only (`hand_out`)."""
+    return tuple(done.request for done in hand_out(HandOutCommand(
+        items=tuple(HandOutItem(request_id, version) for request_id, version in command.versions),
+        actor=command.actor, now=command.now, received_by=command.received_by,
+    ), uow))
 
 
 @dataclass(frozen=True)
@@ -2041,63 +2122,77 @@ def _take_brief(take: PortionTake) -> dict:
 
 
 def issue_portion(command: IssuePortionCommand, uow: UnitOfWork) -> FulfillmentRequest:
-    """«Выдать на N шт» (owner 07.12.2026) in one transaction: the request takes the portion (`issue_portion`), every
-    lot line it took from posts reserve → списано for that quantity (one shared lot map: two lines on one lot post one
-    after the other) and one СПИСАНИЕ row per new issued line, `source_key` fulfillment-issue:<issued line id> — a new id
-    per portion, so the UNIQUE journal key holds and a replay can't post twice. «Есть, но не заведено» moves no stock.
-    The version the screen showed is checked first: a double click finds it moved on (409), nothing is written."""
+    """«Выдать на N шт» (owner 07.12.2026) in one transaction. The version the screen showed is checked first: a double
+    click finds it moved on (409), nothing is written."""
     with uow:
         request = _versioned(command.request_id, command.expected_version, uow)
-        updated, takes = request.issue_portion(command.pieces)
-        updated = updated.stamped(command.now).handed_out(
-            HandoutKind.PORTION, command.received_by, command.now, command.actor.name, pieces=command.pieces,
-        )
-        project = project_of(request.purpose)
-        lots: dict[UUID, StockLot] = {}
-        for take in takes:
-            line = take.line
-            if line.off_book:  # «есть, но не заведено»: no lot, no stock movement, no СПИСАНИЕ row
-                continue
-            if line.lot is None:
-                raise FulfillmentValidationError(f"«{line.name}»: у позиции не выбрана партия")
-            lot = lots.get(line.lot.lot_id) or uow.warehouse.get(line.lot.lot_id)
-            if lot is None:
-                raise KeyError(f"Warehouse lot not found: {line.lot.lot_id}")
-            lots[lot.id] = lot.issue_reserved(take.quantity, **_stock_scope(lot, project, uow), on_date=command.now.date())
-            uow.warehouse.add(lots[lot.id])
-        for take in takes:
-            line = take.line
-            if line.off_book:
-                continue
-            lot = lots[line.lot.lot_id]
-            uow.writeoffs.add(WriteOffEntry.for_lot(
-                lot,
-                kind="issue",
-                quantity=take.quantity,
-                name=line.name,
-                reason=issue_writeoff_reason(request.number),
-                purpose="",
-                author=ISSUE_WRITEOFF_AUTHOR,
-                actor_id=command.actor.id,
-                actor_name=command.actor.name,
-                occurred_at=command.now,
-                remaining_after=lot.balance,
-                source_key=f"fulfillment-issue:{take.issued_line_id}",
-            ))
-        uow.fulfillment.add(updated)
-        _audit(updated, "fulfillment.issued_portion", command.actor, command.now, {
-            "key": f"portion:{request.id}:v{request.version}",
-            "pieces": command.pieces,
-            "before": request.pieces_issued,
-            "after": updated.pieces_issued,
-            "kb_quantity": updated.kb_quantity,
-            "status": updated.status.value,
-            "lines": [_take_brief(take) for take in takes],
-            "received_by": _receiver_details(command.received_by),
-        }, uow)
-        _audit_closed_on_issue(request, updated, command.actor, command.now, uow)
+        updated, _ = _hand_out_portion(request, command.pieces, command.actor, command.now, uow, {}, command.received_by)
         uow.commit()
         return updated
+
+
+def _hand_out_portion(
+    request: FulfillmentRequest,
+    pieces: int | None,
+    actor: Actor,
+    now: datetime,
+    uow: UnitOfWork,
+    lots: dict[UUID, StockLot],
+    receiver: Receiver,
+) -> tuple[FulfillmentRequest, tuple[PortionTake, ...]]:
+    """A portion of one kit inside the caller's unit of work (no commit): the request takes the portion
+    (`issue_portion`), every lot line it took from posts reserve → списано for that quantity (one shared lot map: two
+    lines on one lot post one after the other) and one СПИСАНИЕ row per new issued line, `source_key`
+    fulfillment-issue:<issued line id> — a new id per portion, so the UNIQUE journal key holds and a replay can't post
+    twice. «Есть, но не заведено» moves no stock."""
+    updated, takes = request.issue_portion(pieces)
+    updated = updated.stamped(now).handed_out(HandoutKind.PORTION, receiver, now, actor.name, pieces=pieces)
+    project = project_of(request.purpose)
+    posted: dict[UUID, StockLot] = {}
+    for take in takes:
+        line = take.line
+        if line.off_book:  # «есть, но не заведено»: no lot, no stock movement, no СПИСАНИЕ row
+            continue
+        if line.lot is None:
+            raise FulfillmentValidationError(f"«{line.name}»: у позиции не выбрана партия")
+        lot = lots.get(line.lot.lot_id) or uow.warehouse.get(line.lot.lot_id)
+        if lot is None:
+            raise KeyError(f"Warehouse lot not found: {line.lot.lot_id}")
+        lots[lot.id] = posted[lot.id] = lot.issue_reserved(
+            take.quantity, **_stock_scope(lot, project, uow), on_date=now.date())
+        uow.warehouse.add(lots[lot.id])
+    for take in takes:
+        line = take.line
+        if line.off_book:
+            continue
+        lot = posted[line.lot.lot_id]
+        uow.writeoffs.add(WriteOffEntry.for_lot(
+            lot,
+            kind="issue",
+            quantity=take.quantity,
+            name=line.name,
+            reason=issue_writeoff_reason(request.number),
+            purpose="",
+            author=ISSUE_WRITEOFF_AUTHOR,
+            actor_id=actor.id,
+            actor_name=actor.name,
+            occurred_at=now,
+            remaining_after=lot.balance,
+            source_key=f"fulfillment-issue:{take.issued_line_id}",
+        ))
+    uow.fulfillment.add(updated)
+    _audit(updated, "fulfillment.issued_portion", actor, now, {
+        "key": f"portion:{request.id}:v{request.version}",
+        "pieces": pieces,
+        "before": request.pieces_issued,
+        "after": updated.pieces_issued,
+        "kb_quantity": updated.kb_quantity,
+        "status": updated.status.value,
+        "lines": [_take_brief(take) for take in takes],
+        "received_by": _receiver_details(receiver),
+    }, uow)
+    _audit_closed_on_issue(request, updated, actor, now, uow)
+    return updated, takes
 
 
 @dataclass(frozen=True)
