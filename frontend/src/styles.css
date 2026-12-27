@@ -736,6 +736,9 @@ td small { margin-top: 3px; color: var(--muted-foreground); font-size: 12px; lin
 .error-banner, .success-banner { margin-bottom: 16px; border-radius: 11px; padding: 11px 14px; font-size: 13px; }
 .error-banner { color: var(--fg-red-6); background: var(--bg-red-8); }
 .success-banner { color: var(--fg-green-5); background: var(--bg-green-7); }
+/* Итог действия и слова сервера под ним (`ServerSaid.tsx`): один блок, отступ у него общий. */
+.server-said { display: grid; gap: 6px; margin-bottom: 16px; }
+.server-said > * { margin: 0; }
 .warning-banner { margin-bottom: 16px; border-radius: 11px; padding: 11px 14px; font-size: 13px; color: var(--fg-orange-8); background: var(--bg-orange-4); white-space: pre-line; }
 .warning-banner ul { margin: 4px 0 0; padding-left: 18px; }
 

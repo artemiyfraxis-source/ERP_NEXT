@@ -1,3 +1,4 @@
+import { NOTHING, ServerSaid, type Result } from "./ServerSaid";
 import { shipmentTitle } from "./shipmentTitle";
 import { useEffect, useMemo, useState } from "react";
 import { failureText, shippingApi, type Shipment } from "./api";
@@ -16,8 +17,8 @@ import "./shipping.css";
    отгруженной без данных» и «Разрешить без УПД», сетка коробов. Саму отправку смотрят и правят в одном месте — окне
    карточки доски (`IntakeCardWindow`, INT-12, 21.12.2026); прежние «Действия…» с формой документов убраны. */
 
-/** Сообщение после действия: строка — успех, `{ warning }` — сделано не всё (показывается как ошибка). */
-export type Outcome = string | { warning: string };
+/** Сообщение после действия: строка — успех, `Result` — успех и слова сервера, `{ partial }` — сделано не всё (как ошибка). */
+export type Outcome = string | Result | { partial: string };
 export type Mutate = (key: string, operation: () => Promise<unknown>, message: string | ((result: unknown) => Outcome)) => Promise<boolean>;
 
 export const ACTIVE = ["Новая", "Собрана", "Упакована"];
@@ -33,24 +34,25 @@ export const withoutUpd = (shipment: Shipment) => shipment.upd_type === "БЕЗ 
 export function useMutate(reload: () => Promise<void> | void) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [result, setResult] = useState<Result>(NOTHING);
   const mutate: Mutate = async (key, operation, message) => {
     if (busy) return false;
-    setBusy(key); setError(""); setNotice("");
+    setBusy(key); setError(""); setResult(NOTHING);
     try {
-      const result = await operation();
-      const outcome = typeof message === "function" ? message(result) : message;
-      if (typeof outcome === "string") setNotice(outcome); else setError(outcome.warning);
+      const answer = await operation();
+      const outcome = typeof message === "function" ? message(answer) : message;
+      const partial = typeof outcome === "object" && "partial" in outcome;
+      if (partial) setError(outcome.partial); else setResult(typeof outcome === "string" ? { done: outcome, said: [] } : outcome);
       await reload();
-      return typeof outcome === "string";
+      return !partial;
     } catch (reason) { setError(failureText(reason, "Операция не выполнена")); return false; }
     finally { setBusy(""); }
   };
-  return { busy, error, notice, mutate, setError };
+  return { busy, error, notice: result.done, said: result.said, mutate, setError };
 }
 
-export function Banners({ error, notice }: { error: string; notice: string }) {
-  return <>{error && <div className="error-banner" role="alert">{error}</div>}{notice && <div className="success-banner" role="status">{notice}</div>}</>;
+export function Banners({ error, notice, said }: { error: string; notice: string; said: string[] }) {
+  return <>{error && <div className="error-banner" role="alert">{error}</div>}<ServerSaid done={notice} said={said} /></>;
 }
 
 /** Срок прошёл, а груз ещё не уехал. */

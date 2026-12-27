@@ -208,7 +208,7 @@ describe("доска по стадиям", () => {
       if (String(input) === "/api/shipping/project-ship") {
         const body = JSON.parse(String(init?.body)); calls.push({ url: String(input), method: "POST", body });
         attempts += 1;
-        return body.confirm_beyond_order ? json({ shipment: shipment(), shipped: false, closed: false, why: "", replayed: false })
+        return body.confirm_beyond_order ? json({ shipment: shipment(), shipped: false, closed: false, why: "", replayed: false, warning: "Прежняя доставка осталась в PL591К.3-1" })
           : json({ detail: "x", kind: "beyond_order", remainder: "4", requested: "6", rows: [{ good_id: "g1", project: "591К.3", item_index: "КБ1", ordered: "10", remainder: "4", requested: "6" }] }, 409);
       }
       return base(input, init);
@@ -223,7 +223,8 @@ describe("доска по стадиям", () => {
     const sent = calls.filter((call) => call.url === "/api/shipping/project-ship");
     expect((sent[0].body as Record<string, unknown>).confirm_beyond_order).toBeUndefined();
     expect((sent[1].body as Record<string, unknown>).confirm_beyond_order).toBe(true);
-    await screen.findByText(/Упаковано 2 КБ/);
+    expect(await screen.findByText(/^Упаковано 2 КБ · [\d\s]+ шт$/)).toHaveClass("success-banner");
+    expect(screen.getByText("Прежняя доставка осталась в PL591К.3-1").closest(".warning-inline")).toBeInTheDocument();
     expect(attempts).toBe(2);
   });
 
@@ -275,7 +276,7 @@ describe("доска по стадиям", () => {
     expect(within(dialog).getByText("Жгут для ТМЛР")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Изменить: Получатель" }));
     fireEvent.change(within(dialog).getByRole("textbox", { name: "Получатель" }), { target: { value: "Петров" } });
-    fireEvent.keyDown(within(dialog).getByRole("textbox", { name: "Получатель" }), { key: "Enter" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Сохранить" }));
     await waitFor(() => expect(writes()).toEqual([expect.objectContaining({ url: "/api/shipping/shipments/s1/head", method: "PUT", body: { version: 3, contact: "Петров" } })]));
     await waitFor(() => expect(within(dialog).getByText("Петров")).toBeInTheDocument());
   });
@@ -390,7 +391,7 @@ describe("доска по стадиям", () => {
     await load(manager);
     fireEvent.click(within(cardsIn("Упаковано")[0]).getByRole("button", { name: "Внести данные…" }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByRole("textbox", { name: "Адрес" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("textbox", { name: "Адрес доставки" })).toBeInTheDocument();
     expect(within(dialog).queryByText("после PL")).toBeNull();
   });
 

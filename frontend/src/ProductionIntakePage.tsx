@@ -1,3 +1,4 @@
+import { NOTHING, ServerSaid, serverWords, type Result } from "./ServerSaid";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { failureText, shippingApi, type ItemAddressee, type Principal, type ProjectAddressee, type ProjectForecast } from "./api";
 import { DispatchCard } from "./DispatchCard";
@@ -118,7 +119,8 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const [deliveryEdit, setDeliveryEdit] = useState<{ project: string; items: ItemAddressee[] } | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [result, setResult] = useState<Result>(NOTHING);
+  const setNotice = (done: string, said: string[] = []) => setResult({ done, said });
   const [busy, setBusy] = useState("");
   // «Больше заказа» при пакетной упаковке: окно ERP, ответ — «Отгрузить больше заказа» (true) или «Вернуться» (false).
   const [beyondAsk, setBeyondAsk] = useState<{ info: BeyondOrder; answer: (ok: boolean) => void } | null>(null);
@@ -224,9 +226,10 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     if (busy) return false;
     setBusy(key); setError(""); setNotice("");
     try {
-      const result = await operation();
-      const outcome = typeof message === "string" ? message : message(result);
-      setNotice(typeof outcome === "string" ? outcome : outcome.warning); await reload(); return true;
+      const answer = await operation();
+      const outcome = typeof message === "string" ? message : message(answer);
+      if (typeof outcome === "string") setNotice(outcome); else if ("partial" in outcome) setNotice(outcome.partial); else setResult(outcome);
+      await reload(); return true;
     }
     catch (reason) { setError(failureText(reason, "Операция не выполнена")); return false; }
     finally { setBusy(""); }
@@ -249,7 +252,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       + (skipped ? ` Без разрешения пропущено: ${skipped} КБ.` : "");
     if (!window.confirm(question)) return;
     setBusy(`bulk-pack:${project}`); setError(""); setNotice("");
-    const failed: string[] = [];
+    const failed: string[] = []; const said = new Set<string>();
     let packedKb = 0; let packedPieces = 0;
     for (const entries of buckets.values()) {
       try {
@@ -260,20 +263,21 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
           ...(canManage ? { documents: { upd_number: "", upd_date: null, deadline: null } } : {}),
           ...(confirm ? { confirm_beyond_order: true } : {}),
         }, crypto.randomUUID());
-        try { await send(false); }
+        const pack = async (confirm: boolean) => { for (const text of serverWords(await send(confirm))) said.add(text); };
+        try { await pack(false); }
         catch (reason) {
           // Сверх остатка заказа: окно спрашивает; «Вернуться» пропускает эту группу, «Отгрузить больше заказа» повторяет с подтверждением.
           const info = beyondOrder(reason);
           if (!info) throw reason;
           if (!(await askBeyond(info))) throw new Error("не упаковано — вы вернулись из окна «больше заказа»");
-          await send(true);
+          await pack(true);
         }
         packedKb += entries.length; packedPieces += entries.reduce((sum, entry) => sum + entry.quantity, 0);
       } catch (reason) {
         failed.push(`${entries.map((entry) => entry.kb.item_index).join(", ")}: ${failureText(reason, "не упаковано")}`);
       }
     }
-    if (packedKb) setNotice(`Упаковано ${packedKb} КБ · ${formatNumber(round2(packedPieces))} шт`);
+    if (packedKb) setNotice(`Упаковано ${packedKb} КБ · ${formatNumber(round2(packedPieces))} шт`, [...said]);
     await reload();
     if (failed.length) setError(`Не упаковано ${list.length - packedKb} КБ — ${failed.join("; ")}`);
     setBusy("");
@@ -405,7 +409,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
         {canSee(principal, "warehouse") && <button type="button" className="secondary small intake-gear" aria-label="Настройка печати" title="Настройка печати" onClick={() => setHeader("printer")}>⚙</button>}
       </div></header>
     {(error || docError) && <div className="error-banner" role="alert">{error || docError}</div>}
-    {notice && <div className="success-banner" role="status">{notice}</div>}
+    <ServerSaid {...result} />
     {shipProgress && <div className="warning-inline" role="status">Отгружаем {shipProgress.done + 1} из {shipProgress.total}…</div>}
     {!loaded ? <div className="empty">Загрузка…</div> : <>
       {view === "data" && <ShipmentDataTable shipments={shipments} rights={{ canManage, canWarehouse }} reload={reload} onOpen={openShipment} />}
