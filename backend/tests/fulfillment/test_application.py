@@ -18,7 +18,6 @@ from app.modules.fulfillment.application import (
     handout_place,
     set_off_book,
     unbind_lot,
-    build_issue_print_sheet,
     picked_differs,
     build_issue_return_sheet,
     cancel_fulfillment,
@@ -38,6 +37,7 @@ from app.modules.fulfillment.domain import (
     FulfillmentValidationError,
     Receiver,
 )
+from app.modules.fulfillment.issue_sheet import build_issue_print_sheet
 from app.modules.warehouse.domain import StockLot
 from tests.factories import Actor
 
@@ -143,8 +143,9 @@ def stock(quantity: str, suffix: str) -> StockLot:
 
 
 def test_human_lot_binding_and_whole_kit_issue_are_one_stock_transaction():
-    first_lot = stock("6", "0000001")
-    second_lot = stock("4", "0000002")
+    # Метры: в конце возвращают полметра, а штуки возвращают только целиком.
+    first_lot = replace(stock("6", "0000001"), unit="м")
+    second_lot = replace(stock("4", "0000002"), unit="м")
     uow = Uow(first_lot, second_lot)
     actor = Actor(name="Технолог", department="КБ")
     now = datetime(2026, 9, 22, 8, 0)
@@ -157,7 +158,7 @@ def test_human_lot_binding_and_whole_kit_issue_are_one_stock_transaction():
                 FulfillmentLine.create(
                     article="КД-001",
                     name="Разъём",
-                    unit="шт",
+                    unit="м",
                     requirement=Decimal("10"),
                 ),
             ),
@@ -171,7 +172,7 @@ def test_human_lot_binding_and_whole_kit_issue_are_one_stock_transaction():
             idempotency_key="kitset:591K.3:KB-1:v1",
             purpose="591К.3 / КБ-1",
             deadline=date(2026, 10, 1),
-            lines=(FulfillmentLine.create(article="КД-001", name="Разъём", unit="шт", requirement=Decimal("10")),),
+            lines=(FulfillmentLine.create(article="КД-001", name="Разъём", unit="м", requirement=Decimal("10")),),
             actor=actor,
             now=now,
         ),
@@ -380,7 +381,7 @@ def test_print_sheet_marks_shortage_and_return_sheet_lists_only_issued_lines():
     before_binding = build_issue_print_sheet(created, now)
     assert before_binding.title == f"ЗАЯВКА НА ВЫДАЧУ {created.number}"
     assert before_binding.columns[:4] == ("№", "Артикул КД", "Набрано", "Наименование")
-    assert before_binding.rows[0] == ("1", "КД-9", "", "Разъём", "— ждём поставки —", "", "6", "0", "шт", "", "")
+    assert before_binding.rows[0] == ("1", "КД-9", "", "Разъём", "— ждём поставки —", "", "6", "—", "—", "шт", "", "")
     assert "Разъём" in before_binding.note and "Кабель без партии" in before_binding.note
 
     bound = bind_lot(
@@ -397,10 +398,10 @@ def test_print_sheet_marks_shortage_and_return_sheet_lists_only_issued_lines():
     after_binding = build_issue_print_sheet(bound, now)
     bound_row = next(row for row in after_binding.rows if row[1] == "КД-9")
     assert bound_row[4] == lot.grn
-    assert bound_row[7] == "6"  # «Набрать» = резерв, ещё не выдано
+    assert bound_row[6:9] == ("6", "—", "6")  # «Набрать» = резерв, ещё не выдано
     # «Набрано» — артикул партии из базы; другой, чем в КД, — «(замена)»; тот же (регистр, дефисы) — без пометки.
-    assert build_issue_print_sheet(bound, now, lot_articles={lot.id: "PLUG-4MM"}).rows[0][2] == "PLUG-4MM (замена)"
-    assert build_issue_print_sheet(bound, now, lot_articles={lot.id: "кд 9"}).rows[0][2] == "кд 9"
+    assert build_issue_print_sheet(bound, now, stock={lot.id: replace(lot, article="PLUG-4MM")}).rows[0][2] == "PLUG-4MM (замена)"
+    assert build_issue_print_sheet(bound, now, stock={lot.id: replace(lot, article="кд 9")}).rows[0][2] == "кд 9"
     assert "Разъём" not in after_binding.note
     assert "Кабель без партии" in after_binding.note
 

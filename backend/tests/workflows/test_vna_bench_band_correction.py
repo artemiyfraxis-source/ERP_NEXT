@@ -400,7 +400,7 @@ def test_the_file_of_the_record_uploaded_by_hand_is_that_record(env, monkeypatch
     target, adapter = tnc_kb(env, monkeypatch, 1)
     _found, _item, record, _data = recorded(env, target, adapter, 1)
     body = dict(task_id=target["task_id"], position=1, instrument_id=str(record.instrument_id), file_name=record.file_name,
-                file_base64=base64.b64encode(bytes(record.content)).decode(), remeasure_reason="файл из ERP")
+                file_base64=base64.b64encode(bytes(record.content)).decode(), remeasure_reason="файл из ERP", file_confirmed=True)
     asked, taken = (env["admin"].post("/api/production/vswr" + path, json=body, headers=_csrf(env["admin"])) for path in ("/preview", ""))
     assert asked.status_code == 200 == taken.status_code, asked.text + taken.text
     assert asked.json()["recorded"] is True and taken.json()["measurement"]["id"] == str(record.id)

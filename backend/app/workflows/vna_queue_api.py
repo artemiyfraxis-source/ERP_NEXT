@@ -4,7 +4,8 @@
 - «Изделия»: по строке на задание (КБ) в работе, чья ЭТК требует замера КСВН, — проект, КБ, норма словами ЭТК,
   «ждут N из M» и строки изделий (заводской номер, последний вердикт, время последнего замера). Задание с непрочитанной
   ЭТК показано с этим состоянием, а не спрятано. Правила — существующие (`coax_vswr_api.task_norm` / `etk_control`,
-  `otk_sample.OtkState.measured` — выборка «1 из N» считает то, что требует план), не выведены заново.
+  `otk_sample.OtkState.measured` — выборка «1 из N» считает то, что требует план), не выведены заново; ждёт ли изделие
+  замера — `vna_waiting.awaits_measurement`, как у стенда.
 - «СИ на контроль»: карточки с замером-характеристикой, чей контроль (`instrument_control.control_due`) просрочен или
   подходит; «Не используется» не показываются.
 
@@ -40,6 +41,7 @@ from .coax_vswr_api import (
     CoaxRefs, _current_document, _norm_result, acceptance_revision, coax_config, etk_control, task_norm,
 )
 from .vna_measurement_api import Person
+from .vna_waiting import awaits_measurement
 
 router = APIRouter(tags=["production"])
 PATH = "/api/production/vna-bench/queue"
@@ -47,7 +49,6 @@ PATH = "/api/production/vna-bench/queue"
 UNIT_ROWS_LIMIT = 50           # строк изделий на задание; остальное — `units_more`
 SOON_DAYS = 30                 # «подходит контроль СИ»: срок через столько дней или меньше
 SOON_MATINGS = 10              # … или осталось столько сочленений
-WAITING_SERIAL = ("В работе", "На доработке")   # «Принято ОТК», «Сдано на ГП», «Брак» ВАЦ уже не ждёт
 UNUSED = "Не используется"
 
 RETEST = "retest"               # изделие переделали после замера: тот замер не в счёт (`vswr.valid_now`)
@@ -225,15 +226,11 @@ def _tasks_in_queue(uow, techcards_factory, refs_factory, now: datetime) -> list
             total = sum(1 for position in range(1, task.quantity + 1) if measure_this(position))
             for row in serials[task.id]:
                 state, at = latest.get(row.id, ("none", None))
-                if row.status not in WAITING_SERIAL or state in ("pass", "held"):
+                planned = measure_this(row.position)
+                if not awaits_measurement(status=row.status, planned=planned, reworked=state == RETEST,
+                                          verdict=None if state in ("none", RETEST) else state, task_done=task.status == ProductionStatus.DONE.value, boxed=row.current_box_id is not None):
                     continue
-                if state == RETEST and row.status != SerialStatus.IN_PROGRESS.value:
-                    continue   # ещё у монтажника: замер сервер не запишет (`vswr._measurable`), пока не сдадут
-                if task.status == ProductionStatus.DONE.value and state != RETEST and row.current_box_id is None:
-                    continue   # «Выполнено»: ждут только вернувшиеся из доработки
-                if not measure_this(row.position):
-                    if state != RETEST:
-                        continue
+                if not planned:
                     total += 1   # вне выборки, но мерили до доработки — без своего нового замера ОТК его не примет
                 waiting += 1
                 if len(units) < UNIT_ROWS_LIMIT:

@@ -15,6 +15,11 @@ function detailOf(reason: unknown): Record<string, unknown> | null {
   return reason instanceof ApiError && reason.detail && typeof reason.detail === "object" ? reason.detail as Record<string, unknown> : null;
 }
 
+/** 409 без разбора (`already`, `changed`): карточку сохранили после того, как экран её прочитал. */
+function cardChanged(reason: unknown) {
+  return reason instanceof ApiError && reason.status === 409 && !detailOf(reason);
+}
+
 /** Что не пошло следом за сохранённым тиражом — тот же тираж ещё раз пересчитывает это (повтор, без записи журнала). */
 function followUpErrors(res: RunSaved): string[] {
   return [
@@ -47,33 +52,50 @@ export function RunChangeWindow({ project, assembly, version, close, saved }: {
   // Предупреждения изменились с предпросмотра (409 `changed`): предпросмотр перечитывается.
   const [refresh, setRefresh] = useState(0);
   const [retry, setRetry] = useState<{ run: string; from: string; version: number; problems: string[] } | null>(null);
+  // Карточку изменили после открытия окна (409): «Обновить карточку» берёт свежий тираж и версию, введённое остаётся.
+  const [stale, setStale] = useState(false);
+  const [fresh, setFresh] = useState<{ run: string; version: number } | null>(null);
+  const was = fresh?.run ?? assembly.run;
+  const seen = fresh?.version ?? version;
   const text = draft.trim();
   const valid = /^\d+$/.test(text) && Number(text) >= 1;
-  const changed = valid && text !== assembly.run;
+  const changed = valid && text !== was;
   const fieldError = text && !valid ? "Тираж — целое число от 1." : "";
   const why = reason.trim();
   useEffect(() => {
-    if (retry || !changed) { setPreview(null); setPreviewError(""); return; }
+    if (retry || stale || !changed) { setPreview(null); setPreviewError(""); return; }
     let live = true;
     const timer = window.setTimeout(() => {
-      projectEditApi.previewRun(project, assembly.index, text, version)
+      projectEditApi.previewRun(project, assembly.index, text, seen)
         .then((result) => { if (live) { setPreview(result); setPreviewError(""); } })
         .catch((reason) => {
           if (!live) return;
           const detail = detailOf(reason);
-          if (detail?.already) setRetry({ run: String(detail.run), from: assembly.run, version: Number(detail.version), problems: [String(detail.message)] });
+          if (detail?.already) setRetry({ run: String(detail.run), from: was, version: Number(detail.version), problems: [String(detail.message)] });
+          else if (cardChanged(reason)) setStale(true);
           else setPreviewError(message(reason, "Предпросмотр не загружен"));
         });
     }, 300);
     return () => { live = false; window.clearTimeout(timer); };
     // Причина в предпросмотр не входит: пробный прогон (запись в сессию, блокировки, чтение склада) — только на смену
     // тиража, а не на каждую паузу набора причины; запись «Истории» окно собирает из шаблона сервера.
-  }, [project, assembly.index, assembly.run, text, version, changed, retry, refresh]);
+  }, [project, assembly.index, was, text, seen, changed, retry, stale, refresh]);
   useEffect(() => { setConfirmed(false); }, [text]);
 
   const current = preview && preview.run_to === text ? preview : null;
   const refusal = current?.refusals[0] ?? "";
   const warnings = current?.warnings ?? [];
+  async function reloadCard() {
+    if (busy) return;
+    setBusy(true); setError("");
+    try {
+      const card = await kitsetsApi.get(project);
+      const now = card.assemblies.find((item) => item.index === assembly.index);
+      if (!now || now.excluded) { setError(`${assembly.index} ${now ? "снята с заказа" : "в карточке больше нет"} — тираж ей не меняют. Закройте окно и обновите страницу.`); return; }
+      setFresh({ run: now.run, version: card.version }); setStale(false); setConfirmed(false);
+    } catch (reason) { setError(message(reason, "Карточка не обновлена")); }
+    finally { setBusy(false); }
+  }
   async function submit() {
     if (busy) return;
     if (retry) {
@@ -88,18 +110,19 @@ export function RunChangeWindow({ project, assembly, version, close, saved }: {
       return;
     }
     if (!why) { setReasonError("Напишите причину — она попадёт в «Историю» проекта."); return; }
-    if (!current || refusal || (warnings.length && !confirmed)) return;
+    if (stale || !current || refusal || (warnings.length && !confirmed)) return;
     setBusy(true); setError(""); setReasonError("");
     try {
       // Подтверждены ровно показанные предупреждения: появилось новое — сервер ответит 409 и окно покажет его.
-      const { res } = await projectEditApi.setRun(project, assembly.index, text, version, why, warnings.map((warning) => warning.code));
+      const { res } = await projectEditApi.setRun(project, assembly.index, text, seen, why, warnings.map((warning) => warning.code));
       await saved(res);
       const problems = followUpErrors(res);
       if (problems.length) setRetry({ run: res.run, from: res.run_from, version: res.version, problems }); else close();
     } catch (reason) {
       const detail = detailOf(reason);
       if (detail?.field === "reason") setReasonError(String(detail.message));
-      else if (detail?.already) setRetry({ run: String(detail.run), from: assembly.run, version: Number(detail.version), problems: [String(detail.message)] });
+      else if (detail?.already) setRetry({ run: String(detail.run), from: was, version: Number(detail.version), problems: [String(detail.message)] });
+      else if (cardChanged(reason)) setStale(true);
       else if (detail?.changed) { setError("Предупреждения изменились — посмотрите ещё раз."); setConfirmed(false); setPreview(null); setRefresh((value) => value + 1); }
       else setError(message(reason, "Тираж не сохранён"));
     } finally { setBusy(false); }
@@ -116,15 +139,15 @@ export function RunChangeWindow({ project, assembly, version, close, saved }: {
     </ProjectWindow>;
   }
 
-  const blocked = !changed ? "введите новый тираж" : !current ? "считаю, что пересчитается" : refusal ? "такой тираж не принимается"
+  const blocked = !changed ? "введите новый тираж" : stale ? "карточка изменилась" : previewError ? "предпросмотр не загружен" : !current ? "считаю, что пересчитается" : refusal ? "такой тираж не принимается"
     : !why ? "нужна причина" : warnings.length && !confirmed ? "подтвердите предупреждения" : undefined;
   return <ProjectWindow title={title} label={`Изменить тираж ${assembly.index}`} size="l"
-    dirty={text !== assembly.run || Boolean(why)} busy={busy} close={close} onSubmit={() => void submit()}
-    primary={{ label: busy ? "Сохраняю…" : changed ? `Изменить тираж ${assembly.run} → ${text}` : "Изменить тираж",
+    dirty={text !== was || Boolean(why)} busy={busy} close={close} onSubmit={() => void submit()}
+    primary={{ label: busy ? "Сохраняю…" : changed ? `Изменить тираж ${was} → ${text}` : "Изменить тираж",
       disabled: Boolean(blocked) && blocked !== "нужна причина", hint: blocked }}>
     <div className="pw-row">
-      <div className="pw-narrow pw-was"><span className="pw-label">Было</span><strong>{assembly.run}</strong></div>
-      <label className="pw-narrow">Станет<input autoFocus inputMode="numeric" aria-label="Станет" aria-invalid={Boolean(fieldError || refusal)}
+      <div className="pw-narrow pw-was"><span className="pw-label">Было</span><strong>{was}</strong></div>
+      <label className="pw-narrow">Станет<input data-autofocus="" inputMode="numeric" aria-label="Станет" aria-invalid={Boolean(fieldError || refusal)}
         aria-describedby="run-change-run-error" value={draft} onChange={(event) => { setDraft(event.target.value); setError(""); }} />
         {fieldError && <span id="run-change-run-error" className="pw-field-error" role="alert">{fieldError}</span>}</label>
       <label className="pw-grow">Причина<input aria-label="Причина" aria-invalid={Boolean(reasonError)} aria-describedby="run-change-reason-error" maxLength={500}
@@ -136,8 +159,10 @@ export function RunChangeWindow({ project, assembly, version, close, saved }: {
     {!fieldError && refusal && <p id="run-change-run-error" className="pw-field-error pw-refusal" role="alert">{refusal}</p>}
     <section aria-label="Что пересчитается">
       <h3 className="pw-subhead">Что пересчитается</h3>
-      {!changed ? <p className="muted">Введите новый тираж — здесь появится, что пересчитает сервер.</p>
-        : previewError ? <div className="error-banner" role="alert">{previewError}</div>
+      {stale ? <div className="warning-inline" role="alert">Карточку проекта изменили после того, как вы открыли окно: пересчёт по ней уже неверен.
+        Введённые тираж и причина останутся. <button type="button" className="secondary small" disabled={busy} onClick={() => void reloadCard()}>Обновить карточку</button></div>
+        : !changed ? <p className="muted">{fresh && fresh.run !== assembly.run ? `Карточка обновлена: тираж ${assembly.index} сейчас ${fresh.run} шт. ` : ""}Введите новый тираж — здесь появится, что пересчитает сервер.</p>
+        : previewError ? <div className="error-banner" role="alert">{previewError} <button type="button" className="secondary small" onClick={() => { setPreviewError(""); setRefresh((value) => value + 1); }}>Повторить</button></div>
         : !current ? <p className="muted">Считаю…</p>
         : refusal ? <p className="muted">Такой тираж сервер не примет — пересчитывать нечего.</p>
         : <RunEffects preview={current} index={assembly.index} reason={why} />}
@@ -221,7 +246,7 @@ export function DeadlineWindow({ project, current, close, saved }: {
       hint: !changed ? "выберите новую дату" : undefined }}>
     <div className="pw-row">
       <div className="pw-narrow pw-was"><span className="pw-label">Было</span><strong>{was}</strong></div>
-      <label>Станет<input type="date" autoFocus aria-label="Станет" min={today} value={deadline} onChange={(event) => { setDeadline(event.target.value); setPastAsked(false); setError(""); }} /></label>
+      <label>Станет<input type="date" data-autofocus="" aria-label="Станет" min={today} value={deadline} onChange={(event) => { setDeadline(event.target.value); setPastAsked(false); setError(""); }} /></label>
     </div>
     {past && <div className="error-banner" role="alert">Дата уже прошла — проект сразу станет просроченным.{pastAsked ? " Нажмите ещё раз, чтобы поставить всё равно." : ""}</div>}
     <label>{first ? "Откуда срок (необязательно)" : "Почему сдвинули"}<AutoTextarea aria-label={first ? "Откуда срок" : "Почему сдвинули"} aria-invalid={Boolean(reasonError)} aria-describedby="deadline-reason-error" maxRows={3}
@@ -250,7 +275,7 @@ export function ReviewDefectsWindow({ index, close, save }: { index: string; clo
   return <ProjectWindow title={`ТК ${index}: с погрешностями`} label={`ТК ${index}: с погрешностями`} dirty={Boolean(text.trim())} busy={busy}
     close={close} onSubmit={() => void submit()}
     primary={{ label: busy ? "Записываю…" : "Записать погрешности", disabled: !text.trim(), hint: !text.trim() ? "опишите погрешности" : undefined }}>
-    <label>Какие погрешности<AutoTextarea autoFocus aria-label="Какие погрешности" maxRows={8} placeholder="Агент прочитает этот текст и исправит карту" value={text} onChange={setText} /></label>
+    <label>Какие погрешности<AutoTextarea data-autofocus="" aria-label="Какие погрешности" maxRows={8} placeholder="Агент прочитает этот текст и исправит карту" value={text} onChange={setText} /></label>
     {error && <div className="error-banner" role="alert">{error}</div>}
   </ProjectWindow>;
 }

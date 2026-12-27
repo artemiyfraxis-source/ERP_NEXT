@@ -39,7 +39,9 @@ export function ProjectWindow({ title, label, size = "s", dirty = false, busy = 
     if (dirty) { setAsking(true); return; }
     close();
   };
-  return <PageWindow label={label} size={size} close={requestClose}>
+  // Курсор — в поле с `data-autofocus` (мышь и клавиатура; на планшете — на окне). `autoFocus` здесь не работает: PageWindow
+  // после него ставит фокус на само окно (PRJ-16).
+  return <PageWindow label={label} size={size} close={requestClose} initialFocus="[data-autofocus]">
     <form className="pw-form" noValidate onSubmit={(event) => { event.preventDefault(); if (!busy && !confirming && !asking && primary && !primary.disabled) onSubmit(); }}>
       <header className="pw-head">
         <h2>{title}</h2>

@@ -47,7 +47,8 @@ it("takes one project: the picker lists projects and the table shows only its KB
   await open();
   expect(screen.queryAllByRole("row").some((row) => row.textContent?.includes("B1"))).toBe(false);
   await waitFor(() => expect((screen.getByLabelText("Тип УПД") as HTMLSelectElement).value).toBe("ЭДО"));
-  expect((screen.getByLabelText("ТК заявки") as HTMLSelectElement).value).toBe("СДЭК");
+  expect((screen.getByLabelText("Перевозчик") as HTMLSelectElement).value).toBe("СДЭК");
+  expect(screen.getByLabelText("Способ доставки").querySelector("option")!.textContent).toBe("из карточки проекта");
   expect([...screen.getByLabelText("Тип УПД").querySelectorAll("option")].map((option) => option.textContent)).toEqual(["из карточки проекта", "ЭДО", "Бумажный"]);
 });
 
@@ -62,7 +63,7 @@ it("shows the stock-without-order block only for a shortage, defaults to min(fre
   expect((screen.getByLabelText("Взять в КБ2 из FRX.26.000032") as HTMLInputElement).value).toBe("50");
   expect((screen.getByLabelText("Взять в КБ2 из FRX.26.000031") as HTMLInputElement).value).toBe("20");
   fill("Срок отгрузки", "2026-12-12");
-  await waitFor(() => expect(screen.getByLabelText("ТК заявки")).toBeTruthy());
+  await waitFor(() => expect(screen.getByLabelText("Перевозчик")).toBeTruthy());
   expect(screen.getByText(/КБ1 60 шт · КБ2 70 из 80 шт \(со склада без заказа; 10 шт не хватает\) · срок 12\.12 · СДЭК · ЭДО/)).toBeTruthy();
 });
 
@@ -138,8 +139,8 @@ it("does not overwrite a header field edited before the project card arrived", a
 
 it("refuses «Доставка ТК» without a carrier inline and sends nothing", async () => {
   await open();
-  await waitFor(() => expect((screen.getByLabelText("ТК заявки") as HTMLSelectElement).value).toBe("СДЭК"));
-  fireEvent.change(screen.getByLabelText("ТК заявки"), { target: { value: "" } });
+  await waitFor(() => expect((screen.getByLabelText("Перевозчик") as HTMLSelectElement).value).toBe("СДЭК"));
+  fireEvent.change(screen.getByLabelText("Перевозчик"), { target: { value: "" } });
   fill("Отгрузить КБ1", "10");
   fireEvent.click(screen.getByRole("button", { name: /^Создать заявку/ }));
   expect(await screen.findByText("выберите ТК")).toBeTruthy();
@@ -285,11 +286,16 @@ it("«Вернуться» leaves the request as typed and sends nothing", async
   expect((screen.getByLabelText("Отгрузить КБ1") as HTMLInputElement).value).toBe("999");
 });
 
-it("warns on the screen when a carrier or address is typed with «Самовывоз»", async () => {
+it("«Самовывоз» hides the carrier and the address, and neither is sent", async () => {
   await open();
-  fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "САМОВЫВОЗ" } });
-  fireEvent.change(screen.getByLabelText("Адрес доставки"), { target: { value: "Тула" } });
-  expect(screen.getByText("Самовывоз: перевозчик и адрес не сохраняются")).toBeTruthy();
+  await waitFor(() => expect((screen.getByLabelText("Перевозчик") as HTMLSelectElement).value).toBe("СДЭК"));
+  fill("Способ доставки", "САМОВЫВОЗ");
+  expect(screen.queryByLabelText("Перевозчик")).toBeNull();
+  expect(screen.queryByLabelText("Адрес доставки")).toBeNull();
+  fill("Отгрузить КБ1", "10");
+  fireEvent.click(create());
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body).toMatchObject({ terms: "САМОВЫВОЗ", carrier: "", shipping_point: "", contact: "Орлова М." });
 });
 
 it("INT-07: a request far above the stock says how much is on stock, how much will be taken and what is missing; «В отправках» is a column", async () => {

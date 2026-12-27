@@ -176,7 +176,7 @@ def test_a_direct_open_after_twelve_idle_hours_is_not_blocked(env):
     assert post(env, "/sessions")["session"]["status"] == "open"   # no state read in between
 
 
-def _history_row(env, task, position, factory_number, measured_at, verdict, max_vswr, inspector, attempt=1, instrument=None):
+def _history_row(env, task, position, factory_number, measured_at, verdict, max_vswr, inspector, attempt=1, instrument=None, **extra):
     from decimal import Decimal
 
     from app.modules.production.infrastructure import ProductionSerialRow, ProductionVswrMeasurementRow
@@ -191,7 +191,7 @@ def _history_row(env, task, position, factory_number, measured_at, verdict, max_
             band_from_mhz=Decimal(1), band_to_mhz=Decimal(6000), max_vswr=Decimal(str(max_vswr)), max_vswr_mhz=Decimal(1200),
             norm={}, norm_vswr_max=Decimal("1.5"), verdict=verdict, verdict_manual=False, verdict_reason="",
             inspector_id=uuid4(), inspector_name=inspector, measured_at=measured_at, file_name="a.s2p", content=b"x",
-            points=2, file_meta={}, trace=[]))
+            points=2, file_meta={}, trace=[], **extra))
         session.commit()
 
 
@@ -224,6 +224,11 @@ def test_history_lists_the_bench_measurements_newest_first_and_filters_by_moscow
     assert len(one_day["rows"]) == 2 and not one_day["truncated"]
     assert env["admin"].get(URL + "/history", params={"date_from": "2026-11-28"}).json()["rows"][0]["serial_number"] == "ИС-2-0001"
     assert env["admin"].get(URL + "/history", params={"date_from": "2026-12-01", "date_to": "2026-11-01"}).status_code == 422
+    # A sweep that did not cover the band is no reject of the item: the journal says so; a proven reject has no such key (`set` above).
+    _history_row(env, "ИС-1", 3, "FRX.831К.КБ1.3", day + timedelta(days=4), "fail", 1.21, "Иванов", complete=False,
+                 evidence_key="0" * 64, port_mapping={"1": "A", "2": "B"}, required_ends=["A", "B"], end_results=[{"end": "A"}, {"end": "B"}])
+    newest = env["admin"].get(URL + "/history").json()["rows"][0]
+    assert (newest["factory_number"], newest["verdict"], newest["incomplete"]) == ("FRX.831К.КБ1.3", "fail", True)
 
 
 def test_resolve_finds_the_item_by_factory_number_in_latin_and_reports_unknown(env):

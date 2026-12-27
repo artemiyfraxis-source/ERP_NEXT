@@ -221,3 +221,48 @@ describe("IssueKitWindow — выбор КБ для отправки (прод 6
     expect(button("Отправить: КБ2")).toBeTruthy();
   });
 });
+
+describe("IssueKitWindow — много КБ и закрытый проект (обход 26.12.2026)", () => {
+  const kbs = (count: number): KitsetIssueAssembly[] => Array.from({ length: count }, (_, i) => ({
+    index: `КБ${i + 1}`, name: "Жгут", run: "10", has_items: true, request: i === 0 ? { id: "r", no: "REQ-1", status: "Новая" } : null }));
+  const serve = (count: number, closed?: string) => vi.spyOn(kitsetsApi, "issueState").mockResolvedValue(
+    { project: "802К.1", assemblies: kbs(count), ...(closed === undefined ? {} : { closed }) } as Awaited<ReturnType<typeof kitsetsApi.issueState>>);
+
+  it("«Все неотправленные» отмечает и снимает разом, в кнопке — сколько; «не отправлена» янтарём, как в «Где сейчас»", async () => {
+    serve(14, "");
+    const issue = vi.spyOn(kitsetsApi, "issue").mockResolvedValue({ created: [], message: "Готово.", skipped: [] } as unknown as Awaited<ReturnType<typeof kitsetsApi.issue>>);
+    render(<IssueKitWindow project="802К.1" deadline="2099-10-20" close={vi.fn()} done={vi.fn()} />);
+    const all = await screen.findByLabelText("Все неотправленные: 13 КБ") as HTMLInputElement;
+    expect(screen.getAllByText("не отправлена")[0]).toHaveClass("tone-warn");
+    fireEvent.click(screen.getByLabelText("Отправить КБ3"));
+    expect(all.indeterminate).toBe(true);
+    fireEvent.click(all);
+    fireEvent.click(all);
+    expect(screen.getByRole("button", { name: "Отправить" })).toBeDisabled();
+    fireEvent.click(all);
+    fireEvent.click(screen.getByRole("button", { name: "Отправить: 13 КБ" }));
+    await waitFor(() => expect(issue).toHaveBeenCalledTimes(1));
+    expect(issue.mock.calls[0][2]).toHaveLength(13);
+  });
+
+  it("закрытый проект: предупреждает и переспрашивает, «Вернуться» ничего не шлёт", async () => {
+    serve(2, "Отменён");
+    const issue = vi.spyOn(kitsetsApi, "issue").mockResolvedValue({ created: [], message: "Готово.", skipped: [] } as unknown as Awaited<ReturnType<typeof kitsetsApi.issue>>);
+    render(<IssueKitWindow project="802К.1" deadline="2099-10-20" close={vi.fn()} done={vi.fn()} />);
+    expect(await screen.findByText(/Проект «Отменён»: заявка всё равно встанет/)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Отправить: КБ2" }));
+    fireEvent.click(screen.getByRole("button", { name: "Вернуться" }));
+    expect(issue).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Отправить: КБ2" }));
+    fireEvent.click(screen.getByRole("button", { name: "Отправить всё равно" }));
+    await waitFor(() => expect(issue).toHaveBeenCalledTimes(1));
+  });
+
+  it("прежний ответ сервера без `closed`: отправка без вопроса", async () => {
+    serve(2);
+    const issue = vi.spyOn(kitsetsApi, "issue").mockResolvedValue({ created: [], message: "Готово.", skipped: [] } as unknown as Awaited<ReturnType<typeof kitsetsApi.issue>>);
+    render(<IssueKitWindow project="802К.1" deadline="2099-10-20" close={vi.fn()} done={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Отправить: КБ2" }));
+    await waitFor(() => expect(issue).toHaveBeenCalledTimes(1));
+  });
+});

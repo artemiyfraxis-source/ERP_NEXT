@@ -1,6 +1,7 @@
 import { FulfillmentErrorText } from "./fulfillmentErrorText";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError, failureText, fulfillmentApi, type FulfillmentFound, type FulfillmentFoundBrief, type FulfillmentFoundPosition, type FulfillmentRequest, type FulfillmentScanResult } from "./api";
+import { useScanAnywhere } from "./scanHandoff";
 import "./fulfillmentBoard.css";
 
 /* Набор по найденному (владелец 08.12.2026, макет docs/design/kitting-board-2026-12-07/v2): «Скан ГРН» ставит партию в резерв,
@@ -113,11 +114,16 @@ export function ScanGrnField({ project, requests, onChanged, compact = false, qu
     const value = code.trim();
     // В общем поле слова — поиск; код без пробелов с цифрой (в любой раскладке: «ЗЗЬю26ю000013») — на сервер, он судит.
     if (shared && !scanLike(value)) return;
+    enqueue(value);
+  }
+  function enqueue(value: string) {
     setCode("");
     if (!value) return;
     if (busyRef.current) { queue.current.push(value); return; }
     void run(value);
   }
+  // Щёлкнули мимо поля — скан всё равно сюда (обход 26.12, M-1); открыто окно — сканы его.
+  useScanAnywhere(enqueue, true);
   async function undo() {
     if (!result?.scan_id || busyRef.current) return;
     busyRef.current = true; setBusy(true); setError("");
@@ -134,12 +140,12 @@ export function ScanGrnField({ project, requests, onChanged, compact = false, qu
   return <div className={`fb-scan${compact ? " is-compact" : ""}${shared ? " is-shared" : ""}`}>
     <form className="fb-scan-form" onSubmit={scan}>
       {shared
-        ? <input ref={input} type="search" className="board-search" value={code} onChange={(event) => { setCode(event.target.value); setError(""); }}
+        ? <input ref={input} data-scan-field="" type="search" className="board-search" value={code} onChange={(event) => { setCode(event.target.value); setError(""); }}
           aria-label="Поиск по доске или скан ГРН" placeholder="Проект, КБ, артикул — или скан ГРН" title="Слова — поиск по доске; скан ГРН ставит партию в резерв там, где её ждут, и открывает этот проект"
           autoComplete="off" autoFocus aria-busy={busy} />
         : <label><span className="fb-scan-lbl">Скан ГРН</span>
           {/* Поле сканера: пистолет печатает сюда без клика, поэтому фокус сразу в нём. */}
-          <input ref={input} value={code} onChange={(event) => setCode(event.target.value)} placeholder="Сканируйте ГРН с этикетки" autoComplete="off"
+          <input ref={input} data-scan-field="" value={code} onChange={(event) => setCode(event.target.value)} placeholder="Сканируйте ГРН с этикетки" autoComplete="off"
             autoFocus aria-busy={busy} /></label>}
     </form>
     {result && <div className="fb-scan-res" role="status"><span>{result.message}</span>

@@ -46,11 +46,14 @@ class SqlAlchemyOperationTemplateCodes:
 
 
 class SqlAlchemyReferencesOperationsUnitOfWork(SqlAlchemyReferencesUnitOfWork):
-    """The references unit of work that also sees the card template codes (БД.ОП «Номер» rename guard)."""
+    """The references unit of work that also sees the card template codes (БД.ОП «Номер» rename guard) and the
+    cards that name a coax cable (the rename guard of its mark)."""
 
     def __enter__(self):
         super().__enter__()
         self.operation_templates = SqlAlchemyOperationTemplateCodes(self.session)
+        from app.workflows.cable_mark_places import SqlAlchemyCableMarkPlaces  # its readers import every module
+        self.cable_marks = SqlAlchemyCableMarkPlaces(self.session)
         return self
 
 

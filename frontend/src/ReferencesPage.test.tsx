@@ -153,6 +153,11 @@ it("edits and atomically saves all reference maps", async () => {
     suppliers: [{ key: "example.ru", value: "Новый поставщик" }],
     countries: [{ key: "Fraxis", value: "Китай" }],
     gost_awg: [{ key: "0,35", value: "22" }],
+    loaded: {  // what the screen was given: rows somebody changed since are not erased (409)
+      suppliers: [{ key: "example.ru", value: "Поставщик" }],
+      countries: [{ key: "Fraxis", value: "Россия" }],
+      gost_awg: [{ key: "0,35", value: "22" }],
+    },
   }));
   expect(await screen.findByText("Справочники сохранены целиком")).toBeInTheDocument();
 });

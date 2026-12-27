@@ -202,3 +202,15 @@ it("finds a project by a factory number of its items", async () => {
   expect(await screen.findByText("591К.3")).toBeTruthy();
   expect(screen.queryByText("Ничего не найдено")).toBeNull();
 });
+
+// Обход 26.12.2026: 5 своих строк и партия из 3 изделий — это 8 изделий, а не 6 «строк».
+it("counts items, not table rows, next to the КБ name", async () => {
+  const kb = CARD.kbs[0];
+  const mixed: PassportProjectCard = { ...CARD, kbs: [{ ...kb, batches: [{ task_id: "t2", item: kb.item, name: "", number: "ПС.П1", quantity: 3, task_quantity: 8, numbers: "1, 5–6",
+    status: "ready", reason: "", version: null, issued_at: null, pdf_url: "/x.pdf", public_url: "" }] }] };
+  serve((path) => path.startsWith("/api/production/passports/project") ? json(mixed) : answer(path));
+  render(<ProductionPassports />);
+  fireEvent.click(await screen.findByText("591К.3"));
+  const dialog = await screen.findByRole("dialog", { name: "Паспорта — проект 591К.3" });
+  expect(await within(dialog).findByTitle("Изделий в строках ниже")).toHaveTextContent(`${kb.items.length + 3} шт`);
+});

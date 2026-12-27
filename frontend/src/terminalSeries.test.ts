@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ConnectorSeries } from "./api";
 import type { TerminalRow } from "./TerminalCard";
+import groupCases from "./terminalGroupCases.json";
 import { NO_SERIES, makerOrder, seriesCaption, sortBySeries, terminalGroups } from "./terminalSeries";
 
 const row = (id: string, maker: string, series: string, article: string): TerminalRow => ({
@@ -86,4 +87,13 @@ describe("«Терминалы» по сериям", () => {
     expect(own.get("5")?.name).toBe("КВТ НШВИ");
     expect(own.get("10")?.name).toBe(NO_SERIES);
   });
+});
+
+// REF-W20: the server says the group with the list (backend app/workflows/terminal_groups.py) — the same rule on the same cases.
+it("группы и их порядок — те же, что отдаёт сервер", () => {
+  const cases = groupCases as unknown as {
+    rows: TerminalRow[]; series: ConnectorSeries[]; groups: Record<string, string>; order: string[] };
+  const groups = terminalGroups(cases.rows, cases.series);
+  expect(Object.fromEntries([...groups].map(([id, group]) => [id, group.name]))).toEqual(cases.groups);
+  expect([...new Set(sortBySeries(cases.rows, groups, makerOrder(cases.series)).map((row) => groups.get(row.id)!.name))]).toEqual(cases.order);
 });

@@ -96,7 +96,7 @@ it("names every reserve a cancel gives back", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Отменить заявку" }));
 
   const asked = await screen.findByRole("dialog", { name: "Отменить заявку REQ.26.0000001?" });
-  expect(asked.textContent).toContain("Освободится резерв 1 поз.:\n· Разъём — 4 шт (FRX.26.0000001)");
+  expect(asked.textContent).toContain("Освободится резерв: 1\u00a0позиция\n· Разъём — 4\u00a0шт (FRX.26.0000001)");
   expect(asked.textContent).toContain("Заявка КБ1 проекта 719К.2 уйдёт в архив «Отменена»");
 });
 

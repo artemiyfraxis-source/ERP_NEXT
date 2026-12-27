@@ -108,6 +108,19 @@ it("«—» stores the dash; on the УПД type it sets «Без УПД»", asyn
   await waitFor(() => expect(calls.some((call) => call.url.endsWith("/documents") && call.body.upd_type === "БЕЗ УПД")).toBe(true));
 });
 
+it("слова сервера о бумагах после правки ячейки видны, с номером отправки", async () => {
+  const base = globalThis.fetch;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const response = await base(input, init);
+    return String(input).endsWith("/head") ? json({ ...await response.json(), warnings: ["Данные доставки изменены: перепечатайте PL1"] }) : response;
+  }));
+  render(<ShipmentDataTable shipments={[ship({ phone: "", missing_ship: ["телефон получателя"] })]} rights={manager} reload={vi.fn()} />);
+  fireEvent.click(cellOf("внести: Телефон"));
+  fireEvent.click(screen.getByRole("button", { name: /Нет данных: Телефон/ }));
+  expect((await screen.findByText("Данные доставки изменены: перепечатайте PL1")).closest(".warning-inline")).toBeInTheDocument();
+  expect(screen.getByText(/: сохранено$/)).toHaveClass("success-banner");
+});
+
 it("Tab saves the cell and opens the next empty one", async () => {
   render(<ShipmentDataTable shipments={[ship({ phone: "", shipping_point: "", missing_ship: ["телефон получателя", "адрес доставки"] })]} rights={manager} reload={vi.fn()} />);
   fireEvent.click(cellOf("внести: Телефон"));

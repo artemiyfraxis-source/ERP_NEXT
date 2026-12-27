@@ -180,8 +180,9 @@ def test_terminal_complete_mirror_header_has_only_equal_value_twins(references_a
             "terInsOdTo": "100" if old == "99" else "99",
             "terDatasheet": old + "/changed" if old else "https://example.test/changed",
             # the numbers the ETK generator reads take a number only (REFA-05)
-            **dict.fromkeys(("terStrip", "terLPlus", "terLMinus", "awgFrom", "awgTo", "mm2From", "mm2To"),
-                            "8" if old == "7" else "7"),
+            **dict.fromkeys(("terStrip", "terLPlus", "terLMinus", "awgFrom", "awgTo"), "8" if old == "7" else "7"),
+            "mm2From": "0,02" if old == "0,01" else "0,01",  # «от» is never above «до»
+            "mm2To": "98" if old == "97" else "97",
         }.get(key, (old + " changed").strip())
         if key == "terType":
             value = old + " changed" if old else "Обжимной контакт"

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { failureText, productionApi, type VswrTaskOverview } from "./api";
 import { printCoaxPassport } from "./coaxPassportPrint";
 import { formatDayMonth, formatMoment, formatNumber } from "./format";
@@ -7,6 +7,8 @@ import { otkTarget } from "./VnaWizard";
 import { vnaBenchApi, type VnaBenchDue, type VnaBenchState, type VnaBenchTarget, type VnaHistoryRow } from "./vnaBenchApi";
 import { begunCheck, checkWhere } from "./vnaBenchWorkflow";
 import type { StandChain, StandStatus, StandTodo } from "./vnaStandModel";
+import { notMeasuredWord } from "./vnaNext";
+import { isIncomplete } from "./vswrIncomplete";
 import { countedMeasure, latestVerdict } from "./vswrLegacyBorder";
 
 /* Левый пульт окна стенда (вариант Б): лампа — отсчёт или что сделать руками — клавиши — ниже партия и прошлые замеры. Всё на
@@ -83,7 +85,9 @@ export function VnaCheckNotice({ state, onChecks, led = false }: { state: VnaBen
   </div>;
 }
 
-const vswr = (value: number | null | undefined) => value == null ? "" : formatNumber(value, { digits: 3, minDigits: 2 });
+/** КСВН на стенде — всегда три знака: «1,410» рядом с «1,382». Норма — как задана: «1,35». */
+const vswr = (value: number | null | undefined) => value == null ? "" : formatNumber(value, { digits: 3, minDigits: 3 });
+const normLimit = (value: number | null | undefined) => value == null ? "" : `≤ ${formatNumber(value, { digits: 3, minDigits: 2 })}`;
 
 /** Изделия КБ по порядку («3 из 6»): что уже измерено, что на стенде, что следующее. Нажатие ставит изделие на стенд. */
 export function VnaBatch({ overview, error, onRetry, current, next, locked, onPick }: {
@@ -109,11 +113,11 @@ export function VnaBatch({ overview, error, onRetry, current, next, locked, onPi
     {otk && otk.mode !== "all" ? <p className="cap">контроль ОТК: {otk.text}</p> : required.total < serials.length && <p className="cap">обязательно {required.total}</p>}
     <ol ref={list}>{serials.map((serial) => {
       const latest = countedMeasure(serial), verdict = latest ? latestVerdict(latest) : null,   // замер до доработки не в счёт
-         name = serial.factory_number || `№ ${serial.position}`, here = serial.position === current;
+         name = serial.factory_number || `№ ${serial.position}`, here = serial.position === current, idle = notMeasuredWord(serial);
       return <li key={serial.position} data-now={here || undefined}>
-        <button type="button" className="vb-batch-pick" data-gap={serial.vswr_gap ? true : undefined} aria-pressed={here} disabled={locked} onClick={() => onPick(otkTarget(task, serial))}>
+        <button type="button" className="vb-batch-pick" data-gap={serial.vswr_gap ? true : undefined} data-long={verdict && verdict.word.length > 10 || undefined} aria-pressed={here} disabled={locked} onClick={() => onPick(otkTarget(task, serial))}>
           <i data-tone={verdict?.tone} aria-hidden="true" /><span>{name}</span><b>{vswr(latest?.max_vswr)}</b>
-          {serial.vswr_gap ? <span className="gap tone-warn">{serial.vswr_gap}</span> : <span className={verdict?.tone === "danger" ? "tone-danger" : verdict?.tone === "warning" ? "tone-warn" : verdict ? "word ok" : "word"}>{verdict ? verdict.word : here ? "на стенде" : serial.position === next ? "следующее" : "ждёт"}</span>}</button>
+          {serial.vswr_gap ? <><span className="next">{here ? "на стенде" : serial.position === next ? "следующее" : ""}</span><span className="gap tone-warn">{serial.vswr_gap}</span></> : <span className={verdict?.tone === "danger" ? "tone-danger" : verdict?.tone === "warning" ? "tone-warn" : verdict ? "word ok" : "word"}>{verdict ? verdict.word : here ? "на стенде" : serial.position === next ? "следующее" : idle || "ждёт"}</span>}</button>
         <span className="vb-batch-end">{latest && serial.passport_available && <button type="button" className="link-button" aria-label={`Паспорт ${name}`} onClick={() => void passport(serial.position)}>Паспорт</button>}</span>
       </li>;
     })}</ol>
@@ -126,6 +130,8 @@ const VERDICT_WORD: Record<string, { word: string; tone: string }> = {
   held: { word: "Ждёт контролёра", tone: "warn" }, not_assessed: { word: "Не оценено", tone: "warn" },
 };
 const dayOf = (moment: string) => formatMoment(moment).slice(0, 5);
+/** Номер переносится только по точкам: «FRX.591К.3.» и «КБ1.2», а не посреди «КБ1». */
+const breakable = (number: string) => number.split(/(?<=\.)/u).map((part, index) => <Fragment key={index}>{index > 0 && <wbr />}{part}</Fragment>);
 
 /** «Предыдущие замеры» (журнал ВАЦ, новые сверху); изделия текущей партии стоят списком выше и здесь не повторяются. */
 export function RecentMeasures({ refresh, limit = 16, without }: { refresh: string; limit?: number; without?: Set<string> }) {
@@ -144,14 +150,15 @@ export function RecentMeasures({ refresh, limit = 16, without }: { refresh: stri
     {error ? <p className="tone-warn" role="status">{error}</p>
       : rows === null ? <p className="cap" role="status">Загрузка…</p>
         : shown.length === 0 ? <p className="cap">Других замеров на этом приборе пока нет.</p>
-          : <div className="vb-log-scroll"><table className="vb-log"><thead><tr><th scope="col">Время</th><th scope="col">Изделие</th><th scope="col" className="n">КСВН</th><th scope="col">Итог</th></tr></thead>
+          : <div className="vb-log-scroll"><table className="vb-log"><thead><tr><th scope="col">Время</th><th scope="col">Изделие</th><th scope="col" className="n">КСВН</th><th scope="col" className="n">Норма</th><th scope="col">Итог</th></tr></thead>
             <tbody>{shown.flatMap((row, index) => {
-              const word = VERDICT_WORD[row.verdict] ?? { word: "—", tone: "neutral" }, day = dayOf(row.measured_at);
+              const word = isIncomplete(row) ? { word: "Неполный замер", tone: "warn" } : VERDICT_WORD[row.verdict] ?? { word: "—", tone: "neutral" }, day = dayOf(row.measured_at);
               // Прежний день — своей строкой над его замерами.
-              const head = day !== today && (index === 0 || dayOf(shown[index - 1].measured_at) !== day) ? [<tr key={`d${day}`} className="day"><td colSpan={4}>{day}</td></tr>] : [];
+              const head = day !== today && (index === 0 || dayOf(shown[index - 1].measured_at) !== day) ? [<tr key={`d${day}`} className="day"><td colSpan={5}>{day}</td></tr>] : [];
               return [...head, <tr key={row.id}><td>{formatServerClock(row.measured_at)}</td>
-                <td title={[row.product, row.item].filter(Boolean).join(", ")}>{row.factory_number || row.serial_number || row.product || "—"}</td>
+                <td title={[row.product, row.item].filter(Boolean).join(", ")}>{row.factory_number || row.serial_number ? breakable(row.factory_number || row.serial_number) : row.product || "—"}</td>
                 <td className={`n no${word.tone === "danger" ? " tone-danger" : ""}`}>{vswr(row.max_vswr) || "—"}</td>
+                <td className="n">{normLimit(row.norm_vswr_max) || "—"}</td>
                 <td className={word.tone === "ok" ? undefined : `tone-${word.tone}`}>{word.word}</td></tr>];
             })}</tbody></table></div>}
   </section>;

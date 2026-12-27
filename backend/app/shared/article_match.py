@@ -159,10 +159,16 @@ def _by_name(kd_name: object, lot_article: object, lot_name: object) -> Match | 
     return None
 
 
+def _same_text(left: object, right: object) -> bool:
+    return bool(fold(left)) and fold(left) == fold(right)
+
+
 def _by_article(kd_article: object, kd_name: object, lot_article: object, lot_name: object) -> Match | None:
-    """The fallback: how the lot may be the position judged by the КД article (and, last, the same lot name)."""
+    """The fallback: how the lot may be the position judged by the КД article (and, last, the same lot name). A dash is
+    not an article: «-» on both sides says nothing by itself («-» / «Гайка М3» was the lot «-» / «Провод»), only with the
+    same name."""
     kd_art, lot_art = fold(kd_article), fold(lot_article)
-    if kd_art and lot_art and kd_art == lot_art:
+    if kd_art and lot_art and kd_art == lot_art and (compact(kd_article) or _same_text(kd_name, lot_name)):
         return Match(EXACT, "")
     kd_c, lot_c = compact(kd_article), compact(lot_article)
     if kd_c and lot_c and kd_c == lot_c:
@@ -235,14 +241,30 @@ def settle(kd_name: object, found: Iterable[tuple[Match, object]]) -> list[tuple
     article («BL2018P-04 / SMP-04V-BC» — two part numbers in the name, lots BL2018P-04 and SMP-04V-BC), the КД article
     does not decide which part it is (owner 13.10: by the name) — the lot goes back to its fuzzy name match and both stay
     «похоже». `found` — every match of the position (lots with a balance, free or not). Articles compare by `compact`
-    (letters and digits only): «XHP-4», «XHP4» and «XHP 4» on stock are one part, not another article."""
+    (letters and digits only): «XHP-4», «XHP4» and «XHP 4» on stock are one part, not another article.
+
+    A lot whose article AND name are both the position's own is the position and is never doubted (warehouse walk
+    26.12: «НВ4 0,5» / «Провод НВ4 0,5 мм²» read «похоже» because the wire НВ-4 0.5 lay next to it): it keeps «name_kd»,
+    and a lot the КД article alone found becomes «name_kd» when the name found only lookalikes."""
     found = list(found)
+    lookalikes = any(match.basis == "name" for match, _lot in found) and not any(
+        match.rule == "name_article" for match, _lot in found)
+    if lookalikes:
+        found = [(_RULE_MATCH["name_kd"] if match.rule == "" and _own(kd_name, lot) else match, lot)
+                 for match, lot in found]
     chosen = {compact(lot.article) for match, lot in found if match.rule == "name_kd"}
     if not chosen or not any(match.basis == "name" and match.kind == FUZZY and compact(lot.article) not in chosen
                              for match, lot in found):
         return found
-    return [((_by_name(kd_name, lot.article, lot.name) or match) if match.rule == "name_kd" else match, lot)
+    return [((_by_name(kd_name, lot.article, lot.name) or match)
+             if match.rule == "name_kd" and not _own(kd_name, lot) else match, lot)
             for match, lot in found]
+
+
+def _own(kd_name: object, lot) -> bool:
+    """Of a lot with the position's КД article: it carries the position's own name too (case, spaces, Cyrillic twins and
+    the decimal comma aside), and the article is one — not a dash."""
+    return bool(compact(lot.article)) and _same_text(kd_name, lot.name)
 
 
 def candidates(kd_article: object, kd_name: object, lots: Iterable) -> list[tuple[Match, object]]:
@@ -358,7 +380,10 @@ class LotIndex:
         if kd_art:
             # A lot the name found fuzzily and with the same КД article is «name_kd» (`match_lot`); exact by name stays.
             exact_name = order.index("name_article")
-            for index in self._fa.get(kd_art, ()):
+            same = self._fa.get(kd_art, ())
+            if not kd_c:  # a dash is not an article (`_by_article`)
+                same = [index for index in same if _same_text(kd_name, self.lots[index].name)]
+            for index in same:
                 if index in named and best[index] != exact_name:
                     article_best[index] = order.index("name_kd")
                 elif index not in named:

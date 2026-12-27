@@ -1,3 +1,5 @@
+import { isIncomplete } from "./vswrIncomplete";
+
 /** Старые замеры КСВН «на границе» (до 04.12.2026; с 04.12 решает один замер — СТО ФРАК-002 изм. 2, #1191).
  *  Одна запись — одни слова на всех экранах (пульт ВАЦ, плитки КБ, выбор изделия, журнал, паспорта): слова зависят
  *  от состояния серии, а не от экрана. Сервер и сохранённые вердикты не меняются; «годен» для серии, которую сервер
@@ -39,11 +41,12 @@ const TONE: Record<"warn" | "neutral", Tone> = { warn: "warning", neutral: "neut
 
 /** Последняя запись изделия КБ одним словом с тоном (плитки, «Прошлый замер», выбор изделия): старый «на границе» — по
  *  состоянию серии; «годно», ждущее контролёра (#1151), — «Ждёт подтверждения контролёра». */
-export function latestVerdict(latest: { verdict: string; repeat_of?: string | null; awaits_confirmation?: boolean }): { word: string; tone: Tone } {
+export function latestVerdict(latest: { verdict: string; repeat_of?: string | null; awaits_confirmation?: boolean; verdict_reason?: string; incomplete?: boolean }): { word: string; tone: Tone } {
   const state = legacyBorderState(latest, true);
   if (state) return { word: capitalized(LEGACY_BORDER[state].word), tone: TONE[LEGACY_BORDER[state].tone] };
   if (latest.awaits_confirmation || latest.verdict === "held") return { word: "Ждёт подтверждения контролёра", tone: "warning" };
   if (latest.verdict === "pass") return { word: "Годен", tone: "success" };
+  if (isIncomplete(latest)) return { word: "Неполный замер", tone: "warning" };   // не брак: нужен новый
   if (latest.verdict === "fail") return { word: "Не годен", tone: "danger" };
   return { word: "Измерено", tone: "neutral" };
 }

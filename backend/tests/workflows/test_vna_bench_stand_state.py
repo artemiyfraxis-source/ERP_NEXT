@@ -66,7 +66,10 @@ def test_a_card_with_one_cable_gives_an_empty_skeleton(env):
         cable = session.scalar(select(ProductionInstrumentRow).where(ProductionInstrumentRow.inventory_number == "СИ.101"))
         cable.parent_id = None
         session.commit()
-    assert state(env)["stand"] == dict(source="card", ports=[])
+    said = state(env)["stand"]
+    assert said.pop("cables_problem") == ("В карточке ВАЦ должно быть два тестовых кабеля — по одному на порт; сейчас их 1 (СИ.100). "
+                                          "Добавьте кабель в карточку ВАЦ")
+    assert said == dict(source="card", ports=[])
 
 
 def _statements(env, monkeypatch):

@@ -446,3 +446,107 @@ def test_a_new_server_gets_the_local_base_with_its_journal(pg_sessions, replace_
     with pg_sessions() as session:
         assert session.scalars(select(IdentityUserRow.name)).all() == ["Из локальной базы"]
         assert session.scalars(select(AuditEventRow.event_type)).all() == ["local"]
+
+
+# ── «Обновить из расчёта» и КБ, которой в расчёте больше нет (workflows/kitset_refresh.py) ──────────────────────────
+
+
+def _refresh_command(actor, *indexes, run="4"):
+    from app.modules.techcards.kitsets import CalcKitset, KitComponent
+    from app.workflows.project_kitset import LoadKitsetCommand
+
+    return LoadKitsetCommand(
+        data=CalcKitset(project="621К.2", customer="ООО Заказчик", calc_source="c", assemblies=tuple(
+            KitAssembly(index=index, name=f"Жгут {index}", run=Decimal(run), components=(
+                KitComponent(article="43025-0400", type="Разъём", name="Корпус Molex", per_unit=Decimal("2")),))
+            for index in indexes)),
+        number="621К.2", deadline=None, ship={}, actor=actor, now=NOW,
+    )
+
+
+def _refresh_factories(pg_sessions):
+    from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
+
+    return (lambda: SqlAlchemyTechcardsUnitOfWork(pg_sessions), lambda: SqlAlchemyProductionUnitOfWork(pg_sessions),
+            lambda: SqlAlchemyShippingUnitOfWork(pg_sessions))
+
+
+def test_a_refresh_keeps_a_kb_whose_goods_row_a_deferred_foreign_key_holds(pg_sessions):
+    """Внешние ключи на бою DEFERRABLE INITIALLY DEFERRED: без проверки в точке сохранения отказ пришёл бы на COMMIT."""
+    from app.modules.production.infrastructure import ProductionArchiveItemRow
+    from app.modules.shipping.infrastructure import FinishedGoodRow
+    from app.workflows.project_kitset import load_kitset
+
+    actor = Actor(id=uuid4(), name="Тест", department="")
+    factories = _refresh_factories(pg_sessions)
+    load_kitset(_refresh_command(actor, "КБ1", "КБ2", "КБ3"), *factories)
+    with pg_sessions() as session:
+        [name] = session.scalars(text(
+            "SELECT c.conname FROM pg_constraint c WHERE c.contype = 'f' AND c.conrelid = 'production_archive_items'::regclass "
+            "AND c.confrelid = 'finished_goods'::regclass")).all()
+        session.execute(text(
+            f'ALTER TABLE production_archive_items ALTER CONSTRAINT "{name}" DEFERRABLE INITIALLY DEFERRED'))
+        good_id = session.scalar(select(FinishedGoodRow.id).where(FinishedGoodRow.item_index == "КБ2"))
+        session.add(ProductionArchiveItemRow(
+            id=good_id, finished_good_id=good_id, project="621К.2", item_index="КБ2", product_designation="ABC",
+            item_serial=1, factory_number="FRX.2612.ABC.1", status="Сдано на ГП",
+            reason="Отгружено до заводских номеров", created_at=NOW,
+        ))
+        session.commit()
+
+    result = load_kitset(_refresh_command(actor, "КБ1", run="9"), *factories)
+
+    assert result.notes[0] == (
+        "КБ2 больше нет в расчёте, в заказе оставлена: в готовой продукции уже есть движение.")
+    assert result.notes[1].startswith("КБ3 больше нет в расчёте — снята с заказа.")
+    with factories[0]() as uow:
+        stored = uow.kitsets.get("621К.2")
+    assert [(item.index, item.run) for item in stored.live_assemblies] == [("КБ1", Decimal("9")), ("КБ2", Decimal("4"))]
+    with pg_sessions() as session:
+        assert set(session.scalars(select(FinishedGoodRow.item_index))) == {"КБ1", "КБ2"}
+
+
+def test_a_send_waiting_for_a_refresh_never_creates_a_request_of_a_kb_the_refresh_took_out(pg_sessions, monkeypatch):
+    from datetime import date
+
+    from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
+    from app.modules.techcards.kitset_infrastructure import SqlAlchemyKitsetRepository
+    from app.workflows.project_kitset import KbExcludedMeanwhile, issue_from_kitset, load_kitset
+
+    actor = Actor(id=uuid4(), name="Тест", department="")
+    factories = _refresh_factories(pg_sessions)
+    load_kitset(_refresh_command(actor, "КБ1", "КБ2"), *factories)
+    with factories[0]() as uow:
+        seen = uow.kitsets.get("621К.2")
+    locked, release = threading.Event(), threading.Event()
+    real = SqlAlchemyKitsetRepository.save
+
+    def save_then_wait(self, kitset, *, expected_version=None):
+        real(self, kitset, expected_version=expected_version)
+        locked.set()
+        assert release.wait(15)
+
+    monkeypatch.setattr(SqlAlchemyKitsetRepository, "save", save_then_wait)
+    outcome: dict[str, object] = {}
+
+    def run(name, action):
+        try:
+            outcome[name] = action()
+        except Exception as error:  # noqa: BLE001
+            outcome[name] = error
+
+    refresh = threading.Thread(target=run, args=("refresh", lambda: load_kitset(_refresh_command(actor, "КБ1"), *factories)))
+    send = threading.Thread(target=run, args=("send", lambda: issue_from_kitset(
+        seen, date(2027, 1, 15), actor, NOW, lambda: SqlAlchemyFulfillmentUnitOfWork(pg_sessions), indexes=["КБ2"])))
+    refresh.start()
+    assert locked.wait(15)
+    send.start()
+    send.join(1.0)
+    assert send.is_alive(), "the send must wait for the project lock held by the refresh"
+    release.set()
+    refresh.join(20)
+    send.join(20)
+    assert "снята с заказа" in outcome["refresh"].notes[0]
+    assert isinstance(outcome["send"], KbExcludedMeanwhile), outcome["send"]
+    with SqlAlchemyFulfillmentUnitOfWork(pg_sessions) as uow:
+        assert uow.fulfillment.list(limit=5) == []

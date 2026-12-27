@@ -254,7 +254,6 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
         title={action.reason} onClick={run}>{busy && busy !== "close" ? "Выполняется…" : actionLabel}</button>}
       {session && session.owned !== false && <button type="button" className="secondary small" disabled={Boolean(busy) || commandBusy}
         onClick={close}>{busy === "close" ? "Закрываем…" : "Закрыть сеанс"}</button>}
-      {ours && !target && <span className="muted">Все сданные изделия задания померены.</span>}
       {ours && decisionNeeded && <>
         <button type="button" className="secondary small" disabled={Boolean(busy)} onClick={() => void decide("accept")}>{verdict?.code === "not_assessed" ? "Годен" : "Принять как годное"}</button>
         <button type="button" className="secondary small danger-text" disabled={Boolean(busy)} onClick={() => void decide("reject")}>Брак</button>

@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { QcBoardView } from "./QcBoard";
+import { QcBoardView, missedBoxText, type QcScanBox } from "./QcBoard";
 import { productionApi, type VswrTaskListItem } from "./api";
 import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcCounts, type QcProject, type QcProjectKb } from "./qualityApi";
 
@@ -48,7 +48,7 @@ const scanFound = (items: Array<Partial<import("./qualityApi").QcScanItem>>) => 
   serial_id: "s5", serial_number: "ПЗ-0412-0005", factory_number: "FRX.831К.КБ4.5", task_id: "t1", task_number: "ПЗ-0412", project: "831К.", item: "831К..КБ4",
   short: ".КБ4.5", status: "В работе", ...entry })) });
 const submit = (text: string) => {
-  const input = screen.getByLabelText("Скан или номер изделия");
+  const input = screen.getByLabelText("Скан или номер изделия или коробки");
   fireEvent.change(input, { target: { value: text } });
   fireEvent.submit(input.closest("form")!);
 };
@@ -165,7 +165,7 @@ it("a scan with several matches lists them as buttons, none says so", async () =
   expect(handlers.onOpenProject).toHaveBeenCalledWith(calm, "s6", "t2");
   vi.spyOn(qualityApi, "scan").mockResolvedValueOnce({ items: [] });
   submit("FRX.999");
-  expect(await screen.findByRole("alert")).toHaveTextContent("«FRX.999» — изделие не найдено");
+  expect(await screen.findByRole("alert")).toHaveTextContent("«FRX.999» — ни изделия, ни коробки с таким номером нет");
 });
 
 it("in flow mode a scan opens the item check directly and the scan field regains focus", async () => {
@@ -178,7 +178,7 @@ it("in flow mode a scan opens the item check directly and the scan field regains
   await waitFor(() => expect(handlers.onOpenTask).toHaveBeenCalledWith("t1", "s5"));
   expect(handlers.onOpenProject).not.toHaveBeenCalled();
   rerender(<QcBoardView board={board} canQuality canDecide flow onFlow={onFlow} itemOpen={false} {...handlers} />);
-  expect(screen.getByLabelText("Скан или номер изделия")).toHaveFocus();
+  expect(screen.getByLabelText("Скан или номер изделия или коробки")).toHaveFocus();
 });
 
 it("the flow switch toggles and the station is hidden without the inspector's right", () => {
@@ -188,10 +188,10 @@ it("the flow switch toggles and the station is hidden without the inspector's ri
   expect(toggle).toHaveAttribute("aria-checked", "false");
   fireEvent.click(toggle);
   expect(onFlow).toHaveBeenCalledWith(true);
-  expect(screen.getByRole("button", { name: "Открыть изделие" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Найти" })).toBeDisabled();
   unmount();
   show({ canQuality: false });
-  expect(screen.queryByLabelText("Скан или номер изделия")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Скан или номер изделия или коробки")).not.toBeInTheDocument();
 });
 
 it("«Показать задания КСВН, ещё не сданные в ОТК» adds coax tasks that are not on the board", async () => {
@@ -263,4 +263,122 @@ it("keeps the accepted table without the «Без ОТК» column when nothing w
   show();
   fireEvent.click(screen.getByRole("tab", { name: /Принято за 7 дней/ }));
   expect(screen.queryByRole("columnheader", { name: "Без ОТК" })).not.toBeInTheDocument();
+});
+
+it("opens the decision by a click anywhere on the reject row, once by the button, and never where the row has no decision", async () => {
+  vi.spyOn(qualityApi, "rejections").mockResolvedValue({ rejections: [{ id: "r1", by_items: true } as never] });
+  const handlers = show();
+  fireEvent.click(screen.getByRole("tab", { name: /Брак — решение/ }));
+  const shop = screen.getByRole("row", { name: "Брак Б-0412" });
+  fireEvent.click(within(shop).getByText("Пережат кабель"));
+  expect(handlers.onDecide.mock.calls).toEqual([[defectGroup, undefined]]);
+  fireEvent.keyDown(shop, { key: "Enter" });
+  expect(handlers.onDecide).toHaveBeenCalledTimes(2);
+  fireEvent.click(within(shop).getByRole("button", { name: "Решение…" }));
+  expect(handlers.onDecide).toHaveBeenCalledTimes(3);
+  // Брак коробки КБ «по изделиям»: решения здесь нет — и строка не нажимается.
+  await screen.findByText("решение по изделию — в карточке изделия");
+  fireEvent.click(within(screen.getByRole("row", { name: "Брак Б-0413" })).getByText("Нет прозвонки"));
+  expect(handlers.onDecide).toHaveBeenCalledTimes(3);
+});
+
+it("does not open a decision by a row click without the master's right", () => {
+  const handlers = show({ canDecide: false });
+  fireEvent.click(screen.getByRole("tab", { name: /Брак — решение/ }));
+  fireEvent.click(screen.getByText("Пережат кабель"));
+  expect(handlers.onDecide).not.toHaveBeenCalled();
+});
+
+it("finds an item scanned under the Russian layout and still finds a number typed in Cyrillic", async () => {
+  const scan = scanFound([{}]);
+  const handlers = show();
+  submit("АКЧю831ЛюЛИ4ю5");
+  await waitFor(() => expect(handlers.onOpenProject).toHaveBeenCalledWith(hot, "s5", "t1"));
+  expect(scan.mock.calls).toEqual([["FRX.831K.KB4.5"]]);
+  // «ПЗ-0412-0005» — без точки и латиницы: исправленный текст пуст, ищем как набрано.
+  scan.mockReset();
+  scan.mockImplementation(async (text) => ({ items: text === "ПЗ-0412-0005" ? [{ serial_id: "s5", serial_number: text, factory_number: null, task_id: "t1", task_number: "ПЗ-0412",
+    project: "831К.", item: "831К..КБ4", short: "№ 5", status: "В работе" }] : [] }));
+  submit("ПЗ-0412-0005");
+  await waitFor(() => expect(handlers.onOpenProject).toHaveBeenCalledTimes(2));
+});
+
+const scanBox = (extra: Partial<QcScanBox> = {}): QcScanBox => ({ box_id: "b9", code: "831К.·КБ4·26.12·С01·3", number: "000009-1", task_id: "t1", task_number: "ПЗ-0412",
+  project: "831К.", item: "831К..КБ4", state: "waiting", operation_position: 4, ...extra });
+const boxFound = (boxes: QcScanBox[]) => vi.spyOn(qualityApi, "scan").mockResolvedValueOnce({ items: [], boxes } as never);
+
+it("opens the project of a scanned box with this box", async () => {
+  boxFound([scanBox()]);
+  const handlers = show({ flow: true });
+  submit("831К.·КБ4·26.12·С01·3");
+  await waitFor(() => expect(handlers.onOpenProject).toHaveBeenCalledWith(hot, undefined, "t1", { id: "b9", name: "831К.·КБ4·26.12·С01·3",
+    missed: "Коробка 831К.·КБ4·26.12·С01·3: ждёт ОТК, но этот КБ принимают по изделиям — выберите изделие. В этом окне она не выбрана" }));
+});
+
+it("says in words why a scanned box is not in ОТК", async () => {
+  const handlers = show();
+  boxFound([scanBox({ state: "not_handed" })]);
+  submit("000009-1");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Коробка 831К.·КБ4·26.12·С01·3 ещё не сдана в ОТК");
+  boxFound([scanBox({ state: "other_operation", operation_position: 2 })]);
+  submit("000009-2");
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("с операции 2: в ОТК сдают коробку последней операции"));
+  boxFound([scanBox({ project: "614К.1", task_id: "t9" })]);   // проекта нет на доске
+  submit("000009-3");
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("614К.1: в ОТК дел нет"));
+  expect(screen.getByRole("link", { name: "Реестр изделий" })).toHaveAttribute("href", "/?section=registry&project=614%D0%9A.1");
+  boxFound([scanBox(), scanBox({ box_id: "b10", code: null })]);
+  submit("0000");
+  fireEvent.click(await screen.findByRole("button", { name: "Коробка 000009-1 · 831К." }));
+  expect(handlers.onOpenProject.mock.calls).toEqual([[hot, undefined, "t1", expect.objectContaining({ id: "b10", name: "000009-1" })]]);
+});
+
+it("a late scan answer opens nothing once another number is typed, another row is opened or the board is gone", async () => {
+  const answers: Array<(value: never) => void> = [];
+  vi.spyOn(qualityApi, "scan").mockImplementation(() => new Promise((resolve) => { answers.push(resolve as (value: never) => void); }));
+  const found = { items: [{ serial_id: "s5", serial_number: "", factory_number: "FRX.831К.КБ4.5", task_id: "t1", task_number: "ПЗ-0412", project: "831К.", item: "", short: "", status: "" }] } as never;
+  const handlers = { onOpenTask: vi.fn(), onOpenProject: vi.fn(), onDecide: vi.fn() };
+  const view = render(<QcBoardView board={board} canQuality canDecide {...handlers} />);
+  submit("FRX.831K.KB4.5");
+  submit("FRX.831K.KB4.6");   // второй скан не теряется, ответ первого не действует
+  expect(answers).toHaveLength(2);
+  await act(async () => answers[0](found));
+  expect(handlers.onOpenProject).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("row", { name: "713К.4" }));
+  await act(async () => answers[1](found));
+  expect(handlers.onOpenProject.mock.calls.map((call) => call[0].project)).toEqual(["713К.4"]);
+  submit("FRX.831K.KB4.7");
+  view.unmount();
+  await act(async () => answers[2](found));
+  expect(handlers.onOpenProject).toHaveBeenCalledTimes(1);
+});
+
+it("says what is with a box the project window cannot select", () => {
+  const text = (state: QcScanBox["state"], batch: boolean) => missedBoxText(scanBox({ code: "К-1", state }), { batch });
+  expect(text("inspected", true)).toBe("Коробка К-1: ОТК её уже проверил. В этом окне она не выбрана");
+  expect(text("closed", true)).toContain("израсходована, ОТК её не ждёт");
+  expect(text("shipped", true)).toContain("КБ уже отгружен, приёмки этой коробки не было");
+  expect(text("waiting", true)).toContain("в списке её нет — обновите страницу");
+});
+
+it("rereads the board before it opens a waiting box the loaded board does not know yet", async () => {
+  boxFound([scanBox({ project: "900К.1", task_id: "t90" })]);
+  const fresh: QcProject = { ...calm, key: "900К.1", project: "900К.1", kbs: [kb({ task_id: "t90", batch: true })] };
+  const handlers = { onOpenTask: vi.fn(), onOpenProject: vi.fn(), onDecide: vi.fn() };
+  const onChanged = vi.fn();
+  const view = render(<QcBoardView board={board} canQuality canDecide onChanged={onChanged} {...handlers} />);
+  onChanged.mockImplementation(async () => { view.rerender(<QcBoardView board={{ ...board, projects: [fresh] }} canQuality canDecide onChanged={onChanged} {...handlers} />); });
+  submit("000009-1");
+  await waitFor(() => expect(handlers.onOpenProject).toHaveBeenCalledTimes(1));
+  expect(onChanged).toHaveBeenCalledTimes(1);
+  expect(handlers.onOpenProject.mock.calls[0].slice(0, 3)).toEqual([fresh, undefined, "t90"]);
+  expect(screen.queryByText(/в ОТК дел нет/)).not.toBeInTheDocument();
+});
+
+it("counts pieces on «Доработка»: the badge equals the sum of the column «На доработке»", async () => {
+  vi.spyOn(qualityApi, "rejections").mockRejectedValue(new Error("нет связи"));   // счёт от чтения брака коробок не зависит
+  show({ board: { ...board, projects: [{ ...hot, counts: counts({ items: 8, rework: 3 }) }, { ...calm, counts: counts({ items: 6, rework: 4 }) }] } });
+  expect(await screen.findByRole("tab", { name: /Доработка/ })).toHaveTextContent("Доработка 7");
+  const cells = ["831К.", "713К.4"].map((name) => Number(within(screen.getByRole("row", { name })).getAllByRole("cell")[6].textContent));
+  expect(cells[0] + cells[1]).toBe(7);
 });

@@ -290,6 +290,112 @@ it("writes a file without a number given an item by hand only once ticked", asyn
   expect(uploaded.mock.calls[0][0]).toMatchObject({ position: 8 });
 });
 
+// Обход 26.12.2026: КСВН 1,21 при норме 1,35 читался как «не годно · решение „Брак…“» — файл всего лишь не покрыл полосу.
+it("calls a sweep that does not cover the band incomplete, not a reject, and does not tick it by itself", async () => {
+  localStorage.setItem("erp-quality-batch-vna", "vna");
+  const short = "Конец А: файл не покрывает полосу нормы целиком";
+  vi.spyOn(productionApi, "previewVswr").mockImplementation(async (payload) => {
+    const answer = preview(payload.position, payload.position === 6 ? 1.48 : 1.21, "fail");
+    return { ...answer, measurement: { ...answer.measurement, verdict_reason: payload.position === 6 ? "Конец А: КСВН выше нормы" : short,
+      ...(payload.position === 5 ? {} : { incomplete: payload.position === 4 }) } };   // изделие 5 — ответ старого сервера, без поля
+  });
+  const uploaded = vi.spyOn(productionApi, "uploadVswr").mockImplementation(async (payload) => ({ position: payload.position, measurement: { verdict: "fail", incomplete: payload.position === 4 } as never }));
+  vi.spyOn(qualityApi, "task").mockResolvedValue(taskCard({}));
+  show();
+  await addFiles(["КБ1.4.csv", "КБ1.5.csv", "КБ1.6.csv"]);
+  for (const name of ["КБ1.4", "КБ1.5"]) {
+    const row = await screen.findByRole("row", { name: new RegExp(name.replace(".", "\\.")) });
+    await waitFor(() => expect(row).toHaveTextContent(/замер неполный: конец А: файл не покрывает полосу 1.000–18.000 МГц — снимите заново/));
+    expect(within(row).getByText("неполный")).toBeInTheDocument();
+    expect(row).not.toHaveTextContent(/не годно|Брак/);
+    expect(within(row).getByRole("checkbox")).not.toBeChecked();
+  }
+  expect(screen.getByRole("row", { name: /КБ1\.6/ })).toHaveTextContent("не годнозамер, попытка 1 · Конец А: КСВН выше нормы · решение «Брак…» — в карточке изделия");
+  fireEvent.click(screen.getByRole("checkbox", { name: "Записать КБ1.4.csv" }));
+  fireEvent.click(screen.getByRole("button", { name: "Записать 2 замера" }));
+  await waitFor(() => expect(uploaded).toHaveBeenCalledTimes(2));
+  const result = await screen.findByRole("status", { name: "Итог записи" });
+  expect(result).toHaveTextContent("Не годных 1: решение «Брак…»");
+  expect(result).toHaveTextContent("Неполных 1: файл не покрыл полосу нормы — снимите замер заново.");
+});
+
+it("a verdict without a reason (an old answer) stays a plain reject", async () => {
+  localStorage.setItem("erp-quality-batch-vna", "vna");
+  vi.spyOn(productionApi, "previewVswr").mockImplementation(async (payload) => { const answer = preview(payload.position, 1.2, "fail");
+    delete (answer.measurement as { verdict_reason?: string }).verdict_reason; return answer; });
+  show();
+  await addFiles(["КБ1.4.csv"]);
+  await waitFor(() => expect(screen.getByRole("row", { name: /КБ1\.4/ })).toHaveTextContent("не годнозамер, попытка 1 · решение «Брак…» — в карточке изделия"));
+});
+
+it("after everything is written the footer says so, not «0 файлов · сопоставлено 0»", async () => {
+  localStorage.setItem("erp-quality-batch-vna", "vna");
+  vi.spyOn(productionApi, "previewVswr").mockImplementation(async (payload) => preview(payload.position, 1.2, "pass"));
+  vi.spyOn(productionApi, "uploadVswr").mockImplementation(async (payload) => written(payload.position, "pass"));
+  vi.spyOn(qualityApi, "task").mockResolvedValue(taskCard({ s4: "accepted", s5: "accepted" }));
+  show();
+  await addFiles(["КБ1.4.csv", "КБ1.5.csv"]);
+  fireEvent.click(await screen.findByRole("button", { name: "Записать 2 замера" }));
+  expect(await screen.findByText("все файлы записаны: 2 замера")).toBeInTheDocument();
+  expect(screen.queryByText(/0 файлов/)).toBeNull();
+});
+
+// Решает сервер (`vswr_file_name.py`): чужое изделие — отказ только этому файлу; имя без номера — запись с подтверждением.
+it("twenty files, one of another item: the refusal is its alone, the rest are written without a question", async () => {
+  localStorage.setItem("erp-quality-batch-vna", "vna");
+  const serials = Array.from({ length: 20 }, (_, index) => serial(index + 1));
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue({ ...overview, serials } as unknown as VswrTaskOverview);
+  const refusal = "Файл «КБ1.99.csv» — замер другого изделия: в имени КБ1.99, а загружаете в FRX.830К.1.КБ1.20";
+  vi.spyOn(productionApi, "previewVswr").mockImplementation(async (payload) => {
+    if (payload.file_name === "КБ1.99.csv") throw new ApiError(refusal, 422, { code: "file_of_other_item", message: refusal });
+    return preview(payload.position, 1.2, "pass");
+  });
+  const uploaded = vi.spyOn(productionApi, "uploadVswr").mockImplementation(async (payload) => written(payload.position, "pass"));
+  vi.spyOn(qualityApi, "task").mockResolvedValue(taskCard({}));
+  show();
+  await addFiles([...serials.slice(0, 19).map((row) => `${row.factory_number}.s2p`), "КБ1.99.csv"]);
+  const other = await screen.findByRole("row", { name: /КБ1\.99/ });
+  fireEvent.change(within(other).getByRole("combobox"), { target: { value: "20" } });
+  await waitFor(() => expect(other).toHaveTextContent(`не запишется: ${refusal}`));
+  expect(within(other).getByRole("checkbox")).toBeDisabled();
+  fireEvent.click(await screen.findByRole("button", { name: "Записать 19 замеров" }));
+  await waitFor(() => expect(uploaded).toHaveBeenCalledTimes(19));
+  expect(uploaded.mock.calls.some(([payload]) => payload.position === 20 || "file_confirmed" in payload)).toBe(false);
+});
+
+it("a file the server does not recognise is written only ticked, and the tick goes with it", async () => {
+  localStorage.setItem("erp-quality-batch-vna", "vna");
+  vi.spyOn(productionApi, "previewVswr").mockImplementation(async (payload) => ({ ...preview(payload.position, 1.2, "pass"),
+    ...(payload.file_name.startsWith("8") ? { file_question: "В имени файла «8.csv» нет номера изделия FRX.830К.1.КБ1.8 — подтвердите, что это замер FRX.830К.1.КБ1.8" } : {}) }));
+  const uploaded = vi.spyOn(productionApi, "uploadVswr").mockImplementation(async (payload) => written(payload.position, "pass"));
+  vi.spyOn(qualityApi, "task").mockResolvedValue(taskCard({}));
+  show();
+  await addFiles(["8.csv", "КБ1.4.csv"]);
+  fireEvent.change(await screen.findByRole("combobox", { name: "Изделие для файла 8.csv" }), { target: { value: "8" } });
+  const tick = screen.getByRole("checkbox", { name: "Записать 8.csv" });
+  await waitFor(() => expect(tick).toBeEnabled());
+  expect(tick).not.toBeChecked();
+  fireEvent.click(tick);
+  fireEvent.click(screen.getByRole("button", { name: "Записать 2 замера" }));
+  await waitFor(() => expect(uploaded).toHaveBeenCalledTimes(2));
+  expect(uploaded.mock.calls.map(([payload]) => [payload.position, (payload as { file_confirmed?: boolean }).file_confirmed])).toEqual(expect.arrayContaining([[8, true], [4, undefined]]));
+});
+
+it("the window is gone: a late answer starts neither another check nor another write", async () => {
+  localStorage.setItem("erp-quality-batch-vna", "vna");
+  const answers: (() => void)[] = [];
+  const previewed = vi.spyOn(productionApi, "previewVswr").mockImplementation((payload) => new Promise((resolve) => answers.push(() => resolve(preview(payload.position, 1.2, "pass")))));
+  const uploaded = vi.spyOn(productionApi, "uploadVswr");
+  const view = render(<QcBatchFilesWindow taskId="t1" label="830К.1 · КБ1" instruments={[vna]} close={vi.fn()} onSaved={vi.fn()} />);
+  await addFiles(["КБ1.1.csv", "КБ1.2.csv", "КБ1.3.csv", "КБ1.4.csv"]);
+  await waitFor(() => expect(previewed).toHaveBeenCalledTimes(2));
+  view.unmount();
+  answers.forEach((answer) => answer());
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(previewed).toHaveBeenCalledTimes(2);
+  expect(uploaded).not.toHaveBeenCalled();
+});
+
 // Ревью #1351: итог — по тому, что сервер записал и как судил, а не по предпросмотру.
 it("counts the result by the verdicts of the write, not of the preview", async () => {
   localStorage.setItem("erp-quality-batch-vna", "vna");
