@@ -29,39 +29,42 @@ export async function layUpdAnswer(shipment: Shipment, answer: WarehouseReceiptS
   return { shipment: saved.shipment, invoice: saved.invoice, found, kept: number === "keep" };
 }
 
-/** №, дата и файл УПД, какими они были в отправке, когда начали сканировать. */
-export type SeenUpd = Pick<Shipment, "upd_number" | "upd_date" | "upd_url">;
-export const seenUpd = ({ upd_number, upd_date, upd_url }: Shipment): SeenUpd => ({ upd_number, upd_date, upd_url });
+/** Тип, №, дата и файл УПД, какими они были в отправке, когда начали сканировать. */
+export type SeenUpd = Pick<Shipment, "upd_type" | "upd_number" | "upd_date" | "upd_url">;
+export const seenUpd = ({ upd_type, upd_number, upd_date, upd_url }: Shipment): SeenUpd => ({ upd_type, upd_number, upd_date, upd_url });
 /** Что документ заменил бы: было → станет; `changed` — это изменили, пока сканировали, `by` / `at` — кто и когда правил последним. */
-export interface HeldValue { field: "number" | "date" | "file"; before: string; after: string | null; changed: boolean; by: string; at: string | null }
-const FIELD = { number: "№", date: "Дата", file: "Файл" } as const;
+export interface HeldValue { field: "type" | "number" | "date" | "file"; before: string; after: string | null; changed: boolean; by: string; at: string | null }
+const FIELD = { type: "Тип УПД", number: "№", date: "Дата", file: "Файл" } as const;
 export function heldWords({ field, before, after, changed, by, at }: HeldValue): string {
   const was = field === "file" ? (before ? "приложенный" : "нет файла") : (field === "date" ? formatDate(before) : before) || "пусто";
   const next = field === "file" ? "этот скан" : (field === "date" ? formatDate(after) : after) || "пусто";
   return `${FIELD[field]}: ${was} → ${next}${changed && by ? ` · изменено, последняя правка — ${by}${at ? `, ${formatServerMoment(at)}` : ""}` : changed ? " · изменено" : ""}`;
 }
 
-/** То же с карточки, открытой на сканировании: `seen` — с чем начали. Что с тех пор изменили на другом ПК, сервер без ответа
- *  человека не заменяет (`held`). `null` — человек оставил как есть или ответа уже не ждут (`alive`): ничего не записано. */
+/** То же с карточки, открытой на сканировании: `seen` — с чем начали. Решает сервер, спрашивает экран: изменённое с тех пор на
+ *  другом ПК (`held`) и просто другой № (`conflict`) заменяются только ответом человека, и «заменить» уходит лишь с тем, что ему
+ *  показали. `null` — человек оставил как есть или ответа уже не ждут (`alive`): ничего не записано. */
 export async function laySeenAnswer(shipment: Shipment, answer: WarehouseReceiptScan, seen: SeenUpd, ask: AskNumber,
   askHeld: (changes: HeldValue[]) => boolean | Promise<boolean>, alive: () => boolean) {
-  const found = (answer.recognised.upd_number ?? "").trim(), typed = shipment.upd_number.trim();
-  const touched = typed !== seen.upd_number.trim() || (shipment.upd_date ?? "") !== (seen.upd_date ?? "") || shipment.upd_url !== seen.upd_url;
-  // № изменили, пока сканировали, — о нём спросит общий вопрос, а не отдельный
-  const number: "replace" | "keep" = !touched && found && typed && typed !== found && !await ask(typed, found) ? "keep" : "replace";
-  if (!alive()) return null;
-  const send = (agreed: boolean) => api<{ status: "applied"; shipment: Shipment; invoice: string } | { status: "held"; changes: HeldValue[] }>(
+  const found = (answer.recognised.upd_number ?? "").trim();
+  type Said = { status: "applied"; shipment: Shipment; invoice: string } | { status: "held"; changes: HeldValue[] } | { status: "conflict"; current: string; found: string };
+  const send = (said: { agreed?: true; number?: "replace" | "keep"; asked?: string }) => api<Said>(
     `/api/shipping/shipments/${encodeURIComponent(shipment.id)}/upd-scan/apply`, { method: "POST", body: JSON.stringify({
       version: shipment.version, scan_file: answer.scan_file, upd_number: found, upd_date: answer.recognised.upd_date || null,
-      invoice_number: (answer.recognised.invoice_number ?? "").trim(), number, seen, ...(agreed ? { agreed } : {}),
+      invoice_number: (answer.recognised.invoice_number ?? "").trim(), seen, ...said,
     }) });
-  let saved = await send(false);
+  let kept = false;
+  let saved = await send({});
   if (saved.status === "held") {
     if (!await askHeld(saved.changes) || !alive()) return null;
-    saved = await send(true);
+    saved = await send({ agreed: true, number: "replace" });
+  } else if (saved.status === "conflict") {
+    kept = !await ask(saved.current, saved.found);
+    if (!alive()) return null;
+    saved = await send({ number: kept ? "keep" : "replace", asked: saved.current });
   }
   if (saved.status !== "applied") throw new StaleShipment();
-  return { shipment: saved.shipment, invoice: saved.invoice, found, kept: number === "keep" };
+  return { shipment: saved.shipment, invoice: saved.invoice, found, kept };
 }
 
 /** «Загрузить» УПД карточки: один файл — как раньше; несколько — листы одного документа: читаются по порядку, сервер склеивает

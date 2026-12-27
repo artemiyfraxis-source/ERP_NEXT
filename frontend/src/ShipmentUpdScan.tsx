@@ -25,7 +25,8 @@ export function ShipmentUpdScan({ shipment, close, onApplied, onStale, onLate }:
   // Каждая страница кладёт документ заново — поверх версии из прошлого ответа.
   const latest = useRef(shipment);
   if (shipment.version > latest.current.version) latest.current = shipment;
-  // С чем начали сканировать: что с тех пор изменили на другом ПК, без ответа человека не заменяется.
+  // С чем открыли сканирование: что с тех пор изменили на другом ПК, без ответа человека не заменяется. Меняет её только
+  // удачная запись — не отказ, не «Отмена» и не следующий лист.
   const seen = useRef(seenUpd(shipment));
   const live = useRef(true);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
@@ -50,7 +51,7 @@ export function ShipmentUpdScan({ shipment, close, onApplied, onStale, onLate }:
       const typed = latest.current.upd_number.trim();
       const saved = await laySeenAnswer(latest.current, answer, seen.current, ask, askHeld, () => live.current);
       if (!saved) {
-        if (live.current) { setError("Скан не внесён: в отправке остались нынешние №, дата и файл"); setWaiting(answer); }
+        if (live.current) { setError("Скан не внесён: УПД отправки осталась как есть"); setWaiting(answer); }
         return;
       }
       latest.current = saved.shipment;
@@ -81,7 +82,7 @@ export function ShipmentUpdScan({ shipment, close, onApplied, onStale, onLate }:
   const pages = refused ? 0 : scan.pages.length;
   const reading = scan.scanning || applying || Boolean(reread.running);
   const leave = () => { scan.cancel(); reread.stop(); close(); };
-  const start = (fresh: boolean) => { setError(""); setRefused(false); setWaiting(null); seen.current = seenUpd(latest.current); void scan.fromScanner(fresh); };
+  const start = (fresh: boolean) => { setError(""); setRefused(false); setWaiting(null); void scan.fromScanner(fresh); };
   /** Скан сохранён, ответа о нём нет: читается он же, а не новый лист. */
   const again = async () => {
     if (!lost) return;

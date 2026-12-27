@@ -12,9 +12,11 @@ right — the manager (`pm`) has no warehouse right. Every route is scoped to a 
   goes to the project card's «№ счёта» when it is empty. A different № already on the shipment is never overwritten
   silently: the answer is `{status: "conflict", current, found}` and nothing changed — repeat with `number:
   "replace"` (the document's №) or `"keep"` (the file and type only). Answer `{status: "applied", shipment, invoice}`.
-  `seen` `{upd_number, upd_date, upd_url}` — what the shipment had when the scan was started: a №, date or file somebody
-  changed since and this document would replace is held — `{status: "held", changes: [{field, before, after, changed, by,
-  at}]}`, nothing written; `agreed: true` — the person saw the list (the version still holds what he saw)."""
+  `seen` `{upd_type, upd_number, upd_date, upd_url}` — what the shipment had when the scan was started: a type, №, date or
+  file somebody changed since and this document would replace is held — `{status: "held", changes: [{field, before, after,
+  changed, by, at}]}`, nothing written; `agreed: true` — the person saw the list (the version still holds what he saw).
+  With `seen` a different № is replaced only by an answer that names it: `number: "replace"` with `asked` — the № the
+  person was shown. A closed or cancelled shipment is refused before any question."""
 
 from __future__ import annotations
 
@@ -39,7 +41,7 @@ from app.modules.shipping.application import (
     set_project_addressee,
     update_documents,
 )
-from app.modules.shipping.domain import Shipment, UpdType
+from app.modules.shipping.domain import Shipment, ShipmentStatus, UpdType
 from app.modules.shipping.infrastructure import ShippingFileRow
 from app.modules.warehouse import scan_jobs_api
 from app.modules.warehouse.api import warehouse_uow_factory
@@ -57,6 +59,7 @@ ShippingFactory = Annotated[Callable, Depends(shipping.shipping_uow_factory)]
 # «Сканирование документов» (owner 28.10.2026): the scanner job routes take it on top of the shipping edit right.
 Scans = [Depends(scan_jobs_api.scan_edit_principal)]
 NO_SCAN = "Скан УПД не найден — отсканируйте или выберите файл заново"
+NOT_EDITABLE = "Отправка закрыта или отменена: УПД в неё не внести. Закрытую правит руководитель — «Исправить историю…» в карточке"
 
 
 def _exists(shipment_id: UUID, uow_factory: Callable) -> None:
@@ -99,6 +102,7 @@ async def merge_scans(shipment_id: UUID, payload: scan_jobs_api.ScanMergeInput, 
 
 
 class SeenUpd(BaseModel):
+    upd_type: str | None = Field(default=None, max_length=32)
     upd_number: str = Field(default="", max_length=255)
     upd_date: date | None = None
     upd_url: str = Field(default="", max_length=2048)
@@ -115,6 +119,7 @@ class ApplyInput(BaseModel):
     # остаётся ЭДО, хотя по байтам это скан.
     edo: bool = False
     seen: SeenUpd | None = None
+    asked: str | None = Field(default=None, max_length=255)
     agreed: bool = False
 
 
@@ -122,17 +127,19 @@ class ApplyInput(BaseModel):
 _DOCUMENT_EVENTS = ("shipping.documents_updated", "shipping.history_corrected")
 
 
-def _held(shipment: Shipment, payload: ApplyInput, uow_factory: Callable) -> list[dict]:
-    """What this document would replace, when some of it was changed by somebody since the scan was started; [] — nobody
-    touched what it replaces, or the value is the same."""
+def _held(shipment: Shipment, payload: ApplyInput, take: bool, kind: UpdType, uow_factory: Callable) -> list[dict]:
+    """Everything this document would replace, when somebody changed any of it since the scan was started — a № that is
+    only different from the document's is on the list too; [] — nobody touched what it replaces, or the values are the
+    same."""
     seen = payload.seen
     if seen is None or payload.agreed:
         return []
     found = payload.upd_number.strip()
-    take = payload.number != "keep" and bool(found)
     number, day, url = shipment.upd_number.strip(), shipment.upd_date, shipment.upd_url.strip()
+    type_now = shipment.upd_type.value if shipment.upd_type else ""
     after_day = (payload.upd_date or day) if take else day
     replaced = [
+        ("type", type_now, kind.value, "upd_type" in seen.model_fields_set and type_now != (seen.upd_type or "")),
         ("number", number, found if take else number, number != seen.upd_number.strip()),
         ("date", day.isoformat() if day else "", after_day.isoformat() if after_day else "", day != seen.upd_date),
         ("file", url, None, url != seen.upd_url.strip()),
@@ -172,12 +179,10 @@ def _apply(shipment_id: UUID, payload: ApplyInput, principal: Principal, now: da
         raise HTTPException(status_code=404, detail="Отправка не найдена")
     if shipment.version != payload.version:
         raise HTTPException(status_code=409, detail="Отгрузка изменилась после загрузки формы")
-    if changes := _held(shipment, payload, uow_factory):
-        return {"status": "held", "changes": changes}
+    if shipment.status in (ShipmentStatus.CLOSED, ShipmentStatus.CANCELLED):  # no question about what cannot be written
+        raise HTTPException(status_code=422, detail=NOT_EDITABLE)
     found = payload.upd_number.strip()
     current = shipment.upd_number.strip()
-    if payload.number is None and found and current and found != current:
-        return {"status": "conflict", "current": current, "found": found}
     take = payload.number != "keep" and bool(found)
     number = found if take else current
     day = (payload.upd_date or shipment.upd_date) if take else shipment.upd_date
@@ -186,6 +191,12 @@ def _apply(shipment_id: UUID, payload: ApplyInput, principal: Principal, now: da
     # и файлом противоречит сам себе.
     chosen = shipment.upd_type if shipment.upd_type in (UpdType.EDO, UpdType.PAPER) else UpdType.PAPER
     kind = UpdType.EDO if payload.edo or is_edo_upload(file_name, content) else chosen
+    if changes := _held(shipment, payload, take, kind, uow_factory):
+        return {"status": "held", "changes": changes}
+    different = bool(found and current and found != current)
+    unasked = payload.seen is not None and not payload.agreed and payload.number == "replace" and (payload.asked or "").strip() != current
+    if different and (payload.number is None or unasked):
+        return {"status": "conflict", "current": current, "found": found}
     actor = principal.actor
 
     def attach():

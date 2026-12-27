@@ -46,23 +46,74 @@ it("прочитанное ложится в отправку с её верси
   expect(await screen.findByText("УПД № 77 внесён")).toHaveClass("success-banner");
   reply = () => json({ status: "applied", invoice: "", shipment: { ...shipment({ version: 7, upd_number: "77" }), not_closed_why: "Нельзя закрыть: файл — не УПД" } });
   await arrives(read("77", "f12.pdf"));
-  expect(applied.map(({ version, scan_file, number }) => [version, scan_file, number])).toEqual([[5, "f.pdf", "replace"], [6, "f12.pdf", "replace"]]);
+  expect(applied.map(({ version, scan_file, number }) => [version, scan_file, number])).toEqual([[5, "f.pdf", undefined], [6, "f12.pdf", undefined]]);
   expect(screen.getByText("Нельзя закрыть: файл — не УПД").closest(".warning-inline")).toBeInTheDocument();
   expect(onApplied).toHaveBeenCalledTimes(2);
 });
 
-it("другой уже внесённый № без ответа человека не меняется: до ответа запроса нет, «Отмена» оставляет прежний", async () => {
+it("другой уже внесённый № без ответа человека не меняется: «Отмена» оставляет прежний, «Заменить» уходит с показанным №", async () => {
+  for (const [button, sent] of [["Отмена", { number: "keep", asked: "12" }], ["Заменить на «77»", { number: "replace", asked: "12" }]] as const) {
+    applied = [];
+    show(shipment({ upd_number: "12" }));
+    reply = () => applied.length === 1 ? json({ status: "conflict", current: "12", found: "77" }) : json({ status: "applied", invoice: "", shipment: shipment({ version: 7 }) });
+    await arrives(read());
+    const question = await screen.findByRole("dialog", { name: "Заменить № УПД на «77»?" });
+    expect(applied).toHaveLength(1);
+    expect(applied[0]).not.toHaveProperty("number");
+    fireEvent.click(within(question).getByRole("button", { name: button }));
+    expect(await screen.findByText(button === "Отмена" ? "Скан УПД приложен, № оставлен прежний — 12" : "УПД № 77 внесён")).toBeInTheDocument();
+    expect(applied[1]).toMatchObject(sent);
+    cleanup();
+  }
+});
+
+it("закрытая отправка: отказ без единого вопроса", async () => {
   show(shipment({ upd_number: "12" }));
+  reply = () => json({ detail: "Отправка закрыта или отменена: УПД в неё не внести" }, 422);
   await arrives(read());
-  const question = await screen.findByRole("dialog", { name: "Заменить № УПД на «77»?" });
-  expect(applied).toEqual([]);
-  fireEvent.click(within(question).getByRole("button", { name: "Отмена" }));
-  expect(await screen.findByText("Скан УПД приложен, № оставлен прежний — 12")).toBeInTheDocument();
+  expect(await screen.findByRole("alert")).toHaveTextContent("Отправка закрыта или отменена");
+  expect(screen.queryByRole("dialog", { name: /^Заменить/ })).toBeNull();
   expect(applied).toHaveLength(1);
-  expect(applied[0]).toMatchObject({ number: "keep" });
+});
+
+it("№ в отправке другой, а коллега за это время внёс дату, равную документу: про № всё равно спрошено", async () => {
+  const { update } = show(shipment({ upd_number: "771" }));
+  reply = () => json({ detail: "Отгрузка изменилась после загрузки формы" }, 409);
+  await arrives(read("772"));
+  await screen.findByText("Отгрузка изменилась — данные обновлены, повторите");
+  update(shipment({ version: 9, upd_number: "771", upd_date: "2026-12-26" }));
+  reply = () => applied.length === 2 ? json({ status: "conflict", current: "771", found: "772" }) : json({ status: "applied", invoice: "", shipment: shipment({ version: 10, upd_number: "771" }) });
+  fireEvent.click(screen.getByRole("button", { name: "Внести ещё раз" }));
+  const question = await screen.findByRole("dialog", { name: "Заменить № УПД на «772»?" });
+  for (const sent of applied) expect(sent).not.toHaveProperty("number"); // «заменить» без вопроса не уходит
+  fireEvent.click(within(question).getByRole("button", { name: "Отмена" }));
+  expect(await screen.findByText("Скан УПД приложен, № оставлен прежний — 771")).toBeInTheDocument();
+  expect(applied[2]).toMatchObject({ number: "keep", asked: "771" });
+});
+
+it.each(["+ Страница", "Сканировать заново"])("после чужой правки «%s» не забывает, с чем начали: коллегу всё равно спросят", async (press) => {
+  scan.pages = ["a.pdf"];
+  const { update } = show(shipment({ upd_date: "2026-12-01" }));
+  const started = { upd_type: "БУМАГА", upd_number: "", upd_date: "2026-12-01", upd_url: "" };
+  reply = () => json({ detail: "Отгрузка изменилась после загрузки формы" }, 409);
+  await arrives(read());
+  await screen.findByText("Отгрузка изменилась — данные обновлены, повторите");
+  update(shipment({ version: 9, upd_number: "12", upd_date: "2026-12-05", upd_url: "/f-olga" }));
+  // «Отмена» в вопросе — тоже не запись
+  reply = () => json(HELD);
+  fireEvent.click(screen.getByRole("button", { name: "Внести ещё раз" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: /^Заменить то, что внесли/ })).getByRole("button", { name: "Отмена" }));
+  await screen.findByText("Скан не внесён: УПД отправки осталась как есть");
+  fireEvent.click(screen.getByRole("button", { name: press }));
+  await arrives(read("77", "f12.pdf"));
+  expect(await screen.findByRole("dialog", { name: /^Заменить то, что внесли/ })).toBeInTheDocument();
+  expect(applied.map((sent) => sent.seen)).toEqual([started, started, started]);
+  expect(applied[2]).toMatchObject({ version: 9, scan_file: "f12.pdf" });
+  expect(applied[2]).not.toHaveProperty("agreed");
 });
 
 const HELD = { status: "held", changes: [
+  { field: "type", before: "БЕЗ УПД", after: "БУМАГА", changed: true, by: "Ольга", at: "2026-12-26T14:30:00" },
   { field: "number", before: "12", after: "77", changed: true, by: "Ольга", at: "2026-12-26T14:30:00" },
   { field: "date", before: "2026-12-01", after: "2026-12-26", changed: false, by: "", at: null },
   { field: "file", before: "/f-olga", after: null, changed: true, by: "Пётр", at: "2026-12-26T14:35:00" },
@@ -78,6 +129,7 @@ it("«Внести ещё раз» после чужой правки: один 
   fireEvent.click(screen.getByRole("button", { name: "Внести ещё раз" }));
   const question = await screen.findByRole("dialog", { name: "Заменить то, что внесли, пока вы сканировали?" });
   expect(screen.queryByRole("dialog", { name: /Заменить № УПД/ })).toBeNull();
+  expect(question).toHaveTextContent("Тип УПД: БЕЗ УПД → БУМАГА · изменено, последняя правка — Ольга, 26.12 14:30");
   expect(question).toHaveTextContent("№: 12 → 77 · изменено, последняя правка — Ольга, 26.12 14:30");
   expect(question).toHaveTextContent("Дата: 01.12.2026 → 26.12.2026Файл"); // эту дату никто не трогал — без имени
   expect(question).toHaveTextContent("Файл: приложенный → этот скан · изменено, последняя правка — Пётр, 26.12 14:35");
@@ -85,7 +137,7 @@ it("«Внести ещё раз» после чужой правки: один 
   expect(applied[1]).toMatchObject({ version: 9, seen: { upd_number: "", upd_date: "2026-12-01", upd_url: "" } });
   expect(applied[1]).not.toHaveProperty("agreed");
   fireEvent.click(within(question).getByRole("button", { name: "Отмена" }));
-  expect(await screen.findByText("Скан не внесён: в отправке остались нынешние №, дата и файл")).toBeInTheDocument();
+  expect(await screen.findByText("Скан не внесён: УПД отправки осталась как есть")).toBeInTheDocument();
   expect(applied).toHaveLength(2);
   fireEvent.click(screen.getByRole("button", { name: "Внести ещё раз" }));
   reply = () => applied.length === 4 ? json({ status: "applied", invoice: "", shipment: shipment({ version: 10, upd_number: "77" }) }) : json(HELD);
