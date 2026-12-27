@@ -118,6 +118,13 @@ export function terminalGroups(rows: TerminalRow[], series: ConnectorSeries[]): 
   return out;
 }
 
+/** The groups as the server says them with the rows (REF-W20: the same groups in the same order whoever asks). An answer of
+    the API before that (no `group`) — by the «Серия» cell alone, as a person without the templates' right saw them. */
+export function listedGroups(rows: TerminalRow[]): Map<string, TerminalGroup> {
+  if (!rows.some((row) => row.group)) return terminalGroups(rows, []);
+  return new Map(rows.map((row) => [row.id, { name: row.group || NO_SERIES, maker: terminalMaker(row) }]));
+}
+
 // Латиница раньше кириллицы, числа — как числа: «JST GH» < «JST PH» < «Molex Micro-Fit 3.0» < «Наконечники и гильзы».
 const natural = (a: string, b: string) => a.localeCompare(b, "en", { numeric: true, sensitivity: "base" });
 
@@ -138,6 +145,7 @@ export function terminalMinSection(row: TerminalRow): number | null {
 export function sortBySeries(rows: TerminalRow[], groups: Map<string, TerminalGroup>, makers: string[] = []): TerminalRow[] {
   const name = (row: TerminalRow) => groups.get(row.id)?.name ?? NO_SERIES;
   const rank = (row: TerminalRow) => {
+    if (row.group && row.group_order !== undefined) return row.group_order; // the place the server gave the group
     const index = makers.indexOf(groups.get(row.id)?.maker ?? "");
     return index >= 0 ? index : makers.length;
   };
@@ -155,4 +163,17 @@ export function seriesCaption(name: string, rows: TerminalRow[]): string {
   const makers = [...new Set(rows.map(terminalMaker).filter(Boolean))]
     .filter((maker) => !title.includes(maker.split(/\s+/)[0].toLocaleLowerCase("ru-RU")));
   return makers.length ? `${name} — ${makers.join(", ")}` : name;
+}
+
+const NAMES_SHOWN = 3;
+const several = (values: string[], between = ", ") => values.slice(0, NAMES_SHOWN).join(between) + (values.length > NAMES_SHOWN ? ` и ещё ${values.length - NAMES_SHOWN}` : "");
+
+/** What the contacts of a group have in common, once in its heading instead of a cell of every row (REF-W13): the series
+    the group's name does not already say and the pitch — «серия CZHR · шаг 1,5 мм». */
+export function seriesNote(name: string, rows: TerminalRow[]): string {
+  const title = searchKey(name);
+  const distinct = (values: string[]) => [...new Set(values.map((value) => value.trim()).filter(Boolean))].sort(natural);
+  const series = distinct(rows.flatMap((row) => seriesText(row).split(/[,;]/))).filter((item) => !title.includes(searchKey(item)));
+  const steps = distinct(rows.map((row) => clean(row.card?.step || field(row, "terStep", (key) => key.startsWith("шаг раз")))));
+  return [series.length ? `серия ${several(series)}` : "", steps.length ? `шаг ${several(steps, "; ")} мм` : ""].filter(Boolean).join(" · ");
 }

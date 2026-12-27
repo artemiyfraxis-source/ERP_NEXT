@@ -15,8 +15,8 @@ it("maps columns to groups with Russian names; dead columns and schema duplicate
   expect(groups.map((group) => group.id)).toEqual(["ident", "equip", "norms", "nodes", "other", "raw"]);
   const byId = Object.fromEntries(groups.map((group) => [group.id, group.fields.map((field) => field.label)]));
   expect(byId.ident).toEqual(["Код", "Название"]);
-  expect(byId.equip).toEqual(["Машина", "Инструмент", "Апликаторы / модули"]);
-  expect(groupOpFields({ "Апликаторы / модули": "S1", "Машина": "M" }).flatMap((group) => group.fields.map((field) => field.label))).toEqual(["Машина", "Апликаторы / модули"]);
+  expect(byId.equip).toEqual(["Машина", "Инструмент", "Аппликаторы / модули"]);
+  expect(groupOpFields({ "Апликаторы / модули": "S1", "Машина": "M" }).flatMap((group) => group.fields.map((field) => field.label))).toEqual(["Машина", "Аппликаторы / модули"]);
   expect(byId.norms).toEqual(["Тип операции", "Время операции", "Время подготовки", "Время машины"]);
   // Узлы станка и ручные работы — видимая группа; в свёрнутой остались только цены и «Время Чел».
   expect(byId.nodes).toEqual(["Скорость проката", "Скорость работы инструмента", "Кол-во операций инструмента", "Ручные работы", "Расход на настройку"]);
@@ -102,4 +102,9 @@ it("профессия и разряд комплекта ТД — в «Иден
   const ident = groups.find((group) => group.id === "ident");
   expect(ident?.fields.map((field) => field.label)).toEqual(["Код", "Название", "Профессия", "Разряд"]);
   expect(ident?.fields.find((field) => field.label === "Разряд")?.value).toBe("3");
+});
+
+it("REF-W21: the label of «Аппликаторы / модули» is spelled right, the field key is the sheet's as before", () => {
+  const [group] = groupOpFields({ "Апликаторы / модули": "S1" });
+  expect(group.fields).toMatchObject([{ key: "Апликаторы / модули", label: "Аппликаторы / модули", value: "S1" }]);
 });

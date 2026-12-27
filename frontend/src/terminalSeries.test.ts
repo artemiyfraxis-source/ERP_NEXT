@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ConnectorSeries } from "./api";
 import type { TerminalRow } from "./TerminalCard";
 import groupCases from "./terminalGroupCases.json";
-import { NO_SERIES, makerOrder, seriesCaption, sortBySeries, terminalGroups } from "./terminalSeries";
+import { seriesNote, NO_SERIES, makerOrder, seriesCaption, sortBySeries, terminalGroups } from "./terminalSeries";
 
 const row = (id: string, maker: string, series: string, article: string): TerminalRow => ({
   id, tab: "ter", display_text: `${maker} ${series} ${article}`, source_sheet: "БД.ТЕР", sort_key: id,
@@ -96,4 +96,12 @@ it("группы и их порядок — те же, что отдаёт се�
   const groups = terminalGroups(cases.rows, cases.series);
   expect(Object.fromEntries([...groups].map(([id, group]) => [id, group.name]))).toEqual(cases.groups);
   expect([...new Set(sortBySeries(cases.rows, groups, makerOrder(cases.series)).map((row) => groups.get(row.id)!.name))]).toEqual(cases.order);
+});
+
+it("заголовок блока говорит общее один раз: серию, которой нет в имени группы, и шаг (REF-W13)", () => {
+  const contact = (id: string, series: string, step: string) => ({ id, tab: "ter" as const, display_text: "", source_sheet: "", fields: { Series: series, "Шаг разьема": step } });
+  expect(seriesNote("JST EH", [contact("1", "EHR", "2,5"), contact("2", "EHR", "2,5")])).toBe("серия EHR · шаг 2,5 мм");
+  expect(seriesNote("Molex Micro-Fit 3.0", [contact("1", "Micro-Fit", "3")])).toBe("шаг 3 мм");
+  expect(seriesNote("JST GHD", [contact("1", "GHR, GHDR", "1,25"), contact("2", "NSHR; ZZ-1", "1,25 / 1")])).toBe("серия GHDR, GHR, NSHR и ещё 1 · шаг 1,25; 1,25 / 1 мм");
+  expect(seriesNote("Без серии", [contact("1", "н/д", "—")])).toBe("");
 });

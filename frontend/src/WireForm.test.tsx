@@ -4,9 +4,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { GaugeTable, HookupWireTable } from "./CableStructure";
 import { canonicalColor, normalizeColors, parseColors } from "./wireColors";
 import { joinMakers, makerSuggestions, parseMakers } from "./wireMakers";
-import { referencesApi } from "./api";
+import { cableRecordsApi } from "./cableRecordsApi";
 
-/* «Монтажные провода», the edit form (owner 12.10.2026): short sections, «Стандарт» (one) and «Производители» (a list of
+/* «Монтажные провода», the record window (owner 12.10.2026; the common window since 27.12.2026): «Стандарт» (one) and «Производители» (a list of
    chips), «Цвета» as swatches from the shared palette. */
 
 afterEach(() => vi.restoreAllMocks());
@@ -50,16 +50,15 @@ const data = {
 } as unknown as Parameters<typeof HookupWireTable>[0]["data"];
 
 function open() {
-  const saved = vi.spyOn(referencesApi, "editRecord").mockResolvedValue(data.rows[0].record as never);
-  vi.spyOn(referencesApi, "saveHookup").mockResolvedValue({} as never);
+  const saved = vi.spyOn(cableRecordsApi, "save").mockResolvedValue(data.rows[0].record as never);
   render(<HookupWireTable data={data} canEdit onSaved={() => undefined} onError={() => undefined} kindSelect={() => null} />);
   fireEvent.click(screen.getByText("ПВАМ 0,50"));
   return saved;
 }
 
-it("shows the sections, the standard as one field and the makers as chips", () => {
+it("shows the groups of the common window, the standard as one field and the makers as chips", () => {
   open();
-  for (const title of ["Основное", "Материалы и режим", "Доп. параметры", "Закупка и источник"]) expect(screen.getByRole("heading", { name: title })).toBeInTheDocument();
+  for (const title of ["Основное", "Размеры и конструкция", "Электрика", "Поставка", "Документы и источник"]) expect(screen.getByRole("heading", { name: title })).toBeInTheDocument();
   expect(screen.getByLabelText("Стандарт (ГОСТ / ТУ / UL)")).toHaveValue("ТУ 16-505");
   const makers = screen.getByRole("group", { name: "Производители" });
   expect(within(makers).getByText("Cabeus")).toBeInTheDocument();
@@ -72,8 +71,8 @@ it("asks the core and jacket materials instead of the rudimentary «Изоляц
   expect(screen.queryByLabelText("Изоляция")).toBeNull();
   expect(screen.getByLabelText("Материал жилы")).toHaveValue("");
   fireEvent.change(screen.getByLabelText("Материал оболочки"), { target: { value: "ПВХ" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-  await waitFor(() => expect(edit).toHaveBeenCalledWith("ПВАМ 0,50", [{ field: "Материал оболочки", old: "", value: "ПВХ" }]));
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1/ }));
+  await waitFor(() => expect(edit).toHaveBeenCalledWith("ПВАМ 0,50", [{ field: "Материал оболочки", old: "", value: "ПВХ" }], {}));
 });
 
 it("adds and removes makers and saves them as a comma-joined cell", async () => {
@@ -83,8 +82,8 @@ it("adds and removes makers and saves them as a comma-joined cell", async () => 
   const input = within(makers).getByLabelText("Производители: добавить");
   fireEvent.change(input, { target: { value: "Helukabel" } });
   fireEvent.keyDown(input, { key: "Enter" });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-  await waitFor(() => expect(edit).toHaveBeenCalledWith("ПВАМ 0,50", [{ field: "Производители", old: "Cabeus, ParLan", value: "ParLan, Helukabel" }]));
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1/ }));
+  await waitFor(() => expect(edit).toHaveBeenCalledWith("ПВАМ 0,50", [{ field: "Производители", old: "Cabeus, ParLan", value: "ParLan, Helukabel" }], {}));
 });
 
 // Each colour is its own row (owner 20.10.2026: «каждый цвет своя строка»): the window picks the row's ONE colour.
@@ -99,8 +98,8 @@ it("picks the row's one colour by swatch or typed, a swatch replaces it", async 
   const other = within(color).getByLabelText("Другой цвет");
   fireEvent.change(other, { target: { value: "ж/з" } });
   fireEvent.keyDown(other, { key: "Enter" });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-  await waitFor(() => expect(edit).toHaveBeenCalledWith("ПВАМ 0,50", [{ field: "Цвет", old: "белый", value: "жёлто-зелёный" }]));
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1/ }));
+  await waitFor(() => expect(edit).toHaveBeenCalledWith("ПВАМ 0,50", [{ field: "Цвет", old: "белый", value: "жёлто-зелёный" }], {}));
 });
 
 it("has no «Все цвета серии» for a one-colour row", () => {
@@ -115,9 +114,10 @@ it("shows the stranding of the wire in its own column and form field, not in the
   expect(screen.queryByText("7×0,16")).toBeNull();
 });
 
-it("puts «Структура жилы» under «Основное» of the wire form and as a table column", () => {
+it("puts «Структура жилы» with the conductor in the wire window and as a table column", () => {
   open();
   expect(screen.getAllByText("7×0,16").length).toBeGreaterThan(0);
-  const main = screen.getByRole("heading", { name: "Основное" }).closest("section") as HTMLElement;
-  expect(within(main).getByLabelText("Структура жилы: проволок × Ø, мм")).toHaveValue("7×0,16");
+  const conductor = screen.getByRole("heading", { name: "Размеры и конструкция" }).closest("section") as HTMLElement;
+  expect(within(conductor).getByLabelText("Сечение")).toHaveValue("0,5 мм²");
+  expect(within(conductor).getByLabelText("Структура жилы: проволок × Ø, мм")).toHaveValue("7×0,16");
 });
