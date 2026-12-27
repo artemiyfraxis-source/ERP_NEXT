@@ -1712,6 +1712,7 @@ class DeliveryText:
     address_id: UUID | None
     contact_id: UUID | None
     pickup: bool
+    marked: frozenset[str] = frozenset()  # какие ссылки поставил разбор накопленного, а не человек (`*_value_id`)
     on_paper: bool = False  # отправка упакована, с выданным документом или треком: разбор её не трогает
 
 
@@ -1737,9 +1738,9 @@ class SqlAlchemyDirectoryReferences:
         """Все тексты с этой ссылкой (или отметкой разбора), карточки завершённых проектов тоже, — кроме уехавших отправок."""
         return self._texts(lambda row_class: getattr(row_class, column) == value)
 
-    def of_projects(self, projects) -> list[DeliveryText]:
-        """Карточки и доставка КБ этих проектов (ключи), у завершённых тоже; отправок здесь нет."""
-        return [text for text in self._texts() if text.place != "shipment" and normalize_project_number(text.project) in projects]
+    def everywhere(self) -> list[DeliveryText]:
+        """Все карточки и доставка КБ, у завершённых проектов тоже, и все отправки, которые ещё не уехали."""
+        return self._texts()
 
     def _texts(self, where=None) -> list[DeliveryText]:
         def rows(row_class, *order, **_):
@@ -1769,6 +1770,7 @@ class SqlAlchemyDirectoryReferences:
                             shipment_id=shipment_id, shipping_point=row.shipping_point or "", contact=row.contact or "",
                             phone=row.phone or "", address_id=row.address_id, contact_id=row.contact_id,
                             pickup=is_pickup(DeliveryTerms(terms) if terms else None, row.carrier or ""),
+                            marked=frozenset(column for column, mark in MARKS.items() if getattr(row, mark) is not None),
                             on_paper=place == "shipment" and (row.status == ShipmentStatus.PACKED.value or bool(
                                 row.pl_number or row.dn_number or (row.track_number or "").strip())))
 

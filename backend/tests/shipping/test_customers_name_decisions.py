@@ -2,6 +2,7 @@
 заказчика называют до того, как заведут второго. Все заказчики выдуманы."""
 
 from dataclasses import replace
+from uuid import UUID
 
 import pytest
 
@@ -14,7 +15,7 @@ from app.modules.shipping.infrastructure import ItemAddresseeRow, ProjectAddress
 from app.shared.persistence import AuditEventRow
 from tests.shipping.test_customers_master import INN, INN_2, INN_IP, NOW, URL, create, edit, env, events, links, ok, refused  # noqa: F401
 from tests.shipping.test_customers_names import (
-    NAME, OTHER, PERSON, PLACE, PROJECT, THIRD, from_name, good, loose, notice, rows, same_as, save_card, ship,
+    NAME, OTHER, PERSON, PLACE, PROJECT, THIRD, from_name, good, head, loose, notice, rows, same_as, save_card, ship,
     write_customer,
 )
 from tests.shipping.test_customers_places import dismiss, take_back
@@ -148,8 +149,10 @@ def test_what_was_already_added_to_the_directory_stays_and_is_named(env):
     ok(client.post(f"{URL}/{mine['id']}/values/{value['id']}/add", json={"version": value["version"]}))
     answer = take_back(client, mine, "Приборы")
     assert PLACE in notice(answer) and "уже добавлено" in notice(answer)
-    assert "Остались у него отправки, где заказчика выбрали в самой отправке: " in notice(answer)  # разбор записал её за ним
+    # Отправку за ним записал разбор, а не человек: она отпущена, и ответ так и говорит.
+    assert f"отправок: {OTHER} · КБ1 · без PL" in notice(answer) and "выбрал человек" not in notice(answer)
     after = ok(answer)
+    assert after["shipments_count"] == 0
     assert [item["text"] for item in after["address_records"]] == [PLACE] and after["projects"] == [PROJECT]
     assert PERSON not in {item["value"] for item in after["unsorted"]}
     assert loose(client)["Приборы"]["projects"] == [OTHER]
@@ -157,7 +160,7 @@ def test_what_was_already_added_to_the_directory_stays_and_is_named(env):
 
 def test_an_undone_project_no_longer_follows_the_records_of_the_wrong_customer(env):
     """«Это он» по ошибке → адрес и получателя разобрали, ссылки встали в карточку и КБ → «Отменить». Потом у того заказчика правят
-    адрес и телефон: доставка чужого проекта не меняется ни в карточке, ни у КБ, ни у новой отправки."""
+    адрес и телефон: доставка чужого проекта не меняется ни в карточке, ни у КБ, ни в неупакованной отправке, ни в новой."""
     client, sessions = env
     mine = world(client)
     with sessions() as session:
@@ -167,19 +170,19 @@ def test_an_undone_project_no_longer_follows_the_records_of_the_wrong_customer(e
 
     def delivery():
         with sessions() as session:
-            card, item = session.get(ProjectAddresseeRow, OTHER), session.get(ItemAddresseeRow, (OTHER, "КБ1"))
-            return [(row.shipping_point, row.contact, row.phone, row.version) for row in (card, item)], [
-                getattr(row, name) for row in (card, item) for name in ("address_id", "contact_id", "address_value_id", "contact_value_id")]
+            places = session.get(ProjectAddresseeRow, OTHER), session.get(ItemAddresseeRow, (OTHER, "КБ1")), session.query(ShipmentRow).one()
+            return [(row.shipping_point, row.contact, row.phone, row.version) for row in places], [places[2].customer_id, *(
+                getattr(row, name) for row in places for name in ("address_id", "contact_id", "address_value_id", "contact_value_id"))]
 
     text, empty = delivery()
     claimed = ok(same_as(client, mine, "Приборы"))
     for kind, value in (("address", PLACE), ("contact", PERSON)):
         item = next(item for item in claimed["unsorted"] if item["value"] == value)
         claimed = ok(client.post(f"{URL}/{mine['id']}/values/{item['id']}/add", json={"version": item["version"]}))
-    assert delivery()[0] == text and sum(found is not None for found in delivery()[1]) == 6  # адрес у обоих, получатель у карточки, с отметками
+    assert delivery()[0] == text and sum(found is not None for found in delivery()[1]) == 11  # адрес у всех, получатель у карточки и отправки, с отметками
     answer = take_back(client, mine, "Приборы")
-    assert "карточек и КБ: 2" in notice(answer) and delivery() == (text, empty)
-    assert events(sessions, "shipping.customer_name_removed")[-1][1]["released"] == "2"
+    assert f"карточек и КБ: 2; отправок: {OTHER} · КБ1 · без PL" in notice(answer) and delivery() == (text, empty)
+    assert events(sessions, "shipping.customer_name_removed")[-1][1]["released"] == "3"
     after = ok(answer)
     record, person = after["address_records"][0], after["contact_records"][0]
     ok(client.put(f"{URL}/{mine['id']}/addresses/{record['id']}", json={"version": record["version"], "text": "г. Пермь, ул. Чужая, д. 1"}))
@@ -187,6 +190,39 @@ def test_an_undone_project_no_longer_follows_the_records_of_the_wrong_customer(e
     assert delivery() == (text, empty)
     sent = ship(client, good(client, OTHER, "Приборы", "КБ2"), customer="Приборы")
     assert (sent["shipping_point"], sent["contact"]) == (PLACE, PERSON)
+
+
+@pytest.mark.parametrize("typed", ["Приборы", ""])  # заказчик вписан в отправку или взят у проекта
+def test_the_answer_says_what_was_let_go_and_what_a_person_chose(env, typed):
+    """Две неупакованные отправки и одна упакованная: разбор отпущен; где адрес выбрал человек — не тронуто, хотя получателя в ней
+    поставил разбор; бумага — как есть. Ответ называет каждую по-своему, вписан в неё заказчик или нет."""
+    client, sessions = env
+    mine = world(client)
+    stock = good(client, OTHER, "Приборы", "КБ2")
+    sorted_, chosen, packed = (ship(client, stock, customer=typed) for _ in range(3))
+    claimed = ok(same_as(client, mine, "Приборы"))
+    record = ok(client.post(f"{URL}/{mine['id']}/addresses", json={"text": "г. Клин, ул. Своя, д. 2"}))["address_records"][0]
+    head(client, chosen, address_id=record["id"])
+    claimed = card(client, claimed)
+    for value in (PLACE, PERSON):
+        item = next(item for item in claimed["unsorted"] if item["value"] == value)
+        claimed = ok(client.post(f"{URL}/{mine['id']}/values/{item['id']}/add", json={"version": item["version"]}))
+    ids = {name: UUID(row["id"]) for name, row in (("разбор", sorted_), ("человек", chosen), ("бумага", packed))}
+    with sessions() as session:
+        session.get(ShipmentRow, ids["бумага"]).status = "Упакована"
+        session.commit()
+
+    def records(name):
+        with sessions() as session:
+            row = session.get(ShipmentRow, ids[name])
+            return [getattr(row, key) is not None for key in ("customer_id", "address_id", "address_value_id", "contact_id", "contact_value_id")]
+
+    assert (records("разбор"), records("человек"), records("бумага")) == ([True] * 5, [True, True, False, True, True], [True] * 5)
+    said = notice(take_back(client, mine, "Приборы"))
+    assert (records("разбор"), records("человек"), records("бумага")) == ([False] * 5, [True, True, False, False, False], [True] * 5)
+    labels = f"{OTHER} · КБ2 · без PL"
+    assert labels in said and f"Не изменены отправки, где адрес или получателя прежнего заказчика выбрал человек: {labels}" in said
+    assert f"Упакованные и уехавшие отправки остались за ним, как на бумаге: {labels}" in said
 
 
 def test_a_project_given_to_another_customer_drops_the_records_of_the_former(env):

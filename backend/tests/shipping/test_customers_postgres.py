@@ -594,6 +594,45 @@ def test_a_claim_undone_while_its_customer_is_archived_or_renamed(sessions, step
         assert session.get(CustomerRow, mine).version == 2
 
 
+@pytest.mark.parametrize("undo_first", [True, False])
+def test_a_shipment_packed_while_the_claim_is_undone(sessions, undo_first):
+    """Отправку упаковывают, пока отменяют «это он». Отмена первой — ссылка разбора снята; упаковка первой — это уже бумага, она
+    остаётся как напечатана. Текст в обоих случаях прежний."""
+    _project(sessions, "Приборы")
+    mine = UUID(_alone(sessions, create_customer, {"name": "ООО «Ромашка»"}).id)
+    _alone(sessions, claim_customer_name, mine, "Приборы")
+    _saved()(SqlAlchemyShippingUnitOfWork(sessions))
+    shipment_id = uuid4()
+    with sessions() as session:
+        good = session.scalar(select(FinishedGoodRow))
+        good.accepted = 5
+        session.add(ShipmentRow(**{**SHIPMENT, "id": shipment_id, "number": "ОТГ-1", "contact": "Иванов Иван", "tk_note": ""}))
+        session.flush()
+        session.add(ShipmentLineRow(id=uuid4(), shipment_id=shipment_id, finished_good_id=good.id, position=0, project="901К.1", item_index="КБ1",
+                                    article="A", name="Жгут", requested=1, picked=0, unit="шт"))
+        value = session.scalar(select(CustomerUseRow.id).where(CustomerUseRow.kind == "contact"))
+        session.commit()
+    sort_value(mine, value, 1, "added", BY, SqlAlchemyShippingUnitOfWork(sessions))
+
+    def pack(uow):
+        with uow:  # как упаковка: под замком проекта, по прочитанной заново строке
+            uow.lock_projects(["901К.1"])
+            row = uow.session.get(ShipmentRow, shipment_id, populate_existing=True)
+            row.status, row.version = "Упакована", row.version + 1
+            uow.commit()
+
+    def undo(uow):
+        return release_customer_name(mine, "Приборы", BY, uow)
+
+    results = race(sessions, *((undo, pack) if undo_first else (pack, undo)))
+    assert not any(isinstance(result, HTTPException) for result in results), results
+    with sessions() as session:
+        row = session.get(ShipmentRow, shipment_id)
+        assert (row.status, row.contact, row.customer_id, row.contact_id is None) == ("Упакована", "Иванов Иван", None if undo_first else mine, undo_first)
+        assert session.scalar(select(ProjectAddresseeRow.contact_id)) is None
+    assert _stands(sessions) == ([], ["Приборы"])
+
+
 def test_two_twins_take_one_project(sessions):
     """Проект подходит двоим, и двое менеджеров отдают его разным: чей первый — тот и держит, второму — отказ с именем."""
     first, second = [UUID(_alone(sessions, create_customer, {"name": "ООО «Ирис»", "inn": inn}).id) for inn in (INN, "7700000023")]
