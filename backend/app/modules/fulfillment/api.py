@@ -1743,10 +1743,10 @@ def _handing(operation):
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error.args[0] if error.args else error)) from error
     except (IntegrityError, StaleDataError) as error:
-        raise HTTPException(status_code=409, detail="Конкурентное изменение: обновите экран, ничего не выдано") from error
+        raise HTTPException(status_code=409, detail="Заявку или её партии меняли одновременно с вами. Ничего не выдано.") from error
     except OperationalError as error:
         if getattr(error.orig, "sqlstate", None) in RETRYABLE_SQLSTATES:
-            raise HTTPException(status_code=409, detail="Заявку или её партии меняли одновременно с вами — повторите действие") from error
+            raise HTTPException(status_code=409, detail="Заявку или её партии меняли одновременно с вами. Ничего не выдано.") from error
         raise
 
 

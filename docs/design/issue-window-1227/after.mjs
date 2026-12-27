@@ -20,6 +20,9 @@ const OPEN = {
   // Весь заказ: КБ1 по штукам, КБ2 целиком, КБ3 — набранное.
   order: async (page) => { await card(page, "800К.1 · КБ1").getByRole("button", { name: "Выдать ещё…" }).click(); await page.getByLabel("Выдать КБ2", { exact: true }).check(); },
   all: async (page) => { await OPEN.order(page); await page.getByLabel("Выдать КБ3", { exact: true }).check(); },
+  // Пять КБ заказа из «Выдать на N шт…»: сразу не отмечена ни одна (none), отмечены все (many).
+  none: async (page) => { await card(page, "803К.2").getByRole("button", { name: "Выдать на N шт…" }).click(); },
+  many: async (page) => { await OPEN.none(page); for (const kb of [1, 2, 3, 4, 5]) await page.getByLabel(`Выдать КБ${kb}`, { exact: true }).check(); await page.getByLabel("Выдать сейчас, шт: КБ1").fill("5"); },
   hand: async (page) => { await menu(page, "Ремонт стенда", "Выдать набранное…"); },
   wrong: async (page) => { await OPEN.part(page); await page.getByLabel("Выдать сейчас, шт: КБ1").fill("38"); },
   // Настоящая выдача двух штук на стенде: итог в том же окне.

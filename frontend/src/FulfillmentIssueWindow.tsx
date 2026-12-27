@@ -37,6 +37,14 @@ export function issueRows(all: FulfillmentRequest[], asked: string[]): Fulfillme
     .sort((a, b) => kbOf(a).localeCompare(kbOf(b), "ru", { numeric: true }));
 }
 
+/** Отказ — словами сервера: он называет КБ, на которой всё остановилось. При 409 прямо сказано, что ничего не выдано; экран
+ *  уже перечитывает заявки — «обновите экран» лишнее. */
+function refusal(reason: unknown): string {
+  if (!(reason instanceof ApiError) || reason.status !== 409) return actionFailure(reason, "Не удалось выдать");
+  const words = reason.message.replace(" — обновите экран", "");
+  return `${words}${/ничего не выдано/i.test(words) ? "" : `${/[.!]$/.test(words) ? "" : "."} Ничего не выдано.`} Данные обновлены.`;
+}
+
 interface Item { id: string; version: number; kind: Way["kind"]; pieces?: number }
 const handOut = (requests: Item[], receivedBy: FulfillmentReceiver) =>
   api<{ requests: FulfillmentRequest[]; extras?: FulfillmentRequest[]; message: string }>("/api/issues/hand-out", {
@@ -44,7 +52,7 @@ const handOut = (requests: Item[], receivedBy: FulfillmentReceiver) =>
   });
 
 /** Одна строка «Спишется со склада»: партия на своём месте, сколько уйдёт на все отмеченные КБ. */
-interface Take { key: string; position: string; lot: string; place: string; name: string; article: string; grn: string; quantity: number; unit: string; norm?: number }
+interface Take { key: string; position: string; lot: string; place: string; name: string; article: string; grn: string; pack: string; quantity: number; unit: string; norm?: number }
 
 const placeText = (place?: string | null, warehouse?: string | null) => [place || "без места", warehouse].filter(Boolean).join(" · ");
 
@@ -54,7 +62,7 @@ function takeOf(line: FulfillmentLine, quantity: number): Take {
   return {
     key: `${lot?.id ?? "—"}|${position}`, position, lot: lot?.id ?? "", quantity, unit: line.unit,
     place: lot ? placeText(lot.storage_location, lot.warehouse) : "", name: line.name || line.article, article: line.article,
-    grn: lot ? `${lot.grn}${lot.package ? ` · ${lot.package}` : ""}` : "",
+    grn: lot?.grn ?? "", pack: lot?.package ?? "",
   };
 }
 
@@ -84,7 +92,7 @@ function byPlace(kits: Take[][]): Take[] {
   }
   const rank = (take: Take) => (!take.lot ? 2 : take.place.startsWith("без места") ? 1 : 0);
   return [...rows.values()].sort((a, b) => rank(a) - rank(b) || a.place.localeCompare(b.place, "ru", { numeric: true })
-    || a.name.localeCompare(b.name, "ru") || a.grn.localeCompare(b.grn, "ru", { numeric: true }));
+    || a.name.localeCompare(b.name, "ru") || a.grn.localeCompare(b.grn, "ru", { numeric: true }) || a.pack.localeCompare(b.pack, "ru", { numeric: true }));
 }
 
 const POSITIONS = ["позиция", "позиции", "позиций"] as const;
@@ -100,12 +108,14 @@ function takenText(kits: Take[][]) {
 
 /** `norm` — столбец «Норма на 1 шт»: одна КБ по штукам; у нескольких КБ нормы разные, а строка партии одна. */
 function TakeTable({ rows, title, label, norm = false }: { rows: Take[]; title: string; label: string; norm?: boolean }) {
+  const packs = rows.some((take) => take.pack);
   return <div className="table-wrap"><table className="grid wide fb-cards fb-issue-takes" aria-label={label}><thead><tr>
-    <th>Место</th><th>Позиция</th><th>Артикул КД</th><th>ГРН</th>{norm && <th className="num">Норма на 1 шт</th>}<th className="num">{title}</th><th>Ед.</th></tr></thead><tbody>
+    <th>Место</th><th>Позиция</th><th>Артикул КД</th><th>ГРН</th>{packs && <th>Пакет</th>}{norm && <th className="num">Норма на 1 шт</th>}<th className="num">{title}</th><th>Ед.</th></tr></thead><tbody>
     {rows.map((take) => <tr key={take.key}>
       <td className="fb-loc" data-label="Место">{take.place || "—"}</td><td className="text">{take.name}</td>
       <td className="mono" data-label="Артикул КД">{take.article || "—"}</td>
       <td className={take.lot ? "mono" : "muted"} data-label="ГРН">{take.lot ? take.grn : "есть, не заведено"}</td>
+      {packs && (take.pack ? <td data-label="Пакет">{take.pack}</td> : <td className="fb-none">—</td>)}
       {norm && <td className="num" data-label="Норма на 1 шт">{take.norm === undefined ? "—" : formatNumber(take.norm, { digits: 3 })}</td>}
       <td className="num" data-label={title}>{take.lot ? <b>{formatNumber(take.quantity, { digits: 6 })}</b> : <span className="muted">без списания</span>}<span className="fb-issue-unit"> {take.unit}</span></td>
       <td>{take.unit}</td>
@@ -116,22 +126,30 @@ function TakeTable({ rows, title, label, norm = false }: { rows: Take[]; title: 
 /** Итог нажатия: окно остаётся, под шапкой — что произошло; формы под итогом нет (она читалась бы как вторая выдача). */
 interface Handed { title: string; message: string; receiver: string; kits: Take[][]; answered: FulfillmentRequest[]; portions: string[] }
 
+/** Отмечено сразу: одна КБ, на которой нажали, или готовые КБ, которые кнопка «Выдать: КБ1, КБ2» назвала. Несколько КБ «на
+ *  N шт» или «набранное» не отмечены: штуки и рассыпание на довыдачу человек решает по каждой (ревью #1724). */
+function ticked(all: FulfillmentRequest[], asked: string[], byPieces: boolean): Set<string> {
+  const whole = !byPieces && all.every((request) => !asked.includes(request.id) || wayOf(request)?.kind === "whole");
+  return new Set(asked.length === 1 || whole ? asked : []);
+}
+
 export interface IssueWindowProps {
   /** Все заявки экрана; окно само берёт из них КБ заказа, свежие версии — тоже отсюда. */
   all: FulfillmentRequest[];
-  /** На какие заявки нажали «Выдать…»: они отмечены сразу. */
+  /** На какие заявки нажали «Выдать…»: из них окно и узнаёт заказ; какие отмечены сразу — `ticked`. */
   asked: string[];
   /** Открыто кнопкой «Выдать на N шт…»: все штуки КБ тоже уходят записью «на N шт», как и раньше из этого окна. Из «Выдать
    *  в цех…» и «Выдать: КБ1…» полный набор — «КБ выдана»: только эта запись заводит планированию «Задание можно запускать». */
   byPieces?: boolean;
   close: () => void;
-  done: (message: string) => void;
+  /** Выдано: страница перечитывает заявки; `text` — итог, если окно уже закрыли и показать его больше негде. */
+  done: (text?: string) => void;
   /** Не выдано: страница перечитывает заявки; `text` — причина, если окно уже закрыли и сказать её больше негде. */
   stale: (text?: string) => void;
 }
 
 export function FulfillmentIssueWindow({ all, asked, byPieces = false, close, done, stale }: IssueWindowProps) {
-  const [ticks, setTicks] = useState(() => new Set(asked));
+  const [ticks, setTicks] = useState(() => ticked(all, asked, byPieces));
   const [texts, setTexts] = useState<Record<string, string>>({});
   const [previews, setPreviews] = useState<Record<string, FulfillmentPortionPreview>>({});
   const [failed, setFailed] = useState<Record<string, string>>({});
@@ -154,8 +172,9 @@ export function FulfillmentIssueWindow({ all, asked, byPieces = false, close, do
   }), [all, handed]);
   const rows = issueRows(fresh, asked);
   const moved = (request: FulfillmentRequest) => tried[request.id] !== undefined && tried[request.id] !== request.version;
-  const field = (request: FulfillmentRequest, max: number) => {
-    const text = texts[request.id] ?? String(max);
+  // У неотмеченной КБ поле пустое: число в нём читалось бы как «уйдёт и это».
+  const field = (request: FulfillmentRequest, max: number, on: boolean) => {
+    const text = texts[request.id] ?? (on ? String(max) : "");
     const typed = typedQuantity(text, true);
     const valid = !typed.error && typed.value >= 1 && typed.value <= max;
     return { text, pieces: typed.value, error: valid ? "" : typed.error ? `${typed.error}. Нужно число от 1 до ${max}`
@@ -163,11 +182,12 @@ export function FulfillmentIssueWindow({ all, asked, byPieces = false, close, do
   };
   const kits = rows.map((request) => {
     const way = wayOf(request);
-    const count = way && way.max > 0 ? field(request, way.max) : null;
+    const on = Boolean(way) && ticks.has(request.id) && !moved(request);
+    const count = way && way.max > 0 ? field(request, way.max, on) : null;
     // Весь набранный комплект — «КБ выдана»; часть штук, добор после выданной части и окно «на N шт» — по штукам.
     const pieces = way && count && (way.kind === "portion" || byPieces || count.pieces !== way.max) ? count.pieces : undefined;
     const item: Item | null = way && { id: request.id, version: request.version, kind: pieces === undefined ? way.kind : "portion", ...(pieces === undefined ? {} : { pieces }) };
-    return { request, way, count, item, on: Boolean(way) && ticks.has(request.id) && !moved(request), name: projectOf(request) ? kbOf(request) : purposeTitle(request) };
+    return { request, way, count, item, on, name: projectOf(request) ? kbOf(request) : purposeTitle(request) };
   });
   const chosen = kits.filter((kit) => kit.on);
   const receiver = useReceiverChoice(chosen.map((kit) => kit.request), rows);
@@ -209,6 +229,7 @@ export function FulfillmentIssueWindow({ all, asked, byPieces = false, close, do
 
   function tick(id: string, on: boolean) {
     setTried(({ [id]: _seen, ...rest }) => rest);
+    if (!on) setTexts(({ [id]: _typed, ...rest }) => rest);
     setTicks((current) => { const next = new Set(current); if (on) next.add(id); else next.delete(id); return next; });
   }
   function type(id: string, text: string) {
@@ -227,10 +248,9 @@ export function FulfillmentIssueWindow({ all, asked, byPieces = false, close, do
       const answer = await handOut(items, receiver.receiver);
       setHanded({ ...sent, message: answer.message, answered: answer.requests ?? [] });
       setKeptName(typedName);
-      done(answer.message);
+      done(alive.current ? undefined : answer.message);
     } catch (reason) {
-      // Отказ сервера называет КБ, на которой всё остановилось; заявки уже перечитываются — «обновите экран» лишнее.
-      const text = reason instanceof ApiError && reason.message.includes("Ничего не выдано") ? reason.message.replace(" — обновите экран", "") : actionFailure(reason, "Не удалось выдать");
+      const text = refusal(reason);
       setTried(Object.fromEntries(items.map((item) => [item.id, item.version])));
       setError(text);
       stale(alive.current ? undefined : text);
@@ -239,9 +259,10 @@ export function FulfillmentIssueWindow({ all, asked, byPieces = false, close, do
       setBusy(false);
     }
   }
-  /** «Выдать ещё»: отмечены КБ, выданные частью, — остаток; получатель прежний. */
+  /** «Выдать ещё»: отмечена КБ, выданная частью, — остаток; их несколько — ни одна; получатель прежний. */
   function restart() {
-    setTicks(new Set(handed!.portions.filter((id) => kits.some((kit) => kit.request.id === id && kit.way))));
+    const rest = handed!.portions.filter((id) => kits.some((kit) => kit.request.id === id && kit.way));
+    setTicks(new Set(rest.length === 1 ? rest : []));
     setTexts({});
     setTried({});
     setError("");
@@ -255,6 +276,8 @@ export function FulfillmentIssueWindow({ all, asked, byPieces = false, close, do
   };
   const verb = !chosen.length || wrong ? "Выдать" : single ? `Выдать ${what(chosen[0], true)}`
     : `Выдать: ${chosen.length <= 3 ? chosen.map((kit) => what(kit, false)).join(", ") : `${chosen.length} КБ`}`;
+  // Кнопка на четыре КБ и больше называет только их число — что именно уйдёт, строкой над ней.
+  const total = chosen.length > 3 && !wrong ? chosen.map((kit) => `${kit.name} — ${what(kit, true) === "комплект" ? "весь комплект" : what(kit, true)}`).join(", ") : "";
   const blocked = !can ? "" : !chosen.length ? "Отметьте, что выдать" : wrong ? "Исправьте число штук" : !receiver.receiver ? "Укажите, кто получил" : "";
 
   return <PageWindow label={shown} size="l" close={close} replace scanRefusal={SCAN_REFUSED}
@@ -323,6 +346,7 @@ export function FulfillmentIssueWindow({ all, asked, byPieces = false, close, do
           {can > 0 && <button type="button" className="secondary" onClick={restart}>Выдать ещё</button>}
           <button type="button" className="primary" onClick={close}>Готово</button>
         </> : <>
+          {total && <p className="fb-issue-total">Всего: <b>{total}</b></p>}
           <span className="muted">{blocked || (can > 0 ? "Отменить можно только возвратом на склад" : "")}</span>
           <button type="button" className="secondary" data-window-close="" onClick={close}>{can ? "Отмена" : "Закрыть"}</button>
           {can > 0 && <button type="button" className="primary" disabled={busy || Boolean(blocked) || !ready} onClick={(event) => { unfocus(event); void issue(); }}>{verb}</button>}

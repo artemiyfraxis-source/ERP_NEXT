@@ -155,7 +155,7 @@ it("portion window: a stale version (409) stays in the window as an error and th
   await waitFor(() => expect(within(dialog).getByRole("button", { name: "Выдать 60 шт" })).toBeEnabled());
   failWith = json({ detail: "Заявка изменилась — обновите" }, 409);
   fireEvent.click(within(dialog).getByRole("button", { name: "Выдать 60 шт" }));
-  expect(await within(dialog).findByRole("alert")).toHaveTextContent("Заявку уже изменили — данные обновлены");
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent("Заявка изменилась — обновите. Ничего не выдано. Данные обновлены.");
   await waitFor(() => expect(calls.filter((call) => /^\/api\/issues(\?starts=1)?$/.test(call.path)).length).toBeGreaterThan(1));
 });
 
@@ -203,21 +203,34 @@ it("over-report: the amber line names the pieces, the window shows сдано / 
   expect(posts()[0]).toMatchObject({ path: "/api/issues/r-КБ1/confirm-over-report", body: { version: 3, pieces: 5 } });
 });
 
-it("a card with several КБ: each has its own row, all are ticked, and one press hands out both", async () => {
+it("a card with several КБ: none is ticked, a typed number ticks its own КБ, and one press hands out only that one", async () => {
   serve([kit("КБ1", "Укомплектован", { id: "a" }), kit("КБ2", "Укомплектован", { id: "b", pieces_covered: 40 })]);
   render(<FulfillmentPage principal={principal("edit")} mode="all" />);
   fireEvent.click(await screen.findByRole("button", { name: "Выдать на N шт…" }));
   const dialog = await screen.findByRole("dialog", { name: /^Выдать в цех/ });
-  expect((within(dialog).getByLabelText("Выдать сейчас, шт: КБ2") as HTMLInputElement).value).toBe("40");
+  const second = within(dialog).getByLabelText("Выдать сейчас, шт: КБ2") as HTMLInputElement;
+  // Ничего не выбрано — ничего не уйдёт: ни галочек, ни чисел в полях, кнопка выключена.
+  for (const kb of ["КБ1", "КБ2"]) expect(within(dialog).getByLabelText(`Выдать ${kb}`)).not.toBeChecked();
+  expect(second.value).toBe("");
+  expect(within(dialog).getByRole("button", { name: "Выдать" })).toBeDisabled();
   fireEvent.change(within(dialog).getByLabelText("Выдать сейчас, шт: КБ1"), { target: { value: "5" } });
+  expect(within(dialog).getByLabelText("Выдать КБ1")).toBeChecked();
+  expect(within(dialog).getByLabelText("Выдать КБ2")).not.toBeChecked();
   fireEvent.change(await within(dialog).findByLabelText("Получил"), { target: { value: "staff-1" } });
-  const issue = within(dialog).getByRole("button", { name: "Выдать: КБ1 — 5 шт, КБ2 — 40 шт" });
+  const issue = within(dialog).getByRole("button", { name: "Выдать: КБ1 — 5 шт" });
   await waitFor(() => expect(issue).toBeEnabled());
+  expect(within(within(dialog).getByRole("table", { name: "Спишется со склада" })).getByText("10")).toBeInTheDocument();
+  // Вторую КБ добавляют галочкой: в поле — всё, что можно; снятая — снова пустая.
+  fireEvent.click(within(dialog).getByLabelText("Выдать КБ2"));
+  expect(second.value).toBe("40");
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Выдать: КБ1 — 5 шт, КБ2 — 40 шт" })).toBeEnabled());
   // Одна таблица на обе КБ: Деталь 1 — (5 + 40) × 2, одной строкой.
   expect(within(within(dialog).getByRole("table", { name: "Спишется со склада" })).getByText("90")).toBeInTheDocument();
-  fireEvent.click(issue);
+  fireEvent.click(within(dialog).getByLabelText("Выдать КБ2"));
+  expect(second.value).toBe("");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать: КБ1 — 5 шт" }));
   await waitFor(() => expect(posts()).toHaveLength(1));
-  expect(posts()[0].body).toMatchObject({ requests: [{ id: "a", kind: "portion", pieces: 5 }, { id: "b", kind: "portion", pieces: 40 }] });
+  expect((posts()[0].body as { requests: unknown }).requests).toEqual([{ id: "a", version: 3, kind: "portion", pieces: 5 }]);
 });
 
 it("portion window: the blocked-lot error shows the GRN as a link to the warehouse", async () => {

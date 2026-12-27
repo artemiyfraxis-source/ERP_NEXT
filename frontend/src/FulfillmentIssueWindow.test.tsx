@@ -96,7 +96,7 @@ describe("что уходит на сервер", () => {
     const main = button("Выдать: КБ1 — 15 шт, КБ2, КБ10 — набранное");
     await waitFor(() => expect(main).toBeEnabled());
     // Одна партия на три КБ — одной строкой: 7,5 + 10 + 10.
-    expect(rowsOf("Спишется со склада")).toEqual([["2A1 · ЦАР", "Провод", "A-w", "FRX.26.0000002 · 3", "27,5 м", "м"]]);
+    expect(rowsOf("Спишется со склада")).toEqual([["2A1 · ЦАР", "Провод", "A-w", "FRX.26.0000002", "3", "27,5 м", "м"]]);
     fireEvent.click(main);
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0].requests).toEqual([{ id: "КБ1", version: 3, kind: "portion", pieces: 15 }, { id: "КБ2", version: 3, kind: "whole" }, { id: "КБ10", version: 3, kind: "picked" }]);
@@ -106,12 +106,17 @@ describe("что уходит на сервер", () => {
 it("«Спишется со склада»: по местам, «есть, не заведено» — внизу и без списания; на телефоне у каждого значения подпись", () => {
   serve();
   open([kit("КБ1", { lines: [line("a", { lot: null, reserved: "0", off_book: true } as Partial<FulfillmentLine>), line("b", { lot: lot("FRX.26.0000009", "") }), line("c"), wire] })]);
-  expect(rowsOf("Спишется со склада").map((cells) => [cells[0], cells[1], cells[4]])).toEqual([
-    ["2A1 · ЦАР", "Провод", "10 м"], ["10A1 · ЦАР", "Деталь c", "10 шт"], ["без места · ЦАР", "Деталь b", "10 шт"], ["—", "Деталь a", "без списания шт"],
+  expect(rowsOf("Спишется со склада").map((cells) => [cells[0], cells[1], cells[4], cells[5]])).toEqual([
+    ["2A1 · ЦАР", "Провод", "3", "10 м"], ["10A1 · ЦАР", "Деталь c", "—", "10 шт"], ["без места · ЦАР", "Деталь b", "—", "10 шт"], ["—", "Деталь a", "—", "без списания шт"],
   ]);
   expect(screen.getByRole("heading", { name: /^Спишется со склада: 3\s*позиции · без списания: 1\s*позиция$/ })).toBeInTheDocument();
   expect(screen.getByRole("table", { name: "Спишется со склада" })).toHaveClass("fb-cards");
   expect(screen.getByText("FRX.26.0000009").closest("td")).toHaveAttribute("data-label", "ГРН");
+  // Пакет партии — своим столбцом: «ГРН · 3» читалось как «из трёх партий». Пакетов нет — нет и столбца.
+  expect(within(screen.getByRole("table", { name: "Спишется со склада" })).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Место", "Позиция", "Артикул КД", "ГРН", "Пакет", "Спишется", "Ед."]);
+  cleanup();
+  open([kit("КБ1", { lines: [line("c")] })]);
+  expect(screen.queryByRole("columnheader", { name: "Пакет" })).not.toBeInTheDocument();
 });
 
 it.each(["5,5", "5.5", "1,000", ",5", "abc", "", "1 000", "0", "21"])("«%s» шт не выдаётся", async (entered) => {
@@ -182,7 +187,7 @@ it("после выдачи — только итог; «Выдать ещё» �
   expect(dialog).toHaveTextContent("Получил: Волков Дмитрий");
   expect(dialog).toHaveTextContent("Осталось выдать: КБ1 — 15 шт"); // из ответа, список страницы ещё прежний
   expect(rowsOf("Списано со склада")[0].at(-2)).toBe("2,5 м");
-  expect(calls.done).toHaveBeenCalledWith("Выдано: 614К.1 · КБ1 — 5 шт (всего 5 из 20).");
+  expect(calls.done.mock.calls).toEqual([[undefined]]); // итог показывает окно, странице повторять нечего
   view.rerender(windowOf([after], undefined, true));
   view.rerender(windowOf([{ ...after }], undefined, true)); // второе перечитывание ничего не меняет
   expect(dialog).toHaveTextContent("Осталось выдать: КБ1 — 15 шт");
@@ -210,7 +215,7 @@ it("другой человек выдал часть, пока окно отк�
   serve(() => json({ detail: "КБ1 (REQ.КБ1): заявка изменилась после загрузки — обновите экран. Ничего не выдано." }, 409));
   const view = open([portionKit()]);
   await handOut("5");
-  expect(await screen.findByRole("alert")).toHaveTextContent("КБ1 (REQ.КБ1): заявка изменилась после загрузки. Ничего не выдано.");
+  expect(await screen.findByRole("alert")).toHaveTextContent("КБ1 (REQ.КБ1): заявка изменилась после загрузки. Ничего не выдано. Данные обновлены.");
   expect(calls.stale).toHaveBeenCalledWith(undefined);
   expect(calls.done).not.toHaveBeenCalled();
   view.rerender(windowOf([portionKit("КБ1", { version: 4, status: "Выдана частично", pieces_issued: 5 })]));
@@ -221,6 +226,41 @@ it("другой человек выдал часть, пока окно отк�
   fireEvent.click(box);
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
   await waitFor(() => expect(button("Выдать 5 шт")).toBeEnabled()); // вписанное число на месте
+});
+
+it.each([
+  ["Заявку или её партии меняли одновременно с вами. Ничего не выдано.", "Заявку или её партии меняли одновременно с вами. Ничего не выдано. Данные обновлены."],
+  ["Заявку или её партии меняли одновременно с вами — повторите действие", "Заявку или её партии меняли одновременно с вами — повторите действие. Ничего не выдано. Данные обновлены."],
+])("409 прямо говорит, что ничего не выдано: «%s»", async (detail, shown) => {
+  serve(() => json({ detail }, 409));
+  open([kit("КБ1")]);
+  type(await receiver(), "volkov");
+  fireEvent.click(button("Выдать комплект"));
+  expect((await screen.findByRole("alert")).textContent).toBe(shown);
+});
+
+it("четыре КБ и больше: кнопка называет число, а что уйдёт — строка над ней", async () => {
+  serve();
+  open([portionKit("КБ1"), kit("КБ2"), kit("КБ3"), kit("КБ4", { status: "Недоукомплектован", lines: [wire, line("z", { lot: null, reserved: "0" })] })], ["КБ1", "КБ2", "КБ3"]);
+  type(pieces(), "15");
+  expect(screen.queryByText(/^Всего:/)).not.toBeInTheDocument(); // три КБ названы в самой кнопке
+  fireEvent.click(screen.getByLabelText("Выдать КБ4"));
+  expect(button("Выдать: 4 КБ")).toBeInTheDocument();
+  expect(screen.getByText(/^Всего:/)).toHaveTextContent("Всего: КБ1 — 15 шт, КБ2 — весь комплект, КБ3 — весь комплект, КБ4 — набранное");
+});
+
+it("выдали две КБ частью: «Выдать ещё» не отмечает ни одну", async () => {
+  const after = ["КБ1", "КБ2"].map((kb) => portionKit(kb, { version: 4, status: "Выдана частично", pieces_issued: 5 }));
+  serve(() => json({ requests: after, message: "Выдано." }));
+  open([portionKit("КБ1"), portionKit("КБ2")], ["КБ1", "КБ2"], true);
+  type(pieces("КБ1"), "5");
+  type(pieces("КБ2"), "5");
+  type(await receiver(), "volkov");
+  await waitFor(() => expect(button("Выдать: КБ1 — 5 шт, КБ2 — 5 шт")).toBeEnabled());
+  fireEvent.click(button("Выдать: КБ1 — 5 шт, КБ2 — 5 шт"));
+  fireEvent.click(await screen.findByRole("button", { name: "Выдать ещё" }));
+  expect(screen.getAllByRole("checkbox").map((box) => (box as HTMLInputElement).checked)).toEqual([false, false]);
+  expect(button("Выдать")).toBeDisabled();
 });
 
 it("связь оборвалась, а сервер выдал: повтором ничего не уходит, окно говорит, что КБ уже выдана", async () => {
@@ -246,6 +286,17 @@ it("окно закрыли до ответа: отказ говорит стр�
   release();
   await waitFor(() => expect(calls.stale).toHaveBeenCalledWith("Партия FRX.26.0000002 заблокирована: требуется решение ОТК"));
   expect(posts).toHaveLength(1);
+});
+
+it("окно закрыли до ответа, а выдача прошла: итог говорит страница", async () => {
+  let release = () => {};
+  serve(() => new Promise((resolve) => { release = () => resolve(json({ requests: [], message: "Выдано: 614К.1 · КБ1." })); }));
+  const view = open([kit("КБ1")]);
+  type(await receiver(), "volkov");
+  fireEvent.click(button("Выдать комплект"));
+  view.unmount();
+  release();
+  await waitFor(() => expect(calls.done.mock.calls).toEqual([["Выдано: 614К.1 · КБ1."]]));
 });
 
 it("скан, пока открыто окно, ничего не нажимает", async () => {

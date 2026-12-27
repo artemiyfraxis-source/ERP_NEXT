@@ -647,7 +647,8 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
             {canEdit && <LooseScan onScan={(code) => setError(`${code}: в резерв не встала — у этой заявки нет проекта. Возьмите партию в строке позиции или закройте окно и сканируйте на доске.`)} />}</>}
       </PageWindow>}
       {issueWin && <FulfillmentIssueWindow all={requests} asked={issueWin.ids} byPieces={issueWin.byPieces} close={() => setIssueWin(null)}
-        done={(message) => { setError(""); setNotice(message); void reload(); }}
+        // Итог показывает само окно; всплывающей строки рядом с ним нет.
+        done={(text) => { setError(""); setNotice(text ?? ""); void reload(); }}
         stale={(text) => { void reload().then(() => { if (text) setError(text); }); }} />}
       {portionWin?.kind === "close" && portionRequests.length > 0 && <CloseRemainderWindow {...portionProps} />}
       {portionWin?.kind === "over" && portionRequests.length > 0 && <OverReportWindow {...portionProps} />}

@@ -1323,6 +1323,9 @@ it("offers «Выдать комплект» on a КБ that is only «Укомп
   fireEvent.click(within(dialog).getByRole("button", { name: "Выдать: КБ1" }));
   await waitFor(() => expect(bodies).toEqual([{ requests: [{ id: "o1", version: 5, kind: "whole" }], received_by: { staff_id: "staff-1", name: "Иванов С." } }]));
   expect(await within(dialog).findByRole("status")).toHaveTextContent("Выдано: КБ1 (REQ.26.0000019). Списано со склада позиций: 1.");
+  // Итог — один раз, в самом окне: ни всплывающей строки поверх, ни строки в окне набора под ним.
+  await waitFor(() => expect(screen.getAllByText(/Списано со склада позиций: 1/)).toHaveLength(1));
+  expect(document.querySelector(".fb-toast")).toBeNull();
 });
 
 it("issues the ticked КБ of the whole order in one call; a КБ not picked is disabled with what is picked", async () => {

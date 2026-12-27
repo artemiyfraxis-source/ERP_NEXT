@@ -197,6 +197,21 @@ it("handout columns; «Выдать в цех…» of a card with two ready КБ
   expect(await screen.findByRole("dialog", { name: "Выдать в цех · 663К.2 · КБ17" })).toHaveTextContent("набранное: 1 поз.");
 });
 
+it("«Выдать набранное…» of a card with several КБ ticks none: one press never closes them all", async () => {
+  const lines = [bound("1"), line("2")];
+  serve([kit("663К.2", "КБ1", "Недоукомплектован", lines), kit("663К.2", "КБ2", "Недоукомплектован", lines)]);
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  await within(await screen.findByRole("region", { name: "Набирается" })).findByRole("button", { name: /^Открыть 663К\.2/ });
+  fireEvent.click(within(column("Набирается")).getByRole("button", { name: /Ещё действия/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Выдать набранное…" }));
+  const dialog = await screen.findByRole("dialog", { name: "Выдать в цех · 663К.2" });
+  expect(within(dialog).getAllByRole("checkbox").map((box) => (box as HTMLInputElement).checked)).toEqual([false, false]);
+  expect(within(dialog).getByRole("button", { name: "Выдать" })).toBeDisabled();
+  expect(within(dialog).queryByRole("table", { name: "В довыдачу" })).not.toBeInTheDocument();
+  fireEvent.click(within(dialog).getByLabelText("Выдать КБ2"));
+  expect(within(dialog).getByRole("button", { name: "Выдать: КБ2 — набранное" })).toBeInTheDocument();
+});
+
 it("legacy «КБ Выдана» sits in «Закрыто»: «Комплект вернулся…» is in «⋯»; the archive link is at the bottom", async () => {
   const inShop = kit("713К.4", "КБ3", "КБ Выдана", [bound("1")], { at_issued: "2026-12-05T10:00:00+01:00" });
   const other = kit("713К.4", "КБ4", "КБ Выдана", [bound("1")], { at_issued: "2026-12-05T10:00:00+01:00" });

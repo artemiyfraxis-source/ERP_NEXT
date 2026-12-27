@@ -16,8 +16,8 @@ from sqlalchemy.pool import StaticPool
 
 from app.main import app
 from app.modules.fulfillment.application import (
-    AbsentCommand, BindLotCommand, CreateFulfillmentCommand, OffBookCommand, bind_lot, create_fulfillment, set_absent,
-    set_off_book,
+    AbsentCommand, BindLotCommand, CreateExtraIssueCommand, CreateFulfillmentCommand, ExtraIssueLine, OffBookCommand,
+    bind_lot, create_extra_issue, create_fulfillment, set_absent, set_off_book,
 )
 from app.modules.fulfillment.domain import FulfillmentLine, FulfillmentRequest
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
@@ -457,3 +457,84 @@ def test_the_window_takes_the_handout_right(shop):
     )
     assert shop.send("hand-out", {"requests": [_item(shop, kit, "portion", 5)]}).status_code == 403
     assert shop.writeoffs() == []
+
+
+# ── Довыдача и комплект, уже отправленный на выдачу: что должно быть записано, строками ───────────────────────────────
+
+
+def _written(shop: Shop, request: FulfillmentRequest) -> tuple:
+    """Заявка после выдачи: статус, строки (выдано, в резерве) и записи «Получил»."""
+    after = shop.request(request)
+    return (
+        after.status.value, after.pieces_issued, after.handout_location,
+        [(line.name, line.lot.grn if line.lot else None, _text(line.issued), _text(line.reserved)) for line in after.lines],
+        [(item.seq, item.kind.value, item.pieces, item.receiver.name, item.issued_by) for item in after.handouts],
+    )
+
+
+def _ready_place(shop: Shop, request: FulfillmentRequest) -> list[tuple]:
+    with shop.sessions() as session:
+        rows = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "fulfillment.ready"))
+        return [(row.details["handout_location"], bool(row.details.get("with_issue"))) for row in rows if row.aggregate_id == request.id]
+
+
+def test_an_extra_request_is_written_off_as_its_own_handout(shop):
+    """Довыдача 3 корпусов и 2 вилок к выданной КБ: списывается она одна, комплект не трогается."""
+    kit = shop.kit(f"{PROJECT} · КБ1 · Жгут", {HOUSING: "10", PLUG: "2"})
+    _whole(shop, kit)
+    before = shop.request(kit)
+    extra = create_extra_issue(CreateExtraIssueCommand(
+        request_id=kit.id, idempotency_key="extra", reason="брак при опрессовке", actor=ACTOR, now=NOW,
+        lines=(ExtraIssueLine(f"КД-{HOUSING}", HOUSING, "шт", Decimal("3")), ExtraIssueLine(f"КД-{PLUG}", PLUG, "шт", Decimal("2"))),
+    ), shop.uow())
+    for grn, name in (("FRX.26.0000013", HOUSING), ("FRX.26.0000015", HOUSING), ("FRX.26.0000018", PLUG)):
+        waiting = next((line for line in extra.lines if line.name == name and line.waiting), None)
+        if waiting is not None:
+            extra = bind_lot(BindLotCommand(extra.id, extra.version, ACTOR, NOW, waiting.id, shop.lots()[grn].id), shop.uow())
+
+    answer = _window(shop, (extra, "whole"))
+
+    # После комплекта на партии 13 осталось 2: третий корпус довыдачи — с партии 15.
+    assert _written(shop, extra) == (
+        "Готово", 0, None,
+        [(HOUSING, "FRX.26.0000013", "2", "0"), (HOUSING, "FRX.26.0000015", "1", "0"), (PLUG, "FRX.26.0000018", "2", "0")],
+        [(1, "extra", None, "Мастер Иванов", "Кладовщик")],
+    )
+    why = f"Выдача {extra.number}"
+    assert [row for row in shop.writeoffs() if row[4] == why] == [
+        ("FRX.26.0000013", HOUSING, "2", "0", why), ("FRX.26.0000015", HOUSING, "1", "39", why), ("FRX.26.0000018", PLUG, "2", "2", why),
+    ]
+    assert len(shop.writeoffs()) == 5  # две строки комплекта и три довыдачи
+    assert shop.stock()["FRX.26.0000013"] == ("1A2", "0", "12")
+    assert shop.journal(kit, extra) == [f"{number} fulfillment.{event}" for number in (1, 2) for event in ("closed", "issued", "ready")]
+    assert shop.request(kit) == before
+    assert answer["message"] == "Выдано: 800К.1 · КБ1. Списано со склада: 2 позиции, 3 партии."
+
+
+def test_a_kit_already_at_the_handout_place_is_not_sent_there_again(shop):
+    """«Готов к выдаче» на 1B3, 20 шт: одна отправка — та, что сделал человек; выдача добавляет только списание и закрытие."""
+    kit = _portioned(shop)
+    shop.post(f"{kit.id}/ready", {"version": shop.request(kit).version, "handout_location": "1B3"})
+    sent = shop.request(kit)
+    assert (sent.status.value, sent.handout_location) == ("Готов к выдаче", "1B3")
+
+    _window(shop, (kit, "whole"))
+
+    assert _written(shop, kit) == (
+        "Готово", 20, None,
+        [(HOUSING, "FRX.26.0000013", "12", "0"), (HOUSING, "FRX.26.0000015", "8", "0"), (TERMINAL, "FRX.26.0000016", "500", "0"),
+         (CABLE, "FRX.26.0000017", "9.66", "0"), ("Соединитель", None, "20", "0")],
+        [(1, "whole", None, "Мастер Иванов", "Кладовщик")],
+    )
+    assert shop.request(kit).version == sent.version + 1
+    why = f"Выдача {kit.number}"
+    assert shop.writeoffs() == [
+        ("FRX.26.0000013", HOUSING, "12", "0", why), ("FRX.26.0000015", HOUSING, "8", "32", why),
+        ("FRX.26.0000016", TERMINAL, "500", "1500", why), ("FRX.26.0000017", CABLE, "9.66", "40.34", why),
+    ]
+    assert shop.stock() == {
+        "FRX.26.0000013": ("1A2", "0", "12"), "FRX.26.0000015": ("1A3", "0", "8"), "FRX.26.0000016": ("3C2", "0", "500"),
+        "FRX.26.0000017": ("4B1", "0", "9.66"), "FRX.26.0000018": ("5A1", "0", "0"),
+    }
+    assert shop.journal(kit) == ["1 fulfillment.closed", "1 fulfillment.issued", "1 fulfillment.ready"]
+    assert _ready_place(shop, kit) == [("1B3", False)]
