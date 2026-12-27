@@ -11,6 +11,8 @@
 .kit-scan-strip:not(:empty) { margin: 0 0 10px; }
 .fb-field-warn { display: block; color: var(--chip-warning-fg); font-size: 13px; font-weight: 600; }
 .extra-issue .fb-field-error, .fb-create-stock .fb-field-warn { white-space: normal; }
+/* Причина под полем возврата переносится, а не растягивает столбец. */
+.fb-return-grid td .fb-field-error { max-width: 240px; margin-left: auto; white-space: normal; }
 .extra-issue input[aria-invalid="true"] { border-color: var(--tone-danger); }
 /* Телефон: «Довыдать», расчёт и список партий — карточками: поле количества и «Выбрать» видны без прокрутки вбок. */
 @media (max-width: 640px) {

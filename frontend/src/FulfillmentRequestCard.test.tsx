@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { calcDraft, cancelHint, FulfillmentPage } from "./FulfillmentPage";
 import { extrasOf, issuedText, receiversOf, requestHistory } from "./FulfillmentHistory";
@@ -298,7 +298,8 @@ it("the state of a КБ is written once: in the window head for a single КБ, i
 // ---- скан на вкладке КБ и пока таблица грузится (MISS-kitting-1) ----------------------------------------------------------------
 
 /** Код в темпе сканера и Enter — туда, где сейчас фокус (после щелчка мимо поля это `<body>`). */
-function scan(code: string, target: Element = document.activeElement ?? document.body) {
+async function scan(code: string, target: Element = document.activeElement ?? document.body) {
+  await act(async () => {});  // окно на экране раньше, чем его слушатель клавиш: дать эффектам встать
   let at = 1_000_000 + Math.floor(performance.now());
   for (const key of [...code, "Enter"]) {
     const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
@@ -315,7 +316,7 @@ it("КБ tab: a scan with the focus on a button goes into the reserve, answers i
   const dialog = await screen.findByRole("dialog");
   const button = await within(dialog).findByRole("button", { name: "Отменить заявку" });
   button.focus();
-  scan("PPM.26.000009");
+  await scan("PPM.26.000009");
   expect(await within(dialog).findByText("PPM.26.000009: Деталь b → КБ1 4 шт")).toBeInTheDocument();
   expect(posts).toEqual([{ path: `/api/issues/projects/${encodeURIComponent("713К.4")}/scan-grn`, body: { code: "PPM.26.000009" } }]);
   expect(screen.getAllByRole("dialog")).toHaveLength(1);  // Enter сканера не открыл вопрос об отмене
@@ -336,7 +337,7 @@ it("a scan while the table still says «Загружаю…» is not lost; its a
   fireEvent.click((await screen.findAllByRole("button", { name: /^Открыть 713К\.4/ }))[0]);
   const dialog = await screen.findByRole("dialog");
   expect(within(dialog).getByText("Загружаю…")).toBeInTheDocument();
-  scan("PPM.26.000009", document.body);
+  await scan("PPM.26.000009", document.body);
   expect(await within(dialog).findByText("PPM.26.000009: Деталь b → КБ1 4 шт")).toBeInTheDocument();
   ready();
   expect(await within(dialog).findByLabelText("Скан ГРН или поиск по набору")).toBeInTheDocument();
@@ -348,12 +349,12 @@ it("a scan nobody can take says so: a closed order on its КБ tab, a request wi
   serve([kit("1", "713К.4 · КБ1", "Готово", [issued("a")], { at_closed: "2026-12-26T09:00:00+01:00" }), kit("2", "Стенд 5", "Новая", [line("b")])]);
   open("/?section=kitting&request=1");
   await screen.findByRole("tab", { name: "История" });
-  scan("PPM.26.000009", document.body);
+  await scan("PPM.26.000009", document.body);
   expect(await screen.findByText(/^PPM\.26\.000009: в резерв не встала — все КБ этого заказа выданы/)).toBeInTheDocument();
   cleanup();
   open("/?section=kitting&request=2");
   await screen.findByRole("tab", { name: "История" });
-  scan("PPM.26.000009", document.body);
+  await scan("PPM.26.000009", document.body);
   expect(await screen.findByText(/^PPM\.26\.000009: в резерв не встала — у этой заявки нет проекта/)).toBeInTheDocument();
   expect(posts).toEqual([]);
 });
