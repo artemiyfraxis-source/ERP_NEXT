@@ -177,6 +177,22 @@ def test_portions_handled_late_give_one_signal_dated_by_the_last(shop):  # noqa:
     assert _signals(shop) == [(f"{TITLE} КБ1", "production", kit.id, "open", _at(2))]
 
 
+def test_portions_older_than_the_rule_are_not_replayed(shop):  # noqa: F811
+    """КБ1 выдана порциями до 27.12.2026 — в очередь не идёт ничего; КБ2 начата до, а последняя порция ушла в 00:00 27.12."""
+    before, across = _portioned(shop), _portioned(shop, "КБ2")
+    midnight = -NOW.hour
+    _hand_out(shop, midnight - 5, (before, "portion", 5))
+    _hand_out(shop, midnight - 1, (before, "portion", 15), (across, "portion", 5))
+    assert feed_triggers(_at(100), shop.sessions) == 0
+    assert _signals(shop) == []
+
+    _hand_out(shop, midnight, (across, "portion", 15))
+
+    assert feed_triggers(_at(100), shop.sessions) == 1
+    assert _signals(shop) == [(f"{TITLE} КБ2", "production", across.id, "open", _at(midnight))]
+    assert feed_triggers(_at(100), shop.sessions) == 0
+
+
 @pytest.mark.parametrize("linked", [True, False], ids=["по комплекту", "без комплекта"])
 def test_no_signal_when_the_job_already_runs_since_the_first_portion(shop, linked):  # noqa: F811
     kit = _portioned(shop)

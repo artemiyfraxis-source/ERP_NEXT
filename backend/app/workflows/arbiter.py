@@ -38,7 +38,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid5
 
-from sqlalchemy import and_, exists, or_, select
+from sqlalchemy import and_, exists, not_, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.modules.fulfillment.domain import project_of
@@ -495,6 +495,7 @@ class Rule:
     trigger: str  # тип события журнала, который модуль уже пишет
     kind: str
     subject: Callable[[Session, Trigger], Subject | None]
+    since: datetime | None = None  # события раньше этого момента правило не разбирает
 
 
 PLAN = TaskKind("plan_item", "production", "Поставить в план", _with(_launched_for_item, _kb_made))
@@ -502,10 +503,13 @@ LAUNCH = TaskKind("launch_task", "production", "Задание можно зап
 SHIP = TaskKind("ship_goods", "shipping", "Оформить отгрузку", _with(_shipment_drawn_up, _nothing_to_ship))
 KINDS: dict[str, TaskKind] = {kind.key: kind for kind in (PLAN, LAUNCH, SHIP)}
 
+# Правило появилось позже событий: events older than the rule are not replayed. По порциям, выданным до него, цех уже
+# отработал — задачи по ним были бы пустыми (прогон на копии базы 27.12.2026).
+PORTIONS_SINCE = datetime(2026, 12, 27, tzinfo=SHOP_TZ)
 RULES: tuple[Rule, ...] = (
     Rule("techcards.project_issued", PLAN.key, _issued_techcard),  # техкарта выдана → планированию
     Rule("fulfillment.issued", LAUNCH.key, _issued_kit),  # комплект выдан в цех → задание можно запускать
-    Rule("fulfillment.issued_portion", LAUNCH.key, _kit_issued_by_portions),  # …порциями — с последней из них
+    Rule("fulfillment.issued_portion", LAUNCH.key, _kit_issued_by_portions, since=PORTIONS_SINCE),  # …последней порцией
     Rule("shipping.good_accepted", SHIP.key, _accepted_good),  # ГП принята складом → отгрузке
     Rule("production.box_handed_to_finished_goods", SHIP.key, _handed_good),  # ГП сдана из цеха → отгрузке
 )
@@ -619,15 +623,18 @@ def notify_trigger(session: Session, trigger: Trigger) -> int:
 
 
 def feed_triggers(now: datetime, sessions: sessionmaker[Session], *, limit: int = FEED_LIMIT) -> int:
-    """События журнала с типом из правил, которых ещё нет в outbox, — в очередь арбитра; сколько поставлено.
+    """События журнала с типом из правил, которых ещё нет в outbox, — в очередь арбитра; сколько поставлено. События
+    старше своего правила (`Rule.since`) в очередь не идут.
 
     Время сообщения — время события (`now` — подпись таймера воркера): очередь разбирается в порядке событий, и из двух
     приёмок одной КБ задачу ставит первая."""
     with sessions() as session:
         queued = exists().where(OutboxMessageRow.id == AuditEventRow.id)
+        too_old = [and_(AuditEventRow.event_type == rule.trigger, AuditEventRow.occurred_at < rule.since)
+                   for rule in RULES if rule.since is not None]
         rows = list(session.scalars(
             select(AuditEventRow)
-            .where(AuditEventRow.event_type.in_((*RULE_BY_TRIGGER, *NOTICES)), ~queued)
+            .where(AuditEventRow.event_type.in_((*RULE_BY_TRIGGER, *NOTICES)), ~queued, *map(not_, too_old))
             .order_by(AuditEventRow.occurred_at, AuditEventRow.id)
             .limit(limit)
         ))
