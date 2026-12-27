@@ -150,6 +150,31 @@ it("REF-W15: a row click opens the record window at once; nothing expands in the
   expect(screen.getByRole("dialog", { name: "Несохранённые правки" })).toHaveTextContent("Уйти без сохранения?");
 });
 
+it("a click on the name right after a cell edit opens the window with the saved value and no «изменили» banner", async () => {
+  mockCoverings({ ...DATA, rows: [DATA.rows[0]] });
+  let colour = "черный";
+  vi.mocked(referencesApi.techOperations).mockImplementation(async () => ({ metadata: null, records: [
+    { ...rawRecord(DATA.rows[0]), fields: { Наименование: DATA.rows[0].name, Цвет: colour } }] }));
+  let finish = () => undefined as void;
+  vi.spyOn(referencesApi, "editRecord").mockImplementation(() => new Promise((resolve) => {
+    finish = () => { colour = "белый"; resolve(rawRecord(DATA.rows[0])); };
+  }));
+  render(<CoveringsTable tab="heat_shrink" canEdit />);
+  const name = await screen.findByText(DATA.rows[0].name);
+  const cell = within(name.closest("tr") as HTMLElement).getByText("черный").closest("td") as HTMLElement;
+  fireEvent.click(cell);
+  fireEvent.keyDown(cell, { key: "Enter" });
+  const input = within(cell).getByRole("textbox");
+  fireEvent.change(input, { target: { value: "белый" } });
+  fireEvent.blur(input); // as a mouse press elsewhere does, before the click
+  fireEvent.click(name);
+  expect(screen.queryByRole("dialog")).toBeNull(); // not on the old value
+  finish();
+  const card = await screen.findByRole("dialog", { name: /^Запись: / });
+  expect(within(card).getByLabelText("Цвет")).toHaveValue("белый");
+  expect(within(card).queryByText(/Запись изменили/)).toBeNull();
+});
+
 it("REF-W15: a viewer of «Оболочки» has nothing to open", async () => {
   mockCoverings();
   render(<CoveringsTable canEdit={false} />);

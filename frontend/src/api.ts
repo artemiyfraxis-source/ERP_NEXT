@@ -5588,8 +5588,6 @@ export const referencesApi = {
   bases: () => visitRead<BasesResult>("/api/references/bases"),
   cables: () => visitRead("/api/references/cables", () => api<CablesResult>("/api/references/cables").then(withConnectors)),
   coverings: (tab: CoveringTab = "cov") => visitRead<CoveringsResult>(coveringsPath(tab)),
-  setCoveringGroup: (recordId: string, group: string) =>
-    api<TechOperationRecord>(`/api/references/coverings/${recordId}/group`, { method: "PUT", body: JSON.stringify({ group }) }),
   moveCable: (recordId: string, kind: CableKind) =>
     api<CableRow>(`/api/references/cables/${recordId}/kind`, { method: "PUT", body: JSON.stringify({ kind }) }),
   saveCableDiameters: (payload: { cable: string; dia_id: string | null; old: Record<string, string>; value: Record<string, string> }) =>

@@ -1,12 +1,14 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { failureText, referencesApi, type TechOperationRecord, type TechOperationTab } from "./api";
+import { failureText, identityApi, referencesApi, type TechOperationRecord, type TechOperationTab } from "./api";
 import { COAX_CARD_ONLY } from "./CoaxConnectors";
 import { changedValues, useLeaveAsk, useUnsavedGuard } from "./EditSection";
 import { countLabel } from "./format";
 import { PageWindow } from "./PageWindow";
 import { archiveTargetOf, RecordArchiveWindow } from "./RecordArchive";
 import { groupRecordFields, recordWindowSize, refusedFields, wideField } from "./recordFields";
+import { recordLocked, recordOptions } from "./recordChoices";
 import { fieldTitle as recordFieldTitle, terFieldHint } from "./referenceLabels";
+import { referenceRights } from "./referenceTabs";
 import "./recordWindow.css";
 import "./referenceChecks.css";
 
@@ -35,18 +37,26 @@ const TAB_LABELS: Partial<Record<TechOperationTab, string>> = {
 };
 const COAX_CABLE_CELLS = ["D1", "D2", "D3"];
 
-type FieldWords = {
-  fieldTitle?: (field: string) => string;
-  hint?: (field: string) => string | undefined;
-  locked?: (field: string) => boolean;
-  options?: (field: string) => Array<{ value: string; label: string }> | undefined;
-};
+type FieldWords = { fieldTitle?: (field: string) => string; hint?: (field: string) => string | undefined };
 
-type Opened = { record: TechOperationRecord; keys: string[]; own: string[] };
+type Opened = { record: TechOperationRecord; keys: string[]; own: string[]; addOnly: boolean };
+
+/** Запись по её id в своей базе, как она сейчас на сервере, и права того, кто открывает. Нет такой в списке — null. */
+async function readRecord(tab: TechOperationTab, id: string, archived: boolean): Promise<Opened | null> {
+  const [result, principal] = await Promise.all([referencesApi.techOperations(tab, "", 5000, false, archived), identityApi.me()]);
+  const record = result.records.find((item) => item.id === id);
+  if (!record) return null;
+  const coax = record.tab === "coax";
+  const columns = result.columns?.length ? [...result.columns, ...(coax ? COAX_CARD_ONLY : [])] : Object.keys(record.fields);
+  const keys = columns.filter((key, at) => columns.indexOf(key) === at && key in record.fields && !(coax && COAX_CABLE_CELLS.includes(key)));
+  return { record, keys: keys.length ? keys : Object.keys(record.fields), own: result.custom_columns ?? [],
+    addOnly: !referenceRights(principal.permissions).full };
+}
 
 /** «Открыть <артикул>» под отказом и окно той записи поверх того, что набрано: набранное остаётся под ним. Кнопка стоит
  *  в форме, окно — рядом с ней (`view`): отправка его формы не должна дойти до внешней. Архивную строку открывает окно
- *  «Вернуть из архива». Подписи и списки полей — те же, что у окна, которое отказало (`words`). */
+ *  «Вернуть из архива». Подписи — те же, что у окна, которое отказало (`words`); списки выбора и замки — по открытой
+ *  записи (`recordChoices.ts`). */
 export function useExistingRecord(existing: ExistingRow | null, words: FieldWords = {}, onChanged?: () => Promise<unknown> | void) {
   const [opened, setOpened] = useState<Opened | null>(null);
   const [busy, setBusy] = useState(false);
@@ -60,16 +70,10 @@ export function useExistingRecord(existing: ExistingRow | null, words: FieldWord
   async function open(row: ExistingRow) {
     setBusy(true); setError("");
     try {
-      const result = await referencesApi.techOperations(row.tab, "", 5000, false, row.archived);
+      const found = await readRecord(row.tab, row.id, row.archived);
       if (wanted.current !== row.id) return;
-      const record = result.records.find((item) => item.id === row.id);
-      if (!record) setError("Этой записи в списке уже нет — обновите страницу.");
-      else {
-        const coax = record.tab === "coax";
-        const columns = result.columns?.length ? [...result.columns, ...(coax ? COAX_CARD_ONLY : [])] : Object.keys(record.fields);
-        const keys = columns.filter((key, at) => columns.indexOf(key) === at && key in record.fields && !(coax && COAX_CABLE_CELLS.includes(key)));
-        setOpened({ record, keys: keys.length ? keys : Object.keys(record.fields), own: result.custom_columns ?? [] });
-      }
+      if (!found) setError("Этой записи в списке уже нет — обновите страницу.");
+      else setOpened(found);
     } catch (reason) {
       if (wanted.current === row.id) setError(failureText(reason, "Запись не открылась"));
     }
@@ -81,6 +85,13 @@ export function useExistingRecord(existing: ExistingRow | null, words: FieldWord
       {busy ? "Открываю…" : `Открыть ${existing.article || "имеющуюся"}${existing.archived ? " в архиве" : ""}`}</button>
     {error && <span className="rw-error">{error}</span>}
   </span>;
+
+  // The record was changed while it was being edited (409): read it again, the window merges what was typed into it.
+  // A failed read changes nothing — the next save is refused again and reads again.
+  async function reread({ tab, id }: TechOperationRecord) {
+    const fresh = await readRecord(tab, id, false).catch(() => null);
+    if (fresh) setOpened((now) => now?.record.id === id ? fresh : now); // a window closed meanwhile stays closed
+  }
 
   const close = () => setOpened(null);
   const changed = async () => { setOpened(null); await onChanged?.(); };
@@ -94,7 +105,9 @@ export function useExistingRecord(existing: ExistingRow | null, words: FieldWord
       crumb={["База данных", TAB_LABELS[opened.record.tab] ?? ""].filter(Boolean).join(" · ")}
       values={Object.fromEntries(opened.keys.map((key) => [key, opened.record.fields[key]]))} isNew={false}
       groups={groupRecordFields(opened.keys, title, new Set(opened.own))} fieldTitle={title}
-      hint={words.hint ?? (terminal ? terFieldHint : undefined)} locked={words.locked} options={words.options}
+      hint={words.hint ?? (terminal ? terFieldHint : undefined)}
+      locked={recordLocked(opened.record, opened.addOnly)} options={recordOptions(opened.record, title)}
+      onStale={() => reread(opened.record)}
       onSave={async (edits) => { await referencesApi.editRecord(opened.record.id, edits); await changed(); }}
       close={close} />);
   return { button, view };
@@ -148,7 +161,7 @@ export function RecordWindow({ label, title, crumb, values: current, isNew, grou
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [refusal, setRefusal] = useState("");
   const [existing, setExisting] = useState<ExistingRow | null>(null);
-  const other = useExistingRecord(existing, { fieldTitle, hint, locked, options }, onStale);
+  const other = useExistingRecord(existing, { fieldTitle, hint }, onStale);
   const [behind, setBehind] = useState<string[] | null>(null);
   const [conflicts, setConflicts] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);

@@ -1,8 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RecordWindow, type RecordEdit } from "./RecordWindow";
-import { ApiError, referencesApi, type TechOperationRecord } from "./api";
+import { ApiError, identityApi, referencesApi, type TechOperationRecord } from "./api";
+import { yesNoWords } from "./recordChoices";
+import { yesNoChoices } from "./ReferencesPage";
 import { RecordArchiveWindow } from "./RecordArchive";
 import { groupRecordFields, recordGroup, recordWindowSize, refusedFields } from "./recordFields";
 
@@ -132,7 +134,12 @@ const taken = (patch: Record<string, unknown> = {}) => new ApiError("Запис�
   { detail: "x", existing: { id: "r-9", tab: "ter", article: "SCZH-003T-P0.5", archived: false, ...patch } });
 const NEW = { "Производитель": "", "Серия": "", "Артикул контакта (катушка)": "" };
 
+const signedIn = (permissions: Record<string, "view" | "edit"> = { erpref: "edit" }) =>
+  vi.spyOn(identityApi, "me").mockResolvedValue({ permissions } as never);
+
 describe("REF-W17: «Открыть …» under a refusal «already there»", () => {
+  beforeEach(() => { signedIn(); });
+
   async function refused(reason: Error, onStale = vi.fn()) {
     const save = vi.fn(async () => { throw reason; });
     const view = render(<RecordWindow label="Новая запись: Терминалы" title="Новая запись" crumb="База данных · Терминалы" values={NEW} isNew
@@ -159,6 +166,49 @@ describe("REF-W17: «Открыть …» under a refusal «already there»", ()
     expect(onStale).toHaveBeenCalled(); // the list is read again
     expect(screen.getByLabelText("Артикул контакта (катушка)")).toHaveValue("sczh-003t-p0.5");
     expect(screen.getByLabelText("Серия")).toHaveValue("CZ");
+  });
+
+  const openOther = async (record: TechOperationRecord = OTHER) => {
+    fireEvent.click(screen.getByRole("button", { name: "Открыть SCZH-003T-P0.5" }));
+    return within(await screen.findByRole("dialog", { name: "Запись: SCZH-003T-P0.5" }));
+  };
+
+  it("a 409 re-reads the opened record, keeps what was typed and saves over the fresh value", async () => {
+    const fresh = { ...OTHER, fields: { ...OTHER.fields, "Серия": "CZ-2" } };
+    const read = vi.spyOn(referencesApi, "techOperations")
+      .mockResolvedValueOnce({ metadata: null, records: [OTHER] }).mockResolvedValue({ metadata: null, records: [fresh] });
+    const edit = vi.spyOn(referencesApi, "editRecord")
+      .mockRejectedValueOnce(new ApiError("Не записано ничего — отклонено полей: 1; От AWG: запись уже поменяли — откройте её заново", 409))
+      .mockResolvedValue(fresh);
+    await refused(taken());
+    const other = await openOther();
+    fireEvent.change(other.getByLabelText("От AWG"), { target: { value: "28" } });
+    fireEvent.click(other.getByRole("button", { name: /^Сохранить/ }));
+    await waitFor(() => expect(other.getByLabelText("Серия")).toHaveValue("CZ-2")); // read again
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(other.getByLabelText("От AWG")).toHaveValue("28"); // the typed text stays
+    fireEvent.click(other.getByRole("button", { name: /^Сохранить/ }));
+    await waitFor(() => expect(edit).toHaveBeenLastCalledWith("r-9", [{ field: "От AWG", old: "30", value: "28" }]));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Запись: SCZH-003T-P0.5" })).toBeNull());
+  });
+
+  it("builds the choice lists and locks for the opened record, not for the new one that was refused", async () => {
+    const stored = { ...OTHER, fields: { ...OTHER.fields, "С зачисткой": "да", "Тип контакта": "Female" } };
+    vi.spyOn(referencesApi, "techOperations").mockResolvedValue({ metadata: null, records: [stored] });
+    signedIn({ erprefadd: "edit", erpref: "view" });
+    await refused(taken());
+    const other = await openOther();
+    const yesNo = other.getByLabelText("С зачисткой") as HTMLSelectElement;
+    expect([...yesNo.options].map((option) => option.textContent)).toEqual(["—", "да", "нет"]);
+    expect(other.getByLabelText("Тип контакта").tagName).toBe("SELECT");
+    expect(other.getByLabelText("Артикул контакта (катушка)")).toHaveAttribute("readonly"); // add-only: the name stays
+    expect(other.getByLabelText("От AWG")).not.toHaveAttribute("readonly");
+  });
+
+  it("leaves the name open to the one who may rename", async () => {
+    vi.spyOn(referencesApi, "techOperations").mockResolvedValue({ metadata: null, records: [OTHER] });
+    await refused(taken());
+    expect((await openOther()).getByLabelText("Артикул контакта (катушка)")).not.toHaveAttribute("readonly");
   });
 
   it("shows the text alone when the server names no row (an old server)", async () => {
@@ -204,7 +254,12 @@ describe("REF-W17: «Открыть …» under a refusal «already there»", ()
   });
 });
 
+it("the yes/no words of an opened record are those of «Терминалы»", () => {
+  for (const stored of ["", "TRUE", "FALSE", "да", "Нет", "yes", "иногда"]) expect(yesNoWords(stored)).toEqual(yesNoChoices(stored));
+});
+
 it("REF-W17: «В архив» refused because the part has another row opens that row", async () => {
+  signedIn();
   vi.spyOn(referencesApi, "recordReturnPlan").mockResolvedValue({ brought: [], refused: "Деталь «X» есть и другой строкой",
     existing: { id: "r-9", tab: "ter", article: "SCZH-003T-P0.5", archived: false } } as never);
   vi.spyOn(referencesApi, "techOperations").mockResolvedValue({ metadata: null, records: [OTHER] });

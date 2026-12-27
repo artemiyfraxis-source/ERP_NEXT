@@ -228,6 +228,25 @@ def test_the_covering_group_is_a_cell_edit_with_its_old_value(references_api):  
     assert row["fields"]["Раздел оболочек"] == "ТТК"
 
 
+def test_the_covering_group_takes_only_the_choices_of_the_group_command(references_api):  # noqa: F811
+    """REF-W15: the group is a cell edit now — a request that skips the window stores no unknown word."""
+    body = {"Наименование": "ТУТ 4/2 черная"}
+    junk = references_api.post(URL, json={"tab": "heat_shrink", "fields": {**body, "Раздел оболочек": "мусор"}})
+    created = references_api.post(URL, json={"tab": "heat_shrink", "fields": body})
+    assert created.status_code == 201, created.text
+    record = f"{URL}/{created.json()['id']}"
+    patched = references_api.patch(record, json={"edits": [{"field": "Раздел оболочек", "old": "", "value": "мусор"}]})
+
+    refusal = "Раздел оболочек: ТУТ, ТТК, Кембрик, Гофра, Оплётки, Ленты, Прочее"
+    assert (junk.status_code, junk.json()["detail"]) == (422, refusal)
+    assert (patched.status_code, patched.json()["detail"]) == (422, refusal)
+    old = ""
+    for value in ("ТТК", "Оплётки", ""):  # empty is «Авто»
+        saved = references_api.patch(record, json={"edits": [{"field": "Раздел оболочек", "old": old, "value": value}]})
+        assert saved.status_code == 200, saved.text
+        old = value
+
+
 def test_the_titles_are_the_screens_titles():
     """`domain.FIELD_TITLES` / `HEADER_TITLES` / `shown_title` are the copy of `frontend/src/referenceLabels.ts`."""
     source = (Path(__file__).resolve().parents[3] / "frontend" / "src" / "referenceLabels.ts").read_text(encoding="utf-8")

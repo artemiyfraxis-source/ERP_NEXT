@@ -5,6 +5,7 @@ import { AddColumnButton, fieldCellEdit, filledIn, ownCellEdit, useColumnRemoval
 import { PageWindow } from "./PageWindow";
 import { RecordWindow, type RecordEdit } from "./RecordWindow";
 import { WindowHead } from "./WindowHead";
+import { fromPurchases, GROUP_CHOICES, GROUP_FIELD, SHRINK_KIND_CHOICES, SHRINK_KIND_FIELD } from "./recordChoices";
 import { groupRecordFields } from "./recordFields";
 import { fieldTitle } from "./referenceLabels";
 import { failureText, referencesApi, type CoveringGroup, type CoveringRow, type CoveringsResult, type CoveringTab, type ShrinkTemperature, type TechOperationRecord, type TechOperationResult } from "./api";
@@ -14,13 +15,8 @@ import { failureText, referencesApi, type CoveringGroup, type CoveringRow, type 
    The server owns routing; unresolved rows remain visible in their current catalog. Parsed values are display-only
    unless backed by an editable field, and removing a list column keeps the full payload in the record card. */
 
-const CHOICES: Array<{ value: string; label: string }> = [
-  { value: "", label: "Авто" }, { value: "ТУТ", label: "ТУТ" }, { value: "ТТК", label: "ТТК" }, { value: "Кембрик", label: "Кембрик" },
-  { value: "Гофра", label: "Гофра" }, { value: "Оплётки", label: "Оплётки" }, { value: "Ленты", label: "Ленты" }, { value: "Прочее", label: "Прочее" },
-];
-// The manual group of a row (a cell of the record, empty — «Авто»): a field of the record window, saved with «Сохранить»
-// as every field — with its old value, so a colleague's choice is not written over unseen.
-const GROUP_FIELD = "Раздел оболочек";
+// The manual group of a row (`GROUP_FIELD`, empty — «Авто») is a field of the record window, saved with «Сохранить» as
+// every field — with its old value, so a colleague's choice is not written over unseen.
 
 const mm = (value: number | null) => value === null ? "" : String(value).replace(".", ",");
 const signed = (value: number) => value > 0 ? `+${value}` : String(value).replace("-", "−");
@@ -34,9 +30,8 @@ const clip = (text: string) => text ? <span className="cable-clip" title={text}>
 
 const SHRINK_FIELDS = ["Температура усадки от, °C", "Температура усадки до, °C", "Вид температуры усадки",
   "Температура усадки по характеристикам, °C", "Источник температуры усадки", "Документ температуры усадки",
-  "Страница температуры усадки", "Цитата температуры усадки"];
+  "Страница температуры усадки", "Цитата температуры усадки"];  // [2] is `SHRINK_KIND_FIELD`
 const SHRINK_LABELS = ["От, °C", "До, °C", "Вид значения", "По характеристикам, °C", "Источник (ссылка)", "Документ", "Страница", "Точная цитата"];
-const SHRINK_KINDS = ["рекомендуемая", "диапазон", "минимальная", "оптимальная"];
 export function shrinkTemperatureText(value?: ShrinkTemperature): string {
   if (value?.needs_review) {
     const low = value.raw_fields?.[SHRINK_FIELDS[0]] ?? "";
@@ -183,14 +178,21 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
   const [deleting, setDeleting] = useState<TechOperationRecord | null>(null);
   const [viewing, setViewing] = useState("");
   const request = useRef(0);
+  // Cell writes the catalog does not hold yet: a click on a row right after one waits for it, or the window would open on
+  // the old value and call the person's own edit a change made meanwhile. `turn` — only the latest click opens.
+  const writes = useRef({ all: Promise.resolve() as Promise<unknown>, started: 0, settled: 0, read: 0 });
+  const turn = useRef(0);
+  useEffect(() => () => { turn.current += 1; }, [tab]);
 
   async function load() {
     const current = ++request.current;
+    const covered = writes.current.settled;
     try {
       const [result, raw] = await Promise.all([
         referencesApi.coverings(tab), referencesApi.techOperations(tab, "", 5000),
       ]);
       if (current !== request.current) return;
+      writes.current.read = Math.max(writes.current.read, covered);
       setData(result);
       setCatalog(raw);
       onCount?.(result.rows.length);
@@ -222,6 +224,37 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
       ...Object.fromEntries(["Наименование", ...fields, ...(tab === "heat_shrink" ? SHRINK_FIELDS : [])].map((field) => [field, ""])),
       ...record?.fields,
     } });
+  }
+
+  function tracked(column: DataColumn<CoveringRow>): DataColumn<CoveringRow> {
+    const edit = column.edit;
+    if (!edit) return column;
+    return { ...column, edit: { ...edit, save: (row, value) => {
+      const state = writes.current;
+      state.started += 1;
+      const written = edit.save(row, value);
+      const settled = () => { state.settled += 1; };
+      state.all = Promise.all([state.all, written.then(settled, settled)]);
+      return written;
+    } } };
+  }
+
+  async function openRecord(id: string) {
+    const clicked = ++turn.current;
+    const state = writes.current;
+    let record = records.get(id);
+    if (state.started !== state.read) {
+      await state.all;
+      const covered = state.settled;
+      const raw = await referencesApi.techOperations(tab, "", 5000).catch(() => null);
+      if (clicked !== turn.current) return;
+      if (raw) {
+        state.read = Math.max(state.read, covered);
+        setCatalog(raw);
+        record = raw.records.find((item) => item.id === id);
+      }
+    }
+    if (record) startEdit(record);
   }
 
   async function saveRecord(edits: RecordEdit[]) {
@@ -307,7 +340,7 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
     return value !== null && value !== undefined && value !== "";
   }) : [];
   // A row opens its record window; a viewer of «Термоусадка» opens the card with the recovery temperature and its source.
-  const open = canEdit ? (row: CoveringRow) => { const record = records.get(row.id); if (record) startEdit(record); }
+  const open = canEdit ? (row: CoveringRow) => void openRecord(row.id)
     : tab === "heat_shrink" ? (row: CoveringRow) => setViewing(row.id) : undefined;
   const viewed = viewing ? data.rows.find((row) => row.id === viewing) : undefined;
   return <div className="coverings">
@@ -316,7 +349,7 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
     <DataTable
       label={label}
       rows={order.rows}
-      columns={[...parsedColumns, ...shownExtraColumns]}
+      columns={[...parsedColumns, ...shownExtraColumns].map(tracked)}
       rowKey={(row) => row.id}
       rowLabel={(row) => row.name}
       groupBy={order.block}
@@ -368,9 +401,8 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
         crumb={["База данных", label, editingParsed ? data.titles[editingParsed.group] : ""].filter(Boolean).join(" · ")}
         values={values} isNew={!original} groups={groups} fieldTitle={title}
         required={(field) => field === "Наименование"}
-        // Закупки и последняя цена считаются из закупок: эти базы их столбцами не ведут, в окне они только читаются.
-        locked={(field) => field === "Закупок" || /^Цена посл/i.test(field)}
-        options={(field) => field === GROUP_FIELD ? CHOICES : field === SHRINK_FIELDS[2] ? [{ value: "", label: "Не задан" }, ...SHRINK_KINDS.map((kind) => ({ value: kind, label: kind }))] : undefined}
+        locked={fromPurchases}
+        options={(field) => field === GROUP_FIELD ? GROUP_CHOICES : field === SHRINK_KIND_FIELD ? SHRINK_KIND_CHOICES : undefined}
         onSave={saveRecord} onStale={load} close={() => setEditing(null)}
         danger={original ? { label: "Удалить запись…", run: () => { setEditError(""); setDeleting(original); } } : undefined}
         extra={original && editingParsed ? <>
