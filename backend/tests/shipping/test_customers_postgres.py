@@ -517,6 +517,38 @@ def test_a_project_written_while_its_customer_appears_is_not_lost(sessions, way,
 
 
 @pytest.mark.parametrize("save_first", [True, False])
+@pytest.mark.parametrize("step", ["archive", "restore"])
+def test_a_card_saved_while_its_customer_is_archived_or_back_stays_his(sessions, step, save_first):
+    """У A есть тёзка B. Карточку проекта A сохраняют, пока A убирают в архив или возвращают: связь — у A, у B ничего не
+    накопилось; A вернули — вписанное у него, один раз."""
+    def alone(command, *args):
+        return command(*args, BY, SqlAlchemyShippingUnitOfWork(sessions))
+
+    first = UUID(alone(create_customer, {"name": "ООО «Клевер»", "inn": INN}).id)
+    _project(sessions, "Клевер")
+    _saved()(SqlAlchemyShippingUnitOfWork(sessions))
+    alone(create_customer, {"name": "ООО «Клевер»", "inn": "7700000023"})
+    if step == "restore":
+        alone(archive_customer, first, 1, True)
+
+    def turn(uow):
+        return archive_customer(first, 1 if step == "archive" else 2, step == "archive", BY, uow)
+
+    results = race(sessions, *((_saved("Петров Пётр", 1), turn) if save_first else (turn, _saved("Петров Пётр", 1))))
+    assert not isinstance(results[0], HTTPException), results
+    if isinstance(results[1], HTTPException):
+        assert results[1].status_code == 409, results[1].detail
+        (turn if save_first else _saved("Петров Пётр", 1))(SqlAlchemyShippingUnitOfWork(sessions))
+    if step == "archive":
+        alone(archive_customer, first, 2, False)
+    with sessions() as session:
+        assert [row.customer_id for row in session.scalars(select(CustomerProjectRow))] == [first]
+        assert {(row.customer_id, row.value, row.uses) for row in session.scalars(select(CustomerUseRow))} >= {(first, "Петров Пётр", 1)}
+        assert {row.customer_id for row in session.scalars(select(CustomerUseRow))} == {first}
+    assert _stands(sessions) == (["ООО «Клевер»"], [])
+
+
+@pytest.mark.parametrize("save_first", [True, False])
 def test_counters_are_set_while_a_card_adds_to_them(sessions, save_first):
     """Команда задаёт счётчики, карточка того же заказчика к ним прибавляет: ни взаимной блокировки, ни потерянного значения."""
     _project(sessions, "Клевер")

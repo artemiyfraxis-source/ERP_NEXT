@@ -575,7 +575,8 @@ def _freeze_before_mark(uow: UnitOfWork, text: Any, by: By) -> None:
 
 
 def _same_text(uow: UnitOfWork, customer_id: UUID, value: Any) -> list:
-    """Тексты в работе этого заказчика, которые дают ровно тот же ключ, что накопленное значение, и ссылки ещё не имеют."""
+    """Тексты в работе этого заказчика, которые дают ровно тот же ключ, что накопленное значение, и ссылки ещё не имеют. Проекты
+    архивного, которые он только показывает, — не его (`keeper`)."""
     found = []
     for text in uow.references.in_work():
         written = text.shipping_point if value.kind == ADDRESS else text.contact
@@ -583,7 +584,7 @@ def _same_text(uow: UnitOfWork, customer_id: UUID, value: Any) -> list:
             continue
         if (address_key(written) if value.kind == ADDRESS else contact_key(written, text.phone)) != value.key:
             continue
-        owner = project_customer(uow, text.project, text.customer.strip() or project_customer_name(uow, text.project))
+        owner = uow.customers.keeper(text.project, text.customer.strip() or project_customer_name(uow, text.project))
         if owner is not None and owner.id == customer_id:
             found.append(text)
     return found
