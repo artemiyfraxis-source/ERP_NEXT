@@ -197,33 +197,44 @@ function chain(random: () => number): Step[] {
   }
   return steps;
 }
-/** Проходит цепочку; вернёт, что нарушено после какого шага, или пусто. Удача нажатого до отката — откаченная, когда бы она ни пришла. */
-function broken(steps: Step[], action = "ship"): string {
-  const key = `${action}:s1`;
+/** Проходит цепочку; вернёт, что нарушено после какого шага, или пусто. После каждого шага:
+ *  I1а (дело делают один раз — «Отгрузить»): удача пришла и не откачена — отказ без неё рядом не стоит никогда;
+ *  I1б (дело повторяют — короба, PL и DN): удача стоит рядом с отказом тогда и только тогда, когда его нажали до её прихода —
+ *      прочитанная удача прошлого раза к новому отказу не возвращается;
+ *  I2: виден отказ последнего отказанного нажатия;
+ *  I3: после отката нет удачи, нажатой до него, — и той, чей ответ пришёл уже после;
+ *  I4: под чужим ключом ничего нет; I5: строка одна. */
+function broken(steps: Step[], action: "ship" | "boxes"): string {
+  const key = `${action}:s1`, once = action === "ship";
   let outcomes!: Outcomes, bump!: () => void;
   const Host = () => { outcomes = useOutcomes(); const [, set] = useState(0); bump = () => set((now) => now + 1); return <OutcomeLines outcomes={outcomes} own="s1" />; };
-  const view = render(<Host />), presses: number[] = [], answered = new Set<number>();
-  let success = false, latest = 0, failure = "";
-  let rolledBack = 0;
+  const view = render(<Host />);
+  /** Номер нажатия и шаг, на котором нажали; шаг, на котором пришла удача. */
+  const presses: Array<{ press: number; step: number }> = [], arrived = new Map<number, number>(), answered = new Set<number>();
+  let latest = 0, rolledBack = 0, failure = "";
+  const standing = (of: number) => presses[of - 1].press > rolledBack;
   for (const [index, step] of steps.entries()) {
     act(() => {
-      if (step.kind === "нажатие") { outcomes.begin(); presses.push(nextPress()); }
+      if (step.kind === "нажатие") { outcomes.begin(); presses.push({ press: nextPress(), step: index }); }
       else if (step.kind === "прочли") outcomes.begin();
       else if (step.kind === "×") outcomes.close(key);
       else if (step.kind === "перечитали") bump();
-      else if (step.kind === "откатили") { outcomes.begin(); rolledBack = nextPress(); outcomes.tell("unship:s1", about, { done: "Откачено" }, rolledBack); success = false; }
+      else if (step.kind === "откатили") { outcomes.begin(); const press = nextPress(); outcomes.tell("unship:s1", about, { done: "Откачено" }, press); if (once) rolledBack = press; }
       else if ("of" in step && presses[step.of - 1] && !answered.has(step.of)) {
-        const press = presses[step.of - 1]; answered.add(step.of);
-        if (step.kind === "удача") { outcomes.tell(key, about, { done: `Сделано ${step.of}` }, press); if (press > rolledBack) success = true; }
+        const { press } = presses[step.of - 1]; answered.add(step.of);
+        if (step.kind === "удача") { outcomes.tell(key, about, { done: `Сделано ${step.of}` }, press); arrived.set(step.of, index); }
         else { outcomes.tell(key, about, { error: `отказ ${step.of}` }, press); latest = Math.max(latest, step.of); }
       }
     });
-    const done = [...view.container.querySelectorAll(".success-banner")].map((item) => item.textContent!).filter((text) => text.includes("Сделано"));
-    const refused = [...view.container.querySelectorAll("[role=alert]")].map((item) => item.textContent!);
+    const done = [...view.container.querySelectorAll(".success-banner")].map((item) => item.textContent!.match(/Сделано (\d+)/)?.[1]).filter(Boolean).map(Number);
+    const refused = [...view.container.querySelectorAll("[role=alert]")].map((item) => Number(item.textContent!.match(/отказ (\d+)$/)![1]));
     const keys = outcomes.lines.map((item) => item.key);
-    if (success && refused.length && !done.length) failure = "I1: отказ без удачи рядом";
-    else if (refused.some((text) => !text.endsWith(`отказ ${latest}`))) failure = "I2: отказ не последнего отказанного нажатия";
-    else if (rolledBack && !success && done.length) failure = "I3: удача пережила откат";
+    const since = refused.length ? presses[refused[0] - 1].step : 0;
+    if (once && refused.length && !done.length && [...arrived.keys()].some(standing)) failure = "I1а: отказ без удачи рядом";
+    else if (!once && refused.length && !done.length && [...arrived.values()].some((at) => at > since)) failure = "I1б: отказ стёр удачу, пришедшую после его нажатия";
+    else if (!once && refused.length && done.some((of) => arrived.get(of)! < since)) failure = "I1б: рядом с новым отказом удача прошлого раза";
+    else if (refused.some((of) => of !== latest)) failure = "I2: отказ не последнего отказанного нажатия";
+    else if (!done.every(standing)) failure = "I3: стоит удача, нажатая до отката";
     else if (keys.some((item) => item !== key && item !== "unship:s1")) failure = "I4: строка под чужим ключом";
     else if (new Set(keys).size !== keys.length || done.length > 1 || refused.length > 1) failure = "I5: строка дважды";
     if (failure) { failure = `${failure} после шага ${index + 1}: ${show(steps)}`; break; }
@@ -241,7 +252,13 @@ function firstBroken(check: (steps: Step[]) => string): string {
   return "";
 }
 
-it(`свойство: ${CHAINS} цепочек до ${LONGEST} шагов, зерно ${SEED}`, { timeout: 120_000 }, () => { expect(firstBroken((steps) => broken(steps))).toBe(""); });
+it.each([["ship", "дело делают один раз"], ["boxes", "дело повторяют"]] as const)(`свойство «%s» (%s): ${CHAINS} цепочек до ${LONGEST} шагов, зерно ${SEED}`, { timeout: 120_000 },
+  (action, _what) => { expect(firstBroken((steps) => broken(steps, action))).toBe(""); });
+it("две границы словами: прошлая удача повторяемого дела не возвращается, удача откаченного не встаёт", () => {
+  const step = (kind: "нажатие" | "откатили") => ({ kind }) as Step, yes = (of: number): Step => ({ kind: "удача", of }), no = (of: number): Step => ({ kind: "отказ", of });
+  expect(broken([step("нажатие"), yes(1), step("нажатие"), step("нажатие"), no(3)], "boxes")).toBe("");
+  expect(broken([step("нажатие"), step("нажатие"), step("откатили"), no(2), yes(1)], "ship")).toBe("");
+});
 
 it("удача без своей строки («Отгружено 3 отправки») помнится: отказ другого нажатия встаёт вместе с ней; × убирает только отказ", () => {
   const before = nextPress(), late = nextPress();

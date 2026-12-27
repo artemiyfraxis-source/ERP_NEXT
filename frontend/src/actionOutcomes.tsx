@@ -71,7 +71,7 @@ export function useOutcomes(): Outcomes {
   const [lines, setLines] = useState<Line[]>([]);
   // Функции не меняются от рендера к рендеру и состояния из него не держат: ответ, пришедший через минуту, пишет в то, что есть сейчас.
   const acts = useMemo(() => {
-    /** На что у каждого действия уже ответили: последнее удавшееся и последнее отказанное нажатие; слова удачи и когда их сказали. */
+    /** На что у каждого действия уже ответили: последнее удавшееся и последнее отказанное нажатие; слова удачи, пришедшей последней, и когда она пришла. */
     const book = new Map<string, { ok: number; refused: number; done: string; at: number }>();
     const bookOf = (key: string) => book.get(key) ?? { ok: 0, refused: 0, done: "", at: 0 };
     /** Нажатие, которым действие отменили: удача нажатого раньше него уже не так, даже если ответ ещё в пути. */
@@ -94,7 +94,7 @@ export function useOutcomes(): Outcomes {
     const close = (key: string) => change(key, pardon);
     const drop: Outcomes["drop"] = (key, press, done = "") => {
       const was = bookOf(key), at = nextPress();
-      book.set(key, { ...was, ...(press >= was.ok ? { ok: press, done, at } : {}) });
+      book.set(key, { ...was, ok: Math.max(was.ok, press), ...(done ? { done, at } : {}) });
       if (press >= was.refused) change(key, pardon);
       undo(key, press);
     };
@@ -116,14 +116,16 @@ export function useOutcomes(): Outcomes {
       const stale = press !== null && press < Math.max(was.ok, was.refused);  // на нажатое позже уже ответили: этот отказ запоздал
       if (stale && !good && !said.some(isReprint)) return;
       if (press !== null) book.set(key, { ok: good ? Math.max(was.ok, press) : was.ok, refused: error ? Math.max(was.refused, press) : was.refused,
-        done: good && newest ? done : was.done, at: good && newest ? at : was.at });
+        ...(done ? { done, at } : { done: was.done, at: was.at }) });
       if (good && press !== null) undo(key, press);
-      const again = ONCE.includes(key.split(":")[0]) || (press !== null && press < was.at);
+      const once = ONCE.includes(key.split(":")[0]), before = press !== null && press < was.at;
       setLines((current) => {
         const now = current.find((line) => line.key === key);
         const stood = now?.done ?? "";
-        // Удача стоит, пока её не прочли. Отказ возвращает и прочитанную, если дело делается один раз или нажали до её прихода.
-        const shown = good ? (newest ? done || stood : stood || done) : stood || (again ? was.done : "");
+        // Рядом с отказом удача стоит, если дело делается один раз, если нажали до её прихода или если её ещё не видели;
+        // прочитанная удача прошлого раза повторяемого дела рядом с новым отказом читалась бы как удача этого.
+        const beside = once || before ? stood || was.done : press === null || !now?.seen ? stood : "";
+        const shown = good ? (newest ? done || stood : stood || done) : beside;
         const kept = (now?.said ?? []).filter((text) => (isReprint(text) || stale || (stood !== "" && shown === stood)) && !said.includes(text));
         const next: Line = { key, about: about ?? now?.about, done: shown, said: [...kept, ...said], at,
           error: (stale ? "" : error) || (now?.error && press !== null && press < was.refused ? now.error : ""),
