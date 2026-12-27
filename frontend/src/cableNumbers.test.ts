@@ -4,7 +4,7 @@ import { numberProblems, withPlainMinus } from "./cableNumbers";
 /* Одна таблица случаев с сервером (backend/tests/references/test_cable_number_cases.py): что окно принимает, то принимает
    и сервер, и отказ сказан теми же словами. */
 type Cases = {
-  fields: Record<string, { expected: string; ok: string[]; refused: string[] }>;
+  fields: Record<string, { expected: string; ok: string[]; stored?: Record<string, string>; refused: string[] }>;
   diameters: { fields: string[]; ok: string[]; refused: string[] };
 };
 const cases = Object.values(import.meta.glob("../../backend/tests/references/fixtures/cable-number-cases.json", { eager: true, import: "default" }))[0] as Cases;
@@ -18,6 +18,7 @@ describe("числовые ячейки кабеля — общая таблиц
 
   it.each(Object.entries(cases.fields))("«%s»: годное принимается, остальное отказывается словами сервера", (field, rule) => {
     for (const value of rule.ok) expect(saved(field, value), value).toEqual([]);
+    for (const [typed, stored] of Object.entries(rule.stored ?? {})) expect(withPlainMinus([{ field, value: typed }], {})[0][0].value, typed).toBe(stored);
     for (const value of rule.refused) expect(saved(field, value), value).toEqual([`${field}: ${rule.expected}, а не «${value.trim()}»`]);
   });
 

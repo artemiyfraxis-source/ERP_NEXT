@@ -1719,7 +1719,7 @@ def operation_grade_problem(value: object) -> str:
 # Only the cells a write changes are checked: a stored legacy value stays readable, and a row with one in ANOTHER cell
 # still saves. Not here on purpose: «Шаг» («3 / 2», «3,96 (5,08)»), heights and forces of crimp profiles; D1–D3
 # (`cables.clean_diameter`) and the wire structure (`HookupWire.create`) have own checks. The cable bases have rules of
-# their own that rewrite nothing (`CABLE_NUMBERS`).
+# their own (`CABLE_NUMBERS`); they rewrite one thing, the datasheet's minus of a temperature.
 WHOLE, POSITIVE, NON_NEGATIVE, STRIP, AWG = "whole", "positive", "non-negative", "strip", "awg"
 NUMBER_EXPECTED = {
     WHOLE: "целое число не меньше нуля",
@@ -1879,27 +1879,37 @@ CABLE_NUMBERS: dict[str, tuple[Callable[[str], bool], str]] = {
 _CABLE_NUMBER_TABS = frozenset({"prov", "cab_coax", "cab_multi", "cab_lan"})  # `domain.CABLE_TABS` by value
 
 
-def _cable_number_problems(before: Mapping[str, str], after: Mapping[str, str]) -> list[str]:
-    """A reason per numeric cable cell the write CHANGES to text its rule does not read; worded as the record window
-    words it. Nothing is rewritten: «−55» of a datasheet reads as «-55» and is stored as sent."""
-    problems = []
+def plain_minus(name: str, text: str) -> str:
+    """A temperature cell with a datasheet's minus («−55», a dash before the digit) written with «-», as the record window
+    sends it: `leading_int` and `ru_number` read no other one. Any other cell — as given."""
+    return _DATASHEET_MINUS.sub("-", text) if CABLE_NUMBERS.get(name, (None,))[0] is _cable_degrees else text
+
+
+def _cable_numbers(before: Mapping[str, str], after: Mapping[str, str]) -> tuple[dict[str, str], list[str]]:
+    """The numeric cable cells the write CHANGES: the temperatures to store with a plain «-» (`plain_minus`; a stored
+    text the write leaves is never rewritten) and a reason per cell its rule does not read, worded as the record window
+    words it."""
+    written, problems = {}, []
     for name, (reads, expected) in CABLE_NUMBERS.items():
         text = str(after.get(name) or "").strip()
         if not text or text == str(before.get(name) or "").strip():
             continue
-        plain = _DATASHEET_MINUS.sub("-", text) if reads is _cable_degrees else text
+        plain = plain_minus(name, text)
         if not reads(plain):
             quoted = " ".join(plain.replace(";", ",").split())  # one line, no «;»: the window splits reasons by «; »
             problems.append(f"{name}: {expected}, а не «{quoted}»")
-    return problems
+        elif plain != text:
+            written[name] = plain
+    return written, problems
 
 
 def checked_numbers(tab: str, before: Mapping[str, str], after: Mapping[str, str]) -> tuple[dict[str, str], list[str]]:
     """The numbers of a write: each field of `NUMBER_FIELDS[tab]` (БД.ОП: `OPERATION_NUMBERS`) changed from `before` to
     `after` must be empty or a number of its kind — one reason per field, naming it and the expected form. Returns
     `after` with the changed numbers written the sheets' way (`_comma_text`) and the reasons. A cable base: the reasons
-    of its own rules (`CABLE_NUMBERS`), no cell rewritten."""
-    fields, problems = dict(after), _cable_number_problems(before, after) if tab in _CABLE_NUMBER_TABS else []
+    of its own rules (`CABLE_NUMBERS`), a changed temperature written with a plain «-»."""
+    written, problems = _cable_numbers(before, after) if tab in _CABLE_NUMBER_TABS else ({}, [])
+    fields = {**after, **written}
     for title, names, kind in _number_groups(tab, after):
         changed = [name for name in names
                    if (text := str(after.get(name) or "").strip()) and text != str(before.get(name) or "").strip()]

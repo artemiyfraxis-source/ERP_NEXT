@@ -63,9 +63,9 @@ from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
 from .application import (
-    UnitOfWork, _audit, _archived_follow_load, _check_unique, _check_wire_row, _join_group, _kind_rule, _same_wire_mark, _search_text, _sync_gost_awg,
-    _wire_fields,
-    archived_detail, archived_record_reasons, hold_load, hold_records, lock_new_identities, row_name, row_savepoint,
+    UnitOfWork, _audit, _archived_follow_load, _check_wire_row, _join_group, _kind_rule, _same_wire_mark, _search_text, _sync_gost_awg,
+    _twin_identities, _wire_fields,
+    archived_detail, archived_message, archived_record_reasons, existing_record, hold_load, hold_records, lock_new_identities, row_name, row_savepoint,
     cable_custom_columns, cable_overrides, custom_columns, material_columns, removed_columns,
 )
 from .domain import EQUIPMENT_TABS, MATERIAL_TABS, MATERIAL_CATALOG_TABS
@@ -77,7 +77,7 @@ from .cable_structure import (
     VOLTAGE_FIELD, HookupWire, WireGauge, decimal_or_none, leading_int, parse_hookup, refreshed_hookup, section_key,
     shown, validate_gauges,
 )
-from .cables import CABLE_KIND_LABELS, CableKind, cable_mark, diameter_index, hookup_series, left_hookups
+from .cables import CABLE_KIND_LABELS, MARK_FIELD, CableKind, cable_mark, diameter_index, hookup_series, left_hookups
 from .wire_makers import STANDARD_FIELD
 from .core_colors import CORE_COLORS_FIELD, core_colors_problem
 from .domain import (
@@ -85,14 +85,14 @@ from .domain import (
     CABLE_WRITABLE, COUNTRY_BY_MANUFACTURER, SUPPLIER_BY_LINK, TERMINAL_TABS, VALUE_CHECKS, ReferenceEntry, cable_list_own, cable_tab,
     ReferenceKind, ReferenceValidationError, TechOperationRecord, StaleRecordError, TechOperationTab, TerminalTwin, TerminalTwinError, WIRE_COLOR_FIELD,
     WIRE_ROW_OWN, ExistingRecord, ExistingRecordError,
-    cable_key, checked_values, color_key,
+    cable_key, cable_twin_key, checked_values, color_key, family_root, tab_family,
     normalized_manufacturer_key, normalized_section_key, normalized_supplier_key, split_colors, validate_entries,
     wire_color_rows,
 )
 from .technology import (
     AWG, NUMBER_EXPECTED, PullForceUnread, _TECH_SCHEMA, _article_key, _range_indexes, _resolve_schema, awg_text, checked_numbers,
     contact_gender,
-    is_coax_cable_column, normalize_material,
+    is_coax_cable_column, normalize_material, plain_minus,
     pull_force_newtons, schema_display_text, schema_keys, sync_schema_fields, terminal_card_fields,
     terminal_card_indexes, terminal_card_problems, terminal_field_twins,
 )
@@ -1119,6 +1119,9 @@ class _TechTarget(_Target):
         self.matched: dict[str, TechOperationRecord] = {}
         self.shelved = archived_record_reasons(uow)  # record id → reason of the archived records
         self.archived: set[str] = set()  # the loaded keys that met an archived record
+        self.shelved_rows: dict[str, TechOperationRecord] = {}  # such a key → that record, named by its refusal
+        # duplicate key → (the words of the refusal, the record): the base of the added rows, read once (`_refuse_twin`)
+        self.twins: dict[str, tuple[str, TechOperationRecord]] | None = None
         self.ambiguous: set[str] = set()
         self.duplicates: set[str] = set()
         self.created: set[tuple[str, object]] = set()
@@ -1154,16 +1157,16 @@ class _TechTarget(_Target):
         return index
 
     def _match(self, key: str, index: Mapping[tuple[str, object], list[TechOperationRecord]],
-               ) -> tuple[list[TechOperationRecord], bool]:
-        """(the active records of a loaded key, an archived one has it). «В архив» (L15b): the first spelling an ACTIVE
+               ) -> tuple[list[TechOperationRecord], TechOperationRecord | None]:
+        """(the active records of a loaded key, an archived one that has it). «В архив» (L15b): the first spelling an ACTIVE
         record has decides («43030-0001» archived, «430300001» active — the active one); a key only archived records
         have is refused «в архиве» (no second row, the archived one unwritten)."""
-        archived = False
+        archived = None
         for form in self.table.forms(self.key_values[key]):
             rows = index.get(form, ())
             if live := [record for record in rows if record.id not in self.shelved]:
-                return live, False
-            archived = archived or bool(rows)
+                return live, None
+            archived = archived or next(iter(rows), None)
         return [], archived
 
     def _columns_of(self, kind: CableKind) -> tuple[str, ...]:
@@ -1187,6 +1190,7 @@ class _TechTarget(_Target):
             matches, archived = self._match(key, self.index)
             if archived:
                 self.archived.add(key)
+                self.shelved_rows[key] = archived
             elif len(matches) > 1:
                 self.ambiguous.add(key)
             elif matches:
@@ -1230,6 +1234,7 @@ class _TechTarget(_Target):
                     self.changed_meanwhile.add(key)
                 elif archived:
                     self.archived.add(key)
+                    self.shelved_rows[key] = archived
 
     def _schema(self, fields: dict[str, str], given: set[str]) -> dict[str, str]:
         """ОБ / ТЕР / КОАКС: a schema value given (terStep) is written to the sheet column it is read from too, so a
@@ -1311,7 +1316,7 @@ class _TechTarget(_Target):
             if any(name in removed and str(value or "").strip() for name, value in fields.items()):
                 raise RowRefused("Убранный столбец можно менять только в существующей записи")
         if key in self.archived:
-            raise RowRefused(ARCHIVED_REASON)
+            raise self._refused_archived(key, self.shelved_rows[key])
         if key in self.ambiguous:
             colorless = self.table.optional_keys and not any(self.key_values[key][len(self.table.key_fields) - 1:])
             raise RowRefused(WIRE_COLOR_REASON if self.table.cables and colorless
@@ -1384,7 +1389,7 @@ class _TechTarget(_Target):
         if self.table.cables or self.table.tab == TechOperationTab.COAX:
             # the file finds its row by the key as written: «2×0,5» beside «2x0,5» is refused by the record window's key
             try:
-                _check_unique(record.tab, stored, self.uow)
+                self._refuse_twin(record.tab, stored)
             except ExistingRecordError as error:
                 raise self._refused(key, error) from error
         try:  # the equipment links refuse before writing (a supporting unit as the machine of an operation)
@@ -1397,6 +1402,40 @@ class _TechTarget(_Target):
             raise RowRefused(str(error)) from error
         self.created |= forms
         self.new_ids.add(record.id)
+        if self.twins is not None:
+            self._remember(record)
+
+    def _refuse_twin(self, tab: TechOperationTab, fields: Mapping[str, str]) -> None:
+        """`application._check_unique` for a row the load adds — the same keys, lock and words — over an index of the base
+        read ONCE per load: `_check_unique` reads the whole base for every row, a load of N rows was quadratic."""
+        identities = dict(_twin_identities(tab, fields))
+        if not identities:  # a монтажный wire: its mark × colour is `_check_wire_row`'s
+            return
+        self.uow.tech_operations.lock_identities(family_root(tab).value, sorted(identities))
+        if self.twins is None:  # the first row added: after `begin`, so with the rows committed while the load waited
+            self.twins = {}
+            for record in self.uow.tech_operations.list(tab=tab_family(tab), query="", limit=100_000):
+                self._remember(record)
+        for key in identities:
+            if key not in self.twins:
+                continue
+            words, other = self.twins[key]
+            reason = archived_message(self.shelved[other.id]) if other.id in self.shelved \
+                else "уже есть в базе — вторую такую запись не создаю, откройте имеющуюся"
+            raise ExistingRecordError(f"{words} {reason}", existing_record(other, self.uow))
+
+    def _remember(self, record: TechOperationRecord) -> None:
+        """A record of the base in the index of `_refuse_twin`; the first of a key stays."""
+        if record.tab == TechOperationTab.WIRE:  # a cable of another base is refused by a wire's mark
+            identities = [(cable_twin_key(cable_mark(record)), f"Кабель «{cable_mark(record)}»")]
+        else:
+            identities = _twin_identities(record.tab, {MARK_FIELD: cable_mark(record)} if record.tab in CABLE_TABS
+                                          else record.fields)
+        for key, words in identities:
+            self.twins.setdefault(key, (words, record))
+
+    def _refused_archived(self, key: str, record: TechOperationRecord) -> RowRefused:
+        return self._refused(key, ExistingRecordError(ARCHIVED_REASON, existing_record(record, self.uow)))
 
     def _refused(self, key: str, error: ReferenceValidationError) -> RowRefused:
         """The refusal of a row; a duplicate's keeps the row that is there for the report (`import_rows`)."""
@@ -1408,7 +1447,7 @@ class _TechTarget(_Target):
     def _update(self, key, changes):
         record = self.matched[key]
         if record.id in self.shelved:  # archived while the load waited for its rows (`begin`)
-            raise RowRefused(ARCHIVED_REASON)
+            raise self._refused_archived(key, record)
         if key in self.changed_meanwhile:
             raise RowRefused(STALE_REASON)
         # an earlier row of this load may have written this one (a cell of the mark follows to its other colours)
@@ -1437,7 +1476,11 @@ class _TechTarget(_Target):
             or record.display_text
         if self.table.tab in EQUIPMENT_TABS:
             display = updated_display(record, fields, display)
+        if self.table.cables and fields == record.fields and display == record.display_text:
+            return  # «−55» of the file over a stored «-55»: the same text, nothing to write
         updated = replace(record, fields=fields, display_text=display, edited_in_erp=True)
+        if self.twins is not None and _twin_identities(record.tab, record.fields) != _twin_identities(updated.tab, updated.fields):
+            self.twins = None  # a row of the load was renamed: the base is read again for the next new row
         updated = replace(updated, normalized_search=_search_text(updated))
         wire = None
         mark_key = cable_key(cable_mark(record))

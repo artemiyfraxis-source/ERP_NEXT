@@ -1176,27 +1176,39 @@ def test_a_row_that_has_just_taken_an_archived_part_does_not_go_to_the_archive(s
     assert isinstance(result, ReferenceValidationError) and "В архив нельзя: у строки в архиве «ГОНКА 2,5-4» тот же артикул «ГОНКА 2.5-4»" in str(result), result
 
 
+# --- «2x0,5» and «2×0,5» are one article: the load API and the record window (27.12.2026) ---
+
+_TWO_SPELLINGS = {
+    "cab_multi": (TechOperationTab.CAB_MULTI, {"Марка": "ШВВП 2x0,5"}, {"Марка": "ШВВП 2×0,5"}),
+    "coax": (TechOperationTab.COAX, {"coaxArticle": "SMA-female 2x1", "coaxWire": "RG-316"},
+             {"coaxArticle": "SMA female 2×1", "coaxWire": "RG 316"}),
+}
+
+
+@pytest.mark.parametrize("table", _TWO_SPELLINGS)
 @pytest.mark.parametrize("load_first", [True, False])
-def test_a_load_and_a_new_cable_of_two_spellings_give_one_row(sessions, load_first):
-    """«2x0,5» and «2×0,5» are one cable: whoever writes second waits for the first and is refused."""
+def test_a_load_and_a_new_record_of_two_spellings_give_one_row(sessions, table, load_first):
+    """Whoever writes second waits for the first and is refused."""
     from app.modules.references.domain import ReferenceValidationError
     from app.modules.references.importers import import_rows
     from app.shared.bulk_import import ImportRowIn
+    tab, written, respelled = _TWO_SPELLINGS[table]
 
-    def load(mark, uow=None):
-        return import_rows("cab_multi", uow or SqlAlchemyReferencesUnitOfWork(sessions), [ImportRowIn(fields={"Марка": mark})],
+    def load(fields, uow=None):
+        return import_rows(table, uow or SqlAlchemyReferencesUnitOfWork(sessions), [ImportRowIn(fields=fields)],
                            ACTOR, NOW, dry_run=False, limiter=None)
 
-    def create(mark, uow=None):
-        return create_record(CreateRecordCommand(tab=TechOperationTab.CAB_MULTI, fields={"Марка": mark}, actor=ACTOR, now=NOW),
+    def create(fields, uow=None):
+        return create_record(CreateRecordCommand(tab=tab, fields=fields, actor=ACTOR, now=NOW),
                              uow or SqlAlchemyReferencesUnitOfWork(sessions))
 
     if load_first:
-        result = _behind(sessions, lambda uow: load("ШВВП 2x0,5", uow), lambda: create("ШВВП 2×0,5"))
+        result = _behind(sessions, lambda uow: load(written, uow), lambda: create(respelled))
         assert isinstance(result, ReferenceValidationError) and "уже есть в базе" in str(result)
     else:
-        result = _behind(sessions, lambda uow: create("ШВВП 2x0,5", uow), lambda: load("ШВВП 2×0,5"))
+        result = _behind(sessions, lambda uow: create(written, uow), lambda: load(respelled))
         assert not isinstance(result, Exception), result
-        assert result.created == [] and result.refused[0].existing["article"] == "ШВВП 2x0,5"
+        assert result.created == [] and result.refused[0].existing["article"] == next(iter(written.values()))
     with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
-        assert [row.fields["Марка"] for row in uow.tech_operations.list(tab=TechOperationTab.CAB_MULTI, query="", limit=10)] == ["ШВВП 2x0,5"]
+        [row] = uow.tech_operations.list(tab=tab, query="", limit=10)
+    assert {name: row.fields[name] for name in written} == written

@@ -36,8 +36,10 @@ def test_the_table_names_every_numeric_column_the_server_checks():
 @pytest.mark.parametrize("tab", TABS)
 @pytest.mark.parametrize("field", FIELDS)
 def test_every_legal_value_is_taken_and_stored_as_sent(tab, field):
+    stored = FIELDS[field].get("stored", {})  # typed → written, where they differ: the datasheet's minus of a temperature
+    assert set(stored) <= set(FIELDS[field]["ok"])
     for value in FIELDS[field]["ok"]:
-        assert checked_numbers(tab, {}, {field: value}) == ({field: value}, []), value
+        assert checked_numbers(tab, {}, {field: value}) == ({field: stored.get(value, value)}, []), value
 
 
 @pytest.mark.parametrize("tab", TABS)
@@ -56,6 +58,9 @@ def test_a_stored_value_the_write_does_not_change_is_not_checked(tab, field):
     assert checked_numbers(tab, stored, {**stored, "Марка": "Y"})[1] == []
     assert checked_numbers(tab, stored, {**stored, field: f" {stored[field]} "})[1] == []  # spaces are no change
     assert checked_numbers(tab, stored, {**stored, field: ""})[1] == []  # emptied
+    for typed in FIELDS[field].get("stored", {}):  # an untouched «−55» is never rewritten
+        legacy = {field: typed, "Марка": "X"}
+        assert checked_numbers(tab, legacy, {**legacy, "Марка": "Y"}) == ({field: typed, "Марка": "Y"}, [])
 
 
 def test_the_rules_are_of_the_cable_bases_alone():
@@ -140,7 +145,7 @@ def test_a_stored_value_that_breaks_the_rule_stays_readable_and_its_row_saves(re
     assert _edit(references_api, record, "AWG", "xyz").status_code == 422
     minus = _edit(references_api, record, "Темп. от, °C", "−55")
     assert minus.status_code == 200, minus.text
-    assert minus.json()["fields"]["Темп. от, °C"] == "−55"  # the datasheet's minus is kept as sent
+    assert minus.json()["fields"]["Темп. от, °C"] == "-55"  # written as the window writes it
     fixed = _edit(references_api, minus.json(), "AWG", "22")
     assert fixed.status_code == 200, fixed.text
 
@@ -158,6 +163,35 @@ def test_a_row_of_the_load_api_with_text_is_refused_and_a_stored_one_is_left(ref
     refused = _load(references_api, table, [{**mark, column: "abc"}])
     assert refused["updated"] == [] and refused["refused"][0]["reason"].startswith(f"{column}:")
     assert _load(references_api, table, [{**mark, column: "2,4"}])["unchanged"] == 1
+
+
+def test_a_datasheet_minus_typed_past_the_window_reaches_the_structure_of_a_wire(references_api):  # noqa: F811
+    gauge = references_api.post("/api/references/wire-gauges", json={"awg": "20", "section_mm2": "0,5"}).json()
+    wire = references_api.post(URL, json={"tab": "prov", "fields": {"Марка": "ПВАМ 0,5"}, "hookup": {
+        "series": "ПВАМ", "gauge_id": gauge["id"], "temp_min_c": "-40"}})
+    assert wire.status_code == 201, wire.text
+    saved = _edit(references_api, wire.json(), "Темп. от, °C", "−55")
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["fields"]["Темп. от, °C"] == "-55"
+    from app.main import app
+    with app.state.references_uow_factory() as uow:
+        [hookup] = uow.cable_structure.hookups()
+    assert hookup.temp_min_c == -55
+
+
+def test_a_load_writes_a_datasheet_minus_plain_and_leaves_a_stored_one(references_api):  # noqa: F811
+    from app.main import app
+    column = "Темп. от, °C"
+    assert _load(references_api, "cab_multi", [{"Марка": "Новый", column: "−55"}])["created"] == ["Новый"]
+    assert _records(references_api, "cab_multi")[0]["fields"][column] == "-55"
+    sessions = app.state.references_uow_factory().session_factory
+    plant(sessions, TechOperationRecord.create(tab=TechOperationTab.CAB_MULTI, display_text="Старый", search_text="",
+                                               source_sheet="", sort_key="1", fields={"Марка": "Старый", column: "−40"},
+                                               edited_in_erp=False))
+    assert _load(references_api, "cab_multi", [{"Марка": "Старый", column: "−40"}])["unchanged"] == 1
+    _load(references_api, "cab_multi", [{"Марка": "Новый", column: "−55"}])  # the same text once written plain
+    stored = {row["fields"]["Марка"]: row["fields"][column] for row in _records(references_api, "cab_multi")}
+    assert stored == {"Новый": "-55", "Старый": "−40"}
 
 
 # --- duplicates of the load API ---
@@ -197,15 +231,57 @@ def test_two_spellings_in_one_load_give_one_row(references_api, table, tab, firs
     assert report["refused"][0]["existing"] == {"id": record["id"], "tab": tab, "article": article, "archived": False}
 
 
-def test_the_load_api_names_an_archived_row_of_another_spelling(references_api):  # noqa: F811
+@pytest.mark.parametrize("written", ["ШВВП 2×0,5", "ШВВП 2x0,5"])  # another spelling and the very same one
+def test_the_load_api_names_an_archived_row(references_api, written):  # noqa: F811
     from app.main import app
     sessions = app.state.references_uow_factory().session_factory
     record = plant(sessions, TechOperationRecord.create(
         tab=TechOperationTab.CAB_MULTI, display_text="ШВВП 2x0,5", search_text="", source_sheet="", sort_key="1",
         fields={"Марка": "ШВВП 2x0,5"}, edited_in_erp=True), archived="дубль")
-    report = _load(references_api, "cab_multi", [{"Марка": "ШВВП 2×0,5"}])
-    assert report["created"] == []
-    assert report["refused"][0]["existing"] == {"id": str(record.id), "tab": "cab_multi", "article": "ШВВП 2x0,5", "archived": True}
+    for dry_run in (1, 0):
+        report = _load(references_api, "cab_multi", [{"Марка": written, "Стандарт": "ГОСТ"}], dry_run)
+        assert report["created"] == [] and report["updated"] == []
+        assert report["refused"][0]["existing"] == {"id": str(record.id), "tab": "cab_multi", "article": "ШВВП 2x0,5", "archived": True}
+
+
+def test_the_refusal_of_a_load_is_worded_as_the_record_window_s(references_api):  # noqa: F811
+    from app.main import app
+    sessions = app.state.references_uow_factory().session_factory
+    _create(references_api, "prov", {"Марка": "МГТФ 0,12x1", "Цвет": "белый"})  # a cable of another base meets a wire's mark
+    _create(references_api, "cab_multi", {"Марка": "ШВВП 2x0,5"})
+    plant(sessions, TechOperationRecord.create(tab=TechOperationTab.CAB_LAN, display_text="UTP 4x2", search_text="",
+                                               source_sheet="", sort_key="1", fields={"Марка": "UTP 4x2"}, edited_in_erp=True),
+          archived="дубль")
+    for mark in ("МГТФ 0.12×1", "ШВВП 2×0,5", "UTP 4×2"):
+        window = _create(references_api, "cab_multi", {"Марка": mark}).json()
+        [refused] = _load(references_api, "cab_multi", [{"Марка": mark}])["refused"]
+        assert (refused["reason"], refused["existing"]) == (window["detail"], window["existing"])
+
+
+@pytest.mark.parametrize("table, tab, key", [("cab_multi", "cab_multi", "Марка"), ("cab_coax", "cab_coax", "Марка"),
+                                             ("cab_lan", "cab_lan", "Марка"), ("coax", "coax", "coaxArticle")])
+def test_a_load_reads_the_base_no_more_often_for_many_rows_than_for_one(references_api, monkeypatch, table, tab, key):  # noqa: F811
+    from app.main import app
+    with app.state.references_uow_factory() as uow:
+        repository = type(uow.tech_operations)
+    reads, read = [], repository.list
+
+    def counted(self, *args, **kwargs):
+        reads.append(kwargs.get("tab"))
+        return read(self, *args, **kwargs)
+
+    monkeypatch.setattr(repository, "list", counted)
+    cable = {"coaxWire": "RG-58"} if table == "coax" else {}  # a connector row is its article × cable
+    counts = []
+    for first, size in ((0, 1), (100, 25)):
+        reads.clear()
+        report = _load(references_api, table, [{key: f"Кабель {first + n}x1", **cable} for n in range(size)])
+        assert len(report["created"]) == size
+        counts.append(len(reads))
+    assert counts[0] == counts[1], counts
+    # the rows the load added itself are in the index too
+    report = _load(references_api, table, [{key: mark, **cable} for mark in ("Свой 2x1", "Свой 3x1", "Свой 2×1", "Кабель 100×1")])
+    assert len(report["created"]) == 2 and [item["key"].split(" / ")[0] for item in report["refused"]] == ["Свой 2×1", "Кабель 100×1"]
 
 
 def test_a_wire_of_another_spelling_names_the_row_that_is_there(references_api):  # noqa: F811
