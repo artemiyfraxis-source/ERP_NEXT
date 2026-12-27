@@ -9,6 +9,7 @@
 .oa-reason { display: grid; gap: 4px; }
 .oa-reason textarea { min-height: 56px; resize: vertical; }
 .oa-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.oa-actions .danger-link { margin-right: auto; padding: 0; }
 @media (pointer: coarse) { .oa-actions button { min-height: 44px; } }
 .oa-switch { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; cursor: pointer; }
 .oa-switch input { width: auto; min-width: 0; height: auto; margin: 0; padding: 0; }

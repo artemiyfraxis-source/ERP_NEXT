@@ -58,7 +58,7 @@ export const archiveTargetOf = (record: TechOperationRecord, name = recordName(r
   ...(record.archived ? { archived: { reason: record.archive_reason, by: record.archive_by, at: record.archive_at } } : {}),
 });
 
-function UsageBlock({ usage, failed }: { usage: RecordUsage | null; failed: boolean }) {
+export function UsageBlock({ usage, failed }: { usage: RecordUsage | null; failed: boolean }) {
   if (failed) return <p className="oa-summary is-used" role="status">Не удалось проверить, где используется. В архив перенести можно: запись не удаляется.</p>;
   if (!usage) return <p className="empty" role="status">Проверяю, где используется…</p>;
   if (!usage.total && usage.complete) return <p className="oa-summary" role="status">Нигде не используется.</p>;
@@ -110,9 +110,12 @@ function ReissueBlock({ reissue, failed, back, name }: { reissue: RecordReissue 
 }
 
 /** «В архив…» с местами, где запись используется, и обязательной причиной; для архивной — «Вернуть из архива». */
-export function RecordArchiveWindow({ target, onDone, close, replace = false }: {
+export function RecordArchiveWindow({ target, onDone, onDelete, close, replace = false }: {
   target: ArchiveTarget;
   onDone: (message: string) => Promise<void> | void;
+  /** База, где запись ещё и удаляют («Термоусадка», «Оболочки»): кнопка есть, пока мест, где запись используется, не нашлось;
+      последнее слово — у сервера. */
+  onDelete?: () => void;
   close: () => void;
   /** Окно открыто из окна записи и встаёт на его место (`PageWindow replace`). */
   replace?: boolean;
@@ -201,6 +204,7 @@ export function RecordArchiveWindow({ target, onDone, close, replace = false }: 
       {!back && !asked && <p className="empty" role="status">Читаю запись…</p>}
       {goes && <>
         {!quiet && <ReissueBlock reissue={reissue} failed={reissueFailed} back={back} name={target.name} />}
+        {quiet && <p className="oa-summary">Выданные ЭТК не меняются.</p>}
         <p className="muted">{back
           ? "Запись вернётся в списки и в выбор: генератор, склад, привязки."
           : quiet
@@ -212,6 +216,8 @@ export function RecordArchiveWindow({ target, onDone, close, replace = false }: 
       </>}
       {error && <div className="error-banner" role="alert">{error}{!refused && other.button}</div>}
       <div className="oa-actions">
+        {onDelete && !back && (usage !== null || usageFailed) && !usage?.total
+          && <button type="button" className="link-button danger-link" disabled={busy} onClick={onDelete}>Удалить запись…</button>}
         <button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button>
         {!refused && <button type="submit" className="primary" disabled={busy || waiting || !goes || !reason.trim()}>{busy ? "Записываю…" : title}</button>}
       </div>
@@ -237,6 +243,7 @@ const COLUMNS_OF: Partial<Record<TechOperationTab, Array<[title: string, ...fiel
   prov: [["Марка", "Марка"], ["Цвет", "Цвет"]],
 };
 COLUMNS_OF.lug = COLUMNS_OF.ter;
+COLUMNS_OF.heat_shrink = COLUMNS_OF.cov = [...COLUMNS_OF.mat!, ["Цвет", "Цвет"]];
 const columnsOf = (tab: TechOperationTab) => COLUMNS_OF[tab] ?? [["Марка", "Марка"], ["Тип", "Тип провода"]];
 const cellOf = (record: TechOperationRecord, fields: string[]) => fields.map((name) => (record.fields[name] ?? "").trim()).find(Boolean) ?? "";
 /** Имя записи в заголовке окна: ключ и то, что отличает строки одного ключа (кабель разъёма, цвет провода). */

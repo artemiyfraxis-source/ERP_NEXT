@@ -1174,3 +1174,98 @@ def test_a_row_that_has_just_taken_an_archived_part_does_not_go_to_the_archive(s
     result = _behind(sessions, edit, lambda: _attempt(lambda: set_record_archived(
         RecordArchiveCommand(record_id=live.id, reason="не нужна", actor=ACTOR, now=NOW, archive=True), SqlAlchemyReferencesUnitOfWork(sessions))))
     assert isinstance(result, ReferenceValidationError) and "В архив нельзя: у строки в архиве «ГОНКА 2,5-4» тот же артикул «ГОНКА 2.5-4»" in str(result), result
+
+
+# --- «Термоусадка» and «Оболочки» have no registry row: their own row is the lock (REF-W15) ---
+
+def _covering(sessions, tab: str, name: str):
+    return create_record(CreateRecordCommand(tab=TechOperationTab(tab), fields={"Наименование": name, "Цвет": "черный"}, actor=ACTOR, now=NOW),
+                         SqlAlchemyReferencesUnitOfWork(sessions))
+
+
+@pytest.mark.parametrize("tab", ["heat_shrink", "cov"])
+@pytest.mark.parametrize("writer", ["правка", "раздел оболочек", "удаление", "второй архив"])
+def test_a_writer_of_a_covering_waits_for_its_archive_and_is_refused(sessions, tab, writer):
+    import threading
+    from app.modules.references.application import (
+        ARCHIVED_EDIT_REASON, EditRecordCommand, FieldEdit, RecordArchiveConflict, SetCoveringGroupCommand, delete_record, edit_record, set_covering_group,
+    )
+    from app.modules.references.domain import ReferenceValidationError
+    from app.workflows.reference_usage import every_place
+    record = _covering(sessions, tab, "ТУТ 4/2 замок" if tab == "heat_shrink" else "Гофра 8 замок")
+    command = RecordArchiveCommand(record_id=record.id, reason="дубль", actor=ACTOR, now=NOW, archive=True)
+    uow = lambda: SqlAlchemyReferencesUnitOfWork(sessions)  # noqa: E731
+    writers = {
+        "правка": lambda: edit_record(EditRecordCommand(record_id=record.id, edits=(FieldEdit("Цвет", "черный", "белый"),), actor=ACTOR, now=NOW), uow()),
+        "раздел оболочек": lambda: set_covering_group(SetCoveringGroupCommand(record.id, "Прочее", ACTOR, NOW), uow()),
+        "удаление": lambda: delete_record(record.id, ACTOR, NOW, uow(), catalog_only=True, places=every_place),
+        "второй архив": lambda: set_record_archived(command, uow()),
+    }
+    reached, release = threading.Event(), threading.Event()
+    archived: list[object] = []
+    archiving = _run(lambda: set_record_archived(command, _Paused(sessions, reached, release)), archived)
+    assert reached.wait(15)
+    outcome: list[object] = []
+    writing = _run(writers[writer], outcome)
+    _comes_to_the_lock(sessions, writing, outcome, release)
+    release.set()
+    archiving.join(15)
+    writing.join(15)
+    assert isinstance(archived[0], dict) and archived[0]["archived"] is True
+    if writer == "второй архив":
+        assert isinstance(outcome[0], RecordArchiveConflict)
+    else:
+        assert isinstance(outcome[0], ReferenceValidationError) and str(outcome[0]) == ARCHIVED_EDIT_REASON
+    with uow() as check:
+        stored = check.tech_operations.get(record.id)
+        assert stored.tab.value == tab and stored.fields["Цвет"] == "черный" and archived_record_reasons(check) == {record.id: "дубль"}
+
+
+def test_an_archive_that_waited_for_the_delete_is_told_the_record_is_gone(sessions):
+    import threading
+    from app.modules.references.application import GONE_REASON, delete_record
+    from app.modules.references.domain import StaleRecordError
+    from app.workflows.reference_usage import every_place
+    record = _covering(sessions, "cov", "Гофра 9 замок")
+    reached, release = threading.Event(), threading.Event()
+    gone: list[object] = []
+    deleting = _run(lambda: delete_record(record.id, ACTOR, NOW, _Paused(sessions, reached, release), catalog_only=True, places=every_place), gone)
+    assert reached.wait(15)
+    outcome: list[object] = []
+    archiving = _run(lambda: set_record_archived(RecordArchiveCommand(record_id=record.id, reason="дубль", actor=ACTOR, now=NOW, archive=True),
+                                                 SqlAlchemyReferencesUnitOfWork(sessions)), outcome)
+    _comes_to_the_lock(sessions, archiving, outcome, release)
+    release.set()
+    deleting.join(15)
+    archiving.join(15)
+    assert isinstance(outcome[0], StaleRecordError) and str(outcome[0]) == GONE_REASON
+    with SqlAlchemyReferencesUnitOfWork(sessions) as check:
+        assert check.tech_operations.get(record.id) is None and archived_record_reasons(check) == {}  # no entry of a row that is not there
+
+
+def test_two_returns_of_one_article_leave_one_live_record(sessions):
+    import threading
+    from dataclasses import replace
+    from app.modules.references.domain import ExistingRecordError
+    first = _covering(sessions, "heat_shrink", "ТУТ 6/3 замок")
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        second = replace(first, id=uuid4(), mirror_key="")
+        uow.tech_operations.save(second)
+        uow.commit()
+    command = lambda record, archive: RecordArchiveCommand(  # noqa: E731
+        record_id=record.id, reason="дубль", actor=ACTOR, now=NOW, archive=archive, brought=None if archive else ())
+    for record in (first, second):
+        set_record_archived(command(record, True), SqlAlchemyReferencesUnitOfWork(sessions))
+    reached, release = threading.Event(), threading.Event()
+    came: list[object] = []
+    returning = _run(lambda: set_record_archived(command(first, False), _Paused(sessions, reached, release)), came)
+    assert reached.wait(15)
+    outcome: list[object] = []
+    other = _run(lambda: set_record_archived(command(second, False), SqlAlchemyReferencesUnitOfWork(sessions)), outcome)
+    _comes_to_the_lock(sessions, other, outcome, release)
+    release.set()
+    returning.join(15)
+    other.join(15)
+    assert isinstance(outcome[0], ExistingRecordError) and outcome[0].existing.id == first.id
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        assert set(archived_record_reasons(uow)) == {second.id}

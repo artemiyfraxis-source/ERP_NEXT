@@ -3,15 +3,17 @@ import { dropJunkColumns } from "./junkColumns";
 import { DataTable, type CellValue, type DataCellEdit, type DataColumn, type DataPreset } from "./DataTable";
 import { AddColumnButton, fieldCellEdit, filledIn, ownCellEdit, useColumnRemoval } from "./CustomColumn";
 import { PageWindow } from "./PageWindow";
+import { ArchiveChip, ArchivedRecords, archiveTargetOf, RecordArchiveWindow, UsageBlock, type ArchiveTarget } from "./RecordArchive";
 import { RecordWindow, type RecordEdit } from "./RecordWindow";
 import { WindowHead } from "./WindowHead";
 import { fromPurchases, GROUP_CHOICES, GROUP_FIELD, SHRINK_KIND_CHOICES, SHRINK_KIND_FIELD } from "./recordChoices";
 import { groupRecordFields } from "./recordFields";
 import { fieldTitle } from "./referenceLabels";
-import { failureText, referencesApi, type CoveringGroup, type CoveringRow, type CoveringsResult, type CoveringTab, type ShrinkTemperature, type TechOperationRecord, type TechOperationResult } from "./api";
+import { failureText, referencesApi, type CoveringGroup, type CoveringRow, type CoveringsResult, type CoveringTab, type RecordUsage, type ShrinkTemperature, type TechOperationRecord, type TechOperationResult } from "./api";
 
 /* Independent «Термоусадка» and «Оболочки» storage catalogs share the block layout and record editor. A row click opens
-   the record window, as every list of «База данных» (REF-W15, REF-W23); nothing expands inside the table.
+   the record window, as every list of «База данных» (REF-W15, REF-W23); nothing expands inside the table. A wrong record
+   goes «В архив» there; «Удалить запись…» stays for one nothing names, the server refuses the rest with the places.
    The server owns routing; unresolved rows remain visible in their current catalog. Parsed values are display-only
    unless backed by an editable field, and removing a list column keeps the full payload in the record card. */
 
@@ -174,8 +176,11 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [editing, setEditing] = useState<{ original: TechOperationRecord | null; values: Record<string, string> } | null>(null);
-  const [editError, setEditError] = useState("");
-  const [deleting, setDeleting] = useState<TechOperationRecord | null>(null);
+  const [deleting, setDeleting] = useState<ArchiveTarget | null>(null);
+  const [deleteError, setDeleteError] = useState<{ text: string; usage: RecordUsage | null } | null>(null);
+  const [archiving, setArchiving] = useState<ArchiveTarget | null>(null);
+  const [showArchive, setShowArchive] = useState(false);
+  const [archiveRevision, setArchiveRevision] = useState(0);
   const [viewing, setViewing] = useState("");
   const request = useRef(0);
   // Cell writes the catalog does not hold yet: a click on a row right after one waits for it, or the window would open on
@@ -219,7 +224,6 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
   }, changed, true);
 
   function startEdit(record: TechOperationRecord | null) {
-    setEditError("");
     setEditing({ original: record, values: {
       ...Object.fromEntries(["Наименование", ...fields, ...(tab === "heat_shrink" ? SHRINK_FIELDS : [])].map((field) => [field, ""])),
       ...record?.fields,
@@ -275,13 +279,23 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
 
   async function deleteRecord() {
     if (!deleting || busy) return;
-    setBusy(true); setEditError("");
+    setBusy(true); setDeleteError(null);
     try {
       await referencesApi.deleteRecord(deleting.id);
       setDeleting(null); setEditing(null); setNotice("Запись удалена");
       await changed();
-    } catch (reason) { setEditError(failureText(reason, "Запись не удалена")); }
+    } catch (reason) {
+      const usage = (reason as { body?: { usage?: RecordUsage } } | null)?.body?.usage;
+      setDeleteError({ text: failureText(reason, "Запись не удалена"), usage: Array.isArray(usage?.places) ? usage : null });
+    }
     finally { setBusy(false); }
+  }
+
+  /** «В архив» / «Вернуть из архива» сделано: окна закрыты, список, архив и счётчики вкладок — заново. */
+  async function archiveDone(message: string) {
+    setArchiving(null); setEditing(null); setNotice(message);
+    setArchiveRevision((value) => value + 1);
+    await changed();
   }
 
   // The blocks: a kind (ТУТ, ТТК…) in the owner's order, ТУТ/ТТК by the server's sub-kinds (`shrink_kind`) under their
@@ -343,10 +357,11 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
   const open = canEdit ? (row: CoveringRow) => void openRecord(row.id)
     : tab === "heat_shrink" ? (row: CoveringRow) => setViewing(row.id) : undefined;
   const viewed = viewing ? data.rows.find((row) => row.id === viewing) : undefined;
+  const archiveChip = <ArchiveChip count={catalog.archived_count ?? 0} active={showArchive} onToggle={() => setShowArchive(!showArchive)} />;
   return <div className="coverings">
     {error && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner" role="status">{notice}</div>}
-    <DataTable
+    {showArchive ? <ArchivedRecords tab={tab} label={label} canEdit={canEdit} revision={archiveRevision} onReturn={setArchiving} chips={archiveChip} /> : <DataTable
       label={label}
       rows={order.rows}
       columns={[...parsedColumns, ...shownExtraColumns].map(tracked)}
@@ -358,6 +373,7 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
       blockSection={(block) => block.includes(":") ? data.titles[groupOf(block)] : undefined}
       blockColumns={(block) => [...groupKeys(groupOf(block), data.rows, tab), ...shownExtraColumns.map((column) => column.key)]}
       presets={presetsFor(data.rows)}
+      chips={catalog.archived_count ? archiveChip : undefined}
       onEdited={changed}
       storageKey={`db:${tab}:catalog-v1`}
       sharedKey={tab}
@@ -375,7 +391,7 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
       sortHint={tab === "heat_shrink" ? "вид, размер, затем наименование" : "размер, затем наименование"}
       columnTools={canEdit ? <AddColumnButton tab={tab} onAdded={changed} /> : undefined}
       primary={canEdit ? <button type="button" className="primary small" onClick={() => startEdit(null)}>+ Запись</button> : undefined}
-    />
+    />}
     {removal.dialog}
     {editing && (() => {
       const original = editing.original ? records.get(editing.original.id) ?? editing.original : null;
@@ -404,7 +420,7 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
         locked={fromPurchases}
         options={(field) => field === GROUP_FIELD ? GROUP_CHOICES : field === SHRINK_KIND_FIELD ? SHRINK_KIND_CHOICES : undefined}
         onSave={saveRecord} onStale={load} close={() => setEditing(null)}
-        danger={original ? { label: "Удалить запись…", run: () => { setEditError(""); setDeleting(original); } } : undefined}
+        danger={original ? { label: "В архив…", run: () => setArchiving(archiveTargetOf(original)) } : undefined}
         extra={original && editingParsed ? <>
           {editingParsed.shrink_temperature?.needs_review && <ShrinkTemperatureDetails value={editingParsed.shrink_temperature} />}
           {editingParsed.notes.length > 0 && <div className="reference-fields cable-card"><span><small>Взято из названия</small>{editingParsed.notes.join(", ")}</span></div>}
@@ -417,11 +433,21 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
       <WindowHead title={viewed.name} close={() => setViewing("")} />
       <ShrinkTemperatureDetails value={viewed.shrink_temperature} />
     </div></PageWindow>}
-    {deleting && <PageWindow label="Удалить запись" size="confirm" close={() => { if (!busy) setDeleting(null); }}><div className="panel">
-      <h2>Удалить запись?</h2><p>{deleting.display_text}</p>
-      {editError && <div className="error-banner" role="alert">{editError}</div>}
-      <div className="form-actions"><button type="button" className="primary danger" disabled={busy} onClick={() => void deleteRecord()}>Подтвердить удаление</button>
-        <button type="button" className="secondary" disabled={busy} onClick={() => setDeleting(null)}>Отмена</button></div>
+    {archiving && <RecordArchiveWindow target={archiving} close={() => setArchiving(null)} onDone={archiveDone}
+      onDelete={() => { setDeleteError(null); setDeleting(archiving); setArchiving(null); }} />}
+    {deleting && <PageWindow label="Удалить запись" size="confirm" close={() => { if (!busy) setDeleting(null); }}><div className="panel oa-window">
+      <WindowHead title={`${deleteError?.usage ? "Удалить нельзя" : "Удалить запись"}: ${deleting.name}`} close={() => { if (!busy) setDeleting(null); }} />
+      {deleteError?.usage ? <div className="oa-window" role="alert">
+        <UsageBlock usage={deleteError.usage} failed={false} />
+        <p className="oa-summary">Перенесите запись в архив: из выбора она уйдёт, а эти места найдут её как раньше.</p>
+      </div> : <p className="oa-summary">Удалённую запись вернуть нельзя. Если она может понадобиться, перенесите её в архив.</p>}
+      {deleteError && !deleteError.usage && <div className="error-banner" role="alert">{deleteError.text}</div>}
+      <div className="oa-actions">
+        <button type="button" className="secondary" disabled={busy} onClick={() => setDeleting(null)}>Отмена</button>
+        {deleteError?.usage
+          ? <button type="button" className="primary" onClick={() => { setArchiving(deleting); setDeleting(null); }}>В архив…</button>
+          : <button type="button" className="primary danger" disabled={busy} onClick={() => void deleteRecord()}>{busy ? "Удаляем…" : "Удалить"}</button>}
+      </div>
     </div></PageWindow>}
   </div>;
 }
