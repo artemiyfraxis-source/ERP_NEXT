@@ -1302,7 +1302,11 @@ def test_a_load_and_a_new_record_of_two_spellings_give_one_row(sessions, table, 
 
     if load_first:
         result = _behind(sessions, lambda uow: load(written, uow), lambda: create(respelled))
-        assert isinstance(result, ReferenceValidationError) and "уже есть" in str(result)
+        assert isinstance(result, ReferenceValidationError)
+        if table == "prov":
+            assert str(result) == "Провод «НВ-4 0,20» цвета «Красный» уже есть — у каждого цвета марки одна строка"
+        else:
+            assert "уже есть в базе" in str(result)
     else:
         result = _behind(sessions, lambda uow: create(written, uow), lambda: load(respelled))
         assert not isinstance(result, Exception), result

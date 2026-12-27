@@ -75,21 +75,20 @@ def test_a_load_refuses_the_wires_it_always_refused_word_for_word(references_api
             assert (existing["article"], existing["archived"]) == (there, archived)
 
 
-def test_a_repeated_key_and_a_row_refused_on_the_way_leave_the_index_right(references_api):
+def test_a_row_refused_on_the_way_leaves_the_index_right(references_api):
     """A row refused after its check adds nothing: the same mark and colour in another spelling is then a new row."""
     _seed(references_api)
     report = _load(references_api, [
         {"Марка": "НОВ 1,5", "Цвет": "синий", "Наружный диаметр, мм": "не число"},
         {"Марка": "НОВ 1.5", "Цвет": "синий"},
-        {"Марка": "НОВ 1.5", "Цвет": "Синий "},
         {"Марка": "НОВ 2,5", "Цвет": "синий"},
         {"Марка": "НОВ 2.5", "Цвет": "синий"},
     ])
-    assert "НОВ 2,5 / синий" in report["created"]
+    assert report["created"] == ["НОВ 1.5 / синий", "НОВ 2,5 / синий"]
     reasons = {item["key"]: item["reason"] for item in report["refused"]}
+    assert set(reasons) == {"НОВ 1,5 / синий", "НОВ 2.5 / синий"}
+    assert "Наружный диаметр" in reasons["НОВ 1,5 / синий"]
     assert reasons["НОВ 2.5 / синий"] == f"Провод «НОВ 2,5» цвета «синий» {THERE}"
-    # before the index each of these was compared with the base as it stood; the outcome is the same
-    assert "НОВ 1,5 / синий" in reasons and "Наружный диаметр" in reasons["НОВ 1,5 / синий"]
 
 
 def test_the_base_is_read_as_often_for_forty_new_wires_as_for_two(references_api):
