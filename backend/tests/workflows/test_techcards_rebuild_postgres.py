@@ -17,7 +17,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
@@ -29,6 +29,7 @@ from app.modules.techcards.infrastructure import ProjectTechcardRow, SqlAlchemyT
 from app.modules.techcards.kitset_infrastructure import KitsetRow
 from app.modules.techcards.kitsets import KitComponent
 from app.modules.techcards.td_issues import TdIssue, TdIssueInput, create_issue, move_issue
+from app.modules.techcards.td_issues_infrastructure import TdIssueRow
 from app.workflows import techcards_rebuild as tool
 from tests.workflows.test_td_auto import _staff
 from tests.workflows.test_techcards_rebuild import (
@@ -100,14 +101,26 @@ def _as_stored(shop, change: TdIssue) -> TdIssue:
         return uow.td_issues.get(change.id)
 
 
-def _somebody_waits(shop) -> None:
-    """Until one of this test's transactions stands before a lock of the other."""
+# a connection of this test waits for a lock — whoever holds it; then: one that another connection of this test holds
+_ONE_WAITS = text("SELECT count(*) FROM pg_stat_activity WHERE application_name = :name AND wait_event_type = 'Lock'")
+_ONE_WAITS_FOR_THE_OTHER = text(
+    "SELECT count(*) FROM pg_stat_activity AS waiter JOIN pg_stat_activity AS holder ON holder.pid = ANY (pg_blocking_pids(waiter.pid))"
+    " WHERE waiter.application_name = :name AND holder.application_name = :name")
+
+
+def _count(shop, question) -> int:
+    with shop.sessions() as session:
+        return session.scalar(question, {"name": shop.name[:63]})
+
+
+def _somebody_waits(shop, question=_ONE_WAITS_FOR_THE_OTHER) -> None:
+    """Until one of this test's transactions stands before a lock of the other. A wait for anybody else is not that meeting: vacuum
+    cutting the tail off a system catalog keeps a new connection waiting for a moment, and the paused transaction was let go before
+    the other one came to its rows."""
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
-        with shop.sessions() as session:
-            if session.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE application_name = :name AND wait_event_type = 'Lock'"),
-                              {"name": shop.name[:63]}):
-                return
+        if _count(shop, question):
+            return
         time.sleep(0.02)
     pytest.fail("nobody waits: the two transactions did not meet")
 
@@ -157,6 +170,22 @@ def _return(shop, old: Path) -> Run:
 
 
 WAYS = {"patch": _press, "replay": _rebuild, "rollback": _return}
+
+
+def test_a_wait_for_a_lock_of_somebody_else_is_no_meeting(shop):
+    """What the hand-over of the tests below must not take for the two transactions meeting."""
+    def read() -> int:
+        with shop.sessions() as session:
+            return session.scalar(select(func.count()).select_from(TdIssueRow))
+
+    with ThreadPoolExecutor(1) as pool, shop.sessions() as other:  # the lock goes before the pool waits for its reader
+        other.execute(text("SET LOCAL application_name = 'somebody else'"))
+        other.execute(text(f"LOCK TABLE {TdIssueRow.__tablename__}"))
+        reading = pool.submit(read)
+        _somebody_waits(shop, _ONE_WAITS)
+        assert _count(shop, _ONE_WAITS_FOR_THE_OTHER) == 0
+        other.rollback()
+        assert reading.result(20) == 0
 
 
 @pytest.mark.parametrize("way", list(WAYS))
