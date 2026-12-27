@@ -131,7 +131,7 @@ function KbButton({ kb, suffix, selected, onSelect }: { kb: QcProjectKb; suffix:
   </button>;
 }
 
-/** Изделия КБ: узкий список «номер + состояние» (КСВН — только если у КБ есть замеры); кто, когда и замечание — над карточкой изделия.
+/** Изделия КБ: узкий список «номер + состояние» (КСВН — только если у КБ есть замеры); кто, когда и замечание — в карточке изделия.
  *  Строка кликается и открывает изделие справа; кнопок в строках нет. */
 function SerialTable({ kb, card, picked, onPick, focusKey = 0, suffix = false }: { kb: QcProjectKb; card: QcTaskCard; picked: string; onPick: (serialId: string) => void;
   /** В окне несколько заданий с этим КБ: к номеру добавлен номер задания, чтобы строки не путались. */
@@ -205,7 +205,7 @@ function BatchTable({ kb, waiting, history, picked, onPick, allWaiting = false }
  *  закреплённой нижней строке. Окна действий (брак, доработка, «Принять партию», замеры, карточка задания) встают на место
  *  этого окна и возвращают в него (стандарт окон 09.12.2026 §3); поверх — только подтверждение.
  *  Правила приёмки — на сервере: окно показывает его отказы словами. */
-export function QcProjectWindow({ project, board, canQuality, highlight = "", highlightTask = "", refreshed = null, notice = "", close, onOpenTask, onOpenBatch, onChanged,
+export function QcProjectWindow({ project, board, canQuality, highlight = "", highlightTask = "", highlightRun = 0, refreshed = null, notice = "", close, onOpenTask, onOpenBatch, onChanged,
   instruments = [], instrumentsError = false, boxPane, onPick, hidden = false, highlightBox = null }: {
   project: QcProject;
   board: QcBoard;
@@ -214,6 +214,8 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   highlight?: string;
   /** Задание (КБ) этого изделия — чтобы сразу выбрать его КБ. */
   highlightTask?: string;
+  /** Который по счёту переход к изделию: тот же номер второй раз — снова выбрать его, хотя в окне успели взять другое. */
+  highlightRun?: number;
   /** Задание, в карточке которого только что что-то изменили: его КБ перечитывается. */
   refreshed?: { taskId: string; n: number } | null;
   close: () => void;
@@ -284,7 +286,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
     if (!highlight) return;
     if (highlightTask && project.kbs.some((entry) => entry.task_id === highlightTask)) enterKb(highlightTask);
     pickRun.current += 1; setPicked({ kind: "serial", id: highlight });
-  }, [highlight, highlightTask]);
+  }, [highlight, highlightTask, highlightRun]);
   // Коробка со скана доски ищется, пока не найдена или контролёр не выбрал сам (`soughtDone`).
   const [soughtDone, setSoughtDone] = useState<typeof highlightBox>(null);
   const sought = highlightBox && highlightBox !== soughtDone ? highlightBox : null;
@@ -405,19 +407,10 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
     return () => { live = false; };
   }, [readRejects, picked, board]);
 
-  // Кто, когда и замечание выбранного изделия: из списка эти колонки ушли (в нём только номер и состояние).
   const pickedItem = picked?.kind === "serial" ? card?.items.find((item) => item.serial_id === picked.id) : undefined;
-  // Брак с номером называет сама карточка изделия («Б-… · дефект — где»): здесь его замечание было бы повтором без номера.
-  const pickedNote = pickedItem && !pickedItem.defect_number ? pickedItem.reason || pickedItem.defect_description : "";
   const pickedBlind = Boolean(kb && pickedItem && shippedWithoutQc(kb, pickedItem));
   // Только у отгруженной КБ: у остальных следующее называет сервер.
   const nextWaiting = kb?.counts.without_qc && card && pickedItem ? nextToCheck(kb, card.items, pickedItem) : undefined;
-  const decision = pickedItem && (pickedItem.inspector || pickedItem.decided_at || pickedNote)
-    ? <div className="qcwp-decision" aria-label="Решение по изделию">
-      {pickedItem.inspector && <span>Проверил <b>{pickedItem.inspector}</b></span>}
-      {pickedItem.decided_at && <span className="tabular">{formatMoment(pickedItem.decided_at)}</span>}
-      {pickedNote && <span className={pickedItem.state === "rejected" ? "tone-danger" : pickedItem.state === "rework" ? "tone-warn" : undefined}>{pickedItem.state === "accepted" ? "" : "Замечание: "}{pickedNote}</span>}
-    </div> : null;
   // Ничего не сдано — это уже сказано слева на месте списка, второй раз не повторяем.
   let pane: ReactNode = allIdle ? null : <p className="empty qcwp-hint">{kb?.batch && kb.counts.without_qc ? `${WITHOUT_QC}: ${kb.counts.without_qc} шт`
     : "Выберите изделие в таблице или отсканируйте его номер"}</p>;
@@ -426,7 +419,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
     pane = cardError ? null : <p className="empty qcwp-hint">Загрузка…</p>;
   } else if (picked?.kind === "serial" && kb && !kb.batch) {
     pane = <QcItemPanel key={picked.id} serialId={picked.id} canQuality={canQuality} instruments={instruments} instrumentsError={instrumentsError}
-      workplace tools={tools} onToolPicked={(kind, id) => setTools((current) => ({ ...current, [kind]: id }))} onChanged={changed} onNavigate={(serialId) => { setPicked({ kind: "serial", id: serialId }); setFocusRow((value) => value + 1); }}
+      pane tools={tools} onToolPicked={(kind, id) => setTools((current) => ({ ...current, [kind]: id }))} onChanged={changed} onNavigate={(serialId) => { setPicked({ kind: "serial", id: serialId }); setFocusRow((value) => value + 1); }}
       lengths={lengths} onLengthTyped={(key, value) => setLengths((current) => ({ ...current, [key]: value }))}
       // Вернулись из окна действия (замеры, «Принять партию», карточка задания) — изделие справа перечитывается тоже.
       refreshKey={refresh}
@@ -530,7 +523,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
             {card && cardError && <p className="error-banner" role="alert">{cardError}</p>}
           </div>
           </section>
-          <aside className="qcwp-pane" aria-label="Выбранное">{decision}{pane}</aside>
+          <aside className="qcwp-pane" aria-label="Выбранное">{pane}</aside>
           </div>
         </div> : <p className="empty">В проекте нет КБ</p>}
       </div>

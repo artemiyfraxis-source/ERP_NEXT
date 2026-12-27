@@ -94,6 +94,31 @@ def test_rework_with_defects_builds_the_reason_and_keeps_the_free_text_working(p
     assert plain.status_code == 200 and _rows(second)[0].reason == "допаять" and _rows(second)[1] == []
 
 
+def test_an_item_back_from_rework_still_says_what_to_check_again(production_api):  # noqa: F811
+    client, _ = production_api
+    first, second, *_rest = _setup(client, "qc-back-1")
+    assert _decide(client, first, 0, "rework", defects=[{"code": "5.8.1", "location": "разъём А"}]).status_code == 200
+    # Пока изделие у монтажника, его решение — своё, отдельного ключа нет; у нетронутого изделия — тоже.
+    assert "before_rework" not in _items(_board(client), "rework")[0] and "before_rework" not in _card(client, first)["item"]
+    _as({"myops": "edit", "production": "edit"}, name="Мастер")
+    assert client.post(f"/api/production/my/serials/{first}/rework-done").status_code == 200
+    _as(QUALITY)
+    waiting = {item["serial_id"]: item for item in _items(_board(client), "waiting")}
+    assert waiting[first]["state"] == "open" and waiting[first]["attempt"] == 2 and waiting[first]["defects"] == []
+    for item in (waiting[first], _card(client, first)["item"]):
+        before = item["before_rework"]
+        assert [(d["code"], d["location"]) for d in before["defects"]] == [("5.8.1", "разъём А")]
+        assert before["inspector"] and before["decided_at"] and before["defect_number"] is None
+    assert "before_rework" not in waiting[second]
+    # Снова на доработку: изделие говорит о последней попытке, после возврата — о ней же, а не о первой.
+    version = _card(client, first)["item"]["version"]
+    assert _decide(client, first, version, "rework", defects=[{"code": None, "name": "Царапина", "location": "гайка"}]).status_code == 200
+    _as({"myops": "edit", "production": "edit"}, name="Мастер")
+    assert client.post(f"/api/production/my/serials/{first}/rework-done").status_code == 200
+    _as(QUALITY)
+    assert [d["name"] for d in _card(client, first)["item"]["before_rework"]["defects"]] == ["Царапина"]
+
+
 def test_the_item_catalogue_is_the_batch_catalogue_with_quick_buttons_and_4_13(production_api):  # noqa: F811
     client, _ = production_api
     first, *_rest = _setup(client, "qc-reject-4")
