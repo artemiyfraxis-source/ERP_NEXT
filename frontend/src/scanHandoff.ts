@@ -64,8 +64,10 @@ export function focusScan(from: Element | null) {
 /** Скан, набранный не в то поле, уходит в поле набора и обрабатывается как обычный. */
 export function passScan(from: Element, code: string) {
   swallowTail();
-  const field = focusScan(from);
+  // Меню карточки на самой странице (доска): окна нет — код уходит в поле скана страницы; открытое окно держит скан своим.
+  const field = focusScan(from) ?? (document.querySelector("[data-page-window]:not([hidden])") ? null : document.querySelector<HTMLInputElement>("[data-scan-field]"));
   if (!field) return;
+  field.focus({ preventScroll: true });
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, code);
   field.dispatchEvent(new Event("input", { bubbles: true }));
   window.setTimeout(() => field.form?.requestSubmit());  // после того как поле приняло значение
@@ -96,9 +98,10 @@ export function useMenuScanGuard(close: () => void, trigger: { current: HTMLElem
 /** Поле, которое само ждёт скан: набранное в него печатается как всегда, но код берётся из очереди клавиш сканера, а не из
     поля — слова поиска, стоявшие там раньше, к коду не приклеиваются. */
 const SCAN_FIELD = "[data-kit-scan], [data-scan-field]";
-/** Где печатают руками: клавиши — этого поля. Галочка и кнопка-`input` полем не считаются: скан после щелчка по ним — скан. */
+/** Где печатают руками: клавиши — этого поля. Галочка, кнопка-`input` и список `select` полем не считаются: скан после щелчка
+    по ним — скан. */
 const TYPED_FIELD = "input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=reset], [type=file], [type=range]), "
-  + "textarea, select, [contenteditable]:not([contenteditable=false])";
+  + "textarea, [contenteditable]:not([contenteditable=false])";
 
 /** Сверху другое окно (не то, где лежит `root`), всплывашка, меню или список: клавиши — их. */
 export function layerOver(root: Element | null): boolean {
@@ -125,7 +128,9 @@ export function useScanAnywhere(onScan: (code: string) => void, enabled: boolean
       const key = keys.read(event);
       if (!key) return;
       // Пробел и «/» внутри кода не нажимают кнопку в фокусе и не открывают поиск браузера; в своём поле — печатаются.
-      if (key.sign) { if (!own && key.code.length > 1) event.preventDefault(); return; }
+      // Список под фокусом ищет строку по букве — первый же знак скана сменил бы выбор: буквы до него не доходят, стрелки — да.
+      const list = event.target instanceof HTMLSelectElement && event.key !== " ";
+      if (key.sign) { if (!own && (list || key.code.length > 1)) event.preventDefault(); return; }
       if (!key.end || !(key.scanned || key.sinceEnd <= SCAN_TAIL_MS)) return;
       event.preventDefault(); event.stopImmediatePropagation();
       if (!key.scanned) return;

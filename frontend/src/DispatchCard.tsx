@@ -6,6 +6,7 @@ import { mainRecords, useDirectory, withRecords, type Directory } from "./Custom
 import { PICKUP_CARRIER, termsFor } from "./carriers";
 import { DeliveryFields, deliveryProblems, problemSummary } from "./deliveryFields";
 import { PageWindow } from "./PageWindow";
+import { usePickupLoss } from "./kbOwnDelivery";
 import { intakeApi, type DispatchData } from "./productionIntakeApi";
 import type { DispatchStage } from "./dispatchStage";
 import { PackDecision } from "./shippingCells";
@@ -30,10 +31,12 @@ export const dispatchDraft = (card?: Partial<ProjectAddressee> | Partial<Dispatc
   upd_number: card?.upd_number ?? "", upd_date: card?.upd_date ?? "",
 });
 
-/** Только изменённые поля: остальное в карточке не трогается (PUT меняет присланное, пустое стирает). */
+/** Только изменённые поля: остальное в карточке не трогается (PUT меняет присланное, пустое стирает). Скрытое самовывозом —
+ *  адрес и перевозчик — не уходит. */
 export function changedDispatch(draft: DispatchDraft, card?: Partial<ProjectAddressee> | Partial<DispatchData> | null): Record<string, string | null> {
   const before = dispatchDraft(card);
-  const changed = KEYS.filter((key) => draft[key].trim() !== before[key])
+  const pickup = draft.terms === "САМОВЫВОЗ";
+  const changed = KEYS.filter((key) => draft[key].trim() !== before[key] && !(pickup && (key === "shipping_point" || key === "carrier")))
     .map((key): [string, string | null] => [key, key === "upd_type" || key === "upd_date" || key === "terms" ? draft[key] || null : draft[key].trim()]);
   return Object.fromEntries(changed);
 }
@@ -91,7 +94,8 @@ export function DispatchFields({ project, draft, onChange, editable, card, onCar
   return <>
     <DeliveryFields className="wide-grid" values={draft} stored={{ phone: card?.phone ?? "" }} disabled={!editable} suffix={suffix} noUpd directory={directory}
       hide={[...(hideAddress ? ["shipping_point" as const] : []), ...(hideUpd ? ["upd_type" as const] : [])]}
-      onChange={(patch) => onChange({ ...draft, ...patch })} />
+      // «Самовывоз» перевозчиком — метка общего поля: выбранный раньше перевозчик ждёт в черновике и возвращается со способом.
+      onChange={(patch) => onChange({ ...draft, ...patch, ...(patch.carrier === PICKUP_CARRIER && draft.carrier ? { carrier: draft.carrier } : {}) })} />
     {!hideUpd && draft.upd_type && draft.upd_type !== "БЕЗ УПД" && <div className="delivery-fields wide-grid dispatch-upd-fields">
       <div className="delivery-field"><label><span className="delivery-label">№ УПД</span><input aria-label={`№ УПД${suffix}`} maxLength={255} value={draft.upd_number} disabled={!editable} onChange={(event) => onChange({ ...draft, upd_number: event.target.value })} /></label></div>
       <div className="delivery-field"><label><span className="delivery-label">Дата УПД</span><input aria-label={`Дата УПД${suffix}`} type="date" value={draft.upd_date} disabled={!editable} onChange={(event) => onChange({ ...draft, upd_date: event.target.value })} /></label></div>
@@ -127,6 +131,10 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
   const [busy, setBusy] = useState(false);
   const directory = useDirectory({ project, stored: data, enabled: loaded && !loadFailed && canEdit });
 
+  const loss = usePickupLoss(project, loaded && !loadFailed ? draft.terms : "", dispatchDraft(data).terms);
+  const dirty = loaded && !loadFailed && canEdit
+    && Object.keys({ ...changedDispatch(draft, data), ...directory.changes(draft.terms === "САМОВЫВОЗ") }).length > 0;
+
   useEffect(() => {
     let live = true;
     intakeApi.dispatch(project)
@@ -145,7 +153,7 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
     try {
       const result = await intakeApi.saveDispatch({ project, version: data?.version ?? 0, ...withRecords(changedDispatch(draft, data), records) });
       directory.reset();
-      setData(result.addressee); setDraft(dispatchDraft(result.addressee)); setSaved({ done: "Данные отправки сохранены", said: serverWords(result) });
+      setData(result.addressee); setDraft(dispatchDraft(result.addressee)); setSaved({ done: "Данные доставки сохранены", said: serverWords(result) });
       onSaved?.();
     } catch (reason) {
       directory.refused(reason);
@@ -160,7 +168,7 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
     const next = dispatchDraft(card);
     setDraft((current) => ({
       ...current, receiver: next.receiver, contact: next.contact, shipping_point: next.shipping_point, phone: next.phone,
-      carrier: next.carrier, ...(early ? {} : { upd_type: next.upd_type }),
+      carrier: next.carrier, terms: next.terms, ...(early ? {} : { upd_type: next.upd_type }),
     }));
     setSaved(NOTHING);
   };
@@ -180,10 +188,10 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
     onSaved?.();
   };
 
-  return <PageWindow label={`Данные отправки ${project}`} close={close} size="m">
+  return <PageWindow label={`Данные доставки проекта ${project}`} close={close} size="m" dirty={dirty}>
     <section className="panel dispatch-card">
-      <header className="page-head"><h2>Данные отправки · {project}{customer ? ` · ${customer}` : ""}</h2>
-        <button type="button" className="win-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
+      <header className="page-head"><h2>Данные доставки проекта · {project}{customer ? ` · ${customer}` : ""}</h2>
+        <button type="button" className="win-x" data-window-close="" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
       <p className="muted">Доставка по умолчанию для КБ проекта</p>
       {error && <div className="error-banner" role="alert">{error}</div>}
       <ServerSaid {...saved} />
@@ -191,10 +199,11 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
         <AddresseeSuggestion project={project} customer={customer} active={cardEmpty && draft.terms !== "САМОВЫВОЗ"} apply={useSuggestion} main={main} applyMain={useMain} />
         <DispatchFields project={project} draft={draft} onChange={(next) => { setDraft(next); setSaved(NOTHING); }} editable={canEdit}
           card={data} onCardSaved={fileSaved} hideUpd={early} directory={directory} />
+        {loss.note}
         {deciding && <PackDecision project={project} editable={canEdit} onReload={async () => { await onSaved?.(); }} />}
         <div className="dispatch-actions">
           {canEdit
-            ? <button type="button" className="primary" disabled={busy} onClick={() => void save()}>{busy ? "Сохраняем…" : "Сохранить"}</button>
+            ? <button type="button" className="primary" disabled={busy || loss.checking} onClick={() => void save()}>{busy ? "Сохраняем…" : "Сохранить"}</button>
             : <span className="muted">Только просмотр</span>}
         </div>
       </>}

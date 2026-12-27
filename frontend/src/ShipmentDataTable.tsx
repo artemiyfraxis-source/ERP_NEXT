@@ -224,7 +224,7 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
     } catch (reason) { await fail(reason); }
   };
   const upload = async (shipment: DispatchShipment, file: File) => {
-    setError(""); setNote("");
+    setError(""); setNote(""); setResult(NOTHING);
     try {
       const result = await attachUpdFile(fresh(shipment), file, (typed, found) => confirm({
         title: `Заменить № УПД на «${found}»?`, text: `В отправке записан «${typed}», в документе «${found}». «Отмена» оставит «${typed}».`, action: `Заменить на «${found}»` }));

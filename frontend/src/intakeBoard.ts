@@ -1,5 +1,6 @@
 import type { ProjectAddressee } from "./api";
 import { isPickup, needsTrack } from "./carriers";
+import { notClosed } from "./ServerSaid";
 import { projectDispatchStage, shipmentDispatchStage, stageRank } from "./dispatchStage";
 import { actShares, lineGrns } from "./dispatchPositionRows";
 import { formatDayMonth, formatNumber, NBSP } from "./format";
@@ -207,7 +208,7 @@ export function firstGapField(shipment: DispatchShipment): string | null {
 export function closingGaps(shipment: DispatchShipment): string[] {
   const gaps: string[] = [];
   if (!shipment.upd_number.trim()) gaps.push("№ УПД");
-  if (!shipment.upd_url) gaps.push("файл УПД");
+  if (!shipment.upd_url || notClosed(shipment).length) gaps.push("файл УПД");  // приложен, но не УПД — это знает сервер
   if (needsTrack(shipment) && !(shipment.track_number ?? "").trim()) gaps.push("трек-номер");
   if (!shipment.shipped_at) gaps.push("дата отгрузки");
   return gaps;

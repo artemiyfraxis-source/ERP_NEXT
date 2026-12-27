@@ -1,4 +1,4 @@
-import { NOTHING, ServerSaid, type Result } from "./ServerSaid";
+import { NOTHING, ServerSaid, serverWords, type Result } from "./ServerSaid";
 import { shipmentTitle } from "./shipmentTitle";
 import { useEffect, useMemo, useState } from "react";
 import { failureText, shippingApi, type Shipment } from "./api";
@@ -17,7 +17,7 @@ import "./shipping.css";
    отгруженной без данных» и «Разрешить без УПД», сетка коробов. Саму отправку смотрят и правят в одном месте — окне
    карточки доски (`IntakeCardWindow`, INT-12, 21.12.2026); прежние «Действия…» с формой документов убраны. */
 
-/** Сообщение после действия: строка — успех, `Result` — успех и слова сервера, `{ partial }` — сделано не всё (как ошибка). */
+/** Сообщение после действия: строка — успех (слова сервера из ответа окно добавит само), `Result` — успех и слова сервера, `{ partial }` — сделано не всё (как ошибка). */
 export type Outcome = string | Result | { partial: string };
 export type Mutate = (key: string, operation: () => Promise<unknown>, message: string | ((result: unknown) => Outcome)) => Promise<boolean>;
 
@@ -42,7 +42,7 @@ export function useMutate(reload: () => Promise<void> | void) {
       const answer = await operation();
       const outcome = typeof message === "function" ? message(answer) : message;
       const partial = typeof outcome === "object" && "partial" in outcome;
-      if (partial) setError(outcome.partial); else setResult(typeof outcome === "string" ? { done: outcome, said: [] } : outcome);
+      if (partial) setError(outcome.partial); else setResult(typeof outcome === "string" ? { done: outcome, said: serverWords(answer) } : outcome);
       await reload();
       return !partial;
     } catch (reason) { setError(failureText(reason, "Операция не выполнена")); return false; }

@@ -10,6 +10,7 @@ from app.main import app
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.infrastructure import ProductionTaskRow
 from app.modules.references.infrastructure import EquipmentModelRow, EquipmentMachineRow, EquipmentUnitRow, ReferenceEntryRow, RECORD_ROWS, TechOperationRecordRow, WireGaugeRow
+from app.modules.shipping.customers_infrastructure import CustomerContactRow, CustomerNameRow, CustomerRow
 from app.modules.shipping.infrastructure import FinishedGoodRow, ShipmentLineRow, ShipmentRow
 from app.modules.purchasing.infrastructure import InvoiceRow, UpdDocumentRow
 from app.modules.techcards.infrastructure import ProjectTechcardRow
@@ -350,3 +351,33 @@ def test_records_of_one_name_are_one_row_that_says_how_they_differ(env):
     units = results(client, "EW-2510", "Оборудование")
     assert sorted(item["title"] for item in units) == ["Машина разрывная · EW-2510 · инв. ОБ.033.1",
                                                  "Машина разрывная · EW-2510 · инв. ОБ.033.2"]
+
+
+def test_customers_by_name_former_name_inn_and_recipient(env):
+    client, seed = env
+
+    def customer(name, *former, person="", inn=None, archived=None):
+        row = CustomerRow(id=uuid4(), name=name, name_key=name.casefold(), inn=inn, created_at=NOW, updated_at=NOW, archived_at=archived)
+        seed(row)
+        seed(*(CustomerNameRow(customer_id=row.id, name_key=text.casefold(), name=text, created_at=NOW) for text in (name, *former)))
+        if person:
+            seed(CustomerContactRow(id=uuid4(), customer_id=row.id, person=person, key=person.casefold(), phone="", created_at=NOW, version=1))
+        return str(row.id)
+
+    buttercup = customer("ООО «Лютик»", "Лютик-Сервис", person="Петрова Анна Сергеевна", inn="7700000016")
+    gone = customer("АО «Лютик старый»", archived=NOW)
+    customer("ООО «Ромашка»", person="Иванов Иван")
+    as_person({"shipping": "view"})
+    place = "Справочники → Заказчики · ИНН 7700000016"
+    for query, subtitle in (("Лютик", place), ("ооо лютик", place), ("7700000016", place), ("Сервис лютик", place + " · раньше: Лютик-Сервис"),
+                            ("Петрова", place + " · получатель: Петрова Анна Сергеевна")):
+        hit = results(client, query, "Заказчики")[0]
+        assert (hit["title"], hit["section"], hit["params"]) == ("ООО «Лютик»", "customers", {"customer": buttercup}), query
+        assert hit["subtitle"] == subtitle, query
+    assert [(hit["params"]["customer"], hit["subtitle"].endswith("в архиве")) for hit in results(client, "лютик", "Заказчики")] == [
+        (buttercup, False), (gone, True)]
+    assert results(client, "Петрова Иванов", "Заказчики") == [] and results(client, "Лют_к", "Заказчики") == []
+    as_person({"shipping_goods": "view"})
+    assert len(results(client, "7700000016", "Заказчики")) == 1
+    as_person({"warehouse": "view", "procurement": "view", "projects": "view"})
+    assert results(client, "Лютик", "Заказчики") == []

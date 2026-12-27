@@ -1,5 +1,5 @@
 import { shipmentTitle } from "./shipmentTitle";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, failureText, shippingApi, type Shipment, type ShipmentHistoryField, type UpdType, type WarehouseReceiptScan } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { ItemCorrections } from "./ItemCorrection";
@@ -20,6 +20,7 @@ import { shipmentDispatchStage, type DispatchStage } from "./dispatchStage";
 import { PackDecision } from "./shippingCells";
 import "./dispatch.css";
 import { shopNow } from "./serverTime";
+import { useNotClosed } from "./useNotClosed";
 
 /* Данные отправки (владелец 28.10.2026): упаковывает и отгружает кладовщик, данные для отгрузки — тип доставки,
    перевозчик, адрес, получатель, телефон, УПД — вносит менеджер (Ульяна) или склад на доске «Приёмка с производства».
@@ -193,6 +194,9 @@ export function Readiness({ source, gaps, withTrack = false }: { source: Readine
 }
 
 
+/** Самовывоз отправки в форме: условие, а у старых записей — «Самовывоз» перевозчиком. */
+const deliveryOf = (shipment: Shipment): string => shipment.terms ?? (isPickup(shipment.carrier) ? "САМОВЫВОЗ" : "");
+
 /** Окно с данными одной отправки — только поля, которые вносит менеджер. Сохранение — через правку шапки и документов
  *  отправки (проверка версии на сервере): сначала шапка, потом документы, потом файл УПД. */
 export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: given, canEdit: grantedEdit = true, canCorrectHistory = false }: {
@@ -211,7 +215,9 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
   const deciding = stage === "ready" || stage === "accepted";
   // Скан или файл УПД сразу кладёт документ в отправку (версия растёт), поэтому окно ведёт свою копию отправки.
   const [shipment, setShipment] = useState<Shipment>(opened);
-  const [delivery, setDelivery] = useState<string>(shipment.terms ?? (isPickup(shipment.carrier) ? "САМОВЫВОЗ" : ""));
+  const [delivery, setDelivery] = useState<string>(deliveryOf(shipment));
+  // Способ доставки трогали: у старой записи («Самовывоз» перевозчиком, условий нет) выбор того же, что показано, — тоже выбор.
+  const [termsTouched, setTermsTouched] = useState(false);
   const [carrier, setCarrier] = useState(isPickup(shipment.carrier) ? "" : shipment.carrier ?? "");
   const [point, setPoint] = useState(shipment.shipping_point ?? "");
   const [receiver, setReceiver] = useState(shipment.receiver ?? "");
@@ -234,6 +240,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
   const pickup = delivery === "САМОВЫВОЗ";
   const carrierTrip = delivery === "ДОСТАВКА ТК";
   const noUpd = updType === "БЕЗ УПД";
+  const notUpd = useNotClosed(shipment);
   const edoType = updType === "ЭДО";
   const directory = useDirectory({ project: shipment.lines[0]?.project ?? "", name: shipment.customer, stored: shipment, enabled: canEditHead && !shipped });
   // Распознавание идёт долго, а его ответ приходит из замыкания кнопки: свежее состояние — через ref.
@@ -248,7 +255,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
     const found = (answer.recognised.upd_number ?? "").trim();
     const typed = typedRaw.trim();
     if (!number && found && typed && typed !== found) { setReplacing({ answer, typed }); return; }
-    setReplacing(null); setApplying(true); setError(""); setNote("");
+    setReplacing(null); setApplying(true); setError(""); setNote(""); setResult(NOTHING);
     try {
       const result = await applyUpdAnswer(current, answer, number ?? "replace", edo);
       if (result.status === "conflict") { setReplacing({ answer, typed: result.current }); return; }
@@ -279,8 +286,9 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
   /** Окно правит то, что сохранил сервер: запись справочника могла измениться, самовывоз — стереть ТК и адрес. */
   const adopt = (next: Shipment) => {
     directory.reset(); setShipment(next); setReceiver(next.receiver ?? ""); setContact(next.contact ?? ""); setPhone(next.phone ?? ""); setPoint(next.shipping_point ?? "");
-    setDelivery(next.terms ?? (isPickup(next.carrier) ? "САМОВЫВОЗ" : "")); setCarrier(isPickup(next.carrier) ? "" : next.carrier ?? "");
+    setDelivery(deliveryOf(next)); setTermsTouched(false); setCarrier(isPickup(next.carrier) ? "" : next.carrier ?? "");
   };
+  const sendsTerms = Boolean(delivery) && (delivery !== deliveryOf(shipment) || (termsTouched && delivery !== (shipment.terms ?? "")));
   const save = async () => {
     if (!canEdit) return;
     const records = canEditHead && !shipped ? directory.changes(pickup) : {};
@@ -290,14 +298,14 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
     try {
       let current = shipment;
       let head: Record<string, unknown> = {};
-      const wantedCarrier = pickup ? PICKUP_CARRIER : (carrier ?? "").trim();
       if (canEditHead) {
         if (receiver.trim() !== (shipment.receiver ?? "").trim()) head.receiver = receiver.trim();
         if (contact.trim() !== (shipment.contact ?? "").trim()) head.contact = contact.trim();
         if (phone.trim() !== (shipment.phone ?? "").trim()) head.phone = phone.trim();
         if (warehouseNote.trim() !== shipment.note.trim()) head.note = warehouseNote.trim();
-        if (delivery && delivery !== shipment.terms) head.terms = delivery;
-        if (delivery && wantedCarrier !== (shipment.carrier ?? "").trim()) head.carrier = wantedCarrier;
+        if (sendsTerms) head.terms = delivery;
+        // Самовывоз не хранит ни адреса, ни перевозчика: скрытого форма не шлёт.
+        if (delivery && !pickup && (carrier ?? "").trim() !== (shipment.carrier ?? "").trim()) head.carrier = (carrier ?? "").trim();
         if (!shipped && !pickup && (point ?? "").trim() !== (shipment.shipping_point ?? "").trim()) head.shipping_point = point.trim();
         head = withRecords(head, records);
       }
@@ -308,10 +316,11 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
       const url = removedUrl && current.upd_url === removedUrl ? "" : current.upd_url;
       if (updType !== (current.upd_type ?? "") || number !== current.upd_number || day !== (current.upd_date ?? "")
         || url !== current.upd_url) {
-        current = (await shippingApi.documents(shipment.id, {
+        const answer = await shippingApi.documents(shipment.id, {
           version: current.version, upd_type: updType || null, upd_number: number, upd_date: day || null,
           upd_url: url, track_number: current.track_number,
-        })).shipment;
+        });
+        current = answer.shipment; said = [...said, ...serverWords(answer)];
         setShipment(current); setUpdType(current.upd_type ?? ""); setUpdNumber(current.upd_number); setUpdDate(current.upd_date ?? ""); setRemovedUrl("");
       }
       await onSaved();
@@ -325,10 +334,16 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
     } finally { setSaving(false); }
   };
 
+  /** Введено и не сохранено: Esc и × сначала спрашивают. */
+  const dirty = canEdit && ([[updType, shipment.upd_type], [updNumber, shipment.upd_number], [updDate, shipment.upd_date]].some(([now, was]) => (now ?? "") !== (was ?? ""))
+    || (Boolean(removedUrl) && shipment.upd_url === removedUrl)
+    || (canEditHead && ([[receiver, shipment.receiver], [contact, shipment.contact], [phone, shipment.phone], [point, shipment.shipping_point],
+      [warehouseNote, shipment.note], [sendsTerms ? "1" : "", ""], [delivery, deliveryOf(shipment)], [carrier, isPickup(shipment.carrier) ? "" : shipment.carrier]].some(([now, was]) => (now ?? "").trim() !== (was ?? "").trim())
+      || Object.keys(directory.changes(pickup)).length > 0)));
   const gaps = shipment.missing_data;
   if (correcting && grantedEdit && canCorrectHistory && historical) return <ShipmentHistoryWindow
     shipment={shipment} close={() => setCorrecting(false)} onSaved={async () => { await onSaved(); close(); }} />;
-  return <PageWindow label={`Данные отправки ${shipmentTitle(shipment)}`} size="m" close={close}>
+  return <PageWindow label={`Данные отправки ${shipmentTitle(shipment)}`} size="m" close={close} dirty={dirty}>
     {canEdit && scan.agentDialogs()}
     <form className="panel ship-data" onSubmit={(event) => { event.preventDefault(); if (canEdit) void save(); }}>
       <h2>Данные отправки {shipmentTitle(shipment)}</h2>
@@ -348,8 +363,8 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
             if (patch.contact !== undefined) setContact(patch.contact);
             if (patch.phone !== undefined) setPhone(patch.phone);
             if (patch.shipping_point !== undefined) setPoint(patch.shipping_point);
-            if (patch.terms !== undefined) setDelivery(patch.terms);
-            if (patch.carrier !== undefined) setCarrier(patch.carrier === PICKUP_CARRIER ? "" : patch.carrier);
+            if (patch.terms !== undefined) { setDelivery(patch.terms); setTermsTouched(true); }
+            if (patch.carrier !== undefined && patch.carrier !== PICKUP_CARRIER) setCarrier(patch.carrier);
             if (patch.upd_type !== undefined) setUpdType(patch.upd_type);
           }} />
         {!shipped && <label className="ship-comment">Комментарий для склада<textarea aria-label="Комментарий для склада" maxLength={5000} value={warehouseNote} readOnly={!canEditHead} onChange={canEditHead ? (event) => setWarehouseNote(event.target.value) : undefined} /></label>}
@@ -395,7 +410,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
       <ItemCorrections notes={opened.corrections} hint={historical && !recentShipment(opened, shopNow())
         ? `Отправка старше ${SHIPPED_DAYS} дней: позицию в ней исправляет руководитель командной строкой на сервере.` : undefined} />
       {error && <div className="error-banner" role="alert">{error}</div>}
-      <ServerSaid {...result} />
+      <ServerSaid done={result.done} said={[...new Set([...result.said, ...notUpd])]} />
       <div className="ship-actions"><span className="ship-actions-end">
         {canEditHead && <button type="button" className="secondary" disabled={saving || reading} onClick={async () => {
           setSaving(true); setError(""); setResult(NOTHING);
@@ -409,7 +424,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
         }}>Взять данные КБ</button>}
         {grantedEdit && canCorrectHistory && historical && <button type="button" className="secondary" disabled={saving || reading} onClick={() => setCorrecting(true)}>Исправить историю</button>}
         {shipment.pl_number && canPrint && <button type="button" className="secondary" onClick={() => void printPl()}>Печать ПЛ · {shipment.pl_number}</button>}
-        <button type="button" className="secondary" onClick={close}>{result.done ? "Закрыть" : "Отмена"}</button>
+        <button type="button" className="secondary" data-window-close="" onClick={close}>{result.done ? "Закрыть" : "Отмена"}</button>
         {canEdit && <button className="primary" disabled={saving || reading}>{saving ? "Сохраняем…" : "Сохранить"}</button>}
       </span></div>
     </form>
@@ -428,8 +443,20 @@ const HISTORY_COLUMNS: DataColumn<HistoryChange>[] = [
   { key: "after", title: "Станет", value: (row) => row.after || "Будет очищено", wrap: true },
 ];
 
-function ShipmentHistoryWindow({ shipment: opened, close, onSaved }: {
-  shipment: Shipment; close: () => void; onSaved: () => Promise<void>;
+/** У самовывоза ни адреса, ни перевозчика: вписать их в историю нельзя (сервер откажет), и полей нет. */
+const historyFields = (shipment: Shipment) => HISTORY_FIELDS.filter(({ key }) => shipment.terms !== "САМОВЫВОЗ" || (key !== "shipping_point" && key !== "carrier"));
+
+function ShipmentHistoryWindow({ shipment, close, onSaved }: { shipment: Shipment; close: () => void; onSaved: () => Promise<void> }) {
+  const [state, setState] = useState({ dirty: false, busy: false });
+  return <PageWindow label={`Исправление истории ${shipmentTitle(shipment)}`} size="l" close={() => { if (!state.busy) close(); }} dirty={state.dirty}>
+    <ShipmentHistoryForm shipment={shipment} close={close} onSaved={onSaved} onState={setState} />
+  </PageWindow>;
+}
+
+/** «Исправить историю» без своего окна: форма для карточки отправки и для окна. `onState` — есть ли несохранённое и идёт ли
+ *  запись: закрывает и спрашивает тот, кто форму показывает. */
+export function ShipmentHistoryForm({ shipment: opened, close, onSaved, onState }: {
+  shipment: Shipment; close: () => void; onSaved: () => Promise<void>; onState?: (state: { dirty: boolean; busy: boolean }) => void;
 }) {
   const [shipment, setShipment] = useState(opened);
   const [selected, setSelected] = useState<ShipmentHistoryField[]>([]);
@@ -439,11 +466,17 @@ function ShipmentHistoryWindow({ shipment: opened, close, onSaved }: {
   const [reviewing, setReviewing] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [said, setSaid] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const reasonInput = useRef<HTMLTextAreaElement>(null);
   const sourceInput = useRef<HTMLInputElement>(null);
-  const changes: HistoryChange[] = HISTORY_FIELDS.filter(({ key }) => selected.includes(key))
+  const fields = historyFields(shipment);
+  const dirty = !saved && (selected.length > 0 || Boolean(reason.trim() || source.trim()));
+  const report = useRef(onState);
+  report.current = onState;
+  useEffect(() => { report.current?.({ dirty, busy }); }, [dirty, busy]);
+  const changes: HistoryChange[] = fields.filter(({ key }) => selected.includes(key))
     .map(({ key, label }) => ({ key, label, before: shipment[key], after: (values[key] ?? shipment[key]).trim() }))
     .filter(({ before, after }) => before !== after);
   const reload = async () => {
@@ -467,10 +500,11 @@ function ShipmentHistoryWindow({ shipment: opened, close, onSaved }: {
     if (!reviewing) { setReviewing(true); return; }
     setBusy(true);
     try {
-      await shippingApi.correctHistory(shipment.id, {
+      const answer = await shippingApi.correctHistory(shipment.id, {
         version: shipment.version, reason: reason.trim(), source: source.trim(),
         ...Object.fromEntries(changes.map(({ key, after }) => [key, after])),
       });
+      setSaid(serverWords(answer));
       setSaved(true);
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 409) {
@@ -482,8 +516,7 @@ function ShipmentHistoryWindow({ shipment: opened, close, onSaved }: {
     catch (failure) { setError(failureText(failure, "Исправление сохранено, но список не обновлён. Закройте окно и обновите страницу.")); }
     finally { setBusy(false); }
   };
-  return <PageWindow label={`Исправление истории ${shipmentTitle(shipment)}`} size="l" close={() => { if (!busy) close(); }}>
-    <form className="panel ship-data" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+  return <form className="panel ship-data" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <h2>Исправление истории {shipmentTitle(shipment)}</h2>
       <p className="ship-data-sub">{shipment.status} · дата отгрузки: {formatDate(shipment.shipped_at ?? "") || "не указана"}
         {" · "}{shipment.customer || shipment.receiver}</p>
@@ -494,7 +527,7 @@ function ShipmentHistoryWindow({ shipment: opened, close, onSaved }: {
         <p style={{ overflowWrap: "anywhere" }}><strong>Источник:</strong> {source.trim()}</p>
       </> : <>
         <div className="ship-form">
-          {HISTORY_FIELDS.map(({ key, label, max }) => <div key={key}>
+          {fields.map(({ key, label, max }) => <div key={key}>
             <label className="check-inline"><input type="checkbox" name={`change-${key}`} checked={selected.includes(key)} disabled={busy || conflict}
               aria-label={`Исправить ${label}`} onChange={(event) => setSelected(event.target.checked ? [...selected, key] : selected.filter((item) => item !== key))} />{label}</label>
             <input name={key} autoComplete="off" type={key === "phone" ? "tel" : "text"} aria-label={`Новое значение: ${label}`}
@@ -510,14 +543,13 @@ function ShipmentHistoryWindow({ shipment: opened, close, onSaved }: {
             value={source} disabled={busy || conflict} onChange={(event) => setSource(event.target.value)} /></label>
         </div>
       </>}
-      <ServerSaid done={saved ? "Исправление истории сохранено." : ""} />
+      <ServerSaid done={saved ? "Исправление истории сохранено." : ""} said={said} />
       {error && <div className="error-banner" role="alert">{error}</div>}
       <div className="ship-actions"><span className="ship-actions-end">
-        <button type="button" className="secondary" disabled={busy} onClick={close}>{saved ? "Закрыть" : "Отмена"}</button>
+        <button type="button" className="secondary" data-window-close="" disabled={busy} onClick={close}>{saved ? "Закрыть" : "Отмена"}</button>
         {reviewing && !conflict && !saved && <button type="button" className="secondary" disabled={busy} onClick={() => setReviewing(false)}>Вернуться к правке</button>}
         {conflict && <button type="button" className="secondary" disabled={busy} onClick={() => void reload()}>Загрузить актуальную отправку</button>}
         {!saved && <button className="primary" disabled={busy || conflict}>{busy ? "Сохраняем…" : reviewing ? "Записать исправление" : "Проверить исправление"}</button>}
       </span></div>
-    </form>
-  </PageWindow>;
+    </form>;
 }

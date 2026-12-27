@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.main import app
 from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
@@ -217,6 +217,21 @@ def test_a_stale_version_is_409_and_nothing_changes_and_a_missing_scan_is_404(de
     assert stale.status_code == 409
     assert gone.status_code == 404
     assert _get(client, shipment)["version"] == shipment["version"] and _get(client, shipment)["upd_url"] == ""
+
+
+def test_a_scan_that_is_not_a_upd_leaves_no_number_and_no_date_behind(desk):
+    """Старая запись очереди сканов с непроверенным содержимым: файлу отказано — и № с датой из неё в отправку не легли."""
+    client, sessions = desk
+    shipment = _new_shipment(client)
+    scan = _paper_scan(sessions)
+    with sessions() as session:
+        session.execute(update(WarehouseReceiptFileRow).values(content=b"hello"))
+        session.commit()
+    before = _get(client, shipment)
+    refused = client.post(_url(shipment, "apply"), json={"version": shipment["version"], "scan_file": scan, "upd_number": "771", "upd_date": "2026-10-20",
+                                                         "invoice_number": "12"})
+    assert refused.status_code == 422 and "не файл УПД" in refused.json()["detail"]
+    assert _get(client, shipment) == before
 
 
 def test_the_apply_is_audited_like_the_upd_file_upload(desk):

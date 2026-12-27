@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, DELIVERY_FIELDS, failureText, shippingApi, type DeliveryValues, type ItemAddressee, type Shipment } from "./api";
 import { termsText } from "./carriers";
 import { blankDelivery, commonRecords, useDirectory, usualDelivery, withRecords, type RecordIds } from "./CustomerPicker";
+import { deliveryConflicts } from "./deliveryConflicts";
 import { DeliveryFields, deliveryProblems, problemSummary, type DeliveryDraft } from "./deliveryFields";
 import { actShares } from "./dispatchPositionRows";
 import { canPack, kbKey, num, ofProject, packAllowed, packable, permittedPack, round2 } from "./intakeStages";
@@ -36,12 +37,6 @@ const placesText = (count: number) => `${count} ${plural(count, ["место", "
 
 const OPEN = ["Новая", "Собрана", "Упакована"];
 const cmp = (value: unknown) => String(value ?? "").split(/\s+/).filter(Boolean).join(" ").toLowerCase();
-/** Как `delivery_conflicts` сервера (владелец 03.12.2026): поле расходится, только когда внесено с обеих сторон и
- *  по-разному (регистр и лишние пробелы не важны); пустое с одной стороны — не расхождение. */
-export function deliveryConflicts(a: object, b: object, keys: readonly string[] = DELIVERY_FIELDS): string[] {
-  const left = a as Record<string, unknown>, right = b as Record<string, unknown>;
-  return keys.filter((key) => cmp(left[key]) && cmp(right[key]) && cmp(left[key]) !== cmp(right[key]));
-}
 const projectsOf = (shipment: DispatchShipment) => [...new Set(shipment.lines.map((line) => line.project.trim().toUpperCase()))].sort().join("|");
 const docName = (shipment: DispatchShipment) => shipment.pl_number || shipmentTitle(shipment);
 /** «PL503К.7-1 · упакована · КБ2» — строка выбора «Куда упаковать». */
@@ -216,7 +211,8 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
     let step: PackStep = from;
     try {
       if (step === "Короба") {
-        shipment = (await shippingApi.boxes(shipment.id, { version: shipment.version, tk_note: "", boxes: boxBody as never })).shipment;
+        const laid = await shippingApi.boxes(shipment.id, { version: shipment.version, tk_note: "", boxes: boxBody as never });
+        shipment = laid.shipment; say(serverWords(laid));
         step = "Данные отправки";
       }
       if (step === "Данные отправки") {

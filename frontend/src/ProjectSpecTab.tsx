@@ -17,7 +17,7 @@ import { useLatestSearch } from "./useLatestSearch";
 import { message } from "./projectsShared";
 import { ProjectWindow } from "./ProjectWindow";
 import { formatServerClock, shopNow, shopToday } from "./serverTime";
-import { projectSpecApi, specSaves, type KitRequestNames } from "./projectSpecApi";
+import { canSendKb, projectSpecApi, specSaves, type KitRequestNames } from "./projectSpecApi";
 import { kbIds, KbPick, KbRail } from "./ProjectSpecRail";
 import { canRecount, MadeKits, RecountWindow, REQUESTS, shortList, shortNames, StaleReason, type CardStaleKit, type MadeKit } from "./ProjectSpecRecount";
 import { useFormDraft } from "./formDrafts";
@@ -798,14 +798,14 @@ export function IssueKitWindow({ project, deadline: projectDeadline, close, done
         setKbs(result.assemblies);
         setClosed((result as { closed?: string }).closed ?? "");
         // Молча ничего не отмечается (прод 663К.3, 09.12.2026) — кроме единственной КБ, которую вообще можно отправить.
-        const sendable = result.assemblies.filter((item) => !item.request && item.has_items && !item.nothing_to_pick);
+        const sendable = result.assemblies.filter(canSendKb);
         if (sendable.length === 1) setTicked([sendable[0].index]);
       })
       .catch(() => { if (live) setLoadFailed(true); });
     return () => { live = false; };
   }, [project]);
   const sent = (kbs ?? []).filter((item) => item.request);
-  const toSend = (kbs ?? []).filter((item) => !item.request && item.has_items && !item.nothing_to_pick);
+  const toSend = (kbs ?? []).filter(canSendKb);
   const nothingLeft = kbs !== null && !toSend.length;
   const chosen = toSend.filter((item) => ticked.includes(item.index)).map((item) => item.index);
   function toggle(index: string) {
@@ -829,7 +829,7 @@ export function IssueKitWindow({ project, deadline: projectDeadline, close, done
         if (!Array.isArray(result.assemblies)) return;
         setKbs(result.assemblies);
         // Отметки остаются, кроме КБ, которые после перечитывания уже нельзя отправить (заявка создана, КБ снята).
-        const open = result.assemblies.filter((item) => !item.request && item.has_items && !item.nothing_to_pick).map((item) => item.index);
+        const open = result.assemblies.filter(canSendKb).map((item) => item.index);
         setTicked((current) => current.filter((index) => open.includes(index)));
       }).catch(() => undefined);
     }
@@ -854,7 +854,7 @@ export function IssueKitWindow({ project, deadline: projectDeadline, close, done
         <label htmlFor="issue-all">{toSend.length === kbs.length ? "Все" : "Все неотправленные"}: {toSend.length} КБ</label>
       </li>}
       {kbs.map((item) => {
-        const sendable = !item.request && item.has_items && !item.nothing_to_pick;
+        const sendable = canSendKb(item);
         const run = item.run ? ` · тираж ${item.run}` : "";
         return <li key={item.index} className={sendable ? undefined : "muted"}>
           {sendable

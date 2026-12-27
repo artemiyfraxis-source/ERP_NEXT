@@ -10,7 +10,7 @@ from datetime import date, datetime
 
 from app.shared.inn import OWN_INNS, inn_valid
 
-from .domain import OWN_COURIER, DeliveryTerms, ShippingValidationError, normalize_phone_input, normalized_name
+from .domain import OWN_COURIER, PICKUP_REFUSAL, DeliveryTerms, ShippingValidationError, normalize_phone_input, normalized_name
 from .normalize_rules import _PICKUP, fix_quotes, normalize_address, normalize_carrier
 
 _INN = re.compile(r"(?i)\bинн[\s:№#.=]*([0-9]{10}(?:[0-9]{2})?)(?!\d)")
@@ -106,7 +106,6 @@ def contact_key(contact: object, phone: object) -> str:
 
 # ТК — фиксированный список (carriers.tsx, владелец 22.10.2026). Самовывоз — способ доставки (`terms`), не ТК и не адрес.
 CARRIERS: tuple[str, ...] = ("СДЭК", "Деловые линии", "Почта России", OWN_COURIER, "Яндекс Доставка")
-PICKUP_REFUSAL = "Самовывоз — способ доставки: укажите его в условиях доставки, а не как {what}"
 LIMITS = {"name": 512, "text": 5000, "consignee": 512, "person": 255, "phone": 128, "comment": 5000}
 LABELS = {"name": "Название", "text": "Адрес", "consignee": "Грузополучатель", "person": "Получатель", "phone": "Телефон",
           "comment": "Комментарий"}

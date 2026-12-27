@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Shipment } from "./api";
 import type { DispatchShipment } from "./productionIntakeApi";
-import { overdue, ShipWithoutDataWindow, useMutate } from "./ShipmentCard";
+import { Banners, BoxesEditor, overdue, ShipWithoutDataWindow, useMutate } from "./ShipmentCard";
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -82,4 +82,30 @@ it("«просрочена» считается по дню цеха: в 23:30 U
   vi.useFakeTimers({ now: new Date("2026-12-10T23:30:00Z") });
   expect(overdue({ ...shipment, deadline: "2026-12-10", status: "Новая" })).toBe(true);
   expect(overdue({ ...shipment, deadline: "2026-12-11", status: "Новая" })).toBe(false);
+});
+
+/** Окно с общими баннерами: слова сервера — из ответа, без отдельного кода у каждого действия. */
+function Window({ value, children }: { value: DispatchShipment; children: (mutate: ReturnType<typeof useMutate>["mutate"]) => React.ReactNode }) {
+  const { error, notice, said, mutate } = useMutate(vi.fn());
+  return <div key={value.id}><Banners error={error} notice={notice} said={said} />{children(mutate)}</div>;
+}
+const yellow = (text: string) => expect(screen.getByText(text).closest(".warning-inline")).toBeInTheDocument();
+
+it("перевыпуск коробов: «брутто меньше нетто» — жёлтой плашкой", async () => {
+  const word = "Место 1: брутто 4 кг меньше нетто 5 кг — проверьте вес";
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ shipment: gappy, warnings: [word] }))));
+  render(<Window value={gappy}>{(mutate) => <BoxesEditor shipment={gappy} busy="" mutate={mutate} onDone={vi.fn()} />}</Window>);
+  fireEvent.click(screen.getByRole("button", { name: "Сформировать" }));
+  expect(await screen.findByText("Отгрузочные документы сформированы")).toHaveClass("success-banner");
+  yellow(word);
+});
+
+it("уехала, но не закрылась: причина сервера рядом с «Отмечена отгруженной»", async () => {
+  const word = "Нельзя закрыть: приложенный файл — не УПД. Замените его на PDF, фото или файл ЭДО";
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ shipment: { ...gappy, status: "Отгружена", not_closed_why: word }, closed: false }))));
+  render(<Window value={gappy}>{(mutate) => <ShipWithoutDataWindow shipment={gappy} gaps={["трек-номер"]} mutate={mutate} close={vi.fn()} />}</Window>);
+  fireEvent.change(screen.getByLabelText("Почему без данных"), { target: { value: "позже" } });
+  fireEvent.click(screen.getByRole("button", { name: "Отметить отгруженной" }));
+  await screen.findByText(/^Отмечена отгруженной без данных/);
+  yellow(word);
 });

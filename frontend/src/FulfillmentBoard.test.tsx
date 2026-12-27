@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FulfillmentPage } from "./FulfillmentPage";
 import type { FulfillmentLine, FulfillmentRequest, Principal } from "./api";
 import { STAFF_PATH, staffResponse } from "./fulfillmentTestStaff";
+import { SCAN_TAIL_MS } from "./scanKeys";
 
 /* Доска «Запросов на комплектацию» и «Выдачи со списанием»: колонки, карточка = проект в колонке, окно, пакетные кнопки.
    Правила колонок — в fulfillmentBoard.test.ts. «Сегодня» — 7.12.2026. */
@@ -58,6 +59,7 @@ afterEach(() => {
   vi.useRealTimers();
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   window.localStorage.removeItem("erp.fulfillment.view");
   window.history.replaceState({}, "", "/");
 });
@@ -217,6 +219,7 @@ it("search narrows the cards and «Просрочено» keeps overdue ones; «
   serve([
     kit("34К.1", "КБ1", "Новая", [line("1")], { deadline: "2026-12-01", requester: "Иванов" }),
     kit("846К.1", "КБ1", "Новая", [line("1")], { deadline: "2026-12-20", requester: "Петров" }),
+    kit("789К.1", "КБ1", "Укомплектован", [bound("1")], { requester: "Сидоров" }),
   ]);
   render(<FulfillmentPage principal={principal} mode="all" />);
   expect(await screen.findByRole("button", { name: /^Открыть 846К\.1( · |$)/ })).toBeInTheDocument();
@@ -227,7 +230,9 @@ it("search narrows the cards and «Просрочено» keeps overdue ones; «
   fireEvent.change(screen.getByLabelText("Поиск по доске или скан ГРН"), { target: { value: "петров" } });
   expect(screen.queryByRole("button", { name: /^Открыть 34К\.1( · |$)/ })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: /^Открыть 846К\.1( · |$)/ })).toBeInTheDocument();
-  expect(within(column("Набирается")).getByText("Ничего не найдено.")).toBeInTheDocument();
+  // Стадия, где заявки есть, а отбор их скрыл, — «ничего не найдено»; пустая и без отбора — узкая полоса, поиск её не трогает.
+  expect(within(column("К выдаче")).getByText("Ничего не найдено.")).toBeInTheDocument();
+  expect(within(column("Набирается")).getByRole("button", { name: "Набирается 0" })).toHaveAttribute("aria-expanded", "false");
 });
 
 it("a column shows the first 20 cards and «ещё N · показать» for the rest; 300 requests render", async () => {
@@ -302,4 +307,182 @@ it("one field searches the board and takes a ГРН scan in any layout: the lot 
   const dialog = await screen.findByRole("dialog", { name: "713К.4" });
   expect(await within(dialog).findByText("PPM.26.000013: Деталь 1 → КБ1 4 шт")).toBeInTheDocument();
   expect(within(dialog).getByRole("button", { name: "отменить" })).toBeInTheDocument();
+});
+
+// ---- обход 26.12.2026 (полоса F27) -----------------------------------------------------------------------------------------
+
+const cardOf = async (name: string | RegExp) => (await screen.findByRole("button", { name })).closest("article") as HTMLElement;
+
+it("work due in two days stands above «Позже» though the shop set no date; without both it says «Дата цеха не задана» (KIT-20)", async () => {
+  const start = (day: string) => ({ workshop_start: { planned_start: `${day}T08:00:00+01:00`, task_id: "t", task_number: "ПЗ-1" } });
+  serve([kit("1К.1", "КБ1", "Новая", [line("1")], { deadline: "2026-12-07" }), kit("2К.1", "КБ1", "Новая", [line("1")], { deadline: "2026-12-09" }),
+    kit("3К.1", "КБ1", "Новая", [line("1")], { deadline: "2026-12-17" }), kit("4К.1", "КБ1", "Новая", [line("1")], { deadline: "2026-12-30", ...start("2026-12-20") })]);
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  await screen.findByRole("button", { name: /^Открыть 1К\.1/ });
+  const heads = within(column("Не начата")).getAllByRole("button").filter((button) => button.hasAttribute("aria-expanded") && button.classList.contains("board-group-head"));
+  expect(heads.map((button) => button.textContent)).toEqual(["▾Срок в ближайшие 2 дня · 2 · 2 КБ", "▾Позже · 1 · 1 КБ", "▾Дата цеха не задана · 1 · 1 КБ"]);
+  expect(heads[0]).toHaveClass("is-soon");
+});
+
+it("an empty stage is a strip that opens to its rule and folds back; «Ждёт поставки» with work is a column; a board without work keeps its columns", async () => {
+  serve([kit("1К.1", "КБ1", "Новая", [line("1")])]);
+  const first = render(<FulfillmentPage principal={principal} mode="all" />);
+  await screen.findByRole("button", { name: /^Открыть 1К\.1/ });
+  fireEvent.click(within(column("Ждёт поставки")).getByRole("button", { name: "Ждёт поставки 0" }));
+  expect(within(column("Ждёт поставки")).getByText(/Здесь будут заявки, где всё оставшееся отмечено «нет на складе»\./)).toBeInTheDocument();
+  fireEvent.click(within(column("Ждёт поставки")).getByRole("button", { name: "Свернуть" }));
+  expect(within(column("Ждёт поставки")).getByRole("button", { name: "Ждёт поставки 0" })).toBeInTheDocument();
+  first.unmount();
+  serve([kit("1К.1", "КБ1", "Недоукомплектован", [absent("1")])]);
+  const second = render(<FulfillmentPage principal={principal} mode="all" />);
+  expect(await within(await screen.findByRole("region", { name: "Ждёт поставки" })).findByRole("button", { name: /^Открыть 1К\.1/ })).toBeInTheDocument();
+  expect(within(column("Ждёт поставки")).getByText("всё оставшееся отмечено «нет на складе»")).toBeInTheDocument();
+  second.unmount();
+  serve([]);
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  expect(await screen.findByText("Новых заявок, где ничего не набрано, нет.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Ждёт поставки 0" })).not.toBeInTheDocument();
+});
+
+it("the card of one request does not repeat its name or number; the card of several КБ names the ready ones (M-3)", async () => {
+  const manual = kit("", "", "Недоукомплектован", [bound("1")], { purpose: "Стенд 5" });
+  const partly = kit("", "", "Недоукомплектован", [bound("1"), line("2")], { purpose: "Стенд 6" });
+  const picked = kit("", "", "Укомплектован", [bound("1")], { purpose: "Стенд 7" });
+  serve([manual, partly, picked, kit("663К.1", "КБ2", "Недоукомплектован", [bound("1")]), kit("663К.1", "КБ8", "Недоукомплектован", [bound("1")])]);
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  const card = await cardOf("Открыть Стенд 5");
+  expect(within(card).getByRole("button", { name: "Передать к выдаче" })).toBeInTheDocument();
+  expect(within(card).getByText("набрано полностью")).toBeInTheDocument();
+  for (const [name, request] of [["Открыть Стенд 5", manual], ["Открыть Стенд 6", partly], ["Открыть Стенд 7", picked]] as const) expect(within(await cardOf(name)).getAllByText(new RegExp(request.number))).toHaveLength(1);
+  expect(within(await cardOf(/^Открыть 663К\.1/)).getByRole("button", { name: "Передать к выдаче: КБ2, КБ8" })).toBeInTheDocument();
+});
+
+it("the card counts positions, not lines: a position from two lots is one, the lots are named beside (KIT-16)", async () => {
+  const second = { ...lot, id: "lot-2", grn: "FRX.26.0000002" };
+  serve([kit("1К.1", "КБ1", "Укомплектован", [bound("1"), line("1b", { article: "A-1", name: "Деталь 1", reserved: "4", lot: second }), line("2", { reserved: "4", lot: { ...lot, id: "lot-3" } })]),
+    kit("2К.1", "КБ1", "Укомплектован", [line("1", { off_book: true }), line("1b", { article: "A-1", name: "Деталь 1", off_book: true })])]);
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  expect(await cardOf(/^Открыть 1К\.1/)).toHaveTextContent(/2\s*позиции, 3\s*партии/);
+  expect(await cardOf(/^Открыть 2К\.1/)).toHaveTextContent(/1\s*позиция/);
+  expect(await cardOf(/^Открыть 2К\.1/)).not.toHaveTextContent(/парти/);
+});
+
+it("«проект отменён» marks the card and refuses nothing; an answer without the field (old server) marks nothing (PRJ-07)", async () => {
+  serve([kit("1К.1", "КБ1", "Новая", [line("1")], { project_cancelled: true } as Partial<FulfillmentRequest>), kit("2К.1", "КБ1", "Новая", [line("1")], { project_cancelled: false } as Partial<FulfillmentRequest>), kit("3К.1", "КБ1", "Новая", [line("1")])]);
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  const card = await cardOf(/^Открыть 1К\.1/);
+  expect(within(card).getByText("проект отменён")).toBeInTheDocument();
+  expect(within(card).getByRole("button", { name: "Набрать…" })).toBeEnabled();
+  expect(screen.getAllByText("проект отменён")).toHaveLength(1);
+});
+
+it("phone: one stage at a time under tabs; a search that empties the chosen stage shows the one with the find; the filters are behind «Отбор»", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.startsWith("(max-width"), media: query, addEventListener: () => {}, removeEventListener: () => {} }));
+  serve([kit("1К.1", "КБ1", "Недоукомплектован", [bound("1"), line("2")]), kit("2К.1", "КБ1", "Укомплектован", [bound("1")]), kit("3К.1", "КБ1", "Готово", [bound("1")], { at_closed: "2026-12-05T10:00:00+01:00" })]);
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  const tabs = await screen.findByRole("tablist", { name: "Стадия" });
+  expect(within(tabs).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Не начата 0", "Набирается 1", "Ждёт поставки 0", "К выдаче 1", "Закрыто 1"]);
+  // Открывается первая стадия, где есть работа.
+  expect(screen.getAllByRole("region").map((region) => region.getAttribute("aria-label"))).toEqual(["Набирается"]);
+  fireEvent.click(within(tabs).getByRole("tab", { name: "Ждёт поставки 0" }));
+  expect(column("Ждёт поставки")).toHaveTextContent("Здесь будут заявки");
+  fireEvent.click(within(tabs).getByRole("tab", { name: "К выдаче 1" }));
+  expect(within(column("К выдаче")).getByRole("button", { name: /^Открыть 2К\.1/ })).toBeInTheDocument();
+  fireEvent.change(screen.getByRole("searchbox", { name: "Поиск по доске или скан ГРН" }), { target: { value: "1К.1" } });
+  expect(within(column("Набирается")).getByRole("button", { name: /^Открыть 1К\.1/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Просрочено/ })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Отбор" }));
+  fireEvent.click(screen.getByRole("button", { name: "Выдано частично 0" }));
+  expect(screen.getByRole("button", { name: "Отбор · 1" })).toHaveAttribute("aria-expanded", "true");
+  fireEvent.click(screen.getByRole("button", { name: "Сбросить" }));
+  expect(within(column("К выдаче")).getByRole("button", { name: /^Открыть 2К\.1/ })).toBeInTheDocument();
+});
+
+/* Сканер по 5 мс туда, где фокус после щелчка мышью; ответ — какие нажатия экран себе забрал. */
+let clock = 50_000;
+function scan(code: string) {
+  clock += 5000;
+  return [...code, "Enter"].map((key) => {
+    clock += 5;
+    const at = (document.activeElement ?? document.body) as HTMLElement;
+    const event = createEvent.keyDown(at, { key });
+    Object.defineProperty(event, "timeStamp", { value: clock });
+    const goes = fireEvent(at, event);
+    if (goes && key === "Enter" && at instanceof HTMLButtonElement) fireEvent.click(at);
+    return !goes;
+  });
+}
+const scans = () => posts.filter((post) => post.path === "/api/issues/scan-grn").map((post) => (post.body as { code: string }).code);
+
+it("a scan after a click on a chip, a group head, in the open «⋯» and on the customer list goes to the reserve and changes nothing else", async () => {
+  serve([kit("1К.1", "КБ1", "Новая", [line("1")], { customer: "ООО Пример" })]);
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  await screen.findByRole("button", { name: /^Открыть 1К\.1/ });
+  const chip = screen.getByRole("button", { name: "Просрочено 0" });
+  chip.focus();
+  scan("PPM.26.000001");
+  await waitFor(() => expect(scans()).toEqual(["PPM.26.000001"]));
+  expect(chip).toHaveAttribute("aria-pressed", "false");
+  // Открытое меню карточки: пункт не нажат, меню закрылось, код ушёл в поле доски.
+  fireEvent.click(await screen.findByRole("button", { name: /Ещё действия/ }));
+  await waitFor(() => expect(document.activeElement).toHaveAttribute("role", "menuitem"));
+  scan("PPM.26.000002");
+  await waitFor(() => expect(scans()).toEqual(["PPM.26.000001", "PPM.26.000002"]));
+  expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  await new Promise((resolve) => setTimeout(resolve, SCAN_TAIL_MS + 10));
+  // Список заказчиков под фокусом: буквы до него не доходят (поиск по букве сменил бы заказчика), стрелка — доходит.
+  const customer = screen.getByRole("combobox", { name: "Заказчик" });
+  customer.focus();
+  expect(scan("PPM.26.000003").every(Boolean)).toBe(true);
+  await waitFor(() => expect(scans()).toEqual(["PPM.26.000001", "PPM.26.000002", "PPM.26.000003"]));
+  expect(customer).toHaveValue("");
+  expect(fireEvent.keyDown(customer, { key: "ArrowDown" })).toBe(true);
+});
+
+it("a menu scan never leaves an open window for the board's field under it", async () => {
+  serve([kit("1К.1", "КБ1", "Новая", [line("1")])]);
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  await screen.findByRole("button", { name: /^Открыть 1К\.1/ });
+  const menu = screen.getByRole("button", { name: /Ещё действия/ });
+  render(<div data-page-window="" />);
+  fireEvent.click(menu);
+  await waitFor(() => expect(document.activeElement).toHaveAttribute("role", "menuitem"));
+  scan("PPM.26.000004");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(scans()).toEqual([]);
+  expect(screen.getByRole("searchbox", { name: "Поиск по доске или скан ГРН" })).toHaveValue("");
+});
+
+it("without the picking right a scan beside the search finds the lot's request, in the Russian layout too; nothing is sent", async () => {
+  serve([kit("1К.1", "КБ1", "Укомплектован", [line("1", { reserved: "4", lot: { ...lot, grn: "PPM.26.000013" } })]), kit("2К.1", "КБ1", "Укомплектован", [bound("1")])]);
+  render(<FulfillmentPage principal={{ ...principal, permissions: { fulfillment: "view", handout: "edit" } }} mode="all" />);
+  await screen.findByRole("button", { name: /^Открыть 1К\.1/ });
+  (document.activeElement as HTMLElement).blur();
+  scan("ЗЗЬю26ю000013");
+  await waitFor(() => expect(screen.getByRole("searchbox", { name: "Поиск по доске" })).toHaveValue("PPM.26.000013"));
+  expect(screen.getByRole("button", { name: /^Открыть 1К\.1/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Открыть 2К\.1/ })).not.toBeInTheDocument();
+  expect(posts).toEqual([]);
+});
+
+it("without the picking right a scan in the Russian layout from the open «⋯» finds the lot too; words typed by hand stay as typed", async () => {
+  serve([kit("1К.1", "КБ1", "Укомплектован", [line("1", { reserved: "4", lot: { ...lot, grn: "PPM.26.000013" } })]), kit("2К.1", "КБ1", "Укомплектован", [bound("1")])]);
+  render(<FulfillmentPage principal={{ ...principal, permissions: { fulfillment: "view", handout: "edit" } }} mode="all" />);
+  await screen.findByRole("button", { name: /^Открыть 1К\.1/ });
+  const field = screen.getByRole("searchbox", { name: "Поиск по доске" });
+  for (const typed of ["2К.1", "нет такой"]) {
+    fireEvent.change(field, { target: { value: typed } });
+    fireEvent.submit((field as HTMLInputElement).form!);
+    expect(field).toHaveValue(typed);
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Сбросить" }));
+  fireEvent.click(screen.getAllByRole("button", { name: /Ещё действия/ })[0]);
+  await waitFor(() => expect(document.activeElement).toHaveAttribute("role", "menuitem"));
+  scan("ЗЗЬю26ю000013");
+  await waitFor(() => expect(field).toHaveValue("PPM.26.000013"));
+  expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Открыть 1К\.1/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Открыть 2К\.1/ })).not.toBeInTheDocument();
+  expect(posts).toEqual([]);
 });

@@ -1,0 +1,44 @@
+/* «История» карточки проекта: один список — когда, что, КБ, было → стало, кто (обход 26.12.2026, PRJ-13 / PRJ-14). */
+.project-history .ph-what { font-weight: 600; }
+.project-history .ph-kb, .project-history .ph-numbers { white-space: nowrap; }
+.project-history .ph-change { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.4; }
+.project-history .ph-numbers { white-space: normal; font-variant-numeric: tabular-nums; }
+.project-history .ph-was { color: var(--muted-foreground); }
+.project-history .ph-now { font-weight: 600; }
+.project-history .ph-change ul { margin: 2px 0 0; padding-left: 16px; white-space: normal; }
+.project-history .ph-change li + li { margin-top: 2px; }
+.project-history .ph-rest { min-height: 0; height: auto; padding: 4px 0 2px; }
+.project-history table.grid > tbody > tr > td { vertical-align: top; }
+.ph-list-head { margin: 0 0 8px; }
+.ph-list { margin: 0; padding-left: 18px; line-height: 1.45; overflow-wrap: anywhere; }
+.ph-list li + li { margin-top: 6px; }
+/* Итог последнего действия карточки: одна плашка, закрывается крестиком; удача того же действия сама убирает ошибку (PRJ-18). */
+.kit-outcome { position: relative; margin-bottom: 12px; }
+.kit-outcome > :is(.error-banner, .success-banner, .warning-banner) { margin: 0; padding-right: 48px; overflow-wrap: anywhere; }
+.kit-outcome-close { position: absolute; top: 3px; right: 6px; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--foreground); font-size: 18px; line-height: 1; cursor: pointer; }
+.kit-outcome-close:hover { background: color-mix(in srgb, var(--foreground) 8%, transparent); }
+.kit-outcome-close:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+/* Окно «Удалить проект»: что уйдёт и что останется — двумя короткими списками (PRJ-20). */
+.kit-delete-lists h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+.kit-delete-lists ul { margin: 0 0 12px; padding-left: 18px; line-height: 1.45; }
+.kit-delete-lists p { margin: 0; }
+@media (pointer: coarse) {
+  .kit-outcome-close { top: 0; right: 0; width: 44px; height: 44px; }
+  .kit-outcome > :is(.error-banner, .success-banner, .warning-banner) { padding-right: 52px; min-height: 44px; }
+  .project-history .ph-rest { min-height: 44px; }
+}
+/* Телефон: карточка записи читается сверху вниз — «что» и время, КБ, текст, кто; без подписей колонок слева. */
+@media (max-width: 720px) {
+  .project-history .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n) { grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; }
+  .project-history .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n) > td:not(.empty) { display: block; grid-column: 1 / -1; order: 4; padding: 1px 0; text-align: left; }
+  .project-history .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n) > td:has(.cell-empty) { display: none; }
+  .project-history .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n) > td::before { content: none; }
+  .project-history .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n) > td[data-label="Что"] { grid-column: 1; order: 1; }
+  .project-history .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n) > td.key { grid-column: 2; order: 2; padding: 1px 0; font-size: 13px; font-weight: 400; color: var(--muted-foreground); }
+  .project-history .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n) > td[data-label="КБ"] { order: 3; font-weight: 600; }
+  .project-history .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n) > td[data-label="Кто"] { order: 5; color: var(--muted-foreground); font-size: 13px; }
+  /* Комментарий в несколько строк остаётся многострочным и в карточке. */
+  .project-history .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n) > td :is(.ph-change, .ph-change > span) { white-space: pre-wrap; }
+}
+/* «Записать комментарий» — вровень с полем. */
+.kit-card .kit-journal-form > button { min-height: 38px; }

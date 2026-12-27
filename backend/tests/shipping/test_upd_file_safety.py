@@ -1,4 +1,4 @@
-"""Отправка: файл УПД с подменённым типом скачивается, а не открывается страницей в origin ERP (audit F04)."""
+"""Отправка: SVG под именем PDF не принимается, а сохранённый раньше скачивается, не открываясь страницей в origin ERP (audit F04)."""
 
 from sqlalchemy import update
 
@@ -15,10 +15,15 @@ def test_svg_named_pdf_is_served_as_a_download_old_rows_too(shipping_api):
     client = shipping_api
     good = _stocked(client, accepted="5")
     shipment = _shipment(client, [{"good_id": good["id"], "quantity": "5"}], upd_type="БУМАГА", upd_number="17")
-    uploaded = _upload(client, shipment, content=SVG, name="upd.pdf")
+    refused = _upload(client, shipment, content=SVG, name="upd.pdf")
+    assert refused.status_code == 422 and "не файл УПД" in refused.json()["detail"]
+    uploaded = _upload(client, shipment, name="upd.pdf")
     assert uploaded.status_code == 200, uploaded.text
     url = uploaded.json()["shipment"]["upd_url"]
 
+    with app.state.shipping_uow_factory() as uow:  # a row from before the content check
+        uow.session.execute(update(ShippingFileRow).values(content=SVG, content_type="application/octet-stream"))
+        uow.commit()
     fresh = client.get(url)
     with app.state.shipping_uow_factory() as uow:  # a row from before the fix keeps the uploader's MIME
         uow.session.execute(update(ShippingFileRow).values(content_type="image/svg+xml"))

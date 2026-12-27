@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { serverWords } from "./ServerSaid";
+import { notClosed, serverWords } from "./ServerSaid";
 
 /* Слова сервера («перепечатайте PL…», «прежняя доставка осталась в…») — просьба что-то сделать. На экранах отгрузки они стоят
    отдельной жёлтой плашкой, каждое своей строкой (`ServerSaid`), а не внутри зелёной строки успеха. Тест перечисляет по
@@ -31,7 +31,7 @@ const raw = (text: string) => /\.warnings?\b/.test(text) || /\{[^{}]*\bwarnings?
 const glued = (text: string) => /\b(?:said|serverWords\([^)]*\))[^\n;]{0,40}\.join\(/.test(text) || /\$\{[^}\n]*\b(?:said|serverWords)\b/.test(text);
 
 it("запросы отгрузки, в ответе которых есть слова сервера", () => {
-  expect(wordy.sort()).toEqual(["create", "head", "projectShip", "saveAddressee", "saveDispatch"]);
+  expect(wordy.sort()).toEqual(["boxes", "create", "head", "projectShip", "saveAddressee", "saveDispatch", "saveItemAddressee", "saveItemAddressees"]);
   expect(screens.map(([name]) => name)).toEqual(expect.arrayContaining(["DispatchCard.tsx", "IntakeCardWindow.tsx", "IntakeShipmentInfo.tsx", "PackWindow.tsx", "ProductionIntakePage.tsx", "ProjectData.tsx", "ShipmentData.tsx", "ShipmentDataTable.tsx"]));
 });
 
@@ -63,6 +63,22 @@ it("молчать о словах при сохранении отправки 
 it("охрана ловит то, что ловить должна", () => {
   for (const text of ["setNotice(answer.warnings.join(\" \"))", "const { shipment, warnings } = await shippingApi.head(id, {});", "const { warning } = await send(true);"]) expect(raw(text)).toBe(true);
   for (const text of ["setNotice(`Упаковано. ${said.join(\". \")}`)", "setNote(serverWords(answer).join(\". \"))", "`${[...said].map((text) => text)}`"]) expect(glued(text)).toBe(true);
+});
+
+it("почему отправка не закрылась — тоже слово сервера: из ответа и из самой отправки", () => {
+  const shipment = { status: "Отгружена", not_closed_why: "не УПД" };
+  expect(serverWords({ shipment, warnings: ["а"] })).toEqual(["а", "не УПД"]);
+  expect(notClosed(shipment)).toEqual(["не УПД"]);
+  for (const silent of [{ shipment: { status: "Закрыта" } }, { shipment: null }]) expect(serverWords(silent)).toEqual([]);
+});
+
+/* Отправку закрывают или правят её № УПД и трек: `documents`, `ship`, файл УПД, история. Ответ разбирает `serverWords` или
+   общее сохранение, а причину, оставшуюся в самой отправке, — `notClosed`. */
+it("каждый экран, который может закрыть отправку, показывает, почему она не закрылась", () => {
+  const closing = /\b(?:shippingApi\.(?:documents|correctHistory|action)\([^)]*(?:"ship"|payload|\{)|shippingApi\.shipWithoutData\b|attachUpdFile\(|saveShipment\()/;
+  const found = screens.filter(([, text]) => closing.test(text)).map(([name]) => name);
+  expect(found.sort()).toEqual(["IntakeShipmentInfo.tsx", "PackWindow.tsx", "ProductionIntakePage.tsx", "ShipmentCard.tsx", "ShipmentData.tsx", "ShipmentDataTable.tsx", "shipmentSaves.ts"]);
+  for (const name of found) expect([name, /\bserverWords\(|\bnotClosed\(|\bsaveShipment\(/.test(files[name])]).toEqual([name, true]);
 });
 
 it("ответ с `warnings`, с одиночным `warning` и прежний без них", () => {
