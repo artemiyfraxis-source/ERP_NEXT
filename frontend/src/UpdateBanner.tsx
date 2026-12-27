@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { STALE_BUILD_EVENT } from "./ErrorBoundary";
+import { askServerBuild, rememberBuild, STALE_BUILD_EVENT } from "./ErrorBoundary";
 import { hasUnsentDrafts } from "./formDrafts";
 import { formatServerDateTime, parseServerTime } from "./serverTime";
 
@@ -82,13 +82,15 @@ export function UpdateBanner({ pollMs = POLL_MS, idleMs = IDLE_MS }: { pollMs?: 
     const stopCounting = countWrites();
     let pending = false;
     let cancelled = false;
-    // A chunk of the old build failed (ErrorBoundary.watchStaleBuild): a newer build is on the server.
-    const stale = () => { pending = true; };
+    // A chunk failed (ErrorBoundary.watchStaleBuild): a newer build is on the server. Only while the server answers —
+    // offline the reload would put the browser's error page over the ERP.
+    const stale = () => { void askServerBuild().then((build) => { if (!cancelled && build !== "down") pending = true; }); };
     window.addEventListener(STALE_BUILD_EVENT, stale);
 
     void fetchVersion().then((current) => {
       if (cancelled || !current) return;
       loaded.current = current.version;
+      rememberBuild(current.version);
       if (readSeen() !== current.version && current.news?.length) setShown(current);
       else writeSeen(current.version);
     });

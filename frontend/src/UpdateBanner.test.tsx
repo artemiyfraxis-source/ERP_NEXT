@@ -134,6 +134,20 @@ describe("UpdateBanner", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(reload).toHaveBeenCalled();
   });
+
+  it("a chunk that failed for want of a connection does not reload into the browser's error page", async () => {
+    vi.useFakeTimers();
+    const reload = vi.fn();
+    vi.stubGlobal("location", { ...window.location, reload });
+    serve([{ version: "v1", news: [] }]);
+    render(<UpdateBanner pollMs={60_000} idleMs={3000} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));
+    act(() => { window.dispatchEvent(new Event("erp:stale-build")); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(reload).not.toHaveBeenCalled();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
 });
 
 describe("UpdateFailure", () => {

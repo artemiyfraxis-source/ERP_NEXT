@@ -1,16 +1,43 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { hasUnsentDrafts } from "./formDrafts";
 import { wallParts } from "./serverTime";
 
 // After a release the server holds only the new build's hashed chunks: a tab opened before it gets 404 for the
 // section it opens next, the lazy import rejects and React unmounts everything — a white page, menu included
-// (audit SHELL-01, 08.12.2026). A section that did not open holds nothing typed: reload it once onto the new build;
-// a second failure within a minute shows the message.
+// (audit SHELL-01, 08.12.2026). A section that did not open holds nothing typed: reload it once onto the new build —
+// only when the server answers (offline the browser's own error page would replace the ERP) and no unsent form of
+// another section waits in the shell. Otherwise, and on a second failure within a minute, the message and its button.
 const RELOAD_KEY = "erp.staleBuildReloadAt";
 const RELOAD_GUARD_MS = 60_000;
 /** Fired on window when a chunk of an older build failed: UpdateBanner reloads the tab once it is safe. */
 export const STALE_BUILD_EVENT = "erp:stale-build";
 
-const CHUNK_ERROR = /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Unable to preload CSS/i;
+// The last two: the legacy bundle (ТСД, Chrome 70) loads through SystemJS — #3 the script, #7 the fetch failed.
+const CHUNK_ERROR = /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Unable to preload CSS|systemjs\/blob\/main\/docs\/errors\.md#[37](?!\d)/i;
+
+let runningBuild: string | null = null;
+/** The build this tab runs — UpdateBanner read it from `/version.json` when the page opened. */
+export function rememberBuild(version: string) { runningBuild = version; }
+
+export type ServerBuild = "down" | "same" | "new";
+/** Why a chunk did not load: the server is silent, it still serves this tab's build, or a newer one (also when it cannot
+ *  be told apart: no `version.json`). */
+export async function askServerBuild(): Promise<ServerBuild> {
+  try {
+    const response = await fetch("/version.json", { cache: "no-store" });
+    if (response.status >= 500) return "down";
+    const body = response.ok ? await response.json().catch(() => null) as { version?: unknown } | null : null;
+    return runningBuild !== null && body?.version === runningBuild ? "same" : "new";
+  } catch {
+    return "down";
+  }
+}
+
+const CHUNK_TEXT: Record<ServerBuild, string> = {
+  new: "Вышла новая версия — обновите страницу",
+  same: "Раздел не загрузился. Обновите страницу.",
+  down: "Раздел не загрузился: ERP не отвечает. Когда связь вернётся, обновите страницу.",
+};
 
 export function isChunkLoadError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? "");
@@ -43,7 +70,7 @@ export function watchStaleBuild(target: Window = window): () => void {
 }
 
 type Props = { children: ReactNode; resetKey?: string };
-type State = { error: unknown; at: Date | null };
+type State = { error: unknown; at: Date | null; build: ServerBuild | null };
 
 const pad = (value: number) => String(value).padStart(2, "0");
 /** «22.12 15:05:30» по часам цеха — так же, как время в журналах сервера. */
@@ -55,28 +82,40 @@ const stamp = (at: Date) => {
 // Wraps the routed content inside the frame: the menu stays, the section shows why it is empty. Inner boundaries
 // (the harness editor's) catch their own errors first; this one only gets what would otherwise blank the app.
 export class SectionErrorBoundary extends Component<Props, State> {
-  state: State = { error: null, at: null };
+  state: State = { error: null, at: null, build: null };
+  private alive = false;
 
   static getDerivedStateFromError(error: unknown): State {
-    return { error, at: new Date() };
+    return { error, at: new Date(), build: null };
   }
+
+  componentDidMount() { this.alive = true; }
+
+  componentWillUnmount() { this.alive = false; }
 
   componentDidCatch(error: unknown, info: ErrorInfo) {
     console.error("ERP: раздел не открылся", error, info.componentStack);
-    if (isChunkLoadError(error)) reloadOnceForStaleBuild();
+    if (!isChunkLoadError(error)) return;
+    void askServerBuild().then((build) => {
+      // Another section was opened meanwhile: the late answer neither writes there nor reloads.
+      if (!this.alive || this.state.error !== error) return;
+      this.setState({ build });
+      if (build !== "down" && !hasUnsentDrafts()) reloadOnceForStaleBuild();
+    });
   }
 
   componentDidUpdate(previous: Props) {
-    if (this.state.error && previous.resetKey !== this.props.resetKey) this.setState({ error: null, at: null });
+    if (this.state.error && previous.resetKey !== this.props.resetKey) this.setState({ error: null, at: null, build: null });
   }
 
   render() {
-    const { error, at } = this.state;
+    const { error, at, build } = this.state;
     if (!error) return this.props.children;
     if (isChunkLoadError(error)) {
       return (
         <section className="page section-error">
-          <p className="error-banner" role="alert">Раздел не открылся. Обновите страницу.</p>
+          {/* Until the server answers: the reason is not yet known. */}
+          {build ? <p className="error-banner" role="alert">{CHUNK_TEXT[build]}</p> : <p className="empty">Загрузка…</p>}
           <button type="button" className="primary" onClick={() => window.location.reload()}>Обновить страницу</button>
         </section>
       );
