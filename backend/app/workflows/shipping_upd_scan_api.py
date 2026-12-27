@@ -16,7 +16,9 @@ right — the manager (`pm`) has no warehouse right. Every route is scoped to a 
   file somebody changed since and this document would replace is held — `{status: "held", changes: [{field, before, after,
   changed, by, at}]}`, nothing written; `agreed: true` — the person saw the list (the version still holds what he saw).
   With `seen` a different № is replaced only by an answer that names it: `number: "replace"` with `asked` — the № the
-  person was shown. A closed or cancelled shipment is refused before any question."""
+  person was shown. A closed or cancelled shipment is refused before any question.
+  A sheet that is no УПД among the document's (`warehouse.scan_foreign`): the file is attached, but no №, date or invoice of
+  the reading is written, whatever the request says; `remark` names the sheet and what was read of the others."""
 
 from __future__ import annotations
 
@@ -45,7 +47,9 @@ from app.modules.shipping.domain import Shipment, ShipmentStatus, UpdType
 from app.modules.shipping.infrastructure import ShippingFileRow
 from app.modules.warehouse import scan_jobs_api
 from app.modules.warehouse.api import warehouse_uow_factory
-from app.modules.warehouse.receipts_application import scan_file, scan_file_id
+from app.modules.warehouse.receipts_application import scan_file, scan_file_id, scan_recognition
+from app.modules.warehouse.scan_foreign import set_aside
+from app.modules.warehouse.scan_reading import Aside, reading_from_json
 from app.shared.clock import shop_now
 from app.shared.http_auth import Principal
 from app.shared.persistence import AuditEventRow
@@ -166,6 +170,19 @@ def _held(shipment: Shipment, payload: ApplyInput, take: bool, kind: UpdType, uo
                 for field, before, after, changed in replaced]
 
 
+def _strange(warehouse: Callable, file_id: UUID) -> Aside | None:
+    reading = reading_from_json(scan_recognition(warehouse(), file_id))
+    return set_aside(reading).aside if reading is not None else None
+
+
+def _remark(aside: Aside) -> str:
+    """Why the № and the date were not written, and what the person may type himself."""
+    own = aside.own.found
+    read = f"№ {own.upd_number}" + (f" от {own.upd_date:%d.%m.%Y}" if own.upd_date else "") if own.upd_number else ""
+    return f"{aside.words}: файл приложен целиком, № и дата из него не внесены" + (
+        f". На остальных листах прочитано: {read} — впишите в карточке, если верно" if read else "")
+
+
 def _apply(shipment_id: UUID, payload: ApplyInput, principal: Principal, now: datetime, warehouse: Callable,
            uow_factory: Callable) -> dict:
     file_id = scan_file_id(payload.scan_file)
@@ -181,6 +198,8 @@ def _apply(shipment_id: UUID, payload: ApplyInput, principal: Principal, now: da
         raise HTTPException(status_code=409, detail="Отгрузка изменилась после загрузки формы")
     if shipment.status in (ShipmentStatus.CLOSED, ShipmentStatus.CANCELLED):  # no question about what cannot be written
         raise HTTPException(status_code=422, detail=NOT_EDITABLE)
+    if (aside := _strange(warehouse, file_id)) is not None:
+        payload = payload.model_copy(update={"upd_number": "", "upd_date": None, "invoice_number": "", "number": None})
     found = payload.upd_number.strip()
     current = shipment.upd_number.strip()
     take = payload.number != "keep" and bool(found)
@@ -224,7 +243,8 @@ def _apply(shipment_id: UUID, payload: ApplyInput, principal: Principal, now: da
             invoice = typed
     with uow_factory() as uow:
         fresh = uow.shipments.get(shipment_id) or attached
-    return {"status": "applied", "shipment": shipping.shipment_answer(fresh, uow_factory), "invoice": invoice}
+    return {"status": "applied", "shipment": shipping.shipment_answer(fresh, uow_factory), "invoice": invoice,
+            **({"remark": _remark(aside)} if aside is not None else {})}
 
 
 @router.post("/apply")

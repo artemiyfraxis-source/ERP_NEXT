@@ -30,9 +30,10 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from io import BytesIO
 from uuid import UUID
 
 from fastapi import Request
@@ -58,9 +59,11 @@ from .receipts_application import (
     EDO_KINDS,
     moment,
     scan_file,
+    scan_labels,
     scan_recognition,
     upd_llm_settings,
 )
+from .scan_foreign import merge_sheets, set_aside
 from .scan_jobs import (
     DONE, ScanJob, ScanJobRow, add_done_job, being_read, get_job, pickup_try_lock, pickups_since, recognition_lock,
     recognition_try_lock, save_result, start_attempt, stored_result,
@@ -72,7 +75,6 @@ from .scan_reading import (
     ScanReading,
     better_reading,
     failure,
-    merge_readings,
     read_scan,
     reading_from_json,
     reading_json,
@@ -129,9 +131,19 @@ def recognised_dict(found: RecognisedUpd) -> dict:
 
 
 def scan_answer(sources: ScanSources, link: str, reading: ScanReading) -> dict:
-    """What «Отсканировать УПД» answers for a read scan. Blocking (the registries) — off the event loop. A seller's
-    ИНН failing its check digits is put right by the supplier directory or left out (`workflows.seller_inn`) — the
-    note says which."""
+    """What «Отсканировать УПД» answers for a read scan. A sheet that is no УПД among the document's (`scan_foreign`): the
+    answer is of the others, `foreign` names it and carries its rows — such an answer is a question, never placed."""
+    aside = set_aside(reading).aside
+    if aside is None:
+        return _answer(sources, link, reading)
+    return {**_answer(sources, link, aside.own), "foreign": {
+        "words": aside.words, "places": list(dict.fromkeys(aside.places)), "everything": aside.everything,
+        "rows": [{**line_answer(line), "sheet": place} for place, line in aside.rows]}}
+
+
+def _answer(sources: ScanSources, link: str, reading: ScanReading) -> dict:
+    """Blocking (the registries) — off the event loop. A seller's ИНН failing its check digits is put right by the supplier
+    directory or left out (`workflows.seller_inn`) — the note says which."""
     found, note = reading.found, reading.note
     inn = seller_inn(sources.purchasing, found.inn, found.supplier)
     found = replace(found, inn=inn.inn)
@@ -374,6 +386,9 @@ def _read_again(uow_factory: Callable[[], UnitOfWork], file_id: UUID, config: Ca
         if not started:
             raise RuntimeError(BROKEN_OFF)
         new = _read_file(uow_factory, file_id, config)
+        kept = reading_from_json(scan_recognition(uow_factory(), file_id))
+        if kept is not None and kept.aside is not None:  # a glued file: its strangers keep the sheets' names
+            new = set_aside(new, lambda: item_types(uow_factory()), sheets=kept.aside.sheets)
     except Exception:  # noqa: BLE001 — the old reading is still there
         old = reading_from_json(scan_recognition(uow_factory(), file_id))
         if old is None:
@@ -415,6 +430,22 @@ def pick_up_lost(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, no
     return None
 
 
+def _sheets(uow_factory: Callable[[], UnitOfWork], files: Sequence[UUID]) -> list[tuple[str, int]]:
+    """The file name and the page count of each sheet of a merge."""
+    names = scan_labels(uow_factory(), files)
+    return [(names.get(file_id, ("", ""))[0], _page_count(uow_factory, file_id)) for file_id in files]
+
+
+def _page_count(uow_factory: Callable[[], UnitOfWork], file_id: UUID) -> int:
+    from pypdf import PdfReader
+
+    found = scan_file(uow_factory(), file_id)
+    try:
+        return len(PdfReader(BytesIO(found[1])).pages) if found else 1
+    except Exception:  # noqa: BLE001 — pypdf raises many types; the merge itself has read the file
+        return 1
+
+
 def recognise_job(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, job: ScanJob,
                   pages: list[UUID] | None = None, now: datetime | None = None, *, picked_up: bool = False) -> bool:
     """The background task: the done job's file read (or, for a merge, its sheets' kept readings combined), the
@@ -448,10 +479,11 @@ def recognise_job(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, j
                 raise RuntimeError(BROKEN_OFF)
             elif pages:
                 readings = [sheet_reading(uow_factory, page, config) for page in pages]
-                kept = keep_reading(uow_factory(), job.file_id, merge_readings(readings, item_types(uow_factory())), in_time)
+                merged = merge_sheets(readings, lambda: _sheets(uow_factory, pages), item_types(uow_factory()))
+                kept = keep_reading(uow_factory(), job.file_id, merged, in_time)
             else:
                 kept = file_reading(uow_factory, job.file_id, config, in_time)
-            answer = scan_answer(sources, link, kept.reading)
+            answer = scan_answer(sources, link, set_aside(kept.reading, lambda: item_types(uow_factory())))
             answer = {**answer, "note": ". ".join(filter(None, (kept.remark, answer["note"]))),
                       **({"settled": True} if kept.settled else {}),
                       **({"reread": {"shown": kept.shown, "rows": kept.rows, "rows_before": kept.rows_before}} if job.reread else {})}

@@ -166,6 +166,17 @@ it("следующая страница: сверяется с тем, что в
   expect(applied[1]).toMatchObject({ seen: { upd_number: "77", upd_url: "/f" } });
 });
 
+it("среди листов — не УПД: файл приложен, № и дата нет, сказано почему", async () => {
+  show(shipment({ upd_number: "12" }));
+  const remark = "Лист 2 «счёт.pdf» — не УПД: файл приложен целиком, № и дата из него не внесены";
+  reply = () => json({ status: "applied", invoice: "", shipment: shipment({ version: 6, upd_number: "12", upd_url: "/f" }), remark });
+  await arrives({ ...read(), foreign: { words: "Лист 2 «счёт.pdf» — не УПД" } } as never);
+  expect(await screen.findByText("Скан УПД приложен, № и дата не внесены")).toHaveClass("success-banner");
+  expect(screen.getByText(remark).closest(".warning-inline")).toBeInTheDocument();
+  expect(screen.queryByText(/№ 77 внесён/)).toBeNull();
+  expect(applied).toHaveLength(1);
+});
+
 it("окно закрыли, пока документ читался: сканирование остановлено, поздний ответ отправку не трогает", async () => {
   const { close, onApplied } = show();
   fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }));

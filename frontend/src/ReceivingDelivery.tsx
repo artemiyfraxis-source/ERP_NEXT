@@ -14,7 +14,7 @@ import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
 import { PageWindow } from "./PageWindow";
 import { ScanDeviceLine, useScanDevice } from "./ScanAgent";
 import { useCanAct, useCanScan } from "./rights";
-import { NewReading, ReplaceQuestion, ScanReadingLines, readingPrint, rereadResult, scanTrouble, useScanReread, type ReadScan } from "./scanReread";
+import { NewReading, ReplaceQuestion, ScanReadingLines, ownSheets, readingPrint, rereadResult, rowsPrint, scanTrouble, useScanReread, type ReadScan } from "./scanReread";
 import { HandKey } from "./VnaHandKey";
 import { ConfirmQuantity } from "./ConfirmQuantity";
 import { useConfirm } from "./useConfirm";
@@ -639,6 +639,7 @@ export function UpdDeliveryWindow({ group, start, taken = false, onClose, onSent
     setReading(answer);
     setFresh(null);
     if (answer.settled) reread.say({ file: answer.scan_file, ...rereadResult(answer, false) });
+    else if (answer.foreign) { setEmpty(""); setFresh({ answer, text: "", offer: false }); }
     else void propose(answer, pages, false);
   });
   // whoever accepts the delivery by hand may have its scan read again
@@ -696,16 +697,25 @@ export function UpdDeliveryWindow({ group, start, taken = false, onClose, onSent
     setFresh(null);
     reread.say(said);
     setReading(answer);
+    if (answer.foreign) { setFresh({ answer, text: "", offer: false }); return; } // a sheet is no УПД: a question, nothing is filled
     if (open && readingPrint(answer) === readingPrint(open.scan)) return;
     // the warehouse window's rule: nothing was laid yet — filled at once; laid rows give way only after a yes
     if (!open || (!open.scan.lines.length && !dirtyRef.current)) await refill(answer, said.text);
     else setFresh({ answer, text: said.text, offer: answer.lines.length > 0 });
   }
 
+  /** «Внести остальное»: the delivery of the УПД's own sheets — at once when none is filled yet, else by the same yes. */
+  async function placeOwn(answer: ReadScan) {
+    const open = deliveryRef.current;
+    if (open && (open.scan.lines.length || dirtyRef.current)) { setFresh({ answer, text: answer.foreign?.words ?? "", offer: true }); return; }
+    setFresh(null);
+    await refill(ownSheets(answer), "");
+  }
+
   async function applyOffer(answer: ReadScan, text: string) {
     const open = deliveryRef.current;
     if (await confirm({ title: "Заполнить по новому чтению?", text: "Введённое в этой поставке не проведено — оно пропадёт.", action: "Заполнить заново", danger: true })
-      && deliveryRef.current === open) await refill(answer, text, true);
+      && deliveryRef.current === open) await refill(ownSheets(answer), text, true);
   }
 
   const phone = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
@@ -715,9 +725,13 @@ export function UpdDeliveryWindow({ group, start, taken = false, onClose, onSent
   const trouble = scanned ? scanTrouble(scanned) : "";
   const besideShown = Boolean(fresh && (takenRef.current || !fresh.offer));
   const asking = fresh?.offer && delivery && !takenRef.current && !dirty && !sending.current && !matching && !confirmWindow ? fresh : null;
+  const own = fresh?.answer.foreign && !fresh.answer.foreign.everything && fresh.answer.lines.length ? fresh.answer : null;
+  const ownLaid = Boolean(own && delivery && rowsPrint(own.lines) === rowsPrint(delivery.scan.lines));
+  const ownFree = Boolean(own) && !ownLaid && !takenRef.current && !matching && !reread.running;
   const readingLines = <>
     <ScanReadingLines reread={reread} file={rereadable} trouble={trouble} others={!canReread && !edo && Boolean(scan.lost || trouble)} said={!besideShown} />
-    {fresh && (besideShown ? <NewReading answer={fresh.answer} text={fresh.text} />
+    {fresh && (besideShown ? <NewReading answer={fresh.answer} text={fresh.text} ending={ownLaid ? "Строки остальных листов уже в поставке" : undefined}
+      onPlace={ownFree ? () => void placeOwn(fresh.answer) : undefined} />
       : dirty && !reread.running && <p className="upd-match-note">Введённое вами не заменено.{" "}
         <button type="button" className="secondary small" disabled={matching} onClick={() => void applyOffer(fresh.answer, fresh.text)}>Заполнить по новому чтению…</button></p>)}
   </>;
@@ -775,7 +789,7 @@ export function UpdDeliveryWindow({ group, start, taken = false, onClose, onSent
       {asking && delivery && <ReplaceQuestion count={delivery.scan.lines.length} answer={asking.answer} text={asking.text}
         also="Отметки и количества поставки заполнятся по ним."
         onKeep={() => setFresh({ ...asking, offer: false })}
-        onReplace={() => { setFresh({ ...asking, offer: false }); void refill(asking.answer, asking.text); }} />}
+        onReplace={() => { setFresh({ ...asking, offer: false }); void refill(ownSheets(asking.answer), asking.text); }} />}
       {confirmWindow}
     </PageWindow>
   );

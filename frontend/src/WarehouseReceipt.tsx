@@ -13,7 +13,7 @@ import { UpdDeliveryWindow, pluralLines, type UpdDelivery } from "./ReceivingDel
 import { expectedBanner } from "./receivingByUpdLogic";
 import { ScanDeviceLine, useScanAgent } from "./ScanAgent";
 import { useCanAct, useCanScan } from "./rights";
-import { NewReading, ReplaceQuestion, ScanReadingLines, keepUnanswered, readingPrint, rereadResult, rowsPrint, rowsWord, scanTrouble, useScanReread, type ReadScan } from "./scanReread";
+import { NewReading, ReplaceQuestion, ScanReadingLines, keepUnanswered, ownSheets, readingPrint, rereadResult, rowsPrint, rowsWord, scanTrouble, useScanReread, type ReadScan } from "./scanReread";
 import { sheetsRefusal, unglued, type LostScan } from "./useUpdScan";
 import { HandKey } from "./VnaHandKey";
 import { SuggestInput } from "./SuggestInput";
@@ -457,6 +457,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     const pages = [...scanPagesRef.current, ...results.map((result) => result.scan_file)];
     if (pages.length < 2) {
       setScanPages(pages);
+      if (results[0].foreign && !results[0].settled) { putAside(results[0]); return; }
       applyScanResult(results[0]);
       scanLinesRef.current = (results[0].lines ?? []).length;
       if (!results[0].settled) checkExpected(results[0], pages.length, false);
@@ -464,6 +465,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     }
     const merged = await glue(pages, results, run);
     setScanPages(pages);
+    if (merged.foreign && !merged.settled) { putAside(merged); return; }
     const all = merged.lines ?? [];
     const known = Math.min(scanLinesRef.current, all.length);
     linesRef.current = refreshDoubts(linesRef.current, all.slice(0, known));
@@ -474,6 +476,26 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     setFresh((shown) => shown && { answer: merged, text: `Прочитаны все листы: ${rowsWord(all.length)}`, tone: "ok", offer: false,
       ending: "В таблицу добавлены только строки нового листа — остальные сверьте с чтением" });
     checkExpected(merged, pages.length, false);
+  }
+
+  /** A sheet of the document is no УПД: the file is attached, nothing of the reading goes into the header or the rows — it
+   *  stands beside as a question, whatever way the document came in. */
+  function putAside(answer: ReadScan) {
+    scanFileRef.current = answer.scan_file;
+    setScanFile(answer.scan_file);
+    setTrouble({ file: answer.scan_file, text: scanTrouble(answer) });
+    setScanNote("");
+    setFresh({ answer, text: "", tone: "warn", offer: false });
+  }
+
+  /** «Внести остальное»: the header and rows of the УПД's own sheets, by the rule of any reading: into an empty table at
+   *  once, in place of untouched rows after a yes. */
+  function placeOwn(answer: ReadScan) {
+    const rule = ruleNow();
+    if (scanFileRef.current !== answer.scan_file || rule === "keep") return;
+    if (rule === "ask") { setFresh((shown) => shown && { ...shown, offer: true }); return; }
+    setFresh(null);
+    layReading(ownSheets(answer));
   }
 
   /** The sheets as one document, read. It failing, the last sheet stays known with its reading: «Прочитать заново» glues
@@ -534,6 +556,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     setScanFile(answer.scan_file);
     const said = rereadResult(answer, earlier, linesRef.current.filter((line) => !isEmptyLine(line)).length);
     if (answer.settled) { reread.say({ file: answer.scan_file, ...said }); return; }
+    if (answer.foreign) { putAside(answer); return; }
     const rule = ruleNow();
     const rows = (answer.lines ?? []).length;
     setFresh(null);
@@ -569,8 +592,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     noneLaid();
     setPlaceRow(null);
     setFresh(null);
-    layReading(answer);
-    reread.say({ file: answer.scan_file, text, tone });
+    layReading(ownSheets(answer));
+    if (text) reread.say({ file: answer.scan_file, text, tone });
   }
 
   /** «Эти позиции ожидаются в Приёмке»: the whole document laid over the waiting list (a storekeeper without the
@@ -1416,6 +1439,11 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     </div>;
   }
   const pick = (code: string) => { if (placeRow !== null) patchLine(placeRow, (line) => editCell(line, "place", code)); };
+  // a document with a sheet that is no УПД: may its other sheets go into this table, and what to say when they may not
+  const own = fresh?.answer.foreign && !fresh.answer.foreign.everything && fresh.answer.lines.length ? fresh.answer : null;
+  const ownRule = own ? rereadRule(lines, laidRef.current, delivered()) : "keep";
+  const ownLaid = Boolean(own) && ownRule === "ask" && rowsPrint(own?.lines) === tableReading.current?.rows;
+  const ownEnding = !own ? undefined : ownLaid ? "Строки остальных листов уже в таблице" : ownRule === "keep" ? "Таблица уже начата: недостающее внесите вручную" : undefined;
   const offering = fresh?.offer && rereadRule(lines, laidRef.current, delivered()) === "ask" ? fresh : null;
   const subtitle = [oldOnly ? "старые остатки, без документов" : scanEdo ? "ЭДО" : scanFile ? "скан УПД" : "бумажный УПД", filledCount ? `${filledCount} ${plural(filledCount, ["строка", "строки", "строк"])}` : ""].filter(Boolean).join(" · ");
 
@@ -1534,7 +1562,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
             </p>
           )}
           {scanWarnings.map((text) => <p key={text} className="warning-inline wr-expected" role="status">{text}</p>)}
-          {fresh && !offering && <NewReading answer={fresh.answer} text={fresh.text} ending={fresh.ending} />}
+          {fresh && !offering && <NewReading answer={fresh.answer} text={fresh.text} ending={own ? ownEnding : fresh.ending}
+            onPlace={own && ownRule !== "keep" && !ownLaid ? () => placeOwn(own) : undefined} />}
           <div className="wr-table-tools">
             <span className="rg-hint">Место — в первой строке (можно сканером), Enter копирует вниз · серым — по артикулу · Ctrl+V — блок из Excel</span>
             <span className="rg-spacer" />
@@ -1638,7 +1667,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
         </div>
       </PageWindow>}
       {/* another question or window is open — this one waits for its turn */}
-      {offering && !ask && !closing && !inReceiving && <ReplaceQuestion count={laidRef.current} answer={offering.answer} text={offering.text}
+      {offering && !ask && !closing && !inReceiving && <ReplaceQuestion count={laidRef.current} answer={offering.answer} text={offering.text || offering.answer.foreign?.words || ""}
         also="Поля шапки, взятые из прежнего чтения, тоже обновятся." onKeep={() => setFresh({ ...offering, offer: false })} onReplace={() => replaceRows(offering)} />}
       {closing && <CloseDeliveryWindow id={closing.id} title={closing.title} warning={closing.warning} onClose={() => setClosing(null)}
         onDone={() => {
