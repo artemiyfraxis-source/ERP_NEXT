@@ -1269,9 +1269,11 @@ def delete_material_record(
     now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
+    from app.workflows.reference_usage import every_place
     from .application import delete_record
     try:
-        record = _run_edit(lambda: delete_record(record_id, principal.actor, now, uow_factory(), catalog_only=True))
+        record = _run_edit(lambda: delete_record(record_id, principal.actor, now, uow_factory(), catalog_only=True,
+                                                 places=every_place))
     except IntegrityError as error:
         raise HTTPException(status_code=409, detail="Запись связана с другими документами") from error
     return {"id": str(record.id)}

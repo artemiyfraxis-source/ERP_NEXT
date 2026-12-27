@@ -66,7 +66,7 @@ from app.modules.references.technology import (
 from app.modules.references import technology as technology_rules, wire_marks as wire_marks_rules
 from app.modules.references.wire_marks import WireMarks, finish_mismatch
 from app.modules.techcards import etk_derive
-from app.modules.techcards.etk_builder import CRIMP_TYPES, ROTARY_CUTS, WIRE_REFERENCE_KEY, WIRE_SIMILAR_KEY, vswr_control
+from app.modules.techcards.etk_builder import CRIMP_TYPES, ROTARY_CUTS, WIRE_REFERENCE_KEY, WIRE_SIMILAR_KEY, clean_material_name, vswr_control
 from app.modules.techcards.etk_derive import ACCEPTED_NORMS_KEY, NORM_UPDATES_KEY
 from app.shared import article_key as article_key_rules
 from app.shared.persistence import AuditEventRow
@@ -104,6 +104,9 @@ class Refs:
     equipment_models: tuple[Mapping[str, Any], ...] = ()
     template_tools: tuple[Mapping[str, Any], ...] = ()
     heat_shrink_rows: tuple[Mapping[str, Any], ...] = ()
+    # `_reference_id` of the rows of `heat_shrink_rows` in the archive (`_shrink_match`). Not part of the stamp: what a stored card
+    # reads does not depend on them.
+    archived_shrinks: frozenset[str] = frozenset()
     # Places in `terminal_rows` of the archived terminals that a row of another article stands beside under one key (`_archived_rivals`): only
     # there the archive decides which row a card takes. Part of the stamp only when there are such.
     archived_terminals: tuple[int, ...] = ()
@@ -197,10 +200,12 @@ def load_refs(references_factory: Callable[[], ReferencesUnitOfWork], *, coax: b
         equipment_models, template_tools = _equipment_identity(uow)
         heat_shrink_rows = tuple(MappingProxyType({**record.fields, "_reference_id": str(record.id)})
                                 for record in uow.tech_operations.list(tab=TechOperationTab.HEAT_SHRINK, query="", limit=10_000))
+        archived_shrinks = frozenset(map(str, shelved)) & {row["_reference_id"] for row in heat_shrink_rows}
         if not metadata or metadata["schema_version"] != TECH_SNAPSHOT_SCHEMA_VERSION:
             # The wire Ø come from the cable bases, not from the snapshot: the ETK gets them even without it.
             return Refs(None, gauges=gauges, hookups=hookups, wire_rows=wire_rows,
-                        equipment_models=equipment_models, template_tools=template_tools, heat_shrink_rows=heat_shrink_rows)
+                        equipment_models=equipment_models, template_tools=template_tools, heat_shrink_rows=heat_shrink_rows,
+                        archived_shrinks=archived_shrinks)
         terminal_records = resolvable_records(as_if(uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=10_000)), shelved)
         terminal, archived_terminals = _rows(terminal_records), _archived_rivals(terminal_records, shelved)
         # ГОСТ section → AWG from «Сечения AWG ↔ мм²» of the база монтажных проводов (the old СПР.КАБ AWG table is
@@ -226,6 +231,7 @@ def load_refs(references_factory: Callable[[], ReferencesUnitOfWork], *, coax: b
         terminal_rows=terminal, archived_terminals=archived_terminals, gost_awg=MappingProxyType(dict(gost_awg)), equipment=equipment, operations=operations,
         gauges=gauges, hookups=hookups, wire_rows=wire_rows, coax_rows=coax_rows, dia_rows=dia_rows,
         coax_cards=coax_cards, equipment_models=equipment_models, template_tools=template_tools, heat_shrink_rows=heat_shrink_rows,
+        archived_shrinks=archived_shrinks,
         operation_norms=operation_norms, archived_operations=archived, norms=norms,
         edit_reader=(lambda rows: _read_norm_edits(references_factory, rows)) if norms else None,
     )
@@ -264,7 +270,7 @@ def refs_stamp(refs: Refs) -> str:
 
 def with_technology(
     config: Mapping[str, Any], references_factory: Callable[[], ReferencesUnitOfWork] | None = None,
-    refs: Refs | None = None, *, norms: bool = False,
+    refs: Refs | None = None, *, norms: bool = False, stored: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """The config «Создать техкарты» builds from, with terminal norms from the references snapshot, and the
     snapshot stamp for the ETK. Without a current snapshot wire Ø, equipment identity and material temperatures
@@ -272,7 +278,9 @@ def with_technology(
     `refs` (from `load_refs`) is used as given — a batch loads it once; without it the references are read here.
     `norms` — the time norms of БД.ОП replace the stored ones the technologist did not set (`enrich_operation_norms`):
     only the ETK refresh asks for it; the generator sends the norms of its own form. The norms a norm pass already issued
-    (`ACCEPTED_NORMS_KEY` of the card's inputs) are applied first, whatever `norms` says."""
+    (`ACCEPTED_NORMS_KEY` of the card's inputs) are applied first, whatever `norms` says.
+    `stored` — the document of a card that is only re-derived (the ETK refresh): its tubes are read as they were when it was
+    built, whatever went to the archive or came back since; without it the build is a new one."""
     config = apply_accepted_norms(config)
     if refs is None:
         if references_factory is None:
@@ -281,7 +289,7 @@ def with_technology(
     if refs.snapshot is None:
         enriched = enrich_wire_diameters(config, refs.hookups, refs.gauges, refs.wire_rows)
         enriched = enrich_equipment(enriched, refs.equipment_models, refs.template_tools)
-        return enrich_shrink_temperatures(enriched, refs.heat_shrink_rows), None
+        return enrich_shrink_temperatures(enriched, refs.heat_shrink_rows, refs.archived_shrinks, stored), None
     enriched = enrich_terminal_norms(config, refs.terminal_records, refs.gost_awg, wire_rows=refs.wire_rows)
     enriched = enrich_marking(enriched, refs.equipment, refs.operations)
     enriched = enrich_linear_timing(enriched, refs.operations)
@@ -292,7 +300,7 @@ def with_technology(
     enriched = enrich_coax_diameters(enriched, refs.dia_rows)
     enriched = enrich_coax_vswr_norm(enriched, refs.coax_rows, refs.coax_cards, refs.wire_rows)
     enriched = enrich_equipment(enriched, refs.equipment_models, refs.template_tools)
-    enriched = enrich_shrink_temperatures(enriched, refs.heat_shrink_rows)
+    enriched = enrich_shrink_temperatures(enriched, refs.heat_shrink_rows, refs.archived_shrinks, stored)
     return enriched, dict(refs.snapshot)
 
 
@@ -313,14 +321,61 @@ def _shrink_evidence(row: Mapping[str, Any]) -> dict[str, Any]:
     )), "basis": "series_passport", "series": series}
 
 
-def enrich_shrink_temperatures(config: Mapping[str, Any], rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
-    """Resolve catalog identity before temperature; freeze the selected series and its provenance."""
+LEFT_OUT = "archived_left_out"  # in a shrink requirement: ids of the archived rows its card was built without
+
+
+def _material_key(material: object) -> tuple[str, str]:
+    material = material if isinstance(material, Mapping) else {}
+    article, name = str(material.get("article") or "").strip(), clean_material_name(material.get("name"))
+    return article, "" if name == article else name  # as the builder writes it into the document
+
+
+def _left_out(document: Mapping[str, Any]) -> dict[tuple[str, str], frozenset[str]]:
+    """(article, name) of a tube → the ids its card was built without, of every requirement of a stored document."""
+    return {_material_key(item.get("material")): frozenset(item[LEFT_OUT])
+            for operation in document.get("operations") or () if isinstance(operation, Mapping)
+            for item in (operation.get("fields") or {}).get("shrinkRequirements") or ()
+            if isinstance(item, Mapping) and item.get(LEFT_OUT)}
+
+
+def _shrink_match(material: Mapping[str, str], rows: tuple[Mapping[str, Any], ...], archived: Container[str],
+                  ) -> tuple[str, list[Mapping[str, Any]], frozenset[str]]:
+    """(`match_shrink_material`, the archived rows left out) for a new card. An archived tube is not offered: the match is
+    asked again without the archived rows it gave, until it gives none. It is read only when the card names it exactly and
+    no active row has that name. So the match over the rows without the left-out ones is the answer itself — that is how the
+    stored card is read later."""
+    first = resolution, found = match_shrink_material(material, rows)
+    out: frozenset[str] = frozenset()
+    while shelved := {row["_reference_id"] for row in found if row.get("_reference_id") in archived}:
+        out |= shelved
+        resolution, found = match_shrink_material(material, tuple(row for row in rows if row.get("_reference_id") not in out))
+    if first[0] == "exact" and resolution != "exact":
+        return (*first, frozenset())
+    return resolution, found, out
+
+
+def enrich_shrink_temperatures(
+    config: Mapping[str, Any], rows: Iterable[Mapping[str, Any]], archived: Container[str] = frozenset(),
+    stored: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Resolve catalog identity before temperature; freeze the selected series and its provenance. `archived` — ids of the
+    rows «В архив»; a new card leaves them out (`_shrink_match`) and writes which into the requirement (`LEFT_OUT`), a
+    re-derived one (`stored`) leaves out exactly those: neither «В архив» nor «Вернуть» changes a card there is."""
     enriched = deepcopy(dict(config))
     rows = tuple(rows)
+    known = None if stored is None else _left_out(stored)
+
+    def match(material: Mapping[str, str]) -> tuple[str, list[Mapping[str, Any]], frozenset[str]]:
+        if known is None:
+            return _shrink_match(material, rows, archived)
+        out = known.get(_material_key(material), frozenset())
+        return (*match_shrink_material(material, tuple(row for row in rows if row.get("_reference_id") not in out)), out)
 
     def resolve(material: Mapping[str, str]) -> dict[str, Any]:
-        resolution, found = match_shrink_material(material, rows)
+        resolution, found, out = match(material)
         result = missing_requirement(material)
+        if out:
+            result[LEFT_OUT] = sorted(out)
         if not found:
             return result
         evidence = [_shrink_evidence(row) for row in found]

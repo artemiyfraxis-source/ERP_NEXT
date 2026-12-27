@@ -72,6 +72,8 @@ def _lot(sessions, article: str, name: str = "Деталь") -> None:
     ("lug", {"terArticle": "ARC-LUG-001", "Производитель": "Тест", "terSeries": "НШВИ"}),
     ("coax", {"coaxArticle": "ARC-COAX-001", "coaxWire": "RG-316"}),
     ("mat", {"Наименование": "Припой ПОС-61 тест", "Группа": "Припой", "Артикул": "ARC-MAT-001"}),
+    ("heat_shrink", {"Наименование": "ТУТ 4/2 тест", "Группа": "ТУТ", "Артикул": "ARC-TUT-001"}),
+    ("cov", {"Наименование": "Гофра 8 тест", "Группа": "Гофра", "Артикул": "ARC-COV-001"}),
 ])
 def test_an_archived_record_leaves_the_list_keeps_its_cells_and_comes_back(stock_refs, tab, fields):  # noqa: F811
     client, _lot_, _record, sessions = stock_refs
@@ -139,11 +141,10 @@ def test_the_reason_is_required_and_a_stale_window_gets_409(references_api):  # 
     assert client.post(f"{URL}/{uuid4()}/archive", json={"reason": "x"}).status_code == 404
 
 
-def test_heat_shrink_and_coverings_keep_their_delete_and_have_no_archive(references_api):  # noqa: F811
+def test_only_heat_shrink_and_coverings_have_a_delete(references_api):  # noqa: F811
     client = references_api
     tube = _create(client, "heat_shrink", {"Наименование": "ТУТ 4/2 черная"})
-    assert _archive(client, tube).status_code == 422
-    assert client.delete(f"{URL}/{tube['id']}").status_code == 200  # as on main
+    assert client.delete(f"{URL}/{tube['id']}").status_code == 200  # nothing names it
     terminal = _create(client, "ter", {"terArticle": "ARC-TEST-003", "Производитель": "Тест", "terSeries": "XH"})
     assert client.delete(f"{URL}/{terminal['id']}").status_code == 422  # never a hard delete here
     operation = _create(client, "op", {"opName": "Резка", "opNum": "CUT_ARC"})
