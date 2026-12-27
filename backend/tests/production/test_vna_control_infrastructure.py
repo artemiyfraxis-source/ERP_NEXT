@@ -631,6 +631,13 @@ def _answer(engine, stand: Stand, act) -> str:
             return broken.orig.diag.constraint_name
 
 
+# a connection of this test (the engine names them all after its schema) waits for a lock that another one holds; a wait for
+# anybody else — vacuum, a test of another file — is not the two sessions meeting
+ONE_WAITS_FOR_ANOTHER = text(
+    "SELECT count(*) FROM pg_stat_activity AS second JOIN pg_stat_activity AS first USING (application_name)"
+    " WHERE application_name = current_setting('application_name') AND first.pid = ANY (pg_blocking_pids(second.pid))")
+
+
 def _second_waits(engine, stand: Stand, first, second) -> str:
     """`first` has written but not committed when `second` starts: it must wait, and answers after `first` commits. The
     session closes before the pool: a failure here must release the lock `second` waits for."""
@@ -641,10 +648,9 @@ def _second_waits(engine, stand: Stand, first, second) -> str:
         while True:
             assert not later.done(), f"did not wait: {later.result()}"
             with engine.connect() as connection:
-                if connection.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
-                                          "AND application_name = current_setting('application_name')")):
+                if connection.scalar(ONE_WAITS_FOR_ANOTHER):
                     break
-            assert monotonic() < deadline, "the second session neither waits nor answers"
+            assert monotonic() < deadline, "the second session neither waits for the first nor answers"
             sleep(0.05)
         session.commit()
         return later.result(timeout=20)
