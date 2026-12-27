@@ -65,14 +65,16 @@ export function CardMenu({ items, label }: { items: MenuItem[]; label: string })
     document.addEventListener("keydown", escape, true);
     return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", escape, true); };
   }, [open]);
-  // Клавиши меню видит, только пока фокус в нём: пункт под фокусом пропал после перечитывания — фокус на первый из оставшихся,
-  // иначе скан ушёл бы в никуда (открытое меню страничную ловушку скана выключает).
-  useEffect(() => { if (open && document.activeElement === document.body) (entries()[0] ?? trigger.current)?.focus(); });
+  // Клавиши меню видит, только пока фокус в нём: пункт под фокусом пропал после перечитывания — фокус на само меню, иначе скан
+  // ушёл бы в никуда (открытое меню страничную ловушку скана выключает). Не на пункт: перечитали посреди скана — его Enter
+  // нажал бы действие, а на самом меню он ничего не нажимает.
+  useEffect(() => { if (open && document.activeElement === document.body) box.current?.querySelector<HTMLElement>('[role="menu"]')?.focus(); });
   const guard = useMenuScanGuard(() => setOpen(false), trigger);
   if (!items.length) return null;
   const move = (event: ReactKeyboardEvent) => {
     const list = entries(); const at = list.indexOf(document.activeElement as HTMLButtonElement);
-    const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : event.key === "Home" ? -at : event.key === "End" ? list.length - 1 - at : 0;
+    // Фокус на самом меню (at = -1): вверх — на последний пункт.
+    const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? (at < 0 ? list.length : -1) : event.key === "Home" ? -at : event.key === "End" ? list.length - 1 - at : 0;
     if (!step && event.key !== "Home") { if (event.key === "Tab") close(false); return; }
     event.preventDefault();
     list[(at + step + list.length) % list.length]?.focus();

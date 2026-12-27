@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { PageWindow } from "./PageWindow";
 import { buildBoard, nameParts, type BoardRights } from "./intakeBoard";
-import { IntakeBoard } from "./IntakeBoardView";
+import { CardMenu, IntakeBoard } from "./IntakeBoardView";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
 import { formatNumber } from "./format";
 import { shippedText } from "./ProductionIntakePage";
@@ -116,7 +116,14 @@ describe("доска целиком (обход 26.12: INT-21, INT-25)", () => {
   const cards = (extra: DispatchShipment[] = []) => buildBoard({ rows: [], shipments: [packed, sent(10), sent(11), sent(12, { upd_number: "" }), sent(13, { status: "Закрыта", upd_url: "/f/1" }), ...extra], addressees: [], rights: both, now });
   const column = (name: string) => screen.getByRole("region", { name });
   const inColumn = (name: string) => [...column(name).querySelectorAll("[data-card]")].map((card) => card.getAttribute("data-card"));
-  const scan = (code: string) => { const at = document.activeElement ?? document.body; return [...code, "Enter"].map((key) => fireEvent.keyDown(at, { key })).at(-1); };
+  /** Сканер печатает туда, где фокус; Enter, которого экран себе не забрал, нажимает кнопку под фокусом — как в браузере.
+   *  Ответ — прошёл ли Enter (`false` — экран его забрал). */
+  const press = (key: string) => {
+    const at = document.activeElement ?? document.body; const goes = fireEvent.keyDown(at, { key });
+    if (goes && key === "Enter" && at instanceof HTMLButtonElement) fireEvent.click(at);
+    return goes;
+  };
+  const scan = (code: string) => [...code, "Enter"].map(press).at(-1);
   const phone = () => vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("640px"), addEventListener: () => undefined, removeEventListener: () => undefined }));
 
   it("ждущие только файла УПД — одной свёрнутой строкой с числом; сначала те, где нет №; закрытые последними", () => {
@@ -227,21 +234,21 @@ describe("доска целиком (обход 26.12: INT-21, INT-25)", () => {
       onAction={() => undefined} onPrint={() => undefined} menuOf={() => [{ label: "Отгрузить без УПД…", run }]} columnTools={() => null} onJournal={() => undefined} />{over}</>);
     const search = () => screen.getByLabelText("Поиск по доске");
     const openMenu = () => { fireEvent.click(screen.getAllByRole("button", { name: /^Ещё действия/ })[0]); expect(screen.getByRole("menu")).toBeInTheDocument(); };
+    /** Скан, который экран забрал целиком: его Enter никуда не прошёл. */
+    const caught = (code: string) => { let goes: boolean | undefined; act(() => { goes = scan(code); }); expect(goes).toBe(false); };
     const settle = () => act(async () => { await new Promise((done) => setTimeout(done, 5)); });
     beforeEach(() => run.mockClear());
 
     it("отбор, поставленный между сканами, снимается; меню закрыто, пункт не нажат", async () => {
       show();
       openMenu();
-      act(() => { scan("ГП.26.0000011"); });
+      caught("ГП.26.0000011");
       await settle();
       expect(inColumn("Отгружено")).toEqual(["s:g11"]);
       fireEvent.click(screen.getByRole("button", { name: "Мои действия" }));
       openMenu();
-      let last: boolean | undefined;
-      act(() => { last = scan("ГП.26.0000011"); });
+      caught("ГП.26.0000011");
       await settle();
-      expect(last).toBe(false);
       expect(screen.queryByRole("menu")).toBeNull();
       expect(run).not.toHaveBeenCalled();
       expect(search()).toHaveValue("ГП.26.0000011");
@@ -254,20 +261,38 @@ describe("доска целиком (обход 26.12: INT-21, INT-25)", () => {
       openMenu();
       act(() => { screen.getByRole("menu").focus(); });
       expect(screen.getByRole("menu")).toHaveFocus();
-      act(() => { scan("ГП.26.0000011"); });
+      caught("ГП.26.0000011");
       await settle();
       expect(screen.queryByRole("menu")).toBeNull();
       expect(inColumn("Отгружено")).toEqual(["s:g11"]);
+      expect(run).not.toHaveBeenCalled();
     });
 
-    it("пункт под фокусом пропал после перечитывания — меню держит фокус и скан", async () => {
+    it("стрелки с самого меню: вверх — последний пункт, вниз — первый", () => {
+      render(<CardMenu label="963К.1" items={["Первый", "Второй", "Третий"].map((label) => ({ label, run }))} />);
+      openMenu();
+      for (const [key, label] of [["ArrowUp", "Третий"], ["ArrowDown", "Первый"], ["Home", "Первый"], ["End", "Третий"]] as const) {
+        act(() => screen.getByRole("menu").focus());
+        press(key);
+        expect(screen.getByRole("menuitem", { name: label })).toHaveFocus();
+      }
+    });
+
+    it("пункт под фокусом пропал после перечитывания — фокус на самом меню, а не на действии; скан доходит и посреди перечитывания ничего не нажимает", async () => {
       const board = (labels: string[]) => <IntakeBoard cards={cards()} busy={false} rights={{ canManage: true, canWarehouse: true, canPrint: false }} initial={{}} picked={null} onOpen={() => undefined}
         onAction={() => undefined} onPrint={() => undefined} menuOf={() => labels.map((label) => ({ label, run }))} columnTools={() => null} onJournal={() => undefined} />;
       const view = render(board(["Отгрузить без УПД…", "Изменить упаковку…"]));
       openMenu();
       view.rerender(board(["Изменить упаковку…"]));
-      expect(screen.getByRole("menuitem", { name: "Изменить упаковку…" })).toHaveFocus();
-      act(() => { scan("ГП.26.0000011"); });
+      expect(screen.getByRole("menu")).toHaveFocus();
+      // Знаки ушли мимо меню, перечитывание вернуло в него фокус, и пришёл Enter: перед ним набора нет, и нажать ему нечего.
+      act(() => { (document.activeElement as HTMLElement).blur(); });
+      for (const key of "ГП.26.0000011") press(key);
+      view.rerender(board(["Изменить упаковку…"]));
+      expect(screen.getByRole("menu")).toHaveFocus();
+      press("Enter");
+      expect(run).not.toHaveBeenCalled();
+      caught("ГП.26.0000011");
       await settle();
       expect(inColumn("Отгружено")).toEqual(["s:g11"]);
       expect(run).not.toHaveBeenCalled();
@@ -282,6 +307,7 @@ describe("доска целиком (обход 26.12: INT-21, INT-25)", () => {
         <PageWindow label="Упаковка" close={() => undefined}><input data-kit-scan="" aria-label="Скан" onKeyDown={(event) => typed(event.key)} /></PageWindow></>);
       act(() => screen.getByLabelText("Скан").focus());
       for (let time = 0; time < 2; time += 1) act(() => { scan("ГП.26.0000011"); });
+      expect(screen.getByLabelText("Скан")).toHaveFocus();  // Enter — полю окна, а не пункту меню под ним
       await settle();
       expect(typed.mock.calls.map(([key]) => key).join("")).toBe("ГП.26.0000011Enter".repeat(2));
       expect(search()).toHaveValue("");
