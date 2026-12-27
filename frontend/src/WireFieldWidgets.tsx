@@ -45,7 +45,7 @@ export function ColorPicker({ label = "Цвета", value, onChange, seriesColor
       {series.length > 0 && <button type="button" className="secondary small" onClick={() => onChange(joinColors(series))}>Все цвета серии</button>}
     </div>
     <div className="chip-row">
-      {chosen.length === 0 && <span className="muted">—</span>}
+      {chosen.length === 0 && <span className="muted">{single ? "цвет не выбран" : "—"}</span>}
       {chosen.map((name) => <Chip key={name} label={name} dot={colorBackground(name)} onRemove={() => onChange(joinColors(chosen.filter((item) => item !== name)))} />)}
     </div>
   </div>;

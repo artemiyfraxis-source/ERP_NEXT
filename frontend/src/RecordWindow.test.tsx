@@ -308,6 +308,44 @@ describe("RecordWindow: a 409 whose re-read brings nothing is said, the typed te
     expect(screen.getByLabelText("Серия")).toHaveValue("CZ-1");
   });
 
+  const slowRead = () => {
+    const read = { resolve: () => undefined as void, reject: (_reason: Error) => undefined as void };
+    open(() => new Promise<void>((resolve, reject) => { read.resolve = resolve; read.reject = reject; }));
+    return read;
+  };
+  const typeOn = () => fireEvent.change(screen.getByLabelText("Серия"), { target: { value: "CZ-12" } });
+
+  it.each([
+    ["a failed read", (read: ReturnType<typeof slowRead>) => read.reject(new Error("не удалось перечитать — закройте и откройте запись")), /не удалось перечитать/],
+    ["a read with nothing new", (read: ReturnType<typeof slowRead>) => read.resolve(), /новые значения в окно не пришли/],
+  ] as const)("typing during the re-read takes the banner away, %s is said all the same", async (_name, answer, words) => {
+    const read = slowRead();
+    await said(/читаем её заново/);
+    typeOn();
+    expect(screen.queryByRole("alert")).toBeNull();
+    answer(read);
+    await said(words);
+    expect(screen.getByLabelText("Серия")).toHaveValue("CZ-12");
+  });
+
+  it("fresh values that arrive while typing say it themselves: «Что изменилось», no failure words", async () => {
+    let fresh: () => void = () => undefined;
+    function Fresh() {
+      const [values, setValues] = useState({ "Серия": "CZ" });
+      return <RecordWindow label="Запись" title="Запись" crumb="База данных" values={values} isNew={false} groups={[{ title: "Основное", fields: ["Серия"] }]}
+        fieldTitle={title} onSave={stale} onStale={() => new Promise<void>((resolve) => { fresh = () => { setValues({ "Серия": "CZ-9" }); resolve(); }; })} close={() => undefined} />;
+    }
+    render(<Fresh />);
+    fireEvent.change(screen.getByLabelText("Серия"), { target: { value: "CZ-1" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Сохранить/ }));
+    await said(/читаем её заново/);
+    typeOn();
+    fresh();
+    expect(await screen.findByRole("alert", { name: "Что изменилось" })).toHaveTextContent("Серия: «CZ» → «CZ-9»");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(screen.queryByText(/Не сохранено/)).toBeNull();
+  });
+
   it("the read of an earlier save says nothing over a later one", async () => {
     let read: () => void = () => undefined;
     const save = vi.fn<() => Promise<void>>().mockImplementationOnce(stale).mockRejectedValue(new Error("Нет связи с ERP"));

@@ -236,6 +236,19 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
     setBusy(true);
     try { await action(); onNotice(done); onChanged(); } catch (reason) { onError(failureText(reason, "Не записано")); } finally { setBusy(false); }
   }
+  // «Обслуживает» keeps its ticks and says a refusal itself, so it goes back to the list; the page's banner keeps it too,
+  // for a card closed before the answer.
+  async function saveServes(unit: TechOperationRecord, unitIds: string[]) {
+    setBusy(true);
+    try {
+      await referencesApi.setEquipmentServes(unit.id, unitIds);
+      onNotice(`${invOf(unit) || "Экземпляр"}: «Обслуживает» записано`);
+      onChanged();
+    } catch (reason) {
+      onError(failureText(reason, "Не записано"));
+      throw reason;
+    } finally { setBusy(false); }
+  }
 
   let panel: ReactNode = null;
   if (editor) {
@@ -273,7 +286,7 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
     // Коды терминалов есть только у обжимного инструмента, матриц и аппликаторов (owner 12.10, 29.10.2026).
     const withCodes = CRIMP_TYPES.includes(open.type);
     panel = <PageWindow label="Карточка оборудования" size="l" dismissable close={() => leaveCard(() => select(""))}>
-      <article className="panel eq-card">
+      <article className="panel eq-card eq-model">
         <header className="eq-head">
           <div className="eq-title"><b>{open.name || "—"}</b>{subtitle && <span className="muted">{subtitle}</span>}</div>
           <div className="eq-head-act">
@@ -318,8 +331,7 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
               model.items.length > 1 && `Группа действует на все ${model.items.length} ед. модели.`].filter(Boolean).join(" ")}</p>}
           {model.role === "supporting" && <p className="eq-hint">Обеспечивающее оборудование не бывает машиной операции — оно обслуживает машины.</p>}
         </div>
-        {model.role === "supporting" && <ServesEditor key={model.key} model={model} records={familyRecords} canEdit={canEdit} busy={busy}
-          save={(unit, ids) => guarded(() => referencesApi.setEquipmentServes(unit.id, ids), `${invOf(unit) || "Экземпляр"}: «Обслуживает» записано`)} />}
+        {model.role === "supporting" && <ServesEditor key={model.key} model={model} records={familyRecords} canEdit={canEdit} busy={busy} save={saveServes} />}
         {model.role === "operational" && model.items.some((item) => servedBy(item, familyRecords).length > 0) && <div className="tr-block"><h4>Обслуживают</h4>
           <div className="tr-chips">{[...new Map(model.items.flatMap((item) => servedBy(item, familyRecords)).map((unit) => [unit.id, unit])).values()].map((unit) =>
             <button key={unit.id} type="button" className="eq-op eq-chip-btn" onClick={() => select(unit.id)}><span className="tnum">{invOf(unit)}</span> {nameOf(unit)}</button>)}</div></div>}

@@ -185,6 +185,8 @@ export function RecordWindow({ label, title, crumb, values: current, isNew, grou
   const sent = useRef(0); // a later «Сохранить» owns the banner: the read of an earlier one says nothing
   const notice = useRef<HTMLDivElement>(null);
   const sig = JSON.stringify(current);
+  const latest = useRef(sig);
+  latest.current = sig;
   // A newer record (read again after a refusal): untouched fields take the new values, typed ones stay, the form lists
   // what changed; a field both changed shows the colleague's value with a choice. The next save sends the new values as
   // `old`, so writing over a colleague is its own button, never the usual «Сохранить».
@@ -266,11 +268,11 @@ export function RecordWindow({ label, title, crumb, values: current, isNew, grou
       setExisting(existingOf(reason));
       setSaving(false);
       if (stale && onStale) {
-        let why = NOT_BROUGHT;
-        try { await onStale(); } catch (failed) { why = failed instanceof Error && failed.message ? failed.message : NOT_READ; }
+        let failure = "";
+        try { await onStale(); } catch (failed) { failure = failed instanceof Error && failed.message ? failed.message : NOT_READ; }
         await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
-        // fresh values have taken the words away (the effect above); what still says «читаем» says what happened
-        if (sent.current === turn) setRefusal((now) => now === READING ? why : now);
+        // Said even when typing has taken the banner away meanwhile. Fresh values speak for themselves («Что изменилось»).
+        if (sent.current === turn && (failure || latest.current === sig)) setRefusal(failure || NOT_BROUGHT);
       }
       return;
     }

@@ -504,6 +504,16 @@ describe("the hookup-wire window: «Цвет» and «Производители�
     expect(box().getAllByRole("group", { name: "Цвет" })).toHaveLength(1);
   });
 
+  it("no colour chosen is said in words, not by a stray dash", () => {
+    render(<Host kind="wire" />);
+    add();
+    const color = within(group("Основное").getByRole("group", { name: "Цвет" }));
+    expect(color.getByText("цвет не выбран")).toHaveClass("muted");
+    expect(color.queryByText("—")).toBeNull();
+    fireEvent.click(color.getByRole("button", { name: "красный" }));
+    expect(color.queryByText("цвет не выбран")).toBeNull();
+  });
+
   it("the other cable windows keep «Производители» under the fields", () => {
     render(<Host kind="multi" />);
     openRow("ТЕСТ 4x0,5");
