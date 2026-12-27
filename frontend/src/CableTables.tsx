@@ -1,11 +1,16 @@
 import { PageWindow } from "./PageWindow";
-import { EditWindow, type ArchiveTarget, type EditWindowControl } from "./RecordArchive";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { EditWindow, type ArchiveTarget } from "./RecordArchive";
+import { useMemo, useState, type ReactNode } from "react";
 import { DataTable, type DataCellEdit, type DataColumn } from "./DataTable";
-import { CABLE_KIND_LABELS, CoaxCardView, cardColumns, freq, kindColumns, moveText, num, range, spanText } from "./CableStructure";
+import { CoaxCardView, cardColumns, cellText, datasheetCell, freq, kindColumns, num, range, spanText } from "./CableStructure";
 import {
-  cableTab,
-  failureText,
+  CABLE_KIND_LABELS, DIAMETERS, DIA_TITLES, MARK, cableGroups, cableLabel, categoryChoices, formLabel, markChangeSaid, useCableForm, useOpenRow,
+  type Diameter,
+} from "./cableRecordForm";
+import { cableRecordsApi, type DiametersPart, type MarkChange } from "./cableRecordsApi";
+import { RecordWindow, type RecordEdit } from "./RecordWindow";
+import { ServerSaid } from "./ServerSaid";
+import {
   referencesApi,
   type CableDiameters,
   type CableKind,
@@ -13,14 +18,12 @@ import {
   type CablesResult,
   type CoaxCard,
   type CoaxParam,
-  type TechOperationRecord,
 } from "./api";
 import { CATEGORIES, CATEGORY_CELL, cableCategory, cableFamily, compareFamilyGroups } from "./cableCategory";
 import { CABLE_SORT_HINT, compareNames, compareNumbers, ethernetCategoryRank, firstNumber } from "./refSort";
 import { coaxGroupOf, coaxOtherNames, compareCoaxGroups } from "./coaxFamilies";
 import { coaxArticle, coaxSeries, coaxSupplier, coaxType, seriesRank } from "./CoaxConnectors";
 import { cellFailure, fieldCellEdit, ownCellEdit } from "./CustomColumn";
-import { MakersInput } from "./WireFieldWidgets";
 import { MAKERS, STANDARD, makerSuggestions } from "./wireMakers";
 import { arrangeCableColumns, knownCableColumn } from "./cableColumnOrder";
 
@@ -41,11 +44,6 @@ export function kindSelect(row: CableRow, value: CableKind, onChange: (kind: Cab
     <span className="muted">{row.manual ? `перенесён вручную; по правилу — ${CABLE_KIND_LABELS[row.auto_kind].toLowerCase()}` : `по правилу: ${row.reason}`}</span>
   </label>;
 }
-const DIAMETERS = ["D1", "D2", "D3"] as const;
-type Diameter = (typeof DIAMETERS)[number];
-// СПР.КАБ coax table: D1 — центральная жила, D2 — по диэлектрику, D3 — по оплётке (not the jacket).
-const DIA_TITLES: Record<Diameter, string> = { D1: "D1 жила, мм", D2: "D2 диэлектрик, мм", D3: "D3 оплётка, мм" };
-const MARK = "Марка";
 const TYPE = "Тип провода";
 // The columns of a list come in the group order of `cableColumnOrder.ts` (owner 23.10.2026: «своя инфа в своём месте»),
 // only the list's own (25.10.2026: nothing hidden — a column is shown or removed).
@@ -68,7 +66,7 @@ export const COAX_PARAMS: CoaxParamColumn[] = [
   { field: "Напряжение, В", title: "Напряжение макс., В", param: "voltage_max_v" },
   { field: "Масса, г/м", title: "Масса, г/м", param: "weight_g_m" },
 ];
-// A new row starts in the list it was added from.
+// A new row starts in the list it was added from: these are written when the field is left empty (the window says so).
 const NEW_TYPE: Record<CableKind, Record<string, string>> = {
   coax: { [TYPE]: "коаксиальный", "Число жил": "1" },
   wire: { [TYPE]: "монтажный", "Число жил": "1" },
@@ -107,23 +105,13 @@ const diaText = (dia: CableDiameters) => DIAMETERS.map((name) => dia[name] || "�
 // record's window; the category is a choice in its cell.
 const NOT_IN_CELL = new Set([MARK]);
 
-type Draft = { fields: Record<string, string>; dia: Record<Diameter, string>; kind: CableKind };
-
-/** An existing row edits its own cells (the server refuses a field the record has not); a new one — the БД.ПРОВ header. */
-function draftOf(row: CableRow | null, columns: string[], kind: CableKind): Draft {
-  return {
-    fields: row ? Object.fromEntries(Object.entries(row.record?.fields ?? {}).filter(([name]) => columns.includes(name))) : Object.fromEntries(columns.map((name) => [name, NEW_TYPE[kind][name] ?? ""])),
-    dia: { D1: row?.dia?.D1 ?? "", D2: row?.dia?.D2 ?? "", D3: row?.dia?.D3 ?? "" },
-    kind: row?.kind ?? kind,
-  };
-}
-
-export function CableTable({ kind, data, canEdit, onSaved, onError, toolbar, removeColumn, onArchive, chips }: {
+export function CableTable({ kind, data, canEdit, onSaved, toolbar, removeColumn, onArchive, chips }: {
   kind: CableKind;
   data: CablesResult;
   canEdit: boolean;
   onSaved: (message: string) => Promise<void> | void;
-  onError: (message: string) => void;
+  /** Не используется с 27.12.2026: отказ остаётся в окне записи. */
+  onError?: (message: string) => void;
   toolbar?: ReactNode;
   /** «В архив…» записи кабеля: окно — у страницы; нет обработчика — нет и кнопки. */
   onArchive?: (target: ArchiveTarget) => void;
@@ -196,11 +184,11 @@ export function CableTable({ kind, data, canEdit, onSaved, onError, toolbar, rem
     const values = rows.map((row) => field(row, name)).filter((value) => value && value !== "—");
     const long = values.some((value) => value.length > 28);
     return {
-      key: name, title: name, value: (row) => field(row, name),
+      key: name, title: cableLabel(name), value: (row) => field(row, name),
       // ETHERNET: «Категория» — Cat5e / Cat6…, a cell like any other, not the shop category of the многожильные
       edit: name === CATEGORY_CELL && kind !== "lan" ? categoryEdit : canEdit && own.includes(name) ? ownCellEdit<CableRow>(name, (row) => row.record) : fieldEdit(name),
       remove: own.includes(name) ? removeColumn?.(name) : undefined,
-      render: long ? (row) => <span className="cable-clip" title={field(row, name)}>{field(row, name)}</span> : undefined,
+      render: (row) => cellText(field(row, name), long),
       numeric: values.length > 0 && values.every((value) => NUMBER.test(value)),
     };
   };
@@ -220,15 +208,7 @@ export function CableTable({ kind, data, canEdit, onSaved, onError, toolbar, rem
   };
   const linkColumn = (name: string): DataColumn<CableRow> => ({
     ...textColumn(name),
-    render: (row) => {
-      const href = field(row, name).trim();
-      if (!href) return <span className="cell-empty">—</span>;
-      return /^https?:\/\//i.test(href)
-        ? <a href={href} target="_blank" rel="noreferrer" title={href}
-          aria-label={name === DATASHEET ? `Открыть datasheet ${row.cable}` : `Открыть страницу ${row.cable} у поставщика`}
-          onClick={(event) => event.stopPropagation()}>открыть</a>
-        : <span className="cable-clip" title={href}>{href}</span>;
-    },
+    render: (row) => datasheetCell(field(row, name), name === DATASHEET ? `Открыть даташит ${row.cable}` : `Открыть страницу ${row.cable} у поставщика`),
   });
   // «Частота до, ГГц»: the cell, else the card's band top (as the VSWR norm reads it); the cell edit writes the cell.
   const maxGhzColumn = (): DataColumn<CableRow> => {
@@ -264,23 +244,21 @@ export function CableTable({ kind, data, canEdit, onSaved, onError, toolbar, rem
   ];
   // Group order and the list's columns; a column the owner just added (not in the order) is shown.
   const columns = arrangeCableColumns(kind, allColumns, (key) => own.includes(key) && !knownCableColumn(key));
-  const [openId, setOpenId] = useState("");
-  const opened = rows.find((row) => row.id === openId) ?? null;
+  const current = useOpenRow(rows);
+  const opened = current.row;
   const remove = (row: CableRow) => row.record && onArchive ? () => onArchive({ id: row.record!.id, name: row.cable }) : undefined;
 
   return <>
-    {opened && kind === "coax" && <CoaxCableWindow key={opened.id} row={opened} kind={kind} data={data} canEdit={canEdit} onSaved={onSaved} onError={onError}
-      onRemove={remove(opened)} close={() => setOpenId("")} />}
-    {opened && kind !== "coax" && <EditWindow key={opened.id} label={`Запись ${opened.cable}`} title={opened.cable} close={() => setOpenId("")}>
-      {(control) => canEdit
-        ? <CableEditor row={opened} kind={kind} data={data} control={control} onRemove={remove(opened)}
-          onSaved={async (message) => { if (message) setOpenId(""); await onSaved(message); }} onError={control.fail} onCancel={control.cancel} />
-        : <CableCard row={opened} columns={cardColumns(kindCols, removed)} />}
+    {opened && kind === "coax" && <CoaxCableWindow key={opened.id} row={opened} kind={kind} data={data} canEdit={canEdit} onSaved={onSaved}
+      onRemove={remove(opened)} gone={current.gone} reread={() => current.reread(() => onSaved(""))} close={current.close} />}
+    {opened && kind !== "coax" && canEdit && <CableRecordWindow key={opened.id} row={opened} kind={kind} data={data} onRemove={remove(opened)}
+      gone={current.gone} reread={() => current.reread(() => onSaved(""))} close={current.close}
+      onDone={async (message) => { current.close(); await onSaved(message); }} />}
+    {opened && kind !== "coax" && !canEdit && <EditWindow key={opened.id} label={`Запись ${opened.cable}`} title={opened.cable} close={current.close}>
+      {() => <CableCard row={opened} columns={cardColumns(kindCols, removed)} />}
     </EditWindow>}
-    {adding && <EditWindow label="Новая запись кабеля" title={`Новая запись: ${CABLE_KIND_LABELS[kind].toLowerCase()}`} close={() => setAdding(false)}>
-      {(control) => <CableEditor row={null} kind={kind} data={data} control={control}
-        onSaved={async (message) => { setAdding(false); await onSaved(message); }} onError={control.fail} onCancel={control.cancel} />}
-    </EditWindow>}
+    {adding && <CableRecordWindow row={null} kind={kind} data={data} reread={async () => { await onSaved(""); }} close={() => setAdding(false)}
+      onDone={async (message) => { setAdding(false); await onSaved(message); }} />}
     <DataTable
       key={kind}
       label={CABLE_KIND_LABELS[kind]}
@@ -294,7 +272,7 @@ export function CableTable({ kind, data, canEdit, onSaved, onError, toolbar, rem
       storageKey={`db:cables:${kind}:2510`}
       sharedKey={`prov:${kind}:2510`}
       exportName={CABLE_KIND_LABELS[kind]}
-      onRowClick={(row) => setOpenId(row.id)}
+      onRowClick={(row) => current.open(row.id)}
       groupBy={kind === "multi" || kind === "lan" ? (row) => cableFamily(cells(row)).family : kind === "coax" ? coaxGroup : undefined}
       // Each group sorts its own rows (owner 16.10: «у каждой группы своя»); every row of the list at once, no page.
       // A group is its own block with a heading and a table (owner 25.10.2026: «визуал БД один», as «Оболочки»).
@@ -332,13 +310,16 @@ function lossAtMarkers(card: CoaxCard | null | undefined): string {
 
 /** The cable's own data in sections (owner 19.10.2026: «нормальная карточка, открывающаяся, с нужными данными»), then the
     VNA markers and the compatible connectors; «Править» swaps in the record's editor. */
-function CoaxCableWindow({ row, kind, data, canEdit, onSaved, onError, onRemove, close }: {
+function CoaxCableWindow({ row, kind, data, canEdit, onSaved, onRemove, gone, reread, close }: {
   row: CableRow; kind: CableKind; data: CablesResult; canEdit: boolean;
   /** «В архив…»: окно — у страницы; нет обработчика — нет и кнопки. */
   onRemove?: () => void;
-  onSaved: (message: string) => Promise<void> | void; onError: (message: string) => void; close: () => void;
+  gone: boolean;
+  reread: () => Promise<void>;
+  onSaved: (message: string) => Promise<void> | void; close: () => void;
 }) {
   const [editing, setEditing] = useState(false);
+  const [renamed, setRenamed] = useState<MarkChange | null>(null);
   const f = (name: string) => (row.record?.fields[name] ?? "").trim();
   const card = row.card;
   const param = (field: string) => { const item = COAX_PARAMS.find((entry) => entry.field === field)!; return coaxParam(row, item)?.text ?? ""; };
@@ -381,37 +362,37 @@ function CoaxCableWindow({ row, kind, data, canEdit, onSaved, onError, onRemove,
     ["Цена", price ? `${price} ₽/м${f("Дата цены") ? ` от ${isoDate(f("Дата цены"))}` : ""}` : ""],
     ["Стандарт", f(STANDARD)],
     ["Производители", f(MAKERS)],
-    ["Datasheet", /^https?:\/\//i.test(f(DATASHEET))
-      ? <a href={f(DATASHEET)} target="_blank" rel="noreferrer" title={f(DATASHEET)} aria-label={`Открыть datasheet ${row.cable}`}>открыть</a> : f(DATASHEET)],
+    ["Даташит", /^https?:\/\//i.test(f(DATASHEET))
+      ? <a href={f(DATASHEET)} target="_blank" rel="noreferrer" title={f(DATASHEET)} aria-label={`Открыть даташит ${row.cable}`}>открыть</a> : f(DATASHEET)],
     // no table column since 25.10.2026 — the card keeps it (provenance)
     ["Источник данных", f("Источник данных")],
   ];
   const grid = (items: Array<[string, ReactNode]>, label?: string) => <dl className="cable-sheet-grid" aria-label={label}>
     {items.map(([label, value]) => <div key={label} className={label === "Затухание" ? "wide" : undefined}><dt>{label}</dt><dd>{value || dash}</dd></div>)}
   </dl>;
-  return <PageWindow label={`Карточка кабеля ${row.cable}`} size="m" dismissable={!editing} close={close}><div className="panel cable-sheet">
-    <div className="cable-sheet-head">
-      <h2>{row.cable}</h2>
-      <div className="cable-sheet-actions">
-        {canEdit && !editing && <button type="button" className="primary small" onClick={() => setEditing(true)}>Править</button>}
-        {canEdit && !editing && onRemove && <button type="button" className="secondary small" onClick={onRemove}>В архив…</button>}
-        <button type="button" className="secondary small" onClick={close} aria-label="Закрыть карточку">Закрыть</button>
-      </div>
+  // The record's window takes the card's place: «Отмена», × and Esc there come back to the card (and ask when something was typed).
+  if (editing) return <CableRecordWindow row={row} kind={kind} data={data} onRemove={onRemove} gone={gone} reread={reread} close={() => setEditing(false)}
+    onDone={async (message, change) => { setRenamed(change ?? null); setEditing(false); await onSaved(message); }} />;
+  return <PageWindow label={`Карточка кабеля ${row.cable}`} size="m" dismissable close={close}><div className="panel rw cable-sheet">
+    <header className="rw-head">
+      <div className="rw-title"><h2>{row.cable}</h2><p className="rw-crumb">База данных · {CABLE_KIND_LABELS[kind]}</p></div>
+      <button type="button" className="rw-x" aria-label="Закрыть карточку" title="Закрыть (Esc)" onClick={close}>×</button>
+    </header>
+    <div className="rw-body">
+      {renamed && <ServerSaid {...markChangeSaid(renamed)} />}
+      {grid(head, "Основное")}
+      <CoaxNames row={row} />
+      {sections.map((section) => <section key={section.title} className="cable-sheet-sec" aria-label={section.title}>
+        <h3>{section.title}</h3>{grid(section.items)}
+      </section>)}
+      {card
+        ? <CoaxCardView compact card={card} exact={Boolean(row.card_exact)} aside={<CompatibleConnectors row={row} />} />
+        : <div className="coax-card"><CompatibleConnectors row={row} /></div>}
     </div>
-    {editing
-      ? <CableEditor key={`${row.id}:${JSON.stringify(row.record?.fields ?? {})}:${row.dia ? diaText(row.dia) : ""}:${row.kind}`}
-        row={row} kind={kind} data={data} onCancel={() => setEditing(false)} onError={onError}
-        onSaved={async (message) => { if (message) setEditing(false); await onSaved(message); }} />
-      : <>
-        {grid(head, "Основное")}
-        <CoaxNames row={row} />
-        {sections.map((section) => <section key={section.title} className="cable-sheet-sec" aria-label={section.title}>
-          <h3>{section.title}</h3>{grid(section.items)}
-        </section>)}
-        {card
-          ? <CoaxCardView compact card={card} exact={Boolean(row.card_exact)} aside={<CompatibleConnectors row={row} />} />
-          : <div className="coax-card"><CompatibleConnectors row={row} /></div>}
-      </>}
+    {canEdit && <footer className="rw-foot">
+      {onRemove && <button type="button" className="link-button danger-link rw-danger" onClick={onRemove}>В архив…</button>}
+      <button type="button" className="primary cr-card-edit" onClick={() => { setRenamed(null); setEditing(true); }}>Править</button>
+    </footer>}
   </div></PageWindow>;
 }
 
@@ -486,105 +467,88 @@ function CableCard({ row, columns }: { row: CableRow; columns: string[] }) {
   const cells = row.record ? columns.filter((name) => row.record?.fields[name]) : [];
   return <div className="reference-fields cable-card">
     {row.dia && DIAMETERS.map((name) => <span key={name}><small>{DIA_TITLES[name]}</small>{row.dia?.[name] || "—"}</span>)}
-    {cells.map((name) => <span key={name}><small>{name}</small>{row.record?.fields[name]}</span>)}
+    {cells.map((name) => <span key={name}><small>{cableLabel(name)}</small>{datasheetCell(row.record?.fields[name] ?? "", `Открыть: ${cableLabel(name)} ${row.cable}`, false)}</span>)}
     <span><small>Почему здесь</small>{row.reason}</span>
   </div>;
 }
 
-function CableEditor({ row, kind, data, control, onRemove, onSaved, onError, onCancel }: {
+/** The record of a coax, multi-core or Ethernet cable in the window of the terminals (REF-W14): cells, D1–D3 and the move go
+    in one request; a refusal stays in the window with the input (REF-W01). */
+function CableRecordWindow({ row, kind, data, onRemove, gone = false, reread, close, onDone }: {
   row: CableRow | null;
-  control?: EditWindowControl;
-  onRemove?: () => void;
   kind: CableKind;
   data: CablesResult;
-  onSaved: (message: string) => Promise<void> | void;
-  onError: (message: string) => void;
-  onCancel?: () => void;
+  onRemove?: () => void;
+  gone?: boolean;
+  /** Read the list again after a colleague's change; the window merges the fresh row. */
+  reread: () => Promise<void>;
+  close: () => void;
+  onDone: (message: string, change?: MarkChange) => Promise<void>;
 }) {
-  // An existing row also edits the cells removed from its list 25.10.2026 (no table column, the value stays its own).
-  const listCols = kindColumns(data, row?.kind ?? kind);
-  const kindCols = row ? cardColumns(listCols.columns, listCols.removed) : listCols.columns;
-  const [draft, setDraft] = useState<Draft>(() => draftOf(row, kindCols, kind));
-  const makerNames = useMemo(() => makerSuggestions(data.rows.map((item) => item.record?.fields[MAKERS] ?? "")), [data.rows]);
-  const [busy, setBusy] = useState(false);
+  const { columns, own, removed } = kindColumns(data, row?.kind ?? kind);
   const isCoax = row ? row.kind === "coax" || Boolean(row.dia) : kind === "coax";
   const diaOnly = Boolean(row && !row.record);
-  const original = draftOf(row, kindCols, kind);
+  const cells = row?.record?.fields ?? {};
+  // A new row — the list's columns; an existing one also what it still holds of the columns removed from the list.
+  const names = diaOnly ? [] : [...new Set([MARK, ...columns, ...removed.filter((name) => name in cells)])].filter((name) => name !== MAKERS);
+  const dia = row?.dia ?? null;
+  // `dia_id` is no field of the form: it changes when the D row was made or replaced meanwhile, and the window reads again.
+  const values: Record<string, string> = {
+    ...Object.fromEntries(names.map((name) => [name, cells[name] ?? ""])),
+    ...(isCoax ? { D1: dia?.D1 ?? "", D2: dia?.D2 ?? "", D3: dia?.D3 ?? "", dia_id: dia?.id ?? "" } : {}),
+  };
+  const makerNames = useMemo(() => makerSuggestions(data.rows.map((item) => item.record?.fields[MAKERS] ?? "")), [data.rows]);
+  const hasMakers = !diaOnly && (columns.includes(MAKERS) || MAKERS in cells);
+  const form = useCableForm({ row, kind, extras: hasMakers ? [MAKERS] : [], gone, makerNames, kindSelect, reread });
   const hint = row?.dia_hint ?? null;
-  const dirty = JSON.stringify(draft) !== JSON.stringify(original);
-  useEffect(() => control?.setDirty(dirty), [control, dirty]);
+  const [asHint, setAsHint] = useState(false);
+  const defaults = Object.entries(NEW_TYPE[kind]).filter(([name]) => names.includes(name));
 
-  async function save() {
-    if (busy) return;
-    if (row?.record && draft.kind !== row.kind && !window.confirm(moveText(row.cable, draft.kind))) return;
-    setBusy(true);
-    const changedDia = DIAMETERS.some((name) => draft.dia[name].trim() !== original.dia[name].trim());
-    let created: TechOperationRecord | null = null;
-    try {
-      let record = row?.record ?? null;
-      if (!row) {
-        record = created = await referencesApi.createRecord(cableTab(kind), draft.fields);
-      }
-      const cable = row ? row.cable : (draft.fields[MARK] || record?.display_text || "").trim();
-      if (isCoax && changedDia && cable) {
-        // A cable already in the D-table under this name (a new row named like it) edits that row, as the server keys it.
-        const current = row ? row.dia : data.rows.find((item) => item.dia && cableKey(item.dia.cable) === cableKey(cable))?.dia ?? null;
-        await referencesApi.saveCableDiameters({
-          cable, dia_id: current?.id ?? null,
-          old: Object.fromEntries(DIAMETERS.map((name) => [name, current?.[name] ?? ""])),
-          value: draft.dia,
-        });
-      }
-      if (row?.record) {
-        const edits = Object.entries(draft.fields)
-          .filter(([name, value]) => (row.record?.fields[name] ?? "") !== value)
-          .map(([name, value]) => ({ field: name, old: row.record?.fields[name] ?? "", value }));
-        if (edits.length) await referencesApi.editRecord(row.record.id, edits);
-        if (draft.kind !== row.kind) await referencesApi.moveRecord(row.record.id, cableTab(draft.kind));
-      }
-      await onSaved(row
-        ? draft.kind !== row.kind ? `«${row.cable}» перенесён во вкладку «${CABLE_KIND_LABELS[draft.kind]}», заполненные значения сохранены` : `«${row.cable}» сохранён`
-        : `«${cable}» добавлен`);
-    } catch (reason) {
-      onError(failureText(reason, "Запись не сохранена"));
-      // Part of it may be saved (the row, the move): show what the server has now.
-      if (row || created) await onSaved("");
-    } finally {
-      setBusy(false);
+  async function save(edits: RecordEdit[], typed: Record<string, string>) {
+    const name = row?.cable ?? (typed[MARK] ?? "").trim();
+    if (!await form.agreed(name)) return;
+    const touchedDia = asHint || edits.some((edit) => DIAMETERS.includes(edit.field as Diameter));
+    const was = (field: string) => edits.find((edit) => edit.field === field)?.old ?? typed[field] ?? "";
+    // A new cable named like a row of the D table edits that row, as the server keys it: an empty field keeps its value.
+    const there = row ? null : data.rows.find((item) => item.dia && cableKey(item.dia.cable) === cableKey(name))?.dia ?? null;
+    const of = (value: (field: Diameter) => string) => Object.fromEntries(DIAMETERS.map((field) => [field, value(field)]));
+    const diameters: DiametersPart | undefined = !isCoax || !touchedDia ? undefined : row
+      ? { dia_id: typed.dia_id || null, old: of(was), value: of((field) => (typed[field] ?? "").trim() || (asHint && hint ? hint[field] : "")) }
+      : { dia_id: there?.id ?? null, old: of((field) => there?.[field] ?? ""), value: of((field) => (typed[field] ?? "").trim() || (there?.[field] ?? "")) };
+    if (!row) {
+      const fields = Object.fromEntries([...names, ...(hasMakers ? [MAKERS] : [])].map((field) =>
+        [field, (field === MAKERS ? form.valueOf(MAKERS) : typed[field] ?? "").trim() || (NEW_TYPE[kind][field] ?? "")]));
+      await form.send(() => cableRecordsApi.create(kind, fields, { diameters }), false);
+      return onDone(`«${name}» добавлен`);
     }
+    if (!row.record) {
+      if (diameters) await form.send(() => referencesApi.saveCableDiameters({ cable: row.cable, ...diameters }), false);
+      return onDone(`«${row.cable}» сохранён`);
+    }
+    const own_ = [...edits.filter((edit) => !DIAMETERS.includes(edit.field as Diameter)), ...form.edits];
+    const answer = await form.send(() => cableRecordsApi.save(row.record!.id, own_, { diameters, moveTo: form.moves ? form.moveTo : undefined }), false);
+    const mark = own_.find((edit) => edit.field === MARK)?.value.trim() || row.cable;
+    return onDone(form.moves ? `«${mark}» перенесён во вкладку «${CABLE_KIND_LABELS[form.moveTo]}», заполненные значения сохранены` : `«${mark}» сохранён`,
+      answer.mark_change);
   }
 
-  const setField = (name: string, value: string) => setDraft({ ...draft, fields: { ...draft.fields, [name]: value } });
-  const setDia = (name: Diameter, value: string) => setDraft({ ...draft, dia: { ...draft.dia, [name]: value } });
-  return <div className="cable-editor">
-    {isCoax && <div className="cable-dia">
-      {DIAMETERS.map((name) => <label key={name}><small>{DIA_TITLES[name]}</small>
-        <input aria-label={`${name} кабеля`} inputMode="decimal" value={draft.dia[name]} onChange={(event) => setDia(name, event.target.value)} />
-      </label>)}
-      {hint && <button type="button" className="secondary small" onClick={() => setDraft({ ...draft, dia: { D1: hint.D1, D2: hint.D2, D3: hint.D3 } })}>
-        Как у {hint.cable}: {diaText(hint)}
-      </button>}
-      {diaOnly && <span className="muted">{row?.dia ? "Кабеля нет в базе проводов, есть только его диаметры." : "Кабеля нет в базе проводов, есть только его карточка."}</span>}
-    </div>}
-    {!diaOnly && <div className="cable-form">
-      {Object.keys(draft.fields).filter((name) => name !== MAKERS && name !== CATEGORY_CELL).map((name) => <label key={name} className={name === MARK || name === TYPE ? "wide" : undefined}><small>{name === STANDARD ? "Стандарт (ГОСТ / ТУ / UL)" : name}</small>
-        <input aria-label={`Поле ${name}`} value={draft.fields[name] ?? ""} onChange={(event) => setField(name, event.target.value)} />
-      </label>)}
-      {CATEGORY_CELL in draft.fields && <label><small>Категория</small>
-        <select aria-label="Категория" value={draft.fields[CATEGORY_CELL] ?? ""} onChange={(event) => setField(CATEGORY_CELL, event.target.value)}>
-          <option value="">по правилу: {cableCategory({ ...draft.fields, [CATEGORY_CELL]: "" }).category}</option>
-          {CATEGORIES.map((name) => <option key={name} value={name}>{name}</option>)}
-        </select>
-      </label>}
-      {MAKERS in draft.fields && <MakersInput value={draft.fields[MAKERS] ?? ""} onChange={(value) => setField(MAKERS, value)} suggestions={makerNames} />}
-    </div>}
-    <div className="form-actions cable-actions">
-      {onRemove && <button type="button" className="link-button" onClick={onRemove}>В архив…</button>}
-      {row?.record && kindSelect(row, draft.kind, (next) => setDraft({ ...draft, kind: next }))}
-      <button type="button" className="primary" disabled={busy || (!row && !Object.values(draft.fields).some((value) => value.trim()))} onClick={() => void save()}>
-        {row ? "Сохранить" : "Добавить запись"}
-      </button>
-      {onCancel && <button type="button" className="secondary" onClick={onCancel}>Отмена</button>}
-    </div>
-  </div>;
+  return <>
+    <RecordWindow
+      label={row ? `Запись ${row.cable}` : "Новая запись кабеля"}
+      title={row ? row.cable : `Новая запись · ${CABLE_KIND_LABELS[kind]}`}
+      crumb={`База данных · ${CABLE_KIND_LABELS[kind]}${diaOnly ? row?.dia ? " · кабеля нет в базе проводов, есть только его диаметры" : " · кабеля нет в базе проводов, есть только его карточка" : ""}`}
+      values={values} isNew={!row}
+      groups={cableGroups([...names, ...(isCoax ? DIAMETERS : [])], (name) => own.includes(name) && !knownCableColumn(name))}
+      fieldTitle={formLabel}
+      options={categoryChoices(kind, cells)}
+      required={(name) => name === MARK}
+      note={row || !defaults.length ? undefined : `если пусто: ${defaults.map(([name, value]) => `«${name}» — «${value}»`).join(", ")}`}
+      pending={form.pending + (asHint ? 1 : 0)} pendingLabel={form.pendingLabel} disabled={form.blocked}
+      danger={onRemove ? { label: "В архив…", run: onRemove } : undefined}
+      onSave={save} onStale={reread} close={close}
+      extra={form.extra(hint && !dia && <label className="cr-toggle"><input type="checkbox" checked={asHint} onChange={(event) => setAsHint(event.target.checked)} />
+        Пустые D1–D3 — как у {hint.cable}: {diaText(hint)}</label>)}
+    />
+    {form.confirmWindow}
+  </>;
 }

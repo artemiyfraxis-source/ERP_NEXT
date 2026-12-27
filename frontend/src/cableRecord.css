@@ -1,0 +1,11 @@
+/* Окно записи кабеля и провода (RecordWindow): своё под полями — цвет, производители, перенос; карточка коаксиального кабеля. */
+.cr-pair { display: grid; align-items: start; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 14px 20px; }
+.cr-pair .field-group > small { font-size: 12px; }
+.cr-toggle { display: flex; align-items: center; gap: 8px; min-height: 32px; font-size: 13px; }
+.cr-toggle input { flex: none; }
+.cr-extra { gap: 14px; }
+.cr-gone { margin: 0; }
+.cable-sheet a { color: var(--primary); }
+.cable-sheet .cr-card-edit { margin-left: auto; }
+.cable-sheet .rw-danger { padding: 0; }
+@media (pointer: coarse) { .cr-toggle { min-height: 44px; } .cr-toggle input { width: 22px; height: 22px; } }
