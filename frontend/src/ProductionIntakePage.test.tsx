@@ -223,7 +223,7 @@ describe("доска по стадиям", () => {
     const sent = calls.filter((call) => call.url === "/api/shipping/project-ship");
     expect((sent[0].body as Record<string, unknown>).confirm_beyond_order).toBeUndefined();
     expect((sent[1].body as Record<string, unknown>).confirm_beyond_order).toBe(true);
-    expect(await screen.findByText(/^Упаковано 2 КБ · [\d\s]+ шт$/)).toHaveClass("success-banner");
+    expect(await screen.findByText(/^591К\.3: Упаковано 2 КБ · [\d\s]+ шт$/)).toHaveClass("success-banner");
     expect(screen.getByText("Прежняя доставка осталась в PL591К.3-1").closest(".warning-inline")).toBeInTheDocument();
     expect(attempts).toBe(2);
   });
@@ -793,9 +793,11 @@ describe("карточка отправки с любого вида и итог
     fireEvent.click(within(await cardDialog()).getByRole("button", { name: /^Отгрузить/ }));
     await waitFor(() => expect(screen.getAllByText(/Отгрузка изменилась после загрузки формы/)).toHaveLength(1));
     const dialog = await cardDialog();
-    expect(within(dialog).getByRole("alert")).toHaveTextContent("Не отгружена 711К.3 · КБ1 · PL711К.3-1: Отгрузка изменилась");
-    // Следующая карточка чужого отказа не показывает.
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Отгрузить: Отгрузка изменилась после загрузки формы");
+    // Карточку закрыли — отказ стоит на странице и назван, пока его не закроют: сам он не исчезает.
     fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть окно" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Отгрузить · 711К.3 · КБ1 · PL711К.3-1: Отгрузка изменилась");
+    fireEvent.click(screen.getByRole("button", { name: /^Закрыть сообщение: Отгрузить/ }));
     fireEvent.click(within(cardsIn("На отгрузку")[0]).getByRole("button", { name: /^Открыть 711К\.3/ }));
     expect(within(await cardDialog()).queryByRole("alert")).toBeNull();
   });
@@ -823,8 +825,8 @@ describe("карточка отправки с любого вида и итог
     answer((url) => url.endsWith("/s6/ship") ? json({ detail: "Нет трека" }, 422) : undefined);
     await load(warehouse);
     fireEvent.click(screen.getByRole("button", { name: "Отгрузить все готовые · 2" }));
-    expect(await screen.findByText("Отгружена 1 отправка")).toHaveClass("success-banner");
-    expect(await screen.findByRole("alert")).toHaveTextContent("Не отгружено 1 — 800К.1 · КБ3 · PL800К.1-1: Нет трека");
+    expect(await screen.findByText("Отгружена 1 отправка: 711К.3 · КБ1 · PL711К.3-1")).toHaveClass("success-banner");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Отгрузить · 800К.1 · КБ3 · PL800К.1-1: Нет трека");
   });
 
   it("INT-07: созданная заявка названа на странице с этапом и вопросом сервера; «Открыть» ведёт в её карточку", async () => {
@@ -1016,6 +1018,45 @@ describe("карточка отправки с любого вида и итог
     fireEvent.click(await screen.findByRole("button", { name: "Закрыть без сохранения" }));
     fireEvent.click(within(await cardDialog()).getByRole("button", { name: "Закрыть окно" }));
     finish(json({ detail: "Отправка уже уехала" }, 422));
-    expect(await screen.findByText("828К. · КБ3 · PL828К.-1: Отправка уже уехала")).toHaveClass("error-banner");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Отметить отгруженной без данных · 828К. · КБ3 · PL828К.-1: Отправка уже уехала");
+  });
+
+  it("окно закрыли до ответа, другое действие отказало, и только потом первое удалось: отказ цел, обе отправки названы", async () => {
+    shipments = [shipment(), ready()];
+    intakeRows = [];
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    let finish: (value: Response) => void = () => undefined;
+    answer((url) => url.endsWith("/s1/ship") ? new Promise((resolve) => { finish = resolve; }) : url.endsWith("/s2/ship") ? json({ detail: "Нет трека" }, 422) : undefined);
+    await load({ ...both, roles: ["admin"], access_level: "admin" } as Principal);
+    fireEvent.click(within(cardsIn("Упаковано")[0]).getByRole("button", { name: /^Ещё действия/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Отметить отгруженной без данных…" }));
+    fireEvent.change(screen.getByLabelText("Почему без данных"), { target: { value: "позже" } });
+    fireEvent.click(screen.getByRole("button", { name: "Отметить отгруженной" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: /^Отметить/ })).getByRole("button", { name: "Закрыть окно" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Закрыть без сохранения" }));
+    fireEvent.click(within(cardsIn("На отгрузку")[0]).getByRole("button", { name: "Отгрузить" }));
+    const refused = "Отгрузить · 711К.3 · КБ1 · PL711К.3-1: Нет трека";
+    expect(await screen.findByRole("alert")).toHaveTextContent(refused);
+    finish(json({ shipment: shipment({ status: "Отгружена", shipped_at: "2026-11-09" }), closed: false }));
+    expect(await screen.findByText(/^Отмечена отгруженной без данных: 828К\./)).toHaveClass("success-banner");
+    await waitFor(() => expect(calls.filter((call) => call.url === "/api/shipping/intake")).toHaveLength(3));
+    expect(screen.getAllByRole("alert").map((item) => item.textContent)).toEqual([refused]);
+  });
+
+  it("список не перечитался — это не итог действия: его строка рядом, снимает её удачное чтение", async () => {
+    shipments = [shipment({ status: "Собрана", pl_number: "", missing_ship: [], missing_data: [] })];
+    intakeRows = [];
+    await load(warehouse);
+    let broken = true;
+    answer((url) => broken && url === "/api/shipping/intake" ? json({ detail: "База занята" }, 503) : undefined);
+    const make = () => fireEvent.click(within(cardsIn("Принято")[0]).getByRole("button", { name: "Сформировать PL" }));
+    make();
+    expect(await screen.findByRole("alert")).toHaveTextContent("База занята");
+    expect(screen.getByText(/^PL сформирован/)).toHaveClass("success-banner");
+    broken = false;
+    await waitFor(() => expect(within(cardsIn("Принято")[0]).getByRole("button", { name: "Сформировать PL" })).toBeEnabled());
+    make();
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(await screen.findByText(/^PL сформирован/)).toBeInTheDocument();
   });
 });

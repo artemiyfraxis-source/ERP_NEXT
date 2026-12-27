@@ -30,17 +30,8 @@ const round2 = (value: number) => Math.round(value * 100) / 100;
 const today = () => shopToday();
 export const withoutUpd = (shipment: Shipment) => shipment.upd_type === "БЕЗ УПД";
 
-/** Чем кончилось действие, которое выполнило другое окно: уже случилось — «подождите» и «повторите» к нему не относятся. */
+/** Чем кончилось действие маленького окна, когда самого окна уже нет, — в хранилище итогов экрана (`actionOutcomes.tsx`). */
 export type Report = (outcome: Result | { error: string }) => Promise<void> | void;
-
-/** `await idle()` — когда идущее действие закончится (сразу, если его нет): итог другого не спорит с ним за одно место. */
-export function useIdle(busy: boolean): () => Promise<void> {
-  const now = useRef(busy);
-  now.current = busy;
-  const waiting = useRef<Array<() => void>>([]);
-  useEffect(() => { if (!busy) for (const go of waiting.current.splice(0)) go(); }, [busy]);
-  return () => now.current ? new Promise((resolve) => waiting.current.push(resolve)) : Promise.resolve();
-}
 
 /** Ошибки, сообщение и «занято» одного окна: окно поверх страницы, её баннеров не видно. */
 export function useMutate(reload: () => Promise<void> | void) {
@@ -60,15 +51,7 @@ export function useMutate(reload: () => Promise<void> | void) {
     } catch (reason) { setError(failureText(reason, "Операция не выполнена")); return false; }
     finally { setBusy(""); }
   };
-  const idle = useIdle(Boolean(busy));
-  /** Итог чужого окна: сперва дождаться своего действия — его отказ остаётся рядом, — потом сказать и перечитать. */
-  const report: Report = async (outcome) => {
-    const waited = Boolean(busy);
-    await idle();
-    if ("error" in outcome) setError(outcome.error); else { if (!waited) setError(""); setResult(outcome); }
-    await reload();
-  };
-  return { busy, error, report, notice: result.done, said: result.said, mutate, setError };
+  return { busy, error, notice: result.done, said: result.said, mutate, setError };
 }
 
 export function Banners({ error, notice, said }: { error: string; notice: string; said: string[] }) {
@@ -158,7 +141,7 @@ export function ShipWithoutDataWindow({ shipment, gaps, close, report, onStale }
     try { answer = await shippingApi.shipWithoutData(shipment.id, shipment.version, reason.trim(), day) as { closed?: boolean }; }
     catch (failure) {
       // Окно закрыли, пока ждали ответ: отказ показывает тот, кто открыл.
-      if (!live.current) { await report({ error: `${shipmentTitle(shipment)}: ${failureText(failure, "отправка не отмечена")}` }); return; }
+      if (!live.current) { await report({ error: failureText(failure, "отправка не отмечена") }); return; }
       setError(await refusalOf(failure, "Отправка не отмечена", onStale)); setBusy(false); return;
     }
     if (live.current) close();  // закрыли раньше — на его месте уже может стоять другое окно
@@ -210,7 +193,10 @@ export function NoUpdWindow({ shipment, close, report, onStale }: { shipment: Di
     // Неверный ПИН и блокировку показывает само окно словами сервера; успех — сообщение окна отправок и перезагрузка.
     let result: unknown;
     try { result = await intakeApi.approveNoUpd(shipment.id, { version: shipment.version, approver_id: approver, pin: pin.trim() }); }
-    catch (reason) { setPin(""); setError(await refusalOf(reason, "Разрешение не принято", onStale)); setBusy(false); return; }
+    catch (reason) {
+      if (!open.current) { await report({ error: failureText(reason, "разрешение не принято") }); return; }
+      setPin(""); setError(await refusalOf(reason, "Разрешение не принято", onStale)); setBusy(false); return;
+    }
     setBusy(false);
     if (open.current) close();
     await report({ done: `Отгрузка без УПД разрешена: ${shipmentTitle(shipment)} — ${name}`, said: serverWords(result) });

@@ -26,8 +26,7 @@ const gappy: DispatchShipment = {
 
 /** INT-10: одно название «Отметить отгруженной без данных» в заголовке и кнопке; разрешение без УПД — предупреждением над кнопкой. */
 function Bare({ value }: { value: DispatchShipment }) {
-  const { report } = useMutate(vi.fn());
-  return <ShipWithoutDataWindow shipment={value} gaps={value.missing_ship} report={report} close={vi.fn()} />;
+  return <ShipWithoutDataWindow shipment={value} gaps={value.missing_ship} report={vi.fn()} close={vi.fn()} />;
 }
 
 it("«Отметить отгруженной без данных»: причина обязательна, затем уходят missing_reason и дата отгрузки", async () => {
@@ -87,9 +86,9 @@ it("«просрочена» считается по дню цеха: в 23:30 U
 });
 
 /** Окно с общими баннерами: слова сервера — из ответа, без отдельного кода у каждого действия. */
-function Window({ value, children }: { value: DispatchShipment; children: (mutate: ReturnType<typeof useMutate>["mutate"], report: ReturnType<typeof useMutate>["report"]) => React.ReactNode }) {
-  const { error, notice, said, mutate, report } = useMutate(vi.fn());
-  return <div key={value.id}><Banners error={error} notice={notice} said={said} />{children(mutate, report)}</div>;
+function Window({ value, children }: { value: DispatchShipment; children: (mutate: ReturnType<typeof useMutate>["mutate"]) => React.ReactNode }) {
+  const { error, notice, said, mutate } = useMutate(vi.fn());
+  return <div key={value.id}><Banners error={error} notice={notice} said={said} />{children(mutate)}</div>;
 }
 const yellow = (text: string) => expect(screen.getByText(text).closest(".warning-inline")).toBeInTheDocument();
 
@@ -102,14 +101,13 @@ it("перевыпуск коробов: «брутто меньше нетто�
   yellow(word);
 });
 
-it("уехала, но не закрылась: причина сервера рядом с «Отмечена отгруженной»", async () => {
-  const word = "Нельзя закрыть: приложенный файл — не УПД. Замените его на PDF, фото или файл ЭДО";
+it("уехала, но не закрылась: причина сервера уходит вместе с итогом", async () => {
+  const word = "Нельзя закрыть: приложенный файл — не УПД. Замените его на PDF, фото или файл ЭДО", report = vi.fn();
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ shipment: { ...gappy, status: "Отгружена", not_closed_why: word }, closed: false }))));
-  render(<Window value={gappy}>{(_mutate, report) => <ShipWithoutDataWindow shipment={gappy} gaps={["трек-номер"]} report={report} close={vi.fn()} />}</Window>);
+  render(<ShipWithoutDataWindow shipment={gappy} gaps={["трек-номер"]} report={report} close={vi.fn()} />);
   fireEvent.change(screen.getByLabelText("Почему без данных"), { target: { value: "позже" } });
   fireEvent.click(screen.getByRole("button", { name: "Отметить отгруженной" }));
-  await screen.findByText(/^Отмечена отгруженной без данных/);
-  yellow(word);
+  await waitFor(() => expect(report).toHaveBeenCalledWith({ done: expect.stringMatching(/^Отмечена отгруженной без данных: .* Не заполнено: трек-номер$/), said: [word] }));
 });
 
 it("INT-08: «без данных» с набранной причиной и раскладка с правкой спрашивают перед закрытием, нетронутые — нет", async () => {
@@ -173,44 +171,20 @@ it("отказ «Отметить отгруженной без данных» �
   expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init!.body)).version)).toEqual([3, 9, 9]);
 });
 
-/** Хозяин окна со своим долгим действием рядом. */
-function Host({ reload, operation }: { reload: () => void; operation: () => Promise<unknown> }) {
-  const { error, notice, said, mutate, report } = useMutate(reload);
-  const [open, setOpen] = useState("bare");
-  return <><Banners error={error} notice={notice} said={said} /><p data-testid="open">{open}</p>
-    <button type="button" onClick={() => setOpen("упаковка")}>другое окно</button>
-    <button type="button" onClick={() => void mutate("другое", operation, "Другое сохранено")}>другое действие</button>
-    {open === "bare" && <ShipWithoutDataWindow shipment={gappy} gaps={[]} report={report} close={() => setOpen("")} />}</>;
-}
-const outside = (name: string) => fireEvent.click(screen.getByRole("button", { name, hidden: true }));
-const markShipped = () => { fireEvent.change(screen.getByLabelText("Почему без данных"), { target: { value: "позже" } }); fireEvent.click(screen.getByRole("button", { name: "Отметить отгруженной" })); };
-
-it.each([
-  ["отказ", { detail: "Отправка уже уехала" }, 422, "alert", "663К.1 · КБ1 · от 16.11 09:00: Отправка уже уехала"],
-  ["успех", { shipment: gappy, closed: false }, 200, "status", "Отмечена отгруженной без данных: 663К.1 · КБ1 · от 16.11 09:00"],
-] as const)("окно сменили другим, пока ждали ответа: %s говорит хозяин, а чужое окно не закрывается", async (_name, body, status, role, words) => {
+it("окно сменили другим, пока ждали ответа: чужое окно не закрывается (итоги — перебором в actionOutcomes.test.tsx)", async () => {
   let finish: (value: Response) => void = () => undefined;
   vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { finish = resolve; })));
-  render(<Host reload={vi.fn()} operation={async () => null} />);
-  markShipped();
-  outside("другое окно");
-  finish(new Response(JSON.stringify(body), { status }));
-  expect(await screen.findByRole(role)).toHaveTextContent(words);
+  const report = vi.fn();
+  function Host() {
+    const [open, setOpen] = useState("bare");
+    return <><p data-testid="open">{open}</p><button type="button" onClick={() => setOpen("упаковка")}>другое окно</button>
+      {open === "bare" && <ShipWithoutDataWindow shipment={gappy} gaps={[]} report={report} close={() => setOpen("")} />}</>;
+  }
+  render(<Host />);
+  fireEvent.change(screen.getByLabelText("Почему без данных"), { target: { value: "позже" } });
+  fireEvent.click(screen.getByRole("button", { name: "Отметить отгруженной" }));
+  fireEvent.click(screen.getByRole("button", { name: "другое окно", hidden: true }));
+  finish(new Response(JSON.stringify({ shipment: gappy, closed: false })));
+  await waitFor(() => expect(report).toHaveBeenCalledOnce());
   expect(screen.getByTestId("open")).toHaveTextContent("упаковка");
-});
-
-it("пока идёт другое действие, итог не теряется: дождался его, назван и список перечитан", async () => {
-  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ shipment: gappy, closed: false }))));
-  const reload = vi.fn();
-  let finish: (failed?: boolean) => void = () => undefined;
-  render(<Host reload={reload} operation={() => new Promise((resolve, reject) => { finish = (failed) => failed ? reject(new Error("Другое не сохранено")) : resolve(null); })} />);
-  outside("другое действие");
-  markShipped();
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(screen.queryByText(/^Отмечена отгруженной/)).toBeNull();
-  finish(true);
-  expect(await screen.findByText(/^Отмечена отгруженной без данных/)).toHaveClass("success-banner");
-  expect(screen.getByRole("alert")).toHaveTextContent("Другое не сохранено");  // отказ того действия остаётся рядом
-  expect(reload).toHaveBeenCalledOnce();
-  expect(document.body.textContent).not.toMatch(/Подождите|повторите/);
 });
