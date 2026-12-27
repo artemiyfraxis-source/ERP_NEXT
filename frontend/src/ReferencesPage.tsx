@@ -54,8 +54,7 @@ import {
 } from "./api";
 import { withAnswer } from "./recordAnswer";
 import { MAP_TABS, halfFilled, halfFilledWords, mapChanges, mapKey, mergeMaps, repeatedMapKeys, savedMapsOf, type MapClash } from "./referenceMaps";
-import { CABLES, startReferencePreload, techPath, type ReferencePreload } from "./referencePreload";
-import { editNeeds, rowsRead } from "./editedRows";
+import { isEditedTable, startReferencePreload, type ReferencePreload } from "./referencePreload";
 import { dropJunkColumns } from "./junkColumns";
 import { LUG_SORT_HINT, lugFamily, lugRows, mergeLugColumns } from "./lugList";
 
@@ -78,11 +77,6 @@ const VIEW_ONLY_TABS: DbTab[] = ["kab_coax"];
 const TAB_STORAGE = "erp-db-tab";
 /** After a saved cell the list is read again once the burst of saves is over. */
 const REFRESH_MS = 400;
-/** The list a technology tab is known fresh by: the equipment tabs draw from the family. */
-const freshPath = (tab: TechOperationTab) => (isEquipmentTab(tab) ? techPath("ob", true) : techPath(tab));
-/** Saved rows are read by their articles while they are few; more of them — the list once. */
-const ROWS_READ_APART = 3;
-const ROWS_READ_LIMIT = 200;
 const NOT_REREAD = "Список не перечитан, на экране прежний";
 // Record fields are SUPPLYMAP DB_SCHEMA keys (TcOpsDb.gs, backend technology._TECH_SCHEMA); the sheet's own header
 // is what people know, so the column shows that. Unknown keys (БД.ПРОВ, БД.МАТ, СПР.КАБ) are headers already.
@@ -193,20 +187,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   const techRequest = useRef(0);
   const preload = useRef<ReferencePreload | null>(null);
   const refreshTimer = useRef<number | undefined>(undefined);
-  const cablesRequest = useRef(0);
-  const cablesShown = useRef(false);
   const cellRefused = useRef(false);
-  // the rows saved since the list was read whose answer does not say all the list shows: article → read by it; "" — the whole list
-  const toRead = useRef(new Set<string>());
-  // The list on the screen is FRESH while it knows of every write of its table: `listStamp` — the writes it knows of
-  // (`ReferencePreload.stamp`). Only a fresh list takes a row from an answer and is kept for the next visit; in every other
-  // case — a list still on its way, a refused write, an answer of another visit — the whole list is read again.
-  const listStamp = useRef(0);
-  const cablesStamp = useRef(0);
-  const readingCables = useRef(-1);
-  const reading = useRef(-1); // the stamp of the whole list on its way; -1 — none
-  const visit = useRef(0); // a tab opened — another visit
-  const techNow = useRef<TechOperationResult>({ metadata: null, records: [] }); // the list on the screen, for the answers that come between renders
   const shownTech = useRef(""); // the table whose list is on the screen
   const [obOps, setObOps] = useState<TechOperationRecord[]>([]);
   // БД.ТЕР «Аппликатор»: code → the БД.ОБ record that owns it (a link to its card); the card to open after the jump.
@@ -254,8 +235,6 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   const activeTechTab = useRef(techTab);
   activeTechTab.current = techTab;
   const cableKind = isCableTab(tab) ? CABLE_TABS[tab] : null;
-  const cablesOpen = useRef(false);
-  cablesOpen.current = Boolean(cableKind) || tab === "gauges";
   const viewOnly = VIEW_ONLY_TABS.includes(tab);
   // ID-3: the `erpref` section decides (PortalRef.gs portalSectionEditGuard_), not the role. «Справочник: добавление»
   // (`erprefadd`, наладчик, 20.11.2026) adds rows and edits their cells, but never renames, deletes, adds or removes
@@ -287,7 +266,6 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
 
   function showTech(next: TechOperationTab, records: TechOperationResult) {
     if (next === "ter") adoptArticleFirst("db:ter", records.columns ?? [], records.records, records.custom_columns, canRemove ? records.custom_columns : []);
-    techNow.current = records;
     setTech(records);
     shownTech.current = next;
   }
@@ -300,7 +278,6 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     const coax = next === "coax" ? referencesApi.peekTechOperations("kab_coax", "", 5000) : null;
     if ((isEquipmentTab(next) && !family) || (next === "coax" && !coax)) return;
     showTech(next, records);
-    listStamp.current = preload.current?.stamp(freshPath(next)) ?? 0; // a list kept is a fresh one
     if (family) { setEquipmentFamily(family.records); setEquipmentReady(true); }
     if (coax) setCableDia(Object.fromEntries(coax.records.map((record) => [cableKey(Object.values(record.fields)[0] ?? ""), record.fields])));
     setTechReady(next);
@@ -311,21 +288,13 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     if (activeTechTab.current !== next) return;
     if (!quiet) { showPeeked(next); setError(""); }
     const request = ++techRequest.current;
-    const stamp = preload.current?.stamp(freshPath(next)) ?? 0;
-    const missed = () => stamp !== (preload.current?.stamp(freshPath(next)) ?? 0);
-    reading.current = stamp;
     try {
       // БД.КОАКС: the cables' D1–D3 are asked at once with the rows, not after them.
       const coaxCables = next === "coax"
         ? referencesApi.techOperations("kab_coax", "", 5000).catch(() => ({ records: [] as TechOperationRecord[] })) : null;
       const records = await referencesApi.techOperations(next, "", 5000);
       if (request !== techRequest.current || activeTechTab.current !== next) return;
-      // a write has finished since the list was asked for: over the list on the screen it could take a saved row back
-      if (missed() && shownTech.current === next) { await loadTech(next, true); return; }
       showTech(next, records);
-      listStamp.current = stamp;
-      if (missed()) checkSoon(); // the first rows of the tab are better than none; the list is read again
-      else { toRead.current.clear(); preload.current?.keep(techPath(next), records, preload.current.stamp(techPath(next))); }
       setTechFailed(null);
       if (quiet) setError((said) => (said.startsWith(NOT_REREAD) ? "" : said)); // it came after all
       if (!quiet && (next === "ter" || next === "lug")) {
@@ -336,7 +305,6 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         if (request !== techRequest.current || activeTechTab.current !== next) return;
         setEquipmentFamily(family.records);
         setEquipmentReady(true);
-        preload.current?.keep(techPath("ob", true), family, stamp);
         const focus = focusTool || urlParam("equipment");
         const target = family.records.find((record) => record.id === focus);
         if (target && isEquipmentTab(target.tab) && target.tab !== next) setTab(target.tab);
@@ -351,94 +319,41 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
       if (request !== techRequest.current || activeTechTab.current !== next) return;
       // the list of this tab is on the screen already (read again after a save or a refusal): it stays, an open window keeps its fields
       if (shownTech.current === next) { setError(`${NOT_REREAD}: ${failureText(reason, "нет ответа")}`); return; }
-      techNow.current = { metadata: null, records: [] };
-      setTech(techNow.current);
+      setTech({ metadata: null, records: [] });
       setTechFailed({ tab: next, reason: failureText(reason, "") });
     } finally {
-      if (request === techRequest.current) {
-        reading.current = -1;
-        if (activeTechTab.current === next) setTechReady(next);
-      }
+      if (request === techRequest.current && activeTechTab.current === next) setTechReady(next);
     }
   }
 
-  /** The saved record from the server's answer, on the screen before anything is read (REF-W10). The list takes it for good
-   *  only while it is fresh: the one write it does not know of yet is this very one. `at` — the visit the save began in. */
-  function takeAnswer(answer: TechOperationRecord, edited: string[], at: number) {
-    if (!techTab || activeTechTab.current !== techTab || at !== visit.current) { checkSoon(); return; }
-    const stamp = preload.current?.stamp(freshPath(techTab)) ?? 0;
-    const fresh = shownTech.current === techTab && stamp === listStamp.current + 1;
-    const row = techNow.current.records.find((record) => record.id === answer?.id);
-    for (const article of fresh ? editNeeds(techTab, row, answer, edited) : [""]) toRead.current.add(article);
-    if (fresh) listStamp.current = stamp;
+  /** The saved record from the server's answer, before the list is read again (REF-W10); an answer of the list asked for
+   *  before this save is older than the row on the screen — it is not taken. */
+  function takeAnswer(answer: TechOperationRecord, edited: string[]) {
+    if (activeTechTab.current !== techTab) return; // the person has opened another tab: its own list is on its way
+    techRequest.current += 1;
     const put = (records: TechOperationRecord[]) => records.map((record) => (record.id === answer?.id ? withAnswer(record, answer, edited) : record));
-    showRows(techTab, put);
+    setTech((current) => ({ ...current, records: put(current.records) }));
     setEquipmentFamily(put);
-    if (answer?.tab && answer.tab !== techTab) loadBases(); // the edit moved the row to another table
-    checkSoon();
   }
 
-  /** The rows of the open list changed by an answer; kept for the next visit of the tab when it is fresh and whole. */
-  function showRows(next: TechOperationTab, change: (records: TechOperationRecord[]) => TechOperationRecord[]) {
-    techNow.current = { ...techNow.current, records: change(techNow.current.records) };
-    setTech(techNow.current);
-    if (!toRead.current.size && !isEquipmentTab(next)) preload.current?.keep(techPath(next), techNow.current, listStamp.current);
-  }
-
-  /** After every write of the base, once per burst: what the open tab still has to read. */
-  function checkSoon() {
+  /** The list and the tab counts after a save, once per burst (REF-W11). */
+  function refreshSoon(next: TechOperationTab) {
     window.clearTimeout(refreshTimer.current);
-    refreshTimer.current = window.setTimeout(() => {
-      const next = activeTechTab.current;
-      if (next) void readSaved(next);
-      else {
-        const stamp = preload.current?.stamp(CABLES) ?? 0;
-        if (cablesOpen.current && cablesStamp.current !== stamp && readingCables.current !== stamp) void loadCables();
-      }
-    }, REFRESH_MS);
-  }
-
-  const checkLatest = useRef(checkSoon); // called from the preload, which outlives the render it was started in
-  checkLatest.current = checkSoon;
-
-  /** Nothing, the rows of the saved articles, or — when the list misses a write — the whole list. */
-  async function readSaved(next: TechOperationTab) {
-    const stamp = preload.current?.stamp(freshPath(next)) ?? 0;
-    if (reading.current === stamp) return; // the whole list is on its way and will know of everything written
-    const articles = [...toRead.current];
-    if (stamp !== listStamp.current || articles.includes("") || articles.length > ROWS_READ_APART) { await loadTech(next, true); return; }
-    if (!articles.length) return;
-    const request = ++techRequest.current;
-    let found: TechOperationRecord[][];
-    try {
-      found = (await Promise.all(articles.map((article) => referencesApi.techOperations(next, article, ROWS_READ_LIMIT)))).map((result) => result.records);
-    } catch (reason) {
-      if (request === techRequest.current && activeTechTab.current === next) setError(`${NOT_REREAD}: ${failureText(reason, "нет ответа")}`);
-      return;
-    }
-    if (request !== techRequest.current || activeTechTab.current !== next) return;
-    // a write meanwhile, or an answer cut at the limit (it may lack a row the server wrote together with the saved one)
-    const rows = stamp !== listStamp.current || stamp !== (preload.current?.stamp(freshPath(next)) ?? 0) || found.some((records) => records.length >= ROWS_READ_LIMIT)
-      ? null : rowsRead(techNow.current.records, found.flat(), articles);
-    if (!rows) { await loadTech(next, true); return; }
-    toRead.current.clear();
-    showRows(next, () => rows);
-    setError((said) => (said.startsWith(NOT_REREAD) ? "" : said));
+    refreshTimer.current = window.setTimeout(() => { void loadTech(next, true); loadBases(); }, REFRESH_MS);
   }
 
   /** A cell of the open table: the record window's own path, one field with its old value. */
   const cellEdit = (field: string, anyRow = false) => ({
     ...fieldCellEdit<TechOperationRecord>(field, (record) => record, anyRow),
     save: async (record: TechOperationRecord, value: string) => {
-      const at = visit.current;
       try {
-        takeAnswer(await referencesApi.editRecord(record.id, [{ field, old: record.fields[field] ?? "", value }]), [field], at);
+        takeAnswer(await referencesApi.editRecord(record.id, [{ field, old: record.fields[field] ?? "", value }]), [field]);
       } catch (reason) { cellRefused.current = true; throw cellFailure(reason); }
     },
   });
   /** After the cells are written: a refused one shows the fresh value at once, else the list follows in a moment. */
   async function cellsWritten(next: TechOperationTab) {
-    if (cellRefused.current) { cellRefused.current = false; await loadTech(next); } else checkSoon();
+    if (cellRefused.current) { cellRefused.current = false; await loadTech(next); } else refreshSoon(next);
   }
 
   /** Remaining purpose-tab counts; material catalog counts come from their storage tables. */
@@ -457,37 +372,26 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   }
 
   async function loadCables() {
-    const request = ++cablesRequest.current;
-    const stamp = preload.current?.stamp(CABLES) ?? 0;
-    readingCables.current = stamp;
     try {
-      const list = await referencesApi.cables();
-      if (request !== cablesRequest.current) return; // a newer reading is on its way
-      if (stamp !== (preload.current?.stamp(CABLES) ?? 0) && cablesShown.current) { await loadCables(); return; } // a write has finished meanwhile
-      setCables(list);
-      cablesShown.current = true;
-      cablesStamp.current = stamp;
-      preload.current?.keep(CABLES, list, stamp);
+      setCables(await referencesApi.cables());
     } catch (reason) {
-      if (request !== cablesRequest.current) return;
       // a list already on the screen stays with its columns: an open window draws its fields by them, and what is typed
       // in a field nobody sees would still be sent
       setCables((shown) => shown ?? { columns: [], counts: { coax: 0, wire: 0, multi: 0, lan: 0 }, rows: [], gauges: [] });
       setError(`Кабели и провода не прочитаны: ${failureText(reason, "нет ответа")}`);
-    } finally {
-      if (request === cablesRequest.current) readingCables.current = -1;
     }
   }
 
   async function cablesSaved(message: string) {
     if (message) { setError(""); setNotice(message); }
-    await loadCables(); // its answer carries the counts of the cable tabs and of the sizes
+    await loadCables();
+    loadBases();
   }
 
   useEffect(() => {
     let live = true;
     // What a write leaves out of date is read again in the background, so the other tabs stay instant (referencePreload.ts).
-    const base = startReferencePreload({ refs: canRefs, templates: canTemplates, measuring: canMeasuring }, tab, () => checkLatest.current());
+    const base = startReferencePreload({ refs: canRefs, templates: canTemplates, measuring: canMeasuring }, tab);
     preload.current = base;
     void base.ready.then(async () => {
       if (!live) return;
@@ -546,14 +450,12 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     closeForm();
     setNotice("");
     setShowArchive(false);
-    visit.current += 1;
-    toRead.current.clear();
+    preload.current?.warm(tab);
     if (techTab) void loadTech(techTab);
     if ((cableKind || tab === "gauges" || tab === "coax") && cables === null) {
       const peeked = referencesApi.peekCables();
-      if (peeked) { setCables(peeked); cablesShown.current = true; cablesStamp.current = preload.current?.stamp(CABLES) ?? 0; } else void loadCables();
+      if (peeked) setCables(peeked); else void loadCables();
     }
-    preload.current?.open(tab); // after the tab's own list: what other tabs' edits left out of date
   }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function count(def: TabDef): number | string | null {
@@ -621,11 +523,11 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
    *  перенос в другую базу. Отказ — исключение: окно ставит его под поля и, если запись уже поменяли, перечитывает её. */
   async function saveRecord(edits: RecordEdit[], values: Record<string, string>) {
     if (!editing || !techTab) return;
-    const at = visit.current;
     let moved: TechOperationTab | null = null;
     let answer: TechOperationRecord | null = null;
     if (editing.id === null) {
-      await referencesApi.createRecord(techTab, values);
+      preload.current?.creating(isEditedTable(techTab) ? techTab : null);
+      try { await referencesApi.createRecord(techTab, values); } finally { preload.current?.creating(null); }
     } else {
       if (edits.length) answer = await referencesApi.editRecord(editing.id, edits);
       if (editing.moveTo && editing.moveTo !== techTab) {
@@ -634,14 +536,14 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
       }
     }
     // the list has the saved values before the window closes: the row opened again at once shows them
-    if (answer) takeAnswer(answer, edits.map((edit) => edit.field), at);
+    if (answer) takeAnswer(answer, edits.map((edit) => edit.field));
     setEditing(null);
     setError("");
     setNotice(moved ? `Запись перенесена в «${MOVE_LABELS[moved] ?? moved}»` : editing.id === null ? "Запись сохранена" : `Сохранено: ${countLabel(edits.length, ["правка", "правки", "правок"])}`);
     if (moved) openTerminal("");
-    if (answer && !moved) return;
+    if (answer && !moved) { refreshSoon(techTab); return; }
     loadBases();
-    await loadTech(techTab, true);
+    await loadTech(techTab);
   }
 
   /** The equipment form is left: its window closes, the refusal goes with it. */
@@ -663,7 +565,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
           // Empty form defaults (including a missing name alias) are not user edits.
           .filter(([field, value]) => (original.fields[field] ?? "") !== value)
           .map(([field, value]) => ({ field, old: original.fields[field] ?? "", value }));
-        if (edits.length) { const at = visit.current; takeAnswer(await referencesApi.editRecord(editing.id, edits), edits.map((edit) => edit.field), at); }
+        if (edits.length) takeAnswer(await referencesApi.editRecord(editing.id, edits), edits.map((edit) => edit.field));
       }
       closeForm();
       setNotice("Запись сохранена");
@@ -702,9 +604,9 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     setError("");
     setNotice(message);
     setArchiveRevision((value) => value + 1);
-    if (cableKind) { await loadCables(); return; }
+    if (techTab) await loadTech(techTab);
+    if (cableKind) await loadCables();
     loadBases();
-    if (techTab) await loadTech(techTab, true);
   }
   // The connector's cable Ø (its row in «Коаксиальные кабели») — the connectors' default order is by it.
   const wireDiameter = useMemo(() => {
@@ -896,11 +798,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     {tab === "connectors" && <ConnectorGallery canEdit={canRemove} />}
     {tab === "ob_measuring" && <ReferenceInstrumentRegistry key={instrumentRevision} onCount={(count, quantity) => setInstrumentCount({ count, quantity })} />}
     {(tab === "cov" || tab === "heat_shrink") && <CoveringsTable key={tab} tab={tab} revision={coveringRevision} canEdit={canRemove}
-      onCount={(value) => {
-        setCoveringCounts((current) => ({ ...current, [tab]: value }));
-        const list = referencesApi.peekTechOperations(tab, "", 5000);
-        if (list) preload.current?.keep(techPath(tab), list, preload.current.stamp(techPath(tab)));
-      }}
+      onCount={(value) => setCoveringCounts((current) => ({ ...current, [tab]: value }))}
       onChanged={() => { setCoveringCounts({}); loadBases(); void loadMaterialIndex(); }} />}
 
     {isMapTab(tab) && savedMaps === "" && !mapsFailed && <div className="empty">Загрузка…</div>}

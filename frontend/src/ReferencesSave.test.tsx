@@ -69,11 +69,6 @@ function serve(rows = [row("t1", "SEH-1"), row("t2", "SEH-2")], maps: ReferenceM
       const answer = json({ metadata: null, columns: [...COLUMNS, ...db.own], custom_columns: db.own, records: structuredClone(db.rows) });
       return db.hold ? new Promise<Response>((resolve) => { db.held.push(() => resolve(answer)); }) : answer;
     }
-    const article = new URL(path, "http://erp").searchParams.get("q");
-    if (article && path.includes("tab=ter")) { // the rows of an article: no groups with them (api.py `tech_operations`)
-      const answer = json({ metadata: null, columns: COLUMNS, records: structuredClone(db.rows).filter((item) => item.fields[REEL].includes(article)).map(({ group: _group, group_order: _order, ...item }) => item) });
-      return db.hold ? new Promise<Response>((resolve) => { db.held.push(() => resolve(answer)); }) : answer;
-    }
     if (path === "/api/references/tech-operations?tab=lug&limit=5000") return json({ metadata: null, columns: ["Product Name", REEL, STRIP], records: [
       { id: "l1", tab: "lug", display_text: "НКИ 1.5-4", source_sheet: "", fields: { "Product Name": "НКИ", [REEL]: "НКИ 1.5-4", [STRIP]: "6" } }] });
     if (path.startsWith("/api/references/tech-operations/equipment-number")) return json({ inventory: "ОБ.105", row: "1" });
@@ -137,18 +132,17 @@ it("REF-W10: a record reopened right after saving shows the saved value and save
   expect(screen.getByRole("textbox", { name: STRIP })).toHaveValue("1,3");
 });
 
-it("REF-W11: one edited cell reads its own row again, nothing else; the other tabs stay read", async () => {
+it("REF-W11: one edited cell reads the written table and the counts again, nothing else; the other tabs stay read", async () => {
   const db = serve();
   render(<ReferencesPage principal={admin} initialTab="ter" />);
   await screen.findByText("SEH-1");
   await loaded();
   const before = db.asked.length;
   typeInCell(cellOf("SEH-1", STRIP), "3,1");
-  await waitFor(() => expect(db.asked.slice(before)).toHaveLength(2), { timeout: 3000 });
+  await waitFor(() => expect(db.asked.slice(before)).toHaveLength(3), { timeout: 3000 });
   await pause(900);
-  expect(db.asked.slice(before).sort()).toEqual(["GET /api/references/tech-operations?tab=ter&q=SEH-1&limit=200", "PATCH /api/references/tech-operations/t1"]);
-  expect(blockLines()[0]).toMatch(/^JST EH/); // the row read apart keeps its group
-  // a burst of ten: ten writes, the row alone
+  expect(db.asked.slice(before).sort()).toEqual(["GET /api/references/bases", "GET /api/references/tech-operations?tab=ter&limit=5000", "PATCH /api/references/tech-operations/t1"]);
+  // a burst of ten: ten writes, the table and the counts once
   const burst = db.asked.length;
   for (let at = 41; at < 51; at += 1) {
     typeInCell(cellOf("SEH-2", STRIP), `4,${at}1`);
@@ -158,7 +152,7 @@ it("REF-W11: one edited cell reads its own row again, nothing else; the other ta
   await pause(900);
   const reads = db.asked.slice(burst).filter((path) => path.startsWith("GET"));
   expect(db.asked.slice(burst).filter((path) => path.startsWith("PATCH"))).toHaveLength(10);
-  expect(new Set(reads)).toEqual(new Set(["GET /api/references/tech-operations?tab=ter&q=SEH-2&limit=200"]));
+  expect(new Set(reads)).toEqual(new Set(["GET /api/references/bases", "GET /api/references/tech-operations?tab=ter&limit=5000"]));
 
   // another tab opens from what is already read; only what the edited contacts feed is asked for again
   const switched = db.asked.length;
@@ -168,7 +162,7 @@ it("REF-W11: one edited cell reads its own row again, nothing else; the other ta
     expect(screen.queryByText("Загрузка…"), String(label)).toBeNull();
   }
   await pause(600);
-  expect(db.asked.slice(switched).sort()).toEqual(["GET /api/references/bases", "GET /api/references/tech-operations/crimp-codes", "GET /api/references/tech-operations/crimp-targets",
+  expect(db.asked.slice(switched).sort()).toEqual(["GET /api/references/tech-operations/crimp-codes", "GET /api/references/tech-operations/crimp-targets",
     "GET /api/techcards/connector-series"]);
 });
 
@@ -213,7 +207,7 @@ it("a refused cell shows the fresh value at once and keeps what was typed", asyn
   await waitFor(() => expect(cellOf("SEH-1", STRIP)).toHaveTextContent("9,9"));
 });
 
-it("REF-W11: a cable's cell reads the cables again (they carry their counts), not the terminals nor the equipment", async () => {
+it("REF-W11: a cable's cell reads the cables and the counts again, not the terminals nor the equipment", async () => {
   const db = serve();
   render(<ReferencesPage principal={admin} initialTab="cab_multi" />);
   await screen.findByText("КМ 4x0,2");
@@ -221,7 +215,7 @@ it("REF-W11: a cable's cell reads the cables again (they carry their counts), no
   const before = db.asked.length;
   typeInCell(cellOf("КМ 4x0,2", "Число жил"), "57");
   await pause(900);
-  expect(db.asked.slice(before).sort()).toEqual(["GET /api/references/cables", "PATCH /api/references/tech-operations/k1"]);
+  expect(db.asked.slice(before).sort()).toEqual(["GET /api/references/bases", "GET /api/references/cables", "PATCH /api/references/tech-operations/k1"]);
 });
 
 it("a saved cell whose list does not come back says the list is the old one; the next good read takes the words away", async () => {
