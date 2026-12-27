@@ -20,7 +20,7 @@ const card = (over: Record<string, unknown>) => ({ id: "c", project: "663К.1", 
 function show(cardValue: never, props: Record<string, unknown> = {}) {
   const handlers = { onAccept: vi.fn(), onAction: vi.fn(), onDelivery: vi.fn(), onReload: vi.fn(), close: vi.fn() };
   render(<IntakeCardWindow card={cardValue} rights={RIGHTS} focus={null} busy={false} docLink={() => null} piecesReady={(row) => Number(row.delivered) - Number(row.accepted)}
-    shares={() => []} onShipment={vi.fn()} onHistory={vi.fn()} onConflict={vi.fn()} onRollback={vi.fn()} onPrintLabel={vi.fn()}
+    shares={() => []} onShipment={vi.fn()} onConflict={vi.fn()} onRollback={vi.fn()} onPrintLabel={vi.fn()}
     groups={[{ delivery: delivery(), items: ["КБ1", "КБ2"] }] as never} deliveryItems={[item("КБ1"), item("КБ2")]} projectCard={{ project: "663К.1", version: 1, plan_date: "2026-12-20", note: "Хрупкое", ...delivery() } as never} {...handlers} {...props} />);
   return handlers;
 }

@@ -395,7 +395,7 @@ describe("доска по стадиям", () => {
     expect(within(dialog).queryByText("после PL")).toBeNull();
   });
 
-  it("старые ссылки окна журнала открывают вид «Журнал»: ?tab=journal&shipment= — одну отправку с выходом ко всем, неизвестная отправка — тоже журнал", async () => {
+  it("старые ссылки окна журнала открывают вид «Журнал»: ?tab=journal&shipment= — одну отправку с выходом ко всем", async () => {
     shipments = SHIPMENTS();
     window.history.replaceState({}, "", "/?section=intake&tab=journal&shipment=s2");
     render(<ProductionIntakePage principal={warehouse} />);
@@ -407,11 +407,6 @@ describe("доска по стадиям", () => {
     fireEvent.click(screen.getByRole("button", { name: "Показать все отправки" }));
     expect((await screen.findAllByText(/КБ3/)).length).toBeGreaterThan(0);
     expect(window.location.search).toBe("?section=intake&view=journal");
-    cleanup(); stub(); window.localStorage.clear();
-    window.history.replaceState({}, "", "/?section=intake&shipment=нет-такой");
-    render(<ProductionIntakePage principal={warehouse} />);
-    expect(await screen.findByRole("region", { name: "Журнал отгрузок" })).toBeInTheDocument();
-    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("меню «⋯»: фокус внутрь, стрелки, Esc возвращает фокус на кнопку; данные проекта открываются и у наблюдателя", async () => {
@@ -573,15 +568,16 @@ describe("доска по стадиям", () => {
     expect(window.location.search).toContain("view=positions");
     expect(screen.getByRole("tab", { name: "Журнал" })).toHaveAttribute("aria-selected", "true");
     const dialog = within(await screen.findByRole("region", { name: "Все позиции" }));
-    expect(await dialog.findByRole("button", { name: "Открыть 828К. КБ3" })).toBeInTheDocument();
-    expect(dialog.getAllByRole("button", { name: "Открыть 591К.3 КБ1" }).length).toBeGreaterThan(0);
+    const rowOf = (project: string, kb: string) => dialog.getAllByRole("row").find((row) => [project, kb].every((text) => [...row.querySelectorAll("td")].some((cell) => cell.textContent === text)));
+    expect(await dialog.findByText("PL828К.-1")).toBeInTheDocument();
+    expect([rowOf("828К.", "КБ3"), rowOf("591К.3", "КБ1")]).not.toContain(undefined);
     expect(dialog.getAllByRole("table")).toHaveLength(1);
     expect(dialog.getByText("PL711К.3-1")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/ОТГ-\d/);
     expect(dialog.getByRole("button", { name: /Excel/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Только с пробелами" }));
-    expect(dialog.queryByRole("button", { name: "Открыть 711К.3 КБ1" })).toBeNull();
-    expect(dialog.getByRole("button", { name: "Открыть 828К. КБ3" })).toBeInTheDocument();
+    expect(rowOf("711К.3", "КБ1")).toBeUndefined();
+    expect(rowOf("828К.", "КБ3")).toBeDefined();
   });
 
   it("вид «Отправки» (бывшая вкладка «Данные отправок») пишется в адрес и открывается снова после F5 (SHELL-21)", async () => {
@@ -688,5 +684,206 @@ describe("«+ Приход»: приход ГП на склад", () => {
     await load(warehouse);
     fireEvent.click(screen.getByRole("button", { name: "Приход ГП на склад" }));
     expect(await screen.findByRole("dialog", { name: "Приход готовой продукции" })).toBeInTheDocument();
+  });
+});
+
+/* Обход 26.12.2026: одна отправка — одна карточка с любого вида, итог действия — в том же окне, ссылка не ломает доску. */
+describe("карточка отправки с любого вида и итог действия", () => {
+  type Reply = (url: string, init?: RequestInit) => Response | Promise<Response> | undefined;
+  const answer = (reply: Reply) => {
+    const plain = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const own = reply(String(input), init);
+      if (own && init?.method && init.method !== "GET") calls.push({ url: String(input), method: init.method, body: init.body ? JSON.parse(String(init.body)) : undefined });
+      return own ?? plain(input, init);
+    });
+  };
+  const at = (query: string) => window.history.replaceState({}, "", `/?section=intake${query}`);
+  const cardDialog = () => screen.findByRole("dialog", { name: /^Карточка / });
+  const ready = (over: Record<string, unknown> = {}) => shipment({ id: "s2", pl_number: "PL711К.3-1", ready_to_ship: true, missing_data: [], missing_ship: [], lines: [line({ id: "l2", project: "711К.3", item_index: "КБ1" })], ...over });
+  const old = (over: Record<string, unknown> = {}) => shipment({ id: "old", pl_number: "", dn_number: "", status: "Отгружена", shipped_at: "2026-08-01", upd_type: "БУМАГА", upd_number: "17", missing_data: [], missing_ship: [], lines: [line({ id: "lo", project: "533К.14" })], ...over });
+
+  it("INT-15: ссылка на неизвестную отправку — сообщение и рабочая доска; два перечитывания подряд слов не стирают и её больше не ищут", async () => {
+    shipments = SHIPMENTS();
+    at("&shipment=00000000-0000-0000-0000-000000000000&focus=Телефон");
+    answer((url) => url.includes("shipments?shipment=") ? json({ detail: "Отгрузка не найдена" }, 404) : undefined);
+    await load(both);
+    expect(screen.getByRole("alert")).toHaveTextContent("Отправка из ссылки не найдена");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(cardsIn("Упаковано")).toHaveLength(1);
+    expect(window.location.search).toBe("?section=intake");
+    for (let turn = 0; turn < 2; turn += 1) {
+      fireEvent.click(within(cardsIn("Принято").find((card) => card.textContent!.includes("690К.1"))!).getByRole("button", { name: "Сформировать PL" }));
+      await screen.findByText(/PL сформирован: 690К\.1/);
+      await waitFor(() => expect(calls.filter((call) => call.url === "/api/shipping/intake")).toHaveLength(turn + 2));
+      expect(screen.getByRole("alert")).toHaveTextContent("Отправка из ссылки не найдена");
+      expect(cardsIn("Упаковано")).toHaveLength(1);
+    }
+    expect(vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes("shipments?shipment="))).toHaveLength(1);
+    fireEvent.click(screen.getByRole("tab", { name: "Отправки" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("INT-15: сервер об одной отправке не ответил — доска всё равно открыта, а ссылка цела", async () => {
+    shipments = SHIPMENTS();
+    at("&shipment=s99");
+    answer((url) => url.includes("shipments?shipment=") ? json({ detail: "База занята" }, 503) : undefined);
+    await load(warehouse);
+    expect(screen.getByRole("alert")).toHaveTextContent("База занята");
+    expect(cardsIn("Упаковано")).toHaveLength(1);
+    expect(window.location.search).toContain("shipment=s99");
+  });
+
+  it("INT-15: закрытая карточка убирает отправку из адреса — F5 её не открывает", async () => {
+    shipments = SHIPMENTS();
+    at("&shipment=s2&focus=Телефон");
+    await load(manager);
+    fireEvent.click(within(await cardDialog()).getByRole("button", { name: "Закрыть окно" }));
+    await screen.findByRole("button", { name: "Уйти без сохранения" }).then((button) => fireEvent.click(button), () => undefined);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(window.location.search).toBe("?section=intake");
+    cleanup();
+    await load(manager);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("INT-12: старая отправка без PL — та же карточка по ссылке, из «Отправок», «По отправкам» и «По позициям»", async () => {
+    shipments = [old()];
+    intakeRows = [];
+    const check = async () => {
+      const dialog = await cardDialog();
+      expect(dialog).toHaveAccessibleName(/^Карточка 533К\.14 · КБ3 · от 05\.11 /);
+      expect(within(dialog).getByText("Отгружено", { selector: ".status-chip" })).toBeInTheDocument();
+      expect(within(dialog).getByText("Не закрыта: нет файла УПД")).toBeInTheDocument();
+      expect(screen.getAllByRole("dialog")).toHaveLength(1);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть окно" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    };
+    at("&shipment=old");
+    await load(both);
+    await check();
+    fireEvent.click(screen.getByRole("tab", { name: "Отправки" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Все · 1$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Открыть 533К\.14/ }));
+    await check();
+    fireEvent.click(screen.getByRole("tab", { name: "Журнал" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Открыть 533К\.14/ }));
+    await check();
+    fireEvent.click(screen.getByRole("tab", { name: "По позициям" }));
+    fireEvent.click(screen.getAllByRole("row").find((row) => row.textContent!.includes("533К.14"))!);
+    await check();
+  });
+
+  it("INT-12: отменённая отправка по ссылке — карточка только для чтения", async () => {
+    at("&shipment=gone");
+    answer((url) => url.includes("shipments?shipment=") ? json({ shipments: [shipment({ id: "gone", status: "Отменена" })] }) : undefined);
+    await load(both);
+    const dialog = within(await cardDialog());
+    expect(dialog.getByText("Отменена", { selector: ".status-chip" })).toBeInTheDocument();
+    expect(dialog.queryByRole("button", { name: /^(Редактировать|внести|Внести|Отгрузить|Сформировать)/ })).toBeNull();
+  });
+
+  it("INT-06: 409 на «Отгрузить» — отказ в окне, где нажали; на странице под ним его нет", async () => {
+    shipments = [ready()];
+    intakeRows = [];
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    answer((url) => url.endsWith("/s2/ship") ? json({ detail: "Отгрузка изменилась после загрузки формы" }, 409) : undefined);
+    at("&shipment=s2");
+    await load(warehouse);
+    fireEvent.click(within(await cardDialog()).getByRole("button", { name: /^Отгрузить/ }));
+    await waitFor(() => expect(screen.getAllByText(/Отгрузка изменилась после загрузки формы/)).toHaveLength(1));
+    const dialog = await cardDialog();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Не отгружена 711К.3 · КБ1 · PL711К.3-1: Отгрузка изменилась");
+    // Следующая карточка чужого отказа не показывает.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть окно" }));
+    fireEvent.click(within(cardsIn("На отгрузку")[0]).getByRole("button", { name: /^Открыть 711К\.3/ }));
+    expect(within(await cardDialog()).queryByRole("alert")).toBeNull();
+  });
+
+  it("INT-06: «Отгрузить» удалось — окно говорит какую; ответ пришёл после закрытия — слова на странице, вторая отправка не тронута", async () => {
+    shipments = [ready(), ready({ id: "s6", pl_number: "PL800К.1-1", lines: [line({ id: "l6", project: "800К.1" })] })];
+    intakeRows = [];
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    let finish: (value: Response) => void = () => undefined;
+    answer((url) => url.endsWith("/ship") ? new Promise((resolve) => { finish = resolve; }) : undefined);
+    at("&shipment=s2");
+    await load(warehouse);
+    fireEvent.click(within(await cardDialog()).getByRole("button", { name: /^Отгрузить/ }));
+    fireEvent.click(within(await cardDialog()).getByRole("button", { name: "Закрыть окно" }));
+    finish(json({ shipment: ready({ status: "Отгружена" }) }));
+    expect(await screen.findByText("Отгружена 1 отправка: 711К.3 · КБ1 · PL711К.3-1")).toHaveClass("success-banner");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(writes().map((call) => call.url)).toEqual(["/api/shipping/shipments/s2/ship"]);
+  });
+
+  it("две готовые, одну сервер не отпустил: уехавшая и отказ названы оба", async () => {
+    shipments = [ready(), ready({ id: "s6", pl_number: "PL800К.1-1", lines: [line({ id: "l6", project: "800К.1" })] })];
+    intakeRows = [];
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    answer((url) => url.endsWith("/s6/ship") ? json({ detail: "Нет трека" }, 422) : undefined);
+    await load(warehouse);
+    fireEvent.click(screen.getByRole("button", { name: "Отгрузить все готовые · 2" }));
+    expect(await screen.findByText("Отгружена 1 отправка")).toHaveClass("success-banner");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Не отгружено 1 — 800К.1 · КБ3 · PL800К.1-1: Нет трека");
+  });
+
+  it("INT-07: созданная заявка названа на странице с этапом и вопросом сервера; «Открыть» ведёт в её карточку", async () => {
+    const question = "«терминал ТК, самовывоз с терминала» — это адрес доставки? Если груз забирает сам заказчик, выберите условие «Самовывоз»";
+    const fresh = shipment({ id: "new", pl_number: "PL591К.3-9", lines: [line({ id: "ln", project: "591К.3", item_index: "КБ1", picked: "5" })] });
+    const good = { id: "g1", version: 1, project: "591К.3", item_index: "КБ1", customer: "Заказчик", article: "", name: "Жгут", ordered: "40", unit: "шт", accepted: "6", shipped: "0", remaining: "6", sent: "0", before_erp: "0", received_at: null, grn: null, note: "" };
+    answer((url, init) => {
+      if (url.endsWith("/shipments") && init?.method === "POST") { shipments = [fresh]; return json({ shipment: fresh, warnings: [question] }); }
+      return url.endsWith("/api/shipping/goods") ? json({ goods: [good] }) : undefined;
+    });
+    await load(manager);
+    fireEvent.click(screen.getByRole("button", { name: "Заявка на отгрузку" }));
+    fireEvent.change(await screen.findByLabelText(/Проект \/ заказчик/), { target: { value: "591к.3" } });
+    fireEvent.change(await screen.findByLabelText("Отгрузить КБ1"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Создать заявку/ }));
+    expect(await screen.findByText("Заявка создана: 591К.3 · КБ1 · PL591К.3-9, этап «Упаковано»")).toHaveClass("success-banner");
+    expect(screen.getByText(question).closest(".warning-inline")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Открыть 591К.3 · КБ1 · PL591К.3-9" }));
+    expect(await screen.findByRole("dialog", { name: /^Карточка 591К\.3 · КБ1 · PL591К\.3-9/ })).toBeInTheDocument();
+  });
+
+  it("INT-07: отменённая заявка остаётся в своём окне: «Отменена» и куда вернулось набранное", async () => {
+    shipments = [ready({ ready_to_ship: false })];
+    intakeRows = [];
+    answer((url) => { if (!url.endsWith("/s2/cancel")) return undefined; shipments = [ready({ status: "Отменена", ready_to_ship: false, version: 4 })]; return json({ shipment: shipments[0] }); });
+    at("&shipment=s2");
+    await load(manager);
+    fireEvent.click(within(await cardDialog()).getByRole("button", { name: /^Ещё действия/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Отменить заявку…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Отменить заявку" }));
+    expect(await screen.findByText(/^Заявка отменена: 711К\.3 · КБ1 · PL711К\.3-1/)).toBeInTheDocument();
+    const dialog = await cardDialog();
+    expect(within(dialog).getByText("Отменена", { selector: ".status-chip" })).toBeInTheDocument();
+    expect(cardsIn("Упаковано")).toHaveLength(0);
+  });
+
+  it("два перечитывания подряд: опоздавший первый ответ не возвращает прежние данные", async () => {
+    shipments = [ready()];
+    intakeRows = [];
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const lists: Array<(value: Response) => void> = [];
+    let hold = false;
+    answer((url, init) => hold && url === "/api/shipping/shipments" && !init?.method ? new Promise((resolve) => lists.push(resolve)) : undefined);
+    at("&shipment=s2");
+    await load({ ...both, roles: ["admin"], access_level: "admin" } as Principal);
+    hold = true;
+    // Действие самой карточки и действие экрана перечитывают список каждое само.
+    fireEvent.click(within(await cardDialog()).getByRole("button", { name: /^Ещё действия/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Отменить заявку…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Отменить заявку" }));
+    await waitFor(() => expect(lists).toHaveLength(1));
+    fireEvent.click(within(await cardDialog()).getByRole("button", { name: /^Отгрузить/ }));
+    await waitFor(() => expect(lists).toHaveLength(2));
+    lists[1](json({ shipments: [ready({ status: "Отгружена", shipped_at: "2026-11-09", version: 5 })] }));
+    await waitFor(() => expect(cardsIn("Отгружено")).toHaveLength(1));
+    lists[0](json({ shipments: [ready()] }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(cardsIn("Отгружено")).toHaveLength(1);
+    expect(cardsIn("На отгрузку")).toHaveLength(0);
   });
 });

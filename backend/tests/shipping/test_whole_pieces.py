@@ -3,15 +3,19 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import update
 
 from app.modules.shipping.domain import (
-    FinishedGood, LotOrigin, PackedItem, ShipmentLine, ShippingValidationError, StockLot, check_boxes, require_whole, weight_warnings,
+    BoxItem, FinishedGood, LotOrigin, PackedItem, ShipmentBox, ShipmentLine, ShippingValidationError, StockLot, check_boxes, require_whole, weight_warnings,
 )
+from app.modules.shipping.infrastructure import ShipmentBoxRow, composition_text
 from tests.shipping.test_api import _queued_good, _stocked_good, permit_fixture_goods, shipping_api  # noqa: F401
 
 
@@ -108,3 +112,66 @@ def test_the_weight_warning_comes_with_the_answer(shipping_api):
     laid = client.put(url, json={"version": made["version"], "boxes": [
         {"items": [{"item_index": item["item_index"], "quantity": "5"}], "net": "5", "gross": "4"}]})
     assert laid.status_code == 200 and laid.json()["warnings"] == ["Место 1: брутто 4 кг меньше нетто 5 кг — проверьте вес"]
+
+
+# ------------------------------------------------------------------ целые штуки в местах (обход 26.12.2026, INT-03)
+
+PIECES = json.loads((Path(__file__).resolve().parents[3] / "frontend" / "src" / "__fixtures__" / "boxPieces.json").read_text(encoding="utf-8"))
+
+
+def _layout(quantities):
+    """Второе КБ — чтобы место не было пустым, когда проверяемого КБ в нём нет."""
+    return [{"items": [{"item_index": "КБ1", "quantity": text}, {"item_index": "КБ2", "quantity": "1"}]} for text in quantities]
+
+
+@pytest.mark.parametrize("case", PIECES, ids=lambda case: case["case"])
+def test_the_server_and_the_pack_window_share_one_table_of_box_quantities(case):
+    """Та же таблица проходит через `boxLayout.ts` (`boxLayout.test.ts`): экран не пропустит того, что сервер отвергнет."""
+    packed = [PackedItem("КБ1", Decimal(case["total"]), "А", "Жгут", case["unit"], ""), PackedItem("КБ2", Decimal(len(case["boxes"])), "Б", "Жгут", "шт", "")]
+    stored = tuple(ShipmentBox(place=place, items=(BoxItem("КБ1", Decimal(text)),)) for place, text in enumerate(case["stored"], start=1))
+    if not case["refused"]:
+        assert len(check_boxes(packed, _layout(case["boxes"]), stored)) == len(case["boxes"])
+        return
+    with pytest.raises(ShippingValidationError, match=f"^Место {case['refused'][0]}, КБ1: "):
+        check_boxes(packed, _layout(case["boxes"]), stored)
+
+
+def test_the_boxes_request_refuses_half_a_piece_and_writes_nothing(shipping_api):
+    client = shipping_api
+    item = _stocked_good(client, "КБ1", "5")
+    permit_fixture_goods(client)
+    made = client.post("/api/shipping/shipments", json={"receiver": "П", "lines": [{"good_id": item["id"], "quantity": "5"}]}).json()["shipment"]
+    url = f"/api/shipping/shipments/{made['id']}/boxes"
+
+    def put(version, *quantities, **box):
+        return client.put(url, json={"version": version, "boxes": [{"items": [{"item_index": "КБ1", "quantity": text}], **box} for text in quantities]})
+
+    refused = put(made["version"], "2.5", "2.5")
+    assert refused.status_code == 422 and "Место 1, КБ1: штуки — только целым числом" in refused.text
+    assert put(made["version"], "abc", "5").status_code == 422
+    stored = next(row for row in client.get("/api/shipping/shipments").json()["shipments"] if row["id"] == made["id"])
+    assert (stored["version"], stored["boxes"]) == (made["version"], made["boxes"])
+    assert put(made["version"], "3", "2").status_code == 200
+
+
+def test_an_old_fraction_in_the_boxes_does_not_hold_the_rest_of_the_layout(shipping_api):
+    """Места записаны до правила: габариты и вес правятся, пока саму дробь не трогали; новая дробь — отказ."""
+    client = shipping_api
+    item = _stocked_good(client, "КБ1", "5")
+    permit_fixture_goods(client)
+    made = client.post("/api/shipping/shipments", json={"receiver": "П", "lines": [{"good_id": item["id"], "quantity": "5"}]}).json()["shipment"]
+    url = f"/api/shipping/shipments/{made['id']}/boxes"
+    two = client.put(url, json={"version": made["version"], "boxes": [{"items": [{"item_index": "КБ1", "quantity": text}]} for text in ("3", "2")]}).json()["shipment"]
+    with client.app.state.shipping_uow_factory() as uow:
+        for place, text in ((1, "2.5"), (2, "2.5")):
+            uow.session.execute(update(ShipmentBoxRow).where(ShipmentBoxRow.place == place).values(
+                composition=composition_text(ShipmentBox(place=place, items=(BoxItem("КБ1", Decimal(text)),)))))
+        uow.commit()
+
+    def put(version, *quantities):
+        return client.put(url, json={"version": version, "boxes": [{"dims": "30х30х30", "items": [{"item_index": "КБ1", "quantity": text}]} for text in quantities]})
+
+    kept = put(two["version"], "2.5", "2.5")
+    assert kept.status_code == 200, kept.text
+    assert [box["items"][0]["quantity"] for box in kept.json()["shipment"]["boxes"]] == ["2.5", "2.5"]
+    assert put(kept.json()["shipment"]["version"], "1.5", "3.5").status_code == 422

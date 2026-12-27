@@ -8,17 +8,23 @@ import "./intakeCardWindow.css";
 import { IntakeProjectBlocks, type DeliveryGroup } from "./IntakeProjectBlocks";
 import { IntakeShipmentInfo } from "./IntakeShipmentInfo";
 import { correctionsOfActs, ItemCorrections, ItemCorrectionWindow, UndoCorrectionWindow, type FixAct } from "./ItemCorrection";
-import { refreshed, updLabel } from "./ShipmentData";
+import { FieldScope } from "./InlineField";
+import { NOTHING, type Result } from "./ServerSaid";
+import { refreshed, ShipmentHistoryForm, updLabel } from "./ShipmentData";
+import { ShipmentStageChip } from "./ShipmentStageChip";
+import { ShipmentUpdScan } from "./ShipmentUpdScan";
+import { editableKeys } from "./shipmentSaves";
+import { useCanScan } from "./rights";
+import { serverDay, shopNow } from "./serverTime";
 import "./deliveryFields.css";
 import type { ItemAddressee, ProjectAddressee } from "./api";
 import { ItemDeliveryWindow, ProjectDataWindow } from "./ProjectData";
 import { PageWindow } from "./PageWindow";
-import { StatusChip } from "./StatusChip";
 import { needsTrack } from "./carriers";
 import { formatDate, formatDay, formatNumber, NBSP } from "./format";
-import { acceptRowText, EARLY_PILL, firstGapField, updGapAction, type ActionId, type BoardCard, type CardAction } from "./intakeBoard";
+import { acceptRowText, closingGaps, EARLY_PILL, firstGapField, updGapAction, type ActionId, type BoardCard, type CardAction } from "./intakeBoard";
 import { handedOf, leftOf } from "./IntakeWindow";
-import { num, packable, permittedPack } from "./intakeStages";
+import { num, packable, permittedPack, recentShipment, SHIPPED_DAYS } from "./intakeStages";
 import { lineGrns, type ActShare } from "./dispatchPositionRows";
 import type { DispatchShipment, IntakeAct, IntakeRow } from "./productionIntakeApi";
 import { shipmentGaps } from "./intakeBoard";
@@ -47,11 +53,15 @@ export interface WindowRights { canEdit: boolean; canHistory: boolean; canWareho
   /** «Смотреть как сотрудник»: окно только для просмотра — печать этикеток и перевыпуск скрыты. */
   viewing?: boolean }
 
-/** Редкие действия отправки, открытые из «⋯» окна: перевыпуск и откат — на месте тела окна, остальные — своим окном. */
-type Rare = "reissue" | "rollback" | "bare" | "noupd";
+/** Редкие действия отправки: перевыпуск и исправление истории — на месте тела окна, откат — строкой над ним, остальные — своим
+ *  окном. */
+type Rare = "reissue" | "rollback" | "bare" | "noupd" | "history" | "scan";
 const SHIPPABLE = ["Собрана", "Упакована"];
 const SHIPPED = ["Отгружена", "Закрыта"];
 const ACTIVE = ["Новая", "Собрана", "Упакована"];
+const DONE = ["Закрыта", "Отменена"];
+/** Чего ждёт отгруженная, чтобы закрыться (`closingGaps`), — словами после «нет». */
+const NO_WORDS: Record<string, string> = { "файл УПД": "файла УПД", "трек-номер": "трек-номера", "дата отгрузки": "даты отгрузки" };
 /** Набор со склада сервер делает у новой и набранной (`Shipment.pick`); упакованную не добирают. */
 const PICKABLE = ["Новая", "Собрана"];
 const pieces = (quantity: number, unit: string) => `${formatNumber(Math.round(quantity * 100) / 100)}${NBSP}${unit}`;
@@ -137,13 +147,17 @@ function WindowMenu({ groups, label }: { groups: MenuItem[][]; label: string }) 
   </span>;
 }
 
-function ShipmentMenu({ shipment, rights, title, open, mutate, pick, onPrintError, fix, confirm }: {
-  shipment: DispatchShipment; rights: WindowRights; title: string; open: (rare: Rare) => void; mutate: Mutate; pick: PickState; onPrintError: (text: string) => void;
+function ShipmentMenu({ shipment, past, rights, title, open, mutate, pick, onPrintError, fix, confirm }: {
+  shipment: DispatchShipment;
+  /** Уехала больше месяца назад: печать и недостающие документы — да, перевыпуск и откат — нет. */
+  past: boolean;
+  rights: WindowRights; title: string; open: (rare: Rare) => void; mutate: Mutate; pick: PickState; onPrintError: (text: string) => void;
   confirm: ReturnType<typeof useConfirm>[0];
   /** «Исправить позицию…»: нет — исправлять нечего или некому. */
   fix?: () => void;
 }) {
   const { print, printLabels, printError, canPrintDocs, dnGaps } = useShipmentPrint(shipment);
+  const canScan = useCanScan();
   useEffect(() => { if (printError) onPrintError(printError); }, [printError]); // eslint-disable-line react-hooks/exhaustive-deps
   const got = shipment.lines.some((line) => num(line.picked) > 0);
   const shipped = SHIPPED.includes(shipment.status);
@@ -155,7 +169,7 @@ function ShipmentMenu({ shipment, rights, title, open, mutate, pick, onPrintErro
   // Этикетки коробов и перевыпуск — отдельной группой и только через вопрос: один клик по пункту ничего не печатает.
   // Как на main («Действия…» открывались только с правом отгрузки): этикетки — тому, кто правит отгрузку и печатает;
   // в «Смотреть как сотрудник» группы нет вовсе.
-  const reprinting = rights.canEdit && !rights.viewing;
+  const reprinting = rights.canEdit && !rights.viewing && !past;
   if (reprinting && canPrintDocs && got && shipment.pl_number) reprints.push({ label: "Печать этикеток коробов…", run: async () => {
     if (await confirm({ title: `Напечатать этикетки коробов ${shipment.pl_number}?`, text: `${places ? `Мест: ${places}. ` : ""}Откроется окно печати.`, action: "Напечатать" })) void printLabels();
   } });
@@ -165,10 +179,12 @@ function ShipmentMenu({ shipment, rights, title, open, mutate, pick, onPrintErro
   // «Взять данные КБ» (прежняя кнопка в «Организация, получатель и адрес»): снимок доставки заново из КБ, без вопроса, как было.
   if (rights.canEdit && !rights.viewing && ACTIVE.includes(shipment.status) && shipment.delivery_snapshot_at) moves.push({ label: "Взять данные КБ", run: () => void mutate(
     `head:${shipment.id}:refresh`, () => shippingApi.head(shipment.id, { version: shipment.version, refresh_delivery: true }), refreshed) });
+  // Бумажная УПД со сканера ПК склада; ЭДО — файлом, «Загрузить» в «Документах».
+  if (canScan && !rights.viewing && shipment.upd_type !== "ЭДО" && shipment.upd_type !== "БЕЗ УПД" && shipment.status !== "Новая" && editableKeys(shipment, rights.canEdit).has("upd_url")) moves.push({ label: "Сканировать УПД…", run: () => open("scan") });
   if (rights.canWarehouse && onlyUpdBlocks(shipment)) moves.push({ label: "Разрешить отгрузку без УПД…", run: () => open("noupd") });
   if (rights.canRollback && got && SHIPPABLE.includes(shipment.status) && !readyToShip(shipment) && (shipment.missing_ship ?? []).length > 0) moves.push({ label: "Отметить отгруженной без данных…", run: () => open("bare") });
   if (rights.canManage && ACTIVE.includes(shipment.status)) undo.push({ label: "Отменить заявку…", run: async () => {
-    if (await confirm({ title: `Отменить заявку ${title}?`, text: "Набранное вернётся на склад.", action: "Отменить заявку", danger: true })) void mutate(`cancel:${shipment.id}`, () => shippingApi.action(shipment.id, "cancel", shipment.version), "Заявка отменена, набранное вернулось на склад");
+    if (await confirm({ title: `Отменить заявку ${title}?`, text: "Набранное вернётся на склад.", action: "Отменить заявку", danger: true })) void mutate(`cancel:${shipment.id}`, () => shippingApi.action(shipment.id, "cancel", shipment.version), `Заявка отменена: ${title} — набранное вернулось на склад`);
   } });
   if (fix) undo.push({ label: "Исправить позицию…", run: fix });
   if (rights.canRollback && shipped) undo.push({ label: "Откатить отгрузку…", run: () => open("rollback") });
@@ -212,27 +228,28 @@ function RequestedCell({ line, shipment, mutate, busy }: { line: ShipmentLine; s
 /** Откат отгрузки: причина обязательна, без неё кнопка недоступна (как было в «Действия…»). */
 function RollbackForm({ shipment, title, busy, mutate, done }: { shipment: DispatchShipment; title: string; busy: boolean; mutate: Mutate; done: () => void }) {
   const [reason, setReason] = useState("");
+  useUnsavedGuard(Boolean(reason.trim()), "Откат отгрузки", shipment.id);
   const send = () => {
     if (!reason.trim()) return;
-    void mutate(`unship:${shipment.id}`, () => shippingApi.unship(shipment.id, shipment.version, reason.trim()), `Отгрузка откатена: ${title} снова на складе, упакована`)
+    void mutate(`unship:${shipment.id}`, () => shippingApi.unship(shipment.id, shipment.version, reason.trim()), `Отгрузка откатена: ${title} снова на складе, этап «Упаковано»`)
       .then((saved) => { if (saved) done(); });
   };
   return <div className="ship-rollback" role="group" aria-label={`Откат отгрузки ${title}`}>
     <label>Причина отката<input autoFocus aria-label={`Причина отката ${title}`} maxLength={2000} placeholder="например: нажали «Отгрузить» по ошибке, груз на складе" value={reason} onChange={(event) => setReason(event.target.value)} /></label>
-    <button type="button" className="danger" disabled={busy || !reason.trim()} onClick={send}>Откатить в «Упакована»</button>
+    <button type="button" className="primary danger" disabled={busy || !reason.trim()} onClick={send}>Откатить в «Упаковано»</button>
     <button type="button" className="secondary" onClick={done}>Не откатывать</button>
   </div>;
 }
 
-/** `warn` — документ внесён, но не годится: ни галочки, ни зелёного. */
+/** `warn` — документа не хватает или он не годится: ни галочки, ни зелёного; кнопка, если есть, остаётся. */
 function Step({ index, title, done, value, button, warn = "" }: { index: number; title: string; done: boolean; value?: ReactNode; button?: ReactNode; warn?: string }) {
   return <li className={`board-step${warn ? " is-warn" : done ? " is-done" : ""}`} data-step={title}>
     <span className="board-step-title">{index} {title}</span>
-    <span className="board-step-value">{warn ? <span className="tone-warn">{warn}</span> : done ? <><span className="tone-ok" aria-hidden="true">✓</span> {value}</> : button ?? <span className="muted">нет</span>}</span>
+    <span className="board-step-value">{warn ? <><span className="tone-warn">{warn}</span>{button && <span className="icw-step-act">{button}</span>}</> : done ? <><span className="tone-ok" aria-hidden="true">✓</span> {value}</> : button ?? <span className="muted">нет</span>}</span>
   </li>;
 }
 
-export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, piecesReady, onAccept, onAction, onShipment, onHistory, onConflict, onDelivery, groups = [], projectCard, deliveryItems = [], onReload, onRollback, onPrintLabel, freeOf, close }: {
+export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, shares, piecesReady, onAccept, onAction, onShipment, onConflict, onDelivery, page, onOwnAction, groups = [], projectCard, deliveryItems = [], onReload, onRollback, onPrintLabel, freeOf, close }: {
   card: BoardCard; rights: WindowRights; focus: FocusField | null; busy: boolean;
   docLink: (shipment: DispatchShipment, document: "pl" | "dn") => ReactNode;
   /** Сколько сдал цех по КБ и ещё не принято. */
@@ -243,7 +260,11 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   shares: (kb: IntakeRow) => ActShare[];
   onAction: (card: BoardCard, action: CardAction) => void;
   onShipment: (next: DispatchShipment) => void;
-  onHistory: (shipment: DispatchShipment) => void;
+  /** Итог действия, которое выполнил экран по кнопке этой карточки («Отгрузить», «Сформировать PL»…): окно лежит поверх экрана,
+   *  его сообщений под ним не видно. */
+  page?: { error: string; result: Result };
+  /** Начато действие самой карточки: прежний итог экрана больше не о том. */
+  onOwnAction?: () => void;
   onConflict: () => Promise<void> | void;
   /** «Доставка КБ»: окно доставки; `only` — только КБ одной группы. */
   onDelivery: (card: BoardCard, only?: string[]) => void;
@@ -261,6 +282,10 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
 }) {
   const box = useRef<HTMLDivElement>(null);
   const shipment = card.shipment;
+  // Уехавшая больше месяца назад открывается той же карточкой, но её уже не перевыпускают, не откатывают и не исправляют позиции;
+  // недостающие документы и история — да. Дата отгрузки не записана или ещё впереди — о возрасте сказать нечего.
+  const past = Boolean(shipment?.shipped_at && SHIPPED.includes(shipment.status) && !recentShipment(shipment, shopNow()) && String(shipment.shipped_at).slice(0, 10) < serverDay(shopNow()));
+  const rights = past ? { ...given, canRollback: false } : given;
   const [confirm, confirmWindow] = useConfirm();
   const [editing, setEditing] = useState<{ kind: "delivery"; items: string[] } | { kind: "plan" } | null>(null);
   const startDelivery = (items: string[]) => setEditing(deliveryItems.some((item) => items.includes(item.item_index)) ? { kind: "delivery", items } : { kind: "plan" });
@@ -274,13 +299,21 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   // Один запрос окна за раз: `busy` из замыкания старого рендера его не держит (уход из «Заказано» и клик по «Вернуть…»
   // в одном движении). Действие во время сохранения получает понятный отказ, а не 409 с прежней версией.
   const inFlight = useRef(false);
+  /** Правка на месте сохранена — прежний итог уже не о том, что на экране; следующий итог карточки его снова покажет. */
+  const [quiet, setQuiet] = useState(false);
+  const own = () => { onOwnAction?.(); setQuiet(false); };
+  const refuse = (text: string) => { own(); setRareError(text); };
+  const edited = (next: DispatchShipment) => { onOwnAction?.(); setQuiet(true); onShipment(next); };
   const mutate: Mutate = async (key, operation, message) => {
-    if (inFlight.current) { setRareError("Подождите: сохраняется предыдущая правка — повторите действие после неё"); return false; }
+    own();
+    if (inFlight.current) { refuse("Подождите: сохраняется предыдущая правка — повторите действие после неё"); return false; }
     inFlight.current = true;
-    try { return await plainMutate(key, operation, message); } finally { inFlight.current = false; }
+    try { return await plainMutate(key, operation, message); } finally { inFlight.current = false; setQuiet(false); }
   };
   /** Перевыпуск и откат уводят от полей: несохранённую правку сначала спрашиваем. */
-  const openRare = (next: Rare) => (next === "reissue" || next === "rollback" ? leave(() => setRare(next), shipment?.id) : setRare(next));
+  const openRare = (next: Rare) => (next === "reissue" || next === "rollback" || next === "history" || rare === "history" ? leave(() => setRare(next), shipment?.id) : setRare(next));
+  const [history, setHistory] = useState({ dirty: false, busy: false });
+  useUnsavedGuard(rare === "history" && history.dirty, "Исправление истории", shipment?.id);
   const takeable = card.column === "production" && card.group !== "waiting" && rights.canWarehouse ? card.started.filter((kb) => piecesReady(kb) > 0 || num(kb.remaining) > 0) : [];
   const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(takeable.filter((kb) => piecesReady(kb) > 0).map((kb) => kb.item_index)));
   const toggle = (index: string) => setChosen((current) => { const next = new Set(current); if (!next.delete(index)) next.add(index); return next; });
@@ -293,7 +326,12 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   useEffect(() => { if (focus) focusField(focus); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const notUpd = useNotClosed(shipment);  // уехала со всеми данными, но файл — не УПД: причина стоит, пока его не заменят
   const [leave, leaveWindow] = useLeaveAsk();
-  const guardedClose = () => leave(close, shipment?.id);
+  const guardedClose = () => { if (!(rare === "history" && history.busy)) leave(close, shipment?.id); };
+  const said = page ?? { error: "", result: NOTHING };
+  const pageSaid = Boolean(said.error || said.result.done || said.result.said.length);
+  /** Последний итог — один: действие экрана или самой карточки. */
+  const banners = (more: string[] = []) => pageSaid ? <Banners error={said.error} notice={said.result.done} said={[...new Set([...said.result.said, ...more])]} />
+    : <Banners error={quiet ? "" : rareError} notice={quiet ? "" : rareNotice} said={[...new Set([...(quiet ? [] : rareSaid), ...more])]} />;
 
   const bulk = takeable.filter((kb) => chosen.has(kb.item_index));
   // Досрочно — цех ещё ничего не сдал и КБ не дошла до «Готово»: те же слова, что в «⋯» карточки.
@@ -321,8 +359,8 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const head = <header className="page-head board-window-head">
     <div><h2>{title}</h2></div>
     <div className="board-window-actions">
-      {shipment && <StatusChip status={shipment.status} />}
-      {shipment && <ShipmentMenu shipment={shipment} rights={rights} title={title} open={openRare} mutate={mutate} pick={pickState(shipment, rights.canWarehouse, freeOf)} onPrintError={setRareError} confirm={confirm}
+      {shipment && <ShipmentStageChip shipment={shipment} />}
+      {shipment && <ShipmentMenu shipment={shipment} past={past} rights={rights} title={title} open={openRare} mutate={mutate} pick={pickState(shipment, rights.canWarehouse, freeOf)} onPrintError={refuse} confirm={confirm}
         fix={shipment && fixActs.length ? () => openFix(shipment.pl_number || shipment.number, fixActs) : undefined} />}
       <button type="button" className="win-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={guardedClose}>×</button>
     </div>
@@ -343,14 +381,15 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
     {fixing && <ItemCorrectionWindow {...fixing} shipmentId={shipment?.id} close={() => setFixing(null)} onDone={fixed} />}
     {undoing && <UndoCorrectionWindow note={undoing} close={() => setUndoingId("")} onDone={fixed} onStale={onReload} />}
   </>;
-  const correctionList = <ItemCorrections notes={corrections} grn={print} onUndo={canFix ? (note) => leave(() => setUndoingId(note.id), shipment?.id) : undefined} />;
+  const correctionList = <ItemCorrections notes={corrections} grn={print} onUndo={canFix ? (note) => leave(() => setUndoingId(note.id), shipment?.id) : undefined}
+    hint={past ? `Отправка старше ${SHIPPED_DAYS} дней: позицию в ней исправляет руководитель командной строкой на сервере.` : undefined} />;
 
   if (!shipment) {
     const production = card.column === "production";
     return <PageWindow label={`Карточка ${title}`} close={guardedClose} size="table"><div ref={box}><section className="panel intake-window board-window">
       {head}
       {leaveWindow}
-      <Banners error={rareError} notice={rareNotice} said={rareSaid} />
+      {banners()}
       {fixWindows}
       {editing ? (editing.kind === "delivery"
         ? <ItemDeliveryWindow embedded project={card.project} items={deliveryItems.filter((item) => editing.items.includes(item.item_index))} close={() => setEditing(null)} onSaved={async () => { await onReload?.(); }} />
@@ -399,8 +438,20 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   // Строка без набранного, но с недобором — тоже позиция: заказали, а не набрали ни штуки.
   const lines = shipment.lines.filter((line) => num(line.picked) > 0 || num(line.shortage) > 0);
   const active = ["Собрана", "Упакована"].includes(shipment.status) && rights.canEdit;
-  const updMissing = Boolean(updGapAction(shipment)) || gaps.some((gap) => UPD_WORDS.includes(gap));
-  const updAction = updGapAction(shipment);
+  const canFill = rights.canEdit && !DONE.includes(shipment.status);
+  // До отгрузки шаг «УПД» ведут правила отгрузки, у отгруженной — правила закрытия, как главная кнопка: ЭДО уезжает без файла,
+  // но закрывается только с ним.
+  const closing = shipment.status === "Отгружена" ? closingGaps(shipment).filter((gap) => !(gap === "файл УПД" && notUpd.length)) : [];
+  const waits = closing.filter((gap) => gap === "№ УПД" || gap === "файл УПД");
+  const updAction: CardAction | null = shipment.status !== "Отгружена" ? updGapAction(shipment)
+    : waits[0] === "файл УПД" ? { id: "enter-upd-file", label: "Загрузить УПД…" }
+      : waits.length && shipment.upd_type && shipment.upd_type !== "БЕЗ УПД" ? { id: "enter-upd-number", label: "Вписать № УПД…" } : null;
+  // У отгруженной то же самое делает главная кнопка внизу: вторая такая в шаге лишняя.
+  const updInFoot = shipment.status === "Отгружена" && primary?.id === (updAction?.id ?? "enter-upd");
+  const updMissing = shipment.status === "Отгружена" ? waits.length > 0 : Boolean(updAction) || gaps.some((gap) => UPD_WORDS.includes(gap));
+  const updValue = shipment.no_upd_approved_by ? `без УПД — разрешил ${shipment.no_upd_approved_by}${shipment.no_upd_approved_at ? `, ${formatDate(shipment.no_upd_approved_at)}` : ""}`
+    : shipment.upd_type === "БЕЗ УПД" ? "без УПД, разрешено" : [updLabel(shipment.upd_type), shipment.upd_number && `№ ${shipment.upd_number}`].filter(Boolean).join(" ");
+  const updWaits = waits.length ? [updValue, `ждём ${waits.map((gap) => gap === "№ УПД" ? "№" : "файл").join(" и ")}`].filter(Boolean).join(" · ") : "";
   const items = [...new Map(picked.map((line) => [line.item_index, line])).values()];
   const track = (shipment.track_number ?? "").trim();
   const trackNeeded = needsTrack(shipment);
@@ -416,26 +467,36 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const rowActs = (line: ShipmentLine) => fixActs.length && corrected.has(line.item_index) ? actsOf([line], joined) : [];
   const fixable = lines.some((line) => rowActs(line).length > 0);
   const unpick = async (line: ShipmentLine) => {
-    if (inFlight.current) { setRareError("Подождите: сохраняется «Заказано» — повторите «Вернуть на склад» после сохранения"); return; }
+    if (inFlight.current) { refuse("Подождите: сохраняется «Заказано» — повторите «Вернуть на склад» после сохранения"); return; }
     if (await confirm({ title: `Вернуть на склад ${line.item_index}?`, text: `Набранное снимется с отправки: ${pieces(num(line.picked), line.unit)}.`, action: `Вернуть ${pieces(num(line.picked), line.unit)}` }))
       void mutate(`unpick:${line.id}`, () => shippingApi.unpick(shipment.id, shipment.version, line.id), `Позиция возвращена на склад: ${line.item_index}`);
   };
   const allBusy = busy || Boolean(rareBusy);
+  // Исправление истории — форма на месте тела окна: одна отправка — одна карточка, второго окна для неё нет.
+  if (rare === "history") return <PageWindow label={`Карточка ${title}`} close={guardedClose} size="table"><div ref={box}><section className="panel intake-window board-window icw-history">
+    {head}
+    {leaveWindow}
+    {banners()}
+    <ShipmentHistoryForm shipment={shipment} close={() => leave(closeRare, shipment.id)} onSaved={async () => { own(); await onReload?.(); }} onState={setHistory} />
+  </section></div></PageWindow>;
   // Перевыпуск — большая сетка коробов: она встаёт на место тела окна. Откат — строка причины над карточкой, отправка видна под ней.
   if (rare === "reissue") return <PageWindow label={`Карточка ${title}`} close={guardedClose} size="table"><div ref={box}><section className="panel intake-window board-window">
     {head}
     {leaveWindow}
-    <Banners error={rareError} notice={rareNotice} said={rareSaid} />
+    {banners()}
     {fixWindows}
     <BoxesEditor shipment={shipment} busy={rareBusy || (busy ? "page" : "")} mutate={mutate} onDone={closeRare} />
   </section></div></PageWindow>;
-  return <PageWindow label={`Карточка ${title}`} close={guardedClose} size="table"><div ref={box}><section className="panel intake-window board-window">
+  return <FieldScope.Provider value={shipment.id}><PageWindow label={`Карточка ${title}`} close={guardedClose} size="table"><div ref={box}><section className="panel intake-window board-window">
     {head}
     {leaveWindow}
-    <Banners error={rareError} notice={rareNotice} said={[...new Set([...rareSaid, ...notUpd])]} />
+    {banners(notUpd)}
+    {closing.length > 0 && <p className="warning-inline icw-not-closed">Не закрыта: нет {closing.map((gap) => NO_WORDS[gap] ?? gap).join(", ")}</p>}
     {fixWindows}
     {rare === "bare" && <ShipWithoutDataWindow shipment={shipment} gaps={shipment.missing_ship ?? []} mutate={mutate} close={closeRare} />}
     {rare === "noupd" && <NoUpdWindow shipment={shipment} mutate={mutate} close={closeRare} />}
+    {rare === "scan" && <ShipmentUpdScan shipment={shipment} close={() => { closeRare(); void onReload?.(); }} onApplied={(next) => edited(next as DispatchShipment)}
+      onStale={async () => { await onReload?.(); }} onLate={(outcome) => { if ("error" in outcome) refuse(outcome.error); else void mutate("upd-late", async () => null, () => outcome); }} />}
     {rare === "rollback" && <RollbackForm shipment={shipment} title={title} busy={allBusy} mutate={mutate} done={closeRare} />}
     <ol className="board-steps" aria-label="Документы по порядку">
       <Step index={1} title="PL" done={Boolean(shipment.pl_number)} value={docLink(shipment, "pl")}
@@ -443,11 +504,10 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
       <Step index={2} title="DN" done={Boolean(shipment.dn_number)} value={docLink(shipment, "dn")}
         button={active && shipment.pl_number ? <button type="button" className="secondary small" disabled={busy} onClick={() => onAction(card, { id: "make-dn", label: "Сформировать DN" })}>Сформировать DN</button>
           : <span className="muted">{shipment.pl_number ? "не сформирован" : "после PL"}</span>} />
-      <Step index={3} title="УПД" done={!updMissing} warn={notUpd.length ? "файл — не УПД" : ""} value={shipment.no_upd_approved_by ? `без УПД — разрешил ${shipment.no_upd_approved_by}${shipment.no_upd_approved_at ? `, ${formatDate(shipment.no_upd_approved_at)}` : ""}`
-        : shipment.upd_type === "БЕЗ УПД" ? "без УПД, разрешено" : [updLabel(shipment.upd_type), shipment.upd_number && `№ ${shipment.upd_number}`].filter(Boolean).join(" ") || "внесён"}
-        button={rights.canEdit ? <button type="button" className="secondary small" onClick={() => focusField(updAction?.id === "enter-upd-number" ? "№ УПД" : updAction?.id === "enter-upd-file" ? "file" : "УПД")}>{updAction?.label ?? "Внести УПД…"}</button> : undefined} />
+      <Step index={3} title="УПД" done={!updMissing} warn={notUpd.length ? "файл — не УПД" : updWaits} value={updValue || "внесён"}
+        button={canFill && updMissing && !updInFoot ? <button type="button" className="secondary small" onClick={() => focusField(updAction?.id === "enter-upd-number" ? "№ УПД" : updAction?.id === "enter-upd-file" ? "file" : "УПД")}>{updAction?.label ?? "Внести УПД…"}</button> : undefined} />
       <Step index={4} title="Трек" done={!trackNeeded || Boolean(track)} value={trackNeeded ? track : "не нужен"}
-        button={rights.canEdit && (shipment.ready_for_track || shipment.status === "Отгружена") ? <button type="button" className="secondary small" onClick={() => focusField("Трек")}>Вписать трек…</button>
+        button={canFill && (shipment.ready_for_track || shipment.status === "Отгружена") ? <button type="button" className="secondary small" onClick={() => focusField("Трек")}>Вписать трек…</button>
           : <span className="muted">{["Отгружена", "Закрыта"].includes(shipment.status) ? "не внесён" : "после УПД и ТК"}</span>} />
     </ol>
     <div className="board-positions">
@@ -470,8 +530,8 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
     </div>
     {correctionList}
     <IntakeShipmentInfo shipment={shipment} gaps={gaps} rights={{ canEdit: rights.canEdit, canHistory: rights.canHistory }}
-      pl={docLink(shipment, "pl")} dn={docLink(shipment, "dn")} onShipment={onShipment} onHistory={() => onHistory(shipment)} onConflict={onConflict}
-      deliveryButton={rights.canEdit && items.length ? <button type="button" className="link-button" aria-label={`Доставка КБ ${title}`} onClick={() => onDelivery(card)}>Доставка КБ…</button> : null} />
+      pl={docLink(shipment, "pl")} dn={docLink(shipment, "dn")} onShipment={edited} onHistory={() => openRare("history")} onConflict={onConflict}
+      deliveryButton={canFill && !past && items.length ? <button type="button" className="link-button" aria-label={`Доставка КБ ${title}`} onClick={() => onDelivery(card)}>Доставка КБ…</button> : null} />
     {foot}
-  </section></div></PageWindow>;
+  </section></div></PageWindow></FieldScope.Provider>;
 }

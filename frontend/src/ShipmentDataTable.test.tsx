@@ -31,13 +31,14 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const manager = { canManage: true, canWarehouse: false };
+const chip = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name} · \\d+$`) });
 const cellOf = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}`) });
 
 it("columns follow the mock, no «Срок»; empty required cells are «внести» / «загрузить»", () => {
   render(<ShipmentDataTable shipments={[ship()]} rights={manager} reload={vi.fn()} />);
   const heads = screen.getAllByRole("columnheader").map((head) => head.textContent);
-  // Чего не хватает этому человеку — сразу после «Стадии»: «№ УПД» и «Файл» рядом.
-  expect(heads).toEqual(["Проект", "PL", "Стадия", "№ УПД", "Файл", "Организация", "Получатель", "Телефон", "Адрес", "Доставка", "ТК", "Тип УПД", "Дата УПД", "Трек"]);
+  // Чего не хватает этому человеку — сразу после «Этапа»: «№ УПД» и «Файл» рядом.
+  expect(heads).toEqual(["Проект", "PL", "Этап", "№ УПД", "Файл", "Организация", "Получатель", "Телефон", "Адрес", "Доставка", "ТК", "Тип УПД", "Дата УПД", "Трек"]);
   // Короткая шапка — полное имя поля в подсказке; «Проект» и «PL» закреплены слева при прокрутке вбок.
   expect(screen.getByRole("columnheader", { name: "Адрес" })).toHaveAttribute("title", "Адрес доставки");
   expect(screen.getByRole("columnheader", { name: "Проект" })).toHaveClass("sd-pin");
@@ -50,7 +51,7 @@ const heads = () => screen.getAllByRole("columnheader").map((head) => head.textC
 
 it("the columns a person has to fill come first: the storekeeper's «Трек», nothing moved for a viewer without rights", () => {
   render(<ShipmentDataTable shipments={[ship()]} rights={{ canManage: false, canWarehouse: true }} reload={vi.fn()} />);
-  expect(heads().slice(0, 4)).toEqual(["Проект", "PL", "Стадия", "Трек"]);
+  expect(heads().slice(0, 4)).toEqual(["Проект", "PL", "Этап", "Трек"]);
   cleanup();
   render(<ShipmentDataTable shipments={[ship()]} rights={{ canManage: false, canWarehouse: false }} reload={vi.fn()} />);
   expect(heads().slice(9, 14)).toEqual(["Тип УПД", "№ УПД", "Файл", "Дата УПД", "Трек"]);
@@ -63,7 +64,7 @@ it("a filled column does not jump away until the chips change", () => {
   expect(heads().slice(3, 5)).toEqual(["Телефон", "Адрес"]);
   view.rerender(<ShipmentDataTable shipments={[address([], 4), phone]} rights={manager} reload={vi.fn()} />);
   expect(heads().slice(3, 5)).toEqual(["Телефон", "Адрес"]);
-  fireEvent.click(screen.getByRole("button", { name: "Все отправки" }));
+  fireEvent.click(chip("Все"));
   expect(heads().slice(3, 5)).toEqual(["Телефон", "Организация"]);
 });
 
@@ -168,17 +169,17 @@ it("when the file cannot be read it is still attached and № / дата stay «
   expect(cellOf("внести: № УПД")).toBeInTheDocument();
 });
 
-it("«Мои действия» keeps rows with gaps of my role, «Все отправки» adds closed ones; search finds by PL and project", () => {
+it("«Мои действия» keeps rows with gaps of my role, «Открытые» adds the rest, «Все» adds closed ones; search finds by PL and project", () => {
   const clean = ship({ id: "s2", pl_number: "PL1-1", lines: [{ id: "l2", project: "111К.1", item_index: "КБ1", picked: "1" }] as never, missing_ship: [], upd_number: "5", upd_url: "/f", track_number: "T" });
   const closed = ship({ id: "s3", pl_number: "PL9-1", status: "Закрыта", lines: [{ id: "l3", project: "999К.1", item_index: "КБ1", picked: "1" }] as never });
   const warehouse = { canManage: false, canWarehouse: true };
   const view = render(<ShipmentDataTable shipments={[ship(), clean, closed]} rights={manager} reload={vi.fn()} />);
   expect(screen.getByText("PL663К.1-5")).toBeInTheDocument();
   expect(screen.queryByText("PL1-1")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Мои действия" }));
+  fireEvent.click(chip("Открытые"));
   expect(screen.getByText("PL1-1")).toBeInTheDocument();
   expect(screen.queryByText("PL9-1")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Все отправки" }));
+  fireEvent.click(chip("Все"));
   expect(screen.getByText("PL9-1")).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Поиск по данным отправок"), { target: { value: "111К" } });
   expect(screen.queryByText("PL9-1")).not.toBeInTheDocument();
@@ -210,7 +211,7 @@ it("самовывоз с пустой строкой или null в ТК и а�
   for (const value of ["", null]) {
     const pickup = ship({ terms: "САМОВЫВОЗ", carrier: value, shipping_point: value, track_number: null, missing_ship: [] } as unknown as Partial<DispatchShipment>);
     render(<ShipmentDataTable shipments={[pickup]} rights={manager} reload={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Мои действия" }));
+    fireEvent.click(chip("Открытые"));
     const row = screen.getAllByRole("row")[1];
     expect(within(row).getByText("Самовывоз")).toBeInTheDocument();
     for (const key of ["carrier", "shipping_point"]) expect(row.querySelector(`td[data-key="${key}"]`)).toHaveTextContent("—");
@@ -221,7 +222,7 @@ it("самовывоз с пустой строкой или null в ТК и а�
 
 it("прежний «Самовывоз» в ТК у отправки с условиями ДОСТАВКА ТК тоже показывается как «—»", () => {
   render(<ShipmentDataTable shipments={[ship({ carrier: "Самовывоз", terms: "ДОСТАВКА ТК" })]} rights={manager} reload={vi.fn()} />);
-  fireEvent.click(screen.getByRole("button", { name: "Мои действия" }));
+  fireEvent.click(chip("Открытые"));
   expect(screen.getAllByRole("row")[1].querySelector('td[data-key="carrier"]')).toHaveTextContent("—");
 });
 
@@ -235,14 +236,119 @@ it("трек 0000 — предупреждение под полем при вв
   expect(screen.getByRole("status")).toHaveTextContent("Короткий трек");
   cleanup();
   render(<ShipmentDataTable shipments={[ship({ track_number: "000000", missing_ship: [] })]} rights={manager} reload={vi.fn()} />);
-  fireEvent.click(screen.getByRole("button", { name: "Мои действия" }));
+  fireEvent.click(chip("Открытые"));
   expect(screen.getByText("проверьте трек")).toBeInTheDocument();
 });
 
 it("организация в ячейке — с сокращённой формой, в подсказке полностью", () => {
   render(<ShipmentDataTable shipments={[ship({ receiver: "Общество с ограниченной ответственностью «Радиоком»" })]} rights={manager} reload={vi.fn()} />);
-  fireEvent.click(screen.getByRole("button", { name: "Мои действия" }));
+  fireEvent.click(chip("Открытые"));
   const cell = screen.getAllByRole("row")[1].querySelector('td[data-key="receiver"] .sd-text')!;
   expect(cell).toHaveTextContent("ООО «Радиоком»");
   expect(cell).toHaveAttribute("title", "Общество с ограниченной ответственностью «Радиоком»");
+});
+
+const storekeeper = { canManage: false, canWarehouse: true };
+const LONG_AGO = "2026-01-10";
+
+it("INT-10: a storekeeper with nothing to enter sees the open shipments at once; each view says how many it holds and shows them", () => {
+  const waitsManager = ship({ missing_ship: ["№ УПД"] });
+  const closed = ship({ id: "s3", pl_number: "PL9-1", status: "Закрыта", shipped_at: LONG_AGO });
+  const old = ship({ id: "s4", pl_number: "PL8-1", status: "Отгружена", shipped_at: LONG_AGO, upd_number: "1", track_number: "T" });
+  const cancelled = ship({ id: "s5", pl_number: "PL7-1", status: "Отменена" });
+  render(<ShipmentDataTable shipments={[waitsManager, closed, old, cancelled]} rights={storekeeper} reload={vi.fn()} />);
+  expect(chip("Открытые")).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByText("PL663К.1-5")).toBeInTheDocument();
+  for (const [name, count] of [["Мои действия", 0], ["Открытые", 2], ["Все", 3]] as const) {
+    fireEvent.click(chip(name));
+    expect(chip(name)).toHaveTextContent(`${name} · ${count}`);
+    expect(screen.queryAllByRole("row").length).toBe(count ? count + 1 : 0);
+  }
+  expect(screen.queryByText("PL7-1")).toBeNull();
+  fireEvent.click(chip("Мои действия"));
+  fireEvent.click(screen.getByRole("button", { name: "Показать открытые" }));
+  expect(screen.getByText("PL663К.1-5")).toBeInTheDocument();
+});
+
+it("INT-10: with own actions the table starts on them; a viewer has no «Мои действия»", () => {
+  const view = render(<ShipmentDataTable shipments={[ship()]} rights={storekeeper} reload={vi.fn()} />);
+  expect(chip("Мои действия")).toHaveAttribute("aria-pressed", "true");
+  view.unmount();
+  render(<ShipmentDataTable shipments={[ship()]} rights={{ canManage: false, canWarehouse: false }} reload={vi.fn()} />);
+  expect(screen.queryByRole("button", { name: /^Мои действия/ })).toBeNull();
+  expect(chip("Открытые")).toHaveAttribute("aria-pressed", "true");
+});
+
+it("INT-12: a shipment without a PL opens too, and «Новая» is among the open ones", () => {
+  const onOpen = vi.fn();
+  const fresh = ship({ status: "Новая", pl_number: "", dn_number: "", missing_ship: [] });
+  render(<ShipmentDataTable shipments={[fresh]} rights={manager} reload={vi.fn()} onOpen={onOpen} />);
+  expect(document.querySelector(".sd-grid .status-chip")).toHaveTextContent("Принято");  // 5 шт набрано
+  const link = screen.getByRole("button", { name: /^Открыть 663К\.1/ });
+  expect(link).toHaveTextContent("без PL");
+  fireEvent.click(link);
+  expect(onOpen).toHaveBeenCalledWith(fresh);
+});
+
+it("INT-16: finds what the board finds — КБ, ГРН, перевозчик, телефон, этап; nothing found is said so and can be reset", () => {
+  const one = ship({ phone: "+7 900 555-01-14", lines: [{ id: "l1", project: "663К.1", item_index: "КБ2", name: "Жгут", picked: "5", grn: "FRX.26.000001" }] as never });
+  render(<ShipmentDataTable shipments={[one, ship({ id: "s2", pl_number: "PL2-1", carrier: "ПЭК" })]} rights={manager} reload={vi.fn()} />);
+  const search = screen.getByLabelText("Поиск по данным отправок");
+  for (const [query, count] of [["КБ2", 1], ["сдэк", 1], ["555-01", 1], ["FRX.26", 1], ["упаковано", 2], ["663К.1 пэк", 1]] as const) {
+    fireEvent.change(search, { target: { value: query } });
+    expect([query, screen.queryAllByRole("row").length - 1]).toEqual([query, count]);
+  }
+  fireEvent.change(search, { target: { value: "zzz" } });
+  expect(screen.getByText(/^Ничего не найдено/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Сбросить поиск" }));
+  expect(screen.getAllByRole("row")).toHaveLength(3);
+});
+
+it("INT-17: «Этап» is the board's word as a chip, the record status — in its hint", () => {
+  render(<ShipmentDataTable shipments={[ship(), ship({ id: "s2", pl_number: "PL2-1", ready_to_ship: true, missing_ship: [] })]} rights={manager} reload={vi.fn()} />);
+  fireEvent.click(chip("Открытые"));
+  expect([...document.querySelectorAll(".sd-grid .status-chip")].map((item) => item.textContent).sort()).toEqual(["На отгрузку", "Упаковано"]);
+  expect(document.querySelector(".sd-grid .status-chip")).toHaveAttribute("title", expect.stringContaining("Статус «Упакована»"));
+});
+
+it("INT-09: a refused edit keeps the cursor in the field; Esc cancels the field only, and an answer in flight is not cancelled", async () => {
+  const seen = vi.fn(), outside = (event: KeyboardEvent) => { if (event.key === "Escape") seen(); };
+  document.addEventListener("keydown", outside);
+  let refuse = () => undefined as void;
+  vi.mocked(fetch).mockImplementation(() => new Promise((resolve) => { refuse = () => resolve(json({ detail: "Телефон не похож на номер" }, 422)); }));
+  render(<ShipmentDataTable shipments={[ship({ phone: "", missing_ship: ["телефон получателя"] })]} rights={manager} reload={vi.fn()} />);
+  fireEvent.click(cellOf("внести: Телефон"));
+  const input = screen.getByRole("textbox", { name: /Телефон/ });
+  fireEvent.change(input, { target: { value: "+7 900 111-22-33" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(input).toHaveAttribute("readonly"));
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(input).toBeInTheDocument();
+  refuse();
+  expect(await screen.findByRole("alert")).toHaveTextContent("Телефон не похож на номер");
+  expect(input).toHaveFocus();
+  expect(input).not.toHaveAttribute("readonly");
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(screen.queryByRole("textbox", { name: /Телефон/ })).toBeNull();
+  expect(seen).not.toHaveBeenCalled();
+  document.removeEventListener("keydown", outside);
+});
+
+it("the УПД file link wears the app's style", () => {
+  render(<ShipmentDataTable shipments={[ship({ upd_url: "/api/shipping/files/f1" })]} rights={manager} reload={vi.fn()} />);
+  expect(screen.getByRole("link", { name: /Открыть файл УПД/ })).toHaveClass("link-button");
+});
+
+it("a shipment that left long ago and still has gaps stays in «Мои действия» of whoever fills them, and among the open ones", () => {
+  const old = ship({ status: "Отгружена", shipped_at: LONG_AGO, upd_number: "1", track_number: "T" });
+  render(<ShipmentDataTable shipments={[old, ship({ id: "s2", pl_number: "PL2-1", status: "Закрыта", shipped_at: LONG_AGO })]} rights={manager} reload={vi.fn()} />);
+  expect(chip("Мои действия")).toHaveTextContent("Мои действия · 1");
+  expect(cellOf("загрузить: Файл УПД")).toBeInTheDocument();
+  expect(chip("Открытые")).toHaveTextContent("Открытые · 1");
+});
+
+it("an empty request is «Не набрано» here too, not a green «Принято»", () => {
+  render(<ShipmentDataTable shipments={[ship({ status: "Новая", pl_number: "", missing_ship: [], lines: [{ id: "l1", project: "663К.1", item_index: "КБ1", picked: "0" }] as never })]} rights={manager} reload={vi.fn()} />);
+  const word = document.querySelector(".sd-grid .status-chip")!;
+  expect([word.textContent, word.getAttribute("data-tone")]).toEqual(["Не набрано", "neutral"]);
 });
