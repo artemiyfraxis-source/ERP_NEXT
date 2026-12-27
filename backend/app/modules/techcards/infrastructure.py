@@ -272,9 +272,9 @@ class SqlAlchemyTechcardRepository:
             self._read[card_id] = row
         return self._domain(row) if row is not None else None
 
-    def get_for_delete(self, card_id: UUID) -> ProjectTechcard | None:
-        """The card read UNDER the project lock (taken first): what the delete decides on cannot change before it ends.
-        A rename that moved the card to another project meanwhile makes it lock again."""
+    def get_under_project_lock(self, card_id: UUID) -> ProjectTechcard | None:
+        """The card read UNDER the project lock (taken first): what a delete or a ТД issue decides on cannot change before it
+        ends. A rename that moved the card to another project meanwhile makes it lock again."""
         for _ in range(3):
             project = self.session.scalar(select(ProjectTechcardRow.project).where(ProjectTechcardRow.id == card_id))
             if project is None:
@@ -287,7 +287,7 @@ class SqlAlchemyTechcardRepository:
             if row.project == project:
                 self._read[card_id] = row
                 return self._domain(row)
-        raise StaleDataError("Проект карточки менялся во время удаления — повторите")
+        raise StaleDataError("Проект карточки менялся во время записи — повторите")
 
     def by_key(self, project: str, item_index: str) -> ProjectTechcard | None:
         row = self.session.scalar(

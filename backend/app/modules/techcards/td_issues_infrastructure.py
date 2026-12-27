@@ -84,6 +84,10 @@ class SqlAlchemyTdIssueRepository:
         row = self.session.get(TdIssueRow, issue_id)
         return _domain(row) if row is not None else None
 
+    def card_of(self, issue_id: UUID) -> UUID | None:
+        """Только карта выпуска: саму строку `get` прочтёт потом, уже под замком проекта."""
+        return self.session.scalar(select(TdIssueRow.project_card_id).where(TdIssueRow.id == issue_id))
+
     def for_card(self, card_id: UUID) -> list[TdIssue]:
         """Выпуски карты, новые сверху."""
         rows = self.session.scalars(
