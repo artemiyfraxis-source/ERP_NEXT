@@ -9,7 +9,7 @@ import {
   type KitsetCard,
   type KitsetExclusion,
 } from "./api";
-import { formatDate, formatMoment, formatNumber, toNumber } from "./format";
+import { formatDate, formatMoment, formatNumber, NBSP, toNumber } from "./format";
 import { KD_ACCEPT } from "./kdFiles";
 import { KdFilesWindow, kdCount, kdCountLabel, kdFileName } from "./KdFilesWindow";
 import { ReviewDefectsWindow, RunChangeWindow } from "./ProjectEditWindows";
@@ -109,7 +109,7 @@ const KIT_TONE: Record<string, Tone> = {
 function progressText(assembly: KitsetAssembly) {
   const counts = assembly.stage?.progress?.counts;
   return counts ? ([["начато", counts.started], ["готово", counts.done], ["на ОТК", counts.qc], ["ОТК прошло", counts.passed]] as const)
-    .filter(([, value]) => value !== null && value !== undefined).map(([name, value]) => `${name} ${formatNumber(value)}`).join(" · ") : "";
+    .filter(([, value]) => value !== null && value !== undefined).map(([name, value]) => `${name} ${formatNumber(value)}`.replace(/ /g, NBSP)).join(" · ") : "";
 }
 
 type RowAction = { label: string; run: () => void; danger?: boolean; muted?: boolean; line?: boolean };
