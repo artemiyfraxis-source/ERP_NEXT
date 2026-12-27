@@ -21,6 +21,7 @@ from .customers_application import (
     claim_customer_name, create_customer, create_from_name, customer_of_project, dismiss_name, edit_customer, edit_record, loose_and_dismissed,
     release_customer_name, reopen_name, return_value, set_main_record, similar_customers, sort_value, sort_values,
 )
+from .customers_merge import MergeQuestion, merge_customers, merge_question
 from .customers_proposals import Proposal, proposals
 from .domain import DeliveryTerms
 
@@ -31,6 +32,7 @@ HISTORY_EVENTS = (
     "shipping.customer_name_added", "shipping.customer_name_removed", "shipping.customer_projects_given", "shipping.customer_projects_returned",
     # Решения о названии заказчика не касаются — в его истории их нет, но перечень событий справочника один.
     "shipping.customer_name_dismissed", "shipping.customer_name_reopened",
+    "shipping.customer_merged", "shipping.customer_merged_away",
     "shipping.customer_project_unlinked", "shipping.customer_projects_moved", "shipping.customer_value_returned", *VALUE_EVENTS.values(), *(name for events in RECORD_EVENTS.values() for name in events.values()),
 )
 
@@ -140,6 +142,13 @@ class SortPayload(_Payload):
     decisions: list[DecisionPayload] = Field(min_length=1, max_length=1000)
 
 
+class MergePayload(_Payload):
+    """`other` — карточка, которая уйдёт в архив; `token` — отпечаток вопроса, на который ответил человек."""
+
+    other: UUID
+    token: str = Field(min_length=1, max_length=64)
+
+
 class ArchiveRecordPayload(Version):
     """`next_main` — кто станет основным вместо убранного основного."""
 
@@ -188,6 +197,17 @@ def _dismissed_result(item: DismissedName) -> dict:
             "decided_at": _moment(item.decided_at), "decided_by": item.decided_by}
 
 
+def _question_result(item: MergeQuestion) -> dict:
+    def both(moved: tuple[str, ...], same: tuple[str, ...]) -> dict:
+        return {"moved": list(moved), "same": list(same)}
+
+    return {"source": {"id": item.source_id, "name": item.source_name}, "target": item.target_name,
+            "addresses": both(item.addresses, item.same_addresses), "contacts": both(item.contacts, item.same_contacts),
+            "carriers": both(item.carriers, item.same_carriers), "unsorted": both(item.unsorted, item.same_unsorted),
+            "names": list(item.names), "projects": list(item.projects), "shipments": list(item.shipments), "paper": item.paper,
+            "requisites": list(item.requisites), "stays": list(item.stays), "notice": item.notice or None, "token": item.token}
+
+
 def customer_result(row: CustomerSummary) -> dict:
     proposed = proposals(row)
     return {
@@ -200,6 +220,8 @@ def customer_result(row: CustomerSummary) -> dict:
         # Запись справочника (0279).
         "version": row.version, "kpp": row.kpp, "comment": row.comment, "default_terms": row.default_terms,
         "default_carrier": row.default_carrier, "verified_at": _moment(row.verified_at), "verified_by": row.verified_by,
+        # Объединена с другой: назад не вернуть, всё — в той карточке.
+        "merged_into": None if row.merged_into is None else {"id": row.merged_into[0], "name": row.merged_into[1]},
         "archived_at": _moment(row.archived_at), "names": list(row.names),
         # Кроме нынешнего; у каждого — проекты заказчика, где написано именно так: их уведёт `names/remove`.
         "former_names": [{"name": item.name, "projects": list(item.projects)} for item in row.former_names],
@@ -315,6 +337,17 @@ def add_customer_routes(router: APIRouter, *, editor: Callable, uow_factory: Cal
             rows, more = found
             return {"events": [{"id": str(item.id), "event_type": item.event_type, "actor": item.actor_name,
                                 "occurred_at": _moment(item.occurred_at), "details": item.details} for item in rows], "more": more}
+
+    @router.get("/customers/{customer_id}/merge")
+    def merge_ask(customer_id: UUID, other: UUID, principal: Editor, now: Now, uow: Uow) -> dict:
+        """«Объединить с …»: что перейдёт из `other` в эту карточку, или отказ с причиной. Ничего не записывает."""
+        return {"question": _question_result(run(lambda: merge_question(customer_id, other, By(principal.actor, now), uow())))}
+
+    @router.post("/customers/{customer_id}/merge")
+    def merge(customer_id: UUID, payload: MergePayload, principal: Editor, now: Now, uow: Uow) -> dict:
+        """Объединить: `customer` — остающаяся, `merged` — вторая, уже в архиве."""
+        kept, gone = run(lambda: merge_customers(customer_id, payload.other, payload.token, By(principal.actor, now), uow()))
+        return {"customer": customer_result(kept), "merged": customer_result(gone), "notice": kept.notice or None}
 
     @router.post("/customers")
     def create(payload: CustomerFields, principal: Editor, now: Now, uow: Uow) -> dict:

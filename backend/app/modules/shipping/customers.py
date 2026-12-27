@@ -415,5 +415,6 @@ class CustomerSummary:
     last_shipped_at: date | None = None
     shipments: tuple[CustomerShipment, ...] | None = None
     lent: tuple[LentProjects, ...] = ()
+    merged_into: tuple[str, str] | None = None  # (номер, название) карточки, с которой эту объединили
     notice: str = ""  # что стоит проверить человеку после команды; отказом не является
     undo: NameUndo | None = None  # только в ответе «это тот же, что …»
