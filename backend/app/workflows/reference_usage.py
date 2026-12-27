@@ -4,7 +4,7 @@ this search misses costs nothing; the search is simple and honest instead of cle
 
 References keep their records; the other modules name them by TEXT (article, mark, name), not by id. A place uses the
 record when one of its texts names the record's article / mark (any cell named like an article, the mark of a cable) or
-its name (a material). Compared in Python by `canonical_key`: case folded (`casefold`, every alphabet), white space and
+its name (a material). Compared in Python by `canonical_key`: the key the ETK build finds a tube by (`etk_heat_shrink.material_key`: `casefold`, ё = е), white space and
 every dash dropped («43030-0001» = «430300001», «МГТФ-0,12» = «МГТФ 0,12»); Latin and Cyrillic look-alikes stay different.
 An article cell may hold a list («A; B», «A/B», «A, B»): each item counts. In a free text (a name, a document) a key of
 6+ characters also counts inside it; a material's name is compared whole, never cut into parts.
@@ -17,8 +17,8 @@ READERS: склад — партии (артикул, наименование, 
 закупки — номенклатура, псевдонимы, запросы цен, строки УПД, цены; производство — ручные задания (провод, контакт);
 наладка — справки, настройки, поправки и скорости станков; ЭТК проектов, выданные и черновики (документ, исходные данные,
 правки); наборы КБ; привязки артикулов жгутов (`article_bindings`); черновики генератора и сборки; ячейки записей других
-баз. Only for «Термоусадка» and «Оболочки» (`MATERIAL_READERS`): the harness drawings of the positions and the operation templates with
-their drafts; an ETK also names a tube by its id (`shrinkRequirements[].reference_id`).
+баз. Only for «Термоусадка» and «Оболочки» (`MATERIAL_READERS`): the harness drawings of the positions with their saved versions and the
+operation templates with their drafts; an ETK also names a tube by its id (`shrinkRequirements[].reference_id`).
 The delete of such a record (`every_place`) IS a gate: the same readers, to the end, without the budget.
 Not read (history, or no text of these bases): ревизии ЭТК, готовая продукция и отгрузки, журналы станков и
 разделения артикулов, задания печати и профили маркировки, реестр СИ, свободный текст шаблонов карточек операций."""
@@ -34,7 +34,7 @@ from time import monotonic
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import or_, select, text
+from sqlalchemy import and_, or_, select, text
 
 from app.modules.equipment_setup.setup_model_infrastructure import SetupConfigurationRow, SetupMachineCorrectionRow, SetupReferenceRow
 from app.modules.fulfillment.infrastructure import FulfillmentKitReserveRow, FulfillmentLineRow
@@ -51,9 +51,10 @@ from app.modules.references.infrastructure import (
 )
 from app.modules.requests.infrastructure import CalcCompositionRow, RequestRow
 from app.modules.techcards.assembly_drafts_infrastructure import AssemblyDraftRow
+from app.modules.techcards.etk_heat_shrink import material_key
 from app.modules.techcards.generator_drafts_infrastructure import GeneratorDraftRow
 from app.modules.techcards.harness.schema import HARNESS_CONTENT_TYPE, HARNESS_UNLINKED_CONTENT_TYPE
-from app.modules.techcards.harness_infrastructure import HarnessComponentTemplateRow
+from app.modules.techcards.harness_infrastructure import HarnessComponentTemplateRow, HarnessRevisionRow
 from app.modules.techcards.infrastructure import OperationCardDraftRow, OperationCardTemplateRow, ProjectTechcardRow
 from app.modules.techcards.kitset_infrastructure import KitDocumentRow, KitsetRow
 from app.modules.warehouse.infrastructure import StockLotRow, SupplierItemRuleRow
@@ -69,11 +70,12 @@ EXACT, FREE, JSON, BYTES = "exact", "free", "json", "bytes"
 
 _STRIP = re.compile(r"[\s\-\u2010-\u2015\u2212]")
 _PARTS = re.compile(r"[;/|\n\r]|,\s")
+_ITEMS = re.compile(r"[;|\n\r]|,\s")  # the items of a list of names: «ТУТ 4/2» is one name, its «/» divides nothing
 _ARTICLE_CELL = re.compile(r"артикул|article|part.?n(?:o|um)|партномер", re.IGNORECASE)
 
 
 def canonical_key(value: object) -> str:
-    return _STRIP.sub("", str(value or "").casefold())
+    return _STRIP.sub("", material_key(value))
 
 
 def key_parts(value: object) -> set[str]:
@@ -159,6 +161,10 @@ MATERIAL_READERS: list[tuple[str, str, Any, Any, list[tuple[Any, str]], Any]] = 
     ("шаблон операции", "", OperationCardTemplateRow, OperationCardTemplateRow.code,
      [(OperationCardTemplateRow.document, JSON), (OperationCardTemplateRow.raw_rows, JSON), (OperationCardTemplateRow.edited, JSON)], None),
     ("черновик шаблона операции", "", OperationCardDraftRow, OperationCardDraftRow.name, [(OperationCardDraftRow.rows, JSON)], None),
+    # «Вернуть версию» brings any of them back: an older drawing names its coverings too
+    ("прежняя версия чертежа жгута", "", HarnessRevisionRow, KitDocumentRow.project + " поз. " + KitDocumentRow.item_index,
+     [(HarnessRevisionRow.content, BYTES)],
+     and_(HarnessRevisionRow.document_id == KitDocumentRow.id, HarnessRevisionRow.content.is_distinct_from(KitDocumentRow.content))),
 ]
 
 # The tab titles «Глобальный поиск» already names the bases by (one source), plus the bases it does not list.
@@ -221,9 +227,10 @@ def _scan(session, reader, ids: set[str], names: set[str], deadline: float) -> I
                 break
 
 
-def _other_bases(session, record: TechOperationRecord, ids: set[str], deadline: float) -> Iterator[str]:
+def _other_bases(session, record: TechOperationRecord, ids: set[str], names: set[str], deadline: float) -> Iterator[str]:
     """Cells of the other bases' records that name an article or a mark of this record (a connector «под кабель», a row of
-    the cable Ø table, an equipment cell)."""
+    the cable Ø table, an equipment cell). `names` — of a heat-shrink or a covering: a cell, or an item of its list, that is the
+    record's name; such a record often has no article."""
     tables = {**RECORD_ROWS, **MATERIAL_ROWS, **EQUIPMENT_ROWS, "op": TechOperationRecordRow}
     for name, model in tables.items():
         statement = select(model.id, model.display_text, model.fields)
@@ -231,7 +238,8 @@ def _other_bases(session, record: TechOperationRecord, ids: set[str], deadline: 
             statement = statement.where(TechOperationRecordRow.tab == "op")
         for row in _rows(session, statement, deadline):
             if row.id != record.id and isinstance(row.fields, dict) and any(
-                    isinstance(value, str) and _hit(value, ids, set(), False) for value in row.fields.values()):
+                    isinstance(value, str) and (_hit(value, ids, names, False) or names and any(canonical_key(item) in names for item in _ITEMS.split(value)))
+                    for value in row.fields.values()):
                 yield f"таблица «{TAB_TITLES.get(name, name)}»: {row.display_text}"
 
 
@@ -247,8 +255,8 @@ def _places(session, record: TechOperationRecord, deadline: float, found: list[s
     named = ids | {canonical_key(record.id)} if material else ids
     for reader in (*READERS, *(MATERIAL_READERS if material else ())):
         found.extend(_scan(session, reader, named, names, deadline))
-    if ids:
-        found.extend(_other_bases(session, record, ids, deadline))
+    if ids or material:
+        found.extend(_other_bases(session, record, ids, names if material else set(), deadline))
 
 
 def every_place(record: TechOperationRecord, uow: Any) -> list[str]:

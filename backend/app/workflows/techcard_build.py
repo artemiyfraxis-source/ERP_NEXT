@@ -72,7 +72,7 @@ from app.shared import article_key as article_key_rules
 from app.shared.persistence import AuditEventRow
 from app.modules.techcards.operation_cards import resolve_template_id
 from app.modules.techcards.etk_heat_shrink import (
-    is_shrink, kvt_passport_series, match_shrink_material, material_association, missing_requirement, requirement_summary,
+    LEFT_OUT, is_shrink, kvt_passport_series, left_out_ids, match_shrink_material, material_association, missing_requirement, requirement_summary,
 )
 
 
@@ -321,35 +321,69 @@ def _shrink_evidence(row: Mapping[str, Any]) -> dict[str, Any]:
     )), "basis": "series_passport", "series": series}
 
 
-LEFT_OUT = "archived_left_out"  # in a shrink requirement: ids of the archived rows its card was built without
-
-
 def _material_key(material: object) -> tuple[str, str]:
     material = material if isinstance(material, Mapping) else {}
     article, name = str(material.get("article") or "").strip(), clean_material_name(material.get("name"))
     return article, "" if name == article else name  # as the builder writes it into the document
 
 
-def _left_out(document: Mapping[str, Any]) -> dict[tuple[str, str], frozenset[str]]:
-    """(article, name) of a tube → the ids its card was built without, of every requirement of a stored document."""
-    return {_material_key(item.get("material")): frozenset(item[LEFT_OUT])
-            for operation in document.get("operations") or () if isinstance(operation, Mapping)
-            for item in (operation.get("fields") or {}).get("shrinkRequirements") or ()
-            if isinstance(item, Mapping) and item.get(LEFT_OUT)}
+def _stored_requirements(document: Mapping[str, Any]) -> dict[tuple[str, str], list[Mapping[str, Any]]]:
+    """(article, name) of a tube → what a stored document says of it."""
+    result: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    for operation in document.get("operations") or ():
+        for item in ((operation.get("fields") or {}).get("shrinkRequirements") or ()) if isinstance(operation, Mapping) else ():
+            if isinstance(item, Mapping):
+                result.setdefault(_material_key(item.get("material")), []).append(item)
+    return result
+
+
+def _was_read(row: Mapping[str, Any], stored: Iterable[Mapping[str, Any]]) -> bool:
+    """The card was built from this row: its requirement names the row by id. Several rows of one exact name leave no ids there —
+    then the row's own temperature is among what the requirement says."""
+    evidence = _shrink_evidence(row)
+    for item in stored:
+        ids = {str(part["reference_id"]) for part in (item, *(item.get("candidates") or ())) if part.get("reference_id")}
+        temperature = item.get("temperature") or {}
+        if row.get("_reference_id") in ids or not ids and (
+                evidence in (item.get("evidence") or ())
+                or temperature and all(value == "" or evidence.get(key) == value for key, value in temperature.items())):
+            return True
+    return False
+
+
+def _row_name(row: Mapping[str, Any]) -> str:
+    article = str(row.get("Артикул") or "").strip()
+    known = ", ".join(filter(None, (str(row.get("Производитель") or "").strip(), f"арт. {article}" if article else "")))
+    return f"«{str(row.get('Наименование') or article).strip()}»" + (f" ({known})" if known else "")
+
+
+def _left_out_note(out: Container[str], rows: Iterable[Mapping[str, Any]], found: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """`LEFT_OUT` of a requirement: which archived rows the card is built without, and what it takes instead."""
+    gone = [row for row in rows if row.get("_reference_id") in out]
+    names = ", ".join(dict.fromkeys(map(_row_name, gone)))
+    taken = ", ".join(dict.fromkeys(map(_row_name, found)))
+    return {"ids": sorted(row["_reference_id"] for row in gone),
+            "text": f"трубка {names} в архиве — {f'взята {taken}' if taken else 'другой подходящей в базе нет'}"}
 
 
 def _shrink_match(material: Mapping[str, str], rows: tuple[Mapping[str, Any], ...], archived: Container[str],
+                  stored: Sequence[Mapping[str, Any]] = (),
                   ) -> tuple[str, list[Mapping[str, Any]], frozenset[str]]:
-    """(`match_shrink_material`, the archived rows left out) for a new card. An archived tube is not offered: the match is
-    asked again without the archived rows it gave, until it gives none. It is read only when the card names it exactly and
-    no active row has that name. So the match over the rows without the left-out ones is the answer itself — that is how the
-    stored card is read later."""
-    first = resolution, found = match_shrink_material(material, rows)
-    out: frozenset[str] = frozenset()
-    while shelved := {row["_reference_id"] for row in found if row.get("_reference_id") in archived}:
-        out |= shelved
+    """(`match_shrink_material`, the archived rows left out). An archived tube is not offered: the match is asked again without
+    the archived rows it gave, until it gives none. A new card reads one only when it names the tube exactly and no active row
+    has that name. `stored` — what the document of a card that is there says of this tube: it leaves out what it was built
+    without, reads an archived row only if it was built from it (`_was_read`), and never takes another one instead."""
+    out = frozenset(record_id for item in stored for record_id in left_out_ids(item))
+    first = None
+    while True:
         resolution, found = match_shrink_material(material, tuple(row for row in rows if row.get("_reference_id") not in out))
-    if first[0] == "exact" and resolution != "exact":
+        first = first or (resolution, found)
+        shelved = {row["_reference_id"] for row in found
+                   if row.get("_reference_id") in archived and not (stored and _was_read(row, stored))}
+        if not shelved:
+            break
+        out |= shelved
+    if not stored and first[0] == "exact" and resolution != "exact":
         return (*first, frozenset())
     return resolution, found, out
 
@@ -359,23 +393,26 @@ def enrich_shrink_temperatures(
     stored: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Resolve catalog identity before temperature; freeze the selected series and its provenance. `archived` — ids of the
-    rows «В архив»; a new card leaves them out (`_shrink_match`) and writes which into the requirement (`LEFT_OUT`), a
-    re-derived one (`stored`) leaves out exactly those: neither «В архив» nor «Вернуть» changes a card there is."""
+    rows «В архив»; a new card leaves them out (`_shrink_match`) and writes which into the requirement (`LEFT_OUT`). `stored` —
+    the document of a card that is there: it reads its tubes as when it was built, so neither «В архив» nor «Вернуть» changes
+    it; a tube the document does not know is read as in a new card."""
     enriched = deepcopy(dict(config))
     rows = tuple(rows)
-    known = None if stored is None else _left_out(stored)
+    known = _stored_requirements(stored or {})
 
     def match(material: Mapping[str, str]) -> tuple[str, list[Mapping[str, Any]], frozenset[str]]:
-        if known is None:
-            return _shrink_match(material, rows, archived)
-        out = known.get(_material_key(material), frozenset())
-        return (*match_shrink_material(material, tuple(row for row in rows if row.get("_reference_id") not in out)), out)
+        return _shrink_match(material, rows, archived, known.get(_material_key(material), ()))
 
     def resolve(material: Mapping[str, str]) -> dict[str, Any]:
         resolution, found, out = match(material)
-        result = missing_requirement(material)
+        result = requirement(material, resolution, found)
         if out:
-            result[LEFT_OUT] = sorted(out)
+            said = next((item[LEFT_OUT] for item in known.get(_material_key(material), ()) if left_out_ids(item) == out), None)
+            result[LEFT_OUT] = deepcopy(said) or _left_out_note(out, rows, found)
+        return result
+
+    def requirement(material: Mapping[str, str], resolution: str, found: list[Mapping[str, Any]]) -> dict[str, Any]:
+        result = missing_requirement(material)
         if not found:
             return result
         evidence = [_shrink_evidence(row) for row in found]

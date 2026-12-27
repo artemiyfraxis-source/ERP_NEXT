@@ -58,16 +58,21 @@ export const archiveTargetOf = (record: TechOperationRecord, name = recordName(r
   ...(record.archived ? { archived: { reason: record.archive_reason, by: record.archive_by, at: record.archive_at } } : {}),
 });
 
-export function UsageBlock({ usage, failed }: { usage: RecordUsage | null; failed: boolean }) {
-  if (failed) return <p className="oa-summary is-used" role="status">Не удалось проверить, где используется. В архив перенести можно: запись не удаляется.</p>;
+/** `deletable` — база, где неиспользуемую запись ещё и удаляют: сказано, что можно именно с этой. */
+export function UsageBlock({ usage, failed, deletable = false }: { usage: RecordUsage | null; failed: boolean; deletable?: boolean }) {
+  if (failed) return <p className="oa-summary is-used" role="status">{deletable
+    ? "Не удалось проверить, где используется. В архив перенести можно; удалить — только если её никто не называет, это проверит сервер."
+    : "Не удалось проверить, где используется. В архив перенести можно: запись не удаляется."}</p>;
   if (!usage) return <p className="empty" role="status">Проверяю, где используется…</p>;
-  if (!usage.total && usage.complete) return <p className="oa-summary" role="status">Нигде не используется.</p>;
+  if (!usage.total && usage.complete) return <p className="oa-summary" role="status">{deletable
+    ? "Нигде не используется: можно перенести в архив или удалить." : "Нигде не используется."}</p>;
   const more = usage.total - usage.places.length;
   return <div className="ra-usage" role="status">
     {usage.total > 0 && <p className="oa-summary is-used">Используется: {countLabel(usage.total, ["место", "места", "мест"])}</p>}
     {usage.total > 0 && <ul className="ra-places">{usage.places.map((place) => <li key={place}>{place}</li>)}
       {more > 0 && <li className="muted">и ещё {more}</li>}</ul>}
     {!usage.complete && <p className="muted">Проверка не успела пройти все места — показано найденное.</p>}
+    {deletable && usage.total > 0 && <p className="oa-summary">Удалить её нельзя, только перенести в архив.</p>}
   </div>;
 }
 
@@ -196,7 +201,7 @@ export function RecordArchiveWindow({ target, onDone, onDelete, close, replace =
           <div><dt>Кто перенёс</dt><dd>{facts?.by || "—"}</dd></div>
           <div className="ra-wide"><dt>Причина</dt><dd>{facts?.reason || "—"}</dd></div>
         </dl>
-        : goes && <UsageBlock usage={usage} failed={usageFailed} />}
+        : goes && <UsageBlock usage={usage} failed={usageFailed} deletable={Boolean(onDelete)} />}
       {refused && <div className="error-banner ra-refused" role="alert">{refused.split("\n").map((line) => <p key={line}>{line}</p>)}{other.button}</div>}
       {back && !refused && (broughtFailed
         ? <div className="error-banner" role="alert">{broughtFailed} <button type="button" className="secondary small" onClick={() => setAttempt((value) => value + 1)}>Повторить</button></div>
@@ -208,8 +213,8 @@ export function RecordArchiveWindow({ target, onDone, onDelete, close, replace =
         <p className="muted">{back
           ? "Запись вернётся в списки и в выбор: генератор, склад, привязки."
           : quiet
-            ? "Запись останется в базе со всеми данными и пропадёт из списков и выбора. ЭТК, склад и наборы КБ, которые её уже называют, находят её как раньше. Вернуть — «Архив» над таблицей."
-            : "Запись останется в базе со всеми данными и пропадёт из списков и выбора. Вернуть — «Архив» над таблицей."}</p>
+            ? "В архиве запись хранится со всеми данными, но пропадает из списков и выбора. ЭТК, склад и наборы КБ, которые её уже называют, находят её как раньше. Вернуть — «Архив» над таблицей."
+            : "В архиве запись хранится со всеми данными, но пропадает из списков и выбора. Вернуть — «Архив» над таблицей."}</p>
         <label className="oa-reason">Причина<textarea ref={reasonField} aria-label="Причина" required maxLength={500} value={reason}
           placeholder={back ? "Почему запись снова нужна" : "Например: дубль 43030-0001, ошибка в артикуле"}
           onChange={(event) => setReason(event.target.value)} /></label>

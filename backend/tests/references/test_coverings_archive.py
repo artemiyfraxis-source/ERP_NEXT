@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from datetime import datetime
+from decimal import Decimal
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -17,8 +18,10 @@ from app.modules.references.load_mirror import ACTOR
 from app.modules.techcards.harness.schema import HARNESS_CONTENT_TYPE
 from app.modules.techcards.harness_catalog import reference_book
 from app.modules.techcards.harness_catalog_api import harness_catalog, reference_tables
+from app.modules.techcards.harness_infrastructure import HarnessRevisionRow
 from app.modules.techcards.infrastructure import OperationCardTemplateRow, ProjectTechcardRow, SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitset_infrastructure import KitDocumentRow
+from app.modules.techcards.kitsets import KitAssembly, KitComponent, Kitset
 from app.shared.bulk_import import ImportRowIn
 from app.workflows.item_names import ReferenceNames, reference_records
 from app.workflows.techcards_rebuild import form_references
@@ -164,6 +167,51 @@ def test_a_record_somebody_names_is_not_deleted_the_refusal_names_the_place(stoc
     assert refused.json()["usage"] == {"places": [named], "total": 1, "complete": True}
     assert client.get(f"{URL}/{record['id']}/usage").json() == refused.json()["usage"]  # the window says the same
     assert record["id"] in _ids(client, tab) and not _events(sessions, "references.record_deleted")
+    assert _archive(client, record).status_code == 200
+
+
+@pytest.mark.parametrize(("name", "named"), [("Трубка ТВ-40 4мм (кембрик) чёрная", "Трубка ТВ-40 4мм (кембрик) черная"),
+                                             ("Трубка ТВ-40 5мм (кембрик) черная", "ТРУБКА ТВ–40 5мм (кембрик) чёрная")])
+def test_a_kit_that_spells_the_name_with_another_yo_or_dash_holds_the_record(stock_refs, name, named):  # noqa: F811
+    client, _lot_, _record, sessions = stock_refs
+    record = _create(client, "cov", {"Наименование": name, "Группа": "кембрик"})
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        assembly = KitAssembly("КБ1", "Сборка", Decimal(1), (KitComponent(named, name=named, per_unit=Decimal(1)),), calc_ops=())
+        uow.kitsets.save(Kitset(project="FRX.001", customer="", calc_source="", updated_at=NOW, updated_by="т", created_at=NOW, assemblies=(assembly,)))
+        uow.commit()
+    assert client.get(f"{URL}/{record['id']}/usage").json()["places"] == ["набор КБ FRX.001"]
+    refused = client.delete(f"{URL}/{record['id']}")
+    assert refused.status_code == 422 and "набор КБ FRX.001" in refused.json()["detail"]
+    assert record["id"] in _ids(client, "cov")
+
+
+@TABS
+@pytest.mark.parametrize("cell", ["{name}", "Клипса; {name}"])
+def test_a_cell_of_another_base_that_is_the_name_of_a_record_without_an_article_holds_it(references_api, tab, fields, cell):  # noqa: F811
+    client = references_api
+    record = _create(client, tab, {"Наименование": fields["Наименование"], "Группа": fields["Группа"]})
+    connector = _create(client, "coax", {"coaxArticle": "REFW15-SMA", "coaxWire": "RG-316", "Трубка": cell.format(name=fields["Наименование"])})
+    refused = client.delete(f"{URL}/{record['id']}")
+    assert refused.status_code == 422 and "таблица «Коаксиальные разъёмы»" in refused.json()["detail"]
+    assert client.get(f"{URL}/{connector['id']}/usage").json()["total"] == 0  # the other bases are searched as before
+
+
+@TABS
+def test_an_older_version_of_a_drawing_holds_the_covering_it_names(stock_refs, tab, fields):  # noqa: F811
+    client, _lot_, _record, sessions = stock_refs
+    record, other = _create(client, tab, fields), _create(client, tab, {**fields, "Наименование": "Новая оболочка", "Артикул": "REFW15-NEW"})
+    _drawing(sessions, "Новая оболочка")
+    old = json.dumps({"topology": {"coverings": [{"id": "1", "material": {"sourceKey": fields["Наименование"]}}]}}).encode()
+    with sessions() as session:
+        document = session.query(KitDocumentRow).one()
+        for revision, content in ((1, old), (2, document.content)):  # the last saved version is the drawing itself
+            session.add(HarnessRevisionRow(id=uuid4(), document_id=document.id, revision=revision, first_revision=revision, content=content,
+                                           content_sha256=f"{revision:064d}", size=len(content), kind="saved", closed=True, saved_by="Т",
+                                           started_at=NOW, saved_at=NOW))
+        session.commit()
+    refused = client.delete(f"{URL}/{record['id']}")  # «Вернуть версию» would bring back a covering that is not there
+    assert refused.status_code == 422 and refused.json()["usage"]["places"] == ["прежняя версия чертежа жгута FRX.001 поз. КБ2"]
+    assert client.get(f"{URL}/{other['id']}/usage").json()["places"] == ["чертёж жгута FRX.001 поз. КБ2"]
     assert _archive(client, record).status_code == 200
 
 

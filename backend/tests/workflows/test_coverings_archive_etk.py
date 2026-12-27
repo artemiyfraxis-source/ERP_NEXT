@@ -15,7 +15,7 @@ from app.modules.references.domain import TechOperationTab
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.references.load_mirror import ACTOR
 from app.modules.references.shrink_temperature import DOCUMENT, KIND, LOWER, UPPER
-from app.modules.techcards.etk_heat_shrink import match_shrink_material
+from app.modules.techcards.etk_heat_shrink import left_out_ids, match_shrink_material
 from app.workflows import techcard_build
 from app.workflows.etk_refresh import reissue_preview, run_refresh
 from app.workflows.reference_usage import record_usage
@@ -99,7 +99,7 @@ def test_the_return_of_an_archived_tube_changes_no_issued_etk_built_without_it(b
     wrong, right = _tube(base, "85"), _tube(base, "90")
     _set(base, wrong, True)
     document = _derive(base)
-    assert _low(document) == 90 and _requirement(document)[LEFT_OUT] == [str(wrong)]
+    assert _low(document) == 90 and left_out_ids(_requirement(document)) == {str(wrong)}
     _store(base, document)
     _settle(base)
     stored = _row(base).document
@@ -133,7 +133,7 @@ def test_an_edit_of_the_live_tube_reaches_the_card_and_the_archived_one_stays_ou
     _settle(base)
     _tube(base, "95", right)
     assert run_refresh(base, now=T2).count("revised") == 1
-    assert _low(_row(base).document) == 95 and _requirement(_row(base).document)[LEFT_OUT] == [str(wrong)]
+    assert _low(_row(base).document) == 95 and left_out_ids(_requirement(_row(base).document)) == {str(wrong)}
 
 
 def test_the_usage_names_the_etk_that_holds_the_tube_only_by_its_id(base):  # noqa: F811
@@ -162,7 +162,7 @@ def test_a_generic_name_never_takes_an_archived_tube():
     ids = frozenset(item["reference_id"] for item in before["candidates"])
 
     after = _requirement_of(name, PRODUCTION_ROWS, ids, article=article)
-    assert after["status"] == "missing" and after[LEFT_OUT] == sorted(ids) and "reference_id" not in after
+    assert after["status"] == "missing" and left_out_ids(after) == ids and "reference_id" not in after
 
     def document(requirement: dict) -> dict:
         return {"operations": [{"fields": {"shrinkRequirements": [requirement]}}]}
@@ -175,7 +175,7 @@ def test_a_generic_name_never_takes_an_archived_tube():
 def test_an_exact_name_takes_the_live_row_and_the_archived_one_only_when_it_is_alone():
     old, live = {**row(low="85"), "_reference_id": "old"}, {**row(low="90"), "_reference_id": "live"}
     both = _requirement_of("ТУТ A", (old, live), {"old"}, article="A")
-    assert both["reference_id"] == "live" and both["temperature"]["lower_c"] == 90 and both[LEFT_OUT] == ["old"]
+    assert both["reference_id"] == "live" and both["temperature"]["lower_c"] == 90 and left_out_ids(both) == {"old"}
     alone = _requirement_of("ТУТ A", (old,), {"old"}, article="A")
     assert alone["reference_id"] == "old" and LEFT_OUT not in alone
 
@@ -196,7 +196,7 @@ def test_with_nothing_archived_every_tube_of_the_base_reads_byte_for_byte_as_bef
     stored = {"operations": []}
     ours = [_bytes(enrich_shrink_temperatures(cfg, refs.heat_shrink_rows, refs.archived_shrinks, item)) for item in (None, stored)]
     # the matching of main: `match_shrink_material` over the whole base, nothing else
-    monkeypatch.setattr(techcard_build, "_shrink_match", lambda material, rows, _archived: (*match_shrink_material(material, rows), frozenset()))
+    monkeypatch.setattr(techcard_build, "_shrink_match", lambda material, rows, _archived, _stored=(): (*match_shrink_material(material, rows), frozenset()))
     main = _bytes(enrich_shrink_temperatures(cfg, refs.heat_shrink_rows))
     assert ours == [main, main] and LEFT_OUT.encode() not in main
 
@@ -207,3 +207,50 @@ def test_the_archive_does_not_move_the_stamp_of_the_references(base):  # noqa: F
     _set(base, tube, True)
     after = load_refs(_uow(base))
     assert after.archived_shrinks == {str(tube)} and after.stamp == before.stamp
+
+
+@pytest.mark.parametrize("archived_first", [True, False])
+def test_a_card_whose_live_tube_was_renamed_does_not_take_an_archived_one_instead(base, archived_first):  # noqa: F811
+    """The card names the article of Y and the name of X: it was built from Y. Y gets another article — X in the archive is not its
+    replacement, whether it went there before the card was built or after."""
+    y = _tube(base, "90")
+    x = _tube(base, "85")
+    with SqlAlchemyReferencesUnitOfWork(base) as uow:
+        record = uow.tech_operations.get(x)
+        uow.tech_operations.save(replace(record, fields={**record.fields, "Артикул": ""}))
+        uow.commit()
+    if archived_first:
+        _set(base, x, True)
+    document = _derive(base)
+    assert _low(document) == 90 and _requirement(document)["reference_id"] == str(y)
+    _store(base, document)
+    _settle(base)
+    if not archived_first:
+        _set(base, x, True)
+        _unchanged(base, _row(base).document)
+    with SqlAlchemyReferencesUnitOfWork(base) as uow:
+        record = uow.tech_operations.get(y)
+        uow.tech_operations.save(replace(record, fields={**record.fields, "Артикул": "ДРУГОЙ", "Наименование": "Другая трубка 90/30"}))
+        uow.commit()
+    run_refresh(base, now=T2)
+    requirement = _requirement(_row(base).document)
+    assert requirement.get("reference_id") != str(x) and (requirement["temperature"] or {}).get("lower_c") != 85
+    revisions = len(_revisions(base))
+    _set(base, x, False)  # nor when it comes back
+    _unchanged(base, _row(base).document, revisions)
+
+
+def test_two_rows_of_one_name_without_ids_in_the_card_are_known_by_their_temperature():
+    old, live, other = ({**row(low=low), "_reference_id": name} for low, name in (("85", "old"), ("90", "live"), ("99", "other")))
+    before = _requirement_of("ТУТ A", (old, live), frozenset(), article="A")
+    assert before["status"] == "review" and "reference_id" not in before
+    document = {"operations": [{"fields": {"shrinkRequirements": [before]}}]}
+    assert _requirement_of("ТУТ A", (old, live), {"old"}, article="A", stored=document) == before
+    # an archived row the card did not have does not come in
+    assert _requirement_of("ТУТ A", (old, live, other), {"old", "other"}, article="A", stored=document)["evidence"] == before["evidence"]
+
+
+def test_a_tube_the_stored_card_does_not_know_is_read_as_in_a_new_card():
+    old, live = {**row(low="85"), "_reference_id": "old"}, {**row(low="90"), "_reference_id": "live"}
+    document = {"operations": [{"fields": {"shrinkRequirements": [_requirement_of("ТУТ B", (row("B"),), frozenset(), article="B")]}}]}
+    assert _requirement_of("ТУТ A", (old, live), {"old"}, article="A", stored=document)["reference_id"] == "live"

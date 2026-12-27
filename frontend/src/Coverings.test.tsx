@@ -356,6 +356,7 @@ it("REF-W15: a used record goes to the archive with a reason; the window names t
   expect(await within(confirm).findByText("ЭТК 713К.4 поз. КБ1, выдана")).toBeInTheDocument();
   expect(await within(confirm).findByText("Выданные ЭТК не меняются.")).toBeInTheDocument();
   expect(within(confirm).queryByRole("button", { name: "Удалить запись…" })).toBeNull();
+  expect(within(confirm).getByText("Удалить её нельзя, только перенести в архив.")).toBeInTheDocument();
   expect(within(confirm).getByRole("button", { name: "В архив" })).toBeDisabled(); // no reason yet
   fireEvent.change(within(confirm).getByLabelText("Причина"), { target: { value: "дубль" } });
   fireEvent.click(within(confirm).getByRole("button", { name: "В архив" }));
@@ -364,10 +365,14 @@ it("REF-W15: a used record goes to the archive with a reason; the window names t
   expect(screen.queryByRole("dialog")).toBeNull(); // the record window is closed too
 });
 
-it.each([["nothing names it", { places: [], total: 0, complete: true }], ["the search did not finish", { places: [], total: 0, complete: false }],
-  ["the search failed", new Error("нет связи")]] as Array<[string, RecordUsage | Error]>)("REF-W15: «Удалить запись…» while %s — after a confirmation", async (_why, usage) => {
+const UNKNOWN = /^Не удалось проверить, где используется\. В архив перенести можно; удалить — только если её никто не называет/;
+it.each([["nothing names it", { places: [], total: 0, complete: true }, "Нигде не используется: можно перенести в архив или удалить."],
+  ["the search did not finish", { places: [], total: 0, complete: false }, UNKNOWN],
+  ["the search failed", new Error("нет связи"), UNKNOWN]] as Array<[string, RecordUsage | Error, string | RegExp]>)("REF-W15: «Удалить запись…» while %s — after a confirmation", async (_why, usage, words) => {
   const remove = vi.spyOn(referencesApi, "deleteRecord").mockResolvedValue({ id: "g1" });
   const confirm = await openArchive(usage);
+  expect(await within(confirm).findByText(words)).toBeInTheDocument();
+  expect(confirm).not.toHaveTextContent("запись не удаляется"); // never beside a button that deletes it
   fireEvent.click(await within(confirm).findByRole("button", { name: "Удалить запись…" }));
   expect(remove).not.toHaveBeenCalled();
   const question = screen.getByRole("dialog", { name: "Удалить запись" });

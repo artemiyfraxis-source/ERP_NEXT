@@ -66,7 +66,7 @@ from app.shared.events import AuditEvent
 from app.shared.notifications import TECHNOLOGIST_AUDIENCE, notification_requested, publish_notification
 from app.shared.identity import Actor
 from app.workflows import td_auto
-from app.workflows.techcard_build import Refs, accept_norms, load_refs, norms_checkable, with_technology
+from app.workflows.techcard_build import LEFT_OUT, Refs, accept_norms, load_refs, norms_checkable, with_technology
 
 ENV_FLAG = "ETK_AUTO_REVISION"
 NORMS_FLAG = "ETK_NORM_REFRESH"
@@ -97,7 +97,7 @@ TEMPLATE_TABLES = frozenset({"techcard_operation_templates", "techcard_operation
 # Keys that only say WHICH record a row is (the equipment model of an «Оборудование» row and of the coax machine,
 # migration 0171), never what the card says: a card whose content is the same and only gained or lost them is unchanged —
 # no revision, no refreshed draft. A rename of the model changes the shown name, and that is a change.
-IDENTITY_KEYS = frozenset({EQUIPMENT_ID})
+IDENTITY_KEYS = frozenset({EQUIPMENT_ID, LEFT_OUT})  # `LEFT_OUT` — which archived tubes the card was built without
 
 
 def without_identity(value: Any) -> Any:
