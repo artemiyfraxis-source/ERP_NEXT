@@ -1,5 +1,9 @@
-import { api, type KitsetLot } from "./api";
+import { api, type KitsetIssueAssembly, type KitsetLot } from "./api";
 import { projectEditApi } from "./projectsApi";
+
+/** КБ можно отправить на комплектацию: живой заявки нет, набирать есть что. Одно правило на окно отправки и на число в
+ *  главной кнопке карточки. */
+export const canSendKb = (kb: KitsetIssueAssembly) => !kb.request && kb.has_items && !kb.nothing_to_pick;
 
 /** Живая заявка на комплектацию КБ, которая после правки спецификации осталась со старым количеством. */
 export interface StaleKitRequest {

@@ -1,0 +1,68 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<link rel="stylesheet" href="../../../frontend/src/styles.css"><link rel="stylesheet" href="../../../frontend/src/projectCard.css">
+<link rel="stylesheet" href="../../../frontend/src/projectWindow.css">
+<style>
+body{margin:0;background:var(--background);color:var(--foreground);overflow:auto}
+.app{padding:24px 32px}.app::before{display:none}
+@media(min-width:1100px){.app{padding-left:264px}.app::before{display:block;content:"Меню ERP";position:absolute;left:0;top:0;bottom:0;width:240px;background:var(--card);border-right:1px solid var(--border);padding:24px;box-sizing:border-box;color:var(--muted-foreground);min-height:100%}}
+.head{display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap}.head h1{font-size:22px;margin:0}.end{margin-left:auto;display:flex;gap:8px}
+.chip{border-radius:12px;padding:2px 10px;font-size:12px;font-weight:600;background:var(--accent);white-space:nowrap}.c-i{background:#e3ecfb;color:#1d4e9e}.c-ok{background:#e3f5e8;color:#15803d}
+/* Итог последнего действия: одна плашка, закрывается */
+.out{position:relative;margin-bottom:12px}.out>*:first-child{margin:0;padding-right:44px}.out>button{position:absolute;right:6px;top:4px;border:0;background:none;color:inherit;width:32px;height:32px;font-size:18px}
+/* История */
+.note{display:flex;gap:8px;margin:0 0 12px}.note textarea{flex:1;min-width:0;height:34px;resize:none}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}.bar input{width:280px;height:32px}
+.f{border:1px solid var(--border);background:var(--card);border-radius:999px;padding:4px 12px;font-size:12px;font-weight:600;color:var(--foreground)}.f.on{background:var(--primary);border-color:var(--primary);color:#fff}
+.wrap{border:1px solid var(--border);border-radius:8px;background:var(--card);overflow:auto}
+table.h{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
+.h th{font-size:12px;font-weight:500;text-align:left;padding:6px 10px;border-bottom:1px solid var(--border);color:var(--muted-foreground);white-space:nowrap;position:sticky;top:0;background:var(--card)}
+.h td{padding:6px 10px;border-bottom:1px solid var(--border);vertical-align:top;line-height:1.4}.h tr:nth-child(even) td{background:color-mix(in srgb,var(--accent) 45%,transparent)}
+.h td:nth-child(1),.h td:nth-child(5){white-space:nowrap}.h td:nth-child(2){font-weight:600;min-width:130px}.h td:nth-child(3){min-width:92px;max-width:160px}.h td:nth-child(4){width:70%;min-width:260px;overflow-wrap:anywhere;white-space:normal}.h td:nth-child(3){white-space:normal}.f{white-space:nowrap;flex:none}.head .secondary.small,.note .secondary.small{white-space:nowrap}
+.was{color:var(--muted-foreground)}.now{font-weight:600}.h ul{margin:4px 0 0;padding-left:16px}.h li{margin:2px 0}
+.more{border:0;background:none;color:var(--primary);padding:2px 0;font-weight:600;font-size:13px}
+@media(max-width:640px){.app{padding:14px}.end{width:100%;margin:0}.end .primary{flex:1}.note{flex-wrap:wrap}.note textarea{flex-basis:100%}.bar input{width:100%}
+ .bar .chips{flex-wrap:nowrap;overflow-x:auto;width:100%}
+ .h thead{display:none}.h tr{display:grid;grid-template-columns:1fr auto;gap:2px 12px;padding:10px 12px;border-bottom:1px solid var(--border)}.h tr:nth-child(even){background:color-mix(in srgb,var(--accent) 45%,transparent)}
+ .h td,.h tr:nth-child(even) td{border:0;padding:0;background:none}.h td:nth-child(2){order:1}.h td:nth-child(1){order:2;color:var(--muted-foreground)}.h td:nth-child(3){order:3;max-width:none;grid-column:1/-1;font-weight:600}.h td:nth-child(4){order:4;grid-column:1/-1;width:auto;min-width:0}.h td:nth-child(5){order:5;color:var(--muted-foreground);grid-column:1/-1}}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.dim{position:fixed;inset:0;background:rgba(0,26,24,.45);display:grid;place-items:center;padding:16px}
+.win{background:var(--card);border-radius:12px;width:min(560px,100%);max-height:92vh;display:flex;flex-direction:column}
+.win header{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--border)}.win h2{margin:0;font-size:16px}.win .b{padding:16px 20px;overflow:auto;font-size:14px;line-height:1.45}
+.win h3{margin:0 0 4px;font-size:13px}.win ul{margin:0 0 12px;padding-left:18px}.win footer{padding:12px 20px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:8px}
+.red{background:var(--tone-danger)!important;border-color:var(--tone-danger)!important;color:#fff}
+@media(max-width:640px){.dim{padding:0}.win{border-radius:0;height:100vh;max-height:none}}
+</style></head><body><main class="app" id="a"></main><script>
+const q=new URLSearchParams(location.search),s=q.get("s")||"big";
+const kb="КБ1–КБ18",K="Соколов П.",O="Лебедева А.",E="ERP",P="ERP партнёра";
+const notes=["Заказчик: «Прибор» → «Приборы Севера».","КБ1: тираж 1000 → 70 по расчёту.","КБ3: новые строки из расчёта: XT60U-F.G.Y, ТУТ 6/3мм белая, НВИ 1,5-4.","КБ7: «на 1 шт» оставлено как в карточке: НВ4 0,5 — в расчёте 2,5, в карточке 1,2. Нужно число из расчёта — поправьте в «Спецификации».","КБ9: строк больше нет в расчёте, убраны: ПВАМ 0,5 чёрный.","КБ12: ГРН FRX.26.0000417 снят с «Корпус Amass XT60, 2 конт., розетка»: строки больше нет в расчёте."];
+let R=[
+["24.12.2026 15:43","Этап","КБ17","В работе","ОТК пройден"," · пропущены: Готово, ОТК · причина: проверено вживую, протокол у мастера","Васин А."],
+["22.12.2026 11:05","Отправка уехала","КБ10","","PL812К.6-5 · 3 шт","",""],
+["21.12.2026 12:40","Состав заказа","КБ18","в заказе","снята с заказа"," · причина: заказчик перенёс изделие в следующий заказ, комплект не нужен",K],
+["21.12.2026 12:37","Обновлено из расчёта","","","КБ в заказе 18, строк состава 214","",K,notes],
+["21.12.2026 12:37","Тираж","КБ1","1000","70"," · причина: из расчёта",K],
+["18.12.2026 09:12","Комментарий","","","Позвонили заказчику: по XS1 распиновка будет в среду, КБ4 и КБ5 до этого не паять.","",O],
+["18.12.2026 09:10","Блокер","","нет","ОЖИД ИНФ"," · Нет ответа по распиновке XS1 — ждём КД ред. 3 от заказчика",O],
+["17.12.2026 16:20","Операция выполнена","КБ2, КБ4–КБ6","","ПЗ-26.0412, ПЗ-26.0414 – ПЗ-26.0416 · Опрессовка терминалов","",""],
+["07.12.2026 09:53","Техкарта","КБ1–КБ18","","выдана, ревизия 2","",""],
+["03.12.2026 11:51","Этап","КБ1–КБ18","Новый","В работе","",K],
+["03.12.2026 11:50","Отметка «КБ набрана»","","авто","да","",K],
+["30.11.2026 10:02","Приход комплектующих","","авто","30.11.2026","","Склад"],
+["24.11.2026 10:26","Отправлено на комплектацию","КБ1–КБ18","","REQ.26.0000164 – REQ.26.0000181 · сейчас: Закрыто","",K],
+["24.11.2026 10:25","Дедлайн","","без дедлайна","14.12.2026"," · при заведении",K],
+["24.11.2026 10:25","Проект заведён","","","из расчёта","",K]];
+if(s==="small")R=R.filter((_,i)=>[5,9,10,13,14].includes(i)).map(r=>{r=[...r];if(r[2]===kb)r[2]="КБ1";return r});
+else{const x=R.slice(6,12);for(let i=0;i<8;i++)R.splice(12,0,...x.map(r=>{r=[...r];r[0]=r[0].replace(/^\d\d/,String(29-i).padStart(2,"0")).replace(".12.",".11.");return r}));}
+const row=r=>`<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]?`<span class=was>${r[3]} →</span> `:""}<span class="${r[3]?"now":""}">${r[4]}</span>${r[5]}${r[7]?`<ul>${r[7].slice(0,4).map(n=>`<li>${n}</li>`).join("")}</ul><button class=more>Ещё 11 строк</button>`:""}</td><td>${r[6]||"—"}</td></tr>`;
+const main={sent:"Отправить на комплектацию",ship:"Заявка на отгрузку"}[q.get("b")||""];
+const out={err:`<div class=out><div class="error-banner">Расчёт по ссылке сейчас не читается: чтение Google Таблиц на сервере не настроено. Сообщите администратору.</div><button>×</button></div>`,
+ ok:`<div class=out><div class="success-banner">Обновлено из расчёта: КБ в заказе 18, строк состава 214</div><button>×</button></div><div class=out><div class="warning-banner"><ul><li>${notes[3]}</li><li>«Заказано» готовой продукции не обновлено: по КБ10 уже принято 40 шт</li></ul></div><button>×</button></div>`}[q.get("o")||""]||"";
+const pr=s==="small"?"713К.4":"812К.6",st=q.get("t")||"В работе";
+a.innerHTML=`<div class=head><button class="secondary small">← Проекты</button><h1>${pr}</h1><span class="chip c-i">${st} ▾</span><span class="chip c-ok">ТК готова</span><span class="chip ${main==="Отправить на комплектацию"?"":"c-ok"}">КБ ${main==="Отправить на комплектацию"?"не ":""}набрана</span><span class=end><button class=secondary>Ещё ▾</button>${main?`<button class=primary>${main}</button>`:""}</span></div>
+<div class=pf-strip>${[["Заказчик",'ООО «Приборы Севера»'],["Дедлайн","14.12.2026"],["Осталось",st==="Отгружено"?"—":"просрочен 9 раб. дн."],["Приход комплектующих","—"],["Изготовлено",st==="Отгружено"?"20 из 20":st==="Новый"?"0 из 20":"1 209 из 1 420"],["Отгружено",st==="Отгружено"?"20 из 20":st==="Новый"?"0 из 20":"663 из 1 420"],["Дальше",main?"Набрать комплект":st==="Отгружено"?"—":"Изготовить 211 шт"],["Доставка","не задана"]].map(([l,v])=>`<div class=pf-fact><span class=pf-label>${l}</span><span class=pf-value>${v}</span></div>`).join("")}</div>${out}
+<div class=seg-tabs>${["Где сейчас","Состав","Спецификация","Снабжение","Генератор","ТК","История"].map(t=>`<button class="${t==="История"?"on":""}">${t}</button>`).join("")}</div>
+<div class=note><textarea placeholder="Комментарий к проекту, Enter — записать"></textarea><button class="secondary small">Записать комментарий</button></div>
+<div class=bar><input placeholder="Поиск: КБ, событие, кто"><span class=chips>${["Все · "+R.length,...(s==="small"?["Этапы · 2","Сроки и состав · 2","Комментарии · 1"]:["Этапы · 19","Сроки и состав · 6","Снабжение · 12","ТК и цех · 15","Отгрузка · 8","Комментарии · 3"])].map((c,i)=>`<button class="f ${i?"":"on"}">${c}</button>`).join("")}</span><span class=end><button class="secondary small">Excel</button></span></div>
+<div class=wrap><table class=h><thead><tr><th>Когда ▼</th><th>Что</th><th>КБ</th><th>Было → стало</th><th>Кто</th></tr></thead><tbody>${R.map(row).join("")}</tbody></table></div>
+${s==="del"?`<div class=dim><div class=win><header><h2>Удалить проект 812К.6?</h2><button class=pw-close>×</button></header><div class=b><h3>Уйдёт</h3><ul><li>состав, спецификация и сам проект в реестре ERP</li><li>история: комментарии, дедлайны, отметки, блокеры</li><li>черновики техкарт</li><li>заявки, запросы на комплектацию и задания цеха, по которым движения ещё не было; резерв вернётся на склад</li></ul><h3>Останется</h3><ul><li>файлы КД</li><li>всё, по чему движение уже было: выдача со склада, работа в цехе, закупка, приход и отгрузка готовой продукции</li></ul><p class=muted style="margin:0">Проект можно завести из расчёта ещё раз, но правки количеств, наименований и привязки ГРН пропадут.</p></div><footer><button class=secondary>Отмена</button><button class="primary red">Удалить проект 812К.6</button></footer></div></div>`:""}`;
+</script></body></html>
