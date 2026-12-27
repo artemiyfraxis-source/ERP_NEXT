@@ -217,7 +217,7 @@ export function IntakePositions({ shipments, intake, addressees, itemAddressees,
   return <section ref={box} className="intake-journal intake-positions" onInput={(event) => { if (event.target instanceof HTMLInputElement && event.target.type === "search") typed.current = event.target.value; }}>
       <div className="intake-journal-tools">{tools}
         <button type="button" className={onlyGaps ? "board-chip on" : "board-chip"} aria-pressed={onlyGaps} onClick={() => setOnlyGaps(!onlyGaps)}>Только с пробелами</button>
-        {shipments.length >= 200 && <span className="muted">Загружены последние 200 отправок</span>}
+        {shipments.filter((shipment) => ["Закрыта", "Отменена"].includes(shipment.status)).length >= 200 && <span className="muted">Закрытые и отменённые — последние 200</span>}
       </div>
       {error && <div className="error-banner" role="alert">{error}</div>}
       <DataTable key={layout.key} initialQuery={typed.current} label="Все позиции" storageKey={layout.key} rows={rows} columns={columns} rowKey={(row) => row.id}

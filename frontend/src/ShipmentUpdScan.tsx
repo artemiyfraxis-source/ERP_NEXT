@@ -95,7 +95,8 @@ export function ShipmentUpdScan({ shipment, close, onApplied, onStale, onLate }:
       <ServerSaid done={result.done} said={result.said} />
       <ScanDeviceLine />
       {(scanWords || applying) && !reread.running && <p className={`wr-scan-status${scan.error ? " error" : ""}`} role="status">{applying ? "Вношу УПД в отправку…" : scanWords}</p>}
-      <ScanReadingLines reread={reread} file={lost?.file ?? ""} trouble="" others={!canReread && Boolean(lost)} />
+      <ScanReadingLines reread={reread} file={lost?.file ?? ""} trouble="" others={false} />
+      {lost && !canReread && <p className="wr-scan-status">Этот скан не прочитан: «{pages > 0 ? "Сканировать заново" : "Сканировать"}» или загрузите файл в карточке</p>}
       <div className="intake-window-actions">
         {scan.status && <button type="button" className="secondary" onClick={() => scan.cancel()}>Остановить</button>}
         {lost && canReread && <HandKey className="secondary" disabled={reading} onPress={() => void again()}>Прочитать заново</HandKey>}

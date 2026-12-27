@@ -150,10 +150,16 @@ it("ответа о скане нет: «Прочитать заново» чи�
   await waitFor(() => expect(scan.resume).toHaveBeenCalledWith([first, expect.objectContaining({ scan_file: "f.pdf" })]));
 });
 
-it("без права «Склад» кнопки нет: сказано, кто читает заново", () => {
+it("без права «Склад» кнопки нет: сказано, что человек может сделать здесь сам", () => {
   setRightsPrincipal({ user: { id: "u", name: "Менеджер", email: "m@test", department: "Продажи" }, roles: [], permissions: { shipping: "edit", scan: "edit" } } as never);
   scan.lost = { file: "f.pdf", before: [] };
   show();
   expect(screen.queryByRole("button", { name: "Прочитать заново" })).toBeNull();
-  expect(screen.getByText("Повторное чтение запускает кладовщик")).toBeInTheDocument();
+  expect(screen.getByText("Этот скан не прочитан: «Сканировать» или загрузите файл в карточке")).toBeInTheDocument();
+  expect(document.body.textContent).not.toContain("кладовщик");
+  cleanup();
+  scan.pages = ["a.pdf"];
+  show();
+  expect(screen.getByText("Этот скан не прочитан: «Сканировать заново» или загрузите файл в карточке")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Сканировать заново" })).toBeEnabled();
 });
