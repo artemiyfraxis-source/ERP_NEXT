@@ -264,7 +264,7 @@ class TdIssue:
 
     def check_version(self, expected: int) -> None:
         if expected != self.version:
-            raise TdIssueConflict("Выпуск изменён другим пользователем: обновите и повторите")
+            raise TdIssueConflict("Выпуск изменён другим пользователем или пересборкой — обновите и повторите")
 
     def _draft_only(self, action: str) -> None:
         if self.status != "draft":
@@ -502,6 +502,7 @@ def change_rows(issues: list[TdIssue]) -> list[dict[str, Any]]:
 
 class TdIssueRepository(Protocol):
     def get(self, issue_id: UUID) -> TdIssue | None: ...
+    def card_of(self, issue_id: UUID) -> UUID | None: ...
     def for_card(self, card_id: UUID) -> list[TdIssue]: ...
     def active_for_card(self, card_id: UUID) -> TdIssue | None: ...
     def next_sequence(self) -> int: ...
@@ -510,12 +511,18 @@ class TdIssueRepository(Protocol):
     def flush(self) -> None: ...
 
 
-def create_issue(uow, card_id: UUID, value: TdIssueInput, snapshot: dict[str, Any], actor: str, now: datetime) -> TdIssue:
+# Замок проекта (`lock_project_run`) берут все, кто пишет карту: проект → карта → комплекты ТД. Открытие выпуска и отправка на
+# подпись берут его первым замком своей транзакции — поэтому ждут запись карты (techcards_rebuild.py: строки нового комплекта ей
+# нечем запереть), а пока ждут, не держат ничего.
+
+
+def create_issue(uow, card_id: UUID, value: TdIssueInput, snapshot_of, actor: str, now: datetime) -> TdIssue:
+    """`snapshot_of(card_id)` — как у `resnapshot_issue`; читается под замком: ждавший запись карты видит её новую ревизию."""
     with uow:
-        if uow.techcards.get(card_id) is None:
+        if uow.techcards.get_under_project_lock(card_id) is None:
             raise TdIssueNotFound("Карточка проекта не найдена")
         issue = TdIssue.open(
-            card_id=card_id, value=value, snapshot=snapshot, existing=uow.td_issues.for_card(card_id),
+            card_id=card_id, value=value, snapshot=snapshot_of(card_id), existing=uow.td_issues.for_card(card_id),
             next_sequence=uow.td_issues.next_sequence(), actor=actor, now=now,
         )
         uow.td_issues.add(issue)
@@ -559,7 +566,9 @@ def resnapshot_issue(uow, issue_id: UUID, expected_version: int, snapshot_of) ->
 def move_issue(uow, issue_id: UUID, expected_version: int, to: str, now: datetime) -> TdIssue:
     """Перевод статуса; утверждение аннулирует прежний действующий выпуск карты в той же транзакции."""
     with uow:
-        issue = _issue_or_404(uow, issue_id)
+        if to == "signing" and (card_id := uow.td_issues.card_of(issue_id)) is not None:
+            uow.techcards.get_under_project_lock(card_id)
+        issue = _issue_or_404(uow, issue_id)  # после замка: выпуск, каким его оставила ждавшаяся запись
         issue.check_version(expected_version)
         moved = issue.moved(to, now)
         if to == "active":
