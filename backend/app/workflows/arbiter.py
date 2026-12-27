@@ -911,7 +911,10 @@ def reopen_candidates(session: Session, only_rule: str | None = None) -> list[tu
             by_kind.setdefault(task.kind, []).append(task)
     found: list[tuple[ProjectTask, str]] = []
     for key, group in by_kind.items():
-        done = KINDS[key].done(session, group)
+        # Почти все закрытые здесь КБ по-прежнему приняты целиком, и список только растёт: сначала дешёвый признак, а тиражи,
+        # карточки проектов и задания читаются лишь для остальных. Ответ тот же — `done` и так включает `_kb_made`.
+        made = _kb_made(session, group) if key in (PLAN.key, LAUNCH.key) else {}
+        done = made | KINDS[key].done(session, [task for task in group if task.id not in made])
         found.extend((task, rules[task.id]) for task in group if task.id not in done)
     return found
 
