@@ -26,7 +26,7 @@ from app.workflows.arbiter import apply_pass, close_followed_up, dispatch_next_t
 from tests.fulfillment.test_issue_one_window import (  # noqa: F401 — `shop` is a fixture
     ACTOR, HOUSING, NOW, PROJECT, TERMINAL, Shop, _item, _portioned, _window, shop,
 )
-from tests.workflows.test_arbiter import set_run
+from tests.workflows.test_arbiter import set_run, write_off
 
 TITLE = f"Задание можно запускать: {PROJECT}"
 
@@ -66,7 +66,7 @@ def _return_one_housing(shop: Shop, kit, hours: int) -> None:
     )), shop.uow())
 
 
-def _launch(shop: Shop, kit=None, hours: int = 2, quantity: int = 20, state: str = "Запущено", short: int = 0) -> None:
+def _launch(shop: Shop, kit=None, hours: int = 2, quantity: int = 20, state: str = "Запущено", short: int = 0):
     job = launch_production(LaunchProductionCommand(
         idempotency_key=str(uuid4()), project=PROJECT, item="КБ1", name="Жгут", quantity=quantity,
         fulfillment_request_id=kit.id if kit is not None else None, deadline=None, actor=ACTOR, now=_at(hours),
@@ -77,6 +77,7 @@ def _launch(shop: Shop, kit=None, hours: int = 2, quantity: int = 20, state: str
     ), SqlAlchemyProductionUnitOfWork(shop.sessions))
     if state != "Запущено":
         _set_job(shop, job.id, state, _at(hours), short)
+    return job.id
 
 
 def _set_job(shop: Shop, job_id, state: str, when: datetime, short: int = 0) -> None:
@@ -220,32 +221,34 @@ def test_only_the_launched_run_silences_the_signal(shop, way, quantity, state, l
 
 
 @pytest.mark.parametrize("run_now", [25, 20, 10], ids=lambda run: f"тираж {run}")
-@pytest.mark.parametrize("launched", [0, 5, 10, 20])
+@pytest.mark.parametrize("launched, lost", [(0, 0), (5, 0), (10, 0), (20, 0), (5, 1), (10, 1), (20, 1), (20, 11)])
 @pytest.mark.parametrize("extra", [False, True], ids=["без довыдачи", "с довыдачей"])
-def test_the_signal_names_exactly_what_the_launch_will_let_through(shop, run_now, launched, extra):  # noqa: F811
+def test_the_signal_names_exactly_what_the_launch_will_let_through(shop, run_now, launched, lost, extra):  # noqa: F811
     """Выдано 20, потом тираж сменили — заявка помнит 20, а доска и предел запуска считают по новому. Сигнал зовёт запустить
-    ровно то, что запуск пропустит: 20 → 25 с довыдачей после запуска двадцати — 5 шт, 20 → 10 — не больше 10."""
+    ровно то, что запуск пропустит: 20 → 25 с довыдачей после запуска двадцати — 5 шт, 20 → 10 — не больше 10. `lost` —
+    списано ОТК из запущенного: эти штуки снова в остатке."""
     set_run(shop.sessions, 20, PROJECT, _at(0))
     kit = _portioned(shop)
     _hand_out(shop, 1, (kit, "portion", 5))
     _hand_out(shop, 2, (kit, "portion", 15))
     _arbiter(shop)
-    if launched:
-        _launch(shop, None, hours=3, quantity=launched)
+    job = _launch(shop, None, hours=3, quantity=launched) if launched else None
     close_followed_up(_at(4), shop.sessions)
+    if lost:
+        write_off(shop.sessions, job, launched - lost, lost, now=_at(4))
     set_run(shop.sessions, run_now, PROJECT, _at(5))
     if extra:
         _hand_out(shop, 6, (_extra(shop, kit), "whole"))
     _arbiter(shop)
     close_followed_up(_at(7), shop.sessions)
 
-    left = max(run_now - launched, 0)
+    left = max(run_now - launched + lost, 0)
     with SqlAlchemyProductionUnitOfWork(shop.sessions) as uow:
         with pytest.raises(KbRunExceeded):
             check_kb_run(PROJECT, "КБ1", left + 1, run_now, uow)
         if left:
             check_kb_run(PROJECT, "КБ1", left, run_now, uow)
-    # Запущены были все 20, а тираж подняли: сигнал приходит с довыдачей — до неё на новые штуки ничего не выдано.
+    # Запущены были все 20, а тираж подняли или часть списали: задача закрыта, новую приносит только довыдача.
     silent = not left or launched == 20 and not extra
     opened = [signal[0] for signal in _signals(shop) if signal[3] == "open"]
     whole = "" if run_now > 20 else " выдана полностью"

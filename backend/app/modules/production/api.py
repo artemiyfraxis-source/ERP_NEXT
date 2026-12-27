@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_FLOOR, Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Mapping
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
@@ -74,8 +74,8 @@ from .cutting import kind_name, recipe_kind
 from .flow import EARLY_LIMIT, EARLY_NOTICE
 from .today import home_site
 from .launchable import (
-    item_id, kb_runs, launch_operations, launch_route, launched_quantity, operation_code, operation_codes, ready_cards,
-    norms_outdated, route_from_document, semifinished_steps, stage_name,
+    counted_cards, item_id, kb_runs, launch_facts, launch_operations, launch_route, operation_code, operation_codes, ready_cards,
+    net_launched, norms_outdated, route_from_document, semifinished_steps, stage_name, tasks_of_cards,
 )
 from .plan import kit_stage_key
 from .execution import (
@@ -1745,12 +1745,18 @@ def _covered_by_shipment(uow: UnitOfWork, tasks, sent: Decimal) -> set[UUID]:
     """Какие из заданий одной КБ целиком помещаются в отгруженные `sent` штук: по очереди — кто раньше сдал коробку
     финальной операции (без коробок — кто раньше «Выполнено», а закрытое самой отгрузкой — по запуску; не сдавшие ничего —
     последними, по запуску); первое не поместившееся и все после него не уехали. Тираж «Выполнено» с подтверждённой
-    недостачей — без неё, как у запуска."""
+    недостачей — без неё, списанное ОТК — тоже без него, как у запуска (`launch_facts`): списанная штука не уезжает, вместо
+    неё уехала замена."""
+    lost: Mapping[UUID, int] = {}
+
     def run(task) -> int:
-        return task.quantity - (task.finished_short if task.status is ProductionStatus.DONE else 0)
+        return net_launched([task], lost, 0)
 
     if sum(run(task) for task in tasks) <= sent:
-        return {task.id for task in tasks}   # обычный случай: порядок не нужен, коробки не читаются
+        return {task.id for task in tasks}   # обычный случай: порядок не нужен, коробки и брак не читаются
+    lost = launch_facts(uow, tasks).lost
+    if sum(run(task) for task in tasks) <= sent:
+        return {task.id for task in tasks}
 
     def turn(task):
         final = task.final_operation.id
@@ -2390,15 +2396,19 @@ def launchable(
     """prodLaunchable_: kit positions with an issued techcard, with the run and what is already launched."""
     if techcards_factory is None:
         return {"items": []}
+    ready = _ready(techcards_factory, closed)
     with uow_factory() as uow:
-        launched = launched_quantity(uow.production.list(limit=10_000))
+        tasks = tasks_of_cards(ready, uow.production.list(limit=10_000))
+        facts = launch_facts(uow, tasks)
+    # Остаток и списанное ОТК — тем же счётом, что предел запуска (`check_kb_run`): доска показывает то, что запуск пропустит.
+    cards = counted_cards(ready, tasks, facts)
     items = [{
         "techcard_id": str(card.techcard_id), "project": card.project, "index": card.index,
         "item": item_id(card.project, card.index), "name": card.name, "customer": card.customer, "run": card.run,
         "deadline": card.deadline.isoformat() if card.deadline else None,
-        "launched": launched.get(card.key, 0), "operations": len(card.route.steps),
-        "warnings": list(card.route.warnings),
-    } for card in _ready(techcards_factory, closed)]
+        "launched": card.launched, "written_off": card.written_off, "remainder": card.remainder,
+        "operations": len(card.route.steps), "warnings": list(card.route.warnings),
+    } for card in cards]
     items.sort(key=lambda value: (value["project"], value["index"]))
     return {"items": items}
 

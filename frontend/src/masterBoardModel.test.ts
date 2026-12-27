@@ -3,7 +3,7 @@ import { parseServerTime } from "./serverTime";
 import type { ProductionOperation, ProductionShift, ProductionTask } from "./api";
 import {
   absenceOver, appendStart, packLanes, dayHours, opProgress, daySlots, defaultPieces, earliestStart, handOverLoss, loadWindow, localClock, overrunsOn, planWindowText,
-  remainderOf, requestedAt, shiftHours, shopDay, subLanes, timeToFraction, workFinish, type LoadClock,
+  remainderOf, requestedAt, shiftHours, shopDay, subLanes, timeToFraction, waitingLaunchable, workFinish, type LoadClock,
 } from "./masterBoardModel";
 
 const shift: ProductionShift = { weekdays: [0, 1, 2, 3, 4], start: "09:00", finish: "17:30", breaks: [["13:00", "13:30"]], effective_hours: "7" };
@@ -339,5 +339,28 @@ describe("кучки наложенных полос", () => {
     const kept = packLanes(pile, 3, 0.03, (index) => index === 2);
     expect(kept.count).toBe(2);
     expect(kept.items.map((item) => item.members)).toEqual(expect.arrayContaining([[2], [0, 1, 3, 4, 5], [6]]));
+  });
+});
+
+describe("КБ к запуску: остаток сервера и задания доски", () => {
+  const item = { project: "811К.1", index: "КБ1", run: "5", launched: 4, written_off: 1, remainder: 1 };
+  const job = (quantity: number, status = "Запущено") => ({ ...task, project: "811К.1", item: "КБ1", quantity, status }) as ProductionTask;
+
+  it("задание на 5 идёт, одну списал ОТК — КБ к запуску; замену запустили — уже нет, хотя остаток ещё не перечитан", () => {
+    expect(waitingLaunchable([item], [job(5)])).toEqual([item]);
+    expect(waitingLaunchable([item], [job(5), job(1)])).toEqual([]);
+  });
+
+  it("выполненное задание остаток сервера не съедает: недостача и списанное в нём уже учтены", () => {
+    expect(waitingLaunchable([item], [job(5, "Выполнено")])).toEqual([item]);
+    expect(waitingLaunchable([{ ...item, launched: 5, written_off: 0, remainder: 0 }], [job(5, "Выполнено")])).toEqual([]);
+  });
+
+  it("ответ без остатка считается по-прежнему: тираж минус запущенное", () => {
+    const old = { project: "811К.1", index: "КБ1", run: "5", launched: 4 };
+    expect(waitingLaunchable([old], [])).toEqual([old]);
+    expect(waitingLaunchable([old], [job(5)])).toEqual([]);
+    expect(waitingLaunchable([{ ...old, run: "", launched: 0 }], [])).toHaveLength(1);
+    expect(waitingLaunchable([{ ...old, run: "", launched: 0, written_off: 0, remainder: null }], [job(1)])).toEqual([]);
   });
 });

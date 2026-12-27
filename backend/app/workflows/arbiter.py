@@ -36,6 +36,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid5
 
@@ -61,8 +62,10 @@ from app.modules.production.infrastructure import (
     ProductionOperationOperatorRow,
     ProductionOperationRow,
     ProductionTaskRow,
+    SqlAlchemyQcRepository,
+    SqlAlchemyQcReviewRepository,
 )
-from app.modules.production.launchable import kb_runs, launched_quantity, route_from_document, stage_name
+from app.modules.production.launchable import kb_runs, launch_facts, net_launched, route_from_document, stage_name
 from app.modules.production.plan import kit_key_from_purpose, kit_stage_key, normalize_project_number
 from app.modules.production.traceability import TAKEABLE_BOX, BoxStatus
 from app.modules.shipping.domain import ShipmentStatus
@@ -223,6 +226,7 @@ class _Launched:
 class _BoardJob:
     """Поля задания, по которым доска считает «уже запущено» (`launchable.launched_quantity`)."""
 
+    id: UUID
     project: str
     item: str
     status: ProductionStatus
@@ -404,7 +408,7 @@ def _kb_launches(session: Session, tasks: Sequence[ProjectTask]) -> dict[UUID, _
     jobs = [
         (_Launched(job_id, number, normalize_project_number(project), item, kit, card,
                    status == ProductionStatus.RUNNING.value, _wall(created_at)),
-         launched_quantity([_BoardJob(project, item, ProductionStatus(status), quantity, short or 0)]))
+         _BoardJob(job_id, project, item, ProductionStatus(status), quantity, short or 0))
         for job_id, number, project, item, kit, card, status, created_at, quantity, short in session.execute(
             select(ProductionTaskRow.id, ProductionTaskRow.number, ProductionTaskRow.project, ProductionTaskRow.item,
                    ProductionTaskRow.fulfillment_request_id, ProductionTaskRow.techcard_id, ProductionTaskRow.status,
@@ -415,6 +419,9 @@ def _kb_launches(session: Session, tasks: Sequence[ProjectTask]) -> dict[UUID, _
             .order_by(ProductionTaskRow.created_at, ProductionTaskRow.number)
         )
     ]
+    facts = launch_facts(SimpleNamespace(
+        qc=SqlAlchemyQcRepository(session), qc_reviews=SqlAlchemyQcReviewRepository(session),
+        goods=SqlAlchemyFinishedGoodsRepository(session)), [job for _row, job in jobs])
     found: dict[UUID, _KbRun] = {}
     for task in tasks:
         kb, kit = kit_stage_key(task.project, task.item_index), kits.get(keys[task.id])
@@ -422,13 +429,14 @@ def _kb_launches(session: Session, tasks: Sequence[ProjectTask]) -> dict[UUID, _
         need = runs.get(kb, issued_for)
         if need is None:
             continue
-        launched, last = 0, None
-        for row, by_kb in jobs:
-            own = kb in by_kb if kb in runs else kit is not None and row.kit == kit.id or _same_kb(row, task)
-            if own:
-                launched += sum(by_kb.values())
-                if last is None and launched >= need:
-                    last = row
+        own = [(row, job) for row, job in jobs if (
+            kit_stage_key(job.project, job.item) == kb if kb in runs else kit is not None and row.kit == kit.id or _same_kb(row, task))]
+
+        def launched_by(count: int) -> int:
+            return net_launched([job for _row, job in own[:count]], facts.lost, facts.stocked.get(kb, 0))
+
+        launched = launched_by(len(own))
+        last = next((own[count - 1][0] for count in range(1, len(own) + 1) if launched_by(count) >= need), None) if launched >= need else None
         if kit is not None and kit.status not in _HANDED_OUT:
             said = ""
         elif issued_for is not None and issued_for >= need and kit.pieces_issued >= kit.kb_quantity \
