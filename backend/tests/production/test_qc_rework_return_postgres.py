@@ -520,3 +520,41 @@ def test_two_launches_of_the_one_replacement_at_once_one_wins(engine):
     assert first.quantity == 1 and isinstance(second, KbRunExceeded), (first, second)
     assert "списано ОТК 2 — запускать больше нечего" in str(second)
     assert _left(engine, 1) == 0
+
+
+@pytest.mark.parametrize("launch_first", [True, False], ids=["запуск раньше", "исправление раньше"])
+def test_a_correction_and_the_launch_of_a_replacement_at_once_never_miss_each_other(engine, launch_first):
+    """Запуск замены и снятие «Списания» идут по очереди (замок проекта): запуск раньше — исправление говорит о превышении;
+    исправление раньше — запуск получает отказ по тиражу. Молча оба не проходят."""
+    _task, _box, inspection = _seed(engine, rework=False)
+    _scrap(engine, inspection)
+    version = _version(engine, inspection)
+    _plain, sessions = _factory(engine)
+    locked = threading.Event()
+
+    def launch(uow):
+        return launch_production(_command(2, 2, project=KB[0], item=KB[1]), uow)
+
+    def correct(uow):
+        return replace_box_decision(ReplaceBoxDecisionCommand(
+            inspection_id=inspection, disposition=DefectDisposition.REWORK, act_reference="Акт 2", version=version, actor=ACTOR,
+            now=NOW, kb_run=lambda _task: 2), uow)
+
+    def run(job, uow, wait):
+        if wait:
+            assert locked.wait(10)
+        try:
+            return job(uow)
+        except KbRunExceeded as error:
+            return error
+
+    first, second = (launch, correct) if launch_first else (correct, launch)
+    held = _HoldingProject(sessions, locked) if launch_first else _HoldingUnitOfWork(sessions, locked)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        one = pool.submit(run, first, held, False)
+        two = pool.submit(run, second, SqlAlchemyProductionUnitOfWork(sessions), True)
+        done, late = one.result(), two.result()
+    if launch_first:
+        assert (late.overrun.launched, late.overrun.run, late.overrun.over) == (4, 2, 2), late
+    else:
+        assert done.overrun is None and isinstance(late, KbRunExceeded), (done, late)
