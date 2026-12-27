@@ -265,7 +265,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   }
 
   function showTech(next: TechOperationTab, records: TechOperationResult) {
-    if (next === "ter") adoptArticleFirst("db:ter", records.columns ?? [], records.records, records.custom_columns);
+    if (next === "ter") adoptArticleFirst("db:ter", records.columns ?? [], records.records, records.custom_columns, canRemove ? records.custom_columns : []);
     setTech(records);
     shownTech.current = next;
   }

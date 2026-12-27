@@ -28,7 +28,7 @@ const row = (id: string, article: string, more: Record<string, string> = {}) => 
 
 /** The stored base; `gate` holds the terminals' answers, each with the rows as they were when it was asked. */
 function serve(rows = [row("t1", "SEH-1"), row("t2", "SEH-2")], maps: ReferenceMaps = { suppliers: [], countries: [], gost_awg: [] }) {
-  const db = { rows: structuredClone(rows), maps: structuredClone(maps), refuse: "", asked: [] as string[], puts: [] as unknown[], hold: false, holdSave: false, fail: "", held: [] as Array<() => void>, view: {} as Record<string, unknown> };
+  const db = { rows: structuredClone(rows), maps: structuredClone(maps), refuse: "", asked: [] as string[], puts: [] as unknown[], hold: false, holdSave: false, fail: "", own: [] as string[], held: [] as Array<() => void>, view: {} as Record<string, unknown> };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     const method = init?.method ?? "GET";
@@ -66,7 +66,7 @@ function serve(rows = [row("t1", "SEH-1"), row("t2", "SEH-2")], maps: ReferenceM
         record: { id: "k1", tab: "cab_multi", display_text: "КМ 4x0,2", source_sheet: "", fields: { Марка: "КМ 4x0,2", "Число жил": "4", Производитель: "Завод" } } }] });
     if (path === "/api/references/instruments") return json({ instruments: [], count: 0, quantity: 0, custom_columns: [] });
     if (path === "/api/references/tech-operations?tab=ter&limit=5000") {
-      const answer = json({ metadata: null, columns: COLUMNS, records: structuredClone(db.rows) });
+      const answer = json({ metadata: null, columns: [...COLUMNS, ...db.own], custom_columns: db.own, records: structuredClone(db.rows) });
       return db.hold ? new Promise<Response>((resolve) => { db.held.push(() => resolve(answer)); }) : answer;
     }
     if (path === "/api/references/tech-operations?tab=lug&limit=5000") return json({ metadata: null, columns: ["Product Name", REEL, STRIP], records: [
@@ -433,6 +433,25 @@ it("REF-W13: one rare column switched on in «Колонки» is the person's v
   await open();
   expect(heads()).not.toContain("Артикул контакта (пакет)");
   expect(heads()).not.toContain("Производитель");
+});
+
+it("REF-W13: a rare own column is hidden by the table only for a person who may not remove it: his view is told from the old default by that", async () => {
+  const reader: Principal = { ...admin, roles: ["foreman"], access_level: "foreman", permissions: { erpref: "view" } };
+  const db = serve(Array.from({ length: 21 }, (_, at) => row(`t${at}`, `SEH-${at + 100}`, { Полка: at === 0 ? "А-1" : "" })));
+  db.own = ["Полка"];
+  const known = [...COLUMNS, "Полка", "__crimp", "__awg", "__source"];
+  const shown = async (principal: Principal, hidden: string[]) => {
+    stored({ hidden, known });
+    const view = render(<ReferencesPage principal={principal} initialTab="ter" />);
+    await screen.findByText("SEH-100");
+    const found = heads();
+    view.unmount();
+    return ["Производитель", "Полка"].filter((title) => found.includes(title));
+  };
+  expect(await shown(reader, [...OLD_HIDDEN, "Полка"])).toEqual([]); // untouched: the new default
+  expect(await shown(reader, OLD_HIDDEN)).toEqual(["Производитель", "Полка"]); // he switched it on: his view stays
+  expect(await shown(admin, OLD_HIDDEN)).toEqual(["Полка"]); // the table never hid it from the editor: untouched
+  expect(await shown(admin, [...OLD_HIDDEN, "Полка"])).toEqual(["Производитель"]); // the editor switched it off: his view
 });
 
 it("REF-W13: the view saved for everybody stands as it was saved, its order and its columns", async () => {
