@@ -104,7 +104,7 @@ tr.kb-off > td, .kit-spec.kb-off > p { color: var(--muted-foreground); }
 .now-kbs .now-cell-act { gap: 4px; }
 .now-kbs .now-defects { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-width: 128px; overflow: hidden; white-space: normal; line-height: 14px; }
 .now-kbs .now-manual { max-width: 144px; padding-left: 9px; font-size: 11px; line-height: 14px; white-space: normal; }
-.now-kbs .now-manual .stage-skipped-mark { margin-left: 0; }
+.now-kbs .now-manual .stage-skipped-mark { display: inline-block; margin: 1px 0 0; line-height: 13px; }
 .now-table .now-link strong { font-weight: inherit; }
 .now-kbs select.now-stage { width: 144px; min-width: 0; height: 24px; min-height: 0; padding: 0 4px 0 8px; border: 1px solid transparent; border-radius: 999px; color: var(--chip-neutral-fg); background-color: var(--chip-neutral-bg); font-size: 12px; font-weight: 600; text-overflow: ellipsis; vertical-align: middle; }
 .now-kbs select.now-stage[data-tone="success"] { color: var(--chip-success-fg); background-color: var(--chip-success-bg); }
