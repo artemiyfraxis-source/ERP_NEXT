@@ -194,12 +194,16 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   useEffect(() => { kitsetsApi.list("upd").then(setTiles).catch(() => setTiles({ items: [], statuses: [] })); }, []);
   // КБ к запуску меняются, когда задание появилось или ушло (не на каждую версию задания) — и когда ОТК списал штуку:
   // задания прежние, поэтому список перечитывается и при возврате в окно (`focusRefresh`).
+  // Не прочиталось — прежний список остаётся: обрыв связи не убирает КБ с доски, о нём говорит строка сверху.
   const [readyAsk, setReadyAsk] = useState(0);
+  const [readyError, setReadyError] = useState("");
   const launchKey = live.map((task) => task.id).sort().join(",");
   useEffect(() => {
     if (!canEdit) return;
     let alive = true;
-    productionApi.launchable().then((result) => { if (alive) setReady(result.items); }).catch(() => { if (alive) setReady([]); });
+    productionApi.launchable()
+      .then((result) => { if (alive) { setReady(result.items); setReadyError(""); } })
+      .catch((reason) => { if (alive) setReadyError(failureText(reason, "Список КБ к запуску не обновился")); });
     return () => { alive = false; };
   }, [canEdit, launchKey, readyAsk]);
 
@@ -855,7 +859,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   const toastUndo = Boolean(toast?.step && toast.step === undoStack[undoStack.length - 1]);
 
   return <div className="rb" ref={rootRef}>
-    {loadError && <div className="warning-inline" role="status">{loadError}</div>}
+    {(loadError || readyError) && <div className="warning-inline" role="status">{Array.from(new Set([loadError, readyError].filter(Boolean))).join(" ")}</div>}
     {note && (note.refused.length > 0 || note.warnings.length > 0) && <div className="warning-inline rb-note" role="status">
       {note.refused.map((line) => <div key={`r:${line}`}>Не назначено: {line}</div>)}
       {note.warnings.map((line) => <div key={`w:${line}`}>{line}</div>)}
