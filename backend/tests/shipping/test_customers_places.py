@@ -34,7 +34,7 @@ def queued(sessions):
 
 
 def shipped(sessions, recorded):
-    ship(sessions, "ОТГ-1", "951К.1", day=1)
+    ship(sessions, "ОТГ-1", "951К.1", status="Новая", day=1)
     ship(sessions, "ОТГ-2", "961К.1", day=2)
     ship(sessions, "ОТГ-3", "961К.1", "963К.1", day=3)
     ship(sessions, "ОТГ-4", "952К.1", customer_id=recorded, day=4)
@@ -42,8 +42,25 @@ def shipped(sessions, recorded):
     texts = {"ОТГ-1": BARE, "ОТГ-2": TEXTS["2"], "ОТГ-3": "", "ОТГ-4": BARE, "ОТГ-5": "Отменённая"}
     with sessions() as session:
         for row in session.scalars(select(ShipmentRow)):
-            row.customer = texts[row.number]
+            row.customer, row.receiver = texts[row.number], "Склад"
         session.commit()
+
+
+SAVED = {"951К.1": "1", "961К.1": "1", "962К.1": "2"}  # проект -> его название
+
+
+def _saved(client, what):
+    """Сохранить данные доставки: карточку проекта, шапку отправки, ещё одну КБ. Каждый раз — с новым получателем."""
+    person = f"Сохранён {uuid4().hex[:6]}"
+    if what == "shipment":
+        row = next(item for item in client.get("/api/shipping/shipments").json()["shipments"] if item["number"] == "ОТГ-1")
+        return client.put(f"/api/shipping/shipments/{row['id']}/head", json={"version": row["version"], "contact": person})
+    for project, number in SAVED.items():
+        body = {"project": project, "item_index": f"КБ{uuid4().hex[:6]}", "customer": TEXTS[number], "name": "Жгут", "ordered": "1", "unit": "шт"} \
+            if what == "item" else {"project": project, "contact": person}
+        answer = client.post("/api/shipping/goods", json=body) if what == "item" else client.put("/api/shipping/project-addressee", json=body)
+        assert answer.status_code == 200, answer.text
+    return answer
 
 
 def archive(client, row):
@@ -87,6 +104,10 @@ COMMANDS = {
     "inn_set": lambda client, row: edit(client, row, inn=INN_IP),
     "inn_cleared": lambda client, row: edit(client, row, inn=None),
     "archive": archive,
+    # Попутные: заказчика не касаются, а связь проекта могли увести.
+    "save_card": lambda client, row: _saved(client, "card"),
+    "save_shipment": lambda client, row: _saved(client, "shipment"),
+    "another_item": lambda client, row: _saved(client, "item"),
     "restore": lambda client, row: client.post(f"{URL}/{row['id']}/restore", json={"version": row["version"]}),
 }
 
@@ -179,8 +200,10 @@ def run(client, sessions, name, row, before, where):
         assert answer.status_code == 409 and vars(Model(sessions)) == vars(before), (where, answer.text)
         return before
     after = check(client, sessions, where)
-    if name in ("archive", "restore"):
-        assert before.links.items() <= after.links.items(), where
+    if name in ("archive", "restore", "save_card", "save_shipment", "another_item"):
+        for project, who in before.links.items():  # попутное и архив своей связи не трогают — и у заказчика в архиве
+            assert after.links.get(project) == who or not before.calls_himself(who, before.texts[project]) and name.startswith(("save", "another")), (
+                where, project)
     if name not in ("same", "same_with_inn"):
         for project, who in before.links.items():
             if after.live(who) and after.calls_himself(who, after.texts[project]):
@@ -208,6 +231,32 @@ def test_every_project_stands_in_exactly_one_place_after_any_two_commands(env, s
             now = model
             for row in rows:
                 now = run(client, sessions, second, row, now, (first, second, row["name"]))
+
+
+@pytest.mark.parametrize("save", ["save_card", "save_shipment", "another_item"])
+def test_what_is_saved_while_the_holder_is_archived_waits_for_him(env, save):  # noqa: F811
+    """A в архиве, его проекты показывает тёзка B. Сохранили доставку — связь та же, у B не накопилось ничего; вернули A —
+    проекты, отправки и вписанное у него."""
+    client, sessions = env
+    queued(sessions)
+    first, twin = STATES["holder_and_twin"](client)
+    shipped(sessions, None)
+    first = ok(client.get(f"{URL}/{first['id']}"))
+    first, start = ok(archive(client, first)), Model(sessions)
+    for _ in range(2):
+        assert COMMANDS[save](client, twin).status_code == 200
+    now = check(client, sessions, save)
+    assert now.links == start.links and set(now.links.values()) >= {UUID(first["id"])}
+    lent = ok(client.get(f"{URL}/{twin['id']}"))
+    assert "961К.1" in lent["projects"] and lent["unsorted"] == []
+    own = client.put("/api/shipping/project-addressee", json={"project": "963К.1", "contact": "Свой у тёзки"})
+    assert own.status_code == 200 and now.links["963К.1"] == UUID(twin["id"])
+    lent = ok(client.get(f"{URL}/{twin['id']}"))
+    assert [item["value"] for item in lent["unsorted"]] == ["Свой у тёзки"]  # свой проект копит, как всегда
+    back = ok(COMMANDS["restore"](client, first))
+    assert {"951К.1", "961К.1", "962К.1"} <= set(back["projects"])
+    assert save == "another_item" or any(item["value"].startswith("Сохранён") for item in back["unsorted"])
+    check(client, sessions, "вернули")
 
 
 def test_the_sweep_meets_every_place(env):  # noqa: F811
