@@ -59,6 +59,8 @@ the report) — never on: live data, SUPPLYMAP, the main checkout, `vitya/*`, st
   such folder → «PostgreSQL not run» in the report.
 - A failure or flaky test you cannot explain after one look → load `diagnosing-bugs`; a flaky test in your files gets
   fixed, not retried.
+- A wide pytest run on this PC sometimes hangs in the VNA bench tests (loopback socket): run bench files one by one
+  with a time limit; stop a hung run by YOUR pid and rerun narrower — a hung run is never «passed».
 - Never write live data: no server/ssh, Google writes, SUPPLYMAP warehouse (ЦАР/ЖУК/СПИСАНИЕ), prod DB, label
   printing or device agents — a rehearsal brief: only on the copy it names.
 - Kill only a PID you started or the one on YOUR port (`netstat -ano | findstr :<port>`); never by image name
@@ -74,7 +76,8 @@ the report) — never on: live data, SUPPLYMAP, the main checkout, `vitya/*`, st
 ## Before you report — the misses that cost a review round or a red CI (21.12.2026, eleven lanes)
 Go through each line; a line that does not apply → «n/a» in the report, never skip silently.
 - Importers: run the tests of every file that imports or renders what you changed (`git grep -l <Name>` → their
-  `*.test.tsx` / `test_*.py`) — also through TEST HELPERS: a helper under `backend/tests/` that imports your module
+  `*.test.tsx` / `test_*.py`) — follow the chain up to the page (component → card → page → `App`): a redesigned tab
+  broke a test of the page two imports above it (27.12) — and also through TEST HELPERS: a helper under `backend/tests/` that imports your module
   (`tests/pdf_readings.py` feeds the PDF font matrix) → every test file importing that helper. Plus, on every backend
   push, the source-scanning tests: `tests/test_audit_event_names.py`, notification kinds, Russian labels, stylesheet
   classes, architecture, single Alembic head (26.12: four red CI runs in one afternoon came from these two misses).
