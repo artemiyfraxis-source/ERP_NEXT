@@ -172,6 +172,8 @@ const GROUPS: Array<[string, string]> = [
   ["stages", "Этапы"], ["scope", "Сроки и состав"], ["supply", "Снабжение"], ["make", "ТК и цех"], ["ship", "Отгрузка"], ["tasks", "Задачи"], ["notes", "Комментарии"],
 ];
 
+const NO_TASKS = "Без задач";
+
 export function ProjectTrack({ project, journal, version = "" }: {
   project: string;
   /** Журнал карточки (последние 30 записей) — когда список не прочитан или сервер прежней версии. */
@@ -193,8 +195,11 @@ export function ProjectTrack({ project, journal, version = "" }: {
 
   const entries = loaded?.project === project ? loaded.entries : null;
   const rows = useMemo(() => historyLines(historyEntries(entries, journal ?? [])), [entries, journal]);
-  const presets = useMemo<DataPreset<HistoryLine>[]>(() => GROUPS.filter(([group]) => rows.some((row) => row.group === group))
-    .map(([group, label]) => ({ label, test: (row) => row.group === group })), [rows]);
+  // Задачи разделам ERP заводит сам, их бывает больше половины (обход 26.12.2026): по умолчанию список без них, «Все» — всё.
+  const presets = useMemo<DataPreset<HistoryLine>[]>(() => [
+    { label: NO_TASKS, test: (row) => row.group !== "tasks" },
+    ...GROUPS.filter(([group]) => rows.some((row) => row.group === group)).map(([group, label]) => ({ label, test: (row: HistoryLine) => row.group === group })),
+  ], [rows]);
   const columns = useMemo<DataColumn<HistoryLine>[]>(() => [
     // Порядок — по моменту (`n`): в ячейке минуты, а у записи известен бывает только день.
     { key: "at", title: "Когда", width: 132, value: (row) => (row.at ? row.shown : ""), sortValue: (row) => (row.at ? row.n : null), render: (row) => row.shown },
@@ -210,7 +215,7 @@ export function ProjectTrack({ project, journal, version = "" }: {
   return <div className="project-history">
     {error && <div className="error-banner" role="alert">{error}{!entries && rows.length > 0 && " Ниже — последние записи журнала проекта."}</div>}
     {rows.length > 0 ? <DataTable rows={rows} columns={columns} rowKey={(row) => String(row.n)} storageKey="kit-history" label="История проекта"
-      presets={presets} emptiesLast searchPlaceholder="КБ, событие, номер, кто" searchText={(row) => [...row.kbs, ...row.numbers, ...row.list]} exportName={`История ${project}`} />
+      presets={presets} defaultPreset={NO_TASKS} emptiesLast searchPlaceholder="КБ, событие, номер, кто" searchText={(row) => [...row.kbs, ...row.numbers, ...row.list]} exportName={`История ${project}`} />
       : !error && <div className="empty">Записей пока нет.</div>}
     {opened && <ProjectWindow title={`${opened.what} · ${opened.shown}`} label={`${opened.what} ${opened.shown}`} size="m" close={() => setOpened(null)} onSubmit={() => setOpened(null)}>
       <p className="ph-list-head">{words(opened)}</p>

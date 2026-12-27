@@ -1,7 +1,13 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { kitsetsApi, type KitsetAssembly, type KitsetCard } from "./api";
-import { LAST_KB_HINT, SostavTab } from "./ProjectSostavTab";
+import { KbTable, LAST_KB_HINT } from "./ProjectSostavTab";
+
+/** Пункт «⋯» строки КБ. */
+const action = (index: string, name: string | RegExp) => {
+  if (!screen.queryByRole("menu", { name: `Действия с ${index}` })) fireEvent.click(screen.getByRole("button", { name: `Действия с ${index}` }));
+  return screen.getByRole("menuitem", { name });
+};
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
@@ -12,27 +18,29 @@ const card = (assemblies: KitsetAssembly[]): KitsetCard => ({
   project: "713К.4", customer: "", calc_source: "", updated_at: "", updated_by: "", version: 3, status: "Новый", blocker: "",
   stages: ["Новый"], review_values: [], assemblies,
 });
-const show = (assemblies: KitsetAssembly[], reload = vi.fn(async () => undefined)) => render(<SostavTab card={card(assemblies)} canEdit reload={reload}
+const show = (assemblies: KitsetAssembly[], reload = vi.fn(async () => undefined)) => render(<KbTable card={card(assemblies)} now={null} canEdit canGen reload={reload} toShipment={() => vi.fn()}
   setNote={vi.fn()} setError={vi.fn()} setWarning={vi.fn()} openGen={vi.fn()} openTc={vi.fn()} openDrawing={vi.fn()} />);
 
 it("the last live КБ cannot be taken off the order: the button is disabled with the hint (PRJ-12)", () => {
   show([assembly("КБ1")]);
-  const button = screen.getByRole("button", { name: "Снять КБ1 с заказа" });
-  expect(button).toHaveAttribute("aria-disabled", "true");
-  expect(button).toHaveAttribute("title", LAST_KB_HINT);
-  // На планшете наведения нет: причину показывает окно по нажатию, а не только подсказка.
-  fireEvent.click(button);
+  // Серый пункт: на планшете наведения нет, причину показывает окно по нажатию, а не подсказка.
+  const item = action("КБ1", "Снять с заказа…");
+  expect(item.querySelector(".muted")).not.toBeNull();
+  fireEvent.click(item);
   expect(screen.getByRole("dialog", { name: "Эту КБ снять нельзя" })).toHaveTextContent(LAST_KB_HINT);
   expect(screen.queryByRole("dialog", { name: /Снять КБ1 с заказа/ })).toBeNull();
 });
 
 it("with two live КБ both can be taken off; an excluded one leaves the other as the last", () => {
   const { unmount } = show([assembly("КБ1"), assembly("КБ2")]);
-  expect(screen.getByRole("button", { name: "Снять КБ1 с заказа" })).not.toHaveAttribute("aria-disabled");
+  fireEvent.click(action("КБ1", "Снять с заказа…"));
+  expect(screen.getByRole("dialog", { name: "Снять с заказа КБ1" })).toBeTruthy();
   unmount();
   show([assembly("КБ1"), assembly("КБ2", { excluded: { who: "A", at: "2026-12-01T10:00:00", reason: "x" } })]);
-  expect(screen.getByRole("button", { name: "Снять КБ1 с заказа" })).toHaveAttribute("aria-disabled", "true");
-  expect(screen.getByRole("button", { name: "Вернуть КБ2 в заказ" })).toBeEnabled();
+  fireEvent.click(action("КБ1", "Снять с заказа…"));
+  expect(screen.getByRole("dialog", { name: "Эту КБ снять нельзя" })).toBeTruthy();
+  expect(action("КБ2", "Вернуть в заказ…")).toBeTruthy();
+  expect(screen.getByRole("menu", { name: "Действия с КБ2" }).querySelectorAll("button")).toHaveLength(1);
 });
 
 it("unlinking a КД asks in an ERP window, not window.confirm, and only then deletes (PRJ-13)", async () => {

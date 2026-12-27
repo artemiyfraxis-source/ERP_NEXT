@@ -24,6 +24,16 @@ it("shows the manual «ТК готова» next to the real «нет» and keeps
 const list = { items: [row({ blocker: "ОЖИД КОМПЛ", blocker_text: "Ждем приезда запчастей", next_step: "Выпустить ТК" })], statuses: [], stages: ["Новый"], terminals: [], blockers: [] };
 const principal = { permissions: { projects: "view" } } as never;
 
+it("a step done in the card itself is plain text: the row opens the card", () => {
+  const next = (next_step: string, next_place: string) => ({ ...list, items: [row({ next_step, next_place })] });
+  for (const [step, place] of [["Закрыть проект", "close"], ["Отправить на комплектацию", "send"], ["Заявка на отгрузку", "ship"]]) {
+    render(<ProjectsTable list={next(step, place) as never} canEdit={false} open={vi.fn()} changed={vi.fn()} principal={principal} />);
+    expect(screen.getByText(step)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: step })).toBeNull();
+    cleanup();
+  }
+});
+
 function headers(width: number) {
   vi.stubGlobal("innerWidth", width);
   render(<ProjectsTable list={list as never} canEdit={false} open={vi.fn()} changed={vi.fn()} principal={principal} />);

@@ -152,7 +152,7 @@ describe("KitsetCardView", () => {
     vi.spyOn(kitsetsApi, "get").mockResolvedValue(forty());
     render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
     const tc = await screen.findByRole("tab", { name: "ТК" });
-    expect(Array.from(document.querySelectorAll(".kit-card > .seg-tabs > button")).map((tab) => tab.textContent)).toEqual(["Где сейчас", "Состав", "Спецификация", "Снабжение", "Генератор", "ТК", "История"]);
+    expect(Array.from(document.querySelectorAll(".kit-card > .seg-tabs > button")).map((tab) => tab.textContent)).toEqual(["Где сейчас", "Спецификация", "Снабжение", "Генератор", "ТК", "История"]);
     fireEvent.click(tc);
     const picker = await screen.findByRole("combobox", { name: "КБ для вкладки «ТК»" });
     expect(picker).toHaveValue("КБ1");
@@ -256,6 +256,19 @@ describe("KitsetCardView", () => {
     shown = await show();
     refuse(new Error("нет связи"));
     await waitFor(() => expect(shown.main()).toBe("Выпустить ТК"));
+  });
+
+  it("старая ссылка `tab=sostav` открывает «Где сейчас»; вкладки «Состав» нет, поле КД принимает только документы", async () => {
+    vi.spyOn(kitsetsApi, "get").mockResolvedValue(withKbs([kb("КБ1", "Новый", false)])); at({});
+    window.history.replaceState({}, "", "/?section=projects&project=713К.4&tab=sostav");
+    render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
+    expect(await screen.findByRole("tab", { name: "Где сейчас", selected: true })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Состав" })).toBeNull();
+    expect(screen.getByRole("table", { name: "Где сейчас по КБ" })).toBeInTheDocument();
+    const accept = screen.getByTestId("kd-file").getAttribute("accept")!.split(",");
+    expect(accept).toEqual(expect.arrayContaining([".pdf", ".dwg", ".step", ".zip"]));
+    expect(accept).not.toContain(".exe");
+    window.history.replaceState({}, "", "/");
   });
 
   it("«Дальше» и «Выпустить ТК» возвращают в генератор той же КБ", async () => {

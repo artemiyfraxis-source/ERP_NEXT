@@ -54,14 +54,14 @@ def _step(stage, ordered, made, shipped, **more):
 
 @pytest.mark.parametrize(("stage", "ordered", "made", "shipped", "by_hand", "expected"), [
     # Весь тираж уехал — закрыть, какой бы этап ни стоял и кто бы его ни поставил.
-    ("Готово", "70", "70", "70", True, ("Закрыть проект", "card")),
-    ("В работе", "70", "70", "70", False, ("Закрыть проект", "card")),
+    ("Готово", "70", "70", "70", True, ("Закрыть проект", "close")),
+    ("В работе", "70", "70", "70", False, ("Закрыть проект", "close")),
     # Сделанное уехало, тираж не добран, «Готово» поставлено руками: решает человек.
-    ("Готово", "90", "80", "80", True, ("Остаток 10: доделать или закрыть", "card")),
-    ("Готово", "70", "50", "50", True, ("Остаток 20: доделать или закрыть", "card")),
-    ("ОТК пройден", "70", "50", "50", True, ("Остаток 20: доделать или закрыть", "card")),
+    ("Готово", "90", "80", "80", True, ("Остаток 10: доделать или закрыть", "close")),
+    ("Готово", "70", "50", "50", True, ("Остаток 20: доделать или закрыть", "close")),
+    ("ОТК пройден", "70", "50", "50", True, ("Остаток 20: доделать или закрыть", "close")),
     # На складе ничего не осталось — «Отгрузить» нечего.
-    ("Упаковано", "70", "50", "50", False, ("Остаток 20: доделать или закрыть", "card")),
+    ("Упаковано", "70", "50", "50", False, ("Остаток 20: доделать или закрыть", "close")),
     # «Готово» по фактам цеха: остаток сделан и ждёт ОТК.
     ("Готово", "90", "80", "80", False, ("Сдать в ОТК", "shop")),
     # Часть ещё на складе — её отгружают, а не закрывают.
@@ -135,7 +135,7 @@ def test_an_unsent_kb_is_the_next_step_like_the_main_button(stage, tc_ready):
     def step(**more):
         values = {"ordered": Decimal("40"), "made": Decimal("0"), "kit_picked": False, "to_send": True, **more}
         return project_now.next_action(stage, terminal=False, tc_ready=tc_ready, shipped=Decimal("0"), **values)
-    assert step() == ("Отправить на комплектацию", "card")
+    assert step() == ("Отправить на комплектацию", "send")
     # Кнопки нет, когда набор отмечен набранным или всё уже изготовлено, — «Дальше» про неё тоже молчит.
     for silent in ({"kit_picked": True}, {"made": Decimal("40")}, {"to_send": False}):
         assert step(**silent)[0] != "Отправить на комплектацию"
@@ -195,3 +195,20 @@ def test_manual_quantities_and_task_runs_make_one_number(launched, started, acce
     row = project_now.kb_rows(kitset, rights=project_now.NowRights(work=True), delivered=delivered, goods=goods,
                               progress={"КБ1": KbProgress(run=60, started=started)})[0]
     assert row.payload()["in_work"] == in_work
+
+
+@pytest.mark.parametrize(("stage", "made", "shipped"), [("В работе", "22", "2"), ("Принято складом", "40", "0"), ("Новый", "5", "0")])
+def test_goods_on_the_shelf_are_the_next_step_of_who_ships_them(stage, made, shipped):
+    """Главная кнопка карточки — «Заявка на отгрузку», пока на складе ГП лежит неупакованное: «Дальше» — те же слова."""
+    def step(to_ship):
+        return project_now.next_action(stage, terminal=False, tc_ready=True, kit_picked=True, ordered=Decimal("40"),
+                                       made=Decimal(made), shipped=Decimal(shipped), to_ship=to_ship)
+    assert step(True) == ("Заявка на отгрузку", "ship")
+    assert step(False)[0] != "Заявка на отгрузку"
+
+
+def test_the_shelf_counts_only_the_kbs_in_the_order_and_never_below_zero():
+    def good(item, accepted, picked):
+        return SimpleNamespace(item_index=item, accepted=Decimal(accepted), shipped=Decimal(picked), sent=Decimal(0))
+    kitset = _kitset("40", "40")
+    assert project_now.waiting_to_pack(kitset, [good("КБ1", "22", "20"), good("КБ2", "5", "9"), good("КБ9", "7", "0")]) == Decimal("2")

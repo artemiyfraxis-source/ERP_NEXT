@@ -1,36 +1,49 @@
 /* Карточка проекта (UX-проход 09.12.2026, макет manager 02): шапка с одной главной кнопкой, строка фактов, «Где сейчас». */
 .kit-head .kit-head-end { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
 .pf-strip { display: flex; flex-wrap: wrap; margin: 0 0 16px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
-.pf-fact { display: grid; gap: 4px; padding: 8px 12px; min-width: 0; border-right: 1px solid var(--border); }
+.pf-fact { display: grid; align-content: start; gap: 4px; padding: 8px 12px; min-width: 0; border-right: 1px solid var(--border); }
 .pf-fact:last-child { border-right: 0; }
 .pf-wide { flex: 1 1 160px; max-width: 320px; }
 .pf-label { font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
 .pf-value { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pf-value .link-button.pf-edit { font: inherit; font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; text-decoration: underline; text-underline-offset: 3px; }
-.now-pane { display: grid; gap: 16px; }
-.now-table-wrap { overflow-x: auto; background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
+.pf-value .link-button.pf-edit { padding: 0; min-height: 0; height: auto; font: inherit; font-weight: 600; max-width: 100%; vertical-align: baseline; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-decoration: underline; text-underline-offset: 3px; }
+/* До 1440 px восемь фактов в строку не помещаются: два ровных ряда, а не один факт-сирота под строкой. Без «Доставки» фактов
+   семь — «Заказчик» занимает две клетки. */
+@media (max-width: 1439px) {
+  .pf-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow: hidden; }
+  .pf-fact, .pf-fact:last-child { max-width: none; margin: 0 -1px -1px 0; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+  .pf-strip:not(:has(> :nth-child(8))) > .pf-fact:first-child { grid-column: span 2; }
+}
+.now-over { margin-left: 4px; color: var(--tone-warn); font-weight: 600; }
+.now-pane { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.now-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 8px 16px; background: color-mix(in srgb, var(--tone-warn) 7%, var(--card)); border: 1px solid color-mix(in srgb, var(--tone-warn) 35%, var(--border)); border-radius: 8px; font-size: 14px; font-variant-numeric: tabular-nums; }
 .now-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
 .now-table th { padding: 8px 12px; text-align: left; font-size: 12px; font-weight: 500; color: var(--muted-foreground); border-bottom: 1px solid var(--border); white-space: nowrap; }
 .now-table td { padding: 6px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
 .now-table tbody tr:last-child td { border-bottom: 0; }
 .now-table tbody tr:nth-child(even) td { background: var(--accent); }
 .now-table .num { text-align: right; }
-.now-table .now-name { max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
 .now-table .now-action { text-align: right; }
 .now-cell-act { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; }
 /* 16" и уже: строка с действием помещается без прокрутки вбок — уже отступы и короче наименование (полное — в подсказке). */
 @media (max-width: 1500px) {
   .now-table th, .now-table td { padding-left: 8px; padding-right: 8px; }
-  .now-table .now-name { max-width: 200px; }
 }
 .now-table .now-link { padding: 0; min-height: 0; height: auto; line-height: inherit; vertical-align: baseline; font-size: inherit; font-variant-numeric: tabular-nums; font-weight: 600; }
 .now-note { margin: -8px 0 0; font-size: 12px; }
 .now-shipments { background: var(--card); border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; }
 .now-shipments .now-table th:first-child, .now-shipments .now-table td:first-child { padding-left: 16px; }
 .now-shipments-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.now-shipments-head .link-button { padding: 0; }
 .now-shipments-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
 .now-shipments > .empty, .now-shipments > .error-banner { margin: 12px 16px; }
-@media (pointer: coarse) { .now-link, .pf-edit { min-height: 44px; } }
+/* Палец: в ленте нажимается вся клетка факта, а строка значений остаётся ровной. */
+@media (pointer: coarse) {
+  .now-table .now-link { min-height: 44px; }
+  .pf-fact { position: relative; }
+  .pf-value .link-button.pf-edit::after { content: ""; position: absolute; inset: 0; }
+  .kit-head .proj-status-btn { align-items: center; }
+}
 .kit-more .more-menu-list a { display: flex; align-items: center; height: 34px; padding: 0 12px; border-radius: 6px; color: var(--foreground); font-size: 13px; text-decoration: none; white-space: nowrap; }
 .kit-more .more-menu-list a:hover, .kit-more .more-menu-list a:focus-visible { background: var(--accent); }
 /* «История»: записи проекта, затем события разделов; пустой журнал — одной строкой во всю ширину (PJ-CARD PRJ-17). */
@@ -68,23 +81,75 @@ tr.kb-off > td, .kit-spec.kb-off > p { color: var(--muted-foreground); }
 .kb-off-mark:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .kb-off-note { margin: -4px 0 8px; font-size: 13px; color: var(--muted-foreground); }
 .seg-tabs button.kb-off-tab { text-decoration: line-through; color: var(--muted-foreground); cursor: not-allowed; }
-.kit-sostav .kb-act { text-align: right; white-space: nowrap; }
-.kit-sostav .kb-act-button { color: var(--muted-foreground); text-decoration: none; }
-.kit-sostav tr:hover .kb-act-button, .kit-sostav .kb-act-button:focus-visible { color: var(--primary); text-decoration: underline; }
-@media (pointer: coarse) { .kit-sostav .kb-act-button { min-height: 44px; } .kb-off-mark { line-height: 24px; } }
+@media (pointer: coarse) { .kb-off-mark { line-height: 24px; } }
 /* История: многострочный комментарий остаётся многострочным (PRJ-21); длинное слово без пробелов не растягивает строку. */
 .kit-journal-list li > span { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-/* PRJ-18: «Состав» на 40 КБ — строка 32 px, КД счётчиком с окном списка, действия строки в одной ячейке, ссылки в цветах ERP. */
-.table-wrap.kit-sostav .grid td, .table-wrap.kit-sostav .grid th { padding-top: 2px; padding-bottom: 2px; }
-.kit-sostav .grid tbody tr { height: 32px; }
-.kit-sostav .grid td select { height: 28px; min-height: 0; padding-top: 0; padding-bottom: 0; }
-.kit-sostav .link-button, .kd-list .link-button { padding: 0; height: auto; min-height: 0; }
-.kit-sostav .kd-count { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.kit-sostav .kd-add { color: var(--muted-foreground); }
-.kit-sostav .kd-add:hover, .kit-sostav .kd-add:focus-visible { color: var(--primary); }
-.kit-sostav .kb-act, .kd-list .kb-act { white-space: nowrap; }
-.kit-sostav .kb-act .link-button + .link-button, .kd-list .kb-act .link-button + .link-button { margin-left: 16px; }
-.kit-sostav .kb-act-button[aria-disabled="true"] { opacity: .55; }
+/* «Где сейчас» — одна таблица КБ (обход 26.12.2026): во всю ширину, свободное место — наименованию; длинное имя переносится, а не
+   обрезается (у соседних КБ отличается конец). КБ и «⋯» закреплены по краям, если таблице всё-таки тесно. */
+.now-kbs.kit-sostav { width: 100%; margin: 0; border-radius: 8px; }
+.now-kbs.kit-sostav > table.grid { width: 100%; font-variant-numeric: tabular-nums; }
+.now-kbs.table-wrap .grid th, .now-kbs.table-wrap .grid td { padding: 2px 8px; }
+.now-kbs.table-wrap .grid thead th { padding-top: 6px; padding-bottom: 6px; vertical-align: middle; white-space: nowrap; line-height: 16px; }
+.now-kbs.table-wrap .grid tbody td { height: 32px; white-space: nowrap; }
+.now-kbs.table-wrap .grid tbody td.now-name { width: 100%; min-width: 184px; white-space: normal; overflow-wrap: anywhere; line-height: 16px; }
+.now-kbs .grid .num { min-width: 0; }
+.now-kbs .grid .now-group { border-left: 1px solid var(--border); }
+.now-kbs.table-wrap .grid thead th.now-two-lines { min-width: 64px; white-space: normal; }
+.now-kbs .link-button, .kd-list .link-button { padding: 0; height: auto; min-height: 0; }
+.now-kbs .now-link { font-size: inherit; line-height: inherit; font-weight: 600; font-variant-numeric: tabular-nums; }
+.now-kbs .now-link.tone-warn, .now-kbs .now-link.tone-neutral { font-weight: 500; }
+.now-kbs .now-pen { color: var(--muted-foreground); font-size: 12px; }
+.now-kbs .now-pen:hover, .now-kbs .now-pen:focus-visible, .now-kbs .kit-run-edit:hover .now-pen { color: var(--primary); }
+.now-kbs .kit-run-edit { color: var(--foreground); text-align: right; }
+.now-kbs .now-cell-act { gap: 4px; }
+.now-kbs .now-defects { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-width: 128px; overflow: hidden; white-space: normal; line-height: 14px; }
+.now-kbs .now-manual { max-width: 144px; padding-left: 9px; font-size: 11px; line-height: 14px; white-space: normal; }
+.now-table .now-link strong { font-weight: inherit; }
+.now-kbs select.now-stage { width: 144px; min-width: 0; height: 24px; min-height: 0; padding: 0 4px 0 8px; border: 1px solid transparent; border-radius: 999px; color: var(--chip-neutral-fg); background-color: var(--chip-neutral-bg); font-size: 12px; font-weight: 600; text-overflow: ellipsis; vertical-align: middle; }
+.now-kbs select.now-stage[data-tone="success"] { color: var(--chip-success-fg); background-color: var(--chip-success-bg); }
+.now-kbs select.now-stage[data-tone="info"] { color: var(--chip-info-fg); background-color: var(--chip-info-bg); }
+.now-kbs select.now-stage[data-tone="warning"] { color: var(--chip-warning-fg); background-color: var(--chip-warning-bg); }
+.now-kbs select.now-stage[data-tone="danger"] { color: var(--chip-danger-fg); background-color: var(--chip-danger-bg); }
+.now-kbs select.now-stage:hover { border-color: currentColor; }
+.now-kbs select.now-stage option { color: var(--foreground); background: var(--card); font-weight: 400; }
+.now-kbs .kd-add { color: var(--muted-foreground); }
+.now-kbs .kd-add:hover, .now-kbs .kd-add:focus-visible { color: var(--primary); }
+.now-kbs .now-first, .now-kbs .now-last { position: sticky; z-index: 1; }
+.now-kbs .now-first { left: 0; }
+.now-kbs .now-last { right: 0; text-align: right; }
+.now-kbs.table-wrap .grid thead th.now-first, .now-kbs.table-wrap .grid thead th.now-last { z-index: 3; }
+.now-kbs.table-wrap .grid tbody tr:nth-child(odd) > td:is(.now-first, .now-last) { background: var(--card); }
+.now-kbs .kb-menu-button { min-width: 32px; height: 26px; min-height: 0; padding: 0 8px; }
+.kb-menu { max-height: calc(100vh - 16px); overflow-y: auto; }
+.kb-menu > .kb-menu-line { margin-top: 5px; }
+.kb-menu > .kb-menu-line::before { content: ""; position: absolute; left: 4px; right: 4px; margin-top: -3px; border-top: 1px solid var(--border); }
+.more-menu-list.kb-menu button { display: block; position: static; }
+.more-menu-list.kb-menu .kb-menu-danger { color: var(--tone-danger); }
+.more-menu-list.kb-menu .kb-menu-danger:hover { background: var(--danger-soft); }
+@media (min-width: 1900px) {
+  .now-kbs.table-wrap .grid th, .now-kbs.table-wrap .grid td { padding-left: 12px; padding-right: 12px; }
+  /* 27": лишнюю ширину делят все колонки — иначе между наименованием и этапом пустая полоса, и глаз теряет строку. */
+  .now-kbs.table-wrap .grid tbody td.now-name { width: auto; min-width: 280px; }
+  .pf-wide { max-width: 640px; }
+}
+@media (max-width: 1699px) { .now-kbs .now-widest { display: none; } }
+@media (max-width: 1499px) {
+  .now-kbs.table-wrap .grid th, .now-kbs.table-wrap .grid td { padding-left: 6px; padding-right: 6px; }
+  .now-kbs.table-wrap .grid tbody td.now-name { min-width: 174px; }
+  .now-kbs .now-roomy { display: none; }
+  .now-kbs select.now-stage { width: 120px; }
+  .now-kbs .kb-menu-button { min-width: 28px; padding: 0 6px; }
+}
+@media (min-width: 721px) and (max-width: 1100px) {
+  .now-kbs .now-kd, .now-kbs .kit-run-edit .now-pen { display: none; }
+  .now-kbs .kit-run-edit { color: var(--primary); }
+  .now-kbs.table-wrap .grid th, .now-kbs.table-wrap .grid td { padding-left: 4px; padding-right: 4px; }
+  .now-kbs .now-tc .now-link { white-space: normal; }
+  .now-kbs select.now-stage { width: 112px; }
+  .now-kbs.table-wrap .grid tbody td.now-name { min-width: 170px; }
+}
+.kd-list .kb-act { white-space: nowrap; }
+.kd-list .kb-act .link-button + .link-button { margin-left: 16px; }
 a.kd-link, .link-button.kd-link { color: var(--primary); text-decoration: none; font-weight: 500; }
 a.kd-link:hover, .link-button.kd-link:hover, a.kd-link:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
 .kd-bar { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -96,6 +161,24 @@ a.kd-link:hover, .link-button.kd-link:hover, a.kd-link:focus-visible { text-deco
 .kb-picker label { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; }
 .kb-picker select { min-width: 320px; max-width: 100%; height: 32px; }
 @media (pointer: coarse) {
-  .kit-sostav .kd-count, .kit-sostav .kb-act-button, .kd-list .link-button { min-height: 44px; }
-  .kit-sostav .grid td select, .kb-picker select { height: 40px; }
+  .now-kbs .link-button, .kd-list .link-button, .now-kbs .kit-run-edit { min-height: 44px; }
+  .now-kbs .now-pen:is(button) { min-width: 32px; }
+  .now-kbs select.now-stage { height: 40px; min-height: 40px; }
+  .now-kbs .kb-menu-button { min-width: 44px; height: 40px; }
+  .more-menu-list.kb-menu button { height: auto; min-height: 44px; }
+  .kb-picker select { height: 40px; }
+}
+/* Телефон: КБ — карточка; номер и «⋯» в одной строке, наименование под ними, дальше числа по три в ряд с подписью сверху. */
+@media (max-width: 720px) {
+  .now-kbs.kit-sostav { border: 0; background: none; }
+  .now-kbs.kit-sostav > table.grid > tbody > tr:nth-child(n) { position: relative; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; padding: 12px; }
+  .now-kbs.kit-sostav > table.grid > tbody > tr:nth-child(n) > td { display: block; height: auto; padding: 0; border: 0; text-align: left; font-size: 14px; }
+  .now-kbs.kit-sostav > table.grid > tbody > tr:nth-child(n) > td::before { display: block; max-width: none; margin-bottom: 2px; }
+  .now-kbs.kit-sostav > table.grid > tbody > tr:nth-child(n) > td:is(.now-first, .now-name) { grid-column: 1 / -1; position: static; min-width: 0; padding-right: 48px; }
+  .now-kbs.kit-sostav > table.grid > tbody > tr:nth-child(n) > td:is(.now-name, .now-last)::before { content: none; }
+  .now-kbs.kit-sostav > table.grid > tbody > tr:nth-child(n) > td.now-stage-cell { grid-column: span 2; }
+  .now-kbs.kit-sostav > table.grid > tbody > tr:nth-child(n) > td.now-last { position: absolute; top: 8px; right: 8px; left: auto; }
+  .now-kbs.kit-sostav > table.grid > tbody > tr:nth-child(n) > td:is(.now-roomy, .now-widest) { display: none; }
+  .now-kbs .now-cell-act { justify-content: flex-start; flex-wrap: wrap; }
+  .now-kbs select.now-stage { width: 100%; }
 }

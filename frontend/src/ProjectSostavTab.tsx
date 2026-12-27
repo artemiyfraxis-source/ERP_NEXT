@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import {
   ApiError,
   harnessApi,
@@ -8,13 +9,17 @@ import {
   type KitsetCard,
   type KitsetExclusion,
 } from "./api";
-import { formatDate, formatMoment } from "./format";
+import { formatDate, formatMoment, formatNumber, toNumber } from "./format";
+import { KD_ACCEPT } from "./kdFiles";
 import { KdFilesWindow, kdCount, kdCountLabel, kdFileName } from "./KdFilesWindow";
 import { ReviewDefectsWindow, RunChangeWindow } from "./ProjectEditWindows";
-import type { RunSaved } from "./projectsApi";
+import type { ProjectNow, ProjectNowKb, RunSaved } from "./projectsApi";
+import { focusFirstMenuItem, menuArrowKeys } from "./ProjectStatus";
 import { StageChangeDialog, STAGE_AUTO } from "./StageChangeDialog";
-import { message, readFileBase64 } from "./projectsShared";
+import { goToSection, message, readFileBase64 } from "./projectsShared";
 import { ProjectWindow } from "./ProjectWindow";
+import { StatusChip } from "./StatusChip";
+import { statusTone, type Tone } from "./statusTone";
 
 /** Кто, когда и почему снял КБ с заказа — одной строкой: «Петрова А., 10.12.2026 14:30 — заказчик убрал позицию». */
 export function exclusionText(excluded: KitsetExclusion) {
@@ -70,7 +75,7 @@ export function KbOrderWindow({ project, assembly, version, close, reload, done 
       : <>
         <p className="page-sub">{what}. КБ не будет отправляться на комплектацию, планироваться и запускаться; её можно вернуть.</p>
         <label>Причина
-          <textarea autoFocus rows={2} maxLength={1000} value={reason} aria-required="true" placeholder="почему КБ больше не нужна"
+          <textarea data-autofocus="" rows={2} maxLength={1000} value={reason} aria-required="true" placeholder="почему КБ больше не нужна"
             onChange={(event) => { setReason(event.target.value); setError(""); setStale(false); }} />
         </label>
       </>}
@@ -83,12 +88,83 @@ export function KbOrderWindow({ project, assembly, version, close, reload, done 
 /** Последняя КБ заказа не снимается: проект закрывают этапом «Отменён» (как пишет и сервер). */
 export const LAST_KB_HINT = "Это последняя КБ — отмените проект: этап ▾ → «Отменён»";
 
-const REVIEW_TONE: Record<string, string> = { "проверена": "ok", "с погрешностями": "danger", "не проверена": "neutral" };
+const REVIEW_TONE: Record<string, string> = { "проверена": "ok", "с погрешностями": "danger", "не проверена": "warn" };
 
-export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning, openGen, openTc, openDrawing }: {
-  card: KitsetCard; canEdit: boolean; reload: () => Promise<void>; setNote: (text: string) => void;
+const count = (value: string | number | null | undefined) => toNumber(String(value ?? "")) ?? 0;
+const dash = <span className="muted">—</span>;
+
+/** Число-ссылка туда, откуда оно взялось; ноль и пусто — «—» без перехода. */
+function NumberLink({ value, go, title }: { value: string | number | null | undefined; go?: () => void; title?: string }) {
+  if (!count(value)) return dash;
+  const text = formatNumber(value!);
+  return go ? <button type="button" className="link-button now-link" title={title} onClick={go}>{text}</button> : <>{text}</>;
+}
+
+/** Слово колонки «Комплектация» — от сервера (`project_now.kit_word`, слово лестницы этапов); здесь только цвет. */
+const KIT_TONE: Record<string, Tone> = {
+  "набрана": "success", "набрана · отмечено вручную": "success", "не отправлена": "warning", "остаток закрыт": "danger",
+};
+
+/** Количества, внесённые вручную, под этапом: только известные — «начато 30 · готово 12 · на ОТК 5»; правит их «Количества». */
+function progressText(assembly: KitsetAssembly) {
+  const counts = assembly.stage?.progress?.counts;
+  return counts ? ([["начато", counts.started], ["готово", counts.done], ["на ОТК", counts.qc], ["ОТК прошло", counts.passed]] as const)
+    .filter(([, value]) => value !== null && value !== undefined).map(([name, value]) => `${name} ${formatNumber(value)}`).join(" · ") : "";
+}
+
+type RowAction = { label: string; run: () => void; danger?: boolean; muted?: boolean; line?: boolean };
+
+/** «⋯» строки КБ: всё, что делают с одной КБ. Список — порталом поверх таблицы с прокруткой: она бы его обрезала. */
+function RowMenu({ index, items }: { index: string; items: RowAction[] }) {
+  const [place, setPlace] = useState<CSSProperties | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const close = (back = false) => { setPlace(null); if (back) button.current?.focus(); };
+  function open() {
+    const at = button.current!.getBoundingClientRect();
+    setPlace({ position: "fixed", visibility: "hidden", left: "auto", right: Math.max(8, window.innerWidth - at.right), top: at.bottom + 4 });
+  }
+  useLayoutEffect(() => {
+    if (!place || place.visibility !== "hidden" || !button.current || !list.current) return;
+    const at = button.current.getBoundingClientRect();
+    const height = list.current.offsetHeight;
+    // У нижнего края окна список встаёт над кнопкой, а если и там не помещается — прижимается к краю.
+    const below = at.bottom + 4 + height <= window.innerHeight - 8;
+    setPlace({ ...place, visibility: undefined, top: below ? at.bottom + 4 : Math.max(8, Math.min(at.top - 4 - height, window.innerHeight - 8 - height)) });
+  }, [place]);
+  const shown = Boolean(place) && place?.visibility !== "hidden";
+  useEffect(() => {
+    if (!shown) return;
+    focusFirstMenuItem(list.current);
+    const outside = (event: Event) => { const at = event.target as Node; if (!list.current?.contains(at) && !button.current?.contains(at)) setPlace(null); };
+    const moved = (event: Event) => { if (!list.current?.contains(event.target as Node)) setPlace(null); };
+    document.addEventListener("mousedown", outside);
+    window.addEventListener("scroll", moved, true);
+    window.addEventListener("resize", moved);
+    return () => { document.removeEventListener("mousedown", outside); window.removeEventListener("scroll", moved, true); window.removeEventListener("resize", moved); };
+  }, [shown]);
+  if (!items.length) return null;
+  return <>
+    <button type="button" ref={button} className="secondary small kb-menu-button" aria-haspopup="menu" aria-expanded={Boolean(place)}
+      aria-label={`Действия с ${index}`} title={`Действия с ${index}`} onClick={() => (place ? close() : open())}>⋯</button>
+    {place && createPortal(<div className="more-menu-list kb-menu" role="menu" aria-label={`Действия с ${index}`} ref={list} style={place}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" || event.key === "Tab") { event.preventDefault(); event.stopPropagation(); close(true); return; }
+        menuArrowKeys(list.current, event);
+      }}>
+      {items.map((item) => <button key={item.label} type="button" role="menuitem" className={[item.danger && "kb-menu-danger", item.line && "kb-menu-line"].filter(Boolean).join(" ") || undefined}
+        onClick={() => { close(true); item.run(); }}>{item.muted ? <span className="muted">{item.label}</span> : item.label}</button>)}
+    </div>, document.body)}
+  </>;
+}
+
+/** Одна таблица КБ проекта — «Где сейчас» (обход 26.12.2026): этап, комплектация, ТК и количества в одной строке, действия над КБ —
+ *  в ячейках и в «⋯». `now` ещё не прочитан или не прочитался — колонок с числами разделов нет, состав и действия на месте. */
+export function KbTable({ card, now, canEdit, canGen, reload, setNote, setError, setWarning, openGen, openTc, openDrawing, toShipment }: {
+  card: KitsetCard; now: ProjectNow | null; canEdit: boolean; canGen: boolean; reload: () => Promise<void>; setNote: (text: string) => void;
   setError: (text: string) => void; setWarning: (text: string) => void;
   openGen: (index: string) => void; openTc: (index: string) => void; openDrawing: (index: string) => void;
+  toShipment: (index: string, sent: boolean) => () => void;
 }) {
   const [runPick, setRunPick] = useState<KitsetAssembly | null>(null);
   const [defectsPick, setDefectsPick] = useState<KitsetAssembly | null>(null);
@@ -127,15 +203,12 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
     await reload();
   }
 
-  async function markKb(assembly: KitsetAssembly, kind: "stage" | "tcReview", value: string) {
-    if (kind === "tcReview" && value === "с погрешностями") { setDefectsPick(assembly); return; }
-    await writeMark(assembly, kind, value, "");
-  }
-
-  async function writeMark(assembly: KitsetAssembly, kind: "stage" | "tcReview", value: string, text: string) {
+  /** Проверка ТК; погрешности описывают в окне. */
+  async function markKb(assembly: KitsetAssembly, value: string) {
+    if (value === "с погрешностями") { setDefectsPick(assembly); return; }
     try {
-      await kitsetsApi.mark(card.project, { kb: assembly.index, kind, value, text });
-      setNote(`${assembly.index}: ${kind === "stage" ? `этап — ${value === "авто" ? "по фактам" : value}` : `ТК ${value}`}`);
+      await kitsetsApi.mark(card.project, { kb: assembly.index, kind: "tcReview", value, text: "" });
+      setNote(`${assembly.index}: ТК ${value}`);
       await reload();
     } catch (reason) { setError(message(reason, "Отметка не записана")); }
   }
@@ -176,80 +249,142 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
     catch (reason) { setError(message(reason, "КД не отвязана")); }
   }
 
+  /** Снятая с заказа КБ — только на чтение: ни тиража, ни КД, ни этапа; в строке остаётся «Вернуть в заказ…». */
+  const editable = (assembly: KitsetAssembly) => canEdit && !assembly.excluded;
+  const rights = now?.rights ?? { work: false, quality: false, shipping: false, kitting: false };
+  const numbers = new Map((now?.kbs ?? []).map((kb) => [kb.index, kb]));
+  const hasSheet = (assembly: KitsetAssembly) => Boolean(assembly.techcard && assembly.techcard.stages > 0);
+  const toIntake = () => goToSection("intake", { q: card.project });
+
   /** КД в строке — одно число со стрелкой: список файлов и действия над ними в окне (PRJ-18, владелец: файлы — окном). */
   const kdCell = (assembly: KitsetAssembly) => {
-    const count = kdCount(assembly);
-    if (!count) return editable(assembly)
-      ? <button type="button" className="link-button kd-count kd-add" aria-label={`Добавить КД ${assembly.index}`} onClick={() => setKdPick(assembly.index)}>Добавить</button>
-      : <span className="muted">—</span>;
-    return <button type="button" className="link-button kd-count" aria-haspopup="dialog" aria-label={`КД ${assembly.index}: ${kdCountLabel(assembly)}`}
-      onClick={() => setKdPick(assembly.index)}>{kdCountLabel(assembly)} ▾</button>;
+    const files = kdCount(assembly);
+    if (!files) return editable(assembly)
+      ? <button type="button" className="link-button kd-count kd-add" aria-label={`Добавить КД ${assembly.index}`} title="Добавить КД" onClick={() => setKdPick(assembly.index)}>＋</button>
+      : dash;
+    return <button type="button" className="link-button kd-count" aria-haspopup="dialog" aria-label={`КД ${assembly.index}: ${kdCountLabel(assembly)}`} title={kdCountLabel(assembly)}
+      onClick={() => setKdPick(assembly.index)}>{files} ▾</button>;
   };
 
   /** Этап КБ перескочили ручной сменой («сделали вживую»): метка с перечнем пропущенных. */
   const skippedMark = (assembly: KitsetAssembly) => assembly.stage?.skipped?.length
     ? <span className="stage-skipped-mark" title={`Пропущены: ${assembly.stage.skipped.join(", ")}`}>пропущен</span> : null;
 
-  const stageCell = (assembly: KitsetAssembly) => editable(assembly)
-    ? <><select aria-label={`Этап ${assembly.index}`} value={assembly.stage?.manual ? assembly.stage.status : "авто"} onChange={(event) => setStagePick({ assembly, value: event.target.value })}>
-      <option value="авто">авто: {assembly.stage?.manual ? "по фактам" : assembly.stage?.status || "—"}</option>
-      {card.stages.map((stage) => <option key={stage} value={stage}>{stage}</option>)}
-    </select>{skippedMark(assembly)}</>
-    : <>{assembly.stage?.status || "—"}{assembly.stage?.manual && <span className="muted"> · вручную</span>}{skippedMark(assembly)}</>;
-
-  const reviewCell = (assembly: KitsetAssembly) => {
-    const review = assembly.stage?.review || { value: "не проверена", text: "" };
-    return !assembly.techcard?.issued ? <span className="muted">—</span> : <>
-      {editable(assembly)
-        ? <select aria-label={`Проверка ТК ${assembly.index}`} className={`tone-${REVIEW_TONE[review.value] || "neutral"}`} value={review.value} onChange={(event) => void markKb(assembly, "tcReview", event.target.value)}>
-          {card.review_values.map((value) => <option key={value} value={value}>{value}</option>)}
-        </select>
-        : <span className={`tone-${REVIEW_TONE[review.value] || "neutral"}`}>{review.value}</span>}
-      {review.text && review.value === "с погрешностями" && <div className="t-sub">{review.text}</div>}
-    </>;
+  const stageCell = (assembly: KitsetAssembly) => {
+    const stage = assembly.stage;
+    const counts = progressText(assembly);
+    const notes = <>{(stage?.manual || skippedMark(assembly)) && <div className="muted now-manual">{stage?.manual && "вручную"} {skippedMark(assembly)}</div>}
+      {counts && <div className="now-manual" role="group" aria-label={`Количества ${assembly.index}`}>{counts}</div>}</>;
+    if (!editable(assembly)) return stage ? <><StatusChip status={stage.status} />{notes}</> : dash;
+    return <><select aria-label={`Этап ${assembly.index}`} className="now-stage" data-tone={statusTone(stage?.status ?? "")} title={stage ? `${stage.status} — ${stage.manual ? "поставлен вручную" : "по фактам"}` : undefined}
+      value={stage?.manual ? stage.status : STAGE_AUTO} onChange={(event) => setStagePick({ assembly, value: event.target.value })}>
+      <optgroup label={stage?.manual ? "По фактам" : "Сейчас, по фактам"}><option value={STAGE_AUTO}>{stage?.manual ? "авто: по фактам" : stage?.status || "—"}</option></optgroup>
+      <optgroup label="Поставить вручную">{card.stages.map((name) => <option key={name} value={name}>{name}</option>)}</optgroup>
+    </select>{notes}</>;
   };
 
-  /** Снятая с заказа КБ — только на чтение: ни тиража, ни КД, ни этапа; в строке остаётся «Вернуть в заказ…». */
-  const editable = (assembly: KitsetAssembly) => canEdit && !assembly.excluded;
+  const kitCell = (kb: ProjectNowKb | undefined) => !kb?.kit ? dash
+    // Закрытый остаток — в подсказке и тогда, когда ручная отметка «КБ набрана» победила в слове строки.
+    : <StatusChip status={kb.kit} tone={KIT_TONE[kb.kit] ?? "info"} title={[kb.kit_note, kb.kit_request ? `Заявка ${kb.kit_request}` : ""].filter(Boolean).join(" · ") || undefined} />;
 
-  /* SUPPLYMAP renderSostav_: простая таблица без поиска и колонок — сборок в проекте единицы. Клик по строке
-     открывает генератор этой сборки; «готова · N эт.» ведёт на вкладку её ТК. */
-  return <div className="kit-pane">
-    <input ref={fileRef} type="file" hidden data-testid="kd-file" onChange={(event) => { void upload(event.target.files?.[0]); event.target.value = ""; }} />
-    {!card.assemblies.length ? <div className="empty">В проекте нет сборок.</div> : <div className="table-wrap kit-sostav"><table className="grid" aria-label="Состав проекта">
-      <thead><tr><th>КБ</th><th>Наименование</th><th className="num">Кол-во</th><th className="num">Позиций</th><th>КД</th><th>Техкарта</th><th>Этап</th><th>Проверка ТК</th>{canEdit && <th className="kb-act">Действия</th>}</tr></thead>
-      <tbody>{card.assemblies.map((assembly) => { const off = assembly.excluded; return <tr key={assembly.index} className={off ? "kb-off" : undefined}
-        title={off ? `${assembly.index} снята с заказа: ${exclusionText(off)}` : `Открыть генератор ${assembly.index}`} onClick={(event) => {
-        // Внутри строки свои кликабельные вещи — ссылка на КД, «＋ файл», выпадающие списки. Снятая КБ генератор не открывает.
-        if (off || (event.target as HTMLElement).closest("a, button, input, select, label")) return;
+  /** ТК одним словом, как в списке проектов: нет → черновик → не проверена / с погрешностями / проверена; слово открывает её. */
+  const tcCell = (assembly: KitsetAssembly) => {
+    const sheet = assembly.techcard;
+    if (!sheet || !hasSheet(assembly)) return <span className="muted">{sheet ? "не собрана" : "нет"}</span>;
+    const review = assembly.stage?.review;
+    const word = sheet.issued ? review?.value || "не проверена" : "черновик";
+    const title = [`${sheet.issued ? `ТК готова, ревизия ${sheet.revision}` : "Черновик ТК"} · ${sheet.stages} эт.`, review?.text].filter(Boolean).join(" · ");
+    if (assembly.excluded) return <span title={title}>{word}</span>;
+    return <><button type="button" className={`link-button now-link tone-${sheet.issued ? REVIEW_TONE[word] || "neutral" : "neutral"}`} aria-label={`ТК ${assembly.index}: ${word}`} title={title}
+      onClick={() => (sheet.issued ? openTc : openGen)(assembly.index)}>{word}</button>
+      {review?.text && word === "с погрешностями" && <div className="t-sub now-defects" title={review.text}>{review.text}</div>}</>;
+  };
+
+  /** «В работе» — запущено или отмечено «Начато» и ещё не на складе; ✎ — «Количества». Число ведёт в задание цеха, а если его
+   *  нет и число внесли вручную — в те же «Количества». */
+  const workCell = (assembly: KitsetAssembly, kb: ProjectNowKb | undefined) => {
+    const value = kb && kb.in_work !== null ? kb.in_work : assembly.stage?.progress?.counts.started;
+    const task = kb?.task_id;
+    const go = task ? () => goToSection("production", { task }) : editable(assembly) ? () => setProgressPick(assembly.index) : undefined;
+    const title = task ? (kb!.tasks > 1 ? `Заданий: ${kb!.tasks} — откроется первое` : "Открыть задание цеха") : go && "Отмечено вручную — открыть «Количества»";
+    return <span className="now-cell-act"><NumberLink value={value} title={title} go={go} />
+      {editable(assembly) && <button type="button" className="link-button now-pen" aria-haspopup="dialog" aria-label={`Количества ${assembly.index}`} title="Количества: начато, готово, на ОТК, ОТК прошло" onClick={() => setProgressPick(assembly.index)}>✎</button>}
+    </span>;
+  };
+
+  /** Уехало больше тиража — предупреждение у числа: тираж не тот или отправили лишнее, запрета нет. */
+  const sentCell = (assembly: KitsetAssembly, kb: ProjectNowKb) => {
+    const over = count(assembly.run) > 0 ? count(kb.sent) - count(assembly.run) : 0;
+    return <><NumberLink value={kb.sent} title="Открыть отправку" go={toShipment(kb.index, true)} />
+      {over > 0 && <span className="now-over" title={`Отгружено больше тиража на ${formatNumber(over)} шт`}>+{formatNumber(over)}</span>}</>;
+  };
+
+  const rowActions = (assembly: KitsetAssembly): RowAction[] => {
+    const index = assembly.index;
+    if (assembly.excluded) return canEdit ? [{ label: "Вернуть в заказ…", run: () => setOrderPick(index) }] : [];
+    const issued = Boolean(assembly.techcard?.issued);
+    const review = assembly.stage?.review?.value || "не проверена";
+    const files = kdCount(assembly);
+    const last = liveCount <= 1;
+    return [
+      ...(issued && hasSheet(assembly) ? [{ label: "Открыть ТК", run: () => openTc(index) }] : []),
+      ...(canGen ? [{ label: "Открыть генератор", run: () => openGen(index) }] : []),
+      ...(canEdit && issued ? card.review_values.filter((value) => value !== review)
+        .map((value, at) => ({ label: `Проверка ТК: ${value}${value === "с погрешностями" ? "…" : ""}`, run: () => void markKb(assembly, value), line: at === 0 })) : []),
+      ...(canEdit ? [{ label: "Количества…", run: () => setProgressPick(index), line: true }, { label: "Изменить тираж…", run: () => setRunPick(assembly) }] : []),
+      ...(canEdit || files ? [{ label: files ? `КД: ${kdCountLabel(assembly)}…` : "Добавить КД…", run: () => setKdPick(index) }] : []),
+      ...(canEdit ? [{ label: "Снять с заказа…", run: () => (last ? setLastKbInfo(true) : setOrderPick(index)), danger: !last, muted: last, line: true }] : []),
+    ];
+  };
+
+  type Column = { key: string; title: string; show?: boolean; numeric?: boolean; hint?: string; className?: string; cell: (assembly: KitsetAssembly, kb: ProjectNowKb | undefined) => ReactNode };
+  const manualWork = card.assemblies.some((assembly) => assembly.stage?.progress);
+  // Заголовки короткие (полное имя — в подсказке): на 1366 строка помещается без прокрутки вбок. `now-roomy` — с 1500 px, `now-widest` — с 1700 px
+  // (строки состава показывает «Спецификация»), `now-kd` — не на планшете: там КД — в «⋯».
+  const columns: Column[] = [
+    { key: "stage", title: "Этап", className: "now-group now-stage-cell", cell: (assembly) => stageCell(assembly) },
+    { key: "kit", title: "Комплектация", show: rights.kitting, hint: "Набрана ли КБ — то же слово, что у этапа проекта «КБ набрана»", cell: (_assembly, kb) => kitCell(kb) },
+    { key: "tc", title: "ТК", className: "now-tc", hint: "Техкарта: нет, черновик или выдана и как проверена; проверку ставит «⋯»", cell: (assembly) => tcCell(assembly) },
+    { key: "kd", title: "КД", className: "now-kd", hint: "Файлы КД и чертёж жгута", cell: (assembly) => assembly.excluded && !assembly.kd.length ? dash : kdCell(assembly) },
+    { key: "positions", title: "Позиций", numeric: true, className: "now-widest", hint: "Строк в спецификации КБ", cell: (assembly) => assembly.components.length || dash },
+    { key: "left", title: "Осталось", show: rights.shipping, numeric: true, className: "now-roomy now-group", hint: "Тираж минус сданное на склад готовой продукции",
+      cell: (assembly, kb) => kb ? <NumberLink value={Math.max(count(assembly.run) - count(kb.accepted), 0)} /> : dash },
+    { key: "in_work", title: "В работе", show: rights.work || canEdit || manualWork, numeric: true, hint: "Запущено в цех или отмечено «Начато» и ещё не принято на склад ГП (в цеху, в ОТК, ждёт приёмки)",
+      cell: (assembly, kb) => assembly.excluded ? dash : workCell(assembly, kb) },
+    { key: "accepted", title: "На ГП", show: rights.shipping, numeric: true, hint: "Сдано на склад готовой продукции всего — открывает доску приёмки",
+      cell: (_assembly, kb) => <NumberLink value={kb?.accepted} title="Открыть доску приёмки с производства" go={toIntake} /> },
+    { key: "defects", title: "Брак", show: rights.quality, numeric: true, hint: "Забраковано ОТК — открывает проект в ОТК",
+      cell: (_assembly, kb) => <NumberLink value={kb?.defects} title="Открыть проект в ОТК" go={() => goToSection("quality", { project: card.project })} /> },
+    { key: "waiting_pack", title: "Ждёт упаковки", show: rights.shipping, numeric: true, className: "now-two-lines", hint: "Принято на склад ГП и ещё не упаковано",
+      cell: (_assembly, kb) => <NumberLink value={kb?.waiting_pack} title="Открыть доску приёмки с производства" go={toIntake} /> },
+    { key: "packed", title: "Упаковано", show: rights.shipping, numeric: true, hint: "В отправках, ещё не уехало",
+      cell: (_assembly, kb) => <NumberLink value={kb?.packed} title="Открыть отправку" go={kb && toShipment(kb.index, false)} /> },
+    { key: "sent", title: "Отгружено", show: rights.shipping, numeric: true, cell: (assembly, kb) => kb ? sentCell(assembly, kb) : dash },
+  ];
+  const shown = columns.filter((column) => column.show !== false);
+  const classes = (column: Column) => [column.numeric && "num", column.className].filter(Boolean).join(" ") || undefined;
+
+  return <>
+    <input ref={fileRef} type="file" hidden data-testid="kd-file" accept={KD_ACCEPT} onChange={(event) => { void upload(event.target.files?.[0]); event.target.value = ""; }} />
+    {!card.assemblies.length ? <div className="empty">В проекте нет КБ — обновите проект из расчёта.</div> : <div className="table-wrap kit-sostav now-kbs"><table className="grid" aria-label="Где сейчас по КБ">
+      <thead><tr><th className="now-first">КБ</th><th>Наименование</th><th className="num">Тираж</th>
+        {shown.map((column) => <th key={column.key} className={classes(column)} title={column.hint}>{column.title}</th>)}
+        <th className="now-last"><span className="visually-hidden-text">Действия</span></th></tr></thead>
+      <tbody>{card.assemblies.map((assembly) => { const off = assembly.excluded; const kb = numbers.get(assembly.index); return <tr key={assembly.index} className={off ? "kb-off" : undefined}
+        title={off ? `${assembly.index} снята с заказа: ${exclusionText(off)}` : undefined} onClick={(event) => {
+        // Внутри строки свои кликабельные вещи — числа, КД, «⋯», выбор этапа. Снятая КБ генератор не открывает.
+        if (off || (event.target as HTMLElement).closest("a, button, input, select, label, [role=menu], [role=dialog]")) return;
         openGen(assembly.index);
       }}>
-        <td data-label="КБ"><strong className={off ? "kb-off-name" : undefined}>{assembly.index}</strong></td>
-        <td className="wrap" data-label="Наименование">{off ? <><span className="kb-off-name">{assembly.name}</span> <ExcludedMark index={assembly.index} excluded={off} /></> : assembly.name}</td>
-        <td className="num" data-label="Кол-во">{editable(assembly)
+        <td className="now-first" data-label="КБ"><strong className={off ? "kb-off-name" : undefined}>{assembly.index}</strong></td>
+        <td className="now-name" data-label="Наименование">{off ? <><span className="kb-off-name">{assembly.name}</span> <ExcludedMark index={assembly.index} excluded={off} /></> : assembly.name}</td>
+        <td className="num" data-label="Тираж">{editable(assembly)
           ? <button type="button" className="link-button kit-run-edit" aria-label={`Изменить тираж ${assembly.index}: ${assembly.run}`} title="Изменить тираж…"
-            onClick={() => setRunPick(assembly)}>{assembly.run} ✎</button>
-          : assembly.run}
+            onClick={() => setRunPick(assembly)}>{formatNumber(assembly.run)} <span className="now-pen">✎</span></button>
+          : formatNumber(assembly.run)}
           {assembly.run_manual && <span className="muted kit-run-manual" title="Тираж введён вручную — «Обновить из расчёта» его не меняет"> вручную</span>}</td>
-        <td className="num" data-label="Позиций">{assembly.components.length}</td>
-        <td data-label="КД">{off && !assembly.kd.length ? <span className="muted">—</span> : kdCell(assembly)}</td>
-        <td data-label="Техкарта">{assembly.techcard && assembly.techcard.stages > 0
-          ? off ? <span>{assembly.techcard.issued ? "готова" : "черновик"} · {assembly.techcard.stages} эт.</span> : <button className="link-button" onClick={() => (assembly.techcard!.issued ? openTc : openGen)(assembly.index)}>{assembly.techcard.issued ? "готова" : "черновик"} · {assembly.techcard.stages} эт.</button>
-          : <span className="muted">{assembly.techcard ? "не собрана" : "нет"}</span>}</td>
-        <td data-label="Этап">{stageCell(assembly)}
-          {assembly.stage?.progress && <div className="t-sub" style={{ fontVariantNumeric: "tabular-nums" }} aria-label={`Количества ${assembly.index}`}>
-            Начато: {assembly.stage.progress.counts.started ?? "—"} · Готово: {assembly.stage.progress.counts.done ?? "—"}<br />
-            На ОТК: {assembly.stage.progress.counts.qc ?? "—"} · ОТК прошло: {assembly.stage.progress.counts.passed ?? "—"}
-          </div>}
-        </td>
-        <td data-label="Проверка ТК">{reviewCell(assembly)}</td>
-        {canEdit && <td className="kb-act" data-label="Действия">
-          {editable(assembly) && <button type="button" className="link-button kb-act-button" aria-haspopup="dialog" aria-label={`Количества ${assembly.index}`}
-            onClick={() => setProgressPick(assembly.index)}>Количества</button>}
-          <button type="button" className="link-button kb-act-button" aria-haspopup="dialog"
-            aria-label={off ? `Вернуть ${assembly.index} в заказ` : `Снять ${assembly.index} с заказа`}
-            aria-disabled={!off && liveCount <= 1 ? true : undefined} title={!off && liveCount <= 1 ? LAST_KB_HINT : undefined}
-            onClick={() => (!off && liveCount <= 1 ? setLastKbInfo(true) : setOrderPick(assembly.index))}>{off ? "Вернуть в заказ…" : "Снять с заказа…"}</button></td>}
+        {shown.map((column) => <td key={column.key} className={classes(column)} data-label={column.title}>{column.cell(assembly, kb)}</td>)}
+        <td className="now-last"><RowMenu index={assembly.index} items={rowActions(assembly)} /></td>
       </tr>; })}</tbody>
     </table></div>}
     {kdAssembly && <KdFilesWindow project={card.project} assembly={kdAssembly} canEdit={editable(kdAssembly)} close={() => setKdPick(null)}
@@ -291,5 +426,5 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
         await reload();
         return result;
       }} onClose={() => setProgressPick(null)} />}
-  </div>;
+  </>;
 }

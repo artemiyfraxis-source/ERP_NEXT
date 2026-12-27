@@ -34,7 +34,7 @@ import { focusFirstMenuItem, menuArrowKeys, ProjectStatus } from "./ProjectStatu
 import { ProjectTrack } from "./ProjectTrack";
 export { journalText } from "./ProjectTrack";
 import { backToProjects, message, gone, openSection, projectsPlace, setCardTabInUrl, type Flash } from "./projectsShared";
-import { exclusionText, SostavTab } from "./ProjectSostavTab";
+import { exclusionText } from "./ProjectSostavTab";
 import { SupplyTab } from "./ProjectSupplyTab";
 import { IssueKitWindow, SpecTab } from "./ProjectSpecTab";
 import { canSendKb, specSaves } from "./projectSpecApi";
@@ -168,19 +168,19 @@ function refreshSummary(res: KitsetLoadResult): string {
   return `${res.notes && !res.notes.length ? "Расчёт прочитан, менять нечего" : "Обновлено из расчёта"}${counts}`;
 }
 
-type Tab = "now" | "sostav" | "supply" | "spec" | "gen" | "history" | `gen:${string}` | `tc:${string}` | `hn:${string}` | `rt:${string}`;
+type Tab = "now" | "supply" | "spec" | "gen" | "history" | `gen:${string}` | `tc:${string}` | `hn:${string}` | `rt:${string}`;
 
 /** Действия карточки, у каждого — свой итог: КД из папки, расчёт, папка, этап, отправка на комплектацию, вкладки. */
-type OutcomeKey = "kd" | "calc" | "folder" | "status" | "issue" | "sostav" | "spec" | "gen";
+type OutcomeKey = "kd" | "calc" | "folder" | "status" | "issue" | "now" | "spec" | "gen";
 type OutcomeTexts = Partial<Record<OutcomeKey, string>>;
 /** Чей это итог: имя действия стоит первым в ошибке и замечаниях, чтобы их не приняли за итог соседнего. */
 const OUTCOME_NAMES: Record<OutcomeKey, string> = {
   status: "Этап проекта", issue: "Отправить на комплектацию", calc: "Обновить из расчёта", kd: "Подтянуть КД", folder: "Папка проекта",
-  sostav: "Состав", spec: "Спецификация", gen: "Генератор",
+  now: "Где сейчас", spec: "Спецификация", gen: "Генератор",
 };
 const OUTCOME_KEYS = Object.keys(OUTCOME_NAMES) as OutcomeKey[];
 
-const TABS = /^(now|sostav|supply|spec|gen|history|(gen|tc|hn|rt):.+)$/;
+const TABS = /^(now|supply|spec|gen|history|(gen|tc|hn|rt):.+)$/;
 
 /** Одна вкладка на все КБ (PRJ-18): «ТК», «Чертёж», «Маршрут»; какая КБ открыта — в адресе (`tab=tc:5`) и в выборе КБ над содержимым. */
 const KB_TABS = [["tc", "ТК"], ["hn", "Чертёж"], ["rt", "Маршрут"]] as const;
@@ -212,7 +212,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   const [missing, setMissing] = useState(false);
   // Вкладка — в адресе (`&tab=spec`): F5 и ссылка открывают ту же вкладку.
   const [tab, setTabState] = useState<Tab>(() => {
-    // Старые ссылки на «Журнал» и «Трек» ведут в «Историю».
+    // Старые ссылки на «Журнал» и «Трек» ведут в «Историю», на «Состав» — в «Где сейчас» (одна таблица КБ).
     const wanted = ["journal", "track"].includes(projectsPlace().tab) ? "history" : projectsPlace().tab;
     return (TABS.test(wanted) ? wanted : "now") as Tab;
   });
@@ -406,7 +406,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   const tcTabs = liveAssemblies.filter((assembly) => assembly.techcard && assembly.techcard.stages > 0);
   const hnAssemblies = liveAssemblies.filter((assembly) => assembly.kd.some((document) => document.kind === "harness"));
   const tabs: Array<[Tab, string]> = [
-    ["now", "Где сейчас"], ["sostav", "Состав"], ["spec", "Спецификация"], ["supply", "Снабжение"],
+    ["now", "Где сейчас"], ["spec", "Спецификация"], ["supply", "Снабжение"],
     ...(canGen ? [[tab.startsWith("gen") ? tab : lastGen(), "Генератор"] as [Tab, string]] : []),
     ...(tcTabs.length || tab.startsWith("tc:") ? [[`tc:${tab.startsWith("tc:") ? tab.slice(3) : lastKb.current.tc || tcTabs[0]?.index || ""}` as Tab, "ТК"] as [Tab, string]] : []),
     // «Чертёж КБn» — редактор жгута в карточке: вкладка есть у позиции с привязанным чертежом и пока она открыта.
@@ -470,7 +470,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
         {primary && <button type="button" className="primary" onClick={primary.run}>{primary.label}</button>}
       </span>
     </header>
-    <ProjectFactsStrip now={now} customer={card.customer} delivery={seesShipping ? delivery : null} principal={principal}
+    <ProjectFactsStrip project={card.project} now={now} customer={card.customer} delivery={seesShipping ? delivery : null} principal={principal}
       openGenerator={canGen ? () => setTab(lastGen()) : undefined}
       editDeadline={canEdit ? () => setDeadlineOpen(true) : undefined}
       editDelivery={managesShipping && delivery?.length ? () => setDeliveryOpen(true) : undefined} />
@@ -499,9 +499,9 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
       {tabs.map(([key, label]) => { const on = KB_TABS.some(([kind]) => key.startsWith(`${kind}:`) && tab.startsWith(`${kind}:`)) || tab === key;
         return <button key={label} role="tab" aria-selected={on} className={on ? "on" : ""} onClick={() => setTab(key)}>{label}</button>; })}
     </div>
-    {tab === "now" && (now ? <ProjectNowTab now={now} canManage={managesShipping} permitPacking={() => setPermitting(true)} refreshKey={refreshKey} />
-      : <div className="empty">Загрузка…</div>)}
-    {tab === "sostav" && <SostavTab card={card} canEdit={canEdit} reload={load} setNote={outcome("sostav").done} setError={outcome("sostav").fail} setWarning={outcome("sostav").warn} openGen={openGen} openTc={(index) => setTab(`tc:${index}`)} openDrawing={(index) => setTab(`hn:${index}`)} />}
+    {tab === "now" && <ProjectNowTab card={card} now={now} canEdit={canEdit} canGen={canGen} canManage={managesShipping} permitPacking={() => setPermitting(true)} refreshKey={refreshKey}
+      reload={reloadAll} setNote={outcome("now").done} setError={outcome("now").fail} setWarning={outcome("now").warn}
+      openGen={openGen} openTc={(index) => setTab(`tc:${index}`)} openDrawing={(index) => setTab(`hn:${index}`)} />}
     {tab === "supply" && <SupplyTab project={card.project} canOrder={canEdit && canRequest} deadline={card.deadline}
       canSeeStock={canSee(principal, "warehouse") || canSee(principal, "fulfillment", "edit")} />}
     {specOpened.current && <div hidden={tab !== "spec"}>
@@ -523,7 +523,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     {tab.startsWith("hn:") && !offIndex(tab.slice(3)) && <div className="kit-pane kit-pane-harness">
       <Suspense fallback={<div className="empty">Загрузка редактора…</div>}>
         <HarnessPage key={tab} project={card.project} index={tab.slice(3)} canEdit={canEdit}
-          onBack={() => { setTab("sostav"); void load(); }} />
+          onBack={() => { setTab("now"); void load(); }} />
       </Suspense>
     </div>}
     {tab.startsWith("rt:") && !offIndex(tab.slice(3)) && <div className="kit-pane kit-pane-route">
