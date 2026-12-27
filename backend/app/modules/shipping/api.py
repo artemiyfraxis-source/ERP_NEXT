@@ -928,7 +928,8 @@ def add_shipment(
     ), uow_factory()))
     if isinstance(shipment, JSONResponse):
         return shipment
-    return {"shipment": _shipment_result(shipment), "warnings": _pickup_warnings(data, shipment.terms)}
+    return {"shipment": _shipment_result(shipment),
+            "warnings": [*_pickup_warnings(data, shipment.terms), *pickup_mentions(data, shipment.terms)]}
 
 
 def _command(shipment_id: UUID, payload: VersionPayload, principal: Principal, now: datetime) -> ShipmentCommand:

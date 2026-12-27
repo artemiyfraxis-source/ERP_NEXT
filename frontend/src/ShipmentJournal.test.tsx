@@ -27,7 +27,8 @@ afterEach(() => { cleanup(); setRightsPrincipal(null); vi.unstubAllGlobals(); vi
 const positions = () => screen.getAllByRole("row").filter((row) => !row.classList.contains("group-row") && row.querySelector('td[data-label="КБ"]'));
 const shipmentRows = () => screen.getAllByRole("row").filter((row) => row.classList.contains("dt-group-cells"));
 const cell = (row: HTMLElement, title: string) => row.querySelector(`td[data-label="${title}"]`)!;
-const show = (shipments = [shipment]) => render(<JournalView shipments={shipments} />);
+let opened: ReturnType<typeof vi.fn<(shipment: Shipment) => void>>;
+const show = (shipments = [shipment]) => { opened = vi.fn(); return render(<JournalView shipments={shipments} onOpen={opened} />); };
 /** Включить колонки, скрытые по умолчанию («Колонки»). */
 const reveal = (...titles: string[]) => {
   fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
@@ -52,7 +53,7 @@ it("shows one immediately visible row per position with separate shipping values
   expect(rows.every((row) => !row.hasAttribute("aria-expanded"))).toBe(true);
   expect(screen.queryByRole("button", { name: /раскрыть|Excel по позициям/i })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Excel" })).toBeInTheDocument();
-  // Одна кнопка «Данные отправки» на отправку (её название в строке отправки), у позиций кнопок нет.
+  // Одна ссылка на карточку у отправки (её название в строке отправки), у позиций кнопок нет.
   expect(within(rows[0]).queryByRole("button")).toBeNull();
   expect(screen.queryByRole("button", { name: "Данные" })).not.toBeInTheDocument();
 });
@@ -113,7 +114,7 @@ it("shows missing required tracking in its shipment cell and opens with the key 
   expect(cell(positions()[0], "Трек")).toBeEmptyDOMElement();
   // Статус, дата, № УПД и трек — сразу на виду, без прокрутки вбок (владелец, обход 08.12).
   const headers = screen.getAllByRole("columnheader").map((header) => header.textContent ?? "").filter(Boolean);
-  expect(headers).toEqual(["КБ", "Наименование", "Статус", "Отгружена", "Кол-во", "ГРН", "№ УПД", "Трек", "Организация"]);
+  expect(headers).toEqual(["КБ", "Наименование", "Этап", "Отгружена", "Кол-во", "ГРН", "№ УПД", "Трек", "Организация"]);
   // Редкие и повторяющиеся колонки — в «Колонках».
   fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
   for (const title of ["В заказе", "Отгружено", "Недогруз", "Места", "Пломбы", "Получатель", "Телефон", "Адрес", "УПД", "Дата УПД", "Файл УПД", "PL", "DN", "Создана", "Срок"]) {
@@ -130,18 +131,32 @@ it("shows the position quantity with its unit and marks a short shipment", () =>
   expect(cell(full, "Кол-во").querySelector(".tone-warn")).toBeNull();
 });
 
-it("opens shipment data from its number with no editing or history correction authority", () => {
+it("the shipment's name opens its card on the page: the journal has no window of its own", () => {
   show();
-  fireEvent.click(within(shipmentRows()[0]).getByRole("button", { name: "Данные отправки 100К.1 · КБ1, КБ2 · PL-1" }));
-  const data = within(screen.getByRole("dialog", { name: "Данные отправки 100К.1 · КБ1, КБ2 · PL-1" }));
-  expect(data.getByRole("textbox", { name: "№ УПД" })).toHaveAttribute("readonly");
-  expect(data.queryByRole("button", { name: /Сохранить|Исправить историю/ })).not.toBeInTheDocument();
+  fireEvent.click(within(shipmentRows()[0]).getByRole("button", { name: "Открыть 100К.1 · КБ1, КБ2 · PL-1" }));
+  expect(opened).toHaveBeenCalledWith(shipment);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("«Этап» — the word and the colour of the board; the record status stays in its own hidden column and in Excel", () => {
+  const packed = { ...shipment, id: "s2", pl_number: "PL-2", shipped_at: null, status: "Упакована" };
+  show([packed, { ...packed, id: "s3", pl_number: "PL-3", ready_to_ship: true }, { ...shipment, id: "s4", pl_number: "PL-4", status: "Закрыта" }]);
+  const stage = Object.fromEntries(shipmentRows().map((row) => [cell(row, "Наименование").textContent!.split(" · ").at(-1), cell(row, "Этап").textContent]));
+  expect(stage).toEqual({ "PL-2": "Упаковано", "PL-3": "На отгрузку", "PL-4": "Отгружено" });
+  expect(screen.getByRole("table").textContent).not.toMatch(/Упакована|Закрыта/);
+  reveal("Статус отправки");
+  expect(shipmentRows().map((row) => cell(row, "Статус отправки").textContent).sort()).toEqual(["Закрыта", "Упакована", "Упакована"]);
+});
+
+it("the chips count shipments, not their positions", () => {
+  show([shipment, { ...shipment, id: "s2", status: "Упакована", shipped_at: null }]);
+  for (const name of ["Все · 2", "Не уехали · 1", "Отгружены · 1", "Частичные · 1"]) expect(screen.getByRole("button", { name })).toBeInTheDocument();
 });
 
 it("a linked shipment is shown alone with its status, no invented position, and a way back to the whole journal", () => {
   const showAll = vi.fn();
   const empty = { ...shipment, status: "Отменена", lines: [] };
-  render(<JournalView shipments={[empty]} selectedShipment={empty} onShowAll={showAll} />);
+  render(<JournalView shipments={[empty]} selectedShipment={empty} onShowAll={showAll} onOpen={vi.fn()} />);
   expect(screen.getByText("PL-1")).toBeInTheDocument();
   expect(screen.getByText("Отменена", { selector: ".status-chip" })).toBeInTheDocument();
   expect(screen.getByText(/В отгрузке нет позиций/)).toBeInTheDocument();
@@ -234,6 +249,7 @@ it("exports one populated record per KB including hidden project and shipment fi
   // Кнопки — не данные: «Действие» / «Данные отправки» в файл не попадают.
   expect(header).not.toContain("Действие");
   expect(text).not.toContain("Данные отправки");
+  expect(records.map((record) => [record[header.indexOf("Этап")], record[header.indexOf("Статус отправки")]])).toEqual([["Отгружено", "Отгружена"], ["Отгружено", "Отгружена"]]);
   for (const record of records) {
     for (const [title, value] of Object.entries({ Проект: "100К.1", Заказчик: "Заказчик", Отправка: "100К.1 · КБ1, КБ2 · PL-1", Организация: "Организация", ТК: "СДЭК", Телефон: " +7 123", Адрес: "Тула",
       Создана: "01.11.2026", Срок: "08.11.2026", Отгружена: "10.11.2026", "Дата УПД": "01.11.2026", "Дата упаковки": "01.11.2026", "Файл УПД": new URL("/file", window.location.origin).href })) {
@@ -242,20 +258,17 @@ it("exports one populated record per KB including hidden project and shipment fi
   }
 });
 
-it("never shows the internal ОТГ number in the journal or in the shipment data window", () => {
+it("never shows the internal ОТГ number in the journal", () => {
   show();
-  expect(document.body.textContent).not.toContain("ОТГ-");
-  fireEvent.click(within(shipmentRows()[0]).getByRole("button", { name: /^Данные отправки/ }));
-  expect(screen.getByRole("dialog", { name: /^Данные отправки 100К\.1/ })).toBeInTheDocument();
   expect(document.body.textContent).not.toContain("ОТГ-");
 });
 
-it("keeps the way into shipment data when both «Наименование» and «Отправка» are hidden", () => {
+it("keeps the way into the shipment card when both «Наименование» and «Отправка» are hidden", () => {
   show();
   reveal("Наименование");
   expect(cell(shipmentRows()[0], "Наименование")).toBeNull();
-  fireEvent.click(within(shipmentRows()[0]).getByRole("button", { name: "Данные отправки 100К.1 · КБ1, КБ2 · PL-1" }));
-  expect(screen.getByRole("dialog", { name: "Данные отправки 100К.1 · КБ1, КБ2 · PL-1" })).toBeInTheDocument();
+  fireEvent.click(within(shipmentRows()[0]).getByRole("button", { name: "Открыть 100К.1 · КБ1, КБ2 · PL-1" }));
+  expect(opened).toHaveBeenCalledOnce();
 });
 
 it("is a view of the page, not a window: a region with its table, no «×»", () => {

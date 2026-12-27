@@ -58,6 +58,53 @@ describe("IntakeShipmentInfo", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("распознать не удалось");
   });
 
+  describe("несколько файлов — листы одной УПД", () => {
+    const pdf = (name: string) => new File(["%PDF"], name, { type: "application/pdf" });
+    const choose = (...files: File[]) => fireEvent.change(screen.getByLabelText("Файл УПД PL1"), { target: { files } });
+    let read: number; let refuse: string;
+    beforeEach(() => {
+      read = 0; refuse = "";
+      const plain = vi.mocked(fetch).getMockImplementation()!;
+      vi.mocked(fetch).mockImplementation(async (input, init) => {
+        const url = String(input);
+        const answer = await plain(input, init);
+        if (url.endsWith("/upd-scan/file")) { read += 1; return read === 2 && refuse ? json({ detail: refuse }, 422) : json({ id: `j${read}`, status: "done", result: { scan_file: `s${read}.pdf`, recognised: { upd_number: "", upd_date: "", invoice_number: "" } } }); }
+        if (url.endsWith("/upd-scan/merge")) return json({ id: "m", status: "done", result: { scan_file: "whole.pdf", recognised: { upd_number: "498", upd_date: "2026-11-28", invoice_number: "" } } });
+        return answer;
+      });
+    });
+
+    it("читаются по порядку, склеиваются, и в отправку ложится целый документ", async () => {
+      const onShipment = vi.fn();
+      show({ ...base, upd_number: "" } as DispatchShipment, onShipment);
+      expect(screen.getByLabelText("Файл УПД PL1")).toHaveAttribute("multiple");
+      choose(pdf("1.pdf"), pdf("2.pdf"));
+      await waitFor(() => expect(onShipment).toHaveBeenCalledOnce());
+      expect(calls.map((call) => call.url.split("/").at(-1))).toEqual(["file", "file", "merge", "apply"]);
+      expect(calls[2].body).toEqual({ files: ["s1.pdf", "s2.pdf"] });
+      expect(calls[3].body).toMatchObject({ version: 3, scan_file: "whole.pdf", upd_number: "498", number: "replace" });
+    });
+
+    it("лист — не УПД: слова сервера с номером листа, в отправку не легло ничего; файл ЭДО среди листов — отказ до запросов", async () => {
+      refuse = "Скан УПД — файл PDF, JPG или PNG";
+      const onShipment = vi.fn();
+      show(base, onShipment);
+      choose(pdf("1.pdf"), new File(["x"], "заметка.txt"));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Лист 2 из 2 «заметка.txt»: Скан УПД — файл PDF, JPG или PNG. Файл не приложен");
+      expect(calls.some((call) => /merge|apply|upd-files/.test(call.url))).toBe(false);
+      calls = [];
+      choose(pdf("1.pdf"), new File(["<x/>"], "upd.xml", { type: "text/xml" }));
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Файл ЭДО — целый документ: выберите один файл"));
+      expect(calls).toEqual([]);
+      expect(onShipment).not.toHaveBeenCalled();
+    });
+
+    it("у «ЭДО» файл один: листов у него нет", () => {
+      show({ ...base, upd_type: "ЭДО" } as DispatchShipment);
+      expect(screen.getByLabelText("Файл УПД PL1")).not.toHaveAttribute("multiple");
+    });
+  });
+
   it("another typed № asks before it is replaced: «Оставить» sends number keep", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(false);
     const onShipment = vi.fn();

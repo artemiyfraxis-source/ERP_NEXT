@@ -6,13 +6,16 @@ import { formatDay } from "./format";
 import { shortOrgName } from "./orgName";
 import { normalizePhone, trackWarning } from "./phone";
 import type { DispatchShipment } from "./productionIntakeApi";
-import { recentShipment } from "./intakeStages";
+import { useFieldGuard, useFocusAfterRefusal } from "./InlineField";
 import { compareShipments } from "./shipmentOrder";
 import { editableKeys, PartialSaveError, saveShipment, type DraftKey } from "./shipmentSaves";
 import { DASH, DashButton, attachUpdFile, UPD_TYPES, filledText, updLabel } from "./ShipmentData";
 import { shipmentGapCells } from "./intakeBoard";
+import { matchesShipment } from "./shipmentSearch";
+import { ShipmentStageChip } from "./ShipmentStageChip";
 import { shipmentTitle } from "./shipmentTitle";
 import { useConfirm } from "./useConfirm";
+import "./intakeCardWindow.css";
 
 /* «Данные отправок» (владелец 02.12.2026): одна строка — одна отправка, одна ячейка — одно значение. Чего не хватает —
    тёплая ячейка «внести» / «загрузить»: щелчок открывает поле прямо в ячейке, Enter сохраняет, Esc отменяет, Tab ведёт к
@@ -56,6 +59,8 @@ export function GapCell({ label, kind = "text", options = [], value, dash, fileL
   // Esc закрывает поле раньше его blur; закрытое поле не сохраняется.
   const closed = useRef(!autoOpen);
   const text = empty ?? (kind === "file" ? "загрузить" : "внести");
+  useFieldGuard(open && kind !== "file" && (Boolean(error) || (!busy && draft.trim() !== value.trim())), label);
+  const field = useFocusAfterRefusal(open ? error : "");
 
   const close = () => { closed.current = true; setOpen(false); setError(""); };
   const send = async (next: string, after?: () => void) => {
@@ -89,18 +94,19 @@ export function GapCell({ label, kind = "text", options = [], value, dash, fileL
   }
 
   const keys = (event: React.KeyboardEvent<HTMLElement>) => {
-    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!busy) close(); }  // ушедшее на сервер не отменить
     else if (event.key === "Enter") { event.preventDefault(); void send(draft); }
     else if (event.key === "Tab" && !event.shiftKey && onNext) { event.preventDefault(); void send(draft, onNext); }
   };
-  const common = { "aria-label": label, value: draft, disabled: busy, autoFocus: true, onKeyDown: keys, maxLength: kind === "select" ? undefined : maxLength,
+  // На время записи поле только не правится: выключенное теряет курсор, и Esc закрывал всё окно.
+  const common = { ref: field, "aria-label": label, value: draft, "aria-invalid": error ? true as const : undefined, autoFocus: true, onKeyDown: keys,
     onBlur: () => { if (!closed.current && kind !== "select" && draft.trim() !== value.trim()) void send(draft); else if (!closed.current && kind !== "select") close(); } };
   return <span className="gap-cell-box gap-cell-open">
     {kind === "select"
-      ? <select {...common} onChange={(event) => { setDraft(event.target.value); if (event.target.value) void send(event.target.value); }}>
+      ? <select {...common} disabled={busy} onChange={(event) => { setDraft(event.target.value); if (event.target.value) void send(event.target.value); }}>
         {options.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
         {draft && !options.some(([key]) => key === draft) && <option value={draft}>{draft}</option>}</select>
-      : <input {...common} type={kind === "date" ? "date" : kind} onChange={(event) => { setDraft(event.target.value); setError(""); }} />}
+      : <input {...common} readOnly={busy} maxLength={maxLength} type={kind === "date" ? "date" : kind} onChange={(event) => { setDraft(event.target.value); setError(""); }} />}
     {dash !== undefined && <DashButton label={label} text={hook ? (dash === DASH ? "нет данных" : "без УПД") : ""} title={dash === DASH ? undefined : "УПД нет — отправляем без него"} onClick={() => void send(dash)} />}
     {!error && kind !== "select" && warn?.(draft) && <span className="inline-field-warning tone-warn" role="status">{warn(draft)}</span>}
     {error && <span className="inline-field-error" role="alert">{error}</span>}
@@ -128,7 +134,13 @@ const FIELDS: Field[] = [
   { key: "track_number", title: "Трек-номер", head: "Трек", draft: "track_number", kind: "text", dash: DASH, maxLength: 40 },
 ];
 
-const SHOWN = ["Собрана", "Упакована", "Отгружена"];
+/** Какие отправки видны: где не хватает того, что вносит этот человек; все незакрытые; вместе с закрытыми. */
+type View = "mine" | "open" | "all";
+const VIEWS: ReadonlyArray<readonly [View, string, string]> = [
+  ["mine", "Мои действия", "Отправки, где не хватает данных, которые вносите вы"],
+  ["open", "Открытые", "Незакрытые отправки, сколько бы времени ни прошло"],
+  ["all", "Все", "Вместе с закрытыми; без отменённых"],
+];
 
 export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
   shipments: DispatchShipment[];
@@ -138,8 +150,6 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
 }) {
   const canEdit = rights.canManage || rights.canWarehouse;
   const [query, setQuery] = useState("");
-  const [mine, setMine] = useState(canEdit);
-  const [all, setAll] = useState(false);
   const [editing, setEditing] = useState<{ id: string; field: string } | null>(null);
   // Ответ сервера на правку приходит раньше перечитанного списка: до него сохраняем поверх свежей версии.
   const [local, setLocal] = useState<Record<string, DispatchShipment>>({});
@@ -154,27 +164,23 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
   const [confirm, confirmWindow] = useConfirm();
   /** Пробелы отправки, которые может закрыть этот человек. */
   const myGaps = (shipment: DispatchShipment) => shipmentGapCells(shipment).filter((gap) => (gap.role === "manager" ? rights.canManage : rights.canWarehouse));
-  const inView = (shipment: DispatchShipment) => {
-    if (shipment.status === "Закрыта" ? !all : !(shipment.status === "Отгружена" ? all || recentShipment(shipment) : SHOWN.includes(shipment.status))) return false;
-    return !(mine && canEdit && !kept[shipment.id] && !myGaps(shipment).length);
-  };
+  // Давняя отгрузка без файла или трека тоже ждёт: срока у незакрытой нет.
+  const isOpen = (shipment: DispatchShipment) => !["Закрыта", "Отменена"].includes(shipment.status);
+  const belongs = (shipment: DispatchShipment, view: View) => view === "all" ? shipment.status !== "Отменена"
+    : view === "open" ? isOpen(shipment) : Boolean(kept[shipment.id]) || (isOpen(shipment) && myGaps(shipment).length > 0);
+  // Внести нечего — человек сразу видит открытые отправки, а не пустую таблицу. Дальше вид выбирает он сам.
+  const [view, setView] = useState<View>(() => canEdit && shipments.some((shipment) => belongs(shipment, "mine")) ? "mine" : "open");
+  const inView = (shipment: DispatchShipment) => belongs(shipment, view);
+  const views = VIEWS.filter(([key]) => key !== "mine" || canEdit);
 
   const rows = useMemo(() => {
-    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-    return shipments.map(fresh).filter((shipment) => {
-      if (!inView(shipment)) return false;
-      if (!words.length) return true;
-      const haystack = [shipment.lines.map((line) => line.project).join(" "), shipment.pl_number, shipment.dn_number, shipment.number, shipment.upd_number,
-        shipment.receiver, shipment.contact, shipment.customer].join(" ").toLowerCase();
-      return words.every((word) => haystack.includes(word));
-    }).sort(compareShipments);
+    return shipments.map(fresh).filter((shipment) => inView(shipment) && matchesShipment(shipment, query)).sort(compareShipments);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shipments, local, kept, query, mine, all, canEdit, rights.canManage, rights.canWarehouse]);
+  }, [shipments, local, kept, query, view, canEdit, rights.canManage, rights.canWarehouse]);
 
-  // Чего не хватает — первыми колонками после «Стадии»: на 16" до них не прокручивать вбок. Колонка, ставшая первой, не
+  // Чего не хватает — первыми колонками после «Этапа»: на 16" до них не прокручивать вбок. Колонка, ставшая первой, не
   // уезжает, когда её заполнили (видно, что сохранилось), до смены чипов; поиск порядок не меняет.
   const front = useRef({ view: "", fields: new Set<string>() });
-  const view = `${mine}:${all}`;
   if (front.current.view !== view) front.current = { view, fields: new Set() };
   for (const shipment of shipments.map(fresh).filter(inView)) for (const gap of myGaps(shipment)) if (gap.field) front.current.fields.add(gap.field);
   const columns = [...FIELDS.filter((field) => front.current.fields.has(field.key)), ...FIELDS.filter((field) => !front.current.fields.has(field.key))];
@@ -246,7 +252,7 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
       : field.key === "carrier" ? shipmentCarrierText(shipment).replace(/^—$/, "")
       : field.key === "upd_url" ? "" : String(shipment[field.key as keyof DispatchShipment] ?? "");
     if (field.key === "upd_url") return shipment.upd_url
-      ? <a href={shipment.upd_url} target="_blank" rel="noreferrer" aria-label={`Открыть файл УПД ${shipmentTitle(shipment)}`}>Открыть файл</a> : <span className="muted">—</span>;
+      ? <a className="link-button" href={shipment.upd_url} target="_blank" rel="noreferrer" aria-label={`Открыть файл УПД ${shipmentTitle(shipment)}`}>Открыть файл</a> : <span className="muted">—</span>;
     if (!filledText(value, field.key !== "upd_number")) return <span className="muted">—</span>;
     const auto = fromFile[shipment.id] && (field.key === "upd_number" || field.key === "upd_date");
     const warning = field.key === "track_number" ? trackWarning(value) : "";
@@ -272,9 +278,9 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
 
   return <section className="sd-table" aria-label="Данные отправок">
     <div className="sd-tools">
-      <input className="sd-search" type="search" placeholder="Проект, PL, № УПД, получатель" aria-label="Поиск по данным отправок" value={query} onChange={(event) => setQuery(event.target.value)} />
-      {canEdit && <button type="button" className={mine ? "board-chip on" : "board-chip"} aria-pressed={mine} onClick={() => setMine(!mine)}>Мои действия</button>}
-      <button type="button" className={all ? "board-chip on" : "board-chip"} aria-pressed={all} onClick={() => setAll(!all)}>Все отправки</button>
+      <input className="sd-search" type="search" placeholder="Проект, КБ, ГРН, PL, УПД, получатель, трек" aria-label="Поиск по данным отправок" value={query} onChange={(event) => setQuery(event.target.value)} />
+      <span className="sd-views" role="group" aria-label="Какие отправки">{views.map(([key, title, hint]) => <button key={key} type="button" className={view === key ? "board-chip on" : "board-chip"}
+        aria-pressed={view === key} title={hint} onClick={() => setView(key)}>{title} · {shipments.map(fresh).filter((shipment) => belongs(shipment, key)).length}</button>)}</span>
       <span className="muted sd-count">{rows.length} шт.</span>
     </div>
     <p className="sd-legend"><span className="sd-swatch" />не хватает — нажмите на ячейку и впишите, или «—», если данных нет</p>
@@ -283,18 +289,20 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
     <ServerSaid {...result} />
     {note && <p className="sd-legend" role="status">{note}</p>}
     {rows.length === 0
-      ? <div className="empty">{mine && canEdit ? "Для вас внести нечего. Нажмите «Все отправки», чтобы увидеть остальные." : "Отправок нет."}</div>
+      ? <div className="empty">{query.trim() ? <>Ничего не найдено · <button type="button" className="link-button" onClick={() => setQuery("")}>Сбросить поиск</button></>
+        : view === "mine" ? <>Для вас внести нечего · <button type="button" className="link-button" onClick={() => setView("open")}>Показать открытые</button></>
+          : view === "open" ? "Открытых отправок нет." : "Отправок нет."}</div>
       : <div className="table-scroll"><table className="sd-grid">
-        <thead><tr><th className="sd-pin sd-pin-1">Проект</th><th className="sd-pin sd-pin-2">PL</th><th>Стадия</th>
+        <thead><tr><th className="sd-pin sd-pin-1">Проект</th><th className="sd-pin sd-pin-2">PL</th><th>Этап</th>
           {columns.map((field) => <th key={field.key} title={field.head ? field.title : undefined}>{field.head ?? field.title}</th>)}</tr></thead>
         <tbody>{rows.map((shipment) => {
           const projects = [...new Set(shipment.lines.map((line) => line.project))].join(", ");
           return <tr key={shipment.id} className={shipment.status === "Закрыта" ? "sd-closed" : undefined}>
           <td className="sd-pin sd-pin-1" title={projects || undefined}><strong>{projects || "—"}</strong></td>
-          <td className="sd-pin sd-pin-2">{onOpen && shipment.pl_number
-            ? <button type="button" className="link-button" aria-label={`Открыть ${shipmentTitle(shipment)}`} onClick={() => onOpen(shipment)}>{shipment.pl_number}</button>
+          <td className="sd-pin sd-pin-2">{onOpen
+            ? <button type="button" className="link-button" aria-label={`Открыть ${shipmentTitle(shipment)}`} onClick={() => onOpen(shipment)}>{shipment.pl_number || "без PL"}</button>
             : shipment.pl_number || <span className="muted">—</span>}</td>
-          <td>{shipment.status}</td>
+          <td><ShipmentStageChip shipment={shipment} /></td>
           {columns.map((field) => cell(shipment, field))}
         </tr>;
         })}</tbody>

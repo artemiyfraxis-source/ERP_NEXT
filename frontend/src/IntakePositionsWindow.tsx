@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { failureText, shippingApi, type ItemAddressee, type ProjectAddressee, type ProjectForecast, type Shipment } from "./api";
 import { cellContent, DataTable, type DataColumn } from "./DataTable";
-import { stageLabel, type DispatchStage } from "./dispatchStage";
+import { NOT_PICKED, shipmentStageHint, stageLabel, type DispatchStage } from "./dispatchStage";
 import { actShares, dataRows, type DataRow } from "./dispatchPositionRows";
 import { isPickupShipment, needsTrack, termsText } from "./carriers";
 import { formatDay, formatNumber, NBSP } from "./format";
@@ -17,7 +17,6 @@ import { shipmentSearch } from "./shipmentSearch";
 import { fileLink, serverDay } from "./ShipmentJournal";
 import { openShippingForms } from "./shippingPrint";
 import { StatusChip } from "./StatusChip";
-import type { Tone } from "./statusTone";
 
 /* «Журнал → По позициям» «Приёмки с производства» (23.12.2026; с 27.11 было окном «Все позиции (Excel)»): бывшая
    страница «Данные отправок» одной таблицей — все КБ проектов и все отправки, колонки двух прежних экранов без повторов, фильтры колонок, поиск и
@@ -51,8 +50,7 @@ export function grnText(row: DataRow, source?: IntakeRow, shipments: Shipment[] 
   return list.length ? list.join(", ") : row.grn;
 }
 
-const rowStageLabel = (row: DataRow) => row.stage === null && row.shipment?.status !== "Отменена" ? "Не набрано" : stageLabel(row.stage);
-const STAGE_TONE: Record<DispatchStage, Tone> = { waiting: "neutral", production: "info", ready: "info", accepted: "warning", packed: "warning", to_ship: "info", shipped: "success" };
+const rowStageLabel = (row: DataRow) => row.stage === null && row.shipment?.status !== "Отменена" ? NOT_PICKED : stageLabel(row.stage);
 const deciding = (row: DataRow) => !row.shipment && (row.stage === "ready" || row.stage === "accepted");
 
 export interface PositionsProps {
@@ -64,7 +62,7 @@ export interface PositionsProps {
   canEdit: boolean;
   /** Открыть отправку или данные проекта этой строки (окно доски). */
   onOpen: (row: DataRow) => void;
-  /** «Изменить» у строки проекта без отправки: доставка этой КБ. */
+  /** Строка КБ без отправки: доставка этой КБ. */
   onEditDelivery: (project: string, items: ItemAddressee[]) => void;
   /** Ширина страницы при открытии вида; без неё — как на широком экране. */
   room?: number;
@@ -156,22 +154,19 @@ export function IntakePositions({ shipments, intake, addressees, itemAddressees,
     return [...new Set(gaps)].filter((gap) => !/^(условия доставки|способ доставки|организация|получатель|телефон(?: получателя)?|адрес(?: доставки)?|тк|перевозчик|трек(?:-номер)?|(?:вариант|тип|номер|№|дата|файл) упд)$/i.test(gap)).join(", ");
   };
   const link = (row: DataRow) => `${row.project} ${row.item_index}`;
+  /** Щелчок по строке открывает то, о чём она: отправку — карточкой, КБ без отправки — доставкой этой КБ. */
+  const openRow = (row: DataRow) => {
+    const item = !row.shipment && canEdit ? itemOf(row) : undefined;
+    if (item) onEditDelivery(row.project, [item]); else onOpen(row);
+  };
   const ALL: DataColumn<DataRow>[] = [
-    { key: "open", title: "Действие", value: () => "", width: 104,
-      render: (row) => <button type="button" className="secondary small" aria-label={`Открыть ${link(row)}`}
-        onClick={(event) => {
-          event.stopPropagation();
-          // Строка без отправки показывает доставку этой КБ — «Изменить» правит её, а не карточку проекта.
-          const item = !row.shipment && canEdit ? itemOf(row) : undefined;
-          if (item) onEditDelivery(row.project, [item]); else onOpen(row);
-        }}>{canEdit ? "Изменить" : "Открыть"}</button> },
     { key: "project", title: "Проект", value: (row) => row.project, width: 112 },
     { key: "customer", title: "Заказчик", value: (row) => row.customer, filter: true, width: 120, wrap: true, maxWidth: 140 },
     { key: "kb", title: "КБ", value: (row) => row.item_index, width: 56 },
     { key: "name", title: "Наименование", value: (row) => row.name, grow: true, minWidth: layout.nameWidth, maxWidth: 176, wrap: true,
       render: (row) => <span title={row.name}>{row.name}</span> },
     { key: "status", title: "Этап", hint: "Этап позиции", value: rowStageLabel, filter: true, width: 100,
-      render: (row) => <StatusChip tone={row.stage ? STAGE_TONE[row.stage] : "neutral"}>{rowStageLabel(row)}</StatusChip> },
+      render: (row) => <StatusChip status={rowStageLabel(row)} title={row.shipment ? shipmentStageHint(row.shipment) : undefined} /> },
     { key: "quantity", title: "Кол-во", value: (row) => row.quantity, numeric: true, width: 80, render: qty },
     { key: "term", title: "Срок", value: deadlineOf, width: 88, render: (row) => formatDay(deadlineOf(row)) || "—", exportValue: (row) => serverDay(deadlineOf(row)) },
     { key: "forecast", title: "Прогноз готовности", value: (row) => forecastOf(row)?.ready, width: 96, exportValue: (row) => serverDay(forecastOf(row)?.ready),
@@ -216,18 +211,17 @@ export function IntakePositions({ shipments, intake, addressees, itemAddressees,
       render: (row) => trackGaps(row) ? <span className="tone-warn">{trackGaps(row)}</span> : null },
   ];
   const HIDDEN = new Set(["customer", "address", "dn", "phone", "upd", "contact", "updDate", "updFile", "sequence", "shipmentStatus", "ordered", "launched", "rest", "grn", "createdAt", "shippedAt", "trackGaps", ...layout.hidden]);
-  // «Действие» (ключ «open» — новый, его нет в сохранённых порядках колонок: у кого они есть, кнопка встаёт первой) — кнопка, не данные: в Excel её нет и когда она видна.
-  const columns = ALL.map((column) => ({ ...column, hidden: HIDDEN.has(column.key), export: column.key !== "open",
+  const columns = ALL.map((column) => ({ ...column, hidden: HIDDEN.has(column.key), export: true,
     render: column.render ?? ((row: DataRow) => cellContent(column, column.value(row))) }));
 
   return <section ref={box} className="intake-journal intake-positions" onInput={(event) => { if (event.target instanceof HTMLInputElement && event.target.type === "search") typed.current = event.target.value; }}>
       <div className="intake-journal-tools">{tools}
         <button type="button" className={onlyGaps ? "board-chip on" : "board-chip"} aria-pressed={onlyGaps} onClick={() => setOnlyGaps(!onlyGaps)}>Только с пробелами</button>
-        {shipments.length >= 200 && <span className="muted">Загружены последние 200 отправок</span>}
+        {shipments.filter((shipment) => ["Закрыта", "Отменена"].includes(shipment.status)).length >= 200 && <span className="muted">Закрытые и отменённые — последние 200</span>}
       </div>
       {error && <div className="error-banner" role="alert">{error}</div>}
       <DataTable key={layout.key} initialQuery={typed.current} label="Все позиции" storageKey={layout.key} rows={rows} columns={columns} rowKey={(row) => row.id}
-        rowLabel={link} onRowClick={onOpen} exportName="Все позиции"
+        rowLabel={link} onRowClick={openRow} exportName="Все позиции"
         searchPlaceholder="Проект, КБ, наименование, ГРН, организация, получатель, УПД, PL или трек"
         searchText={(row) => row.shipment ? shipmentSearch({ ...row.shipment,
           lines: row.shipment.lines.filter((line) => row.id === `${row.shipment!.id}:${line.id}`),
