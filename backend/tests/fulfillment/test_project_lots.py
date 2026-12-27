@@ -72,14 +72,14 @@ def put_lots(factory, *lots: StockLot) -> None:
         uow.commit()
 
 
-def create(client, purpose: str, *lines: tuple[str, str, str]) -> dict:
+def create(client, purpose: str, *lines: tuple[str, str, str], unit: str = "шт") -> dict:
     response = client.post(
         "/api/issues",
         headers={"Idempotency-Key": f"test-{uuid4()}"},
         json={
             "purpose": purpose,
             "deadline": "2026-10-20",
-            "lines": [{"article": article, "name": name, "unit": "шт", "requirement": need}
+            "lines": [{"article": article, "name": name, "unit": unit, "requirement": need}
                       for article, name, need in lines],
         },
     )
@@ -388,9 +388,10 @@ def test_off_book_quantity_covering_the_whole_wait_marks_every_line(api):
 
 def test_off_book_quantity_splits_the_line_where_it_runs_out_and_the_rest_waits(api):
     client, factory = api
-    kb3 = create(client, "728К.2 · КБ3 · Жгут", ("КД-1", "Разъём", "5"))
-    kb2 = create(client, "728К.2 · КБ2 · Жгут", ("КД-1", "Разъём", "3"), ("КД-2", "Провод", "2"))
-    kb1 = create(client, "728К.2 · КБ1 · Жгут", ("КД-1", "Разъём", "4"))
+    # Метры: дробь отмечают только у них, штуки — целым числом.
+    kb3 = create(client, "728К.2 · КБ3 · Жгут", ("КД-1", "Разъём", "5"), unit="м")
+    kb2 = create(client, "728К.2 · КБ2 · Жгут", ("КД-1", "Разъём", "3"), ("КД-2", "Провод", "2"), unit="м")
+    kb1 = create(client, "728К.2 · КБ1 · Жгут", ("КД-1", "Разъём", "4"), unit="м")
     versions = {item["id"]: item["version"] for item in (kb1, kb2, kb3)}
 
     marked = bind_lots(client, "728К.2", versions, off_book=True, off_book_quantity="6")
@@ -402,7 +403,7 @@ def test_off_book_quantity_splits_the_line_where_it_runs_out_and_the_rest_waits(
     ]
     assert body["short"] == "6"
     assert body["message"] == (
-        "«Разъём»: есть, но не заведено — 6 шт в 2 КБ; не хватает 6 шт — эти позиции ждут поставки."
+        "«Разъём»: есть, но не заведено — 6 м в 2 КБ; не хватает 6 м — эти позиции ждут поставки."
     )
     assert {item["id"]: item["version"] for item in body["requests"]} == {
         kb1["id"]: kb1["version"] + 1, kb2["id"]: kb2["version"] + 1,
@@ -441,7 +442,7 @@ def test_off_book_quantity_over_the_wait_or_not_positive_is_refused_and_nothing_
     with_lots = bind_lots(client, "728К.2", versions, lot_ids=[str(lot.id)], off_book_quantity="2")
 
     assert over.status_code == 422, over.text
-    assert over.json()["detail"] == "Есть 7.5 шт, а ждут только 7 шт — укажи не больше"
+    assert over.json()["detail"] == "Есть 7,5 шт, а ждут только 7 шт — укажите не больше"
     assert zero.status_code == 422 and "больше нуля" in zero.json()["detail"]
     assert negative.status_code == 422 and "больше нуля" in negative.json()["detail"]
     assert with_lots.status_code == 422, with_lots.text
@@ -451,7 +452,7 @@ def test_off_book_quantity_over_the_wait_or_not_positive_is_refused_and_nothing_
 
 def test_off_book_quantity_on_one_line_splits_it_and_keeps_the_version_check(api):
     client, factory = api
-    kb1 = create(client, "728К.2 · КБ1 · Жгут", ("КД-1", "Разъём", "4"))
+    kb1 = create(client, "728К.2 · КБ1 · Жгут", ("КД-1", "Разъём", "4"), unit="м")
     url = f"/api/issues/{kb1['id']}/lines/{kb1['lines'][0]['id']}/off-book"
 
     over = client.post(url, json={"version": kb1["version"], "quantity": "5"})
