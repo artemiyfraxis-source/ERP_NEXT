@@ -309,6 +309,9 @@
 .board.ib.fb[data-mode="all"] .board-card-title { flex: 1 1 auto; min-width: min-content; }
 .board.ib.fb[data-mode="all"] .board-card.is-closed .board-card-title { flex: 1 1 9em; min-width: 0; overflow-wrap: break-word; }
 .board.ib .board-column-head { flex-wrap: wrap; gap: 0 8px; }
+/* Пункты «⋯» переносятся в ширину своей колонки: длинный выходил за её край, и начало срезалось (`cqw` — ширина тела колонки). */
+.board.ib .board-column-body { container-type: inline-size; }
+.board.ib .board-menu-list { max-width: calc(100cqw - 16px); }
 /* Цех: «принято 80 из 90 · осталось 10» — рядом с номером КБ, а не отдельной строкой. */
 .board.ib .kb-list tr:not(:has(> .grn)) > td.n { flex: 1 1 0; min-width: 8em; }
 /* Ноутбук и планшет, пять колонок с работой: номер, количество и ГРН — одной строкой. */
