@@ -16,7 +16,7 @@ the handle the screen polls while the file is read. `result` keeps the recogniti
 made in the background (a model takes 8–100 s). `attempts` — how many readings were started for it, written before each
 (ATTEMPTS_MAX, then the job is answered «ошибка сервера»); `reread` — a job made to read a stored file once more, one waiting
 job per file (0281);
-finished jobs older than 30 days are purged on claim (their files stay: the delivery may link them)."""
+finished jobs older than 30 days are purged on claim (their files stay: the delivery may link them), but for an answer that says a page is no УПД."""
 
 from __future__ import annotations
 
@@ -498,6 +498,7 @@ def claim(uow, *, now: datetime, machine_id: str | None = None, vna: bool = Fals
         _expire(session, now)
         session.execute(delete(ScanJobRow).where(
             ScanJobRow.status.in_(FINISHED_STATUSES), ScanJobRow.finished_at < shop_ago(now, KEEP_FINISHED),
+            ~ScanJobRow.result.contains('"strange"'),  # a question about a document stays with it (`scan_foreign`)
         ))
         claimed = None
         supported = (and_(ScanJobRow.kind == "scan", ScanJobRow.target_scanner.is_not(None), ScanJobRow.target_scanner != "")
