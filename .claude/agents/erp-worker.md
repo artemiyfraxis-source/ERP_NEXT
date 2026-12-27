@@ -53,6 +53,7 @@ the report) — never on: live data, SUPPLYMAP, the main checkout, `vitya/*`, st
   `.venv/Scripts/python` (Linux `.venv/bin/python`) `-m pytest tests/<files> -q -n 4` (`-n 0` for one or two files);
   from `<wt>/frontend` `npx tsc -b` and `npx vitest run <files>`.
   FORBIDDEN: `npm run check`, `npm run test:backend`, `-n auto` — CI runs the full gate.
+  Exception: a migration PR runs the whole migrations folder («Before you report»).
 - PostgreSQL-only tests (`migrations-pg` job; skip silently without the env) on the local PostgreSQL `C:/erp-pg16`:
   `bash /c/erp-pg16/pg-start.sh && source /c/erp-pg16/pg-env.sh`, then pytest `-n 0` (127.0.0.1:5544, throwaway
   `erp`/`erp`, shared by all workers — one PostgreSQL file at a time). «N skipped» = the env did not reach pytest. No
@@ -76,17 +77,21 @@ the report) — never on: live data, SUPPLYMAP, the main checkout, `vitya/*`, st
 ## Before you report — the misses that cost a review round or a red CI (21.12.2026, eleven lanes)
 Go through each line; a line that does not apply → «n/a» in the report, never skip silently.
 - Importers: run the tests of every file that imports or renders what you changed (`git grep -l <Name>` → their
-  `*.test.tsx` / `test_*.py`) — follow the chain up to the page (component → card → page → `App`): a redesigned tab
-  broke a test of the page two imports above it (27.12) — and also through TEST HELPERS: a helper under `backend/tests/` that imports your module
-  (`tests/pdf_readings.py` feeds the PDF font matrix) → every test file importing that helper. Plus, on every backend
-  push, the source-scanning tests: `tests/test_audit_event_names.py`, notification kinds, Russian labels, stylesheet
-  classes, architecture, single Alembic head (26.12: four red CI runs in one afternoon came from these two misses).
+  `*.test.tsx` / `test_*.py`) and follow the chain up to the page (component → card → page → `App`): a redesigned tab
+  broke a test of the page two imports above it (27.12.2026).
+- Test helpers: a helper under `backend/tests/` that imports your module is an importer too — follow it to every
+  test file that uses it, through other helpers as well (`tests/pdf_readings.py` → `tests/pdf_matrix.py` → the PDF
+  font matrix tests).
+- Source scanners, on every backend push: `tests/test_audit_event_names.py`, notification kinds, Russian labels,
+  stylesheet classes, architecture, single Alembic head (26.12.2026: four red CI runs in one afternoon came from
+  skipped helpers and scanners).
 - A new journal event: its name is a plain string literal the names test resolves (no f-string family; a filter
   prefix is not written as a bare literal that reads as an event) and its Russian label lands in
   `frontend/src/auditLabels.ts` in the SAME PR — never «labels later».
-- A migration PR: the WHOLE `backend/tests/migrations` folder on SQLite and on PostgreSQL before the push; a new table
-  derived from other rows gets its own seeder in `tests/migrations/seed_any_revision.py` (the generic fill breaks
-  `db_integrity`).
+- A migration PR — the one exception to «only the affected files»: the WHOLE `backend/tests/migrations` folder on
+  SQLite and on PostgreSQL before the push (PostgreSQL with `-n 0`, one run at a time on the shared local cluster).
+  A new table derived from other rows gets its own seeder in `tests/migrations/seed_any_revision.py` (the generic fill
+  breaks `db_integrity`).
 - Old shapes: a screen tolerates an answer without your new fields (old API, cached answer during a release); a
   reader tolerates rows and JSON written before you. Test with the old shape.
 - Off means identical: with your flag off, key absent or nothing to do, stored data and outputs are byte-identical to

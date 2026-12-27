@@ -124,14 +124,17 @@ them by absolute path.
    skipped is not green — a draft's run is all SKIPPED and `gh pr checks` calls it successful). Behind `main` → update, gate the new head. Migration PR: body
    carries the prod-copy rehearsal row counts (RULES.md); renumber if `main` gained a migration; `alembic heads` = 1.
 2. `gh pr merge <N> --merge --delete-branch --match-head-commit <full SHA printed by the gate>` — never a SHA typed
-   from memory. Never `--delete-branch` on a PR that is the BASE of another open PR: GitHub closes the upper one —
-   retarget the upper PR to `main` first (27.12.2026); after a retarget the gate wants a new head (a merge commit of
-   `main` with the same tree is enough). A PR made ready right after a push may get an all-SKIPPED run: toggle draft /
-   ready. A job cancelled by its time limit is not a failed test: `gh run rerun <id> --failed`, never a merge around it.
-   Several READY PRs of one area may go as ONE unit through the top PR (it merges the lower heads; one CI run, the
-   lower PRs close as merged) when the worker has checked them together live; before merging the top,
-   `git merge-tree` of `main` and its head must equal the head's tree. A stack is only as green as its lowest PR:
-   keep unrelated PRs out of it. The workers' «decided» lines stay in each PR body «Решено агентом — проверить»; read them there.
+   from memory. A branch that is the BASE of another open PR is never deleted — GitHub closes the upper PR
+   (27.12.2026): retarget the upper PR to `main` first; `watch-release.sh` deletes the merged branch too. After a
+   retarget the gate wants a new head: push a merge of `main`. A PR made ready right after a push may get an
+   all-SKIPPED run: toggle draft / ready. A job cancelled by its time limit is not a failed test:
+   `gh run rerun <id> --failed`, never a merge around it.
+   Several READY PRs of one area may go as ONE unit through the top PR — one CI run, the lower PRs close as merged —
+   when every one of them has base `main` and its own review, the top branch has merged the lower heads, and the
+   worker has checked them together live. Never in a unit: a PR with a migration (it merges and releases alone) or a
+   `vitya/*` PR. Before merging the top: `git merge-tree --write-tree origin/main <head>` equals
+   `git rev-parse <head>^{tree}`. A stack is only as green as its lowest PR: keep unrelated PRs out of it.
+   The workers' «decided» lines stay in each PR body «Решено агентом — проверить»; read them there.
 3. Release = one batch, within the user's task scope: release each ready batch, do not wait for unfinished lanes;
    releasing during the shift is fine (owner 23.12.2026). A migration preferably alone; no `erp-reh*` container AND no
    rehearsal script process on the server (a two-image script has a gap with no container) and no active
@@ -143,9 +146,11 @@ them by absolute path.
    stdin (one that reads credentials hangs silently) and gets branch and SHAs as arguments; start it DETACHED on the
    server (`nohup … &`, then poll with short ssh calls) — the laptop's link drops, and a killed run leaves a
    half-restored copy that fails the next one. A look counts only when its log shows the target state was reached;
-   never start a second look while one runs. `watch-release.sh` itself refuses the button while a rehearsal, an update
-   or a bench session is live. A release whose `image` build must match the released tree (deploy changes): freeze
-   `main` at the tested commit until it is out — every merge in between voids the run.
+   never start a second look while one runs. `watch-release.sh` merges first, then waits for the server to be quiet (no
+   rehearsal, no `update-server.yml` run, bench idle) and prints «RELEASE NOT STARTED» if it never is; it does not see
+   the timer-driven night update. A release whose `image` build must match the released tree (deploy changes): freeze
+   `main` at the tested commit until it is out — every merge in between voids the run; tell the owner, Витя merges
+   his own PRs.
 4. Production DATA fixes — you approve one when it runs through the application's own journaled commands and passed
    the live-data protocol of RULES.md: a fresh backup named, a dry run, apply AND revert rehearsed on a prod copy with
    before/after counts, a fresh dry run right before the apply. The session reports «ready to apply» with the numbers;
