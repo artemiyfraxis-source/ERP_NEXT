@@ -1,16 +1,16 @@
 import { FulfillmentErrorText } from "./fulfillmentErrorText";
-import { useEffect, useState, type ReactNode } from "react";
-import { fulfillmentApi, type FulfillmentLine, type FulfillmentPortionPreview, type FulfillmentReleased, type FulfillmentRequest } from "./api";
+import { useState, type ReactNode } from "react";
+import { fulfillmentApi, type FulfillmentLine, type FulfillmentReleased, type FulfillmentRequest } from "./api";
 import { parseDecimal } from "./decimalInput";
-import { kbName, overReportOf, portionMax, purposeTitle } from "./fulfillmentBoardModel";
+import { kbName, overReportOf, purposeTitle } from "./fulfillmentBoardModel";
 import { actionFailure, positionKey, positionNeeds } from "./fulfillmentShared";
 import { formatDayMonth, plural } from "./format";
 import { PageWindow, type PageWindowSize } from "./PageWindow";
-import { ReceiverSelect, useReceiverChoice } from "./FulfillmentReceiver";
 import "./fulfillmentBoard.css";
 
 /* Окна доски «Выдача со списанием» для комплектов с количеством КБ (владелец 07.12.2026, макеты в
-   docs/design/kitting-board-2026-12-07): «Выдать на N шт», «Закрыть остаток», подтверждение «сдано больше, чем выдано».
+   docs/design/kitting-board-2026-12-07): «Закрыть остаток», подтверждение «сдано больше, чем выдано». Сама выдача — в одном
+   окне «Выдать в цех» (FulfillmentIssueWindow).
    Окно открывается на одной КБ; если на карточке их несколько, КБ переключаются вкладками. Количества считает и округляет
    сервер, экран только показывает. После успеха окно отдаёт сообщение странице (`done`), она обновляет список. */
 
@@ -49,7 +49,7 @@ export function typedQuantity(text: string, whole: boolean): { value: number; er
 /** Кнопка записи не держит фокус после нажатия: Enter из очереди сканера не повторит действие. */
 export const unfocus = (event: { currentTarget: HTMLElement }) => event.currentTarget.blur();
 /** Окна, где кнопки нажимают только рукой: скан не нажимает ничего (`PageWindow`). */
-const SCAN_REFUSED = "Скан здесь не принимается — ничего не записано. Числа и фамилию вводите в поля.";
+export const SCAN_REFUSED = "Скан здесь не принимается — ничего не записано. Числа и фамилию вводите в поля.";
 
 /** `dirty` — вписанное ещё не отправлено: Esc, «×» и «Отмена» (`data-window-close`) сначала спрашивают. */
 export function Shell({ label, title, sub, meta, close, size, dirty = false, children }: { label: string; title: ReactNode; sub?: ReactNode; meta?: ReactNode; close: () => void; size: PageWindowSize; dirty?: boolean; children: ReactNode }) {
@@ -99,149 +99,6 @@ export function WinMeta({ request }: { request: FulfillmentRequest }) {
 /** Итог действия внутри окна: окно остаётся открытым, под шапкой — что произошло (всплывающая строка страницы дублирует). */
 export function ResultBanner({ text }: { text: string }) {
   return <div className="success-banner fb-result" role="status">✓ {text}</div>;
-}
-
-// ---- «Выдать на N шт» ---------------------------------------------------------------------------------------------------
-
-/** Что выдано этим нажатием: окно показывает только это, без формы (обход 26.12 — форма под итогом читалась как вторая выдача). */
-interface Handed {
-  id: string; version: number; title: string; message: string; receiver: string; left: number;
-  lines: FulfillmentPortionPreview["lines"];
-}
-
-export function PortionIssueWindow({ requests, close, done, stale }: PortionWindowProps) {
-  const { request, pick } = useActive(requests);
-  const max = request ? portionMax(request) : 0;
-  const [text, setText] = useState(String(max));
-  const [preview, setPreview] = useState<FulfillmentPortionPreview | null>(null);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [handed, setHanded] = useState<Handed | null>(null);
-  // Фамилия, вписанная от руки, осталась после выдачи: это уже не «несохранённое».
-  const [keptName, setKeptName] = useState("");
-  const receiver = useReceiverChoice(request ? [request] : [], requests);
-  const typed = typedQuantity(text, true);
-  const pieces = typed.value;
-  const valid = !typed.error && pieces >= 1 && pieces <= max;
-  const id = request?.id ?? "";
-  const version = request?.version ?? 0;
-  // Итог — только своей КБ (или если её уже нет в списке): на вкладке другой КБ его не показываем.
-  const result = handed && (handed.id === id || !requests.some((item) => item.id === handed.id)) ? handed : null;
-
-  // Другая КБ — число заново; после перечитывания списка введённое число и ошибка сервера остаются.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { setText(String(max)); setError(""); }, [id]);
-  useEffect(() => {
-    setPreview(null);
-    if (!id || !valid || result) return;
-    let alive = true;
-    fulfillmentApi.portionPreview(id, pieces)
-      .then((answer) => { if (alive) { setPreview(answer); setError(""); } })
-      .catch((reason) => { if (alive) setError(actionFailure(reason, "Не удалось посчитать, что спишется")); });
-    return () => { alive = false; };
-  }, [id, version, pieces, valid, Boolean(result)]);
-
-  if (!request) return null;
-  const lines = new Map<string, FulfillmentLine>(request.lines.map((line) => [line.id, line]));
-  const total = request.kb_quantity ?? 0;
-  // Норма — на позицию целиком (все её строки: выданные части и партии), как считает сервер, а не на одну строку.
-  const need = positionNeeds(request.lines);
-  const issued = request.pieces_issued ?? 0;
-  const presets = [10, 20].filter((value) => value < max);
-
-  async function issue() {
-    if (!receiver.receiver || !preview) return;
-    const sent = { id, version, pieces, title: kitTitle(request!), receiver: receiver.receiver.name, lines: preview.lines };
-    const name = receiver.typed;
-    setBusy(true);
-    setError("");
-    try {
-      const answer = await fulfillmentApi.issuePortion(sent.id, sent.version, sent.pieces, receiver.receiver);
-      const left = (answer.request?.kb_quantity ?? total) - (answer.request?.pieces_issued ?? issued + sent.pieces);
-      setHanded({ ...sent, message: answer.message, left });
-      setKeptName(name);
-      done(answer.message);
-    } catch (reason) {
-      setError(actionFailure(reason, "Не удалось выдать"));
-      stale();
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  // Пока список не перечитан после выдачи, «Выдать ещё» ждёт: со старой версией сервер ответил бы отказом.
-  const reread = result !== null && version !== result.version;
-  const again = result !== null && result.id === id && result.left > 0 && (!reread || max >= 1);
-  function restart() {
-    setText(String(max));
-    setError("");
-    setHanded(null);
-  }
-
-  return <Shell label={`Выдать на N шт · ${kbName(request)}`} size="l" close={close} dirty={!result && (text.trim() !== String(max) || receiver.typed.trim() !== keptName.trim())}
-    title={result ? <>Выдано · {result.title}</> : <>{issued > 0 ? "Выдать ещё" : "Выдать в цех"} · {kitTitle(request)}</>} meta={result && result.id !== id ? undefined : <WinMeta request={request} />}>
-    <KbTabs requests={requests} active={request.id} pick={pick} disabled={busy} />
-    {result ? <>
-      <ResultBanner text={result.message} />
-      <div className="fb-portion-facts">
-        <span>Получил: <b>{result.receiver}</b></span><span>Осталось выдать: <b>{result.left} шт</b></span>
-      </div>
-      <h3>Списано со склада</h3>
-      <div className="table-wrap"><table className="grid wide fb-cards" aria-label="Списано со склада"><thead><tr>
-        <th>Позиция</th><th className="num">Количество</th><th>Ед.</th><th>ГРН / партия</th></tr></thead>
-      <tbody>
-        {result.lines.map((item) => <tr key={item.line_id}>
-          <td className="text">{item.name || item.article}{item.article && item.name ? <span className="muted"> · {item.article}</span> : null}</td>
-          <td className="num" data-label="Количество"><b>{number(item.quantity)}</b></td><td data-label="Ед.">{item.unit}</td>
-          <td data-label="ГРН / партия">{lotText(item.grn, item.package, item.off_book)}{item.off_book && <span className="muted"> · без списания</span>}</td>
-        </tr>)}
-      </tbody></table></div>
-      <div className="fulfillment-actions">
-        {again && <button type="button" className="secondary" disabled={!reread} onClick={restart}>Выдать ещё</button>}
-        <button type="button" className="primary" onClick={close}>Готово</button>
-      </div>
-    </> : <>
-      <div className="fb-portion-facts">
-        {request.workshop_start?.planned_start && <span>Цех начинает <b>{formatDayMonth(request.workshop_start.planned_start)}</b></span>}
-        <span>КБ: <b>{total} шт</b></span><span>Уже в цехе: <b>{issued} шт</b></span>
-        <span>Набрано на: <b>{request.pieces_covered ?? 0} шт</b></span><span>Можно выдать: <b>{max} шт</b></span>
-      </div>
-      {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
-      <div className="fb-portion-pick">
-        <label>Выдать сейчас
-          <input type="text" inputMode="numeric" autoComplete="off" value={text} aria-invalid={!valid} aria-describedby={valid || max < 1 ? undefined : "fb-portion-error"} onChange={(event) => setText(event.target.value)} /></label>
-        <span className="muted">шт</span>
-        <div className="fb-presets" role="group" aria-label="Быстрый выбор">
-          {presets.map((value) => <button key={value} type="button" className={`fb-preset${pieces === value ? " on" : ""}`} aria-pressed={pieces === value} onClick={() => setText(String(value))}>{value}</button>)}
-          <button type="button" className={`fb-preset${pieces === max ? " on" : ""}`} aria-pressed={pieces === max} onClick={() => setText(String(max))}>все {max}</button>
-        </div>
-        <span className="fb-portion-left">{valid ? <>После выдачи в цехе <b>{issued + pieces}</b> из {total} шт, осталось выдать <b>{total - issued - pieces}</b></> : max < 1 ? "Выдавать нечего: всё набранное уже в цехе" : null}</span>
-        {!valid && max >= 1 && <span id="fb-portion-error" className="fb-field-error" role="alert">{typed.error ? `${typed.error}. Нужно число от 1 до ${max}` : `${pieces > max ? `Набрано только на ${max} шт — введите` : "Введите"} число от 1 до ${max}`}</span>}
-      </div>
-      <ReceiverSelect choice={receiver} />
-      <h3>Спишется со склада <span className="muted">— норма × изделия, по партиям</span></h3>
-      <div className="table-wrap"><table className="grid wide fb-cards" aria-label="Спишется со склада"><thead><tr>
-        <th>Позиция</th><th className="num">Норма на 1 шт</th><th className="num">К выдаче</th><th>Ед.</th><th>ГРН / партия</th></tr></thead>
-      <tbody>
-        {!valid && <tr><td colSpan={5} className="muted">Введите, на сколько штук выдать.</td></tr>}
-        {valid && !preview && !error && <tr><td colSpan={5} className="muted">Считаю…</td></tr>}
-        {preview?.lines.map((item) => {
-          const source = lines.get(item.line_id);
-          const norm = source && total ? (need.get(positionKey(source)) ?? 0) / total : null;
-          return <tr key={item.line_id}>
-            <td className="text">{item.name || item.article}{item.article && item.name ? <span className="muted"> · {item.article}</span> : null}</td>
-            <td className="num" data-label="Норма на 1 шт">{norm === null ? "—" : number(norm)}</td>
-            <td className="num" data-label="К выдаче"><b>{number(item.quantity)}</b></td><td data-label="Ед.">{item.unit}</td>
-            <td data-label="ГРН / партия">{lotText(item.grn, item.package, item.off_book)}{item.off_book && <span className="muted"> · без списания</span>}</td>
-          </tr>;
-        })}
-      </tbody></table></div>
-      <div className="fulfillment-actions">
-        <button type="button" className="secondary" data-window-close="" onClick={close}>Отмена</button>
-        <button type="button" className="primary" disabled={busy || !valid || !preview || !receiver.receiver} onClick={(event) => { unfocus(event); void issue(); }}>Выдать на {valid ? pieces : "…"} шт</button>
-      </div>
-    </>}
-  </Shell>;
 }
 
 // ---- «Закрыть остаток» --------------------------------------------------------------------------------------------------

@@ -51,13 +51,18 @@ const WORDS: Array<[RegExp, string]> = [
   [/разъема/gi, "разъёма"],
 ];
 
-/** Подпись колонки справочника: русская, без переносов строк. */
+/** Заголовок листа по-русски, как его пишет файл «Скачать для правки». */
+function sheetLabel(header: string): string {
+  const clean = cleanHeader(header);
+  return HEADERS[headerKey(header)] ?? WORDS.reduce((text, [pattern, to]) => text.replace(pattern, to), clean);
+}
+
+/** Подпись колонки справочника: русская, без переносов строк; сечение — «мм²», как по всей ERP (лист пишет «мм2»). */
 export function headerLabel(header: string): string {
   const raw = String(header ?? "");
   let label = LABEL.get(raw);
   if (label === undefined) {
-    const clean = cleanHeader(raw);
-    label = HEADERS[headerKey(raw)] ?? WORDS.reduce((text, [pattern, to]) => text.replace(pattern, to), clean);
+    label = sheetLabel(raw).replace(/мм2(?![0-9])/g, "мм²");
     LABEL.set(raw, label);
   }
   return label;
@@ -115,3 +120,6 @@ export const terFieldHint = (field: string): string | undefined => TER_HINTS[cle
 
 /** Русский заголовок поля записи: ключ схемы → карта, иначе заголовок листа. */
 export const fieldTitle = (field: string) => FIELD_TITLES[field] ?? headerLabel(field);
+/** Заголовок столбца в файле «Скачать для правки»: тот же, но «мм2» листа остаётся как было — подпись меняется только
+ *  на экране, заголовки файла прежние. */
+export const fileTitle = (field: string) => FIELD_TITLES[field] ?? sheetLabel(field);

@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
@@ -79,9 +79,13 @@ from .application import (
     portion_preview,
     CreateExtraIssueCommand,
     ExtraIssueLine,
+    HandedOut,
+    HandOutCommand,
+    HandOutItem,
     create_extra_issue,
     create_fulfillment,
     delete_fulfillment,
+    hand_out,
     handout_place,
     issue_batch,
     issue_fulfillment,
@@ -95,7 +99,7 @@ from .application import (
 )
 from .domain import (
     PORTION_FROM, DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError,
-    Receiver, broken_piece, kit_title, plural, project_of, shown_quantity,
+    HandoutKind, Receiver, broken_piece, kit_title, plural, project_of, shown_quantity,
 )
 from .issue_sheet import build_issue_print_sheet
 from .pick_found import (
@@ -1714,13 +1718,24 @@ def issue_selected(
 ) -> dict:
     """Hand out the whole order or any of its КБ in one transaction (owner 06.10.2026): «Укомплектован» kits are sent
     to the handout point on the way. Any kit refused → 422/409 naming its КБ, and nothing is issued."""
+    issued = _handing(lambda: issue_batch(IssueBatchCommand(
+        versions=tuple((item.id, item.version) for item in payload.requests),
+        actor=principal.actor,
+        now=now,
+        received_by=payload.received_by.receiver(),
+    ), uow_factory()))
+    names = [kit_title(request.purpose, request.number) for request in issued]
+    written_off = [[line for line in request.lines if not line.off_book and line.issued > 0] for request in issued]
+    return {
+        "requests": [_result(request) for request in issued],
+        "message": f"Выдано: {', '.join(names)}. {_written_off(written_off)}",
+    }
+
+
+def _handing(operation):
+    """Errors of a handout of several КБ: whatever stopped it, nothing is issued."""
     try:
-        issued = issue_batch(IssueBatchCommand(
-            versions=tuple((item.id, item.version) for item in payload.requests),
-            actor=principal.actor,
-            now=now,
-            received_by=payload.received_by.receiver(),
-        ), uow_factory())
+        return operation()
     except (FulfillmentValidationError, WarehouseValidationError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except ConcurrentFulfillmentUpdate as error:
@@ -1728,14 +1743,59 @@ def issue_selected(
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error.args[0] if error.args else error)) from error
     except (IntegrityError, StaleDataError) as error:
-        raise HTTPException(status_code=409, detail="Конкурентное изменение: обновите экран, ничего не выдано") from error
-    written_off = [[line for line in request.lines if not line.off_book and line.issued > 0] for request in issued]
-    positions = sum(position_count(lines) for lines in written_off)  # каждая КБ — свои позиции, как в окне выдачи
-    lots = len({line.lot.lot_id for lines in written_off for line in lines if line.lot is not None})
+        raise HTTPException(status_code=409, detail="Заявку или её партии меняли одновременно с вами. Ничего не выдано.") from error
+    except OperationalError as error:
+        if getattr(error.orig, "sqlstate", None) in RETRYABLE_SQLSTATES:
+            raise HTTPException(status_code=409, detail="Заявку или её партии меняли одновременно с вами. Ничего не выдано.") from error
+        raise
+
+
+def _written_off(kits) -> str:
+    positions = sum(position_count(lines) for lines in kits)  # каждая КБ — свои позиции, как в окне выдачи
+    lots = len({line.lot.lot_id for lines in kits for line in lines if line.lot is not None})
+    return f"Списано со склада: {_positions(positions, lots)}."
+
+
+class HandOutItemPayload(IssueBatchItem):
+    kind: Literal["whole", "portion", "picked"]
+    pieces: int | None = Field(default=None, ge=1, le=100000)  # portion only
+
+
+class HandOutPayload(BaseModel):
+    requests: list[HandOutItemPayload] = Field(min_length=1, max_length=200)
+    received_by: ReceiverPayload  # one receiver takes everything handed out by one press
+
+
+def _handed_text(done: HandedOut) -> str:
+    title = kit_title(done.request.purpose, done.request.number)
+    if done.item.kind is HandoutKind.PORTION:
+        return f"{title} — {done.item.pieces} шт (всего {done.request.pieces_issued} из {done.request.kb_quantity})"
+    return title
+
+
+@router.post("/hand-out")
+def hand_out_route(
+    payload: HandOutPayload,
+    principal: Annotated[Principal, Depends(fulfillment_handout_principal)],
+    now: Annotated[datetime, Depends(shop_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+) -> dict:
+    """«Выдать в цех» — the one issue window (walkthrough 26.12, KIT-14): each КБ whole, for N pieces, or its picked
+    lines, all in one transaction. Any КБ refused → 422/409 naming it, and nothing is issued."""
+    done = _handing(lambda: hand_out(HandOutCommand(
+        items=tuple(HandOutItem(item.id, item.version, HandoutKind(item.kind), item.pieces) for item in payload.requests),
+        actor=principal.actor,
+        now=now,
+        received_by=payload.received_by.receiver(),
+    ), uow_factory()))
+    left = [
+        f" Остальное по {kit_title(item.request.purpose, item.request.number)} ({_positions(position_count(item.extra.lines))}) — в довыдаче."
+        for item in done if item.extra is not None
+    ]
     return {
-        "requests": [_result(request) for request in issued],
-        "message": f"Выдано: {', '.join(kit_title(request.purpose, request.number) for request in issued)}. "
-                   f"Списано со склада: {_positions(positions, lots)}.",
+        "requests": [_result(item.request) for item in done],
+        "extras": [_result(item.extra) for item in done if item.extra is not None],
+        "message": f"Выдано: {', '.join(map(_handed_text, done))}. {_written_off([item.written_off for item in done])}{''.join(left)}",
     }
 
 

@@ -4,21 +4,22 @@ import { hasAccess, urlParam } from "./navigation";
 import { EquipmentCards } from "./EquipmentCards";
 import { EquipmentForm } from "./EquipmentForm";
 import { ReferenceInstrumentRegistry } from "./ReferenceInstrumentRegistry";
-import { applicatorTokens, groupModels } from "./equipmentModel";
+import { INV_KEY, applicatorTokens, groupModels } from "./equipmentModel";
 import { TechcardsPage } from "./TechcardsPage";
 import { ConnectorGallery } from "./ConnectorGallery";
-import { CrimpCell, CRIMP_COLUMN_TITLE, crimpText } from "./CrimpCell";
 import { CableTable, kindSelect } from "./CableTables";
 import { ColumnViewsProvider } from "./ColumnViews";
-import { AddColumnButton, fieldCellEdit, filledIn, ownCellEdit, useColumnRemoval } from "./CustomColumn";
+import { AddColumnButton, cellFailure, fieldCellEdit, filledIn, useColumnRemoval } from "./CustomColumn";
 import { GaugeTable, HookupWireTable } from "./CableStructure";
 import { CoveringsTable } from "./Coverings";
 import { PageWindow } from "./PageWindow";
 import { TerminalCard, type TerminalRow } from "./TerminalCard";
 import { firstNumber } from "./refSort";
-import { useUnsavedGuard } from "./EditSection";
+import { changedValues, useLeaveAsk, useUnsavedGuard } from "./EditSection";
 import "./referenceChecks.css";
-import { NO_SERIES, makerOrder, seriesCaption, sortBySeries, terminalGroups } from "./terminalSeries";
+import "./referenceTerminals.css";
+import { NO_SERIES, listedGroups, seriesCaption, seriesNote, sortBySeries } from "./terminalSeries";
+import { TER_RARE, adoptArticleFirst, terminalColumns } from "./terminalColumns";
 import { COAX_CARD_ONLY, CoaxConnectors } from "./CoaxConnectors";
 import { StockLinksJournal } from "./StockLinksJournal";
 import { useReferenceRoundtrip } from "./ReferenceRoundtrip";
@@ -32,11 +33,11 @@ import {
   isMaterialTab, materialCounts, materialRows, type MaterialTab,
 } from "./materialSections";
 import { operationCardCount } from "./TechcardsPage";
-import { cleanHeader, fieldTitle, headerKey, headerLabel, terFieldHint, valueLabel } from "./referenceLabels";
+import { fieldTitle, headerKey, headerLabel, terFieldHint, valueLabel } from "./referenceLabels";
 import {
+  ApiError,
   cableTab,
   failureText,
-  onVisitCleared,
   openReadVisit,
   referencesApi,
   techcardsApi,
@@ -44,7 +45,6 @@ import {
   type CableKind,
   type CablesResult,
   type CoveringTab,
-  type ConnectorSeries,
   type Principal,
   type ReferenceMaps,
   type ReferencePair,
@@ -52,7 +52,9 @@ import {
   type TechOperationResult,
   type TechOperationTab,
 } from "./api";
-import { preloadReferenceBase } from "./referencePreload";
+import { withAnswer } from "./recordAnswer";
+import { MAP_TABS, halfFilled, halfFilledWords, mapChanges, mapKey, mergeMaps, repeatedMapKeys, savedMapsOf, type MapClash } from "./referenceMaps";
+import { isEditedTable, startReferencePreload, type ReferencePreload } from "./referencePreload";
 import { dropJunkColumns } from "./junkColumns";
 import { LUG_SORT_HINT, lugFamily, lugRows, mergeLugColumns } from "./lugList";
 
@@ -61,6 +63,7 @@ import { LUG_SORT_HINT, lugFamily, lugRows, mergeLugColumns } from "./lugList";
    references read like one database. Project techcards (ЭТК) stay with the projects. */
 
 export type { DbTab } from "./referenceTabs";
+export { mapKey, repeatedMapKeys } from "./referenceMaps";
 
 const EMPTY_MAPS: ReferenceMaps = { suppliers: [], countries: [], gost_awg: [] };
 const GROUPS = REFERENCE_TAB_GROUPS;
@@ -69,77 +72,31 @@ const CABLE_TABS: Record<CableTab, CableKind> = { cab_coax: "coax", cab_wire: "w
 // D1 · D2 · D3» → коаксиальные кабели; «Материалы» (15.10.2026) → «Оболочки», куда ушла бóльшая часть строк.
 // «Прочие кабели» закрыты 20.10.2026: сохранённая вкладка ведёт в многожильные.
 const TAB_ALIASES: Partial<Record<string, DbTab>> = { cab_other: "cab_multi", prov: "cab_wire", kab_coax: "cab_coax", kab_awg: "cab_wire", mat: "cov", mat_fix: "mat_use", mat_seal: "mat_use", mat_sleeve: "mat_use" };
-const MAP_TABS: Record<MapTab, { title: string; keyLabel: string; valueLabel: string }> = {
-  suppliers: { title: "Домен → поставщик", keyLabel: "Домен или ссылка", valueLabel: "Поставщик" },
-  countries: { title: "Изготовитель → страна", keyLabel: "Изготовитель", valueLabel: "Страна" },
-};
 // СПР.КАБ — только просмотр (как в портале SUPPLYMAP): таблица как на листе, без правки и «+ Запись».
 const VIEW_ONLY_TABS: DbTab[] = ["kab_coax"];
 const TAB_STORAGE = "erp-db-tab";
-const REPRELOAD_MS = 400;
+/** After a saved cell the list is read again once the burst of saves is over. */
+const REFRESH_MS = 400;
+const NOT_REREAD = "Список не перечитан, на экране прежний";
 // Record fields are SUPPLYMAP DB_SCHEMA keys (TcOpsDb.gs, backend technology._TECH_SCHEMA); the sheet's own header
 // is what people know, so the column shows that. Unknown keys (БД.ПРОВ, БД.МАТ, СПР.КАБ) are headers already.
 
 
-function mergeTerminalColumns(columns: DataColumn<TechOperationRecord>[], fields: string[]): DataColumn<TechOperationRecord>[] {
-  // Колонки бывают под заголовком листа («Высота обжима проводника , мм») или под ключом схемы (terCrimpHeight).
-  const find = (test: (key: string) => boolean) => fields.find((field) => test(headerKey(fieldTitle(field))) || test(field.toLowerCase()));
-  const conductor = find((key) => key.startsWith("высота обжима проводника"));
-  const insulation = find((key) => key.startsWith("высота обжима изоляции"));
-  const pull = find((key) => key.startsWith("усилие обрыва") && !key.startsWith("усилие обрыва до"));
-  const pullMax = find((key) => key.startsWith("усилие обрыва до") || key === "terpullforcemax");
-  const awgFrom = find((key) => key === "от awg" || key === "awgfrom");
-  const awgTo = find((key) => key === "до awg" || key === "awgto");
-  const crimpFields = [conductor, insulation, pull, pullMax].filter((field): field is string => Boolean(field));
-  const get = (record: TechOperationRecord, field?: string) => (field ? record.fields[field] ?? "" : "");
-  const pullText = (record: TechOperationRecord) => {
-    const low = get(record, pull).trim();
-    const high = get(record, pullMax).trim();
-    return high && low && high !== low && !low.includes(":") ? `${low}–${high}` : low || high;
-  };
-  const crimpValues = (record: TechOperationRecord) => ({ conductor: get(record, conductor), insulation: get(record, insulation), pull: pullText(record) });
-  const awgText = (record: TechOperationRecord) => {
-    const from = get(record, awgFrom).trim();
-    const to = get(record, awgTo).trim();
-    return from && to && from !== to ? `${from}–${to}` : from || to;
-  };
-  const merged: Record<string, DataColumn<TechOperationRecord>> = {};
-  if (crimpFields.length > 0) merged[crimpFields[0]] = {
-    // the four columns of the crimp table (`.crimp-row`: 11ch 10ch 13ch 10ch and the gaps): its width is set, not
-    // measured from the text (the list in blocks measures texts, this cell draws a table)
-    key: "__crimp", title: CRIMP_COLUMN_TITLE, width: 384, value: (record) => crimpText(crimpValues(record)),
-    render: (record) => <CrimpCell values={crimpValues(record)} />,
-  };
-  if (awgFrom || awgTo) merged[(awgFrom ?? awgTo) as string] = { key: "__awg", title: "AWG", value: awgText, render: (record) => awgText(record) || "—" };
-  const folded = new Set([...crimpFields, awgFrom, awgTo].filter(Boolean) as string[]);
-  // Обжим и AWG стоят сразу за артикулом контакта: на планшете (~1400 px) таблица шире экрана, и всё, что правее
-  // «Длины зачистки», уходит за край.
-  const moved = Object.values(merged);
-  const rest = columns.map((column) => (folded.has(column.key) ? { ...column, hidden: true } : column));
-  const anchor = rest.findIndex((column) => headerKey(column.title).startsWith("артикул контакта"));
-  if (moved.length === 0) return rest;
-  if (anchor < 0) return [...moved, ...rest];
-  return [...rest.slice(0, anchor + 1), ...moved, ...rest.slice(anchor + 1)];
-}
-
 // Заголовки листа, которых нет в карте: без переносов строк, русские слова вместо английских (referenceLabels.ts).
-// Столбцы БД.ТЕР, нужные редко (ссылка, источник, материал, диаметры изоляции, пневма): в «Колонках», по умолчанию скрыты —
-// остальные (артикулы, шаг, обжим) укладываются в ширину ноутбука (аудит БД-3).
-// «Тип разъёма» («Обжимной контакт» / «Обжимная клемма») скрыт тоже: строки и так идут группами по серии, а на 16"
-// (1536 px) без него «Обжим» виден без прокрутки вбок (16.10).
-const TER_RARE = new Set(["тип разъема", "пневма автомат", "отр", "диаметр изоляции от, мм", "диаметр изоляции до, мм", "материал контакта", "ссылка на datasheet на сайте производителя", "источник высоты обжима"]);
 // Длинные списки серий («I-DS1071-01-SCB01, I-DS1071-01-SCB02») и наименования — узкой колонкой с «…», целиком в подсказке.
 const TER_NARROW = new Set(["наименование", "серия"]);
 // «Наконечники»: материал («Медь / гальваническое лужение») — узкой колонкой с «…»; семейство — заголовок блока.
 const LUG_NARROW = new Set(["материал контакта", "termaterial"]);
 const LUG_FAMILY_KEYS = new Set(["product name", "tercomponent"]);
 
-/** Ссылка на даташит в ячейке — «открыть» (как у кабелей); не ссылка — текст как есть. */
-function DatasheetLink({ href, name }: { href: string; name: string }) {
+const EMPTY_CELL = <span className="cell-empty">—</span>;
+const LINK_COLUMN = /^(ссылка|datasheet|даташит)/;
+/** Ссылка в ячейке — «открыть» (как у кабелей); не ссылка — текст как есть, пусто — «—». */
+function LinkCell({ href, title, name }: { href: string; title: string; name: string }) {
   const link = href.trim();
-  if (!link) return <span className="cell-empty">—</span>;
+  if (!link) return EMPTY_CELL;
   return /^https?:\/\//i.test(link)
-    ? <a href={link} target="_blank" rel="noreferrer" title={link} aria-label={`Открыть даташит ${name}`} onClick={(event) => event.stopPropagation()}>открыть</a>
+    ? <a href={link} target="_blank" rel="noreferrer" title={link} aria-label={`Открыть ${/даташит|datasheet/i.test(title) ? "даташит" : "ссылку"} ${name}`} onClick={(event) => event.stopPropagation()}>открыть</a>
     : <span className="db-clip" title={link}>{link}</span>;
 }
 // БД.КОАКС (owner 29.09.2026): Ø belong to the cable (СПР.КАБ · коаксиал), the connector row keeps only lengths;
@@ -216,6 +173,11 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   const [maps, setMaps] = useState<ReferenceMaps>(EMPTY_MAPS);
   const [savedMaps, setSavedMaps] = useState("");
   const [mapsFailed, setMapsFailed] = useState(false);
+  // «Соответствия»: the save was refused because somebody changed the rows since they were loaded (MISS-1) — what changed;
+  // the rows both changed, named after the fresh ones were taken; the save was pressed with a half-filled row (REF-W16).
+  const [mapsRefused, setMapsRefused] = useState<{ text: string; changed: MapChanged[] } | null>(null);
+  const [mapClashes, setMapClashes] = useState<MapClash[]>([]);
+  const [halfAsked, setHalfAsked] = useState(false);
   const [tech, setTech] = useState<TechOperationResult>({ metadata: null, records: [] });
   const [cableDia, setCableDia] = useState<CableDia>({});
   const [equipmentFamily, setEquipmentFamily] = useState<TechOperationRecord[]>([]);
@@ -223,11 +185,13 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   const [instrumentCount, setInstrumentCount] = useState<{ count: number; quantity: number } | null>(null);
   const [instrumentRevision, setInstrumentRevision] = useState(0);
   const techRequest = useRef(0);
+  const preload = useRef<ReferencePreload | null>(null);
+  const refreshTimer = useRef<number | undefined>(undefined);
+  const cellRefused = useRef(false);
+  const shownTech = useRef(""); // the table whose list is on the screen
   const [obOps, setObOps] = useState<TechOperationRecord[]>([]);
   // БД.ТЕР «Аппликатор»: code → the БД.ОБ record that owns it (a link to its card); the card to open after the jump.
   const [toolOwners, setToolOwners] = useState<Record<string, string>>({});
-  // «Терминалы» по сериям: серии каталога разъёмов с их артикулами БД.ТЕР (как «Разъёмы»); без доступа — пусто.
-  const [terSeries, setTerSeries] = useState<ConnectorSeries[]>([]);
   const [focusTool, setFocusTool] = useState("");
   // «Терминалы»: the contact card open beside the list; the pick lives in `?terminal=` (a reload reopens it).
   const [terminalId, setTerminalId] = useState(() => {
@@ -255,7 +219,10 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   const [archiving, setArchiving] = useState<ArchiveTarget | null>(null);
   const [showArchive, setShowArchive] = useState(false);
   const [archiveRevision, setArchiveRevision] = useState(0);
-  const [editing, setEditing] = useState<{ id: string | null; values: Record<string, string>; moveTo?: TechOperationTab; copy?: number } | null>(null);
+  const [editing, setEditing] = useState<{ id: string | null; values: Record<string, string>; moveTo?: TechOperationTab; copy?: number; start?: Record<string, string> } | null>(null);
+  // The equipment form: the refusal is said in its window (REF-W12), a changed form asks before it closes (REF-W04).
+  const [formError, setFormError] = useState("");
+  const [leaveForm, leaveFormWindow] = useLeaveAsk();
   const matTab = isMaterialTab(tab) ? tab : null;
   const techTab: TechOperationTab | null = matTab ? "mat"
     : !isMapTab(tab) && !isCableTab(tab) && !isMaterialTab(tab) && tab !== "templates" && tab !== "connectors" && tab !== "gauges" && tab !== "cov" && tab !== "heat_shrink" && tab !== "ob_measuring" ? tab : null;
@@ -281,51 +248,56 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   // Maps (Portal.gs portalSaveReferences): supplier/country — the buyer's (portalCanWork_).
   const canEditSuppliers = Boolean(maps.can_edit?.suppliers);
   const canSaveMaps = canEditSuppliers;
+  const mapsNow = useRef(maps); // what is typed while the fresh rows are on their way is kept too
+  mapsNow.current = maps;
   const mapsPayload = JSON.stringify({ suppliers: maps.suppliers, countries: maps.countries, gost_awg: maps.gost_awg });
   const mapsDirty = savedMaps !== "" && mapsPayload !== savedMaps;
+  const mapHalves = halfAsked ? halfFilledWords(maps) : [];
   // REF-02: unsaved map rows ask «Уйти без сохранения?» on leaving the section and on closing the browser tab.
   useUnsavedGuard(mapsDirty, "Соответствия", "references-maps");
 
   function applyMaps(next: ReferenceMaps) {
     setMaps(next);
     setSavedMaps(JSON.stringify({ suppliers: next.suppliers, countries: next.countries, gost_awg: next.gost_awg }));
+    setMapsRefused(null);
+    setMapClashes([]);
+    setHalfAsked(false);
+  }
+
+  function showTech(next: TechOperationTab, records: TechOperationResult) {
+    if (next === "ter") adoptArticleFirst("db:ter", records.columns ?? [], records.records, records.custom_columns, canRemove ? records.custom_columns : []);
+    setTech(records);
+    shownTech.current = next;
   }
 
   /** The tab's lists the screen's open already read (`visitPeek`): set at once, so a switch paints rows, not «Загрузка…». */
   function showPeeked(next: TechOperationTab) {
     const records = referencesApi.peekTechOperations(next, "", 5000);
     if (!records) return;
-    const series = next === "ter" && canTemplates ? techcardsApi.peekConnectorSeries() : null;
     const family = isEquipmentTab(next) ? referencesApi.peekTechOperations("ob", "", 5000, true) : null;
     const coax = next === "coax" ? referencesApi.peekTechOperations("kab_coax", "", 5000) : null;
-    if ((next === "ter" && canTemplates && !series) || (isEquipmentTab(next) && !family) || (next === "coax" && !coax)) return;
-    setTech(records);
-    if (series) setTerSeries(series.series);
+    if ((isEquipmentTab(next) && !family) || (next === "coax" && !coax)) return;
+    showTech(next, records);
     if (family) { setEquipmentFamily(family.records); setEquipmentReady(true); }
     if (coax) setCableDia(Object.fromEntries(coax.records.map((record) => [cableKey(Object.values(record.fields)[0] ?? ""), record.fields])));
     setTechReady(next);
   }
 
-  async function loadTech(next: TechOperationTab) {
+  /** `quiet` — the list read again after a save the screen already shows: nothing blinks. */
+  async function loadTech(next: TechOperationTab, quiet = false) {
     if (activeTechTab.current !== next) return;
-    showPeeked(next);
+    if (!quiet) { showPeeked(next); setError(""); }
     const request = ++techRequest.current;
-    setError("");
     try {
       // БД.КОАКС: the cables' D1–D3 are asked at once with the rows, not after them.
       const coaxCables = next === "coax"
         ? referencesApi.techOperations("kab_coax", "", 5000).catch(() => ({ records: [] as TechOperationRecord[] })) : null;
-      // «Терминалы»: серии приходят вместе со строками — группы не перестраиваются на глазах.
-      const [records, series] = await Promise.all([
-        referencesApi.techOperations(next, "", 5000),
-        // REF-22: the connector series are the templates' list — asked only with that right (an operator got 403 each open)
-        next === "ter" && canTemplates ? techcardsApi.connectorSeries().then((result) => result.series, () => [] as ConnectorSeries[]) : Promise.resolve(null),
-      ]);
+      const records = await referencesApi.techOperations(next, "", 5000);
       if (request !== techRequest.current || activeTechTab.current !== next) return;
-      setTech(records);
+      showTech(next, records);
       setTechFailed(null);
-      if (series) setTerSeries(series);
-      if (next === "ter" || next === "lug") {
+      if (quiet) setError((said) => (said.startsWith(NOT_REREAD) ? "" : said)); // it came after all
+      if (!quiet && (next === "ter" || next === "lug")) {
         void referencesApi.crimpCodes().then((result) => setToolOwners(result.owners)).catch(() => setToolOwners({}));
       }
       if (isEquipmentTab(next)) {
@@ -345,11 +317,43 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
       }
     } catch (reason) {
       if (request !== techRequest.current || activeTechTab.current !== next) return;
+      // the list of this tab is on the screen already (read again after a save or a refusal): it stays, an open window keeps its fields
+      if (shownTech.current === next) { setError(`${NOT_REREAD}: ${failureText(reason, "нет ответа")}`); return; }
       setTech({ metadata: null, records: [] });
       setTechFailed({ tab: next, reason: failureText(reason, "") });
     } finally {
       if (request === techRequest.current && activeTechTab.current === next) setTechReady(next);
     }
+  }
+
+  /** The saved record from the server's answer, before the list is read again (REF-W10); an answer of the list asked for
+   *  before this save is older than the row on the screen — it is not taken. */
+  function takeAnswer(answer: TechOperationRecord, edited: string[]) {
+    if (activeTechTab.current !== techTab) return; // the person has opened another tab: its own list is on its way
+    techRequest.current += 1;
+    const put = (records: TechOperationRecord[]) => records.map((record) => (record.id === answer?.id ? withAnswer(record, answer, edited) : record));
+    setTech((current) => ({ ...current, records: put(current.records) }));
+    setEquipmentFamily(put);
+  }
+
+  /** The list and the tab counts after a save, once per burst (REF-W11). */
+  function refreshSoon(next: TechOperationTab) {
+    window.clearTimeout(refreshTimer.current);
+    refreshTimer.current = window.setTimeout(() => { void loadTech(next, true); loadBases(); }, REFRESH_MS);
+  }
+
+  /** A cell of the open table: the record window's own path, one field with its old value. */
+  const cellEdit = (field: string, anyRow = false) => ({
+    ...fieldCellEdit<TechOperationRecord>(field, (record) => record, anyRow),
+    save: async (record: TechOperationRecord, value: string) => {
+      try {
+        takeAnswer(await referencesApi.editRecord(record.id, [{ field, old: record.fields[field] ?? "", value }]), [field]);
+      } catch (reason) { cellRefused.current = true; throw cellFailure(reason); }
+    },
+  });
+  /** After the cells are written: a refused one shows the fresh value at once, else the list follows in a moment. */
+  async function cellsWritten(next: TechOperationTab) {
+    if (cellRefused.current) { cellRefused.current = false; await loadTech(next); } else refreshSoon(next);
   }
 
   /** Remaining purpose-tab counts; material catalog counts come from their storage tables. */
@@ -371,8 +375,10 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     try {
       setCables(await referencesApi.cables());
     } catch (reason) {
-      setCables({ columns: [], counts: { coax: 0, wire: 0, multi: 0, lan: 0 }, rows: [], gauges: [] });
-      setError(failureText(reason, "Не удалось загрузить кабели и провода"));
+      // a list already on the screen stays with its columns: an open window draws its fields by them, and what is typed
+      // in a field nobody sees would still be sent
+      setCables((shown) => shown ?? { columns: [], counts: { coax: 0, wire: 0, multi: 0, lan: 0 }, rows: [], gauges: [] });
+      setError(`Кабели и провода не прочитаны: ${failureText(reason, "нет ответа")}`);
     }
   }
 
@@ -384,7 +390,11 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
 
   useEffect(() => {
     let live = true;
-    void preloadReferenceBase({ refs: canRefs, templates: canTemplates, measuring: canMeasuring }).then(async () => {
+    // What a write leaves out of date is read again in the background, so the other tabs stay instant (referencePreload.ts).
+    const base = startReferencePreload({ refs: canRefs, templates: canTemplates, measuring: canMeasuring }, cableKind ? "cables" : techTab);
+    preload.current = base;
+    void base.ready.then(async () => {
+      if (!live) return;
       // Every tab chip gets its final text at once (as a visited tab shows it), so a switch reflows nothing.
       if (canRefs) {
         const [family, shrink, shell] = await Promise.all([
@@ -400,17 +410,8 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         if (live && result && typeof result.count === "number") setInstrumentCount((current) => current ?? { count: result.count, quantity: Number(result.quantity) });
       }
     }).finally(() => { if (live) setPreloading(false); });
-    // A write forgets the visit's reads: once per burst of writes the other tabs' lists are read again in the background,
-    // so they stay instant (the open tab reloads itself as before and shares the same reads).
-    let timer: number | undefined;
-    // Only the base's own writes (references, techcards) — a write on another screen's API does not re-read the base.
-    const stopWatching = onVisitCleared((path) => {
-      if (!/^\/api\/(references|techcards)\//.test(path)) return;
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => { if (live) void preloadReferenceBase({ refs: canRefs, templates: canTemplates, measuring: canMeasuring }); }, REPRELOAD_MS);
-    });
-    return () => { live = false; window.clearTimeout(timer); stopWatching(); };
-  }, [canRefs, canTemplates, canMeasuring]);
+    return () => { live = false; base.stop(); preload.current = null; window.clearTimeout(refreshTimer.current); };
+  }, [canRefs, canTemplates, canMeasuring]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (canRefs) {
@@ -438,9 +439,10 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         window.history.replaceState(window.history.state, "", url);
       }
     } catch { /* address is not writable */ }
-    setEditing(null);
+    closeForm();
     setNotice("");
     setShowArchive(false);
+    preload.current?.warm();
     if (techTab) void loadTech(techTab);
     if ((cableKind || tab === "gauges" || tab === "coax") && cables === null) {
       const peeked = referencesApi.peekCables();
@@ -476,6 +478,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
 
   async function saveMaps() {
     if (busy) return;
+    if (halfFilledWords(maps).length) { setHalfAsked(true); return; }
     setBusy(true); setError(""); setNotice("");
     try {
       applyMaps(await referencesApi.saveMaps({ suppliers: maps.suppliers, countries: maps.countries, gost_awg: maps.gost_awg,
@@ -483,7 +486,26 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         ...(savedMaps ? { loaded: JSON.parse(savedMaps) as ReferenceMaps } : {}) }));
       setNotice("Справочники сохранены целиком");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Справочники не сохранены");
+      if (reason instanceof ApiError && reason.status === 409) {
+        const changed = (reason.body as { changed?: MapChanged[] } | undefined)?.changed;
+        setMapsRefused({ text: reason.message, changed: Array.isArray(changed) ? changed : [] });
+      } else setError(failureText(reason, "Справочники не сохранены"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** The rows as they are stored now: `keep` — the edits made here laid over them, else without them. */
+  async function takeFreshMaps(keep: boolean) {
+    if (busy) return;
+    setBusy(true); setError("");
+    try {
+      const fresh = await referencesApi.maps();
+      const merged = keep ? mergeMaps(savedMapsOf(savedMaps), mapsNow.current, fresh) : null;
+      applyMaps(fresh);
+      if (merged) { setMaps({ ...merged.maps, can_edit: fresh.can_edit ?? maps.can_edit }); setMapClashes(merged.clashes); }
+    } catch (reason) {
+      setError(failureText(reason, "Не удалось загрузить справочники"));
     } finally {
       setBusy(false);
     }
@@ -494,49 +516,54 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   async function saveRecord(edits: RecordEdit[], values: Record<string, string>) {
     if (!editing || !techTab) return;
     let moved: TechOperationTab | null = null;
+    let answer: TechOperationRecord | null = null;
     if (editing.id === null) {
-      await referencesApi.createRecord(techTab, values);
+      preload.current?.creating(isEditedTable(techTab) ? techTab : null);
+      try { await referencesApi.createRecord(techTab, values); } finally { preload.current?.creating(null); }
     } else {
-      if (edits.length) await referencesApi.editRecord(editing.id, edits);
+      if (edits.length) answer = await referencesApi.editRecord(editing.id, edits);
       if (editing.moveTo && editing.moveTo !== techTab) {
         await referencesApi.moveRecord(editing.id, editing.moveTo);
         moved = editing.moveTo;
       }
     }
+    // the list has the saved values before the window closes: the row opened again at once shows them
+    if (answer) takeAnswer(answer, edits.map((edit) => edit.field));
     setEditing(null);
     setError("");
     setNotice(moved ? `Запись перенесена в «${MOVE_LABELS[moved] ?? moved}»` : editing.id === null ? "Запись сохранена" : `Сохранено: ${countLabel(edits.length, ["правка", "правки", "правок"])}`);
-    if (moved) { openTerminal(""); loadBases(); }
+    if (moved) openTerminal("");
+    if (answer && !moved) { refreshSoon(techTab); return; }
+    loadBases();
     await loadTech(techTab);
   }
 
+  /** The equipment form is left: its window closes, the refusal goes with it. */
+  function closeForm() { setEditing(null); setFormError(""); }
+  // An inventory number of a new record may be the server's proposal, not the person's word.
+  const formChanged = editing?.start ? Object.keys(changedValues(editing.values, editing.start)).filter((field) => editing.id !== null || field !== INV_KEY) : [];
+  useUnsavedGuard(formChanged.length > 0 && !busy, "Оборудование", FORM_SCOPE);
+
   async function saveRow() {
     if (!editing || busy || !techTab) return;
-    setBusy(true); setError(""); setNotice("");
+    setBusy(true); setError(""); setNotice(""); setFormError("");
     try {
-      let moved: TechOperationTab | null = null;
       if (editing.id === null) {
         await referencesApi.createRecord(techTab, editing.values);
       } else {
-        const original = (isEquipmentTab(techTab) ? equipmentFamily : tech.records).find((record) => record.id === editing.id);
+        const original = equipmentFamily.find((record) => record.id === editing.id);
         if (!original) throw new Error("Запись не найдена — обновите каталог");
         const edits = Object.entries(editing.values)
           // Empty form defaults (including a missing name alias) are not user edits.
           .filter(([field, value]) => (original.fields[field] ?? "") !== value)
           .map(([field, value]) => ({ field, old: original.fields[field] ?? "", value }));
-        if (edits.length) await referencesApi.editRecord(editing.id, edits);
-        // «Перенести в …»: строка в «Терминалы» / «Наконечники» (поля не меняются)
-        if (editing.moveTo && editing.moveTo !== techTab) {
-          await referencesApi.moveRecord(editing.id, editing.moveTo);
-          moved = editing.moveTo;
-        }
+        if (edits.length) takeAnswer(await referencesApi.editRecord(editing.id, edits), edits.map((edit) => edit.field));
       }
-      setEditing(null);
-      setNotice(moved ? `Запись перенесена в «${MOVE_LABELS[moved] ?? moved}»` : "Запись сохранена");
-      if (moved) { openTerminal(""); loadBases(); }
+      closeForm();
+      setNotice("Запись сохранена");
       await loadTech(techTab);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Запись не сохранена");
+      setFormError(failureText(reason, "Запись не сохранена"));
     } finally {
       setBusy(false);
     }
@@ -607,12 +634,12 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
       };
       if (terLike && headerKey(fieldTitle(field)) === "аппликатор") return {
         key: field, title: fieldTitle(field), value: (record) => record.fields[field] ?? "",
-        edit: cellEditable(field) ? fieldCellEdit<TechOperationRecord>(field, (record) => record) : undefined,
+        edit: cellEditable(field) ? cellEdit(field) : undefined,
         // A tool code with a БД.ОБ record is a link to its card («что обжимает» lives there).
         render: (record) => {
           const text = record.fields[field] ?? "";
           const owned = applicatorTokens(text).filter((token) => toolOwners[token.code]);
-          if (!owned.length) return text;
+          if (!owned.length) return text.trim() ? text : EMPTY_CELL;
           return <span className="db-clip" title={text} onClick={(event) => event.stopPropagation()}>{text.split(/([/,;\s]+)/).map((part, index) => {
             const owner = toolOwners[part.toUpperCase()];
             return owner ? <button key={index} type="button" className="eq-link tnum" title={`Открыть инструмент ${part.toUpperCase()}`}
@@ -624,11 +651,12 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
       const values = tech.records.map((record) => record.fields[field] ?? "").filter((value) => value && value !== "—");
       const long = values.some((value) => value.length > 40);
       const narrow = (contactTab && TER_NARROW.has(headerKey(fieldTitle(field)))) || (lugTab && LUG_NARROW.has(headerKey(field)));
-      // «Наконечники»: даташит — «открыть», как у кабелей (длинная ссылка не растягивает таблицу на 16").
-      if (lugTab && headerKey(field).startsWith("ссылка на datasheet")) return {
+      // Ссылка — «открыть», как у кабелей (длинный адрес не растягивает таблицу на 16").
+      if (!ownColumns.includes(field) && LINK_COLUMN.test(headerKey(field))) return {
         key: field, title: fieldTitle(field), value: (record) => record.fields[field] ?? "",
-        edit: cellEditable(field) ? fieldCellEdit<TechOperationRecord>(field, (record) => record) : undefined,
-        render: (record) => <DatasheetLink href={record.fields[field] ?? ""} name={record.display_text} />,
+        hidden: contactTab && TER_RARE.has(headerKey(field)) || Boolean(matTab) && index > 0 && !filledInTab.has(field),
+        edit: cellEditable(field) ? cellEdit(field) : undefined,
+        render: (record) => <LinkCell href={record.fields[field] ?? ""} title={fieldTitle(field)} name={record.display_text} />,
       };
       const own = ownColumns.includes(field);
       // Да/нет листа (TRUE/FALSE) — выбор, а не текст: правится в окне записи. Первая колонка — ручка строки: щелчок по ней
@@ -640,8 +668,8 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         key: field, title: fieldTitle(field), value: shown, hint: terLike ? terFieldHint(field) : undefined,
         // Long text (datasheet links, sources) is one line cut with «…», full text on hover: a row stays 30 px, not 66.
         render: long || narrow
-          ? (record) => <span className={narrow ? "db-clip db-clip-narrow" : "db-clip"} title={record.fields[field] ?? ""}>{shown(record)}</span> : undefined,
-        edit: cellEditable(field) && inCell ? (own ? ownCellEdit<TechOperationRecord>(field, (record) => record) : fieldCellEdit<TechOperationRecord>(field, (record) => record)) : undefined,
+          ? (record) => !(record.fields[field] ?? "").trim() ? EMPTY_CELL : <span className={narrow ? "db-clip db-clip-narrow" : "db-clip"} title={record.fields[field] ?? ""}>{shown(record)}</span> : undefined,
+        edit: cellEditable(field) && inCell ? cellEdit(field, own) : undefined,
         remove: own ? techRemoval.removeOf(field) : undefined,
         // «Группа» материалов — заголовок группы строк, колонкой не повторяется (она в «Колонках»).
         // «Наконечники»: сервер присылает только заполненные у наконечников столбцы — скрытых по умолчанию нет.
@@ -657,7 +685,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   // БД.ТЕР: обжим одной колонкой «по сечениям» и «От AWG / До AWG» одной колонкой «AWG» (владелец 12.10); исходные
   // колонки остаются в «Колонках» и в выгрузке, но скрыты.
   // «Наконечники»: «Сечение, мм²» и «AWG» от–до одной колонкой за артикулами (lugList.ts).
-  const techColumns = contactTab ? mergeTerminalColumns(sheetColumns, fieldColumns)
+  const techColumns = contactTab ? terminalColumns(sheetColumns, fieldColumns)
     : lugTab ? dropJunkColumns(mergeLugColumns(sheetColumns, fieldColumns), tech.records, { storageKey: "db:lug:article-v2",
       keep: fieldColumns.filter((field) => ["производитель", "termanufacturer"].includes(headerKey(field))) }) : sheetColumns;
   // Быстрые отборы «Без …» — по полям, без которых запись не годится генератору или закупке (как «Без D1–D3» у кабелей).
@@ -671,17 +699,22 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   // Порядок по умолчанию: материалы — по группам листа (ТУТ, лента, стяжка…), внутри — по названию с числами как числа;
   // терминалы — по серии разъёмов (владелец 16.10.2026: «группировку по серии, а не по производителю»; terminalSeries.ts),
   // группы по имени (производитель, серия), «Без серии» в конце, внутри — по артикулу.
-  const terGroups = useMemo(() => contactTab ? terminalGroups(tech.records as TerminalRow[], terSeries) : null, [contactTab, tech.records, terSeries]);
+  const terGroups = useMemo(() => contactTab ? listedGroups(tech.records as TerminalRow[]) : null, [contactTab, tech.records]);
   // «Наконечники» — блоками по семейству (НКИ, НШВИ, РПИ-М…), как «Оболочки» по группам.
   const techGroup = techTab === "mat" ? (record: TechOperationRecord) => String(record.fields["Группа"] ?? "").trim() || NO_GROUP
     : terGroups ? (record: TechOperationRecord) => terGroups.get(record.id)?.name ?? NO_SERIES
     : lugTab ? lugFamily : undefined;
-  const techGroupLabel = terGroups || lugTab ? (name: string, rows: TechOperationRecord[]) => seriesCaption(name, rows as TerminalRow[]) : undefined;
-  const techRows = useMemo(() => techTab !== "mat" ? (terGroups ? sortBySeries(tech.records as TerminalRow[], terGroups, makerOrder(terSeries)) : lugTab ? lugRows(tech.records) : tech.records) : (matTab ? materialRows(tech.records, matTab) : []).sort((a, b) => {
+  const techGroupLabel = lugTab ? (name: string, rows: TechOperationRecord[]) => seriesCaption(name, rows as TerminalRow[])
+    // the series and the pitch the contacts of a block share are said once, beside its name (REF-W13)
+    : terGroups ? (name: string, rows: TechOperationRecord[]) => {
+      const note = seriesNote(name, rows as TerminalRow[]);
+      return <>{seriesCaption(name, rows as TerminalRow[])}{note && <>{" "}<small className="ter-note">{note}</small></>}</>;
+    } : undefined;
+  const techRows = useMemo(() => techTab !== "mat" ? (terGroups ? sortBySeries(tech.records as TerminalRow[], terGroups) : lugTab ? lugRows(tech.records) : tech.records) : (matTab ? materialRows(tech.records, matTab) : []).sort((a, b) => {
     const ga = String(a.fields["Группа"] ?? "").trim();
     const gb = String(b.fields["Группа"] ?? "").trim();
     return Number(!ga) - Number(!gb) || natural(ga, gb) || natural(String(a.fields["Наименование"] ?? a.display_text), String(b.fields["Наименование"] ?? b.display_text));
-  }), [tech.records, techTab, lugTab, matTab, terGroups, terSeries]);
+  }), [tech.records, techTab, lugTab, matTab, terGroups]);
   // The default order of the list over its table (owner 25.10.2026: «размер, затем наименование» везде).
   const sortHint = contactTab ? "серия, затем сечение провода и артикул" : lugTab ? LUG_SORT_HINT : techTab === "mat" ? "группа, затем наименование" : "";
   const techPresets: DataPreset<TechOperationRecord>[] = presetFields
@@ -704,11 +737,15 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     const blank = Object.fromEntries(fieldColumns.map((key) => [key, ""]));
     // «Расходники»: a new row takes the group of the list (without it the row is in no tab, REFA-03); the person sees it
     const group = matTab && "Группа" in blank ? mostCommon(techRows.map((record) => String(record.fields["Группа"] ?? "").trim()).filter(Boolean)) : "";
-    setEditing({ id: null, values: isEquipmentTab(techTab) ? { ...blank, Тип: EQUIPMENT_TYPES[techTab], ...preset } : { ...blank, ...(group ? { Группа: group } : {}), ...preset } });
+    const values = isEquipmentTab(techTab) ? { ...blank, Тип: EQUIPMENT_TYPES[techTab], ...preset } : { ...blank, ...(group ? { Группа: group } : {}), ...preset };
+    setFormError("");
+    setEditing({ id: null, values, ...(isEquipmentTab(techTab) ? { start: values } : {}) });
     window.scrollTo?.({ top: 0, behavior: "smooth" });
   }
   function startEdit(record: TechOperationRecord) {
-    setEditing({ id: record.id, values: editValues(record), moveTo: techTab ?? undefined });
+    const values = editValues(record);
+    setFormError("");
+    setEditing({ id: record.id, values, moveTo: techTab ?? undefined, ...(isEquipmentTab(record.tab) ? { start: values } : {}) });
     window.scrollTo?.({ top: 0, behavior: "smooth" });
   }
   const current = groups.flatMap((group) => group.tabs).find((def) => def.id === tab);
@@ -760,20 +797,35 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     {isMapTab(tab) && (savedMaps !== "" || mapsFailed) && (() => {
       const disabled = !canEditSuppliers;
       const repeated = repeatedMapKeys(tab, maps[tab]);
-      return <MapTable
-        key={tab}
-        tab={tab}
-        rows={maps[tab]}
-        repeated={repeated}
-        disabled={disabled}
-        // Функциональное обновление: вставка столбца и Ctrl+D пишут ячейки одну за другой — каждая видит предыдущую.
-        onChange={(update) => setMaps((current) => ({ ...current, [tab]: update(current[tab]) }))}
-        primary={<>
-          {!disabled && <button type="button" className={mapsDirty ? "secondary small" : "primary small"} onClick={() => setMaps((current) => ({ ...current, [tab]: [...current[tab], { key: "", value: "" }] }))}>+ Запись</button>}
-          {canSaveMaps && mapsDirty && <button type="button" className="primary small" disabled={busy || repeated.size > 0}
-            title={repeated.size > 0 ? "Ключ повторяется — оставьте одну строку с каждым ключом" : undefined} onClick={() => void saveMaps()}>{busy ? "Сохраняем…" : `Сохранить ${countLabel(mapChanges(savedMaps, maps), ["правку", "правки", "правок"])}`}</button>}
-        </>}
-      />;
+      return <>
+        {mapsRefused && <div className="warning-inline rf-map-refused" role="alert">
+          <p><b>Не сохранено: пока вы правили, таблицу изменили.</b></p>
+          {mapsRefused.changed.length ? <ul>{mapsRefused.changed.map((change) => <li key={`${change.map}:${change.key}`}>{mapChangeWords(change)}</li>)}</ul> : <p>{mapsRefused.text}</p>}
+          <p>Ваши правки на месте. Возьмите свежие строки — правки лягут поверх них, затем сохраните.</p>
+          <div className="form-actions">
+            <button type="button" className="primary small" disabled={busy} onClick={() => void takeFreshMaps(true)}>Взять свежие строки, мои правки оставить</button>
+            <button type="button" className="secondary small" disabled={busy} onClick={() => void takeFreshMaps(false)}>Отбросить мои правки</button>
+          </div>
+        </div>}
+        {mapClashes.length > 0 && mapsDirty && <div className="warning-inline rf-map-refused" role="alert">
+          <p><b>Эти строки изменили и вы, и коллега — в таблице стоит ваше. «Сохранить» запишет его.</b></p>
+          <ul>{mapClashes.map((clash) => <li key={`${clash.tab}:${clash.key}`}>«{clash.key}»: у коллеги {clash.theirs === null ? "строка убрана" : `«${clash.theirs}»`}, у вас {clash.mine === null ? "строка убрана" : `«${clash.mine}»`}</li>)}</ul>
+        </div>}
+        {mapHalves.length > 0 && <p className="warning-inline" role="alert">Не сохранено — строка заполнена наполовину: {mapHalves.join("; ")}. Заполните или уберите её.</p>}
+        <MapTable
+          key={tab}
+          tab={tab}
+          rows={maps[tab]}
+          repeated={repeated}
+          markHalf={halfAsked}
+          disabled={disabled}
+          // Функциональное обновление: вставка столбца и Ctrl+D пишут ячейки одну за другой — каждая видит предыдущую.
+          onChange={(update) => setMaps((current) => ({ ...current, [tab]: update(current[tab]) }))}
+          addClass={mapsDirty ? "secondary small" : "primary small"}
+          save={canSaveMaps && mapsDirty && <button type="button" className="primary small" disabled={busy || repeated.size > 0 || mapsRefused !== null}
+            title={repeated.size > 0 ? "Ключ повторяется — оставьте одну строку с каждым ключом" : mapsRefused ? "Сначала возьмите свежие строки" : undefined} onClick={() => void saveMaps()}>{busy ? "Сохраняем…" : `Сохранить ${countLabel(mapChanges(savedMapsOf(savedMaps), maps), ["правку", "правки", "правок"])}`}</button>}
+        />
+      </>;
     })()}
 
     {archiving && <RecordArchiveWindow target={archiving} close={() => setArchiving(null)} onDone={archiveDone} />}
@@ -832,12 +884,13 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         onNotice={(message) => { setError(""); setNotice(message); }}
         onError={(message) => { setNotice(""); setError(message); }}
         focusId={focusTool}
-        onSelect={() => setEditing(null)}
-        onCancelEdit={() => setEditing(null)}
+        onSelect={closeForm}
+        onCancelEdit={() => { if (!busy) leaveForm(closeForm, FORM_SCOPE); }}
         editor={canEdit && editing ? <>
           <div className="manual-stock-head"><h2>{editing.id === null ? "Новая запись" : `Правка: ${(editingRecord?.display_text ?? "").replace(/^[\s/]+|[\s/]+$/g, "")}`}</h2></div>
           <EquipmentForm values={editing.values} isNew={editing.id === null} instrumentPassport={editingRecord?.instrument_passport} instrumentBound={Boolean(editingRecord?.instrument_id)} records={equipmentFamily} onChange={(values) => setEditing({ ...editing, values })} />
-          <div className="form-actions"><button className="primary" disabled={busy} onClick={() => void saveRow()}>Сохранить запись</button> <button className="secondary" onClick={() => setEditing(null)}>Отмена</button></div>
+          {formError && <p className="error-banner" role="alert">Не сохранено: {formError}</p>}
+          <div className="form-actions"><button type="button" className="secondary" disabled={busy} onClick={() => leaveForm(closeForm, FORM_SCOPE)}>Отмена</button> <button type="button" className="primary" disabled={busy} onClick={() => void saveRow()}>{busy ? "Сохраняем…" : "Сохранить запись"}</button></div>
         </> : undefined}
         primary={canEdit ? <button type="button" className="primary small" onClick={() => startCreate()}>+ Запись</button> : undefined}
         columnTools={canEdit && canRemove ? <AddColumnButton tab={techTab} onAdded={() => loadTech(techTab)} /> : undefined}
@@ -865,7 +918,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         // Группа — свой блок с заголовком и таблицей (владелец 25.10.2026: «визуал БД один», как «Оболочки»).
         blocks
         searchText={recordSearchText}
-        onEdited={() => loadTech(techTab)}
+        onEdited={() => cellsWritten(techTab)}
         rowKey={(record) => record.id}
         // The lug article replaces the old packaging columns; old layouts must not re-enable them.
         storageKey={lugTab ? "db:lug:article-v2" : `db:${tab}`}
@@ -884,6 +937,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         columnTools={canRemove && OWN_COLUMN_TABS.includes(techTab) ? <AddColumnButton tab={techTab} onAdded={async (name) => { await loadTech(techTab); setError(""); setNotice(`Столбец «${name}» добавлен`); }} /> : undefined}
       /></div>{terminal && <TerminalCard record={terminal} canEdit={canEdit} onEdit={(record) => { openTerminal(""); startEdit(record); }} onClose={() => openTerminal("")} />}</div>}
       {techRemoval.dialog}
+      {leaveFormWindow}
       {coaxTab && <p className="page-sub">У разъёма — подходящий кабель, разделка L1–L3 и HEX обжима; D1–D3 и Ø — у кабеля, во вкладке «Коаксиальные кабели».</p>}
     </>}
 
@@ -923,31 +977,44 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
 
 type MapRow = ReferencePair & { index: number };
 
-/** Карта соответствий как лист: ячейки правятся по месту (Enter, Tab, Ctrl+V столбцом, Ctrl+D), правки копятся на экране и
-    уходят разом кнопкой «Сохранить справочники» — путь сохранения карт прежний (замена целиком). Порядок — по ключу (домен,
-    изготовитель), новые пустые строки внизу. */
-/** Rows of the maps that differ from the saved ones (a changed, added or removed row is one edit). */
-function mapChanges(saved: string, maps: ReferenceMaps): number {
-  let before: Partial<ReferenceMaps> = {};
-  try { before = JSON.parse(saved) as Partial<ReferenceMaps>; } catch { return 0; }
-  return (["suppliers", "countries", "gost_awg"] as const).reduce((sum, key) => {
-    const was: ReferencePair[] = before[key] ?? [];
-    const now: ReferencePair[] = maps[key] ?? [];
-    let changed = Math.abs(was.length - now.length);
-    for (let at = 0; at < Math.min(was.length, now.length); at += 1) if (JSON.stringify(was[at]) !== JSON.stringify(now[at])) changed += 1;
-    return sum + changed;
-  }, 0);
-}
+const FORM_SCOPE = "references-equipment-form";
 
-function MapTable({ tab, rows, repeated, disabled, onChange, primary }: {
+/** A row of «Соответствия» changed since it was loaded, as the server names it (409 `maps_changed`): `was` null — added,
+ *  `now` null — removed. */
+interface MapChanged { map: string; key: string; was: string | null; now: string | null }
+const mapChangeWords = ({ key, was, now }: MapChanged) => was === null ? `добавлено «${key}» → «${now ?? ""}»`
+  : now === null ? `удалено «${key}» (было «${was}»)` : was === now ? `переписан ключ «${key}»` : `«${key}»: было «${was}», стало «${now}»`;
+
+/** Карта соответствий как лист: ячейки правятся по месту (Enter, Tab, Ctrl+V столбцом, Ctrl+D), правки копятся на экране и
+    уходят разом кнопкой «Сохранить N правок» (замена целиком). Порядок — по ключу (домен, изготовитель), новые пустые
+    строки внизу. */
+function MapTable({ tab, rows, repeated, markHalf, disabled, onChange, addClass, save }: {
   tab: MapTab;
   rows: ReferencePair[];
   /** Строки (по индексу в карте), чей ключ уже есть в другой строке: помечены, «Сохранить» ждёт, пока их не сведут. */
   repeated: Map<number, string>;
+  /** Строки, заполненные наполовину, помечены (их назвал отказ «Сохранить»). */
+  markHalf: boolean;
   disabled: boolean;
   onChange: (update: (rows: ReferencePair[]) => ReferencePair[]) => void;
-  primary: ReactNode;
+  addClass: string;
+  /** «Сохранить N правок» — есть, пока есть несохранённое. */
+  save: ReactNode;
 }) {
+  // «+ Запись» (REF-W16): the new row is brought into view with the cursor in its first cell. A search or a filter that hides
+  // it starts over (the table is drawn anew): the row the person asked for is never out of sight.
+  const box = useRef<HTMLDivElement>(null);
+  const [added, setAdded] = useState(0);
+  const [drawn, setDrawn] = useState(0);
+  const wanted = useRef(-1);
+  useEffect(() => {
+    if (wanted.current < 0) return;
+    const cell = box.current?.querySelector<HTMLElement>(`td[data-row="${wanted.current}"][data-col="key"]`);
+    if (!cell) { if (drawn < added) setDrawn(added); else wanted.current = -1; return; }
+    wanted.current = -1;
+    cell.scrollIntoView?.({ block: "center" });
+    cell.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  }, [added, drawn]);
   const { title, keyLabel, valueLabel } = MAP_TABS[tab];
   const indexed = useMemo(() => rows.map((row, index): MapRow => ({ ...row, index }))
     .sort((a, b) => Number(!a.key.trim()) - Number(!b.key.trim()) || natural(a.key, b.key) || a.index - b.index), [rows]);
@@ -966,12 +1033,13 @@ function MapTable({ tab, rows, repeated, disabled, onChange, primary }: {
     }]),
   ];
   const repeatedKeys = [...new Set(repeated.values())];
-  return <>
+  return <div ref={box}>
     {repeatedKeys.length > 0 && <p className="warning-inline" role="alert">Ключ повторяется: {repeatedKeys.map((key) => `«${key}»`).join(", ")} — оставьте одну строку с каждым ключом, затем сохраните.</p>}
     <DataTable
+      key={drawn}
       renderAll
       label={title}
-      rowClassName={(row) => (repeated.has(row.index) ? "rf-row-repeated" : "")}
+      rowClassName={(row) => (repeated.has(row.index) ? "rf-row-repeated" : markHalf && halfFilled(row) ? "rf-row-half" : "")}
       rows={indexed}
       columns={columns}
       rowKey={(row) => String(row.index)}
@@ -984,10 +1052,13 @@ function MapTable({ tab, rows, repeated, disabled, onChange, primary }: {
       emptyText="Нет записей"
       frame
       sortHint={keyLabel.toLocaleLowerCase("ru-RU")}
-      primary={primary}
+      primary={<>
+        {!disabled && <button type="button" className={addClass} onClick={() => { wanted.current = rows.length; onChange((current) => [...current, { key: "", value: "" }]); setAdded((count) => count + 1); }}>+ Запись</button>}
+        {save}
+      </>}
     />
     {!disabled && <p className="page-sub">Сохраняются все карты соответствий разом; пустые строки отбрасываются.</p>}
-  </>;
+  </div>;
 }
 
 // «Тип контакта»: the list shows the shop's words (referenceLabels valueLabel), the window offers the same ones and stores the
@@ -1020,31 +1091,6 @@ export function yesNoChoices(stored: string): Array<{ value: string; label: stri
   return YES_NO;
 }
 
-/** Ключ карты, как его сравнивает сервер (`normalized_supplier_key` / `normalized_manufacturer_key`): домен без www и пути,
- *  иначе слово как есть — без регистра и лишних пробелов. */
-export function mapKey(tab: MapTab, key: string): string {
-  const text = key.trim().toLowerCase();
-  if (tab !== "suppliers") return text.split(/\s+/).filter(Boolean).join(" ");
-  const host = (text.match(/^[a-z][a-z0-9+.-]*:\/\/([^/?#]+)/)?.[1] ?? text.split("/")[0]);
-  return !host.includes(" ") && host.includes(".") ? host.replace(/^www\./, "") : text;
-}
-
-/** REF-16: строки карты, чей ключ повторяет ключ другой строки → ключ, как его ввели в первой. */
-export function repeatedMapKeys(tab: MapTab, rows: ReferencePair[]): Map<number, string> {
-  const first = new Map<string, number>();
-  const repeated = new Map<number, string>();
-  rows.forEach((row, index) => {
-    const key = mapKey(tab, row.key);
-    if (!key) return;
-    const at = first.get(key);
-    if (at === undefined) { first.set(key, index); return; }
-    repeated.set(at, rows[at].key.trim());
-    repeated.set(index, rows[at].key.trim());
-  });
-  return repeated;
-}
-
-/** REF-08: список базы не пришёл — так и сказано, с «Повторить», а не пустая таблица «Записей нет». */
 const mostCommon = (values: string[]) => {
   const counts = new Map<string, number>();
   for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);

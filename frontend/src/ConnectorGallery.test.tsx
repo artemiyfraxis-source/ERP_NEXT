@@ -412,6 +412,46 @@ describe("ConnectorGallery — терминалы правятся в табли
     expect(await screen.findByRole("alert")).toHaveTextContent("Нет права править справочники");
     expect(screen.getByLabelText("Отрыв, Н")).toHaveValue("26 AWG: 16");
   });
+  // REF-W04: the crimp window keeps what was typed until the person says otherwise.
+  async function typedCrimp() {
+    setup();
+    render(<ConnectorGallery canEdit />);
+    fireEvent.click(await seriesRow("JST GH"));
+    fireEvent.click(await screen.findByRole("button", { name: "Править обжим SSHL-002T-P0.2" }));
+    fireEvent.change(screen.getByLabelText("Отрыв, Н"), { target: { value: "26 AWG: 16" } });
+  }
+  it.each([
+    ["Esc", () => fireEvent.keyDown(screen.getByRole("dialog", { name: "Обжим SSHL-002T-P0.2" }), { key: "Escape" })],
+    ["«Отмена»", () => fireEvent.click(screen.getByRole("button", { name: "Отмена" }))],
+  ])("%s on a changed crimp text asks, «Остаться» keeps the text", async (_name, leave) => {
+    await typedCrimp();
+    leave();
+    const ask = screen.getByRole("dialog", { name: "Закрыть без сохранения?" });
+    fireEvent.click(within(ask).getByRole("button", { name: "Остаться" }));
+    expect(screen.getByLabelText("Отрыв, Н")).toHaveValue("26 AWG: 16");
+    leave();
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть без сохранения" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+  it("closes an untouched crimp window at once", async () => {
+    setup();
+    render(<ConnectorGallery canEdit />);
+    fireEvent.click(await seriesRow("JST GH"));
+    fireEvent.click(await screen.findByRole("button", { name: "Править обжим SSHL-002T-P0.2" }));
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+  it("REF-W21: the series card calls the two fields as «Терминалы» does", async () => {
+    setup();
+    render(<ConnectorGallery />);
+    fireEvent.click(await seriesRow("JST GH"));
+    const table = screen.getByText("SSHL-002T-P0.2").closest("table") as HTMLElement;
+    const heads = within(table).getAllByRole("columnheader").map((head) => head.textContent);
+    expect(heads).toEqual(expect.arrayContaining(["Наименование", "Серия"]));
+    expect(heads).not.toContain("Корпуса");
+    const cells = within(screen.getByText("SSHL-002T-P0.2").closest("tr") as HTMLElement).getAllByRole("cell");
+    expect([cells[heads.indexOf("Наименование")].textContent, cells[heads.indexOf("Серия")].textContent]).toEqual(["GHD, GH", "GHDR, GHR"]);
+  });
   it("leaves the per-section cells read-only", async () => {
     setup();
     render(<ConnectorGallery canEdit />);

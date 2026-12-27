@@ -4,6 +4,7 @@ import { hasUnsaved } from "./EditSection";
 import { ReferencesPage, mapKey, repeatedMapKeys, yesNoChoices } from "./ReferencesPage";
 import type { Principal } from "./api";
 import { fieldTitle } from "./referenceLabels";
+import { blockLines } from "./test/blocks";
 import { dbTab } from "./test/dbTabs";
 
 /* «База данных», обход 21.12.2026 (L05): несохранённые карты, повтор ключа, обязательные поля и да/нет в окне записи,
@@ -152,20 +153,27 @@ it("REF-08: a list that did not come is an error with «Повторить», it
   expect(requests.some((path) => path.includes("connector-series"))).toBe(false);
 });
 
-it("REF-22: with the templates' right the contacts still group by the catalogue's series", async () => {
+it("REF-W20: the contacts stand in the server's groups and order; an answer without them (an older API) — by the «Серия» cell", async () => {
   const requests: string[] = [];
+  let rows = [{ ...terRecord, group: "JST первая", group_order: 1 }, { ...terRecord, id: "t2", group: "TE вторая", group_order: 0, fields: { ...terRecord.fields, "Артикул контакта (REEL)": "ZZ-9" } }];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input); requests.push(path);
     if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
     if (path === "/api/references/bases") return json({ bases: [] });
     if (path.startsWith("/api/techcards/connector-series")) return json({ series: [] });
     if (path.startsWith("/api/techcards/")) return json({ items: [], series_count: 0 });
-    if (path.startsWith("/api/references/tech-operations?") && path.includes("tab=ter")) return json({ metadata: null, columns: terColumns, records: [terRecord] });
+    if (path.startsWith("/api/references/tech-operations?") && path.includes("tab=ter")) return json({ metadata: null, columns: terColumns, records: rows });
     return json({ metadata: null, records: [] });
   });
-  render(<ReferencesPage principal={{ ...admin, permissions: { ...admin.permissions, erptctpl: "edit" } }} initialTab="ter" />);
+  const first = render(<ReferencesPage principal={admin} initialTab="ter" />);
   await screen.findByText("T-DS1066-SC600");
-  expect(requests.some((path) => path.includes("connector-series"))).toBe(true);
+  expect(blockLines()).toEqual(["TE вторая серия I-DS1066 · 1", "JST первая серия I-DS1066 · 1"]);
+  first.unmount();
+  rows = rows.map(({ group: _group, group_order: _order, ...row }) => row as (typeof rows)[number]);
+  render(<ReferencesPage principal={admin} initialTab="ter" />);
+  await screen.findByText("T-DS1066-SC600");
+  expect(blockLines()).toHaveLength(1);
+  expect(requests.some((path) => path.includes("connector-series"))).toBe(false);
 });
 
 it("REF-06 / REF-07: an equipment chip waits for the models; «Коаксиальные кабели» counts the list's rows", async () => {
