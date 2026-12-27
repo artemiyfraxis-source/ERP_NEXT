@@ -447,6 +447,15 @@ describe("PageWindow scanRefusal: рабочее окно, где клавиши
     expect(close).not.toHaveBeenCalled();
   });
 
+  it("место под полосу «Скан не принят» на телефоне отмечено у вопроса и у окна с `scanRefusal`, у остальных его нет", () => {
+    const { rerender } = render(work(vi.fn()));
+    expect(screen.getByRole("dialog")).toHaveAttribute("data-scan-strip");
+    rerender(<PageWindow label="Вопрос" size="confirm" close={vi.fn()}>Удалить?</PageWindow>);
+    expect(screen.getByRole("dialog")).toHaveAttribute("data-scan-strip");
+    rerender(<PageWindow label="Форма" size="m" close={vi.fn()}>Поля</PageWindow>);
+    expect(screen.getByRole("dialog")).not.toHaveAttribute("data-scan-strip");
+  });
+
   it("поле окна печатает как всегда, Esc закрывает; без `scanRefusal` окно сканы не трогает", () => {
     const close = vi.fn();
     const view = render(work(close));

@@ -51,6 +51,24 @@ describe("ReferenceTabsHeader", () => {
     expect(screen.getByRole("button", { name: "Группа вкладок: Соответствия" })).toBeInTheDocument();
   });
 
+  it.each([
+    [1920, 1080, 418, 418, 1220], // room to the right — under its button
+    [1536, 864, 418, 300, 1220],
+    [1366, 768, 418, 130, 1220],
+    [1024, 768, 418, 16, 992],
+    [390, 844, 180, 16, 358],
+  ])("REF-W02: the group menu stays on a %i×%i screen (button at %i px)", (width, height, button, left, menuWidth) => {
+    vi.stubGlobal("innerWidth", width);
+    vi.stubGlobal("innerHeight", height);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ left: button, bottom: 66 } as DOMRect);
+    render(<ReferenceTabsHeader groups={groups} tab="ter" count={count} onPick={() => undefined} />);
+    fireEvent.click(screen.getByRole("button", { name: "Группа вкладок: Разъёмы и контакты" }));
+    const menu = screen.getByRole("menu", { name: "Вкладки базы данных" });
+    expect(menu).toHaveStyle({ left: `${left}px`, width: `${menuWidth}px`, top: "70px", maxHeight: `${height - 86}px` });
+    expect(left + menuWidth).toBeLessThanOrEqual(width - 16);
+    vi.unstubAllGlobals();
+  });
+
   it("a person with one tab (ОТК: «Средства измерений») gets no group menu", () => {
     render(<ReferenceTabsHeader groups={[{ title: "Техкарты", tabs: [{ id: "ob_measuring", label: "Средства измерений" }] }]} tab="ob_measuring" count={() => 14} onPick={() => undefined} />);
     expect(screen.queryByRole("button", { name: /^Группа вкладок/ })).toBeNull();
