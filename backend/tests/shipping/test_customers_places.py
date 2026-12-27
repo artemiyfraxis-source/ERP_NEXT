@@ -249,6 +249,10 @@ def test_what_is_saved_while_the_holder_is_archived_waits_for_him(env, save):  #
     assert now.links == start.links and set(now.links.values()) >= {UUID(first["id"])}
     lent = ok(client.get(f"{URL}/{twin['id']}"))
     assert "961К.1" in lent["projects"] and lent["unsorted"] == []
+    own = client.put("/api/shipping/project-addressee", json={"project": "963К.1", "contact": "Свой у тёзки"})
+    assert own.status_code == 200 and now.links["963К.1"] == UUID(twin["id"])
+    lent = ok(client.get(f"{URL}/{twin['id']}"))
+    assert [item["value"] for item in lent["unsorted"]] == ["Свой у тёзки"]  # свой проект копит, как всегда
     back = ok(COMMANDS["restore"](client, first))
     assert {"951К.1", "961К.1", "962К.1"} <= set(back["projects"])
     assert save == "another_item" or any(item["value"].startswith("Сохранён") for item in back["unsorted"])

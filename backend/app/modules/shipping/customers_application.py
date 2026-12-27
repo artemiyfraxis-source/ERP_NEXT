@@ -27,7 +27,7 @@ from .customers import (
     extract_inn, is_generic_name, is_pickup, master_carrier, master_inn, master_kpp, master_name, matching_inn,
 )
 from .customers_references import project_customer, project_customer_name, without_stale_records
-from .domain import MARKS, DeliveryTerms, ShippingValidationError
+from .domain import MARKS, PICKUP_HIDES, DeliveryTerms, ShippingValidationError
 
 ADDRESS, CONTACT, CARRIER = "address", "contact", "carrier"
 ADDED, SAME, HIDDEN = "added", "same", "hidden"
@@ -506,7 +506,8 @@ def _follow_record(uow: UnitOfWork, kind: str, row: Any, texts: Sequence[Any], b
     вместе с ней, с «было → стало» в их журнале. Карточка — не документ: она идёт за записью и у завершённого проекта.
     Упакованная и всякая с выданным документом или треком остаётся как на бумаге: идущая за карточкой сперва получает
     снимок (`freeze_papers`), ссылка на исправленную запись снята; их называет `notice`. Уехавшие, закрытые и отменённые не
-    трогаются. Порядок один: доставка КБ, карточка и за ней её отправки без снимка, затем остальные — каждая читается
+    трогаются. КБ на самовывозе, у которой с прежних времён лежат спрятанные адрес или перевозчик, пропускается целиком: любая
+    правка доставки КБ их стирает, а правка записи этого не просила. Порядок один: доставка КБ, карточка и за ней её отправки без снимка, затем остальные — каждая читается
     заново и меняется один раз."""
     column, mark = COLUMN[kind], MARKS[COLUMN[kind]]
     fields = {"shipping_point": row.text} if kind == ADDRESS else {"contact": row.person, "phone": row.phone}
@@ -527,8 +528,10 @@ def _follow_record(uow: UnitOfWork, kind: str, row: Any, texts: Sequence[Any], b
     for text in sorted(texts, key=lambda item: ("item", "card", "shipment").index(item.place)):
         where = {"project": text.project}
         if text.place == "item":
-            current = uow.item_addressees.get(text.project, text.item_index)
-            updated = current.edit(fields, (), chosen(current))
+            current, card = uow.item_addressees.get(text.project, text.item_index), uow.addressees.get(text.project)
+            if current.terms_under(card.terms if card is not None else None) == DeliveryTerms.PICKUP and any(getattr(current, key) for key in PICKUP_HIDES):
+                continue
+            updated = current.edit(fields, (), chosen(current), card)
             if differs(current):
                 updated = replace(updated, version=current.version + 1, updated_by=by.actor.name, updated_at=by.now)
                 uow.item_addressees.add(updated)

@@ -311,6 +311,46 @@ def test_open_texts_follow_their_record_and_papers_do_not(world, status, papers,
     assert places.json()["notice"] is people.json()["notice"] is None
 
 
+@pytest.mark.parametrize("kind", ["address", "contact"])
+@pytest.mark.parametrize("pickup", ["own", "project"])
+def test_a_record_edit_keeps_what_a_pickup_hides(world, kind, pickup):
+    """КБ на самовывозе хранит с прежних времён спрятанный адрес: правка записи справочника её не трогает вовсе — ни адреса, ни
+    версии. КБ на самовывозе без спрятанного и КБ с доставкой идут за записью."""
+    client, sessions, mine, _, _shipment = world
+    ids = {"address_id": mine["address_records"][0]["id"], "contact_id": mine["contact_records"][0]["id"]}
+    for item in ("КБ2", "КБ3"):
+        good(client, item=item)
+    assert save_item(client, 1, **ids).status_code == 200
+    assert save_item(client, item="КБ2", contact_id=ids["contact_id"], terms="САМОВЫВОЗ").status_code == 200
+    assert save_item(client, item="КБ3", terms="ДОСТАВКА ТК", **ids).status_code == 200
+    with sessions() as session:  # такое записано до того, как самовывоз стал стирать адрес
+        hidden = session.scalar(select(ItemAddresseeRow).where(ItemAddresseeRow.item_index == "КБ1"))
+        hidden.carrier = "СДЭК"
+        hidden.override_fields = ",".join(sorted({*hidden.override_fields.split(","), "carrier", *(["terms"] if pickup == "own" else [])}))
+        if pickup == "own":
+            hidden.terms = "САМОВЫВОЗ"
+        else:
+            session.scalar(select(ProjectAddresseeRow)).terms = "САМОВЫВОЗ"
+        session.commit()
+
+    def items():
+        with sessions() as session:
+            return {row.item_index: {column.key: getattr(row, column.key) for column in ItemAddresseeRow.__table__.columns}
+                    for row in session.scalars(select(ItemAddresseeRow))}
+
+    before, base = items(), f"{URL}/{mine['id']}"
+    assert (before["КБ1"]["shipping_point"], before["КБ2"]["shipping_point"]) == ("г. Тула, ул. Мира, д. 1", "")
+    ok(client.put(f"{base}/addresses/{ids['address_id']}", json={"version": 1, "text": NEW_TEXT}) if kind == "address"
+       else client.put(f"{base}/contacts/{ids['contact_id']}", json={"version": 1, "phone": NEW_PHONE}))
+    after = items()
+    assert after["КБ1"] == before["КБ1"]
+    if kind == "address":
+        assert after["КБ2"] == before["КБ2"] and after["КБ3"]["shipping_point"] == NEW_TEXT
+    else:
+        assert after["КБ2"]["phone"] == after["КБ3"]["phone"] == NEW_PHONE
+        assert after["КБ3"]["shipping_point"] == before["КБ3"]["shipping_point"]
+
+
 def test_a_person_puts_the_new_address_into_a_packed_shipment(world):
     """Сама упакованная не меняется; выбрали адрес в ней — меняется, и ответ говорит, что перепечатать."""
     client, sessions, mine, _, shipment = world
