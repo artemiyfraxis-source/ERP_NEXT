@@ -13,7 +13,7 @@ import { UpdDeliveryWindow, pluralLines, type UpdDelivery } from "./ReceivingDel
 import { expectedBanner } from "./receivingByUpdLogic";
 import { ScanDeviceLine, useScanAgent } from "./ScanAgent";
 import { useCanAct, useCanScan } from "./rights";
-import { NewReading, ScanReadingLines, keepUnanswered, rereadResult, rowsWord, scanTrouble, useScanReread, type ReadScan } from "./scanReread";
+import { NewReading, ReplaceQuestion, ScanReadingLines, keepUnanswered, readingPrint, rereadResult, rowsPrint, rowsWord, scanTrouble, useScanReread, type ReadScan } from "./scanReread";
 import { unglued, type LostScan } from "./useUpdScan";
 import { HandKey } from "./VnaHandKey";
 import { SuggestInput } from "./SuggestInput";
@@ -47,6 +47,7 @@ const DOC_KEYS = ["upd_number", "upd_date", "invoice_number", "invoice_date", "p
 const RECOGNISE_WAIT_MS = 240_000;
 /** Almost every delivery is bought production material (walk 09.12): the category every row takes unless it has its own. */
 const DEFAULT_GRN: GrnInput = { grn_category: "PPM", grn_context: {}, expiry_required: false };
+const NOTHING_LAID = { print: "", rows: rowsPrint([]) };
 const EXPECTED_409 = "Позиция ожидается в Приёмке:";
 const POSITIONS = ["позицию", "позиции", "позиций"] as const;
 const LABELS = ["этикетку", "этикетки", "этикеток"] as const;
@@ -63,6 +64,8 @@ function PrinterIcon() {
 /** The scan stopped before its answer: the storekeeper cancelled, or it did not come in time. */
 class ScanStopped extends Error {}
 
+/** What «Прочитать заново» brought and did not lay by itself. */
+type Fresh = { answer: ReadScan; text: string; tone: "ok" | "warn"; offer: boolean; ending?: string };
 /** An ERP confirmation; `tone` «primary» — a conscious repeat (print again, accept again), not a dangerous act. */
 type Ask = { title: string; text: string; yes: string; run: () => void; tone?: "primary" };
 
@@ -143,10 +146,13 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   const [lost, setLost] = useState<LostScan | null>(null);
   /** How many rows the readings of the attached document laid, and what they put in the header: `rereadRule`. */
   const laidRef = useRef(0);
+  /** The reading that lies in the table (`readingPrint`), and its rows; null — the table holds no one reading: the stored
+   *  one may be another (it was read again and left beside, or read in «Приёмка»). */
+  const tableReading = useRef<{ print: string; rows: string } | null>(NOTHING_LAID);
   const scanHeaderRef = useRef<Partial<ReceiptHeader>>({});
   /** The last «Прочитать заново» that did not go into the table: shown beside it. `offer` — it may take the place of the
    *  rows after a yes, for as long as nobody touches them. */
-  const [fresh, setFresh] = useState<{ answer: ReadScan; text: string; tone: "ok" | "warn"; offer: boolean } | null>(null);
+  const [fresh, setFresh] = useState<Fresh | null>(null);
   /** Bumped when the window goes to another delivery; the deliveries (and scans) of which something went to «Принять» in
    *  «Приёмка» — remembered while the window lives: a new reading never lays them again. */
   const deliveryRun = useRef(0);
@@ -463,7 +469,11 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     linesRef.current = refreshDoubts(linesRef.current, all.slice(0, known));
     applyScanResult({ ...merged, lines: all.slice(known) }, merged);
     scanLinesRef.current = all.length;
-    if (!merged.settled) checkExpected(merged, pages.length, false);
+    if (merged.settled) return;
+    // an earlier reading stands beside the table: now it is the whole document's
+    setFresh((shown) => shown && { answer: merged, text: `Прочитаны все листы: ${rowsWord(all.length)}`, tone: "ok", offer: false,
+      ending: "В таблицу добавлены только строки нового листа — остальные сверьте с чтением" });
+    checkExpected(merged, pages.length, false);
   }
 
   /** The sheets as one document, read. It failing, the last sheet stays known with its reading: «Прочитать заново» glues
@@ -490,7 +500,6 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     const file = target?.file ?? scanFileRef.current;
     const delivery = deliveryRun.current;
     const scanAtPress = scanFileRef.current;
-    setFresh(null);
     let whole: ReadScan | undefined = target?.read;
     let earlier = false;
     if (!whole) {
@@ -527,11 +536,12 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     if (answer.settled) { reread.say({ file: answer.scan_file, ...said }); return; }
     const rule = ruleNow();
     const rows = (answer.lines ?? []).length;
+    setFresh(null);
     if (rule === "lay") { layReading(answer); reread.say({ file: answer.scan_file, ...said }); return; }
     setTrouble({ file: answer.scan_file, text: scanTrouble(answer) });
     scanLinesRef.current = rows; // «+ Страница» adds the next sheet's rows only
-    // the reading of the attached scan kept before is what the untouched table shows already
-    if (rule === "ask" && !target && answer.reread?.shown === "old") reread.say({ file: answer.scan_file, ...said });
+    // the stored reading stayed, and the untouched table is filled from that very one: there is nothing to show
+    if (rule === "ask" && answer.reread?.shown === "old" && readingPrint(answer) === tableReading.current?.print) reread.say({ file: answer.scan_file, ...said });
     else setFresh({ answer, ...said, offer: rows > 0 });
   }
 
@@ -551,12 +561,12 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   }
 
   /** «Заменить»: ALL rows go, the new reading is laid. A row touched since the question — nothing is replaced. */
-  function replaceRows({ answer, text, tone }: NonNullable<typeof fresh>) {
+  function replaceRows({ answer, text, tone }: Fresh) {
     if (ruleNow() !== "ask" || scanFileRef.current !== answer.scan_file) { setFresh((shown) => shown && { ...shown, offer: false }); return; }
     timers.current.forEach((timer) => window.clearTimeout(timer));
     timers.current.clear();
     linesRef.current = [emptyLine()];
-    laidRef.current = 0;
+    noneLaid();
     setPlaceRow(null);
     setFresh(null);
     layReading(answer);
@@ -646,6 +656,10 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     }
     headerRef.current = next.header;
     const marked = markAsRead(before, next.lines);
+    const laying = result.lines ?? [];
+    const earlier = (whole.lines ?? []).slice(0, (whole.lines ?? []).length - laying.length);
+    tableReading.current = marked.laid === laying.length && tableReading.current?.rows === rowsPrint(earlier)
+      ? { print: readingPrint(whole), rows: rowsPrint(whole.lines) } : null;
     laidRef.current += marked.laid;
     linesRef.current = withTrailingBlank(marked.lines);
     setHeader(next.header);
@@ -657,12 +671,19 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     next.lines.forEach((line, index) => { if (line !== before[index] && line.article.trim()) lookup(index, line.article); });
   }
 
+  function noneLaid() {
+    laidRef.current = 0;
+    tableReading.current = NOTHING_LAID;
+  }
+
   /** A new scan is taken: what was said of the earlier one leaves the screen. With no pages it starts another document:
-   *  rows of the earlier one are not its own, so a reading of it never takes their place. */
+   *  rows of the earlier one are not its own, so a reading of it never takes their place. The next sheet of the same
+   *  document leaves the reading beside the table where it is — to compare with, no more to replace rows by. */
   function forgetReading() {
-    if (!scanPagesRef.current.length) laidRef.current = 0;
+    const next = scanPagesRef.current.length > 0;
+    if (!next) noneLaid();
     reread.stop();
-    setFresh(null);
+    setFresh((shown) => (next && shown ? { ...shown, offer: false } : null));
     setLost(null);
     setTrouble({ file: "", text: "" });
   }
@@ -679,7 +700,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
         if (files.length > 1) throw new Error("Файл ЭДО — целый документ: выберите один файл");
         const result = await answerOf(await warehouseApi.scanReceipt(files[0]), run, null);
         setScanPages([]);
-        laidRef.current = 0;
+        noneLaid();
+        setFresh(null);
         setScanEdo(true);
         applyScanResult(result);
         checkExpected(result, 1, true);
@@ -750,7 +772,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     deliveryRun.current += 1;
     expectedRun.current += 1;
     forgetReading();
-    laidRef.current = 0;
+    setFresh(null);
+    noneLaid();
     scanHeaderRef.current = {};
     setScanStatus("");
     setScanning(false);
@@ -1505,7 +1528,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
             </p>
           )}
           {scanWarnings.map((text) => <p key={text} className="warning-inline wr-expected" role="status">{text}</p>)}
-          {fresh && !offering && !reread.running && <NewReading answer={fresh.answer} text={fresh.text} />}
+          {fresh && !offering && <NewReading answer={fresh.answer} text={fresh.text} ending={fresh.ending} />}
           <div className="wr-table-tools">
             <span className="rg-hint">Место — в первой строке (можно сканером), Enter копирует вниз · серым — по артикулу · Ctrl+V — блок из Excel</span>
             <span className="rg-spacer" />
@@ -1609,16 +1632,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
         </div>
       </PageWindow>}
       {/* another question or window is open — this one waits for its turn */}
-      {offering && !ask && !closing && !inReceiving && <PageWindow label="Заменить строки?" size="confirm" close={() => setFresh({ ...offering, offer: false })}>
-        <div className="panel wr-ask">
-          <h2>Заменить {rowsWord(laidRef.current, true)} новым чтением ({rowsWord(offering.answer.lines.length)})?</h2>
-          <p>{offering.text}. Прежние строки никто не менял: все они уйдут, новые лягут вместо них. Поля шапки, взятые из прежнего чтения, тоже обновятся.</p>
-          <div className="wr-ask-actions">
-            <button type="button" className="secondary" autoFocus onClick={() => setFresh({ ...offering, offer: false })}>Оставить как есть</button>
-            <button type="button" className="primary" onClick={() => replaceRows(offering)}>Заменить {rowsWord(laidRef.current, true)}</button>
-          </div>
-        </div>
-      </PageWindow>}
+      {offering && !ask && !closing && !inReceiving && <ReplaceQuestion count={laidRef.current} answer={offering.answer} text={offering.text}
+        also="Поля шапки, взятые из прежнего чтения, тоже обновятся." onKeep={() => setFresh({ ...offering, offer: false })} onReplace={() => replaceRows(offering)} />}
       {closing && <CloseDeliveryWindow id={closing.id} title={closing.title} warning={closing.warning} onClose={() => setClosing(null)}
         onDone={() => {
           const wasShown = closing.id === receipt?.id;

@@ -4,6 +4,7 @@ import "./scanReread.css";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, failureText, type WarehouseReceiptScan, type WarehouseScanJob } from "./api";
 import { formatDate, plural } from "./format";
+import { PageWindow } from "./PageWindow";
 
 /** A reading with what the server may add to it; an older answer has none of the three. */
 export type ReadScan = WarehouseReceiptScan & {
@@ -52,16 +53,35 @@ export function rereadResult(answer: ReadScan, earlier: boolean, before?: number
   return { text: `${earlier ? "Дочитано прежнее чтение" : "Прочитано заново"}: ${rowsWord(answer.lines?.length ?? 0)}${earlier || before === undefined ? "" : ` (было ${before})`}`, tone: "ok" };
 }
 
-/** The new reading beside a table it did not change: the person compares and types by hand. */
-export function NewReading({ answer, text }: { answer: ReadScan; text: string }) {
+const kept = (answer: ReadScan) => answer.reread?.shown === "old";
+
+/** The one question before a reading takes the place of rows nobody touched; the focus is on leaving them. */
+export function ReplaceQuestion({ count, answer, text, also, onKeep, onReplace }: {
+  count: number; answer: ReadScan; text: string; also: string; onKeep: () => void; onReplace: () => void;
+}) {
+  return <PageWindow label="Заменить строки?" size="confirm" close={onKeep} initialFocus="[data-keep]">
+    <div className="panel wr-ask">
+      <h2>Заменить {rowsWord(count, true)} {kept(answer) ? "сохранённым" : "новым"} чтением ({rowsWord(answer.lines?.length ?? 0)})?</h2>
+      <p>{text}. Строки на экране никто не менял: все они уйдут, вместо них лягут прочитанные. {also}</p>
+      <div className="wr-ask-actions">
+        <button type="button" className="secondary" data-keep="" onClick={onKeep}>Оставить как есть</button>
+        <button type="button" className="primary" onClick={onReplace}>Заменить {rowsWord(count, true)}</button>
+      </div>
+    </div>
+  </PageWindow>;
+}
+
+/** The new reading beside a table it did not change: the person compares and types by hand. `ending` — what became of
+ *  the rows, when it is not «Строки не изменены». */
+export function NewReading({ answer, text, ending }: { answer: ReadScan; text: string; ending?: string }) {
   const rows = answer.lines ?? [];
   const { supplier, upd_number, upd_date, invoice_number, invoice_date } = answer.recognised ?? {};
   const dated = (what: string, number?: string, date?: string) => (number ? `${what} № ${number}${date ? ` от ${formatDate(date)}` : ""}` : "");
   const head = [supplier, dated("УПД", upd_number, upd_date), dated("счёт", invoice_number, invoice_date)].filter(Boolean).join(" · ");
   return <div className="wr-reading">
-    <p className="wr-scan-status" role="status">{text}. Строки не изменены{rows.length ? " — сверьте с новым чтением" : ""}</p>
+    <p className="wr-scan-status" role="status">{text}. {ending ?? `Строки не изменены${rows.length ? ` — сверьте с ${kept(answer) ? "сохранённым" : "новым"} чтением` : ""}`}</p>
     {rows.length > 0 && <details open>
-      <summary>{answer.reread?.shown === "old" ? "Прежнее чтение" : "Новое чтение"} · {rowsWord(rows.length)}{head && <span className="wr-reading-head"> · {head}</span>}</summary>
+      <summary>{kept(answer) ? "Сохранённое чтение" : "Новое чтение"} · {rowsWord(rows.length)}{head && <span className="wr-reading-head"> · {head}</span>}</summary>
       <div className="wr-reading-scroll" role="region" aria-label="Новое чтение" tabIndex={0}>
         <table>
           <thead><tr><th>Наименование</th><th>Артикул</th><th className="num">Кол-во</th><th>Ед.</th></tr></thead>
@@ -77,11 +97,11 @@ export function NewReading({ answer, text }: { answer: ReadScan; text: string })
   </div>;
 }
 
+const rowPrints = (lines: WarehouseReceiptScan["lines"] | undefined) =>
+  (lines ?? []).map((line) => [line.upd_name || line.name, line.article, line.quantity, line.unit, line.check ?? ""]);
+export const rowsPrint = (lines: WarehouseReceiptScan["lines"] | undefined) => JSON.stringify(rowPrints(lines));
 /** Two answers with the same print fill a form the same way. */
-export const readingPrint = (answer: WarehouseReceiptScan) => JSON.stringify([
-  answer.recognised,
-  (answer.lines ?? []).map((line) => [line.upd_name || line.name, line.article, line.quantity, line.unit, line.check ?? ""]),
-]);
+export const readingPrint = (answer: WarehouseReceiptScan) => JSON.stringify([answer.recognised, rowPrints(answer.lines)]);
 
 export interface RereadNotice { file: string; text: string; tone: "ok" | "warn" | "bad" }
 

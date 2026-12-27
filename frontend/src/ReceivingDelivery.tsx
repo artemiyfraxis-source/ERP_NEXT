@@ -14,7 +14,7 @@ import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
 import { PageWindow } from "./PageWindow";
 import { ScanDeviceLine, useScanDevice } from "./ScanAgent";
 import { useCanAct, useCanScan } from "./rights";
-import { NewReading, ScanReadingLines, readingPrint, rereadResult, scanTrouble, useScanReread, type ReadScan } from "./scanReread";
+import { NewReading, ReplaceQuestion, ScanReadingLines, readingPrint, rereadResult, scanTrouble, useScanReread, type ReadScan } from "./scanReread";
 import { HandKey } from "./VnaHandKey";
 import { ConfirmQuantity } from "./ConfirmQuantity";
 import { useConfirm } from "./useConfirm";
@@ -595,9 +595,10 @@ export function UpdDeliveryWindow({ group, start, taken = false, onClose, onSent
   const [confirm, confirmWindow] = useConfirm();
   const fileInput = useRef<HTMLInputElement>(null);
 
-  // the latest reading of the document; a new one that did not replace typed values waits behind a button
+  // the latest reading of the document; `fresh` — a new one the delivery is not filled from: `offer` — it may be, after a
+  // yes (untouched rows — one question, typed values — a button), else it stands beside
   const [reading, setReading] = useState<ReadScan | null>(null);
-  const [fresh, setFresh] = useState<{ answer: ReadScan; text: string } | null>(null);
+  const [fresh, setFresh] = useState<{ answer: ReadScan; text: string; offer: boolean } | null>(null);
   // positions of this УПД are, or may be, accepted: a new reading only stands beside, it never fills the delivery
   const [sentOnce, setSentOnce] = useState(false);
   const takenRef = useRef(false);
@@ -647,18 +648,18 @@ export function UpdDeliveryWindow({ group, start, taken = false, onClose, onSent
   /** An ЭДО file is read whole by the server: there is no scan to read again. */
   const edo = !scan.lost && !scan.pages.length && Boolean(scan.edo || delivery?.edo || start?.edo);
 
-  /** The new reading takes the place of the opened delivery — never over typed values (`force`: the person agreed), never
+  /** The new reading fills the delivery again (asked before: `rereadScan`, `applyOffer`) — never over typed values (`force`: the person agreed), never
    *  when its positions are or may be accepted. A late proposal for a delivery that is no longer on the screen is dropped. */
   async function refill(answer: ReadScan, text: string, force = false) {
     const open = deliveryRef.current;
     const waits = () => takenRef.current || sending.current || (!force && dirtyRef.current);
-    if (waits()) { setFresh({ answer, text }); return; }
+    if (waits()) { setFresh({ answer, text, offer: true }); return; }
     if (!open) { await propose(answer, Math.max(1, scan.pages.length), false); return; }
     setMatching(true);
     try {
       const proposal = await receivingApi.updProposal(answer, { warehouse: open.proposal.warehouse, supplier: group?.supplier });
       if (gone.current || deliveryRef.current !== open) return;
-      if (waits()) { setFresh({ answer, text }); return; }
+      if (waits()) { setFresh({ answer, text, offer: true }); return; }
       setFresh(null);
       if (!proposal.lines.length) {
         reread.say({ file: answer.scan_file, tone: "warn", text: "По новому чтению в листе ожидания нет позиций — поставка оставлена как была" });
@@ -696,7 +697,9 @@ export function UpdDeliveryWindow({ group, start, taken = false, onClose, onSent
     reread.say(said);
     setReading(answer);
     if (open && readingPrint(answer) === readingPrint(open.scan)) return;
-    await refill(answer, said.text);
+    // the warehouse window's rule: nothing was laid yet — filled at once; laid rows give way only after a yes
+    if (!open || (!open.scan.lines.length && !dirtyRef.current)) await refill(answer, said.text);
+    else setFresh({ answer, text: said.text, offer: answer.lines.length > 0 });
   }
 
   async function applyOffer(answer: ReadScan, text: string) {
@@ -710,10 +713,12 @@ export function UpdDeliveryWindow({ group, start, taken = false, onClose, onSent
   const rereadKey = canReread && rereadable && !edo ? <>{" · "}<HandKey className="link-button" disabled={busy || Boolean(reread.running)}
     onPress={() => void rereadScan()}>Прочитать заново</HandKey></> : null;
   const trouble = scanned ? scanTrouble(scanned) : "";
+  const besideShown = Boolean(fresh && (takenRef.current || !fresh.offer));
+  const asking = fresh?.offer && delivery && !takenRef.current && !dirty && !sending.current && !matching && !confirmWindow ? fresh : null;
   const readingLines = <>
-    <ScanReadingLines reread={reread} file={rereadable} trouble={trouble} others={!canReread && !edo && Boolean(scan.lost || trouble)} said={!(fresh && takenRef.current)} />
-    {fresh && !reread.running && (takenRef.current ? <NewReading answer={fresh.answer} text={fresh.text} />
-      : <p className="upd-match-note">Введённое вами не заменено.{" "}
+    <ScanReadingLines reread={reread} file={rereadable} trouble={trouble} others={!canReread && !edo && Boolean(scan.lost || trouble)} said={!besideShown} />
+    {fresh && (besideShown ? <NewReading answer={fresh.answer} text={fresh.text} />
+      : dirty && !reread.running && <p className="upd-match-note">Введённое вами не заменено.{" "}
         <button type="button" className="secondary small" disabled={matching} onClick={() => void applyOffer(fresh.answer, fresh.text)}>Заполнить по новому чтению…</button></p>)}
   </>;
   // На связи ровно один сканер — «Сканировать» возьмёт его без лишнего шага. Их несколько и ни один не выбран, или нет ни
@@ -767,6 +772,10 @@ export function UpdDeliveryWindow({ group, start, taken = false, onClose, onSent
           </ReceivingFrame>
         </section>
       )}
+      {asking && delivery && <ReplaceQuestion count={delivery.scan.lines.length} answer={asking.answer} text={asking.text}
+        also="Отметки и количества поставки заполнятся по ним."
+        onKeep={() => setFresh({ ...asking, offer: false })}
+        onReplace={() => { setFresh({ ...asking, offer: false }); void refill(asking.answer, asking.text); }} />}
       {confirmWindow}
     </PageWindow>
   );
