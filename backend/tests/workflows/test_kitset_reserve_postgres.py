@@ -15,20 +15,23 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 import app.main  # noqa: F401 — вся схема
 from app.modules.fulfillment.application import (
-    BindLotCommand, CreateFulfillmentCommand, active_kit_reserves, bind_lot,
-    create_fulfillment, kit_requests_of,
+    BindLotCommand, ConcurrentFulfillmentUpdate, CreateFulfillmentCommand, HandOutCommand, HandOutItem, active_kit_reserves, bind_lot,
+    create_fulfillment, hand_out, kit_requests_of,
 )
-from app.modules.fulfillment.domain import FulfillmentLine
+from app.modules.fulfillment.domain import FulfillmentLine, HandoutKind, Receiver
 from app.modules.fulfillment.infrastructure import FulfillmentKitReserveRow, SqlAlchemyFulfillmentUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitsets import KitAssembly, KitComponent, KitLot, Kitset
 from app.modules.warehouse.domain import StockLot
+from app.modules.warehouse.infrastructure import WriteOffEntryRow
 from app.shared.persistence import create_schema
 from app.workflows import kitset_reserve
 from app.workflows.project_kitset import issue_from_kitset
@@ -378,3 +381,27 @@ def test_a_send_that_shares_the_lot_never_writes_over_an_edit_of_the_card(stand)
         assert [row.per_unit for row in uow.kitsets.get("801К.1").assemblies[0].components] == [Decimal("2"), Decimal("9")]
 
 
+def test_two_people_press_issue_at_once_and_the_lot_is_written_off_once(stand):
+    """Окно «Выдать в цех» открыто у двоих: одна и та же КБ уходит в цех один раз, второй получает отказ."""
+    item = shelf(stand, "60")
+    kit = create_fulfillment(CreateFulfillmentCommand(
+        idempotency_key="kit", purpose="800К.1 · КБ1 · Жгут", deadline=date(2026, 12, 29), actor=BY, now=NOW, kb_quantity=20,
+        lines=(FulfillmentLine.create(article=ART, name=ART, unit="м", requirement=Decimal("40")),)), stand.stock())
+    kit = bind_lot(BindLotCommand(kit.id, kit.version, BY, NOW, kit.lines[0].id, item.id), stand.stock())
+
+    def press():
+        hand_out(HandOutCommand(
+            items=(HandOutItem(kit.id, kit.version, HandoutKind.PORTION, 5),), actor=BY, now=NOW,
+            received_by=Receiver.of("Мастер")), stand.stock())
+
+    failed = together(press, press)
+
+    assert [error for error in failed if error is None] == [None], failed
+    # Ответ 409 каждому из этих отказов даёт маршрут (`_handing`).
+    refused = next(error for error in failed if error is not None)
+    assert isinstance(refused, (ConcurrentFulfillmentUpdate, StaleDataError, OperationalError)), repr(refused)
+    with stand.stock() as uow:
+        lot = uow.warehouse.get(item.id)
+        assert (lot.written_off, lot.reserved) == (Decimal("10"), Decimal("30"))
+        assert uow.fulfillment.get(kit.id).pieces_issued == 5
+        assert [row.quantity for row in uow.session.scalars(select(WriteOffEntryRow))] == [Decimal("10")]

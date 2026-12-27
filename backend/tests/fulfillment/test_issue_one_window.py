@@ -337,3 +337,123 @@ def test_the_dump_sees_every_write(shop):
 
     assert dump(shop, known) == dump(same, known)
     assert dump(shop, known) != dump(other, known)
+
+
+# ── Одно окно ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def _item(shop: Shop, request: FulfillmentRequest, kind: str, pieces: int | None = None) -> dict:
+    return {"id": str(request.id), "version": shop.request(request).version, "kind": kind,
+            **({"pieces": pieces} if pieces is not None else {})}
+
+
+def _window(shop: Shop, *items: tuple) -> dict:
+    """Одно нажатие «Выдать» нового окна."""
+    return shop.post("hand-out", {"requests": [_item(shop, *item) for item in items]})
+
+
+def _both_ways(shop: Shop, old, *items: tuple) -> dict:
+    """Прежние окна на одной базе, новое — на её копии: все строки всех таблиц одинаковы."""
+    known, twin = ids(shop), shop.copy()
+    before = dump(shop, known)
+    old(shop)
+    answer = _window(twin, *items)
+    assert dump(shop, known) != before
+    assert dump(twin, known) == dump(shop, known)
+    return answer
+
+
+def test_the_window_writes_a_whole_kit_as_before(shop):
+    kit = shop.kit(f"{PROJECT} · КБ10 · Жгут", {HOUSING: "15", PLUG: "2"})
+    answer = _both_ways(shop, lambda base: _whole(base, kit), (kit, "whole"))
+    assert answer["message"] == "Выдано: 800К.1 · КБ10. Списано со склада: 2 позиции, 3 партии."
+
+
+def test_the_window_writes_a_whole_kit_of_twenty_as_before(shop):
+    kit = _portioned(shop)
+    _both_ways(shop, lambda base: _whole(base, kit), (kit, "whole"))
+
+
+def test_the_window_writes_five_of_twenty_and_the_last_portion_as_before(shop):
+    kit = _portioned(shop)
+    answer = _both_ways(shop, lambda base: _portions(base, (kit, 5)), (kit, "portion", 5))
+    assert answer["message"] == "Выдано: 800К.1 · КБ1 — 5 шт (всего 5 из 20). Списано со склада: 3 позиции."
+    answer = _both_ways(shop, lambda base: _portions(base, (kit, 15)), (kit, "portion", 15))
+    # Корпус этой выдачи — из двух партий; пять, выданные раньше, в счёт не идут.
+    assert answer["message"] == "Выдано: 800К.1 · КБ1 — 15 шт (всего 20 из 20). Списано со склада: 3 позиции, 4 партии."
+    assert answer["requests"][0]["status"] == "Готово"
+
+
+def test_the_window_writes_two_kits_by_pieces_as_two_presses_did(shop):
+    first, second = _portioned(shop), _portioned(shop, "КБ2")
+    _both_ways(shop, lambda base: _portions(base, (first, 5), (second, 20)), (second, "portion", 20), (first, "portion", 5))
+
+
+def test_the_window_writes_the_picked_part_as_before(shop):
+    kit = _by_hand(shop)
+    answer = _both_ways(shop, lambda base: _picked(base, kit), (kit, "picked"))
+    assert answer["message"] == (
+        "Выдано: Ремонт стенда. Списано со склада: 2 позиции, 3 партии. Остальное по Ремонт стенда (2 позиции) — в довыдаче."
+    )
+    assert [extra["kind"] for extra in answer["extras"]] == ["extra"]
+
+
+def test_one_press_of_three_kinds_writes_what_three_windows_wrote(shop):
+    """КБ1 — 5 шт, КБ2 — целиком, КБ3 — набранное: одна партия корпуса на всех, остаток в СПИСАНИИ идёт по порядку КБ."""
+    first = _portioned(shop)
+    second = shop.kit(f"{PROJECT} · КБ2 · Жгут", {HOUSING: "4", TERMINAL: "100"})
+    third = shop.kit(f"{PROJECT} · КБ3 · Жгут", {HOUSING: "3", CABLE: "1"}, absent=CABLE)
+
+    def old(base: Shop) -> None:
+        _portions(base, (first, 5))
+        _whole(base, second)
+        _picked(base, third)
+
+    _both_ways(shop, old, (third, "picked"), (first, "portion", 5), (second, "whole"))
+
+
+def test_a_double_press_writes_once(shop):
+    kit = _portioned(shop)
+    known = ids(shop)
+    body = {"requests": [_item(shop, kit, "portion", 5)]}
+    shop.post("hand-out", body)
+    after = dump(shop, known)
+
+    again = shop.send("hand-out", body)
+
+    assert again.status_code == 409 and "заявка изменилась после загрузки" in again.json()["detail"]
+    assert dump(shop, known) == after
+
+
+def test_one_stale_or_refused_kit_issues_nothing(shop):
+    """Другой человек уже выдал часть КБ2, или на КБ2 просят больше набранного: КБ1 той же кнопки тоже не выдаётся."""
+    first, second = _portioned(shop), _portioned(shop, "КБ2")
+    stale = _item(shop, second, "portion", 5)
+    _portions(shop, (second, 5))
+    known = ids(shop)
+    before = dump(shop, known)
+
+    cases = (
+        ([_item(shop, first, "portion", 5), stale], 409, "КБ2 (", "заявка изменилась"),
+        ([_item(shop, first, "whole"), _item(shop, second, "portion", 16)], 422, "КБ2 (", "Осталось выдать 15 шт из 20"),
+        ([_item(shop, first, "portion", 5), _item(shop, second, "whole")], 422, "КБ2 (", "не выдают"),
+        ([_item(shop, first, "picked")], 422, "КБ1 (", "«Выдать набранное»"),
+        ([_item(shop, first, "portion")], 422, "КБ1 (", "целое число от 1"),
+        ([_item(shop, first, "whole", 5)], 422, "КБ1 (", "штуки указывают только при выдаче по штукам"),
+        ([_item(shop, first, "whole"), _item(shop, first, "portion", 5)], 422, "", "указана в выдаче дважды"),
+    )
+    for requests, status, label, reason in cases:
+        refused = shop.send("hand-out", {"requests": requests})
+        assert refused.status_code == status, refused.text
+        detail = refused.json()["detail"]
+        assert detail.startswith(label) and reason in detail and detail.count("Ничего не выдано") <= 1, detail
+        assert dump(shop, known) == before
+
+
+def test_the_window_takes_the_handout_right(shop):
+    kit = _portioned(shop)
+    app.dependency_overrides[authenticated_principal] = lambda: Principal(
+        actor=ACTOR, email="picker@example.test", roles=frozenset({"receiver"}), permissions={"fulfillment": "edit"},
+    )
+    assert shop.send("hand-out", {"requests": [_item(shop, kit, "portion", 5)]}).status_code == 403
+    assert shop.writeoffs() == []
