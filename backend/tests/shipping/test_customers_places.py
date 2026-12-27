@@ -1,4 +1,5 @@
-"""ГДЕ СТОИТ ПРОЕКТ: ровно в одном месте — в карточке действующего заказчика или в «Названиях без заказчика», — и у того, кого
+"""ГДЕ СТОИТ ПРОЕКТ: ровно в одном месте — в карточке действующего заказчика, в «Названиях без заказчика» или в «Убрано» («не
+заказчик»), — и у того, кого
 даёт правило чтения. Перебор: положение × первая команда × вторая команда; после каждой ответ API сверяется с моделью, которая
 читает голые строки таблиц и о коде справочника не знает. Заказчики выдуманы."""
 
@@ -7,13 +8,26 @@ from collections import Counter
 from uuid import UUID, uuid4
 
 import pytest
+from anyio.from_thread import start_blocking_portal
 from sqlalchemy import select
 
 from app.modules.shipping.customers import customer_key, is_generic_name, matching_inn
-from app.modules.shipping.customers_infrastructure import CustomerNameRow, CustomerProjectRow, CustomerRow
+from app.modules.shipping.customers_infrastructure import CustomerNameRow, CustomerProjectRow, CustomerRow, DismissedNameRow
 from app.modules.shipping.infrastructure import FinishedGoodRow, ShipmentLineRow, ShipmentRow
 from tests.shipping.test_customers_master import INN, INN_2, INN_IP, URL, create, edit, env, ok, ship  # noqa: F401
 from tests.shipping.test_customers_names import from_name, good, same_as
+
+
+@pytest.fixture(autouse=True)
+def one_loop(env):  # noqa: F811
+    """Перебор шлёт десятки тысяч запросов: один цикл событий на тест, а не новый на каждый запрос (на Windows они исчерпывают
+    порты loopback, и прогон встаёт)."""
+    client, _ = env
+    with start_blocking_portal(**client.async_backend) as portal:
+        client.portal = portal
+        yield
+        client.portal = None
+
 
 BARE = "ООО «Ромашка»"
 TEXTS = {"1": BARE, "2": f"{BARE}, ИНН {INN}", "3": f"{BARE}, ИНН {INN_2}", "4": f"Ромашка, ИНН {INN_IP}"}
@@ -80,6 +94,32 @@ def _holder_archived(client):
     return [ok(archive(client, first)), twin]
 
 
+def dismiss(client, source):
+    return client.post(f"{URL}/names-without-customer/dismiss", json={"source": source})
+
+
+def _dismissed(client):
+    return client.get(f"{URL}/names-without-customer").json()["dismissed"]
+
+
+def _reopen(client, row):
+    """Вернуть в список первое убранное; убранного нет — сначала убрать."""
+    if not _dismissed(client) and (answer := dismiss(client, BARE)).status_code != 200:
+        return answer
+    return client.post(f"{URL}/names-without-customer/{_dismissed(client)[0]['id']}/reopen")
+
+
+def take_back(client, row, source, **only):
+    return client.post(f"{URL}/{row['id']}/names/remove", json={"source": source, **only})
+
+
+def _there_and_back(client, row):
+    """«Это он» и тут же «Отменить» — тем, что вернул сервер."""
+    answer = same_as(client, row, BARE)
+    undo = answer.json().get("undo")
+    return take_back(client, row, **{key: value for key, value in undo.items() if value is not None}) if undo else answer
+
+
 STATES = {
     "holder": lambda client: [_holder(client, inn=INN)],
     "holder_without_inn": lambda client: [_holder(client)],
@@ -89,6 +129,7 @@ STATES = {
     "twins": lambda client: [create(client, BARE, inn=INN), create(client, BARE, inn=INN_2)],
     "formers": lambda client: [ok(edit(client, create(client, BARE, inn=inn), name=name)) for inn, name in ((INN, "ООО «Лютик»"), (INN_2, "ООО «Клевер»"))],
     "stranger": lambda client: [create(client, "АО «Василёк»")],
+    "stranger_beside_dismissed": lambda client: [registered(client), dismiss(client, BARE), create(client, "АО «Василёк»")][2:],
 }
 COMMANDS = {
     "create": lambda client, row: client.post(URL, json={"name": BARE, "inn": INN_IP}),
@@ -97,6 +138,11 @@ COMMANDS = {
     "from_name_with_inn": lambda client, row: from_name(client, TEXTS["4"], name="АО «Пион»"),
     "same": lambda client, row: same_as(client, row, BARE),
     "same_with_inn": lambda client, row: same_as(client, row, TEXTS["3"]),
+    "same_and_back": _there_and_back,
+    "name_taken_off": lambda client, row: take_back(client, row, BARE),
+    "not_customer": lambda client, row: dismiss(client, BARE),
+    "not_customer_with_inn": lambda client, row: dismiss(client, TEXTS["3"]),
+    "not_customer_back": _reopen,
     "rename_away": lambda client, row: edit(client, row, name="АО «Ирис»"),
     "rename_back": lambda client, row: edit(client, row, name="Ромашка"),
     "name_and_inn": lambda client, row: edit(client, row, name="АО «Ирис»", inn=INN_IP),
@@ -120,6 +166,7 @@ class Model:
             self.people = {row.id: (row.name_key, row.inn, row.archived_at is None) for row in session.scalars(select(CustomerRow))}
             self.names = {(row.customer_id, row.name_key) for row in session.scalars(select(CustomerNameRow))}
             self.links = {row.project_key: row.customer_id for row in session.scalars(select(CustomerProjectRow))}
+            self.dismissed = {(row.name_key, row.inn) for row in session.scalars(select(DismissedNameRow))}
             self.texts = {row.project: row.customer for row in session.scalars(select(FinishedGoodRow)) if row.customer}
             lines = {}
             for row in session.scalars(select(ShipmentLineRow).order_by(ShipmentLineRow.position)):
@@ -158,6 +205,9 @@ class Model:
     def project(self, project):
         return self.held(project, self.texts[project]) or self.named(self.texts[project])
 
+    def not_customer(self, text):
+        return (customer_key(text), matching_inn(text) or "") in self.dismissed
+
     def shipment(self, number):
         text, recorded, _status, projects = self.shipments[number]
         if self.live(recorded):
@@ -175,20 +225,26 @@ class Model:
 def check(client, sessions, where):
     model = Model(sessions)
     cards = {UUID(row["id"]): row for row in client.get(URL, params={"archived": True}).json()["customers"]}
-    loose = client.get(f"{URL}/names-without-customer").json()["names"]
+    lists = client.get(f"{URL}/names-without-customer").json()
+    loose, away = lists["names"], lists["dismissed"]
     at = {project: [who for who, row in cards.items() if model.live(who) and project in row["projects"]] for project in model.texts}
-    listed = Counter(project for row in loose for project in row["projects"])
+    listed, hidden = (Counter(project for row in rows for project in row["projects"]) for rows in (loose, away))
     for project in model.texts:
         who = model.project(project)
-        assert (at[project], listed[project]) == (([who], 0) if who else ([], 1)), (where, project, model.texts[project])
+        gone = model.not_customer(model.texts[project])
+        assert (at[project], listed[project], hidden[project]) == (([who], 0, 0) if who else ([], int(not gone), int(gone))), (
+            where, project, model.texts[project])
     for who, row in cards.items():
         own = {project for project, holder in model.links.items() if holder == who and model.calls_himself(who, model.texts[project])}
         if not model.live(who):
             assert set(row["projects"]) == own, (where, row["name"])  # архивный показывает своё, пока его читают у тёзки
         else:
+            lent = {project for project, holder in model.links.items()
+                    if model.project(project) == who and holder != who and not model.live(holder) and model.calls_himself(holder, model.texts[project])}
+            assert {project for item in row["lent"] for project in item["projects"]} == lent, (where, row["name"])
             assert row["shipments_count"] == sum(who in model.seen(number) for number in model.shipments), (where, row["name"])
     unowned = sum(bool(item[0]) and model.shipment(number) is None for number, item in model.shipments.items())
-    assert sum(row["shipments"] for row in loose) == unowned, where
+    assert sum(row["shipments"] for row in [*loose, *away]) == unowned, where
     return model
 
 
@@ -197,6 +253,8 @@ def run(client, sessions, name, row, before, where):
     row = ok(client.get(f"{URL}/{row['id']}"))
     answer = COMMANDS[name](client, row)
     if answer.status_code != 200:  # отказ ничего не записал: положение то же, оно уже сверено
+        if name in ("same_and_back", "not_customer_back"):  # первая половина могла пройти
+            return check(client, sessions, where)
         assert answer.status_code == 409 and vars(Model(sessions)) == vars(before), (where, answer.text)
         return before
     after = check(client, sessions, where)
@@ -204,7 +262,11 @@ def run(client, sessions, name, row, before, where):
         for project, who in before.links.items():  # попутное и архив своей связи не трогают — и у заказчика в архиве
             assert after.links.get(project) == who or not before.calls_himself(who, before.texts[project]) and name.startswith(("save", "another")), (
                 where, project)
-    if name not in ("same", "same_with_inn"):
+    if name.startswith("not_customer"):
+        assert after.links == before.links, where  # решение о названии связей не касается
+    if name == "same_and_back" and before.project("951К.1") is None:
+        assert after.project("951К.1") is None, where  # вернулось туда, где было
+    if name not in ("same", "same_with_inn", "same_and_back", "name_taken_off"):
         for project, who in before.links.items():
             if after.live(who) and after.calls_himself(who, after.texts[project]):
                 assert after.links[project] == who, (where, project)  # свой проект у действующего не отнимают

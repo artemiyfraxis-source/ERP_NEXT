@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import Counter
+from collections.abc import Hashable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
@@ -65,6 +67,11 @@ def customer_key(name: object) -> str:
     return bounded_key(_LEGAL_OOO.sub("", folded) or folded)
 
 
+def spelling(name: object) -> tuple[str, str]:
+    """Одно и то же название: ключ и ИНН, вписанный в текст (с ошибкой — не в счёт)."""
+    return customer_key(name), matching_inn(name) or ""
+
+
 KEY_LIMIT = 400  # колонки ключей — String(512): длинное значение (адрес из 2000 знаков) ключуется хэшем, а не обрезкой
 
 
@@ -84,6 +91,86 @@ def is_generic_name(name: object) -> bool:
     key = _fold_name(name)  # с формой собственности: «ООО Мега» — уже не одно слово
     words = key.split()
     return not key or bool(_GENERIC.match(key)) or (len(words) == 1 and len(key) <= 12)
+
+
+# ------------------------------------------------------------------ похожие названия
+
+# Формы собственности и слова, которые есть у многих: общим у двух организаций они не считаются.
+_FORMS = frozenset((
+    "ооо оао зао пао нао ао ип нпо нпп нпф фгуп фгбу мтк общество ограниченной ответственностью акционерное публичное закрытое открытое "
+    "индивидуальный предприниматель").split())
+_COMMON = frozenset((
+    "завод заводы группа компания фирма предприятие производство производственная производственный научно научный научная технический техническая "
+    "технологии технология системы система приборы прибор центр институт бюро электроника инженерный инжиниринг торговый торговая холдинг сервис").split())
+SIMILAR_LIMIT = 5
+
+
+def _name_words(name: object) -> list[str]:
+    words = _fold_name(name).replace("э", "е").split()
+    return [word for word in words if word not in _FORMS and word != "с"] or words
+
+
+def _allowed(length: int) -> int:
+    """Сколько букв могут разойтись: «Вега» и «Мега» — разные, «Ромашка» и «Ромашко» похожи, у длинного названия — две."""
+    return 0 if length < 5 else 1 if length < 9 else 2
+
+
+def _edits(one: str, other: str) -> int:
+    """Правок до совпадения: вставить, убрать, заменить букву, переставить соседние."""
+    before: list[int] = []
+    row = list(range(len(other) + 1))
+    for i, a in enumerate(one, 1):
+        before, last, row = row, before, [i]
+        for j, b in enumerate(other, 1):
+            row.append(min(before[j] + 1, row[j - 1] + 1, before[j - 1] + (a != b)))
+            if i > 1 and j > 1 and a == other[j - 2] and one[i - 2] == b:
+                row[j] = min(row[j], last[j - 2] + 1)
+    return row[-1]
+
+
+def _near(one: str, other: str) -> int | None:
+    """Правок между написаниями, если их не больше дозволенного. Разные цифры — разные организации («Цех 12» и «Цех 13»)."""
+    limit = _allowed(min(len(one), len(other)))
+    if one == other:
+        return 0
+    if abs(len(one) - len(other)) > limit or re.sub(r"\D", "", one) != re.sub(r"\D", "", other):
+        return None
+    edits = _edits(one, other)
+    return edits if edits <= limit else None
+
+
+class Likeness:
+    """ЕДИНСТВЕННЫЙ расчёт похожих названий — для списка «Названия без заказчика», окна выбора и формы «Завести заказчика»: то же
+    название с опечаткой в одну-две буквы (э = е) или с общим словом. Слово, которое есть у пяти и больше заказчиков, общим не
+    считается. Это подсказка человеку: ничего сама не сливает и ничему не отказывает."""
+
+    def __init__(self, known: Mapping[Hashable, Iterable[str]]):
+        self._known = {who: [_name_words(name) for name in names] for who, names in known.items()}
+        used = Counter(word for spellings in self._known.values() for word in {word for words in spellings for word in words})
+        self._common = _COMMON | {word for word, times in used.items() if times > 4}
+
+    def _own(self, words: list[str]) -> set[str]:
+        return {word for word in words if len(word) >= 4 and not word.isdigit() and word not in self._common}
+
+    def _distance(self, one: list[str], other: list[str]) -> int | None:
+        # «Завод «Мак»» и «Завод «Рак»»: слово, которое есть у многих, длины названию не прибавляет.
+        both = set(one) & set(other) & self._common
+        whole = _near(*("".join(word for word in words if word not in both) or "".join(words) for words in (one, other)))
+        if whole is not None:
+            return whole
+        mine, theirs = self._own(one), self._own(other)
+        if mine & theirs:
+            return 3
+        return 4 if any(_near(a, b) is not None for a in mine for b in theirs) else None
+
+    def to(self, name: object) -> list:
+        """На кого похоже, ближайшие первыми."""
+        words = _name_words(name)
+        if not words:
+            return []
+        found = {who: min((distance for spelled in spellings if (distance := self._distance(words, spelled)) is not None), default=None)
+                 for who, spellings in self._known.items()}
+        return sorted((who for who, distance in found.items() if distance is not None), key=lambda who: found[who])[:SIMILAR_LIMIT]
 
 
 def phone_key(phone: object) -> str:
@@ -271,6 +358,25 @@ class CustomerShipment:
 
 
 @dataclass(frozen=True)
+class LentProjects:
+    """Проекты, которые видны у действующего заказчика, пока тот, за кем они записаны, в архиве. `source` — что на них написано:
+    этим текстом их отдают («это тот же, что …»)."""
+
+    customer_id: str
+    name: str
+    source: str
+    projects: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class NameUndo:
+    """Чем отменить «это тот же, что …»: снять название целиком (`projects` нет) или вернуть только эти проекты."""
+
+    source: str
+    projects: tuple[str, ...] | None
+
+
+@dataclass(frozen=True)
 class CustomerSummary:
     id: str
     name: str
@@ -299,4 +405,6 @@ class CustomerSummary:
     shipments_count: int = 0
     last_shipped_at: date | None = None
     shipments: tuple[CustomerShipment, ...] | None = None
+    lent: tuple[LentProjects, ...] = ()
     notice: str = ""  # что стоит проверить человеку после команды; отказом не является
+    undo: NameUndo | None = None  # только в ответе «это тот же, что …»

@@ -436,6 +436,9 @@ _OVER_CHECK: dict[tuple[str, str], Any] = {
     **{("shipments", name): None for name in ("address_id", "contact_id")},
     ("shipping_customer_addresses", "archived_at"): None,
     ("shipping_customer_contacts", "archived_at"): None,
+    # 0282: a seeded link was not taken from another customer (CHECK: the former one is somebody else); «не заказчик» has no ИНН.
+    ("shipping_customer_projects", "moved_from_id"): None,
+    ("shipping_dismissed_names", "inn"): "",
     # 0190: the generic sample job is TSPL; marking evidence belongs only to gdi_png jobs.
     ("warehouse_label_jobs", "format"): "tspl",
     **{("warehouse_label_jobs", name): None for name in (

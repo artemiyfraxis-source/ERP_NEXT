@@ -31,11 +31,13 @@ from app.modules.shipping.application import (
 )
 from app.modules.shipping.customers_api import HISTORY_EVENTS
 from app.modules.shipping.customers_application import (
-    ADDRESS, CONTACT, By, add_record, archive_customer, archive_record, claim_customer_name, create_customer, create_from_name, edit_customer,
-    edit_record, names_without_customer, return_value, set_main_record, sort_value,
+    ADDRESS, CONTACT, By, add_record, archive_customer, archive_record, claim_customer_name, create_customer, create_from_name,
+    dismiss_name, edit_customer, edit_record, loose_and_dismissed, names_without_customer, release_customer_name, reopen_name, return_value,
+    set_main_record, sort_value,
 )
 from app.modules.shipping.customers_infrastructure import (
-    CustomerAddressRow, CustomerContactRow, CustomerNameRow, CustomerProjectRow, CustomerRow, CustomerUseRow, SqlAlchemyCustomerDirectory,
+    CustomerAddressRow, CustomerContactRow, CustomerNameRow, CustomerProjectRow, CustomerRow, CustomerUseRow, DismissedNameRow,
+    SqlAlchemyCustomerDirectory,
 )
 from app.modules.shipping.domain import ProjectAssembly
 from app.modules.shipping.infrastructure import (
@@ -59,7 +61,7 @@ _DEFER = """
 def _create_tables(engine) -> None:
     """Только таблицы справочника, те, что с ним работают, и их родители: вся схема на каждый тест — минуты."""
     needed, queue = set(), [row_class.__table__ for row_class in (
-        CustomerRow, CustomerNameRow, CustomerAddressRow, CustomerContactRow, CustomerUseRow, CustomerProjectRow, FinishedGoodRow,
+        CustomerRow, CustomerNameRow, CustomerAddressRow, CustomerContactRow, CustomerUseRow, CustomerProjectRow, DismissedNameRow, FinishedGoodRow,
         ShipmentRow, ShipmentLineRow, ShipmentLineLotRow, ShipmentBoxRow, ProjectAddresseeRow, ItemAddresseeRow, AuditEventRow,
         OutboxMessageRow, ShippingSequenceRow)]
     while queue:
@@ -117,6 +119,7 @@ PLACE = {"customer_id": A, "text": "г. Тула, ул. Новая, д. 9", "key
 PERSON = {"customer_id": A, "person": "Сидоров Сидор", "key": "сидоров|", "is_main": False, "created_at": NOW, "version": 1}
 USE = {"customer_id": A, "kind": "address", "key": "k", "value": "v", "extra": "", "uses": 1, "last_used_at": NOW, "last_project": ""}
 DECIDED = {"decided_at": NOW, "decided_by": "Менеджер"}
+AWAY = {"name_key": "обучение", "inn": "", "name": "Обучение", **DECIDED}
 CARD = {"project": "901К.1", "version": 1, **dict.fromkeys(("receiver", "shipping_point", "contact", "phone", "carrier", "updated_by"), "")}
 ITEM = {"project_key": "901К.1", "item_index": "КБ1", "version": 1, "override_fields": "", "updated_at": NOW,
         **dict.fromkeys(("receiver", "shipping_point", "contact", "phone", "carrier", "updated_by"), "")}
@@ -137,6 +140,7 @@ def world(engine):
             {**PLACE, "id": A_PLACE, "key": "мира", "is_main": True}, {**PLACE, "id": B_PLACE, "customer_id": B, "key": "мира", "is_main": True}])
         db.execute(insert(CustomerContactRow), [
             {**PERSON, "id": A_PERSON, "key": "иванов|", "is_main": True}, {**PERSON, "id": B_PERSON, "customer_id": B, "key": "иванов|"}])
+        db.execute(insert(DismissedNameRow), [{**AWAY, "id": uuid4()}])
         db.execute(insert(CustomerUseRow), [{**USE, "id": VALUE, "kind": "carrier", "key": "сдэк", "decision": "added", "sets_carrier": True, **DECIDED}])
     return engine
 
@@ -155,6 +159,14 @@ def person(**values):
 
 def use(**values):
     return CustomerUseRow, {**USE, **values}
+
+
+def link(**values):
+    return CustomerProjectRow, {"project_key": "901К.1", "customer_id": A, "project": "901К.1", "linked_at": NOW, **values}
+
+
+def away(**values):
+    return DismissedNameRow, {**AWAY, "name_key": "звонок", **values}
 
 
 def shipment(**values):
@@ -215,6 +227,14 @@ BAD = {
     "ck_shipping_customer_uses_version": [use(version=0)],
     "fk_shipping_customer_uses_address": [use(decision="same", address_id=B_PLACE, **DECIDED)],
     "fk_shipping_customer_uses_contact": [use(kind="contact", decision="same", contact_id=B_PERSON, **DECIDED)],
+    # связь с проектом и «не заказчик» (0282)
+    "ck_shipping_customer_projects_key": [link(project_key="")],
+    "ck_shipping_customer_projects_moved_from": [link(moved_from_id=A)],
+    "fk_shipping_customer_projects_moved_from": [link(moved_from_id=uuid4())],
+    "uq_shipping_dismissed_names_spelling": [away(name_key="обучение")],
+    "ck_shipping_dismissed_names_name": [away(name=" "), away(name_key="")],
+    "ck_shipping_dismissed_names_inn": [away(inn="77"), away(inn="77000A0016")],
+    "ck_shipping_dismissed_names_decided": [away(decided_by="")],
     # откуда текст доставки
     "ck_shipments_customer_records": [shipment(address_id=A_PLACE), shipment(contact_id=A_PERSON)],
     "fk_shipments_customer": [shipment(customer_id=uuid4())],
@@ -237,6 +257,7 @@ GOOD = [
     (CustomerNameRow, {"name_key": "ромашка", "customer_id": B, "name": "Р", "created_at": NOW}),
     use(customer_id=B, kind="carrier", decision="added", sets_carrier=True, **DECIDED),
     place(), place(key="мира", archived_at=NOW), person(address_id=A_PLACE), person(key="иванов|", archived_at=NOW),
+    link(), link(moved_from_id=B), away(), away(name_key="обучение", inn=INN),
     use(), use(decision="hidden", **DECIDED), use(decision="added", address_id=A_PLACE, record_version=1, **DECIDED),
     use(kind="contact", decision="same", contact_id=A_PERSON, **DECIDED), use(kind="carrier", decision="added", **DECIDED),
     shipment(), shipment(customer_id=A, address_id=A_PLACE, contact_id=A_PERSON),
@@ -278,7 +299,8 @@ def test_the_database_takes_every_good_row(world):
 
 def test_every_constraint_of_the_directory_has_its_bad_row():
     """Новое ограничение без плохой строки в `BAD` роняет тест."""
-    tables = [row_class.__table__ for row_class in (CustomerRow, CustomerNameRow, CustomerAddressRow, CustomerContactRow, CustomerUseRow)]
+    tables = [row_class.__table__ for row_class in (CustomerRow, CustomerNameRow, CustomerAddressRow, CustomerContactRow, CustomerUseRow, CustomerProjectRow,
+                                                    DismissedNameRow)]
     known = {item.name for table in tables for item in (*table.constraints, *(index for index in table.indexes if index.unique)) if item.name}
     before_0279 = {"ck_shipping_customer_uses_kind", "ck_shipping_customer_uses_value", "ux_shipping_customer_uses_key"}
     targets = {"uq_shipping_customer_addresses_owner", "uq_shipping_customer_contacts_owner"}  # цели составных ключей: id и так один
@@ -483,6 +505,84 @@ def test_a_name_typed_by_hand_meets_the_same_name_from_a_project(sessions):
     assert results[1].status_code == 409 and "ООО «Клевер»" in results[1].detail
     with sessions() as session:
         assert session.scalar(select(func.count()).select_from(CustomerRow)) == 1
+
+
+# ------------------------------------------------------------------ решение о названии и его отмена (0282)
+
+def _alone(sessions, command, *args, **fields):
+    return command(*args, BY, SqlAlchemyShippingUnitOfWork(sessions), **fields)
+
+
+def _count(sessions, table):
+    with sessions() as session:
+        return session.scalar(select(func.count()).select_from(table))
+
+
+def test_two_managers_put_one_name_away(sessions):
+    _project(sessions, "Обучение")
+    first, second = race(sessions, lambda uow: dismiss_name("Обучение", BY, uow), lambda uow: dismiss_name("ОБУЧЕНИЕ", BY, uow))
+    assert first.projects == ("901К.1",) and isinstance(second, HTTPException) and second.status_code == 409
+    assert "уже убрано" in second.detail and _count(sessions, DismissedNameRow) == 1
+    back = race(sessions, lambda uow: reopen_name(UUID(first.id), BY, uow), lambda uow: reopen_name(UUID(first.id), BY, uow))
+    assert back[0] is None and back[1].status_code == 404 and _count(sessions, DismissedNameRow) == 0
+
+
+@pytest.mark.parametrize("customer_first", [True, False])
+def test_a_name_put_away_while_it_gets_its_customer(sessions, customer_first):
+    """Один заводит заказчика из названия, другой в это же время говорит «не заказчик»: проект — у заказчика, решения не остаётся."""
+    _project(sessions, "Приборы")
+    make, away_ = (lambda uow: create_from_name("Приборы", {}, BY, uow)), (lambda uow: dismiss_name("Приборы", BY, uow))
+    results = race(sessions, *((make, away_) if customer_first else (away_, make)))
+    assert not isinstance(results[0], HTTPException), results
+    if customer_first:
+        assert results[1].status_code == 409 and results[1].detail == "Название уже отнесено к заказчику «Приборы»"
+    else:
+        assert not isinstance(results[1], HTTPException), results
+    assert _stands(sessions) == (["Приборы"], []) and _count(sessions, DismissedNameRow) == 0
+
+
+def test_one_claim_is_undone_once(sessions):
+    _project(sessions, "Приборы")
+    mine = UUID(_alone(sessions, create_customer, {"name": "ООО «Ромашка»"}).id)
+    _alone(sessions, claim_customer_name, mine, "Приборы")
+    results = race(sessions, *[lambda uow: release_customer_name(mine, "Приборы", BY, uow)] * 2)
+    assert results[0].projects == () and results[1].status_code == 409 and "уже не за заказчиком" in results[1].detail
+    assert _stands(sessions) == ([], ["Приборы"]) and _count(sessions, CustomerProjectRow) == 0
+
+
+@pytest.mark.parametrize("save_first", [True, False])
+def test_a_card_saved_while_the_claim_is_undone(sessions, save_first):
+    """Карточку проекта сохраняют, пока отменяют «это тот же»: проект — в списке, вписанное не остаётся у чужого заказчика."""
+    _project(sessions, "Приборы")
+    mine = UUID(_alone(sessions, create_customer, {"name": "ООО «Ромашка»"}).id)
+    _alone(sessions, claim_customer_name, mine, "Приборы")
+    undo, save = (lambda uow: release_customer_name(mine, "Приборы", BY, uow)), _saved()
+    results = race(sessions, *((save, undo) if save_first else (undo, save)))
+    assert not isinstance(results[0], HTTPException), results
+    if isinstance(results[1], HTTPException):
+        assert results[1].status_code == 409, results[1].detail
+        (undo if save_first else save)(SqlAlchemyShippingUnitOfWork(sessions))
+    assert _stands(sessions) == ([], ["Приборы"])
+    assert (_count(sessions, CustomerProjectRow), _count(sessions, CustomerUseRow)) == (0, 0)
+
+
+def test_two_twins_take_one_project(sessions):
+    """Проект подходит двоим, и двое менеджеров отдают его разным: чей первый — тот и держит, второму — отказ с именем."""
+    _project(sessions, "Ирис")
+    first, second = (UUID(_alone(sessions, create_customer, {"name": "ООО «Ирис»", "inn": inn}).id) for inn in (INN, "7700000023"))
+    results = race(sessions, lambda uow: claim_customer_name(first, "Ирис", BY, uow, ["901К.1"]),
+                   lambda uow: claim_customer_name(second, "Ирис", BY, uow, ["901К.1"]))
+    assert results[0].undo.projects == ("901К.1",) and results[1].status_code == 409 and "Проект 901К.1 уже у заказчика" in results[1].detail
+    with sessions() as session:
+        assert [(row.customer_id, row.moved_from_id) for row in session.scalars(select(CustomerProjectRow))] == [(first, None)]
+
+
+def test_the_list_and_the_decisions_are_read_together(sessions):
+    _project(sessions, "Обучение")
+    _alone(sessions, dismiss_name, "Обучение")
+    with SqlAlchemyShippingUnitOfWork(sessions) as uow:
+        loose, away_ = loose_and_dismissed(uow)
+    assert loose == [] and [(row.name, row.projects, row.decided_by) for row in away_] == [("Обучение", ("901К.1",), "Менеджер")]
 
 
 def _stands(sessions, project="901К.1"):
