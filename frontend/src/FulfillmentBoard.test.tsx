@@ -329,7 +329,6 @@ it("an empty stage is a strip that opens to its rule and folds back; «Ждёт 
   const first = render(<FulfillmentPage principal={principal} mode="all" />);
   await screen.findByRole("button", { name: /^Открыть 1К\.1/ });
   fireEvent.click(within(column("Ждёт поставки")).getByRole("button", { name: "Ждёт поставки 0" }));
-  expect(within(column("Ждёт поставки")).getByText("всё оставшееся отмечено «нет на складе»")).toBeInTheDocument();
   expect(within(column("Ждёт поставки")).getByText(/Здесь будут заявки, где всё оставшееся отмечено «нет на складе»\./)).toBeInTheDocument();
   fireEvent.click(within(column("Ждёт поставки")).getByRole("button", { name: "Свернуть" }));
   expect(within(column("Ждёт поставки")).getByRole("button", { name: "Ждёт поставки 0" })).toBeInTheDocument();
@@ -337,6 +336,7 @@ it("an empty stage is a strip that opens to its rule and folds back; «Ждёт 
   serve([kit("1К.1", "КБ1", "Недоукомплектован", [absent("1")])]);
   const second = render(<FulfillmentPage principal={principal} mode="all" />);
   expect(await within(await screen.findByRole("region", { name: "Ждёт поставки" })).findByRole("button", { name: /^Открыть 1К\.1/ })).toBeInTheDocument();
+  expect(within(column("Ждёт поставки")).getByText("всё оставшееся отмечено «нет на складе»")).toBeInTheDocument();
   second.unmount();
   serve([]);
   render(<FulfillmentPage principal={principal} mode="all" />);

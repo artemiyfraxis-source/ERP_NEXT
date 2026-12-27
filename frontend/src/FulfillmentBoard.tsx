@@ -430,7 +430,8 @@ function Column({ info, cards, ctx, filtered, folded, toggle, fold: foldColumn }
       <h2>{info.title}</h2>
       <span className="board-count">{cards.length}<span className="muted"> · {kbs} КБ</span></span>
     </header>
-    <div className="fb-hint muted">{info.hint}</div>
+    {/* Пустой стадии её правило говорит пояснение ниже — двумя строками об одном не пишем. */}
+    {(cards.length > 0 || filtered) && <div className="fb-hint muted">{info.hint}</div>}
     <div className="board-column-body">
       {cards.length ? grouped() : <div className="board-empty muted">{filtered ? "Ничего не найдено." : info.empty}{foldColumn && <button type="button" className="link-button fb-fold" onClick={foldColumn}>Свернуть</button>}</div>}
       {info.id === "closed" && <button type="button" className="board-journal link-button" onClick={ctx.archive}>Старше 30 дней — в архиве</button>}
