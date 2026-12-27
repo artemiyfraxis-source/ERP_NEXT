@@ -211,12 +211,43 @@ describe("реестр", () => {
 
   it("ищет по названию и ИНН, а также по № проекта", async () => {
     await page();
-    fireEvent.change(screen.getByPlaceholderText("Название или ИНН"), { target: { value: "7700000016" } });
+    fireEvent.change(screen.getByPlaceholderText("Название, ИНН, № проекта или получатель"), { target: { value: "7700000016" } });
     expect(screen.getByText("ООО «Ромашка»")).toBeInTheDocument();
     expect(screen.queryByText("ООО «Берёзка»")).toBeNull();
-    fireEvent.change(screen.getByPlaceholderText("Название или ИНН"), { target: { value: "921К.3" } });
+    fireEvent.change(screen.getByPlaceholderText("Название, ИНН, № проекта или получатель"), { target: { value: "921К.3" } });
     expect(screen.getByText("ООО «Берёзка»")).toBeInTheDocument();
     expect(screen.queryByText("ООО «Ромашка»")).toBeNull();
+  });
+
+  it("ищет и по накопленному: получатель и адрес, ещё не разобранные, и записанный адрес, хоть он и не основной", async () => {
+    await page();
+    const search = screen.getByPlaceholderText("Название, ИНН, № проекта или получатель");
+    for (const [query, found, other] of [["Берёзкин", "ООО «Берёзка»", "ООО «Ромашка»"], ["Примерная", "ООО «Берёзка»", "ООО «Ромашка»"], ["Калуга", "ООО «Ромашка»", "ООО «Берёзка»"], ["Иванов Иван", "ООО «Ромашка»", "ООО «Берёзка»"]]) {
+      fireEvent.change(search, { target: { value: query } });
+      expect(screen.getByText(found)).toBeInTheDocument();
+      expect(screen.queryByText(other)).toBeNull();
+    }
+    fireEvent.change(search, { target: { value: "zzz" } });
+    expect(screen.getByText("Ничего не найдено — измените поиск")).toBeInTheDocument();
+  });
+
+  it("проекты записаны за архивным: видно в строке, «Это тот же» отдаёт их насовсем, «Отменить» возвращает", async () => {
+    const lent = [{ customer_id: "g", name: "ООО «Астра Приборы»", source: "Астра Приборы", projects: ["951К.1", "951К.2"] }];
+    list = [GONE, BIRCH, { ...DAISY, lent, projects: ["951К.1", "951К.2"] }];
+    await page();
+    expect(screen.getByRole("columnheader", { name: /За архивным/ })).toBeInTheDocument();
+    fireEvent.click(within(rowOf("ООО «Ромашка»")).getByRole("button", { name: /^2\sпроекта$/ }));
+    const window_ = await screen.findByRole("dialog", { name: "Проекты записаны за архивным" });
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);  // карточку щелчок не открыл
+    expect(within(window_).getByText("951К.1, 951К.2")).toBeInTheDocument();
+    answer = (call) => call.url.endsWith("/names") ? (list = [GONE, BIRCH, DAISY], json({ customer: { ...DAISY, lent: [] }, undo: { source: "Астра Приборы", projects: ["951К.1", "951К.2"] } })) : undefined;
+    fireEvent.click(within(window_).getByRole("button", { name: "Это тот же" }));
+    expect(await screen.findByText("Отнесено: ООО «Астра Приборы», в архиве → ООО «Ромашка», 2 проекта")).toBeInTheDocument();
+    expect(writes()).toEqual([{ url: `${URL_}/r/names`, method: "POST", body: { source: "Астра Приборы", projects: ["951К.1", "951К.2"] } }]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("columnheader", { name: /За архивным/ })).toBeNull());  // таких больше нет — нет и колонки
+    fireEvent.click(screen.getByRole("button", { name: "Отменить" }));
+    await waitFor(() => expect(writes()[1]).toEqual({ url: `${URL_}/r/names/remove`, method: "POST", body: { source: "Астра Приборы", projects: ["951К.1", "951К.2"] } }));
   });
 
   it("загрузка, пусто, отказ с «Повторить»", async () => {
@@ -248,6 +279,45 @@ it("на узком экране адрес и получатель спрята
   await page();
   expect(screen.queryByText("Основной адрес")).toBeNull();
   expect(screen.getByText("Разобрать 4")).toBeInTheDocument();
+});
+
+describe("записанный ИНН меняется только после вопроса", () => {
+  const change = async (inn: string) => {
+    const card = await openCard("ООО «Ромашка»");
+    fireEvent.click(within(card).getByRole("button", { name: "Изменить…" }));
+    const form = await screen.findByRole("dialog", { name: "Реквизиты заказчика" });
+    fireEvent.change(within(form).getByLabelText("ИНН"), { target: { value: inn } });
+    fireEvent.click(within(form).getByRole("button", { name: "Сохранить" }));
+    return form;
+  };
+
+  it("другой ИНН: в вопросе оба номера; «Отмена» ничего не пишет и оставляет введённое", async () => {
+    const form = await change("7700000048");
+    const question = await screen.findByRole("dialog", { name: "Заменить ИНН?" });
+    expect(question).toHaveTextContent("записан ИНН 7700000016, а в форме — 7700000048");
+    fireEvent.click(within(question).getByRole("button", { name: "Отмена" }));
+    await waitFor(() => expect(within(form).getByRole("button", { name: "Сохранить" })).toBeEnabled());
+    expect(writes()).toEqual([]);
+    expect(within(form).getByLabelText("ИНН")).toHaveValue("7700000048");
+    fireEvent.click(within(form).getByRole("button", { name: "Сохранить" }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Заменить ИНН?" })).getByRole("button", { name: "Заменить ИНН" }));
+    await waitFor(() => expect(writes()).toEqual([{ url: `${URL_}/r`, method: "PUT", body: { version: 3, inn: "7700000048" } }]));
+  });
+
+  it("стереть ИНН — тоже вопрос", async () => {
+    await change("");
+    expect(await screen.findByRole("dialog", { name: "Стереть ИНН?" })).toBeInTheDocument();
+    expect(writes()).toEqual([]);
+  });
+
+  it("первый ИНН — без вопроса", async () => {
+    const card = await openCard("ООО «Берёзка»");
+    fireEvent.click(within(card).getByRole("button", { name: "Изменить…" }));
+    const form = await screen.findByRole("dialog", { name: "Реквизиты заказчика" });
+    fireEvent.change(within(form).getByLabelText("ИНН"), { target: { value: "7700000048" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(writes()).toHaveLength(1));
+  });
 });
 
 describe("карточка", () => {

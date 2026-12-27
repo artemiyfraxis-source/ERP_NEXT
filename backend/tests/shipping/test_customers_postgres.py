@@ -568,8 +568,8 @@ def test_a_card_saved_while_the_claim_is_undone(sessions, save_first):
 
 def test_two_twins_take_one_project(sessions):
     """Проект подходит двоим, и двое менеджеров отдают его разным: чей первый — тот и держит, второму — отказ с именем."""
-    _project(sessions, "Ирис")
-    first, second = (UUID(_alone(sessions, create_customer, {"name": "ООО «Ирис»", "inn": inn}).id) for inn in (INN, "7700000023"))
+    first, second = [UUID(_alone(sessions, create_customer, {"name": "ООО «Ирис»", "inn": inn}).id) for inn in (INN, "7700000023")]
+    _project(sessions, "Ирис")  # раньше тёзок он встал бы к первому из них
     results = race(sessions, lambda uow: claim_customer_name(first, "Ирис", BY, uow, ["901К.1"]),
                    lambda uow: claim_customer_name(second, "Ирис", BY, uow, ["901К.1"]))
     assert results[0].undo.projects == ("901К.1",) and results[1].status_code == 409 and "Проект 901К.1 уже у заказчика" in results[1].detail
