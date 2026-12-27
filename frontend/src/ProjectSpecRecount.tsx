@@ -12,7 +12,7 @@ export type CardStaleKit = StaleKitRequest & {
   marks?: number; other_names?: string[]; old_quantities?: boolean; only_marks?: boolean; changes?: KitChange[];
 };
 /** Заявка КБ, чей тираж уже целиком принят на склад ГП: отличается от спецификации, но пересчитывать нечего. */
-export type MadeKit = { index: string; no: string; status: string; accepted: string };
+export type MadeKit = { index: string; no: string; status: string };
 
 /** Пересчёт этой заявки сервер примет: комплект ещё набирается и в нём есть что набирать. */
 export const canRecount = (kit: CardStaleKit) => kit.resizable && !kit.only_marks;

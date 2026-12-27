@@ -607,7 +607,7 @@ describe("SpecTab — заявки, которые отличаются", () => 
 
   it("изготовленная КБ названа без пересчёта и в общий пересчёт не входит", () => {
     show18({ kit_stale: [stale[0], staleOf("КБ10", "REQ-10", { only_marks: true, old_quantities: false, marks: 1 })],
-      kit_made: [{ index: "КБ16", no: "REQ-16", status: "Новая", accepted: "20" }] });
+      kit_made: [{ index: "КБ16", no: "REQ-16", status: "Новая" }] });
     expect(screen.getByText(/Изготовлена целиком: КБ16 \(REQ-16\) — заявка отличается от спецификации, но пересчитывать её не нужно/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Пересчитать \d/ })).toBeNull();  // к пересчёту одна КБ7 — из неё самой
     openKb("КБ16");

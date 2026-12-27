@@ -510,7 +510,7 @@ def _told_apart(kitset: Kitset, kits, requests, goods, units) -> tuple[list[dict
     for kit in kits:
         kb = item_index_key(kit["index"])
         if kb in made:
-            done.append({"index": kit["index"], "no": kit["no"], "status": kit["status"], "accepted": _number(made[kb])})
+            done.append({"index": kit["index"], "no": kit["no"], "status": kit["status"]})  # no number: finished goods may be closed to the reader
             continue
         open_.append({**kit, "changes": [
             {**item, "was": _number(item["was"]), "need": _number(item["need"])} for item in changes.get(kb, [])]})

@@ -225,7 +225,7 @@ def test_a_kb_already_made_is_not_offered_for_a_recount(env):
     accept("10")
     now = card(client)
     assert now["kit_stale"] == []
-    assert now["kit_made"] == [{"index": "КБ1", "no": "REQ.26.0000001", "status": "Новая", "accepted": "10"}]
+    assert now["kit_made"] == [{"index": "КБ1", "no": "REQ.26.0000001", "status": "Новая"}]
     assert edit(client, 0, per="7")["kits"] == []
 
 
