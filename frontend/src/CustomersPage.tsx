@@ -272,7 +272,7 @@ export function CustomersPage({ principal }: { principal: Principal }) {
           onRowClick={(row) => open(row.id)} rowTitle={(row) => `Открыть: ${row.name}`}
           chips={chips} primary={primary} />}
     {opened && <CustomerCard key={opened.id} id={opened.id} title={rows?.find((row) => row.id === opened.id)?.name ?? "Заказчик"} notice={opened.notice}
-      canEdit={canEdit} canOpenProjects={canSee(principal, "projects")} close={close} onChanged={changed} onLateRefusal={(text) => settle(opened.id, text)} />}
+      canEdit={canEdit} canOpenProjects={canSee(principal, "projects")} close={close} onChanged={changed} onLateRefusal={(text, id) => settle(id, text)} />}
     {deciding?.way === "create" && <RequisitesForm key={deciding.item.name} title="Завести заказчика" action="Завести заказчика" creating close={() => decide(null)}
       source={{ name: nameWithoutInn(deciding.item.name), inn: innInName(deciding.item.name) }} customers={rows ?? []}
       near={{ caption: "Это он", can: (id) => candidatesOf(deciding.item, rows ?? []).some((row) => row.id === id && row.act === "same"), run: (id) => act(deciding.item, id, "same") }}

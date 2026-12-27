@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { nextPress } from "./actionOutcomes";
 import { failureText, shippingApi, type FinishedGood, type Shipment, type StockLot } from "./api";
 import { useDirectory, withRecords, type RecordIds } from "./CustomerPicker";
 import { DELIVERY_ORDER, DeliveryFields, deliveryProblems, problemSummary, type DeliveryDraft } from "./deliveryFields";
@@ -57,7 +58,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
   /** Проект уже выбран — заявка открыта из карточки проекта. */
   initialProject?: string;
   /** Заявка создана: окно закрылось, итог показывает экран. Без этого (карточка проекта) итог остаётся в самом окне. */
-  onDone?: (result: Result, shipment: Shipment | null) => void;
+  onDone?: (result: Result, shipment: Shipment | null, press: number) => void;
 }) {
   const [goods, setGoods] = useState<FinishedGood[] | null>(null);
   const [goodsFailed, setGoodsFailed] = useState(false);
@@ -204,6 +205,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
     const { key } = attempt.current;
     // Сверх остатка заказа — не ошибка: окно спрашивает, «Отгрузить больше заказа» повторяет заявку с подтверждением.
     let answer: unknown;
+    const press = nextPress();
     void mutate("shipment:new", async () => {
       try { return answer = await shippingApi.create(payload, key); }
       catch (reason) { const info = beyondOrder(reason); if (info) { setBeyond(info); return { beyond: info }; } directory.refused(reason); throw reason; }
@@ -211,7 +213,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
       if (!saved) return;
       attempt.current = null;
       const result = outcome(answer);
-      if (onDone) { close(); onDone({ done: result.done, said: result.said }, result.shipment); } else setMade(result);
+      if (onDone) { close(); onDone({ done: result.done, said: result.said }, result.shipment, press); } else setMade(result);
     });
   };
 

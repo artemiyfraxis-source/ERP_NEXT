@@ -369,6 +369,14 @@ class LentProjects:
 
 
 @dataclass(frozen=True)
+class FormerName:
+    """Как заказчика называют или называли, кроме нынешнего названия, и его проекты, где написано именно так."""
+
+    name: str
+    projects: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class NameUndo:
     """Чем отменить «это тот же, что …»: снять название целиком (`projects` нет) или вернуть только эти проекты."""
 
@@ -398,6 +406,7 @@ class CustomerSummary:
     archived_at: datetime | None = None
     version: int = 1
     names: tuple[str, ...] = ()
+    former_names: tuple[FormerName, ...] = ()
     address_records: tuple[AddressRecord, ...] = ()
     contact_records: tuple[ContactRecord, ...] = ()
     values: tuple[OldValue, ...] = ()  # накопленные значения: разобранные и нет

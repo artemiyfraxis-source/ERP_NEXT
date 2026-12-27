@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { Printing } from "./actionOutcomes";
 import { failureText, shippingApi, type ItemAddressee, type ProjectAddressee, type ProjectForecast, type Shipment } from "./api";
 import { cellContent, DataTable, type DataColumn } from "./DataTable";
 import { NOT_PICKED, shipmentStageHint, stageLabel, type DispatchStage } from "./dispatchStage";
@@ -68,9 +69,10 @@ export interface PositionsProps {
   room?: number;
   /** Переключатель «По отправкам · По позициям» — первым в строке над таблицей. */
   tools?: ReactNode;
+  printing?: Printing;
 }
 
-export function IntakePositions({ shipments, intake, addressees, itemAddressees, forecasts, canEdit, onOpen, onEditDelivery, room = Infinity, tools }: PositionsProps) {
+export function IntakePositions({ shipments, intake, addressees, itemAddressees, forecasts, canEdit, onOpen, onEditDelivery, room = Infinity, tools, printing }: PositionsProps) {
   // Набор колонок идёт за шириной окна: перетащили на другой монитор — таблица берёт настройку той ширины (свою, если
   // человек её сохранил). Новый набор — новая таблица (`key`), слово в поиске переходит в неё.
   const box = useRef<HTMLElement>(null);
@@ -122,7 +124,8 @@ export function IntakePositions({ shipments, intake, addressees, itemAddressees,
 
   const printDocument = async (shipment: Shipment, document: "pl" | "dn") => {
     setError("");
-    try { openShippingForms((await shippingApi.print(shipment.id, document)).forms); }
+    const printed = printing?.(shipment.id);
+    try { openShippingForms((await shippingApi.print(shipment.id, document)).forms); printed?.(); }
     catch (reason) { setError(failureText(reason, document === "pl" ? "Не удалось открыть упаковочный лист" : "Не удалось открыть отгрузочную ведомость")); }
   };
   const documentCell = (shipment: Shipment | null, document: "pl" | "dn") => {

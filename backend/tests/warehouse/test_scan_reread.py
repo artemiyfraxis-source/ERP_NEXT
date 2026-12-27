@@ -28,6 +28,7 @@ from app.modules.warehouse.scan_reading import ScanReading, better_reading, read
 from app.modules.warehouse.upd_lines import UpdLine
 from app.shared.clock import shop_ago, shop_day, shop_midnight
 from app.shared.doc_reader.transport import Cause
+from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
 from app.shared.persistence import Base
 from app.workflows.receipt_upd_registry import ReceiptFile, scan_document
@@ -242,8 +243,16 @@ def test_what_is_no_upd_scan_is_refused(shop, api):  # noqa: F811
         assert response.status_code in (200, 422), response.text
         return response.status_code == 422 and response.json()["detail"] == scan_recognition.NOT_A_SCAN
 
-    _change(sessions, WarehouseReceiptFileRow, this, content_type="application/xml")  # an ЭДО file is read exactly, once
-    assert refused()
+    # An ЭДО file is read exactly, once — also when its delivery is continued: the delivery says so, the refusal says why.
+    receipt = _delivery(admin, link, upd_number="ЭДО-1")
+    assert admin.get(f"/api/stock/receipts/{receipt['id']}").json()["receipt"]["scan_edo"] is False
+    for kind in ("application/xml", "application/zip"):
+        _change(sessions, WarehouseReceiptFileRow, this, content_type=kind)
+        edo = _again(admin, link)
+        assert (edo.status_code, edo.json()["detail"]) == (422, scan_recognition.EDO_EXACT)
+        assert admin.get(f"/api/stock/receipts/{receipt['id']}").json()["receipt"]["scan_edo"] is True
+    _change(sessions, WarehouseReceiptRow, WarehouseReceiptRow.id == UUID(receipt["id"]), scan_file="")
+    assert admin.get(f"/api/stock/receipts/{receipt['id']}").json()["receipt"]["scan_edo"] is False
     _change(sessions, WarehouseReceiptFileRow, this, content_type="image/png")
     # After 30 days the jobs are gone: a plain scan of the МФУ card looks the same, unless the file was read or a delivery has it.
     with sessions() as session:
@@ -271,6 +280,39 @@ def test_a_plain_scan_of_the_mfu_card_is_refused_while_its_job_is_there(shop, ap
         session.execute(update(ScanJobRow).values(purpose="plain", result="", attempts=0, capture_settings={"color": "gray"}, target_machine_id="pc", target_scanner="s"))
         session.commit()
     assert _again(admin, first["scan_file"]).status_code == 422
+
+
+# --- who may read again ------------------------------------------------------------------------------------------------
+
+RECEIVING = "/api/receiving/upd"
+
+
+@pytest.mark.parametrize(("sections", "warehouse", "receiving", "scanner"), [
+    ({"warehouse": "edit"}, True, False, False), ({"warehouse": "edit", "scan": "edit"}, True, False, True),
+    ({"receiving": "edit"}, False, True, False), ({"receiving": "edit", "scan": "edit"}, False, True, True),
+    ({"warehouse": "view", "receiving": "view"}, False, False, False), ({"scan": "edit"}, False, False, True),
+    ({"warehouse": "view", "receiving": "view", "scan": "edit"}, False, False, True), ({}, False, False, False),
+], ids=lambda value: "+".join(f"{key}:{mode}" for key, mode in value.items()) or "nothing" if isinstance(value, dict) else None)
+def test_whoever_enters_the_delivery_by_hand_reads_its_scan_again_and_gets_the_answer(shop, api, sections, warehouse, receiving, scanner):  # noqa: F811
+    admin, sessions = shop
+    api(_reply(PAGE_1), _reply(PAGE_1), _reply(PAGE_1))
+    link = _upload(admin)["scan_file"]
+    scanned = scan_jobs.create_job(SqlAlchemyWarehouseUnitOfWork(sessions), requested_by="Другой", requester_id=uuid4(), now=NOW, target="pc", scanner="s").id
+    app.dependency_overrides[authenticated_principal] = lambda: Principal(
+        actor=Actor(id=uuid4(), name="Кладовщик", department="Склад"), email="w@example.test", roles=frozenset({"employee"}), permissions=sections)
+    try:
+        by_hand = admin.post("/api/stock/receipts", headers=_csrf(admin), json=HEADER).status_code
+        for base, allowed in (("/api/stock/receipts", warehouse), (RECEIVING, receiving)):
+            again = admin.post(f"{base}/scan-reread", headers=_csrf(admin), json={"file": link})
+            assert again.status_code == (200 if allowed else 403), (base, again.text)
+            if allowed:  # the press is worth nothing without the answer
+                polled = admin.get(f"{base}/scan-jobs/{again.json()['id']}")
+                assert polled.status_code == 200 and polled.json()["result"]["reread"]["shown"], polled.text
+            if warehouse and base != RECEIVING or receiving and base == RECEIVING or scanner and base != RECEIVING:
+                assert admin.get(f"{base}/scan-jobs/{scanned}").status_code == (404 if scanner else 403), "a scanner's job is scanning"
+        assert (by_hand == 200) is warehouse
+    finally:
+        del app.dependency_overrides[authenticated_principal]
 
 
 # --- a delivery that has accepted lots -------------------------------------------------------------------------------------

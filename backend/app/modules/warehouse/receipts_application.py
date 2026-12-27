@@ -602,7 +602,8 @@ def store_job_scan(uow: UnitOfWork, job_id: UUID, file_name: str, content: bytes
     return f"{RECEIPT_SCAN_PATH}{file_id}"
 
 
-SCAN_PAGES_MAX = 20
+SCAN_PAGES_MAX = 20  # sheets of one document; the screens refuse more before the upload (`useUpdScan.ts` SHEETS_MAX)
+EDO_KINDS = ("application/xml", "text/xml", "application/zip")
 MERGED_PAGES_MAX = 200  # pages of the merged PDF: a stored «sheet» may itself be a PDF of several
 
 
@@ -629,7 +630,7 @@ def merge_scans(uow: UnitOfWork, links: Sequence[str], actor: Actor, now: dateti
     from pypdf import PdfReader, PdfWriter  # only a merge needs it
 
     if not 2 <= len(links) <= SCAN_PAGES_MAX:
-        raise WarehouseValidationError(f"Склеить можно от 2 до {SCAN_PAGES_MAX} страниц")
+        raise WarehouseValidationError(f"Листов {len(links)}, а склеить можно от 2 до {SCAN_PAGES_MAX}")
     writer = PdfWriter()
     pages: list[UUID] = []
     for link in links:
@@ -671,6 +672,18 @@ def merge_scans(uow: UnitOfWork, links: Sequence[str], actor: Actor, now: dateti
 def scan_file(uow: UnitOfWork, file_id: UUID) -> tuple[str, bytes] | None:
     with uow:
         return uow.receipts.file(file_id)
+
+
+def scan_labels(uow: UnitOfWork, file_ids: Sequence[UUID]) -> dict[UUID, tuple[str, str]]:
+    """The stored files' names and content types."""
+    with uow:
+        return uow.receipts.file_labels(file_ids)
+
+
+def scan_is_edo(uow: UnitOfWork, link: str) -> bool:
+    """The delivery's document is an ЭДО file (XML / ZIP): read exactly, there is no scan to read again."""
+    file_id = scan_file_id(link)
+    return file_id is not None and scan_labels(uow, [file_id]).get(file_id, ("", ""))[1] in EDO_KINDS
 
 
 def scan_recognition(uow: UnitOfWork, file_id: UUID) -> str:

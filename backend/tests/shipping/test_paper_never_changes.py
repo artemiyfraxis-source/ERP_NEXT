@@ -48,8 +48,9 @@ STORE = "хранилище: пишет, что ему дали"
 WRITERS = {
     "modules/shipping/application.py:_set_project_addressee": DIRECTORY,  # выбор в карточке и «Отгрузить»; без выбора — HAND
     "modules/shipping/customers_application.py:_follow_record": DIRECTORY,
-    "modules/shipping/customers_application.py:sort_value": DIRECTORY,
-    "modules/shipping/customers_application.py:_Reach._let_records_go": DIRECTORY,  # проект ушёл от заказчика: ссылки на его записи сняты
+    "modules/shipping/customers_application.py:_decide": DIRECTORY,  # решение о накопленном: по одному и общим сохранением
+    # Проект ушёл от заказчика — командой справочника или сохранением карточки: ссылки на его записи сняты, отправка на бумаге пропущена.
+    "modules/shipping/customers_application.py:let_records_go": DIRECTORY,
     "modules/shipping/customers_application.py:return_value": DIRECTORY,
     "modules/shipping/application.py:rollback_shipped": DIRECTORY,  # откат отгрузки снимает устаревшую ссылку
     "modules/shipping/application.py:freeze_papers": RULE,
@@ -261,6 +262,18 @@ def name_taken_off(client, sessions, customer, good, kind):
     assert card_of(client, PROJECT)[f"{kind}_id"] is None
 
 
+def saved_for_another(client, sessions, customer, good, kind):
+    """На проекте уже другой заказчик, карточку просто сохранили — ссылки прежнего сняты, печать та же и у отправок без снимка."""
+    _sorted_all(client, customer, kind)
+    with sessions() as session:
+        session.execute(update(ShipmentRow).where(ShipmentRow.inherited_fields != "").values(delivery_snapshot_at=None))
+        session.execute(update(FinishedGoodRow).values(customer="Другой заказчик"))
+        session.commit()
+    assert card_of(client, PROJECT)[f"{kind}_id"]
+    assert save_card(client, PROJECT, version=card_of(client, PROJECT)["version"], note="комментарий").status_code == 200
+    assert card_of(client, PROJECT)[f"{kind}_id"] is None
+
+
 def left_with_a_record(client, sessions, customer, kind):
     """Уехали со ссылкой на запись, текст которой с тех пор другой."""
     record = _added(client, customer, kind)
@@ -282,7 +295,8 @@ def unship(client, sessions, customer, good, kind):
 
 # (действие, функции `WRITERS`, через которые оно пишет)
 DIRECTORY_WRITERS = ((edit_record, "_follow_record"), (pick, "_set_project_addressee"), (project_ship, "_set_project_addressee"),
-                     (settle, "sort_value"), (undo, "return_value"), (name_taken_off, "_Reach._let_records_go"), (unship, "rollback_shipped"))
+                     (settle, "_decide"), (undo, "return_value"), (name_taken_off, "let_records_go"),
+                     (saved_for_another, "let_records_go"), (unship, "rollback_shipped"))
 
 
 @pytest.mark.parametrize("kind", ["address", "contact"])

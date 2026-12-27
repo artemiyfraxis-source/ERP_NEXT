@@ -20,6 +20,15 @@ const SCANNER_WAIT_MS = 130_000;
 const RECOGNISE_WAIT_MS = 240_000;
 export const isEdoFile = (file: File) => /\.(xml|zip)$/i.test(file.name) || /^(application|text)\/(xml|zip)$/.test(file.type);
 
+/** Sheets of one document the server glues (`receipts_application.SCAN_PAGES_MAX`, held equal by a test): more are refused
+ *  before anything is sent or read. */
+export const SHEETS_MAX = 20;
+export function sheetsRefusal(have: number, add: number): string {
+  if (have + add <= SHEETS_MAX) return "";
+  return `${have ? `Листов уже ${have}, с новыми — ${have + add}` : `Выбрано листов: ${add}`}, а в одном документе — не больше ${SHEETS_MAX}. `
+    + "Ничего не загружено: выберите меньше файлов или склейте листы в один PDF";
+}
+
 class ScanStopped extends Error {}
 
 /** A stored scan whose reading did not reach the document. `before` — the sheets of the same choice read ahead of it;
@@ -113,6 +122,8 @@ export function useUpdScan(api: UpdScanApi, onAnswer: (answer: WarehouseReceiptS
 
   async function fromFiles(files: File[]) {
     if (!files.length) return;
+    const refusal = files.some(isEdoFile) ? "" : sheetsRefusal(pagesRef.current.length, files.length);
+    if (refusal) { setError(refusal); return; }
     const mine = begin();
     setScanning(true);
     setError("");
@@ -138,6 +149,8 @@ export function useUpdScan(api: UpdScanApi, onAnswer: (answer: WarehouseReceiptS
 
   /** «Сканировать»: the job goes to the warehouse PC, polled every 1,5 s for up to 130 s. `fresh` — a new document. */
   async function fromScanner(fresh = false) {
+    const refusal = fresh ? "" : sheetsRefusal(pagesRef.current.length, 1);
+    if (refusal) { setError(refusal); return; }
     const mine = begin();
     if (fresh) { setPages([]); setEdo(false); }
     setScanning(true);

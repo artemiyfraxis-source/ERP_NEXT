@@ -4,30 +4,36 @@ import { auditActorName, auditDetails, auditEventName } from "./auditLabels";
 import { termsText } from "./carriers";
 import { AddressForm, ContactForm, nullable, RequisitesForm, SameWindow } from "./CustomerForms";
 import {
-  contactText, customersApi, isPickupText, recordText, valueText,
+  contactText, customersApi, recordText, valueText,
   type Customer, type CustomerAddress, type CustomerAnswer, type CustomerContact, type CustomerEvent, type CustomerHistory, type CustomerValue, type Fields, type RecordKind,
+  type UnsortedQueue, type ValueDecision,
 } from "./customersApi";
+import {
+  decisionsOf, NextMain, refusalOf, refusedValue, Segments, sortingRows, targetsOf, withChoice, wordsOf, type Choice, type Choices, type Row,
+} from "./CustomerSorting";
 import { DataTable, type DataColumn } from "./DataTable";
-import { formatDay } from "./format";
-import { openPlace } from "./navigation";
+import { useUnsavedGuard } from "./EditSection";
+import { countLabel, formatDay } from "./format";
+import { openPlace, setUrlParam } from "./navigation";
 import { PageWindow } from "./PageWindow";
 import { formatServerDateTime, viewerDay } from "./serverTime";
 import { useConfirm } from "./useConfirm";
 import "./customers.css";
 
-/* Карточка заказчика (владелец 25.12.2026: «этот справочник должен быть головой»): реквизиты, «Не разобрано» с действиями в
-   строке, адреса, получатели, проекты и отправки, история. Ответ команды — заказчик целиком; чужая правка — отказ сервера и
-   перечитанная карточка, а не запись поверх. */
+/* Карточка заказчика (владелец 25.12.2026: «этот справочник должен быть головой»): реквизиты, «Не разобрано» — решения предложены,
+   человек поправляет и сохраняет все разом, затем открывается следующий, — адреса, получатели, проекты и отправки, история. Ответ
+   команды — заказчик целиком; чужая правка — отказ сервера и перечитанная карточка, а не запись поверх. */
 
 type Kind = RecordKind;
 type OpenForm =
   | { kind: "requisites" }
-  | { kind: Kind; record?: CustomerAddress | CustomerContact; value?: CustomerValue; error?: string }
-  | { kind: "same"; value: CustomerValue };
-interface Say { tone: "ok" | "danger"; text: string; undo?: string }
+  | { kind: Kind; record?: CustomerAddress | CustomerContact }
+  | { kind: "same"; value: CustomerValue }
+  | { kind: "fix"; value: CustomerValue };
+interface Say { tone: "ok" | "danger"; text: string }
 
 const VALUE_WORDS = { address: "Адрес", contact: "Получатель", carrier: "ТК" };
-const KIND_ORDER = { address: 0, contact: 1, carrier: 2 };
+const PROJECTS = ["проект", "проекта", "проектов"] as const;
 const dash = <span className="muted">—</span>;
 export const dayOf = (moment: string | null) => (moment ? formatDay(viewerDay(moment)) : "");
 /** Отказ, пришедший после закрытия окна. Сервер отказал — не сохранено; связь оборвалась — записалось ли, неизвестно. */
@@ -43,26 +49,40 @@ export function PlaceLink({ section, params, children }: { section: string; para
   }}>{children}</a>;
 }
 
-function Block({ title, count, add, onAdd, disabled, id, children }: {
-  title: string; count: number; add?: string; onAdd?: () => void; disabled?: boolean; id?: string; children: ReactNode;
+function Block({ title, count, note, add, onAdd, disabled, children }: {
+  title: string; count: number; note?: string; add?: string; onAdd?: () => void; disabled?: boolean; children: ReactNode;
 }) {
-  return <section className="cust-block" id={id} aria-label={title}>
-    <div className="cust-block-head"><h3>{title}</h3><span className="page-count">{count}</span>
+  return <section className="cust-block" aria-label={title}>
+    <div className="cust-block-head"><h3>{title}</h3><span className="page-count">{count}</span>{note && <span className="cust-note muted">{note}</span>}
       {onAdd && <button type="button" className="secondary small" disabled={disabled} onClick={onAdd}>{add}</button>}</div>
     {children}
   </section>;
 }
 
-const Rows = <T extends { id: string }>({ label, rows, columns }: { label: string; rows: T[]; columns: Array<DataColumn<T> | false> }) =>
-  <DataTable label={label} rows={rows} columns={columns.filter((column): column is DataColumn<T> => Boolean(column))} rowKey={(row) => row.id} compactBelow={Infinity} renderAll />;
+const Rows = <T extends { id: string }>({ label, rows, columns, rowClassName }: { label: string; rows: T[]; columns: Array<DataColumn<T> | false>; rowClassName?: (row: T) => string }) =>
+  <div data-list={label}><DataTable label={label} rows={rows} columns={columns.filter((column): column is DataColumn<T> => Boolean(column))} rowKey={(row) => row.id} compactBelow={Infinity} renderAll rowClassName={rowClassName} /></div>;
 
-export function CustomerCard({ id, title, canEdit, canOpenProjects, notice: given = null, close, onChanged, onLateRefusal }: {
+interface CardProps {
   id: string; title: string; canEdit: boolean; canOpenProjects: boolean;
   /** Замечание сервера о только что заведённом заказчике. */
   notice?: string | null; close: () => void; /** `saved` — ответ удавшейся команды, а не перечитанная карточка. */
   onChanged: (customer: Customer, saved?: boolean) => void;
-  /** Карточку закрыли раньше ответа, а сервер отказал: показать на реестре — человек считает, что записалось. */
-  onLateRefusal: (text: string) => void;
+  /** Карточку закрыли раньше ответа, а сервер отказал: показать на реестре — человек считает, что записалось. `id` — чья это запись:
+   *  на месте первой карточки бывает уже следующая. */
+  onLateRefusal: (text: string, id: string) => void;
+}
+
+/** Карточка и следующая за ней: «Сохранить и следующий» ставит на её место новую — со своим состоянием, поэтому поздний ответ прежней
+ *  к ней не относится. */
+export function CustomerCard(props: CardProps) {
+  const [next, setNext] = useState<{ id: string; title: string; said: string } | null>(null);
+  return <OneCustomer key={next?.id ?? props.id} {...props} {...(next && { id: next.id, title: next.title, notice: null })} said={next?.said ?? ""}
+    onNext={(row, said) => { setUrlParam("customer", row.id); setNext({ id: row.id, title: row.name, said }); }} />;
+}
+
+function OneCustomer({ id, title, canEdit, canOpenProjects, notice: given = null, said, close, onChanged, onLateRefusal, onNext }: CardProps & {
+  /** Что сделано у предыдущего; пусто — карточку открыли из реестра. */
+  said: string; onNext: (row: { id: string; name: string }, said: string) => void;
 }) {
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -70,12 +90,18 @@ export function CustomerCard({ id, title, canEdit, canOpenProjects, notice: give
   const [tab, setTab] = useState<"card" | "history">("card");
   const [form, setForm] = useState<OpenForm | null>(null);
   const [notice, setNotice] = useState(given);
-  const [say, setSay] = useState<Say | null>(null);
+  const [say, setSay] = useState<Say | null>(said ? { tone: "ok", text: said } : null);
+  /** Поправки к предложенным решениям: до сохранения — только здесь. */
+  const [choices, setChoices] = useState<Choices>({});
+  /** Отказ о значении — у его строки. */
+  const [refused, setRefused] = useState<{ id: string; text: string } | null>(null);
+  const [queue, setQueue] = useState<UnsortedQueue | null>(null);
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
-  const latest = useRef<Customer | null>(null);
   const live = useRef(true);
   const [confirm, confirmWindow] = useConfirm();
+  const dirty = Object.keys(choices).length > 0 && !busy;
+  useUnsavedGuard(dirty, "Разбор накопленного");
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   useEffect(() => {
@@ -85,12 +111,42 @@ export function CustomerCard({ id, title, canEdit, canOpenProjects, notice: give
       .catch((reason) => { if (current) setLoadError(failureText(reason, "Не удалось загрузить заказчика")); });
     return () => { current = false; };
   }, [id, attempt]); // eslint-disable-line react-hooks/exhaustive-deps -- onChanged только обновляет строку реестра
+  useEffect(() => {
+    if (!canEdit) return;
+    let current = true;
+    void customersApi.unsorted().then((found) => { if (current) setQueue(found); });
+    return () => { current = false; };
+  }, [id, canEdit]);
+
+  /* Фокус с клавиатуры не теряется: кнопка, которую нажали, ушла вместе со строкой — фокус на той же по счёту строке того же списка, а
+     списка нет — на главной кнопке. Следующий заказчик открылся — на первом решении. */
+  const body = useRef<HTMLDivElement>(null);
+  const spot = useRef<{ list: string; row: number } | null>(said ? { list: "Не разобрано", row: 0 } : null);
+  function markSpot() {
+    const active = document.activeElement;
+    const list = active?.closest?.("[data-list]");
+    spot.current = body.current?.closest(".cust-card")?.contains(active) ? { list: list?.getAttribute("data-list") ?? "", row: list ? [...list.querySelectorAll("tbody tr")].indexOf(active!.closest("tr")!) : 0 } : spot.current;
+  }
+  const ready = customer !== null;
+  useEffect(() => {
+    if (busy || !ready || !spot.current) return;
+    const { list, row } = spot.current;
+    spot.current = null;
+    const card = body.current?.closest<HTMLElement>(".cust-card");
+    const active = document.activeElement;
+    if (!card || active && active !== document.body && active !== card.parentElement && active.isConnected && !(active as HTMLButtonElement).disabled) return;
+    const rows = [...card.querySelectorAll(`[data-list="${list}"] tbody tr`)];
+    const press = "button:not(:disabled):not([tabindex='-1'])";
+    (rows[Math.min(Math.max(row, 0), rows.length - 1)]?.querySelector<HTMLElement>(`.cust-dec ${press}, .cust-acts ${press}`)
+      ?? card.querySelector<HTMLElement>(`.primary:not(:disabled)`) ?? card.querySelector<HTMLElement>(`.cust-foot .secondary:not(:disabled), [role=tab]`))?.focus();
+  }, [busy, ready]);
 
   /** Одна команда за раз. Отказ о чужой правке и обрыв связи (записалось ли — неизвестно) перечитывают карточку. */
   async function run(operation: () => Promise<CustomerAnswer>): Promise<Customer | null> {
     if (running.current) return null;
     running.current = true;
-    setBusy(true); setSay(null);
+    if (!spot.current) markSpot();
+    setBusy(true); setSay(null); setRefused(null);
     try {
       const answer = await operation();
       onChanged(answer.customer, true);
@@ -99,14 +155,14 @@ export function CustomerCard({ id, title, canEdit, canOpenProjects, notice: give
       if (answer.notice) setNotice(answer.notice);
       return answer.customer;
     } catch (reason) {
-      const late = () => { onLateRefusal(lateRefusal(customer?.name ?? title, reason)); return null; };
+      const late = () => { onLateRefusal(lateRefusal(customer?.name ?? title, reason), id); return null; };
       if (!live.current) return late();
       if (!(reason instanceof ApiError) || reason.status === 409 || reason.status === 404) {
         const fresh = await customersApi.get(id).catch(() => null);
         if (fresh) {
           onChanged(fresh);
           if (!live.current) return late();
-          setCustomer(fresh); latest.current = fresh;
+          setCustomer(fresh);
           // Обновлять человеку уже нечего: свежая карточка перед ним.
           if (reason instanceof ApiError) throw new ApiError(reason.message.replace(/: обновите данные$/, ". Показаны свежие данные"), reason.status, reason.detail);
         }
@@ -120,54 +176,67 @@ export function CustomerCard({ id, title, canEdit, canOpenProjects, notice: give
   }
 
   /** Команда кнопкой в строке: ответ и отказ — в нижней строке окна, список под рукой не сдвигается. */
-  async function act(operation: () => Promise<CustomerAnswer>, done: (now: Customer) => string, undo?: string) {
+  async function act(operation: () => Promise<CustomerAnswer>, done: (now: Customer) => string) {
     try {
       const now = await run(operation);
-      if (now) setSay({ tone: "ok", text: done(now), undo });
+      if (now) setSay({ tone: "ok", text: done(now) });
     } catch (reason) {
       if (live.current) setSay({ tone: "danger", text: failureText(reason, "Не сохранено") });
     }
   }
   /** То же из окна правки: отказ остаётся в окне, у своего поля. */
-  async function submit(operation: () => Promise<CustomerAnswer>, done: string, undo?: string) {
-    latest.current = null;
-    try {
-      const now = await run(operation);
-      if (now) { setForm(null); setSay({ tone: "ok", text: done, undo }); }
-    } catch (reason) {
-      // Накопленного значения больше нет: разбирать в окне нечего — оно закрывается со словами сервера.
-      const value = form && "value" in form ? form.value : undefined;
-      if (!value || !latest.current || (latest.current as Customer).unsorted.some((item) => item.id === value.id)) throw reason;
-      setForm(null); setSay({ tone: "danger", text: failureText(reason, "Не сохранено") });
-    }
+  async function submit(operation: () => Promise<CustomerAnswer>, done: (now: Customer) => string) {
+    const now = await run(operation);
+    if (now) { setForm(null); setSay({ tone: "ok", text: done(now) }); }
   }
 
   const mayEdit = canEdit && customer !== null && !customer.archived_at;
-  const unsorted = customer ? [...customer.unsorted].sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind]) : [];
+  const rows = customer ? sortingRows(customer, choices) : [];
+  const decisions = customer ? decisionsOf(customer, rows) : [];
+  const others = queue?.customers.filter((item) => item.id !== id) ?? [];
 
-  function startSorting() {
-    setTab("card");
-    // После отрисовки вкладки: фокус — на первом действии списка.
-    requestAnimationFrame(() => {
-      const block = document.getElementById("customer-unsorted");
-      block?.scrollIntoView?.({ block: "start" });
-      block?.querySelector<HTMLElement>(".cust-acts button")?.focus();
-    });
+  /** Следующий по реестру, у кого осталось неразобранное; последний — снова с начала. Список — свежий: пока разбирали, его разбирали и другие. */
+  async function openNext(done: string) {
+    const fresh = await customersApi.unsorted();
+    if (!live.current) return;
+    if (fresh) setQueue(fresh);
+    // Порядок — здесь, тем же сравнением, что у реестра: база сортирует кавычки и ё иначе, и «следующий» перескакивал бы. Тёзки — по номеру.
+    const order = (one: { id: string; name: string }, other: { id: string; name: string }) => one.name.localeCompare(other.name, "ru") || one.id.localeCompare(other.id);
+    const left = ((fresh ?? queue)?.customers.filter((item) => item.id !== id) ?? []).sort(order);
+    const next = left.find((item) => order(item, { id, name: customer?.name ?? title }) > 0) ?? left[0];
+    if (next) onNext(next, done);
+    else if (done) setSay({ tone: "ok", text: `${done}. Больше не разобранных нет` });
   }
-
-  async function addValue(owner: Customer, value: CustomerValue) {
-    const makesMain = value.kind !== "carrier" && !(value.kind === "address" ? owner.address_records : owner.contact_records).some((item) => item.main);
+  async function saveSorting(owner: Customer, goNext: boolean) {
+    const left = rows.length - decisions.length;
+    spot.current = { list: "Не разобрано", row: 0 };  // что осталось — с первой строки, а не осталось — главная кнопка
     try {
-      const now = await run(() => customersApi.addValue(owner, value));
-      if (now) setSay({ tone: "ok", undo: value.id, text: value.kind === "carrier" ? `ТК по умолчанию: ${now.default_carrier}`
-        : `${VALUE_WORDS[value.kind]} добавлен в справочник${makesMain ? " и сделан основным" : ""}: ${valueText(value)}` });
+      const now = await run(() => customersApi.sortValues(owner, decisions));
+      if (!now) return;
+      setChoices({});
+      const done = `Разобрано: ${decisions.length}${left ? `, без решения осталось ${left}` : ""}`;
+      setSay({ tone: "ok", text: done });
+      if (goNext) await openNext(`${owner.name} — ${done.charAt(0).toLowerCase()}${done.slice(1)}`);
     } catch (reason) {
       if (!live.current) return;
-      const refusal = failureText(reason, "Не сохранено");
-      // Значение с ошибкой («уточнить» вместо телефона) — исправить и добавить тут же.
-      if (value.kind !== "carrier" && reason instanceof ApiError && reason.status === 422) setForm({ kind: value.kind, value, error: refusal });
-      else setSay({ tone: "danger", text: refusal });
+      const text = failureText(reason, "Не сохранено");
+      const about = refusedValue(owner, text);
+      if (about) { setRefused({ id: about.id, text }); spot.current = { list: "Не разобрано", row: rows.findIndex((row) => row.value.id === about.id) }; }
+      setSay({ tone: "danger", text: `Ничего не записано. ${text}` });
     }
+  }
+  function choose(owner: Customer, value: CustomerValue, choice: Choice) {
+    setRefused((now) => now?.id === value.id ? null : now); setSay(null);
+    setChoices((now) => withChoice(owner, now, value, choice));
+  }
+  /** Решение в строке. То же ещё раз — снять: значение останется неразобранным. «То же, что» с одной похожей записью — сразу к ней,
+   *  без похожей или с двумя — выбор из списка. */
+  function decide(owner: Customer, row: Row, decision: ValueDecision) {
+    if (row.decision === decision) { choose(owner, row.value, { decision: null }); return; }
+    const targets = targetsOf(owner, rows, row.value);
+    const like = [row.value.proposal?.record_id, row.value.proposal?.value_id].find((item) => item && targets.some((found) => found.id === item));
+    if (decision === "same" && !like) setForm({ kind: "same", value: row.value });
+    else choose(owner, row.value, decision === "same" ? { decision, target: like! } : { decision });
   }
 
   function putBack(owner: Customer, value: CustomerValue) {
@@ -182,9 +251,33 @@ export function CustomerCard({ id, title, canEdit, canOpenProjects, notice: give
 
   async function archiveRecord(owner: Customer, kind: Kind, record: CustomerAddress | CustomerContact) {
     const what = recordText(owner, record.id);
-    if (!await confirm({ title: kind === "address" ? "Убрать адрес в архив?" : "Убрать получателя в архив?", action: "Убрать в архив", danger: true,
-      text: <p>{what}. В новые отправки он больше не предлагается, прежние отправки остаются как есть. Вернуть можно в «В архиве» под списком.</p> })) return;
-    await act(() => customersApi.archiveRecord(owner, kind, record, true), () => `В архиве: ${what}`);
+    const heirs = (kind === "address" ? owner.address_records : owner.contact_records).filter((item) => record.main && !item.archived_at && item.id !== record.id)
+      .map((item) => ({ id: item.id, text: recordText(owner, item.id) }));
+    let next = heirs[0]?.id;
+    markSpot();
+    if (!await confirm({ title: `Убрать ${kind === "address" ? record.main ? "основной адрес" : "адрес" : record.main ? "основного получателя" : "получателя"} в архив?`, action: "Убрать в архив", danger: true,
+      text: <><p>{what}. В новые отправки он больше не предлагается, прежние отправки остаются как есть. Вернуть можно в «В архиве» под списком.</p>
+        {record.main && (heirs.length > 1 ? <NextMain options={heirs} onPick={(picked) => { next = picked; }} />
+          : <p>{heirs.length ? `Основным станет: ${heirs[0].text}` : `Других ${kind === "address" ? "адресов" : "получателей"} нет: основного не останется.`}</p>)}</> })) { spot.current = null; return; }
+    await act(() => customersApi.archiveRecord(owner, kind, record, true, heirs.length > 1 ? next : undefined), (now) => {
+      const main = [...now.address_records, ...now.contact_records].find((item) => item.main && item.id === next);
+      return `В архиве: ${what}${main ? `. Основным стал: ${recordText(now, main.id)}` : ""}`;
+    });
+  }
+
+  /** «Проверен» ставит человек, и без ИНН тоже: он не обязателен. Но карточку без него или с неразобранным ERP переспросит. */
+  async function verify(owner: Customer, verified: boolean) {
+    const missing = [!owner.inn && "ИНН не записан", owner.unsorted.length > 0 && `не разобрано: ${owner.unsorted.length}`].filter(Boolean).join(", ");
+    if (verified && missing && !await confirm({ title: `Отметить проверенным: ${owner.name}?`, action: "Отметить проверенным",
+      text: <p>{missing.charAt(0).toUpperCase() + missing.slice(1)}. Отметка говорит, что название и реквизиты сверены; снять её можно в любой момент.</p> })) return;
+    await act(() => customersApi.edit(owner, { verified }), () => verified ? "Заказчик проверен" : "Отметка о проверке снята");
+  }
+
+  async function removeName(owner: Customer, name: string, projects: string[]) {
+    if (!await confirm({ title: `Убрать название «${name}»?`, action: "Убрать название", danger: true,
+      text: <p>{projects.length ? <>Вместе с ним уйдут {countLabel(projects.length, PROJECTS)}: {projects.join(", ")} — туда, где были, или в «Названия без заказчика».</>
+        : "Проектов с ним у заказчика нет."} Накопленное из этих проектов уйдёт с ними, записанное в справочник останется.</p> })) return;
+    await act(() => customersApi.releaseName(owner.id, { source: name, projects: null }), () => `Название убрано: ${name}`);
   }
 
   async function archiveCustomer(owner: Customer) {
@@ -193,9 +286,11 @@ export function CustomerCard({ id, title, canEdit, canOpenProjects, notice: give
     await act(() => customersApi.archive(owner, true), () => "Заказчик в архиве");
   }
 
-  const undoing = say?.undo ? customer?.sorted.find((value) => value.id === say.undo) : undefined;
+  const sorting = mayEdit && tab === "card" && rows.length > 0;
+  // Итог сохранения сам говорит, сколько осталось без решения: второй раз рядом это число не нужно.
+  const left = [sorting && say?.tone !== "ok" && rows.length > decisions.length && `без решения: ${rows.length - decisions.length}`, others.length > 0 && `ещё заказчиков с неразобранным: ${others.length} из ${queue!.total}`].filter(Boolean).join(" · ");
 
-  return <><PageWindow label={`Заказчик ${customer?.name ?? title}`} size="table" close={close} scanRefusal="Скан не принят: в карточке заказчика ничего не сканируют.">
+  return <><PageWindow label={`Заказчик ${customer?.name ?? title}`} size="table" close={close} dirty={dirty} scanRefusal="Скан не принят: в карточке заказчика ничего не сканируют.">
     <section className="panel cust-card">
       <header className="cust-head">
         <div className="cust-title"><h2>{customer?.name ?? title}</h2><p>Справочники · Заказчики</p></div>
@@ -203,24 +298,22 @@ export function CustomerCard({ id, title, canEdit, canOpenProjects, notice: give
         <button type="button" className="cust-x td-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button>
       </header>
       {/* Строка разобрана — на её место встаёт следующая: второй щелчок двойного её не трогает. */}
-      <div className="cust-body" onClickCapture={(event) => { if (event.detail > 1 && (event.target as Element).closest(".cust-acts")) { event.preventDefault(); event.stopPropagation(); } }}>
+      <div className="cust-body" ref={body} onClickCapture={(event) => { if (event.detail > 1 && (event.target as Element).closest(".cust-acts, .cust-dec")) { event.preventDefault(); event.stopPropagation(); } }}>
         {loadError ? <div className="error-banner" role="alert">{loadError} <button type="button" className="link-button cust-inline" onClick={() => setAttempt((count) => count + 1)}>Повторить</button></div>
           : !customer ? <div className="empty">Загрузка…</div> : <>
             {customer.archived_at && <div className="warning-inline cust-banner"><span>В архиве с {dayOf(customer.archived_at)}: в списке не показывается, правка закрыта</span>
               {canEdit && <button type="button" className="primary small" disabled={busy} onClick={() => void act(() => customersApi.archive(customer, false), () => "Заказчик возвращён из архива")}>Вернуть из архива</button>}</div>}
             {notice && <div className="warning-inline cust-banner" role="status"><span>{notice}</span><button type="button" className="secondary small" onClick={() => setNotice(null)}>Понятно</button></div>}
-            <Strip customer={customer} unsorted={unsorted.length} mayEdit={mayEdit} busy={busy} onSort={startSorting}
-              onVerify={(verified) => void act(() => customersApi.edit(customer, { verified }), () => verified ? "Заказчик проверен" : "Отметка о проверке снята")} />
-            <Notes customer={customer} />
+            <Strip customer={customer} mayEdit={mayEdit} busy={busy} onInn={() => setForm({ kind: "requisites" })} onVerify={(verified) => void verify(customer, verified)} />
+            <Notes customer={customer} mayEdit={mayEdit} busy={busy} onRemove={(name, projects) => void removeName(customer, name, projects)} />
             <div className="seg-tabs" role="tablist" aria-label="Карточка заказчика">
               <button type="button" role="tab" aria-selected={tab === "card"} className={tab === "card" ? "on" : ""} onClick={() => setTab("card")}>Карточка</button>
               <button type="button" role="tab" aria-selected={tab === "history"} className={tab === "history" ? "on" : ""} onClick={() => setTab("history")}>История</button>
             </div>
             {tab === "history" ? <History customer={customer} /> : <>
-              {unsorted.length > 0 && <Block title="Не разобрано" count={unsorted.length} id="customer-unsorted">
-                <Unsorted customer={customer} rows={unsorted} mayEdit={mayEdit} canOpenProjects={canOpenProjects} busy={busy} onAdd={(value) => void addValue(customer, value)}
-                  onSame={(value) => setForm({ kind: "same", value })}
-                  onHide={(value) => void act(() => customersApi.hideValue(customer, value), () => `Убрано: ${valueText(value)}`, value.id)} />
+              {rows.length > 0 && <Block title="Не разобрано" count={rows.length} note={!mayEdit ? undefined : customer.unsorted.some((value) => value.proposal?.decision) ? "Решения предложены — поправьте, где не так, и сохраните все разом" : "Выберите решения и сохраните все разом"}>
+                <Unsorted customer={customer} rows={rows} mayEdit={mayEdit} canOpenProjects={canOpenProjects} busy={busy} refused={refused} onDecide={(row, decision) => decide(customer, row, decision)}
+                  onTarget={(value) => setForm({ kind: "same", value })} onFix={(value) => setForm({ kind: "fix", value })} />
               </Block>}
               <Sorted customer={customer} mayEdit={mayEdit} busy={busy} onReturn={(value) => void putBack(customer, value)} />
               <Records kind="address" customer={customer} mayEdit={mayEdit} busy={busy} open={(record) => setForm({ kind: "address", record })}
@@ -238,27 +331,34 @@ export function CustomerCard({ id, title, canEdit, canOpenProjects, notice: give
       {customer && <footer className="cust-foot">
         {mayEdit && <button type="button" className="link-button cust-inline tone-danger" disabled={busy} onClick={() => void archiveCustomer(customer)}>В архив…</button>}
         <span className="cust-say" role={say?.tone === "danger" ? "alert" : "status"}>
-          {say ? <><span className={`tone-${say.tone}`}>{say.text}</span>{undoing && mayEdit && <> <button type="button" className="link-button cust-inline" disabled={busy}
-            onClick={() => void putBack(customer, undoing)}>Вернуть в «Не разобрано»</button></>}</>
+          {say ? <span className={`tone-${say.tone}`}>{say.text}</span>
             : !canEdit ? <span className="muted">Только просмотр: правит тот, у кого есть правка «Отгрузки»</span>
               : customer.archived_at ? <span className="muted">Правка закрыта: сначала верните заказчика из архива</span> : null}
         </span>
+        {mayEdit && tab === "card" && <>
+          <span className="cust-left muted">{left.charAt(0).toUpperCase() + left.slice(1)}</span>
+          {others.length > 0 && (sorting && decisions.length > 0
+            ? <button type="button" className="secondary" disabled={busy} onClick={() => void saveSorting(customer, true)}>Сохранить и следующий →</button>
+            : <button type="button" className="secondary" disabled={busy} onClick={() => void openNext("")}>Следующий неразобранный →</button>)}
+          {sorting && <button type="button" className="primary" disabled={busy || !decisions.length} aria-busy={busy || undefined} onClick={() => void saveSorting(customer, false)}>Сохранить разбор · {decisions.length}</button>}
+        </>}
       </footer>}
-      {customer && form && <Forms customer={customer} form={form} close={() => setForm(null)} submit={submit} />}
+      {customer && form && <Forms customer={customer} form={form} rows={rows} close={() => setForm(null)} submit={submit} choose={(value, choice) => { choose(customer, value, choice); setForm(null); }} />}
     </section>
   </PageWindow>{confirmWindow}</>;
 }
 
-/** Полоса фактов и одна главная кнопка следующего шага: разобрать накопленное, затем отметить проверенным. */
-function Strip({ customer, unsorted, mayEdit, busy, onSort, onVerify }: {
-  customer: Customer; unsorted: number; mayEdit: boolean; busy: boolean; onSort: () => void; onVerify: (verified: boolean) => void;
-}) {
+/** Полоса фактов и главная кнопка следующего шага. Накопленное есть — главная кнопка внизу, «Сохранить разбор»; дальше — вписать ИНН,
+ *  с ним — отметить проверенным. */
+function Strip({ customer, mayEdit, busy, onInn, onVerify }: { customer: Customer; mayEdit: boolean; busy: boolean; onInn: () => void; onVerify: (verified: boolean) => void }) {
   const verified = verifiedText(customer);
-  const link = (caption: string, value: boolean) => <button type="button" className="link-button cust-inline" disabled={busy} onClick={() => onVerify(value)}>{caption}</button>;
+  const unsorted = customer.unsorted.length > 0;
+  const step = !mayEdit || unsorted || verified ? null : customer.inn ? "verify" : "inn";
+  const link = (caption: string, press: () => void) => <> <button type="button" className="link-button cust-inline" disabled={busy} onClick={press}>{caption}</button></>;
   const facts: Array<[string, ReactNode, boolean]> = [
-    ["ИНН", customer.inn ?? "без ИНН", Boolean(customer.inn)],
+    ["ИНН", <>{customer.inn ?? "без ИНН"}{mayEdit && !customer.inn && step !== "inn" && link("Вписать…", onInn)}</>, Boolean(customer.inn)],
     ["КПП", customer.kpp ?? "—", Boolean(customer.kpp)],
-    ["Проверка", <>{verified || "не\u00a0проверен"}{mayEdit && verified ? <> {link("Снять отметку", false)}</> : mayEdit && unsorted > 0 ? <> {link("Отметить", true)}</> : null}</>, Boolean(verified)],
+    ["Проверка", <>{verified || "не\u00a0проверен"}{mayEdit && (verified ? link("Снять отметку", () => onVerify(false)) : step !== "verify" && link("Отметить", () => onVerify(true)))}</>, Boolean(verified)],
     ["Способ доставки", termsText(customer.default_terms) || "не задан", Boolean(customer.default_terms)],
     ["ТК по умолчанию", customer.default_carrier || (customer.default_terms === "САМОВЫВОЗ" ? "—" : "не задана"), Boolean(customer.default_carrier)],
     ["Отправок", customer.shipments_count ?? "—", customer.shipments_count !== null],
@@ -266,45 +366,41 @@ function Strip({ customer, unsorted, mayEdit, busy, onSort, onVerify }: {
   ];
   return <div className="cust-strip">
     <dl className="cust-facts">{facts.map(([title, value, known]) => <div key={title}><dt>{title}</dt><dd className={known ? undefined : "dim"}>{value}</dd></div>)}</dl>
-    {mayEdit && (unsorted > 0 || !verified) && <div className="cust-next">{unsorted > 0
-      ? <button type="button" className="primary" onClick={onSort}>Разобрать накопленное · {unsorted}</button>
+    {step && <div className="cust-next">{step === "inn" ? <button type="button" className="primary" disabled={busy} onClick={onInn}>Вписать ИНН…</button>
       : <button type="button" className="primary" disabled={busy} onClick={() => onVerify(true)}>Отметить проверенным</button>}</div>}
   </div>;
 }
 
-function Notes({ customer }: { customer: Customer }) {
-  const former = customer.names.filter((name) => name !== customer.name);
+function Notes({ customer, mayEdit, busy, onRemove }: { customer: Customer; mayEdit: boolean; busy: boolean; onRemove: (name: string, projects: string[]) => void }) {
+  const former = customer.former_names ?? customer.names.filter((name) => name !== customer.name).map((name) => ({ name, projects: null }));
   if (!customer.comment && !former.length) return null;
   return <div className="cust-notes">
     {customer.comment && <p>Комментарий: {customer.comment}</p>}
-    {former.length > 0 && <p className="muted">Ещё называют или называли: {former.join("; ")}</p>}
+    {former.length > 0 && <div className="cust-former muted">Ещё называют или называли:<ul>{former.map(({ name, projects }) => <li key={name}>{name}
+      {mayEdit && projects && <> <button type="button" className="link-button cust-inline" disabled={busy} aria-label={`Убрать название: ${name}`} onClick={() => onRemove(name, projects)}>Убрать…</button></>}</li>)}</ul></div>}
   </div>;
 }
 
-/** Почему у накопленного нет «Добавить»: самовывоз — способ доставки, а ТК по умолчанию уже другая. */
-function refusalOf(customer: Customer, value: CustomerValue): string {
-  if (isPickupText(value.value)) return `способ доставки, не ${{ address: "адрес", contact: "получатель", carrier: "ТК" }[value.kind]}`;
-  const chosen = customer.default_carrier;
-  return value.kind === "carrier" && chosen && chosen.toLowerCase() !== value.value.trim().toLowerCase() ? `по умолчанию уже ${chosen}` : "";
-}
-
-function Unsorted({ customer, rows, mayEdit, canOpenProjects, busy, onAdd, onSame, onHide }: {
-  customer: Customer; rows: CustomerValue[]; mayEdit: boolean; canOpenProjects: boolean; busy: boolean;
-  onAdd: (value: CustomerValue) => void; onSame: (value: CustomerValue) => void; onHide: (value: CustomerValue) => void;
+/** Уже 1700 px нет места проекту, уже 1300 — ещё и числу применений с датой: решение и что будет видны без прокрутки вбок. */
+function Unsorted({ customer, rows, mayEdit, canOpenProjects, busy, refused, onDecide, onTarget, onFix }: {
+  customer: Customer; rows: Row[]; mayEdit: boolean; canOpenProjects: boolean; busy: boolean; refused: { id: string; text: string } | null;
+  onDecide: (row: Row, decision: ValueDecision) => void; onTarget: (value: CustomerValue) => void; onFix: (value: CustomerValue) => void;
 }) {
-  const hasRecords = { address: customer.address_records.some((item) => !item.archived_at), contact: customer.contact_records.some((item) => !item.archived_at), carrier: false };
-  return <Rows label="Не разобрано" rows={rows} columns={[
-    { key: "value", title: "Накопленное значение", value: (row) => row.value, wrap: true, grow: true, minWidth: 190,
-      render: (row) => { const why = refusalOf(customer, row); return <>{row.value}{why && <span className="cust-why"> — {why}</span>}</>; } },
-    { key: "kind", title: "Вид", value: (row) => VALUE_WORDS[row.kind] },
-    { key: "phone", title: "Телефон", value: (row) => row.extra },
-    { key: "uses", title: "Раз", hint: "Сколько раз значение стояло в карточках и отправках", value: (row) => row.uses, numeric: true },
-    { key: "project", title: "Проект", hint: "Последний проект с этим значением", value: (row) => row.last_project,
-      render: (row) => !row.last_project ? dash : canOpenProjects ? <PlaceLink section="projects" params={{ project: row.last_project }}>{row.last_project}</PlaceLink> : row.last_project },
-    mayEdit && { key: "acts", title: "Действия", export: false, align: "right", value: () => "", render: (row) => <span className="cust-acts">
-      {!refusalOf(customer, row) && <button type="button" className="secondary small" disabled={busy} onClick={() => onAdd(row)}>{row.kind === "carrier" ? "Сделать ТК по умолчанию" : "Добавить в справочник"}</button>}
-      {hasRecords[row.kind] && !isPickupText(row.value) && <button type="button" className="link-button" disabled={busy} onClick={() => onSame(row)}>Это то же, что…</button>}
-      <button type="button" className="link-button quiet" disabled={busy} aria-label={`Убрать: ${valueText(row)}`} onClick={() => onHide(row)}>Убрать</button></span> },
+  const [width] = useState(() => window.innerWidth);
+  return <Rows label="Не разобрано" rows={rows.map((row) => ({ ...row, id: row.value.id }))} rowClassName={(row) => refused?.id === row.id ? "cust-refused" : mayEdit && row.ask ? "cust-ask" : ""} columns={[
+    { key: "value", title: "Накопленное значение", value: (row) => row.value.value, wrap: true, grow: true, minWidth: 190 },
+    { key: "kind", title: "Вид", value: (row) => VALUE_WORDS[row.value.kind] },
+    { key: "phone", title: "Телефон", value: (row) => row.value.extra },
+    { key: "uses", title: "Раз", hint: "Сколько раз значение стояло в карточках и отправках", value: (row) => row.value.uses, numeric: true, hidden: mayEdit && width < 1300 },
+    { key: "last", title: "Последний раз", value: (row) => row.value.last_used_at, render: (row) => dayOf(row.value.last_used_at) ? <span title={row.value.last_project ? `Проект ${row.value.last_project}` : undefined}>{dayOf(row.value.last_used_at)}</span> : dash, hidden: mayEdit && width < 1300 },
+    { key: "project", title: "Проект", hint: "Последний проект с этим значением", value: (row) => row.value.last_project, hidden: mayEdit && width < 1700,
+      render: ({ value: { last_project: project } }) => !project ? dash : canOpenProjects ? <PlaceLink section="projects" params={{ project }}>{project}</PlaceLink> : project },
+    mayEdit && { key: "decision", title: "Решение", export: false, value: () => "", render: (row) => <Segments label={`Решение: ${valueText(row.value)}`} value={row.decision} disabled={busy}
+      options={wordsOf(row.value).map((item) => ({ ...item, refusal: refusalOf(customer, rows, row.value, item.key) }))} onPick={(decision) => onDecide(row, decision)} /> },
+    mayEdit && { key: "will", title: "Что будет", export: false, value: (row) => row.will, wrap: true, grow: true, minWidth: 150, render: (row) => <span className="cust-will">
+      {refused?.id === row.id ? <span className="tone-danger">{refused.text.replace(`«${valueText(row.value)}»: `, "")}</span> : row.will && <span>{row.will}</span>}
+      {row.decision === "same" && targetsOf(customer, rows, row.value).length > 1 && <button type="button" className="link-button cust-inline" disabled={busy} aria-label={`Другая запись для: ${valueText(row.value)}`} onClick={() => onTarget(row.value)}>Другая…</button>}
+      {row.value.kind !== "carrier" && (row.decision === "added" || row.ask && !refusalOf(customer, rows, row.value, "added")) && <button type="button" className="link-button cust-inline" disabled={busy} aria-label={`Исправить и добавить: ${valueText(row.value)}`} onClick={() => onFix(row.value)}>Исправить…</button>}</span> },
   ]} />;
 }
 
@@ -351,7 +447,7 @@ function Records({ kind, customer, mayEdit, busy, open, main, archive, restore }
         : mayEdit ? <button type="button" className="link-button cust-inline" disabled={busy} aria-label={`Сделать основным: ${recordText(customer, row.id)}`} onClick={() => main(row)}>Сделать основным</button> : dash },
       mayEdit && acts((row) => <><button type="button" className="link-button" disabled={busy} aria-label={`Изменить: ${recordText(customer, row.id)}`} onClick={() => open(row)}>Изменить…</button>
         <button type="button" className="link-button quiet" disabled={busy} aria-label={`В архив: ${recordText(customer, row.id)}`} onClick={() => archive(row)}>В архив…</button></>)]} />
-      : <p className="cust-none">{isAddress ? "Адресов нет" : "Получателей нет"}{mayEdit ? customer.unsorted.some((value) => value.kind === kind) ? `: добавьте из накопленного выше или нажмите «+ ${one}»` : `: нажмите «+ ${one}»` : ""}</p>}
+      : <p className="cust-none">{isAddress ? "Адресов нет" : "Получателей нет"}{mayEdit ? customer.unsorted.some((value) => value.kind === kind) ? `: добавятся из накопленного выше или нажмите «+ ${one}»` : `: нажмите «+ ${one}»` : ""}</p>}
     {archived.length > 0 && <details className="cust-more"><summary>В архиве · {archived.length}</summary>
       <Rows label={`${title} в архиве`} rows={archived} columns={[...own, { key: "since", title: "В архиве с", value: (row) => dayOf(row.archived_at) },
         mayEdit && acts((row) => <button type="button" className="link-button" disabled={busy} aria-label={`Вернуть из архива: ${recordText(customer, row.id)}`} onClick={() => restore(row)}>Вернуть</button>)]} /></details>}
@@ -440,32 +536,35 @@ function History({ customer }: { customer: Customer }) {
   </div>;
 }
 
-/** Значение из перечитанной карточки: у открытого окна — снимок, а его версию сервер мог уже сменить. */
-const unsortedNow = (customer: Customer, value: CustomerValue) => customer.unsorted.find((item) => item.id === value.id) ?? value;
-
-function Forms({ customer, form, close, submit }: {
-  customer: Customer; form: OpenForm; close: () => void; submit: (operation: () => Promise<CustomerAnswer>, done: string, undo?: string) => Promise<void>;
+function Forms({ customer, form, rows, close, submit, choose }: {
+  customer: Customer; form: OpenForm; rows: Row[]; close: () => void; submit: (operation: () => Promise<CustomerAnswer>, done: (now: Customer) => string) => Promise<void>;
+  choose: (value: CustomerValue, choice: Choice) => void;
 }) {
   if (form.kind === "requisites") return <RequisitesForm customer={customer} title="Реквизиты заказчика" action="Сохранить" close={close} replace
-    save={(changed) => submit(() => customersApi.edit(customer, nullable(changed, "inn", "kpp", "default_terms")), "Реквизиты сохранены")} />;
-  if (form.kind === "same") {
-    const records = (form.value.kind === "address" ? customer.address_records : customer.contact_records).filter((item) => !item.archived_at)
-      .map((item) => ({ id: item.id, text: recordText(customer, item.id) }));
-    return <SameWindow value={form.value} records={records} close={close}
-      save={(record) => submit(() => customersApi.sameValue(customer, unsortedNow(customer, form.value), record), `Отнесено к записи: ${valueText(form.value)}`, form.value.id)} />;
-  }
-  const { kind, error } = form;
-  const value = form.value && unsortedNow(customer, form.value);
+    save={(changed) => submit(() => customersApi.edit(customer, nullable(changed, "inn", "kpp", "default_terms")), (now) => {
+      const came = now.projects.filter((project) => !customer.projects.includes(project)).length;
+      return !now.inn || now.inn === customer.inn ? "Реквизиты сохранены" : `ИНН вписан: ${now.inn}${came ? `, ${came === 1 ? "отнесён" : "отнесено"} ${countLabel(came, PROJECTS)}` : ""}`;
+    })} />;
+  if (form.kind === "same") return <SameWindow value={form.value} records={targetsOf(customer, rows, form.value)} close={close} save={async (target) => choose(form.value, { decision: "same", target })} />;
+  if (form.kind === "fix") return <FixWindow customer={customer} value={form.value} fields={rows.find((row) => row.value.id === form.value.id)?.fields} close={close}
+    save={async (fields) => choose(form.value, { decision: "added", fields })} />;
+  const { kind } = form;
   const [one, added] = kind === "address" ? ["адрес", "Новый адрес"] : ["получатель", "Новый получатель"];
   const all: Array<CustomerAddress | CustomerContact> = kind === "address" ? customer.address_records : customer.contact_records;
   const record = form.record && (all.find((item) => item.id === form.record!.id) ?? form.record);
   const save = (changed: Record<string, string>) => {
     const fields: Fields = nullable(changed, "address_id");
-    if (record) return submit(() => customersApi.editRecord(customer, kind, record, fields), "Сохранено");
-    if (value) return submit(() => customersApi.addValue(customer, value, fields), `Добавлено в справочник: ${changed.text ?? contactText({ person: changed.person, phone: changed.phone })}`, value.id);
-    return submit(() => customersApi.addRecord(customer, kind, { ...fields, main: true }), `Добавлено в справочник: ${changed.text ?? contactText({ person: changed.person, phone: changed.phone })}`);
+    if (record) return submit(() => customersApi.editRecord(customer, kind, record, fields), () => "Сохранено");
+    return submit(() => customersApi.addRecord(customer, kind, { ...fields, main: true }), () => `Добавлено в справочник: ${changed.text ?? contactText({ person: changed.person, phone: changed.phone })}`);
   };
-  const shared = { title: record ? `Изменить ${kind === "address" ? one : "получателя"}` : added, action: record ? "Сохранить" : "Добавить", creating: !record, error, close, save, replace: true };
-  return kind === "address" ? <AddressForm {...shared} address={(record as CustomerAddress | undefined) ?? (value && { text: value.value })} />
-    : <ContactForm {...shared} addresses={customer.address_records} contact={(record as CustomerContact | undefined) ?? (value && { person: value.value, phone: value.extra })} />;
+  const shared = { title: record ? `Изменить ${kind === "address" ? one : "получателя"}` : added, action: record ? "Сохранить" : "Добавить", creating: !record, close, save, replace: true };
+  return kind === "address" ? <AddressForm {...shared} address={record as CustomerAddress | undefined} />
+    : <ContactForm {...shared} addresses={customer.address_records} contact={record as CustomerContact | undefined} />;
+}
+
+/** Опечатка в накопленном: исправленное станет записью, когда сохранят разбор; само окно ничего не пишет. */
+function FixWindow({ customer, value, fields = {}, close, save }: { customer: Customer; value: CustomerValue; fields?: Record<string, string>; close: () => void; save: (fields: Record<string, string>) => Promise<void> }) {
+  const shared = { title: `Исправить и добавить ${value.kind === "address" ? "адрес" : "получателя"}`, action: "Добавить исправленным", creating: true, replace: true, close, save };
+  return value.kind === "address" ? <AddressForm {...shared} address={{ text: value.value, ...fields }} />
+    : <ContactForm {...shared} addresses={customer.address_records} contact={{ person: value.value, phone: value.extra, ...fields }} />;
 }
