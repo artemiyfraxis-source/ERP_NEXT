@@ -6,6 +6,10 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 stubs=$(cd "$(dirname "$0")/stubs" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+unix=$work; work=$(native "$work")   # PATH needs the first form, everything the scripts compare the second
+# shellcheck source=test/deploy/python.sh
+. "$repo/test/deploy/python.sh" || exit
 passed=0 failed=0
 
 # update.sh waits 15 s before it repeats a build or a fetch: a no-op `sleep` for the cases that fail there.
@@ -25,7 +29,7 @@ setup() {  # name db_rev plan — fresh ERP_HOME: app (running, old1234) + app.n
   cp -R "$repo/deploy" "$home/app/deploy"; echo old1234 > "$home/app/REVISION"
   cp -R "$repo/deploy" "$home/app.new/deploy"; echo new5678 > "$home/app.new/REVISION"
   : > "$home/config/.env"
-  printf '%s\n' "$2" > "$home/stub/db_rev"
+  printf '%s\n' "$2" > "$home/stub/db_rev"; echo old > "$home/stub/image_latest"; echo old > "$home/stub/image_of_api"
   : > "$home/docker.log"
   unset STUB_REHEARSAL_MIGRATE_RC STUB_PROD_MIGRATE_RC STUB_PROD_MIGRATE_COMMITS STUB_HEALTH_RC STUB_BUILD_RC
   unset STUB_IMAGE_MISSING STUB_PULL_RC
@@ -40,7 +44,7 @@ run_update() {
   # The script text is passed with -c ($0 = its path, as when run from a file): Windows refuses to move app.new while
   # bash holds the file open; on the Linux server the plain `bash app.new/deploy/update.sh` behaves the same.
   local script=$ERP_HOME/app.new/deploy/update.sh
-  PATH="$stubs:$PATH" bash -c "$(cat "$script")" "$script" > "$ERP_HOME/out.log" 2>&1
+  PATH="$pybin:$stubs:$PATH" bash -c 'echo $$ > "$STUB_STATE/pid"; '"$(cat "$script")" "$script" > "$ERP_HOME/out.log" 2>&1
   rc=$?
 }
 log() { cat "$ERP_HOME/docker.log"; }
@@ -71,7 +75,7 @@ setup norev 0088_x "head 0088_x"
 run_update
 check "exit 0" [ "$rc" = 0 ]
 check "candidate image built" has "build -t erp-next:candidate"
-check "the build gets the new commit for /version.json" has "build -t erp-next:candidate --build-arg APP_REVISION=new5678 -f"
+check "the build gets the new commit for /version.json" has "build -t erp-next:candidate --label erp.revision=new5678 --build-arg APP_REVISION=new5678 -f"
 check "pre-update backup taken with a valid sha256" dump_ok "[0-9]"
 check "rehearsal skipped" hasnt "erp-rehearsal"
 check "api and worker not stopped" prod_hasnt "stop api worker"
@@ -107,7 +111,7 @@ check "an image already here is not asked for again" hasnt "pull"
 case_name="an image cannot be fetched"
 setup nopull 0088_x "head 0088_x"
 export STUB_IMAGE_MISSING=1 STUB_PULL_RC=1
-PATH="$work/nosleep:$PATH" run_update
+PATH="$unix/nosleep:$PATH" run_update
 check "exit 1" [ "$rc" = 1 ]
 check "result step images" result_has '"step": "images"'
 check "nothing of the production touched" [ -z "$(prod_calls)" ]
@@ -163,7 +167,7 @@ check "code not switched" rev_is app old1234
 case_name="late after the rehearsal"
 setup late-rehearsal 0088_x $'head 0089_y\npending 0089_y 0'
 export STUB_CLOCK_JUMP=1
-PATH="$work/late:$PATH" run_update
+PATH="$unix/late:$PATH" run_update
 unset STUB_CLOCK_JUMP
 check "exit 1" [ "$rc" = 1 ]
 check "the rehearsal ran" has "-p erp-rehearsal"
@@ -256,7 +260,23 @@ run_update
 check "exit 1" [ "$rc" = 1 ]
 check "api/worker stay stopped" prod_hasnt "start api worker"
 check "previous image not restored over the migrated database" hasnt "tag erp-next:previous erp-next:latest"
-check "result step compare, tells how to restore" bash -c "grep -q '\"step\": \"compare\"' '$ERP_HOME/status/update-result.json' && grep -q 'restore.sh' '$ERP_HOME/status/update-result.json'"
+check "result step compare, tells how to restore" bash -c "grep -q '\"step\": \"compare\"' '$ERP_HOME/status/update-result.json' && grep -q 'recover.sh --accept.*recover.sh --restore' '$ERP_HOME/status/update-result.json'"
+hold_is() { "$pybin/python3" -c 'import json, sys; h = json.load(open(sys.argv[1], encoding="utf-8")); sys.exit(not eval(sys.argv[2]))' "$ERP_HOME/status/update-hold" "$1"; }
+check "HOLD names both versions, both images and the dump right before" hold_is 'h["state"] == "red" and (h["rev"], h["head"], h["image"], h["old"], h["was"], h["old_image"]) == ("new5678", "0089_y", "new", "old1234", "0088_x", "old") and h["dump"].endswith("-final.dump")'
+check "the commands are where no switch of versions moves them" [ -s "$ERP_HOME/recover/recover.sh" ]
+check "the dump is on the list no rotation touches" grep -q '^pre-update/erp_.*-final.dump$' "$ERP_HOME/backups/.protected"
+mkdir -p "$ERP_HOME/app.new"; cp -R "$repo/deploy" "$ERP_HOME/app.new/"; echo next999 > "$ERP_HOME/app.new/REVISION"; : > "$ERP_HOME/docker.log"
+run_update
+check "the next version is refused, whoever starts it" result_has '"step": "hold"'
+check "before anything is built" hasnt "build"
+check "production is only asked what the database is at" [ -z "$(prod_calls | grep -v 'SELECT version_num')" ]
+echo '{"state": "re' > "$ERP_HOME/status/update-hold"; run_update
+check "a mark nobody can read refuses too, and says where to look" result_has 'Отметка не читается'
+
+case_name="cut off between the migration and its check"
+setup cutoff 0088_x $'head 0089_y\npending 0089_y 0'
+export STUB_KILL_MIGRATION=1; run_update; unset STUB_KILL_MIGRATION
+check "the server reads as red" hold_is 'h["state"] == "red"'
 
 case_name="health red without migrations"
 setup healthred 0088_x "head 0088_x"
@@ -302,14 +322,14 @@ rm "$ERP_HOME/app.new/REVISION"
 run_update
 check "exit 0" [ "$rc" = 0 ]
 check "the build still runs, write-version.mjs replaces ? with the build time" \
-  has "build -t erp-next:candidate --build-arg APP_REVISION=? -f"
+  has "build -t erp-next:candidate --label erp.revision=? --build-arg APP_REVISION=? -f"
 
 case_name="image build fails twice"
 setup buildfail 0088_x "head 0088_x"
 export STUB_BUILD_RC=1
-PATH="$work/nosleep:$PATH" run_update
+PATH="$unix/nosleep:$PATH" run_update
 check "exit 1" [ "$rc" = 1 ]
-check "retried once, both with the commit" [ "$(log | grep -c -F -- 'build -t erp-next:candidate --build-arg APP_REVISION=new5678 -f')" = 2 ]
+check "retried once, both with the commit" [ "$(log | grep -c -F -- 'build -t erp-next:candidate --label erp.revision=new5678 --build-arg APP_REVISION=new5678 -f')" = 2 ]
 check "result step build" result_has '"step": "build"'
 check "no backup" no_dump ""
 check "code not switched" rev_is app old1234
@@ -341,7 +361,7 @@ lan_installed() {  # units of this ERP_HOME, a certificate, a running container
 case_name="LAN variables set, listener not installed"
 setup lanvars 0088_x "head 0088_x"
 lan_vars
-PATH="$work/lanbin:$PATH" run_update
+PATH="$unix/lanbin:$PATH" run_update
 check "exit 0" [ "$rc" = 0 ]
 check "nothing started" hasnt "docker-compose.lan.yml"
 check "message without a note" result_has '"message": "установлена new5678; новых миграций нет", '
@@ -351,7 +371,7 @@ setup lanok 0088_x "head 0088_x"
 lan_vars; lan_installed
 printf '# new route\n' >> "$ERP_HOME/app.new/deploy/Caddyfile"
 printf '# new route\n' >> "$ERP_HOME/app.new/deploy/Caddyfile.lan"
-PATH="$work/lanbin:$PATH" run_update
+PATH="$unix/lanbin:$PATH" run_update
 check "exit 0" [ "$rc" = 0 ]
 check "config validated after the main Caddy step" before "up -d --force-recreate --no-deps caddy" "caddy validate"
 check "the changed Caddyfile.lan recreates the container" before "caddy validate" "docker-compose.lan.yml up -d --force-recreate"
@@ -362,7 +382,7 @@ for broken in STUB_LAN_VALIDATE_RC STUB_LAN_UP_RC; do
   setup "lanfail-$broken" 0088_x $'head 0089_y\npending 0089_y 0'
   lan_vars; lan_installed
   export "$broken=1"
-  PATH="$work/lanbin:$PATH" run_update
+  PATH="$unix/lanbin:$PATH" run_update
   unset "$broken"
   check "the release does not fail" [ "$rc" = 0 ]
   check "not rolled back" bash -c "! grep -q -F 'tag erp-next:previous erp-next:latest' '$ERP_HOME/docker.log'"
