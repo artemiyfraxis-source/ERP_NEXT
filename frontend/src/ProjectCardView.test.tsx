@@ -17,7 +17,7 @@ vi.mock("./ProjectSpecTab", () => ({
   SpecTab: () => null,
   IssueKitWindow: ({ done }: { done: (text: string, reserveError: string) => void }) => <button type="button" onClick={() => done("Заявок создано: 1", "")}>Отправить: КБ1</button>,
 }));
-vi.mock("./ProjectTrack", () => ({ ProjectTrack: () => null }));
+vi.mock("./ProjectTrack", () => ({ ProjectTrack: ({ version }: { version: string }) => <output>история {version}</output>, journalText: () => "" }));
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
@@ -28,6 +28,7 @@ const card = { project: "713К.4", customer: "", calc_source: "", updated_at: ""
 const now = { project: "713К.4", terminal: "", kbs: [], shipments: [], deadline: null } as never;
 
 beforeEach(() => {
+  window.history.replaceState({}, "", "/");
   vi.spyOn(kitsetsApi, "get").mockResolvedValue(card);
   vi.spyOn(kitsetsApi, "issueState").mockResolvedValue({ assemblies: [{ index: "КБ1", request: null, has_items: true, nothing_to_pick: false }] } as never);
   vi.spyOn(projectNowApi, "now").mockResolvedValue(now);
@@ -122,11 +123,10 @@ describe("KitsetCardView", () => {
     fireEvent.click(within(screen.getByRole("dialog", { name: "Удалить проект 713К.4" })).getByRole("button", { name: "Удалить проект 713К.4" }));
     const refused = await screen.findByRole("dialog", { name: "Проект 713К.4 не удалён" });
     expect(within(refused).getByRole("alert").textContent).toBe(REFUSAL);
-    expect(within(refused).queryByText(/Проект уйдёт целиком/)).toBeNull();
+    expect(within(refused).queryByText("Уйдёт")).toBeNull();
     expect(within(refused).queryByRole("button", { name: /Удалить/ })).toBeNull();
-    const close = within(refused).getByRole("button", { name: "Закрыть" });
-    expect(document.activeElement).toBe(close);
-    fireEvent.click(close);
+    fireEvent.click(within(refused).getByRole("button", { name: "Закрыть окно" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(remove).toHaveBeenCalledTimes(1);
     await openMenu();
     expect(await screen.findByRole("menuitem", { name: "Удалить нельзя — держит: выданные ЭТК (2), выпуски ТД (3)" })).toBeInTheDocument();
@@ -173,7 +173,7 @@ describe("KitsetCardView", () => {
   });
 
   it("all КБ already «КБ набрана»: «Отправить на комплектацию» is not the main button, only in «Ещё ▾»", async () => {
-    vi.spyOn(kitsetsApi, "get").mockResolvedValue(forty(() => ({ stage: { status: "КБ набрана", manual: false, review: { value: "не проверена", text: "" } } } as never)));
+    vi.spyOn(kitsetsApi, "get").mockResolvedValue({ ...forty(), kit_picked: true });
     render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
     await screen.findByRole("tab", { name: "ТК" });
     await waitFor(() => expect(kitsetsApi.issueState).toHaveBeenCalled());
@@ -198,5 +198,165 @@ describe("KitsetCardView", () => {
     expect(screen.getByRole("option", { name: /КБ3 .*снята с заказа/ })).toBeDisabled();
     fireEvent.change(picker, { target: { value: "КБ9" } });
     expect(await screen.findByRole("button", { name: /первое действие pending:713К\.4:КБ9/ })).toBeInTheDocument();
+  });
+
+  // Настоящая лестница сервера (`production/plan.py` KIT_STAGES): «КБ набрана» — отметка, а не этап (PRJ-02).
+  const STAGES = ["Новый", "В работе", "Готово", "ОТК", "ОТК пройден", "Принято складом", "Упаковано", "Отгружено"];
+  const kb = (index: string, status: string, kit: boolean) => ({ ...assembly, index, stage: { index, status, manual: false, tc: true, kit, review: null } }) as unknown as KitsetAssembly;
+  const withKbs = (kbs: KitsetAssembly[], patch: Partial<KitsetCard> = {}): KitsetCard => ({ ...card, stages: STAGES, terminals: ["Отменён"], kit_picked: false, assemblies: kbs, ...patch });
+  const unsent = (...indexes: string[]) => vi.spyOn(kitsetsApi, "issueState").mockResolvedValue({ project: "713К.4", assemblies: indexes.map((index) => ({ index, name: "", has_items: true, request: null })) });
+  const at = (patch: object) => vi.spyOn(projectNowApi, "now").mockResolvedValue({ project: "713К.4", terminal: false, kbs: [], deadline: null, ordered: "10", made: "0", shipped: "0", next_step: "", next_place: "", ...patch } as never);
+  const SEND = "Отправить на комплектацию";
+  const mainButton = async (value: KitsetCard, now: object = {}) => {
+    vi.spyOn(kitsetsApi, "get").mockResolvedValue(value); at(now);
+    const view = render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
+    await waitFor(() => expect(kitsetsApi.issueState).toHaveBeenCalled());
+    await screen.findByRole("table", { name: "Где сейчас по КБ" });
+    await new Promise((done) => setTimeout(done, 0));
+    const label = view.container.querySelector(".kit-head-end > .primary")?.textContent ?? "";
+    view.unmount(); vi.mocked(kitsetsApi.issueState).mockClear();
+    return label;
+  };
+
+  it("главная кнопка: не отправлено, часть набрана, «КБ набрана», сделано, отгружено, отменён (PRJ-02)", async () => {
+    unsent("КБ1", "КБ2");
+    expect(await mainButton(withKbs([kb("КБ1", "Новый", false), kb("КБ2", "Новый", false)]))).toBe(SEND);
+    expect(await mainButton(withKbs([kb("КБ1", "В работе", true), kb("КБ2", "Новый", false)]))).toBe(SEND);  // КБ2 ещё не набрана
+    expect(await mainButton(withKbs([kb("КБ1", "В работе", true), kb("КБ2", "Новый", true)]))).toBe("");
+    expect(await mainButton(withKbs([kb("КБ1", "Новый", false), kb("КБ2", "Новый", false)], { kit_picked: true }))).toBe("");  // отметка проекта вручную
+    expect(await mainButton(withKbs([kb("КБ1", "В работе", true), { ...kb("КБ2", "Новый", false), excluded: { who: "А", at: "", reason: "x" } }]))).toBe("");  // КБ2 снята с заказа
+    expect(await mainButton(withKbs([kb("КБ1", "Готово", true), kb("КБ2", "Готово", true)]))).toBe("");
+    expect(await mainButton(withKbs([kb("КБ1", "Новый", false)]), { made: "10", shipped: "10" })).toBe("");  // всё принято на склад ГП
+    expect(await mainButton(withKbs([kb("КБ1", "Новый", false)], { status: "Отменён" }), { terminal: true })).toBe("");
+    // Ответ без `stage.kit` и без отметки проекта (прежний сервер): кнопка остаётся.
+    expect(await mainButton({ ...card, stages: STAGES })).toBe(SEND);
+  });
+
+  it("отправлять нечего, а ТК нет — главная кнопка «Выпустить ТК» открывает генератор; без права на него её нет", async () => {
+    vi.spyOn(kitsetsApi, "issueState").mockResolvedValue({ project: "713К.4", assemblies: [] });
+    const step = { next_step: "Выпустить ТК", next_place: "tc" };
+    expect(await mainButton(withKbs([kb("КБ1", "Новый", false)]), step)).toBe("Выпустить ТК");
+    vi.spyOn(kitsetsApi, "get").mockResolvedValue(withKbs([kb("КБ1", "Новый", false)])); at(step);
+    const { container } = render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
+    await waitFor(() => expect(container.querySelector(".kit-head-end > .primary")).not.toBeNull());
+    fireEvent.click(container.querySelector(".kit-head-end > .primary")!);
+    expect(await screen.findByRole("tab", { name: "Генератор", selected: true })).toBeInTheDocument();
+    expect(container.querySelector(".kit-head-end > .primary")).toBeNull();
+    cleanup();
+    const viewer = { ...principal, permissions: { projects: "edit" } } as unknown as Principal;
+    const view = render(<KitsetCardView project="713К.4" principal={viewer} canEdit canRequest={false} />);
+    await screen.findByLabelText("Факты проекта");
+    expect(view.container.querySelector(".kit-head-end > .primary")).toBeNull();
+  });
+
+  const linked: KitsetCard = { ...card, calc_source: "https://docs.google.com/spreadsheets/d/x/edit" };
+  const choose = async (name: string) => { await openMenu(); fireEvent.click(await screen.findByRole("menuitem", { name })); };
+
+  it("ошибка уходит со следующей удачей; удача — с ошибкой; × закрывает плашку (PRJ-18)", async () => {
+    vi.spyOn(kitsetsApi, "get").mockResolvedValue(linked);
+    vi.spyOn(kitsetsApi, "pullKd").mockRejectedValueOnce(new Error("Google не настроен")).mockResolvedValue({ card: linked,
+      res: { attached: [["КБ1", "a.pdf"]], already_present: 0, assemblies_without_files: [], files_unmatched: [], failed: [], folder_url: "", folder_found_now: false } });
+    vi.spyOn(kitsetsApi, "load").mockRejectedValue(new Error("Расчёт не читается"));
+    render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
+    await choose("Подтянуть КД из папки");
+    expect((await screen.findByRole("alert")).textContent).toBe("Google не настроен");
+    await choose("Подтянуть КД из папки");
+    expect((await screen.findByRole("status")).textContent).toBe("Вложено файлов: 1");
+    expect(screen.queryByRole("alert")).toBeNull();
+    await choose("Обновить из расчёта");
+    expect((await screen.findByRole("alert")).textContent).toBe("Расчёт не читается");
+    expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть сообщение" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("«Где сейчас» не прочиталось: ошибка держится до удачного чтения, а не до первой удачи другого действия", async () => {
+    vi.spyOn(projectNowApi, "now").mockRejectedValueOnce(new Error("нет связи")).mockResolvedValue(now);
+    vi.spyOn(kitsetsApi, "get").mockResolvedValueOnce(linked).mockResolvedValue({ ...linked, version: 2 });
+    vi.spyOn(kitsetsApi, "load").mockResolvedValue({ res: { project: "713К.4", assemblies: 1, lines: 3, notes: [] } as never });
+    render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
+    expect((await screen.findByRole("alert")).textContent).toBe("нет связи");
+    await choose("Обновить из расчёта");
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.getByRole("status").textContent).toBe("Расчёт прочитан, менять нечего: КБ в заказе 1, строк состава 3");
+  });
+
+  it("«Обновить из расчёта» говорит, сколько обновлено и что не вышло: реестр, «Заказано», резерв (PRJ-10)", async () => {
+    vi.spyOn(kitsetsApi, "get").mockResolvedValue(linked);
+    const load = vi.spyOn(kitsetsApi, "load").mockResolvedValue({ res: { project: "713К.4", assemblies: 4, lines: 47, notes: ["КБ1: тираж 10 → 25 по расчёту."],
+      erp_error: "реестр занят", ship_error: "по КБ2 принято 40 шт", ship_to_error: "", deadline_error: "", reserve_error: "" } });
+    render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
+    await choose("Обновить из расчёта");
+    expect((await screen.findByRole("status")).textContent).toBe("Обновлено из расчёта: КБ в заказе 4, строк состава 47");
+    expect(within(screen.getByRole("alert")).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "КБ1: тираж 10 → 25 по расчёту.", "Проект не записан в реестр ERP: реестр занят", "«Заказано» готовой продукции не обновлено: по КБ2 принято 40 шт"]);
+    // Ответ прежнего сервера без чисел и замечаний: просто «обновлено», без «менять нечего».
+    load.mockResolvedValue({ res: { project: "713К.4" } as never });
+    await choose("Обновить из расчёта");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Обновлено из расчёта"));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("поздний ответ: начатое раньше чтение не ложится поверх нового, закрытая карточка никуда не уводит", async () => {
+    const waiting: Array<(value: KitsetCard) => void> = [];
+    vi.spyOn(kitsetsApi, "get").mockResolvedValueOnce(linked).mockImplementation(() => new Promise((done) => { waiting.push(done); }));
+    vi.spyOn(kitsetsApi, "load").mockResolvedValue({ res: { project: "713К.4", assemblies: 1, lines: 1, notes: [] } as never });
+    const removed: Array<(value: never) => void> = [];
+    vi.spyOn(kitsetsApi, "remove").mockImplementation(() => new Promise((done) => { removed.push(done as never); }));
+    const back = vi.fn();
+    const view = render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} back={back} />);
+    await choose("Обновить из расчёта");
+    await waitFor(() => expect(waiting).toHaveLength(1));
+    fireEvent.click(await screen.findByRole("button", { name: SEND }));
+    fireEvent.click(await screen.findByRole("button", { name: "Отправить: КБ1" }));
+    await waitFor(() => expect(waiting).toHaveLength(2));
+    waiting[1]({ ...linked, customer: "новый заказчик", version: 3 });
+    expect(await screen.findByText("новый заказчик")).toBeInTheDocument();
+    waiting[0]({ ...linked, customer: "старый заказчик", version: 2 });
+    await new Promise((done) => setTimeout(done, 0));
+    expect(screen.queryByText("старый заказчик")).toBeNull();
+    await choose("Удалить проект…");
+    fireEvent.click(screen.getByRole("button", { name: "Удалить проект 713К.4" }));
+    view.unmount();
+    removed[0]({ res: { deleted: 1, erp: {} } } as never);
+    await new Promise((done) => setTimeout(done, 0));
+    expect(back).not.toHaveBeenCalled();
+  });
+
+  it("«Генератор»: КБ — в адресе; прежняя ссылка tab=gen — выбор; незнакомая КБ говорит об этом (PRJ-27)", async () => {
+    const three = { ...card, assemblies: ["КБ1", "КБ2", "КБ4"].map((index) => ({ ...assembly, index })) } as unknown as KitsetCard;
+    vi.spyOn(kitsetsApi, "get").mockResolvedValue(three);
+    const open = (tab: string) => {
+      window.history.replaceState({}, "", `/?section=projects&project=713К.4&tab=${encodeURIComponent(tab)}`);
+      return render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
+    };
+    let view = open("gen");
+    expect(await screen.findByText("Выберите сборку — генератор откроется здесь.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "КБ4" }));
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("gen:КБ4");
+    fireEvent.click(screen.getByRole("tab", { name: "Где сейчас" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Генератор" }));
+    expect(screen.getByRole("tab", { name: "КБ4", selected: true })).toBeInTheDocument();
+    view.unmount();
+    view = open("gen:КБ4");  // F5
+    expect(await screen.findByRole("tab", { name: "КБ4", selected: true })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /первое действие pending:713К\.4:КБ4/ })).toBeInTheDocument();
+    view.unmount();
+    open("gen:КБ9");
+    expect(await screen.findByText("КБ9 в проекте нет — выберите сборку из списка.")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "КБ4" })).toBeInTheDocument();
+    window.history.replaceState({}, "", "/");
+  });
+
+  it("комментарий уходит в журнал, «История» перечитывается", async () => {
+    vi.spyOn(kitsetsApi, "journal").mockResolvedValue({ card: { ...card, journal: [{ id: "j1" }] } as KitsetCard });
+    render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
+    fireEvent.click(await screen.findByRole("tab", { name: "История" }));
+    const before = screen.getByText(/^история /).textContent;
+    fireEvent.change(screen.getByLabelText("Комментарий"), { target: { value: "позвонили" } });
+    fireEvent.click(screen.getByRole("button", { name: "Записать комментарий" }));
+    await waitFor(() => expect(screen.getByText(/^история /).textContent).toContain("j1"));
+    expect(screen.getByText(/^история /).textContent).not.toBe(before);
+    expect(screen.getByLabelText("Комментарий")).toHaveValue("");
   });
 });

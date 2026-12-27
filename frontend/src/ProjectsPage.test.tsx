@@ -617,7 +617,7 @@ describe("ProjectsPage", () => {
     expect(await screen.findByRole("button", { name: "Статус проекта 708К.4: В работе, блокер СТОП" })).toBeTruthy();
     expect(screen.getByText("с 28.09.2026 · ждём оплату — РП")).toBeTruthy();
     expect(document.querySelector(".kit-blocker .status-chip")?.textContent).toBe("СТОП");
-    fireEvent.click(screen.getByRole("tab", { name: "История · 1" }));
+    fireEvent.click(screen.getByRole("tab", { name: "История" }));
     // Комментарий — растущее поле; Enter записывает, как раньше в однострочном; вида записи «Дедлайн» здесь больше нет.
     expect(screen.queryByLabelText("Вид записи")).toBeNull();
     const text = screen.getByLabelText("Комментарий");
@@ -655,8 +655,9 @@ describe("ProjectsPage", () => {
     fireEvent.click(confirm);
     await waitFor(() => expect(marks).toEqual([{ kb: "КБ1", kind: "stage", value: "Новый", text: "", reason: "ошибка", preview_token: "tok-kit" }]));
 
-    fireEvent.click(screen.getByRole("tab", { name: "История · 1" }));
-    expect(screen.getByText("В работе → Отгружено · пропущены: КБ на складе · причина: сделали вживую")).toBeTruthy();
+    // Список сервера не прочитан (в тесте его нет) — журнал карточки виден и без него.
+    fireEvent.click(screen.getByRole("tab", { name: "История" }));
+    expect(await screen.findByText("В работе → Отгружено · пропущены: КБ на складе · причина: сделали вживую")).toBeTruthy();
   });
 
   it("shows the status as a plain badge to a viewer", async () => {
@@ -957,7 +958,7 @@ describe("ProjectsPage", () => {
     expect(screen.queryByRole("button", { name: "Создать техкарты" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Выпустить ЭТК" })).toBeNull();
     expect(screen.queryByText("Ещё")).toBeNull();
-    expect(new URLSearchParams(window.location.search).get("tab")).toBe("gen");
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("gen:КБ1");  // F5 откроет ту же сборку
   });
 
   it("says there is no connection instead of reading the composition forever", async () => {
@@ -1035,9 +1036,9 @@ describe("ProjectsPage", () => {
     expect(screen.getAllByRole("menuitem").at(-1)?.textContent).toBe("Удалить проект…");
     fireEvent.click(screen.getByRole("menuitem", { name: "Удалить проект…" }));
     const dialog = screen.getByRole("dialog", { name: "Удалить проект 708К.4" });
-    expect(within(dialog).getByText(/Проект уйдёт целиком/)).toBeTruthy();
-    // Отмена ничего не удаляет; фокус по умолчанию — на «Отмена».
-    expect(document.activeElement?.textContent).toBe("Отмена");
+    expect(within(dialog).getAllByRole("heading", { level: 3 }).map((head) => head.textContent)).toEqual(["Уйдёт", "Останется"]);
+    // Отмена ничего не удаляет; красная кнопка фокуса не получает — Enter по ошибке её не нажмёт.
+    expect(document.activeElement?.textContent).not.toBe("Удалить проект 708К.4");
     fireEvent.click(within(dialog).getByRole("button", { name: "Отмена" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(deleted).toHaveLength(0);
@@ -1594,7 +1595,7 @@ describe("ProjectsPage", () => {
     expect(screen.queryByRole("button", { name: /^Удалить/ })).toBeNull();
   });
 
-  it("opens the section events only on the «История» tab, under the project journal", async () => {
+  it("opens the history of the project only on the «История» tab", async () => {
     const trackCalls: string[] = [];
     const base = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (input, init) => {
@@ -1614,7 +1615,7 @@ describe("ProjectsPage", () => {
     expect(trackCalls).toHaveLength(0);
     fireEvent.click(tab);
     expect(await screen.findByText("04.10.2026 14:30")).toBeTruthy();
-    expect(screen.getByText("Отправка уехала")).toBeTruthy();
+    expect(within(screen.getByRole("table")).getByText("Отправка уехала")).toBeTruthy();
     expect(trackCalls).toHaveLength(1);
   });
 
@@ -1678,6 +1679,11 @@ describe("ProjectsPage", () => {
       .toBe("Удалено строк: спецификация 3");
     expect(deleteSummary({ project: "719К.2", deleted: 3, erp: {}, cards: { cards: 0, revisions: 0 }, gp: { deleted: 0, kept: 0 }, tails: null, tails_error: "Задания не удалены: сбой" }))
       .toBe("Удалено строк: спецификация 3. Задания не удалены: сбой");
+    // «Удалять нечего» после «Удалено строк» не говорится; что осталось и почему — говорится.
+    const nothing = "Удалять нечего: журнала, заданий, запросов на комплектацию и заявок без движения нет";
+    const left = (message: string) => deleteSummary({ project: "719К.2", deleted: 3, erp: {}, cards: { cards: 0, revisions: 0 }, gp: { deleted: 0, kept: 0 }, tails: { ...tails, message }, tails_error: "" });
+    expect(left(`${nothing}.`)).toBe("Удалено строк: спецификация 3");
+    expect(left(`${nothing}; резерв снят по 2 строкам. Осталось: 1 задание — в работе (ПЗ-1).`)).toBe("Удалено строк: спецификация 3. Резерв снят по 2 строкам. Осталось: 1 задание — в работе (ПЗ-1).");
   });
 });
 
