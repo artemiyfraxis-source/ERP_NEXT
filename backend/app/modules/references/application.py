@@ -868,6 +868,9 @@ def _edit_in(record_id: UUID, edits: tuple[FieldEdit, ...], now: datetime, uow: 
             != (_identities(record.tab, updated.fields), _part_locks(record.tab, updated.fields)):  # a terminal — its BAG article too
         _check_unique(record.tab, updated.fields, uow, record.id, record.fields)
     if record.cable_kind == CableKind.WIRE.value and edited & {MARK_FIELD, WIRE_COLOR_FIELD}:
+        # the rows are held already; then the mark, as a new wire and a load take it: of two writers of one mark × colour
+        # the second waits, reads the row of the first and is refused (no index in the database says it)
+        _lock_identity(uow, record.tab, cable_twin_key(updated.fields.get(MARK_FIELD)))
         _check_wire_row(updated.fields, uow, record.id, record.fields)
     if record.tab in CABLE_TABS and MARK_FIELD in edited:
         _check_mark_kept(record, updated, uow)
@@ -2102,6 +2105,9 @@ def _move_in(command: MoveRecordCommand, uow: UnitOfWork) -> tuple[TechOperation
 def _move_cable(record: TechOperationRecord, kind: CableKind, uow: UnitOfWork) -> dict[str, object]:
     mark = cable_mark(record)
     key = normalized_cable_key(mark)
+    if kind == CableKind.WIRE:  # it becomes a монтажный wire: one row per mark × colour, as for a new one
+        _lock_identity(uow, TechOperationTab.WIRE, cable_twin_key(mark))
+        _check_wire_row(_wire_fields(kind, {**record.fields, MARK_FIELD: mark}, uow), uow, record.id)
     diameters = uow.tech_operations.list(tab=TechOperationTab.KAB_COAX, query="", limit=10_000)
     auto, _reason = auto_kind(record.fields, mark, frozenset(diameter_index(diameters)))
     entries = [entry for entry in uow.references.list()
