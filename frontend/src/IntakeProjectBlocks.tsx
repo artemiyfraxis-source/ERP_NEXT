@@ -55,7 +55,7 @@ export function IntakeProjectBlocks({ groups, projectCard, projectDeadline, canE
     <Panel title="Документы" onEdit={edit(item.group.items)}>
       <div className="intake-fields">
         <Field label="Тип УПД">{item.d.upd_type ? updLabel(item.d.upd_type) : dash}</Field>
-        <Field label="№, дата и файл УПД"><span className="muted">после отгрузки</span></Field>
+        <Field label="№, дата и файл УПД"><span className="muted">после упаковки</span></Field>
         <Field label="PL и DN"><span className="muted">после упаковки</span></Field>
       </div>
     </Panel>
@@ -63,7 +63,7 @@ export function IntakeProjectBlocks({ groups, projectCard, projectDeadline, canE
       <div className="intake-fields">
         <Field label="Способ доставки">{termsText(item.d.terms) || (item.pickup ? "Самовывоз" : "") || dash}</Field>
         <Field label="Перевозчик">{item.pickup ? dash : item.d.carrier?.trim() || dash}</Field>
-        <Field label="Трек-номер"><span className="muted">после отгрузки</span></Field>
+        <Field label="Трек-номер"><span className="muted">{item.pickup ? "не нужен" : "после УПД"}</span></Field>
       </div>
     </Panel>
     <Panel title="Получатель" onEdit={edit(item.group.items)}>

@@ -32,8 +32,9 @@ it("окно «Принято» без отправки показывает т�
   const place = screen.getByRole("region", { name: "Получатель" });
   expect(within(place).getByText("+7 900 555-01-91")).toBeInTheDocument();
   expect(within(place).getByText("Тула, Ленина 1")).toBeInTheDocument();
-  expect(within(screen.getByRole("region", { name: "Документы" })).getByText("после упаковки")).toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Документы" })).getAllByText("после упаковки")).toHaveLength(2);  // PL и DN; № и файл УПД вносят до отгрузки
   expect(within(screen.getByRole("region", { name: "Доставка" })).getByText("СДЭК")).toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Доставка" })).getByText("после УПД")).toBeInTheDocument();
   expect(within(screen.getByRole("region", { name: "Срок и комментарии" })).getByText("Хрупкое")).toBeInTheDocument();
   // «Редактировать» открывает форму на месте тела окна — не вторым слоем; «Отмена» возвращает к карточке.
   fireEvent.click(screen.getByRole("button", { name: "Редактировать: Доставка" }));

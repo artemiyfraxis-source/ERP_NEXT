@@ -47,23 +47,38 @@
 .intake-early:focus-visible, .intake-grn-print:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .intake-grn-line { display: inline-flex; align-items: center; gap: 8px; line-height: 1.4; }
 .intake-grn-print { font: inherit; font-size: 12px; line-height: 1.4; padding: 0; min-height: 0; }
-.intake-window .intake-window-table td { vertical-align: top; }
 .intake-window .ship-row-error { display: block; white-space: normal; }
+/* Окна приёмки и отката — тело и закреплённая строка действий окна упаковки (packWindow.css). */
+.intake-foot-day { display: inline-flex; align-items: center; gap: 8px; margin-right: auto; white-space: nowrap; color: var(--muted-foreground); font-size: 13px; }
+.intake-foot-day input { min-height: 32px; }
+.pack-scroll .pack-table.intake-accept-table td.intake-otk-cell { min-width: 96px; padding-block: 10px; line-height: 20px; white-space: normal; }
+@media (pointer: coarse) {
+  .intake-foot-day input { min-height: 44px; }
+  .pack-scroll .pack-table.intake-accept-table td.intake-otk-cell { padding-block: 12px; }
+}
+/* Телефон: КБ — карточка с подписями; количество и место видны сразу, без прокрутки вбок. */
+@media (max-width: 640px) {
+  .intake-foot-day { width: 100%; justify-content: space-between; margin: 0; }
+  .pack-scroll .pack-table.intake-accept-table tr { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .pack-scroll .pack-table.intake-accept-table td.pack-name { grid-column: 2 / -1; }
+  .pack-scroll .pack-table.intake-accept-table td.pack-kb { font-size: 15px; }
+  .pack-scroll .pack-table.intake-accept-table td.num:not(.intake-take-cell) { align-self: end; }
+  .pack-scroll .pack-table.intake-accept-table td.intake-take-cell { grid-column: 1 / 3; }
+  .pack-scroll .pack-table.intake-accept-table td.intake-place-cell { grid-column: 3 / 5; }
+  .pack-scroll .pack-table.intake-accept-table td.intake-otk-cell { grid-column: 1 / -1; padding: 0; }
+  .pack-scroll .pack-table.intake-beyond-table tr { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 .intake-window-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 12px; }
 @media (pointer: coarse) {
   .intake-take-btn, .intake-print, .intake-early, .intake-grn-print { min-height: 40px; }
   .intake-window input { min-height: 40px; }
 }
 .intake-window .intake-name { max-width: 240px; }
-.intake-window .intake-place { width: 150px; }
 /* Решения ОТК по КБ: переносятся между счётчиками, чтобы таблица окна помещалась на 1366. */
 .intake-otk { white-space: normal; font-variant-numeric: tabular-nums; }
 /* Ноутбук и планшет: ячейки плотнее, чтобы колонке «ОТК» хватало места, а кнопка строки и место хранения оставались в окне. */
 @media (min-width: 641px) and (max-width: 1500px) {
   .board-window .board-table :is(th, td) { padding-left: 5px; padding-right: 5px; }
-}
-@media (min-width: 641px) and (max-width: 1100px) {
-  .intake-window .intake-accept-table :is(th, td) { padding-left: 7px; padding-right: 7px; }
 }
 /* «Откатить приёмку»: сводка акта — пары «подпись — значение» в три колонки, причина на всю ширину. */
 .intake-act-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 16px; margin: 4px 0 12px; }
@@ -179,7 +194,7 @@
 }
 
 /* Доска «Приёмка с производства» (владелец 27.11, вариант «В»): пять колонок по стадиям, карточка — проект или отправка.
-   Колонки от 196 px (все пять видны на 1366 px); уже — прокрутка доски внутри своей области, страница не едет. Колонки листаются по высоте сами. */
+   Колонки от 180 px (все пять видны на планшете 1024); уже — прокрутка доски внутри своей области, страница не едет. Колонки листаются по высоте сами. */
 .board-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; }
 .board-search { flex: 1 1 320px; max-width: 520px; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font: inherit; font-size: 14px; }
 .board-chip { min-height: 32px; padding: 4px 12px; border: 1px solid var(--border); border-radius: 16px; background: var(--card); color: var(--foreground); font: inherit; font-size: 13px; cursor: pointer; }
@@ -188,7 +203,7 @@
 .board-customer { min-height: 32px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font: inherit; font-size: 13px; max-width: 240px; }
 .board-chip:focus-visible, .board-search:focus-visible, .board-customer:focus-visible, .board-card-title:focus-visible, .board-group-head:focus-visible,
 .board-more:focus-visible, .board-menu-list button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-.board-columns { display: grid; grid-template-columns: repeat(5, minmax(196px, 1fr)); gap: 12px; overflow-x: auto; align-items: start; padding-bottom: 8px; }
+.board-columns { display: grid; grid-template-columns: repeat(5, minmax(180px, 1fr)); gap: 12px; overflow-x: auto; align-items: start; padding-bottom: 8px; }
 .board-column { display: flex; flex-direction: column; min-width: 0; max-height: calc(100vh - 190px); border-radius: 8px; background: var(--accent); }
 .board-column.is-picked { box-shadow: 0 0 0 2px var(--primary); }
 .board-column-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 10px 12px 8px; border-radius: 8px 8px 0 0; background: var(--accent); }
@@ -219,7 +234,6 @@
 /* Заказчик — своей строкой под проектом и PL, целиком. */
 .board-card-org { margin-top: -4px; color: var(--muted-foreground); line-height: 1.3; overflow-wrap: anywhere; }
 .board-card-closed { flex: none; font-weight: 600; }
-.board-card-brief { flex: none; font-size: 12px; white-space: nowrap; }
 .board-group-head b { font-weight: 700; }
 .board-card-kb { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--foreground); font-variant-numeric: tabular-nums; }
 .board-card-pl, .board-card-seq { padding: 0 6px; border: 1px solid var(--border); border-radius: 4px; color: var(--muted-foreground); font-size: 12px; line-height: 18px; white-space: nowrap;
@@ -261,11 +275,13 @@
 /* Строка КБ — флексом: в узкой колонке (16") статус уходит на вторую строку вправо, а не обрезается. */
 .kb-list, .kb-list tbody { display: block; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
 .kb-list tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 3px 0; border-top: 1px solid var(--border); }
-.kb-list td { padding: 0; white-space: nowrap; }
+.kb-list td { padding: 0; border: 0; white-space: nowrap; }   /* черта — одна на КБ, у строки: общий `td` подчёркивал каждую ячейку */
 .kb-list td.kb { min-width: 36px; font-weight: 600; }
 /* Имя КБ — своей строкой на всю ширину карточки и целиком; номер, количество, ГРН и состояние — под ним. */
 .kb-list td.nm { order: -1; flex: 1 0 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; color: var(--foreground); }
-.kb-list td.grn, .kb-list td.note { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.kb-list td.nm b { font-weight: 600; }
+.kb-same { color: var(--muted-foreground); }
+.kb-list td.grn { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .board-card-kb .kb-line { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 /* Количество переносится только между частями «принято 80 из 90 · осталось 10» (внутри частей — неразрывные пробелы), не вылезает за карточку. */
 .kb-list td.n { text-align: left; white-space: normal; min-width: 0; }
@@ -287,7 +303,38 @@
 .todo.done .todo-who { color: var(--tone-ok); }
 .todo-items { display: flex; flex-wrap: wrap; gap: 4px; }
 .miss { padding: 0 6px; border: 1px solid color-mix(in srgb, var(--tone-warn) 40%, var(--border)); border-radius: 4px; background: var(--card); font-size: 12px; line-height: 20px; color: var(--foreground); }
-.card-act { display: flex; justify-content: flex-end; }
+.card-act { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 8px; }
+.card-foot { margin-right: auto; font-variant-numeric: tabular-nums; }
+/* Доска приёмки на устройстве доски «Комплектация» (`.board.fb`, 27.12.2026): здесь только отличия. Номер проекта не рвётся:
+   не помещается рядом с PL — PL уходит под него, «⋯» всегда в углу. */
+.board.ib.fb[data-mode="all"] .board-card-head { position: relative; }
+.board.ib .board-card-head:has(.board-menu) { padding-right: 32px; }
+.board.ib .board-card-head .board-menu { position: absolute; top: 0; right: 0; }
+.board.ib.fb[data-mode="all"] .board-card-title { flex: 1 1 auto; min-width: min-content; }
+.board.ib.fb[data-mode="all"] .board-card.is-closed .board-card-title { flex: 1 1 9em; min-width: 0; overflow-wrap: break-word; }
+.board.ib .board-column-head { flex-wrap: wrap; gap: 0 8px; }
+/* Цех: «принято 80 из 90 · осталось 10» — рядом с номером КБ, а не отдельной строкой. */
+.board.ib .kb-list tr:not(:has(> .grn)) > td.n { flex: 1 1 0; min-width: 8em; }
+/* Планшет 1024: номер, количество и ГРН — одной строкой. */
+@media (min-width: 641px) and (max-width: 1100px) {
+  .board.ib .board-column-body { padding-inline: 4px; }
+  .board.ib .board-card { padding-inline: 8px; }
+  .board.ib .kb-list tr { gap: 2px 6px; }
+  .board.ib .kb-list td.kb { min-width: 30px; }
+  .board.ib .kb-list td.grn { font-size: 12px; }
+}
+@media (pointer: coarse) {
+  /* ГРН нажимают пальцем (40 px), но восемь КБ не растягиваются на два экрана: лишняя высота заходит на поля строки. */
+  .board.ib .kb-list .grn-link { margin-block: -8px; }
+  .board.ib .board-card-head:has(.board-menu) { min-height: 40px; padding-right: 44px; }
+  .board.ib .board-column-tools button, .board.ib .board-journal { min-height: 40px; }
+}
+@media (max-width: 640px) {
+  .board.ib .seg-tabs.fb-stage-tabs { gap: 0; padding: 4px 2px; }
+  .board.ib .seg-tabs.fb-stage-tabs button { padding-inline: 2px; }
+  .board.ib .board-column-tools { padding: 0 0 8px; }
+  .board.ib .board-column-tools button { width: 100%; min-height: 44px; }
+}
 /* Итог печати этикетки — тост внизу экрана. */
 .intake-toast { position: fixed; left: 50%; bottom: 24px; z-index: 99; display: flex; align-items: center; gap: 12px; max-width: min(720px, calc(100vw - 32px)); padding: 10px 16px; border-radius: 8px;
   transform: translateX(-50%); background: var(--foreground); color: var(--card); font-size: 14px; box-shadow: 0 8px 24px rgb(0 0 0 / 25%); }

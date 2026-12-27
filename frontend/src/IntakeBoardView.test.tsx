@@ -1,6 +1,6 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
-import { buildBoard, distinctKbNames, type BoardRights } from "./intakeBoard";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildBoard, nameParts, type BoardRights } from "./intakeBoard";
 import { IntakeBoard } from "./IntakeBoardView";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
 import { formatNumber } from "./format";
@@ -20,7 +20,8 @@ const board = (cards = buildBoard({ rows: [], shipments: [packed], addressees: [
   <IntakeBoard cards={cards} busy={false} rights={{ canManage: true, canWarehouse: true, canPrint: false }} initial={{}} picked={null}
     onOpen={() => undefined} onAction={() => undefined} onPrint={() => undefined} menuOf={() => []} columnTools={() => null} onJournal={() => undefined} />);
 
-afterEach(cleanup);
+beforeEach(() => window.localStorage.clear());
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("карточка доски «Приёмка с производства»", () => {
   it("проект, PL и «⋯» — в первой строке, заказчик — целиком своей строкой", () => {
@@ -34,11 +35,11 @@ describe("карточка доски «Приёмка с производств
     expect(org).toHaveAttribute("title", "ООО «Научно-производственное предприятие Длинное»");
   });
 
-  it("у КБ одной карточки — различающаяся часть имени, полное имя — в подсказке", () => {
+  it("имя КБ — целиком и своей строкой, выделена та часть, которой КБ различаются", () => {
     board();
     const names = [...document.querySelectorAll(".kb-list td.nm")];
-    expect(names.map((cell) => cell.textContent)).toEqual(["…1225-01 L=500", "…1225-02 L=750", "…1226-01"]);
-    expect(names[0]).toHaveAttribute("title", "Кабельная сборка 1225-01 L=500");
+    expect(names.map((cell) => cell.textContent)).toEqual(["Кабельная сборка 1225-01 L=500", "Кабельная сборка 1225-02 L=750", "Кабельная сборка 1226-01"]);
+    expect(names.map((cell) => cell.querySelector("b")!.textContent)).toEqual(["1225-01 L=500", "1225-02 L=750", "1226-01"]);
   });
 
   it("пустая «На отгрузку» не требует ТК и трека: самовывозу они не нужны", () => {
@@ -69,16 +70,16 @@ describe("«Производство»: сдано цехом и остаток 
   });
 });
 
-describe("distinctKbNames", () => {
-  it("заменяет общие начальные слова на «…», только если у каждого имени что-то остаётся", () => {
-    expect(distinctKbNames(["Кабельная сборка 1225-01", "Кабельная сборка 1225-02"])).toEqual(["…1225-01", "…1225-02"]);
-    expect(distinctKbNames(["Жгут питания стойки", "Жгут питания блока"])).toEqual(["…стойки", "…блока"]);
-    expect(distinctKbNames(["Кабельная сборка", "Кабельная сборка RG58"])).toEqual(["Кабельная сборка", "Кабельная сборка RG58"]);
-    expect(distinctKbNames(["Жгут", "Кабель"])).toEqual(["Жгут", "Кабель"]);
-    expect(distinctKbNames(["Кабельная сборка 1225"])).toEqual(["Кабельная сборка 1225"]);
-    expect(distinctKbNames(["Жгут А", "Жгут А"])).toEqual(["Жгут А", "Жгут А"]);
-    expect(distinctKbNames(["Жгут, тип 1", "Жгут, тип 2"])).toEqual(["…1", "…2"]);
-    expect(distinctKbNames(["Жгут А", ""])).toEqual(["Жгут А", ""]);
+describe("nameParts", () => {
+  const own = (names: string[]) => nameParts(names).map((part) => part.own);
+  it("имя не теряет ни буквы, своя часть начинается после пробела, точки или дефиса", () => {
+    const drawings = ["Кабельная сборка АБВГ.002.02.00000.203.00", "Кабельная сборка АБВГ.002.02.00000.208.00"];
+    expect(nameParts(drawings)).toEqual([{ same: "Кабельная сборка АБВГ.002.02.00000.", own: "203.00" }, { same: "Кабельная сборка АБВГ.002.02.00000.", own: "208.00" }]);
+    for (const names of [drawings, ["Жгут, тип 1", "Жгут, тип 2"], ["Кабельная сборка", "Кабельная сборка RG58"]]) expect(nameParts(names).map((part) => part.same + part.own)).toEqual(names);
+    expect(own(["Жгут питания стойки", "Жгут питания блока"])).toEqual(["стойки", "блока"]);
+  });
+  it("нечего выделять: одно имя, одинаковые, без общего начала, пустое", () => {
+    for (const names of [["Кабельная сборка 1225"], ["Жгут А", "Жгут А"], ["Жгут", "Кабель"], ["Жгут А", ""], []]) expect(own(names)).toEqual(names);
   });
 });
 
@@ -103,5 +104,91 @@ describe("карточка говорит один раз (критика 22.12,
     expect(within(card).getByText("нет разрешения")).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "Разрешить упаковку…" })).toBeInTheDocument();
     expect(card.textContent!.match(/разреш/gi)).toHaveLength(2);
+  });
+});
+
+describe("доска целиком (обход 26.12: INT-21, INT-25)", () => {
+  const now = new Date("2026-11-09T12:00:00+01:00");
+  const sent = (index: number, over: Partial<DispatchShipment> = {}) => ({ ...packed, id: `g${index}`, status: "Отгружена", shipped_at: "2026-11-05", customer: "ООО «Пример»", terms: "САМОВЫВОЗ", upd_type: "ЭДО", upd_number: `${index}`,
+    pl_number: `PL${index}К.1-1`, lines: [{ ...line("КБ1", "Жгут питания"), project: `${index}К.1`, grn: `ГП.26.00000${index}` }], ...over }) as unknown as DispatchShipment;
+  const cards = (extra: DispatchShipment[] = []) => buildBoard({ rows: [], shipments: [packed, sent(10), sent(11), sent(12, { upd_number: "" }), sent(13, { status: "Закрыта", upd_url: "/f/1" }), ...extra], addressees: [], rights: both, now });
+  const column = (name: string) => screen.getByRole("region", { name });
+  const inColumn = (name: string) => [...column(name).querySelectorAll("[data-card]")].map((card) => card.getAttribute("data-card"));
+  const scan = (code: string) => { const at = document.activeElement ?? document.body; return [...code, "Enter"].map((key) => fireEvent.keyDown(at, { key })).at(-1); };
+  const phone = () => vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("640px"), addEventListener: () => undefined, removeEventListener: () => undefined }));
+
+  it("ждущие только файла УПД — одной свёрнутой строкой с числом; сначала те, где нет №; закрытые последними", () => {
+    board(cards());
+    expect(inColumn("Отгружено")).toEqual(["s:g12", "s:g13"]);
+    const group = within(column("Отгружено")).getByRole("button", { name: /Ждут файл УПД · 2 отправки · 2 КБ/ });
+    expect(group).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(group);
+    expect(inColumn("Отгружено")).toEqual(["s:g12", "s:g10", "s:g11", "s:g13"]);
+    const card = column("Отгружено").querySelector<HTMLElement>('[data-card="s:g10"]')!;
+    expect(within(card).getByRole("button", { name: "Загрузить УПД…" })).toBeInTheDocument();
+    expect(card.querySelector(".card-foot")).toHaveTextContent(/^отгружено 05\.11$/);
+  });
+
+  it("поиск раскрывает группу: найденное не прячется; сброс возвращает её свёрнутой", () => {
+    board(cards());
+    fireEvent.change(screen.getByLabelText("Поиск по доске"), { target: { value: "11К.1" } });
+    expect(inColumn("Отгружено")).toEqual(["s:g11"]);
+    fireEvent.click(screen.getByRole("button", { name: "Сбросить" }));
+    expect(inColumn("Отгружено")).toEqual(["s:g12", "s:g13"]);
+  });
+
+  it("счётчик колонки называет, что считает", () => {
+    board(cards());
+    const count = (name: string) => column(name).querySelector(".board-count")!.textContent!.replace(/\s+/g, " ");
+    expect(count("Отгружено")).toBe("4 отправки · 4 КБ");
+    expect(count("Упаковано")).toBe("1 отправка · 3 КБ");
+    fireEvent.change(screen.getByLabelText("Поиск по доске"), { target: { value: "11К.1" } });
+    expect(count("Отгружено")).toBe("1 из 4 отправок · 1 КБ");
+  });
+
+  it("пустая стадия — полоса; открывается с пояснением и сворачивается обратно", () => {
+    board(cards());
+    fireEvent.click(within(column("Принято")).getByRole("button", { name: "Принято 0" }));
+    expect(column("Принято")).toHaveTextContent("Принятого и не упакованного нет.");
+    fireEvent.click(within(column("Принято")).getByRole("button", { name: "Свернуть" }));
+    expect(within(column("Принято")).getByRole("button", { name: "Принято 0" })).toBeInTheDocument();
+  });
+
+  it("телефон: одна стадия, вкладки с числами; отборы — за кнопкой; отбор переводит туда, где есть карточки", () => {
+    phone();
+    board(cards());
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Производство 0", "Принято 0", "Упаковано 1", "На отгрузку 0", "Отгружено 4"]);
+    expect(screen.getAllByRole("region").map((region) => region.getAttribute("aria-label"))).toEqual(["Упаковано"]);
+    fireEvent.click(screen.getByRole("tab", { name: "Отгружено 4" }));
+    expect(screen.getAllByRole("region").map((region) => region.getAttribute("aria-label"))).toEqual(["Отгружено"]);
+    expect(screen.queryByRole("button", { name: "Мои действия" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Отбор" }));
+    fireEvent.click(screen.getByRole("button", { name: "Мои действия" }));
+    expect(screen.getByRole("button", { name: "Отбор · 1" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Поиск по доске"), { target: { value: "708К.1" } });
+    expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("Упаковано 1");
+  });
+
+  it("скан после щелчка по кнопке карточки ищет ГРН, снимает прежний отбор, а Enter сканера кнопку не нажимает", () => {
+    const onAction = vi.fn();
+    const all = cards([sent(20, { status: "Упакована", ready_to_ship: true, shipped_at: null } as Partial<DispatchShipment>)]);
+    const props = { busy: false, rights: { canManage: true, canWarehouse: true, canPrint: false }, initial: {}, picked: null, onOpen: () => undefined, onAction, onPrint: () => undefined, menuOf: () => [], columnTools: () => null, onJournal: () => undefined };
+    const view = render(<div><IntakeBoard cards={all} {...props} /></div>);
+    fireEvent.click(screen.getByRole("button", { name: "Только с пробелами" }));
+    fireEvent.click(screen.getByRole("button", { name: "Сбросить" }));
+    const ship = screen.getByRole("button", { name: "Отгрузить" });
+    fireEvent.click(ship); act(() => ship.focus());
+    fireEvent.change(screen.getByLabelText("Заказчик"), { target: { value: "ООО «Пример»" } });
+    let last: boolean | undefined;
+    act(() => { last = scan("ГП.26.0000011"); });
+    expect(last).toBe(false);
+    expect(onAction).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("Поиск по доске")).toHaveValue("ГП.26.0000011");
+    expect(screen.getByLabelText("Заказчик")).toHaveValue("");
+    expect(inColumn("Отгружено")).toEqual(["s:g11"]);
+    // Под «Отправками» и «Журналом» доска скрыта: скан там не её.
+    view.rerender(<div hidden><IntakeBoard cards={all} {...props} /></div>);
+    act(() => { scan("ГП.26.0000010"); });
+    expect(screen.getByLabelText("Поиск по доске")).toHaveValue("ГП.26.0000011");
   });
 });

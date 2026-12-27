@@ -9,6 +9,7 @@ import { formatDay, formatNumber } from "./format";
 import { daysUntil } from "./productionGraph";
 import { overdue } from "./ShipmentCard";
 import { InlineField } from "./InlineField";
+import { trackWait } from "./intakeBoard";
 import type { DispatchShipment } from "./productionIntakeApi";
 import { DASH, UPD_TYPES, gapCodes, updLabel } from "./ShipmentData";
 import { attachUpdSheets, StaleShipment } from "./updSheets";
@@ -173,7 +174,9 @@ function ShipmentInfo({ shipment, rights, pl, dn, deliveryButton, onShipment, on
   const updTypeOptions: Array<readonly [string, string]> = [["", shipment.delivery_snapshot_at ? "не выбран" : "из карточки проекта"], ...UPD_TYPES, ...(noUpd ? [["БЕЗ УПД", "Без УПД"] as const] : [])];
   const track = (shipment.track_number ?? "").trim();
   const trackWarn = trackWarning(track);
-  const trackDisplay = track || (needsTrack(shipment) ? dash : <span className="muted">не нужен</span>);
+  /** Пока ERP трек не примет — не поле, а когда его впишут: «после УПД». */
+  const wait = trackWait(shipment);
+  const trackDisplay = track || (wait ? <span className="muted">{wait}</span> : needsTrack(shipment) ? dash : <span className="muted">не нужен</span>);
   const historyButton = historical && rights.canHistory
     ? <button type="button" className="link-button" aria-label={`Исправить историю ${name}`} onClick={onHistory}>Исправить историю…</button> : null;
 
@@ -200,7 +203,7 @@ function ShipmentInfo({ shipment, rights, pl, dn, deliveryButton, onShipment, on
         <div className="intake-fields">
           {field("terms", "Способ доставки", { kind: "select", options: TERMS_OPTIONS, display: (pickup ? "Самовывоз" : termsText(shipment.terms)) || undefined })}
           {field("carrier", "Перевозчик", { kind: "select", options: CARRIER_OPTIONS, dataLabel: "ТК", display: pickup ? dash : undefined })}
-          {field("track_number", "Трек-номер", { wide: true, dataLabel: "Трек", display: trackDisplay, editable: can("track_number") && (needsTrack(shipment) || Boolean(track)),
+          {field("track_number", "Трек-номер", { wide: true, dataLabel: "Трек", display: trackDisplay, editable: can("track_number") && !wait && (needsTrack(shipment) || Boolean(track)),
             maxLength: 40,
             after: track ? <>{trackWarn && <small className="tone-warn" role="status" title={trackWarn}>проверьте трек</small>}<CopyButton text={track} label="трек-номер" /></> : null })}
           {/* Места и вес (прежняя шапка «Действия…»): считаются при упаковке, здесь — только для чтения. */}

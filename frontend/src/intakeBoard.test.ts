@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptRowText, acceptable, buildBoard, closingGaps, distinctKbNames, foldedByDefault, handedCount, refindCard, kbCompact, kbSummary, matchesFilter, NO_FILTER, shipmentBlocker, productionGroups, shipmentGapCells, splitGaps, stageGapWords, todoView, type BoardRights } from "./intakeBoard";
+import { acceptRowText, acceptable, buildBoard, closingGaps, foldedByDefault, handedCount, refindCard, kbCompact, kbSummary, matchesFilter, nameParts, NO_FILTER, shipmentBlocker, productionGroups, shipmentGapCells, splitGaps, stageGapWords, todoView, trackWait, type BoardRights } from "./intakeBoard";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
 import { formatNumber, formatNumber as formatNumberRaw } from "./format";
 import { handedOf, leftOf } from "./IntakeWindow";
@@ -281,9 +281,9 @@ describe("buildBoard", () => {
     expect(picked.action).toEqual({ id: "make-pl", label: "Сформировать PL" });
   });
 
-  it("КБ упакованной отправки: количество, ГРН и «упаковано»", () => {
+  it("КБ упакованной отправки: количество и ГРН; слово колонки в строке не повторяется", () => {
     const [card] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship({ lines: [{ ...ship().lines[0], grn: "FRX.26.000021", picked: "2000" }] })] });
-    expect(card.kbRows.map((kb) => [kb.index, kb.grns, kb.pill?.text])).toEqual([["КБ3", ["FRX.26.000021"], "упаковано"]]);
+    expect(card.kbRows.map((kb) => [kb.index, kb.grns, kb.pill])).toEqual([["КБ3", ["FRX.26.000021"], null]]);
   });
 });
 
@@ -324,16 +324,58 @@ describe("shipmentGapCells — один источник пробелов для
   });
 });
 
-describe("INT-04: имена КБ на карточке — различающаяся часть", () => {
-  it("общее начало обозначения до точки срезается, чтобы различие не обрезало многоточие", () => {
-    const names = ["Жгут ЛКФТ.301.07.02500.18.203.00", "Жгут ЛКФТ.301.07.02500.18.208.00"];
-    expect(distinctKbNames(names)).toEqual(["…203.00", "…208.00"]);
-    expect(distinctKbNames(["ЛКФТ.301.07.02500.18.203.00 СБ", "ЛКФТ.301.07.02500.18.208.00 СБ"])).toEqual(["…203.00 СБ", "…208.00 СБ"]);
+describe("INT-04: имена КБ на карточке — целиком, выделена различающаяся часть", () => {
+  it("общее начало обозначения отделяется по точке, а не по середине числа", () => {
+    expect(nameParts(["Жгут ЛКФТ.301.07.02500.18.203.00", "Жгут ЛКФТ.301.07.02500.18.208.00"]).map((part) => part.own)).toEqual(["203.00", "208.00"]);
+    expect(nameParts(["ЛКФТ.301.07.02500.18.203.00 СБ", "ЛКФТ.301.07.02500.18.208.00 СБ"]).map((part) => part.own)).toEqual(["203.00 СБ", "208.00 СБ"]);
   });
-  it("одно имя, одинаковые имена и короткие общие начала остаются как есть", () => {
-    expect(distinctKbNames(["Жгут"])).toEqual(["Жгут"]);
-    expect(distinctKbNames(["Жгут А", "Жгут А"])).toEqual(["Жгут А", "Жгут А"]);
-    expect(distinctKbNames(["КБ-1", "КБ-2"])).toEqual(["КБ-1", "КБ-2"]);
+});
+
+describe("INT-13: трек не просят, пока ERP его не примет", () => {
+  const cdek = { terms: "ДОСТАВКА ТК" as const, carrier: "СДЭК", upd_type: "БУМАГА" as const };
+  const gapsOf = (over: Partial<DispatchShipment>) => shipmentGapCells(ship({ ...cdek, ...over })).map((gap) => `${gap.role}: ${gap.word}`);
+  const card = (over: Partial<DispatchShipment>, rights = both) => buildBoard({ rows: [], shipments: [ship({ ...cdek, ...over })], addressees: [], rights, now })[0];
+  it("нет № УПД или файла: в пробелах только работа менеджера, складу — ничего", () => {
+    const noNumber = { missing_ship: ["№ УПД", "файл УПД", "трек-номер"], ready_for_track: false };
+    expect(gapsOf(noNumber)).toEqual(["manager: № УПД", "manager: файл УПД"]);
+    expect(card(noNumber).todo.warehouse).toEqual([]);
+    expect(card(noNumber, warehouse).action).toBeNull();
+    expect(gapsOf({ upd_number: "7", missing_ship: ["файл УПД", "трек-номер"], ready_for_track: false })).toEqual(["manager: файл УПД"]);
+    expect(trackWait(ship({ ...cdek, ...noNumber }))).toBe("после УПД");
+  });
+  it("УПД есть (в том числе ЭДО), не хватает только трека — это работа склада и его кнопка", () => {
+    const only = { upd_type: "ЭДО" as const, upd_number: "7", missing_ship: ["трек-номер"], ready_for_track: true };
+    expect(gapsOf(only)).toEqual(["warehouse: трек-номер"]);
+    expect(card(only, warehouse).action?.id).toBe("enter-track");
+    expect(trackWait(ship({ ...cdek, ...only }))).toBe("");
+  });
+  it("ждут не УПД, а адреса — так и сказано; до упаковки — «после упаковки»; уехавшей трек вписывают сразу; самовывозу не нужен", () => {
+    expect(trackWait(ship({ ...cdek, missing_ship: ["адрес доставки", "трек-номер"], ready_for_track: false }))).toBe("после данных отправки");
+    expect(trackWait(ship({ ...cdek, missing_ship: ["адрес доставки", "№ УПД", "трек-номер"], ready_for_track: false }))).toBe("после УПД и данных отправки");
+    expect(trackWait(ship({ ...cdek, status: "Собрана", missing_ship: ["№ УПД", "трек-номер"], ready_for_track: false }))).toBe("после упаковки");
+    expect(trackWait(ship({ ...cdek, status: "Отгружена", shipped_at: "2026-11-08", ready_for_track: false }))).toBe("");
+    expect(trackWait(ship({ terms: "САМОВЫВОЗ", missing_ship: ["№ УПД"], ready_for_track: false }))).toBe("");
+  });
+  it("старый ответ сервера без `ready_for_track`: решают слова пробелов", () => {
+    expect(gapsOf({ missing_ship: ["№ УПД", "трек-номер"] })).toEqual(["manager: № УПД"]);
+    expect(gapsOf({ missing_ship: ["трек-номер"] })).toEqual(["warehouse: трек-номер"]);
+  });
+});
+
+describe("карточка отправки читается с одного взгляда (INT-21, INT-25)", () => {
+  const line = (item_index: string) => ({ id: item_index, good_id: "g", project: "963К.1", item_index, article: "", name: "Жгут", requested: "1", picked: "1", shortage: "0", unit: "шт", grn: null });
+  it("КБ — по номерам, слово колонки «упаковано» в строках не повторяется", () => {
+    const [card] = buildBoard({ rows: [], shipments: [ship({ lines: ["КБ10", "КБ2", "КБ1"].map(line) } as Partial<DispatchShipment>)], addressees: [], rights: both, now });
+    expect(card.kbRows.map((item) => item.index)).toEqual(["КБ1", "КБ2", "КБ10"]);
+    expect(card.kbRows.every((item) => item.pill === null)).toBe(true);
+  });
+  it("до закрытия не хватает только файла УПД — `waitsFile`; нет ещё № или трека — нет", () => {
+    const gone = { status: "Отгружена" as const, shipped_at: "2026-11-08", upd_type: "ЭДО" as const, upd_number: "УПД-1", terms: "САМОВЫВОЗ" as const };
+    const waits = (over: Partial<DispatchShipment>) => buildBoard({ rows: [], shipments: [ship({ ...gone, ...over })], addressees: [], rights: both, now })[0].waitsFile;
+    expect(waits({})).toBe(true);
+    expect(waits({ upd_number: "" })).toBe(false);
+    expect(waits({ terms: "ДОСТАВКА ТК", carrier: "СДЭК" })).toBe(false);
+    expect(waits({ status: "Закрыта", upd_url: "/f/upd.pdf" })).toBe(false);
   });
 });
 

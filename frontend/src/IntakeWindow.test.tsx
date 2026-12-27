@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { IntakeWindow, takenReason } from "./IntakeWindow";
-import type { IntakeRow } from "./productionIntakeApi";
+import { IntakeWindow, RollbackActWindow, takenReason } from "./IntakeWindow";
+import type { IntakeAct, IntakeRow } from "./productionIntakeApi";
 
 const row = (over: Partial<IntakeRow> = {}) => ({
   project: "614К.1", customer: "Заказчик", deadline: "2026-12-12", item_index: "КБ1", name: "Жгут", unit: "шт", stage: "В работе", project_stage: "В работе",
@@ -120,4 +120,70 @@ it("INT-06: the limit is the order remainder even when the shop handed something
   accept();
   expect(screen.getByText("больше остатка заказа: можно 30")).toBeTruthy();
   expect(screen.queryByText(/больше сданного/)).toBeNull();
+});
+
+const esc = () => fireEvent.keyDown(screen.getAllByRole("dialog").at(-1)!, { key: "Escape" });
+it("INT-08: Esc and × ask before the typed quantity, place or date is lost; an untouched window closes at once", () => {
+  const close = vi.fn();
+  const view = render(<IntakeWindow rows={[row()]} close={close} onDone={vi.fn()} />);
+  esc();
+  expect(close).toHaveBeenCalledTimes(1);
+  view.unmount(); close.mockClear();
+  for (const [label, value] of [["Сколько принять 614К.1 КБ1", "7"], ["Место хранения 614К.1 КБ1", "Б2"], ["Дата приёмки", "2026-11-01"]] as const) {
+    const again = render(<IntakeWindow rows={[row()]} close={close} onDone={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    esc();
+    expect(screen.getByRole("dialog", { name: "Закрыть без сохранения?" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Остаться" }));
+    expect((screen.getByLabelText(label) as HTMLInputElement).value).toBe(value);
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }));
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть без сохранения" }));
+    expect(close).toHaveBeenCalledTimes(1);
+    again.unmount(); close.mockClear();
+  }
+});
+
+it("the window does not close while the acceptance is on its way: the late answer would act on another window", async () => {
+  let answer: (value: Response) => void = () => undefined;
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { answer = resolve; })));
+  const close = vi.fn(), onDone = vi.fn();
+  render(<IntakeWindow rows={[row()]} close={close} onDone={onDone} />);
+  type("7");
+  accept();
+  await screen.findByRole("button", { name: "Принимаем…" });
+  esc();
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }));
+  expect(close).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog", { name: "Закрыть без сохранения?" })).toBeNull();
+  answer(new Response(JSON.stringify({ replayed: false }), { status: 200, headers: { "Content-Type": "application/json" } }));
+  await waitFor(() => expect(onDone).toHaveBeenCalledWith(7));
+});
+
+it("INT-08: the rollback window asks about a typed reason — for Esc, × and «Отмена»", () => {
+  const close = vi.fn();
+  render(<RollbackActWindow row={row()} act={{ grn: "ГП.26.0000001", quantity: "5", received_at: "2026-11-08", location: "Б2" } as unknown as IntakeAct} onStock={5} close={close} onDone={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText("Причина отката ГП.26.0000001"), { target: { value: "лишнее" } });
+  for (const leave of [esc, () => fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" })), () => fireEvent.click(screen.getByRole("button", { name: "Отмена" }))]) {
+    leave();
+    fireEvent.click(screen.getByRole("button", { name: "Остаться" }));
+  }
+  expect(close).not.toHaveBeenCalled();
+});
+
+it("the button that records keeps no focus after the press: a scanner's Enter cannot accept again", () => {
+  render(<IntakeWindow rows={[row()]} close={vi.fn()} onDone={vi.fn()} />);
+  type("-1");
+  const button = screen.getByRole("button", { name: "Принять на склад" });
+  button.focus();
+  fireEvent.click(button);
+  expect(document.activeElement).not.toBe(button);
+});
+
+it("INT-23: every number and field of a row has its own label — on a phone the row is a card", () => {
+  render(<IntakeWindow rows={[row({ name: "Кабельная сборка АБВГ.002.02.00000.203.00" }), row({ item_index: "КБ2" })]} close={vi.fn()} onDone={vi.fn()} />);
+  const cells = [...document.querySelectorAll("tbody tr:first-child td")];
+  expect(cells.map((cell) => cell.getAttribute("data-label"))).toEqual([null, null, "Заказано", "Принято", "Сдано, не принято", "Остаток", "Принять, шт", "Место хранения", "ОТК"]);
+  expect(screen.getByText("Кабельная сборка АБВГ.002.02.00000.203.00")).toBeTruthy();
+  expect(screen.getByRole("dialog", { name: "Принять на склад · 614К.1 · 2 КБ" })).toBeTruthy();
 });
