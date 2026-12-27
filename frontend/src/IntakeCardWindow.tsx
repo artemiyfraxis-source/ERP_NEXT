@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState, type KeyboardEvent as ReactKeybo
 import { shippingApi, type ShipmentLine } from "./api";
 import { ActState, OtkFactsText } from "./IntakeOtk";
 import { GrnLink, type MenuItem } from "./IntakeBoardView";
-import { Banners, BoxesEditor, NoUpdWindow, onlyUpdBlocks, readyToShip, ShipWithoutDataWindow, useMutate, useShipmentPrint, type Mutate } from "./ShipmentCard";
+import { Banners, BoxesEditor, NoUpdWindow, onlyUpdBlocks, readyToShip, ShipWithoutDataWindow, useMutate, useShipmentPrint, type Mutate, type Report } from "./ShipmentCard";
 import { checkQuantity, isQuantityError } from "./shipQuantity";
 import "./intakeCardWindow.css";
 import { IntakeProjectBlocks, type DeliveryGroup } from "./IntakeProjectBlocks";
@@ -249,7 +249,7 @@ function Step({ index, title, done, value, button, warn = "" }: { index: number;
   </li>;
 }
 
-export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, shares, piecesReady, onAccept, onAction, onShipment, onConflict, onDelivery, page, onOwnAction, stageOf, groups = [], projectCard, deliveryItems = [], onReload, onRollback, onPrintLabel, freeOf, close }: {
+export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, shares, piecesReady, onAccept, onAction, onShipment, onConflict, onDelivery, page, onOwnAction, onReport, stageOf, groups = [], projectCard, deliveryItems = [], onReload, onRollback, onPrintLabel, freeOf, close }: {
   card: BoardCard; rights: WindowRights; focus: FocusField | null; busy: boolean;
   docLink: (shipment: DispatchShipment, document: "pl" | "dn") => ReactNode;
   /** Сколько сдал цех по КБ и ещё не принято. */
@@ -265,6 +265,8 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
   page?: { error: string; result: Result };
   /** Начато действие самой карточки: прежний итог экрана больше не о том. */
   onOwnAction?: () => void;
+  /** Карточку закрыли раньше ответа: чем кончилось действие её маленького окна, говорит экран. */
+  onReport?: Report;
   /** Слово этапа любой отправки экрана — для мест в «Исправить позицию…». */
   stageOf?: (shipmentId: string) => string | undefined;
   onConflict: () => Promise<void> | void;
@@ -297,13 +299,20 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
   const [fixing, setFixing] = useState<{ title: string; acts: FixAct[] } | null>(null);
   const [undoingId, setUndoingId] = useState("");
   // Свои баннеры: окно лежит поверх страницы, её сообщений не видно.
-  const { busy: rareBusy, error: rareError, notice: rareNotice, said: rareSaid, mutate: plainMutate, setError: setRareError } = useMutate(onReload ?? (() => undefined));
+  const { busy: rareBusy, error: rareError, notice: rareNotice, said: rareSaid, mutate: plainMutate, report: plainReport, setError: setRareError } = useMutate(onReload ?? (() => undefined));
   // Один запрос окна за раз: `busy` из замыкания старого рендера его не держит (уход из «Заказано» и клик по «Вернуть…»
   // в одном движении). Действие во время сохранения получает понятный отказ, а не 409 с прежней версией.
   const inFlight = useRef(false);
   /** Правка на месте сохранена — прежний итог уже не о том, что на экране; следующий итог карточки его снова покажет. */
   const [quiet, setQuiet] = useState(false);
   const own = () => { onOwnAction?.(); setQuiet(false); };
+  /** Итог маленького окна поверх карточки: оно уже закрылось, говорит карточка — и когда идёт другая правка, тоже. */
+  const shown = useRef(true);
+  useEffect(() => { shown.current = true; return () => { shown.current = false; }; }, []);
+  const report: Report = async (outcome) => {
+    if (!shown.current) { await onReport?.(outcome); return; }
+    own(); await plainReport(outcome); setQuiet(false);
+  };
   const refuse = (text: string) => { own(); setRareError(text); };
   const edited = (next: DispatchShipment) => { onOwnAction?.(); setQuiet(true); onShipment(next); };
   const mutate: Mutate = async (key, operation, message) => {
@@ -495,10 +504,10 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
     {banners(notUpd)}
     {closing.length > 0 && <p className="warning-inline icw-not-closed">Не закрыта: нет {closing.map((gap) => NO_WORDS[gap] ?? gap).join(", ")}</p>}
     {fixWindows}
-    {rare === "bare" && <ShipWithoutDataWindow shipment={shipment} gaps={shipment.missing_ship ?? []} mutate={mutate} close={closeRare} onStale={onReload} />}
-    {rare === "noupd" && <NoUpdWindow shipment={shipment} mutate={mutate} close={closeRare} onStale={onReload} />}
+    {rare === "bare" && <ShipWithoutDataWindow shipment={shipment} gaps={shipment.missing_ship ?? []} report={report} close={closeRare} onStale={onReload} />}
+    {rare === "noupd" && <NoUpdWindow shipment={shipment} report={report} close={closeRare} onStale={onReload} />}
     {rare === "scan" && <ShipmentUpdScan shipment={shipment} close={() => { closeRare(); void onReload?.(); }} onApplied={(next) => edited(next as DispatchShipment)}
-      onStale={async () => { await onReload?.(); }} onLate={(outcome) => { if ("error" in outcome) refuse(outcome.error); else void mutate("upd-late", async () => null, () => outcome); }} />}
+      onStale={async () => { await onReload?.(); }} onLate={(outcome) => void report(outcome)} />}
     {rare === "rollback" && <RollbackForm shipment={shipment} title={title} busy={allBusy} mutate={mutate} done={closeRare} />}
     <ol className="board-steps" aria-label="Документы по порядку">
       <Step index={1} title="PL" done={Boolean(shipment.pl_number)} value={docLink(shipment, "pl")}

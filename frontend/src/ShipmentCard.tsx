@@ -30,6 +30,18 @@ const round2 = (value: number) => Math.round(value * 100) / 100;
 const today = () => shopToday();
 export const withoutUpd = (shipment: Shipment) => shipment.upd_type === "БЕЗ УПД";
 
+/** Чем кончилось действие, которое выполнило другое окно: уже случилось — «подождите» и «повторите» к нему не относятся. */
+export type Report = (outcome: Result | { error: string }) => Promise<void> | void;
+
+/** `await idle()` — когда идущее действие закончится (сразу, если его нет): итог другого не спорит с ним за одно место. */
+export function useIdle(busy: boolean): () => Promise<void> {
+  const now = useRef(busy);
+  now.current = busy;
+  const waiting = useRef<Array<() => void>>([]);
+  useEffect(() => { if (!busy) for (const go of waiting.current.splice(0)) go(); }, [busy]);
+  return () => now.current ? new Promise((resolve) => waiting.current.push(resolve)) : Promise.resolve();
+}
+
 /** Ошибки, сообщение и «занято» одного окна: окно поверх страницы, её баннеров не видно. */
 export function useMutate(reload: () => Promise<void> | void) {
   const [busy, setBusy] = useState("");
@@ -48,7 +60,15 @@ export function useMutate(reload: () => Promise<void> | void) {
     } catch (reason) { setError(failureText(reason, "Операция не выполнена")); return false; }
     finally { setBusy(""); }
   };
-  return { busy, error, notice: result.done, said: result.said, mutate, setError };
+  const idle = useIdle(Boolean(busy));
+  /** Итог чужого окна: сперва дождаться своего действия — его отказ остаётся рядом, — потом сказать и перечитать. */
+  const report: Report = async (outcome) => {
+    const waited = Boolean(busy);
+    await idle();
+    if ("error" in outcome) setError(outcome.error); else { if (!waited) setError(""); setResult(outcome); }
+    await reload();
+  };
+  return { busy, error, report, notice: result.done, said: result.said, mutate, setError };
 }
 
 export function Banners({ error, notice, said }: { error: string; notice: string; said: string[] }) {
@@ -120,7 +140,7 @@ export interface CardRights { canManage: boolean; canWarehouse: boolean; canEdit
 
 /** «Отгрузить без данных…» (владелец 18.11): груз уехал, а данных доставки нет — отправка становится «Отгружена»,
  *  пробелы остаются «не заполнено» и вносятся позже; закроется сама, когда всё внесено. Только полный доступ. */
-export function ShipWithoutDataWindow({ shipment, gaps, close, mutate, onStale }: { shipment: DispatchShipment; gaps: string[]; close: () => void; mutate: Mutate; onStale?: () => Promise<void> | void }) {
+export function ShipWithoutDataWindow({ shipment, gaps, close, report, onStale }: { shipment: DispatchShipment; gaps: string[]; close: () => void; report: Report; onStale?: () => Promise<void> | void }) {
   const [reason, setReason] = useState("");
   const [start] = useState(shopToday);
   const [day, setDay] = useState(start);
@@ -133,21 +153,16 @@ export function ShipWithoutDataWindow({ shipment, gaps, close, mutate, onStale }
   async function submit() {
     if (!ready) return;
     setBusy(true); setError("");
-    const key = `shipbare:${shipment.id}`;
     // Отказ — здесь, где нажали: под этим окном сообщений не видно. Успех — у того, кто открыл: окно закрывается.
-    let answer: unknown;
-    try { answer = await shippingApi.shipWithoutData(shipment.id, shipment.version, reason.trim(), day); }
+    let answer: { closed?: boolean };
+    try { answer = await shippingApi.shipWithoutData(shipment.id, shipment.version, reason.trim(), day) as { closed?: boolean }; }
     catch (failure) {
       // Окно закрыли, пока ждали ответ: отказ показывает тот, кто открыл.
-      if (!live.current) { void mutate(key, () => Promise.reject(failure), ""); return; }
+      if (!live.current) { await report({ error: `${shipmentTitle(shipment)}: ${failureText(failure, "отправка не отмечена")}` }); return; }
       setError(await refusalOf(failure, "Отправка не отмечена", onStale)); setBusy(false); return;
     }
-    close();
-    await mutate(key, async () => answer,
-      (result) => {
-        const outcome = result as { closed?: boolean };
-        return outcome.closed ? `Отгружено и закрыто: ${shipmentTitle(shipment)}` : `Отмечена отгруженной без данных: ${shipmentTitle(shipment)}. Не заполнено: ${gaps.join(", ")}`;
-      });
+    if (live.current) close();  // закрыли раньше — на его месте уже может стоять другое окно
+    await report({ done: answer.closed ? `Отгружено и закрыто: ${shipmentTitle(shipment)}` : `Отмечена отгруженной без данных: ${shipmentTitle(shipment)}. Не заполнено: ${gaps.join(", ")}`, said: serverWords(answer) });
   }
   // INT-10: одно название в меню, заголовке и кнопке; запись разрешения без УПД на ваше имя — предупреждением над кнопкой.
   return <PageWindow label={`Отметить отгруженной без данных · ${shipmentTitle(shipment)}`} close={close} size="s" dirty={Boolean(reason.trim()) || day !== start}>
@@ -172,12 +187,14 @@ export function ShipWithoutDataWindow({ shipment, gaps, close, mutate, onStale }
 /** «Разрешить без УПД» (владелец 29.10): уполномоченный (Артемий, Зингер, Касаточкин) выбирает себя и вводит ПИН на
  *  экране кладовщика своим разрешительным ПИН (задаётся в личной карточке, не PIN входа) — разрешение на одну эту
  *  отправку. Неверный ПИН, «не задан» и блокировку объясняет сервер. */
-export function NoUpdWindow({ shipment, close, mutate, onStale }: { shipment: DispatchShipment; close: () => void; mutate: Mutate; onStale?: () => Promise<void> | void }) {
+export function NoUpdWindow({ shipment, close, report, onStale }: { shipment: DispatchShipment; close: () => void; report: Report; onStale?: () => Promise<void> | void }) {
   const [approvers, setApprovers] = useState<NoUpdApprover[] | null>(null);
   const [approver, setApprover] = useState("");
   const [pin, setPin] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const open = useRef(true);
+  useEffect(() => { open.current = true; return () => { open.current = false; }; }, []);
   useEffect(() => {
     let live = true;
     intakeApi.noUpdApprovers()
@@ -195,8 +212,8 @@ export function NoUpdWindow({ shipment, close, mutate, onStale }: { shipment: Di
     try { result = await intakeApi.approveNoUpd(shipment.id, { version: shipment.version, approver_id: approver, pin: pin.trim() }); }
     catch (reason) { setPin(""); setError(await refusalOf(reason, "Разрешение не принято", onStale)); setBusy(false); return; }
     setBusy(false);
-    close();
-    await mutate(`noupd:${shipment.id}`, async () => result, `Отгрузка без УПД разрешена: ${shipmentTitle(shipment)} — ${name}`);
+    if (open.current) close();
+    await report({ done: `Отгрузка без УПД разрешена: ${shipmentTitle(shipment)} — ${name}`, said: serverWords(result) });
   }
   return <PageWindow label={`Отгрузка без УПД · ${shipmentTitle(shipment)}`} close={close} size="s">
     <form className="panel intake-pin" onSubmit={(event) => { event.preventDefault(); void submit(); }}>

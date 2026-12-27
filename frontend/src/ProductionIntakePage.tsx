@@ -19,7 +19,7 @@ import { printResultText, useAgentStatus, type PrintResult } from "./LabelPrint"
 import { PackWindow } from "./PackWindow";
 import { BeyondOrderWindow, beyondOrder, type BeyondOrder } from "./BeyondOrderWindow";
 import { PrintSetupWindow } from "./PrintSetupWindow";
-import { NoUpdWindow, onlyUpdBlocks, ShipWithoutDataWindow, type CardRights, type Mutate } from "./ShipmentCard";
+import { NoUpdWindow, onlyUpdBlocks, ShipWithoutDataWindow, useIdle, type CardRights, type Mutate, type Report } from "./ShipmentCard";
 import { FinishedStockIntakeWindow } from "./FinishedStockIntakeWindow";
 import { JournalView, useDocLink } from "./ShipmentJournal";
 import { ShipmentRequestWindow } from "./ShipmentRequestWindow";
@@ -43,7 +43,7 @@ const LOST_LINK = "Отправка из ссылки не найдена — в
 const TAB_COLUMN: Record<string, ColumnId> = { waiting: "production", production: "production", ready: "production", accepted: "accepted", stock: "accepted", pack: "accepted",
   packed: "packed", shipments: "packed", to_ship: "to_ship", ship: "to_ship", shipped: "shipped", done: "shipped" };
 type IntakeRow = ApiIntakeRow & { pack_auto_allowed?: boolean };
-type Opened = { kind: "pack"; project: string; /** Из меню этой отправки: добавляют в неё. */ shipmentId?: string } | { kind: "noupd" | "bare"; shipment: DispatchShipment };
+type Opened = { kind: "pack"; project: string; /** Из меню или с карточки этой отправки: добавляют в неё; `aimed` растёт, когда открытое окно позвали снова. */ shipmentId?: string; aimed?: number } | { kind: "noupd" | "bare"; shipment: DispatchShipment };
 type RollingBack = { row: IntakeRow; act: IntakeAct; onStock: number };
 
 const TOAST_MS = 6000;
@@ -252,8 +252,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     printChain.current = next;
     return next;
   }
-  const mutate: Mutate = (key, operation, message) => mutateFor("", key, operation, message);
-  /** `about` — чья это отправка: отказ называет её сам, даже если карточку успели сменить. */
+  /** `about` — какая это отправка: отказ называет её сам, даже если карточку успели сменить. */
   async function mutateFor(about: string, ...[key, operation, message]: Parameters<Mutate>): Promise<boolean> {
     if (busy) return false;
     setBusy(key); setError(""); setNotice("");
@@ -263,9 +262,21 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       if (typeof outcome === "string") setNotice(outcome, serverWords(answer)); else if ("partial" in outcome) setNotice(outcome.partial); else setResult(outcome);
       await reload(); return true;
     }
-    catch (reason) { setError((about ? `${about}: ` : "") + failureText(reason, "Операция не выполнена")); return false; }
+    catch (reason) { setError(`${about}: ${failureText(reason, "Операция не выполнена")}`); return false; }
     finally { setBusy(""); }
   }
+  const idle = useIdle(Boolean(busy));
+  const errorNow = useRef("");
+  errorNow.current = error;
+  /** Итог маленького окна доски: идущее действие страницы сперва заканчивается (его отказ остаётся), потом — перечитать и сказать. */
+  const report: Report = async (outcome) => {
+    const waited = Boolean(busy);
+    await idle();
+    const kept = waited ? errorNow.current : "";
+    await reload();
+    setError("error" in outcome ? outcome.error : kept);
+    setResult("error" in outcome ? NOTHING : outcome);
+  };
   async function rolledBack(message: string) { setRollingBack(null); setError(""); setNotice(message); await reload(); }
   async function accepted(pieceCount: number) { setAccepting(null); setError(""); setNotice(`Принято на склад: ${pieceCount} шт`); await reload(); }
 
@@ -373,8 +384,8 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
         acceptKbs(acceptable(target, piecesReady));
         return;
       }
-      // Окно упаковки уже открыто под карточкой — возвращаемся к нему: набранное в нём цело.
-      case "pack": if (opened?.kind === "pack") leaveCard(closeCard, shipment?.id); else setOpened({ kind: "pack", project: target.project.split(" + ")[0], shipmentId: shipment?.id }); return;
+      // Окно упаковки уже открыто под карточкой — возвращаемся к нему: набранное в нём цело, а адрес — отправка этой карточки.
+      case "pack": if (opened?.kind === "pack") leaveCard(() => { closeCard(); if (shipment) setOpened({ ...opened, shipmentId: shipment.id, aimed: (opened.aimed ?? 0) + 1 }); }, target.shipment?.id); else setOpened({ kind: "pack", project: target.project.split(" + ")[0], shipmentId: shipment?.id }); return;
       case "permit": setPermissionProject({ project: target.project, items: action.items }); return;
       case "make-pl": if (shipment) void mutateFor(title, `pl:${shipment.id}`, () => shippingApi.issueDocument(shipment.id, shipment.version, "pl"), `PL сформирован: ${title}`); return;
       case "make-dn": if (shipment) void mutateFor(title, `dn:${shipment.id}`, () => shippingApi.issueDocument(shipment.id, shipment.version, "dn"), `DN сформирован: ${title}`); return;
@@ -425,8 +436,12 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const initialFilter = { query: linked.current.get("q") ?? "", gaps: linked.current.get("filter") === "gaps" };
 
   const openShipment = (shipment: Shipment) => openCardOf(`s:${shipment.id}`);
-  /** Из окна упаковки: карточка этой отправки может уже лежать под ним — она встаёт сверху заново. */
-  const openOverPack = (shipment: Shipment) => leaveCard(() => { setRaised((turn) => turn + 1); openShipment(shipment); }, shipment.id);
+  /** Из окна упаковки: под ним может лежать карточка — этой отправки или другой. Она уступает место, поэтому спрашивает о своей
+   *  несохранённой правке. */
+  const openOverPack = (shipment: Shipment) => {
+    const show = () => { setRaised((turn) => turn + 1); openShipment(shipment); };
+    if (open) leaveCard(show, open.shipment?.id); else show();
+  };
   /** Свежая отправка для маленького окна доски: после отказа «изменилась» повторяют поверх неё. */
   const latestOf = (shipment: DispatchShipment) => shipments.find((item) => item.id === shipment.id) ?? shipment;
   const made = result.open ? shipments.find((shipment) => shipment.id === result.open) : undefined;
@@ -471,7 +486,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     </>}
     {open && <IntakeCardWindow key={`${open.id}:${raised}`} card={open} focus={card?.focus ?? null} busy={Boolean(busy)} docLink={docLink}
       rights={{ canEdit: canDispatch, canHistory: rights.canUnship, canWarehouse, canRollback, canManage, viewing: Boolean(principal.viewing) }} freeOf={freeOf}
-      shares={(kb) => actShares(kb, shipments)} piecesReady={piecesReady} onAccept={acceptKbs} onAction={act} onShipment={replaceShipment} onConflict={reload} page={{ error: pageError, result }} onOwnAction={clearSaid}
+      shares={(kb) => actShares(kb, shipments)} piecesReady={piecesReady} onAccept={acceptKbs} onAction={act} onShipment={replaceShipment} onConflict={reload} page={{ error: pageError, result }} onOwnAction={clearSaid} onReport={report}
       stageOf={(id) => { const found = shipments.find((shipment) => shipment.id === id); return found && shipmentStageLabel(found); }}
       onDelivery={deliveryFor} deliveryItems={open.shipment ? undefined : itemAddressees[open.project]} onReload={reload}
       groups={open.shipment ? undefined : deliveryGroups((itemAddressees[open.project] ?? []).filter((item) => open.kbs.some((kb) => kb.item_index === item.item_index)))}
@@ -481,9 +496,9 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     {beyondAsk && <BeyondOrderWindow info={beyondAsk.info} back={() => { beyondAsk.answer(false); setBeyondAsk(null); }}
       confirm={() => { beyondAsk.answer(true); setBeyondAsk(null); }} />}
     {leaveCardWindow}
-    {opened?.kind === "pack" && <PackWindow forShipment={opened.shipmentId} onOpenShipment={openOverPack} project={opened.project} rows={projectRows(opened.project)} shipments={projectShips(opened.project)} rights={rights} reload={reload} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} close={() => setOpened(null)} />}
-    {opened?.kind === "noupd" && <NoUpdWindow shipment={latestOf(opened.shipment)} onStale={reload} mutate={mutate} close={() => setOpened(null)} />}
-    {opened?.kind === "bare" && <ShipWithoutDataWindow shipment={latestOf(opened.shipment)} gaps={latestOf(opened.shipment).missing_ship} onStale={reload} mutate={mutate} close={() => setOpened(null)} />}
+    {opened?.kind === "pack" && <PackWindow forShipment={opened.shipmentId} aimed={opened.aimed} onOpenShipment={openOverPack} project={opened.project} rows={projectRows(opened.project)} shipments={projectShips(opened.project)} rights={rights} reload={reload} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} close={() => setOpened(null)} />}
+    {opened?.kind === "noupd" && <NoUpdWindow shipment={latestOf(opened.shipment)} onStale={reload} report={report} close={() => setOpened(null)} />}
+    {opened?.kind === "bare" && <ShipWithoutDataWindow shipment={latestOf(opened.shipment)} gaps={latestOf(opened.shipment).missing_ship} onStale={reload} report={report} close={() => setOpened(null)} />}
     {header === "printer" && <PrintSetupWindow kind="intake" readOnly={!canAct(principal, "warehouse")} close={() => setHeader(null)} />}
     {header === "good" && <FinishedStockIntakeWindow onPrintLabel={printLabel} onSaved={reload} close={() => setHeader(null)} />}
     {header === "request" && <ShipmentRequestWindow reload={reload} close={() => setHeader(null)} onDone={(done, shipment) => { setError(""); setResult({ ...done, open: shipment?.id }); }} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} />}

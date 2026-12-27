@@ -75,7 +75,7 @@ function useNoScanPress() {
   }, []);
 }
 
-export function PackWindow({ project, rows, shipments, rights, reload, close, onPrintLabel, onOpenShipment, forShipment }: {
+export function PackWindow({ project, rows, shipments, rights, reload, close, onPrintLabel, onOpenShipment, forShipment, aimed }: {
   project: string; rows: IntakeRow[]; shipments: DispatchShipment[]; rights: CardRights;
   reload: () => Promise<void> | void; close: () => void;
   /** ГРН в таблице — ссылка на печать этикетки; без неё — просто текст. */
@@ -84,6 +84,8 @@ export function PackWindow({ project, rows, shipments, rights, reload, close, on
   onOpenShipment: (shipment: DispatchShipment) => void;
   /** id отправки, из меню которой открыли окно: добавляют в неё и ни в какую другую, а что добавить — отмечает человек. */
   forShipment?: string;
+  /** Окно уже открыто, а его снова позвали с карточки отправки: число растёт — «Куда упаковать» встаёт на `forShipment`. */
+  aimed?: number;
 }) {
   const { busy, error, notice, said: acted, mutate } = useMutate(reload);
   // Новая попытка упаковки убирает зелёное «Упаковано…» прошлой, даже если её отказал сам экран, а не сервер.
@@ -108,7 +110,7 @@ export function PackWindow({ project, rows, shipments, rights, reload, close, on
         <button type="button" className="win-x" data-window-close="" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
       <Banners error={error} notice={notice === dismissed ? "" : notice} said={[...acted, ...said]} />
       {candidates.length > 0 || started
-        ? <PackForm project={project} candidates={candidates} shipments={shipments} rights={rights} busy={busy} mutate={mutate} reload={reload} onPrintLabel={onPrintLabel} onAttempt={() => setDismissed(notice)} onDirty={setDirty} onNothing={setNothing} onStarted={setStarted} onSaid={setSaid} forShipment={forShipment}>{packed}</PackForm>
+        ? <PackForm project={project} candidates={candidates} shipments={shipments} rights={rights} busy={busy} mutate={mutate} reload={reload} onPrintLabel={onPrintLabel} onAttempt={() => setDismissed(notice)} onDirty={setDirty} onNothing={setNothing} onStarted={setStarted} onSaid={setSaid} forShipment={forShipment} aimed={aimed}>{packed}</PackForm>
         : <div className="pack-body"><div className="empty">Принятого и не упакованного по проекту нет.</div>{packed}</div>}
     </section>
   </PageWindow>;
@@ -122,10 +124,10 @@ type PackStep = "Короба" | "Данные отправки" | "PL" | "DN";
 /** Доставка, с которой нажали «Упаковать»: что дали КБ или отправка, чьи записи справочника, что подставлено от заказчика. */
 interface Collected { given: Partial<DeliveryValues> | undefined; stored: RecordIds; usual: Partial<DeliveryDraft> }
 
-function PackForm({ project, candidates, shipments, rights, busy, mutate, reload, onPrintLabel, onAttempt, onDirty, onNothing, onStarted, onSaid, forShipment, children }: {
+function PackForm({ project, candidates, shipments, rights, busy, mutate, reload, onPrintLabel, onAttempt, onDirty, onNothing, onStarted, onSaid, forShipment, aimed, children }: {
   project: string; candidates: IntakeRow[]; shipments: DispatchShipment[]; rights: CardRights; busy: string; mutate: Mutate;
   reload: () => Promise<void> | void; onPrintLabel?: (grn: string) => void; onAttempt: () => void; onDirty: (dirty: boolean) => void; onNothing: (nothing: boolean) => void;
-  onStarted: (started: boolean) => void; onSaid: (said: string[]) => void; forShipment?: string;
+  onStarted: (started: boolean) => void; onSaid: (said: string[]) => void; forShipment?: string; aimed?: number;
   /** Шаг 4 — под полями, над закреплённой строкой действий. */
   children?: ReactNode;
 }) {
@@ -144,6 +146,8 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
   const [refreshFailed, setRefreshFailed] = useState(false);
   // «Куда упаковать»: null — по умолчанию (последняя открытая отправка проекта с той же доставкой), "new" — новая.
   const [choice, setChoice] = useState<string | null>(forShipment ?? null);
+  // Позвали с карточки другой отправки: набранное остаётся, адрес — её, а не прежний выбор.
+  useEffect(() => { if (forShipment) setChoice(forShipment); }, [forShipment, aimed]);
   // Ключ повтора живёт до успеха: повтор после обрыва связи вернёт уже заведённую отправку, а не заведёт вторую.
   const packKey = useRef(crypto.randomUUID());
   const packSignature = useRef("");
@@ -433,6 +437,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
           {noUpd && <span className="tone-warn">без УПД</span>}
           {open.length > 0 && <span className="tone-warn">не внесено: {open.join(", ")}</span>}</>
           : <span className="muted">Отметьте КБ и укажите, сколько упаковать</span>}
+        {own && target && !pending && <span role="status">добавится в {docName(target)}</span>}
         {problem && <span className="tone-danger" role="alert">{problem}</span>}</span>
       {targets.length > 0 && <label className="pack-into">Куда упаковать
         <select className="pack-input" aria-label="Куда упаковать" value={target?.id ?? "new"} disabled={Boolean(busy) || Boolean(pending)}
