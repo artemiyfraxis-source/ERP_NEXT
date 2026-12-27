@@ -83,4 +83,8 @@
 .delivery-fields.wide-grid .delivery-options { right: auto; width: max(100%, 280px); }
 @media (max-width: 640px) { .delivery-fields.delivery-wide { grid-template-columns: minmax(0, 1fr); } .delivery-fields.wide-grid .delivery-options { right: 0; width: auto; } }
 @media (pointer: coarse) { .delivery-record, .delivery-pick { min-height: 44px; } .delivery-record button { width: 40px; height: 40px; } .delivery-options > li { padding: 10px 8px; } .delivery-head .link-button { min-height: 40px; margin-block: -10px; } .delivery-owner a { padding-block: 10px; margin-block: -10px; } }
+.dispatch-card > .page-head { flex-flow: row nowrap; align-items: flex-start; }
+.dispatch-card > .page-head h2 { flex: 1 1 auto; min-width: 0; }
+.dispatch-card > .page-head .win-x { flex: none; }
+.kb-loss { margin: 12px 0 0; }
 .dispatch-card .dispatch-actions { justify-content: flex-end; }

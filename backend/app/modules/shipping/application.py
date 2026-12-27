@@ -1457,7 +1457,8 @@ def _settle_own_delivery(before: ProjectAddressee, after: ProjectAddressee, acto
     позже груз уехал бы по ним; что было — в событии журнала КБ. Остальное своё остаётся, ответ называет КБ: груз уедет по нему, а не по карточке."""
     if not any(getattr(before, key) != getattr(after, key) for key in ("terms", *PICKUP_HIDES)):
         return []
-    dropped, own = [], {}
+    dropped, own = {}, {}
+    named = lambda keys: ", ".join(OWN_DELIVERY_LABELS[key] for key in keys)  # noqa: E731
     for item in uow.item_addressees.for_project(after.project):
         held = [key for key in item.own_delivery() if getattr(item, key) != getattr(after, key)]
         if item.terms_under(after.terms) == DeliveryTerms.PICKUP:
@@ -1467,11 +1468,11 @@ def _settle_own_delivery(before: ProjectAddressee, after: ProjectAddressee, acto
                 _audit(item_addressee_id(item.project, item.item_index), "shipping.item_addressee_set", actor, now, {
                     "project": item.project, "item_index": item.item_index, "version": cleared.version, "overridden": sorted(cleared.overridden),
                     "reason": "проект переведён на самовывоз", **_before_after(item, cleared, PICKUP_HIDES)}, uow)
-                dropped.append(item.item_index)
+                dropped.setdefault(named(item.own_delivery()), []).append(item.item_index)
         elif held:
-            own.setdefault(", ".join(OWN_DELIVERY_LABELS[key] for key in held), []).append(item.item_index)
-    return [*([f"Самовывоз: свои адрес и перевозчик убраны у {', '.join(dropped)}"] if dropped else []),
-            *(f"Своя доставка остаётся у {', '.join(items)}: {what}" for what, items in own.items())]
+            own.setdefault(named(held), []).append(item.item_index)
+    return [*(f"Самовывоз: убрано своё у {', '.join(items)} — {what}" for what, items in dropped.items()),
+            *(f"Своя доставка остаётся у {', '.join(items)} — {what}" for what, items in own.items())]
 
 
 def _delivery_line(text: Mapping[str, object], fields: Sequence[str]) -> str:

@@ -45,7 +45,7 @@ describe("Данные отправки", () => {
     await open();
     fireEvent.change(screen.getByLabelText("Получатель"), { target: { value: "Петров" } });
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-    await screen.findByText("Данные отправки сохранены");
+    await screen.findByText("Данные доставки сохранены");
     expect(calls.find((call) => call.method === "PUT")!.body).toEqual({ project: "591К.3", version: 2, contact: "Петров" });
   });
   it("телефон при потере фокуса приводится к +7 XXX XXX-XX-XX", async () => {
@@ -55,7 +55,7 @@ describe("Данные отправки", () => {
     fireEvent.blur(phone);
     expect(phone.value).toBe("+7 903 111-22-33");
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-    await screen.findByText("Данные отправки сохранены");
+    await screen.findByText("Данные доставки сохранены");
     expect(calls.find((call) => call.method === "PUT")!.body).toMatchObject({ phone: "+7 903 111-22-33" });
   });
 
@@ -78,7 +78,7 @@ describe("Данные отправки", () => {
     expect(screen.getByLabelText("№ УПД")).toHaveValue("523");
     expect(screen.getByLabelText("Адрес доставки")).toHaveValue("Тула");
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-    await screen.findByText("Данные отправки сохранены");
+    await screen.findByText("Данные доставки сохранены");
     expect(calls.filter((call) => call.method === "PUT").map((call) => call.body)).toEqual([
       { project: "591К.3", version: 2, upd_url: "/api/shipping/files/f1", upd_type: "ЭДО" },
       { project: "591К.3", version: 3, upd_number: "523", upd_date: "2026-11-03", shipping_point: "Тула", receiver: "ООО Получатель" },
@@ -118,7 +118,7 @@ describe("Данные отправки", () => {
     expect(screen.queryByLabelText("Адрес доставки")).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "+7 900 000-00-00" } });
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-    await screen.findByText("Данные отправки сохранены");
+    await screen.findByText("Данные доставки сохранены");
     expect(calls.find((call) => call.method === "PUT")!.body).toEqual({ project: "591К.3", version: 2, phone: "+7 900 000-00-00" });
     expect(stored.terms).toBe("САМОВЫВОЗ");
   });
@@ -129,9 +129,13 @@ describe("Данные отправки", () => {
     expect(screen.getByLabelText("Перевозчик")).toHaveValue("СДЭК");
     fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "САМОВЫВОЗ" } });
     expect(screen.queryByLabelText("Адрес доставки")).not.toBeInTheDocument();
+    // Передумал — прежний перевозчик на месте, менять нечего.
+    fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "ДОСТАВКА ТК" } });
+    expect(screen.getByLabelText("Перевозчик")).toHaveValue("СДЭК");
+    fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "САМОВЫВОЗ" } });
     await waitFor(() => expect(screen.getByRole("button", { name: "Сохранить" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-    await screen.findByText("Данные отправки сохранены");
+    await screen.findByText("Данные доставки сохранены");
     expect(calls.find((call) => call.method === "PUT")!.body).toEqual({ project: "591К.3", version: 2, terms: "САМОВЫВОЗ" });
     fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "ДОСТАВКА ТК" } });
     expect(await screen.findByLabelText("Адрес доставки")).toHaveValue("Москва");
@@ -152,7 +156,7 @@ describe("Данные отправки", () => {
     answer(json({ items: [kb("КБ1", { shipping_point: "Пермь" }), kb("КБ2", { terms: "ДОСТАВКА ТК", shipping_point: "Пермь" }), kb("КБ3", { shipping_point: "Клин", carrier: "" }), kb("КБ4", { phone: "1" })] }));
     expect(await screen.findByText("У КБ1, КБ3 свой адрес — при самовывозе он будет убран")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-    await screen.findByText("Данные отправки сохранены");
+    await screen.findByText("Данные доставки сохранены");
     expect(calls.find((call) => call.method === "PUT")!.body).toEqual({ project: "591К.3", version: 2, terms: "САМОВЫВОЗ" });
   });
 
@@ -190,7 +194,7 @@ describe("Данные отправки", () => {
     await open();
     fireEvent.change(screen.getByLabelText("Адрес доставки"), { target: { value: "Тула, ул. Ленина 1" } });
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-    await screen.findByText("Данные отправки сохранены");
+    await screen.findByText("Данные доставки сохранены");
     expect(calls.find((call) => call.method === "PUT")!.body).toEqual({ project: "591К.3", version: 2, shipping_point: "Тула, ул. Ленина 1" });
   });
 
@@ -291,7 +295,7 @@ describe("Данные отправки", () => {
     expect(screen.getByLabelText("Телефон")).toHaveValue("+7 900 123-45-67");
     expect(screen.getByLabelText("Адрес доставки")).toHaveValue("Москва");
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-    await screen.findByText("Данные отправки сохранены");
+    await screen.findByText("Данные доставки сохранены");
     expect(calls.find((call) => call.method === "PUT")!.body).toEqual({ project: "591К.3", version: 2, phone: "+7 900 123-45-67" });
   });
 });

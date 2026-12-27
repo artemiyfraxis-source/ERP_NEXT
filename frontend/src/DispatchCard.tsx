@@ -94,7 +94,8 @@ export function DispatchFields({ project, draft, onChange, editable, card, onCar
   return <>
     <DeliveryFields className="wide-grid" values={draft} stored={{ phone: card?.phone ?? "" }} disabled={!editable} suffix={suffix} noUpd directory={directory}
       hide={[...(hideAddress ? ["shipping_point" as const] : []), ...(hideUpd ? ["upd_type" as const] : [])]}
-      onChange={(patch) => onChange({ ...draft, ...patch })} />
+      // «Самовывоз» перевозчиком — метка общего поля: выбранный раньше перевозчик ждёт в черновике и возвращается со способом.
+      onChange={(patch) => onChange({ ...draft, ...patch, ...(patch.carrier === PICKUP_CARRIER && draft.carrier ? { carrier: draft.carrier } : {}) })} />
     {!hideUpd && draft.upd_type && draft.upd_type !== "БЕЗ УПД" && <div className="delivery-fields wide-grid dispatch-upd-fields">
       <div className="delivery-field"><label><span className="delivery-label">№ УПД</span><input aria-label={`№ УПД${suffix}`} maxLength={255} value={draft.upd_number} disabled={!editable} onChange={(event) => onChange({ ...draft, upd_number: event.target.value })} /></label></div>
       <div className="delivery-field"><label><span className="delivery-label">Дата УПД</span><input aria-label={`Дата УПД${suffix}`} type="date" value={draft.upd_date} disabled={!editable} onChange={(event) => onChange({ ...draft, upd_date: event.target.value })} /></label></div>
@@ -152,7 +153,7 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
     try {
       const result = await intakeApi.saveDispatch({ project, version: data?.version ?? 0, ...withRecords(changedDispatch(draft, data), records) });
       directory.reset();
-      setData(result.addressee); setDraft(dispatchDraft(result.addressee)); setSaved({ done: "Данные отправки сохранены", said: serverWords(result) });
+      setData(result.addressee); setDraft(dispatchDraft(result.addressee)); setSaved({ done: "Данные доставки сохранены", said: serverWords(result) });
       onSaved?.();
     } catch (reason) {
       directory.refused(reason);

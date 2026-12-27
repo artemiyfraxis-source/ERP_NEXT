@@ -30,10 +30,10 @@ export function usePickupLoss(project: string, terms: string, stored: string): {
   }, [project, turning]);
   if (!turning) return { checking: false, note: null };
   if (items === null) return { checking: true, note: null };
-  if (items === "failed") return { checking: false, note: <p className="warning-inline" role="status">Не удалось проверить доставку КБ: свои адрес и перевозчик при самовывозе будут убраны</p> };
+  if (items === "failed") return { checking: false, note: <p className="warning-inline kb-loss" role="status">Не удалось проверить доставку КБ: свои адрес и перевозчик при самовывозе будут убраны</p> };
   const losing = items.filter((item) => !isOwn(item, "terms") && (item.overrides?.shipping_point || item.overrides?.carrier));
   if (!losing.length) return { checking: false, note: null };
   const what = losing.every((item) => !item.overrides.carrier) ? "свой адрес" : losing.every((item) => !item.overrides.shipping_point) ? "свой перевозчик" : "свои адрес и перевозчик";
-  return { checking: false, note: <p className="warning-inline" role="status">
+  return { checking: false, note: <p className="warning-inline kb-loss" role="status">
     У {losing.map((item) => item.item_index).join(", ")} {what} — при самовывозе {what === "свои адрес и перевозчик" ? "они будут убраны" : "он будет убран"}</p> };
 }

@@ -476,7 +476,7 @@ def test_a_hand_edit_of_the_card_moves_a_packed_shipment_as_before(env):
     _customer, shipment = gathered(client, sessions)
     inheriting(sessions, **PAPERS["packed"])
     answer = save_card(client, version=1, shipping_point="г. Тула, ул. Другая, д. 4")
-    assert answer.json()["warnings"] == ["Своя доставка остаётся у КБ1: адрес доставки"] and shipment_of(client, shipment["id"])["shipping_point"] == "г. Тула, ул. Другая, д. 4"
+    assert answer.json()["warnings"] == ["Своя доставка остаётся у КБ1 — адрес доставки"] and shipment_of(client, shipment["id"])["shipping_point"] == "г. Тула, ул. Другая, д. 4"
 
 
 def test_packing_into_a_shipment_just_frozen_is_not_a_version_conflict(env):

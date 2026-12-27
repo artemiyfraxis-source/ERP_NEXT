@@ -117,7 +117,7 @@ def test_the_projects_pickup_takes_the_kbs_own_addresses_with_it_and_says_so(env
     save(client, fields={"shipping_point": PERM, "carrier": "ПЭК", "contact": "Петров Пётр"})
     save(client, "КБ2", fields={"terms": "ДОСТАВКА ТК", "shipping_point": PERM, "carrier": "Деловые линии"})  # своя доставка — остаётся
     said = card(client, terms="САМОВЫВОЗ")["warnings"]
-    assert said == ["Самовывоз: свои адрес и перевозчик убраны у КБ1", "Своя доставка остаётся у КБ2: адрес доставки, перевозчик, способ доставки"]
+    assert said == ["Самовывоз: убрано своё у КБ1 — адрес доставки, перевозчик", "Своя доставка остаётся у КБ2 — адрес доставки, перевозчик, способ доставки"]
     one, two = item_row(sessions), item_row(sessions, "КБ2")
     assert (one.version, one.shipping_point, one.override_fields) == (2, "", "contact")
     assert (two.version, two.shipping_point, two.carrier) == (1, PERM, "Деловые линии")
@@ -144,7 +144,7 @@ def test_stored_hidden_addresses_are_named_and_never_repaired_by_themselves(env)
         session.commit()
     assert card(client, note="комментарий")["warnings"] == []
     assert item_row(sessions).shipping_point == PERM
-    assert card(client, **FULL)["warnings"] == ["Своя доставка остаётся у КБ1: адрес доставки, перевозчик"]
+    assert card(client, **FULL)["warnings"] == ["Своя доставка остаётся у КБ1 — адрес доставки, перевозчик"]
     assert item_row(sessions).shipping_point == PERM
     # Снять можно одним действием: «как в проекте».
     assert save(client, version=1, inherit=["shipping_point", "carrier"]).status_code == 200
