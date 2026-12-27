@@ -84,6 +84,11 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
   const [selected, setSelected] = useState(initialSerial);
   // Изделие открывается своим окном на месте карточки (`QcItemWindow`) — тем же, что с доски; ссылка с изделием — сразу им.
   const [itemOpen, setItemOpen] = useState(Boolean(initialSerial));
+  // Замер с панели ВАЦ записан, пока окно изделия открыто, — оно перечитывается вместе с карточкой.
+  const [refresh, setRefresh] = useState(0);
+  // «Измерить» / «Перемерить» в окне изделия: ВАЦ целится в него, что бы ни стояло следующим в очереди, — пока его замер не
+  // записан (`seen` — сколько их было) или контролёр не открыл другое.
+  const [aim, setAim] = useState<{ serialId: string; seen: number } | null>(null);
   const [deciding, setDeciding] = useState<TaskItem | null>(null);
   const [upload, setUpload] = useState<{ overview: VswrTaskOverview; serialId: string; capture: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -115,7 +120,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
   }
   useEffect(() => { void load(); }, [taskId]);
 
-  const changed = async () => { await load(); await onChanged(); };
+  const changed = async () => { await load(); setRefresh((value) => value + 1); await onChanged(); };
 
   async function passport(item: TaskItem) {
     if (!card) return;
@@ -204,10 +209,12 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
   }
 
   /** Плитка: КБ по изделиям — окно изделия; партия по изделиям не решается — плитка только выбирает, что мерить. */
-  function openItem(serialId: string) { setSelected(serialId); setItemOpen(Boolean(card?.items_mode)); }
+  function openItem(serialId: string) { setAim(null); setSelected(serialId); setItemOpen(Boolean(card?.items_mode)); }
 
   const title = card ? taskTitle(card.task) : "задание";
-  const next = card ? nextToMeasure(card, selected) : null;
+  const measuredTimes = (serialId: string) => card?.measurements.filter((entry) => entry.serial_id === serialId).length ?? 0;
+  const aimed = aim && measuredTimes(aim.serialId) === aim.seen ? card?.items.find((item) => item.serial_id === aim.serialId) ?? null : null;
+  const next = aimed ?? (card ? nextToMeasure(card, selected) : null);
   const measures = Boolean(card?.vswr && card.vswr.mode !== "none");
   // Выборка «1 из N»: паспорт изделия вне выборки — по записанному замеру выборки партии (как в прежних «Замерах КСВН»).
   const sampleMeasured = Boolean(card?.items.some((item) => item.in_sample && item.vswr));
@@ -309,7 +316,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
           })}
         </div>
         {measures && canQuality && <div className="qc-task-next">
-          {next ? <span>Следующее: <button type="button" className="link-button tabular" onClick={() => openItem(next.serial_id)}>{itemNumber(next)}</button></span>
+          {next ? <span>{aimed ? "ВАЦ запишет замер изделию:" : "Следующее:"} <button type="button" className="link-button tabular" onClick={() => openItem(next.serial_id)}>{itemNumber(next)}</button>{aimed && aimed.state !== "waiting" && aimed.state !== "open" && <span className="muted"> · {aimed.state_name}</span>}</span>
             : <span className="muted">{nothingToMeasure(card)}</span>}
         </div>}
         {measures && <QcVnaPanel taskId={card.task.id} canEdit={canQuality} onMeasured={() => void changed()}
@@ -322,8 +329,8 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
       </>}
     </div>
     {itemOpen && selected && card?.items_mode && <QcItemWindow replace serialId={selected} canQuality={canQuality} instruments={instruments} instrumentsError={instrumentsError}
-      sampleOf={card.items.find((item) => item.serial_id === selected)?.sample_of ?? ""} deadlineOf={deadlineOf} onOpenProject={onOpenProject} onSerial={setSelected}
-      close={() => setItemOpen(false)} onChanged={changed} onMeasure={measures ? () => { setItemOpen(false); toVna.current = true; } : undefined} />}
+      sampleOf={card.items.find((item) => item.serial_id === selected)?.sample_of ?? ""} deadlineOf={deadlineOf} onOpenProject={onOpenProject} onSerial={setSelected} refreshKey={refresh}
+      close={() => setItemOpen(false)} onChanged={changed} onMeasure={measures ? () => { setAim({ serialId: selected, seen: measuredTimes(selected) }); setItemOpen(false); toVna.current = true; } : undefined} />}
     {deciding && card && <QcDecisionWindow group={{ key: `task:${card.task.id}`, column: "rejected", kind: "items", task: card.task, control: "",
       handed_at: null, vswr: null, items: [deciding] }} item={deciding} busy={busy} error={error}
       close={() => { if (!busy) setDeciding(null); }} submit={decide} />}

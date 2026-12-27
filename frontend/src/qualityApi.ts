@@ -7,7 +7,8 @@ export type QcItemState = "waiting" | "open" | "rework" | "rejected" | "rejected
 export type QcColumn = "waiting" | "rework" | "rejected" | "accepted";
 export type QcDisposition = "Доработка" | "Списание" | "Использовать как есть";
 
-export interface QcTaskRef { id: string; number: string; project: string; item: string; name: string; quantity: number; version?: number }
+/** `cancelled` — только у группы доски: задание отменено, в проектах доски его нет, а брак по нему ещё ждёт решения. */
+export interface QcTaskRef { id: string; number: string; project: string; item: string; name: string; quantity: number; version?: number; cancelled?: boolean }
 
 /** Дефект последней попытки изделия (брак / доработка): код СТО (null — свой текст), название, класс, где и что именно. */
 export interface QcItemDefect { code: string | null; name: string; class: string | null; location: string }
@@ -281,6 +282,8 @@ export interface QcRejectionRow {
   task_id?: string; project?: string; item_index?: string;
   /** КБ принимается ОТК по изделиям: действий по коробке нет — решение по изделию в карточке изделия. */
   by_items?: boolean;
+  /** Кто забраковал (решил — `decision.decided_by`); задание отменено. Старый сервер не шлёт. */
+  inspector?: string; cancelled?: boolean;
   /** Коробки R «Сдать после доработки» (без коробки допуска «как есть»); `inspected` — ОТК её уже проверил (отменить
    *  сдачу нельзя); `version` — версия коробки для отмены сдачи. */
   rework_boxes?: Array<{ id: string; number: string; code?: string | null; version?: number; inspected: boolean }>;

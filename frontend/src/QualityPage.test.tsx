@@ -691,6 +691,7 @@ it("opens one and the same item view from the board, the task card, the link and
   const item = { serial_id: "s1", position: 1, serial_number: "ПЗ-0009-0001", factory_number: "FRX.591К.3.КБ1.1", short: ".КБ1.1", state: "rejected", state_name: "Брак — решение", attempt: 1, version: 0,
     review_version: 1, reason: "", defect_number: "Б-000004-2", defect_character: "", defect_description: "", defects: [{ code: null, name: "Царапина", class: null, location: "гайка" }],
     decided_at: "2026-12-26T20:54:00+01:00", inspector: "Лебедева О.", disposition: null, act_reference: "", disposed_by: "", disposed_at: null };
+  const other = { ...item, serial_id: "s2", position: 2, factory_number: "FRX.591К.3.КБ1.2", short: ".КБ1.2", defect_number: "Б-000005-9" };
   const etk = { item_index: "КБ1", product_name: "", revision: 1, current_revision: 1 };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
@@ -699,9 +700,9 @@ it("opens one and the same item view from the board, the task card, the link and
       projects: [{ key: normalizeProjectNumber(task.project), project: task.project, customer: "", deadline: "2027-01-07", last_handed_at: null, active: true, counts,
         kbs: [{ task_id: "t9", task_number: task.number, kb: "КБ1", item: task.item, name: task.name, quantity: 1, handed_at: null, control: "", escalated: false, vswr_mode: "none", vswr_norm: null, batch: false,
           counts, last_accepted_at: null, done: false }] }] });
-    if (path === "/api/production/qc/items/s1") return json({ item: { ...item, task, etk, handed_at: null, status: "Брак", can_check: false, blocked: "", state_label: "Брак" }, checks: [], vswr: null, measurements: [],
+    if (path.startsWith("/api/production/qc/items/")) return json({ item: { ...(path.endsWith("/s2") ? other : item), task, etk, handed_at: null, status: "Брак", can_check: false, blocked: "", state_label: "Брак" }, checks: [], vswr: null, measurements: [],
       attempts: [], instruments: [], defects: [], sto: { designation: "СТО ФРАК-001-2026", revision: "3", title: "" }, machine: { vna: false, analyser_id: null, link: "" } });
-    if (path === "/api/production/qc/tasks/t9") return json({ task, etk, control: "", handed_at: null, items_mode: true, norm: null, vswr: null, items: [{ ...item, in_qc: true, in_sample: false, vswr: null }],
+    if (path === "/api/production/qc/tasks/t9") return json({ task, etk, control: "", handed_at: null, items_mode: true, norm: null, vswr: null, items: [item, other].map((one) => ({ ...one, in_qc: true, in_sample: false, vswr: null })),
       without_numbers: 0, measurements: [] });
     if (path === "/api/production/qc/rejections") return json({ rejections: [] });
     if (path === "/api/production/instruments") return json({ instruments: [] });
@@ -713,7 +714,7 @@ it("opens one and the same item view from the board, the task card, the link and
 
   render(<QualityPage principal={{ ...qc, permissions: { ...qc.permissions, production: "edit" } }} />);
   fireEvent.click(await screen.findByRole("tab", { name: /Брак и доработка/ }));
-  fireEvent.click(await screen.findByRole("row", { name: "Брак Б-000004-2 · Ждёт решения" }));
+  fireEvent.click(await screen.findByRole("row", { name: "Брак Б-000004-2 · Брак — решение" }));
   let shown = await itemWindow();
   expect(await why(shown)).toHaveTextContent(WHY);
   expect(shown).toHaveTextContent("Срок отгрузки 07.01");
@@ -722,11 +723,19 @@ it("opens one and the same item view from the board, the task card, the link and
   const project = await screen.findByRole("dialog", { name: "ОТК · проект 591К.3" });
   expect(await why(project)).toHaveTextContent(WHY);
   expect(screen.queryByRole("dialog", { name: "ОТК · FRX.591К.3.КБ1.1" })).toBeNull();
+  // Контролёр взял в окне проекта другое изделие — дальше «Проект» обязан вернуть к тому, из чьего окна нажат.
+  fireEvent.click(within(project).getByRole("row", { name: /КБ1\.2/ }));
+  await waitFor(() => expect(project).toHaveTextContent("Б-000005-9"));
   // Из карточки задания — тем же окном на её месте.
   fireEvent.click(within(project).getByRole("button", { name: "Карточка задания КБ1" }));
   fireEvent.click(await screen.findByRole("button", { name: "FRX.591К.3.КБ1.1 — брак" }));
   shown = await itemWindow();
   expect(await why(shown)).toHaveTextContent(WHY);
+  fireEvent.click(within(shown).getByRole("button", { name: "591К.3" }));
+  const again = await screen.findByRole("dialog", { name: "ОТК · проект 591К.3" });
+  expect(within(again).getByRole("row", { name: /КБ1\.1/ })).toHaveAttribute("aria-selected", "true");
+  expect(await why(again)).toHaveTextContent(WHY);
+  expect(again).not.toHaveTextContent("Б-000005-9");
   cleanup();
   window.history.replaceState({}, "", "/?section=quality&item=s1");
   render(<QualityPage principal={qc} />);

@@ -616,7 +616,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
             {entry.defect_number ? ` · ${entry.defect_number} ${entry.defect_character}` : ""}{entry.disposition ? ` · решение: ${entry.disposition}` : ""}</li>)}</ul>
         </details>}
         {!folded && <div className="qci-foot">
-          {accepted ? <span className="qci-hint">Изделие принято {formatMoment(item.decided_at)}{item.inspector ? ` · ${item.inspector}` : ""}</span> : <>
+          {accepted ? <span className="qci-hint">Изделие принято {formatMoment(item.decided_at)}{item.inspector ? ` · ${item.inspector}` : ""}{item.reason && !item.defect_number ? ` · ${item.reason}` : ""}</span> : <>
             {/* Вне выборки «Годно» нет (примет образец); «Брак» и «На доработку» остаются — они переводят партию на сплошной контроль. */}
             {editable && <button type="button" className="secondary qci-reject" disabled={busy} onClick={() => setRejecting(true)}>Брак…</button>}
             {editable && <button type="button" className="secondary" disabled={busy} onClick={() => setReturning(true)}>На доработку…</button>}
@@ -665,7 +665,8 @@ function ItemFacts({ item, deadline, onOpenProject }: { item: QcItemCard["item"]
 function ItemVerdict({ item }: { item: QcItemCard["item"] }) {
   const checking = item.state === "waiting" || item.state === "open";
   const last = checking ? item.before_rework ?? item : item;
-  const text = rejectText(last) || last.reason;
+  // У принятого причина решения («принято партией …») — не брак: она стоит внизу, у «Изделие принято».
+  const text = rejectText(last) || (item.state === "accepted" ? "" : last.reason);
   const decided = !checking && item.state !== "accepted" && Boolean(item.inspector || item.decided_at);
   if (!last.defect_number && !text && !decided) return null;
   const bad = item.state === "rejected" || item.state === "rejected_batch" || item.state === "scrapped";

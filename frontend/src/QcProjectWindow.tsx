@@ -205,7 +205,7 @@ function BatchTable({ kb, waiting, history, picked, onPick, allWaiting = false }
  *  закреплённой нижней строке. Окна действий (брак, доработка, «Принять партию», замеры, карточка задания) встают на место
  *  этого окна и возвращают в него (стандарт окон 09.12.2026 §3); поверх — только подтверждение.
  *  Правила приёмки — на сервере: окно показывает его отказы словами. */
-export function QcProjectWindow({ project, board, canQuality, highlight = "", highlightTask = "", refreshed = null, notice = "", close, onOpenTask, onOpenBatch, onChanged,
+export function QcProjectWindow({ project, board, canQuality, highlight = "", highlightTask = "", highlightRun = 0, refreshed = null, notice = "", close, onOpenTask, onOpenBatch, onChanged,
   instruments = [], instrumentsError = false, boxPane, onPick, hidden = false, highlightBox = null }: {
   project: QcProject;
   board: QcBoard;
@@ -214,6 +214,8 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   highlight?: string;
   /** Задание (КБ) этого изделия — чтобы сразу выбрать его КБ. */
   highlightTask?: string;
+  /** Который по счёту переход к изделию: тот же номер второй раз — снова выбрать его, хотя в окне успели взять другое. */
+  highlightRun?: number;
   /** Задание, в карточке которого только что что-то изменили: его КБ перечитывается. */
   refreshed?: { taskId: string; n: number } | null;
   close: () => void;
@@ -284,7 +286,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
     if (!highlight) return;
     if (highlightTask && project.kbs.some((entry) => entry.task_id === highlightTask)) enterKb(highlightTask);
     pickRun.current += 1; setPicked({ kind: "serial", id: highlight });
-  }, [highlight, highlightTask]);
+  }, [highlight, highlightTask, highlightRun]);
   // Коробка со скана доски ищется, пока не найдена или контролёр не выбрал сам (`soughtDone`).
   const [soughtDone, setSoughtDone] = useState<typeof highlightBox>(null);
   const sought = highlightBox && highlightBox !== soughtDone ? highlightBox : null;

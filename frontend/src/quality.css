@@ -128,19 +128,25 @@
    ширину; уже 1500 — тесные отступы, до трёх строк текста, кто и когда — в две строки. Не помещается — прокрутка в рамке. */
 .qcb-bar .qcb-filters { margin: 0; }
 .qcb-filters b { margin-left: 4px; }
+/* «Решено» в «Открытые» не входит — стоит отдельно, контуром. */
+.qcb-filters .calendar-chip.apart { margin-left: 12px; }
+.qcb-filters .calendar-chip.apart:not(.active) { background: transparent; box-shadow: inset 0 0 0 1px var(--border); }
 .qcb-defects td.qcb-long { width: 22%; max-width: none; }
 .qcb-defects td.qcb-long.place { width: 26%; }
 .qcb-defects td.it { min-width: 88px; max-width: 190px; white-space: normal; overflow-wrap: anywhere; line-height: 1.3; }
 .qcb-defects th.act { text-align: right; }
 .qcb-defects td.act .in { display: inline-flex; align-items: center; gap: 4px; }
 .qcb-defects .status-chip { height: auto; min-height: 20px; padding: 2px 8px; line-height: 1.25; white-space: normal; border-radius: 10px; }
+.qcb-defects .qcb-cancelled { display: block; margin-top: 2px; font-size: 12px; color: var(--muted-foreground); }
+/* Строка, которой нечего открыть (нет права решать): дефект весь, прочитать его больше негде. */
+.qcb-defects tr.still .qcb-long > span { display: block; }
 .qcb-defects tr.quiet > td { color: var(--muted-foreground); }
 .qcb-defects .qcb-tag.idle { padding: 0; }
 @media (max-width: 1500px) {
   .qcb-defects th, .qcb-defects td { padding-left: 6px; padding-right: 6px; }
   .qcb-defects td.qcb-long { min-width: 110px; }
   .qcb-defects .qcb-long > span { -webkit-line-clamp: 3; }
-  .qcb-defects td.now { min-width: 122px; }
+  .qcb-defects td.now { min-width: 130px; }
   .qcb-defects :is(td.who, td.when) { min-width: 64px; white-space: normal; line-height: 1.3; }
 }
 /* Штуки перед своим действием («Мои задания»): число и единица — слева, действие сразу за ними. */

@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.modules.production.api import _box_result, _execution, production_uow_factory, shipped_task_ids, techcards_uow_factory
 from app.modules.production.application import ConcurrentProductionUpdate
-from app.modules.production.domain import ProductionValidationError
+from app.modules.production.domain import ProductionStatus, ProductionValidationError
 from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.qc_checklist import ChecklistFacts, build_checklist, checklist_points, number_text
 from app.modules.production.qc_items import (
@@ -550,6 +550,12 @@ def _task_result(task) -> dict[str, Any]:
             "quantity": task.quantity, "version": task.version}
 
 
+def _board_task(task) -> dict[str, Any]:
+    """Задание группы доски. `cancelled` (ключ есть только у отменённого): в проектах доски такого задания нет, а брак по нему
+    ещё ждёт решения — экран говорит об этом в строке."""
+    return {**_task_result(task), **({"cancelled": True} if task.status is ProductionStatus.CANCELLED else {})}
+
+
 def _vswr_result(item: VswrMeasurement | None, instruments: dict[UUID, Any]) -> dict[str, Any] | None:
     if item is None:
         return None
@@ -679,7 +685,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
         document, otk = etk_of(task)
         handed = max((box.closed_at or box.created_at for box in task_boxes), default=None)
         control = " · ".join(part for part in (board_control(document), otk.board_text) if part)
-        base = {"task": _task_result(task), "control": control, "otk": otk.board_text, "handed_at": _iso(handed),
+        base = {"task": _board_task(task), "control": control, "otk": otk.board_text, "handed_at": _iso(handed),
                 "etk_unread": ETK_UNREAD_TEXT if task_id in unread_tasks else "",
                 "vswr": vswr_progress(document, serials, verdicts, otk)}
         by_items = board_items_mode(document, serials, reviewed)
@@ -719,7 +725,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
     for defect in defects:
         task = defect_tasks.get(defect.task_id)
         groups.append({"key": f"defect:{defect.id}", "column": "rejected", "kind": "defect", "items": [],
-                       "task": _task_result(task) if task else None, "control": "", "otk": "", "vswr": None, "handed_at": _iso(defect.created_at),
+                       "task": _board_task(task) if task else None, "control": "", "otk": "", "vswr": None, "handed_at": _iso(defect.created_at),
                        "defect": {"id": str(defect.id), "number": defect.number, "version": defect.version,
                                   "quantity": float(defect.quantity), "character": defect.character,
                                   "description": defect.description, "operator": operators.get(defect.operator_id, "")}})
@@ -727,7 +733,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
         box = rejection_boxes.get(rejection.box_id)
         task = defect_tasks.get(box.task_id) if box else None
         groups.append({"key": f"inspection:{rejection.id}", "column": "rejected", "kind": "box_reject", "items": [],
-                       "task": _task_result(task) if task else None, "control": "", "otk": "", "vswr": None,
+                       "task": _board_task(task) if task else None, "control": "", "otk": "", "vswr": None,
                        "handed_at": _iso(rejection.inspected_at),
                        "rejection": {"id": str(rejection.id), "defect_number": rejection.defect_number,
                                      "rejected": rejection.rejected, "character": rejection.defect_character,

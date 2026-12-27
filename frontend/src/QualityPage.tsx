@@ -80,10 +80,12 @@ export function QualityPage({ principal }: { principal: Principal }) {
   const [initialShowVswr] = useState(urlShowVswr);
   // Карточка проекта (владелец 07.12.2026): `?project=<код>` открывает её сразу; скан — с выделенным изделием.
   // `snapshot` — проект вне списка доски (задание КСВН, ещё не сданное в ОТК): карточка собрана на экране доски.
-  const [openProject, setOpenProject] = useState<{ code: string; serial: string; task?: string; snapshot?: QcProject; box?: SoughtBox; asked?: string } | null>(() => {
+  const [openProject, setOpenProject] = useState<{ code: string; serial: string; task?: string; snapshot?: QcProject; box?: SoughtBox; asked?: string; run?: number } | null>(() => {
     const code = new URLSearchParams(window.location.search).get("project");
     return code === null ? null : { code: normalizeProjectNumber(code), serial: "", asked: code.trim() };
   });
+  // Каждый переход в окно проекта — новый: оно снова выбирает названное изделие, даже если это то же, что в прошлый раз.
+  const projectRun = useRef(0);
   // Задание, в карточке которого что-то изменили: его КБ в карточке проекта перечитывается, остальные — только по своим данным.
   const [touched, setTouched] = useState<{ taskId: string; n: number } | null>(null);
   const [flow, setFlow] = useState(false);
@@ -169,7 +171,7 @@ export function QualityPage({ principal }: { principal: Principal }) {
   const deadlineOf = (code: string) => board?.projects?.find((entry) => entry.key === normalizeProjectNumber(code))?.deadline ?? null;
   /** Проект из шапки окна изделия: его окно с этим же изделием. */
   const toProject = (code: string, taskId: string, serialId: string) => {
-    setNotice(""); setOpenItem(""); setOpenTask(null); setOpenProject({ code: normalizeProjectNumber(code), serial: serialId, task: taskId, asked: code });
+    setNotice(""); setOpenItem(""); setOpenTask(null); setOpenProject({ code: normalizeProjectNumber(code), serial: serialId, task: taskId, asked: code, run: (projectRun.current += 1) });
   };
   const windowOpen = Boolean(openItem || openTask || batch || deciding || projectData);
   return <section className="page quality-page">
@@ -196,13 +198,13 @@ export function QualityPage({ principal }: { principal: Principal }) {
       initialShowVswr={initialShowVswr}
       flow={flow} onFlow={canQuality ? setFlow : undefined} itemOpen={Boolean(openItem || openTask)}
       onOpenTask={openSerialOrTask}
-      onOpenProject={(project, serial, task, box) => setOpenProject({ code: project.key, serial: serial ?? "", task, box, snapshot: project })}
+      onOpenProject={(project, serial, task, box) => setOpenProject({ code: project.key, serial: serial ?? "", task, box, snapshot: project, run: (projectRun.current += 1) })}
       onDecide={(group, item) => setDeciding({ group, item })} />}
     {/* Карточка задания, коробка, изделие или решение по браку, открытые из окна проекта, встают НА ЕГО МЕСТО (стандарт окон
         09.12.2026 §3): окно проекта спрятано, не закрыто — после них оно снова здесь, с тем же выбором и свежими данными. */}
     {board && projectData && <QcProjectWindow project={projectData} board={board} canQuality={canQuality} highlight={openProject?.serial ?? ""}
       hidden={Boolean(openTask || openItem || batch || deciding)}
-      highlightTask={openProject?.task ?? ""} highlightBox={openProject?.box} refreshed={touched} notice={notice} instruments={instruments} instrumentsError={instrumentsError}
+      highlightTask={openProject?.task ?? ""} highlightRun={openProject?.run} highlightBox={openProject?.box} refreshed={touched} notice={notice} instruments={instruments} instrumentsError={instrumentsError}
       close={() => setOpenProject(null)} onOpenTask={openSerialOrTask} onOpenBatch={(group) => { setNotice(""); setBatch(group); }} onChanged={reload}
       onPick={() => { setNotice(""); setError(""); }}
       boxPane={(group) => group.box && <QcWindow key={group.box.id} embedded box={group.box} task={group.task} instruments={instruments} busy={Boolean(busy)}

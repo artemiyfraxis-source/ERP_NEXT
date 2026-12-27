@@ -202,7 +202,7 @@ def test_accept_needs_every_required_check_and_a_passing_vswr_then_the_box_is_de
     assert {row["code"]: row["designation"] for row in defects}["5.8.1"] == "СТО ФРАК-003-2026"
     assert any(row["designation"] == "СТО ФРАК-001-2026" and row["code"].startswith("4.") for row in defects)
 
-    # Брак второго изделия: номер брака, колонка «Брак — решение»; партией коробку уже не принять.
+    # Брак второго изделия: номер брака, на доске — в «Брак и доработка»; партией коробку уже не принять.
     version = _pass_manual_checks(client, second, caliper)
     assert client.post("/api/production/vswr", json=_body(task, analyser, BAD, position=2)).status_code == 200
     rejected = _decide(client, second, version, "reject", defect_character="5.8.1 КСВН вне нормы",

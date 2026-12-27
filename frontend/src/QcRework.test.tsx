@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 import { QcBoardView } from "./QcBoard";
 import { defectPieces, defectRows, matchPiece, pieceCounts, QcDefectsTab, replaceOptions, reworkRows, rowActions, type DefectFilter, type ReworkRow } from "./QcRework";
+import cases from "./qcDefects.cases.json";
 import type { QcBoard, QcBoardGroup, QcCounts, QcProject, QcRejectionPiece, QcRejectionPieces, QcRejectionRow } from "./qualityApi";
 
 /* Вкладка «Брак и доработка» доски ОТК: коробки и изделия одной таблицей, у строки — её следующий шаг. Данные — форма
@@ -16,7 +17,7 @@ const row = (extra: Partial<QcRejectionRow> = {}): QcRejectionRow => ({
   defect_number: "Б-0047", defect_character: "4.2.3 Обрыв жилы", defect_description: "у разъёма X2", status: "Решение принято",
   version: "v1", pieces: { ...ZERO, rework: 1, rechecking: 1 },
   decision: { id: "d47", disposition: "Доработка", decided_by: "Петров И.", decided_at: hoursAgo(26), act_reference: "ОТК-15/12" },
-  task_id: "t831", project: "831К", item_index: "КБ4", rework_boxes: [{ id: "bR", number: "000003-1", code: "831К.КБ4-03", version: 1, inspected: false }], ...extra,
+  task_id: "t831", project: "831К", item_index: "КБ4", inspector: "Соколова Е.", rework_boxes: [{ id: "bR", number: "000003-1", code: "831К.КБ4-03", version: 1, inspected: false }], ...extra,
 });
 /** КБ партией на 50 штук, 2 забраковано коробкой: одна на доработке, одна сдана снова. */
 const project = (extra: Partial<QcProject> = {}): QcProject => ({
@@ -56,10 +57,15 @@ function serve(read: QcRejectionPieces[], answers: Record<string, () => Response
 }
 const posts = (calls: Call[]) => calls.filter((call) => call.method === "POST");
 
+/** Коробка после доработки на доске: ждёт ОТК со своими штуками. */
+const waitingBox = (id: string, available: number, taskId = "t831"): QcBoardGroup => ({ key: `box:${id}`, column: "waiting", kind: "batch", control: "", handed_at: hoursAgo(1), vswr: null, items: [],
+  task: { id: taskId, number: "", project: "831К", item: "831К..КБ4", name: "", quantity: 50 }, box: { id, available, rework_of: ["Б-0047"] } as unknown as QcBoardGroup["box"] });
+/** Доска к этим бракам: у каждого — его первая непроверенная коробка со всеми вернувшимися штуками. */
+const boxesOf = (rejections: QcRejectionRow[]) => rejections.flatMap((one) => { const box = one.rework_boxes?.find((entry) => !entry.inspected); return box ? [waitingBox(box.id, one.pieces?.rechecking ?? 0)] : []; });
 type TabProps = Partial<Omit<Parameters<typeof QcDefectsTab>[0], "rows">> & { groups?: QcBoardGroup[] };
-function tab(rejections: QcRejectionRow[], { groups = [], projects = [project()], filter = "open", ...props }: TabProps = {}) {
+function tab(rejections: QcRejectionRow[], { groups, projects = [project()], filter = "open", ...props }: TabProps = {}) {
   const handlers = { onChanged: vi.fn(), onDecide: vi.fn(), onOpenItem: vi.fn(), onOpenProject: vi.fn() };
-  const view = render(<QcDefectsTab rows={defectRows(groups, projects, rejections)} filter={filter} projects={projects} error="" canQuality canHandIn canDecide {...handlers} {...props} />);
+  const view = render(<QcDefectsTab rows={defectRows([...boxesOf(rejections), ...(groups ?? [])], projects, rejections)} filter={filter} projects={projects} error="" canQuality canHandIn canDecide {...handlers} {...props} />);
   return { ...handlers, unmount: view.unmount };
 }
 const REWORK = "На доработке", BACK = "Вернулось, ждёт ОТК";
@@ -95,7 +101,9 @@ it("gives every state of a box reject its own row with the pieces, the state and
   // Одно дело — одна строка: штука на доработке и штука, что вернулась, — две; списанные с ними не стоят.
   expect(within(table).getAllByRole("row").slice(1).map((tr) => tr.getAttribute("aria-label"))).toEqual([`Брак Б-0047 · ${BACK}`, `Брак Б-0047 · ${REWORK}`]);
   expect(within(line("Б-0047", REWORK)).getAllByRole("cell").slice(0, 10).map((td) => td.textContent)).toEqual(["Б-0047", "ОТК", "831К", "КБ4", "коробка 831К.КБ4-02", "1",
-    "4.2.3 Обрыв жилы", "у разъёма X2", REWORK, "Петров И."]);
+    "4.2.3 Обрыв жилы", "у разъёма X2", REWORK, "Соколова Е."]);
+  // Кто отметил — кто забраковал; решение и его автор — у состояния и в окне «Изделия брака».
+  expect(within(line("Б-0047", REWORK)).getByText(REWORK)).toHaveAttribute("title", expect.stringMatching(/^Решение: Доработка · ОТК-15\/12 · Петров И\. · /));
   unmount();
   tab([scrapped, row()], { filter: "closed" });
   expect(screen.getAllByRole("row").slice(1).map((tr) => tr.getAttribute("aria-label"))).toEqual(["Брак Б-0044 · Списано"]);
@@ -333,6 +341,10 @@ it("opens the pieces of a reject by a row click with the shop's word for each st
     "Принято после доработки", "Снова брак", "На доработке", "Допущено по акту", "Списано", "Вернулось, ждёт ОТК"]);
   expect(within(table).getAllByRole("row")[1]).toHaveTextContent("831К.КБ4-03");
   expect(within(table).getAllByRole("row")[1]).toHaveTextContent("Сидорова А.");
+  // В таблице дефект — до трёх строк; здесь он весь, с числом и решением.
+  expect(within(dialog).getByText("4.2.3 Обрыв жилы — у разъёма X2")).toBeInTheDocument();
+  expect(within(dialog).getByText(/^Забраковано/)).toHaveTextContent("Забраковано 2 шт · Соколова Е.");
+  expect(within(dialog).getByText(/^Решение:/)).toHaveTextContent("Решение: Доработка · акт ОТК-15/12 · Петров И.");
 });
 
 it("matches a scanned number whole, by its short form or by an unambiguous tail", () => {
@@ -452,10 +464,10 @@ it("takes the box decision away for a КБ accepted by items", async () => {
   const board: QcBoard = { groups: [group("r60", "Б-0060"), group("r61", "Б-0061")], workshop_defects: 0, expired_instruments: 0, accepted_days: 30, projects: [] };
   render(<QcBoardView board={board} canQuality canDecide onOpenTask={vi.fn()} onOpenProject={vi.fn()} onDecide={vi.fn()} />);
   fireEvent.click(screen.getByRole("tab", { name: /Брак и доработка/ }));
-  const items = line("Б-0060", "Ждёт решения");
+  const items = line("Б-0060", "Брак — решение");
   expect(await within(items).findByText("решение по изделию — в карточке изделия")).toBeInTheDocument();
   expect(within(items).queryByRole("button")).toBeNull();
-  expect(within(line("Б-0061", "Ждёт решения")).getByRole("button", { name: "Решение…" })).toBeInTheDocument();
+  expect(within(line("Б-0061", "Брак — решение")).getByRole("button", { name: "Решение…" })).toBeInTheDocument();
 });
 
 it("ticks a piece by a tap anywhere on its row, and a scan ticks it and scrolls it into view", async () => {
@@ -531,7 +543,7 @@ it("shows an item that came back with what the last attempt found, and one never
   const group = (extra: Partial<QcBoardGroup["items"][number]>) => ({ ...reworkGroup(extra), column: "waiting" as const });
   const { onOpenItem, unmount } = tab([], { projects: [itemsProject(0)], groups: [group({ ...open, before_rework: back })] });
   const node = line("Б-0070", BACK);
-  expect(within(node).getAllByRole("cell").slice(6, 10).map((cell) => cell.textContent)).toEqual(["Царапина", "гайка", BACK, "Петров И."]);
+  expect(within(node).getAllByRole("cell").slice(6, 10).map((cell) => cell.textContent)).toEqual(["Царапина", "гайка", BACK, "Лебедева М."]);
   fireEvent.click(within(node).getByRole("button", { name: "Проверить" }));
   expect(onOpenItem).toHaveBeenCalledExactlyOnceWith("t5", "s3");
   unmount();
@@ -555,8 +567,8 @@ it("names the pieces the board counts on rework but does not list one by one, an
   expect(onOpenProject).toHaveBeenCalledExactlyOnceWith(itemsProject(3), undefined, "t5");
 });
 
-// Счётчик доски и таблица — одно число: перебором браков коробки и изделий (ждёт решения, на доработке, вернулось).
-it("the counter of every filter equals the pieces of the rows it shows, and «На доработке» equals the board column, over all mixes of boxes and items", () => {
+// Счёт отбора и строк — перебором; колонку доски с ним сверяет следующий тест на ответах сервера.
+it("the counter of every filter equals the pieces of the rows it shows, over all mixes of boxes and items", () => {
   const item = (n: number, state: "rejected" | "rework" | "open") => ({ ...reworkGroup().items[0], serial_id: `s${n}`, factory_number: `FRX.591К.3.КБ1.${n}`, short: `.КБ1.${n}`, state,
     attempt: state === "open" ? 2 : 1 });
   let mixes = 0;
@@ -566,14 +578,14 @@ it("the counter of every filter equals the pieces of the rows it shows, and «Н
     mixes += 1;
     let n = 0;
     const of = (count: number, state: "rejected" | "rework" | "open") => Array.from({ length: count }, () => item(n += 1, state));
-    const groups: QcBoardGroup[] = [{ ...reworkGroup(), items: [...of(itemRework, "rework"), ...of(itemBack, "open"), ...of(itemPending, "rejected")] }];
+    const groups: QcBoardGroup[] = [waitingBox("bR", boxBack, "t5"), { ...reworkGroup(), items: [...of(itemRework, "rework"), ...of(itemBack, "open"), ...of(itemPending, "rejected")] }];
     if (boxPending) groups.push({ key: "inspection:r50", column: "rejected", kind: "box_reject", task: reworkGroup().task, control: "", handed_at: hoursAgo(1), items: [], vswr: null,
       rejection: { id: "r50", defect_number: "Б-0050", rejected: boxPending, character: "Обрыв", description: "", box: "К-5" } });
     if (shop) groups.push({ key: "defect:d1", column: "rejected", kind: "defect", task: reworkGroup().task, control: "", handed_at: hoursAgo(1), items: [], vswr: null,
       defect: { id: "d1", number: "Б-0051", version: 1, quantity: shop, character: "Повреждение", description: "", operator: "Волков П." } });
     const rejections = [row({ task_id: "t5", project: "591К.3", item_index: "КБ1", pieces: { ...ZERO, rework: boxRework, rechecking: boxBack, scrapped: 1 } }),
       row({ id: "r50", defect_number: "Б-0050", task_id: "t5", decision: null, rejected: boxPending, pieces: { ...ZERO, pending: boxPending } })];
-    const columnRework = boxRework + itemRework + unnamed;   // что считает сервер в колонке «На доработке»
+    const columnRework = boxRework + itemRework + unnamed;
     const rows = defectRows(groups, [itemsProject(columnRework)], rejections);
     const expected: Record<DefectFilter, number> = { pending: boxPending + itemPending + shop, rework: columnRework, rechecking: boxBack + itemBack, closed: 1,
       open: boxPending + itemPending + shop + columnRework + boxBack + itemBack };
@@ -584,10 +596,83 @@ it("the counter of every filter equals the pieces of the rows it shows, and «Н
   expect(mixes).toBe(3 ** 4 * 2 ** 4);
 });
 
+// Ответы сервера на каждую смесь (`backend/tests/production/test_qc_defects_table_cases.py`): колонку считает он, строки — таблица.
+type Server = { groups: QcBoardGroup[]; projects: QcProject[] };
+const served = cases.board as unknown as Server;
+const servedRows = () => defectRows(served.groups, served.projects, cases.rejections as unknown as QcRejectionRow[], new Date(cases.now).getTime());
+it("equals the board columns the server counted, for every mix it was driven through", () => {
+  const rows = servedRows();
+  const kbs = new Map(served.projects.flatMap((one) => one.kbs.map((kb) => [kb.task_id, kb] as const)));
+  let compared = 0;
+  for (const { id, name, on_board } of cases.tasks) {
+    const own = rows.filter((one) => one.taskId === id);
+    const sum = (test: (one: (typeof own)[number]) => boolean) => own.reduce((total, one) => total + (test(one) ? one.pieces : 0), 0);
+    const kb = kbs.get(id);
+    expect({ name, on_board }).toEqual({ name, on_board: Boolean(kb) });
+    if (/отменено/.test(name)) {   // остаётся только брак без решения — и каждая его строка говорит, почему её нет в колонках
+      expect({ name, on_board, states: own.map((one) => one.state).filter((state) => state !== "pending"), marked: own.every((one) => one.cancelled) }).toEqual({ name, on_board: false, states: [], marked: true });
+      continue;
+    }
+    if (!kb) {   // всё решено, ОТК здесь делать нечего: проекта на доске нет — и открытых строк тоже
+      expect({ name, open: defectPieces(own, "open") }).toEqual({ name, open: 0 });
+      continue;
+    }
+    compared += 1;
+    expect({ name, rework: sum((one) => one.state === "rework"), rejected: sum((one) => one.state === "pending" && one.kind !== "shop"), shop: sum((one) => one.kind === "shop") })
+      .toEqual({ name, rework: kb.counts.rework, rejected: kb.counts.rejected, shop: kb.shop });
+    expect({ name, rest: own.some((one) => one.kind === "rest"), cancelled: own.some((one) => one.cancelled) }).toEqual({ name, rest: false, cancelled: false });
+  }
+  expect(compared).toBeGreaterThan(20);
+  const column = (key: "rework") => served.projects.reduce((total, one) => total + one.counts[key], 0);
+  expect(defectPieces(rows, "rework")).toBe(column("rework"));
+  // «Брак — решение» больше колонок ровно на брак отменённых заданий.
+  const cancelledPieces = rows.filter((one) => one.cancelled).reduce((total, one) => total + one.pieces, 0);
+  expect(cancelledPieces).toBeGreaterThan(0);
+  expect(defectPieces(rows, "pending") - cancelledPieces).toBe(served.projects.reduce((total, one) => total + one.counts.rejected + (one.shop ?? one.kbs.reduce((shop, kb) => shop + (kb.shop ?? 0), 0)), 0));
+  // Вернувшиеся двумя коробками — две строки, у каждой штуки своей коробки.
+  const twice = cases.tasks.find((one) => one.name === "коробки: вернулись двумя коробками")!.id;
+  expect(rows.filter((one) => one.taskId === twice).map((one) => [one.state, one.pieces, Boolean(one.waitingBox)])).toEqual([["rechecking", 1, true], ["rechecking", 1, true]]);
+  // Списанные изделия — под «Решено», каждое один раз.
+  const items = cases.tasks.find((one) => one.name === "изделия: списано + списано")!.id;
+  expect(rows.filter((one) => one.taskId === items).map((one) => [one.kind, one.state])).toEqual([["item", "scrapped"], ["item", "scrapped"]]);
+});
+
+it("says «задание отменено» in the row of an undecided reject of a cancelled job and still lets the master decide it", () => {
+  const cancelled = served.groups.filter((group) => group.task?.cancelled);
+  const { onDecide } = tab([], { groups: cancelled.filter((group) => group.kind === "defect"), projects: [] });
+  const [node] = screen.getAllByRole("row").slice(1);
+  expect(within(node).getByText("задание отменено")).toBeInTheDocument();
+  fireEvent.click(within(node).getByRole("button", { name: "Решение…" }));
+  expect(onDecide).toHaveBeenCalledTimes(1);
+});
+
+it("counts on «Проверить N шт» the pieces of the box it opens, one row per box", () => {
+  const two = row({ pieces: { ...ZERO, rechecking: 3 }, rework_boxes: [{ id: "bA", number: "1", code: "R-1", version: 1, inspected: false }, { id: "bB", number: "2", code: "R-2", version: 1, inspected: false }] });
+  const onOpenProject = vi.fn();
+  render(<QcDefectsTab rows={defectRows([waitingBox("bA", 2), waitingBox("bB", 1)], [project()], [two])} filter="open" projects={[project()]} error="" canQuality canHandIn canDecide
+    onChanged={vi.fn()} onDecide={vi.fn()} onOpenItem={vi.fn()} onOpenProject={onOpenProject} />);
+  fireEvent.click(screen.getByRole("button", { name: "Проверить 2 шт" }));
+  fireEvent.click(screen.getByRole("button", { name: "Проверить 1 шт" }));
+  expect(onOpenProject.mock.calls.map((call) => call[3].name)).toEqual(["R-1", "R-2"]);
+});
+
+it("keeps the decided items of the last week under «Решено» with who marked the reject and the decision", () => {
+  const decided = (state: "scrapped" | "accepted", disposition: "Списание" | "Использовать как есть", hours: number) => ({ ...reworkGroup({ state, disposition, disposed_by: "Петров И.", disposed_at: hoursAgo(hours), act_reference: "акт 4", defect_number: "Б-0070" }), column: "accepted" as const });
+  const { unmount } = tab([], { projects: [itemsProject(0)], groups: [decided("scrapped", "Списание", 5)], filter: "closed" });
+  expect(within(line("Б-0070", "Списано")).getAllByRole("cell")[9]).toHaveTextContent("Лебедева М.");
+  expect(within(line("Б-0070", "Списано")).getByText("Списано")).toHaveAttribute("title", expect.stringContaining("Петров И."));
+  unmount();
+  const asIs = tab([], { projects: [itemsProject(0)], groups: [decided("accepted", "Использовать как есть", 5)], filter: "closed" });
+  expect(line("Б-0070", "Допущено по акту")).toBeInTheDocument();
+  asIs.unmount();
+  tab([], { projects: [itemsProject(0)], groups: [decided("scrapped", "Списание", 24 * 9)], filter: "closed" });
+  expect(screen.getByText("За 7 дней решений по браку ОТК нет")).toBeInTheDocument();
+});
+
 it("prints on the board the same number in the tab, in the filter, in the column of projects and in the rows", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ rejections: [row({ pieces: { ...ZERO, rework: 2, rechecking: 1 } })] }));
   const kb4 = project({ counts: counts({ items: 50, rework: 2, waiting: 1 }), kbs: [{ ...project().kbs[0], counts: counts({ items: 50, rework: 2, waiting: 1 }) }] });
-  const board: QcBoard = { groups: [reworkGroup()], workshop_defects: 0, expired_instruments: 0, accepted_days: 30, projects: [kb4, itemsProject(3)] };
+  const board: QcBoard = { groups: [waitingBox("bR", 1), reworkGroup()], workshop_defects: 0, expired_instruments: 0, accepted_days: 30, projects: [kb4, itemsProject(3)] };
   render(<QcBoardView board={board} canQuality canDecide canHandIn onOpenTask={vi.fn()} onOpenProject={vi.fn()} onDecide={vi.fn()} />);
   const column = ["831К", "591К.3"].reduce((sum, name) => sum + Number(within(screen.getByRole("row", { name })).getAllByRole("cell")[6].textContent), 0);
   expect(column).toBe(5);

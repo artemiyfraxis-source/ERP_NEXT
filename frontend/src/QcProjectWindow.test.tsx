@@ -862,3 +862,16 @@ it("does not let a late scan answer of the window override an item or a box scan
   await third.late();
   expect(screen.getByTestId("pane")).toHaveTextContent("изделие s5");
 });
+
+// Ревью #1750, п. 1: «Проект» из окна изделия ведёт к ЭТОМУ изделию и тогда, когда прошлый переход был к нему же.
+it("selects the named item again on every new visit, though the inspector has picked another one since", async () => {
+  const props = { project: project([kb()]), board: board(), canQuality: true, close: vi.fn(), onOpenTask: vi.fn(), onOpenBatch: vi.fn(), highlight: "s1", highlightTask: "t4" };
+  const { rerender } = render(<QcProjectWindow {...props} highlightRun={1} />);
+  await table();
+  fireEvent.click(rowOf(2));
+  expect(screen.getByTestId("pane")).toHaveTextContent("изделие s2");
+  rerender(<QcProjectWindow {...props} highlightRun={1} />);   // перечитанная доска выбор не трогает
+  expect(screen.getByTestId("pane")).toHaveTextContent("изделие s2");
+  rerender(<QcProjectWindow {...props} highlightRun={2} />);
+  expect(screen.getByTestId("pane")).toHaveTextContent("изделие s1");
+});

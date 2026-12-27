@@ -1041,3 +1041,13 @@ it("a late answer of a decision neither closes nor navigates once the window is 
     expect(onSerial).not.toHaveBeenCalled();
   }
 });
+
+it("does not call the reason of an acceptance a reject: it stands by «Изделие принято», the block only with a defect or a reject number", async () => {
+  const accepted = { state: "accepted" as const, state_name: "Годен", can_check: false, reason: "принято партией 3 шт", inspector: "Лебедева О.", decided_at: "2026-12-26T20:54:00+01:00" };
+  open(card({}, accepted));
+  expect(await screen.findByText(/^Изделие принято/)).toHaveTextContent("Изделие принято 26.12 20:54 · Лебедева О. · принято партией 3 шт");
+  expect(screen.queryByLabelText("Брак изделия")).toBeNull();
+  cleanup();
+  open(card({}, { ...accepted, reason: "", defect_number: "Б-7", defects: [{ code: null, name: "Царапина", class: null, location: "гайка" }], disposition: "Использовать как есть", act_reference: "акт 3" }));
+  expect(await screen.findByLabelText("Брак изделия")).toHaveTextContent("Б-7 Царапина — гайка");
+});

@@ -111,31 +111,31 @@ it("lists rejects to decide with the origin and gives the decision button only t
   const table = screen.getByRole("table", { name: "Брак и доработка" });
   expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(
     ["Брак", "Откуда", "Проект", "КБ", "Изделие", "Шт", "Дефект", "Где и что именно", "Где сейчас", "Кто отметил", "Когда", "Следующий шаг"]);
-  const shop = within(table).getByRole("row", { name: "Брак Б-0412 · Ждёт решения" });
+  const shop = within(table).getByRole("row", { name: "Брак Б-0412 · Брак — решение" });
   expect(within(shop).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(
-    ["Б-0412", "цех", "713К.4", "КБ3", "—", "2", "Повреждение", "Пережат кабель", "Ждёт решения", "Петров И.", "07.12 09:05", "Решение…"]);
+    ["Б-0412", "цех", "713К.4", "КБ3", "—", "2", "Повреждение", "Пережат кабель", "Брак — решение", "Петров И.", "07.12 09:05", "Решение…"]);
   fireEvent.click(within(shop).getByRole("button", { name: "Решение…" }));
   expect(handlers.onDecide).toHaveBeenCalledWith(defectGroup, undefined);
   // Обход 21.12 Q10: «Брак» — номер брака, изделие — в своей колонке (полный зав. номер — в подсказке); кто отметил — контролёр.
-  const itemRow = within(table).getByRole("row", { name: "Брак Б-0414 · Ждёт решения" });
+  const itemRow = within(table).getByRole("row", { name: "Брак Б-0414 · Брак — решение" });
   expect(within(itemRow).getAllByRole("cell").slice(0, 5).map((cell) => cell.textContent)).toEqual(["Б-0414", "ОТК", "831К.", "КБ4", "КБ4.3"]);
   expect(within(itemRow).getByText("КБ4.3")).toHaveAttribute("title", "FRX.831К.КБ4.3");
   expect(itemRow).toHaveTextContent("Соколова Е.");
   expect(itemRow).toHaveTextContent("КСВН 2,10 при норме ≤ 1,50");
   fireEvent.click(within(itemRow).getByRole("button", { name: "Решение…" }));
   expect(handlers.onDecide).toHaveBeenLastCalledWith(board.groups[0], board.groups[0].items[0]);
-  const box = within(table).getByRole("row", { name: "Брак Б-0413 · Ждёт решения" });
+  const box = within(table).getByRole("row", { name: "Брак Б-0413 · Брак — решение" });
   expect(within(box).getAllByRole("cell").map((cell) => cell.textContent).slice(4, 11)).toEqual(
-    ["коробка К-109", "1", "Обрыв цепи", "Нет прозвонки", "Ждёт решения", "Соколова Е.", "07.12 11:00"]);
+    ["коробка К-109", "1", "Обрыв цепи", "Нет прозвонки", "Брак — решение", "Соколова Е.", "07.12 11:00"]);
 });
 
 it("hides decision buttons without the master's right", () => {
   const handlers = show({ canDecide: false });
   fireEvent.click(screen.getByRole("tab", { name: /Брак и доработка/ }));
   expect(screen.queryByRole("button", { name: "Решение…" })).not.toBeInTheDocument();
-  expect(screen.getByRole("row", { name: "Брак Б-0412 · Ждёт решения" })).toBeInTheDocument();
+  expect(screen.getByRole("row", { name: "Брак Б-0412 · Брак — решение" })).toBeInTheDocument();
   // Изделие открыть можно и без права решать: его окно скажет, чем оно плохо.
-  fireEvent.click(within(screen.getByRole("row", { name: "Брак Б-0414 · Ждёт решения" })).getByRole("button", { name: "Открыть" }));
+  fireEvent.click(within(screen.getByRole("row", { name: "Брак Б-0414 · Брак — решение" })).getByRole("button", { name: "Открыть" }));
   expect(handlers.onOpenTask).toHaveBeenCalledWith("t1", "s3");
 });
 
@@ -274,7 +274,7 @@ it("opens the decision by a click anywhere on the reject row, once by the button
   vi.spyOn(qualityApi, "rejections").mockResolvedValue({ rejections: [{ id: "r1", by_items: true } as never] });
   const handlers = show();
   fireEvent.click(screen.getByRole("tab", { name: /Брак и доработка/ }));
-  const shop = screen.getByRole("row", { name: "Брак Б-0412 · Ждёт решения" });
+  const shop = screen.getByRole("row", { name: "Брак Б-0412 · Брак — решение" });
   fireEvent.click(within(shop).getByText("Пережат кабель"));
   expect(handlers.onDecide.mock.calls).toEqual([[defectGroup, undefined]]);
   fireEvent.keyDown(shop, { key: "Enter" });
@@ -283,10 +283,10 @@ it("opens the decision by a click anywhere on the reject row, once by the button
   expect(handlers.onDecide).toHaveBeenCalledTimes(3);
   // Брак коробки КБ «по изделиям»: решения здесь нет — и строка не нажимается.
   await screen.findByText("решение по изделию — в карточке изделия");
-  fireEvent.click(within(screen.getByRole("row", { name: "Брак Б-0413 · Ждёт решения" })).getByText("Нет прозвонки"));
+  fireEvent.click(within(screen.getByRole("row", { name: "Брак Б-0413 · Брак — решение" })).getByText("Нет прозвонки"));
   expect(handlers.onDecide).toHaveBeenCalledTimes(3);
   // Изделие — предмет со своим окном: строка открывает его, решение — кнопкой.
-  fireEvent.click(within(screen.getByRole("row", { name: "Брак Б-0414 · Ждёт решения" })).getByText("Несоответствие КСВН"));
+  fireEvent.click(within(screen.getByRole("row", { name: "Брак Б-0414 · Брак — решение" })).getByText("Несоответствие КСВН"));
   expect(handlers.onDecide).toHaveBeenCalledTimes(3);
   expect(handlers.onOpenTask.mock.calls).toEqual([["t1", "s3"]]);
 });
