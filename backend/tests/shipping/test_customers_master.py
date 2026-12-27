@@ -271,6 +271,11 @@ NAME_COMMANDS = {
 @pytest.mark.parametrize("first", NAME_COMMANDS)
 def test_the_owner_of_a_name_is_what_the_model_says_after_any_two_commands(env, claims, first, second):
     client, sessions = env
+    queued = {"950К.1": "Ромашка", "951К.1": "ООО «Ромашка», ИНН 7700000016", "952К.1": "Ромашка, ИНН 500000000100"}
+    with sessions() as session:  # проекты из расчёта: связи с заказчиком у них нет
+        session.add_all([FinishedGoodRow(id=uuid4(), version=1, project=project, item_index="КБ1", customer=name, article="", name="Жгут",
+                                         ordered=1, unit="шт", accepted=0, shipped=0, note="") for project, name in queued.items()])
+        session.commit()
     rows = CLAIMS[claims](client, sessions)
     assert owner_of(sessions) == brute_owner(client)
     for name in (first, second):
@@ -278,6 +283,9 @@ def test_the_owner_of_a_name_is_what_the_model_says_after_any_two_commands(env, 
             row = ok(client.get(f"{URL}/{row['id']}"))
             assert NAME_COMMANDS[name](client, row).status_code in (200, 409)  # отказ ничего не меняет — модель та же
             assert owner_of(sessions) == brute_owner(client), (name, row["name"])
+            stand = {project for customer in client.get(URL).json()["customers"] for project in customer["projects"]} | {
+                project for loose in client.get(f"{URL}/names-without-customer").json()["names"] for project in loose["projects"]}
+            assert stand >= set(queued), (name, row["name"])  # ни один проект не «нигде»
 
 
 def test_cards_alone_link_a_bare_name_as_before(env):
