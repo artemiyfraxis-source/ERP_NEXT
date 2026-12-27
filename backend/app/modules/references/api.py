@@ -34,7 +34,7 @@ from .application import (
     SnapshotReplaceResult, replace_maps, replace_snapshot_report, add_column, custom_columns, remove_column, set_coax_diameters, set_covering_group, coverings_catalog,
 )
 from .application import MoveRecordCommand, NewDiameters, NewHookup, archived_operation_facts, family_member, move_record, operation_code
-from .application import connectors_of_mark, existing_record, part_switch, shown_map
+from .application import connectors_of_mark, existing_record, part_switch, shown_fields, shown_map
 from .application import RecordArchiveCommand, RecordArchiveConflict, archived_record_facts, set_record_archived
 from .application import archived_record_reasons, bring_up_to_date_plan, open_tables, resolvable_records
 from .domain import ARCHIVABLE_TABS
@@ -69,7 +69,6 @@ from .technology import (
     is_coax_cable_column,
     fold_wire_section,
     import_supplymap_snapshot,
-    normalize_terminal_fields,
     resolve_terminal,
     schema_keys,
     terminal_card,
@@ -369,7 +368,7 @@ def tech_operations(
             # «Терминалы» / «Наконечники»: the kind of the row's base and the one the rule gives (they differ after a
             # move by hand)
             **({"ter_kind": item.ter_kind, "ter_rule": ter_kind_of(item.fields)} if item.ter_kind else {}),
-            "fields": normalize_terminal_fields(item.fields) if item.tab in TERMINAL_TABS else item.fields,
+            "fields": shown_fields(item.tab, item.fields),
             # «Терминалы»: the contact card by protocol v5.2, read from the record as the generator reads it.
             **({"card": terminal_card(item.fields)} if item.tab in TERMINAL_TABS else {}),
             **({"group": series[str(item.id)][0], "group_order": series[str(item.id)][1]} if str(item.id) in series else {}),
