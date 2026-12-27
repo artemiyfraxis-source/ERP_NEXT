@@ -905,6 +905,26 @@ describe("карточка отправки с любого вида и итог
     expect(pack.getByRole("checkbox", { name: "Упаковать КБ1" })).not.toBeChecked();
   });
 
+  it("итог действия окна упаковки стоит один раз и на верхнем экране: в окне, в карточке поверх него, на странице после закрытия", async () => {
+    shipments = pair();
+    answer((url) => url.endsWith("/labels") ? json({ detail: "принтер занят" }, 422) : undefined);
+    await load(both);
+    fireEvent.click(within(cardsIn("Упаковано").find((card) => card.textContent!.includes("PL591К.3-1"))!).getByRole("button", { name: /^Ещё действия/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Изменить упаковку…" }));
+    const pack = await packWindow();
+    fireEvent.click(within(within(pack).getByRole("button", { name: /^Открыть 591К\.3.*PL591К\.3-1$/ }).closest("tr")!).getByRole("button", { name: "Этикетки коробов" }));
+    const stands = () => screen.getAllByRole("alert", { hidden: true }).map((item) => [item.textContent!.replace(/·.*·/, "·"), item.closest('[role="dialog"]')?.getAttribute("aria-label")?.split(" ")[0]]);
+    const told = "Этикетки коробов · PL591К.3-1: принтер занят";
+    await waitFor(() => expect(stands()).toEqual([[told, "Упаковка"]]));
+    fireEvent.click(within(pack).getByRole("button", { name: /^Открыть 591К\.3.*PL591К\.3-2$/ }));
+    await cardDialog();
+    expect(stands()).toEqual([[told, "Карточка"]]);  // карточка другой отправки: отказ назван своей
+    fireEvent.click(within(await cardDialog()).getByRole("button", { name: "Закрыть окно" }));
+    await waitFor(() => expect(stands()).toEqual([[told, "Упаковка"]]));
+    fireEvent.click(within(pack).getByRole("button", { name: "Закрыть окно" }));
+    await waitFor(() => expect(stands()).toEqual([[told, undefined]]));
+  });
+
   it("«Открыть упаковку…» пустой заявки — в неё саму", async () => {
     shipments = [...pair(), shipment({ id: "s8", status: "Новая", pl_number: "", dn_number: "", lines: [line({ id: "l8", project: "591К.3", item_index: "КБ1", picked: "0", shortage: "45" })] })];
     await load(warehouse);

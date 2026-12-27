@@ -93,22 +93,25 @@ export function onlyUpdBlocks(shipment: DispatchShipment) {
   return gaps.some((gap) => UPD_GAPS.includes(gap)) && gaps.every((gap) => UPD_GAPS.includes(gap) || gap === "трек-номер");
 }
 
+/** Сам лист печати; отказ — исключением: где его сказать, решает экран. */
+export async function printShipment(id: string, document: "pl" | "dn" | "labels"): Promise<void> {
+  try {
+    if (document === "labels") openBoxLabels((await fetchBoxLabels(id)).labels);
+    else openShippingForms((await shippingApi.print(id, document)).forms);
+  } catch (reason) { throw new Error(failureText(reason, document === "labels" ? "Не удалось подготовить этикетки" : "Не удалось подготовить печать"), { cause: reason }); }
+}
+
 /** Печать PL, DN и этикеток коробов отправки: общая у карточки и окна «Документы». DN печатается, когда внесены данные
  *  (слова сервера `missing_data`). */
 export function useShipmentPrint(shipment: Shipment) {
   const [printError, setPrintError] = useState("");
   const canPrintDocs = useCanPrint();
   const dnGaps = ACTIVE.includes(shipment.status) ? shipment.missing_data ?? [] : [];
-  const print = async (document: "pl" | "dn") => {
+  const print = async (document: "pl" | "dn" | "labels") => {
     setPrintError("");
-    try { openShippingForms((await shippingApi.print(shipment.id, document)).forms); }
-    catch (reason) { setPrintError(failureText(reason, "Не удалось подготовить печать")); }
+    try { await printShipment(shipment.id, document); } catch (reason) { setPrintError((reason as Error).message); }
   };
-  const printLabels = async () => {
-    setPrintError("");
-    try { openBoxLabels((await fetchBoxLabels(shipment.id)).labels); }
-    catch (reason) { setPrintError(failureText(reason, "Не удалось подготовить этикетки")); }
-  };
+  const printLabels = () => print("labels");
   return { print, printLabels, printError, canPrintDocs, dnGaps };
 }
 

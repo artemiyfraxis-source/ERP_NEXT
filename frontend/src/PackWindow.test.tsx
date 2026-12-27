@@ -31,7 +31,7 @@ function stub(options: { items?: unknown[]; failAt?: string; packedBoxes?: boole
   return fetcher;
 }
 /** Строки жёлтой плашки со словами сервера (вверху окна). */
-const warnings = () => [...document.querySelectorAll(".intake-pack > .server-said > .warning-inline > div")].map((line) => line.textContent);
+const warnings = () => [...document.querySelectorAll(".intake-pack > .pack-outcomes .server-said > .warning-inline > div")].map((line) => line.textContent);
 const show = (rows = [row], shipments: DispatchShipment[] = [], extra = {}) => render(<PackWindow onOpenShipment={vi.fn()} project="П" rows={rows} shipments={shipments} rights={rights} reload={vi.fn()} close={vi.fn()} {...extra} />);
 const pick = async (value = "5") => {
   const qty = screen.getByLabelText("Сколько упаковать КБ1");
@@ -272,7 +272,8 @@ it("step 4 merges a shipment into another open one of the project with the same 
   expect(calls.some((call) => call.url.endsWith("/merge"))).toBe(false);
   fireEvent.click(within(question).getByRole("button", { name: "Объединить" }));
   expect(native).not.toHaveBeenCalled();
-  await screen.findByText("Объединено в PLП-1. Перепечатайте PL, DN и этикетки коробов.");
+  // Чью упаковку объединили, сказано впереди: сама она из списка ушла.
+  await screen.findByText("П · КБ2 · PLП-2: Объединено в PLП-1. Перепечатайте PL, DN и этикетки коробов.");
   const merge = calls.find((call) => call.url.endsWith("/merge"))!;
   expect(merge.url).toContain("/shipments/p2/merge");
   expect(merge.body).toEqual({ version: 3, into_id: "p1", into_version: 5 });
