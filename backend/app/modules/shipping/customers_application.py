@@ -27,7 +27,7 @@ from .customers import (
     CustomerSummary, NameUndo, address_fields, address_key, check_defaults, clean_name, comment_text, contact_fields, contact_key, customer_key,
     extract_inn, is_generic_name, is_pickup, master_carrier, master_inn, master_kpp, master_name, matching_inn, spelling as _spelling,
 )
-from .customers_references import KINDS, project_customer, project_customer_name, without_stale_records
+from .customers_references import KINDS, agrees, project_customer, project_customer_name, without_stale_records
 from .domain import MARKS, PICKUP_HIDES, DeliveryTerms, ShipmentStatus, ShippingValidationError
 
 ADDRESS, CONTACT, CARRIER = "address", "contact", "carrier"
@@ -630,7 +630,7 @@ def _first_main(uow: UnitOfWork, kind: str, row: Any, fields: Mapping[str, Any])
 def edit_record(kind: str, customer_id: UUID, record_id: UUID, version: int, fields: Mapping[str, Any], by: By,
                 uow: UnitOfWork) -> CustomerSummary:
     with uow:
-        in_work = _texts_under_lock(uow, lambda: uow.references.holding(COLUMN[kind], record_id))
+        in_work = _texts_under_lock(uow, lambda: [*uow.references.holding(COLUMN[kind], record_id), *_papers_of_merged(uow, kind, customer_id, record_id)])
         customer = _customer(uow, customer_id)
         row = _record(uow, kind, customer_id, record_id, version)
         if row.archived_at is not None:
@@ -689,13 +689,35 @@ def _with_hidden(before: Any, after: Any, terms: DeliveryTerms | None) -> Any:
     return replace(after, **hidden)
 
 
+MERGES = 1000  # столько объединений в одну карточку читается — с большим запасом
+
+
+def _merged_copies(uow: UnitOfWork, kind: str, customer_id: UUID, record_id: UUID) -> set[UUID]:
+    """Та же запись в карточках, которые объединили с этой, — и в тех, что ещё раньше объединили с ними. Откуда запись взята, помнит
+    журнал объединения (`ids` в `customers_merge`)."""
+    events, _more = uow.customers.history(customer_id, ("shipping.customer_merged",), MERGES) or ((), False)
+    found: set[UUID] = set()
+    for event in events:
+        ids = event.details["ids"]
+        for old, new in ids[{ADDRESS: "addresses", CONTACT: "contacts"}[kind]].items():
+            if UUID(new) == record_id:
+                found |= {UUID(old), *_merged_copies(uow, kind, UUID(ids["from"]), UUID(old))}
+    return found
+
+
+def _papers_of_merged(uow: UnitOfWork, kind: str, customer_id: UUID, record_id: UUID) -> list:
+    """Неотгруженные отправки, которые были на бумаге, когда карточку объединяли: ссылка у них прежняя, а груз ещё здесь."""
+    return [text for copy in sorted(_merged_copies(uow, kind, customer_id, record_id)) for text in uow.references.holding(COLUMN[kind], copy) if text.on_paper]
+
+
 def _follow_record(uow: UnitOfWork, kind: str, row: Any, texts: Sequence[Any], by: By) -> tuple[int, str, dict[str, Sequence[str]]]:
     """Запись исправили — текст, взятый из неё карточками, доставкой КБ и отправками, которые ещё не упакованы, меняется
     вместе с ней, с «было → стало» в их журнале. Карточка — не документ: она идёт за записью и у завершённого проекта.
     Упакованная и всякая с выданным документом или треком остаётся как на бумаге: идущая за карточкой сперва получает
     снимок (`freeze_papers`), ссылка на исправленную запись снята; их называет `notice`. Уехавшие, закрытые и отменённые не
     трогаются. На самовывозе КБ, карточка и отправка берут из справочника получателя, а спрятанный адрес остаётся как был
-    (`_hides_from`, `_with_hidden`); о пропущенном говорит `notice` — первыми пятью, а весь перечень, как и оставшееся на бумаге, — третьим в ответе, для журнала. Порядок один: доставка КБ, карточка и за ней её отправки
+    (`_hides_from`, `_with_hidden`). Отправку на бумаге со ссылкой на ту же запись карточки, которую объединили с этой, ответ тоже называет,
+    а в ней не меняется ничего; о пропущенном говорит `notice` — первыми пятью, а весь перечень, как и оставшееся на бумаге, — третьим в ответе, для журнала. Порядок один: доставка КБ, карточка и за ней её отправки
     без снимка, затем остальные — каждая читается заново и меняется один раз."""
     column, mark = COLUMN[kind], MARKS[COLUMN[kind]]
     fields = {"shipping_point": row.text} if kind == ADDRESS else {"contact": row.person, "phone": row.phone}
@@ -748,6 +770,10 @@ def _follow_record(uow: UnitOfWork, kind: str, row: Any, texts: Sequence[Any], b
                     written("shipment", shipment.id, shipment, followed, where)
         else:
             current = uow.shipments.get(text.shipment_id)
+            if getattr(text, column) != row.id:  # запись объединённой карточки (`_papers_of_merged`)
+                if current.holds_text and not agrees(column, row, current):
+                    kept.append(paper_label(current))
+                continue
             if getattr(current, column) != row.id or not differs(current):
                 continue
             if current.holds_text:
