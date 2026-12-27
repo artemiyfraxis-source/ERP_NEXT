@@ -1,7 +1,7 @@
 import { api, shippingApi, type Shipment, type WarehouseReceiptScan } from "./api";
 import { formatDate } from "./format";
 import { formatServerMoment } from "./serverTime";
-import { applyUpdAnswer, attachUpdFile, readUpdFile, type AttachedUpd } from "./ShipmentData";
+import { applyUpdAnswer, attachUpdFile, hasForeign, readUpdFile, type AttachedUpd } from "./ShipmentData";
 import { isEdoFile, sheetsRefusal } from "./useUpdScan";
 
 /* УПД отправки из нескольких листов и общая запись прочитанного: карточка («Загрузить») и «Сканировать УПД…». */
@@ -19,14 +19,14 @@ export class StaleShipment extends Error {
  *  читался, тоже. */
 export async function layUpdAnswer(shipment: Shipment, answer: WarehouseReceiptScan, ask: AskNumber, edo = false) {
   const found = (answer.recognised.upd_number ?? "").trim(), typed = shipment.upd_number.trim();
-  let number: "replace" | "keep" = found && typed && typed !== found && !await ask(typed, found) ? "keep" : "replace";
+  let number: "replace" | "keep" = hasForeign(answer) || found && typed && typed !== found && !await ask(typed, found) ? "keep" : "replace";
   let saved = await applyUpdAnswer(shipment, answer, number, edo);
   if (saved.status === "conflict") {
     number = await ask(saved.current, saved.found) ? "replace" : "keep";
     saved = await applyUpdAnswer(shipment, answer, number, edo);
   }
   if (saved.status === "conflict") throw new StaleShipment();
-  return { shipment: saved.shipment, invoice: saved.invoice, found, kept: number === "keep" };
+  return { shipment: saved.shipment, invoice: saved.invoice, found, kept: number === "keep", remark: saved.remark };
 }
 
 /** Тип, №, дата и файл УПД, какими они были в отправке, когда начали сканировать. */
@@ -47,7 +47,7 @@ export function heldWords({ field, before, after, changed, by, at }: HeldValue):
 export async function laySeenAnswer(shipment: Shipment, answer: WarehouseReceiptScan, seen: SeenUpd, ask: AskNumber,
   askHeld: (changes: HeldValue[]) => boolean | Promise<boolean>, alive: () => boolean) {
   const found = (answer.recognised.upd_number ?? "").trim();
-  type Said = { status: "applied"; shipment: Shipment; invoice: string } | { status: "held"; changes: HeldValue[] } | { status: "conflict"; current: string; found: string };
+  type Said = { status: "applied"; shipment: Shipment; invoice: string; remark?: string } | { status: "held"; changes: HeldValue[] } | { status: "conflict"; current: string; found: string };
   const send = (said: { agreed?: true; number?: "replace" | "keep"; asked?: string }) => api<Said>(
     `/api/shipping/shipments/${encodeURIComponent(shipment.id)}/upd-scan/apply`, { method: "POST", body: JSON.stringify({
       version: shipment.version, scan_file: answer.scan_file, upd_number: found, upd_date: answer.recognised.upd_date || null,
@@ -64,7 +64,7 @@ export async function laySeenAnswer(shipment: Shipment, answer: WarehouseReceipt
     saved = await send({ number: kept ? "keep" : "replace", asked: saved.current });
   }
   if (saved.status !== "applied") throw new StaleShipment();
-  return { shipment: saved.shipment, invoice: saved.invoice, found, kept };
+  return { shipment: saved.shipment, invoice: saved.invoice, found, kept, remark: saved.remark };
 }
 
 /** «Загрузить» УПД карточки: один файл — как раньше; несколько — листы одного документа: читаются по порядку, сервер склеивает
@@ -91,6 +91,7 @@ export async function attachUpdSheets(shipment: Shipment, files: File[], ask: As
   }
   const answer = job.result;
   const laid = await layUpdAnswer(shipment, answer, ask, shipment.upd_type === "ЭДО");
+  if (laid.remark) return { shipment: laid.shipment, recognised: false, number: "", date: "", fresh: false, remark: laid.remark };
   const fresh = !laid.kept && Boolean(laid.found);
   return { shipment: laid.shipment, recognised: true, number: fresh ? laid.found : "", date: fresh ? answer.recognised.upd_date ?? "" : "", fresh };
 }

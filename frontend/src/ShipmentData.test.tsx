@@ -191,6 +191,20 @@ describe("attachUpdFile", () => {
     await attachUpdFile({ ...done, version: 3 } as Shipment, new File(["%PDF"], "upd.pdf", { type: "application/pdf" }), () => true);
     return applied[0];
   };
+  it("среди листов — не УПД: про № не спрашивает, слова сервера передаёт дальше", async () => {
+    const saved = { ...source, id: "s1", version: 5, upd_type: "БУМАГА", upd_number: "12", upd_date: null, upd_url: "/f" } as unknown as Shipment;
+    const applied: Array<Record<string, unknown>> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/upd-scan/file")) return new Response(JSON.stringify({ status: "done", result: { ...scanAnswer, foreign: { words: "Стр. 2 — не УПД" } } }));
+      applied.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ status: "applied", shipment: saved, invoice: "", remark: "Стр. 2 — не УПД: № не внесён" }));
+    }));
+    const ask = vi.fn(() => true);
+    const attached = await attachUpdFile({ ...saved, version: 4 } as Shipment, new File(["%PDF"], "upd.pdf", { type: "application/pdf" }), ask);
+    expect(ask).not.toHaveBeenCalled();
+    expect(applied[0].number).toBe("keep");
+    expect(attached).toMatchObject({ recognised: false, number: "", fresh: false, remark: "Стр. 2 — не УПД: № не внесён" });
+  });
   it("PDF к отправке «ЭДО» уходит с edo — тип не переписывается на «БУМАГА»", async () => {
     expect((await sent("ЭДО")).edo).toBe(true);
   });

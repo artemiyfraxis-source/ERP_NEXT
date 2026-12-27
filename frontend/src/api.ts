@@ -499,6 +499,8 @@ export interface WarehouseReceipt extends WarehouseReceiptRef, Omit<WarehouseRec
   continuable?: boolean;
   /** GET /receipts/{id}: the delivery's document is an ЭДО file, not a scan */
   scan_edo?: boolean;
+  /** GET /receipts/{id}: what was said of the document when it was read — a sheet of it is no УПД */
+  scan_remark?: string;
 }
 
 export interface WarehouseReceiptAccept extends GrnInput {
@@ -5494,7 +5496,7 @@ export const shippingApi = {
   },
   /** Прочитанный УПД ложится в отправку: файл, тип, № и дата; `number` — что делать с другим уже внесённым №. */
   applyUpdScan: (shipmentId: string, body: { version: number; scan_file: string; upd_number: string; upd_date: string | null; invoice_number: string; number?: "replace" | "keep"; edo?: boolean }) =>
-    api<{ status: "applied"; shipment: Shipment; invoice: string } | { status: "conflict"; current: string; found: string }>(
+    api<{ status: "applied"; shipment: Shipment; invoice: string; remark?: string } | { status: "conflict"; current: string; found: string }>(
       `/api/shipping/shipments/${encodeURIComponent(shipmentId)}/upd-scan/apply`, { method: "POST", body: JSON.stringify(body) }),
   /** Файл бумажной УПД к данным отправки проекта (то же хранилище); ссылку в карточку ставит `saveAddressee` с `upd_url`. */
   uploadCardUpd: (project: string, file: { name: string; type: string; base64: string }) => api<{ file: { id: string; url: string; name: string } }>("/api/shipping/upd-files", {

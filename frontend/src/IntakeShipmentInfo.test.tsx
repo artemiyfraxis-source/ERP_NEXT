@@ -110,6 +110,27 @@ describe("IntakeShipmentInfo", () => {
       expect(onShipment).not.toHaveBeenCalled();
     });
 
+    it.each([["несколько файлов", 2], ["один файл", 1]])("среди листов — не УПД (%s): файл приложен, № не заменён и не спрошен, слова сервера видны", async (_name, count) => {
+      const remark = "Лист 2 «счёт.pdf» — не УПД: файл приложен целиком, № и дата из него не внесены";
+      const found = { scan_file: "whole.pdf", recognised: { upd_number: "498", upd_date: "2026-11-28", invoice_number: "" }, foreign: { words: "Лист 2 «счёт.pdf» — не УПД" } };
+      const plain = vi.mocked(fetch).getMockImplementation()!;
+      vi.mocked(fetch).mockImplementation(async (input, init) => {
+        const answer = await plain(input, init);
+        if (String(input).endsWith("/upd-scan/merge") || count === 1 && String(input).endsWith("/upd-scan/file")) return json({ id: "m", status: "done", result: found });
+        if (String(input).endsWith("/upd-scan/apply")) return json({ status: "applied", invoice: "", remark, shipment: { ...base, version: 4, upd_url: "/f9" } });
+        return answer;
+      });
+      const confirmed = vi.spyOn(window, "confirm").mockReturnValue(true);
+      const onShipment = vi.fn();
+      show(base, onShipment); // № «У-1» уже внесён, в документе — «498»
+      choose(...[pdf("упд.pdf"), pdf("счёт.pdf")].slice(0, count));
+      expect(await screen.findByText(remark)).toBeInTheDocument();
+      expect(confirmed).not.toHaveBeenCalled();
+      expect(calls.at(-1)?.body).toMatchObject({ number: "keep" });
+      expect(onShipment).toHaveBeenCalledWith(expect.objectContaining({ upd_number: "У-1", upd_url: "/f9" }));
+      expect(screen.queryByText(/распознать не удалось/)).toBeNull();
+    });
+
     it("у «ЭДО» файл один: листов у него нет", () => {
       show({ ...base, upd_type: "ЭДО" } as DispatchShipment);
       expect(screen.getByLabelText("Файл УПД PL1")).not.toHaveAttribute("multiple");
