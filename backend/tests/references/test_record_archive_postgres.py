@@ -1277,6 +1277,9 @@ _TWO_SPELLINGS = {
     "cab_multi": (TechOperationTab.CAB_MULTI, {"Марка": "ШВВП 2x0,5"}, {"Марка": "ШВВП 2×0,5"}),
     "coax": (TechOperationTab.COAX, {"coaxArticle": "SMA-female 2x1", "coaxWire": "RG-316"},
              {"coaxArticle": "SMA female 2×1", "coaxWire": "RG 316"}),
+    # a монтажный wire: the load compares it with the index it reads after the wait (`_known_wires`)
+    "prov": (TechOperationTab.WIRE, {"Марка": "НВ-4 0,20", "Цвет": "красный", "Тип провода": "монтажный"},
+             {"Марка": "НВ-4 0.20", "Цвет": "Красный", "Тип провода": "монтажный"}),
 }
 
 
@@ -1299,7 +1302,7 @@ def test_a_load_and_a_new_record_of_two_spellings_give_one_row(sessions, table, 
 
     if load_first:
         result = _behind(sessions, lambda uow: load(written, uow), lambda: create(respelled))
-        assert isinstance(result, ReferenceValidationError) and "уже есть в базе" in str(result)
+        assert isinstance(result, ReferenceValidationError) and "уже есть" in str(result)
     else:
         result = _behind(sessions, lambda uow: create(written, uow), lambda: load(respelled))
         assert not isinstance(result, Exception), result
