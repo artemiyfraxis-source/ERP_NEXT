@@ -187,6 +187,98 @@ it("a late answer after the window is closed sends no queued code", async () => 
   expect(scans()).toHaveLength(1);
 });
 
+/* Повторный скан: сервер отказывает, а коробка уже в резерве — «отменить» остаётся, вопроса нет, второго резерва нет. */
+const taken = (code: string, detail: string) => json({ detail: `${code} (A-a): ${detail}` }, 422);
+it.each([["in the queue", true], ["after the answer", false]])("the same box scanned twice (%s): «уже в резерве», the first line keeps «отменить», no question", async (_name, queued) => {
+  let count = 0;
+  onScan = (_path, code) => {
+    count += 1;
+    if (count > 1) return taken(code, "в проекте 713К.4 эта позиция уже набрана — ни одна КБ её не ждёт");
+    requests = [{ ...requests[0], version: 2, lines: [line("1-a", "a", { reserved: "4", lot: { ...lotOf("000001"), id: "l" } }), ...requests[0].lines.slice(1)] }];
+    return reserved(code);
+  };
+  const dialog = await open();
+  scan("PPM.26.000001");
+  if (!queued) await waitFor(() => expect(within(dialog).queryByText(/^Ставлю в резерв/)).not.toBeInTheDocument());
+  scan("PPM.26.000001");
+  expect(await within(dialog).findByText("PPM.26.000001 уже в резерве: 713К.4 КБ1. Повторный скан ничего не изменил.")).toBeInTheDocument();
+  expect(within(dialog).getByText("PPM.26.000001 → 713К.4 КБ1: 4 шт")).toBeInTheDocument();
+  expect(within(dialog).queryByRole("button", { name: "Поставить другому заказу" })).not.toBeInTheDocument();
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "отменить" })).toBeEnabled());
+  click(within(dialog).getByRole("button", { name: "отменить" }));
+  await waitFor(() => expect(posts.at(-1)).toMatchObject({ path: "/api/issues/projects/713К.4/scan-grn/undo", body: { scan_id: "scan-PPM.26.000001" } }));
+  await waitFor(() => expect(within(dialog).queryByText(/PPM\.26\.000001/)).not.toBeInTheDocument());
+});
+
+it("a box given to another order and scanned again is not offered a second time", async () => {
+  onScan = (path, code) => path === HERE ? taken(code, "в заявках проекта 713К.4 нет ждущей позиции с этим артикулом — подберите позицию вручную") : reserved(code, "901К.1");
+  const dialog = await open();
+  scan("PPM.26.000099");
+  const ask = await within(dialog).findByRole("button", { name: "Поставить другому заказу" });
+  await waitFor(() => expect(ask).toBeEnabled());
+  click(ask);
+  scan("PPM.26.000099");  // пришёл, пока ставим другому заказу
+  expect(await within(dialog).findByText("PPM.26.000099 уже в резерве: 901К.1 КБ1. Повторный скан ничего не изменил.")).toBeInTheDocument();
+  expect(within(dialog).queryByRole("button", { name: "Поставить другому заказу" })).not.toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: "отменить" })).toBeInTheDocument();
+  expect(scans().filter(([path]) => path === "/api/issues/scan-grn")).toHaveLength(1);
+});
+
+// Отказы сервера (pick_scan.py, kit_pick_scan.py, application.py): вопрос — только на «нет ждущей позиции».
+it.each([
+  ["nobody waits here", "PPM.26.000099 (DT06): в заявках проекта 713К.4 нет ждущей позиции с этим артикулом — подберите позицию вручную", true],
+  ["already picked", "PPM.26.000099 (DT06): в проекте 713К.4 эта позиция уже набрана — ни одна КБ её не ждёт", false],
+  ["quarantine", "PPM.26.000099: партия в карантине — подберите вручную", false],
+  ["held", "PPM.26.000099: партия на удержании — подберите вручную", false],
+  ["another unit", "Единица партии (шт) не совпадает с позицией (кг) — подберите вручную", false],
+  ["reserve of another КБ", "PPM.26.000099 (DT06): партию держит резерв КБ2 проекта 713К.4 — подберите вручную", false],
+  ["nothing free", "У выбранных партий нет доступного остатка", false],
+  ["several packages", "У ГРН PPM.26.000099 несколько пакетов (1, 2) — отсканируйте этикетку пакета или подберите вручную", false],
+  ["empty", "ГРН PPM.26.000099: партия пуста — на складе ничего не осталось", false],
+  ["unknown", "ГРН PPM.26.000099 не найден на складе — подберите позицию вручную", false],
+])("a refusal speaks the server's words; the other-order question only when nobody waits here — %s", async (_name, detail, asks) => {
+  onScan = () => json({ detail }, 422);
+  const dialog = await open();
+  scan("PPM.26.000099");
+  const alert = await within(dialog).findByRole("alert");
+  if (asks) expect(alert).toHaveTextContent("Поставить в резерв заказу, который её ждёт?");
+  else expect(alert).toHaveTextContent(detail);
+  expect(within(dialog).queryAllByRole("button", { name: "Поставить другому заказу" })).toHaveLength(asks ? 1 : 0);
+});
+
+it("to a КБ tab and back while a box is on its way: the answer reaches the table on screen, a new scan waits for the first", async () => {
+  let release = () => {};
+  onScan = async (_path, code) => { if (code === "PPM.26.000001") await new Promise<void>((resolve) => { release = resolve; }); return reserved(code); };
+  const dialog = await open();
+  scan("PPM.26.000001");
+  await within(dialog).findByText("Ставлю в резерв: PPM.26.000001");
+  fireEvent.click(within(dialog).getByRole("tab", { name: /^КБ1/ }));
+  fireEvent.click(within(dialog).getByRole("tab", { name: "Весь заказ" }));
+  expect(await within(dialog).findByText("Ставлю в резерв: PPM.26.000001")).toBeInTheDocument();
+  scan("PPM.26.000002");
+  expect(await within(dialog).findByText("Ставлю в резерв: PPM.26.000001 · в очереди ещё 1")).toBeInTheDocument();
+  expect(scans()).toHaveLength(1);
+  release();
+  await waitFor(() => expect(scans()).toEqual([[HERE, "PPM.26.000001"], [HERE, "PPM.26.000002"]]));
+  expect(await within(dialog).findByText("PPM.26.000002 → 713К.4 КБ1: 4 шт")).toBeInTheDocument();
+});
+
+it("the answer that comes while the КБ tab is open is there on return, and the window closes without a question", async () => {
+  let release = () => {};
+  onScan = async (_path, code) => { await new Promise<void>((resolve) => { release = resolve; }); return reserved(code); };
+  const dialog = await open();
+  scan("PPM.26.000001");
+  await within(dialog).findByText("Ставлю в резерв: PPM.26.000001");
+  fireEvent.click(within(dialog).getByRole("tab", { name: /^КБ1/ }));
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  fireEvent.click(within(dialog).getByRole("tab", { name: "Весь заказ" }));
+  expect(await within(dialog).findByText("PPM.26.000001 → 713К.4 КБ1: 4 шт")).toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole("tab", { name: /^КБ1/ }));
+  click(within(dialog).getByRole("button", { name: "Закрыть" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+});
+
 function Listener({ onCode }: { onCode: (code: string) => void }) {
   useScanAnywhere(onCode, true);
   const [open_, setOpen] = useState(false);
@@ -232,11 +324,13 @@ it("ticks stay as the person left them over two new «найдено» answers, 
   };
   await reread([item("a"), item("b"), item("c", { group: "absent", take: "0", lots: [] })]);
   await waitFor(() => expect(states()).toEqual([false, true, null]));
+  // «c» была отмечена, и её партия пропала: галочка снята, об этом сказано; вернулась партия — сама галочка не вернётся.
+  expect(await within(dialog).findByText("Галочка снята, свободной партии больше нет: «Деталь c» (была PPM.26.00000c)")).toBeInTheDocument();
   await reread([item("a", { lots: [foundLot("000009", "7")] }), item("b"), item("c")]);
-  await waitFor(() => expect(states()).toEqual([false, true, true]));
+  await waitFor(() => expect(states()).toEqual([false, true, false]));
   fireEvent.click(within(dialog).getByRole("tab", { name: /^КБ1/ }));
   fireEvent.click(within(dialog).getByRole("tab", { name: "Весь заказ" }));
-  await waitFor(() => expect(states()).toEqual([false, true, true]));
+  await waitFor(() => expect(states()).toEqual([false, true, false]));
   expect(within(dialog).getByText("PPM.26.000001 → 713К.4 КБ1: 4 шт")).toBeInTheDocument();
 });
 
@@ -291,6 +385,21 @@ it("a reserve on the handout shelf has no «Снять резерв» (the serve
   expect(screen.queryByRole("button", { name: /^(Взять|Выбрать|Есть, не заведено)/ })).not.toBeInTheDocument();
 });
 
+it("a wholly issued order offers nothing to do: no scan field, no grey step, no «Отмена»; a scan says where to go", async () => {
+  requests = three().slice(0, 1).map((request) => ({ ...request, at_closed: new Date().toISOString(), at_issued: new Date().toISOString() }));
+  found = answer([]);
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  fireEvent.click((await screen.findAllByRole("button", { name: /^Открыть 713К\.4/ }))[0]);
+  const dialog = await screen.findByRole("dialog", { name: "713К.4" });
+  expect(await within(dialog).findByText("Все КБ проекта уже выданы")).toBeInTheDocument();
+  expect(within(dialog).queryByRole("searchbox")).not.toBeInTheDocument();
+  expect(within(dialog).queryByRole("button", { name: /^(Отмена|Выдать комплекты)$/ })).not.toBeInTheDocument();
+  expect(within(dialog).queryByRole("checkbox")).not.toBeInTheDocument();
+  scan("PPM.26.000001");
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent("PPM.26.000001: в резерв не встала — все КБ этого заказа выданы.");
+  expect(scans()).toEqual([]);
+});
+
 it.each([
   ["today: similar with nothing free, part taken", { taken: "25", note: "не хватает: КБ1 — 15 шт", lots: [foundLot("000001", "0")] }, "не хватает 15 шт"],
   ["today: «у других заявок» about this order's own lot", { taken: "0", note: "по наименованию есть PPM.26.000001, но занята: в резерве у других заявок", lots: [foundLot("000001", "0")] }, "свободного нет: PPM.26.000001 в резерве, в том числе у этого заказа"],
@@ -319,6 +428,13 @@ it("the footer does not send to lookalikes when there are none; a free lookalike
   fireEvent.click(within(dialog).getByRole("button", { name: "Выбрать партию: Деталь b" }));
   const search = within(dialog).getByRole("searchbox", { name: /^Поиск партии/ });
   search.focus();
+  // Выбор открыт — Tab с последней кнопки окна всё равно остаётся в окне.
+  const last = within(dialog).getAllByRole("button").filter((button) => !(button as HTMLButtonElement).disabled).at(-1)!;
+  last.focus();
+  expect(fireEvent.keyDown(last, { key: "Tab" })).toBe(false);
+  expect(dialog).toContainElement(document.activeElement as HTMLElement);
+  expect(document.activeElement).not.toBe(last);
+  search.focus();
   fireEvent.keyDown(search, { key: "Escape" });
   await waitFor(() => expect(within(dialog).queryByRole("searchbox", { name: /^Поиск партии/ })).not.toBeInTheDocument());
   expect(dialog).toBeInTheDocument();
@@ -339,8 +455,8 @@ it("«На месте» counts every lot «Взять» takes from, the tooltip 
 // ---- единица --------------------------------------------------------------------------------------------------------------
 
 it("a lot in another unit: the row's button is «Исправить единицу…», the window replaces the kit window, brings the lot's unit and takes whole pieces only", async () => {
-  requests = [kit("1", "КБ1", "Новая", [line("1-a", "a", { unit: "кг", requirement: "0.05" })])];
-  found = answer([item("a", { unit: "кг", need: "0.05", waiting: "0.05", group: "similar", take: "0", note: "другая единица", lots: [foundLot("000012", "18")], kbs: [{ request_id: "1", kb: "КБ1", need: "0.05", taken: "0", waiting: "0.05", take: "0" }] })]);
+  requests = [kit("1", "КБ1", "Новая", [line("1-a", "a", { unit: "кг", requirement: "0.05" }), line("1-b", "b"), line("1-c", "c")])];
+  found = answer([item("b"), item("c"), item("a", { unit: "кг", need: "0.05", waiting: "0.05", group: "similar", take: "0", note: "другая единица", lots: [foundLot("000012", "18")], kbs: [{ request_id: "1", kb: "КБ1", need: "0.05", taken: "0", waiting: "0.05", take: "0" }] })]);
   const base = vi.mocked(globalThis.fetch).getMockImplementation()!;
   vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => String(input) === "/api/issues/lots"
     ? json({ lots: [{ id: "000012", warehouse: "ЦАР", grn: "PPM.26.000012", package: "", article: "A-a", name: "Деталь a", unit: "шт", storage_location: "3B1", available: "18" }] }) : base(input, init));
@@ -348,7 +464,8 @@ it("a lot in another unit: the row's button is «Исправить единиц
   fireEvent.click((await screen.findAllByRole("button", { name: /^Открыть 713К\.4/ }))[0]);
   const kitWindow = await screen.findByRole("dialog", { name: "713К.4" });
   expect(await within(kitWindow).findByText("партия в шт, нужно в кг")).toBeInTheDocument();
-  expect(kitWindow.querySelector(".kit-free")).toHaveTextContent(/^18\sшт$/);
+  expect(kitWindow.querySelector('[data-kit-item="a"] .kit-free')).toHaveTextContent(/^18\sшт$/);
+  click(tick(kitWindow, "b"));
   fireEvent.click(within(kitWindow).getByRole("button", { name: "Исправить единицу: Деталь a" }));
   const fix = await screen.findByRole("dialog", { name: /^Исправить единицу позиции/ });
   expect(kitWindow.closest("[data-page-window]")).toHaveAttribute("hidden");
@@ -362,6 +479,10 @@ it("a lot in another unit: the row's button is «Исправить единиц
   fireEvent.change(within(fix).getByLabelText("Количество в новой единице *"), { target: { value: "1" } });
   fireEvent.click(within(fix).getByRole("button", { name: "Исправить единицу" }));
   await waitFor(() => expect(posts).toEqual([{ path: "/api/issues/1/lines/1-a/unit", body: { version: 1, unit: "шт", quantity: "1", reason: "тюбик" } }]));
+  // Набор вернулся на место, отметки — прежние.
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Исправить единицу позиции/ })).not.toBeInTheDocument());
+  expect(kitWindow.closest("[data-page-window]")).not.toHaveAttribute("hidden");
+  expect([tick(kitWindow, "b"), tick(kitWindow, "c")].map((box) => (box as HTMLInputElement).checked)).toEqual([false, true]);
 });
 
 it("a scan into the unit window is neither a reason nor a press of the button", () => {

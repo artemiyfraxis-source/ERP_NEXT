@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ApiError, failureText, fulfillmentApi, UnknownResultError, type FulfillmentCandidate, type FulfillmentFound, type FulfillmentFoundItem, type FulfillmentFoundLot, type FulfillmentLine, type FulfillmentLot, type FulfillmentRequest, type FulfillmentScanResult, type FulfillmentTakeItem } from "./api";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { fulfillmentApi, UnknownResultError, type FulfillmentCandidate, type FulfillmentFound, type FulfillmentFoundItem, type FulfillmentFoundLot, type FulfillmentLine, type FulfillmentLot, type FulfillmentRequest, type FulfillmentScanResult, type FulfillmentTakeItem } from "./api";
 import { matchesWords } from "./DataTable";
 import { absentMark, bindPosition, bulkApi, BulkLotsPanel, isOffBook, OffBookQtyPopover, type BulkPosition } from "./FulfillmentBulkLots";
-import { latinKeys, notAGrn, qty, scanLike, versionsOf } from "./FulfillmentPick";
+import { latinKeys, qty, scanLike, versionsOf } from "./FulfillmentPick";
 import { formatQty, unitConflict } from "./format";
 import { matchLabelText } from "./stockCandidates";
 import { CorrectUnitWindow, canCorrectUnit } from "./FulfillmentUnitFix";
@@ -12,7 +12,8 @@ import { CLOSED_STATUSES, kbName } from "./fulfillmentBoardModel";
 import { closedLine, LotPicker, projectOf } from "./FulfillmentPage";
 import { positionKey, positionStats } from "./fulfillmentShared";
 import { printOneLabel, useCanPrintLot } from "./FulfillmentLotPrint";
-import { focusScan, leaveButton, useScanAnywhere } from "./scanHandoff";
+import { accept, choose, codesOf, dropNotes, giveElsewhere, isOn, isPending, noticeGone, pump, undoScan, useKitSession } from "./kitScan";
+import { focusScan, leaveButton, layerOver, useScanAnywhere } from "./scanHandoff";
 import "./fulfillmentBoard.css";
 
 /* Набор проекта одной таблицей (обход склада 09.12.2026, макет 02-nabor-proekta): строки по местам хранения — как идти
@@ -354,21 +355,8 @@ export function onShelf(row: KitRow): number | null {
 const lotsTitle = (row: KitRow) => (row.item.group === "picked" ? "" : row.item.lots.map((lot) =>
   `${lot.grn}${lot.package ? ` · ${lot.package}` : ""} — ${[lot.place || "без места", lot.warehouse].filter(Boolean).join(" · ")}: ${qty(lot.free)}${num(lot.take) > 0 ? `, возьмёт ${qty(lot.take)}` : ""}`).join("\n"));
 
-/** Ответ на скан в полосе над таблицей: встала в резерв («отменить») · не встала и почему · этому заказу не нужна (`ask`). */
-interface ScanNote { id: number; tone: "ok" | "err" | "ask"; text: string; code: string; scan?: FulfillmentScanResult }
-let noteId = 0;
-const scanNote = (tone: ScanNote["tone"], text: string, code: string, scan?: FulfillmentScanResult): ScanNote => ({ id: noteId += 1, tone, text, code, scan });
-/** Новая полоса сверху. «Встала в резерв» — одна, последняя; непоставленные коробки остаются, пока их не поставили, не
-    отсканировали снова или не закрыли «×»: быстрый следующий скан отказ не стирает. */
-const withNote = (list: ScanNote[], note: ScanNote) => [note, ...list.filter((old) => old.code !== note.code && !(old.tone === "ok" && note.tone === "ok"))];
+/** Сколько полос скана видно сразу. */
 const NOTES_SHOWN = 3;
-/** Отказ о самой коробке или этикетке — у другого заказа ответ будет тот же; остальные отказы — «здесь её не ждут». */
-const boxItself = (text: string) => /не найден на складе|партия пуста|несколько пакетов|не этикетка/i.test(text);
-
-/** Что человек сделал в окне: галочки и полосы сканов. Переход на вкладку КБ и обратно (таблица снимается с экрана) и
-    неудачное перечитывание их не теряют; окно закрыли — памяти нет. */
-interface KitMemory { project: string; choice: ReadonlyMap<string, boolean>; notes: ScanNote[] }
-const memory = new WeakMap<Element, KitMemory>();
 
 /** Шаг заказа в строке кнопок окна набора: «Передать к выдаче…», «Выдать…», «Выдать на N шт…». */
 export interface KitStep { id: string; label: string; run: () => void; disabled?: boolean; title?: string; describedBy?: string }
@@ -398,6 +386,15 @@ export function useNarrowKit(kbs: number) {
   const query = `(max-width: ${Math.ceil((FULL_TABLE + KB_COLUMN * kbs + WINDOW_PADDING) / WINDOW_SHARE)}px)`;
   return useMedia(query);
 }
+
+/** Столько КБ на ноутбуке 1366 помещаются со всеми столбцами — без прокрутки вбок (`.is-few`). */
+const FEW_KB = 3;
+/** Ширина «Набрано» по самому длинному артикулу (столбец закреплён, поэтому шириной, а не «сколько выйдет»); предел — в CSS. */
+const MONO_CHAR = 7.1; const SUB_MARK = 56;
+const pickedFit = (rows: KitRow[], narrow: boolean) => Math.ceil(Math.max(0, ...rows.map(({ item }) => {
+  const [first = "", ...more] = item.picked_articles ?? [];
+  return (first.length + (more.length ? 3 : 0)) * MONO_CHAR + (item.substitute ? SUB_MARK : 0);
+})) + (narrow ? 14 : 26));
 
 type Run = (operation: () => Promise<{ message: string } | unknown>) => void;
 
@@ -434,15 +431,15 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
   const many = requests.length > 1;
   // Найденное целиком отмечено сразу; «не хватает» — нет: взять часть человек решает сам. Что человек поставил или снял,
   // помнится по позиции: новый ответ склада меняет только строки, которых он не трогал.
-  const [choice, setChoice] = useState<ReadonlyMap<string, boolean>>(() => new Map());
-  const isOn = (row: KitRow) => row.takeable && (choice.get(row.item.key) ?? row.item.group === "found");
-  const choose = (list: KitRow[], on: boolean) => setChoice((current) => new Map([...current, ...list.map((row) => [row.item.key, on] as const)]));
+  // Галочки, сканы и их очередь — у окна (`kitScan`): вкладка КБ и обратно их не теряет.
+  const root = useRef<HTMLDivElement>(null);
+  const session = useKitSession(project, root, initialScan);
   const [query, setQuery] = useState("");
-  const [notes, setNotes] = useState<ScanNote[]>(() => (initialScan ? [scanNote("ok", initialScan.message, initialScan.grn, initialScan)] : []));
-  // Коды, которые ещё не поставлены: первый у сервера, остальные ждут его ответа.
-  const [sending, setSending] = useState<string[]>([]);
-  // Пока сервер ставит коробку, действия окна ждут (версии заявок меняются); скан, пришедший во время действия, — тоже.
-  const locked = busy || sending.length > 0;
+  // Коды, которые ещё не поставлены: первый у сервера, остальные ждут его ответа. Пока сервер ставит коробку, действия окна
+  // ждут (версии заявок меняются); скан, пришедший во время действия, — тоже.
+  const sending = codesOf(session);
+  const pending = isPending(session);
+  const locked = busy || pending;
   const [picker, setPicker] = useState<{ kind: "lot" | "bulk"; key: string } | null>(null);
   const canPrintLot = useCanPrintLot();
   // «Сколько есть?» у позиции.
@@ -469,64 +466,41 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
   useEffect(() => {
     if (picker) document.querySelector<HTMLElement>(`[data-kit-item="${CSS.escape(picker.key)}"]`)?.scrollIntoView?.({ block: "start" });
   }, [picker]);
-  // Esc при открытом выборе партии закрывает выбор, а не окно с ним (`data-esc-layer` на блоке) — где бы ни стоял фокус.
+  // Esc при открытом выборе партии закрывает выбор, а не окно с ним — где бы ни стоял фокус; слой над окном (меню «⋯»,
+  // «Сколько есть?») закрывается раньше. Слушает окно браузера: `data-esc-layer` на блоке выключил бы ловушку Tab окна.
   useEffect(() => {
     if (!picker) return;
     const onEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
-      const windows = [...document.querySelectorAll<HTMLElement>("[data-page-window]")].filter((node) => !node.hidden);
-      if (windows.length && !windows[windows.length - 1].contains(root.current)) return;
+      if (event.key !== "Escape" || event.isComposing || layerOver(root.current)) return;
+      event.preventDefault(); event.stopImmediatePropagation();
       setPicker(null);
       document.querySelector<HTMLElement>(`[data-kit-item="${CSS.escape(picker.key)}"] .board-menu-btn`)?.focus({ preventScroll: true });
     };
-    document.addEventListener("keydown", onEscape);
-    return () => document.removeEventListener("keydown", onEscape);
+    window.addEventListener("keydown", onEscape, true);
+    return () => window.removeEventListener("keydown", onEscape, true);
   }, [picker]);
-  const root = useRef<HTMLDivElement>(null);
-  const alive = useRef(true);
-  const working = useRef(false);
-  const queue = useRef<Array<{ code: string; typed: boolean }>>([]);
-  /** Код, который сейчас у сервера, — первым в «Ставлю в резерв…». */
-  const current = useRef<string[]>([]);
-  const [undoing, setUndoing] = useState(false);
-  const showQueue = () => { if (alive.current) setSending([...current.current, ...queue.current.map((item) => item.code)]); };
-  // Очередь живёт дольше одной отрисовки: занято ли окно и какие строки сейчас — по последней.
-  const now = useRef({ busy, rows });
-  now.current = { busy, rows };
-  const kept = useRef({ choice, notes });
-  kept.current = { choice, notes };
-  useLayoutEffect(() => {
-    alive.current = true;
-    const win = root.current?.closest("[data-page-window]");
-    const before = win ? memory.get(win) : undefined;
-    if (before?.project === project) { setChoice(before.choice); setNotes(before.notes); }
-    return () => {
-      alive.current = false;
-      if (!win) return;
-      // Таблицу сняли раньше, чем очередь дошла до сервера: коды не пропадают молча — вернётся таблица, скажет о них.
-      const lost = queue.current.splice(0).map(({ code }) => scanNote("err", `${code}: в резерв не встала — отсканируйте ещё раз`, code));
-      memory.set(win, { project, choice: kept.current.choice, notes: lost.reduce(withNote, kept.current.notes) });
-    };
-  }, []);  // eslint-disable-line react-hooks/exhaustive-deps
-  /** Полоса — на экран; таблицу уже сняли, а окно ещё открыто, — в память окна. */
-  function tell(win: Element | null | undefined, note: ScanNote) {
-    if (alive.current) { setNotes((list) => withNote(list, note)); return; }
-    const left = win ? memory.get(win) : undefined;
-    if (win && left?.project === project) memory.set(win, { ...left, notes: withNote(left.notes, note) });
-  }
-  const dropNote = (id: number) => setNotes((list) => list.filter((note) => note.id !== id));
 
   const matching = (words: string, list: KitRow[]) => list.filter((row) => matchesWords([row.place, row.site, row.item.name, row.item.article, ...(row.item.picked_articles ?? []), row.state, row.note,
     ...row.kbs, ...row.item.lots.map((lot) => lot.grn)], words));
   const shown = matching(query, rows);
   const takeable = rows.filter((row) => row.takeable);
-  const marked = takeable.filter(isOn);
-  const pending = sending.length > 0;
+  const marked = takeable.filter((row) => isOn(session, row));
+  session.live = { busy, rows, requests, reload, onDirty, focusRow: setFocusKey,
+    finds: (words) => matching(words, rows).length > 0, search: (words) => setQuery((typed) => typed || words),
+    alike: (code) => rows.find((row) => row.action === "pick" && scannedLot(code, row)) };
+  useLayoutEffect(() => noticeGone(session, rows), [session, rows]);
   useEffect(() => { onDirty?.(pending); }, [pending]);  // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => () => onDirty?.(false), []);  // eslint-disable-line react-hooks/exhaustive-deps
+  // Ушли на вкладку КБ, а коробка ещё ставится: «есть незаконченное» снимет очередь (`pump`), не уход таблицы.
+  const leaving = useRef(session);
+  leaving.current = session;
+  useEffect(() => () => { if (!(isPending(leaving.current) && leaving.current.win?.isConnected)) onDirty?.(false); }, []);  // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!busy) void pump(session); }, [busy, session]);
+  // Всё выдано: набирать нечего — ни поля скана, ни «Отмены», ни выключенных шагов; закрывает окно «×».
+  const closed = requests.length > 0 && requests.every((request) => CLOSED_STATUSES.includes(request.status));
   const narrow = useNarrowKit(requests.length);
   // «Набрано» — столбец владельца (17.12) — остаётся всегда; пока по заказу ничего не взято, он по ширине заголовка.
   const nothingPicked = rows.every((row) => !(row.item.picked_articles ?? []).length);
+  const pickedWidth = pickedFit(rows, narrow);
   const allOn = takeable.length > 0 && marked.length === takeable.length;
 
   const asItem = (row: KitRow, lotId?: string, only = false): FulfillmentTakeItem => ({
@@ -540,7 +514,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
     setFocusKey(focus);
     leaveButton();
     // Ответ прежнего скана уходит: «отменить» его после «Взять» сервер всё равно не даст (версия заявки уже другая).
-    setNotes((list) => list.filter((note) => note.tone !== "ok"));
+    dropNotes(session, (note) => note.tone === "ok" || note.tone === "info");
     const key = newKey();
     const versions = versionsOf(requests);
     run(async () => {
@@ -560,103 +534,15 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
   function submit(event: FormEvent) {
     event.preventDefault();
     const code = query.trim();
-    if (code && scanLike(code)) accept(code, true);
+    if (code && scanLike(code)) scanned(code, true);
   }
   // Код сканера ловится во всём окне, где бы ни стоял фокус; полки и ячейки («10A12») сканер тоже читает — это поиск.
-  useScanAnywhere((code) => accept(code, false), canEdit, root);
-  /** Коды уходят по одному, каждый после ответа на предыдущий и после действия окна: два быстрых скана не идут
-      параллельно, и скан во время «Взять» не пропадает, а ждёт. */
-  function accept(code: string, typed: boolean) {
+  useScanAnywhere((code) => scanned(code, false), canEdit, root);
+  function scanned(code: string, typed: boolean) {
     setQuery("");
-    queue.current.push({ code, typed });
-    showQueue();
-    void pump();
+    if (closed) setClosedScan(code); else accept(session, code, typed);
   }
-  async function pump() {
-    if (working.current || now.current.busy) return;
-    const win = root.current?.closest("[data-page-window]");
-    working.current = true;
-    try {
-      // Таблицу сняли с экрана — ответ, который ещё в пути, следующих кодов не отправляет.
-      while (alive.current && !now.current.busy && queue.current.length) {
-        const next = queue.current.shift()!;
-        current.current = [next.code];
-        showQueue();
-        await serverScan(next.code, next.typed, win);
-      }
-    } finally {
-      working.current = false;
-      current.current = [];
-      showQueue();
-    }
-  }
-  useEffect(() => { if (!busy) void pump(); }, [busy]);  // eslint-disable-line react-hooks/exhaustive-deps
-  async function serverScan(code: string, typed: boolean, win: Element | null | undefined) {
-    try {
-      // Как скан с доски: партия действует сама по себе, версии заявок не сверяются — только проект этот.
-      placed(await fulfillmentApi.scanGrn(project, code), win, code);
-      await reload?.();
-    } catch (reason) {
-      const text = failureText(reason, "Не удалось поставить ГРН в резерв");
-      if (notAGrn(text) && (typed || matching(code, now.current.rows).length > 0)) { if (alive.current) setQuery((words) => words || code); return; }
-      const alike = now.current.rows.find((row) => row.action === "pick" && scannedLot(code, row));
-      if (alike && alive.current) setFocusKey(alike.item.key);
-      const said = alike ? `${text}. В этом заказе она похожа на «${alike.item.name}» — проверьте и возьмите через «Выбрать…» в строке` : text;
-      const asked = reason instanceof ApiError && reason.status === 422 && !boxItself(text);
-      // «Подберите вручную» — совет не к вопросу «отдать другому заказу?».
-      tell(win, scanNote(asked ? "ask" : "err", asked ? said.replace(/\s*—\s*подбер\S+ (позицию )?вручную\.?/, "") : said.includes(code) ? said : `${code}: ${said}`, code));
-      // Отказ сервера ничего не записал; без ответа и при 409 таблица перечитывается — на экране то, что на самом деле.
-      if (!(reason instanceof ApiError) || reason.status === 409) await reload?.();
-    }
-  }
-  function placed(result: FulfillmentScanResult, win: Element | null | undefined, code: string) {
-    const elsewhere = result.project && result.project !== project ? `Проект ${result.project}: ` : "";
-    tell(win, scanNote("ok", `${elsewhere}${result.message}`, code, result));
-    const wanted = positionKey({ article: result.article, name: result.name ?? "", unit: result.unit });
-    const row = elsewhere ? undefined : now.current.rows.find((item) => positionKey(item.item) === wanted);
-    if (row && alive.current) setFocusKey(row.item.key);
-  }
-  /** Действие из полосы скана — с тем же замком, что у сканов: пока оно идёт, коды ждут. */
-  async function fromNote(code: string, act: () => Promise<void>) {
-    if (working.current || now.current.busy) return;
-    leaveButton();
-    working.current = true;
-    current.current = [code];
-    showQueue();
-    try { await act(); } finally {
-      working.current = false;
-      current.current = [];
-      showQueue();
-      if (alive.current) void pump();
-    }
-  }
-  /** «Поставить другому заказу»: человек ответил на вопрос — сервер ищет, кто ждёт эту коробку, и называет его. */
-  const giveElsewhere = (note: ScanNote) => fromNote(note.code, async () => {
-    const win = root.current?.closest("[data-page-window]");
-    try {
-      placed(await fulfillmentApi.scanGrnAny(note.code), win, note.code);
-      await reload?.();
-    } catch (reason) {
-      tell(win, scanNote("err", `${note.code}: ${failureText(reason, "Не удалось поставить ГРН в резерв")}`, note.code));
-      if (!(reason instanceof ApiError) || reason.status === 409) await reload?.();
-    }
-  });
-  const undoScan = (note: ScanNote) => fromNote(note.code, async () => {
-    const scan = note.scan;
-    if (!scan?.scan_id) return;
-    const win = root.current?.closest("[data-page-window]");
-    setUndoing(true);
-    try {
-      await fulfillmentApi.undoScan(scan.project || project, scan.scan_id, scan.versions);
-      if (alive.current) dropNote(note.id);
-      await reload?.();
-    } catch (reason) {
-      // 409 — скан уже не отменить целиком: «отменить» уходит, данные перечитываются, причина остаётся.
-      if (alive.current) dropNote(note.id);
-      tell(win, scanNote("err", failureText(reason, "Не удалось отменить"), note.code));
-      if (!(reason instanceof ApiError) || reason.status === 409) await reload?.();
-    } finally { if (alive.current) setUndoing(false); }
-  });
+  const [closedScan, setClosedScan] = useState("");
 
   /** Позиция для «Несколько ГРН» и «Есть, не заведено»: что ещё ждёт каждая КБ. */
   const bulkOf = (row: KitRow): BulkPosition => ({
@@ -727,23 +613,25 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
   const waitingRows = rows.filter((row) => row.item.group !== "picked").length;
   // «Не найдено» — только когда так у всех: у взятой частично или занятой партия есть, просто её больше не хватает.
   const noneFound = rows.every((row) => row.item.group === "picked" || (row.item.group === "absent" && !row.reason && num(row.item.taken) === 0));
-  return <div ref={root} className={`kit-table${narrow ? " is-narrow" : ""}${nothingPicked ? " is-unpicked" : ""}`}>
-    <div className="kit-scan-row"><form className="kit-scan" onSubmit={submit}>
+  return <div ref={root} className={`kit-table${narrow ? " is-narrow" : ""}${nothingPicked ? " is-unpicked" : ""}${requests.length <= FEW_KB ? " is-few" : ""}`}
+    style={nothingPicked ? undefined : { "--kit-picked-fit": `${pickedWidth}px` } as CSSProperties}>
+    <div className="kit-scan-row">{!closed && <form className="kit-scan" onSubmit={submit}>
       <input data-kit-scan="" type="search" value={query} autoFocus autoComplete="off" aria-label="Скан ГРН или поиск по набору"
         placeholder="Скан ГРН — коробка встанет в резерв; слова — поиск" title="Скан ловится во всём окне — в поле щёлкать не нужно. Слова ищут по позиции, артикулу, месту и ГРН"
         onChange={(event) => setQuery(event.target.value)} />
-    </form><KbLegend /></div>
-    {pending && <div className="kit-note-line is-wait" role="status">{undoing ? "Отменяю" : "Ставлю в резерв"}: {sending[0]}{sending.length > 1 ? ` · в очереди ещё ${sending.length - 1}` : ""}</div>}
-    {notes.slice(0, NOTES_SHOWN).map((note) => <div key={note.id} className={`kit-note-line is-${note.tone}`} role={note.tone === "ok" ? "status" : "alert"}>
+    </form>}<KbLegend /></div>
+    {closed && closedScan && <div className="kit-note-line is-err" role="alert"><span>{closedScan}: в резерв не встала — все КБ этого заказа выданы. Закройте окно и сканируйте на доске.</span></div>}
+    {pending && <div className="kit-note-line is-wait" role="status">{session.undoing ? "Отменяю" : "Ставлю в резерв"}: {sending[0]}{sending.length > 1 ? ` · в очереди ещё ${sending.length - 1}` : ""}</div>}
+    {session.notes.slice(0, NOTES_SHOWN).map((note) => <div key={note.id} className={`kit-note-line is-${note.tone}`} role={note.tone === "ok" || note.tone === "info" ? "status" : "alert"}>
       <span>{note.text}{note.tone === "ask" && ". Поставить в резерв заказу, который её ждёт?"}</span>
-      {note.tone === "ask" && <button type="button" className="secondary small" disabled={locked} onClick={() => void giveElsewhere(note)}>Поставить другому заказу</button>}
-      {note.scan?.scan_id && <button type="button" className="link-button" disabled={locked} onClick={() => void undoScan(note)}>отменить</button>}
-      <button type="button" className="kit-note-x" aria-label="Убрать сообщение" title="Убрать сообщение" onClick={() => { leaveButton(); dropNote(note.id); }}>×</button></div>)}
-    {notes.length > NOTES_SHOWN && <div className="kit-note-more">и ещё {notes.length - NOTES_SHOWN} — коробки не поставлены в резерв: уберите верхние сообщения, чтобы прочитать</div>}
+      {note.tone === "ask" && <button type="button" className="secondary small" disabled={locked} onClick={() => void giveElsewhere(session, note)}>Поставить другому заказу</button>}
+      {note.scan?.scan_id && <button type="button" className="link-button" disabled={locked} onClick={() => void undoScan(session, note)}>отменить</button>}
+      <button type="button" className="kit-note-x" aria-label="Убрать сообщение" title="Убрать сообщение" onClick={() => { leaveButton(); dropNotes(session, (old) => old.id === note.id); }}>×</button></div>)}
+    {session.notes.length > NOTES_SHOWN && <div className="kit-note-more">и ещё {session.notes.length - NOTES_SHOWN} — уберите верхние сообщения, чтобы прочитать</div>}
     <div className="table-wrap" ref={wrap}><table className="grid kit-grid">
       <thead><tr>
-        <th className="chk">{canEdit && <label className="kit-hit"><input type="checkbox" aria-label="Отметить все найденные" checked={allOn} disabled={!takeable.length}
-          onChange={(event) => choose(takeable, event.target.checked)} /></label>}</th>
+        <th className="chk">{canEdit && !closed && <label className="kit-hit"><input type="checkbox" aria-label="Отметить все найденные" checked={allOn} disabled={!takeable.length}
+          onChange={(event) => choose(session, takeable.map((row) => row.item.key), event.target.checked)} /></label>}</th>
         <th className="kit-place">Место</th><th className="kit-picked">Набрано</th><th className="kit-name">Позиция</th>
         {narrow
           ? <><th className="num">Осталось</th><th>ГРН</th>{kbHeads}<th className="num">Нужно</th><th className="num">Взято</th><th className="num">На месте</th><th className="kit-art">Артикул КД</th></>
@@ -755,7 +643,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
         {shown.map((row) => {
           const key = row.item.key;
           const lot = row.item.lots[0];
-          const on = isOn(row);
+          const on = isOn(session, row);
           const free = onShelf(row);
           // Партия в другой единице: «18» под «Осталось 0,05 кг» читалось бы как 18 кг.
           const lotUnit = lot && lots.find((entry) => entry.id === lot.lot_id)?.unit;
@@ -787,7 +675,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
               // Фокус с клавиатуры (Tab) тоже выбирает строку; щелчок мышью — по `onClick`, после нажатия, а не на mousedown.
               onClick={() => setFocusKey(key)} onFocus={(event) => { if (keyboardFocus(event.target)) setFocusKey(key); }}>
               <td className="chk">{canEdit && row.takeable && <label className="kit-hit"><input type="checkbox" aria-label={`Взять: ${label}`}
-                checked={on} onChange={(event) => choose([row], event.target.checked)} /></label>}</td>
+                checked={on} onChange={(event) => choose(session, [key], event.target.checked)} /></label>}</td>
               <td className="loc kit-place" data-label="Место" title={where || (row.site ? `Площадка ${row.site}` : undefined)}>{row.place ? `${row.place}${row.site ? ` · ${row.site}` : ""}` : "—"}</td>
               <PickedCell item={row.item} unread={row.shelved.length > 0 && row.taken > 0} />
               <td className="kit-name" title={row.item.name}><span className="kit-name-in">{row.item.name}</span></td>
@@ -828,7 +716,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
                 })()}
               </ActCell>
             </tr>
-            {picker?.key === key && anchor && <tr className="detail"><td colSpan={cols}><div className="kit-detail" data-esc-layer="">
+            {picker?.key === key && anchor && <tr className="detail"><td colSpan={cols}><div className="kit-detail">
               {picker.kind === "lot"
                 ? <LotPicker line={anchor.line} lots={lots} busy={locked} suggested={row.item.group === "picked" ? [] : row.item.lots}
                   reason={row.action === "pick" ? row.note : ""}
@@ -841,7 +729,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
         {!shown.length && <tr><td colSpan={cols} className="empty">{rows.length ? "По запросу ничего нет — сотрите слова." : "Позиций нет."}</td></tr>}
       </tbody>
     </table></div>
-    <KitFoot busy={locked} steps={steps} onCancel={onCancel}
+    <KitFoot busy={locked} steps={closed ? steps.filter((step) => !step.disabled) : steps} onCancel={closed ? undefined : onCancel}
       take={canEdit && takeable.length > 0 ? { id: "take", label: `Взять отмеченные (${marked.length})`, run: take, disabled: !marked.length } : undefined}
       note={<>{canEdit && takeable.length > 0 && <span>Отмечено <b>{marked.length}</b> из {waitingRows}{marked.length > 0 && <> · в резерв: <b>{takeTotals(marked)}</b></>}</span>}
         {canEdit && !takeable.length && waitingRows > 0 && <span>{[lookalikes ? `Проверьте похожие партии: ${lookalikes} поз.` : "", otherUnits ? `Исправьте единицу: ${otherUnits} поз.` : ""].filter(Boolean).join(" · ")

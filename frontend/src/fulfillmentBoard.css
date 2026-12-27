@@ -340,8 +340,10 @@
 .kit-picked-art { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .kit-picked-more { flex: none; white-space: pre; }
 .kit-sub { flex: none; display: inline-block; margin-right: 6px; padding: 0 4px; border-radius: 4px; background: var(--chip-warning-bg); color: var(--chip-warning-fg); font-family: system-ui, sans-serif; font-size: 11px; line-height: 16px; vertical-align: 1px; }
-@media (max-width: 1500px) { .kit-table:not(.is-unpicked) { --kit-picked: 120px; } }
-@media (max-width: 1180px) { .kit-table:not(.is-unpicked) { --kit-picked: 112px; } }
+/* «Набрано» — по содержимому (`--kit-picked-fit` считает KitTable), не уже заголовка и не шире предела экрана. */
+.kit-table:not(.is-unpicked) { --kit-picked-max: 184px; --kit-picked: clamp(78px, var(--kit-picked-fit, 160px), var(--kit-picked-max)); }
+@media (max-width: 1500px) { .kit-table:not(.is-unpicked) { --kit-picked-max: 120px; } }
+@media (max-width: 1180px) { .kit-table:not(.is-unpicked) { --kit-picked-max: 112px; } }
 @media (pointer: coarse) { .kit-table { --kit-act: 60px; } }
 .kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="none"] { color: var(--chip-danger-fg); background: var(--kb-none-bg); }
 .kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="part"] { color: var(--chip-warning-fg); background: var(--kb-part-bg); }
@@ -525,6 +527,19 @@
   .kit-table .kit-grid .kit-take-one, .kit-table .kit-grid .board-menu-btn { min-height: 40px; }
   .kit-table .table-wrap .kit-grid thead th { padding-top: 0; padding-bottom: 0; }
 }
+/* Галочка — посреди своего столбца, фокус — одним обычным кольцом: поля ячейки срезали его соседним столбцом, а рамка поля
+   ввода рисовала второе. */
+.kit-table .table-wrap .kit-grid :is(th, td).chk { padding-left: 0; padding-right: 0; }
+.kit-table .kit-hit input { flex: none; margin: 0; }
+@media (pointer: fine) { .kit-table .kit-hit input { width: 14px; height: 14px; min-height: 0; } }
+.kit-table .kit-hit input:focus { box-shadow: none; }
+/* До трёх КБ на ноутбуке 1366 видны все столбцы: длинные артикулы переносятся, «частично» — под числом. */
+@media (min-width: 1181px) {
+  .kit-table.is-narrow.is-few:not(.is-unpicked) { --kit-picked-max: 104px; }
+  .kit-table.is-narrow.is-few .kit-grid :is(th, td).kit-name { min-width: 150px; }
+  .kit-table.is-narrow.is-few .table-wrap .kit-grid td.kit-art { min-width: 78px; white-space: normal; overflow-wrap: anywhere; }
+  .kit-table.is-narrow.is-few .kit-partly { display: block; width: fit-content; margin: 1px 0 0 auto; }
+}
 /* Лежит на складе, но ещё не взято (KIT-17): та же синяя, что у набранного, но контуром — в руках ещё ничего нет. */
 .kb-dot[data-kb="stock"] { background: transparent; box-shadow: inset 0 0 0 2px var(--kb-ready); }
 .kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="stock"] { color: var(--chip-info-fg); background: color-mix(in srgb, var(--kb-ready) 4%, var(--card)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--kb-ready) 34%, var(--card)); }
@@ -533,7 +548,8 @@
 .kit-note-line { display: flex; align-items: center; gap: 12px; width: 0; min-width: 100%; box-sizing: border-box; min-height: 32px; padding: 4px 4px 4px 12px; border-radius: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .kit-note-line.is-ok { background: var(--chip-success-bg); color: var(--chip-success-fg); }
 .kit-note-line.is-err { background: var(--chip-danger-bg); color: var(--chip-danger-fg); }
-.kit-note-line.is-ask { background: var(--chip-warning-bg); color: var(--chip-warning-fg); }
+.kit-note-line.is-ask, .kit-note-line.is-gone { background: var(--chip-warning-bg); color: var(--chip-warning-fg); }
+.kit-note-line.is-info { background: var(--chip-info-bg); color: var(--chip-info-fg); }
 .kit-note-line.is-wait { background: var(--accent); color: var(--muted-foreground); }
 .kit-note-line > span { min-width: 0; overflow-wrap: anywhere; }
 .kit-note-line > button { flex: none; }

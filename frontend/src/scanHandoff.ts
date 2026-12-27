@@ -101,7 +101,7 @@ const TYPED_FIELD = "input:not([type=checkbox], [type=radio], [type=button], [ty
   + "textarea, select, [contenteditable]:not([contenteditable=false])";
 
 /** Сверху другое окно (не то, где лежит `root`), всплывашка, меню или список: клавиши — их. */
-function scanCovered(root: Element | null): boolean {
+export function layerOver(root: Element | null): boolean {
   const windows = Array.from(document.querySelectorAll<HTMLElement>("[data-page-window]")).filter((node) => !node.hidden);
   const top = windows[windows.length - 1];
   if (top && !(root && top.contains(root))) return true;
@@ -121,7 +121,7 @@ export function useScanAnywhere(onScan: (code: string) => void, enabled: boolean
     const onKey = (event: globalThis.KeyboardEvent) => {
       const field = event.target instanceof Element ? event.target.closest(TYPED_FIELD) : null;
       const own = Boolean(field?.matches(SCAN_FIELD));
-      if ((field && !own) || scanCovered(windowRef?.current ?? null)) { keys.forget(); return; }
+      if ((field && !own) || layerOver(windowRef?.current ?? null)) { keys.forget(); return; }
       const key = keys.read(event);
       if (!key) return;
       // Пробел и «/» внутри кода не нажимают кнопку в фокусе и не открывают поиск браузера; в своём поле — печатаются.
