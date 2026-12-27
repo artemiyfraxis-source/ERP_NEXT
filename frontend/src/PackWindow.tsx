@@ -532,7 +532,7 @@ function PackedRow({ shipment, rights, busy, mutate, reload, openData, reissue, 
     <td data-label="КБ">{kbs.join(", ") || "—"}</td>
     <td className="num" data-label="Кол-во">{formatNumber(pieces)} шт</td>
     <td className="num" data-label="Мест">{places || "—"}</td>
-    <td data-label="Не хватает" className={`pack-gaps${manager.length || trackMissing ? " pack-need" : ""}`}><span className="pw-cell">
+    <td data-label="Не хватает" className="pack-gaps"><span className="pw-cell">
       {!manager.length && !trackMissing && <StatusChip tone="success">всё есть</StatusChip>}
       {manager.length > 0 && <StatusChip tone="warning" title={`Не хватает: ${manager.join(", ")}`}>менеджер: {manager.join(", ")}</StatusChip>}
       {trackMissing && <StatusChip tone="warning">трек-номер</StatusChip>}

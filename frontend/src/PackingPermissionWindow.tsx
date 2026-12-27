@@ -29,8 +29,9 @@ const SAVED_MS = 5000;
 function savedToast(text: string) {
   document.querySelector(".pack-toast")?.remove();
   const toast = document.createElement("div");
-  toast.className = "pack-toast"; toast.setAttribute("role", "status"); toast.textContent = text;
+  toast.className = "pack-toast"; toast.setAttribute("role", "status");
   document.body.append(toast);
+  toast.textContent = text;
   window.setTimeout(() => toast.remove(), SAVED_MS);
 }
 

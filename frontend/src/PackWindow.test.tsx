@@ -533,6 +533,19 @@ it("разная доставка: сразу отмечена одна груп
   expect(screen.getByRole("checkbox", { name: "Упаковать КБ2" })).not.toBeChecked();
 });
 
+it("перечитали строки дважды: разрешённая тем временем КБ сама не отмечается, чужая убыль не меняет количество молча", async () => {
+  stub();
+  const at = (rows: IntakeRow[]) => <PackWindow project="П" rows={rows} shipments={[]} rights={rights} reload={vi.fn()} close={vi.fn()} />;
+  const view = render(at([row, permittedRow("КБ2", { pack_permission_remaining: "0" })]));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Упаковать 6 шт · 1 место" })).toBeEnabled());
+  view.rerender(at([row, permittedRow("КБ2")]));
+  expect(screen.getByRole("checkbox", { name: "Упаковать КБ2" })).not.toBeChecked();
+  expect(screen.getByRole("button", { name: "Упаковать 6 шт · 1 место" })).toBeEnabled();
+  view.rerender(at([{ ...row, pack_permission_remaining: "4" } as IntakeRow, permittedRow("КБ2")]));
+  expect(screen.getByText("Можно не больше 4")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Упаковать 6 шт/ })).toBeDisabled();
+});
+
 it("INT-03: полштуки и «abc» в месте — отказ под полем и в строке действий; метры делятся", async () => {
   stub();
   show([row, permittedRow("КБ2", { unit: "м" })]);

@@ -1,4 +1,5 @@
 import { fmt, type BoxDraft, type BoxesState, type PackItem } from "./boxLayout";
+import { round2 } from "./intakeStages";
 import "./packWindow.css";
 
 const KINDS = ["Короб", "Пакет"];
@@ -41,6 +42,7 @@ export function BoxTable({ boxes, items, state, first = 0, onChange, onRemove }:
 /** «Разложено: КБ1 5 из 5» — сошлось ли упакованное с местами. */
 export function LaidLine({ state }: { state: BoxesState }) {
   if (!state.laid.length) return null;
-  return <p className={`pack-laid ${state.ok ? "tone-ok" : "tone-warn"}`} role="status">{state.ok ? "✓ " : ""}Разложено: {state.laid.map((item) => `${item.index} ${fmt(item.got)} из ${fmt(item.qty)}`).join(" · ")}
+  const fits = !state.empty.length && state.laid.every((item) => item.got === round2(item.qty));
+  return <p className={`pack-laid ${state.ok ? "tone-ok" : fits ? "muted" : "tone-warn"}`} role="status">{state.ok ? "✓ " : ""}Разложено: {state.laid.map((item) => `${item.index} ${fmt(item.got)} из ${fmt(item.qty)}`).join(" · ")}
     {state.empty.length > 0 && ` · пустое место: ${state.empty.join(", ")}`}</p>;
 }
