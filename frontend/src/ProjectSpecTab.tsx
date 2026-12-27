@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import "./projectSpec.css";
 import {
   ApiError,
   kitsetsApi,
@@ -10,12 +11,15 @@ import {
   type KitsetReserve,
 } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
-import { plural } from "./format";
+import { AutoTextarea } from "./AutoTextarea";
+import { countLabel, formatNumber, formatQty, plural } from "./format";
 import { useLatestSearch } from "./useLatestSearch";
 import { message } from "./projectsShared";
 import { ProjectWindow } from "./ProjectWindow";
 import { formatServerClock, shopNow, shopToday } from "./serverTime";
-import { projectSpecApi, specSaves, type KitRequestNames, type StaleKitRequest } from "./projectSpecApi";
+import { projectSpecApi, specSaves, type KitRequestNames } from "./projectSpecApi";
+import { KbPick, KbRail } from "./ProjectSpecRail";
+import { canRecount, RecountWindow, REQUESTS, shortList, shortNames, StaleReason, type CardStaleKit, type MadeKit } from "./ProjectSpecRecount";
 import { useFormDraft } from "./formDrafts";
 import { ExcludedMark, exclusionText } from "./ProjectSostavTab";
 
@@ -36,12 +40,39 @@ export function kitBatch(per: string, run: string, scrap: string, unit: string) 
 
 /** Ячейка «ГРН склада»: выбранный ГРН и сколько из «на партию» уже в резерве под КБ. Выбран ГРН, а резерва нет
  *  (единицы партии и позиции не сходятся) — «резерв при комплектации». ГРН не выбран — пусто. */
-export function lotLabel(lot: KitsetLot | null, reserve: KitsetReserve | null | undefined, batch: number) {
+export function lotLabel(lot: KitsetLot | null, reserve: KitsetReserve | null | undefined, batch: number, unit = "") {
   if (!lot?.grn) return "";
   const grn = `${lot.grn}${lot.package ? ` / ${lot.package}` : ""}`;
   return reserve && reserve.grn === lot.grn
-    ? `${grn} · резерв ${reserve.quantity} из ${batch}`
+    ? `${grn} · резерв ${formatNumber(reserve.quantity)} из ${formatQty(batch, unit)}`
     : `${grn} · резерв при комплектации`;
+}
+
+/** `lot_from` — место первой строки артикула, чей ГРН держит и эту строку (один резерв на все). */
+type SpecComponent = KitsetComponent & { lot_from?: number };
+/** Строки одного артикула в КБ; у каждой, кроме первой, ГРН не выбирают. */
+const twinsOf = (assembly: KitsetAssembly, art: string) => assembly.components.filter((item) => item.art === art);
+const placeOf = (assembly: KitsetAssembly, component: KitsetComponent) => Math.max(assembly.components.indexOf(component), 0);
+
+/** «PLT-1M», а когда строк артикула в КБ несколько — «PLT-1M, строка 2 из 2»: какая из них. */
+function rowTitle(assembly: KitsetAssembly, component: KitsetComponent) {
+  const twins = twinsOf(assembly, component.art);
+  return twins.length > 1 ? `${component.art}, строка ${twins.indexOf(component) + 1} из ${twins.length}` : component.art;
+}
+
+/** «КБ1», «КБ 1» и «КБ1А» — один номер: заявка на комплектацию знает только его. */
+const kbNumber = (index: string) => /КБ[\s-]*(\d+)/i.exec(index)?.[1] ?? index.trim().toUpperCase();
+
+/** Ступени ширины: на ноутбуке рядом со списком КБ «Тип» уходит в «Колонки», на 27" ссылка и ГРН — одной строкой. */
+function useSpecWidth(): "narrow" | "wide" | "huge" {
+  const read = (): "narrow" | "wide" | "huge" => { const width = typeof window === "undefined" ? 1366 : window.innerWidth; return width < 1500 ? "narrow" : width < 1900 ? "wide" : "huge"; };
+  const [width, setWidth] = useState(read);
+  useEffect(() => {
+    const onResize = () => setWidth(read());
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  return width;
 }
 
 const STALE_LOT_TEXT = "Партия изменилась — обновите список ГРН";
@@ -63,7 +94,8 @@ type SpecRow = { assembly: KitsetAssembly; component: KitsetComponent };
 /** Строка, чья правка не сохранилась: текст отказа; `field` — ячейка с неверным числом (в ней вернулось прежнее
  *  значение); `conflict` — ячейку уже изменили с другого экрана (`current` — что там сейчас), иначе «Повторить». */
 /** `stale` — строки КБ изменились с момента загрузки: повторять бесполезно, только «Убрать» и обновить страницу. */
-type RowFailure = { text: string; field?: "per" | "scrap"; conflict?: { cell: Cell; current: string }; stale?: boolean };
+/** `typed` — отклонённое число, как его ввели: в ячейке уже прежнее значение. */
+type RowFailure = { text: string; field?: "per" | "scrap"; typed?: string; conflict?: { cell: Cell; current: string }; stale?: boolean };
 
 /** Отклонённая строка, отложенная до следующего открытия карточки: черновик пользователя в оболочке (`useFormDraft`,
  *  по id пользователя; «Выйти» его стирает). `base` — что экран показывал в ячейках до правки. */
@@ -84,29 +116,6 @@ function failureDetail(reason: unknown): Record<string, unknown> | null {
 
 function lotBase(lot: KitsetLot | null) {
   return lot ? { lot_id: lot.lot_id, warehouse: lot.warehouse, grn: lot.grn, package: lot.package } : null;
-}
-
-/** Карточка называет и заявки, где ждут строки маркировки: `marks` — сколько их, `old_quantities` — старые ли ещё и
- *  другие количества, `only_marks` — кроме них в заявке ничего нет (пересчёт её опустошил бы, сервер откажет). Ключей
- *  нет — причина одна, старое количество. */
-type CardStaleKit = StaleKitRequest & { marks?: number; other_names?: string[]; old_quantities?: boolean; only_marks?: boolean };
-
-const NAMES_SHOWN = 5;
-function shortList(items: string[]): string {
-  const rest = items.length - NAMES_SHOWN;
-  return items.slice(0, NAMES_SHOWN).join(", ") + (rest > 0 ? ` и ещё ${rest}` : "");
-}
-const shortNames = (names: string[]) => shortList(names.map((name) => `«${name}»`));
-
-function staleReason(kit: CardStaleKit): string {
-  if (kit.only_marks) return ": в наборе только маркировка — расходник маркиратора, набирать нечего. Отмените заявку в «Комплектации».";
-  const marks = kit.marks
-    ? `в наборе ${kit.marks} ${plural(kit.marks, ["строка", "строки", "строк"])} маркировки — расходник маркиратора, пересчёт уберёт ${plural(kit.marks, ["её", "их", "их"])}.` : "";
-  const names = kit.other_names?.length
-    ? `${kit.other_names.length} поз. ${plural(kit.other_names.length, ["названа", "названы", "названы"])} не как в спецификации (${shortNames(kit.other_names)}). «Пересчитать» заменит ожидающие; позиции под ГРН сначала освободите в «Комплектации».` : "";
-  const other = [names, marks].filter(Boolean).join(" Ещё ");
-  if (other && !kit.old_quantities) return `: ${other}`;
-  return ` осталась со старым количеством — правка количества в спецификации её не меняет.${other ? ` Ещё ${other}` : ""}`;
 }
 
 /** Заявка, оставшаяся с прежним наименованием после правки строки: `row` — КБ и артикул этой строки, `version` — версия
@@ -140,9 +149,13 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
   const [oldNames, setOldNames] = useState<OldName[]>([]);
   const [lotsToCheck, setLotsToCheck] = useState<string[]>([]);  // ГРН под переименованными позициями последней правки
   const [recounting, setRecounting] = useState("");
+  const [bulk, setBulk] = useState<CardStaleKit[] | null>(null);  // окно «Пересчитать N заявок»
+  const [bulkDone, setBulkDone] = useState<number | null>(null);
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const width = useSpecWidth();
   const [autosave, setAutosave] = useState("правки сохраняются сами");
   const [picking, setPicking] = useState<{ assembly: KitsetAssembly; component: KitsetComponent } | null>(null);
-  const [issuing, setIssuing] = useState(false);
   useEffect(() => { version.current = Math.max(version.current, card.version); }, [card.version]);
   // Строка — КБ + артикул + место в КБ: две строки одного артикула в КБ правятся каждая своя (ревью #1463).
   const key = (assembly: KitsetAssembly, component: KitsetComponent) =>
@@ -180,6 +193,9 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
       failuresRef.current[rowKey] = { text: EARLIER + entry.text, conflict: entry.conflict };
     }
   }
+  // Открытая КБ: первая с несохранёнными строками прошлого раза, иначе первая в заказе.
+  const [kb, setKb] = useState(() => Object.keys(failuresRef.current)[0]?.split("\u0000")[0] ?? "");
+  const current = card.assemblies.find((item) => item.index === kb) ?? card.assemblies.find((item) => !item.excluded) ?? card.assemblies[0];
   useEffect(() => {
     if (Object.keys(failuresRef.current).length) setFailures({ ...failuresRef.current });
     if (orphansRef.current.length) setOrphans([...orphansRef.current]);
@@ -217,12 +233,15 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
     unsaved,
   }), [card.project]);
   // Карточку закрыли (другой раздел, «Назад»): правка в фокусе уходит в очередь, очередь дописывает себя сама.
-  useEffect(() => () => {
+  function flush() {
     for (const [rowKey, cells] of Object.entries(dirty.current)) {
       const row = rows.current[rowKey];
       if (cells.size && row && !failuresRef.current[rowKey]) void save(row.assembly, row.component);
     }
-  }, []);
+  }
+  useEffect(() => flush, []);
+  /** Другая КБ: таблица прежней уходит с экрана, правка в её ячейке — в очередь сохранений, отклонённые строки остаются. */
+  function pickKb(index: string) { flush(); setKb(index); }
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => { if (unsaved()) { event.preventDefault(); event.returnValue = ""; } };
     window.addEventListener("beforeunload", warn);
@@ -350,7 +369,8 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
       const renamed = names.filter((item) => !item.reason).map((item) => item.no);
       setAutosave(`сохранено ${formatServerClock(shopNow())}${renamed.length ? ` · наименование обновлено и в ${renamed.length > 1 ? "заявках" : "заявке"} ${renamed.join(", ")}` : ""}`);
       if (job.lot) await reload();  // резерв под выбранный ГРН уже стоит: ячейка покажет его
-      else if (cells.includes("name")) void reload();  // по названию сервер решает, марка ли это маркировки
+      // По названию сервер решает, марка ли это маркировки; число строки под ГРН изменило её резерв.
+      else if (cells.includes("name") || (cells.includes("per") && underLot(assembly, component))) void reload();
       return "";
     } catch (reason) {
       const text = message(reason, "ошибка");
@@ -365,7 +385,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
         // Неверное число не сохранено: в ячейке снова последнее сохранённое значение, отказ — над таблицей.
         if (draftOf(assembly, component)[field] === draft[field]) edit(assembly, component, { [field]: base[field] }, { mark: false });
         dirty.current[rowKey]?.delete(field);
-        setFailure(rowKey, { text, field });
+        setFailure(rowKey, { text, field, typed: draft[field] });
         if (dirty.current[rowKey]?.size) void save(assembly, component);  // другие ячейки строки — следом
         return text;
       }
@@ -407,13 +427,10 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
   }
 
   /** Открытая заявка на комплектацию правкой спецификации не меняется: тот же тираж ещё раз пересчитывает её. */
-  async function recount(kit: StaleKitRequest) {
+  async function recountOne(kit: CardStaleKit): Promise<{ note?: string; error?: string; reserve?: string }> {
     const assembly = card.assemblies.find((item) => item.index === kit.index);
-    if (!assembly || recounting) return;
-    setRecounting(kit.index);
+    if (!assembly) return { error: "этой КБ больше нет в проекте" };
     try {
-      // Нажатие уводит фокус из ячейки — её правка встаёт в очередь: пересчёт идёт после неё, по сохранённому составу.
-      while (running.current) await running.current;
       let res;
       try {
         res = (await projectSpecApi.recountKit(card.project, assembly.index, assembly.run, version.current)).res;
@@ -423,30 +440,52 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
         res = (await projectSpecApi.recountKit(card.project, assembly.index, String(detail.run), Number(detail.version))).res;
       }
       version.current = Math.max(version.current, res.version);
-      if (res.kit_error) {
-        setWarning(`Заявка ${kit.no} не пересчитана: ${res.kit_error}`);
-      } else {
-        setStaleKits((current) => { const { [kit.index]: _done, ...rest } = current; return rest; });
-        setOldNames((current) => current.filter((item) => item.no !== kit.no));
-        setNote(res.kit ? `Заявка ${res.kit.no} пересчитана по спецификации ${kit.index}.` : `У ${kit.index} больше нет открытой заявки на комплектацию.`);
-        setWarning(res.reserve_error ? `Резерв ГРН пересчитан не полностью: ${res.reserve_error}` : "");
-      }
-      await reload();
+      if (res.kit_error) return { error: res.kit_error };
+      setStaleKits((known) => { const { [kit.index]: _done, ...rest } = known; return rest; });
+      setOldNames((known) => known.filter((item) => item.no !== kit.no));
+      return {
+        note: res.kit ? `Заявка ${res.kit.no} пересчитана по спецификации ${kit.index}.` : `У ${kit.index} больше нет открытой заявки на комплектацию.`,
+        reserve: res.reserve_error || "",
+      };
     } catch (reason) {
-      setWarning(`Заявка ${kit.no} не пересчитана: ${message(reason, "ошибка")}`);
+      return { error: message(reason, "ошибка") };
+    }
+  }
+
+  /** Заявки по одной: отказ одной остальных не останавливает и называется в конце; экран закрыли — следующая не уходит. */
+  async function recount(kits: CardStaleKit[]) {
+    if (recounting || !kits.length) return;
+    setRecounting(kits.length > 1 ? "все" : kits[0].index);
+    const notes: string[] = [], refused: string[] = [], reserve = new Set<string>();
+    try {
+      // Нажатие уводит фокус из ячейки — её правка встаёт в очередь: пересчёт идёт после неё, по сохранённому составу.
+      while (running.current) await running.current;
+      for (const [place, kit] of kits.entries()) {
+        if (!alive.current) return;
+        if (kits.length > 1) setBulkDone(place);
+        const { note, error, reserve: left } = await recountOne(kit);
+        if (note) notes.push(note);
+        if (error) refused.push(`Заявка ${kit.no}${kits.length > 1 ? ` (${kit.index})` : ""} не пересчитана: ${error}`);
+        if (left) reserve.add(left);
+      }
+      if (!alive.current) return;
+      if (notes.length) setNote(notes.length > 1 ? `Пересчитано ${notes.length} ${plural(notes.length, REQUESTS)} по спецификации.` : notes[0]);
+      setWarning([...refused, ...(reserve.size ? [`Резерв ГРН пересчитан не полностью: ${[...reserve].join("; ")}`] : [])].join("\n"));
+      await reload();
     } finally {
-      setRecounting("");
+      setRecounting(""); setBulk(null); setBulkDone(null);
     }
   }
 
   const failed = Object.keys(failures).length + orphans.length;
-  const status = saving ? "сохраняю…" : failed ? `не сохранено строк: ${failed} — см. над таблицей` : autosave;
+  const lostKbs = [...new Set(Object.keys(failures).map((rowKey) => rowKey.split("\u0000")[0]))];
+  const status = saving ? "сохраняю…" : failed ? `не сохранено строк: ${failed}${lostKbs.length ? ` — ${lostKbs.join(", ")}` : ""}` : autosave;
   const failureOf = (assembly: KitsetAssembly, component: KitsetComponent) => failures[key(assembly, component)];
-  const failureId = (assembly: KitsetAssembly, component: KitsetComponent) => `spec-unsaved-${assembly.index}-${component.art}`;
+  const failureId = (assembly: KitsetAssembly, component: KitsetComponent) => `spec-unsaved-${card.assemblies.indexOf(assembly)}-${placeOf(assembly, component)}`;
   const numberCell = (field: "per" | "scrap", label: string) => ({ assembly, component }: SpecRow) => {
     const failure = failureOf(assembly, component);
     const wrong = failure?.field === field || failure?.conflict?.cell === field;
-    return <input aria-label={`${label} ${component.art}`} inputMode="decimal" value={draftOf(assembly, component)[field]} disabled={!editable(assembly)}
+    return <input aria-label={`${label} ${rowTitle(assembly, component)}`} inputMode="decimal" value={draftOf(assembly, component)[field]} disabled={!editable(assembly)}
       aria-invalid={wrong || undefined} aria-describedby={wrong ? failureId(assembly, component) : undefined}
       style={wrong ? { borderColor: "var(--tone-danger)" } : undefined}
       onChange={(event) => edit(assembly, component, { [field]: event.target.value })} onBlur={() => void save(assembly, component)} />;
@@ -459,8 +498,9 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
     return <div className="error-banner" role="alert">{rows.map((component) => {
       const failure = failureOf(assembly, component)!;
       const off = !editable(assembly);
-      return <div key={component.art} id={failureId(assembly, component)}>
-        Не сохранено «{component.art}»: {failure.text}{" "}
+      const twin = twinsOf(assembly, component.art).length > 1 ? ` (${rowTitle(assembly, component).slice(component.art.length + 2)}, «${component.name || component.art}»)` : "";
+      return <div key={placeOf(assembly, component)} id={failureId(assembly, component)}>
+        Не сохранено «{component.art}»{twin}: {failure.text}{failure.typed !== undefined && ` Введено: «${failure.typed}».`}{" "}
         {failure.conflict
           ? <>
             <button type="button" className="secondary small" disabled={off} onClick={() => resolveConflict(assembly, component, true)}>Записать моё</button>{" "}
@@ -474,83 +514,106 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
 
   // Снятая с заказа КБ — только на чтение: ни правок строк, ни выбора ГРН.
   const editable = (assembly: KitsetAssembly) => canEdit && !assembly.excluded;
-  const specRows: SpecRow[] = card.assemblies.flatMap((assembly) => assembly.components.map((component) => ({ assembly, component })));
+  const batchOf = (assembly: KitsetAssembly, component: KitsetComponent) => {
+    const draft = draftOf(assembly, component);
+    return kitBatch(draft.per, assembly.run, draft.scrap, component.unit);
+  };
+  /** Что держит ГРН строки: «на партию» её самой и строк артикула, которые берут тот же ГРН (`lot_from`). */
+  const sharers = (assembly: KitsetAssembly, component: KitsetComponent) => {
+    const place = placeOf(assembly, component);
+    return assembly.components.filter((item: SpecComponent) => item === component || item.lot_from === place);
+  };
+  const needOf = (assembly: KitsetAssembly, component: KitsetComponent) =>
+    Math.round(sharers(assembly, component).reduce((sum, item) => sum + batchOf(assembly, item), 0) * 100) / 100;
+  function underLot(assembly: KitsetAssembly, component: SpecComponent) {
+    const lead = component.lot_from === undefined ? component : assembly.components[component.lot_from];
+    return Boolean(lead && draftOf(assembly, lead).lot);
+  }
+  const lotText = (assembly: KitsetAssembly, component: SpecComponent) => component.lot_from !== undefined ? "общий с первой строкой"
+    : lotLabel(draftOf(assembly, component).lot, component.reserve, needOf(assembly, component), component.unit);
+
   const specColumns: DataColumn<SpecRow>[] = [
-    { key: "art", title: "Артикул КД", width: 170, wrap: true, value: ({ component }) => component.art },
-    { key: "type", title: "Тип", width: 90, filter: true, value: ({ component }) => component.type },
+    { key: "art", title: "Артикул КД", width: width === "huge" ? 200 : 140, wrap: true, value: ({ component }) => component.art },
+    { key: "type", title: "Тип", width: 104, filter: true, hidden: width === "narrow", export: true, value: ({ component }) => component.type },
     { key: "name", title: "Наименование", value: ({ assembly, component }) => draftOf(assembly, component).name,
       render: ({ assembly, component }) => {
         const draft = draftOf(assembly, component);
         // One wrapper: in a phone card the cell is a flex row, the note has to stay under the input.
-        return <div style={{ flex: 1, minWidth: 0 }}>
-          <input aria-label={`Наименование ${component.art}`} value={draft.name} disabled={!editable(assembly)} onChange={(event) => edit(assembly, component, { name: event.target.value })} onBlur={() => void save(assembly, component)} />
+        return <div className="ps-name">
+          <AutoTextarea aria-label={`Наименование ${rowTitle(assembly, component)}`} value={draft.name} disabled={!editable(assembly)} onChange={(name) => edit(assembly, component, { name })} onBlur={() => void save(assembly, component)} />
           {/* The server decides what a mark is: a changed name or a picked ГРН drops the note until the card is re-read. */}
           {component.printer_mark && !draft.lot && draft.name === component.name
             && <div className="cell-wrap muted">расходник маркиратора — в набор не идёт</div>}
         </div>;
       } },
-    { key: "link", title: "Ссылка", width: 180, value: ({ assembly, component }) => draftOf(assembly, component).link, render: ({ assembly, component }) => {
+    { key: "link", title: "Ссылка", width: width === "huge" ? 300 : 120, value: ({ assembly, component }) => draftOf(assembly, component).link, render: ({ assembly, component }) => {
       const link = draftOf(assembly, component).link;
       return <div className="kit-link">
-        <input aria-label={`Ссылка ${component.art}`} value={link} placeholder="—" disabled={!editable(assembly)} onChange={(event) => edit(assembly, component, { link: event.target.value })} onBlur={() => void save(assembly, component)} />
-        {/^https?:\/\//i.test(link) && <a href={link} target="_blank" rel="noopener" title="Открыть">↗</a>}
+        <input aria-label={`Ссылка ${rowTitle(assembly, component)}`} value={link} title={link || undefined} placeholder="—" disabled={!editable(assembly)} onChange={(event) => edit(assembly, component, { link: event.target.value })} onBlur={() => void save(assembly, component)} />
+        {/^https?:\/\//i.test(link) && <a href={link} target="_blank" rel="noopener" title="Открыть" aria-label={`Открыть ссылку ${rowTitle(assembly, component)}`}>↗</a>}
       </div>;
     } },
-    { key: "per", title: "На 1 шт", width: 72, numeric: true, value: ({ assembly, component }) => draftOf(assembly, component).per,
+    { key: "per", title: "На 1 шт", width: 80, numeric: true, value: ({ assembly, component }) => draftOf(assembly, component).per,
       render: numberCell("per", "На 1 шт") },
-    { key: "scrap", title: "% брака", width: 72, numeric: true, value: ({ assembly, component }) => draftOf(assembly, component).scrap,
-      render: numberCell("scrap", "% брака") },
-    { key: "batch", title: "На партию", width: 84, numeric: true, value: ({ assembly, component }) => {
-      const draft = draftOf(assembly, component);
-      return kitBatch(draft.per, assembly.run, draft.scrap, component.unit);
-    } },
-    { key: "unit", title: "Ед.", width: 44, value: ({ component }) => component.unit },
-    { key: "lot", title: "ГРН склада", width: 300, value: ({ assembly, component }) => lotLabel(
-      draftOf(assembly, component).lot, component.reserve, kitBatch(draftOf(assembly, component).per, assembly.run, draftOf(assembly, component).scrap, component.unit),
-    ), render: ({ assembly, component }) => {
-      const draft = draftOf(assembly, component);
-      const text = lotLabel(draft.lot, component.reserve, kitBatch(draft.per, assembly.run, draft.scrap, component.unit));
-      return <button className="secondary small" disabled={!editable(assembly)} onClick={() => setPicking({ assembly, component })}>
-        {text || "выбрать со склада"}
-      </button>;
-    } },
+    // Запас на брак сейчас не добавляется («выдаём вровень»): колонка ни на что не влияет — в «Колонках» и в Excel.
+    { key: "scrap", title: "% брака", width: 76, numeric: true, hidden: !KIT_SCRAP_APPLIED, export: true, hint: KIT_SCRAP_APPLIED ? undefined : "Пока не добавляется к «На партию»: выдаём вровень, нехватку довыдают",
+      value: ({ assembly, component }) => draftOf(assembly, component).scrap, render: numberCell("scrap", "% брака") },
+    { key: "batch", title: "На партию", width: 92, numeric: true, value: ({ assembly, component }) => batchOf(assembly, component),
+      render: ({ assembly, component }) => formatQty(batchOf(assembly, component), component.unit) },
+    { key: "unit", title: "Ед.", width: 48, hidden: true, export: true, value: ({ component }) => component.unit },
+    { key: "lot", title: "ГРН склада", width: width === "huge" ? 320 : 184, value: ({ assembly, component }) => lotText(assembly, component),
+      render: ({ assembly, component }: { assembly: KitsetAssembly; component: SpecComponent }) => {
+        const text = lotText(assembly, component);
+        const twins = twinsOf(assembly, component.art);
+        if (twins[0] !== component) {
+          return <span className="ps-lot-shared">{component.lot_from !== undefined || !text ? text || "ГРН выбирают в первой строке" : text}</span>;
+        }
+        const reserved = component.reserve && draftOf(assembly, component).lot?.grn === component.reserve.grn ? toQuantity(component.reserve.quantity) : null;
+        const [grn, held] = text.split(" · ");
+        return <button type="button" className={reserved !== null && reserved < needOf(assembly, component) ? "secondary small ps-lot is-short" : "secondary small ps-lot"}
+          disabled={!editable(assembly)} aria-label={`${text || "выбрать со склада"}${twins.length > 1 ? ` — ${component.art}, на ${twins.length} строки` : ""}`} onClick={() => setPicking({ assembly, component })}>
+          {text ? <><span>{grn} ·</span> <span className="ps-held">{held}</span></> : "выбрать со склада"}
+        </button>;
+      } },
   ];
   const kits = Object.values(staleKits);
+  const recountable = kits.filter(canRecount);
+  const made = (card as KitsetCard & { kit_made?: MadeKit[] }).kit_made ?? [];
   // Заявку, о наименованиях которой уже говорит карточка (полка выдачи, выдана частично, довыдача — `kit_names`; открытая —
   // рядом с «Пересчитать»), ответ сохранения второй раз не называет.
   const kept = (card as KitsetCard & { kit_names?: KitRequestNames[] }).kit_names ?? [];
   const told = new Set([...kept.map((item) => item.no), ...kits.filter((kit) => kit.other_names?.length).map((kit) => kit.no)]);
   const named = [...kept, ...byRequest(oldNames).filter((item) => !told.has(item.no))];
+  const about = (index: string, assembly: KitsetAssembly) => kbNumber(index) === kbNumber(assembly.index);
+  // О заявке говорит её КБ; КБ, которой в карточке нет, — на любой.
+  const namedHere = named.filter((item) => !current || about(item.index, current) || !card.assemblies.some((assembly) => about(item.index, assembly)));
+  const jumps = card.assemblies.filter((assembly) => kits.some((kit) => kit.index === assembly.index) || named.some((item) => about(item.index, assembly)));
+  const marks = (assembly: KitsetAssembly) => ({
+    stale: jumps.includes(assembly),
+    unsaved: Object.keys(failures).filter((rowKey) => rowKey.startsWith(`${assembly.index}\u0000`)).length,
+  });
+  const many = card.assemblies.length > 1;
+  const elsewhere = jumps.length > 1 || (jumps.length === 1 && jumps[0] !== current);
 
-  return <div className="kit-pane">
-    <p className="page-sub">«ГРН склада» резервируется сразу при выборе; без ГРН позиция ждёт поставки. Правки сохраняются сами.{KIT_SCRAP_APPLIED ? "" : " Выдаём вровень: «% брака» пока не добавляется к «На партию», нехватку довыдают."}</p>
-    {canEdit
-      ? <div className="page-actions"><button className="secondary" onClick={() => setIssuing(true)}>Отправить на комплектацию…</button><span className={failed ? "kit-autosave tone-danger" : "muted kit-autosave"} role="status">{status}</span>
-        {!saving && !failed && lotsToCheck.length > 0 && <span className="tone-warn kit-autosave" role="status">под ГРН {shortList(lotsToCheck)} — проверьте, что партия та</span>}</div>
-      : <p className="page-sub">Раздел открыт на просмотр — править и отправлять нельзя.</p>}
+  return <div className="kit-pane ps">
+    {!canEdit && <p className="page-sub">Раздел открыт на просмотр — править и отправлять нельзя.</p>}
     {orphans.length > 0 && <div className="error-banner" role="alert">{orphans.map((entry) => <div key={`${entry.index}-${entry.art}-${entry.pos}`}>
       Не сохранено «{entry.art}» ({entry.index}): {EARLIER}{entry.text} Строки КБ с тех пор изменились — обновите страницу и внесите правку заново.{" "}
       <button type="button" className="secondary small" onClick={() => dropOrphan(entry)}>Убрать</button>
     </div>)}</div>}
-    {kits.map((kit) => <div key={kit.index} className="warning-inline" role="status">
-      Заявка на комплектацию {kit.no} ({kit.status}) по {kit.index}{staleReason(kit)}{" "}
-      {kit.only_marks ? null : kit.resizable
-        ? <button type="button" className="secondary small" disabled={Boolean(recounting)} onClick={() => void recount(kit)}>
-          {recounting === kit.index ? "Пересчитываю…" : `Пересчитать заявку ${kit.no}`}
-        </button>
-        : "Комплект уже на выдаче или выдан — недостающее оформите «Довыдачей» в «Комплектации»."}
-    </div>)}
-    {named.map((item) => <div key={`${item.no}-${item.reason}`} className="warning-inline" role="status">
-      {item.unclear
-        ? <>Наименование в заявке {item.no} ({item.status}) по {item.index} не обновлено: {item.reason}.</>
-        : <>{item.kind === "extra" ? "Довыдача" : "Заявка на комплектацию"} {item.no} ({item.status}) по {item.index} осталась с прежним наименованием {shortNames(item.positions)}: {item.reason}.</>}
-    </div>)}
-    {issuing && <IssueKitWindow project={card.project} deadline={card.deadline} close={() => setIssuing(false)} done={(text, reserveError) => {
-      setIssuing(false); setNote(text);
-      setWarning(reserveError ? `Резерв ГРН пересчитан не полностью: ${reserveError}` : "");
-      void reload();
-    }} />}
-    {picking && <LotPicker project={card.project} component={picking.component} batch={kitBatch(draftOf(picking.assembly, picking.component).per, picking.assembly.run, draftOf(picking.assembly, picking.component).scrap, picking.component.unit)}
+    {elsewhere && <div className="ps-strip">
+      <b>{jumps.length > 1 ? `Заявки ${jumps.length} КБ отличаются от спецификации` : "Заявка другой КБ отличается от спецификации"}</b>
+      <span className="ps-jumps">{jumps.map((assembly) => <button key={assembly.index} type="button" className="link-button" onClick={() => pickKb(assembly.index)}>{assembly.index}</button>)}</span>
+      {canEdit && recountable.length > 1 && <button type="button" className="secondary small" disabled={Boolean(recounting)} onClick={() => setBulk(recountable)}>
+        Пересчитать {recountable.length} {plural(recountable.length, ["заявку", "заявки", "заявок"])}…
+      </button>}
+    </div>}
+    {made.length > 0 && <p className="ps-quiet">
+      {made.length > 1 ? "Изготовлены" : "Изготовлена"} целиком: {made.map((kit) => `${kit.index} (${kit.no})`).join(", ")} — {made.length > 1 ? "заявки отличаются" : "заявка отличается"} от спецификации, но пересчитывать {made.length > 1 ? "их" : "её"} не нужно.
+    </p>}
+    {bulk && <RecountWindow project={card.project} kits={bulk} done={bulkDone} close={() => setBulk(null)} run={() => void recount(bulk)} />}
+    {picking && <LotPicker project={card.project} component={picking.component} batch={needOf(picking.assembly, picking.component)}
+      parts={sharers(picking.assembly, picking.component).map((item) => ({ name: draftOf(picking.assembly, item).name || item.art, batch: batchOf(picking.assembly, item) }))}
       current={draftOf(picking.assembly, picking.component).lot}
       close={() => setPicking(null)}
       pick={async (lot) => {
@@ -558,30 +621,55 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
         if (!failure) setPicking(null);
         return failure;
       }} />}
-    {card.assemblies.map((assembly) => <div key={assembly.index} className={assembly.excluded ? "kit-spec kb-off" : "kit-spec"}>
-      {assembly.excluded
-        ? <>
-          <p><strong className="kb-off-name">{assembly.index}</strong> <span className="kb-off-name">{assembly.name}</span> <span className="muted">кол-во {assembly.run}</span> <ExcludedMark index={assembly.index} excluded={assembly.excluded} /></p>
-          <p className="kb-off-note">Снята с заказа: {exclusionText(assembly.excluded)}. На комплектацию не отправляется, строки только для просмотра.</p>
-        </>
-        : <p><strong>{assembly.index}</strong> {assembly.name} <span className="muted">кол-во {assembly.run}</span></p>}
-      {failureList(assembly)}
-      <DataTable
-        rows={specRows.filter((row) => row.assembly.index === assembly.index)}
-        columns={specColumns}
-        rowKey={({ component }) => key(assembly, component)}
-        rowClassName={({ component }) => failureOf(assembly, component) ? "tone-danger" : ""}
-        storageKey="kit-spec"
-        label={`Спецификация ${assembly.index}`}
-        exportName={`Спецификация ${card.project} ${assembly.index}`}
-        emptyText="В сборке нет позиций."
-      />
-    </div>)}
+    {current && <div className={many ? "ps-body" : "ps-body is-single"}>
+      {many && <KbRail assemblies={card.assemblies} current={current.index} marks={marks} pick={pickKb} />}
+      <div className={current.excluded ? "ps-main kb-off" : "ps-main"}>
+        {many && <KbPick assemblies={card.assemblies} current={current.index} marks={marks} pick={pickKb} />}
+        <div className="ps-head">
+          <h2>{current.excluded ? <><span className="kb-off-name">{current.index} · {current.name}</span> <ExcludedMark index={current.index} excluded={current.excluded} /></>
+            : [current.index, current.name].filter(Boolean).join(" · ")}</h2>
+          <span className="muted">кол-во {formatNumber(current.run)} · {countLabel(current.components.length, ["позиция", "позиции", "позиций"])}</span>
+          {canEdit && <span className={failed ? "ps-status tone-danger" : "ps-status muted"} role="status">{status}</span>}
+          {canEdit && !saving && !failed && lotsToCheck.length > 0 && <span className="ps-status tone-warn" role="status">под ГРН {shortList(lotsToCheck)} — проверьте, что партия та</span>}
+        </div>
+        {current.excluded && <p className="kb-off-note">Снята с заказа: {exclusionText(current.excluded)}. На комплектацию не отправляется, строки только для просмотра.</p>}
+        {kits.filter((kit) => kit.index === current.index).map((kit) => <div key={kit.no} className="ps-stale" role="status">
+          <span>Заявка на комплектацию {kit.no} ({kit.status}) по {kit.index}<StaleReason kit={kit} />
+            {!kit.resizable && " Комплект уже на выдаче или выдан — недостающее оформите «Довыдачей» в «Комплектации»."}</span>
+          {canEdit && canRecount(kit) && <button type="button" className="secondary small" disabled={Boolean(recounting)} onClick={() => void recount([kit])}>
+            {recounting === kit.index ? "Пересчитываю…" : `Пересчитать заявку ${kit.no}`}
+          </button>}
+        </div>)}
+        {namedHere.map((item) => <div key={`${item.no}-${item.reason}`} className="ps-stale" role="status"><span>
+          {item.unclear
+            ? <>Наименование в заявке {item.no} ({item.status}) по {item.index} не обновлено: {item.reason}.</>
+            : <>{item.kind === "extra" ? "Довыдача" : "Заявка на комплектацию"} {item.no} ({item.status}) по {item.index} осталась с прежним наименованием {shortNames(item.positions)}: {item.reason}.</>}
+        </span></div>)}
+        {failureList(current)}
+        <DataTable
+          key={current.index}
+          rows={current.components.map((component) => ({ assembly: current, component }))}
+          columns={specColumns}
+          rowKey={({ component }) => key(current, component)}
+          rowClassName={({ component }) => failureOf(current, component) ? "tone-danger" : ""}
+          storageKey="project-spec"
+          label={`Спецификация ${current.index}`}
+          exportName={`Спецификация ${card.project} ${current.index}`}
+          searchPlaceholder="Поиск: артикул КД, наименование"
+          emptyText="В сборке нет позиций."
+        />
+        {canEdit && !current.excluded && <p className="ps-quiet">ГРН резервируется сразу при выборе; без ГРН позиция ждёт поставки.</p>}
+      </div>
+    </div>}
   </div>;
 }
 
-export function LotPicker({ project, component, batch, current, close, pick }: {
-  project: string; component: KitsetComponent; batch: number; current: KitsetLot | null; close: () => void; pick: (lot: KitsetLot | null) => Promise<string>;
+const toQuantity = (value: string) => Number(String(value).replace(",", ".")) || 0;
+
+export function LotPicker({ project, component, batch, parts = [], current, close, pick }: {
+  project: string; component: KitsetComponent; batch: number;
+  /** Строки артикула, которые возьмут этот ГРН (одна — не называется). */
+  parts?: Array<{ name: string; batch: number }>; current: KitsetLot | null; close: () => void; pick: (lot: KitsetLot | null) => Promise<string>;
 }) {
   // Склад ищет по всем словам сразу: партия, принятая под другим названием, находится по артикулу — начинаем с него.
   const first = component.art || component.name;
@@ -613,11 +701,13 @@ export function LotPicker({ project, component, batch, current, close, pick }: {
     const failure = await pick(lot);
     if (failure) { setError(failure); setUnbinding(false); setStamp((value) => value + 1); setBusy(false); }
   }
+  const names = [...new Set(parts.map((part) => part.name.trim()))];
   const unbind = current ? <button type="button" className="danger" disabled={busy} onClick={() => setUnbinding(true)}>Снять привязку</button> : undefined;
   return <ProjectWindow title={`ГРН для «${component.name || component.art}»`} label="Выбор ГРН" size="table" busy={busy} close={close}
     onSubmit={() => undefined} danger={unbind}
     confirming={unbinding ? { text: "ГРН перестанет быть зарезервирован под позицию.", verb: "Снять привязку", run: () => void choose(null), back: () => setUnbinding(false) } : null}>
-    <p className="page-sub">Нужно на партию: {batch}. Выбранный ГРН резервируется сразу при выборе.</p>
+    <p className="page-sub">Нужно на партию: {formatQty(batch, component.unit)}{parts.length > 1 && ` — на ${countLabel(parts.length, ["строку", "строки", "строк"])} этого артикула (${parts.map((part) => formatQty(part.batch, component.unit)).join(" + ")})`}. Выбранный ГРН резервируется сразу при выборе.</p>
+    {names.length > 1 && <div className="warning-inline">Строки названы по-разному: {shortNames(names)}. Партия пойдёт на все — если это разные детали, исправьте артикул в расчёте.</div>}
     <input aria-label="Поиск по складу" autoFocus ref={search} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="наименование, артикул, ГРН" />
     {error && <div className="error-banner" role="alert">{error}</div>}
     {note && !found.loading && <p className="muted" role="status">{note}</p>}
@@ -625,7 +715,7 @@ export function LotPicker({ project, component, batch, current, close, pick }: {
       <thead><tr><th>Склад</th><th>ГРН</th><th>Пакет</th><th>Наименование</th><th>Место</th><th>Доступно</th><th /></tr></thead>
       <tbody>{(lots || []).map((lot) => <tr key={lot.lot_id} className={current?.grn === lot.grn && (current?.package || "") === lot.package ? "selected" : ""}>
         <td className="lot-wh">{lot.warehouse}</td><td className="lot-grn">{lot.grn}</td><td className="lot-pkg">{lot.package}</td><td className="lot-name">{lot.name}</td><td className="lot-loc">{lot.storage_location}</td>
-        <td className="num lot-avail">{lot.available} {lot.unit}{lot.reserved && <div className="muted">из них резерв проекта {lot.reserved} {lot.unit}</div>}</td>
+        <td className="num lot-avail">{formatQty(lot.available, lot.unit)}{lot.reserved && <div className="muted">из них резерв проекта {formatQty(lot.reserved, lot.unit)}</div>}</td>
         <td className="lot-act"><button type="button" className="secondary small" disabled={busy || found.loading} onClick={() => void choose({ lot_id: lot.lot_id, warehouse: lot.warehouse, grn: lot.grn, package: lot.package, version: lot.version })}>Выбрать</button></td>
       </tr>)}</tbody>
     </table></div>
@@ -648,6 +738,9 @@ export function IssueKitWindow({ project, deadline: projectDeadline, close, done
   const [kbs, setKbs] = useState<KitsetIssueAssembly[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [ticked, setTicked] = useState<string[]>([]);
+  // Закрытый проект («Отменён»): предупредить и переспросить, не запрещать. Нет поля — ответ прежней версии сервера.
+  const [closed, setClosed] = useState("");
+  const [asking, setAsking] = useState(false);
   useEffect(() => {
     let live = true;
     kitsetsApi.issueState(project)
@@ -655,6 +748,7 @@ export function IssueKitWindow({ project, deadline: projectDeadline, close, done
         if (!live) return;
         if (!Array.isArray(result.assemblies)) { setLoadFailed(true); return; }
         setKbs(result.assemblies);
+        setClosed((result as { closed?: string }).closed ?? "");
         // Молча ничего не отмечается (прод 663К.3, 09.12.2026) — кроме единственной КБ, которую вообще можно отправить.
         const sendable = result.assemblies.filter((item) => !item.request && item.has_items && !item.nothing_to_pick);
         if (sendable.length === 1) setTicked([sendable[0].index]);
@@ -670,11 +764,12 @@ export function IssueKitWindow({ project, deadline: projectDeadline, close, done
     setTicked((current) => current.includes(index) ? current.filter((item) => item !== index) : [...current, index]);
     setError("");
   }
-  async function submit() {
+  async function submit(sure = false) {
     if (busy || !chosen.length) return;
     if (!deadline) { setError("Укажите дедлайн."); return; }
     if (deadline < today) { setError("Дедлайн уже прошёл — выберите сегодня или позже."); return; }
-    setBusy(true); setError("");
+    if (closed && !sure) { setAsking(true); return; }
+    setAsking(false); setBusy(true); setError("");
     try {
       const result = await kitsetsApi.issue(project, deadline, chosen);
       const numbers = result.created.map((item) => `${item.index} — ${item.no}${item.shortfall.length ? " (недобор)" : ""}`).join(", ");
@@ -692,17 +787,24 @@ export function IssueKitWindow({ project, deadline: projectDeadline, close, done
     }
     finally { setBusy(false); }
   }
-  const label = chosen.length ? `Отправить: ${chosen.join(", ")}` : "Отправить";
+  const label = !chosen.length ? "Отправить" : chosen.length > 3 ? `Отправить: ${chosen.length} КБ` : `Отправить: ${chosen.join(", ")}`;
   const hint = chosen.length ? undefined
     : loadFailed ? "список КБ не загрузился — закройте окно и откройте снова"
     : kbs === null ? "загружаю список КБ"
     : nothingLeft ? "отправлять нечего" : "отметьте КБ";
   return <ProjectWindow title={`Отправить на комплектацию · ${project}`} label="Отправить на комплектацию" size="m" busy={busy} close={close}
-    onSubmit={() => void submit()} primary={{ label: busy ? "Отправляю…" : label, disabled: !chosen.length, hint }}>
+    onSubmit={() => void submit()} primary={{ label: busy ? "Отправляю…" : label, disabled: !chosen.length, hint }}
+    confirming={asking ? { text: `Проект «${closed}». Отправить ${chosen.length > 3 ? `${chosen.length} КБ` : chosen.join(", ")} на комплектацию всё равно?`, verb: "Отправить всё равно", run: () => void submit(true), back: () => setAsking(false) } : null}>
+    {closed && <div className="warning-inline">Проект «{closed}»: заявка всё равно встанет на доску комплектации и займёт резерв на складе.</div>}
     <p className="page-sub">По заявке на каждую отмеченную КБ. Позиции с ГРН встают в резерв, остальные ждут поставки.</p>
     {kbs === null && !loadFailed && <div className="empty" role="status">Загрузка…</div>}
     {loadFailed && <div className="error-banner" role="alert">Нет списка КБ проекта — окно не может показать, что уйдёт.</div>}
     {kbs && kbs.length > 0 && <ul className="issue-kbs" aria-label="КБ проекта">
+      {toSend.length > 1 && <li className="ps-all">
+        <input id="issue-all" type="checkbox" checked={chosen.length === toSend.length} ref={(box) => { if (box) box.indeterminate = chosen.length > 0 && chosen.length < toSend.length; }}
+          onChange={() => { setTicked(chosen.length === toSend.length ? [] : toSend.map((item) => item.index)); setError(""); }} />
+        <label htmlFor="issue-all">{toSend.length === kbs.length ? "Все" : "Все неотправленные"}: {toSend.length} КБ</label>
+      </li>}
       {kbs.map((item) => {
         const sendable = !item.request && item.has_items && !item.nothing_to_pick;
         const run = item.run ? ` · тираж ${item.run}` : "";
@@ -711,7 +813,7 @@ export function IssueKitWindow({ project, deadline: projectDeadline, close, done
             ? <input type="checkbox" aria-label={`Отправить ${item.index}`} checked={ticked.includes(item.index)} onChange={() => toggle(item.index)} />
             : <span aria-hidden="true" />}
           <strong>{item.index}</strong> <span>{item.name}{run}</span>
-          <span className={sendable ? "issue-kb-state tone-ok" : "issue-kb-state"}>
+          <span className={sendable ? "issue-kb-state tone-warn" : "issue-kb-state"}>
             {item.request ? `уже отправлена: ${item.request.no} · ${item.request.status}` : item.nothing_to_pick ? item.nothing_to_pick : item.has_items ? "не отправлена" : "нет состава — отправить нельзя"}
           </span>
         </li>;
@@ -723,5 +825,3 @@ export function IssueKitWindow({ project, deadline: projectDeadline, close, done
     {error && <div className="error-banner" role="alert">{error}</div>}
   </ProjectWindow>;
 }
-
-

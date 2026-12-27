@@ -1098,7 +1098,7 @@ describe("ProjectsPage", () => {
     fireEvent.click(await screen.findByRole("tab", { name: "Спецификация" }));
     const per = screen.getByLabelText("На 1 шт UL1007 22AWG");
     fireEvent.change(per, { target: { value: "2" } });
-    expect(screen.getAllByText("20")).toHaveLength(2);  // вровень: 2 × 10, без запаса на брак
+    expect([screen.getByText("20 шт"), screen.getByText("20 м")]).toHaveLength(2);  // вровень: 2 × 10, без запаса на брак
     fireEvent.blur(per);
     await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/techcards/kitsets/708%D0%9A.4/lines", expect.objectContaining({ method: "PUT" })));
     const saved = vi.mocked(fetch).mock.calls.find(([url]) => decodeURIComponent(String(url)).endsWith("/lines"));
@@ -1138,7 +1138,7 @@ describe("ProjectsPage", () => {
     it("shows the reserved part against the batch need and the new wording", async () => {
       serve(withLot({ quantity: "6", unit: "шт", lot_id: "l1", warehouse: "ЦАР", grn: "FRX.26.0000001", package: "" }));
       await openSpec();
-      expect(await screen.findByRole("button", { name: "FRX.26.0000001 · резерв 6 из 20" })).toBeTruthy();
+      expect(await screen.findByRole("button", { name: "FRX.26.0000001 · резерв 6 из 20\u00a0шт" })).toBeTruthy();
       expect(screen.getByText(/резервируется сразу при выборе/)).toBeTruthy();
       expect(screen.queryByText(/при отправке на комплектацию;/)).toBeNull();
     });
@@ -1194,7 +1194,7 @@ describe("ProjectsPage", () => {
           : json({ created: [], skipped: [], message: "Заявок создано: 0.", reserve_error: "FRX.26.0000001: партия занята" })
         : undefined);
       await openSpec();
-      fireEvent.click(screen.getByRole("button", { name: "Отправить на комплектацию…" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Отправить на комплектацию" }));
       fireEvent.change(await screen.findByLabelText("Дедлайн"), { target: { value: "2099-10-20" } });
       fireEvent.click(await screen.findByRole("button", { name: "Отправить: КБ1" }));
       const warning = await screen.findByText(/FRX\.26\.0000001: партия занята/);
@@ -1213,7 +1213,7 @@ describe("ProjectsPage", () => {
         return json({ created: [{ no: "REQ.26.0000030", index: "КБ2", shortfall: [] }], skipped: [], message: "Заявок создано: 1; уже отправлены: КБ1 (REQ.26.0000018)." });
       });
       await openSpec();
-      fireEvent.click(screen.getByRole("button", { name: "Отправить на комплектацию…" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Отправить на комплектацию" }));
 
       const list = await screen.findByRole("list", { name: "КБ проекта" });
       expect(within(list).getByText("уже отправлена: REQ.26.0000018 · Недоукомплектован")).toBeTruthy();
@@ -1223,18 +1223,15 @@ describe("ProjectsPage", () => {
       await waitFor(() => expect(posts).toHaveLength(1));
     });
 
-    it("sends nothing when every КБ already has its request", async () => {
+    it("offers no send when every КБ already has its request", async () => {
       serve(card, (url, method) => url.endsWith("/issue") && method === "GET"
         ? json({ project: "708К.4", assemblies: [
           { index: "КБ1", name: "Жгут питания", has_items: true, request: { id: "r1", no: "REQ.26.0000018", status: "Новая" } },
         ] })
         : undefined);
       await openSpec();
-      fireEvent.click(screen.getByRole("button", { name: "Отправить на комплектацию…" }));
-
-      expect(await screen.findByText(/Все КБ уже отправлены: КБ1 \(REQ\.26\.0000018\)/)).toBeTruthy();
-      expect((screen.getByRole("button", { name: "Отправить" }) as HTMLButtonElement).disabled).toBe(true);
-      expect(screen.queryByLabelText("Дедлайн")).toBeNull();
+      await screen.findByLabelText("На 1 шт 43025-0400");
+      expect(screen.queryByRole("button", { name: /Отправить на комплектацию/ })).toBeNull();  // само окно — ProjectCardWindows.test
     });
   });
 
@@ -1244,7 +1241,7 @@ describe("ProjectsPage", () => {
     fireEvent.click(await screen.findByRole("tab", { name: "Спецификация" }));
     fireEvent.change(screen.getByLabelText("На 1 шт 43025-0400"), { target: { value: "1,5" } });
     // Выдаём вровень (10.10.2026): запас на брак не добавляется — 1,5 × 10 = 15 шт; провод 1,5 × 10 = 15 м.
-    expect(screen.getAllByText("15")).toHaveLength(2);
+    expect([screen.getByText("15 шт"), screen.getByText("15 м")]).toHaveLength(2);
   });
 
   it("orders what the project lacks from «Снабжение»: picked lines, the project deadline, the result banner", async () => {
@@ -1434,7 +1431,8 @@ describe("ProjectsPage", () => {
     render(<ProjectsPage principal={editor} />);
     await openCard();
     fireEvent.click(await screen.findByRole("tab", { name: "Спецификация" }));
-    fireEvent.click(screen.getByRole("button", { name: "Отправить на комплектацию…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Отправить на комплектацию" }));
+    fireEvent.change(await screen.findByLabelText("Дедлайн"), { target: { value: "" } });  // подставлен дедлайн проекта
     fireEvent.click(await screen.findByRole("button", { name: "Отправить: КБ1" }));
     expect(await screen.findByText("Укажите дедлайн.")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Дедлайн"), { target: { value: "2020-10-10" } });
