@@ -3588,9 +3588,10 @@ class SqlAlchemyQcRepository:
         проверка, что у команд). Средства измерений списку не нужны. Свежие первыми."""
         query = (select(ProductionQcInspectionRow, ProductionBoxRow.number, ProductionBoxRow.code, ProductionBoxRow.item,
                         ProductionBoxRow.task_id, ProductionTaskRow.project, ProductionTaskRow.item,
-                        ProductionQcDecisionRow, _rejected_by_items())
+                        ProductionQcDecisionRow, _rejected_by_items(), ProductionTaskRow.status, IdentityUserRow.name)
                  .join(ProductionBoxRow, ProductionBoxRow.id == ProductionQcInspectionRow.box_id)
                  .join(ProductionTaskRow, ProductionTaskRow.id == ProductionBoxRow.task_id)
+                 .outerjoin(IdentityUserRow, IdentityUserRow.id == ProductionQcInspectionRow.inspector_id)
                  .outerjoin(ProductionQcDecisionRow, ProductionQcDecisionRow.inspection_id == ProductionQcInspectionRow.id)
                  .where(ProductionQcInspectionRow.rejected > 0)
                  .order_by(ProductionQcInspectionRow.inspected_at.desc(), ProductionQcInspectionRow.id.desc()))
@@ -3602,11 +3603,12 @@ class SqlAlchemyQcRepository:
                 accepted=row.accepted, rejected=row.rejected, defect_number=row.defect_number,
                 defect_character=row.defect_character, defect_description=row.defect_description, instrument_ids=()),
             "box_number": number, "box_code": code, "box_item": box_item, "task_id": task, "project": project,
-            "item": item, "by_items": bool(by_items), "decision": QcDecision(
+            "item": item, "by_items": bool(by_items), "cancelled": status == ProductionStatus.CANCELLED.value, "inspector": inspector or "",
+            "decision": QcDecision(
                 id=decision.id, inspection_id=decision.inspection_id,
                 disposition=DefectDisposition(decision.disposition), decided_by=decision.decided_by,
                 decided_at=decision.decided_at, act_reference=decision.act_reference) if decision is not None else None,
-        } for row, number, code, box_item, task, project, item, decision, by_items in self.session.execute(query)]
+        } for row, number, code, box_item, task, project, item, decision, by_items, status, inspector in self.session.execute(query)]
 
     def rework_tasks(self, member_id: UUID) -> list[ReworkTask]:
         """Задания, где человек — участник (`qc_items.task_members`: команда или исполнитель операции) и есть доработка:

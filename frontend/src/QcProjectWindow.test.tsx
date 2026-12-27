@@ -5,10 +5,10 @@ import { batchOffer, boxRejects, QcProjectWindow } from "./QcProjectWindow";
 // Правая часть — своя карточка изделия (QcItemPanel, свои тесты): здесь заглушка, видно, какое изделие открыто и что окно
 // передаёт ему (рабочее место, запомненный прибор, переход к следующему).
 vi.mock("./QcItemWindow", () => ({
-  QcItemPanel: (props: { serialId: string; shippedWithoutQc?: boolean; nextWaiting?: { serial_id: string } | null; workplace?: boolean; tools?: Record<string, string>; onNavigate?: (id: string) => void;
+  QcItemPanel: (props: { serialId: string; shippedWithoutQc?: boolean; nextWaiting?: { serial_id: string } | null; pane?: boolean; tools?: Record<string, string>; onNavigate?: (id: string) => void;
     onToolPicked?: (kind: string, id: string) => void; onDecided?: (text: string) => void }) =>
     <div data-testid="pane" data-shipped={String(Boolean(props.shippedWithoutQc))} data-next={props.nextWaiting === undefined ? "server" : props.nextWaiting?.serial_id ?? "none"}
-      data-workplace={String(Boolean(props.workplace))} data-tools={JSON.stringify(props.tools ?? {})}>изделие {props.serialId}
+      data-pane={String(Boolean(props.pane))} data-tools={JSON.stringify(props.tools ?? {})}>изделие {props.serialId}
       <button type="button" onClick={() => props.onNavigate?.("s4")}>дальше</button>
       <button type="button" onClick={() => props.onToolPicked?.("dimensions", "si-1")}>прибор</button>
       <button type="button" onClick={() => { props.onDecided?.("КБ4.3 — брак записан"); props.onNavigate?.("s4"); }}>брак</button></div>,
@@ -83,11 +83,9 @@ it("marks a measured value over the norm in red and keeps the rejected row strip
   expect(within(rejected).getByText("2,10").tagName).toBe("B");
   expect(within(rowOf(1)).getByText("1,31").closest("td")).not.toHaveClass("tone-danger");
   expect(rejected).not.toHaveTextContent("КСВН вне нормы");
+  // Кто, когда и чем плохо говорит карточка изделия справа (свои тесты) — вторым разом над ней это не стоит.
   fireEvent.click(rejected);
-  const decision = screen.getByLabelText("Решение по изделию");
-  expect(decision).toHaveTextContent("Проверил Соколова Е.");
-  expect(decision).toHaveTextContent("07.12 10:02");
-  expect(decision).toHaveTextContent("Замечание: КСВН вне нормы");
+  expect(screen.getByTestId("pane").parentElement!.children).toHaveLength(1);
 });
 
 // Гонка из CI (22.12): нажатие в тот же миг, когда строки появились, перебивал выбор по умолчанию — открывалось первое ждущее.
@@ -135,7 +133,7 @@ it("opens the first item waiting for ОТК on the right and another one by its 
   const { onOpenTask } = show();
   await table();
   await waitFor(() => expect(screen.getByTestId("pane")).toHaveTextContent("изделие s3"));
-  expect(screen.getByTestId("pane")).toHaveAttribute("data-workplace", "true");
+  expect(screen.getByTestId("pane")).toHaveAttribute("data-pane", "true");
   expect(rowOf(3)).toHaveAttribute("aria-selected", "true");
   fireEvent.click(rowOf(1));
   expect(screen.getByTestId("pane")).toHaveTextContent("изделие s1");
@@ -756,15 +754,6 @@ it("names the shop defect of the project and of its КБ, and nothing on an old 
   expect(screen.queryByText(/Брак цеха/)).not.toBeInTheDocument();
 });
 
-it("leaves the defect of a numbered reject to the item card instead of a note without the number", async () => {
-  vi.spyOn(qualityApi, "task").mockResolvedValue(card([row(1, "rejected", { inspector: "Соколова Е.", defect_number: "Б-9", defect_description: "разъём А" }), row(2, "waiting")]));
-  show();
-  await table();
-  fireEvent.click(rowOf(1));
-  expect(screen.getByLabelText("Решение по изделию")).toHaveTextContent("Проверил Соколова Е.");
-  expect(screen.queryByText(/Замечание/)).not.toBeInTheDocument();
-});
-
 const REJECT_AT = "2026-12-06T10:00:00+01:00";
 const pastReject = { task_id: "t4", box: "К-109", quantity: 1, accepted: 0, rejected: 1, inspector: "Соколова Е.", inspected_at: REJECT_AT };
 const waitingReject = { key: "inspection:i1", column: "rejected", kind: "box_reject", task: { id: "t4" }, control: "", handed_at: REJECT_AT, items: [], vswr: null,
@@ -872,4 +861,17 @@ it("does not let a late scan answer of the window override an item or a box scan
   again.rerender(<QcProjectWindow {...base} board={board()} highlightTask="t4" highlightBox={box} />);
   await third.late();
   expect(screen.getByTestId("pane")).toHaveTextContent("изделие s5");
+});
+
+// Ревью #1750, п. 1: «Проект» из окна изделия ведёт к ЭТОМУ изделию и тогда, когда прошлый переход был к нему же.
+it("selects the named item again on every new visit, though the inspector has picked another one since", async () => {
+  const props = { project: project([kb()]), board: board(), canQuality: true, close: vi.fn(), onOpenTask: vi.fn(), onOpenBatch: vi.fn(), highlight: "s1", highlightTask: "t4" };
+  const { rerender } = render(<QcProjectWindow {...props} highlightRun={1} />);
+  await table();
+  fireEvent.click(rowOf(2));
+  expect(screen.getByTestId("pane")).toHaveTextContent("изделие s2");
+  rerender(<QcProjectWindow {...props} highlightRun={1} />);   // перечитанная доска выбор не трогает
+  expect(screen.getByTestId("pane")).toHaveTextContent("изделие s2");
+  rerender(<QcProjectWindow {...props} highlightRun={2} />);
+  expect(screen.getByTestId("pane")).toHaveTextContent("изделие s1");
 });

@@ -261,7 +261,7 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
         {/* Одна строка действий, как во всех окнах ОТК (обход 09.12.2026): причина слева, «Отмена» и главная «Принять N шт» справа. */}
         <footer className="qca-foot">
           <span className={hint ? "tone-danger qca-note" : "muted qca-note"}>{hint || (siftedItems.length
-            ? "доработка — монтажнику в «Мои задания», после неё изделие снова в ОТК · брак — номер Б-N, решение по нему на доске ОТК, вкладка «Брак — решение»" : "")}</span>
+            ? "доработка — монтажнику в «Мои задания», после неё изделие снова в ОТК · брак — номер Б-N, решение по нему на доске ОТК, вкладка «Брак и доработка»" : "")}</span>
           <span className="sp" />
           <button type="button" className="secondary" onClick={close}>Отмена</button>
           <button type="button" className="primary" disabled={!canSubmit} onClick={() => void submit()}>

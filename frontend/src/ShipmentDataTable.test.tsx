@@ -191,6 +191,21 @@ it("слова прошлого сохранения не остаются на�
   await waitFor(() => expect(screen.queryByText(why)).toBeNull());
 });
 
+it("среди листов файла — не УПД: сказано, почему № не внесён, а не «распознать не удалось»", async () => {
+  const remark = "Стр. 2 — не УПД: файл приложен целиком, № и дата из него не внесены";
+  const answer = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/upd-scan/file")) return json({ id: "j", status: "done", result: { scan_file: "f.pdf", recognised: { upd_number: "498", upd_date: "", invoice_number: "" }, foreign: { words: "Стр. 2 — не УПД" } } });
+    if (url.endsWith("/upd-scan/apply")) return json({ status: "applied", invoice: "", remark, shipment: ship({ version: 4, upd_url: "/f" }) });
+    return answer(input, init);
+  });
+  render(<ShipmentDataTable shipments={[ship()]} rights={manager} reload={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText(/^Файл: Файл УПД/), { target: { files: [new File(["x"], "upd.pdf", { type: "application/pdf" })] } });
+  expect(await screen.findByText(new RegExp(remark))).toBeInTheDocument();
+  expect(screen.queryByText(/распознать не удалось/)).toBeNull();
+});
+
 it("when the file cannot be read it is still attached and № / дата stay «внести»", async () => {
   scanOk = false;
   render(<ShipmentDataTable shipments={[ship()]} rights={manager} reload={vi.fn()} />);

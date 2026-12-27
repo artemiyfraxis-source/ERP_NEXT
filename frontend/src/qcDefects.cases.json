@@ -1,0 +1,7389 @@
+{
+ "now": "2026-09-22T09:00:00",
+ "tasks": [
+  {
+   "id": "id1",
+   "name": "коробки: решения нет",
+   "on_board": true
+  },
+  {
+   "id": "id3",
+   "name": "коробки: решения нет · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id210",
+   "name": "коробки: на доработке",
+   "on_board": true
+  },
+  {
+   "id": "id213",
+   "name": "коробки: на доработке · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id5",
+   "name": "коробки: одна вернулась",
+   "on_board": true
+  },
+  {
+   "id": "id7",
+   "name": "коробки: одна вернулась · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id9",
+   "name": "коробки: вернулись двумя коробками",
+   "on_board": true
+  },
+  {
+   "id": "id12",
+   "name": "коробки: вернулись двумя коробками · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id15",
+   "name": "коробки: вернулись",
+   "on_board": true
+  },
+  {
+   "id": "id17",
+   "name": "коробки: вернулись · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id221",
+   "name": "коробки: списано",
+   "on_board": false
+  },
+  {
+   "id": "id223",
+   "name": "коробки: списано · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id19",
+   "name": "коробки: вернулась, остаток списан",
+   "on_board": true
+  },
+  {
+   "id": "id21",
+   "name": "коробки: вернулась, остаток списан · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id23",
+   "name": "коробки: принята и снова брак",
+   "on_board": true
+  },
+  {
+   "id": "id25",
+   "name": "коробки: принята и снова брак · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id27",
+   "name": "коробки: решения нет + на доработке",
+   "on_board": true
+  },
+  {
+   "id": "id29",
+   "name": "коробки: решения нет + на доработке · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id31",
+   "name": "коробки: решения нет + одна вернулась",
+   "on_board": true
+  },
+  {
+   "id": "id34",
+   "name": "коробки: решения нет + одна вернулась · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id37",
+   "name": "коробки: решения нет + списано",
+   "on_board": true
+  },
+  {
+   "id": "id39",
+   "name": "коробки: решения нет + списано · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id41",
+   "name": "коробки: на доработке + одна вернулась",
+   "on_board": true
+  },
+  {
+   "id": "id43",
+   "name": "коробки: на доработке + одна вернулась · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id45",
+   "name": "изделия: ждёт + ждёт",
+   "on_board": true
+  },
+  {
+   "id": "id49",
+   "name": "изделия: ждёт + ждёт · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id53",
+   "name": "изделия: ждёт + брак",
+   "on_board": true
+  },
+  {
+   "id": "id57",
+   "name": "изделия: ждёт + брак · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id61",
+   "name": "изделия: ждёт + на доработке",
+   "on_board": true
+  },
+  {
+   "id": "id65",
+   "name": "изделия: ждёт + на доработке · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id69",
+   "name": "изделия: ждёт + вернулось",
+   "on_board": true
+  },
+  {
+   "id": "id73",
+   "name": "изделия: ждёт + вернулось · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id77",
+   "name": "изделия: ждёт + списано",
+   "on_board": true
+  },
+  {
+   "id": "id81",
+   "name": "изделия: ждёт + списано · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id85",
+   "name": "изделия: брак + брак",
+   "on_board": true
+  },
+  {
+   "id": "id89",
+   "name": "изделия: брак + брак · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id93",
+   "name": "изделия: брак + на доработке",
+   "on_board": true
+  },
+  {
+   "id": "id97",
+   "name": "изделия: брак + на доработке · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id101",
+   "name": "изделия: брак + вернулось",
+   "on_board": true
+  },
+  {
+   "id": "id105",
+   "name": "изделия: брак + вернулось · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id109",
+   "name": "изделия: брак + списано",
+   "on_board": true
+  },
+  {
+   "id": "id113",
+   "name": "изделия: брак + списано · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id117",
+   "name": "изделия: на доработке + на доработке",
+   "on_board": true
+  },
+  {
+   "id": "id121",
+   "name": "изделия: на доработке + на доработке · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id125",
+   "name": "изделия: на доработке + вернулось",
+   "on_board": true
+  },
+  {
+   "id": "id129",
+   "name": "изделия: на доработке + вернулось · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id133",
+   "name": "изделия: на доработке + списано",
+   "on_board": true
+  },
+  {
+   "id": "id137",
+   "name": "изделия: на доработке + списано · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id141",
+   "name": "изделия: вернулось + вернулось",
+   "on_board": true
+  },
+  {
+   "id": "id145",
+   "name": "изделия: вернулось + вернулось · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id149",
+   "name": "изделия: вернулось + списано",
+   "on_board": true
+  },
+  {
+   "id": "id153",
+   "name": "изделия: вернулось + списано · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id157",
+   "name": "изделия: списано + списано",
+   "on_board": true
+  },
+  {
+   "id": "id161",
+   "name": "изделия: списано + списано · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id165",
+   "name": "вместе: коробка — решения нет, изделие — брак",
+   "on_board": true
+  },
+  {
+   "id": "id169",
+   "name": "вместе: коробка — решения нет, изделие — на доработке",
+   "on_board": true
+  },
+  {
+   "id": "id173",
+   "name": "вместе: коробка — решения нет, изделие — вернулось",
+   "on_board": true
+  },
+  {
+   "id": "id177",
+   "name": "вместе: коробка — на доработке, изделие — брак",
+   "on_board": true
+  },
+  {
+   "id": "id180",
+   "name": "вместе: коробка — на доработке, изделие — на доработке",
+   "on_board": true
+  },
+  {
+   "id": "id183",
+   "name": "вместе: коробка — на доработке, изделие — вернулось",
+   "on_board": true
+  },
+  {
+   "id": "id186",
+   "name": "вместе: коробка — одна вернулась, изделие — брак",
+   "on_board": true
+  },
+  {
+   "id": "id190",
+   "name": "вместе: коробка — одна вернулась, изделие — на доработке",
+   "on_board": true
+  },
+  {
+   "id": "id194",
+   "name": "вместе: коробка — одна вернулась, изделие — вернулось",
+   "on_board": true
+  },
+  {
+   "id": "id198",
+   "name": "вместе: коробка — на доработке, изделие — брак · задание отменено",
+   "on_board": false
+  },
+  {
+   "id": "id201",
+   "name": "коробка решена по изделиям",
+   "on_board": false
+  },
+  {
+   "id": "id204",
+   "name": "брак цеха",
+   "on_board": true
+  },
+  {
+   "id": "id207",
+   "name": "брак цеха · задание отменено",
+   "on_board": false
+  }
+ ],
+ "board": {
+  "groups": [
+   {
+    "key": "g0",
+    "column": "rejected",
+    "kind": "box_reject",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id1",
+     "project": "800К.1",
+     "item": "КБ1"
+    },
+    "items": [],
+    "rejection": {
+     "id": "id2",
+     "box": "",
+     "defect_number": "Б-000001-8",
+     "rejected": 2,
+     "character": "4.1.1 Длина провода",
+     "description": "короче на 5 мм"
+    }
+   },
+   {
+    "key": "g1",
+    "column": "rejected",
+    "kind": "box_reject",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id3",
+     "project": "801К.1",
+     "item": "КБ1",
+     "cancelled": true
+    },
+    "items": [],
+    "rejection": {
+     "id": "id4",
+     "box": "",
+     "defect_number": "Б-000002-6",
+     "rejected": 2,
+     "character": "4.1.1 Длина провода",
+     "description": "короче на 5 мм"
+    }
+   },
+   {
+    "key": "g2",
+    "column": "waiting",
+    "kind": "batch",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id5",
+     "project": "804К.1",
+     "item": "КБ1"
+    },
+    "items": [],
+    "box": {
+     "id": "id6",
+     "available": "1",
+     "rework_of": [
+      "Б-000005-9"
+     ]
+    }
+   },
+   {
+    "key": "g3",
+    "column": "waiting",
+    "kind": "batch",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id7",
+     "project": "805К.1",
+     "item": "КБ1",
+     "cancelled": true
+    },
+    "items": [],
+    "box": {
+     "id": "id8",
+     "available": "1",
+     "rework_of": [
+      "Б-000006-7"
+     ]
+    }
+   },
+   {
+    "key": "g4",
+    "column": "waiting",
+    "kind": "batch",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id9",
+     "project": "806К.1",
+     "item": "КБ1"
+    },
+    "items": [],
+    "box": {
+     "id": "id10",
+     "available": "1",
+     "rework_of": [
+      "Б-000007-5"
+     ]
+    }
+   },
+   {
+    "key": "g5",
+    "column": "waiting",
+    "kind": "batch",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id9",
+     "project": "806К.1",
+     "item": "КБ1"
+    },
+    "items": [],
+    "box": {
+     "id": "id11",
+     "available": "1",
+     "rework_of": [
+      "Б-000007-5"
+     ]
+    }
+   },
+   {
+    "key": "g6",
+    "column": "waiting",
+    "kind": "batch",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id12",
+     "project": "807К.1",
+     "item": "КБ1",
+     "cancelled": true
+    },
+    "items": [],
+    "box": {
+     "id": "id13",
+     "available": "1",
+     "rework_of": [
+      "Б-000008-3"
+     ]
+    }
+   },
+   {
+    "key": "g7",
+    "column": "waiting",
+    "kind": "batch",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id12",
+     "project": "807К.1",
+     "item": "КБ1",
+     "cancelled": true
+    },
+    "items": [],
+    "box": {
+     "id": "id14",
+     "available": "1",
+     "rework_of": [
+      "Б-000008-3"
+     ]
+    }
+   },
+   {
+    "key": "g8",
+    "column": "waiting",
+    "kind": "batch",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id15",
+     "project": "808К.1",
+     "item": "КБ1"
+    },
+    "items": [],
+    "box": {
+     "id": "id16",
+     "available": "2",
+     "rework_of": [
+      "Б-000009-1"
+     ]
+    }
+   },
+   {
+    "key": "g9",
+    "column": "waiting",
+    "kind": "batch",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id17",
+     "project": "809К.1",
+     "item": "КБ1",
+     "cancelled": true
+    },
+    "items": [],
+    "box": {
+     "id": "id18",
+     "available": "2",
+     "rework_of": [
+      "Б-000010-9"
+     ]
+    }
+   },
+   {
+    "key": "g10",
+    "column": "waiting",
+    "kind": "batch",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id19",
+     "project": "812К.1",
+     "item": "КБ1"
+    },
+    "items": [],
+    "box": {
+     "id": "id20",
+     "available": "1",
+     "rework_of": [
+      "Б-000013-3"
+     ]
+    }
+   },
+   {
+    "key": "g11",
+    "column": "waiting",
+    "kind": "batch",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id21",
+     "project": "813К.1",
+     "item": "КБ1",
+     "cancelled": true
+    },
+    "items": [],
+    "box": {
+     "id": "id22",
+     "available": "1",
+     "rework_of": [
+      "Б-000014-1"
+     ]
+    }
+   },
+   {
+    "key": "g12",
+    "column": "rejected",
+    "kind": "box_reject",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id23",
+     "project": "814К.1",
+     "item": "КБ1"
+    },
+    "items": [],
+    "rejection": {
+     "id": "id24",
+     "box": "",
+     "defect_number": "Б-000016-6",
+     "rejected": 1,
+     "character": "4.1.1 Длина провода",
+     "description": "короче на 5 мм"
+    }
+   },
+   {
+    "key": "g13",
+    "column": "rejected",
+    "kind": "box_reject",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id25",
+     "project": "815К.1",
+     "item": "КБ1",
+     "cancelled": true
+    },
+    "items": [],
+    "rejection": {
+     "id": "id26",
+     "box": "",
+     "defect_number": "Б-000018-2",
+     "rejected": 1,
+     "character": "4.1.1 Длина провода",
+     "description": "короче на 5 мм"
+    }
+   },
+   {
+    "key": "g14",
+    "column": "rejected",
+    "kind": "box_reject",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id27",
+     "project": "816К.1",
+     "item": "КБ1"
+    },
+    "items": [],
+    "rejection": {
+     "id": "id28",
+     "box": "",
+     "defect_number": "Б-000019-0",
+     "rejected": 2,
+     "character": "4.1.1 Длина провода",
+     "description": "короче на 5 мм"
+    }
+   },
+   {
+    "key": "g15",
+    "column": "rejected",
+    "kind": "box_reject",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id29",
+     "project": "817К.1",
+     "item": "КБ1",
+     "cancelled": true
+    },
+    "items": [],
+    "rejection": {
+     "id": "id30",
+     "box": "",
+     "defect_number": "Б-000021-6",
+     "rejected": 2,
+     "character": "4.1.1 Длина провода",
+     "description": "короче на 5 мм"
+    }
+   },
+   {
+    "key": "g16",
+    "column": "rejected",
+    "kind": "box_reject",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id31",
+     "project": "818К.1",
+     "item": "КБ1"
+    },
+    "items": [],
+    "rejection": {
+     "id": "id32",
+     "box": "",
+     "defect_number": "Б-000023-2",
+     "rejected": 2,
+     "character": "4.1.1 Длина провода",
+     "description": "короче на 5 мм"
+    }
+   },
+   {
+    "key": "g17",
+    "column": "waiting",
+    "kind": "batch",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id31",
+     "project": "818К.1",
+     "item": "КБ1"
+    },
+    "items": [],
+    "box": {
+     "id": "id33",
+     "available": "1",
+     "rework_of": [
+      "Б-000024-0"
+     ]
+    }
+   },
+   {
+    "key": "g18",
+    "column": "rejected",
+    "kind": "box_reject",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id34",
+     "project": "819К.1",
+     "item": "КБ1",
+     "cancelled": true
+    },
+    "items": [],
+    "rejection": {
+     "id": "id35",
+     "box": "",
+     "defect_number": "Б-000025-7",
+     "rejected": 2,
+     "character": "4.1.1 Длина провода",
+     "description": "короче на 5 мм"
+    }
+   },
+   {
+    "key": "g19",
+    "column": "waiting",
+    "kind": "batch",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id34",
+     "project": "819К.1",
+     "item": "КБ1",
+     "cancelled": true
+    },
+    "items": [],
+    "box": {
+     "id": "id36",
+     "available": "1",
+     "rework_of": [
+      "Б-000026-5"
+     ]
+    }
+   },
+   {
+    "key": "g20",
+    "column": "rejected",
+    "kind": "box_reject",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id37",
+     "project": "820К.1",
+     "item": "КБ1"
+    },
+    "items": [],
+    "rejection": {
+     "id": "id38",
+     "box": "",
+     "defect_number": "Б-000027-3",
+     "rejected": 2,
+     "character": "4.1.1 Длина провода",
+     "description": "короче на 5 мм"
+    }
+   },
+   {
+    "key": "g21",
+    "column": "rejected",
+    "kind": "box_reject",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id39",
+     "project": "821К.1",
+     "item": "КБ1",
+     "cancelled": true
+    },
+    "items": [],
+    "rejection": {
+     "id": "id40",
+     "box": "",
+     "defect_number": "Б-000029-9",
+     "rejected": 2,
+     "character": "4.1.1 Длина провода",
+     "description": "короче на 5 мм"
+    }
+   },
+   {
+    "key": "g22",
+    "column": "waiting",
+    "kind": "batch",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id41",
+     "project": "822К.1",
+     "item": "КБ1"
+    },
+    "items": [],
+    "box": {
+     "id": "id42",
+     "available": "1",
+     "rework_of": [
+      "Б-000032-3"
+     ]
+    }
+   },
+   {
+    "key": "g23",
+    "column": "waiting",
+    "kind": "batch",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id43",
+     "project": "823К.1",
+     "item": "КБ1",
+     "cancelled": true
+    },
+    "items": [],
+    "box": {
+     "id": "id44",
+     "available": "1",
+     "rework_of": [
+      "Б-000034-9"
+     ]
+    }
+   },
+   {
+    "key": "g24",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:00:00",
+    "task": {
+     "id": "id45",
+     "project": "900К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id46",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.900К.1.КБ2.1",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     },
+     {
+      "serial_id": "id47",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.900К.1.КБ2.2",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     },
+     {
+      "serial_id": "id48",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.900К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g25",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:01:00",
+    "task": {
+     "id": "id49",
+     "project": "901К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id50",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.901К.1.КБ2.1",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     },
+     {
+      "serial_id": "id51",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.901К.1.КБ2.2",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     },
+     {
+      "serial_id": "id52",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.901К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g26",
+    "column": "rejected",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:02:00",
+    "task": {
+     "id": "id53",
+     "project": "902К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id54",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.902К.1.КБ2.2",
+      "state": "rejected",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000035-6",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g27",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:02:00",
+    "task": {
+     "id": "id53",
+     "project": "902К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id55",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.902К.1.КБ2.1",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     },
+     {
+      "serial_id": "id56",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.902К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g28",
+    "column": "rejected",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:03:00",
+    "task": {
+     "id": "id57",
+     "project": "903К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id58",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.903К.1.КБ2.2",
+      "state": "rejected",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000036-4",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g29",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:03:00",
+    "task": {
+     "id": "id57",
+     "project": "903К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id59",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.903К.1.КБ2.1",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     },
+     {
+      "serial_id": "id60",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.903К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g30",
+    "column": "rework",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:04:00",
+    "task": {
+     "id": "id61",
+     "project": "904К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id62",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.904К.1.КБ2.2",
+      "state": "rework",
+      "attempt": 1,
+      "reason": "Царапина: гайка",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g31",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:04:00",
+    "task": {
+     "id": "id61",
+     "project": "904К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id63",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.904К.1.КБ2.1",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     },
+     {
+      "serial_id": "id64",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.904К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g32",
+    "column": "rework",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:05:00",
+    "task": {
+     "id": "id65",
+     "project": "905К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id66",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.905К.1.КБ2.2",
+      "state": "rework",
+      "attempt": 1,
+      "reason": "Царапина: гайка",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g33",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:05:00",
+    "task": {
+     "id": "id65",
+     "project": "905К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id67",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.905К.1.КБ2.1",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     },
+     {
+      "serial_id": "id68",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.905К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g34",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:06:00",
+    "task": {
+     "id": "id69",
+     "project": "906К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id70",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.906К.1.КБ2.1",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     },
+     {
+      "serial_id": "id71",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.906К.1.КБ2.2",
+      "state": "open",
+      "attempt": 2,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null,
+      "before_rework": {
+       "defects": [
+        {
+         "code": null,
+         "name": "Царапина",
+         "class": null,
+         "location": "гайка"
+        }
+       ],
+       "reason": "Царапина: гайка",
+       "defect_number": null,
+       "defect_character": "",
+       "defect_description": "",
+       "inspector": "Контролёр",
+       "decided_at": "2026-09-22T09:00:00",
+       "disposition": null,
+       "act_reference": "",
+       "disposed_by": "",
+       "disposed_at": null
+      }
+     },
+     {
+      "serial_id": "id72",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.906К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g35",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:07:00",
+    "task": {
+     "id": "id73",
+     "project": "907К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id74",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.907К.1.КБ2.1",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     },
+     {
+      "serial_id": "id75",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.907К.1.КБ2.2",
+      "state": "open",
+      "attempt": 2,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null,
+      "before_rework": {
+       "defects": [
+        {
+         "code": null,
+         "name": "Царапина",
+         "class": null,
+         "location": "гайка"
+        }
+       ],
+       "reason": "Царапина: гайка",
+       "defect_number": null,
+       "defect_character": "",
+       "defect_description": "",
+       "inspector": "Контролёр",
+       "decided_at": "2026-09-22T09:00:00",
+       "disposition": null,
+       "act_reference": "",
+       "disposed_by": "",
+       "disposed_at": null
+      }
+     },
+     {
+      "serial_id": "id76",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.907К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g36",
+    "column": "accepted",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:08:00",
+    "task": {
+     "id": "id77",
+     "project": "908К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id78",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.908К.1.КБ2.2",
+      "state": "scrapped",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000037-2",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": "Списание",
+      "disposed_by": "Мастер",
+      "disposed_at": "2026-09-22T09:00:00"
+     }
+    ]
+   },
+   {
+    "key": "g37",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:08:00",
+    "task": {
+     "id": "id77",
+     "project": "908К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id79",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.908К.1.КБ2.1",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     },
+     {
+      "serial_id": "id80",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.908К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g38",
+    "column": "accepted",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:09:00",
+    "task": {
+     "id": "id81",
+     "project": "909К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id82",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.909К.1.КБ2.2",
+      "state": "scrapped",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000038-0",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": "Списание",
+      "disposed_by": "Мастер",
+      "disposed_at": "2026-09-22T09:00:00"
+     }
+    ]
+   },
+   {
+    "key": "g39",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:09:00",
+    "task": {
+     "id": "id81",
+     "project": "909К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id83",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.909К.1.КБ2.1",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     },
+     {
+      "serial_id": "id84",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.909К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g40",
+    "column": "rejected",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:10:00",
+    "task": {
+     "id": "id85",
+     "project": "910К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id86",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.910К.1.КБ2.1",
+      "state": "rejected",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000039-8",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     },
+     {
+      "serial_id": "id87",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.910К.1.КБ2.2",
+      "state": "rejected",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000040-6",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g41",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:10:00",
+    "task": {
+     "id": "id85",
+     "project": "910К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id88",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.910К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g42",
+    "column": "rejected",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:11:00",
+    "task": {
+     "id": "id89",
+     "project": "911К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id90",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.911К.1.КБ2.1",
+      "state": "rejected",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000041-4",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     },
+     {
+      "serial_id": "id91",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.911К.1.КБ2.2",
+      "state": "rejected",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000042-2",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g43",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:11:00",
+    "task": {
+     "id": "id89",
+     "project": "911К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id92",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.911К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g44",
+    "column": "rejected",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:12:00",
+    "task": {
+     "id": "id93",
+     "project": "912К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id94",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.912К.1.КБ2.1",
+      "state": "rejected",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000043-0",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g45",
+    "column": "rework",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:12:00",
+    "task": {
+     "id": "id93",
+     "project": "912К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id95",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.912К.1.КБ2.2",
+      "state": "rework",
+      "attempt": 1,
+      "reason": "Царапина: гайка",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g46",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:12:00",
+    "task": {
+     "id": "id93",
+     "project": "912К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id96",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.912К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g47",
+    "column": "rejected",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:13:00",
+    "task": {
+     "id": "id97",
+     "project": "913К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id98",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.913К.1.КБ2.1",
+      "state": "rejected",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000044-8",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g48",
+    "column": "rework",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:13:00",
+    "task": {
+     "id": "id97",
+     "project": "913К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id99",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.913К.1.КБ2.2",
+      "state": "rework",
+      "attempt": 1,
+      "reason": "Царапина: гайка",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g49",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:13:00",
+    "task": {
+     "id": "id97",
+     "project": "913К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id100",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.913К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g50",
+    "column": "rejected",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:14:00",
+    "task": {
+     "id": "id101",
+     "project": "914К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id102",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.914К.1.КБ2.1",
+      "state": "rejected",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000045-5",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g51",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:14:00",
+    "task": {
+     "id": "id101",
+     "project": "914К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id103",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.914К.1.КБ2.2",
+      "state": "open",
+      "attempt": 2,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null,
+      "before_rework": {
+       "defects": [
+        {
+         "code": null,
+         "name": "Царапина",
+         "class": null,
+         "location": "гайка"
+        }
+       ],
+       "reason": "Царапина: гайка",
+       "defect_number": null,
+       "defect_character": "",
+       "defect_description": "",
+       "inspector": "Контролёр",
+       "decided_at": "2026-09-22T09:00:00",
+       "disposition": null,
+       "act_reference": "",
+       "disposed_by": "",
+       "disposed_at": null
+      }
+     },
+     {
+      "serial_id": "id104",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.914К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g52",
+    "column": "rejected",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:15:00",
+    "task": {
+     "id": "id105",
+     "project": "915К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id106",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.915К.1.КБ2.1",
+      "state": "rejected",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000046-3",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g53",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:15:00",
+    "task": {
+     "id": "id105",
+     "project": "915К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id107",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.915К.1.КБ2.2",
+      "state": "open",
+      "attempt": 2,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null,
+      "before_rework": {
+       "defects": [
+        {
+         "code": null,
+         "name": "Царапина",
+         "class": null,
+         "location": "гайка"
+        }
+       ],
+       "reason": "Царапина: гайка",
+       "defect_number": null,
+       "defect_character": "",
+       "defect_description": "",
+       "inspector": "Контролёр",
+       "decided_at": "2026-09-22T09:00:00",
+       "disposition": null,
+       "act_reference": "",
+       "disposed_by": "",
+       "disposed_at": null
+      }
+     },
+     {
+      "serial_id": "id108",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.915К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g54",
+    "column": "accepted",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:16:00",
+    "task": {
+     "id": "id109",
+     "project": "916К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id110",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.916К.1.КБ2.2",
+      "state": "scrapped",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000048-9",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": "Списание",
+      "disposed_by": "Мастер",
+      "disposed_at": "2026-09-22T09:00:00"
+     }
+    ]
+   },
+   {
+    "key": "g55",
+    "column": "rejected",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:16:00",
+    "task": {
+     "id": "id109",
+     "project": "916К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id111",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.916К.1.КБ2.1",
+      "state": "rejected",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000047-1",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g56",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:16:00",
+    "task": {
+     "id": "id109",
+     "project": "916К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id112",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.916К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g57",
+    "column": "accepted",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:17:00",
+    "task": {
+     "id": "id113",
+     "project": "917К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id114",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.917К.1.КБ2.2",
+      "state": "scrapped",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000050-5",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": "Списание",
+      "disposed_by": "Мастер",
+      "disposed_at": "2026-09-22T09:00:00"
+     }
+    ]
+   },
+   {
+    "key": "g58",
+    "column": "rejected",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:17:00",
+    "task": {
+     "id": "id113",
+     "project": "917К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id115",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.917К.1.КБ2.1",
+      "state": "rejected",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000049-7",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g59",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:17:00",
+    "task": {
+     "id": "id113",
+     "project": "917К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id116",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.917К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g60",
+    "column": "rework",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:18:00",
+    "task": {
+     "id": "id117",
+     "project": "918К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id118",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.918К.1.КБ2.1",
+      "state": "rework",
+      "attempt": 1,
+      "reason": "Царапина: гайка",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     },
+     {
+      "serial_id": "id119",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.918К.1.КБ2.2",
+      "state": "rework",
+      "attempt": 1,
+      "reason": "Царапина: гайка",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g61",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:18:00",
+    "task": {
+     "id": "id117",
+     "project": "918К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id120",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.918К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g62",
+    "column": "rework",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:19:00",
+    "task": {
+     "id": "id121",
+     "project": "919К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id122",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.919К.1.КБ2.1",
+      "state": "rework",
+      "attempt": 1,
+      "reason": "Царапина: гайка",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     },
+     {
+      "serial_id": "id123",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.919К.1.КБ2.2",
+      "state": "rework",
+      "attempt": 1,
+      "reason": "Царапина: гайка",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g63",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:19:00",
+    "task": {
+     "id": "id121",
+     "project": "919К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id124",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.919К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g64",
+    "column": "rework",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:20:00",
+    "task": {
+     "id": "id125",
+     "project": "920К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id126",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.920К.1.КБ2.1",
+      "state": "rework",
+      "attempt": 1,
+      "reason": "Царапина: гайка",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g65",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:20:00",
+    "task": {
+     "id": "id125",
+     "project": "920К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id127",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.920К.1.КБ2.2",
+      "state": "open",
+      "attempt": 2,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null,
+      "before_rework": {
+       "defects": [
+        {
+         "code": null,
+         "name": "Царапина",
+         "class": null,
+         "location": "гайка"
+        }
+       ],
+       "reason": "Царапина: гайка",
+       "defect_number": null,
+       "defect_character": "",
+       "defect_description": "",
+       "inspector": "Контролёр",
+       "decided_at": "2026-09-22T09:00:00",
+       "disposition": null,
+       "act_reference": "",
+       "disposed_by": "",
+       "disposed_at": null
+      }
+     },
+     {
+      "serial_id": "id128",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.920К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g66",
+    "column": "rework",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:21:00",
+    "task": {
+     "id": "id129",
+     "project": "921К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id130",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.921К.1.КБ2.1",
+      "state": "rework",
+      "attempt": 1,
+      "reason": "Царапина: гайка",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g67",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:21:00",
+    "task": {
+     "id": "id129",
+     "project": "921К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id131",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.921К.1.КБ2.2",
+      "state": "open",
+      "attempt": 2,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null,
+      "before_rework": {
+       "defects": [
+        {
+         "code": null,
+         "name": "Царапина",
+         "class": null,
+         "location": "гайка"
+        }
+       ],
+       "reason": "Царапина: гайка",
+       "defect_number": null,
+       "defect_character": "",
+       "defect_description": "",
+       "inspector": "Контролёр",
+       "decided_at": "2026-09-22T09:00:00",
+       "disposition": null,
+       "act_reference": "",
+       "disposed_by": "",
+       "disposed_at": null
+      }
+     },
+     {
+      "serial_id": "id132",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.921К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g68",
+    "column": "accepted",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:22:00",
+    "task": {
+     "id": "id133",
+     "project": "922К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id134",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.922К.1.КБ2.2",
+      "state": "scrapped",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000051-3",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": "Списание",
+      "disposed_by": "Мастер",
+      "disposed_at": "2026-09-22T09:00:00"
+     }
+    ]
+   },
+   {
+    "key": "g69",
+    "column": "rework",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:22:00",
+    "task": {
+     "id": "id133",
+     "project": "922К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id135",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.922К.1.КБ2.1",
+      "state": "rework",
+      "attempt": 1,
+      "reason": "Царапина: гайка",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g70",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:22:00",
+    "task": {
+     "id": "id133",
+     "project": "922К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id136",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.922К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g71",
+    "column": "accepted",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:23:00",
+    "task": {
+     "id": "id137",
+     "project": "923К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id138",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.923К.1.КБ2.2",
+      "state": "scrapped",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000052-1",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": "Списание",
+      "disposed_by": "Мастер",
+      "disposed_at": "2026-09-22T09:00:00"
+     }
+    ]
+   },
+   {
+    "key": "g72",
+    "column": "rework",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:23:00",
+    "task": {
+     "id": "id137",
+     "project": "923К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id139",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.923К.1.КБ2.1",
+      "state": "rework",
+      "attempt": 1,
+      "reason": "Царапина: гайка",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g73",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:23:00",
+    "task": {
+     "id": "id137",
+     "project": "923К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id140",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.923К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g74",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:24:00",
+    "task": {
+     "id": "id141",
+     "project": "924К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id142",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.924К.1.КБ2.1",
+      "state": "open",
+      "attempt": 2,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null,
+      "before_rework": {
+       "defects": [
+        {
+         "code": null,
+         "name": "Царапина",
+         "class": null,
+         "location": "гайка"
+        }
+       ],
+       "reason": "Царапина: гайка",
+       "defect_number": null,
+       "defect_character": "",
+       "defect_description": "",
+       "inspector": "Контролёр",
+       "decided_at": "2026-09-22T09:00:00",
+       "disposition": null,
+       "act_reference": "",
+       "disposed_by": "",
+       "disposed_at": null
+      }
+     },
+     {
+      "serial_id": "id143",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.924К.1.КБ2.2",
+      "state": "open",
+      "attempt": 2,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null,
+      "before_rework": {
+       "defects": [
+        {
+         "code": null,
+         "name": "Царапина",
+         "class": null,
+         "location": "гайка"
+        }
+       ],
+       "reason": "Царапина: гайка",
+       "defect_number": null,
+       "defect_character": "",
+       "defect_description": "",
+       "inspector": "Контролёр",
+       "decided_at": "2026-09-22T09:00:00",
+       "disposition": null,
+       "act_reference": "",
+       "disposed_by": "",
+       "disposed_at": null
+      }
+     },
+     {
+      "serial_id": "id144",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.924К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g75",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:25:00",
+    "task": {
+     "id": "id145",
+     "project": "925К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id146",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.925К.1.КБ2.1",
+      "state": "open",
+      "attempt": 2,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null,
+      "before_rework": {
+       "defects": [
+        {
+         "code": null,
+         "name": "Царапина",
+         "class": null,
+         "location": "гайка"
+        }
+       ],
+       "reason": "Царапина: гайка",
+       "defect_number": null,
+       "defect_character": "",
+       "defect_description": "",
+       "inspector": "Контролёр",
+       "decided_at": "2026-09-22T09:00:00",
+       "disposition": null,
+       "act_reference": "",
+       "disposed_by": "",
+       "disposed_at": null
+      }
+     },
+     {
+      "serial_id": "id147",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.925К.1.КБ2.2",
+      "state": "open",
+      "attempt": 2,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null,
+      "before_rework": {
+       "defects": [
+        {
+         "code": null,
+         "name": "Царапина",
+         "class": null,
+         "location": "гайка"
+        }
+       ],
+       "reason": "Царапина: гайка",
+       "defect_number": null,
+       "defect_character": "",
+       "defect_description": "",
+       "inspector": "Контролёр",
+       "decided_at": "2026-09-22T09:00:00",
+       "disposition": null,
+       "act_reference": "",
+       "disposed_by": "",
+       "disposed_at": null
+      }
+     },
+     {
+      "serial_id": "id148",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.925К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g76",
+    "column": "accepted",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:26:00",
+    "task": {
+     "id": "id149",
+     "project": "926К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id150",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.926К.1.КБ2.2",
+      "state": "scrapped",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000053-9",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": "Списание",
+      "disposed_by": "Мастер",
+      "disposed_at": "2026-09-22T09:00:00"
+     }
+    ]
+   },
+   {
+    "key": "g77",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:26:00",
+    "task": {
+     "id": "id149",
+     "project": "926К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id151",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.926К.1.КБ2.1",
+      "state": "open",
+      "attempt": 2,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null,
+      "before_rework": {
+       "defects": [
+        {
+         "code": null,
+         "name": "Царапина",
+         "class": null,
+         "location": "гайка"
+        }
+       ],
+       "reason": "Царапина: гайка",
+       "defect_number": null,
+       "defect_character": "",
+       "defect_description": "",
+       "inspector": "Контролёр",
+       "decided_at": "2026-09-22T09:00:00",
+       "disposition": null,
+       "act_reference": "",
+       "disposed_by": "",
+       "disposed_at": null
+      }
+     },
+     {
+      "serial_id": "id152",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.926К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g78",
+    "column": "accepted",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:27:00",
+    "task": {
+     "id": "id153",
+     "project": "927К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id154",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.927К.1.КБ2.2",
+      "state": "scrapped",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000054-7",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": "Списание",
+      "disposed_by": "Мастер",
+      "disposed_at": "2026-09-22T09:00:00"
+     }
+    ]
+   },
+   {
+    "key": "g79",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:27:00",
+    "task": {
+     "id": "id153",
+     "project": "927К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id155",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.927К.1.КБ2.1",
+      "state": "open",
+      "attempt": 2,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null,
+      "before_rework": {
+       "defects": [
+        {
+         "code": null,
+         "name": "Царапина",
+         "class": null,
+         "location": "гайка"
+        }
+       ],
+       "reason": "Царапина: гайка",
+       "defect_number": null,
+       "defect_character": "",
+       "defect_description": "",
+       "inspector": "Контролёр",
+       "decided_at": "2026-09-22T09:00:00",
+       "disposition": null,
+       "act_reference": "",
+       "disposed_by": "",
+       "disposed_at": null
+      }
+     },
+     {
+      "serial_id": "id156",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.927К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g80",
+    "column": "accepted",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:28:00",
+    "task": {
+     "id": "id157",
+     "project": "928К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id158",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.928К.1.КБ2.1",
+      "state": "scrapped",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000055-4",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": "Списание",
+      "disposed_by": "Мастер",
+      "disposed_at": "2026-09-22T09:00:00"
+     },
+     {
+      "serial_id": "id159",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.928К.1.КБ2.2",
+      "state": "scrapped",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000056-2",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": "Списание",
+      "disposed_by": "Мастер",
+      "disposed_at": "2026-09-22T09:00:00"
+     }
+    ]
+   },
+   {
+    "key": "g81",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:28:00",
+    "task": {
+     "id": "id157",
+     "project": "928К.1",
+     "item": "КБ2"
+    },
+    "items": [
+     {
+      "serial_id": "id160",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.928К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g82",
+    "column": "accepted",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:29:00",
+    "task": {
+     "id": "id161",
+     "project": "929К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id162",
+      "short": ".КБ2.1",
+      "factory_number": "FRX.929К.1.КБ2.1",
+      "state": "scrapped",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000057-0",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": "Списание",
+      "disposed_by": "Мастер",
+      "disposed_at": "2026-09-22T09:00:00"
+     },
+     {
+      "serial_id": "id163",
+      "short": ".КБ2.2",
+      "factory_number": "FRX.929К.1.КБ2.2",
+      "state": "scrapped",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000058-8",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": "Списание",
+      "disposed_by": "Мастер",
+      "disposed_at": "2026-09-22T09:00:00"
+     }
+    ]
+   },
+   {
+    "key": "g83",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-24T11:29:00",
+    "task": {
+     "id": "id161",
+     "project": "929К.1",
+     "item": "КБ2",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id164",
+      "short": ".КБ2.3",
+      "factory_number": "FRX.929К.1.КБ2.3",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g84",
+    "column": "rejected",
+    "kind": "box_reject",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id165",
+     "project": "960К.1",
+     "item": "КБ3"
+    },
+    "items": [],
+    "rejection": {
+     "id": "id166",
+     "box": "",
+     "defect_number": "Б-000059-6",
+     "rejected": 2,
+     "character": "4.1.1 Длина провода",
+     "description": "короче на 5 мм"
+    }
+   },
+   {
+    "key": "g85",
+    "column": "rejected",
+    "kind": "items",
+    "handed_at": "2026-09-25T20:25:00",
+    "task": {
+     "id": "id165",
+     "project": "960К.1",
+     "item": "КБ3"
+    },
+    "items": [
+     {
+      "serial_id": "id167",
+      "short": ".КБ3.3",
+      "factory_number": "FRX.960К.1.КБ3.3",
+      "state": "rejected",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000060-4",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g86",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-25T20:25:00",
+    "task": {
+     "id": "id165",
+     "project": "960К.1",
+     "item": "КБ3"
+    },
+    "items": [
+     {
+      "serial_id": "id168",
+      "short": ".КБ3.4",
+      "factory_number": "FRX.960К.1.КБ3.4",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g87",
+    "column": "rejected",
+    "kind": "box_reject",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id169",
+     "project": "961К.1",
+     "item": "КБ3"
+    },
+    "items": [],
+    "rejection": {
+     "id": "id170",
+     "box": "",
+     "defect_number": "Б-000061-2",
+     "rejected": 2,
+     "character": "4.1.1 Длина провода",
+     "description": "короче на 5 мм"
+    }
+   },
+   {
+    "key": "g88",
+    "column": "rework",
+    "kind": "items",
+    "handed_at": "2026-09-25T20:45:00",
+    "task": {
+     "id": "id169",
+     "project": "961К.1",
+     "item": "КБ3"
+    },
+    "items": [
+     {
+      "serial_id": "id171",
+      "short": ".КБ3.3",
+      "factory_number": "FRX.961К.1.КБ3.3",
+      "state": "rework",
+      "attempt": 1,
+      "reason": "Царапина: гайка",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g89",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-25T20:45:00",
+    "task": {
+     "id": "id169",
+     "project": "961К.1",
+     "item": "КБ3"
+    },
+    "items": [
+     {
+      "serial_id": "id172",
+      "short": ".КБ3.4",
+      "factory_number": "FRX.961К.1.КБ3.4",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g90",
+    "column": "rejected",
+    "kind": "box_reject",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id173",
+     "project": "962К.1",
+     "item": "КБ3"
+    },
+    "items": [],
+    "rejection": {
+     "id": "id174",
+     "box": "",
+     "defect_number": "Б-000062-0",
+     "rejected": 2,
+     "character": "4.1.1 Длина провода",
+     "description": "короче на 5 мм"
+    }
+   },
+   {
+    "key": "g91",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-25T21:05:00",
+    "task": {
+     "id": "id173",
+     "project": "962К.1",
+     "item": "КБ3"
+    },
+    "items": [
+     {
+      "serial_id": "id175",
+      "short": ".КБ3.3",
+      "factory_number": "FRX.962К.1.КБ3.3",
+      "state": "open",
+      "attempt": 2,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null,
+      "before_rework": {
+       "defects": [
+        {
+         "code": null,
+         "name": "Царапина",
+         "class": null,
+         "location": "гайка"
+        }
+       ],
+       "reason": "Царапина: гайка",
+       "defect_number": null,
+       "defect_character": "",
+       "defect_description": "",
+       "inspector": "Контролёр",
+       "decided_at": "2026-09-22T09:00:00",
+       "disposition": null,
+       "act_reference": "",
+       "disposed_by": "",
+       "disposed_at": null
+      }
+     },
+     {
+      "serial_id": "id176",
+      "short": ".КБ3.4",
+      "factory_number": "FRX.962К.1.КБ3.4",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g92",
+    "column": "rejected",
+    "kind": "items",
+    "handed_at": "2026-09-25T21:25:00",
+    "task": {
+     "id": "id177",
+     "project": "963К.1",
+     "item": "КБ3"
+    },
+    "items": [
+     {
+      "serial_id": "id178",
+      "short": ".КБ3.3",
+      "factory_number": "FRX.963К.1.КБ3.3",
+      "state": "rejected",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000064-6",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g93",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-25T21:25:00",
+    "task": {
+     "id": "id177",
+     "project": "963К.1",
+     "item": "КБ3"
+    },
+    "items": [
+     {
+      "serial_id": "id179",
+      "short": ".КБ3.4",
+      "factory_number": "FRX.963К.1.КБ3.4",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g94",
+    "column": "rework",
+    "kind": "items",
+    "handed_at": "2026-09-25T21:45:00",
+    "task": {
+     "id": "id180",
+     "project": "964К.1",
+     "item": "КБ3"
+    },
+    "items": [
+     {
+      "serial_id": "id181",
+      "short": ".КБ3.3",
+      "factory_number": "FRX.964К.1.КБ3.3",
+      "state": "rework",
+      "attempt": 1,
+      "reason": "Царапина: гайка",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g95",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-25T21:45:00",
+    "task": {
+     "id": "id180",
+     "project": "964К.1",
+     "item": "КБ3"
+    },
+    "items": [
+     {
+      "serial_id": "id182",
+      "short": ".КБ3.4",
+      "factory_number": "FRX.964К.1.КБ3.4",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g96",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-25T22:05:00",
+    "task": {
+     "id": "id183",
+     "project": "965К.1",
+     "item": "КБ3"
+    },
+    "items": [
+     {
+      "serial_id": "id184",
+      "short": ".КБ3.3",
+      "factory_number": "FRX.965К.1.КБ3.3",
+      "state": "open",
+      "attempt": 2,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null,
+      "before_rework": {
+       "defects": [
+        {
+         "code": null,
+         "name": "Царапина",
+         "class": null,
+         "location": "гайка"
+        }
+       ],
+       "reason": "Царапина: гайка",
+       "defect_number": null,
+       "defect_character": "",
+       "defect_description": "",
+       "inspector": "Контролёр",
+       "decided_at": "2026-09-22T09:00:00",
+       "disposition": null,
+       "act_reference": "",
+       "disposed_by": "",
+       "disposed_at": null
+      }
+     },
+     {
+      "serial_id": "id185",
+      "short": ".КБ3.4",
+      "factory_number": "FRX.965К.1.КБ3.4",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g97",
+    "column": "rejected",
+    "kind": "items",
+    "handed_at": "2026-09-25T22:25:00",
+    "task": {
+     "id": "id186",
+     "project": "966К.1",
+     "item": "КБ3"
+    },
+    "items": [
+     {
+      "serial_id": "id187",
+      "short": ".КБ3.3",
+      "factory_number": "FRX.966К.1.КБ3.3",
+      "state": "rejected",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000068-7",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g98",
+    "column": "waiting",
+    "kind": "batch",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id186",
+     "project": "966К.1",
+     "item": "КБ3"
+    },
+    "items": [],
+    "box": {
+     "id": "id188",
+     "available": "1",
+     "rework_of": [
+      "Б-000067-9"
+     ]
+    }
+   },
+   {
+    "key": "g99",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-25T22:25:00",
+    "task": {
+     "id": "id186",
+     "project": "966К.1",
+     "item": "КБ3"
+    },
+    "items": [
+     {
+      "serial_id": "id189",
+      "short": ".КБ3.4",
+      "factory_number": "FRX.966К.1.КБ3.4",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g100",
+    "column": "rework",
+    "kind": "items",
+    "handed_at": "2026-09-25T22:45:00",
+    "task": {
+     "id": "id190",
+     "project": "967К.1",
+     "item": "КБ3"
+    },
+    "items": [
+     {
+      "serial_id": "id191",
+      "short": ".КБ3.3",
+      "factory_number": "FRX.967К.1.КБ3.3",
+      "state": "rework",
+      "attempt": 1,
+      "reason": "Царапина: гайка",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g101",
+    "column": "waiting",
+    "kind": "batch",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id190",
+     "project": "967К.1",
+     "item": "КБ3"
+    },
+    "items": [],
+    "box": {
+     "id": "id192",
+     "available": "1",
+     "rework_of": [
+      "Б-000069-5"
+     ]
+    }
+   },
+   {
+    "key": "g102",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-25T22:45:00",
+    "task": {
+     "id": "id190",
+     "project": "967К.1",
+     "item": "КБ3"
+    },
+    "items": [
+     {
+      "serial_id": "id193",
+      "short": ".КБ3.4",
+      "factory_number": "FRX.967К.1.КБ3.4",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g103",
+    "column": "waiting",
+    "kind": "batch",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id194",
+     "project": "968К.1",
+     "item": "КБ3"
+    },
+    "items": [],
+    "box": {
+     "id": "id195",
+     "available": "1",
+     "rework_of": [
+      "Б-000070-3"
+     ]
+    }
+   },
+   {
+    "key": "g104",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-25T23:05:00",
+    "task": {
+     "id": "id194",
+     "project": "968К.1",
+     "item": "КБ3"
+    },
+    "items": [
+     {
+      "serial_id": "id196",
+      "short": ".КБ3.3",
+      "factory_number": "FRX.968К.1.КБ3.3",
+      "state": "open",
+      "attempt": 2,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null,
+      "before_rework": {
+       "defects": [
+        {
+         "code": null,
+         "name": "Царапина",
+         "class": null,
+         "location": "гайка"
+        }
+       ],
+       "reason": "Царапина: гайка",
+       "defect_number": null,
+       "defect_character": "",
+       "defect_description": "",
+       "inspector": "Контролёр",
+       "decided_at": "2026-09-22T09:00:00",
+       "disposition": null,
+       "act_reference": "",
+       "disposed_by": "",
+       "disposed_at": null
+      }
+     },
+     {
+      "serial_id": "id197",
+      "short": ".КБ3.4",
+      "factory_number": "FRX.968К.1.КБ3.4",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g105",
+    "column": "rejected",
+    "kind": "items",
+    "handed_at": "2026-09-25T23:25:00",
+    "task": {
+     "id": "id198",
+     "project": "969К.1",
+     "item": "КБ3",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id199",
+      "short": ".КБ3.3",
+      "factory_number": "FRX.969К.1.КБ3.3",
+      "state": "rejected",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000072-9",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g106",
+    "column": "waiting",
+    "kind": "items",
+    "handed_at": "2026-09-25T23:25:00",
+    "task": {
+     "id": "id198",
+     "project": "969К.1",
+     "item": "КБ3",
+     "cancelled": true
+    },
+    "items": [
+     {
+      "serial_id": "id200",
+      "short": ".КБ3.4",
+      "factory_number": "FRX.969К.1.КБ3.4",
+      "state": "waiting",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": null,
+      "defect_character": "",
+      "defect_description": "",
+      "defects": [],
+      "inspector": "",
+      "decided_at": null,
+      "disposition": null,
+      "disposed_by": "",
+      "disposed_at": null
+     }
+    ]
+   },
+   {
+    "key": "g107",
+    "column": "accepted",
+    "kind": "items",
+    "handed_at": null,
+    "task": {
+     "id": "id201",
+     "project": "980К.1",
+     "item": "КБ4"
+    },
+    "items": [
+     {
+      "serial_id": "id202",
+      "short": ".КБ4.1",
+      "factory_number": "FRX.980К.1.КБ4.1",
+      "state": "scrapped",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000073-7",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": "Списание",
+      "disposed_by": "Мастер",
+      "disposed_at": "2026-09-22T09:00:00"
+     },
+     {
+      "serial_id": "id203",
+      "short": ".КБ4.2",
+      "factory_number": "FRX.980К.1.КБ4.2",
+      "state": "scrapped",
+      "attempt": 1,
+      "reason": "",
+      "defect_number": "Б-000074-5",
+      "defect_character": "Царапина",
+      "defect_description": "гайка",
+      "defects": [
+       {
+        "code": null,
+        "name": "Царапина",
+        "class": null,
+        "location": "гайка"
+       }
+      ],
+      "inspector": "Контролёр",
+      "decided_at": "2026-09-22T09:00:00",
+      "disposition": "Списание",
+      "disposed_by": "Мастер",
+      "disposed_at": "2026-09-22T09:00:00"
+     }
+    ]
+   },
+   {
+    "key": "g108",
+    "column": "rejected",
+    "kind": "defect",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id204",
+     "project": "591K.3",
+     "item": "shop-cases-False"
+    },
+    "items": [],
+    "defect": {
+     "id": "id205",
+     "number": "Б-000075-2",
+     "quantity": 2.0,
+     "character": "Обрыв",
+     "description": "обрыв жилы",
+     "operator": "Оператор"
+    }
+   },
+   {
+    "key": "g109",
+    "column": "waiting",
+    "kind": "batch",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id204",
+     "project": "591K.3",
+     "item": "shop-cases-False"
+    },
+    "items": [],
+    "box": {
+     "id": "id206",
+     "available": "3",
+     "rework_of": []
+    }
+   },
+   {
+    "key": "g110",
+    "column": "rejected",
+    "kind": "defect",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id207",
+     "project": "591K.3",
+     "item": "shop-cases-True",
+     "cancelled": true
+    },
+    "items": [],
+    "defect": {
+     "id": "id208",
+     "number": "Б-000076-0",
+     "quantity": 2.0,
+     "character": "Обрыв",
+     "description": "обрыв жилы",
+     "operator": "Оператор"
+    }
+   },
+   {
+    "key": "g111",
+    "column": "waiting",
+    "kind": "batch",
+    "handed_at": "2026-09-22T09:00:00",
+    "task": {
+     "id": "id207",
+     "project": "591K.3",
+     "item": "shop-cases-True",
+     "cancelled": true
+    },
+    "items": [],
+    "box": {
+     "id": "id209",
+     "available": "3",
+     "rework_of": []
+    }
+   }
+  ],
+  "projects": [
+   {
+    "project": "800К.1",
+    "key": "800К.1",
+    "counts": {
+     "items": 5,
+     "idle": 3,
+     "waiting": 0,
+     "rework": 0,
+     "rejected": 2,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id1",
+      "kb": "КБ1",
+      "item": "КБ1",
+      "batch": true,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 3,
+       "waiting": 0,
+       "rework": 0,
+       "rejected": 2,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "802К.1",
+    "key": "802К.1",
+    "counts": {
+     "items": 5,
+     "idle": 3,
+     "waiting": 0,
+     "rework": 2,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id210",
+      "kb": "КБ1",
+      "item": "КБ1",
+      "batch": true,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 3,
+       "waiting": 0,
+       "rework": 2,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "804К.1",
+    "key": "804К.1",
+    "counts": {
+     "items": 5,
+     "idle": 3,
+     "waiting": 1,
+     "rework": 1,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id5",
+      "kb": "КБ1",
+      "item": "КБ1",
+      "batch": true,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 3,
+       "waiting": 1,
+       "rework": 1,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "806К.1",
+    "key": "806К.1",
+    "counts": {
+     "items": 5,
+     "idle": 3,
+     "waiting": 2,
+     "rework": 0,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id9",
+      "kb": "КБ1",
+      "item": "КБ1",
+      "batch": true,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 3,
+       "waiting": 2,
+       "rework": 0,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "808К.1",
+    "key": "808К.1",
+    "counts": {
+     "items": 5,
+     "idle": 3,
+     "waiting": 2,
+     "rework": 0,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id15",
+      "kb": "КБ1",
+      "item": "КБ1",
+      "batch": true,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 3,
+       "waiting": 2,
+       "rework": 0,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "812К.1",
+    "key": "812К.1",
+    "counts": {
+     "items": 5,
+     "idle": 3,
+     "waiting": 1,
+     "rework": 0,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 1,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id19",
+      "kb": "КБ1",
+      "item": "КБ1",
+      "batch": true,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 3,
+       "waiting": 1,
+       "rework": 0,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 1,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "814К.1",
+    "key": "814К.1",
+    "counts": {
+     "items": 5,
+     "idle": 3,
+     "waiting": 0,
+     "rework": 0,
+     "rejected": 1,
+     "accepted": 1,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id23",
+      "kb": "КБ1",
+      "item": "КБ1",
+      "batch": true,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 3,
+       "waiting": 0,
+       "rework": 0,
+       "rejected": 1,
+       "accepted": 1,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "816К.1",
+    "key": "816К.1",
+    "counts": {
+     "items": 5,
+     "idle": 1,
+     "waiting": 0,
+     "rework": 2,
+     "rejected": 2,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id27",
+      "kb": "КБ1",
+      "item": "КБ1",
+      "batch": true,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 1,
+       "waiting": 0,
+       "rework": 2,
+       "rejected": 2,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "818К.1",
+    "key": "818К.1",
+    "counts": {
+     "items": 5,
+     "idle": 1,
+     "waiting": 1,
+     "rework": 1,
+     "rejected": 2,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id31",
+      "kb": "КБ1",
+      "item": "КБ1",
+      "batch": true,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 1,
+       "waiting": 1,
+       "rework": 1,
+       "rejected": 2,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "820К.1",
+    "key": "820К.1",
+    "counts": {
+     "items": 5,
+     "idle": 1,
+     "waiting": 0,
+     "rework": 0,
+     "rejected": 2,
+     "accepted": 0,
+     "scrapped": 2,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id37",
+      "kb": "КБ1",
+      "item": "КБ1",
+      "batch": true,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 1,
+       "waiting": 0,
+       "rework": 0,
+       "rejected": 2,
+       "accepted": 0,
+       "scrapped": 2,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "822К.1",
+    "key": "822К.1",
+    "counts": {
+     "items": 5,
+     "idle": 1,
+     "waiting": 1,
+     "rework": 3,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id41",
+      "kb": "КБ1",
+      "item": "КБ1",
+      "batch": true,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 1,
+       "waiting": 1,
+       "rework": 3,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "900К.1",
+    "key": "900К.1",
+    "counts": {
+     "items": 3,
+     "idle": 0,
+     "waiting": 3,
+     "rework": 0,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id45",
+      "kb": "КБ2",
+      "item": "КБ2",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "all",
+      "counts": {
+       "items": 3,
+       "idle": 0,
+       "waiting": 3,
+       "rework": 0,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "902К.1",
+    "key": "902К.1",
+    "counts": {
+     "items": 3,
+     "idle": 0,
+     "waiting": 2,
+     "rework": 0,
+     "rejected": 1,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id53",
+      "kb": "КБ2",
+      "item": "КБ2",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "all",
+      "counts": {
+       "items": 3,
+       "idle": 0,
+       "waiting": 2,
+       "rework": 0,
+       "rejected": 1,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "904К.1",
+    "key": "904К.1",
+    "counts": {
+     "items": 3,
+     "idle": 0,
+     "waiting": 2,
+     "rework": 1,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id61",
+      "kb": "КБ2",
+      "item": "КБ2",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "all",
+      "counts": {
+       "items": 3,
+       "idle": 0,
+       "waiting": 2,
+       "rework": 1,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "906К.1",
+    "key": "906К.1",
+    "counts": {
+     "items": 3,
+     "idle": 0,
+     "waiting": 3,
+     "rework": 0,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id69",
+      "kb": "КБ2",
+      "item": "КБ2",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "all",
+      "counts": {
+       "items": 3,
+       "idle": 0,
+       "waiting": 3,
+       "rework": 0,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "908К.1",
+    "key": "908К.1",
+    "counts": {
+     "items": 3,
+     "idle": 0,
+     "waiting": 2,
+     "rework": 0,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 1,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id77",
+      "kb": "КБ2",
+      "item": "КБ2",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "all",
+      "counts": {
+       "items": 3,
+       "idle": 0,
+       "waiting": 2,
+       "rework": 0,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 1,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "910К.1",
+    "key": "910К.1",
+    "counts": {
+     "items": 3,
+     "idle": 0,
+     "waiting": 1,
+     "rework": 0,
+     "rejected": 2,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id85",
+      "kb": "КБ2",
+      "item": "КБ2",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "all",
+      "counts": {
+       "items": 3,
+       "idle": 0,
+       "waiting": 1,
+       "rework": 0,
+       "rejected": 2,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "912К.1",
+    "key": "912К.1",
+    "counts": {
+     "items": 3,
+     "idle": 0,
+     "waiting": 1,
+     "rework": 1,
+     "rejected": 1,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id93",
+      "kb": "КБ2",
+      "item": "КБ2",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "all",
+      "counts": {
+       "items": 3,
+       "idle": 0,
+       "waiting": 1,
+       "rework": 1,
+       "rejected": 1,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "914К.1",
+    "key": "914К.1",
+    "counts": {
+     "items": 3,
+     "idle": 0,
+     "waiting": 2,
+     "rework": 0,
+     "rejected": 1,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id101",
+      "kb": "КБ2",
+      "item": "КБ2",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "all",
+      "counts": {
+       "items": 3,
+       "idle": 0,
+       "waiting": 2,
+       "rework": 0,
+       "rejected": 1,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "916К.1",
+    "key": "916К.1",
+    "counts": {
+     "items": 3,
+     "idle": 0,
+     "waiting": 1,
+     "rework": 0,
+     "rejected": 1,
+     "accepted": 0,
+     "scrapped": 1,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id109",
+      "kb": "КБ2",
+      "item": "КБ2",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "all",
+      "counts": {
+       "items": 3,
+       "idle": 0,
+       "waiting": 1,
+       "rework": 0,
+       "rejected": 1,
+       "accepted": 0,
+       "scrapped": 1,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "918К.1",
+    "key": "918К.1",
+    "counts": {
+     "items": 3,
+     "idle": 0,
+     "waiting": 1,
+     "rework": 2,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id117",
+      "kb": "КБ2",
+      "item": "КБ2",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "all",
+      "counts": {
+       "items": 3,
+       "idle": 0,
+       "waiting": 1,
+       "rework": 2,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "920К.1",
+    "key": "920К.1",
+    "counts": {
+     "items": 3,
+     "idle": 0,
+     "waiting": 2,
+     "rework": 1,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id125",
+      "kb": "КБ2",
+      "item": "КБ2",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "all",
+      "counts": {
+       "items": 3,
+       "idle": 0,
+       "waiting": 2,
+       "rework": 1,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "922К.1",
+    "key": "922К.1",
+    "counts": {
+     "items": 3,
+     "idle": 0,
+     "waiting": 1,
+     "rework": 1,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 1,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id133",
+      "kb": "КБ2",
+      "item": "КБ2",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "all",
+      "counts": {
+       "items": 3,
+       "idle": 0,
+       "waiting": 1,
+       "rework": 1,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 1,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "924К.1",
+    "key": "924К.1",
+    "counts": {
+     "items": 3,
+     "idle": 0,
+     "waiting": 3,
+     "rework": 0,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id141",
+      "kb": "КБ2",
+      "item": "КБ2",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "all",
+      "counts": {
+       "items": 3,
+       "idle": 0,
+       "waiting": 3,
+       "rework": 0,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "926К.1",
+    "key": "926К.1",
+    "counts": {
+     "items": 3,
+     "idle": 0,
+     "waiting": 2,
+     "rework": 0,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 1,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id149",
+      "kb": "КБ2",
+      "item": "КБ2",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "all",
+      "counts": {
+       "items": 3,
+       "idle": 0,
+       "waiting": 2,
+       "rework": 0,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 1,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "928К.1",
+    "key": "928К.1",
+    "counts": {
+     "items": 3,
+     "idle": 0,
+     "waiting": 1,
+     "rework": 0,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 2,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id157",
+      "kb": "КБ2",
+      "item": "КБ2",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "all",
+      "counts": {
+       "items": 3,
+       "idle": 0,
+       "waiting": 1,
+       "rework": 0,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 2,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "960К.1",
+    "key": "960К.1",
+    "counts": {
+     "items": 5,
+     "idle": 1,
+     "waiting": 1,
+     "rework": 0,
+     "rejected": 3,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id165",
+      "kb": "КБ3",
+      "item": "КБ3",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 1,
+       "waiting": 1,
+       "rework": 0,
+       "rejected": 3,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "961К.1",
+    "key": "961К.1",
+    "counts": {
+     "items": 5,
+     "idle": 1,
+     "waiting": 1,
+     "rework": 1,
+     "rejected": 2,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id169",
+      "kb": "КБ3",
+      "item": "КБ3",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 1,
+       "waiting": 1,
+       "rework": 1,
+       "rejected": 2,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "962К.1",
+    "key": "962К.1",
+    "counts": {
+     "items": 5,
+     "idle": 1,
+     "waiting": 2,
+     "rework": 0,
+     "rejected": 2,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id173",
+      "kb": "КБ3",
+      "item": "КБ3",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 1,
+       "waiting": 2,
+       "rework": 0,
+       "rejected": 2,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "963К.1",
+    "key": "963К.1",
+    "counts": {
+     "items": 5,
+     "idle": 1,
+     "waiting": 1,
+     "rework": 2,
+     "rejected": 1,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id177",
+      "kb": "КБ3",
+      "item": "КБ3",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 1,
+       "waiting": 1,
+       "rework": 2,
+       "rejected": 1,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "964К.1",
+    "key": "964К.1",
+    "counts": {
+     "items": 5,
+     "idle": 1,
+     "waiting": 1,
+     "rework": 3,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id180",
+      "kb": "КБ3",
+      "item": "КБ3",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 1,
+       "waiting": 1,
+       "rework": 3,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "965К.1",
+    "key": "965К.1",
+    "counts": {
+     "items": 5,
+     "idle": 1,
+     "waiting": 2,
+     "rework": 2,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id183",
+      "kb": "КБ3",
+      "item": "КБ3",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 1,
+       "waiting": 2,
+       "rework": 2,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "966К.1",
+    "key": "966К.1",
+    "counts": {
+     "items": 5,
+     "idle": 1,
+     "waiting": 2,
+     "rework": 1,
+     "rejected": 1,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id186",
+      "kb": "КБ3",
+      "item": "КБ3",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 1,
+       "waiting": 2,
+       "rework": 1,
+       "rejected": 1,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "967К.1",
+    "key": "967К.1",
+    "counts": {
+     "items": 5,
+     "idle": 1,
+     "waiting": 2,
+     "rework": 2,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id190",
+      "kb": "КБ3",
+      "item": "КБ3",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 1,
+       "waiting": 2,
+       "rework": 2,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "968К.1",
+    "key": "968К.1",
+    "counts": {
+     "items": 5,
+     "idle": 1,
+     "waiting": 3,
+     "rework": 1,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id194",
+      "kb": "КБ3",
+      "item": "КБ3",
+      "batch": false,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 1,
+       "waiting": 3,
+       "rework": 1,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 0
+     }
+    ]
+   },
+   {
+    "project": "591K.3",
+    "key": "591К.3",
+    "counts": {
+     "items": 5,
+     "idle": 2,
+     "waiting": 3,
+     "rework": 0,
+     "rejected": 0,
+     "accepted": 0,
+     "scrapped": 0,
+     "without_qc": 0
+    },
+    "kbs": [
+     {
+      "task_id": "id204",
+      "kb": "shop-cases-False",
+      "item": "shop-cases-False",
+      "batch": true,
+      "escalated": false,
+      "vswr_mode": "none",
+      "counts": {
+       "items": 5,
+       "idle": 2,
+       "waiting": 3,
+       "rework": 0,
+       "rejected": 0,
+       "accepted": 0,
+       "scrapped": 0,
+       "without_qc": 0
+      },
+      "shop": 2
+     }
+    ]
+   }
+  ]
+ },
+ "rejections": [
+  {
+   "id": "id2",
+   "task_id": "id1",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": null,
+   "project": "800К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000001-8",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 2,
+    "rework": 0,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id4",
+   "task_id": "id3",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": null,
+   "project": "801К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000002-6",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": true,
+   "by_items": false,
+   "pieces": {
+    "pending": 2,
+    "rework": 0,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id211",
+   "task_id": "id210",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "802К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000003-4",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 2,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id212",
+   "task_id": "id213",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "803К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000004-2",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": true,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 2,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id214",
+   "task_id": "id5",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [
+    {
+     "id": "id6",
+     "number": "",
+     "inspected": false
+    }
+   ],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "804К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000005-9",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 1,
+    "rechecking": 1,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id215",
+   "task_id": "id7",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [
+    {
+     "id": "id8",
+     "number": "",
+     "inspected": false
+    }
+   ],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "805К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000006-7",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": true,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 1,
+    "rechecking": 1,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id216",
+   "task_id": "id9",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [
+    {
+     "id": "id10",
+     "number": "",
+     "inspected": false
+    },
+    {
+     "id": "id11",
+     "number": "",
+     "inspected": false
+    }
+   ],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "806К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000007-5",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 0,
+    "rechecking": 2,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id217",
+   "task_id": "id12",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [
+    {
+     "id": "id13",
+     "number": "",
+     "inspected": false
+    },
+    {
+     "id": "id14",
+     "number": "",
+     "inspected": false
+    }
+   ],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "807К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000008-3",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": true,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 0,
+    "rechecking": 2,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id218",
+   "task_id": "id15",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [
+    {
+     "id": "id16",
+     "number": "",
+     "inspected": false
+    }
+   ],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "808К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000009-1",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 0,
+    "rechecking": 2,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id219",
+   "task_id": "id17",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [
+    {
+     "id": "id18",
+     "number": "",
+     "inspected": false
+    }
+   ],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "809К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000010-9",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": true,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 0,
+    "rechecking": 2,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id220",
+   "task_id": "id221",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": {
+    "disposition": "Списание",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "810К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000011-7",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 0,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 2,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id222",
+   "task_id": "id223",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": {
+    "disposition": "Списание",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "811К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000012-5",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": true,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 0,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 2,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id224",
+   "task_id": "id19",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [
+    {
+     "id": "id20",
+     "number": "",
+     "inspected": false
+    }
+   ],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "812К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000013-3",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 0,
+    "rechecking": 1,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 1,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id225",
+   "task_id": "id21",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [
+    {
+     "id": "id22",
+     "number": "",
+     "inspected": false
+    }
+   ],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "813К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000014-1",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": true,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 0,
+    "rechecking": 1,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 1,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id226",
+   "task_id": "id23",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [
+    {
+     "id": "id227",
+     "number": "",
+     "inspected": true
+    }
+   ],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "814К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000015-8",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 0,
+    "rechecking": 0,
+    "accepted": 1,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 1,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id24",
+   "task_id": "id23",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": null,
+   "project": "814К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 1,
+   "defect_number": "Б-000016-6",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 1,
+    "rework": 0,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id228",
+   "task_id": "id25",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [
+    {
+     "id": "id229",
+     "number": "",
+     "inspected": true
+    }
+   ],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "815К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000017-4",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": true,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 0,
+    "rechecking": 0,
+    "accepted": 1,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 1,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id26",
+   "task_id": "id25",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": null,
+   "project": "815К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 1,
+   "defect_number": "Б-000018-2",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": true,
+   "by_items": false,
+   "pieces": {
+    "pending": 1,
+    "rework": 0,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id28",
+   "task_id": "id27",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": null,
+   "project": "816К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000019-0",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 2,
+    "rework": 0,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id230",
+   "task_id": "id27",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "816К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000020-8",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 2,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id30",
+   "task_id": "id29",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": null,
+   "project": "817К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000021-6",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": true,
+   "by_items": false,
+   "pieces": {
+    "pending": 2,
+    "rework": 0,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id231",
+   "task_id": "id29",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "817К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000022-4",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": true,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 2,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id32",
+   "task_id": "id31",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": null,
+   "project": "818К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000023-2",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 2,
+    "rework": 0,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id232",
+   "task_id": "id31",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [
+    {
+     "id": "id33",
+     "number": "",
+     "inspected": false
+    }
+   ],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "818К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000024-0",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 1,
+    "rechecking": 1,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id35",
+   "task_id": "id34",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": null,
+   "project": "819К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000025-7",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": true,
+   "by_items": false,
+   "pieces": {
+    "pending": 2,
+    "rework": 0,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id233",
+   "task_id": "id34",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [
+    {
+     "id": "id36",
+     "number": "",
+     "inspected": false
+    }
+   ],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "819К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000026-5",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": true,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 1,
+    "rechecking": 1,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id38",
+   "task_id": "id37",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": null,
+   "project": "820К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000027-3",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 2,
+    "rework": 0,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id234",
+   "task_id": "id37",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": {
+    "disposition": "Списание",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "820К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000028-1",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 0,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 2,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id40",
+   "task_id": "id39",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": null,
+   "project": "821К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000029-9",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": true,
+   "by_items": false,
+   "pieces": {
+    "pending": 2,
+    "rework": 0,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id235",
+   "task_id": "id39",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": {
+    "disposition": "Списание",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "821К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000030-7",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": true,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 0,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 2,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id236",
+   "task_id": "id41",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "822К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000031-5",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 2,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id237",
+   "task_id": "id41",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [
+    {
+     "id": "id42",
+     "number": "",
+     "inspected": false
+    }
+   ],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "822К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000032-3",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 1,
+    "rechecking": 1,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id238",
+   "task_id": "id43",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "823К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000033-1",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": true,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 2,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id239",
+   "task_id": "id43",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [
+    {
+     "id": "id44",
+     "number": "",
+     "inspected": false
+    }
+   ],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "823К.1",
+   "item": "КБ1",
+   "item_index": "КБ1",
+   "rejected": 2,
+   "defect_number": "Б-000034-9",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": true,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 1,
+    "rechecking": 1,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id166",
+   "task_id": "id165",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": null,
+   "project": "960К.1",
+   "item": "КБ3",
+   "item_index": "КБ3",
+   "rejected": 2,
+   "defect_number": "Б-000059-6",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 2,
+    "rework": 0,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id170",
+   "task_id": "id169",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": null,
+   "project": "961К.1",
+   "item": "КБ3",
+   "item_index": "КБ3",
+   "rejected": 2,
+   "defect_number": "Б-000061-2",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 2,
+    "rework": 0,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id174",
+   "task_id": "id173",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": null,
+   "project": "962К.1",
+   "item": "КБ3",
+   "item_index": "КБ3",
+   "rejected": 2,
+   "defect_number": "Б-000062-0",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 2,
+    "rework": 0,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id240",
+   "task_id": "id177",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "963К.1",
+   "item": "КБ3",
+   "item_index": "КБ3",
+   "rejected": 2,
+   "defect_number": "Б-000063-8",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 2,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id241",
+   "task_id": "id180",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "964К.1",
+   "item": "КБ3",
+   "item_index": "КБ3",
+   "rejected": 2,
+   "defect_number": "Б-000065-3",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 2,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id242",
+   "task_id": "id183",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "965К.1",
+   "item": "КБ3",
+   "item_index": "КБ3",
+   "rejected": 2,
+   "defect_number": "Б-000066-1",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 2,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id243",
+   "task_id": "id186",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [
+    {
+     "id": "id188",
+     "number": "",
+     "inspected": false
+    }
+   ],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "966К.1",
+   "item": "КБ3",
+   "item_index": "КБ3",
+   "rejected": 2,
+   "defect_number": "Б-000067-9",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 1,
+    "rechecking": 1,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id244",
+   "task_id": "id190",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [
+    {
+     "id": "id192",
+     "number": "",
+     "inspected": false
+    }
+   ],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "967К.1",
+   "item": "КБ3",
+   "item_index": "КБ3",
+   "rejected": 2,
+   "defect_number": "Б-000069-5",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 1,
+    "rechecking": 1,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id245",
+   "task_id": "id194",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [
+    {
+     "id": "id195",
+     "number": "",
+     "inspected": false
+    }
+   ],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "968К.1",
+   "item": "КБ3",
+   "item_index": "КБ3",
+   "rejected": 2,
+   "defect_number": "Б-000070-3",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 1,
+    "rechecking": 1,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id246",
+   "task_id": "id198",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": {
+    "disposition": "Доработка",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "969К.1",
+   "item": "КБ3",
+   "item_index": "КБ3",
+   "rejected": 2,
+   "defect_number": "Б-000071-1",
+   "defect_character": "4.1.1 Длина провода",
+   "defect_description": "короче на 5 мм",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": true,
+   "by_items": false,
+   "pieces": {
+    "pending": 0,
+    "rework": 2,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 0,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  },
+  {
+   "id": "id247",
+   "task_id": "id201",
+   "box_code": null,
+   "box_number": null,
+   "rework_boxes": [],
+   "decision": {
+    "disposition": "Списание",
+    "decided_by": "Мастер",
+    "decided_at": "2026-09-22T09:00:00"
+   },
+   "project": "980К.1",
+   "item": "КБ4",
+   "item_index": "КБ4",
+   "rejected": 2,
+   "defect_number": "Б-000073-7",
+   "defect_character": "Царапина",
+   "defect_description": "FRX.980К.1.КБ4.1 (Б-000073-7): гайка; FRX.980К.1.КБ4.2 (Б-000074-5): гайка",
+   "inspected_at": "2026-09-22T09:00:00",
+   "inspector": "Мастер",
+   "cancelled": false,
+   "by_items": true,
+   "pieces": {
+    "pending": 0,
+    "rework": 0,
+    "rechecking": 0,
+    "accepted": 0,
+    "conceded": 0,
+    "scrapped": 2,
+    "rejected_again": 0,
+    "use_as_is": 0
+   }
+  }
+ ]
+}

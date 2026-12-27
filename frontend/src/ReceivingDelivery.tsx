@@ -14,7 +14,7 @@ import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
 import { PageWindow } from "./PageWindow";
 import { ScanDeviceLine, useScanDevice } from "./ScanAgent";
 import { useCanAct, useCanScan } from "./rights";
-import { NewReading, ReplaceQuestion, ScanReadingLines, readingPrint, rereadResult, scanTrouble, useScanReread, type ReadScan } from "./scanReread";
+import { NewReading, ReplaceQuestion, ScanReadingLines, fromSheet, markedLines, offerOf, readingPrint, rereadResult, rowsPrint, scanTrouble, useScanReread, wholeReading, type ReadScan } from "./scanReread";
 import { HandKey } from "./VnaHandKey";
 import { ConfirmQuantity } from "./ConfirmQuantity";
 import { useConfirm } from "./useConfirm";
@@ -280,6 +280,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
   const done = results !== null;
   const dirty = edited && !done;
   const updRows = upd?.proposal.rows ?? [];
+  const foreign = upd ? markedLines(upd.scan).map((line) => line.sheet) : [];
   const unmatched = updRows.filter((row) => rowTargets(rows, row.index).length === 0);
   const lockedForm = busy || done;
 
@@ -461,6 +462,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
                     {upd && <td className="upd-found" data-label="Нашли">
                       {confidence ? <StatusChip tone={confidence.tone} title={confidence.title}>{confidence.label}</StatusChip> : <span className="muted">нет в УПД</span>}
                       {(row.shares ?? []).length > 0 && <small className="muted">строка УПД {(row.shares ?? []).map((share) => share.index + 1).join(", ")}</small>}
+                      {(row.shares ?? []).flatMap((share) => foreign[share.index] ?? []).slice(0, 1).map((sheet) => <small key={sheet} className="tone-warn">{fromSheet(sheet)}</small>)}
                       {(row.warnings ?? []).map((text) => <small key={text} className="tone-warn">{text}</small>)}
                     </td>}
                     {done ? <>
@@ -509,7 +511,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
             })}
           </tbody>
         </table>
-        {upd && updRows.length > 0 && <UpdRowsTable rows={updRows} lines={rows} disabled={lockedForm}
+        {upd && updRows.length > 0 && <UpdRowsTable foreign={foreign} rows={updRows} lines={rows} disabled={lockedForm}
           onAssign={(row, target) => { setEdited(true); setRows((current) => reassignRow(current, row, target)); }} />}
         {done && <ReceiptLabels lots={receiptLots(chosen.map((row) => results.get(row.line.id)))} />}
       </ReceivingFrame>
@@ -518,7 +520,9 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
 }
 
 /** «Строки УПД»: где каждая строка документа — без пары первыми; «Принять как…» переносит строку на позицию. */
-function UpdRowsTable({ rows, lines, disabled, onAssign }: {
+function UpdRowsTable({ rows, lines, disabled, foreign, onAssign }: {
+  /** С какого листа строка, если он не УПД. */
+  foreign: Array<string | undefined>;
   rows: UpdProposal["rows"];
   lines: DeliveryRow[];
   disabled: boolean;
@@ -538,7 +542,7 @@ function UpdRowsTable({ rows, lines, disabled, onAssign }: {
               return (
                 <tr key={row.index} className={targets.length ? "" : "upd-row-free"}>
                   <td className="num">{row.index + 1}</td>
-                  <td className="name">{rowTitle(row) || "—"}</td>
+                  <td className="name">{rowTitle(row) || "—"}{foreign[row.index] && <span className="rcv-warn"> · {fromSheet(foreign[row.index]!)}</span>}</td>
                   <td className="num">{row.quantity ? `${row.quantity} ${row.unit}` : "не прочитано"}{row.check && row.quantity && <span className="rcv-warn"> · проверьте</span>}</td>
                   <td>
                     <select aria-label={`Позиция приёмки для строки УПД ${row.index + 1}`} value={value} disabled={disabled}
@@ -639,6 +643,7 @@ export function UpdDeliveryWindow({ group, start, taken = false, onClose, onSent
     setReading(answer);
     setFresh(null);
     if (answer.settled) reread.say({ file: answer.scan_file, ...rereadResult(answer, false) });
+    else if (answer.foreign) { setEmpty(""); setFresh({ answer, text: "", offer: false }); }
     else void propose(answer, pages, false);
   });
   // whoever accepts the delivery by hand may have its scan read again
@@ -696,16 +701,25 @@ export function UpdDeliveryWindow({ group, start, taken = false, onClose, onSent
     setFresh(null);
     reread.say(said);
     setReading(answer);
+    if (answer.foreign) { setFresh({ answer, text: "", offer: false }); return; } // a sheet is no УПД: a question, nothing is filled
     if (open && readingPrint(answer) === readingPrint(open.scan)) return;
     // the warehouse window's rule: nothing was laid yet — filled at once; laid rows give way only after a yes
     if (!open || (!open.scan.lines.length && !dirtyRef.current)) await refill(answer, said.text);
     else setFresh({ answer, text: said.text, offer: answer.lines.length > 0 });
   }
 
+  /** «Внести всё»: the delivery that would have opened without the question — at once when none is filled yet, else by the same yes. */
+  async function placeWhole(answer: ReadScan) {
+    const open = deliveryRef.current;
+    if (open && (open.scan.lines.length || dirtyRef.current)) { setFresh({ answer, text: answer.foreign?.words ?? "", offer: true }); return; }
+    setFresh(null);
+    await refill(wholeReading(answer), "");
+  }
+
   async function applyOffer(answer: ReadScan, text: string) {
     const open = deliveryRef.current;
     if (await confirm({ title: "Заполнить по новому чтению?", text: "Введённое в этой поставке не проведено — оно пропадёт.", action: "Заполнить заново", danger: true })
-      && deliveryRef.current === open) await refill(answer, text, true);
+      && deliveryRef.current === open) await refill(wholeReading(answer), text, true);
   }
 
   const phone = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
@@ -715,9 +729,13 @@ export function UpdDeliveryWindow({ group, start, taken = false, onClose, onSent
   const trouble = scanned ? scanTrouble(scanned) : "";
   const besideShown = Boolean(fresh && (takenRef.current || !fresh.offer));
   const asking = fresh?.offer && delivery && !takenRef.current && !dirty && !sending.current && !matching && !confirmWindow ? fresh : null;
+  const asked = fresh?.answer.foreign && offerOf(fresh.answer) ? fresh.answer : null;
+  const askedLaid = Boolean(asked && delivery && rowsPrint(asked.lines) === rowsPrint(delivery.scan.lines));
+  const askedFree = Boolean(asked) && !askedLaid && !takenRef.current && !matching && !reread.running;
   const readingLines = <>
     <ScanReadingLines reread={reread} file={rereadable} trouble={trouble} others={!canReread && !edo && Boolean(scan.lost || trouble)} said={!besideShown} />
-    {fresh && (besideShown ? <NewReading answer={fresh.answer} text={fresh.text} />
+    {fresh && (besideShown ? <NewReading answer={fresh.answer} text={fresh.text} ending={askedLaid ? "Эти строки уже в поставке" : undefined}
+      onPlace={askedFree ? () => void placeWhole(fresh.answer) : undefined} />
       : dirty && !reread.running && <p className="upd-match-note">Введённое вами не заменено.{" "}
         <button type="button" className="secondary small" disabled={matching} onClick={() => void applyOffer(fresh.answer, fresh.text)}>Заполнить по новому чтению…</button></p>)}
   </>;
@@ -775,7 +793,7 @@ export function UpdDeliveryWindow({ group, start, taken = false, onClose, onSent
       {asking && delivery && <ReplaceQuestion count={delivery.scan.lines.length} answer={asking.answer} text={asking.text}
         also="Отметки и количества поставки заполнятся по ним."
         onKeep={() => setFresh({ ...asking, offer: false })}
-        onReplace={() => { setFresh({ ...asking, offer: false }); void refill(asking.answer, asking.text); }} />}
+        onReplace={() => { setFresh({ ...asking, offer: false }); void refill(wholeReading(asking.answer), asking.text); }} />}
       {confirmWindow}
     </PageWindow>
   );

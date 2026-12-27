@@ -264,7 +264,7 @@ it("sifts an item scanned in the Russian layout and still finds a number typed b
 it("sends the reject decision to the tab where it is really taken", async () => {
   const card = makeCard();
   show(card);
-  expect(await screen.findByText(/решение по нему на доске ОТК, вкладка «Брак — решение»/)).toBeInTheDocument();
+  expect(await screen.findByText(/решение по нему на доске ОТК, вкладка «Брак и доработка»/)).toBeInTheDocument();
   expect(screen.queryByText(/Ресурсном планировании/)).not.toBeInTheDocument();
 });
 

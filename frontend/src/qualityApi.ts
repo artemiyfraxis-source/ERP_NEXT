@@ -7,7 +7,8 @@ export type QcItemState = "waiting" | "open" | "rework" | "rejected" | "rejected
 export type QcColumn = "waiting" | "rework" | "rejected" | "accepted";
 export type QcDisposition = "Доработка" | "Списание" | "Использовать как есть";
 
-export interface QcTaskRef { id: string; number: string; project: string; item: string; name: string; quantity: number; version?: number }
+/** `cancelled` — только у группы доски: задание отменено, в проектах доски его нет, а брак по нему ещё ждёт решения. */
+export interface QcTaskRef { id: string; number: string; project: string; item: string; name: string; quantity: number; version?: number; cancelled?: boolean }
 
 /** Дефект последней попытки изделия (брак / доработка): код СТО (null — свой текст), название, класс, где и что именно. */
 export interface QcItemDefect { code: string | null; name: string; class: string | null; location: string }
@@ -39,6 +40,10 @@ export interface QcBoardItem {
   act_reference: string;
   disposed_by: string;
   disposed_at: string | null;
+  /** Вернулось с доработки, новая попытка уже открыта: решение прошлой — что перепроверить и кто отправил. Нет ключа — такой
+   *  попытки нет (или старый сервер). */
+  before_rework?: Pick<QcBoardItem, "defects" | "reason" | "defect_number" | "defect_character" | "defect_description" | "inspector" | "decided_at" | "disposition"
+    | "act_reference" | "disposed_by" | "disposed_at">;
 }
 
 /** Ход замеров КСВН задания (бывший обзор «Замеры КСВН»): контроль ЭТК, «померено N из M», брак, норма. */
@@ -277,6 +282,8 @@ export interface QcRejectionRow {
   task_id?: string; project?: string; item_index?: string;
   /** КБ принимается ОТК по изделиям: действий по коробке нет — решение по изделию в карточке изделия. */
   by_items?: boolean;
+  /** Кто забраковал (решил — `decision.decided_by`); задание отменено. Старый сервер не шлёт. */
+  inspector?: string; cancelled?: boolean;
   /** Коробки R «Сдать после доработки» (без коробки допуска «как есть»); `inspected` — ОТК её уже проверил (отменить
    *  сдачу нельзя); `version` — версия коробки для отмены сдачи. */
   rework_boxes?: Array<{ id: string; number: string; code?: string | null; version?: number; inspected: boolean }>;
@@ -338,7 +345,7 @@ export const qualityApi = {
   /** Всё, что спрашивающий должен после доработки по своим заданиям, — одним чтением на «Мои задания» (шаг T2). */
   rework: () => api<{ items: QcReworkItem[]; box_rework?: QcBoxRework[] }>("/api/production/qc/rework"),
   reworkDone: (serialId: string) => api<{ serial_id: string; status: string; attempt: number }>(`/api/production/my/serials/${serialId}/rework-done`, { method: "POST" }),
-  /** Брак коробок ОТК: решения, штуки по состояниям, версия (вкладка «Доработка» доски). */
+  /** Брак коробок ОТК: решения, штуки по состояниям, версия (вкладка «Брак и доработка» доски). */
   rejections: () => api<{ rejections: QcRejectionRow[] }>("/api/production/qc/rejections"),
   /** Изделия брака коробки — выбор номеров в окнах «Сдать после доработки», «Отменить сдачу», «Списать остаток». */
   rejectionPieces: (inspectionId: string) => api<QcRejectionPieces>(`/api/production/qc/rejections/${inspectionId}/pieces`),
