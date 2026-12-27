@@ -63,6 +63,13 @@ it("shows the snapshot, the totals and only deviating tasks by default", async (
   expect(screen.queryByText("ПЗ-0003")).toBeNull();
 });
 
+it("says «Отклонений нет» when tasks run by the plan: the default chip is not an empty filter", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ ...fixed, rows: [fixed.rows[2]] }));
+  render(<PlanBaseline canEdit />);
+  expect(await screen.findByText("Отклонений нет: задания идут по базовому плану")).toBeInTheDocument();
+  expect(screen.queryByText(/ничего нет/)).toBeNull();
+});
+
 it("fixes a new baseline with one click and shows it", async () => {
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) =>
     init?.method === "POST" ? json(fixed, 201) : json({ tolerance_minutes: 60, baseline: null, rows: [] }));

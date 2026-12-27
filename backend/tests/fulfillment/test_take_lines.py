@@ -225,7 +225,7 @@ def test_a_busy_lot_found_by_name_never_lets_the_kd_article_alone_decide(env):
     assert held["taken"] == 1 and reserved_on(factory, smp.id) == Decimal("10")
     request = kit(client, "КБ1", ("BL2018P-04", "SMP-04V-BC", "2"))
     [position] = client.get(f"/api/issues/projects/{PROJECT}/found").json()["positions"]
-    assert position["group"] == "similar"
+    assert position["group"] == "similar" and position["nothing_to_take"] is True
     assert position["note"] == f"по наименованию есть {smp.grn}, но занята: в резерве у других заявок"
     body = take(client, (request, request["lines"][0]["id"])).json()
     assert body["taken"] == 0 and reserved_on(factory, bl.id) == 0

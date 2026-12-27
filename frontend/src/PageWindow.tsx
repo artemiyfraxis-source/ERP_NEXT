@@ -256,7 +256,9 @@ export function PageWindow({ label, close, size, width, dismissable = false, rep
       if (overlay.current && foreignLayerOver(overlay.current)) return;
       event.stopPropagation(); leave();
     }}>
-    <div ref={box} tabIndex={-1} className="page-window" role="dialog" aria-modal="true" aria-label={label} data-size={kind}>
+    <div ref={box} tabIndex={-1} className="page-window" role="dialog" aria-modal="true" aria-label={label} data-size={kind}
+      // окну может понадобиться полоса «Скан не принят»: на телефоне место под неё есть всегда, кнопки не сдвигаются (styles.css)
+      data-scan-strip={kind === "confirm" || scanRefusal ? "" : undefined}>
       {scanRefused && <p className="warning-inline scan-refused" role="alert">{scanRefusal || "Скан не принят — ответьте на вопрос и отсканируйте ещё раз."}</p>}
       <EnclosingWindow.Provider value={stack}>{children}
         {asking && <PageWindow label="Закрыть без сохранения?" size="confirm" close={() => setAsking(false)} initialFocus="[data-stay]"><div className="panel confirm-panel">

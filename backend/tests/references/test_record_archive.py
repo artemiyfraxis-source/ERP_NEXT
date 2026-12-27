@@ -728,7 +728,8 @@ def test_the_generators_form_takes_the_active_of_two_spellings(references_api): 
     assert ask("Molex 97030-0001") == "1,10"
     # the window asks before it asks for a reason: the same words, both ways; a record nothing stands against has no such key
     plan = lambda record_id: client.get(f"{URL}/{record_id}/return-plan").json()  # noqa: E731
-    assert plan(active["id"]) == {"brought": [], "refused": refused.json()["detail"]}
+    assert plan(active["id"]) == {"brought": [], "refused": refused.json()["detail"], "existing": {
+        "id": str(shelved.id), "tab": "ter", "article": "97030-0001", "archived": True}}
     assert plan(shelved.id)["refused"] == _archive(client, {"id": str(shelved.id)}, back=True).json()["detail"]
     alone = _create(client, "ter", {"terArticle": "ALONE-1", "terSeries": "XH"})
     assert plan(alone["id"]) == {"brought": []} == (_archive(client, alone), plan(alone["id"]))[1]

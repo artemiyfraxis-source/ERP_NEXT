@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import update
 
 from app.main import app
+from app.modules.production.infrastructure import ProductionBoxRow
 from app.modules.production.infrastructure import BoxInspectionRecord, ProductionTaskRow
 from app.modules.production.domain import ProductionStatus
 from app.modules.production.plan import PlanProjectSnapshot
@@ -683,3 +684,17 @@ def test_two_box_rejects_in_a_row_get_different_defect_numbers(file_api):
         assert response.status_code == 200, response.text
         numbers.append(response.json()["defect_number"])
     assert numbers[0] and numbers[1] and numbers[0] != numbers[1], numbers
+
+
+def test_scan_says_that_the_kb_of_the_box_is_shipped(production_api, monkeypatch):  # noqa: F811
+    """Коробка отгруженной КБ на доске не стоит: скан не называет её ждущей, иначе окно предложит вместо неё другую."""
+    client, _ = production_api
+    task = _task(client, "710К.9", "КБ1", quantity=4, vswr="none")
+    box = _hand(task, 4)
+    with app.state.production_uow_factory() as uow:
+        uow.session.get(ProductionBoxRow, box.id).code = "710К.9·КБ1·26.12·С01·1"
+        uow.commit()
+    scan = lambda: [item["state"] for item in client.get("/api/production/qc/scan", params={"q": "710К9 КБ1 2612 С01 1"}).json()["boxes"]]  # noqa: E731
+    assert scan() == ["waiting"]
+    _ship(monkeypatch, task)
+    assert scan() == ["shipped"]

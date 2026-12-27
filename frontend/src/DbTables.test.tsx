@@ -225,6 +225,11 @@ it("Домен → поставщик: sorted by domain with new empty rows last
   await waitFor(() => expect(payload).toEqual({
     suppliers: [{ key: "zeta.ru", value: "Зета-Т" }, { key: "", value: "" }, { key: "alfa.ru", value: "Альфа-М" }, { key: "chipdip.ru", value: "ЧипДип ООО" }],
     countries: [], gost_awg: [],
+    // the rows as they were loaded: the server refuses the save when somebody changed them since
+    loaded: {
+      suppliers: [{ key: "zeta.ru", value: "Зета" }, { key: "", value: "" }, { key: "alfa.ru", value: "Альфа" }, { key: "chipdip.ru", value: "ЧипДип" }],
+      countries: [], gost_awg: [],
+    },
   }));
 });
 

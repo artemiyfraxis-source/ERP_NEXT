@@ -2284,6 +2284,8 @@ def qc_rejections(
 ) -> dict:
     """Браки коробок ОТК. Два запроса на весь список, сколько бы браков ни было: браки с коробкой, заданием и решением;
     журнал брака коробки (строки и коробки R с флагом «принята ОТК», шаг T2)."""
+    from app.workflows.qc_batch_accept import box_use_as_is_refusal
+
     from .qc_pieces import pieces_version, reject_counts, rework_boxes
 
     with uow_factory() as uow:
@@ -2310,6 +2312,9 @@ def qc_rejections(
             "task_id": str(item["task_id"]), "project": item["project"],
             "item_index": str(item["item"] or "").strip().rsplit(".", 1)[-1],
             "by_items": item["by_items"],
+            # Почему «Использовать как есть» сервер не примет (класс дефекта СТО — та же проверка, что у команд), "" —
+            # можно: «Исправить решение» закрывает вариант сразу, а не после заполненной формы. Замер КСВН — только при записи.
+            "use_as_is_refusal": box_use_as_is_refusal(inspection),
             "version": pieces_version(decision, pieces),
             "pieces": reject_counts(pieces),
             "rework_boxes": rework_boxes(boxes),

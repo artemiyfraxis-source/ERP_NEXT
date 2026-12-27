@@ -67,7 +67,7 @@ describe("shipmentSaves", () => {
   it("saves head → documents → carrier comment, each with the version from the previous answer", async () => {
     stub((url, body) => json({ shipment: shipment({ version: Number(body.version) + 1, ...(url.endsWith("/head") ? { phone: String(body.phone) } : {}),
       ...(url.endsWith("/documents") ? { upd_number: String(body.upd_number) } : {}), ...(url.endsWith("/tk-note") ? { tk_note: String(body.tk_note) } : {}) }) }));
-    const saved = await saveShipment(shipment(), { phone: "+7 900 111-22-33", upd_number: "У-9", tk_note: " Хрупкое ", contact: "Иванов" });
+    const saved = await saveShipment(shipment(), { phone: "+7 900 111-22-33", upd_number: "У-9", tk_note: " Хрупкое ", contact: "Иванов" }, {}, () => undefined);
     expect(calls.map((call) => [call.url.replace("/api/shipping/shipments/s1/", ""), call.method, call.body.version])).toEqual([
       ["head", "PUT", 3], ["documents", "PUT", 4], ["tk-note", "PUT", 5]]);
     expect(calls[0].body).toEqual({ version: 3, phone: "+7 900 111-22-33" });
@@ -79,11 +79,11 @@ describe("shipmentSaves", () => {
 
   it("nothing changed — no request; a refusal after the head keeps the saved version for the screen", async () => {
     stub(() => json({}));
-    expect(await saveShipment(shipment(), { phone: "+7 900" })).toMatchObject({ version: 3 });
+    expect(await saveShipment(shipment(), { phone: "+7 900" }, {}, () => undefined)).toMatchObject({ version: 3 });
     expect(calls).toEqual([]);
     stub((url, body) => url.endsWith("/head") ? json({ shipment: shipment({ version: 4, phone: String(body.phone) }) })
       : json({ detail: "Отгрузка изменилась после загрузки формы" }, 409));
-    const failure = await saveShipment(shipment(), { phone: "+7 900 222-33-44", upd_number: "У-9" }).catch((reason) => reason);
+    const failure = await saveShipment(shipment(), { phone: "+7 900 222-33-44", upd_number: "У-9" }, {}, () => undefined).catch((reason) => reason);
     expect(failure).toBeInstanceOf(PartialSaveError);
     expect(failure).toMatchObject({ saved: true, shipment: { version: 4, phone: "+7 900 222-33-44" } });
   });

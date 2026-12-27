@@ -169,7 +169,7 @@ it("refuses up front when the ETK needs a VSWR measurement that is missing, unti
   expect(refusal).toHaveTextContent("Без годного замера КСВН принять нельзя: FRX.831К.КБ4.2, .4, .11 — измерьте или отсейте.");
   expect(screen.queryByText(/Принять можно/)).not.toBeInTheDocument();
   // Плитка и кнопка — сколько принять на самом деле; предупреждение одно (баннер), без повторов в строках и внизу.
-  expect(screen.getByText("Принять", { selector: ".l" }).nextElementSibling).toHaveTextContent("1 из 4");
+  expect(screen.getByText("Принять", { selector: ".l" }).nextElementSibling).toHaveTextContent("1 из 5");
   expect(screen.getByRole("button", { name: "Принять 1 шт · доработка 1 · брак 0" })).toBeDisabled();
   expect(screen.getAllByText(/Без годного замера КСВН/)).toHaveLength(1);
   const row = screen.getByRole("row", { name: /КБ4\.4/ });
@@ -247,4 +247,37 @@ it("shows the defect columns only once something is sifted and makes the whole c
   expect(box.closest("label")).toHaveClass("qca-cb");
   fireEvent.click(box);
   expect(headers()).toEqual(["Отсеять", "Заводской №", "Сдано", "КСВН", "Дефект по СТО", "Где и что именно", "Класс", "Решение"]);
+});
+
+// Обход 26.12.2026: сканер при русской раскладке; брак решают на доске ОТК, а не в «Ресурсном планировании».
+it("sifts an item scanned in the Russian layout and still finds a number typed by hand in Cyrillic", async () => {
+  show();
+  const scan = await screen.findByLabelText("Номер изделия для отсева");
+  fireEvent.change(scan, { target: { value: "АКЧю831ЛюЛИ4ю2" } });
+  fireEvent.keyDown(scan, { key: "Enter" });
+  expect(screen.getByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.2" })).toBeChecked();
+  fireEvent.change(scan, { target: { value: "FRX.831К.КБ4.1" } });
+  fireEvent.keyDown(scan, { key: "Enter" });
+  expect(screen.getByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.1" })).toBeChecked();
+});
+
+it("sends the reject decision to the tab where it is really taken", async () => {
+  const card = makeCard();
+  show(card);
+  expect(await screen.findByText(/решение по нему на доске ОТК, вкладка «Брак — решение»/)).toBeInTheDocument();
+  expect(screen.queryByText(/Ресурсном планировании/)).not.toBeInTheDocument();
+});
+
+it("offers every failed check of a blocked item, a size without an STO code under the name of the check", async () => {
+  const card = makeCard();
+  card.items[2] = { ...card.items[2], blocked: "«Размеры» — не годно", suggest: null,
+    suggestions: [{ code: "5.8.1", name: "КСВН вне нормы", location: "1,82 > 1,70" }, { code: null, name: "Размеры — не годно", location: "510 мм; требование: длина 500 мм" }] } as (typeof card.items)[number];
+  show(card);
+  const post = vi.spyOn(qualityApi, "postBatchAccept").mockResolvedValue({ accepted: 2, rework: 1, rejected: 0, unmeasured: 0, defect_numbers: [], passport: "" });
+  const submit = await screen.findByRole("button", { name: "Принять 2 шт · доработка 1 · брак 0" });
+  expect(submit).toBeEnabled();
+  expect(screen.getByRole("row", { name: /КБ4\.3/ })).toHaveTextContent("5.8.1 КСВН вне нормы +1");
+  fireEvent.click(submit);
+  await waitFor(() => expect(post).toHaveBeenCalledWith("t4", 7, [{ serial_id: "s3", decision: "rework", defects: [
+    { code: "5.8.1", location: "1,82 > 1,70" }, { code: null, name: "Размеры — не годно", location: "510 мм; требование: длина 500 мм" }] }], expect.any(Array)));
 });

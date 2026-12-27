@@ -14,16 +14,19 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker
 
 from app.modules.identity.infrastructure import IdentityUserRow
+from app.modules.procurement.domain import project_key
 from app.modules.procurement.infrastructure import SqlAlchemyStockCoverRepository
 from app.modules.production.domain import ProductionStatus
 from app.shared.project_number import digit_stem, normalize_project_number, project_from_purpose
-from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseRepository, SqlAlchemyWriteOffJournal
+from app.modules.warehouse.domain import StockLot
+from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseRepository, SqlAlchemyWriteOffJournal, StockLotRow
 from app.shared.persistence import AuditEventRow, Base, SqlAlchemyAuditRepository, SqlAlchemyOutboxRepository
 
 from .application import ConcurrentFulfillmentUpdate, LineUseReader, kit_key, next_request_number, request_sequence
 from .domain import (
     FulfillmentKind, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError, Handout,
     HandoutKind, KitReserve, LotSnapshot, Receiver, RemainderClosed, kb_of,
+    project_of,
 )
 
 # The partial UNIQUE of migration 0089: one live (not «Отменена») MAIN request per project + КБ; «Довыдача» is free.
@@ -382,20 +385,32 @@ class SqlAlchemyFulfillmentRepository:
                 found[handout.request_id].append(handout)
         return found
 
+    def _lines_of(self, request_ids: Sequence[UUID]) -> dict[UUID, list[FulfillmentLineRow]]:
+        """Line rows of many requests in their order: one query per chunk of ids, as `_handouts_of`."""
+        found: dict[UUID, list[FulfillmentLineRow]] = {request_id: [] for request_id in request_ids}
+        ids = list(found)
+        for start in range(0, len(ids), _HANDOUT_CHUNK):
+            for line in self.session.scalars(
+                select(FulfillmentLineRow)
+                .where(FulfillmentLineRow.request_id.in_(ids[start:start + _HANDOUT_CHUNK]))
+                .order_by(FulfillmentLineRow.request_id, FulfillmentLineRow.position)
+            ):
+                found[line.request_id].append(line)
+        return found
+
     def _domains(self, rows: Sequence[FulfillmentRequestRow]) -> list[FulfillmentRequest]:
         rows = list(rows)
-        handouts = self._handouts_of([row.id for row in rows])
-        return [self._domain(row, handouts[row.id]) for row in rows]
+        ids = [row.id for row in rows]
+        handouts, lines = self._handouts_of(ids), self._lines_of(ids)
+        return [self._domain(row, handouts[row.id], lines[row.id]) for row in rows]
 
     def _domain(
         self, row: FulfillmentRequestRow, handouts: Sequence[FulfillmentHandoutRow] | None = None,
+        lines: Sequence[FulfillmentLineRow] | None = None,
     ) -> FulfillmentRequest:
         self._read[row.id] = row
-        lines = self.session.scalars(
-            select(FulfillmentLineRow)
-            .where(FulfillmentLineRow.request_id == row.id)
-            .order_by(FulfillmentLineRow.position)
-        )
+        if lines is None:
+            lines = self._lines_of([row.id])[row.id]
         if handouts is None:
             handouts = self._handouts_of([row.id])[row.id]
         return FulfillmentRequest(
@@ -554,6 +569,34 @@ class SqlAlchemyFulfillmentRepository:
         )
         return self._domains([row for row in rows if project_from_purpose(row.purpose) == key])
 
+    def kits_of(self, project: str) -> list[FulfillmentRequest]:
+        """Every request of the project as the kitting window names it (`project_of` НАЗНАЧЕНИЯ, compared by
+        `project_key`), «Отменена» left out, in the order of `list()`. The project may be free text («Стенд 5») or a
+        product number («708К.4.012»), which `for_project` reads as another project. Two queries however long the
+        history is: ids chosen by НАЗНАЧЕНИЕ, then those requests only."""
+        key = project_key(project)
+        if not key:
+            return []
+        found = select(FulfillmentRequestRow.id, FulfillmentRequestRow.purpose).where(
+            FulfillmentRequestRow.status != FulfillmentStatus.CANCELLED.value)
+        if key[0].isdigit():  # the leading digits stand together in every spelling; free text may be spaced otherwise
+            found = found.where(FulfillmentRequestRow.purpose.contains(digit_stem(key), autoescape=True))
+        ids = [request_id for request_id, purpose in self.session.execute(found) if project_key(project_of(purpose)) == key]
+        rows = [row for start in range(0, len(ids), _HANDOUT_CHUNK) for row in self.session.scalars(
+            select(FulfillmentRequestRow).where(FulfillmentRequestRow.id.in_(ids[start:start + _HANDOUT_CHUNK])))]
+        return self._domains(sorted(rows, key=lambda row: (row.created_at, row.number)))
+
+    def lots_by_ids(self, lot_ids: Collection[UUID]) -> dict[UUID, StockLot]:
+        """Warehouse lots by id, an empty balance included: one query per chunk, not one per lot."""
+        ids = list(dict.fromkeys(lot_ids))
+        warehouse = SqlAlchemyWarehouseRepository(self.session)
+        found: dict[UUID, StockLot] = {}
+        for start in range(0, len(ids), _HANDOUT_CHUNK):
+            # The rows are kept while `get` turns them into lots: it finds each in the session and asks nothing.
+            rows = self.session.scalars(select(StockLotRow).where(StockLotRow.id.in_(ids[start:start + _HANDOUT_CHUNK]))).all()
+            found.update((row.id, warehouse.get(row.id)) for row in rows)
+        return found
+
     def for_projects(self, projects) -> list[FulfillmentRequest]:
         """`for_project` нескольких проектов одним запросом (то же правило отбора по НАЗНАЧЕНИЮ), в порядке `list()`."""
         keys = {normalize_project_number(project) for project in projects} - {""}
@@ -711,7 +754,7 @@ class SqlAlchemyFulfillmentRepository:
             .execution_options(synchronize_session="fetch")
         )
         if result.rowcount != len(ids):
-            raise ConcurrentFulfillmentUpdate("Позиции заявки изменились после загрузки — обнови экран")
+            raise ConcurrentFulfillmentUpdate("Позиции заявки изменились после загрузки — обновите экран")
 
 
     def lock_lines(self, request_id: UUID, line_ids: Sequence[UUID]) -> None:

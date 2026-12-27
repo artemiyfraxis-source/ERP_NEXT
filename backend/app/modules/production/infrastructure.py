@@ -2094,7 +2094,12 @@ class SqlAlchemyBoxRepository:
         exact = self.session.scalar(select(ProductionBoxRow).where(ProductionBoxRow.code == str(text).strip()).limit(1))
         if exact is not None:
             return [self._domain(exact)]
-        rows = self.session.scalars(select(ProductionBoxRow).where(ProductionBoxRow.code.is_not(None)))
+        # Ключ не меняет цифры и их порядок — база отбирает коробки с теми же цифрами в коде (в коде всегда есть дата),
+        # ключ сверяется у немногих, а не у всех коробок на каждый ненайденный скан.
+        digits = re.sub(r"[^0-9]", "", key)
+        if not digits:
+            return []
+        rows = self.session.scalars(select(ProductionBoxRow).where(ProductionBoxRow.code.like(f"%{'%'.join(digits)}%")))
         return [self._domain(row) for row in rows if box_code_key(row.code) == key]
 
     def search(self, text: str, limit: int = 200) -> list[ProductionBox]:
@@ -3633,19 +3638,22 @@ class SqlAlchemyQcRepository:
         return self._pieces(and_(ProductionQcRejectedPieceRow.rework_box_id == box_id,
                                  ProductionQcRejectedPieceRow.outcome.is_(None)))
 
-    def rework_box_defects(self, box_ids: Sequence[UUID]) -> dict[UUID, list[str]]:
-        """Коробка R → номера браков, по которым в ней сдано после доработки (одним запросом; доска ОТК)."""
+    def rework_box_defects(self, box_ids: Sequence[UUID]) -> dict[UUID, list[dict[str, str]]]:
+        """Коробка R → браки, по которым в ней сдано после доработки: номер, характер и описание — контролёр видит, что
+        было не так (одним запросом; доска ОТК)."""
         ids = list(box_ids)
         if not ids:
             return {}
-        result: dict[UUID, list[str]] = {}
-        for box_id, number in self.session.execute(
-                select(ProductionQcRejectedPieceRow.rework_box_id, ProductionQcInspectionRow.defect_number).distinct()
+        result: dict[UUID, list[dict[str, str]]] = {}
+        for box_id, number, character, description in self.session.execute(
+                select(ProductionQcRejectedPieceRow.rework_box_id, ProductionQcInspectionRow.defect_number,
+                       ProductionQcInspectionRow.defect_character, ProductionQcInspectionRow.defect_description).distinct()
                 .join(ProductionQcInspectionRow,
                       ProductionQcInspectionRow.id == ProductionQcRejectedPieceRow.inspection_id)
                 .where(ProductionQcRejectedPieceRow.rework_box_id.in_(ids))
                 .order_by(ProductionQcInspectionRow.defect_number)):
-            result.setdefault(box_id, []).append(number or "")
+            result.setdefault(box_id, []).append(
+                {"number": number or "", "character": character or "", "description": description or ""})
         return result
 
     def _change_pieces(self, *conditions, **values) -> int:

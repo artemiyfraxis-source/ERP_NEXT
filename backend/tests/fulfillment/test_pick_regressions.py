@@ -326,7 +326,7 @@ def test_second_undo_of_one_scan_is_409_even_with_fresh_versions(env):
     })
 
     assert second.status_code == 409
-    assert second.json()["detail"] == "Скан уже отменён — обнови экран"
+    assert second.json()["detail"] == "Скан уже отменён — обновите экран"
     assert reserved_on(factory, item.id) == held
 
 

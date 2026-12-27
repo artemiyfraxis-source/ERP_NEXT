@@ -2,6 +2,8 @@ import { api, shippingApi, type Shipment } from "./api";
 import { PICKUP_CARRIER, termsFor } from "./carriers";
 import { filledText } from "./ShipmentData";
 import { canonicalPhone, canonicalTrack, PHONE_PROBLEM, TRACK_PROBLEM } from "./phone";
+import { withRecords, type RecordIds } from "./CustomerPicker";
+import { serverWords } from "./ServerSaid";
 import type { DispatchShipment } from "./productionIntakeApi";
 
 /* Сохранение полей отправки с экрана «Приёмка с производства» (владелец 26.11, v2): только существующие правки сервера.
@@ -102,13 +104,19 @@ export class PartialSaveError extends Error {
   }
 }
 
-/** Сохраняет черновик отправки; возвращает отправку из последнего ответа (или исходную, если менять нечего). */
-export async function saveShipment(shipment: DispatchShipment, draft: ShipmentDraft): Promise<DispatchShipment> {
+/** `records` — записи справочника заказчика, выбранные или снятые в форме; `onSaid` — слова сервера («перепечатайте PL…»), показать их обязан вызывающий (`ServerSaid`).
+ *  Сохраняет черновик отправки; возвращает отправку из последнего ответа (или исходную, если менять нечего). */
+export async function saveShipment(shipment: DispatchShipment, draft: ShipmentDraft, records: RecordIds, onSaid: (said: string[]) => void): Promise<DispatchShipment> {
   let current = shipment;
   let saved = false;
   try {
-    const head = headPatch(current, draft);
-    if (Object.keys(head).length) { current = (await shippingApi.head(current.id, { version: current.version, ...head })).shipment as DispatchShipment; saved = true; }
+    const head = { ...headPatch(current, withRecords(draft, records)), ...records };
+    if (Object.keys(head).length) {
+      const answer = await shippingApi.head(current.id, { version: current.version, ...head });
+      current = answer.shipment as DispatchShipment; saved = true;
+      const said = serverWords(answer);
+      if (said.length) onSaid(said);
+    }
     const documents = documentsBody(current, draft);
     if (documents) { current = (await shippingApi.documents(current.id, { ...documents, version: current.version })).shipment as DispatchShipment; saved = true; }
     if (changed(current, draft, "tk_note")) { current = (await tkNoteApi(current, draft.tk_note!.trim())).shipment; saved = true; }

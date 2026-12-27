@@ -29,6 +29,8 @@ function stub(options: { items?: unknown[]; failAt?: string; packedBoxes?: boole
   vi.stubGlobal("fetch", fetcher);
   return fetcher;
 }
+/** Строки жёлтой плашки со словами сервера (вверху окна). */
+const warnings = () => [...document.querySelectorAll(".intake-pack > .server-said > .warning-inline > div")].map((line) => line.textContent);
 const show = (rows = [row], shipments: DispatchShipment[] = [], extra = {}) => render(<PackWindow project="П" rows={rows} shipments={shipments} rights={rights} reload={vi.fn()} close={vi.fn()} {...extra} />);
 const pick = async (value = "5") => {
   const qty = screen.getByLabelText("Сколько упаковать КБ1");
@@ -76,7 +78,7 @@ it("packs in order: ship → boxes → head data → (PL/DN come with the boxes)
   expect(screen.getByLabelText("Организация")).toHaveValue("ООО Ромашка");
   await pick();
   fireEvent.click(screen.getByRole("button", { name: "Нет данных: адрес доставки" }));
-  fireEvent.click(screen.getByRole("button", { name: "Нет данных: тип УПД" }));
+  fireEvent.click(screen.getByRole("button", { name: "без УПД" }));
   expect(screen.getByLabelText("Адрес доставки")).toHaveValue("—");
   expect(within(screen.getByLabelText("Тип УПД")).getAllByRole("option").map((option) => option.textContent)).toEqual(["не выбран", "ЭДО", "Бумажный", "Без УПД"]);
   fireEvent.change(screen.getByLabelText("Габариты, место 1"), { target: { value: "40х30х20" } });
@@ -187,11 +189,36 @@ it("offers the latest open shipment with the same delivery as «Куда упа�
   expect(screen.getByText("— в PLП-2 уже 1 место, новые добавятся следом")).toBeInTheDocument();
   expect(screen.getByLabelText("Адрес доставки")).toHaveValue("Москва");
   fireEvent.click(add);
-  await screen.findByText(/^Добавлено в PLП-2: КБ1 · 5 шт\. Состав PL\/DN изменился.*\. Проверьте УПД № 599 — в нём должны быть и новые КБ \(КБ1\)$/);
+  // Успех — зелёной строкой, просьбы сервера — отдельной жёлтой плашкой под ней, каждая своей строкой.
+  const success = await screen.findByText("Добавлено в PLП-2: КБ1 · 5 шт");
+  expect(success).toHaveClass("success-banner");
+  expect(warnings()).toEqual(["Состав PL/DN изменился — перепечатайте PL, DN и этикетки коробов", "Проверьте УПД № 599 — в нём должны быть и новые КБ (КБ1)"]);
+  expect(success.nextElementSibling).toHaveClass("warning-inline");
   const writes = calls.filter((call) => call.method !== "GET");
   // Раскладку не трогали — места уже поставил сервер; PL и DN у отправки есть.
   expect(writes.map((call) => call.url.replace("/api/shipping", ""))).toEqual(["/project-ship"]);
   expect(writes[0].body).toMatchObject({ project: "П", ship: false, shipment_id: "p2", shipment_version: 5, lines: [{ good_id: "g1", quantity: "5" }] });
+});
+
+it("упаковка в существующую: «перепечатайте PL, DN…» не теряется ни при «Повторить», ни при «Не повторять»", async () => {
+  const target = openPl("p1", "PLП-1", "2026-12-01T10:00:00");
+  const options = { items: [{ item_index: "КБ1", effective: delivery }], failAt: "/boxes" as string | undefined, shipResult: { shipment: { ...target, version: 8 }, shipped: false, closed: false, why: "", replayed: false, added: true, reissued: true, warning: "Проверьте УПД № 599" } };
+  stub(options);
+  show([row], [target]);
+  fireEvent.change(await screen.findByLabelText("Сколько упаковать КБ1"), { target: { value: "5" } });
+  fireEvent.change(screen.getByLabelText("Габариты, место 1"), { target: { value: "40х30х20" } });
+  const add = await screen.findByRole("button", { name: "Добавить в PLП-1 · 5 шт" });
+  await waitFor(() => expect(add).toBeEnabled());
+  fireEvent.click(add);
+  const words = ["Состав PL/DN изменился — перепечатайте PL, DN и этикетки коробов", "Проверьте УПД № 599"];
+  const retry = await screen.findByRole("button", { name: "Повторить: Короба" });
+  expect(warnings()).toEqual(words);
+  const first = calls.find((call) => call.url.endsWith("/boxes"))!.body;
+  options.failAt = undefined;
+  fireEvent.click(retry);
+  expect(await screen.findByText(/^Упаковано: [^.]*$/)).toHaveClass("success-banner");
+  expect(warnings()).toEqual(words);
+  expect(calls.filter((call) => call.url.endsWith("/boxes")).at(-1)!.body).toEqual(first);
 });
 
 it("«Новая отправка» packs as before; an own layout keeps the earlier places of the target", async () => {

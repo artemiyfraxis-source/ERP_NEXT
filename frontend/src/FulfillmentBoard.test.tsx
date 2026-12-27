@@ -108,7 +108,7 @@ it("a card opens the project in a window with every active КБ and no «← К 
   const dialog = await screen.findByRole("dialog", { name: "728К.2" });
   const tabs = within(dialog).getByRole("tablist", { name: "Заявки проекта" });
   expect(within(tabs).getByRole("tab", { name: "КБ1 · ждут 1 — нет" })).toBeInTheDocument();
-  expect(within(tabs).getByRole("tab", { name: "КБ2 ✓ — можно выдать" })).toBeInTheDocument();
+  expect(within(tabs).getByRole("tab", { name: "КБ2 ✓ — набрано" })).toBeInTheDocument();
   expect(within(dialog).queryByRole("button", { name: "← К заявкам" })).not.toBeInTheDocument();
   fireEvent.keyDown(dialog, { key: "Escape" });
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
