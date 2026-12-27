@@ -33,8 +33,9 @@
 .rw-behind:focus { outline: 2px solid var(--tone-warn); outline-offset: 2px; }
 .rw-foot { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--border); background: var(--card); }
 .rw-note { min-width: 0; margin-right: auto; color: var(--muted-foreground); font-size: 12px; }
-/* `.link-button` is padded from above only: in the foot it sat 4 px low. One line also on a phone — the note gives way. */
-.rw-danger { flex: none; padding: 0; color: var(--tone-danger); font-weight: 600; white-space: nowrap; }
+.rw-danger { flex: none; color: var(--tone-danger); font-weight: 600; white-space: nowrap; }
+/* `.link-button` is padded from above only: in the foot it sat 4 px low. Two classes: styles.css comes after this file. */
+.rw-foot .rw-danger { padding: 0; }
 .rw-existing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .rw-extra { display: grid; gap: 8px; }
 .rw-extra > details > summary { font-size: 13px; font-weight: 600; }
